@@ -144,7 +144,7 @@ BEGIN
        ) THEN
       RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
-    NEW.erased_at := pg_catalog.greatest(v_now, COALESCE(OLD.erased_at, v_now));
+    NEW.erased_at := GREATEST(v_now, COALESCE(OLD.erased_at, v_now));
   ELSIF OLD.erased_at IS DISTINCT FROM NEW.erased_at THEN
     IF OLD.erased_at IS NULL AND NEW.erased_at IS NOT NULL THEN
       IF (

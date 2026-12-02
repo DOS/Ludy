@@ -884,8 +884,10 @@ async function ingestEvent(
   // The platform says a message of ours did not reach the customer (WhatsApp's status `failed`, #3131): it only marks the stored outbound message with that
   // platform id, and never makes a message, a thread or an identity.
   if (original.deliveryFailed) return original.direction === 'out' ? applyDeliveryFailed(ctx, connectionId, original) : 'ignored';
-  // Keys matching the k1 tombstone format are reserved for local customer-erasure tombstones.
-  if (TOMBSTONE_KEY_RE.test(original.contact.id)) return 'ignored';
+  // Keys matching the k1 tombstone format are reserved for local customer-erasure tombstones: never create or update an identity or message from them,
+  // though a platform removal notice for an already-stored message still scrubs its body and attachments.
+  const isTombstoneContactKey = TOMBSTONE_KEY_RE.test(original.contact.id);
+  if (isTombstoneContactKey && !original.removed) return 'ignored';
   let event: ConversationEvent =
     original.kind === 'email'
       ? { ...original, threadId: await emailThreadId(ctx, connectionId, original) }
@@ -912,6 +914,7 @@ async function ingestEvent(
       // A draft Vy wrote from what the person has now removed goes stale with its text.
       await staleDrafts(ctx, existing.conversation_id);
     } else if (!event.removed && !existing.platform_removed_at) {
+      if (isTombstoneContactKey) return 'duplicates';
       if (existing.author_erased_at && new Date(event.at).getTime() <= existing.author_erased_at.getTime()) return 'ignored';
       if (event.edited && existing.direction === 'in' && event.text !== '' && event.text !== existing.body) {
         await ctx.trx
@@ -937,6 +940,7 @@ async function ingestEvent(
         if (!has) await addAttachments(ctx, existing.id, connectionId, event.kind, event.attachments);
       }
     }
+    if (isTombstoneContactKey) return 'duplicates';
     // A redelivery of a mail whose worker died before it wrote every image: the rows it reserved are handed out again, so the images are not lost.
     // Only from the sender of the stored message, with the same standing: someone copied on the mail, or who learned its Message-ID, must not fill or
     // take the slots of a customer's message with their own images.
@@ -962,6 +966,7 @@ async function ingestEvent(
     }
     return 'duplicates';
   }
+  if (isTombstoneContactKey) return 'ignored';
   if (event.hiddenOnly) return 'ignored';
   // An edit of a Telegram message the core does not hold stores nothing: it would be a message the org never took in (one that came before its account was
   // allowed, or that was purged with its thread), brought back by a replayed or late edit that carries the first date of the message.
@@ -3320,7 +3325,7 @@ export const conversationEraseContact = defineCommand({
       const who = subjectRow;
       if (who) {
         if (TOMBSTONE_KEY_RE.test(who.external_user_id)) {
-          if (who.display_name !== null || who.party_id !== null || who.erased_at === null) {
+          if (who.display_name !== null || who.party_id !== null) {
             await ctx.trx
               .updateTable('ludy_kernel.conversation_identity')
               .set({

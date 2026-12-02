@@ -954,6 +954,35 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
     expect(scrubbed).toMatchObject({ external_user_id: legHash, display_name: null, party_id: null });
     expect(scrubbed?.erased_at).toBeInstanceOf(Date);
 
+    // A pre-migration conversation whose k1 identity already has NULL display_name, party_id, and erased_at still erases its threads/messages cleanly,
+    // and a platform removal notice for an already-stored message with a k1 contact id still scrubs its body without creating a new thread/identity.
+    const cleanK1ConvId = await thread(o, 'clean-k1-conv', 'Cần gỡ khi xóa', 'u-clean-k1');
+    const cleanK1IdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, cleanK1ConvId]))[0]?.identity_id as string;
+    const cleanK1MsgId = (
+      await rows<{ external_message_id: string }>('SELECT external_message_id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2', [o.orgId, cleanK1ConvId])
+    )[0]?.external_message_id as string;
+    const cleanK1Hash = `erased:k1:${'c'.repeat(64)}`;
+    await rows('UPDATE ludy_kernel.conversation_identity SET external_user_id = $1, display_name = NULL, party_id = NULL, erased_at = NULL WHERE org_id = $2 AND id = $3', [
+      cleanK1Hash,
+      o.orgId,
+      cleanK1IdentId,
+    ]);
+    const k1RemovedRes = await worker.execute<{ stored: number; duplicates: number; ignored: number }>(
+      'kernel.conversation.ingest',
+      {
+        connectionId: o.connectionId,
+        events: [
+          { kind: 'comment_thread', threadId: 'clean-k1-conv', postId: 'post-1', messageId: cleanK1MsgId, direction: 'in', contact: { id: cleanK1Hash, name: 'Spoof' }, text: '', removed: true, at: nowIso },
+          { kind: 'comment_thread', threadId: 't-k1-unseen-rem', postId: 'p-1', messageId: 'm-k1-unseen-rem', direction: 'in', contact: { id: cleanK1Hash, name: 'Spoof' }, text: '', removed: true, at: nowIso },
+        ],
+      },
+      { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId },
+    );
+    expect(k1RemovedRes).toEqual({ stored: 0, duplicates: 1, ignored: 1 });
+    expect((await rows<{ body: string; platform_removed_at: Date | null }>('SELECT body, platform_removed_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [o.orgId, cleanK1MsgId]))[0]).toMatchObject({ body: '', platform_removed_at: expect.any(Date) });
+    const cleanK1Erased = await rt.execute<{ threads: number; messages: number }>('kernel.conversation.erase_contact', { conversationId: cleanK1ConvId, confirm: true }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
+    expect(cleanK1Erased).toEqual({ threads: 1, messages: 1 });
+
     // Completing a partial erased_at row whose erased_at is slightly ahead of now() preserves that later replay-block boundary.
     const futurePartialRes = await rt.execute<{ threads: number; messages: number }>('kernel.conversation.erase_contact', { conversationId: convExisting, confirm: true }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
     expect(futurePartialRes).toEqual({ threads: 1, messages: 1 });
