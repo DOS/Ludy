@@ -891,23 +891,15 @@ async function ingestEvent(
       ? { ...original, threadId: await emailThreadId(ctx, connectionId, original) }
       : { ...original, threadId: await nestedThreadId(ctx, connectionId, provider, original) };
   const existing = await ctx.trx
-    .selectFrom('ludy_kernel.conversation_message')
-    .select(['id', 'conversation_id', 'body', 'direction', 'hidden_at', 'platform_removed_at', 'author_identity_id', 'sender_verified'])
-    .where('org_id', '=', ctx.orgId)
-    .where('channel_connection_id', '=', connectionId)
-    .where('external_message_id', '=', event.messageId)
+    .selectFrom('ludy_kernel.conversation_message as m')
+    .leftJoin('ludy_kernel.conversation_identity as i', (join) => join.onRef('i.org_id', '=', 'm.org_id').onRef('i.id', '=', 'm.author_identity_id'))
+    .select(['m.id', 'm.conversation_id', 'm.body', 'm.direction', 'm.hidden_at', 'm.platform_removed_at', 'm.author_identity_id', 'm.sender_verified', 'i.erased_at as author_erased_at'])
+    .where('m.org_id', '=', ctx.orgId)
+    .where('m.channel_connection_id', '=', connectionId)
+    .where('m.external_message_id', '=', event.messageId)
     .executeTakeFirst();
   if (existing) {
-    if (existing.author_identity_id !== null) {
-      const author = await ctx.trx
-        .selectFrom('ludy_kernel.conversation_identity')
-        .select('erased_at')
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', existing.author_identity_id)
-        .executeTakeFirst();
-      if (author?.erased_at && new Date(event.at).getTime() <= author.erased_at.getTime()) return 'ignored';
-    }
-    // The platform says it was removed: the body goes (plan section 10), once.
+    // The platform says it was removed: the body goes (plan section 10), once, even if the author has a partial erased_at.
     if (event.removed && !existing.platform_removed_at) {
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
@@ -920,6 +912,7 @@ async function ingestEvent(
       // A draft Vy wrote from what the person has now removed goes stale with its text.
       await staleDrafts(ctx, existing.conversation_id);
     } else if (!event.removed && !existing.platform_removed_at) {
+      if (existing.author_erased_at && new Date(event.at).getTime() <= existing.author_erased_at.getTime()) return 'ignored';
       if (event.edited && existing.direction === 'in' && event.text !== '' && event.text !== existing.body) {
         await ctx.trx
           .updateTable('ludy_kernel.conversation_message')
@@ -3302,7 +3295,12 @@ export const conversationEraseContact = defineCommand({
     }
     // The customer's lock first: an intake of theirs in flight finishes before this reads or deletes, and one that starts later sees the tombstone.
     const subjectRow = subject
-      ? await ctx.trx.selectFrom('ludy_kernel.conversation_identity').select(['provider', 'external_user_id']).where('org_id', '=', ctx.orgId).where('id', '=', subject).executeTakeFirst()
+      ? await ctx.trx
+          .selectFrom('ludy_kernel.conversation_identity')
+          .select(['provider', 'external_user_id', 'display_name', 'party_id', 'erased_at'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', subject)
+          .executeTakeFirst()
       : undefined;
     if (subjectRow) await customerLock(ctx, subjectRow.provider, subjectRow.external_user_id);
     const filter = subject ? sql`c.identity_id = ${subject}::uuid` : sql`c.id = ${conversation.id}::uuid`;
@@ -3320,18 +3318,34 @@ export const conversationEraseContact = defineCommand({
       // The identity stays as a tombstone: no name, no party, and no platform id, only a keyed hash of it, so the intake still recognises
       // the customer (and refuses anything dated at or before now) while a copy of the database or the export cannot name them.
       const who = subjectRow;
-      if (who && !TOMBSTONE_KEY_RE.test(who.external_user_id)) {
-        const h = await sql<{ h: string }>`SELECT ludy_kernel.conversation_identity_hash(${who.provider}, ${who.external_user_id}) AS h`.execute(ctx.trx);
-        const key = `erased:${h.rows[0]?.h ?? ''}`;
-        // A customer erased before, who came back and is erased again within the tombstone's 30 days: the old tombstone is replaced by
-        // this one (the key is unique), which carries the later erasure time.
-        await ctx.trx.deleteFrom('ludy_kernel.conversation_identity').where('org_id', '=', ctx.orgId).where('external_user_id', '=', key).where('id', '<>', subject).execute();
-        await ctx.trx
-          .updateTable('ludy_kernel.conversation_identity')
-          .set({ display_name: null, party_id: null, external_user_id: key, erased_at: sql<Date>`pg_catalog.clock_timestamp()`, updated_at: ctx.now })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', subject)
-          .execute();
+      if (who) {
+        if (TOMBSTONE_KEY_RE.test(who.external_user_id)) {
+          if (who.display_name !== null || who.party_id !== null || who.erased_at === null) {
+            await ctx.trx
+              .updateTable('ludy_kernel.conversation_identity')
+              .set({
+                display_name: null,
+                party_id: null,
+                ...(who.erased_at === null ? { erased_at: sql<Date>`pg_catalog.clock_timestamp()` } : {}),
+                updated_at: ctx.now,
+              })
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', subject)
+              .execute();
+          }
+        } else {
+          const h = await sql<{ h: string }>`SELECT ludy_kernel.conversation_identity_hash(${who.provider}, ${who.external_user_id}) AS h`.execute(ctx.trx);
+          const key = `erased:${h.rows[0]?.h ?? ''}`;
+          // A customer erased before, who came back and is erased again within the tombstone's 30 days: the old tombstone is replaced by
+          // this one (the key is unique), which carries the later erasure time.
+          await ctx.trx.deleteFrom('ludy_kernel.conversation_identity').where('org_id', '=', ctx.orgId).where('external_user_id', '=', key).where('id', '<>', subject).execute();
+          await ctx.trx
+            .updateTable('ludy_kernel.conversation_identity')
+            .set({ display_name: null, party_id: null, external_user_id: key, erased_at: sql<Date>`pg_catalog.clock_timestamp()`, updated_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', subject)
+            .execute();
+        }
       }
     }
     ctx.audit({ threads: erased.threads, messages: erased.messages, kind: conversation.kind });

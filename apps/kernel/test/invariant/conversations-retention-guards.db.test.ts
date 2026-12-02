@@ -601,7 +601,7 @@ suite('conversation retention security guards on PostgreSQL (#2355)', () => {
         ]),
       ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
       // Deleting an identity referenced by a conversation or conversation_message is refused,
-      // and tombstoning an identity that is still referenced or backdating erased_at > 1 hour is refused.
+      // and tombstoning an identity that is still referenced or setting erased_at outside +-5 minutes is refused.
       await expect(
         run('DELETE FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, referencedByThreadId]),
       ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);

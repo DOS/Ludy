@@ -144,10 +144,19 @@ BEGIN
        ) THEN
       RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
-    NEW.erased_at := v_now;
+    NEW.erased_at := pg_catalog.greatest(v_now, COALESCE(OLD.erased_at, v_now));
   ELSIF OLD.erased_at IS DISTINCT FROM NEW.erased_at THEN
     IF OLD.erased_at IS NULL AND NEW.erased_at IS NOT NULL THEN
-      IF v_is_tomb_key
+      IF (
+           v_is_tomb_key
+           AND (
+             NEW.display_name IS NOT NULL
+             OR NEW.party_id IS NOT NULL
+             OR (OLD.display_name IS NULL AND OLD.party_id IS NULL)
+             OR EXISTS (SELECT 1 FROM ludy_kernel.conversation c WHERE c.org_id = OLD.org_id AND c.identity_id = OLD.id)
+             OR EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m WHERE m.org_id = OLD.org_id AND m.author_identity_id = OLD.id)
+           )
+         )
          OR NEW.erased_at < v_now - interval '5 minutes'
          OR NEW.erased_at > v_now + interval '5 minutes' THEN
         RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
@@ -166,11 +175,24 @@ BEGIN
 
   IF OLD.erased_at IS NOT NULL OR v_is_tomb_key THEN
     IF OLD.external_user_id IS NOT DISTINCT FROM NEW.external_user_id THEN
-      IF NEW.display_name IS DISTINCT FROM OLD.display_name
-         OR NEW.party_id IS DISTINCT FROM OLD.party_id
-         OR NEW.profile_checked_at IS DISTINCT FROM OLD.profile_checked_at
-         OR NEW.profile_requested_at IS DISTINCT FROM OLD.profile_requested_at THEN
-        RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
+      IF (
+           (NEW.display_name IS DISTINCT FROM OLD.display_name AND (NEW.display_name IS NOT NULL OR NOT v_is_tomb_key OR OLD.erased_at IS NOT NULL))
+           OR (NEW.party_id IS DISTINCT FROM OLD.party_id AND (NEW.party_id IS NOT NULL OR NOT v_is_tomb_key OR OLD.erased_at IS NOT NULL))
+           OR NEW.profile_checked_at IS DISTINCT FROM OLD.profile_checked_at
+           OR NEW.profile_requested_at IS DISTINCT FROM OLD.profile_requested_at
+         ) THEN
+        IF NOT (
+          v_is_tomb_key
+          AND NEW.erased_at IS NOT NULL
+          AND NEW.display_name IS NULL
+          AND NEW.party_id IS NULL
+          AND NEW.profile_checked_at IS NOT DISTINCT FROM OLD.profile_checked_at
+          AND NEW.profile_requested_at IS NOT DISTINCT FROM OLD.profile_requested_at
+          AND NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation c WHERE c.org_id = OLD.org_id AND c.identity_id = OLD.id)
+          AND NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m WHERE m.org_id = OLD.org_id AND m.author_identity_id = OLD.id)
+        ) THEN
+          RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
+        END IF;
       END IF;
     ELSIF NEW.profile_checked_at IS DISTINCT FROM OLD.profile_checked_at
           OR NEW.profile_requested_at IS DISTINCT FROM OLD.profile_requested_at THEN
