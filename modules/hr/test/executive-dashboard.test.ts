@@ -7,10 +7,19 @@ import { describe, expect, it } from 'vitest';
 import type { HrExecutiveDashboardResult } from '@ludy/kernel-contract';
 import {
   buildExecutiveDashboardWorkbook,
+  executiveDashboardQuery,
+  executiveDigestAuditCommand,
+  executiveDigestReadQuery,
+  executiveExportQuery,
   hrCommands,
   hrQueries,
+  isEmployeeActiveBeforeStart,
+  isEmployeeActiveOnDate,
+  isEmployeeLeaverInWindow,
+  isEmployeeNewHireInWindow,
   neutralizeFormulaText,
   renderExecutiveDashboardPdf,
+  type HrEmployeeLifecycleRecord,
 } from '../src/index.ts';
 
 function sampleDashboard(over: Partial<HrExecutiveDashboardResult> = {}): HrExecutiveDashboardResult {
@@ -122,11 +131,99 @@ function sampleDashboard(over: Partial<HrExecutiveDashboardResult> = {}): HrExec
 }
 
 describe('HR Stage 7C Executive Dashboard exports & registry (#5380)', () => {
-  it('registers hr.executive.* queries and audit command in hrQueries / hrCommands', () => {
+  it('registers hr.executive.* queries and audit command in hrQueries / hrCommands with kernel.legal_entity audit target', () => {
     expect(hrQueries.some((q) => q.name === 'hr.executive.dashboard')).toBe(true);
     expect(hrQueries.some((q) => q.name === 'hr.executive.export')).toBe(true);
     expect(hrQueries.some((q) => q.name === 'hr.executive.digest.read')).toBe(true);
     expect(hrCommands.some((c) => c.name === 'hr.executive.digest.audit')).toBe(true);
+
+    const entityId = '00000000-0000-7000-8000-000000000801';
+    expect(executiveDigestAuditCommand.target?.({
+      legalEntityId: entityId,
+      asOfMonth: '2026-10',
+      windowMonths: 6,
+      aiReason: 'off',
+    })).toEqual({ type: 'kernel.legal_entity', id: entityId });
+
+    expect(executiveDashboardQuery.target?.({ legalEntityId: entityId, months: 6 })).toEqual({
+      type: 'kernel.legal_entity',
+      id: entityId,
+    });
+    expect(executiveDashboardQuery.target?.({ months: 6 })).toBeNull();
+    expect(executiveDashboardQuery.auditDetail?.({ months: 6 })).toEqual({ scope: 'hr.executive_dashboard' });
+
+    expect(executiveExportQuery.target?.({ legalEntityId: entityId, months: 6, format: 'xlsx', lang: 'vi' })).toEqual({
+      type: 'kernel.legal_entity',
+      id: entityId,
+    });
+    expect(executiveExportQuery.auditDetail?.({ months: 6, format: 'pdf', lang: 'en' })).toEqual({
+      scope: 'hr.executive_dashboard',
+      format: 'pdf',
+    });
+
+    expect(executiveDigestReadQuery.target?.({ legalEntityId: entityId, months: 6, lang: 'vi' })).toEqual({
+      type: 'kernel.legal_entity',
+      id: entityId,
+    });
+    expect(executiveDigestReadQuery.auditDetail?.({ months: 6, lang: 'vi' })).toEqual({
+      scope: 'hr.executive_digest',
+    });
+  });
+
+  it('handles null hireDate consistently in startHeadcount and preserves ended_on boundary for inactive status', () => {
+    const termlessActive: HrEmployeeLifecycleRecord = {
+      id: 'emp-termless-active',
+      deptKey: '__unassigned__',
+      hireDate: null,
+      endedOn: null,
+      erased: false,
+      status: 'active',
+    };
+    expect(isEmployeeActiveBeforeStart(termlessActive, '2026-10-01')).toBe(true);
+    expect(isEmployeeActiveOnDate(termlessActive, '2026-10-31')).toBe(true);
+    expect(isEmployeeNewHireInWindow(termlessActive, '2026-10-01', '2026-10-31')).toBe(false);
+    expect(isEmployeeLeaverInWindow(termlessActive, '2026-10-01', '2026-10-31')).toBe(false);
+
+    const termlessLeaver: HrEmployeeLifecycleRecord = {
+      id: 'emp-termless-leaver',
+      deptKey: '__unassigned__',
+      hireDate: null,
+      endedOn: '2026-10-15',
+      erased: false,
+      status: 'ended',
+    };
+    expect(isEmployeeActiveBeforeStart(termlessLeaver, '2026-10-01')).toBe(true);
+    expect(isEmployeeActiveOnDate(termlessLeaver, '2026-10-31')).toBe(false);
+    expect(isEmployeeLeaverInWindow(termlessLeaver, '2026-10-01', '2026-10-31')).toBe(true);
+
+    // Month-end boundary and inactive status with endedOn set preserve historical active status before endedOn
+    const monthEndEnded: HrEmployeeLifecycleRecord = {
+      id: 'emp-month-end',
+      deptKey: '__unassigned__',
+      hireDate: '2026-01-01',
+      endedOn: '2026-10-31',
+      erased: false,
+      status: 'inactive',
+    };
+    expect(isEmployeeActiveOnDate(monthEndEnded, '2026-09-30')).toBe(true);
+    expect(isEmployeeActiveBeforeStart(monthEndEnded, '2026-10-01')).toBe(true);
+    expect(isEmployeeLeaverInWindow(monthEndEnded, '2026-10-01', '2026-10-31')).toBe(true);
+    expect(isEmployeeActiveOnDate(monthEndEnded, '2026-10-31')).toBe(false);
+    expect(isEmployeeActiveBeforeStart(monthEndEnded, '2026-11-01')).toBe(false);
+
+    // Inactive status with no endedOn is excluded across start, end, and newHires
+    const inactiveNoEnd: HrEmployeeLifecycleRecord = {
+      id: 'emp-inactive-no-end',
+      deptKey: '__unassigned__',
+      hireDate: '2026-10-05',
+      endedOn: null,
+      erased: false,
+      status: 'inactive',
+    };
+    expect(isEmployeeActiveBeforeStart(inactiveNoEnd, '2026-10-01')).toBe(false);
+    expect(isEmployeeActiveOnDate(inactiveNoEnd, '2026-10-31')).toBe(false);
+    expect(isEmployeeNewHireInWindow(inactiveNoEnd, '2026-10-01', '2026-10-31')).toBe(false);
+    expect(isEmployeeLeaverInWindow(inactiveNoEnd, '2026-10-01', '2026-10-31')).toBe(false);
   });
 
   it('neutralizes formula injection prefixes (=, +, -, @, tab, cr)', () => {
