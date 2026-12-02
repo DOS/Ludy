@@ -909,7 +909,7 @@ async function ingestEvent(
       'm.platform_removed_at',
       'm.author_identity_id',
       'm.sender_verified',
-      'i.tombstone_key as author_tombstone_key',
+      'i.external_user_id as author_external_user_id',
       sql<boolean>`i.erased_at IS NOT NULL AND ${event.at}::timestamptz <= i.erased_at`.as('author_erased_blocked'),
     ])
     .where('m.org_id', '=', ctx.orgId)
@@ -938,15 +938,25 @@ async function ingestEvent(
       if (!willEdit && !willHideToggle && !willAttach && !willMailImageSlots) return 'duplicates';
       if (isTombstoneContactKey) return 'duplicates';
       if (existing.author_erased_blocked) return 'ignored';
-      const contactHash = await sql<{ h: string }>`SELECT ludy_kernel.conversation_identity_hash(${provider}, ${original.contact.id}) AS h`.execute(ctx.trx);
-      const tombKeys = [...new Set([`erased:${contactHash.rows[0]?.h ?? ''}`, ...(existing.author_tombstone_key ? [existing.author_tombstone_key] : [])])];
-      // Check both the incoming contact id and the stored author's indexed tombstone_key (covers platform edits that omit from.id) at full timestamptz precision.
+      const checkKeys = [original.contact.id];
+      const authorExtId = existing.author_external_user_id;
+      const hashTargets =
+        authorExtId && authorExtId !== original.contact.id && !TOMBSTONE_KEY_RE.test(authorExtId)
+          ? [original.contact.id, authorExtId]
+          : [original.contact.id];
+      const hashes = await sql<{ h: string }>`
+        SELECT 'erased:' || ludy_kernel.conversation_identity_hash(${provider}, u) AS h
+        FROM pg_catalog.unnest(${hashTargets}::text[]) AS u`.execute(ctx.trx);
+      for (const r of hashes.rows) checkKeys.push(r.h);
+      if (authorExtId) checkKeys.push(authorExtId);
+      // Check both the incoming contact id and the stored author's external_user_id / k1 tombstone (covers platform edits that omit from.id)
+      // via conversation_identity_external_uq at full timestamptz precision.
       const blocked = await ctx.trx
         .selectFrom('ludy_kernel.conversation_identity')
         .select('id')
         .where('org_id', '=', ctx.orgId)
         .where('provider', '=', provider)
-        .where('tombstone_key', 'in', tombKeys)
+        .where('external_user_id', 'in', [...new Set(checkKeys)])
         .where('erased_at', 'is not', null)
         .where(sql<boolean>`${event.at}::timestamptz <= erased_at`)
         .limit(1)
@@ -1017,13 +1027,13 @@ async function ingestEvent(
   if (original.kind === 'email') event = { ...original, threadId: await emailThreadId(ctx, connectionId, original) };
   else event = { ...original, threadId: await nestedThreadId(ctx, connectionId, provider, original) };
   // A customer erased at the org's request: nothing of theirs dated at or before the erasure comes back (a replayed body, a redelivery,
-  // a removal notice). Indexed lookup via tombstone_key matches both k1 tombstones and plain-key partial-erased rows at full timestamptz precision.
+  // a removal notice). Compare directly in PostgreSQL timestamptz via conversation_identity_external_uq to preserve sub-millisecond precision.
   const tomb = await ctx.trx
     .selectFrom('ludy_kernel.conversation_identity')
     .select('id')
     .where('org_id', '=', ctx.orgId)
     .where('provider', '=', provider)
-    .where('tombstone_key', '=', tombstoneKey)
+    .where('external_user_id', 'in', [tombstoneKey, event.contact.id])
     .where('erased_at', 'is not', null)
     .where(sql<boolean>`${event.at}::timestamptz <= erased_at`)
     .limit(1)
@@ -3369,20 +3379,20 @@ export const conversationEraseContact = defineCommand({
           .executeTakeFirst()
       : undefined;
     let tombstoneKey: string | undefined;
+    let prePlain: { id: string; external_user_id: string } | undefined;
     if (subjectRow) {
       const lockKeys: string[] = [];
       if (TOMBSTONE_KEY_RE.test(subjectRow.external_user_id)) {
         tombstoneKey = subjectRow.external_user_id;
         lockKeys.push(tombstoneKey);
-        // Indexed lookup via conversation_identity_tombstone_key_idx avoids scanning/hashing contacts in the org.
-        const prePlain = await ctx.trx
+        prePlain = await ctx.trx
           .selectFrom('ludy_kernel.conversation_identity')
-          .select(['external_user_id'])
+          .select(['id', 'external_user_id'])
           .where('org_id', '=', ctx.orgId)
           .where('provider', '=', subjectRow.provider)
-          .where('tombstone_key', '=', tombstoneKey)
           .where('id', '<>', subjectRow.id)
           .where(sql<boolean>`external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}`)
+          .where(sql<boolean>`('erased:' || ludy_kernel.conversation_identity_hash(provider, external_user_id)) = ${tombstoneKey}`)
           .executeTakeFirst();
         if (prePlain) lockKeys.push(prePlain.external_user_id);
       } else {
@@ -3408,8 +3418,8 @@ export const conversationEraseContact = defineCommand({
     if (subject !== initialSubject) {
       throw new DomainError('CONVERSATION_ERASE_CONFLICT', 409, 'Cuộc hội thoại vừa thay đổi, vui lòng thử lại');
     }
-    // Re-read and lock both the k1 tombstone row and any plain-key identity row with FOR UPDATE using the indexed tombstone_key column
-    // so concurrent purge jobs cannot drop the prior tombstone mid-erasure and starting from either row cleans up both symmetrically.
+    // Re-read and lock both the k1 tombstone row and any plain-key identity row with FOR UPDATE so concurrent purge jobs cannot drop the
+    // prior tombstone mid-erasure and starting from either row cleans up both sides symmetrically without self-aliasing.
     const k1Row =
       subjectRow && tombstoneKey
         ? await ctx.trx
@@ -3424,16 +3434,25 @@ export const conversationEraseContact = defineCommand({
     const plainRow =
       subjectRow && tombstoneKey
         ? TOMBSTONE_KEY_RE.test(subjectRow.external_user_id)
-          ? await ctx.trx
-              .selectFrom('ludy_kernel.conversation_identity')
-              .select(['id'])
-              .where('org_id', '=', ctx.orgId)
-              .where('provider', '=', subjectRow.provider)
-              .where('tombstone_key', '=', tombstoneKey)
-              .where('id', '<>', subjectRow.id)
-              .where(sql<boolean>`external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}`)
-              .forUpdate()
-              .executeTakeFirst()
+          ? prePlain
+            ? await ctx.trx
+                .selectFrom('ludy_kernel.conversation_identity')
+                .select(['id'])
+                .where('org_id', '=', ctx.orgId)
+                .where('id', '=', prePlain.id)
+                .where(sql<boolean>`external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}`)
+                .forUpdate()
+                .executeTakeFirst()
+            : await ctx.trx
+                .selectFrom('ludy_kernel.conversation_identity')
+                .select(['id'])
+                .where('org_id', '=', ctx.orgId)
+                .where('provider', '=', subjectRow.provider)
+                .where('id', '<>', subjectRow.id)
+                .where(sql<boolean>`external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}`)
+                .where(sql<boolean>`('erased:' || ludy_kernel.conversation_identity_hash(provider, external_user_id)) = ${tombstoneKey}`)
+                .forUpdate()
+                .executeTakeFirst()
           : await ctx.trx
               .selectFrom('ludy_kernel.conversation_identity')
               .select(['id'])

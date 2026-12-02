@@ -3308,7 +3308,6 @@ export interface KernelConversationIdentityTable {
   erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   profile_checked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   profile_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  tombstone_key: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_kernel.conversation_message */
