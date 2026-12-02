@@ -179,9 +179,11 @@ export function mappedRows(rows: readonly string[][], mapping: readonly (ImportF
 }
 
 // A cell that a spreadsheet would run as a formula is written as text.
-// A phone number such as +84 912 345 678 and a plain number are written as they are: they are no formula, and the file is
-// meant to be imported again.
-const safe = (cell: string): string => (/^[=+\-@\t\r]/.test(cell) && !/^[+-]?\d[\d ().,-]*$/.test(cell) ? `'${cell}` : cell);
+// A plain signed number (such as -5 or -12.34) or a space-separated international phone number (such as +84 912 345 678)
+// is left as it was so the rejected-rows file can be fixed and imported again; signed arithmetic expressions such as +1-2,
+// -1+2, -1-2 or +84-912-345-678 (which spreadsheets compute as formulas) are escaped (#2256).
+const PLAIN_SIGNED_VALUE = /^(?:[+-]\d+(?:\.\d+)?|\+\d+(?: \d+)+)$/;
+const safe = (cell: string): string => (/^[=+\-@\t\r]/.test(cell) && !PLAIN_SIGNED_VALUE.test(cell) ? `'${cell}` : cell);
 const quote = (cell: string): string => `"${safe(cell).replace(/"/g, '""')}"`;
 
 // The rows that were not imported, as a CSV with the file's own columns and a last column saying why.
