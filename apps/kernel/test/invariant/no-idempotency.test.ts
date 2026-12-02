@@ -87,6 +87,10 @@ interface PendingNoIdempotency {
   expires: string;
 }
 const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {
+  'hr.recruiting.interview_booking.create': {
+    reason: 'Two-step pre-registration for #6012 (Stage 9D S9-4 returns one-time plaintext capability token/URL)',
+    expires: '2026-12-31',
+  },
 };
 
 // What is wrong between the commands that declare noIdempotency and the two lists, one line each.

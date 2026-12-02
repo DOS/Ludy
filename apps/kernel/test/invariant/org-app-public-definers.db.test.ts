@@ -102,6 +102,39 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: 'Two-step pre-registration for #6022 (Slice 7c-2 OTP-gated public clause question definer)',
     expires: '2026-12-31',
   },
+  {
+    fn: 'ludy_hr.public_interview_booking_resolve(text)',
+    app: 'hr',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'hr-interview-booking-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #6012 (Stage 9D S9-4 1-time candidate interview booking org lookup definer gated via isHrAllowedForOrg in hr-interview-booking-http.ts)',
+    expires: '2026-12-31',
+  },
+  {
+    fn: 'ludy_hr.public_interview_booking_view(text)',
+    app: 'hr',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'hr-interview-booking-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #6012 (Stage 9D S9-4 1-time candidate interview booking view definer gated via resolveBookingOrg in hr-interview-booking-http.ts)',
+    expires: '2026-12-31',
+  },
+  {
+    fn: 'ludy_hr.public_interview_booking_consume(text,timestamp with time zone,timestamp with time zone)',
+    app: 'hr',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'hr-interview-booking-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #6012 (Stage 9D S9-4 1-time candidate interview booking consume definer gated via resolveBookingOrg in hr-interview-booking-http.ts)',
+    expires: '2026-12-31',
+  },
 ];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   [
@@ -1317,6 +1350,9 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
         } else if (entry.callerFile === 'hr-careers-http.ts') {
           expect(src).toMatch(appOnRe);
           blockGateRe = /\bisHrAllowedForOrg\s*\(/;
+        } else if (entry.callerFile === 'hr-interview-booking-http.ts') {
+          expect(src).toMatch(appOnRe);
+          blockGateRe = bareName === 'public_interview_booking_resolve' ? /\bisHrAllowedForOrg\s*\(/ : /\bresolveBookingOrg\s*\(/;
         } else if (entry.callerFile === 'projects-github-webhook.ts') {
           expect(src).toMatch(appOnRe);
           blockGateRe = appOnRe;
