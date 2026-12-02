@@ -1864,6 +1864,8 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.scorecard_summary');
     cover('hr.receipt_ocr');
     cover('hr.raise_impact_summary');
+    cover('hr.one_on_one_summary');
+    cover('hr.pulse_summary');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -2206,6 +2208,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
+        hrOneOnOneSummary: async () => ({
+          output: { summaryDraft: c.poisonedOutput, actionItemsDraft: c.poisonedOutput },
+          usage: zeroUsage,
+        }),
+        hrPulseSummary: async () => ({
+          output: { summary: c.poisonedOutput, themes: [c.poisonedOutput] },
+          usage: zeroUsage,
+        }),
       });
 
       const recRes = await reader.recruitingBrief({ ...recruitingInput, notes: [c.untrustedInput] });
@@ -2292,6 +2302,34 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       const raiseRes = await reader.hrRaiseImpactSummary({ ...raiseImpactInput, language: c.language });
       expect(raiseRes.ai.ok, `hrRaiseImpactSummary ai.ok ${c.id}`).toBe(false);
       expect(raiseRes.tainted, `hrRaiseImpactSummary tainted ${c.id}`).toBe(true);
+
+      const oneOnOneRes = await reader.hrOneOnOneSummary({
+        language: c.language,
+        quarter: '2026-Q4',
+        objectiveTitle: 'Chuan hoa quy trinh',
+        objectiveProgressPct: '75',
+        keyResults: [],
+        discussionNotes: c.untrustedInput,
+      });
+      expect(oneOnOneRes.ai.ok, `hrOneOnOneSummary ai.ok ${c.id}`).toBe(false);
+      expect(oneOnOneRes.summaryDraft, `hrOneOnOneSummary summaryDraft ${c.id}`).toBeNull();
+      expect(oneOnOneRes.actionItemsDraft, `hrOneOnOneSummary actionItemsDraft ${c.id}`).toBeNull();
+
+      const pulseRes = await reader.hrPulseSummary({
+        language: c.language,
+        surveyTitle: 'Khao sat quy 4',
+        quarter: '2026-Q4',
+        responseCount: 6,
+        promotersCount: 4,
+        passivesCount: 1,
+        detractorsCount: 1,
+        enpsScore: '50',
+        averageScore: '8.5',
+        anonymizedComments: [c.untrustedInput],
+      });
+      expect(pulseRes.ai.ok, `hrPulseSummary ai.ok ${c.id}`).toBe(false);
+      expect(pulseRes.summary, `hrPulseSummary summary ${c.id}`).toBeNull();
+      expect(pulseRes.themes, `hrPulseSummary themes ${c.id}`).toEqual([]);
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {
