@@ -11,7 +11,7 @@ import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog, translatorFor } from '../src/i18n/runtime.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
-const modules = vi.hoisted(() => ({ current: ['kernel', 'crm', 'social', 'meetings'] as string[] }));
+const modules = vi.hoisted(() => ({ current: ['kernel', 'crm', 'social', 'meetings'] as string[], fail: false }));
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
@@ -26,7 +26,12 @@ vi.mock('../src/lib/api.ts', async () => {
     });
   return { orpc: node([]), queryClient: client.current, errorMessage: String };
 });
-vi.mock('../src/lib/auth.ts', () => ({ getConfig: () => ({ modules: modules.current }) }));
+vi.mock('../src/lib/auth.ts', () => ({
+  getConfig: () => {
+    if (modules.fail) throw new Error('config not loaded');
+    return { modules: modules.current };
+  },
+}));
 vi.mock('@tanstack/react-router', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useParams: () => ({ slug: 'acme' }),
@@ -83,6 +88,15 @@ describe('MeetingReminder', () => {
     client.current.clear();
     // The read was refused or has not answered: no data, no panel.
     expect(render(undefined, [thread('t1')])).toBe('');
+  });
+
+  it('draws nothing, and does not throw, when the apps of the org are not known (a results screen rendered without the config)', () => {
+    modules.fail = true;
+    try {
+      expect(render(OVERDUE, [thread('t1')])).toBe('');
+    } finally {
+      modules.fail = false;
+    }
   });
 
   it('is written in Vietnamese and English with the same keys', () => {

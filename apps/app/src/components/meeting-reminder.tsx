@@ -24,9 +24,15 @@ const WINDOW_POLL_MS = 60_000;
 // The list of overdue items is a sensitive read that records an audit row: no refetch on window focus, and none on a remount within two minutes (an item finished since is still offered at most that long).
 const READ_ONCE = { staleTime: 2 * 60_000, refetchOnWindowFocus: false } as const;
 
+// This panel is mounted for every reader of published results, so it must never be the reason a results screen fails: when the org's apps are not known (the config is not loaded yet, or a screen is
+// rendered without it) there is simply nothing to offer.
 const installed = (): boolean => {
-  const modules = installedModules();
-  return modules.includes('meetings') && modules.includes('crm') && modules.includes('social');
+  try {
+    const modules = installedModules();
+    return modules.includes('meetings') && modules.includes('crm') && modules.includes('social');
+  } catch {
+    return false;
+  }
 };
 
 const dayText = (day: string): string => day.split('-').reverse().join('/');
