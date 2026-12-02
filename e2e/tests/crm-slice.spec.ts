@@ -4,6 +4,7 @@
 // reads the contact's timeline. It runs the flow the owner asked for in one go, with no external account.
 import { expect, test } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { openCompanies, openContacts } from '../lib/engage-nav.ts';
 
 test.use({ timezoneId: 'Asia/Ho_Chi_Minh' });
 
@@ -18,7 +19,7 @@ test('import contacts, find and save a view, add a deal, move it to Won, read th
 
   await test.step('imports three contacts from a CSV', async () => {
     await nav.getByRole('link', { name: 'Engage', exact: true }).click();
-    await nav.getByRole('link', { name: 'Người liên hệ' }).click();
+    await openContacts(page);
     await page.getByRole('link', { name: 'Nhập từ tệp' }).click();
     await page.getByLabel('Tệp Excel hoặc CSV').setInputFiles({ name: 'khach-hang.csv', mimeType: 'text/csv', buffer: Buffer.from(CSV, 'utf-8') });
     await page.getByRole('button', { name: 'Xem trước' }).click();
@@ -80,7 +81,7 @@ test('import contacts, find and save a view, add a deal, move it to Won, read th
 
   await test.step("the contact's panel shows the deal and a timeline of what happened", async () => {
     // Công ty ABC has a tax code, so the import made it a company: it is on the Companies screen (#2438).
-    await nav.getByRole('link', { name: 'Công ty', exact: true }).click();
+    await openCompanies(page);
     await page.getByRole('button', { name: 'Mở Công ty ABC' }).click();
     await expect(page.getByTestId('contact-deals')).toContainText('Gói kế toán năm');
     const timeline = page.getByTestId('contact-timeline');
