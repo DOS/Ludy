@@ -39,6 +39,7 @@ import {
 import type { MeetingVisibility } from './model.ts';
 import {
   MAX_RECORDING_QUEUE_ITEMS,
+  queueHasRoomForRecording,
   MAX_RECORDING_RETRY_ATTEMPTS,
   type MeetingRecordingQueueStore,
   type MeetingRecordingScope,
@@ -1015,13 +1016,23 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
         deps.store.putMemoryBytes(scope, itemId, validatedAudio.value.bytes);
       }
 
+      // Only the entries still waiting for their upload fill the queue; an uploaded entry (its audio file is already gone) is dropped, oldest first, to make room.
+      let pruned: QueuedMeetingRecording[] = [];
       const updateRes = await deps.store.update<'added' | 'queue_full'>(
         scope,
         (current) => {
-          if (current.length >= MAX_RECORDING_QUEUE_ITEMS) {
+          pruned = [];
+          if (!queueHasRoomForRecording(current)) {
             return { items: current, write: false, result: 'queue_full' };
           }
-          return { items: [...current, newItem], write: true, result: 'added' };
+          const kept = [...current];
+          while (kept.length >= MAX_RECORDING_QUEUE_ITEMS) {
+            const uploaded = kept.findIndex((item) => item.status === 'uploaded');
+            if (uploaded < 0) break;
+            const [dropped] = kept.splice(uploaded, 1);
+            if (dropped) pruned.push(dropped);
+          }
+          return { items: [...kept, newItem], write: true, result: 'added' };
         },
         writeOpts(scope, startEpoch),
       );
@@ -1033,6 +1044,12 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
       if (!updateRes.saved) {
         deps.store.deleteMemoryBytes(scope, itemId);
         return { ok: false, reason: 'invalid_scope' };
+      }
+
+      for (const dropped of pruned) {
+        deps.store.deleteMemoryBytes(scope, dropped.id);
+        // The file went with the upload; this only covers a delete that failed then.
+        if (dropped.uri && deps.deleteLocalFile) await deps.deleteLocalFile(dropped.uri).catch(() => undefined);
       }
 
       emit();

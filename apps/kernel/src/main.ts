@@ -32,6 +32,7 @@
 import { randomBytes } from 'node:crypto';
 import { applyAuthGrants, installDdlWatch, migrate, setRolePasswords } from '@ludy/db/migrate';
 import { assertNoRetiredMigrateCredentials, liveAuthUrl, loadConfig, type Config } from './config.ts';
+import { resolveContextTokenKey } from './context-token-key.ts';
 import { installJsonLogs, parseLogFormat } from './log.ts';
 import { createKernel, defaultAdapters, singleShutdown, type ServerRole } from './kernel.ts';
 import { describeMailer } from './mail.ts';
@@ -53,8 +54,9 @@ async function runMigrate(config: Config) {
     dir: config.MIGRATIONS_DIR,
     log: (m) => console.log(`[migrate] ${m}`),
     ...(config.MIGRATE_LOCK_WAIT_SECONDS === undefined ? {} : { lockWaitMs: config.MIGRATE_LOCK_WAIT_SECONDS * 1000 }),
-    // Installed after the migrations, as a bind parameter (#1822); unset installs none.
-    contextTokenKey: config.LUDY_CONTEXT_TOKEN_KEY ?? null,
+    // Installed after the migrations, as a bind parameter (#1822): the setting, else its file, created with a fresh
+    // key when missing. Neither installs none, and the API then refuses to start.
+    contextTokenKey: resolveContextTokenKey(config, { create: true }) ?? null,
     sharedDatabase: config.LUDY_SHARED_DATABASE === 'true',
     allowModeSwitch: config.LUDY_SHARED_DATABASE_SWITCH === 'true',
   });

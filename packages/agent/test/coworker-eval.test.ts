@@ -565,6 +565,20 @@ function createStubRuntime() {
         usage: zeroUsage,
       };
     },
+    hrOneOnOneSummary: async () => ({
+      output: {
+        summaryDraft: 'Buổi 1:1 quý 2026-Q4 ghi nhận P1 đạt tiến độ 75% trên 1 kết quả then chốt.',
+        actionItemsDraft: 'P1 hoàn tất hạng mục còn lại trước kỳ kiểm tra tiếp theo.',
+      },
+      usage: zeroUsage,
+    }),
+    hrPulseSummary: async () => ({
+      output: {
+        summary: 'Khảo sát quý 2026-Q4 ghi nhận 6 phản hồi ẩn danh với chỉ số eNPS đạt 50 và điểm trung bình 8.5/10.',
+        themes: ['Phối hợp nội bộ giữa các bộ phận thuận lợi và rõ ràng.'],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {

@@ -53,8 +53,8 @@ const MACHINERY = new Set([
   'ludy_ads.ad_token_seal',
   // #540 (Email E3, step 0): the sealed DKIM private key of a sender domain, one per domain: reached only by the dkim_key_put definer, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
   'ludy_email.dkim_key',
-  // #5425 (Stage 8D, step 0b): per-survey HMAC participation marks, anonymous pulse eNPS responses, and per-survey HMAC secrets:
-  // reached only by definers with RLS enabled and zero login role grants. Land before their tables (PENDING_TABLES).
+  // #5425 (Stage 8D): per-survey HMAC participation marks, anonymous pulse eNPS responses, and per-survey HMAC secrets:
+  // reached only by definers with RLS enabled and zero login role grants. Their tables landed in #5425, which removed them from PENDING_TABLES.
   'ludy_hr.pulse_participation',
   'ludy_hr.pulse_response',
   'ludy_hr.pulse_survey_secret',
@@ -134,13 +134,6 @@ const PENDING_TABLES = new Set<string>([
   // #540 (Email E3, step 0): the sender domains of the Email module and their sealed DKIM keys (org_id, apply_tenant_rls; the key table is definer-only machinery).
   'ludy_email.dkim_key',
   'ludy_email.sender_domain',
-  // Stage 8D (#5425): offboarding tasks, 1:1 notes, pulse surveys, and definer-only pulse participation, response, and secret machinery.
-  'ludy_hr.offboarding_task',
-  'ludy_hr.one_on_one_note',
-  'ludy_hr.pulse_participation',
-  'ludy_hr.pulse_response',
-  'ludy_hr.pulse_survey',
-  'ludy_hr.pulse_survey_secret',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
 ]);

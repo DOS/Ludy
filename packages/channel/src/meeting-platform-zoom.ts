@@ -12,7 +12,7 @@
 //   the token cannot go to another host on the first request, and the job's per-hop allowlist (zoom.us and its subdomains) refuses a redirect anywhere else. A webhook's own `download_url` and
 //   `download_token` are never used (the webhook is only a doorbell, see the plan).
 // - Tokens live only in the credential the job opens (ADR-0025); an error carries a short code, never a token, the platform's response body or its words.
-import { MeetingPlatformError, MEETING_PLATFORM_LIST_MAX, normalizeMeetingPlatformCall } from './meeting-platform.ts';
+import { MeetingPlatformError, MEETING_PLATFORM_LIST_MAX, cutAtUnits, normalizeMeetingPlatformCall } from './meeting-platform.ts';
 import type {
   MeetingPlatformAccount,
   MeetingPlatformAdapter,
@@ -144,8 +144,8 @@ export function parseZoomVtt(vtt: string): { entries: MeetingPlatformTranscriptE
   };
 }
 
-// A title the database can hold: no NUL, cut at TITLE_MAX UTF-16 units.
-const titleOf = (topic: unknown): string => text(topic).replaceAll('\u0000', '').slice(0, TITLE_MAX);
+// A title the database can hold: no NUL, no lone surrogate (each becomes U+FFFD), cut at TITLE_MAX UTF-16 units without splitting a surrogate pair (#5877).
+const titleOf = (topic: unknown): string => cutAtUnits(text(topic).replaceAll('\u0000', '').toWellFormed(), TITLE_MAX);
 
 const zoomCallOf = (value: unknown): MeetingPlatformCall | null => {
   const raw = typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : typeof value === 'string' ? value : '';

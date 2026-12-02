@@ -209,6 +209,13 @@ describe('shell token check', () => {
     expect(t.shell.model()).toMatchObject({ auth: { kind: 'signed-out' }, notice: null });
   });
 
+  it('keeps the count of recordings kept on this computer when the member signs out (#5860)', async () => {
+    const t = await signedIn();
+    t.shell.setCaptureState({ pendingRecordings: 2 });
+    await t.shell.signOut();
+    expect(t.shell.model()).toMatchObject({ auth: { kind: 'signed-out' }, capture: { pendingRecordings: 2, phase: 'idle', enabled: false } });
+  });
+
   it('a server error does not sign out, it only marks the server unreachable', async () => {
     const t = await signedIn();
     t.setMe(503);

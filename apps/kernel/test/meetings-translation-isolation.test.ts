@@ -184,6 +184,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_stage8c_allowances_commissions.sql',
       // #5383 (HR Stage 7F): org_purge restates the full table list with ludy_hr.interview_scorecard and ludy_hr.job_offer added.
       'ludy_kernel_org_purge_stage7f_careers_offers.sql',
+      // #5425 (HR Stage 8D): org_purge restates the full table list with ludy_hr.offboarding_task, ludy_hr.one_on_one_note, ludy_hr.pulse_participation, ludy_hr.pulse_response, ludy_hr.pulse_survey_secret, and ludy_hr.pulse_survey added.
+      'ludy_kernel_org_purge_stage8d_offboarding_pulse.sql',
     ]);
   });
 });
