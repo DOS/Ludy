@@ -46,30 +46,7 @@ interface PendingEntry {
 // Two-step escape hatches (docs/security/invariant-suite.md): pre-register an upcoming definer here in step 1
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
-  {
-    fn: 'ludy_projects.public_page_org(text,text)',
-    app: 'projects',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'public-page-gate.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: 'Two-step pre-registration for #5893 (Slice 1 client portal link org/entitlement resolver via public-page-gate.ts)',
-    expires: '2026-12-16',
-  },
-  {
-    fn: 'ludy_projects.portal_link_view(text)',
-    app: 'projects',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'projects-portal.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: 'Two-step pre-registration for #5893 (Slice 1 client portal read view definer gated via publicPageAllowed in projects-portal.ts)',
-    expires: '2026-12-16',
-  },
-];
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   [
     'ludy_meetings.procedure_notes_erase(uuid)',
