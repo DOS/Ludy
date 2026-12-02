@@ -146,6 +146,7 @@ export const en = {
     bank: 'Bank',
     sellMenu: 'Sales',
     buyMenu: 'Purchases',
+    contactsMenu: 'Contacts',
     tasksMenu: 'Tasks',
     myWorkTab: 'Mine',
     tasksTab: 'Team',
