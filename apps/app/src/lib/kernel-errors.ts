@@ -700,6 +700,8 @@ export const KERNEL_ERROR_CODES = [
   'NOTES_EMPTY',
   'NOTES_TOO_LONG',
   'NOTES_STALE',
+  // A draft of the meeting changed since the form opened it (#5926): a redaction, an erase, a new draft or another tab.
+  'DRAFT_STALE',
   // The member's Vy translating the summary they read (meetings integrations E1, #3184).
   'TRANSLATE_OFF',
   // The same for the transcript (E2, #3185).

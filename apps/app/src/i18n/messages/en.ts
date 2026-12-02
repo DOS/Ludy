@@ -19763,6 +19763,7 @@ export const en = {
       NOTES_EMPTY: 'Type and save a few notes before asking Vy to write them out.',
       NOTES_TOO_LONG: 'The notes are too long. Shorten them.',
       NOTES_STALE: 'Your notes changed since you opened them (for example, a brief was added to them). Load the latest notes, then make your edit again.',
+      DRAFT_STALE: 'This draft changed since you opened it (for example, a redaction or another tab). Reload the page, then make your edit again.',
       TRANSLATE_OFF: 'Translation by Vy is not turned on on this system.',
       ASK_OFF: 'Asking Vy about meetings is not turned on on this system.',
       ASK_BUSY: 'Vy is busy answering questions. Try again in a few minutes.',

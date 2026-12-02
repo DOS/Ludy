@@ -204,6 +204,8 @@ function ContactFactItem({
         targetId: draft?.targetId ?? targetId,
         partyId: contact.partyId,
         body,
+        // The draft this form was given (null when there was none): a draft changed or removed since is refused, DRAFT_STALE (#5926).
+        basedOn: draft?.updatedAt ?? null,
       }),
     onMutate: () => clearFeedback('save'),
     onSuccess: (res) => {
@@ -242,6 +244,7 @@ function ContactFactItem({
           targetId: sourceId,
           partyId: contact.partyId,
           body: trimmedEdit,
+          basedOn: draft.updatedAt,
         });
       }
       return orpc.meetings.briefDraft.putToNotes.call({

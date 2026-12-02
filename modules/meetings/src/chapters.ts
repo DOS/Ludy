@@ -5,7 +5,8 @@
 // with the meeting, and expire as a draft after 30 days. A start second must be the start of a real line of the transcript (the recorder reads every line of their meeting), each second once; a
 // title holds no email address and no run of eight or more digits (the personal-data finder and erasure reach a title anyway, so nothing rests on that rule). Audit rows carry the meeting id and counts, never a title.
 import { CHAPTERS_MAX, chapterTitleProblem, zChapters, zChaptersSave, zChaptersSaved, zMeetingRef, type Chapter, type Chapters } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { sql } from 'kysely';
 import { recorderMeeting } from './results.ts';
 import { ROLES, missingAnchors, openMeeting, userOf } from './transcript.ts';
 
@@ -16,6 +17,19 @@ const TITLE_MESSAGES = {
   control: 'A chapter title holds a character that cannot be shown',
   contact: 'A chapter title holds no email address or phone number',
 } as const;
+
+// Names the draft set as it is now: how many chapters it has and when the last of them changed (empty when there is no draft). A form sends it back as `basedOn` (#5926); a redaction, an erase, a new draft or another
+// save changes it. The stamp is read the way notes.get reads its own, to the millisecond (#5786).
+async function draftVersion(trx: QueryContext['trx'], orgId: string, meetingId: string): Promise<string> {
+  const row = await trx
+    .selectFrom('ludy_meetings.meeting_chapter')
+    .select([sql<string>`count(*)::text`.as('n'), sql<string | null>`max(updated_at)::text`.as('last')])
+    .where('org_id', '=', orgId)
+    .where('meeting_id', '=', meetingId)
+    .where('stage', '=', 'draft')
+    .executeTakeFirstOrThrow();
+  return row.last === null ? '' : `${row.n}:${new Date(row.last).toISOString()}`;
+}
 
 export const chaptersSave = defineCommand({
   name: 'meetings.chapters.save',
@@ -36,6 +50,10 @@ export const chaptersSave = defineCommand({
     if (new Set(chapters.map((c) => c.startSeconds)).size !== chapters.length) throw new DomainError('CHAPTER_DUPLICATE_SECOND', 422, 'Two chapters start at the same second');
     // The meeting row is held, so a save and a publish of the same meeting are one after the other, and a delete or an erase waits for this save.
     await ctx.trx.selectFrom('ludy_meetings.meeting').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.meetingId).forNoKeyUpdate().execute();
+    // Checked under that lock: an erase or a redaction of the draft is before this save or after it (#5926).
+    if (input.basedOn !== undefined && (await draftVersion(ctx.trx, ctx.orgId, input.meetingId)) !== input.basedOn) {
+      throw new DomainError('DRAFT_STALE', 409, 'This draft changed since you opened it; read it again before saving');
+    }
     if (chapters.length > 0) {
       // Each second must be the start (to the whole second) of a line of this meeting's transcript, which the recorder reads in full.
       const missing = await missingAnchors(ctx, input.meetingId, chapters.map((c) => c.startSeconds));
@@ -102,7 +120,7 @@ export const chaptersGet = defineQuery({
       .execute();
     const view = (stage: 'draft' | 'published'): Chapter[] =>
       rows.filter((r) => r.stage === stage).slice(0, CHAPTERS_MAX).map((r) => ({ id: r.id, position: r.position, title: r.title, startSeconds: r.start_seconds, tainted: r.tainted }));
-    return zChapters.parse({ meetingId: input.meetingId, draft: view('draft'), published: view('published') });
+    return zChapters.parse({ meetingId: input.meetingId, draft: view('draft'), published: view('published'), draftVersion: await draftVersion(ctx.trx, ctx.orgId, input.meetingId) });
   },
 });
 
