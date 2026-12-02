@@ -440,6 +440,7 @@ export function createMeetingRecordingQueueStore(store: KeyValue): MeetingRecord
     await store.set(MANIFEST_KEY, JSON.stringify(bounded));
     for (const s of dropped) {
       deleteScopeMemory(s.serverUrl, s.orgId, s.userId);
+      recoveredScopesOnStart.delete(scopeTupleKey(s.serverUrl, s.orgId, s.userId));
       await deleteSlotStorage(s.slotId);
     }
   }
@@ -577,6 +578,7 @@ export function createMeetingRecordingQueueStore(store: KeyValue): MeetingRecord
         manifest.slots = manifest.slots.filter((s) => s.slotId !== oldest.slotId);
         evictedSlots.push(oldest.slotId);
         deleteScopeMemory(oldest.serverUrl, oldest.orgId, oldest.userId);
+        recoveredScopesOnStart.delete(scopeTupleKey(oldest.serverUrl, oldest.orgId, oldest.userId));
       }
     } else {
       entry.orgSlug = scope.orgSlug;
@@ -644,26 +646,35 @@ export function createMeetingRecordingQueueStore(store: KeyValue): MeetingRecord
       await deleteSlotStorage(oldSlotId);
     }
 
+    recoveredScopesOnStart.add(scopeTupleKey(scope.serverUrl, scope.orgId, scope.userId));
     return { saved: true, fitted };
   }
 
   async function loadSlotUnlocked(scope: MeetingRecordingScope): Promise<QueuedMeetingRecording[]> {
     if (!isValidScope(scope)) return [];
+    const tuple = scopeTupleKey(scope.serverUrl, scope.orgId, scope.userId);
     const manifest = await readManifest();
     const entry = manifest.slots.find(
       (s) => s.serverUrl === scope.serverUrl && s.orgId === scope.orgId && s.userId === scope.userId,
     );
-    if (!entry) return [];
+    if (!entry) {
+      recoveredScopesOnStart.add(tuple);
+      return [];
+    }
 
     const meta = await readSlotMeta(entry.slotId);
     if (!meta || meta.serverUrl !== scope.serverUrl || meta.orgId !== scope.orgId || meta.userId !== scope.userId) {
+      recoveredScopesOnStart.add(tuple);
       return [];
     }
 
     const parts: string[] = [];
     for (let i = 0; i < meta.chunks; i += 1) {
       const part = await store.get(slotChunkKey(meta.slotId, meta.gen, i));
-      if (part === null) return [];
+      if (part === null) {
+        recoveredScopesOnStart.add(tuple);
+        return [];
+      }
       parts.push(part);
     }
 
@@ -671,14 +682,20 @@ export function createMeetingRecordingQueueStore(store: KeyValue): MeetingRecord
     try {
       parsed = JSON.parse(parts.join(''));
     } catch {
+      recoveredScopesOnStart.add(tuple);
       return [];
     }
-    if (!parsed || typeof parsed !== 'object') return [];
+    if (!parsed || typeof parsed !== 'object') {
+      recoveredScopesOnStart.add(tuple);
+      return [];
+    }
     const rawItems = (parsed as Record<string, unknown>).items;
-    if (!Array.isArray(rawItems)) return [];
+    if (!Array.isArray(rawItems)) {
+      recoveredScopesOnStart.add(tuple);
+      return [];
+    }
 
     const clean = sanitizeItems(rawItems as QueuedMeetingRecording[]);
-    const tuple = scopeTupleKey(scope.serverUrl, scope.orgId, scope.userId);
     const shouldRecover = !recoveredScopesOnStart.has(tuple);
     recoveredScopesOnStart.add(tuple);
 

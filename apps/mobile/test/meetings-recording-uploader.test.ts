@@ -302,7 +302,7 @@ describe('meeting recording uploader & offline drain controller', () => {
           fields: { key: 'staging/audio-1' },
         }),
       ],
-      'https://s3.example.test/bucket': [new Response('', { status: 204 })],
+      'https://s3.example.test/bucket': [new Response(null, { status: 204 })],
       [`${SERVER}/api/meetings/${MEETING_ID}/media`]: [jsonResponse(200, { fileId: FILE_ID })],
     });
 
