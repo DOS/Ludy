@@ -32,6 +32,7 @@ import { HrSelfAdvanceTripCards } from '../components/hr-stage6b-cards.tsx';
 import { HrSelfCoworkerCard, type HrSelfLeavePrefill, type HrSelfOvertimePrefill } from '../components/hr-self-coworker-card.tsx';
 import { HrSelfAssetsCard } from '../components/hr-stage6c-panels.tsx';
 import { HrSelfPayslipReceiptBar, HrSelfPoliciesCard, receiptStatusVariant } from '../components/hr-stage7e-self-cards.tsx';
+import { HrSelfCompensationCard } from '../components/hr-stage8c-panels.tsx';
 import { HrOkrPanel } from '../components/hr-okr-panel.tsx';
 import { HrOneOnOnePanel, HrSelfPulseCard } from '../components/hr-stage8d-panels.tsx';
 import { DataTable, Empty, ErrorText, PageHeader, TableSkeleton } from '../components/ui.tsx';
@@ -63,10 +64,11 @@ export function buildDeterministicPayslipExplanation(
   t: ReturnType<typeof useTranslations<'hrMy'>>,
 ): string {
   const b = p.breakdown as unknown as PayrollBreakdown;
-  const { bonus: bonusAmount, retroPay: retroPayAmount } = splitBonusAndRetroPay(b, p.inputs);
+  const { bonus: bonusAmount, retroPay: retroPayAmount, kpiCommission: kpiCommissionAmount = '0' } = splitBonusAndRetroPay(b, p.inputs);
   const extrasTotal = toMoney(
     money(bonusAmount)
       .plus(money(retroPayAmount))
+      .plus(money(kpiCommissionAmount))
       .plus(b.pay.allowances.reduce((acc, a) => acc.plus(money(a.paid)), money(0)))
       .plus(b.pay.overtime.reduce((acc, o) => acc.plus(money(o.pay)), money(0)))
       .plus(b.pay.nightWork ? money(b.pay.nightWork.pay) : money(0)),
@@ -133,7 +135,7 @@ export function SelfPayslipDetail({
 
   const p = q.data;
   const b = p.breakdown as unknown as PayrollBreakdown;
-  const { bonus: bonusAmount, retroPay: retroPayAmount } = splitBonusAndRetroPay(b, p.inputs);
+  const { bonus: bonusAmount, retroPay: retroPayAmount, kpiCommission: kpiCommissionAmount = '0' } = splitBonusAndRetroPay(b, p.inputs);
   const reimbursementAmount = expenseReimbursementOf(b, p.inputs);
   const line = (label: string, value: string, key: string, testId?: string) => (
     <tr key={key} data-testid={testId}>
@@ -199,6 +201,7 @@ export function SelfPayslipDetail({
           {b.pay.nightWork && line(tp('bd.night', { hours: b.pay.nightWork.hours }), b.pay.nightWork.pay, 'night')}
           {line(tp('bd.bonus'), bonusAmount, 'bonus')}
           {money(retroPayAmount).greaterThan(0) && line(tp('bd.retroPay'), retroPayAmount, 'retroPay', 'hr-my-payslip-retro-pay')}
+          {money(kpiCommissionAmount).greaterThan(0) && line(tp('bd.kpiCommission'), kpiCommissionAmount, 'kpiCommission', 'hr-my-payslip-kpi-commission')}
           {line(tp('gross'), p.figures.gross, 'gross')}
           {b.insurance.funds.map((fund) => line(tp(`fund.${fund.fund}`), fund.employee, fund.fund))}
           {line(tp('bd.pit'), p.figures.pit, 'pit')}
@@ -869,6 +872,7 @@ export function HrSelfServicePage() {
         </Card>
       )}
 
+      {profile && linked && <HrSelfCompensationCard />}
       {profile && linked && <HrSelfPoliciesCard />}
 
       {profile && linked && <HrSelfOnboardingCard />}

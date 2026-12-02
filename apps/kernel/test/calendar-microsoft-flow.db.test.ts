@@ -262,7 +262,7 @@ suite('an Outlook calendar from the connect to the disconnect (Meetings B3, #316
   const runOne = () => runCalendarSync({ runtime: worker, broker: vault, adapters: { microsoft_calendar: adapter } }, { orgId: org.orgId, connectionId });
   // A token that runs out within the next minute: the sync renews it before it reads.
   const expireSoon = () => sqlAdmin("UPDATE ludy_kernel.calendar_connection SET expires_at = now() + interval '1 minute' WHERE org_id = $1 AND id = $2", [org.orgId, connectionId]);
-  const quiet = { disconnected: 0, synced: 0, expired: 0, retry: 0, skipped: 0, busy: false };
+  const quiet = { disconnected: 0, orphansDropped: 0, synced: 0, expired: 0, retry: 0, skipped: 0, busy: false };
 
   beforeAll(async () => {
     logs = [vi.spyOn(console, 'warn'), vi.spyOn(console, 'error'), vi.spyOn(console, 'log')];

@@ -126,6 +126,19 @@ export const calendarConnect = defineCommand({
   access: EDITORS,
   handler: async (ctx, input) => {
     const userId = requireUser(ctx);
+    // Lock the membership row FOR KEY SHARE before touching calendar_connection, matching removeMember's lock order
+    // (tenant_member -> calendar_connection), so a concurrent removal either waits for commit and drops the new row
+    // or commits first and causes this connect to fail closed (#2135).
+    const member = await ctx.trx
+      .selectFrom('ludy_kernel.tenant_member')
+      .select('role')
+      .where('org_id', '=', ctx.orgId)
+      .where('user_id', '=', userId)
+      .forKeyShare()
+      .executeTakeFirst();
+    if (!member || !EDITORS.includes(member.role)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên có quyền chỉnh sửa mới kết nối được lịch');
+    }
     // Two connects of one account at once serialize here, so the second finds the first's row and reconnects
     // instead of failing on the unique index.
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crove.calendar:${ctx.orgId}:${userId}:${input.provider}:${input.externalAccount}`}, 0))`.execute(ctx.trx);
@@ -160,6 +173,17 @@ export const calendarConnect = defineCommand({
     return { connectionId: id, reconnected: Boolean(existing) };
   },
 });
+
+// Drops the non-disconnecting calendar connections of a removed or disabled member in the context's org (issue #2135).
+// Called in kernel.member.remove right after deleting the tenant_member row; the definer bypasses own_calendar_connection
+// RLS while refusing calls against still-active enabled members.
+export async function dropMemberCalendarConnections(ctx: Pick<CommandContext, 'trx'>, userId: string): Promise<number> {
+  const { rows } = await sql<{ n: string | number }>`
+    SELECT ludy_kernel.calendar_connections_drop_for_member(${userId}::uuid) AS n`
+    .execute(ctx.trx)
+    .catch(calendarError);
+  return Number(rows[0]?.n ?? 0);
+}
 
 export const calendarDisconnect = defineCommand({
   name: 'kernel.calendar.disconnect',
@@ -325,6 +349,53 @@ export const calendarRefresh = defineCommand({
       .execute();
     ctx.audit({ connection_id: input.connectionId, provider: row.provider });
     return { connectionId: input.connectionId, refreshed: true, updatedAt: ctx.now.toISOString() };
+  },
+});
+
+// Stores a calendar credential sealed again with the current key after a rotation (#2134, #776), for the worker's
+// reseal sweep. The envelope is replaced only while it is still the one the worker read (its key id and the sha256
+// of its bytes): a reconnect, refresh or disconnect finish in between sealed a newer one or removed it, and the
+// answer says nothing was changed. The connection's updated_at is left alone so an in-flight refresh or disconnect
+// version check is not turned away.
+export const calendarReseal = defineCommand({
+  name: 'kernel.calendar.reseal',
+  input: z.strictObject({
+    connectionId: zId,
+    fromKeyId: zKeyId,
+    fromEnvelopeSha256: z.string().regex(/^[0-9a-f]{64}$/),
+    credential: z.strictObject({ keyId: zKeyId, envelope: zEnvelope }),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.calendar_connection', id: input.connectionId }),
+  handler: async (ctx, input) => {
+    if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới thực hiện được việc này');
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.calendar_connection')
+      .select(['status', 'provider'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!row || (row.status !== 'active' && row.status !== 'disconnecting')) {
+      return { connectionId: input.connectionId, resealed: false };
+    }
+    const { rows } = await sql<{ key_id: string; envelope_sha256: string }>`
+      SELECT key_id, pg_catalog.encode(pg_catalog.sha256(envelope), 'hex') AS envelope_sha256
+      FROM ludy_kernel.calendar_credential_get(${input.connectionId}::uuid)`
+      .execute(ctx.trx)
+      .catch(calendarError);
+    const stored = rows[0];
+    if (!stored || stored.key_id !== input.fromKeyId || stored.envelope_sha256 !== input.fromEnvelopeSha256 || input.fromKeyId === input.credential.keyId) {
+      return { connectionId: input.connectionId, resealed: false };
+    }
+    await sql`SELECT ludy_kernel.calendar_credential_put(${input.connectionId}::uuid, ${input.credential.keyId}, pg_catalog.decode(${input.credential.envelope}, 'base64'))`
+      .execute(ctx.trx)
+      .catch(calendarError);
+    // Key ids only: they name a key without revealing it.
+    ctx.audit({ connection_id: input.connectionId, provider: row.provider, from_key_id: input.fromKeyId, key_id: input.credential.keyId });
+    return { connectionId: input.connectionId, resealed: true };
   },
 });
 
@@ -1030,5 +1101,5 @@ export const calendarWriteBackConnections = defineQuery({
     return rows.map((r) => r.id);
   },
 });
-export const calendarConnectionCommands = [calendarOAuthBegin, calendarOAuthConsume, calendarConnect, calendarDisconnect, calendarFinishDisconnect, calendarWriteBackSet, calendarReadEventsSet, calendarLinkRecord, calendarMarkFailed, calendarRefresh, calendarBusyReplace, calendarBusyAdd, calendarLiveTake];
+export const calendarConnectionCommands = [calendarOAuthBegin, calendarOAuthConsume, calendarConnect, calendarDisconnect, calendarFinishDisconnect, calendarWriteBackSet, calendarReadEventsSet, calendarLinkRecord, calendarMarkFailed, calendarRefresh, calendarReseal, calendarBusyReplace, calendarBusyAdd, calendarLiveTake];
 export const calendarConnectionQueries = [calendarCredential, calendarConnectionState, calendarConnections, calendarWriteBackPlan, calendarWriteBackConnections, calendarConnectionsOf];

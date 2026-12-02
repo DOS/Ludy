@@ -28,10 +28,46 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'start_on', 'end_on', 'status', 'l1_approver_user_id', 'l1_acted_at', 'final_acted_by', 'final_acted_at', 'created_by', 'created_at', 'updated_at'],
         { estimated_allowance: 'sensitive', destination: 'pii', purpose: 'pii', decision_note: 'pii' },
       ),
-      // Lightweight recruiting candidates (#3425): readable by owners and admins only, with applicant PII and wage notes classified.
+      // Lightweight recruiting candidates (#3425, #5383): readable by owners and admins only, with applicant PII, CV filename, and wage notes classified.
       candidate: columns(
-        ['org_id', 'id', 'legal_entity_id', 'opening_id', 'stage', 'source', 'years_experience', 'matched_skills', 'planned_start_on', 'interview_event_id', 'interview_starts_at', 'interview_ends_at', 'hired_employee_id', 'hired_at', 'erased_at', 'created_by', 'created_at', 'updated_at'],
-        { display_name: 'pii', email: 'contact', phone: 'contact', notes: 'pii', expected_wage: 'sensitive', agreed_wage: 'sensitive' },
+        [
+          'org_id',
+          'id',
+          'legal_entity_id',
+          'opening_id',
+          'referred_by_employee_id',
+          'applied_via_careers',
+          'pdpl_consented_at',
+          'pdpl_consent_version',
+          'cv_mime_type',
+          'cv_size_bytes',
+          'cv_sha256',
+          'cv_storage_key',
+          'cv_storage_generation',
+          'stage',
+          'source',
+          'years_experience',
+          'matched_skills',
+          'planned_start_on',
+          'interview_event_id',
+          'interview_starts_at',
+          'interview_ends_at',
+          'hired_employee_id',
+          'hired_at',
+          'erased_at',
+          'created_by',
+          'created_at',
+          'updated_at',
+        ],
+        {
+          display_name: 'pii',
+          email: 'contact',
+          phone: 'contact',
+          notes: 'pii',
+          cv_filename: 'pii',
+          expected_wage: 'sensitive',
+          agreed_wage: 'sensitive',
+        },
       ),
       // Append-only stage-entry transition history for recruiting funnel BI (#4487): internal IDs and stage codes only, readable by owners and admins only.
       candidate_stage_transition: columns([
@@ -58,8 +94,72 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'asset_code', 'asset_name', 'handed_over_on', 'returned_on', 'status', 'cleared_by', 'created_by', 'created_at', 'updated_at'],
         { serial_number: 'pii', notes: 'pii' },
       ),
-      // Lightweight recruiting job openings (#3425): role requirements and pay bands per legal entity, readable by owners and admins only.
-      job_opening: columns(['org_id', 'id', 'legal_entity_id', 'department_id', 'title', 'department_name', 'contract_type', 'region', 'pay_function', 'budget_min_wage', 'budget_max_wage', 'required_skills', 'status', 'closed_at', 'created_by', 'created_at', 'updated_at']),
+      // Standardized 3-to-5-criterion interview scorecards (#5383 Stage 7F): owners/admins only; notes cleared on candidate PDPL erase.
+      interview_scorecard: columns(
+        ['org_id', 'id', 'legal_entity_id', 'candidate_id', 'interviewer_user_id', 'criteria', 'recommendation', 'created_by', 'created_at', 'updated_at'],
+        { notes: 'pii' },
+      ),
+      // Offer Letter PDF records (#5383 Stage 7F): owners/admins only; compensation figures are sensitive, notes cleared on candidate PDPL erase.
+      job_offer: columns(
+        [
+          'org_id',
+          'id',
+          'legal_entity_id',
+          'candidate_id',
+          'opening_id',
+          'offer_number',
+          'job_title',
+          'department_name',
+          'contract_type',
+          'probation_months',
+          'start_on',
+          'expires_on',
+          'status',
+          'approved_by',
+          'approved_at',
+          'sent_at',
+          'decided_at',
+          'sign_envelope_id',
+          'created_by',
+          'created_at',
+          'updated_at',
+        ],
+        {
+          offered_base_wage: 'sensitive',
+          probation_wage: 'sensitive',
+          allowances_wage: 'sensitive',
+          notes: 'pii',
+        },
+      ),
+      // Lightweight recruiting job openings (#3425, #5383): role requirements, pay bands, and opt-in public careers metadata per legal entity.
+      job_opening: columns([
+        'org_id',
+        'id',
+        'legal_entity_id',
+        'department_id',
+        'title',
+        'department_name',
+        'contract_type',
+        'region',
+        'pay_function',
+        'budget_min_wage',
+        'budget_max_wage',
+        'required_skills',
+        'public_enabled',
+        'public_description',
+        'work_location',
+        'status',
+        'closed_at',
+        'created_by',
+        'created_at',
+        'updated_at',
+      ]),
+      // KPI bonus and sales commission entries reviewed by owner/admin before rolling into draft payroll (#5424 Stage 8C).
+      // `amount` stays `internal` in the global bare-column map (`audit-facts.test.ts`): Stage 8C commands omit raw `amount` from `ctx.audit` so employee monetary figures never enter WORM `audit_event`, while DB RLS, `sensitive: true` read queries, and `OWNER_RUN_EXPORT_TABLES` restrict access.
+      kpi_commission_entry: columns(
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'period_month', 'kind', 'amount', 'status', 'reviewed_by', 'reviewed_at', 'payroll_run_id', 'created_by', 'created_at', 'updated_at'],
+        { title: 'pii', note: 'pii', decision_note: 'pii' },
+      ),
       // Employee leave requests with L1 -> final approval state machine (#4300): reason and decision_note hold user-written PII/text.
       leave_request: columns(
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'month', 'start_on', 'end_on', 'kind', 'days', 'status', 'l1_approver_user_id', 'l1_acted_at', 'final_acted_by', 'final_acted_at', 'payroll_leave_entry_id', 'created_by', 'created_at', 'updated_at'],
@@ -188,6 +288,12 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'survey_id'],
         { hmac_key: 'sensitive' },
       ),
+      // Recurring monthly contract allowances split between PIT-exempt and taxable parts (#5424 Stage 8C).
+      // `amount` and `tax_exempt_amount` stay out of `ctx.audit` so monetary figures never enter WORM `audit_event`; custom `label` and `note` are redacted on PDPL employee erase.
+      recurring_allowance: columns(
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'code', 'amount', 'tax_exempt_amount', 'named_in_contract', 'active', 'effective_from', 'effective_to', 'created_by', 'created_at', 'updated_at'],
+        { label: 'pii', note: 'pii' },
+      ),
       // Employee salary advance requests with 2-level approval feeding monthly draft payroll deduction Cr 141 (#4527 Stage 6B).
       // `amount` stays `internal` in the global bare-column map (`audit-facts.test.ts`): HR Stage 6B commands omit raw `amount` from `ctx.audit` so employee monetary figures never enter WORM `audit_event`, while DB RLS, `sensitive: true` read queries, and `OWNER_RUN_EXPORT_TABLES` restrict access.
       salary_advance_request: columns(
@@ -233,7 +339,10 @@ export const hrManifest = defineModule({
     // Departments per legal entity (#3412): edited and archived by commands, so it is their audit target.
     { type: 'hr.department', table: 'department', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_asset_handover', table: 'employee_asset_handover', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.interview_scorecard', table: 'interview_scorecard', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.job_offer', table: 'job_offer', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.job_opening', table: 'job_opening', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.kpi_commission_entry', table: 'kpi_commission_entry', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.leave_request', table: 'leave_request', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.offboarding_task', table: 'offboarding_task', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.okr_key_result', table: 'okr_key_result', legalEntityScoped: true, audit: 'command' },
@@ -254,6 +363,7 @@ export const hrManifest = defineModule({
     { type: 'hr.policy_acknowledgement', table: 'policy_acknowledgement', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.probation_review', table: 'probation_review', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.pulse_survey', table: 'pulse_survey', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.recurring_allowance', table: 'recurring_allowance', legalEntityScoped: true, audit: 'command' },
     // Employee salary advance requests (#4527 Stage 6B).
     { type: 'hr.salary_advance_request', table: 'salary_advance_request', legalEntityScoped: true, audit: 'command' },
     // SME shift templates, weekly roster assignments, and 1-step shift swap requests (#5216 Stage 7A).

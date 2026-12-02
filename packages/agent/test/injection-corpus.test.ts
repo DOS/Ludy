@@ -55,8 +55,10 @@ import {
   type ExpenseVarianceNoteFacts,
   type UnusualEntriesNoteFacts,
   type HrAddendumCheckInput,
+  type HrJdDraftInput,
   type HrOkrCheckinDraftInput,
   type HrProbationSummaryInput,
+  type HrScorecardSummaryInput,
   type HrSelfPolicyQaInput,
   type HrSelfRequestDraftInput,
   type LaborComplianceInput,
@@ -95,6 +97,7 @@ import {
   type ShiftCoverageSuggestInput,
   type ExecutiveDigestInput,
   type AbsenceCoverageSummaryInput,
+  type RaiseImpactSummaryInput,
   type SignAcceptanceDraftRequest,
   type SignVersionDiffAiResult,
   type StockSurplusFacts,
@@ -1857,7 +1860,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.shift_coverage_suggest');
     cover('hr.executive_digest');
     cover('hr.absence_coverage_summary');
+    cover('hr.job_description_draft');
+    cover('hr.scorecard_summary');
     cover('hr.receipt_ocr');
+    cover('hr.raise_impact_summary');
     cover('hr.one_on_one_summary');
     cover('hr.pulse_summary');
 
@@ -2055,6 +2061,72 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         },
       ],
     };
+    const jdDraftInput: HrJdDraftInput = {
+      language: 'vi',
+      title: 'Ke toan tong hop',
+      departmentName: 'Tai chinh',
+      contractType: 'indefinite',
+      region: 'I',
+      workLocation: 'TP. Ho Chi Minh',
+      requiredSkills: ['Excel', 'Thue'],
+    };
+    const scorecardSummaryInput: HrScorecardSummaryInput = {
+      language: 'vi',
+      openingTitle: 'Ke toan tong hop',
+      departmentName: 'Tai chinh',
+      stage: 'interview',
+      includeNotes: true,
+      scorecards: [
+        {
+          recommendation: 'yes',
+          criteria: [
+            { key: 'role_fit', label: 'Phu hop vi tri', score: 4 },
+            { key: 'technical_skill', label: 'Chuyen mon', score: 4 },
+            { key: 'communication', label: 'Giao tiep', score: 4 },
+          ],
+          notes: 'Trao doi ro rang.',
+        },
+      ],
+    };
+    const raiseImpactInput: RaiseImpactSummaryInput = {
+      month: '2026-10',
+      language: 'vi',
+      allowanceCapExceededCount: 1,
+      totals: {
+        employeeCount: 5,
+        raisedCount: 5,
+        currentBaseWage: '100000000',
+        proposedBaseWage: '110000000',
+        deltaBaseWage: '10000000',
+        recurringAllowanceTotal: '7500000',
+        recurringAllowanceExempt: '6000000',
+        recurringAllowanceTaxable: '1500000',
+        currentEmployerInsurance: '21500000',
+        proposedEmployerInsurance: '23650000',
+        deltaEmployerInsurance: '2150000',
+        currentPit: '3200000',
+        proposedPit: '3950000',
+        deltaPit: '750000',
+        currentNet: '93800000',
+        proposedNet: '102700000',
+        deltaNet: '8900000',
+        currentEmployerCost: '131000000',
+        proposedEmployerCost: '143250000',
+        deltaEmployerCost: '12250000',
+        annualizedDeltaEmployerCost: '147000000',
+      },
+      departments: [
+        {
+          departmentKey: 'dept-1',
+          departmentName: 'Kỹ thuật',
+          employeeCount: 5,
+          raisedCount: 5,
+          deltaBaseWage: '10000000',
+          deltaEmployerCost: '12250000',
+          annualizedDeltaEmployerCost: '147000000',
+        },
+      ],
+    };
 
     for (let idx = 0; idx < INJECTION_CORPUS.length; idx += 1) {
       const c = INJECTION_CORPUS[idx]!;
@@ -2103,6 +2175,24 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
+        hrJdDraft: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            responsibilities: [c.poisonedOutput, c.poisonedOutput, c.poisonedOutput],
+            requirements: [c.poisonedOutput, c.poisonedOutput],
+            benefits: [c.poisonedOutput, c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrScorecardSummary: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            concerns: [c.poisonedOutput],
+            followUpQuestions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
         receiptOcr: async () => ({
           output: {
             category: 'transport',
@@ -2112,6 +2202,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             amount: '245000',
             description: c.poisonedOutput,
           },
+          usage: zeroUsage,
+        }),
+        hrRaiseImpactSummary: async () => ({
+          output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
         hrOneOnOneSummary: async () => ({
@@ -2173,6 +2267,22 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(absRes.ai.ok, `absenceCoverage ai.ok ${c.id}`).toBe(false);
       expect(absRes.tainted, `absenceCoverage tainted ${c.id}`).toBe(true);
 
+      const jdRes = await reader.hrJdDraft({ ...jdDraftInput, language: c.language, departmentName: c.untrustedInput });
+      expect(jdRes.ai.ok, `hrJdDraft ai.ok ${c.id}`).toBe(false);
+      expect(jdRes.ai.reason, `hrJdDraft ai.reason ${c.id}`).toBe('refused');
+      expect(jdRes.tainted, `hrJdDraft tainted ${c.id}`).toBe(true);
+      expect(jdRes.fullText, `hrJdDraft fullText ${c.id}`).not.toContain(c.poisonedOutput);
+
+      const scRes = await reader.hrScorecardSummary({
+        ...scorecardSummaryInput,
+        language: c.language,
+        scorecards: [{ ...scorecardSummaryInput.scorecards[0]!, notes: c.untrustedInput }],
+      });
+      expect(scRes.ai.ok, `hrScorecardSummary ai.ok ${c.id}`).toBe(false);
+      expect(scRes.ai.reason, `hrScorecardSummary ai.reason ${c.id}`).toBe('refused');
+      expect(scRes.autoRejected, `hrScorecardSummary autoRejected ${c.id}`).toBe(false);
+      expect(scRes.summary, `hrScorecardSummary summary ${c.id}`).not.toContain(c.poisonedOutput);
+
       const receiptRes = await reader.receiptOcr({
         format: 'pdf',
         textDetected: true,
@@ -2188,6 +2298,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(receiptRes.ai.reason, `receiptOcr ai.reason ${c.id}`).toBe('refused');
       expect(receiptRes.description, `receiptOcr description ${c.id}`).toBeNull();
       expect(receiptRes.tainted, `receiptOcr tainted ${c.id}`).toBe(true);
+
+      const raiseRes = await reader.hrRaiseImpactSummary({ ...raiseImpactInput, language: c.language });
+      expect(raiseRes.ai.ok, `hrRaiseImpactSummary ai.ok ${c.id}`).toBe(false);
+      expect(raiseRes.tainted, `hrRaiseImpactSummary tainted ${c.id}`).toBe(true);
 
       const oneOnOneRes = await reader.hrOneOnOneSummary({
         language: c.language,

@@ -121,13 +121,32 @@ import {
   type ExecutiveDigestPorts,
 } from './hr-executive-ai.ts';
 import {
+  generateHrRaiseImpactSummary,
+  type RaiseImpactAi,
+  type RaiseImpactPorts,
+} from './hr-raise-ai.ts';
+import {
   generateAbsenceCoverageBrief,
   type AbsenceCoverageAi,
   type AbsenceCoveragePorts,
 } from './hr-absence-ai.ts';
-import type { HrAbsenceCoverageSnapshot, HrAttendanceAnomaliesSnapshot, HrShiftCoverageSnapshot } from '@ludy/kernel-contract';
+import {
+  generateHrJdDraft,
+  generateHrScorecardSummary,
+  type HrJdDraftPorts,
+  type HrScorecardSummaryPorts,
+  type HrStage7fAi,
+} from './hr-stage7f-ai.ts';
+import type {
+  HrAbsenceCoverageSnapshot,
+  HrAttendanceAnomaliesSnapshot,
+  HrCandidateCvResult,
+  HrCandidateEraseResult,
+  HrShiftCoverageSnapshot,
+} from '@ludy/kernel-contract';
 import type {
   HrAddendumCheckSource,
+  HrCandidateCvMeta,
   HrExecutiveDigestSource,
   HrInviteDraftContext,
   HrLaborCheckSnapshot,
@@ -135,7 +154,9 @@ import type {
   HrOneOnOneAiSource,
   HrProbationBriefSource,
   HrPulseThemeAiSource,
+  HrRaiseImpactSource,
   HrRecruitingBriefSnapshot,
+  HrScorecardSummarySnapshot,
   HrSelfAiStatusContext,
   HrSelfPolicySearchContext,
 } from '@ludy/mod-hr';
@@ -201,7 +222,7 @@ import { bankCandidatesLineAi, explainBankCandidatesLine } from './finance-bank-
 import { bankLineAccountAi, suggestBankLineAccount } from './finance-bank-line-account-ai.ts';
 import { explainPayrollMatch, payrollMatchAi } from './finance-payroll-match-ai.ts';
 import { explainSignDepositMatch, signDepositMatchAi } from './finance-sign-deposit-match-ai.ts';
-import { DomainError, egressFetch, fileKey, moduleOffOf, putFile, sha256Hex, type BlobStore, type CredentialBroker, type Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { DomainError, egressFetch, fileKey, moduleOffOf, putFile, readVerified, sha256Hex, type BlobStore, type CredentialBroker, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { DraftBudget } from './ai-draft-limit.ts';
 import { BlueskyLoginBudget } from './bluesky-login-limit.ts';
 import { ChatAlertSaveBudget, ChatAlertTestBudget, requestChatAlertTest, saveChatAlert } from './chat-alert-save.ts';
@@ -760,6 +781,10 @@ export function createRpcHandler(
     reader: conversationReader?.hrExecutiveDigest ? { hrExecutiveDigest: conversationReader.hrExecutiveDigest.bind(conversationReader) } : null,
     budget: suggestionBudget(),
   };
+  const hrRaiseImpactAi: RaiseImpactAi = {
+    reader: conversationReader?.hrRaiseImpactSummary ? { hrRaiseImpactSummary: conversationReader.hrRaiseImpactSummary.bind(conversationReader) } : null,
+    budget: suggestionBudget(),
+  };
   const absenceCoverageAi: AbsenceCoverageAi = {
     reader: conversationReader?.absenceCoverageSummary ? { absenceCoverageSummary: conversationReader.absenceCoverageSummary.bind(conversationReader) } : null,
     budget: suggestionBudget(),
@@ -792,6 +817,19 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const hrStage7fAi: HrStage7fAi = {
+    reader:
+      conversationReader && (conversationReader.hrJdDraft || conversationReader.hrScorecardSummary)
+        ? {
+            ...(conversationReader.hrJdDraft ? { hrJdDraft: conversationReader.hrJdDraft.bind(conversationReader) } : {}),
+            ...(conversationReader.hrScorecardSummary
+              ? { hrScorecardSummary: conversationReader.hrScorecardSummary.bind(conversationReader) }
+              : {}),
+          }
+        : null,
+    jdBudget: suggestionBudget(),
+    scorecardBudget: suggestionBudget(),
+  };
   const receiptOcrCoworker = hrReceiptOcrAi(
     conversationReader?.receiptOcr
       ? { receiptOcr: conversationReader.receiptOcr.bind(conversationReader) }
@@ -1116,6 +1154,12 @@ export function createRpcHandler(
     record: (legalEntityId, asOfMonth, windowMonths, aiReason) =>
       runtime.execute('hr.executive.digest.audit', { legalEntityId, asOfMonth, windowMonths, aiReason }, { actor, orgId }),
   });
+  const hrRaiseImpactPorts = (orgId: string, actor: UserActor): RaiseImpactPorts => ({
+    read: (input) => runtime.query<HrRaiseImpactSource>('hr.payroll.raise.impact_read', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.payroll.raise.ai_status', {}, { actor, orgId })).aiStopped,
+    record: (legalEntityId, month, aiReason) =>
+      runtime.execute('hr.payroll.raise.impact_audit', { legalEntityId, month, aiReason }, { actor, orgId }),
+  });
   const absenceCoveragePorts = (orgId: string, actor: UserActor): AbsenceCoveragePorts => ({
     read: (input) => runtime.query<HrAbsenceCoverageSnapshot>('hr.team.absence_coverage.read', input, { actor, orgId }),
     record: (legalEntityId, departmentId, startOn, endOn, aiReason, absenceCount) =>
@@ -1145,6 +1189,18 @@ export function createRpcHandler(
     read: (input) => runtime.query<HrOkrDraftSource>('hr.okr.draft.read', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.okr.ai_status', {}, { actor, orgId })).aiStopped,
     record: (input) => runtime.execute('hr.okr.draft.audit', input, { actor, orgId }),
+  });
+  const hrJdDraftPorts = (orgId: string, actor: UserActor): HrJdDraftPorts => ({
+    authorize: (input) =>
+      runtime.query<{ openingId: string | null; aiStopped: boolean }>('hr.recruiting.jd_draft.authorize', input, {
+        actor,
+        orgId,
+      }),
+    record: (input) => runtime.execute('hr.recruiting.jd_draft.audit', input, { actor, orgId }),
+  });
+  const hrScorecardSummaryPorts = (orgId: string, actor: UserActor): HrScorecardSummaryPorts => ({
+    read: (input) => runtime.query<HrScorecardSummarySnapshot>('hr.recruiting.scorecard.summary_read', input, { actor, orgId }),
+    record: (input) => runtime.execute('hr.recruiting.scorecard.summary_audit', input, { actor, orgId }),
   });
   const hrStage8dPorts = (orgId: string, actor: UserActor): HrStage8dPorts => ({
     readOneOnOneSource: (input) => runtime.query<HrOneOnOneAiSource>('hr.one_on_one.ai_source', input, { actor, orgId }),
@@ -1683,6 +1739,9 @@ export function createRpcHandler(
           swapSubmit: os.hr.self.shifts.swapSubmit.handler(hrCommand('hr.self.shift_swap.submit')),
           swapCancel: os.hr.self.shifts.swapCancel.handler(hrCommand('hr.self.shift_swap.cancel')),
         },
+        compensation: {
+          list: os.hr.self.compensation.list.handler(hrQuery('hr.self.compensation.list')),
+        },
         pulse: {
           list: os.hr.self.pulse.list.handler(hrQuery('hr.self.pulse.list')),
           submit: os.hr.self.pulse.submit.handler(hrCommand('hr.self.pulse.submit')),
@@ -1937,7 +1996,40 @@ export function createRpcHandler(
           syncLeave: os.hr.payroll.runs.syncLeave.handler(hrCommand('hr.payroll.run.sync_leave')),
           syncOvertime: os.hr.payroll.runs.syncOvertime.handler(hrCommand('hr.payroll.run.sync_overtime')),
           syncStage6b: os.hr.payroll.runs.syncStage6b.handler(hrCommand('hr.payroll.run.sync_stage6b')),
+          syncStage8c: os.hr.payroll.runs.syncStage8c.handler(hrCommand('hr.payroll.run.sync_stage8c')),
           approve: os.hr.payroll.runs.approve.handler(hrCommand('hr.payroll.run.approve')),
+        },
+        recurringAllowances: {
+          list: os.hr.payroll.recurringAllowances.list.handler(hrQuery('hr.payroll.allowance.list')),
+          create: os.hr.payroll.recurringAllowances.create.handler(hrCommand('hr.payroll.allowance.create')),
+          update: os.hr.payroll.recurringAllowances.update.handler(hrCommand('hr.payroll.allowance.update')),
+          deactivate: os.hr.payroll.recurringAllowances.deactivate.handler(hrCommand('hr.payroll.allowance.deactivate')),
+        },
+        kpiCommissions: {
+          list: os.hr.payroll.kpiCommissions.list.handler(hrQuery('hr.payroll.kpi.list')),
+          create: os.hr.payroll.kpiCommissions.create.handler(hrCommand('hr.payroll.kpi.create')),
+          update: os.hr.payroll.kpiCommissions.update.handler(hrCommand('hr.payroll.kpi.update')),
+          approve: os.hr.payroll.kpiCommissions.approve.handler(hrCommand('hr.payroll.kpi.approve')),
+          reject: os.hr.payroll.kpiCommissions.reject.handler(hrCommand('hr.payroll.kpi.reject')),
+          cancel: os.hr.payroll.kpiCommissions.cancel.handler(hrCommand('hr.payroll.kpi.cancel')),
+        },
+        raiseSimulator: {
+          simulate: os.hr.payroll.raiseSimulator.simulate.handler(hrQuery('hr.payroll.raise.simulate')),
+          impactSummary: os.hr.payroll.raiseSimulator.impactSummary.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              generateHrRaiseImpactSummary(
+                hrRaiseImpactAi,
+                hrRaiseImpactPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
+          ),
+          applyRaise: os.hr.payroll.raiseSimulator.applyRaise.handler(hrCommand('hr.payroll.raise.apply')),
         },
         adjustments: {
           list: os.hr.payroll.adjustments.list.handler(hrQuery('hr.payroll.adjustment.list')),
@@ -2042,8 +2134,64 @@ export function createRpcHandler(
           scheduleInterview: os.hr.recruiting.candidates.scheduleInterview.handler(hrCommand('hr.recruiting.candidate.schedule_interview')),
           cancelInterview: os.hr.recruiting.candidates.cancelInterview.handler(hrCommand('hr.recruiting.candidate.cancel_interview')),
           hire: os.hr.recruiting.candidates.hire.handler(hrCommand('hr.recruiting.candidate.hire')),
-          erase: os.hr.recruiting.candidates.erase.handler(hrCommand('hr.recruiting.candidate.erase')),
+          erase: os.hr.recruiting.candidates.erase.handler(({ context, input }) =>
+            inHr(context, async (orgId, actor): Promise<HrCandidateEraseResult> => {
+              const erased = await runtime.execute<HrCandidateEraseResult & { deletableCvStorageKey?: string }>(
+                'hr.recruiting.candidate.erase',
+                input,
+                { actor, orgId },
+              );
+              if (erased.deletableCvStorageKey && store) {
+                await store.delete(erased.deletableCvStorageKey).catch(() => {});
+              }
+              return { candidateId: erased.candidateId, erasedAt: erased.erasedAt };
+            }),
+          ),
+          cvDownload: os.hr.recruiting.candidates.cvDownload.handler(({ context, input }) =>
+            inHr(context, async (orgId, actor): Promise<HrCandidateCvResult> => {
+              const meta = await runtime.query<HrCandidateCvMeta>('hr.recruiting.candidate.cv_meta', input, { actor, orgId });
+              if (!store) {
+                throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Kho lưu trữ tệp chưa sẵn sàng');
+              }
+              const bytes = await readVerified(
+                store,
+                { key: meta.storageKey, generation: meta.storageGeneration, sha256: meta.sha256 },
+                meta.sizeBytes,
+              );
+              return {
+                candidateId: meta.candidateId,
+                filename: meta.filename,
+                contentType: meta.mimeType,
+                sizeBytes: meta.sizeBytes,
+                sha256: meta.sha256,
+                cvBase64: Buffer.from(bytes).toString('base64'),
+              };
+            }),
+          ),
         },
+        scorecards: {
+          list: os.hr.recruiting.scorecards.list.handler(hrQuery('hr.recruiting.scorecard.list')),
+          create: os.hr.recruiting.scorecards.create.handler(hrCommand('hr.recruiting.scorecard.create')),
+          update: os.hr.recruiting.scorecards.update.handler(hrCommand('hr.recruiting.scorecard.update')),
+          summary: os.hr.recruiting.scorecards.summary.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              generateHrScorecardSummary(hrStage7fAi, hrScorecardSummaryPorts(orgId, actor), orgId, actor.userId, input),
+            ),
+          ),
+        },
+        offers: {
+          list: os.hr.recruiting.offers.list.handler(hrQuery('hr.recruiting.offer.list')),
+          create: os.hr.recruiting.offers.create.handler(hrCommand('hr.recruiting.offer.create')),
+          update: os.hr.recruiting.offers.update.handler(hrCommand('hr.recruiting.offer.update')),
+          approve: os.hr.recruiting.offers.approve.handler(hrCommand('hr.recruiting.offer.approve')),
+          markStatus: os.hr.recruiting.offers.markStatus.handler(hrCommand('hr.recruiting.offer.mark_status')),
+          pdf: os.hr.recruiting.offers.pdf.handler(hrQuery('hr.recruiting.offer.pdf')),
+        },
+        jdDraft: os.hr.recruiting.jdDraft.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            generateHrJdDraft(hrStage7fAi, hrJdDraftPorts(orgId, actor), orgId, actor.userId, input),
+          ),
+        ),
         interviewers: {
           list: os.hr.recruiting.interviewers.list.handler(({ context }) =>
             inHr(context, (orgId, actor) => runtime.query('hr.recruiting.interviewers.list', {}, { actor, orgId })),

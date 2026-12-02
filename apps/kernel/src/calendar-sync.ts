@@ -60,6 +60,7 @@ export type CalendarSyncOutcome = { outcome: 'synced'; added: number; removed: n
 // A page of the active calendar connections of active orgs after a key (ludy_kernel.calendar_sync_due, the worker
 // login's alone), for the 15 minute sweep.
 export const CALENDAR_SYNC_PAGE = 1000;
+const ORPHAN_SWEEP_MAX_PAGES = 50;
 export async function calendarSyncDue(
   workerDb: Db,
   after: { orgId: string; connectionId: string } | null,
@@ -67,6 +68,19 @@ export async function calendarSyncDue(
   const { rows } = await sql<{ org_id: string; connection_id: string; provider: string }>`
     SELECT org_id, connection_id, provider FROM ludy_kernel.calendar_sync_due(${after?.orgId ?? null}::uuid, ${after?.connectionId ?? null}::uuid, ${CALENDAR_SYNC_PAGE}::int)`.execute(workerDb);
   return rows.map((r) => ({ orgId: r.org_id, connectionId: r.connection_id, provider: r.provider }));
+}
+
+// Drops orphaned non-disconnecting calendar connections whose member left or was disabled (issue #2135).
+export async function calendarConnectionsDropOrphans(workerDb: Db): Promise<number> {
+  let total = 0;
+  for (let page = 0; page < ORPHAN_SWEEP_MAX_PAGES; page += 1) {
+    const { rows } = await sql<{ n: string | number }>`
+      SELECT ludy_kernel.calendar_connections_drop_orphans(${CALENDAR_SYNC_PAGE}::integer) AS n`.execute(workerDb);
+    const dropped = Number(rows[0]?.n ?? 0);
+    total += dropped;
+    if (dropped < CALENDAR_SYNC_PAGE) break;
+  }
+  return total;
 }
 
 const withConnectionLock = <T>(deps: CalendarSyncDeps, connectionId: string, run: () => Promise<T>) => (deps.lockConnection ? deps.lockConnection(connectionId, run) : run().then((value) => ({ ran: true as const, value })));
@@ -472,12 +486,16 @@ export interface CalendarSweepDeps {
   exclusive: <T>(run: () => Promise<T>) => Promise<{ ran: true; value: T } | { ran: false }>;
   // The page of connections to take care of after a key; calendarSyncDue on the worker's database unless a test gives one.
   listDue?: (after: { orgId: string; connectionId: string } | null) => Promise<Array<{ orgId: string; connectionId: string; provider: string }>>;
+  // Drops orphaned calendar connections of removed or disabled members; calendarConnectionsDropOrphans on workerDb unless a test gives one.
+  dropOrphans?: () => Promise<number>;
   now?: () => Date;
 }
 
 export interface CalendarSweepOutcome {
   // Disconnects finished: the grant revoked at the provider and the connection removed.
   disconnected: number;
+  // Orphaned connections of removed or disabled members dropped on this sweep (#2135).
+  orphansDropped: number;
   synced: number;
   expired: number;
   retry: number;
@@ -489,10 +507,12 @@ export interface CalendarSweepOutcome {
 // A sweep over every active connection, one at a time across worker processes: a connection that fails ends only its
 // own sync, and the rest go on.
 export async function syncCalendars(deps: CalendarSweepDeps): Promise<CalendarSweepOutcome> {
-  const outcome: CalendarSweepOutcome = { disconnected: 0, synced: 0, expired: 0, retry: 0, skipped: 0, busy: false };
+  const outcome: CalendarSweepOutcome = { disconnected: 0, orphansDropped: 0, synced: 0, expired: 0, retry: 0, skipped: 0, busy: false };
   const providers = new Set(Object.values(deps.adapters).map((a) => a?.provider));
   const listDue = deps.listDue ?? ((after) => calendarSyncDue(deps.workerDb, after));
+  const dropOrphans = deps.dropOrphans ?? (deps.workerDb ? () => calendarConnectionsDropOrphans(deps.workerDb) : async () => 0);
   const ran = await deps.exclusive(async () => {
+    outcome.orphansDropped = await dropOrphans();
     let after: { orgId: string; connectionId: string } | null = null;
     for (;;) {
       const page = await listDue(after);

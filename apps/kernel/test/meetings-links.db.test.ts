@@ -243,7 +243,7 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     const p = await party('Công ty có cơ hội bị xóa');
     const d1 = await deal('recorder', p);
     await exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'deal', targetId: d1 });
-    await exec('recorder', 'crm.deal.delete', { dealId: d1 });
+    await exec('recorder', 'crm.deal.delete', { dealId: d1, version: 1 });
     const d2 = await deal('recorder', p);
     expect((await exec<MeetingLink>('recorder', 'meetings.link.add', { meetingId: m, kind: 'deal', targetId: d2 })).targetId).toBe(d2);
     expect((await query<MeetingLink[]>('recorder', 'meetings.link.list', { meetingId: m })).filter((l) => l.kind === 'deal').map((l) => l.targetId)).toEqual([d2]);

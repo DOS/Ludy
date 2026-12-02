@@ -51,7 +51,7 @@ function DealRow({ deal, stages, members, canEdit, canDelete, columns, onOpen }:
       },
     }),
   );
-  const remove = useMutation(orpc.crm.deals.delete.mutationOptions({ onSuccess: () => void refresh() }));
+  const remove = useMutation(orpc.crm.deals.delete.mutationOptions({ onSuccess: () => void refresh(), onError: () => void refresh() }));
   const owner = members.find((m) => m.userId === deal.ownerUserId);
   const overdue = isDealOverdue(deal);
   const pick = (stageId: string) => {
@@ -122,7 +122,7 @@ function DealRow({ deal, stages, members, canEdit, canDelete, columns, onOpen }:
                   description={t('deleteDescription', { title: deal.title })}
                   confirm={t('deleteYes')}
                   destructive
-                  onConfirm={() => remove.mutate({ dealId: deal.id })}
+                  onConfirm={() => remove.mutate({ dealId: deal.id, version: deal.version })}
                 >
                   {t('delete')}
                 </ConfirmDialog>

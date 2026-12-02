@@ -5,9 +5,9 @@
 //   context of its org, and for an active connection only while the member who owns it is still in the org and not
 //   disabled. One deliberate exception (#2144): the credential of a DISCONNECTING connection is handed to the worker
 //   whatever became of its member, because the revoke at the provider is the only use it has there; as for any
-//   credential only the worker login holds EXECUTE on the definer and no tenant role reads the table (the grants are
-//   what this file proves; the definer's own system-context guard is kept for those rows too), and an expired
-//   connection has none;
+//   credential only the worker login holds EXECUTE on the definer and no tenant role reads the table (the grants and
+//   the definer's system-context guard on active and disconnecting rows, including worker logins in agent contexts, are
+//   what this file proves; #2154), and an expired connection has none;
 // - the API login cannot open a credential, whatever actor its runtime claims to be;
 // - only the member who owns a connection seals into it or drops its credential, also when calling the definers
 //   directly, and never across orgs;
@@ -23,6 +23,7 @@ import { createDb, type Db } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity, type SealedCalendarCredential } from '@ludy/kernel';
 import { CredentialVault, parseVaultKey, Runtime } from '@ludy/kernel-runtime';
+import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 import { contextToken } from './fixtures/context-token.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
@@ -43,6 +44,13 @@ suite('calendar credentials on PostgreSQL (#2123)', () => {
   let appDb: Db;
   const vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
+  const asMfa = (userId: string) => ({
+    type: 'user' as const,
+    userId,
+    aal: 'aal2' as const,
+    sessionId: randomUUID(),
+    mfaAt: Math.floor(Date.now() / 1000),
+  });
   const system = { type: 'system' as const, component: 'calendar-cred-test' };
   const urlFor = (user: string, password: string) => {
     const u = new URL(adminUrl);
@@ -120,6 +128,26 @@ suite('calendar credentials on PostgreSQL (#2123)', () => {
     }
   }
 
+  // Runs SQL as ludy_worker in a live agent's context of an org (ctx_actor_type() = 'agent', not 'system').
+  async function asWorkerAgentSql<T extends pg.QueryResultRow>(
+    orgId: string,
+    agentId: string,
+    runId: string,
+    text: string,
+    values: unknown[],
+  ): Promise<pg.QueryResult<T>> {
+    const client = createDbClient({ connectionString: urlFor('ludy_worker', 'test-worker-pw') }, dbIds);
+    await client.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, agentId, runId]);
+      return await client.query<T>(text, values);
+    } finally {
+      await client.query('ROLLBACK').catch(() => undefined);
+      await client.end();
+    }
+  }
+
   const sealedOf = (orgId: string, connectionId: string) => worker.query<SealedCalendarCredential>('kernel.calendar.credential', { connectionId }, { actor: system, orgId });
 
   beforeAll(async () => {
@@ -136,7 +164,10 @@ suite('calendar credentials on PostgreSQL (#2123)', () => {
     appPool = createDbPool({ connectionString: urlFor('ludy_app', 'test-app-pw'), max: 4 }, dbIds);
     workerPool = createDbPool({ connectionString: urlFor('ludy_worker', 'test-worker-pw'), max: 4 }, dbIds);
     appDb = createDb(appPool);
-    const defs = { commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) };
+    const defs = {
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    };
     api = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register(defs);
     worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(defs);
   });
@@ -263,6 +294,59 @@ suite('calendar credentials on PostgreSQL (#2123)', () => {
     await expect(sealedOf(orgId, c.connectionId)).rejects.toMatchObject({ code: 'CALENDAR_NOT_ACTIVE' });
     // The exception is for disconnecting rows only: an active connection of a member who left still refuses.
     await expect(sealedOf(orgId, d.connectionId)).rejects.toMatchObject({ code: 'CALENDAR_OWNER_LEFT' });
+  });
+
+  it('refuses ludy_worker in an agent context with NO_CONTEXT on active and disconnecting connections (#2154)', async () => {
+    const { orgId, owner, others } = await orgWith(['member', 'member']);
+    const [stayed, left] = others as [string, string];
+    const active = await connect(orgId, stayed);
+    const discStayed = await connect(orgId, stayed);
+    const discLeft = await connect(orgId, left);
+    await api.execute('kernel.calendar.disconnect', { connectionId: discStayed.connectionId }, { actor: asUser(stayed), orgId });
+    await api.execute('kernel.calendar.disconnect', { connectionId: discLeft.connectionId }, { actor: asUser(left), orgId });
+    await admin((cl) => cl.query('DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgId, left]));
+
+    // Seed a live org-chart agent and run so enter_agent_context admits ludy_worker as ctx_actor_type() = 'agent'.
+    const { agentId, positionId } = await api.execute<{ agentId: string; positionId: string }>(
+      'kernel.agent.template.install',
+      { templateKey: 'finance.chief_accountant', reportsTo: null },
+      { actor: asMfa(owner), orgId },
+    );
+    await api.execute('kernel.task.create', { title: 'Calendar guard check', assigneePositionId: positionId }, { actor: asUser(owner), orgId });
+    const started = await worker.execute<{ runId: string | null }>('kernel.agent.run.start', { agentId }, { actor: system, orgId });
+    expect(started.runId).toEqual(expect.any(String));
+    const runId = started.runId as string;
+
+    const actorCheck = await asWorkerAgentSql<{ actorType: string }>(orgId, agentId, runId, 'SELECT ludy_kernel.ctx_actor_type() AS "actorType"', []);
+    expect(actorCheck.rows[0]?.actorType).toBe('agent');
+
+    // The definer's ctx_actor_type() IS DISTINCT FROM 'system' guard refuses ludy_worker in an agent context,
+    // including on disconnecting connections whose member is still present or has left.
+    for (const conn of [active, discStayed, discLeft]) {
+      await expect(
+        asWorkerAgentSql(orgId, agentId, runId, 'SELECT * FROM ludy_kernel.calendar_credential_get($1::uuid)', [conn.connectionId]),
+      ).rejects.toMatchObject({ code: '42501', message: 'NO_CONTEXT' });
+      await expect(
+        worker.query('kernel.calendar.credential', { connectionId: conn.connectionId }, { actor: { type: 'agent', agentId, runId }, orgId }),
+      ).rejects.toBeDefined();
+    }
+
+    // ludy_worker outside any sealed context is also refused with NO_CONTEXT.
+    const noCtxClient = createDbClient({ connectionString: urlFor('ludy_worker', 'test-worker-pw') }, dbIds);
+    await noCtxClient.connect();
+    try {
+      await expect(
+        noCtxClient.query('SELECT * FROM ludy_kernel.calendar_credential_get($1::uuid)', [discStayed.connectionId]),
+      ).rejects.toMatchObject({ code: '42501', message: 'NO_CONTEXT' });
+    } finally {
+      await noCtxClient.end();
+    }
+
+    // Positive control: the same connections open cleanly for ludy_worker in the org's system context.
+    for (const conn of [active, discStayed, discLeft]) {
+      const opened = await asWorkerSql(orgId, 'SELECT key_id FROM ludy_kernel.calendar_credential_get($1::uuid)', [conn.connectionId]);
+      expect(opened.rowCount).toBe(1);
+    }
   });
 
   it('seals into and drops a credential only for the member who owns the connection, never across orgs', async () => {

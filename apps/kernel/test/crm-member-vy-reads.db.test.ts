@@ -495,7 +495,7 @@ suite('CRM memberVy reads on PostgreSQL (#5073)', () => {
         }),
         'member_vy_access',
       );
-      await expectForbidden(vy.execute('crm.deal.delete', { dealId: dealA1.id }), 'member_vy_access');
+      await expectForbidden(vy.execute('crm.deal.delete', { dealId: dealA1.id, version: dealA1.version }), 'member_vy_access');
 
       const dealsInOrg = await sqlAdmin<{ id: string; title: string; version: number }>(
         `SELECT id, title, version FROM ludy_crm.deal WHERE org_id = $1 ORDER BY created_at`,

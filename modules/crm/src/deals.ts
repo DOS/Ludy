@@ -5,9 +5,9 @@
 // a person, and no agent role writes ludy_crm).
 //
 // A deal's status is its stage's kind: moving it into a won or lost stage closes it, moving it back opens it again.
-// An edit or a move sends the version the caller read, so a second person's save in between is refused instead of
-// overwritten. The audit rows and the activity on the party's timeline hold ids, field names and stage names, never a
-// title, an amount or a lost reason (they may name a person, and audit rows outlive an erasure).
+// An edit, a move or a delete sends the version the caller read, so a second person's save in between is refused instead
+// of overwritten. The audit rows and the activity on the party's timeline hold ids, field names and stage kinds, never a
+// stage name, a title, an amount or a lost reason (they may name a person, and audit rows outlive an erasure).
 import { sql, type Nullable, type SelectQueryBuilder } from 'kysely';
 import {
   CONVERSATION_LIST_MAX,
@@ -18,6 +18,7 @@ import {
   spreadKeys,
   vietnamToday,
   zDealCreate,
+  zDealDelete,
   zDealListQuery,
   zDealMove,
   zDealRef,
@@ -425,17 +426,18 @@ export const dealMove = defineCommand({
 
 export const dealDelete = defineCommand({
   name: 'crm.deal.delete',
-  input: zDealRef,
+  input: zDealDelete,
   risk: 'R1',
   sideEffect: 'internal',
   access: EDITORS,
   target: (input) => ({ type: 'crm.deal', id: input.dealId }),
   handler: async (ctx, input): Promise<{ dealId: string; deleted: true }> => {
     const userId = userOf(ctx.actor);
-    const deal = await ctx.trx.selectFrom('ludy_crm.deal').select(['id', 'party_id', 'created_by']).where('org_id', '=', ctx.orgId).where('id', '=', input.dealId).forUpdate().executeTakeFirst();
+    const deal = await ctx.trx.selectFrom('ludy_crm.deal').select(['id', 'party_id', 'created_by', 'version']).where('org_id', '=', ctx.orgId).where('id', '=', input.dealId).forUpdate().executeTakeFirst();
     if (!deal) throw notFound();
     // A member deletes the deals they created; owners and admins any.
     if (ctx.role === 'member' && deal.created_by !== userId) throw new DomainError('DEAL_DELETE_FORBIDDEN', 403, 'Bạn chỉ xóa được cơ hội do chính mình tạo');
+    if (deal.version !== input.version) throw stale();
     // A quote the customer holds is a document: a deal with one is kept (plan docs/plan/crm-quotes.md 4.1).
     if (await dealHasQuotes(ctx, input.dealId)) throw new DomainError('DEAL_HAS_QUOTES', 409, 'Cơ hội này đã có báo giá nên không xóa được');
     await ctx.trx.deleteFrom('ludy_crm.deal').where('org_id', '=', ctx.orgId).where('id', '=', input.dealId).execute();

@@ -500,6 +500,34 @@ function createStubRuntime() {
         usage: zeroUsage,
       };
     },
+    hrJdDraft: async () => ({
+      output: {
+        summary: 'Phụ trách công tác kế toán tổng hợp và lập báo cáo thuế định kỳ cho doanh nghiệp.',
+        responsibilities: [
+          'Kiểm tra và hạch toán chứng từ thu chi hằng ngày.',
+          'Lập tờ khai thuế định kỳ và đối chiếu sổ sách cuối tháng.',
+          'Phối hợp với các bộ phận nội bộ để rà soát chứng từ.',
+        ],
+        requirements: [
+          'Sử dụng thành thạo Excel và nắm vững quy định báo cáo thuế.',
+          'Cẩn thận, trung thực và chủ động trong công việc.',
+        ],
+        benefits: [
+          'Đóng bảo hiểm bắt buộc đầy đủ theo quy định của Bộ luật Lao động.',
+          'Môi trường làm việc thân thiện, rõ ràng và hỗ trợ phát triển nghề nghiệp.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    hrScorecardSummary: async () => ({
+      output: {
+        summary: 'Ứng viên C1 nhận được sự đồng thuận tích cực trên 2 phiếu đánh giá phỏng vấn với điểm trung bình 4.17 trên thang 5.',
+        highlights: ['Độ phù hợp vị trí đạt điểm trung bình 4.50 trên 2 phiếu đánh giá.'],
+        concerns: [],
+        followUpQuestions: ['Trao đổi thêm với C1 về quy trình bàn giao chứng từ trong tháng đầu tiên.'],
+      },
+      usage: zeroUsage,
+    }),
     receiptOcr: async () => ({
       output: {
         category: 'transport',
@@ -511,6 +539,32 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrRaiseImpactSummary: async ({ prompt }) => {
+      const jsonLine = prompt.split('\n')[0] ?? '{}';
+      const parsed = JSON.parse(jsonLine) as {
+        month?: string;
+        totals?: {
+          employeeCount?: number;
+          raisedCount?: number;
+          deltaEmployerCost?: string;
+          deltaNet?: string;
+          recurringAllowanceExempt?: string;
+        };
+        departments?: Array<{ alias: string; deltaEmployerCost: string }>;
+      };
+      const deptAlias = parsed.departments?.[0]?.alias ?? 'D1';
+      return {
+        output: {
+          summary: `Mô phỏng kỳ ${parsed.month ?? '2026-10'} trên ${parsed.totals?.employeeCount ?? 5} nhân sự (${parsed.totals?.raisedCount ?? 5} người tăng lương), cần quản lý xem xét trước khi áp dụng.`,
+          highlights: [
+            `Chi phí doanh nghiệp tăng ${parsed.totals?.deltaEmployerCost ?? '12250000'} đồng mỗi tháng.`,
+            `Thực lĩnh nhân sự tăng ${parsed.totals?.deltaNet ?? '8900000'} đồng, phụ cấp miễn thuế ${parsed.totals?.recurringAllowanceExempt ?? '6000000'} đồng.`,
+            `Bộ phận ${deptAlias} biến động chi phí ${parsed.departments?.[0]?.deltaEmployerCost ?? '12250000'} đồng.`,
+          ],
+        },
+        usage: zeroUsage,
+      };
+    },
     hrOneOnOneSummary: async () => ({
       output: {
         summaryDraft: 'Buổi 1:1 quý 2026-Q4 ghi nhận P1 đạt tiến độ 75% trên 1 kết quả then chốt.',

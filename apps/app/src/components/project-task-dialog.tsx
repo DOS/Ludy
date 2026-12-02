@@ -47,7 +47,7 @@ import { ProjectDependencies } from './project-dependencies.tsx';
 import { ProjectTaskGithubLinks } from './project-task-github-links.tsx';
 import { TaskTimeTrackingPanel } from './project-time-panel.tsx';
 import { TaskRecurrenceControl } from './task-recurrence-control.tsx';
-import { ErrorText, FieldError, RowsSkeleton, fieldControl, fieldHintId } from './ui.tsx';
+import { ErrorText, FieldError, RowsSkeleton, fieldControl, fieldErrorId, fieldHintId } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { taskDueDay, taskDueFromDay } from '../lib/agents.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -404,7 +404,7 @@ export function EditProjectTaskDialog({
   );
 }
 
-function EditProjectTaskPanel({
+export function EditProjectTaskPanel({
   slug,
   projectId,
   canWrite,
@@ -416,6 +416,7 @@ function EditProjectTaskPanel({
   githubEnabled,
   cycles,
   onOpenChange,
+  initialEstimateError = false,
 }: {
   slug: string;
   projectId: string;
@@ -428,6 +429,7 @@ function EditProjectTaskPanel({
   githubEnabled: boolean;
   cycles: readonly ProjectCycle[];
   onOpenChange: (open: boolean) => void;
+  initialEstimateError?: boolean;
 }) {
   const t = useTranslations('projects');
   const tt = useTranslations('tasks');
@@ -465,7 +467,7 @@ function EditProjectTaskPanel({
   const [titleError, setTitleError] = useState(false);
   const [stepError, setStepError] = useState(false);
   const [pointsError, setPointsError] = useState(false);
-  const [estimateError, setEstimateError] = useState(false);
+  const [estimateError, setEstimateError] = useState(initialEstimateError);
   const [isSaving, setIsSaving] = useState(false);
   const [recurrenceOverride, setRecurrenceOverride] = useState<ProjectTaskRecurrenceView | null>(null);
 
@@ -485,6 +487,7 @@ function EditProjectTaskPanel({
   // A tainted title that holds characters nobody can see in the field is written out beside it (#4423); the field is described by it.
   const hiddenInTitle = taskTitleHidden({ title, tainted: task.tainted });
   const titleField = fieldControl(`edit-project-task-${task.id}`, { error: titleError, hint: hiddenInTitle !== null });
+  const estimateField = fieldControl(`${formId}-estimate`, { error: estimateError });
   const activeSeats = seats.filter((s) => s.status !== 'archived' || s.id === task.assigneePositionId);
 
   const pendingStep = stepDraft.trim();
@@ -639,6 +642,7 @@ function EditProjectTaskPanel({
             projectId,
             taskId: submitTaskId,
             estimatedMinutes: nextEstimate,
+            expectedEstimatedMinutes: baseline.estimatedMinutes,
             idempotencyKey: crypto.randomUUID(),
           });
           anyWriteSucceeded = true;
@@ -852,15 +856,14 @@ function EditProjectTaskPanel({
         </div>
       )}
       <div className="space-y-1.5">
-        <Label htmlFor={`edit-estimate-${task.id}`}>{t('modals.taskEstimateLabel')}</Label>
+        <Label htmlFor={estimateField.id}>{t('modals.taskEstimateLabel')}</Label>
         <Input
-          id={`edit-estimate-${task.id}`}
+          {...estimateField}
           type="number"
           min={PROJECT_TASK_ESTIMATE_MIN_MINUTES}
           max={PROJECT_TASK_ESTIMATE_MAX_MINUTES}
           step={15}
           inputMode="numeric"
-          aria-invalid={estimateError || undefined}
           className="max-md:min-h-11"
           disabled={task.checkedOut || !canWrite}
           placeholder={t('modals.taskEstimatePlaceholder')}
@@ -871,7 +874,7 @@ function EditProjectTaskPanel({
           }}
           data-testid="edit-task-estimate-input"
         />
-        {estimateError && <ErrorText>{t('modals.taskEstimateInvalid')}</ErrorText>}
+        {estimateError && <ErrorText id={fieldErrorId(estimateField.id)}>{t('modals.taskEstimateInvalid')}</ErrorText>}
       </div>
       <TaskChecklistEditor
         key={checklistEpoch}

@@ -1,9 +1,11 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Issue #5425 (HR Stage 8D / B4): restate ludy_kernel.org_purge from 20270409060000_ludy_projects_workload_capacity.sql
--- preserving ludy_projects.member_capacity, ludy_hr.workplace_geofence, and ludy_hr.business_trip_expense, and deleting
--- ludy_hr.offboarding_task, ludy_hr.one_on_one_note, ludy_hr.pulse_participation, ludy_hr.pulse_response,
--- ludy_hr.pulse_survey_secret, and ludy_hr.pulse_survey in FK-safe child-before-parent order.
--- Idempotent; applied migrations stay untouched.
+-- Issue #5425 (HR Stage 8D / B4): restate ludy_kernel.org_purge from
+-- 20270409190000_ludy_kernel_org_purge_stage7f_careers_offers.sql preserving Stage 8C
+-- (ludy_hr.kpi_commission_entry, ludy_hr.recurring_allowance) and Stage 7F
+-- (ludy_hr.interview_scorecard, ludy_hr.job_offer, v_hr_cv_keys), and deleting
+-- ludy_hr.offboarding_task, ludy_hr.one_on_one_note, ludy_hr.pulse_participation,
+-- ludy_hr.pulse_response, ludy_hr.pulse_survey_secret, and ludy_hr.pulse_survey in
+-- FK-safe child-before-parent order. ludy_kernel.org_referenced_blobs stays in 20270409190000.
 SET LOCAL lock_timeout = '2s';
 
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
@@ -34,6 +36,7 @@ DECLARE
   v_keys text[];
   v_conversation_keys text[];
   v_note_attachment_keys text[];
+  v_hr_cv_keys text[];
   -- Rows of these tables are deleted whole, in this order (children before the rows they reference).
   -- ludy_kernel.inbound_message is deleted after ludy_kernel.file below so unkept emailed files are removed without
   -- per-file ON DELETE SET NULL updates or stream notifications, while kept files still drop their mail link.
@@ -48,7 +51,7 @@ DECLARE
     'ludy_sign.template_direct_link', 'ludy_sign.template_field', 'ludy_sign.template_role', 'ludy_sign.template_document', 'ludy_sign.template',
     'ludy_sign.signing_otp', 'ludy_sign.signing_token', 'ludy_sign.ai_analysis', 'ludy_sign.field', 'ludy_sign.signer', 'ludy_sign.envelope_document', 'ludy_sign.envelope_deposit', 'ludy_sign.deposit_profile', 'ludy_sign.envelope',
     'ludy_kernel.member_vy_memory', 'ludy_kernel.member_vy_result',
-    'ludy_hr.candidate', 'ludy_hr.job_opening',
+    'ludy_hr.interview_scorecard', 'ludy_hr.job_offer', 'ludy_hr.candidate', 'ludy_hr.job_opening',
     'ludy_hr.payroll_bank_template', 'ludy_hr.payroll_dependent', 'ludy_hr.attendance_log', 'ludy_hr.attendance_qr_config', 'ludy_hr.workplace_geofence', 'ludy_hr.onboarding_submission', 'ludy_hr.overtime_request', 'ludy_hr.probation_review', 'ludy_hr.leave_request', 'ludy_hr.payroll_leave_entry', 'ludy_hr.offboarding_task', 'ludy_hr.employee_asset_handover', 'ludy_hr.one_on_one_note', 'ludy_hr.okr_key_result', 'ludy_hr.okr_objective', 'ludy_hr.shift_swap_request', 'ludy_hr.shift_assignment', 'ludy_hr.shift_template', 'ludy_hr.pulse_participation', 'ludy_hr.pulse_response', 'ludy_hr.pulse_survey_secret', 'ludy_hr.pulse_survey', 'ludy_hr.payroll_employee', 'ludy_hr.department',
     'ludy_meetings.tracker_alert', 'ludy_meetings.tracker_term', 'ludy_meetings.glossary_term', 'ludy_meetings.minutes_template', 'ludy_meetings.chat_post_body', 'ludy_meetings.chat_post', 'ludy_meetings.chat_channel_target', 'ludy_meetings.chat_channel', 'ludy_meetings.morning_brief_lines', 'ludy_meetings.morning_notice', 'ludy_meetings.weekly_notice', 'ludy_meetings.calendar_agenda', 'ludy_meetings.capture_session', 'ludy_meetings.hook_delivery', 'ludy_meetings.member_hook', 'ludy_meetings.minutes_version', 'ludy_meetings.translation', 'ludy_meetings.meeting_brief_draft', 'ludy_meetings.meeting_note', 'ludy_meetings.media_key', 'ludy_meetings.minutes_link', 'ludy_meetings.meeting_label', 'ludy_meetings.action_item', 'ludy_meetings.meeting_result', 'ludy_meetings.transcript_segment', 'ludy_meetings.live_line', 'ludy_meetings.live_chunk', 'ludy_meetings.audio_segment', 'ludy_meetings.meeting_video', 'ludy_meetings.meeting_reader', 'ludy_meetings.meeting',
     'ludy_kernel.saved_reply', 'ludy_kernel.conversation_setting', 'ludy_kernel.member_availability', 'ludy_kernel.conversation_composing', 'ludy_kernel.conversation_draft', 'ludy_kernel.conversation_note', 'ludy_kernel.conversation_read', 'ludy_kernel.conversation_attachment', 'ludy_kernel.conversation_message', 'ludy_kernel.conversation', 'ludy_kernel.conversation_identity', 'ludy_kernel.channel_access',
@@ -137,6 +140,12 @@ BEGIN
   DELETE FROM ludy_hr.business_trip_expense bte WHERE bte.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.business_trip_expense', v_n);
+  DELETE FROM ludy_hr.kpi_commission_entry kce WHERE kce.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.kpi_commission_entry', v_n);
+  DELETE FROM ludy_hr.recurring_allowance ra WHERE ra.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.recurring_allowance', v_n);
   DELETE FROM ludy_hr.business_trip_request b WHERE b.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.business_trip_request', v_n);
@@ -239,6 +248,11 @@ BEGIN
   v_note_attachment_keys := ARRAY(
     SELECT a.storage_key FROM ludy_notes.attachment a
     WHERE a.org_id = v_org AND a.storage_key LIKE 'notes/' || v_org::text || '/%' ORDER BY 1);
+  v_hr_cv_keys := ARRAY(
+    SELECT DISTINCT c.cv_storage_key FROM ludy_hr.candidate c
+    WHERE c.org_id = v_org AND c.cv_storage_key IS NOT NULL AND c.cv_storage_key LIKE 'org/' || v_org::text || '/%'
+      AND NOT EXISTS (SELECT 1 FROM ludy_kernel.file k WHERE k.org_id = v_org AND k.id = ANY (v_keep_file) AND k.storage_key = c.cv_storage_key)
+    ORDER BY 1);
 
   FOREACH v_t IN ARRAY v_kernel_first || v_social LOOP
     EXECUTE pg_catalog.format('DELETE FROM %s WHERE org_id = $1', v_t::regclass) USING v_org;
@@ -305,7 +319,9 @@ BEGIN
     ORDER BY 1)
   INTO v_n, v_keys FROM gone;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_kernel.file', v_n);
-  v_keys := COALESCE(v_keys, ARRAY[]::text[]) || v_conversation_keys || v_note_attachment_keys;
+  v_keys := ARRAY(
+    SELECT DISTINCT x FROM pg_catalog.unnest(COALESCE(v_keys, ARRAY[]::text[]) || v_hr_cv_keys) AS x ORDER BY 1
+  ) || v_conversation_keys || v_note_attachment_keys;
 
   DELETE FROM ludy_kernel.inbound_message m WHERE m.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
