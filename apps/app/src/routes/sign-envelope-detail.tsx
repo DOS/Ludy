@@ -1553,7 +1553,7 @@ export function SignEnvelopeDetailPage() {
     try {
       let nextRoutingOrder =
         signers.reduce((max, signer) => Math.max(max, signer.routingOrder), 0) + 1;
-      if (detail?.envelope.sourceKind === 'hr_contract') {
+      if (envelope?.sourceKind === 'hr_contract') {
         const usedOrders = new Set(signers.map((signer) => signer.routingOrder));
         nextRoutingOrder = 1;
         while (usedOrders.has(nextRoutingOrder)) {

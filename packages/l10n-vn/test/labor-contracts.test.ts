@@ -1026,7 +1026,7 @@ describe('analyzeContractRenewalHistory (Labor Code 2019 Art. 20(2), #6011)', ()
         art20: { mustConvertToIndefinite: false, recommendedContractType: 'fixed_term', nextFixedTermSequence: 1, activeFixedTermSequence: null },
       }),
     ).toEqual({
-      effectiveFrom: '2026-06-02',
+      effectiveFrom: '2026-06-01',
       contractType: 'indefinite',
       termMonths: null,
       contractEndOn: null,

@@ -628,7 +628,7 @@ export function HrContractRenewalDrawer({
         if (!next && !busy) onClose();
       }}
     >
-      <SheetContent side="right" closeLabel={t('close')} data-testid="hr-contract-renewal-drawer">
+      <SheetContent closeLabel={t('close')} className="sm:max-w-xl" data-testid="hr-contract-renewal-drawer">
         <SheetHeader>
           <SheetTitle>{tr('title')}</SheetTitle>
           <SheetDescription>
@@ -686,11 +686,11 @@ export function HrContractRenewalDrawer({
                 </div>
               )}
 
-              <Alert variant={preview.art20.mustConvertToIndefinite ? 'warning' : 'default'} data-testid="hr-renewal-art20-banner">
+              <Alert variant={preview.art20.mustConvertToIndefinite ? 'destructive' : 'default'} data-testid="hr-renewal-art20-banner">
                 <AlertTitle>{tr('art20Title')}</AlertTitle>
                 <AlertDescription>
                   {preview.art20.mustConvertToIndefinite
-                    ? tr('art20MustIndefinite', { count: preview.art20.consecutiveFixedTermCount })
+                    ? tr('art20MustIndefinite', { count: String(preview.art20.consecutiveFixedTermCount) })
                     : preview.art20.consecutiveFixedTermCount === 1
                       ? tr('art20SecondWarning')
                       : tr('art20FirstAllowed')}
@@ -1034,7 +1034,7 @@ export function HrContractRenewalDrawer({
                     <div className="flex flex-wrap items-center gap-2">
                       <Badge variant="outline">{tr(`art20Statuses.${lyCheck.art20Status}`)}</Badge>
                       <span className="text-subtle-foreground">
-                        {t(`addendum.aiStates.${lyCheck.ai.reason}`, { finance: 'Ly' })}
+                        {t(`addendum.aiStates.${lyCheck.ai.reason}`)}
                       </span>
                     </div>
                     {lyCheck.lyNote && (
