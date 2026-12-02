@@ -572,35 +572,21 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideUncertain: true });
     await worker.execute('kernel.conversation.ingest', {
       connectionId: o.connectionId,
-      events: [{
-        kind: 'comment_thread',
-        threadId: 'post-stale-hide:c2',
-        postId: 'post-stale-hide',
-        messageId: 'ext-m2',
-        direction: 'in',
-        contact: { id: 'c2', name: 'C2' },
-        text: 'Customer comment 2',
-        at: new Date().toISOString(),
-        hidden: false,
-        hiddenOnly: true,
-      }],
+      events: [event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: false, hiddenOnly: true })],
     }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
     expect((await detail(o, t2)).messages[0]?.hideUncertain).toBe(true);
+    // An older observedAt (before hide_uncertain_at) must not clear hideUncertain.
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      observedAt: new Date(Date.now() - 60_000).toISOString(),
+      events: [event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: false, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect((await detail(o, t2)).messages[0]?.hideUncertain).toBe(true);
+    // A fresh history sync (observedAt strictly after hide_uncertain_at) clears hideUncertain even when hidden matches.
     await worker.execute('kernel.conversation.ingest', {
       connectionId: o.connectionId,
       observedAt: new Date(Date.now() + 60_000).toISOString(),
-      events: [{
-        kind: 'comment_thread',
-        threadId: 'post-stale-hide:c2',
-        postId: 'post-stale-hide',
-        messageId: 'ext-m2',
-        direction: 'in',
-        contact: { id: 'c2', name: 'C2' },
-        text: 'Customer comment 2',
-        at: new Date().toISOString(),
-        hidden: false,
-        hiddenOnly: true,
-      }],
+      events: [event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: false, hiddenOnly: true })],
     }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
     expect((await detail(o, t2)).messages[0]?.hideUncertain).toBeUndefined();
   });

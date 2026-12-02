@@ -3311,6 +3311,7 @@ export interface KernelConversationMessageTable {
   email_refs: ColumnType<string[], string[] | undefined, NotGranted>;
   sender_verified: ColumnType<boolean | null, boolean | null, NotGranted>;
   hide_uncertain: Generated<boolean>;
+  hide_uncertain_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   hide_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   hide_event_id: string | null;
 }

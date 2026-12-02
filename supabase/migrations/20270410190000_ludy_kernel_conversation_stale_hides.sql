@@ -1,13 +1,14 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Tracks unresolved platform hide/unhide uncertainty, request timestamps, and outbox event ids on
+-- Tracks unresolved platform hide/unhide uncertainty (with timestamp), request timestamps, and outbox event ids on
 -- conversation_message, and defines the worker-only paginated query for stale comment hides (#2331 item 6).
 SET LOCAL lock_timeout = '2s';
 
 ALTER TABLE ludy_kernel.conversation_message
   ADD COLUMN IF NOT EXISTS hide_uncertain boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS hide_uncertain_at timestamptz,
   ADD COLUMN IF NOT EXISTS hide_requested_at timestamptz,
   ADD COLUMN IF NOT EXISTS hide_event_id uuid;
-GRANT UPDATE (hide_uncertain, hide_requested_at, hide_event_id) ON ludy_kernel.conversation_message TO ludy_tenant;
+GRANT UPDATE (hide_uncertain, hide_uncertain_at, hide_requested_at, hide_event_id) ON ludy_kernel.conversation_message TO ludy_tenant;
 
 CREATE OR REPLACE FUNCTION ludy_kernel.conversation_stale_hides(
   p_limit integer,
@@ -64,23 +65,35 @@ BEGIN
         ORDER BY m.org_id, m.id
         LIMIT v_batch
       ),
-      -- Only consulted when pre-upgrade rows (hide_event_id IS NULL) sit on the current page.
+      -- Only consulted for pre-upgrade rows (hide_event_id IS NULL) actually on the current candidate page.
       legacy_pending_outbox AS MATERIALIZED (
-        SELECT DISTINCT
+        SELECT
           oe.org_id,
           oe.payload->>'messageId' AS message_id_text
         FROM ludy_kernel.outbox_pending op
         JOIN ludy_kernel.outbox_event oe ON oe.org_id = op.org_id AND oe.id = op.event_id
         WHERE oe.type = 'kernel.conversation.hide_queued'
-          AND EXISTS (SELECT 1 FROM candidates c WHERE c.hide_event_id IS NULL AND c.org_id = oe.org_id)
-        UNION
-        SELECT DISTINCT
+          AND EXISTS (
+            SELECT 1
+            FROM candidates c
+            WHERE c.hide_event_id IS NULL
+              AND c.org_id = oe.org_id
+              AND c.id::text = (oe.payload->>'messageId')
+          )
+        UNION ALL
+        SELECT
           oe.org_id,
           oe.payload->>'messageId' AS message_id_text
         FROM ludy_kernel.outbox_held oh
         JOIN ludy_kernel.outbox_event oe ON oe.org_id = oh.org_id AND oe.id = oh.event_id
         WHERE oe.type = 'kernel.conversation.hide_queued'
-          AND EXISTS (SELECT 1 FROM candidates c WHERE c.hide_event_id IS NULL AND c.org_id = oe.org_id)
+          AND EXISTS (
+            SELECT 1
+            FROM candidates c
+            WHERE c.hide_event_id IS NULL
+              AND c.org_id = oe.org_id
+              AND c.id::text = (oe.payload->>'messageId')
+          )
       ),
       evaluated AS (
         SELECT
@@ -100,10 +113,7 @@ BEGIN
                 AND j.singleton_key LIKE (c.org_id::text || ':kernel-conversation-reply:hide:' || c.id::text || ':%')
                 AND (j.group_id IS NULL OR j.group_id = c.org_id::text || ':kernel-conversation-reply:org')
                 AND COALESCE(j.completed_on, j.created_on) < pg_catalog.now() - pg_catalog.make_interval(mins => 1)
-                AND (
-                  j.data->>'hideAttempt' = c.hide_attempt::text
-                  OR (c.hide_requested_at IS NULL AND j.data->>'hideAttempt' IS NULL)
-                )
+                AND j.data->>'hideAttempt' = c.hide_attempt::text
             )
           ) AS is_dead_lettered,
           (
@@ -118,7 +128,13 @@ BEGIN
                 AND j.state IN ('created', 'retry', 'active')
                 AND (
                   j.data->>'hideAttempt' = c.hide_attempt::text
-                  OR (c.hide_requested_at IS NULL AND j.data->>'hideAttempt' IS NULL)
+                  OR (
+                    j.data->>'hideAttempt' IS NULL
+                    AND (
+                      (c.hide_event_id IS NOT NULL AND j.singleton_key = c.org_id::text || ':kernel-conversation-reply:hide:' || c.id::text || ':' || c.hide_event_id::text)
+                      OR c.hide_requested_at IS NULL
+                    )
+                  )
                 )
             )
           ) AS has_live_job,
