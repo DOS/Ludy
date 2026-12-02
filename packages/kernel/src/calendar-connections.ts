@@ -16,7 +16,41 @@ import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import { CALENDAR_LINK_MAX_ATTEMPTS, CALENDAR_PROVIDERS, CALDAV_WRITE_SCOPE, GOOGLE_CALENDAR_EVENTS_SCOPE, MICROSOFT_CALENDAR_WRITE_SCOPE, canReadEventsWith, canWriteBackWith, zCalendarOAuthProvider, zId, type CalendarConnectionView } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, keyedHash, sha256Hex, type CommandContext, type CredentialBroker } from '@ludy/kernel-runtime';
+
+const KEYED_HASH_ROOT_INFO = 'crove.keyed-hash.root.v1';
+const CALDAV_URL_HASH_PURPOSE = 'calendar_connection.url';
+
+// Org-scoped keyed HMAC-SHA256 of the normalized CalDAV calendar URL.
+// Pre-hashes the normalized URL with SHA-256 so valid Unicode URLs (<= 500 chars before percent-encoding) never exceed
+// KEYED_HASH_MAX_VALUE_BYTES, and returns all active/previous-key HMACs plus the legacy unsalted SHA-256 for matching.
+export function caldavUrlHashes(
+  broker: Pick<CredentialBroker, 'deriveKeys' | 'derive'>,
+  orgId: string,
+  url: string,
+): { current: string; matchSet: string[] } {
+  const scopedOrgId = orgId.toLowerCase();
+  const urlDigest = sha256Hex(url);
+  const roots = broker.deriveKeys?.(KEYED_HASH_ROOT_INFO);
+  if (roots && roots.length > 0) {
+    try {
+      const hashes = roots.map((r) => keyedHash(r.key, scopedOrgId, CALDAV_URL_HASH_PURPOSE, urlDigest));
+      return { current: hashes[0]!, matchSet: [...new Set([...hashes, urlDigest])] };
+    } finally {
+      for (const r of roots) r.key.fill(0);
+    }
+  }
+  const single = broker.derive?.(KEYED_HASH_ROOT_INFO);
+  if (single) {
+    try {
+      const hash = keyedHash(single, scopedOrgId, CALDAV_URL_HASH_PURPOSE, urlDigest);
+      return { current: hash, matchSet: [...new Set([hash, urlDigest])] };
+    } finally {
+      single.fill(0);
+    }
+  }
+  throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+}
 
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
@@ -109,14 +143,22 @@ export const calendarOAuthConsume = defineCommand({
   },
 });
 
-export const zCalendarConnect = z.strictObject({
-  provider: z.enum(CALENDAR_PROVIDERS),
-  externalAccount: z.string().trim().toLowerCase().min(1).max(200),
-  displayName: z.string().trim().min(1).max(200),
-  scopes: z.array(z.string().min(1).max(200)).max(20),
-  expiresAt: zInstant.nullable(),
-  credential: z.strictObject({ keyId: zKeyId, envelope: zEnvelope }),
-});
+export const zCalendarConnect = z
+  .strictObject({
+    provider: z.enum(CALENDAR_PROVIDERS),
+    externalAccount: z.string().trim().toLowerCase().min(1).max(200),
+    displayName: z.string().trim().min(1).max(200),
+    scopes: z.array(z.string().min(1).max(200)).max(20),
+    expiresAt: zInstant.nullable(),
+    credential: z.strictObject({ keyId: zKeyId, envelope: zEnvelope }),
+    urlHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+    // Additional keyed (or legacy SHA-256) hashes accepted during key rotation or pre-upgrade migration.
+    urlHashMatches: z.array(z.string().regex(/^[0-9a-f]{64}$/)).min(1).max(16).optional(),
+  })
+  .refine((v) => v.urlHashMatches === undefined || v.urlHash !== undefined, {
+    message: 'urlHashMatches requires urlHash',
+    path: ['urlHashMatches'],
+  });
 
 export const calendarConnect = defineCommand({
   name: 'kernel.calendar.connect',
@@ -147,16 +189,18 @@ export const calendarConnect = defineCommand({
     // instead of failing on the unique index.
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crove.calendar:${ctx.orgId}:${userId}:${input.provider}:${input.externalAccount}`}, 0))`.execute(ctx.trx);
     const values = { display_name: input.displayName, scopes: input.scopes, expires_at: input.expiresAt, status: 'active' as const, status_reason: null, updated_at: ctx.now };
-    const existing = await ctx.trx
+    // For CalDAV (#5521 item 3), keep user-initiated or URL-switch disconnecting rows intact so the worker can delete
+    // their ludy-*.ics events, while still enforcing #5839's member_removed reconnect guard across all providers.
+    const accountRows = await ctx.trx
       .selectFrom('ludy_kernel.calendar_connection')
-      .select(['id', 'status', 'status_reason', 'read_events'])
+      .select(['id', 'status', 'status_reason', 'write_back', 'read_events', 'url_hash'])
       .where('org_id', '=', ctx.orgId)
       .where('user_id', '=', userId)
       .where('provider', '=', input.provider)
       .where('external_account', '=', input.externalAccount)
       .forUpdate()
-      .executeTakeFirst();
-    if (existing && existing.status === 'disconnecting' && existing.status_reason === 'member_removed') {
+      .execute();
+    if (accountRows.some((r) => r.status === 'disconnecting' && r.status_reason === 'member_removed')) {
       throw new DomainError('CALENDAR_DISCONNECT_PENDING', 409, 'Đang thu hồi kết nối lịch cũ; vui lòng thử lại sau ít phút');
     }
     if (input.provider === 'google') {
@@ -168,26 +212,84 @@ export const calendarConnect = defineCommand({
         throw new DomainError('CALENDAR_DISCONNECT_PENDING', 409, 'Đang thu hồi kết nối lịch cũ; vui lòng thử lại sau ít phút');
       }
     }
+    const existing = input.provider === 'caldav' ? accountRows.find((r) => r.status !== 'disconnecting') : accountRows[0];
     let id: string;
+    let reconnected = Boolean(existing);
+    let retiredId: string | null = null;
     if (existing) {
-      // The read of the member's meetings stays on only if the new grant still carries its scope (a grant is exactly what was asked for this time: connecting again for
-      // write-back alone drops it), so the switch never reads on without the grant.
-      await ctx.trx.updateTable('ludy_kernel.calendar_connection').set({ ...values, read_events: existing.read_events && canReadEventsWith(input.provider, input.scopes) }).where('org_id', '=', ctx.orgId).where('id', '=', existing.id).execute();
-      await resetErrorLinkAttempts(ctx, userId, existing.id);
-      id = existing.id;
+      // Only treat CalDAV URL as changed when a prior url_hash is known (legacy NULL rows learn their hash on first
+      // reconnect without deleting existing events on a password rotation). Whenever the URL did change, always retire
+      // the old connection to disconnecting (never reuse connectionId, even if no link is committed yet so an in-flight
+      // PUT cannot record onto the new URL's row).
+      const acceptedHashes =
+        input.urlHash !== undefined
+          ? [...new Set([input.urlHash, ...(input.urlHashMatches ?? [])])]
+          : [];
+      const urlChanged =
+        input.provider === 'caldav' &&
+        input.urlHash !== undefined &&
+        existing.url_hash !== null &&
+        !acceptedHashes.includes(existing.url_hash);
+      if (urlChanged) {
+        await ctx.trx.deleteFrom('ludy_kernel.calendar_event').where('org_id', '=', ctx.orgId).where('source_id', '=', existing.id).execute();
+        await ctx.trx
+          .updateTable('ludy_kernel.calendar_connection')
+          .set({ status: 'disconnecting', status_reason: null, write_back: false, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', existing.id)
+          .execute();
+        const row = await ctx.trx
+          .insertInto('ludy_kernel.calendar_connection')
+          .values({
+            org_id: ctx.orgId,
+            user_id: userId,
+            provider: input.provider,
+            external_account: input.externalAccount,
+            read_events: existing.read_events && canReadEventsWith(input.provider, input.scopes),
+            url_hash: input.urlHash ?? null,
+            ...values,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+        id = row.id;
+        retiredId = existing.id;
+      } else {
+        await resetErrorLinkAttempts(ctx, userId, existing.id);
+        // The read of the member's meetings stays on only if the new grant still carries its scope (a grant is exactly what was asked for this time: connecting again for
+        // write-back alone drops it), so the switch never reads on without the grant.
+        await ctx.trx
+          .updateTable('ludy_kernel.calendar_connection')
+          .set({
+            ...values,
+            read_events: existing.read_events && canReadEventsWith(input.provider, input.scopes),
+            ...(input.urlHash !== undefined ? { url_hash: input.urlHash } : {}),
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', existing.id)
+          .execute();
+        id = existing.id;
+      }
     } else {
       const row = await ctx.trx
         .insertInto('ludy_kernel.calendar_connection')
-        .values({ org_id: ctx.orgId, user_id: userId, provider: input.provider, external_account: input.externalAccount, ...values })
+        .values({
+          org_id: ctx.orgId,
+          user_id: userId,
+          provider: input.provider,
+          external_account: input.externalAccount,
+          ...(input.urlHash !== undefined ? { url_hash: input.urlHash } : {}),
+          ...values,
+        })
         .returning('id')
         .executeTakeFirstOrThrow();
       id = row.id;
+      reconnected = false;
     }
     await sql`SELECT ludy_kernel.calendar_credential_put(${id}::uuid, ${input.credential.keyId}, decode(${input.credential.envelope}, 'base64'))`
       .execute(ctx.trx)
       .catch(calendarError);
-    ctx.audit({ connection_id: id, provider: input.provider, reconnected: Boolean(existing) });
-    return { connectionId: id, reconnected: Boolean(existing) };
+    ctx.audit({ connection_id: id, provider: input.provider, reconnected, ...(retiredId ? { retired_connection_id: retiredId } : {}) });
+    return { connectionId: id, reconnected };
   },
 });
 
@@ -340,7 +442,13 @@ export const calendarMarkFailed = defineCommand({
 // answer says so: the caller then drops the new tokens.
 export const calendarRefresh = defineCommand({
   name: 'kernel.calendar.refresh',
-  input: z.strictObject({ connectionId: zId, ifVersion: zInstant, expiresAt: zInstant.nullable(), credential: z.strictObject({ keyId: zKeyId, envelope: zEnvelope }) }),
+  input: z.strictObject({
+    connectionId: zId,
+    ifVersion: zInstant,
+    expiresAt: zInstant.nullable(),
+    credential: z.strictObject({ keyId: zKeyId, envelope: zEnvelope }),
+    urlHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  }),
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
@@ -362,7 +470,11 @@ export const calendarRefresh = defineCommand({
       .catch(calendarError);
     await ctx.trx
       .updateTable('ludy_kernel.calendar_connection')
-      .set({ expires_at: input.expiresAt, updated_at: ctx.now })
+      .set({
+        expires_at: input.expiresAt,
+        updated_at: ctx.now,
+        ...(row.provider === 'caldav' && input.urlHash !== undefined ? { url_hash: input.urlHash } : {}),
+      })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.connectionId)
       .execute();
@@ -383,6 +495,7 @@ export const calendarReseal = defineCommand({
     fromKeyId: zKeyId,
     fromEnvelopeSha256: z.string().regex(/^[0-9a-f]{64}$/),
     credential: z.strictObject({ keyId: zKeyId, envelope: zEnvelope }),
+    urlHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   }),
   risk: 'R1',
   sideEffect: 'internal',
@@ -412,6 +525,14 @@ export const calendarReseal = defineCommand({
     await sql`SELECT ludy_kernel.calendar_credential_put(${input.connectionId}::uuid, ${input.credential.keyId}, pg_catalog.decode(${input.credential.envelope}, 'base64'))`
       .execute(ctx.trx)
       .catch(calendarError);
+    if (row.provider === 'caldav' && input.urlHash !== undefined) {
+      await ctx.trx
+        .updateTable('ludy_kernel.calendar_connection')
+        .set({ url_hash: input.urlHash })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.connectionId)
+        .execute();
+    }
     // Key ids only: they name a key without revealing it.
     ctx.audit({ connection_id: input.connectionId, provider: row.provider, from_key_id: input.fromKeyId, key_id: input.credential.keyId });
     return { connectionId: input.connectionId, resealed: true };
@@ -1085,8 +1206,11 @@ export const calendarLinkRecord = defineCommand({
       .executeTakeFirst();
     if (!conn) throw new DomainError('CALENDAR_NOT_FOUND', 404, 'Không tìm thấy lịch đã kết nối này');
     // Late write-back outcomes after the connection started disconnecting (including member removal/disable) must
-    // not recreate links that were already cleared; expired rows still record links so reconnect can clean them up.
-    if (conn.status === 'disconnecting') return { connectionId: input.connectionId, eventId: input.eventId, state: input.state, skipped: true as const };
+    // not recreate links that were already cleared; only CalDAV disconnect cleanup marking an existing link 'removed'
+    // updates the row in place, while expired rows still record links so reconnect can clean them up.
+    if (conn.status === 'disconnecting' && input.state !== 'removed') {
+      return { connectionId: input.connectionId, eventId: input.eventId, state: input.state, skipped: true as const };
+    }
     // Only a booking event of the connection's own member is linked.
     const event = await ctx.trx
       .selectFrom('ludy_kernel.calendar_event')
@@ -1108,6 +1232,9 @@ export const calendarLinkRecord = defineCommand({
       .where('event_id', '=', input.eventId)
       .forUpdate()
       .executeTakeFirst();
+    if (conn.status === 'disconnecting' && !existing) {
+      return { connectionId: input.connectionId, eventId: input.eventId, state: input.state, skipped: true as const };
+    }
     const error = input.state === 'error' ? (input.error ?? 'failed') : null;
     if (existing) {
       // Attempts count failures of one thing to write: a booking that changed (or went from written to deleted) starts again.
@@ -1163,5 +1290,34 @@ export const calendarWriteBackConnections = defineQuery({
     return rows.map((r) => r.id);
   },
 });
+// Links of a disconnecting connection whose events may still exist at a CalDAV server (#5521 item 3). Includes both
+// written links and error links (even after regular write-back attempts were exhausted), returning an id cursor so the
+// worker can skip any single-file permanent error without stalling cleanup of the rest.
+export const calendarDisconnectLinks = defineQuery({
+  name: 'kernel.calendar.disconnect_links',
+  input: z.strictObject({ connectionId: zId, afterId: zId.optional() }),
+  access: 'system',
+  handler: async (ctx, input): Promise<Array<{ id: string; eventId: string; externalId: string }>> => {
+    const conn = await ctx.trx
+      .selectFrom('ludy_kernel.calendar_connection')
+      .select('status')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .executeTakeFirst();
+    if (!conn || conn.status !== 'disconnecting') return [];
+    const rows = await ctx.trx
+      .selectFrom('ludy_kernel.calendar_event_link')
+      .select(['id', 'event_id', 'external_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('connection_id', '=', input.connectionId)
+      .where('state', 'in', ['written', 'error'])
+      .$if(input.afterId !== undefined, (q) => q.where('id', '>', input.afterId as string))
+      .orderBy('id')
+      .limit(PLAN_LIMIT)
+      .execute();
+    return rows.map((r) => ({ id: r.id, eventId: r.event_id, externalId: r.external_id }));
+  },
+});
+
 export const calendarConnectionCommands = [calendarOAuthBegin, calendarOAuthConsume, calendarConnect, calendarDisconnect, calendarFinishDisconnect, calendarWriteBackSet, calendarReadEventsSet, calendarLinkRecord, calendarMarkFailed, calendarRefresh, calendarReseal, calendarBusyReplace, calendarBusyAdd, calendarLiveTake];
-export const calendarConnectionQueries = [calendarCredential, calendarConnectionState, calendarConnections, calendarWriteBackPlan, calendarWriteBackConnections, calendarConnectionsOf];
+export const calendarConnectionQueries = [calendarCredential, calendarConnectionState, calendarConnections, calendarWriteBackPlan, calendarWriteBackConnections, calendarDisconnectLinks, calendarConnectionsOf];

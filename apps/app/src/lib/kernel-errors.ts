@@ -389,6 +389,7 @@ export const KERNEL_ERROR_CODES = [
   'HR_SHIFT_SWAP_SAME_EMPLOYEE',
   'HR_SHIFT_SWAP_TARGET_BUSY',
   // Stage 7E payslip publishing & policy acknowledgements (#5382).
+  'HR_PAYSLIP_DISPUTE_SELF_RESOLVE_FORBIDDEN',
   'HR_PAYSLIP_NOT_DISPUTED',
   'HR_PAYSLIP_RECEIPT_INVALID_STATE',
   'HR_PAYSLIP_RECEIPT_NOT_FOUND',
@@ -706,6 +707,8 @@ export const KERNEL_ERROR_CODES = [
   'NOTES_EMPTY',
   'NOTES_TOO_LONG',
   'NOTES_STALE',
+  // A draft of the meeting changed since the form opened it (#5926): a redaction, an erase, a new draft or another tab.
+  'DRAFT_STALE',
   // The member's Vy translating the summary they read (meetings integrations E1, #3184).
   'TRANSLATE_OFF',
   // The same for the transcript (E2, #3185).
@@ -1921,6 +1924,11 @@ export const KERNEL_ERROR_CODES = [
   'SIGN_DEPOSIT_QR_FILE_INVALID',
   'SIGN_INVALID_BANK_ACCOUNT',
   'SIGN_INVALID_BANK_CODE',
+  // eSign Slice 7c-5 audit dossier ZIP export (#5965).
+  'SIGN_DOSSIER_INVALID_ENTRY_NAME',
+  'SIGN_DOSSIER_TOO_LARGE',
+  'SIGN_DOSSIER_TOO_MANY_ENTRIES',
+  'SIGN_DOSSIER_TOO_MANY_ENVELOPES',
   // Projects GitHub integration (#5158).
   'GITHUB_APP_NOT_CONFIGURED',
   'GITHUB_BAD_REQUEST',
@@ -2042,6 +2050,10 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'SIGN_DEPOSIT_QR_FILE_INVALID',
   'SIGN_INVALID_BANK_ACCOUNT',
   'SIGN_INVALID_BANK_CODE',
+  'SIGN_DOSSIER_INVALID_ENTRY_NAME',
+  'SIGN_DOSSIER_TOO_LARGE',
+  'SIGN_DOSSIER_TOO_MANY_ENTRIES',
+  'SIGN_DOSSIER_TOO_MANY_ENVELOPES',
   'REDACTION_DUPLICATE_SELECTION',
   'REDACTION_PUBLISHED_IMMUTABLE',
   'REDACTION_SPAN_MISMATCH',

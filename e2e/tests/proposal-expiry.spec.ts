@@ -7,6 +7,7 @@ import { expect, test } from '@playwright/test';
 import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
 import { openSettingsTab } from '../lib/settings.ts';
+import { openMoreItem } from '../lib/finance-nav.ts';
 
 test('set an expiry, find an expired proposal with its reason and ask for it again', async ({ page }) => {
   const email = newEmail('expiry');
@@ -40,7 +41,7 @@ test('set an expiry, find an expired proposal with its reason and ask for it aga
 
   await test.step('ask for a general journal voucher', async () => {
     await page.getByRole('navigation').getByRole('link', { name: 'Tài chính', exact: true }).click();
-    await page.getByRole('navigation').getByRole('link', { name: 'Bút toán' }).click();
+    await openMoreItem(page, 'Sổ sách');
     await page.getByRole('button', { name: 'Lập phiếu kế toán' }).click();
     const form = page.getByRole('form', { name: 'Phiếu kế toán khác' });
     await form.getByLabel('Ngày chứng từ').fill('2026-10-31');

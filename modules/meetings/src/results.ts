@@ -97,6 +97,10 @@ export function itemIsClean(item: { flags: readonly string[]; whoUserId: string 
 
 const recorderOnly = (what: string) => new DomainError('FORBIDDEN', 403, `Only the meeting recorder can ${what}`);
 const itemNotFound = () => new DomainError('ACTION_ITEM_NOT_FOUND', 404, 'Action item not found');
+// A form sends back the `updatedAt` it was shown (#5926); a row that has changed since (a redaction, an erase, a new draft, another tab) is refused, so what is saved is never the text of a screen that is out of date.
+const draftStale = () => new DomainError('DRAFT_STALE', 409, 'This draft changed since you opened it; read it again before saving');
+// A row's stamp as the forms hold it: the text of its updated_at, to the millisecond (the way notes.get reads it, #5786).
+const stampOf = (text: string): string => new Date(text).toISOString();
 
 type Trx = QueryContext['trx'];
 
@@ -127,6 +131,17 @@ export const meetingSummarySave = defineCommand({
     // On a template the recorder types its sections and code makes the one summary text from them (the headings are code's); on the general template the recorder types
     // the summary itself. The two are never mixed, so a result is one text however it was typed.
     const row = await ctx.trx.selectFrom('ludy_meetings.meeting').select(['summary_template', 'minutes_template_sections']).where('org_id', '=', ctx.orgId).where('id', '=', input.meetingId).forUpdate().executeTakeFirstOrThrow();
+    // The meeting row is held, so an erase or a redaction of the draft is before this save or after it, never between the check and the write (#5926).
+    if (input.basedOn !== undefined) {
+      const current = await ctx.trx
+        .selectFrom('ludy_meetings.meeting_result')
+        .select(sql<string>`updated_at::text`.as('updated_at'))
+        .where('org_id', '=', ctx.orgId)
+        .where('meeting_id', '=', input.meetingId)
+        .where('stage', '=', 'draft')
+        .executeTakeFirst();
+      if ((current ? stampOf(current.updated_at) : null) !== input.basedOn) throw draftStale();
+    }
     // On a custom template (#3578) the sections are the meeting's own copy, so the recorder types under the headings the meeting was given, whatever the org's template says now.
     const copy = row.minutes_template_sections === null ? null : parseStoredSections(row.minutes_template_sections);
     const defs = templateSections(row.summary_template, copy);
@@ -236,10 +251,18 @@ export const actionItemEdit = defineCommand({
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
     // RLS shows a draft to its recorder only, so any other caller meets the same answer as for an unknown id.
-    const item = await ctx.trx.selectFrom('ludy_meetings.action_item').select(['meeting_id', 'title', 'flags']).where('org_id', '=', ctx.orgId).where('id', '=', input.itemId).where('stage', '=', 'draft').executeTakeFirst();
+    const itemQuery = ctx.trx
+      .selectFrom('ludy_meetings.action_item')
+      .select(['meeting_id', 'title', 'flags', sql<string>`updated_at::text`.as('updated_at')])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.itemId)
+      .where('stage', '=', 'draft');
+    // The row is held when it is checked, so a redaction or an erase is before this edit or after it, never between the check and the write (#5926).
+    const item = await (input.basedOn === undefined ? itemQuery : itemQuery.forNoKeyUpdate()).executeTakeFirst();
     if (!item) throw itemNotFound();
     const meeting = await openMeeting(ctx.trx, ctx.orgId, item.meeting_id);
     if (meeting.recorder_user_id !== userId) throw itemNotFound();
+    if (input.basedOn !== undefined && stampOf(item.updated_at) !== input.basedOn) throw draftStale();
     if (input.whoUserId !== undefined) await checkAttendee(ctx.trx, ctx.orgId, item.meeting_id, userId, input.whoUserId);
     const title = input.title ?? item.title;
     // Code looks at the title again on every edit. The update says how many rows it changed: a line another transaction deleted since the read above (a confirmed replace of
@@ -423,18 +446,34 @@ export const resultPublish = defineCommand({
 });
 
 // Makes the task of one item, and marks the item (once). The caller has read the item under RLS; the database function checks again that they may accept it.
-async function acceptItem(ctx: CommandContext, itemId: string, choice: { title: string; due: string | null; positionId: string }): Promise<string> {
-  const item = await ctx.trx.selectFrom('ludy_meetings.action_item').select(['id', 'meeting_id', 'title', 'status', 'tainted']).where('org_id', '=', ctx.orgId).where('id', '=', itemId).executeTakeFirst();
+async function acceptItem(ctx: CommandContext, itemId: string, choice: { title: string; due: string | null; positionId: string; basedOn?: string | undefined }): Promise<string> {
+  // The row is not locked here: an assignee who is no recorder reads a published item and may accept it, and a lock needs the right to update the row. Only a draft can be redacted, and only its recorder does that,
+  // so what these checks can miss is a redaction by the same person in the milliseconds between this read and the lock the database function takes; the title is read again after it (#6000).
+  const item = await ctx.trx
+    .selectFrom('ludy_meetings.action_item')
+    .select(['id', 'meeting_id', 'title', 'status', 'tainted', sql<string>`updated_at::text`.as('updated_at')])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', itemId)
+    .executeTakeFirst();
   if (!item) throw itemNotFound();
   await openMeeting(ctx.trx, ctx.orgId, item.meeting_id); // the text-retention gate, as for every other read and write of a meeting's text
   if (item.status !== 'suggested') throw new DomainError('ACTION_ITEM_ACCEPTED', 409, 'A task was already made from this action item');
+  // The title the person confirmed is the title of the item they were shown: one a redaction has changed since is not put on a task (#5926). With the stamp of the item they saw, a title that differs from the item's is
+  // their own edit and they are the author of it. Without a stamp (a caller that does not send one: the mobile app until it does, an agent) nothing shows that the title was ever seen, so it must be the item's own title as read
+  // here: a stale or redacted text the caller still holds is never put on a task by a side door (#6000).
+  if (choice.basedOn !== undefined) {
+    if (stampOf(item.updated_at) !== choice.basedOn) throw draftStale();
+  } else if (choice.title !== item.title.trim()) {
+    throw draftStale();
+  }
   // `tainted` stays while the model's text is unedited: the item still holds it and the person kept the title.
   const created = await ctx.run<{ taskId: string }>('kernel.task.create_from_meeting', {
     itemId,
     title: choice.title,
     positionId: choice.positionId,
     due: choice.due === null ? null : vnDayStart(choice.due),
-    tainted: item.tainted && choice.title === item.title,
+    // The title is compared as the screen sends it (trimmed), so a stored title with a stray space is not taken for an edit.
+    tainted: item.tainted && choice.title === item.title.trim(),
   });
   try {
     await sql`SELECT ludy_meetings.action_item_accept(${ctx.orgId}::uuid, ${itemId}::uuid, ${created.taskId}::uuid)`.execute(ctx.trx);
@@ -444,6 +483,11 @@ async function acceptItem(ctx: CommandContext, itemId: string, choice: { title: 
     if (message.includes('MEETINGS_ITEM_')) throw itemNotFound();
     throw error;
   }
+  // The checks above ran before the function locked the item's row, so a redaction by the recorder may have committed in between. The row is held now: read the title once more and, if it is no longer the one this accept
+  // was checked against, refuse. The transaction ends with the refusal, so the task made above goes with it (#6000).
+  const held = await ctx.trx.selectFrom('ludy_meetings.action_item').select('title').where('org_id', '=', ctx.orgId).where('id', '=', itemId).executeTakeFirst();
+  if (!held) throw itemNotFound();
+  if (held.title !== item.title) throw draftStale();
   return created.taskId;
 }
 
@@ -455,7 +499,7 @@ export const actionItemAccept = defineCommand({
   access: ROLES,
   handler: async (ctx, input) => {
     userOf(ctx.actor);
-    const taskId = await acceptItem(ctx, input.itemId, { title: input.title, due: input.due, positionId: input.positionId });
+    const taskId = await acceptItem(ctx, input.itemId, { title: input.title, due: input.due, positionId: input.positionId, basedOn: input.basedOn });
     ctx.audit({ itemId: input.itemId, taskId });
     return { itemId: input.itemId, taskId };
   },
@@ -513,7 +557,8 @@ export const actionItemAcceptClean = defineCommand({
       const attempt = await ctx.tryRun<{ itemId: string; taskId: string }>(
         'meetings.action_item.accept',
         { itemId: row.id, confirmed: true, title: row.title, due: row.when_parsed, positionId: (held[0] as { id: string }).id },
-        { recover: (refusal) => refusal.code === 'ACTION_ITEM_ACCEPTED' },
+        // An item another person accepted, or one a redaction changed since the list above was read, is left to them (the redacted one stays open for the person to look at again).
+        { recover: (refusal) => refusal.code === 'ACTION_ITEM_ACCEPTED' || refusal.code === 'DRAFT_STALE' },
       );
       if (attempt.status === 'ok') taskIds.push(attempt.value.taskId);
     }
@@ -534,10 +579,10 @@ export const meetingResultGet = defineQuery({
   handler: async (ctx, input): Promise<MeetingResults> => {
     const userId = userOf(ctx.actor);
     const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    const results = await ctx.trx.selectFrom('ludy_meetings.meeting_result').select(['id', 'feature', 'stage', 'summary', 'decisions', 'tainted']).where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).execute();
+    const results = await ctx.trx.selectFrom('ludy_meetings.meeting_result').select(['id', 'feature', 'stage', 'summary', 'decisions', 'tainted', sql<string>`updated_at::text`.as('updated_at')]).where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).execute();
     const items = await ctx.trx
       .selectFrom('ludy_meetings.action_item')
-      .select(['id', 'stage', 'status', 'title', 'who_drafted', 'who_parsed', 'when_drafted', sql<string | null>`when_parsed::text`.as('when_parsed'), 'transcript_seconds', 'flags', 'tainted', 'task_id'])
+      .select(['id', 'stage', 'status', 'title', 'who_drafted', 'who_parsed', 'when_drafted', sql<string | null>`when_parsed::text`.as('when_parsed'), 'transcript_seconds', 'flags', 'tainted', 'task_id', sql<string>`updated_at::text`.as('updated_at')])
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', input.meetingId)
       .orderBy('transcript_seconds')
@@ -560,7 +605,7 @@ export const meetingResultGet = defineQuery({
     const lines = meeting.recorder_user_id === userId ? await draftLineState(ctx.trx, ctx.orgId, input.meetingId) : { draft: 0, unread: 0, key: '' };
     const view = (stage: 'draft' | 'published') => {
       const r = results.find((x) => x.stage === stage);
-      return r ? { id: r.id, feature: r.feature as 'manual' | 'meetings.summary', stage, summary: r.summary, decisions: Array.isArray(r.decisions) ? (r.decisions as string[]) : [], tainted: r.tainted } : null;
+      return r ? { id: r.id, updatedAt: stampOf(r.updated_at), feature: r.feature as 'manual' | 'meetings.summary', stage, summary: r.summary, decisions: Array.isArray(r.decisions) ? (r.decisions as string[]) : [], tainted: r.tainted } : null;
     };
     return {
       meetingId: input.meetingId,
@@ -575,6 +620,7 @@ export const meetingResultGet = defineQuery({
         const flags = (Array.isArray(i.flags) ? i.flags : []) as ItemFlag[];
         return {
           id: i.id,
+          updatedAt: stampOf(i.updated_at),
           stage: i.stage as 'draft' | 'published',
           status: i.status as 'suggested' | 'accepted',
           title: i.title,

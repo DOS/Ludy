@@ -225,6 +225,7 @@ import {
 } from './hr-careers-http.ts';
 import { quoteLogo, quoteView, readLogoFile, QUOTE_LOGO_READS_MAX, QUOTE_VIEWS_PER_MINUTE } from './quote-link.ts';
 import { reportView, REPORT_VIEWS_PER_MINUTE } from './report-link.ts';
+import { registerSignDossierRoutes } from './sign-dossier-http.ts';
 import {
   SIGN_DIRECT_EMAIL_OTP_REQUESTS_PER_MINUTE,
   SIGN_DIRECT_OTP_REQUESTS_PER_MINUTE,
@@ -463,10 +464,10 @@ export interface HttpDeps {
   whatsappReplays?: WhatsAppReplayCache;
   // Meta's data deletion callback for the Ads connection (plan section 9, #2219): the app secret (and previous secret, #2776) that signs the request. Unset
   // (no Meta ads app configured): the route does not exist. With ads installed only.
-  adsDeletion?: { appSecret: string; appSecretPrevious?: string | undefined };
+  adsDeletion?: { appSecret: string; appSecretPrevious?: string | undefined; verifyPreviousSignatures?: boolean | undefined };
   // The app that runs ads (the write connection's), when it is set (#2366): the same callback also verifies a request signed by it, and a
   // person's write grant is found by the hash keyed with its secret (and previous secret, #2776). With ads installed only.
-  adsWriteDeletion?: { appSecret: string; appSecretPrevious?: string | undefined };
+  adsWriteDeletion?: { appSecret: string; appSecretPrevious?: string | undefined; verifyPreviousSignatures?: boolean | undefined };
   // The Pages app's secret for the conversations of the Facebook Pages and Instagram accounts, answered by the same callback (CV6, #2305).
   // The Threads app's secret rides along (#3138): a Threads-only deployment has no Pages secret, so appSecret is optional.
   conversationsDeletion?: {
@@ -476,6 +477,7 @@ export interface HttpDeps {
     instagramAppSecretPrevious?: string | undefined;
     threadsAppSecret?: string | undefined;
     threadsAppSecretPrevious?: string | undefined;
+    verifyPreviousSignatures?: boolean | undefined;
   };
   // Requests per minute per client address for that callback and its status page.
   adsDeletionLimit?: RateLimiter;
@@ -1872,6 +1874,7 @@ export function createHttpApp(deps: HttpDeps) {
     );
   }
 
+  const metaPreviousSignatures = config.CHANNEL_META_PREVIOUS_SIGNATURES !== 'false';
   const facebookWebhook = deps.facebookWebhook;
   if (facebookWebhook) {
     const facebookLimit = deps.facebookWebhookLimit ?? new RateLimiter({ perMinute: FACEBOOK_WEBHOOKS_PER_MINUTE });
@@ -1896,7 +1899,11 @@ export function createHttpApp(deps: HttpDeps) {
     });
     app.post(FACEBOOK_WEBHOOK_PATH, bodyLimit({ maxSize: FACEBOOK_MAX_NOTICE_BYTES }), async (c) => {
       try {
-        const outcome = await acceptFacebookWebhook(runtime, facebookWebhook, { signature: c.req.header(FACEBOOK_SIGNATURE_HEADER), body: new Uint8Array(await c.req.arrayBuffer()) }, facebookReplays);
+        const webhookConfig =
+          metaPreviousSignatures || facebookWebhook.verifyPreviousSignatures === false
+            ? facebookWebhook
+            : { ...facebookWebhook, verifyPreviousSignatures: false };
+        const outcome = await acceptFacebookWebhook(runtime, webhookConfig, { signature: c.req.header(FACEBOOK_SIGNATURE_HEADER), body: new Uint8Array(await c.req.arrayBuffer()) }, facebookReplays);
         if (outcome.status === 200) return c.json({ ok: true }, 200);
         if (outcome.status === 401 || outcome.status === 400) {
           const limited = chargeRefusal(c);
@@ -1937,7 +1944,11 @@ export function createHttpApp(deps: HttpDeps) {
     });
     app.post(WHATSAPP_WEBHOOK_PATH, bodyLimit({ maxSize: WHATSAPP_MAX_NOTICE_BYTES }), async (c) => {
       try {
-        const outcome = await acceptWhatsAppWebhook(runtime, whatsappWebhook, { signature: c.req.header(WHATSAPP_SIGNATURE_HEADER), body: new Uint8Array(await c.req.arrayBuffer()) }, whatsappReplays);
+        const webhookConfig =
+          metaPreviousSignatures || whatsappWebhook.verifyPreviousSignatures === false
+            ? whatsappWebhook
+            : { ...whatsappWebhook, verifyPreviousSignatures: false };
+        const outcome = await acceptWhatsAppWebhook(runtime, webhookConfig, { signature: c.req.header(WHATSAPP_SIGNATURE_HEADER), body: new Uint8Array(await c.req.arrayBuffer()) }, whatsappReplays);
         if (outcome.status === 200) return c.json({ ok: true }, 200);
         if (outcome.status === 401 || outcome.status === 400) {
           const limited = chargeWhatsAppRefusal(c);
@@ -1976,14 +1987,19 @@ export function createHttpApp(deps: HttpDeps) {
           {
             ads: adsDeletion?.appSecret,
             adsPrevious: adsDeletion?.appSecretPrevious,
+            adsVerifyPrevious: metaPreviousSignatures && adsDeletion?.verifyPreviousSignatures !== false,
             adsWrite: adsWriteDeletion?.appSecret,
             adsWritePrevious: adsWriteDeletion?.appSecretPrevious,
+            adsWriteVerifyPrevious: metaPreviousSignatures && adsWriteDeletion?.verifyPreviousSignatures !== false,
             conversations: conversationsDeletion?.appSecret,
             conversationsPrevious: conversationsDeletion?.appSecretPrevious,
+            conversationsVerifyPrevious: metaPreviousSignatures && conversationsDeletion?.verifyPreviousSignatures !== false,
             instagram: conversationsDeletion?.instagramAppSecret,
             instagramPrevious: conversationsDeletion?.instagramAppSecretPrevious,
+            instagramVerifyPrevious: metaPreviousSignatures && conversationsDeletion?.verifyPreviousSignatures !== false,
             threads: conversationsDeletion?.threadsAppSecret,
             threadsPrevious: conversationsDeletion?.threadsAppSecretPrevious,
+            threadsVerifyPrevious: metaPreviousSignatures && conversationsDeletion?.verifyPreviousSignatures !== false,
           },
           await c.req.text(),
         );
@@ -5739,6 +5755,17 @@ export function createHttpApp(deps: HttpDeps) {
   // One user may hold two slots, so the buttons of one page (the journal has four) do not refuse each other. The slot
   // is held until the handler is done, the audit row included.
   const exportSlots = deps.exports ?? new ConcurrencyLimiter({ total: config.EXPORT_CONCURRENCY, perKey: Math.min(2, config.EXPORT_CONCURRENCY) });
+  if (runtime.installed('sign')) {
+    registerSignDossierRoutes(app, {
+      runtime,
+      store,
+      exportSlots,
+      requireAppOn,
+      brandName: config.BRAND_NAME,
+      problem,
+      held: (bytes, release, c) => releaseOnResponseClose(bytes, release, c),
+    });
+  }
   // The org export's owner-run tables (#2676) take a slot too, held until their response has ended.
 
   // A quote as a PDF (issue #2695, plan docs/plan/crm-quotes.md step Q3): the same quote a member reads on screen, in the org's own words and the

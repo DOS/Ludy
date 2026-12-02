@@ -202,6 +202,24 @@ export const briefDraftSave = defineCommand({
     const body = sliceCodePoints(input.body.trim(), MEETING_BRIEF_DRAFT_MAX);
     if (body === '') throw new DomainError('INVALID', 422, 'Nội dung bản nháp không được trống');
 
+    // The draft the form loaded must still be the draft (#5926): an erase of the contact, a removal or another tab's save since would otherwise be undone by this one. The row is held when it is read, so a
+    // second save waits for this one. Two saves of a draft that does not exist yet can still race to the insert, and the later one wins, as before.
+    if (input.basedOn !== undefined) {
+      const current = await ctx.trx
+        .selectFrom('ludy_meetings.meeting_brief_draft')
+        .select(sql<string>`updated_at::text`.as('updated_at'))
+        .where('org_id', '=', ctx.orgId)
+        .where('user_id', '=', userId)
+        .where('target_kind', '=', input.targetKind)
+        .where('target_id', '=', input.targetId)
+        .where('party_id', '=', input.partyId)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      if ((current ? new Date(current.updated_at).toISOString() : null) !== input.basedOn) {
+        throw new DomainError('DRAFT_STALE', 409, 'This draft changed since you opened it; read it again before saving');
+      }
+    }
+
     const saved = await ctx.trx
       .insertInto('ludy_meetings.meeting_brief_draft')
       .values({

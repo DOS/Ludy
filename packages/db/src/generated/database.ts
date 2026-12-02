@@ -2754,6 +2754,7 @@ export interface HrPayslipReceiptTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  disputed_by: string | null;
 }
 
 /** ludy_hr.policy_acknowledgement */
@@ -3087,6 +3088,7 @@ export interface KernelCalendarConnectionTable {
   connected_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   read_events: Generated<boolean>;
+  url_hash: string | null;
 }
 
 /** ludy_kernel.calendar_event_link */
@@ -4511,6 +4513,8 @@ export interface MeetingsMorningBriefLinesTable {
   lines: ColumnType<unknown, NotGranted, NotGranted>;
   expires_at: ColumnType<Date, NotGranted, NotGranted>;
   created_at: ColumnType<Date, NotGranted, NotGranted>;
+  source_meeting_id: ColumnType<string | null, NotGranted, NotGranted>;
+  party_id: ColumnType<string | null, NotGranted, NotGranted>;
 }
 
 /** ludy_meetings.morning_notice */

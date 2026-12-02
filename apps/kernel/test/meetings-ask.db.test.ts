@@ -16,7 +16,7 @@ import type { AskAnswer, AskStatus } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
-import { askEstimate, askStatusOf, runMeetingAsk, type MeetingAskDeps } from '../src/member-vy-ports.ts';
+import { askEstimate, askStatusOf, plainAskLines, runMeetingAsk, type MeetingAskDeps } from '../src/member-vy-ports.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -681,5 +681,73 @@ suite("the member's Vy answering across meetings (A3, #3161)", () => {
     // Someone who reads no meeting of the customer gets nothing, and a meeting with a thread together is refused.
     expect((await read('outsider', { question: 'Threadplain là gì?', target: { kind: 'thread', targetId: thread } })).lines).toEqual([]);
     await expect(read('attendee', { question: 'Threadplain là gì?', meetingId: m, target: { kind: 'thread', targetId: thread } })).rejects.toThrow();
+  });
+
+  it('the plain list of one customer takes a ticket of the question budget: one past the limit is refused ASK_BUSY (429), and the list of one meeting is not limited (#5980)', async () => {
+    const party = await newParty('Khách giới hạn');
+    const m = await meeting('recorder', 'Họp giới hạn', 'attendees', ['attendee'], '2026-11-12T05:31:00Z');
+    await linkTo(m, 'party', party);
+    await line(m, 'Ratelimitask chốt giá 9 triệu', 'published', 7);
+    const budget = new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 100 });
+    const read = (scope: { target: { kind: 'party'; targetId: string } } | { meetingId: string }) => plainAskLines({ runtime, budget }, orgId, asUser('attendee'), { question: 'Ratelimitask là gì?', ...scope });
+    const target = { target: { kind: 'party' as const, targetId: party } };
+    expect((await read(target)).lines.map((l) => l.text)).toEqual(['Ratelimitask chốt giá 9 triệu']);
+    // The second read of the customer inside the minute is refused, with the wait it asks for.
+    const refusal = await read(target).then(() => null, (error: unknown) => error as { code?: string; status?: number; details?: { retryAfterSeconds?: number } });
+    expect(refusal).toMatchObject({ code: 'ASK_BUSY', status: 429 });
+    // The list of one meeting takes no ticket, as before.
+    expect((await read({ meetingId: m })).lines).toHaveLength(1);
+    expect((await read({ meetingId: m })).lines).toHaveLength(1);
+  });
+
+  it("asking about one customer gives the recorder their working draft through the target, and a reader of the meeting none of it (#5980)", async () => {
+    const party = await newParty('Khách bản nháp');
+    const m = await meeting('recorder', 'Họp chỉ có bản nháp', 'attendees', ['attendee'], '2026-11-12T05:31:00Z');
+    await linkTo(m, 'party', party);
+    await line(m, 'Draftcustomer nháp của người ghi chốt giá 4 triệu', 'draft', 3);
+    const recorder = await askAbout('recorder', 'party', party, 'Draftcustomer chốt giá bao nhiêu?', { model: answering((lines) => [{ text: 'Chốt giá 4 triệu.', cites: [lines[0]?.n] }]) });
+    expect(recorder).toMatchObject({ state: 'answered' });
+    expect(lastData?.lines.map((l) => l.text)).toEqual(['Draftcustomer nháp của người ghi chốt giá 4 triệu']);
+    expect(recorder.sources[0]).toMatchObject({ meetingId: m, stage: 'draft' });
+    // The attendee reads the published lines only, and there are none: nothing is found, no model call.
+    modelCalls = 0;
+    expect(await askAbout('attendee', 'party', party, 'Draftcustomer chốt giá bao nhiêu?')).toMatchObject({ state: 'none', sources: [], hits: [] });
+    expect(modelCalls).toBe(0);
+    // The plain list says the same.
+    const read = (who: string) => runtime.query<{ lines: Array<{ text: string; stage: string }> }>('meetings.ask.lines', { question: 'Draftcustomer là gì?', target: { kind: 'party', targetId: party } }, { actor: asUser(who), orgId });
+    expect((await read('recorder')).lines.map((l) => l.stage)).toEqual(['draft']);
+    expect((await read('attendee')).lines).toEqual([]);
+  });
+
+  it("asking about one customer as a member limited to one legal entity is decided by the meeting reader rule, as for any member: only the meetings they read, whatever entity the customer belongs to (#5980)", async () => {
+    const branchUser = await upsertIdentity(createDb(pools[0] as pg.Pool), { issuer: 'ask', subject: 'branch', email: 'branch@ask.test', name: 'branch' });
+    users.branch = branchUser;
+    const branch = (await sqlAdmin<{ id: string }>("INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh hỏi', 'branch', $2) RETURNING id", [orgId, users.owner])).rows[0]?.id as string;
+    await sqlAdmin("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [orgId, branchUser]);
+    await sqlAdmin("INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)", [orgId, branchUser, branch, users.owner]);
+    const party = await newParty('Khách của cả công ty');
+    const mine = await meeting('recorder', 'Họp chi nhánh đọc được', 'attendees', ['branch'], '2026-11-12T05:31:00Z');
+    const notMine = await meeting('recorder', 'Họp chi nhánh không đọc', 'attendees', ['attendee'], '2026-11-13T05:31:00Z');
+    await linkTo(mine, 'party', party);
+    await linkTo(notMine, 'party', party);
+    await line(mine, 'Branchask chốt giá 2 triệu cho chi nhánh', 'published', 4);
+    await line(notMine, 'Branchask giá riêng BRANCH-HIDDEN-5521', 'published', 4);
+    const out = await askAbout('branch', 'party', party, 'Branchask chốt giá bao nhiêu?', { model: answering((lines) => [{ text: 'Chốt giá 2 triệu.', cites: [lines[0]?.n] }]) });
+    expect(out).toMatchObject({ state: 'answered' });
+    expect(lastData?.lines.map((l) => l.meeting)).toEqual(['Họp chi nhánh đọc được']);
+    expect(JSON.stringify(lastData)).not.toContain('BRANCH-HIDDEN-5521');
+  });
+
+  it('a question with no matching line gives its ticket back, so no-match questions do not use up the minute; a question that reached the model keeps it (#6031)', async () => {
+    const budget = new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 100 });
+    // Three questions that match nothing: no model call, no slot spent.
+    for (let i = 0; i < 3; i += 1) expect(await ask('attendee', `Refundnomatch${i}zz là gì?`, { budget })).toMatchObject({ state: 'none' });
+    expect(modelCalls).toBe(0);
+    // The one slot of the minute is still there for a question that has a line, and that one is spent: a second inside the minute is refused.
+    const m = await meeting('recorder', 'Họp hoàn vé', 'attendees', ['attendee'], '2026-11-12T05:31:00Z');
+    await line(m, 'Refundmatch chốt giá 3 triệu', 'published', 5);
+    const model = answering((lines) => [{ text: 'Chốt giá 3 triệu.', cites: [lines[0]?.n] }]);
+    expect(await ask('attendee', 'Refundmatch chốt giá bao nhiêu?', { budget, model })).toMatchObject({ state: 'answered' });
+    expect(await refuses(ask('attendee', 'Refundmatch chốt giá bao nhiêu?', { budget, model }))).toBe('ASK_BUSY');
   });
 });

@@ -3,13 +3,14 @@
 // are checked against posted entries in apps/kernel/test/finance-ledger.db.test.ts.
 import { expect, test } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { openLedger } from '../lib/finance-nav.ts';
 
 test('shows the draft B01 and B02 of a period and exports them', async ({ page }) => {
   await page.goto('/');
   await signInNewUser(page, newEmail('statements'));
   const slug = await createOrg(page, 'Công ty Báo cáo tài chính');
   await page.getByRole('navigation').getByRole('link', { name: 'Tài chính', exact: true }).click();
-  await page.getByRole('navigation').getByRole('link', { name: 'Sổ sách' }).click();
+  await openLedger(page);
   await page.getByRole('tab', { name: 'Báo cáo tài chính' }).click();
   await expect(page.getByText('Bản nháp: mã chỉ tiêu và cách lấy số liệu từ tài khoản chưa được kế toán kiểm tra', { exact: false })).toBeVisible();
   await expect(page.getByRole('heading', { name: /Báo cáo tình hình tài chính \(B01-DNN\)/ })).toBeVisible();
@@ -38,7 +39,7 @@ test('shows the start-of-year and previous-period columns, on a desktop and on a
   await signInNewUser(page, newEmail('statements-compare'));
   await createOrg(page, 'Công ty cột so sánh');
   await page.getByRole('navigation').getByRole('link', { name: 'Tài chính', exact: true }).click();
-  await page.getByRole('navigation').getByRole('link', { name: 'Sổ sách' }).click();
+  await openLedger(page);
   await page.getByRole('tab', { name: 'Báo cáo tài chính' }).click();
   const total = page.getByRole('row', { name: /TỔNG CỘNG TÀI SẢN/ });
   const startOfYear = page.getByRole('columnheader', { name: /^Số đầu năm \(/ });

@@ -40,6 +40,8 @@ function createFakeExpoFileSystem(initial: {
   );
   const files = new Map<string, MockStoredFile>(Object.entries(initial.files ?? {}));
   const constructedFileUris: string[] = [];
+  const constructedDirUris: string[] = [];
+  const listedDirUris: string[] = [];
   const deletedUris: string[] = [];
 
   function joinUri(parts: unknown[]): string {
@@ -101,12 +103,14 @@ function createFakeExpoFileSystem(initial: {
     readonly uri: string;
     constructor(...uris: unknown[]) {
       this.uri = joinUri(uris);
+      constructedDirUris.push(this.uri);
     }
     get exists(): boolean {
       return existingDirs.has(this.uri.replace(/\/+$/, ''));
     }
     list(): (ExpoDirectoryLike | ExpoFileLike)[] {
       const dirKey = this.uri.replace(/\/+$/, '');
+      listedDirUris.push(dirKey);
       if (!existingDirs.has(dirKey)) {
         throw new Error('Directory does not exist');
       }
@@ -143,7 +147,7 @@ function createFakeExpoFileSystem(initial: {
     },
   };
 
-  return { mod, files, constructedFileUris, deletedUris, cacheRoot };
+  return { mod, files, constructedFileUris, constructedDirUris, listedDirUris, deletedUris, cacheRoot };
 }
 
 describe('production audio file port wiring', () => {
@@ -271,37 +275,64 @@ describe('createExpoAudioFilePort', () => {
       throwingPort.deleteFile?.('file:///var/mobile/Library/Caches/ExpoAudio/raced.m4a'),
     ).resolves.toBeUndefined();
 
-    // Legacy deleteAsync fallback.
+    // Legacy deleteAsync fallback (requires Paths.cache and confirmed non-directory via getInfoAsync).
     const legacyDeletes: Array<{ uri: string; idempotent?: boolean }> = [];
     const legacyPort = createExpoAudioFilePort({
       loadModule: async () => ({
+        Paths: { cache: 'file:///var/mobile/Library/Caches' },
+        async getInfoAsync() {
+          return { exists: true, isDirectory: false };
+        },
         async deleteAsync(uri, opts) {
           legacyDeletes.push({ uri, idempotent: opts?.idempotent });
         },
       }),
     });
     await legacyPort.deleteFile?.('file:///var/mobile/legacy-del.m4a');
-    expect(legacyDeletes).toEqual([{ uri: 'file:///var/mobile/legacy-del.m4a', idempotent: true }]);
+    await legacyPort.deleteFile?.('file:///var/mobile/Library/Caches/ExpoAudio/legacy-del.m4a');
+    expect(legacyDeletes).toEqual([
+      { uri: 'file:///var/mobile/Library/Caches/ExpoAudio/legacy-del.m4a', idempotent: true },
+    ]);
+
+    // Missing Paths.cache makes deleteFile a safe no-op.
+    const noCacheDeletes: string[] = [];
+    const noCachePort = createExpoAudioFilePort({
+      loadModule: async () => ({
+        async getInfoAsync() {
+          return { exists: true, isDirectory: false };
+        },
+        async deleteAsync(uri) {
+          noCacheDeletes.push(uri);
+        },
+      }),
+    });
+    await noCachePort.deleteFile?.('file:///var/mobile/Library/Caches/ExpoAudio/legacy-del.m4a');
+    expect(noCacheDeletes).toEqual([]);
   });
 
-  it('lists only safe audio recording files in cache and recording subdirs, skipping subdirs and non-audio files', async () => {
+  it('lists only safe audio recording files in configured recording subdirs, never scanning the cache root', async () => {
     const cacheRoot = 'file:///var/mobile/Library/Caches';
     const fake = createFakeExpoFileSystem({
       cacheRoot,
       existingDirs: [
         cacheRoot,
         `${cacheRoot}/ExpoAudio`,
+        `${cacheRoot}/Audio`,
         `${cacheRoot}/ExpoAudio/nested-subdir`,
       ],
       files: {
         [`${cacheRoot}/root-clip.wav`]: { size: 100, lastModified: 1_764_700_001_000 },
-        [`${cacheRoot}/photo.jpg`]: { size: 200, lastModified: 1_764_700_002_000 },
+        [`${cacheRoot}/stray.m4a`]: { size: 150, lastModified: null, modificationTime: null },
+        [`${cacheRoot}/thumb.jpg`]: { size: 200, lastModified: 1_764_700_002_000 },
+        [`${cacheRoot}/clip.mp4`]: { size: 250, lastModified: 1_764_700_002_500 },
         [`${cacheRoot}/ExpoAudio/meeting-1.m4a`]: { size: 300, lastModified: 1_764_700_003_000 },
         [`${cacheRoot}/ExpoAudio/meeting-2.caf`]: { size: 400, modificationTime: 1_764_700_004_000 },
         [`${cacheRoot}/ExpoAudio/meeting-3.aac`]: { size: 500, lastModified: null, modificationTime: null },
         [`${cacheRoot}/ExpoAudio/notes.txt`]: { size: 600, lastModified: 1_764_700_005_000 },
+        [`${cacheRoot}/ExpoAudio/music.mp3`]: { size: 650, lastModified: 1_764_700_005_500 },
         [`${cacheRoot}/ExpoAudio/recording.tmp`]: { size: 700, lastModified: 1_764_700_006_000 },
         [`${cacheRoot}/ExpoAudio/nested-subdir/deep.m4a`]: { size: 800, lastModified: 1_764_700_007_000 },
+        [`${cacheRoot}/Audio/android-1.m4a`]: { size: 900, lastModified: 1_764_700_008_000 },
       },
       extraEntriesByDir: {
         [`${cacheRoot}/ExpoAudio`]: [
@@ -311,18 +342,108 @@ describe('createExpoAudioFilePort', () => {
       },
     });
 
+    const beforeListDirs = fake.constructedDirUris.length;
+    const beforeListFiles = fake.constructedFileUris.length;
     const port: LocalAudioFilePort = createExpoAudioFilePort({ loadModule: async () => fake.mod });
     const entries: LocalAudioFileEntry[] | undefined = await port.listFiles?.();
 
     expect(entries).toEqual([
-      { uri: `${cacheRoot}/root-clip.wav`, modifiedMs: 1_764_700_001_000 },
       { uri: `${cacheRoot}/ExpoAudio/meeting-1.m4a`, modifiedMs: 1_764_700_003_000 },
       { uri: `${cacheRoot}/ExpoAudio/meeting-2.caf`, modifiedMs: 1_764_700_004_000 },
       { uri: `${cacheRoot}/ExpoAudio/meeting-3.aac`, modifiedMs: null },
+      { uri: `${cacheRoot}/Audio/android-1.m4a`, modifiedMs: 1_764_700_008_000 },
     ]);
+    expect(fake.constructedDirUris.slice(beforeListDirs)).not.toContain(cacheRoot);
+    expect(fake.listedDirUris).toEqual([`${cacheRoot}/ExpoAudio`, `${cacheRoot}/Audio`]);
+    const listConstructedFiles = fake.constructedFileUris.slice(beforeListFiles);
+    expect(listConstructedFiles).not.toContain(`${cacheRoot}/root-clip.wav`);
+    expect(listConstructedFiles).not.toContain(`${cacheRoot}/stray.m4a`);
+    expect(listConstructedFiles).not.toContain(`${cacheRoot}/thumb.jpg`);
+    expect(listConstructedFiles).not.toContain(`${cacheRoot}/clip.mp4`);
 
     const unavailablePort = createExpoAudioFilePort({ loadModule: async () => null });
     expect(await unavailablePort.listFiles?.()).toEqual([]);
+
+    // Throwing Paths.cache getter returns [] cleanly even when Directory is present.
+    const throwingListPort = createExpoAudioFilePort({
+      loadModule: async () => ({
+        Directory: fake.mod.Directory,
+        Paths: {
+          get cache(): ExpoDirectoryLike {
+            throw new Error('Paths.cache is unavailable on web');
+          },
+        },
+      }),
+    });
+    expect(await throwingListPort.listFiles?.()).toEqual([]);
+
+    // Custom recordingSubdirs are deduplicated when scanning directories.
+    const scannedDirs: string[] = [];
+    const BaseDirectory = fake.mod.Directory;
+    if (!BaseDirectory) throw new Error('Expected MockDirectory');
+    class TrackingDirectory extends BaseDirectory {
+      constructor(...uris: unknown[]) {
+        super(...uris);
+        scannedDirs.push(this.uri);
+      }
+    }
+    const customPort = createExpoAudioFilePort({
+      recordingSubdirs: ['', '.', '..', 'a/b', 'a\\b', 'ExpoAudio', 'ExpoAudio'],
+      loadModule: async () => ({ ...fake.mod, Directory: TrackingDirectory }),
+    });
+    await customPort.listFiles?.();
+    expect(scannedDirs.filter((d) => d === `${cacheRoot}/ExpoAudio`)).toHaveLength(1);
+    expect(scannedDirs.some((d) => d.includes('/a/b'))).toBe(false);
+  });
+
+  it('rejects seconds-valued and implausible modified times as null while keeping valid millisecond timestamps', async () => {
+    const cacheRoot = 'file:///var/mobile/Library/Caches';
+    const fake = createFakeExpoFileSystem({
+      cacheRoot,
+      existingDirs: [cacheRoot, `${cacheRoot}/ExpoAudio`],
+      files: {
+        [`${cacheRoot}/ExpoAudio/seconds-last-modified.m4a`]: { size: 100, lastModified: 1_700_000_000 },
+        [`${cacheRoot}/ExpoAudio/seconds-float.m4a`]: { size: 100, lastModified: 1_700_000_000.75 },
+        [`${cacheRoot}/ExpoAudio/seconds-mod-time.m4a`]: { size: 100, modificationTime: 1_700_000_000 },
+        [`${cacheRoot}/ExpoAudio/seconds-info-only.m4a`]: {
+          size: 100,
+          lastModified: null,
+          modificationTime: null,
+          infoModificationTime: 1_700_000_000,
+        },
+        [`${cacheRoot}/ExpoAudio/zero.m4a`]: { size: 100, lastModified: 0 },
+        [`${cacheRoot}/ExpoAudio/negative.m4a`]: { size: 100, lastModified: -1 },
+        [`${cacheRoot}/ExpoAudio/nan.m4a`]: { size: 100, lastModified: Number.NaN },
+        [`${cacheRoot}/ExpoAudio/infinity.m4a`]: { size: 100, lastModified: Number.POSITIVE_INFINITY },
+        [`${cacheRoot}/ExpoAudio/below-threshold.m4a`]: { size: 100, lastModified: 1e11 - 1 },
+        [`${cacheRoot}/ExpoAudio/at-threshold.m4a`]: { size: 100, lastModified: 1e11 },
+        [`${cacheRoot}/ExpoAudio/valid-ms.m4a`]: { size: 100, lastModified: 1_700_000_000_000 },
+        [`${cacheRoot}/ExpoAudio/valid-info-ms.m4a`]: {
+          size: 100,
+          lastModified: null,
+          modificationTime: null,
+          infoModificationTime: 1_700_000_000_123,
+        },
+      },
+    });
+
+    const port = createExpoAudioFilePort({ loadModule: async () => fake.mod });
+    const entries = await port.listFiles?.();
+
+    expect(entries).toEqual([
+      { uri: `${cacheRoot}/ExpoAudio/seconds-last-modified.m4a`, modifiedMs: null },
+      { uri: `${cacheRoot}/ExpoAudio/seconds-float.m4a`, modifiedMs: null },
+      { uri: `${cacheRoot}/ExpoAudio/seconds-mod-time.m4a`, modifiedMs: null },
+      { uri: `${cacheRoot}/ExpoAudio/seconds-info-only.m4a`, modifiedMs: null },
+      { uri: `${cacheRoot}/ExpoAudio/zero.m4a`, modifiedMs: null },
+      { uri: `${cacheRoot}/ExpoAudio/negative.m4a`, modifiedMs: null },
+      { uri: `${cacheRoot}/ExpoAudio/nan.m4a`, modifiedMs: null },
+      { uri: `${cacheRoot}/ExpoAudio/infinity.m4a`, modifiedMs: null },
+      { uri: `${cacheRoot}/ExpoAudio/below-threshold.m4a`, modifiedMs: null },
+      { uri: `${cacheRoot}/ExpoAudio/at-threshold.m4a`, modifiedMs: 100_000_000_000 },
+      { uri: `${cacheRoot}/ExpoAudio/valid-ms.m4a`, modifiedMs: 1_700_000_000_000 },
+      { uri: `${cacheRoot}/ExpoAudio/valid-info-ms.m4a`, modifiedMs: 1_700_000_000_123 },
+    ]);
   });
 });
 

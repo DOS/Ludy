@@ -67,6 +67,14 @@ suite('the summary and the action items of a meeting (#2580)', () => {
     return id;
   }
   // A member of its own, so a test's seats do not leak into another's.
+  // Whether some statement is waiting on a lock held by the backend `holdPid`, polled for a few seconds.
+  async function waitBlockedOn(holdPid: number): Promise<boolean> {
+    for (let i = 0; i < 400; i += 1) {
+      if ((await sqlAdmin<{ pid: number }>('SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))', [holdPid])).rows.length > 0) return true;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    return false;
+  }
   async function newMember(key: string): Promise<void> {
     users[key] = await upsertIdentity(createDb(pools[0] as pg.Pool), { issuer: 'results', subject: key, email: `${key}@results.test`, name: null });
     await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, users[key]]);
@@ -181,7 +189,10 @@ suite('the summary and the action items of a meeting (#2580)', () => {
     await exec('recorder', 'meetings.result.publish', { meetingId, confirmed: true });
     expect(await refuses(exec('attendee', 'meetings.action_item.accept', { itemId, title: 'x', due: null, positionId: seat }))).not.toBeNull();
     expect(await refuses(exec('other', 'meetings.action_item.accept', { itemId, confirmed: true, title: 'x', due: null, positionId: seat }))).toBe('ACTION_ITEM_NOT_FOUND');
-    const accepted = await exec<{ taskId: string }>('attendee', 'meetings.action_item.accept', { itemId, confirmed: true, title: 'Gửi báo giá cho khách A', due: '2026-11-13', positionId: seat });
+    // A title that is not the item's own, sent with no stamp, is refused: nothing shows the caller saw this item, so it may be stale or redacted text (#6000). With the stamp of the item they saw it is their own edit.
+    expect(await refuses(exec('attendee', 'meetings.action_item.accept', { itemId, confirmed: true, title: 'Gửi báo giá cho khách A', due: '2026-11-13', positionId: seat }))).toBe('DRAFT_STALE');
+    const seenItem = (await results('attendee', meetingId)).items[0] as { updatedAt?: string };
+    const accepted = await exec<{ taskId: string }>('attendee', 'meetings.action_item.accept', { itemId, confirmed: true, title: 'Gửi báo giá cho khách A', due: '2026-11-13', positionId: seat, basedOn: seenItem.updatedAt });
     const task = await sqlAdmin<{ title: string; description: string | null; assignee_position_id: string; source_ref: { type: string; id: string }; tainted: boolean; due: Date | null }>(
       `SELECT title, description, assignee_position_id, source_ref, tainted, due FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`,
       [orgId, accepted.taskId],
@@ -196,6 +207,107 @@ suite('the summary and the action items of a meeting (#2580)', () => {
     expect(tasks.rows[0]?.n).toBe('1');
   });
 
+  // The pause that keeps two writes of one row out of the same millisecond, the grain of a form's stamp.
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 8));
+
+  it('refuses a summary save over a draft that changed or went since the form loaded it, and saves as before when the form names none (#5926)', async () => {
+    const meetingId = await seedMeeting('recorder', ['attendee']);
+    const save = (over: Record<string, unknown>) => exec('recorder', 'meetings.summary.save', { meetingId, summary: 'Chốt giá với khách', decisions: ['Giảm 5%'], ...over });
+    // No draft yet: the form is given none, and a second tab that is given none either is a save over a draft that has appeared since.
+    await save({ basedOn: null });
+    expect(await refuses(save({ summary: 'Tab thứ hai', basedOn: null }))).toBe('DRAFT_STALE');
+    const loaded = (await results('recorder', meetingId)).draft as { summary: string; updatedAt?: string };
+    expect(loaded.updatedAt).toEqual(expect.any(String));
+    // A redaction takes the discount out of the draft (the same update meetings.transcript.redact makes: the text and the stamp). The form still holds the text from before it.
+    await tick();
+    await sqlAdmin(`UPDATE ludy_meetings.meeting_result SET summary = 'Chốt giá với khách [đã che]', decisions = '["[đã che]"]'::jsonb, updated_at = pg_catalog.now() WHERE org_id = $1 AND meeting_id = $2 AND stage = 'draft'`, [orgId, meetingId]);
+    expect(await refuses(save({ summary: 'Chốt giá với khách', decisions: ['Giảm 5%'], basedOn: loaded.updatedAt }))).toBe('DRAFT_STALE');
+    expect((await results('recorder', meetingId)).draft).toMatchObject({ summary: 'Chốt giá với khách [đã che]', decisions: ['[đã che]'] });
+    // Read again, the form saves; a form that names nothing is not checked, as it never was.
+    const reread = (await results('recorder', meetingId)).draft as { updatedAt?: string };
+    await exec('recorder', 'meetings.summary.save', { meetingId, summary: 'Bản sau khi che', decisions: [], basedOn: reread.updatedAt });
+    await save({ summary: 'Không kiểm tra' });
+    expect((await results('recorder', meetingId)).draft).toMatchObject({ summary: 'Không kiểm tra', tainted: false });
+    // An erase takes the draft away: the form that still holds it is stale, the one that is given none saves.
+    const held = (await results('recorder', meetingId)).draft as { updatedAt?: string };
+    await sqlAdmin(`DELETE FROM ludy_meetings.meeting_result WHERE org_id = $1 AND meeting_id = $2 AND stage = 'draft'`, [orgId, meetingId]);
+    expect(await refuses(save({ basedOn: held.updatedAt }))).toBe('DRAFT_STALE');
+    await save({ basedOn: null });
+    expect((await results('recorder', meetingId)).draft).toMatchObject({ summary: 'Chốt giá với khách' });
+  });
+
+  it('refuses an edit or an accept of an item that changed since the form loaded it, so a title a redaction took out never reaches a task (#5926)', async () => {
+    // A member of its own holds the one seat and reads the meeting, so no other test's seats change.
+    await newMember('staleReader');
+    const meetingId = await seedMeeting('recorder', ['staleReader']);
+    const seat = await seedPosition('staleReader', 'Bán hàng');
+    const make = async (title: string) => (await exec<{ itemId: string }>('recorder', 'meetings.action_item.create', item(meetingId, { title, whoUserId: users.staleReader }))).itemId;
+    const itemOf = async (id: string) => (await results('recorder', meetingId)).items.find((i) => i.id === id) as { title: string; updatedAt?: string };
+    const redact = (id: string) => sqlAdmin(`UPDATE ludy_meetings.action_item SET title = 'Gửi báo giá cho [đã che]', updated_at = pg_catalog.now() WHERE org_id = $1 AND id = $2`, [orgId, id]);
+    const tasksOf = async (id: string) => Number((await sqlAdmin<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.task WHERE org_id = $1 AND source_ref ->> 'id' = $2`, [orgId, id])).rows[0]?.n);
+    // The edit: the form was given the item, the item was redacted, the edit from the older screen is refused and changes nothing.
+    const edited = await make('Gửi báo giá cho Nguyễn Văn A');
+    const loadedEdit = await itemOf(edited);
+    expect(loadedEdit.updatedAt).toEqual(expect.any(String));
+    await tick();
+    await redact(edited);
+    expect(await refuses(exec('recorder', 'meetings.action_item.edit', { itemId: edited, title: 'Gửi báo giá cho Nguyễn Văn A, gấp', basedOn: loadedEdit.updatedAt }))).toBe('DRAFT_STALE');
+    expect((await itemOf(edited)).title).toBe('Gửi báo giá cho [đã che]');
+    // Read again, it goes through; and an edit that names only the stamp is no edit.
+    await exec('recorder', 'meetings.action_item.edit', { itemId: edited, title: 'Gửi báo giá, gấp', basedOn: (await itemOf(edited)).updatedAt });
+    expect(await refuses(exec('recorder', 'meetings.action_item.edit', { itemId: edited, basedOn: (await itemOf(edited)).updatedAt }))).not.toBeNull();
+    // The accept: the same. No task is made from the older screen's title, and the item stays open.
+    const accepted = await make('Gửi báo giá cho Nguyễn Văn B');
+    const loadedAccept = await itemOf(accepted);
+    await tick();
+    await redact(accepted);
+    expect(await refuses(exec('recorder', 'meetings.action_item.accept', { itemId: accepted, confirmed: true, title: loadedAccept.title, due: null, positionId: seat, basedOn: loadedAccept.updatedAt }))).toBe('DRAFT_STALE');
+    expect(await tasksOf(accepted)).toBe(0);
+    expect((await results('recorder', meetingId)).items.find((i) => i.id === accepted)).toMatchObject({ status: 'suggested' });
+    // A form that names no stamp is held to the item's own title as read now (#6000): the old text the caller still holds is refused, and no task is made from it. The title as it stands is accepted.
+    expect(await refuses(exec('recorder', 'meetings.action_item.accept', { itemId: accepted, confirmed: true, title: loadedAccept.title, due: null, positionId: seat }))).toBe('DRAFT_STALE');
+    expect(await tasksOf(accepted)).toBe(0);
+    const current = (await itemOf(accepted)).title;
+    const unchecked = await exec<{ taskId: string }>('recorder', 'meetings.action_item.accept', { itemId: accepted, confirmed: true, title: current, due: null, positionId: seat });
+    expect((await sqlAdmin<{ title: string }>(`SELECT title FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`, [orgId, unchecked.taskId])).rows[0]?.title).toBe(current);
+    expect(current).not.toContain('Nguyễn Văn B');
+    // A form that names the stamp it was given makes the task, and an attendee who reads a published item accepts it with the stamp too (no lock is needed for that).
+    const fresh = await make('Gửi báo giá cho khách C');
+    const loadedFresh = await itemOf(fresh);
+    await exec('recorder', 'meetings.action_item.accept', { itemId: fresh, confirmed: true, title: loadedFresh.title, due: null, positionId: seat, basedOn: loadedFresh.updatedAt });
+    expect(await tasksOf(fresh)).toBe(1);
+    const published = await make('Gọi lại khách D');
+    await exec('recorder', 'meetings.result.publish', { meetingId, confirmed: true });
+    const seen = (await results('staleReader', meetingId)).items.find((i) => i.id === published) as { title: string; updatedAt?: string };
+    expect(seen.updatedAt).toEqual(expect.any(String));
+    await exec('staleReader', 'meetings.action_item.accept', { itemId: published, confirmed: true, title: seen.title, due: null, positionId: seat, basedOn: seen.updatedAt });
+    expect(await tasksOf(published)).toBe(1);
+  });
+
+  it('refuses an accept whose item changed between its check and the lock of its row: no task is kept and the item stays open (#6000)', async () => {
+    const meetingId = await seedMeeting('recorder', ['attendee']);
+    const seat = await seedPosition('recorder', 'Quản lý');
+    const { itemId } = await exec<{ itemId: string }>('recorder', 'meetings.action_item.create', item(meetingId, { whoUserId: users.recorder }));
+    const hold = new pg.Client({ connectionString: adminUrl });
+    await hold.connect();
+    try {
+      const holdPid = Number((await hold.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]?.pid);
+      // Another transaction (a redaction by the recorder) holds the item's row with a new title, not yet committed.
+      await hold.query('BEGIN');
+      await hold.query('UPDATE ludy_meetings.action_item SET title = $3, updated_at = pg_catalog.now() WHERE org_id = $1 AND id = $2', [orgId, itemId, 'Gửi báo giá cho [đã che]']);
+      // The accept reads the old title, passes its check, makes its task and then waits for the row.
+      const accepting = refuses(exec('recorder', 'meetings.action_item.accept', { itemId, confirmed: true, title: 'Gửi báo giá cho khách', due: null, positionId: seat }));
+      expect(await waitBlockedOn(holdPid)).toBe(true);
+      await hold.query('COMMIT');
+      expect(await accepting).toBe('DRAFT_STALE');
+    } finally {
+      await hold.end();
+    }
+    const made = await sqlAdmin<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.task WHERE org_id = $1 AND source_ref ->> 'id' = $2`, [orgId, itemId]);
+    expect(Number(made.rows[0]?.n)).toBe(0);
+    expect((await results('recorder', meetingId)).items.find((i) => i.id === itemId)).toMatchObject({ status: 'suggested', title: 'Gửi báo giá cho [đã che]' });
+  });
+
   it('keeps the model\'s taint on a task while its title is unedited, and the recorder accepts a draft', async () => {
     const meetingId = await seedMeeting('recorder', ['attendee']);
     const seat = await seedPosition('recorder', 'Quản lý');
@@ -206,7 +318,8 @@ suite('the summary and the action items of a meeting (#2580)', () => {
     expect(row.rows[0]?.tainted).toBe(true);
     const { itemId: second } = await exec<{ itemId: string }>('recorder', 'meetings.action_item.create', item(meetingId, { whoUserId: users.recorder }));
     await taint(second);
-    const changed = await exec<{ taskId: string }>('recorder', 'meetings.action_item.accept', { itemId: second, confirmed: true, title: 'Gửi báo giá, bản sửa', due: null, positionId: seat });
+    const seenSecond = (await results('recorder', meetingId)).items.find((i) => i.id === second) as { updatedAt?: string };
+    const changed = await exec<{ taskId: string }>('recorder', 'meetings.action_item.accept', { itemId: second, confirmed: true, title: 'Gửi báo giá, bản sửa', due: null, positionId: seat, basedOn: seenSecond.updatedAt });
     const row2 = await sqlAdmin<{ tainted: boolean }>(`SELECT tainted FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`, [orgId, changed.taskId]);
     expect(row2.rows[0]?.tainted).toBe(false);
   });
@@ -230,6 +343,37 @@ suite('the summary and the action items of a meeting (#2580)', () => {
     expect(done.accepted).toBe(1);
     expect((await results('rec2', meetingId)).items.find((i) => i.id === clean.itemId)).toMatchObject({ status: 'accepted', taskId: done.taskIds[0] });
     expect(await refuses(exec('rec2', 'meetings.action_item.accept_clean', { meetingId, confirmed: true }))).toBe('NO_CLEAN_ITEMS');
+  });
+
+  it('accept_clean leaves an item that changed while it was accepting, and still accepts the others (#6000)', async () => {
+    await newMember('rec4');
+    await newMember('one4');
+    const meetingId = await seedMeeting('rec4', ['one4']);
+    await seedPosition('one4', 'Bán hàng');
+    const stale = await exec<{ itemId: string }>('rec4', 'meetings.action_item.create', item(meetingId, { title: 'Gửi báo giá bản cũ', whoUserId: users.one4 }));
+    const other = await exec<{ itemId: string }>('rec4', 'meetings.action_item.create', item(meetingId, { title: 'Gửi hợp đồng', whoUserId: users.one4 }));
+    const hold = new pg.Client({ connectionString: adminUrl });
+    await hold.connect();
+    let done: { accepted: number; taskIds: string[] } | undefined;
+    try {
+      const holdPid = Number((await hold.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]?.pid);
+      // A redaction holds the first item's row with a new title, not yet committed.
+      await hold.query('BEGIN');
+      await hold.query('UPDATE ludy_meetings.action_item SET title = $3, updated_at = pg_catalog.now() WHERE org_id = $1 AND id = $2', [orgId, stale.itemId, 'Gửi báo giá [đã che]']);
+      const batch = exec<{ accepted: number; taskIds: string[] }>('rec4', 'meetings.action_item.accept_clean', { meetingId, confirmed: true });
+      expect(await waitBlockedOn(holdPid)).toBe(true);
+      await hold.query('COMMIT');
+      done = await batch;
+    } finally {
+      await hold.end();
+    }
+    // The changed item is left open with its new title and no task; the other one is accepted.
+    expect(done?.accepted).toBe(1);
+    const after = (await results('rec4', meetingId)).items;
+    expect(after.find((i) => i.id === stale.itemId)).toMatchObject({ status: 'suggested', title: 'Gửi báo giá [đã che]' });
+    expect(after.find((i) => i.id === other.itemId)).toMatchObject({ status: 'accepted', taskId: done?.taskIds[0] });
+    const made = await sqlAdmin<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.task WHERE org_id = $1 AND source_ref ->> 'id' = $2`, [orgId, stale.itemId]);
+    expect(Number(made.rows[0]?.n)).toBe(0);
   });
 
   it('lets accept_clean and a reader accept the same item at once: one task, no server error', async () => {

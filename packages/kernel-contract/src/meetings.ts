@@ -736,6 +736,8 @@ export const zTranscriptRedacted = z.strictObject({
   droppedVyResults: z.number().int().min(0),
   cancelledVyRuns: z.number().int().min(0),
   droppedTranslations: z.number().int().min(0),
+  // The follow-up mails of the meeting not yet sent, whose text went with the redaction: they will not go out (#5945).
+  droppedQueuedMails: z.number().int().min(0),
 });
 export type TranscriptRedacted = z.infer<typeof zTranscriptRedacted>;
 
@@ -762,6 +764,9 @@ export const zMeetingResultSave = z
     summary: z.string().trim().max(RESULT_SUMMARY_MAX).default(''),
     sections: z.array(zSectionEntry).max(SECTIONS_MAX).default([]),
     decisions: z.array(z.string().trim().min(1).max(RESULT_DECISION_MAX)).max(RESULT_DECISIONS_MAX),
+    // `basedOn` is the `updatedAt` of the draft the form loaded (null when there was none): a save whose draft has changed since (a redaction, an erase, the model's new draft, another tab) is refused,
+    // DRAFT_STALE (#5926). Left out, the save replaces whatever is there, as it always did.
+    basedOn: z.string().max(40).nullable().optional(),
   })
   .refine((v) => v.summary !== '' || v.sections.some((s) => s.text !== ''), { message: 'write a summary or a section', path: ['summary'] });
 export const zMeetingResultSaved = z.strictObject({ meetingId: zId, decisions: z.number().int().min(0) });
@@ -785,8 +790,10 @@ export const zActionItemEdit = z
     when: zItemFields.when.optional(),
     whenDate: zItemFields.whenDate.optional(),
     transcriptSeconds: zItemFields.transcriptSeconds.optional(),
+    // The `updatedAt` of the item the form loaded: an edit of an item that has changed since (a redaction, another tab) is refused, DRAFT_STALE (#5926). Left out, the edit is not checked.
+    basedOn: z.string().max(40).optional(),
   })
-  .refine((v) => Object.keys(v).length > 1, { message: 'name something to change' });
+  .refine((v) => Object.keys(v).filter((k) => k !== 'basedOn').length > 1, { message: 'name something to change' });
 export const zActionItemRef = z.strictObject({ itemId: zId });
 export const zActionItemCreated = z.strictObject({ itemId: zId });
 export const zActionItemDeleted = z.strictObject({ itemId: zId, deleted: z.literal(true) });
@@ -805,6 +812,9 @@ export const zActionItemAccept = z.strictObject({
   title: z.string().trim().min(1).max(ITEM_TITLE_MAX),
   due: zDay.nullable(),
   positionId: zId,
+  // The `updatedAt` of the item the person saw: the task is made only while the item is still that one, else DRAFT_STALE (#5926), so a title a redaction has since taken out is never put on a task.
+  // Left out, the title must be the item's own title as the server reads it now (a stale or redacted title the caller still holds is refused with DRAFT_STALE, #6000); with the stamp, a title that differs is the person's own edit.
+  basedOn: z.string().max(40).optional(),
 });
 export const zActionItemAccepted = z.strictObject({ itemId: zId, taskId: zId });
 // Every clean item at once: its attendee holds exactly one seat, its date is parsed, its title carries no link, email or phone, and it has no flag.
@@ -813,6 +823,8 @@ export const zActionItemsAccepted = z.strictObject({ meetingId: zId, accepted: z
 
 export const zMeetingResultView = z.strictObject({
   id: zId,
+  // When the row last changed: what a form sends back as `basedOn` (#5926). Optional so a view cached by an older version still parses.
+  updatedAt: z.string().optional(),
   feature: z.enum(['manual', 'meetings.summary']),
   stage: z.enum(TRANSCRIPT_STAGES),
   summary: z.string(),
@@ -821,6 +833,8 @@ export const zMeetingResultView = z.strictObject({
 });
 export const zActionItemView = z.strictObject({
   id: zId,
+  // When the row last changed: what a form sends back as `basedOn` (#5926). Optional so a view cached by an older version still parses.
+  updatedAt: z.string().optional(),
   stage: z.enum(TRANSCRIPT_STAGES),
   status: z.enum(['suggested', 'accepted']),
   title: z.string(),
