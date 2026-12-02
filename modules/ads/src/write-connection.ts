@@ -132,7 +132,7 @@ export const adsAccountLinkWrite = defineCommand({
       .executeTakeFirst();
     if (!connection || !isAdWriteProviderId(connection.provider)) throw new DomainError('ADS_CONNECTION_NOT_FOUND', 404, 'Không tìm thấy kết nối tài khoản quảng cáo');
     if (connection.status !== 'active') throw new DomainError('ADS_CONNECTION_INACTIVE', 422, 'Kết nối tài khoản quảng cáo không còn hoạt động; hãy kết nối lại');
-    if (!connection.connectorIsOwner) throw new DomainError('ADS_WRITE_CONNECTION_INVALID', 422, 'Chỉ kết nối do chủ sở hữu tổ chức thực hiện mới có thể gắn để chạy quảng cáo');
+    if (!connection.connectorIsOwner) throw new DomainError('FORBIDDEN', 403, 'Chỉ kết nối do chủ sở hữu tổ chức thực hiện mới có thể gắn để chạy quảng cáo');
     const account = await ctx.trx
       .selectFrom('ludy_ads.ad_account as a')
       .innerJoin('ludy_kernel.channel_connection as rc', (j) => j.onRef('rc.org_id', '=', 'a.org_id').onRef('rc.id', '=', 'a.channel_connection_id'))

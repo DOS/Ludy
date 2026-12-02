@@ -35,9 +35,8 @@ import {
   AdPlatformError,
   adActivators,
   adLaunchWriters,
+  adManagers,
   launchWriterOf,
-  managerOf,
-  SandboxAdManager,
   SandboxAdWriter,
   sandboxWriteLogin,
   type AdManager,
@@ -304,7 +303,7 @@ suite('ads write-connection invariants (#2365)', () => {
     const adminAcc = await seedReadAccount('sbxads-guard-admin-conn');
     const adminWriteConn = await connectWriteChannel(adminUser, 'sbxads-guard-admin-conn', false);
     await expect(app.execute('ads.account.link_write', { connectionId: adminWriteConn }, { actor: asUser(owner), orgId })).rejects.toMatchObject({
-      code: 'ADS_WRITE_CONNECTION_INVALID',
+      code: 'FORBIDDEN',
     });
     await expect(
       inUserAppSql((c) => c.query(`UPDATE ludy_ads.ad_account SET write_connection_id = $2 WHERE org_id = $1 AND id = $3`, [orgId, adminWriteConn, adminAcc.adAccountId])),
@@ -549,7 +548,7 @@ suite('ads write-connection invariants (#2365)', () => {
     await expect(runAdsActivate({ runtime: worker, broker: vault, activators: adActivators({ sandbox }) }, { orgId, launchId })).resolves.toEqual({ steps: 4, ended: 'live' });
 
     const { changeId } = await app.execute<{ changeId: string }>('ads.budget.lower', { launchId, dailyBudget: '50000' }, { actor: asUser(owner), orgId });
-    const baseManager = managerOf(new SandboxAdManager(sandbox));
+    const baseManager = adManagers({ sandbox }).sandboxwrite_ads!;
     const failingManager: AdManager = {
       read: baseManager.read,
       changeStatus: baseManager.changeStatus,
