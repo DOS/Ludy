@@ -21,7 +21,8 @@ export const notesSave = defineCommand({
     await recorderMeeting(ctx, input.meetingId, 'write its notes');
     const body = input.body.trim();
     // The limit is in code points, as the contract's and put_to_notes' (#5785): an astral character is one.
-    if (Array.from(body).length > NOTES_BODY_MAX) throw new DomainError('NOTES_TOO_LONG', 422, 'The notes are too long');
+    const points = Array.from(body).length;
+    if (points > NOTES_BODY_MAX) throw new DomainError('NOTES_TOO_LONG', 422, 'The notes are too long');
     // The meeting row is held first, as put_to_notes holds it (brief-draft.ts): a save and a put run one after the other, never between the read and the write of the other (#5786).
     await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
     if (input.basedOn !== undefined) {
@@ -48,7 +49,7 @@ export const notesSave = defineCommand({
       .onConflict((oc) => oc.columns(['org_id', 'meeting_id']).doUpdateSet({ body, updated_at: ctx.now }))
       .returning(sql<string>`updated_at::text`.as('updated_at'))
       .executeTakeFirstOrThrow();
-    ctx.audit({ meetingId: input.meetingId, length: Array.from(body).length });
+    ctx.audit({ meetingId: input.meetingId, length: body.length });
     return zNotesSaved.parse({ meetingId: input.meetingId, saved: true, updatedAt: new Date(row.updated_at).toISOString() });
   },
 });
