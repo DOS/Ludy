@@ -116,9 +116,7 @@ describe('apps of the shell (#1528, #3225)', () => {
 
   it('opens each tab group on its first tab, and a tab belongs to one menu item', () => {
     for (const group of TAB_GROUPS) {
-      // The menu item is one of the tabs and opens on its screen; its first tab is the screen itself, except Việc (F4, #4794), whose strip starts with Của tôi (My work, a screen of the notes module) beside the tasks screen every org has.
-      expect(group.tabs.map((tab) => tab.path), group.menu).toContain(group.menu);
-      if (group.menu !== 'tasks') expect(group.tabs[0]?.path, group.menu).toBe(group.menu);
+      expect(group.tabs[0]?.path, group.menu).toBe(group.menu);
       for (const tab of group.tabs) expect(tabGroupOfPath(`/o/acme/${tab.path}`)?.menu, tab.path).toBe(group.menu);
       for (const messages of [viMessages.nav, enMessages.nav] as const) for (const tab of group.tabs) expect(messages, tab.label).toHaveProperty(tab.label);
     }

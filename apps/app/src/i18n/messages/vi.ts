@@ -15984,7 +15984,8 @@ export const vi = {
     shortcuts: 'Phím tắt: N thêm việc, J và K chọn việc sau hoặc trước, E sửa việc đã chọn.',
     shortcutsReadOnly: 'Phím tắt: J và K chọn việc sau hoặc trước.',
     filterAll: 'Tất cả',
-    filterMine: 'Của tôi',
+    // Not "Của tôi": that is the tab of Việc that opens My work (lean nav F4, #4794); this filter keeps the team tasks assigned to the member.
+    filterMine: 'Giao cho tôi',
     filterOpen: 'Đang mở',
     empty: 'Chưa có việc nào',
     emptyHint: 'Bấm Thêm việc để ghi việc đầu tiên. Việc cũng hiện ở đây khi đồng nghiệp AI cần bạn xem lại.',

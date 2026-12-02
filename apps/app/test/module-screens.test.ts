@@ -215,7 +215,7 @@ describe('module screens against the router (#1652)', () => {
   // (path `inbox`); the other tabs (Tất cả chứng từ, Nhắc thu nợ, Sàn, Tờ khai hộ, Mẫu ngân hàng, Cập nhật bài đăng, Chiến dịch) are no menu item.
   it('keeps the menus users know, in their order', () => {
     expect(APPS.map((a) => [a.id, a.groups.map((g) => [g.id, g.items.map((i) => i.to.slice('/o/$slug/'.length))])])).toEqual([
-      // Lean nav F4 (#4794): Việc (the tasks screen, with Của tôi and Cả nhóm as tabs), Dự án, Ghi chú, Cuộc họp.
+      // Lean nav F4 (#4794): Việc (the tasks screen, with Cả nhóm and Của tôi as tabs), Dự án, Ghi chú, Cuộc họp.
       ['teamwork', [['work', ['tasks', 'projects', 'notes', 'meetings']]]],
       [
         'finance',

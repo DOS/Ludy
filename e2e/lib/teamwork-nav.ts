@@ -7,7 +7,7 @@ export async function openTasks(page: Page): Promise<void> {
   await page.getByRole('navigation').getByRole('link', { name: 'Việc', exact: true }).click();
 }
 
-// Của tôi: the first tab of Việc, the member's own to-dos.
+// Của tôi: the second tab of Việc, the member's own to-dos.
 export async function openMyWork(page: Page): Promise<void> {
   await openTasks(page);
   await page.getByRole('list', { name: 'Các thẻ của màn hình' }).getByRole('link', { name: 'Của tôi', exact: true }).click();

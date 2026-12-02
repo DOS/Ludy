@@ -15982,7 +15982,7 @@ export const en = {
     shortcuts: 'Shortcuts: N new task, J and K next or previous task, E edit the selected task.',
     shortcutsReadOnly: 'Shortcuts: J and K next or previous task.',
     filterAll: 'All',
-    filterMine: 'Mine',
+    filterMine: 'Assigned to me',
     filterOpen: 'Open',
     empty: 'No tasks yet',
     emptyHint: 'Press Add task to write down the first one. Tasks also show here when an AI coworker needs you to review.',

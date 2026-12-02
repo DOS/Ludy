@@ -162,7 +162,7 @@ export const TOP_ITEMS: readonly NavItem[] = railItems('top');
 export const BELL_ITEM: NavItem | undefined = railItems('bell')[0];
 export const ADMIN_ITEMS: readonly NavItem[] = railItems('foot');
 
-// The screens that are tabs of a menu item (#3225): the item opens on its first tab (Việc, #4794, on the tasks screen, its second), and a strip over the screen switches between them. The screens keep their addresses. A tab label is a key under
+// The screens that are tabs of a menu item (#3225): the item opens on its first tab, and a strip over the screen switches between them. The screens keep their addresses. A tab label is a key under
 // `nav` in the messages; `find` on the route of a tab that is not a menu item makes Ctrl K find it under that label.
 export interface Tab {
   path: string;
@@ -174,9 +174,9 @@ export interface TabGroup {
   tabs: readonly Tab[];
 }
 export const TAB_GROUPS: readonly TabGroup[] = [
-  // Việc (lean nav F4, #4794): the member's own to-dos beside the team's tasks. The menu item is the tasks screen, which every org has, so it opens on Cả nhóm; My work belongs to the notes module, so the strip
-  // (Của tôi first) shows only where that module runs. The one group whose menu item is not its first tab.
-  { menu: 'tasks', tabs: [{ path: 'my-work', label: 'myWorkTab' }, { path: 'tasks', label: 'tasksTab' }] },
+  // Việc (lean nav F4, #4794): the team's tasks, then the member's own to-dos. The menu item is the tasks screen, which every org has and the first tab; My work belongs to the notes module, so the strip shows only where
+  // that module runs.
+  { menu: 'tasks', tabs: [{ path: 'tasks', label: 'tasksTab' }, { path: 'my-work', label: 'myWorkTab' }] },
   // Chứng từ (lean nav F3, #4793): the proposals waiting, every document, the cash and bank vouchers.
   { menu: 'inbox', tabs: [{ path: 'inbox', label: 'inbox' }, { path: 'documents', label: 'documentsAll' }, { path: 'vouchers', label: 'vouchers' }] },
   // Bán hàng (lean nav F2, #4792): the sales invoices first, then who owes, then the reminders.

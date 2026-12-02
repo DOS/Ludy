@@ -311,7 +311,7 @@ describe('the Tài chính menu: Tổng quan, Chứng từ, Bán hàng, Mua hàng
   });
 });
 
-// Cộng tác (lean nav F4, #4794): one Việc item, with Của tôi and Cả nhóm as tabs.
+// Cộng tác (lean nav F4, #4794): one Việc item, with Cả nhóm and Của tôi as tabs.
 describe('the Cộng tác menu: Việc, Dự án, Ghi chú, Cuộc họp', () => {
   const menuNames = (html: string) => [...html.matchAll(/<span class="min-w-0 flex-1 truncate">([^<]*)<\/span>/g)].map((m) => m[1]);
   const finds = (messages: Record<string, string>, query: string) =>
@@ -325,7 +325,7 @@ describe('the Cộng tác menu: Việc, Dự án, Ghi chú, Cuộc họp', () =>
     expect(menuNames(shell('/o/acme/tasks', 'en'))).toEqual(['Tasks', 'Projects', 'Notes', 'Meetings']);
     for (const path of ['tasks', 'tasks/0190-abc', 'my-work', 'MY-WORK', 'My-Work/']) expect(currentMenuItem(`/o/acme/${path}`), path).toBe('/o/$slug/tasks');
     expect(appOfPath('/o/acme/my-work')).toBe('teamwork');
-    expect(TAB_GROUPS.find((g) => g.menu === 'tasks')?.tabs.map((tab) => tab.path)).toEqual(['my-work', 'tasks']);
+    expect(TAB_GROUPS.find((g) => g.menu === 'tasks')?.tabs.map((tab) => tab.path)).toEqual(['tasks', 'my-work']);
     expect(shell('/o/acme/my-work')).not.toContain('href="/o/acme/my-work"');
   });
 
