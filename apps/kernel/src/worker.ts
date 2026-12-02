@@ -68,6 +68,7 @@ import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNote
 import { createShredRefSync, pruneStaleCalendarAgenda, replayShreds, runMeetingsRetention, sweepMeetingMedia } from './meetings-retention.ts';
 import { CRM_DEAL_STALE_CRON, CRM_IMPORT_EXPIRE_CRON, raiseCrmNextSteps, sweepCrmImports } from './crm-worker.ts';
 import { MEMBER_VY_SWEEP_CRON, MEMBER_VY_SWEEP_EXPIRE_SECONDS, MEMBER_VY_SWEEP_TZ, sweepMemberVyFormerMembers, sweepMemberVyResults } from './member-vy-worker.ts';
+import { MEMBER_VY_RUNS_SWEEP_CRON, runMemberVyRunsSweep } from './member-vy-runs-sweep.ts';
 import { WAKE_JOB_EXPIRE_SECONDS, WAKE_RETRY_DELAY_SECONDS, WAKE_RETRY_LIMIT, runWakeDelivery, type WakeJob } from './mcp-wake.ts';
 import { wakeMinutesPublished } from './mcp-wake-minutes.ts';
 import { MCP_WAKE_SWEEP_CRON, MCP_WAKE_SWEEP_EXPIRE_SECONDS, runWakeSweep } from './mcp-wake-sweep.ts';
@@ -84,7 +85,6 @@ import {
   type MeetingsBriefWriter,
 } from './meetings-brief-daily.ts';
 import { MEETINGS_SERIES_NUDGE_CRON, runMeetingsSeriesNudgeSweep } from './meetings-series-nudge.ts';
-import { MEETINGS_SUMMARY_SWEEP_CRON, runMeetingsSummarySweep } from './meetings-summary-sweep.ts';
 import { MEETING_HOOK_SWEEP_CRON, MEETING_HOOK_SWEEP_EXPIRE_SECONDS, runMeetingHookSweep } from './meeting-hook-sweep.ts';
 import type { MediaAudioExtractor } from './meetings-extract.ts';
 import { MEETINGS_IMPORT_CONCURRENCY, MEETINGS_IMPORT_EXPIRE_SECONDS, MEETINGS_IMPORT_RETRY_LIMIT, runMeetingsImport, type MeetingsImportJob } from './meetings-import.ts';
@@ -1915,6 +1915,14 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (failure) throw failure;
   });
   await boss.schedule(QUEUES.memberVySweep, MEMBER_VY_SWEEP_CRON, null, { tz: MEMBER_VY_SWEEP_TZ, missed: 'once', expireInSeconds: MEMBER_VY_SWEEP_EXPIRE_SECONDS });
+  // Stale member-Vy run sweep (#2906, #5817, #5822): every 5 minutes, closes expired runs of any member-Vy feature still stuck in running via kernel.member_vy.run.finish, unconditionally.
+  await boss.work(QUEUES.memberVyRunsSweep, { batchSize: 1 }, async () => {
+    const done = await runMemberVyRunsSweep({ runtime: deps.runtime, workerDb: deps.workerDb });
+    if (done.closed + done.failures > 0) console.log(`[member-vy-runs-sweep] closed ${done.closed}, failures ${done.failures}`);
+  });
+  await boss.schedule(QUEUES.memberVyRunsSweep, MEMBER_VY_RUNS_SWEEP_CRON, null, { tz: MEMBER_VY_SWEEP_TZ });
+  // Unschedule the legacy Meetings-named sweep queue on rollout while keeping the queue/definer in DB for rollback safety (#5822).
+  await dropCron('meetings-summary-sweep');
 
   // The wake-up webhook of an MCP grant (ADR-0051 decision 4, #3024): a sweep every minute stores and hands over what is due (mcp-wake-sweep.ts), and one job per delivery posts
   // it to the receiver the org set (mcp-wake.ts). Without a credential key no secret can be opened, so neither runs and nothing is sent; the queue's retries are bounded.
@@ -2017,16 +2025,6 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.schedule(QUEUES.meetingsBriefDaily, MEETINGS_BRIEF_DAILY_CRON, null, { tz: MEMBER_VY_SWEEP_TZ });
   } else {
     await dropCron(QUEUES.meetingsBriefDaily);
-  }
-  // Stale member-Vy run sweep (#2906, every feature since #5817): every 5 minutes, closes expired runs of a member's Vy still stuck in running via kernel.member_vy.run.finish.
-  if (deps.runtime.installed('meetings')) {
-    await boss.work(QUEUES.meetingsSummarySweep, { batchSize: 1 }, async () => {
-      const done = await runMeetingsSummarySweep({ runtime: deps.runtime, workerDb: deps.workerDb });
-      if (done.closed + done.failures > 0) console.log(`[meetings-summary-sweep] closed ${done.closed}, failures ${done.failures}`);
-    });
-    await boss.schedule(QUEUES.meetingsSummarySweep, MEETINGS_SUMMARY_SWEEP_CRON, null, { tz: MEMBER_VY_SWEEP_TZ });
-  } else {
-    await dropCron(QUEUES.meetingsSummarySweep);
   }
   // A member's minutes webhook (meetings integrations A6, #3164): a sweep every minute hands over the deliveries stored at publish (meeting-hook-sweep.ts), and one job per delivery posts it to the
   // address the member set (meeting-hook.ts, through the signing helper of mcp-wake.ts). The same rule as the wake-up (without a credential key no secret can be opened, so neither runs), and only when the meetings module is installed: its commands are what the sweep and the job run.

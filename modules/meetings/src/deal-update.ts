@@ -48,8 +48,14 @@ export interface DealUpdateMinutes {
 
 const DAY = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/u;
 
-// The published minutes only: a draft is the recorder's to review first, and a deal's history is never written from an unreviewed text.
-async function publishedMinutes(trx: Trx, orgId: string, meetingId: string): Promise<{ minutes: DealUpdateMinutes; key: string } | null> {
+// The published minutes only: a draft is the recorder's to review first, and a deal's history is never written from an unreviewed text. The key covers the minutes and the deal the proposal was made for (its id,
+// version, title and stage, which fed the model too): a deal renamed or moved since makes the proposal stale, not only a change of the minutes (#5928).
+async function publishedMinutes(
+  trx: Trx,
+  orgId: string,
+  meetingId: string,
+  deal: { id: string; title: string; stage: string; version: number },
+): Promise<{ minutes: DealUpdateMinutes; key: string } | null> {
   const result = await trx
     .selectFrom('ludy_meetings.meeting_result')
     .select(['id', 'summary', 'decisions', 'updated_at'])
@@ -76,7 +82,7 @@ async function publishedMinutes(trx: Trx, orgId: string, meetingId: string): Pro
   };
   if (minutes.summary.trim() === '' && minutes.decisions.every((d) => d.trim() === '') && minutes.items.length === 0) return null;
   const stamp = result ? `${result.id}:${new Date(result.updated_at).toISOString()}` : 'items-only';
-  const key = sha256Hex(JSON.stringify(['deal_update', stamp, minutes, items.map((i) => `${i.id}:${new Date(i.updated_at).toISOString()}`)]));
+  const key = sha256Hex(JSON.stringify(['deal_update', stamp, minutes, items.map((i) => `${i.id}:${new Date(i.updated_at).toISOString()}`), [deal.id, deal.version, deal.title, deal.stage]]));
   return { minutes, key };
 }
 
@@ -126,7 +132,7 @@ export const dealUpdateStatus = defineQuery({
     if (meeting.recorder_user_id !== userId) return none('not_recorder');
     const linked = await linkedDeal(ctx, input.meetingId);
     if (!linked.ok) return none(linked.reason);
-    const published = await publishedMinutes(ctx.trx, ctx.orgId, input.meetingId);
+    const published = await publishedMinutes(ctx.trx, ctx.orgId, input.meetingId, linked.deal);
     if (published === null) return none('no_minutes');
     const reason = await vyReason(ctx);
     return zDealUpdateStatus.parse({
@@ -160,7 +166,7 @@ export const dealUpdateFacts = defineQuery({
     const { language } = await recorderOf(ctx, input.meetingId, userId);
     const linked = await linkedDeal(ctx, input.meetingId);
     if (!linked.ok) throw noDeal(linked.reason);
-    const published = await publishedMinutes(ctx.trx, ctx.orgId, input.meetingId);
+    const published = await publishedMinutes(ctx.trx, ctx.orgId, input.meetingId, linked.deal);
     if (!published) throw new DomainError('NO_PUBLISHED_SUMMARY', 409, 'Chia sẻ tóm tắt của cuộc họp trước khi cập nhật cơ hội');
     return { meetingId: input.meetingId, language, deal: { id: linked.deal.id, title: linked.deal.title, stage: linked.deal.stage }, minutesKey: published.key, facts: published.minutes };
   },
@@ -187,7 +193,7 @@ export const dealUpdateStart = defineCommand({
     await recorderOf(ctx, input.meetingId, userId);
     const linked = await linkedDeal(ctx, input.meetingId);
     if (!linked.ok) throw noDeal(linked.reason);
-    if ((await publishedMinutes(ctx.trx, ctx.orgId, input.meetingId)) === null) throw new DomainError('NO_PUBLISHED_SUMMARY', 409, 'Chia sẻ tóm tắt của cuộc họp trước khi cập nhật cơ hội');
+    if ((await publishedMinutes(ctx.trx, ctx.orgId, input.meetingId, linked.deal)) === null) throw new DomainError('NO_PUBLISHED_SUMMARY', 409, 'Chia sẻ tóm tắt của cuộc họp trước khi cập nhật cơ hội');
     const started = await ctx.run<{ runId: string }>('kernel.member_vy.run.start', { feature: DEAL_UPDATE_FEATURE, subjectType: 'meeting', subjectId: input.meetingId });
     ctx.audit({ meetingId: input.meetingId, runId: started.runId });
     return { meetingId: input.meetingId, runId: started.runId };
@@ -214,7 +220,7 @@ export const dealUpdateConfirm = defineCommand({
     if (!linked.ok) throw noDeal(linked.reason);
     // The deal named on screen is the one the meeting is linked to now (a link moved since the proposal was shown is refused, never followed).
     if (linked.deal.id !== input.dealId) throw new DomainError('STALE_DEAL_UPDATE', 409, 'Liên kết cơ hội của cuộc họp đã thay đổi; hãy mở lại đề xuất');
-    const published = await publishedMinutes(ctx.trx, ctx.orgId, input.meetingId);
+    const published = await publishedMinutes(ctx.trx, ctx.orgId, input.meetingId, linked.deal);
     if (!published) throw new DomainError('NO_PUBLISHED_SUMMARY', 409, 'Chia sẻ tóm tắt của cuộc họp trước khi cập nhật cơ hội');
     if (published.key !== input.minutesKey) throw new DomainError('STALE_DEAL_UPDATE', 409, 'Tóm tắt của cuộc họp đã thay đổi từ lúc Vy đề xuất; hãy nhờ Vy đề xuất lại');
 

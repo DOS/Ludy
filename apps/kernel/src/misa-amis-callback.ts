@@ -4,9 +4,9 @@
 // nothing about a voucher: after the signature is good it hands the signed results to a machinery table through one orgless definer (ludy_finance.misa_amis_callback_enqueue, as a bank feed notice does,
 // ADR-0039), and the worker relay (misa-amis-callback-relay.ts) finds the organisation from our own stored push row and records through the one write path.
 //
-// Order of work, which is the point: the client address is limited (with its own RateLimiter in http.ts) and the body capped before the body is read (http.ts); acceptMisaAmisCallback then checks an isolated
-// per-runtime global budget for unverified bodies before JSON parsing or HMAC, bounds rawBody size, and runs readCallbackAny (constant-time HMAC and app_id); valid signed messages refund their token, while
-// an unverified flood is shed with 503 CALLBACK_UNAVAILABLE so MISA retries without starving JSON/HMAC CPU or sharing mutable limiter state with bank feeds. Only a verified message reaches the database.
+// Order of work, which is the point: the HTTP route checks the per-address limit and the per-runtime global unverified budget before bodyLimit reads the body (http.ts); acceptMisaAmisCallback enforces
+// the global unverified budget when not already taken (`unsignedTaken`), bounds rawBody size, and runs readCallbackAny (constant-time HMAC and app_id); valid signed messages refund their token, while
+// an unverified flood is shed with 503 CALLBACK_UNAVAILABLE so MISA retries without buffering bodies or starving JSON/HMAC CPU or sharing mutable limiter state with bank feeds. Only a verified message reaches the database.
 // A refusal is a fixed code and nothing else: the body, the signature, MISA's text and the ClientID are never logged, stored or echoed (MISA's own capped text for a refusal is the one thing stored, in the
 // machinery table, until the relay is done with it). A verified message is answered 200 whatever its results are, so the answer never tells a caller whether an org_refid exists; the API reads no tenant row
 // at all. `batchError` and every other unsigned field (including `data_type`, as client.remove() is unused today; L4/F3) are not passed on.
@@ -22,10 +22,10 @@ export const MISA_AMIS_CALLBACK_UNSIGNED_PER_MINUTE = 600;
 
 const unsignedLimiters = new WeakMap<object, RateLimiter>();
 
-function unsignedLimiterFor(runtime: Runtime): RateLimiter {
+export function unsignedMisaAmisLimiterFor(runtime: Runtime): RateLimiter {
   let limiter = unsignedLimiters.get(runtime);
   if (!limiter) {
-    limiter = new RateLimiter({ perMinute: MISA_AMIS_CALLBACK_UNSIGNED_PER_MINUTE });
+    limiter = new RateLimiter({ perMinute: MISA_AMIS_CALLBACK_UNSIGNED_PER_MINUTE, now: () => Date.now() });
     unsignedLimiters.set(runtime, limiter);
   }
   return limiter;
@@ -44,8 +44,9 @@ function startsWithJsonObject(raw: string): boolean {
   return false;
 }
 
-interface AcceptMisaAmisCallbackOptions {
+export interface AcceptMisaAmisCallbackOptions {
   unsignedLimit?: RateLimiter;
+  unsignedTaken?: boolean;
 }
 
 export type MisaAmisCallbackOutcome =
@@ -62,8 +63,8 @@ export async function acceptMisaAmisCallback(
   rawBody: string,
   options?: AcceptMisaAmisCallbackOptions,
 ): Promise<MisaAmisCallbackOutcome> {
-  const limiter = options?.unsignedLimit ?? unsignedLimiterFor(runtime);
-  if (!limiter.take('global').allowed) throw new Error('MISA_AMIS_CALLBACK_OVERLOADED');
+  const limiter = options?.unsignedLimit ?? unsignedMisaAmisLimiterFor(runtime);
+  if (!options?.unsignedTaken && !limiter.take('global').allowed) throw new Error('MISA_AMIS_CALLBACK_OVERLOADED');
   if (rawBody.length > MAX_MISA_AMIS_CALLBACK_BYTES || Buffer.byteLength(rawBody, 'utf8') > MAX_MISA_AMIS_CALLBACK_BYTES || !startsWithJsonObject(rawBody)) {
     return { status: 400, code: 'WEBHOOK_MALFORMED' };
   }

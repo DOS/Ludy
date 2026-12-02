@@ -153,6 +153,7 @@ export const KERNEL_ERROR_CODES = [
   'CALENDAR_EVENT_IS_EXTERNAL',
   'CALENDAR_NOT_ACTIVE',
   'CALENDAR_NOT_FOUND',
+  'CALENDAR_DISCONNECT_PENDING',
   'CALENDAR_SCOPE_MISSING',
   'CALENDAR_READ_SCOPE_MISSING',
   'OAUTH_ADMIN_CONSENT_REQUIRED',
@@ -611,6 +612,9 @@ export const KERNEL_ERROR_CODES = [
   'LINK_NOT_FOUND',
   'LINK_TARGET_NOT_FOUND',
   'DEAL_LINK_UNAVAILABLE',
+  // A meeting linked to a project (#5887).
+  'MEETING_HAS_PROJECT',
+  'PROJECT_LINK_UNAVAILABLE',
   'TRANSCRIPT_SEGMENT_NOT_FOUND',
   // The follow-up email of a meeting (L3, #2590, #4292).
   'NO_PUBLISHED_SUMMARY',
@@ -729,6 +733,13 @@ export const KERNEL_ERROR_CODES = [
   'TEMPLATE_SUGGEST_NOT_NEEDED',
   // Vy listing what a meeting left open (#4768).
   'OPEN_POINTS_BUSY',
+  // Vy writing a procedure from a meeting and the recorder's save of it (#5888).
+  'PROCEDURE_BUSY',
+  'PROCEDURE_STEP_REFUSED',
+  'PROCEDURE_STALE',
+  'PROCEDURE_RESULT_GONE',
+  'PROCEDURE_RESULT_INVALID',
+  'PROCEDURE_ALREADY_SAVED',
   // Catch-up summary for a member who missed a meeting (#5130).
   'CATCH_UP_OFF',
   'CATCH_UP_BUSY',
@@ -744,6 +755,9 @@ export const KERNEL_ERROR_CODES = [
   'DRAFT_EXISTS',
   'DRAFT_CHANGED',
   'NOTES_MINUTES_PUBLISHED',
+  'NOTES_MINUTES_STALE',
+  'NOTES_MINUTES_RESULT_GONE',
+  'NOTES_MINUTES_RESULT_INVALID',
   // Sales call insights (#4920).
   'SALES_INSIGHT_BUSY',
   'MEETING_TITLE_EMPTY',

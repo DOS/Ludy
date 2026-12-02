@@ -4380,6 +4380,7 @@ export interface MeetingsMeetingLinkTable {
   calendar_event_id: ColumnType<string | null, string | null, NotGranted>;
   created_by: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  project_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_meetings.meeting_note */
@@ -4643,6 +4644,7 @@ export interface NotesNoteTable {
   deleted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   summary_run_ids: Generated<string[]>;
   notebook_id: string | null;
+  source_meeting_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_notes.note_template */

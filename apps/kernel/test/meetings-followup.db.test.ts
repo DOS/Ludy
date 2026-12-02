@@ -172,6 +172,11 @@ suite('the follow-up email of a meeting (#2590)', () => {
     expect(await bad({ fromVy: true, reviewed: true, lead: 'Thanh toán 100 đồng.' })).toBe('FOLLOWUP_TEXT_INVALID');
     expect(await mails(m)).toEqual([]);
     expect(await send(m, { fromVy: true, reviewed: true })).toMatchObject({ queued: 1 });
+    // The audit keeps what the client said as a claim, never as the text's provenance (#5928): the server cannot know where a text came from.
+    const audit = await sqlAdmin<{ detail: Record<string, unknown> }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.followup.send' AND detail ->> 'meetingId' = $2", [orgId, m]);
+    expect(audit.rows).toHaveLength(1);
+    expect(audit.rows[0]?.detail).toMatchObject({ fromVyClaimed: true, reviewedClaimed: true });
+    expect(audit.rows[0]?.detail).not.toHaveProperty('fromVy');
   });
 
   it('flags an address outside the meeting until the recorder ticks it, one address at a time', async () => {

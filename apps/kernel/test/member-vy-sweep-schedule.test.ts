@@ -18,4 +18,17 @@ describe('the member Vy sweep schedule', () => {
     expect(call, 'the schedule call of the sweep is found').not.toBe('');
     expect(call).toContain('expireInSeconds: MEMBER_VY_SWEEP_EXPIRE_SECONDS');
   });
+
+  it('registers and schedules the stale-run sweep unconditionally outside any module check (#5822)', () => {
+    const worker = readFileSync(fileURLToPath(new URL('../src/worker.ts', import.meta.url)), 'utf8');
+    const anchor = worker.indexOf('boss.schedule(QUEUES.memberVySweep,');
+    const runsSweep = worker.indexOf('QUEUES.memberVyRunsSweep');
+    expect(anchor).toBeGreaterThan(-1);
+    expect(runsSweep).toBeGreaterThan(anchor);
+    expect(worker.slice(anchor, runsSweep)).not.toContain('installed(');
+    expect(worker).toContain('\n  await boss.work(QUEUES.memberVyRunsSweep,');
+    expect(worker).toContain('\n  await boss.schedule(QUEUES.memberVyRunsSweep,');
+    expect(worker).toContain("await dropCron('meetings-summary-sweep');");
+    expect(worker).not.toContain('dropCron(QUEUES.memberVyRunsSweep)');
+  });
 });
