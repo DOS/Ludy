@@ -880,6 +880,12 @@ export async function askSignVault(params: AskSignVaultParams): Promise<SignVaul
     return { ai: 'off', items, summary: null };
   }
 
+  const portfolioSummary = await runtime.query<SignVaultPortfolioSummaryResult>(
+    'sign.vault.portfolio_summary',
+    {},
+    { actor, orgId },
+  );
+
   const ticket = ai.budget.take(orgId, actorRateKey(actor));
   if (!ticket.allowed) {
     return { ai: 'busy', items, summary: null };
@@ -898,12 +904,6 @@ export async function askSignVault(params: AskSignVaultParams): Promise<SignVaul
     isStopped: isAiStopped,
     stoppedError: () => new SignAiStoppedError(),
   });
-
-  const portfolioSummary = await runtime.query<SignVaultPortfolioSummaryResult>(
-    'sign.vault.portfolio_summary',
-    {},
-    { actor, orgId },
-  );
 
   try {
     const answerVault = ai.reader.answerVaultQuestion.bind(ai.reader);

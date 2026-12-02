@@ -62,7 +62,7 @@ export function ContractVaultBar({
   const f = useFormat();
 
   const portfolioQuery = useQuery({
-    queryKey: ['sign', 'vault', 'portfolio', slug],
+    queryKey: ['sign', 'envelopes', 'vault-portfolio', slug],
     queryFn: () => signApi.getVaultPortfolioSummary(),
     enabled: initialPortfolioSummary === undefined,
   });

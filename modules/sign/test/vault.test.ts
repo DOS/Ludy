@@ -252,9 +252,9 @@ describe('scoreSignVaultCandidates deterministic search (#4439)', () => {
     expect(clauseExcerpts.some((e) => e.startsWith(':') || e.endsWith(':'))).toBe(false);
   });
 
-  it('indexes multi-doc page_text with centered excerpts and Playbook/KYC findings (#6023 Slice 7c-4)', () => {
-    const longPrefix = 'Noi dung mo dau hop dong dich vu chung voi cac dieu khoan tieu chuan khong chua tu khoa tim kiem. '.repeat(4);
-    const longPage = `${longPrefix}Dieu 14.3: Bao lanh thuc hien hop dong toi thieu 15% gia tri don hang truoc ngay 10 hang thang.${' '.repeat(4)}Cac phu luc kem theo co hieu luc cung ngay.`;
+  it('indexes multi-doc page_text (including past 24k chars and full packetPageCount) and Playbook/KYC findings (#6023 Slice 7c-4)', () => {
+    const longPrefix = 'Noi dung mo dau hop dong dich vu chung voi cac dieu khoan tieu chuan khong chua tu khoa tim kiem. '.repeat(260);
+    const longPage = `${longPrefix}Dieu 14.3: Bao lanh thuc hien hop dong toi thieu 15% gia tri don hang truoc ngay 10 hang thang. Cac phu luc kem theo co hieu luc cung ngay.`;
     const multiDocCandidate: SignVaultCandidateInput = {
       envelopeId: ENV_1,
       title: 'Master Logistics Agreement 2027',
@@ -366,9 +366,9 @@ describe('scoreSignVaultCandidates deterministic search (#4439)', () => {
     expect(summary.currencyTotals).toEqual([
       {
         currency: 'VND',
-        totalValue: '100000000.00',
-        activeValue: '20000000.00',
-        completedValue: '80000000.00',
+        totalValue: '100000000',
+        activeValue: '20000000',
+        completedValue: '80000000',
         totalCount: 7,
         activeCount: 3,
         completedCount: 4,
@@ -376,7 +376,7 @@ describe('scoreSignVaultCandidates deterministic search (#4439)', () => {
       {
         currency: 'USD',
         totalValue: '12500.25',
-        activeValue: '0.00',
+        activeValue: '0',
         completedValue: '12500.25',
         totalCount: 1,
         activeCount: 0,
@@ -388,8 +388,8 @@ describe('scoreSignVaultCandidates deterministic search (#4439)', () => {
     expect(summary.expiring.within60Days.count).toBe(2);
     expect(summary.expiring.within90Days.count).toBe(3);
     expect(summary.expiring.within90Days.valuesByCurrency).toEqual([
-      { currency: 'VND', amount: '30000000.00', contractCount: 2 },
-      { currency: 'USD', amount: '2500.50', contractCount: 1 },
+      { currency: 'VND', amount: '30000000', contractCount: 2 },
+      { currency: 'USD', amount: '2500.5', contractCount: 1 },
     ]);
     expect(summary.risks).toEqual({
       playbookOpenRiskEnvelopes: 2,
@@ -417,5 +417,15 @@ describe('scoreSignVaultCandidates deterministic search (#4439)', () => {
       expect(pq.parameters).toContain('meeting_minutes');
       expect(pq.parameters).toContain('voided');
     }
+
+    // Intent-only query ("deadline") still searches pages via search_vault_page_ids instead of skipping FTS.
+    const { trx: intentTrx, queries: intentQueries } = createFakeTrx((compiled) => {
+      if (compiled.sql.includes('org_app_on')) {
+        return { rows: [{ enabled: true }] };
+      }
+      return { rows: [] };
+    });
+    await vaultSearch.handler(makeUserQueryCtx(intentTrx, MEMBER_ID, 'member'), { question: 'deadline', limit: 10 });
+    expect(intentQueries.some((q) => q.sql.includes('search_vault_page_ids'))).toBe(true);
   });
 });

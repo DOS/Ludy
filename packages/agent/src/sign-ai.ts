@@ -3982,6 +3982,92 @@ function expandVaultLineGroupedForms(line: string): string[] {
   return out;
 }
 
+const GENERIC_VAULT_TITLE_TOKENS = new Set([
+  'hop',
+  'dong',
+  'dich',
+  'contract',
+  'contracts',
+  'agreement',
+  'agreements',
+  'service',
+  'services',
+  'master',
+  'signed',
+  'document',
+  'documents',
+  'envelope',
+  'file',
+]);
+
+function foldVaultTitleWords(raw: string): string[] {
+  return normalizeContractText(raw)
+    .replace(/đ/g, 'd')
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+function collectDistinctiveContractTitleTokens(candidates: readonly BoundedVaultCandidate[]): string[] {
+  const out = new Set<string>();
+  for (const cand of candidates) {
+    for (const word of foldVaultTitleWords(cand.title)) {
+      if (word.length >= 4 && !/^\d+$/.test(word) && !GENERIC_VAULT_TITLE_TOKENS.has(word)) {
+        out.add(word);
+      }
+    }
+  }
+  return [...out];
+}
+
+const PORTFOLIO_AGGREGATE_CUE_RE =
+  /(?:danh\s+m[uụ]c|t[oổ]ng(?:\s+s[oố]|\s+gi[aá]\s+tr[iị]|\s+c[oộ]ng)?|hi[eệ]n\s+c[oó]|s[aắ]p\s+h[eế]t\s+h[aạ]n|qu[aá]\s+h[aạ]n|c[aả]nh\s+b[aá]o\s+playbook|portfolio|overall|across\s+all|in\s+total|total\s+value|summary|expiring|overdue|within\s+(?:30|60|90)\s+days)/iu;
+
+function splitVaultAnswerClauses(answer: string): string[] {
+  return answer
+    .split(/(?<=[.!?;])\s+|\s+(?:v[aà]|nh[uư]ng|c[oò]n|trong\s+khi|and|while|whereas)\s+/iu)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+}
+
+function hasInventedNumbersWithPortfolioRollup(params: {
+  cleanedAnswer: string;
+  contractSourceNumbers: SourceNumberContext;
+  portfolioSummary: SignVaultQaPortfolioSummary | null | undefined;
+  portfolioCombinedRaw: string | null;
+  maxCitedPage: number;
+  citedCandidates: readonly BoundedVaultCandidate[];
+}): boolean {
+  if (!hasInventedNumbers(params.cleanedAnswer, params.contractSourceNumbers, params.maxCitedPage)) {
+    return false;
+  }
+  if (!params.portfolioSummary || !params.portfolioCombinedRaw) {
+    return true;
+  }
+  const portfolioSourceNumbers = buildSourceNumberContext(params.portfolioCombinedRaw);
+  const titleTokens = collectDistinctiveContractTitleTokens(params.citedCandidates);
+  const clauses = splitVaultAnswerClauses(params.cleanedAnswer);
+  if (clauses.length === 0) return true;
+
+  for (const clause of clauses) {
+    if (!hasInventedNumbers(clause, params.contractSourceNumbers, params.maxCitedPage)) {
+      continue;
+    }
+    if (hasInventedNumbers(clause, portfolioSourceNumbers, params.maxCitedPage)) {
+      return true;
+    }
+    if (!PORTFOLIO_AGGREGATE_CUE_RE.test(clause)) {
+      return true;
+    }
+    const clauseWords = new Set(foldVaultTitleWords(clause));
+    if (titleTokens.some((tok) => clauseWords.has(tok))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function checkSignVaultAnswer(
   request: SignVaultQaRequest,
   raw: SignVaultQaModelOutput | null | undefined,
@@ -4129,12 +4215,13 @@ export function checkSignVaultAnswer(
   const citedCorpora: string[] = [
     String(bounded.length),
     String(verifiedCitations.length),
-    ...buildPortfolioSummaryCorpus(request.portfolioSummary),
   ];
+  const citedCandidates: BoundedVaultCandidate[] = [];
   let maxCitedPage = 1;
   for (const envId of citedIds) {
     const indexed = byId.get(envId);
     if (indexed) {
+      citedCandidates.push(indexed.cand);
       citedCorpora.push(indexed.rawCorpus);
       if (indexed.cand.pageCount !== null && indexed.cand.pageCount > maxCitedPage) {
         maxCitedPage = indexed.cand.pageCount;
@@ -4146,13 +4233,23 @@ export function checkSignVaultAnswer(
   }
   const combinedCitedRaw = citedCorpora.join('\n');
   const sourceAddresses = new Set(extractAddressTokens(normalizeAddressText(combinedCitedRaw)));
-  const sourceNumbers = buildSourceNumberContext(combinedCitedRaw);
-  const isUnsafeText = createSignOutputTextChecker([combinedCitedRaw]);
+  const contractSourceNumbers = buildSourceNumberContext(combinedCitedRaw);
+  const portfolioCorpusLines = buildPortfolioSummaryCorpus(request.portfolioSummary);
+  const portfolioCombinedRaw =
+    portfolioCorpusLines.length > 0 ? [combinedCitedRaw, ...portfolioCorpusLines].join('\n') : null;
+  const isUnsafeText = createSignOutputTextChecker([portfolioCombinedRaw ?? combinedCitedRaw]);
 
   if (
     hasPromptMarkupLeak(raw.answer) ||
     hasUnsourcedLinkOrEmail(cleanedAnswer, sourceAddresses) ||
-    hasInventedNumbers(cleanedAnswer, sourceNumbers, maxCitedPage) ||
+    hasInventedNumbersWithPortfolioRollup({
+      cleanedAnswer,
+      contractSourceNumbers,
+      portfolioSummary: request.portfolioSummary,
+      portfolioCombinedRaw,
+      maxCitedPage,
+      citedCandidates,
+    }) ||
     isUnsafeText(cleanedAnswer)
   ) {
     return {

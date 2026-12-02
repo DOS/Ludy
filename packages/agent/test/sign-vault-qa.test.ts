@@ -200,6 +200,24 @@ describe('sign.vault_qa prompt fencing and control-character stripping (#4439)',
       summary: null,
       droppedCitationCount: 0,
     });
+
+    // Attributing portfolio total (150M VND) to a single cited contract ("Hop dong van chuyen 2027") is rejected!
+    const misattributedRes = checkSignVaultAnswer(requestWithPortfolio, {
+      answer: 'Hop dong van chuyen 2027 co tong gia tri 150.000.000 VND.',
+      citations: [
+        {
+          envelopeId: ENV_A,
+          pageNumber: 5,
+          quoteExcerpt: 'gia tri don hang 50000000 VND',
+        },
+      ],
+    });
+    expect(misattributedRes).toEqual({
+      kind: 'none',
+      code: 'REFUSED',
+      summary: null,
+      droppedCitationCount: 0,
+    });
   });
 });
 

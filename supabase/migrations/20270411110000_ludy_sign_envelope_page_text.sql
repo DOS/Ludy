@@ -279,9 +279,26 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   v_limit integer := LEAST(GREATEST(COALESCE(p_limit, 25), 1), 100);
+  v_pid integer := pg_catalog.pg_backend_pid();
 BEGIN
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
     RAISE EXCEPTION 'SIGN_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+  -- Worker backfill runs outside any org/user/agent context; refuse any sealed context or legacy GUC (#6023).
+  IF ludy_kernel.ctx_verified() IS NOT NULL
+     OR nullif(pg_catalog.current_setting('ludy.ctx', true), '') IS NOT NULL
+     OR nullif(pg_catalog.current_setting('ludy.org_id', true), '') IS NOT NULL
+     OR nullif(pg_catalog.current_setting('ludy.user_id', true), '') IS NOT NULL
+     OR EXISTS (
+       SELECT 1 FROM pg_catalog.pg_locks l
+       WHERE l.locktype = 'advisory'
+         AND l.classid = 1280656473::oid
+         AND l.objid = v_pid::oid
+         AND l.objsubid = 2
+         AND l.pid = v_pid
+         AND l.granted
+     ) THEN
+    RAISE EXCEPTION 'NOT_ORGLESS' USING ERRCODE = '42501';
   END IF;
 
   RETURN QUERY

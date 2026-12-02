@@ -67,12 +67,24 @@ async function indexSingleDocument(
     { key: item.storageKey, generation: item.generation, sha256: item.sourceSha256 },
     EXTRACT_LIMITS.maxFileBytes,
   );
-  const res = await deps.extract.extract('pdf_inspect', pdfBytes);
-  if (!res.ok) {
-    if (INPUT_ERROR_CODES.includes(res.code)) {
-      return 'unreadable';
+  const textRes = await deps.extract.extract('pdf_text', pdfBytes);
+  let pagesToIndex: Array<{ page: number; text: string }> | null = null;
+  if (textRes.ok && textRes.kind === 'pdf_text' && textRes.pageTexts && textRes.pageTexts.length > 0) {
+    pagesToIndex = textRes.pageTexts;
+  } else if (!textRes.ok && INPUT_ERROR_CODES.includes(textRes.code)) {
+    return 'unreadable';
+  } else {
+    const inspectRes = await deps.extract.extract('pdf_inspect', pdfBytes);
+    if (!inspectRes.ok) {
+      if (INPUT_ERROR_CODES.includes(inspectRes.code)) {
+        return 'unreadable';
+      }
+      throw new Error(`crove-extract pdf_inspect ${inspectRes.code}: ${inspectRes.message}`);
     }
-    throw new Error(`crove-extract pdf_inspect ${res.code}: ${res.message}`);
+    pagesToIndex = inspectRes.pages.map((p) => ({ page: p.page, text: p.text }));
+  }
+  if (!pagesToIndex || pagesToIndex.length === 0) {
+    return 'skipped';
   }
   const out = await deps.runtime.execute<{ indexed: boolean }>(
     'sign.vault.backfill_page_text',
@@ -81,7 +93,7 @@ async function indexSingleDocument(
       ...(item.documentId ? { documentId: item.documentId } : {}),
       docIndex: item.docIndex,
       sourceSha256: item.sourceSha256,
-      pages: res.pages.map((p) => ({ page: p.page, text: p.text })),
+      pages: pagesToIndex,
     },
     { actor: ACTOR, orgId: item.orgId },
   );

@@ -1246,6 +1246,15 @@ export const zExtractSuccess = z.discriminatedUnion('kind', [
     kind: z.literal('pdf_text'),
     text: z.string().max(EXTRACT_LIMITS.maxTextChars),
     pages: z.number().int().min(0).max(EXTRACT_LIMITS.maxPages),
+    pageTexts: z
+      .array(
+        z.strictObject({
+          page: z.number().int().min(1).max(EXTRACT_LIMITS.maxPages),
+          text: z.string().max(EXTRACT_LIMITS.maxTextChars),
+        }),
+      )
+      .max(EXTRACT_LIMITS.maxPages)
+      .optional(),
   }),
   z.strictObject({
     ok: z.literal(true),

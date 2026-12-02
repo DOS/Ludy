@@ -560,7 +560,7 @@ const zPageDimension = z.strictObject({
 
 const zInspectPageText = z.strictObject({
   page: z.number().int().min(1).max(SIGN_MAX_PAGES),
-  text: z.string().max(EXTRACT_LIMITS.maxPdfInspectTextBytes),
+  text: z.string().max(EXTRACT_LIMITS.maxTextChars),
 });
 
 const zEnvelopeInspectComplete = z.discriminatedUnion('outcome', [

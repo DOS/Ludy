@@ -3692,7 +3692,7 @@ const zDocxMergeComplete = z.discriminatedUnion('outcome', [
       .array(
         z.strictObject({
           page: z.number().int().min(1).max(SIGN_MAX_PAGES),
-          text: z.string().max(EXTRACT_LIMITS.maxPdfInspectTextBytes),
+          text: z.string().max(EXTRACT_LIMITS.maxTextChars),
         }),
       )
       .min(1)

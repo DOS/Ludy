@@ -39,9 +39,25 @@ async function pdfText(bytes: Uint8Array): Promise<ExtractSuccess> {
   const { extractText, getDocumentProxy } = await import('unpdf');
   // Never let pdf.js evaluate code from the document; the process also refuses code generation from strings.
   const pdf = await getDocumentProxy(bytes, { isEvalSupported: false } as Parameters<typeof getDocumentProxy>[1]);
-  const { text, totalPages } = await extractText(pdf, { mergePages: true });
-  const joined = Array.isArray(text) ? text.join('\n') : text;
-  return { ok: true, kind: 'pdf_text', text: joined.slice(0, EXTRACT_LIMITS.maxTextChars), pages: totalPages };
+  const { text, totalPages } = await extractText(pdf, { mergePages: false });
+  const rawPages = Array.isArray(text) ? text : [text];
+  const joined = rawPages.join('\n');
+  let remainingTotal = 1_000_000;
+  const pageTexts: Array<{ page: number; text: string }> = [];
+  for (let i = 0; i < rawPages.length && i < EXTRACT_LIMITS.maxPages; i += 1) {
+    if (remainingTotal <= 0) break;
+    const raw = (rawPages[i] ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
+    const capped = raw.slice(0, Math.min(EXTRACT_LIMITS.maxTextChars, remainingTotal));
+    remainingTotal -= capped.length;
+    pageTexts.push({ page: i + 1, text: capped });
+  }
+  return {
+    ok: true,
+    kind: 'pdf_text',
+    text: joined.slice(0, EXTRACT_LIMITS.maxTextChars),
+    pages: totalPages,
+    ...(pageTexts.length > 0 ? { pageTexts } : {}),
+  };
 }
 
 function addressOf(address: Address | undefined): string | null {

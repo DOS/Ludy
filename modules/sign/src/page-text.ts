@@ -129,20 +129,64 @@ export async function upsertEnvelopeDocumentPageTexts(
 
   if (ordered.length === 0) return;
 
-  const maxPage = ordered[ordered.length - 1]!.pageNumber;
-
-  await trx
-    .deleteFrom('ludy_sign.envelope_page_text')
+  const existingRows = await trx
+    .selectFrom('ludy_sign.envelope_page_text')
+    .select(['id', 'page_number'])
     .where('org_id', '=', params.orgId)
     .where('envelope_id', '=', params.envelopeId)
     .where('doc_index', '=', params.docIndex)
-    .where('page_number', '>', maxPage)
+    .forUpdate()
     .execute();
 
-  await trx
-    .insertInto('ludy_sign.envelope_page_text')
-    .values(
-      ordered.map((entry) => ({
+  const existingByPage = new Map<number, string>();
+  const staleIds: string[] = [];
+  for (const row of existingRows) {
+    if (deduped.has(row.page_number) && !existingByPage.has(row.page_number)) {
+      existingByPage.set(row.page_number, row.id);
+    } else {
+      staleIds.push(row.id);
+    }
+  }
+
+  if (staleIds.length > 0) {
+    await trx
+      .deleteFrom('ludy_sign.envelope_page_text')
+      .where('org_id', '=', params.orgId)
+      .where('id', 'in', staleIds)
+      .execute();
+  }
+
+  const toInsert: Array<{
+    org_id: string;
+    envelope_id: string;
+    document_id: string | null;
+    doc_index: number;
+    page_number: number;
+    global_page_number: number;
+    source_sha256: string;
+    page_text: string;
+    created_at: Date;
+    updated_at: Date;
+  }> = [];
+
+  // Update existing page rows in place and insert missing rows cleanly without ON CONFLICT,
+  // because envelope_page_text_envelope_doc_page_uq is DEFERRABLE for multi-doc reordering.
+  for (const entry of ordered) {
+    const existingId = existingByPage.get(entry.pageNumber);
+    if (existingId) {
+      await trx
+        .updateTable('ludy_sign.envelope_page_text')
+        .set({
+          document_id: params.documentId,
+          source_sha256: params.sourceSha256,
+          page_text: entry.pageText,
+          updated_at: params.now,
+        })
+        .where('org_id', '=', params.orgId)
+        .where('id', '=', existingId)
+        .execute();
+    } else {
+      toInsert.push({
         org_id: params.orgId,
         envelope_id: params.envelopeId,
         document_id: params.documentId,
@@ -153,17 +197,13 @@ export async function upsertEnvelopeDocumentPageTexts(
         page_text: entry.pageText,
         created_at: params.now,
         updated_at: params.now,
-      })),
-    )
-    .onConflict((oc) =>
-      oc.columns(['org_id', 'envelope_id', 'doc_index', 'page_number']).doUpdateSet({
-        document_id: params.documentId,
-        source_sha256: params.sourceSha256,
-        page_text: sql`excluded.page_text`,
-        updated_at: params.now,
-      }),
-    )
-    .execute();
+      });
+    }
+  }
+
+  if (toInsert.length > 0) {
+    await trx.insertInto('ludy_sign.envelope_page_text').values(toInsert).execute();
+  }
 
   await syncEnvelopeGlobalPageNumbers(trx, params.orgId, params.envelopeId, params.now);
 }
@@ -227,7 +267,7 @@ const zVaultBackfillPageTextInput = z.strictObject({
     .array(
       z.strictObject({
         page: z.number().int().min(1).max(SIGN_MAX_PAGES),
-        text: z.string().max(EXTRACT_LIMITS.maxPdfInspectTextBytes),
+        text: z.string().max(EXTRACT_LIMITS.maxTextChars),
       }),
     )
     .min(1)
@@ -256,6 +296,7 @@ export const vaultBackfillPageText = defineCommand({
       .select(['id', 'status', 'inspect_status', 'source_sha256'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.envelopeId)
+      .forUpdate()
       .executeTakeFirst();
     if (!env || env.status === 'voided') {
       return { indexed: false, pageCount: 0 };

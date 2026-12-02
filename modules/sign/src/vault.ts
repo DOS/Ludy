@@ -629,7 +629,7 @@ function buildSearchableSegments(cand: SignVaultCandidateInput): SearchableSegme
         docPageNumber: docPage ?? globalPage,
         rawPageText: trimmed,
         excerpt: cleanExcerpt(trimmed, SNIPPET_EXCERPT_MAX),
-        searchText: trimmed.slice(0, 24_000),
+        searchText: trimmed,
         weight: 2,
         intentTag: 'general',
       });
@@ -935,16 +935,19 @@ export const vaultSearch = defineQuery({
       return { items: [] };
     }
 
-    const safeEntityTokens = parsed.entityFoldedTokens
+    const rawSearchTokens = (
+      parsed.entityFoldedTokens.length > 0 ? parsed.entityFoldedTokens : parsed.foldedTokens
+    )
       .map((t) => t.replace(/[^a-z0-9]/g, ''))
       .filter((t) => t.length >= 2)
       .slice(0, 8);
 
     const pageHitIds: string[] = [];
-    const pageHitEnvelopeIds = new Set<string>();
+    const primaryPageHitEnvelopeIds = new Set<string>();
+    const fallbackPageHitEnvelopeIds = new Set<string>();
 
-    if (safeEntityTokens.length > 0) {
-      const ftsQuery = safeEntityTokens.join(' ');
+    if (rawSearchTokens.length > 0) {
+      const ftsQuery = rawSearchTokens.join(' ');
       const { rows: primaryHits } = await sql<{ page_id: string; envelope_id: string }>`
         SELECT page_id, envelope_id
         FROM ludy_sign.search_vault_page_ids(
@@ -955,11 +958,11 @@ export const vaultSearch = defineQuery({
       `.execute(ctx.trx);
       for (const hit of primaryHits) {
         pageHitIds.push(hit.page_id);
-        pageHitEnvelopeIds.add(hit.envelope_id);
+        primaryPageHitEnvelopeIds.add(hit.envelope_id);
       }
 
-      if (pageHitEnvelopeIds.size === 0 && safeEntityTokens.length >= 2) {
-        const topTokens = [...safeEntityTokens].sort((a, b) => b.length - a.length).slice(0, 3);
+      if (primaryPageHitEnvelopeIds.size === 0 && rawSearchTokens.length >= 2) {
+        const topTokens = [...rawSearchTokens].sort((a, b) => b.length - a.length).slice(0, 3);
         const fallbackGroups = await Promise.all(
           topTokens.map((tok) =>
             sql<{ page_id: string; envelope_id: string }>`
@@ -975,7 +978,7 @@ export const vaultSearch = defineQuery({
         for (const group of fallbackGroups) {
           for (const hit of group.rows) {
             pageHitIds.push(hit.page_id);
-            pageHitEnvelopeIds.add(hit.envelope_id);
+            fallbackPageHitEnvelopeIds.add(hit.envelope_id);
           }
         }
       }
@@ -1007,9 +1010,11 @@ export const vaultSearch = defineQuery({
 
     q = applyVaultAccessibilitySql(q, ctx, currentUserId);
 
-    if (safeEntityTokens.length > 0) {
-      const orTsQueryStr = safeEntityTokens.map((t) => `${t}:*`).join(' | ');
-      const pageMatchedIds = [...pageHitEnvelopeIds];
+    const primaryMatchedIds = [...primaryPageHitEnvelopeIds];
+    const allPageMatchedIds = [...new Set([...primaryPageHitEnvelopeIds, ...fallbackPageHitEnvelopeIds])];
+
+    if (rawSearchTokens.length > 0) {
+      const orTsQueryStr = rawSearchTokens.map((t) => `${t}:*`).join(' | ');
       q = q.where((eb) => {
         const clauses = [
           sql<boolean>`ludy_kernel.search_vector(title || ' ' || COALESCE(subject, '')) @@ pg_catalog.to_tsquery('pg_catalog.simple'::pg_catalog.regconfig, ${orTsQueryStr})`,
@@ -1020,7 +1025,14 @@ export const vaultSearch = defineQuery({
               AND o.status = 'confirmed'
               AND (
                 ludy_kernel.search_vector(COALESCE(o.counterparty_name, '')) @@ pg_catalog.to_tsquery('pg_catalog.simple'::pg_catalog.regconfig, ${orTsQueryStr})
-                OR ludy_kernel.search_vector(COALESCE(o.obligations_json::text, '')) @@ pg_catalog.to_tsquery('pg_catalog.simple'::pg_catalog.regconfig, ${orTsQueryStr})
+                OR ludy_kernel.search_vector(
+                  COALESCE(o.contract_value::text, '') || ' ' ||
+                  COALESCE(o.currency, '') || ' ' ||
+                  COALESCE(o.effective_date::text, '') || ' ' ||
+                  COALESCE(o.expiry_date::text, '') || ' ' ||
+                  COALESCE(o.renewal_notice_days::text, '') || ' ' ||
+                  COALESCE(o.obligations_json::text, '')
+                ) @@ pg_catalog.to_tsquery('pg_catalog.simple'::pg_catalog.regconfig, ${orTsQueryStr})
               )
           )`,
           sql<boolean>`EXISTS (
@@ -1038,20 +1050,38 @@ export const vaultSearch = defineQuery({
           )`,
           sql<boolean>`EXISTS (
             SELECT 1 FROM ludy_sign.kyc_check kc
+            JOIN ludy_sign.field f
+              ON f.org_id = kc.org_id
+             AND f.id = kc.field_id
+             AND f.attachment_file_id = kc.file_id
             WHERE kc.org_id = ludy_sign.envelope.org_id
               AND kc.envelope_id = ludy_sign.envelope.id
+              AND ludy_sign.can_read_sign_file(kc.file_id)
               AND ludy_kernel.search_vector(COALESCE(kc.findings_json::text, '')) @@ pg_catalog.to_tsquery('pg_catalog.simple'::pg_catalog.regconfig, ${orTsQueryStr})
           )`,
           sql<boolean>`(shared_summary_json IS NOT NULL AND ludy_kernel.search_vector(shared_summary_json::text) @@ pg_catalog.to_tsquery('pg_catalog.simple'::pg_catalog.regconfig, ${orTsQueryStr}))`,
         ];
-        if (pageMatchedIds.length > 0) {
-          clauses.unshift(eb('id', 'in', pageMatchedIds));
+        if (allPageMatchedIds.length > 0) {
+          clauses.unshift(eb('id', 'in', allPageMatchedIds));
         }
         return eb.or(clauses);
       });
     }
 
-    const envRows = await q
+    let orderedQuery = q;
+    if (primaryMatchedIds.length > 0) {
+      orderedQuery = orderedQuery.orderBy(
+        sql`CASE WHEN id IN (${sql.join(primaryMatchedIds)}) THEN 0 ELSE 1 END`,
+        'asc',
+      );
+    } else if (allPageMatchedIds.length > 0) {
+      orderedQuery = orderedQuery.orderBy(
+        sql`CASE WHEN id IN (${sql.join(allPageMatchedIds)}) THEN 0 ELSE 1 END`,
+        'asc',
+      );
+    }
+
+    const envRows = await orderedQuery
       .orderBy(sql`completed_at DESC NULLS LAST`)
       .orderBy('updated_at', 'desc')
       .orderBy('id', 'asc')
@@ -1074,6 +1104,7 @@ export const vaultSearch = defineQuery({
       obligationRows,
       analysisRows,
       primaryDocByEnvelope,
+      docPageCountRows,
       matchedPageRows,
       extraPageRows,
       playbookRows,
@@ -1106,6 +1137,12 @@ export const vaultSearch = defineQuery({
         .orderBy('created_at', 'desc')
         .execute(),
       resolvePrimaryEnvelopeDocMap(ctx.trx, ctx.orgId, accessibleIds),
+      ctx.trx
+        .selectFrom('ludy_sign.envelope_document')
+        .select(['envelope_id', 'page_count'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', 'in', accessibleIds)
+        .execute(),
       uniquePageHitIds.length > 0
         ? ctx.trx
             .selectFrom('ludy_sign.envelope_page_text')
@@ -1117,7 +1154,7 @@ export const vaultSearch = defineQuery({
             .orderBy('page_number', 'asc')
             .execute()
         : Promise.resolve([]),
-      safeEntityTokens.length > 0
+      rawSearchTokens.length > 0
         ? ctx.trx
             .selectFrom('ludy_sign.envelope_page_text')
             .select(['id', 'envelope_id', 'doc_index', 'page_number', 'global_page_number', 'page_text'])
@@ -1145,8 +1182,19 @@ export const vaultSearch = defineQuery({
         .select(['kc.envelope_id', 'kc.status', 'kc.findings_json'])
         .where('kc.org_id', '=', ctx.orgId)
         .where('kc.envelope_id', 'in', accessibleIds)
+        .where(sql<boolean>`ludy_sign.can_read_sign_file(kc.file_id)`)
         .execute(),
     ]);
+
+    const packetPageCountByEnvelope = new Map<string, number>();
+    for (const row of docPageCountRows) {
+      if (typeof row.page_count === 'number' && row.page_count > 0) {
+        packetPageCountByEnvelope.set(
+          row.envelope_id,
+          (packetPageCountByEnvelope.get(row.envelope_id) ?? 0) + row.page_count,
+        );
+      }
+    }
 
     const obligationByEnvelope = new Map<string, (typeof obligationRows)[number]>();
     for (const obl of obligationRows) {
@@ -1202,7 +1250,7 @@ export const vaultSearch = defineQuery({
       const obl = obligationByEnvelope.get(env.id) ?? null;
       const primary = primaryDocByEnvelope.get(env.id);
       const effectiveSourceSha256 = primary?.sourceSha256 ?? env.source_sha256;
-      const effectivePageCount = primary?.pageCount ?? env.page_count;
+      const packetPageCount = packetPageCountByEnvelope.get(env.id) ?? primary?.pageCount ?? env.page_count;
       const analysis = analysisByKey.get(`${env.id}:${effectiveSourceSha256}`) ?? null;
       return {
         envelopeId: env.id,
@@ -1210,7 +1258,7 @@ export const vaultSearch = defineQuery({
         subject: env.subject,
         status: env.status,
         sourceKind: env.source_kind,
-        pageCount: effectivePageCount,
+        pageCount: packetPageCount,
         completedAt: isoOrNull(env.completed_at),
         updatedAt: new Date(env.updated_at).toISOString(),
         sharedSummaryJson: env.shared_summary_json,
@@ -1523,7 +1571,9 @@ export const vaultPortfolioSummary = defineQuery({
           sql<string>`pg_catalog.count(*) FILTER (WHERE elem->>'verdict' = 'warn')::text`.as('warn_findings'),
         ])
         .crossJoin(
-          sql`LATERAL pg_catalog.jsonb_array_elements(CASE WHEN pg_catalog.jsonb_typeof(pc.findings_json) = 'array' THEN pc.findings_json ELSE '[]'::jsonb END) AS elem`,
+          sql<Record<string, unknown>>`LATERAL pg_catalog.jsonb_array_elements(CASE WHEN pg_catalog.jsonb_typeof(pc.findings_json) = 'array' THEN pc.findings_json ELSE '[]'::jsonb END)`.as(
+            'elem',
+          ),
         )
         .where(
           sql<boolean>`pc.source_sha256 = COALESCE((SELECT ed.source_sha256 FROM ludy_sign.envelope_document ed WHERE ed.org_id = a.org_id AND ed.envelope_id = a.id AND ed.doc_index = 1 LIMIT 1), a.source_sha256)`,
@@ -1542,6 +1592,7 @@ export const vaultPortfolioSummary = defineQuery({
             .onRef('f.attachment_file_id', '=', 'kc.file_id'),
         )
         .select(['kc.status', sql<string>`pg_catalog.count(*)::text`.as('count')])
+        .where(sql<boolean>`ludy_sign.can_read_sign_file(kc.file_id)`)
         .groupBy('kc.status')
         .execute(),
     ]);

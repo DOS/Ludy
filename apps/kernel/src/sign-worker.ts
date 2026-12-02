@@ -180,6 +180,29 @@ async function inspectPdfTarget(
     throw new Error(`crove-extract pdf_inspect ${res.code}: ${res.message}`);
   }
 
+  let inspectPages: Array<{ page: number; text: string }> = res.pages.map((p) => ({
+    page: p.page,
+    text: p.text,
+  }));
+  if (completeCommand === 'sign.envelope.inspect_complete') {
+    const inspectTextBytes = inspectPages.reduce(
+      (sum, entry) => sum + Buffer.byteLength(entry.text, 'utf8'),
+      0,
+    );
+    if (inspectTextBytes >= EXTRACT_LIMITS.maxPdfInspectTextBytes - 256) {
+      const fullTextRes = await deps.extract.extract('pdf_text', pdfBytes).catch(() => null);
+      if (
+        fullTextRes &&
+        fullTextRes.ok &&
+        fullTextRes.kind === 'pdf_text' &&
+        fullTextRes.pageTexts &&
+        fullTextRes.pageTexts.length > 0
+      ) {
+        inspectPages = fullTextRes.pageTexts;
+      }
+    }
+  }
+
   await deps.runtime.execute(
     completeCommand,
     {
@@ -194,7 +217,7 @@ async function inspectPdfTarget(
       })),
       detectedTags: res.detectedTags ?? [],
       ...(completeCommand === 'sign.envelope.inspect_complete'
-        ? { pages: res.pages.map((p) => ({ page: p.page, text: p.text })) }
+        ? { pages: inspectPages }
         : {}),
     },
     options,
