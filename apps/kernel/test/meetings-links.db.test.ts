@@ -362,6 +362,16 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     await exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'project', targetId: project });
     await exec('recorder', 'meetings.meeting.delete', { meetingId: m });
     expect(await linkCount(m)).toBe(0);
+    // A link whose project the recorder can no longer open (here a private project of another member, written in by the admin) is dropped when the recorder links another project, and the audit names it as
+    // a project not open to the recorder, never as a deletion (the module does not say whether it is gone or only closed).
+    const closed = (await exec<{ projectId: string }>('other', 'projects.project.create', { name: 'Dự án đã đóng với người ghi', visibility: 'private', memberUserIds: [] })).projectId;
+    const m3 = await meeting('recorder', 'Họp có liên kết dự án không còn mở được');
+    await admin((c) => c.query('INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, project_id, created_by) VALUES ($1, $2, $3, $4, $5)', [orgId, randomUUID(), m3, closed, users.recorder]));
+    await exec('recorder', 'meetings.link.add', { meetingId: m3, kind: 'project', targetId: project });
+    expect(await linkCount(m3)).toBe(1);
+    const dropped = (await audits('meetings.link.add', m3)).filter((a) => a.detail.removed === true);
+    expect(dropped).toHaveLength(1);
+    expect(dropped[0]!.detail).toMatchObject({ kind: 'project', targetId: closed, reason: 'PROJECT_NOT_OPEN' });
   });
 
   it('draws the project card from the meetings its viewer reads, with the counts of published decisions and still-open items (#5887)', async () => {
@@ -397,6 +407,11 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     await exec('other', 'meetings.link.add', { meetingId: hiddenMeeting, kind: 'project', targetId: hidden });
     expect((await query<ProjectMeeting[]>('other', 'meetings.link.project_card', { projectId: hidden })).map((r) => r.meetingId)).toEqual([hiddenMeeting]);
     expect(await query<ProjectMeeting[]>('recorder', 'meetings.link.project_card', { projectId: hidden })).toEqual([]);
+    // The generic page of the kind answers the same way: the owner lists the meeting, a member outside the private project learns neither its id nor its meetings.
+    expect((await query<MeetingOfTarget[]>('other', 'meetings.link.by_target', { kind: 'project', targetId: hidden })).map((r) => r.meetingId)).toEqual([hiddenMeeting]);
+    expect(await query<MeetingOfTarget[]>('recorder', 'meetings.link.by_target', { kind: 'project', targetId: hidden })).toEqual([]);
+    // A deployment without Projects lists nothing for a project, as for one with no meetings.
+    expect(await rtNoCrm.query('meetings.link.by_target', { kind: 'project', targetId: project }, { actor: asUser('recorder'), orgId })).toEqual([]);
     // A viewer and a project with no linked meeting get nothing (a viewer is refused as for every target page).
     expect(await refuses(card('viewer'))).toBe('FORBIDDEN');
     expect(await query<ProjectMeeting[]>('recorder', 'meetings.link.project_card', { projectId: randomUUID() })).toEqual([]);

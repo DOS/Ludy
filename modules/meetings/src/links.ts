@@ -134,13 +134,26 @@ async function dealIsGone(ctx: CommandContext, dealId: string): Promise<boolean>
   }
 }
 
-// Whether a project is gone: the Projects module answers that it does not have it. Any other answer (found, no Projects module, another error) is not "gone".
+// Whether the recorder can no longer open a project: the Projects module answers that it does not have it, as the recorder. That is a project deleted or one the recorder lost access to (the module does not
+// say which), so it is named as that and never as a deletion. Any other answer (found, no Projects module, another error) is not "gone".
 async function projectIsGone(ctx: CommandContext, projectId: string): Promise<boolean> {
   try {
     await ctx.query('projects.project.get', { id: projectId });
     return false;
   } catch (error) {
     return error instanceof DomainError && error.code === 'PROJECT_NOT_FOUND';
+  }
+}
+
+// Whether the caller may open a project, for a read that must say nothing about a project they cannot open (a private project of others, one that is gone, a deployment without Projects): it is the same
+// answer as for a project with no meetings, so a read never confirms that a project exists or which meetings are linked to it.
+async function projectIsOpen(ctx: QueryContext, projectId: string): Promise<boolean> {
+  try {
+    const project = await ctx.query<{ id: string }>('projects.project.get', { id: projectId });
+    return project.status === 'ok';
+  } catch (error) {
+    if (error instanceof DomainError && error.code === 'PROJECT_NOT_FOUND') return false;
+    throw error;
   }
 }
 
@@ -176,10 +189,10 @@ export const meetingLinkAdd = defineCommand({
     if (input.kind === 'project') {
       const other = await ctx.trx.selectFrom('ludy_meetings.meeting_link').select(['id', 'project_id']).where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('project_id', 'is not', null).executeTakeFirst();
       if (other) {
-        // A project that was deleted left its link behind (a project has no foreign key): such a link is dropped, not a reason to refuse the new one.
+        // A project the recorder can no longer open (deleted, or access lost; a project has no foreign key, so the link stayed): such a link is dropped, not a reason to refuse the new one.
         if (await projectIsGone(ctx, other.project_id as string)) {
           await ctx.trx.deleteFrom('ludy_meetings.meeting_link').where('org_id', '=', ctx.orgId).where('id', '=', other.id).execute();
-          ctx.audit({ meetingId: input.meetingId, linkId: other.id, kind: 'project', targetId: other.project_id, removed: true, reason: 'PROJECT_DELETED' });
+          ctx.audit({ meetingId: input.meetingId, linkId: other.id, kind: 'project', targetId: other.project_id, removed: true, reason: 'PROJECT_NOT_OPEN' });
         } else {
           throw new DomainError('MEETING_HAS_PROJECT', 409, 'This meeting is already linked to a project; remove that link first');
         }
@@ -244,6 +257,8 @@ export const meetingsOfTarget = defineQuery({
   access: READERS,
   handler: async (ctx: QueryContext, input): Promise<MeetingOfTarget[]> => {
     const column = COLUMN[input.kind];
+    // A project the caller cannot open lists nothing, as the project's card does: the meetings linked to a private project are not told to a non-member (see projectIsOpen).
+    if (input.kind === 'project' && !(await projectIsOpen(ctx, input.targetId))) return [];
     const rows = await ctx.trx
       .selectFrom('ludy_meetings.meeting_link as l')
       .innerJoin('ludy_meetings.meeting as m', (join) => join.onRef('m.org_id', '=', 'l.org_id').onRef('m.id', '=', 'l.meeting_id'))
@@ -276,14 +291,8 @@ export const meetingLinkProjectCard = defineQuery({
   input: zProjectMeetingsInput,
   access: READERS,
   handler: async (ctx: QueryContext, input): Promise<ProjectMeeting[]> => {
-    // A project the caller cannot open has no card: the answer is the same as for a project with no meetings, so the card never confirms a meeting-to-project link of a private project.
-    try {
-      const project = await ctx.query<{ id: string }>('projects.project.get', { id: input.projectId });
-      if (project.status === 'not_installed') return [];
-    } catch (error) {
-      if (error instanceof DomainError && error.code === 'PROJECT_NOT_FOUND') return [];
-      throw error;
-    }
+    // A project the caller cannot open has no card (see projectIsOpen).
+    if (!(await projectIsOpen(ctx, input.projectId))) return [];
     const rows = await ctx.trx
       .selectFrom('ludy_meetings.meeting_link as l')
       .innerJoin('ludy_meetings.meeting as m', (join) => join.onRef('m.org_id', '=', 'l.org_id').onRef('m.id', '=', 'l.meeting_id'))
