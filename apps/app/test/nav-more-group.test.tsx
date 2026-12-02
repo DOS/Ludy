@@ -59,7 +59,7 @@ const ALL_MODULES = ['kernel', 'finance', 'hr', 'social', 'crm', 'ads', 'notes',
 const apps = installedApps(ALL_MODULES);
 const owner = { manager: true, hrMember: true, showAiConnections: true };
 
-function shell(pathname: string, locale: 'vi' | 'en' = 'vi', mode: 'sidebar' | 'drawer' = 'sidebar', shown = apps, badges: Record<string, number> = {}): string {
+function shell(pathname: string, locale: 'vi' | 'en' = 'vi', mode: 'sidebar' | 'drawer' = 'sidebar', shown = apps, badges: Record<string, number> = {}, appDots: Record<string, boolean> = {}): string {
   state.pathname = pathname;
   state.client.clear();
   setActiveLocale(locale);
@@ -72,6 +72,7 @@ function shell(pathname: string, locale: 'vi' | 'en' = 'vi', mode: 'sidebar' | '
             apps={shown}
             app={appOfPath(pathname)}
             badges={badges}
+            appDots={appDots}
             orgs={[{ orgId: '1', slug: 'acme', name: 'Acme' }]}
             email="chu@example.com"
             onOpenPalette={() => undefined}
@@ -369,6 +370,12 @@ describe('the Engage menu: Hội thoại, Liên hệ, Cơ hội, Bài đăng, an
     for (const path of ['/o/acme/bookings', '/o/acme/ads', '/o/acme/ads/campaigns', '/o/acme/reports']) expect(moreButton(shell(path)), path).toContain('aria-expanded="true"');
     expect(appOfPath('/o/acme/companies')).toBe('engage');
     expect(appOfPath('/o/acme/social/notifications')).toBe('engage');
+  });
+
+  it('keeps the dot on the Engage rail icon for unread post updates, which now sit on a tab', () => {
+    const dot = (html: string) => html.split('absolute top-1.5 right-2.5 size-2 rounded-full bg-primary').length - 1;
+    expect(dot(shell('/o/acme/tasks'))).toBe(0);
+    expect(dot(shell('/o/acme/tasks', 'vi', 'sidebar', apps, {}, { engage: true }))).toBe(1);
   });
 
   it('finds every moved screen in Ctrl K by its old name', () => {

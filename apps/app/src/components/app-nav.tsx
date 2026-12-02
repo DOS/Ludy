@@ -61,6 +61,8 @@ export interface ShellNavProps {
   app: AppId | null;
   // Installed Settings sub-pages (#4499); defaults from installedModules() when omitted in standalone component renders.
   settingsItems?: readonly SettingsNavItem[];
+  // Apps that show the dot on their rail icon for a count that sits on a tab, not on a menu item (the unread post updates on Engage's Bài đăng, lean nav F5, #4795).
+  appDots?: Partial<Record<AppId, boolean>>;
   // The count shown on an item (pending proposals on the inbox, unread notifications); an app with a count gets a dot.
   badges: Partial<Record<string, string | number | null | undefined>>;
   orgs: readonly { orgId: string; slug: string; name: string }[];
@@ -90,6 +92,7 @@ export function ShellNav({
   apps,
   app,
   settingsItems,
+  appDots,
   badges,
   orgs,
   email,
@@ -192,7 +195,7 @@ export function ShellNav({
                   >
                     <NavIcon name={APP_ICON[a.id]} className="size-5 md:size-4" />
                     <span>{t(`apps.${a.id}`)}</span>
-                    {hasBadge(a.groups.flatMap((g) => g.items)) && <span className="absolute top-1.5 right-2.5 size-2 rounded-full bg-primary md:top-1" aria-hidden="true" />}
+                    {(hasBadge(a.groups.flatMap((g) => g.items)) || appDots?.[a.id] === true) && <span className="absolute top-1.5 right-2.5 size-2 rounded-full bg-primary md:top-1" aria-hidden="true" />}
                   </Link>
                 </li>
               );

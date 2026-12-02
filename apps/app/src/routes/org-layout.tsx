@@ -496,6 +496,8 @@ export function OrgLayout() {
       apps={apps}
       app={screenApp}
       settingsItems={settingsItems}
+      // The unread post updates are the badge of Bài đăng's second tab: Engage's rail icon still shows the dot.
+      appDots={{ engage: unread !== null }}
       // The pending count sits on the Documents item, whose first tab is "Chờ duyệt" (#3225).
       badges={{ documents: menuBadges.inbox, social: menuBadges.social, alerts: workUnread }}
       orgs={me.data?.orgs ?? []}

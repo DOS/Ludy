@@ -20,7 +20,7 @@ test('the Engage app holds the CRM screens in its groups, an old CRM link opens 
     const list = nav.getByRole('region', { name: 'Ludy Engage' });
     for (const name of ['Hội thoại', 'Liên hệ', 'Cơ hội', 'Bài đăng']) await expect(list.getByRole('link', { name, exact: true })).toBeVisible();
     // No group headings and no item named like the app; the tabs are no menu items.
-    for (const name of ['Hộp thư', 'CRM', 'Marketing', 'Engage', 'Người liên hệ', 'Công ty', 'Cập nhật bài đăng']) await expect(nav.getByRole('region', { name }), name).toHaveCount(0);
+    for (const name of ['Hộp thư', 'CRM', 'Marketing', 'Engage', 'Người liên hệ', 'Công ty', 'Cập nhật bài đăng']) await expect(nav.getByRole('region', { name, exact: true }), name).toHaveCount(0);
     for (const name of ['Engage', 'Người liên hệ', 'Công ty', 'Cập nhật bài đăng']) await expect(list.getByRole('link', { name, exact: true }), name).toHaveCount(0);
     const more = nav.getByRole('button', { name: 'Thêm', exact: true });
     await expect(more).toHaveAttribute('aria-expanded', 'false');
