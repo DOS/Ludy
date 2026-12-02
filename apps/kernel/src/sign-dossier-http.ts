@@ -282,7 +282,7 @@ async function handleSignEnvelopeDossierZip(
       );
       const item = data.items[0];
       const certOrId = sanitizeZipSegment(
-        item?.readiness.certificateCode ?? parsedId.data.slice(0, 8),
+        item?.readiness?.certificateCode ?? parsedId.data.slice(0, 8),
         parsedId.data.slice(0, 8),
         32,
       ).replace(/[^A-Za-z0-9_.-]/g, '-');

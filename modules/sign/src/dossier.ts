@@ -1122,8 +1122,8 @@ const signDossierBundleData = defineQuery({
   access: SIGN_READERS,
   handler: async (ctx, input): Promise<SignDossierDataResult> => {
     assertUser(ctx);
-    const { rows, totalMatched } = await queryFilteredEnvelopes(ctx, input, SIGN_DOSSIER_MAX_ENVELOPES + 1);
-    if (rows.length > SIGN_DOSSIER_MAX_ENVELOPES || totalMatched > SIGN_DOSSIER_MAX_ENVELOPES) {
+    const { rows } = await queryFilteredEnvelopes(ctx, input, SIGN_DOSSIER_MAX_ENVELOPES + 1);
+    if (rows.length > SIGN_DOSSIER_MAX_ENVELOPES) {
       throw new DomainError(
         'SIGN_DOSSIER_TOO_MANY_ENVELOPES',
         422,
@@ -1135,12 +1135,13 @@ const signDossierBundleData = defineQuery({
       mode: 'bundle',
       throwOnCoreFileBlocked: false,
     });
-    const readiness = summarizeReadiness(items, totalMatched, false);
+    const visibleCount = rows.length;
+    const readiness = summarizeReadiness(items, visibleCount, false);
     return {
       mode: 'bundle',
       generatedAt: new Date().toISOString(),
       filters: input,
-      totalMatched,
+      totalMatched: visibleCount,
       truncated: false,
       readiness,
       items,
@@ -1154,15 +1155,16 @@ const signDossierReadiness = defineQuery({
   access: SIGN_READERS,
   handler: async (ctx, input): Promise<SignDossierReadinessResult> => {
     assertUser(ctx);
-    const { rows, totalMatched } = await queryFilteredEnvelopes(ctx, input, SIGN_DOSSIER_MAX_ENVELOPES);
-    const truncated = totalMatched > SIGN_DOSSIER_MAX_ENVELOPES;
+    const { rows, totalMatched } = await queryFilteredEnvelopes(ctx, input, SIGN_DOSSIER_MAX_ENVELOPES + 1);
+    const truncated = rows.length > SIGN_DOSSIER_MAX_ENVELOPES;
     const boundedRows = rows.slice(0, SIGN_DOSSIER_MAX_ENVELOPES);
+    const visibleTotal = truncated ? Math.max(totalMatched, rows.length) : rows.length;
     const items = await hydrateDossierEnvelopes(ctx, boundedRows, {
       includeFiles: false,
       mode: 'bundle',
       throwOnCoreFileBlocked: false,
     });
-    return summarizeReadiness(items, totalMatched, truncated);
+    return summarizeReadiness(items, visibleTotal, truncated);
   },
 });
 
@@ -1183,14 +1185,30 @@ const signDossierExportAudit = defineCommand({
   handler: async (ctx, input): Promise<{ ok: true }> => {
     assertUser(ctx);
     // Audit only IDs and counts - zero envelope titles, counterparty names, tax codes, or search text.
-    ctx.audit({
-      mode: input.mode,
-      ...(input.envelopeId ? { envelopeId: input.envelopeId } : {}),
-      envelopeCount: input.envelopeCount,
-      entryCount: input.entryCount,
-      rawBytes: input.rawBytes,
-      includeConfidential: Boolean(input.includeConfidential),
-    });
+    const mode = input.mode;
+    const envelopeCount = input.envelopeCount;
+    const entryCount = input.entryCount;
+    const rawBytes = input.rawBytes;
+    const includeConfidential = Boolean(input.includeConfidential);
+    if (input.envelopeId) {
+      const envelopeId = input.envelopeId;
+      ctx.audit({
+        mode,
+        envelopeId,
+        envelopeCount,
+        entryCount,
+        rawBytes,
+        includeConfidential,
+      });
+    } else {
+      ctx.audit({
+        mode,
+        envelopeCount,
+        entryCount,
+        rawBytes,
+        includeConfidential,
+      });
+    }
     return { ok: true };
   },
 });
