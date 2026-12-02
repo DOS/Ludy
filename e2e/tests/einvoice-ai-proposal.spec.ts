@@ -5,6 +5,7 @@
 import { expect, test } from "@playwright/test";
 import { exec, sql } from "../lib/db.ts";
 import { createOrg, newEmail, signUp } from "../lib/session.ts";
+import { openMenu } from "../lib/finance-nav.ts";
 
 const ASK = "**/api/rpc/einvoice/drafts/suggest";
 
@@ -67,7 +68,7 @@ test("a proposal fills the form marked as the coworker's, the box is locked whil
 
   const nav = page.getByRole("navigation");
   await nav.getByRole("link", { name: "Tài chính", exact: true }).click();
-  await nav.getByRole("link", { name: "Hóa đơn bán ra" }).click();
+  await openMenu(page, "Bán hàng");
   await page.getByTestId("invoice-new").click();
   const form = page.getByTestId("invoice-form");
   const text = page.getByTestId("invoice-ai-text");

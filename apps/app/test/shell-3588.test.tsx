@@ -256,10 +256,10 @@ describe('SH-2: the phone drawer scrolls as one column', () => {
     expect(html).toContain('flex min-w-0 flex-1 max-md:min-h-full md:contents');
   });
 
-  it('lists every group of the Tài chính menu, the last one included', () => {
+  it('lists every item of the Tài chính menu, the last one (under "Thêm") included', () => {
     const html = shell('/o/acme/journal');
-    for (const group of ['Bán hàng', 'Mua hàng', 'Sổ sách &amp; Thuế']) expect(html).toContain(group);
-    for (const item of ['Thuế', 'Tài sản', 'Sổ sách', 'Bút toán']) expect(html).toContain(`>${item}</span>`);
+    for (const item of ['Bán hàng', 'Mua hàng', 'Ngân hàng', 'Thuế', 'Thêm', 'Hàng hóa', 'Sổ sách']) expect(html).toContain(`>${item}</span>`);
+    expect(html).not.toContain('Sổ sách &amp; Thuế');
   });
 });
 
