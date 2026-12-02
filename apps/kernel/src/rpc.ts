@@ -34,7 +34,7 @@ import {
 import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FollowupDraft, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
-import { CalDavAdapter, type CalendarAdapter, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
+import { CalDavAdapter, calDavSecretOf, type CalendarAdapter, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
 import {
   ALT_TEXT_IMAGE_MAX_BYTES,
   ALT_TEXT_IMAGE_TYPES,
@@ -658,8 +658,10 @@ export function createRpcHandler(
   const connectClock = channels?.connectClock ? { now: channels.connectClock } : {};
   const tingeeConnectsPerOrg = new RateLimiter({ perMinute: 5, ...connectClock });
   const tingeeConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1, ...connectClock });
-  // Connecting a CalDAV calendar makes calls from this server's address to a server the member names (C6d, #2126): a few tries a minute for a member, so it cannot be used to knock on a host.
-  const caldavConnects = new RateLimiter({ perMinute: 5 });
+  // Connecting a CalDAV calendar makes calls from this server's address to a server the member names (C6d, #2126, #5521):
+  // a few tries a minute per member and a deployment-wide cap (like Tingee/SePay), so connecting cannot exhaust outbound capacity or knock on hosts.
+  const caldavConnectsPerMember = new RateLimiter({ perMinute: 5, ...connectClock });
+  const caldavConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1, ...connectClock });
   // The same for SePay, which allows 3 calls a second per address: connecting makes one read call, so an org may try a few times a minute and the whole deployment a few more.
   const sepayConnectsPerOrg = new RateLimiter({ perMinute: 5, ...connectClock });
   const sepayConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1, ...connectClock });
@@ -3977,11 +3979,15 @@ export function createRpcHandler(
         guard(async () => {
           const { orgId, actor, adapter, broker } = await calendarAdapter(context, 'caldav');
           if (!(adapter instanceof CalDavAdapter)) throw new DomainError('CALENDAR_PROVIDER_DISABLED', 404, 'Loại lịch này chưa được cấu hình trên máy chủ');
-          const decision = caldavConnects.take(`${orgId}:${actor.userId}`);
-          if (!decision.allowed) throw new DomainError('CALDAV_CONNECT_LIMIT', 429, 'Bạn vừa thử kết nối nhiều lần; hãy đợi một phút rồi thử lại', { retryAfterSeconds: decision.retryAfterSeconds });
+          // The member's ticket first: a refused member must not spend the deployment's budget. Both limits are per process.
+          const own = caldavConnectsPerMember.take(actor.userId);
+          const ticket = own.allowed ? [caldavConnectsAll.take('all')].find((t) => !t.allowed) : own;
+          if (ticket) throw new DomainError('CALDAV_CONNECT_LIMIT', 429, 'Bạn vừa thử kết nối nhiều lần; hãy đợi một phút rồi thử lại', { retryAfterSeconds: ticket.retryAfterSeconds });
           const account = await adapter.connect(input).catch((error: unknown) => {
             throw caldavFailure(error);
           });
+          const parsedSecret = calDavSecretOf(account.secret);
+          const urlHash = parsedSecret ? sha256Hex(parsedSecret.url) : undefined;
           const sealed = broker.seal(account.secret, calendarBinding(orgId, adapter.provider, account.externalAccount));
           const done = await runtime.execute<{ connectionId: string; reconnected: boolean }>(
             'kernel.calendar.connect',
@@ -3992,6 +3998,7 @@ export function createRpcHandler(
               scopes: account.scopes,
               expiresAt: account.expiresAt.toISOString(),
               credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+              ...(urlHash ? { urlHash } : {}),
             },
             { actor, orgId },
           );

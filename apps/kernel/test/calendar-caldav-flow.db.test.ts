@@ -29,6 +29,8 @@ const ISSUER = 'ludy-auth';
 const suite = ADMIN ? describe : describe.skip;
 const HOST = 'cal.example.test';
 const CAL_PATH = '/dav/calendars/lan/personal/';
+const ALT_CAL_PATH = '/dav/calendars/lan/work/';
+const CAL_PATHS = new Set([CAL_PATH, ALT_CAL_PATH]);
 const USERNAME = 'Lan';
 const ACCOUNT = `lan@${HOST}`;
 const PASSWORD = 'caldav-app-password-not-real-0001';
@@ -57,6 +59,8 @@ function caldavServer() {
     busy: [] as Array<[number, number]>,
     // Answered to every request until the test clears it: the server's own refusal, with words that must not travel.
     failWith: null as { status: number; body: string } | null,
+    // Answered to DELETE requests until the test clears it (optionally scoped to one resource path).
+    failDeleteWith: null as { status: number; body: string; path?: string } | null,
   };
   const fetchImpl: Fetch = async (input, init) => {
     const u = new URL(input);
@@ -69,17 +73,20 @@ function caldavServer() {
       throw new Error(`the CalDAV flow test reached an address it does not know: ${call.method} ${u.host}${u.pathname}`);
     }
     if (hooks.failWith) return reply(hooks.failWith.status, hooks.failWith.body);
+    if (call.method === 'DELETE' && hooks.failDeleteWith && (!hooks.failDeleteWith.path || hooks.failDeleteWith.path === u.pathname)) {
+      return reply(hooks.failDeleteWith.status, hooks.failDeleteWith.body);
+    }
     if (headers.authorization !== BASIC) return reply(401, `<error>${SERVER_WORDS} ${USERNAME}@${HOST}</error>`);
-    if (call.method === 'REPORT' && u.pathname === CAL_PATH) {
+    if (call.method === 'REPORT' && CAL_PATHS.has(u.pathname)) {
       const periods = hooks.busy.map(([a, b]) => `FREEBUSY:${stampOf(a)}/${stampOf(b)}`);
       return reply(200, ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VFREEBUSY', ...periods, 'END:VFREEBUSY', 'END:VCALENDAR', ''].join('\r\n'), 'text/calendar');
     }
-    if (call.method === 'PUT' && u.pathname.startsWith(CAL_PATH) && u.pathname.endsWith('.ics')) {
+    if (call.method === 'PUT' && [...CAL_PATHS].some((p) => u.pathname.startsWith(p)) && u.pathname.endsWith('.ics')) {
       const had = resources.has(u.pathname);
       resources.set(u.pathname, call.body ?? '');
       return reply(had ? 204 : 201);
     }
-    if (call.method === 'DELETE' && u.pathname.startsWith(CAL_PATH)) return reply(resources.delete(u.pathname) ? 204 : 404);
+    if (call.method === 'DELETE' && [...CAL_PATHS].some((p) => u.pathname.startsWith(p))) return reply(resources.delete(u.pathname) ? 204 : 404);
     unexpected.push(`${call.method} ${u.host}${u.pathname}`);
     throw new Error(`the CalDAV flow test reached an address it does not know: ${call.method} ${u.host}${u.pathname}`);
   };
@@ -91,6 +98,7 @@ suite('a CalDAV calendar from the connect to the disconnect (C6d, #2126)', () =>
   let adminUrl = '';
   const pools: pg.Pool[] = [];
   let http: ReturnType<typeof createHttpApp>;
+  let makeHttp: (connectClock?: () => number) => ReturnType<typeof createHttpApp>;
   let worker: Runtime;
   let workerDb: ReturnType<typeof createDb>;
   const vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
@@ -119,9 +127,10 @@ suite('a CalDAV calendar from the connect to the disconnect (C6d, #2126)', () =>
   const tokenFor = (who: Account) =>
     new SignJWT({ role: 'authenticated', email: who.email, session_id: who.session, aal: 'aal2', amr: [{ method: 'totp', timestamp: Math.floor(Date.now() / 1000) }], is_anonymous: false })
       .setProtectedHeader({ alg: 'HS256' }).setSubject(who.subject).setIssuer(ISSUER).setAudience('authenticated').setIssuedAt().setExpirationTime('15m').sign(new TextEncoder().encode(SECRET));
-  async function rpc(path: string, who: Account, input: unknown, options: { slug?: string | null } = {}) {
+  async function rpc(path: string, who: Account, input: unknown, options: { slug?: string | null; app?: ReturnType<typeof createHttpApp> } = {}) {
     const slug = options.slug === undefined ? org.slug : options.slug;
-    const response = await http.request(`/api/rpc/${path}`, {
+    const target = options.app ?? http;
+    const response = await target.request(`/api/rpc/${path}`, {
       method: 'POST',
       headers: { authorization: `Bearer ${await tokenFor(who)}`, 'content-type': 'application/json', ...(slug ? { 'x-ludy-org': slug } : {}) },
       body: JSON.stringify(input === undefined ? {} : { json: input }),
@@ -137,8 +146,9 @@ suite('a CalDAV calendar from the connect to the disconnect (C6d, #2126)', () =>
       if (shown !== undefined) expect(JSON.stringify(shown), secret).not.toContain(secret);
     }
   };
-  const connectInput = (password = PASSWORD) => ({ serverUrl: `https://${HOST}${CAL_PATH}`, username: USERNAME, password });
-  const connectCaldav = (who: Account, password = PASSWORD) => rpc('calendar/connectCaldav', who, connectInput(password));
+  const connectInput = (password = PASSWORD, calPath = CAL_PATH) => ({ serverUrl: `https://${HOST}${calPath}`, username: USERNAME, password });
+  const connectCaldav = (who: Account, password = PASSWORD, calPath = CAL_PATH, app?: ReturnType<typeof createHttpApp>) =>
+    rpc('calendar/connectCaldav', who, connectInput(password, calPath), app ? { app } : {});
   const auditText = async () => (await sqlAdmin<{ text: string }>('SELECT detail::text AS text FROM ludy_kernel.audit_event WHERE org_id = $1', [org.orgId])).rows.map((r) => r.text).join('\n');
   const connections = async () =>
     (await sqlAdmin<{ id: string; user_id: string; provider: string; external_account: string; display_name: string; scopes: string[]; status: string; expires_at: Date | null; write_back: boolean; read_events: boolean }>(
@@ -181,15 +191,18 @@ suite('a CalDAV calendar from the connect to the disconnect (C6d, #2126)', () =>
     const api = new Runtime(db, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off'), stepUp: 'required' }).register(defs);
     worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(defs);
     const config = loadConfig({ DATABASE_URL: appUrl, AUTH_JWT_SECRET: SECRET, AUTH_ISSUER: ISSUER, AUTH_SESSION_CHECK: 'off', MIGRATIONS_DIR: MIGRATIONS, WEB_DIST: '/nonexistent' });
-    http = createHttpApp({
-      config,
-      runtime: api,
-      store: {} as BlobStore,
-      authenticate: createAuthenticator(config, db),
-      pool,
-      aiEnabled: false,
-      channels: { broker: vault, publicUrl: 'https://app.example.test', calendars: { caldav: adapter } } as never,
-    });
+    const authenticate = createAuthenticator(config, db);
+    makeHttp = (connectClock) =>
+      createHttpApp({
+        config,
+        runtime: api,
+        store: {} as BlobStore,
+        authenticate,
+        pool,
+        aiEnabled: false,
+        channels: { broker: vault, publicUrl: 'https://app.example.test', calendars: { caldav: adapter }, ...(connectClock ? { connectClock } : {}) } as never,
+      });
+    http = makeHttp();
     for (const who of [owner, member, other, viewer]) who.userId = String((await rpc('me/get', who, undefined, { slug: null })).body?.userId);
     const created = await rpc('org/create', owner, { name: 'Công ty CalDAV Họp', idempotencyKey: randomUUID() }, { slug: null });
     org = { slug: String(created.body?.slug), orgId: String(created.body?.orgId) };
@@ -205,6 +218,7 @@ suite('a CalDAV calendar from the connect to the disconnect (C6d, #2126)', () =>
     const unexpected = [...stub.unexpected];
     stub.unexpected.length = 0;
     stub.hooks.failWith = null;
+    stub.hooks.failDeleteWith = null;
     expect(unexpected).toEqual([]);
   });
 
@@ -373,6 +387,164 @@ suite('a CalDAV calendar from the connect to the disconnect (C6d, #2126)', () =>
     const audit = await sqlAdmin<{ detail: Record<string, unknown> }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.calendar.finish_disconnect'", [org.orgId]);
     expect(audit.rows[0]?.detail).toMatchObject({ revoked: false, reason: 'no_provider_revoke' });
     expect(await auditText()).not.toContain(PASSWORD);
+    expectNoSecrets();
+  });
+
+  it('cleans up leftover ludy-*.ics events on disconnect and when reconnecting a different calendar of the same user@host (#5521 item 3)', async () => {
+    let clock = 1_500_000;
+    const cleanupHttp = makeHttp(() => clock);
+    stub.hooks.failWith = null;
+    stub.resources.clear();
+    // 1. Connect CAL_PATH, write an active booking, then disconnect: the worker deletes ludy-*.ics before finish_disconnect.
+    const c1 = await connectCaldav(member, PASSWORD, CAL_PATH, cleanupHttp);
+    expect(c1.status).toBe(200);
+    const id1 = String(c1.body.connectionId);
+    expect((await rpc('calendar/setWriteBack', member, { connectionId: id1, enabled: true }, { app: cleanupHttp })).status).toBe(200);
+    const booking = await sqlAdmin<{ id: string }>(
+      "INSERT INTO ludy_kernel.calendar_event (org_id, user_id, starts_at, ends_at, time_zone, title, kind, created_by) VALUES ($1, $2, $3, $4, 'Asia/Ho_Chi_Minh', $5, 'booking', $2) RETURNING id",
+      [org.orgId, member.userId, new Date(BASE + 4 * DAY + 3 * HOUR).toISOString(), new Date(BASE + 4 * DAY + 3.5 * HOUR).toISOString(), 'Họp CalDAV Cleanup'],
+    );
+    const bookingId = String(booking.rows[0]?.id);
+    connectionId = id1;
+    expect(await runOne()).toMatchObject({ outcome: 'synced' });
+    const [ics1] = [...stub.resources.keys()];
+    expect(ics1).toMatch(new RegExp(`^${CAL_PATH}ludy-[0-9a-v]{52}\\.ics$`));
+    stub.calls.length = 0;
+    expect((await rpc('calendar/disconnect', member, { connectionId: id1 }, { app: cleanupHttp })).body).toEqual({ connectionId: id1, disconnected: true });
+    expect(await sweep()).toMatchObject({ disconnected: 1 });
+    expect(calls().filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual([ics1]);
+    expect(stub.resources.size).toBe(0);
+
+    // 2. Reconnect CAL_PATH after disconnect (new connectionId), write the booking, then switch to ALT_CAL_PATH without disconnecting first.
+    const c2 = await connectCaldav(member, PASSWORD, CAL_PATH, cleanupHttp);
+    expect(c2.status).toBe(200);
+    const id2 = String(c2.body.connectionId);
+    expect(id2).not.toBe(id1);
+    expect((await rpc('calendar/setWriteBack', member, { connectionId: id2, enabled: true }, { app: cleanupHttp })).status).toBe(200);
+    connectionId = id2;
+    expect(await runOne()).toMatchObject({ outcome: 'synced' });
+    const [ics2] = [...stub.resources.keys()];
+    expect(ics2).toMatch(new RegExp(`^${CAL_PATH}ludy-[0-9a-v]{52}\\.ics$`));
+
+    // Switch to ALT_CAL_PATH under the same Lan@cal.example.test account: id2 retires to disconnecting, id3 starts active
+    // with write_back reset to false (never auto-writing customer names to a different calendar without opt-in).
+    const c3 = await connectCaldav(member, PASSWORD, ALT_CAL_PATH, cleanupHttp);
+    expect(c3.status).toBe(200);
+    const id3 = String(c3.body.connectionId);
+    expect(id3).not.toBe(id2);
+    expect(c3.body).toMatchObject({ reconnected: true });
+    const rowsBeforeSweep = await connections();
+    expect(rowsBeforeSweep.find((r) => r.id === id2)?.status).toBe('disconnecting');
+    expect(rowsBeforeSweep.find((r) => r.id === id3)).toMatchObject({ status: 'active', write_back: false });
+
+    // Sweep cleans up id2's ludy-*.ics in CAL_PATH and removes id2; explicit opt-in then writes bookingId to ALT_CAL_PATH.
+    stub.calls.length = 0;
+    expect(await sweep()).toMatchObject({ disconnected: 1, synced: 1 });
+    expect(calls().filter((c) => c.method === 'DELETE' && c.path.startsWith(CAL_PATH)).map((c) => c.path)).toEqual([ics2]);
+    expect(stub.resources.size).toBe(0);
+    expect((await rpc('calendar/setWriteBack', member, { connectionId: id3, enabled: true }, { app: cleanupHttp })).status).toBe(200);
+    connectionId = id3;
+    expect(await runOne()).toMatchObject({ outcome: 'synced' });
+    const remainingKeys = [...stub.resources.keys()];
+    expect(remainingKeys).toHaveLength(1);
+    expect(remainingKeys[0]).toMatch(new RegExp(`^${ALT_CAL_PATH}ludy-[0-9a-v]{52}\\.ics$`));
+
+    // 3. Reconnecting the SAME ALT_CAL_PATH (and also a legacy NULL url_hash row) keeps id3 and leaves its ludy-*.ics intact.
+    await sqlAdmin('UPDATE ludy_kernel.calendar_connection SET url_hash = NULL WHERE org_id = $1 AND id = $2', [org.orgId, id3]);
+    stub.calls.length = 0;
+    const c3Again = await connectCaldav(member, PASSWORD, ALT_CAL_PATH, cleanupHttp);
+    expect(c3Again.status).toBe(200);
+    expect(c3Again.body).toMatchObject({ connectionId: id3, reconnected: true });
+    expect(stub.resources.size).toBe(1);
+
+    // 4. Disconnecting id3 and immediately reconnecting CAL_PATH before sweep still keeps id3 disconnecting until sweep deletes its .ics.
+    clock += 61_000;
+    expect((await rpc('calendar/disconnect', member, { connectionId: id3 }, { app: cleanupHttp })).body).toEqual({ connectionId: id3, disconnected: true });
+    const c4 = await connectCaldav(member, PASSWORD, CAL_PATH, cleanupHttp);
+    expect(c4.status).toBe(200);
+    const id4 = String(c4.body.connectionId);
+    expect(id4).not.toBe(id3);
+    stub.calls.length = 0;
+    expect(await sweep()).toMatchObject({ disconnected: 1, synced: 1 });
+    expect(calls().filter((c) => c.method === 'DELETE' && c.path.startsWith(ALT_CAL_PATH)).map((c) => c.path)).toEqual([remainingKeys[0]]);
+    expect(stub.resources.size).toBe(0);
+
+    // 5. A cancelled booking whose DELETE failed transiently (state = 'error', synced_hash = 'deleted', even after attempts >= 6)
+    // is still retired cleanly on URL switch, respects the per-connection lock during disconnect, and skips permanent 4xx on
+    // one file while deleting the remaining events.
+    expect((await rpc('calendar/setWriteBack', member, { connectionId: id4, enabled: true }, { app: cleanupHttp })).status).toBe(200);
+    connectionId = id4;
+    expect(await runOne()).toMatchObject({ outcome: 'synced' });
+    const [ics4] = [...stub.resources.keys()];
+    expect(ics4).toMatch(new RegExp(`^${CAL_PATH}ludy-[0-9a-v]{52}\\.ics$`));
+    await sqlAdmin("UPDATE ludy_kernel.calendar_event SET status = 'cancelled', cancelled_at = now() WHERE org_id = $1 AND id = $2", [org.orgId, bookingId]);
+    stub.hooks.failDeleteWith = { status: 503, body: 'unavailable' };
+    try {
+      expect(await runOne()).toMatchObject({ outcome: 'synced' });
+    } finally {
+      stub.hooks.failDeleteWith = null;
+    }
+    await sqlAdmin(
+      'UPDATE ludy_kernel.calendar_event_link SET attempts = 6 WHERE org_id = $1 AND connection_id = $2 AND event_id = $3',
+      [org.orgId, id4, bookingId],
+    );
+    expect(stub.resources.has(ics4 as string)).toBe(true);
+
+    // Switching URL when another booking is still unlinked never reuses id4, and retiring id4 deletes ics4 under lock.
+    const c5 = await connectCaldav(member, PASSWORD, ALT_CAL_PATH, cleanupHttp);
+    expect(c5.status).toBe(200);
+    const id5 = String(c5.body.connectionId);
+    expect(id5).not.toBe(id4);
+    expect(c5.body).toMatchObject({ reconnected: true });
+
+    // A contended connection lock returns retry('busy') without running disconnect cleanup or dropping id4.
+    const busyDisconnect = await syncCalendars({
+      runtime: worker,
+      broker: vault,
+      workerDb,
+      adapters: { caldav: adapter },
+      exclusive: async <T>(run: () => Promise<T>) => ({ ran: true as const, value: await run() }),
+      lockConnection: async () => ({ ran: false }),
+    });
+    expect(busyDisconnect).toMatchObject({ retry: 1, disconnected: 0 });
+    expect(stub.resources.has(ics4 as string)).toBe(true);
+
+    stub.calls.length = 0;
+    expect(await sweep()).toMatchObject({ disconnected: 1, synced: 1 });
+    expect(calls().filter((c) => c.method === 'DELETE' && c.path.startsWith(CAL_PATH)).map((c) => c.path)).toEqual([ics4]);
+    expect(stub.resources.size).toBe(0);
+
+    // 6. A permanent 423 on one disconnecting .ics does not abort deletion of other .ics events on the same connection.
+    const extraA = await sqlAdmin<{ id: string }>(
+      "INSERT INTO ludy_kernel.calendar_event (org_id, user_id, starts_at, ends_at, time_zone, title, kind, created_by) VALUES ($1, $2, $3, $4, 'Asia/Ho_Chi_Minh', 'Họp A', 'booking', $2) RETURNING id",
+      [org.orgId, member.userId, new Date(BASE + 5 * DAY + HOUR).toISOString(), new Date(BASE + 5 * DAY + 1.5 * HOUR).toISOString()],
+    );
+    const extraB = await sqlAdmin<{ id: string }>(
+      "INSERT INTO ludy_kernel.calendar_event (org_id, user_id, starts_at, ends_at, time_zone, title, kind, created_by) VALUES ($1, $2, $3, $4, 'Asia/Ho_Chi_Minh', 'Họp B', 'booking', $2) RETURNING id",
+      [org.orgId, member.userId, new Date(BASE + 5 * DAY + 3 * HOUR).toISOString(), new Date(BASE + 5 * DAY + 3.5 * HOUR).toISOString()],
+    );
+    const extraIds = [String(extraA.rows[0]?.id), String(extraB.rows[0]?.id)];
+    expect((await rpc('calendar/setWriteBack', member, { connectionId: id5, enabled: true }, { app: cleanupHttp })).status).toBe(200);
+    connectionId = id5;
+    expect(await runOne()).toMatchObject({ outcome: 'synced' });
+    const orderedLinks = await sqlAdmin<{ external_id: string }>(
+      "SELECT external_id FROM ludy_kernel.calendar_event_link WHERE org_id = $1 AND connection_id = $2 AND state = 'written' AND event_id = ANY($3::uuid[]) ORDER BY id ASC",
+      [org.orgId, id5, extraIds],
+    );
+    expect(orderedLinks.rows).toHaveLength(2);
+    const lockedPath = `${ALT_CAL_PATH}ludy-${orderedLinks.rows[0]?.external_id}.ics`;
+    expect((await rpc('calendar/disconnect', member, { connectionId: id5 }, { app: cleanupHttp })).body).toEqual({ connectionId: id5, disconnected: true });
+    stub.hooks.failDeleteWith = { status: 423, body: 'locked', path: lockedPath };
+    try {
+      expect(await sweep()).toMatchObject({ disconnected: 1 });
+    } finally {
+      stub.hooks.failDeleteWith = null;
+    }
+    // The locked first file stays on the server while the second file was deleted and id5 finished disconnecting.
+    expect([...stub.resources.keys()]).toEqual([lockedPath]);
+    stub.resources.clear();
+
+    await sqlAdmin('DELETE FROM ludy_kernel.calendar_event WHERE org_id = $1 AND id = ANY($2::uuid[])', [org.orgId, [bookingId, ...extraIds]]);
     expectNoSecrets();
   });
 });
