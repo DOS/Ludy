@@ -1,6 +1,6 @@
 # Runbook: the credential key
 
-The credential key seals the tokens of connected channels (Facebook Page, Instagram, Zalo OA and the others; ADR-0025) in `ludy_kernel.credential`, and the targets of team chat alerts (the Telegram bot token or Discord webhook, #863) in `ludy_social.chat_alert_target`. Each token is encrypted with its own random data key, and the data key is wrapped with the credential key. Both layers are bound to the org, the provider and the account, so an envelope moved to another row does not open. It also seals the tax portal session a browser holds while it reads the portal (never stored): retiring a key only asks for a new portal sign-in.
+The credential key seals the tokens of connected channels (Facebook Page, Instagram, Zalo OA and the others; ADR-0025) in `ludy_kernel.credential`, the tokens of connected outside calendars (Google Calendar, Microsoft 365, CalDAV; #2123, #2134) in `ludy_kernel.calendar_credential`, and the targets of team chat alerts (the Telegram bot token or Discord webhook, #863) in `ludy_social.chat_alert_target`. Each token is encrypted with its own random data key, and the data key is wrapped with the credential key. Both layers are bound to the org, the provider and the account, so an envelope moved to another row does not open. It also seals the tax portal session a browser holds while it reads the portal (never stored): retiring a key only asks for a new portal sign-in.
 
 ## Where the key lives
 
@@ -26,7 +26,7 @@ Rotate when someone who could read the key loses that access, when the key may h
 
 1. Generate a new key: `openssl rand -base64 32`.
 2. Set `CREDENTIAL_KEY` to the new key and `CREDENTIAL_KEY_PREVIOUS` to the old one, on the API and the worker, and restart both. New tokens are sealed with the new key; tokens sealed before still open with the previous key.
-3. Wait for the worker to reseal the old envelopes. Every 10 minutes it opens each credential of an active connection still sealed with the previous key and seals it again with the new one (a batch of up to 200 per pass, #776), and does the same for the sealed targets of team chat alerts (the Telegram bot token or Discord webhook an org's Social alerts go to, #863, `ludy_social.chat_alert_target`) when the Social module is on. It logs:
+3. Wait for the worker to reseal the old envelopes. Every 10 minutes it opens each credential of an active connection still sealed with the previous key and seals it again with the new one (a batch of up to 200 per pass, #776), does the same for outside calendar credentials (`ludy_kernel.calendar_credential`, #2134: active connections of non-disabled editors and disconnecting connections awaiting provider revoke), and does the same for the sealed targets of team chat alerts (the Telegram bot token or Discord webhook an org's Social alerts go to, #863, `ludy_social.chat_alert_target`) when the Social module is on. It logs:
 
    ```text
    [credential-reseal] resealed 12, failed 0; left under an older key: 0 active, 3 to reconnect
@@ -38,10 +38,11 @@ Rotate when someone who could read the key loses that access, when the key may h
    [credential-reseal] resealed 0, failed 0; left under an older key: 0 active, 0 to reconnect, 2 team chat alerts waiting for the Social module (keep CREDENTIAL_KEY_PREVIOUS)
    ```
 
-   Turn Social on again (or finish the rotation before turning it off) and they reseal on the next pass. Chat alert targets "to reconnect" with Social off can only be saved again once Social is on. "Active" counts what the next passes will reseal. "To reconnect" counts credentials of connections that are expired, in error or revoked, or whose connecting member left, and chat alert targets whose saver is no longer an owner or admin: their tokens are not used anyway, and they are sealed with the new key when an owner or admin reconnects the channel or saves the team chat again. A token refresh and a reconnect also seal with the new key. To check by hand (as the database owner; no `ludy_*` role can read the tables):
+   Turn Social on again (or finish the rotation before turning it off) and they reseal on the next pass. Chat alert targets "to reconnect" with Social off can only be saved again once Social is on. "Active" counts what the next passes will reseal. "To reconnect" counts credentials of channel connections that are expired, in error or revoked, or whose connecting member left, outside calendar connections that are expired or whose owning member left, was demoted to viewer or was disabled, and chat alert targets whose saver is no longer an owner or admin: their tokens are not used anyway, and they are sealed with the new key when an owner or admin reconnects the channel, the member reconnects the calendar, or an owner or admin saves the team chat again. A token refresh and a reconnect also seal with the new key. To check by hand (as the database owner; no `ludy_*` role can read the tables):
 
    ```sql
    SELECT key_id, count(*) FROM ludy_kernel.credential GROUP BY key_id;
+   SELECT key_id, count(*) FROM ludy_kernel.calendar_credential GROUP BY key_id;
    SELECT key_id, count(*) FROM ludy_social.chat_alert_target GROUP BY key_id;
    ```
    The same 10-minute sweep also re-registers live Telegram bot webhooks (`#3150`) under the new `CREDENTIAL_KEY` when `CHANNEL_TELEGRAM=true` and `PUBLIC_URL` uses `https://`. Restart and roll all API and worker containers onto the new `CREDENTIAL_KEY` (with `CREDENTIAL_KEY_PREVIOUS` retained) before running or relying on the sweep, so no worker still holding only the old key can register or rekey webhooks back under the retired key. Each webhook's `secret_token` is derived via HKDF from the credential key, so keeping `CREDENTIAL_KEY_PREVIOUS` lets both the previous and current secrets verify while the sweep calls `setWebhook` with the new secret (keeping each connection's hook id unchanged and recording its current `chat_hook_key_id`). It logs:
