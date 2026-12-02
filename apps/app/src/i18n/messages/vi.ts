@@ -145,6 +145,10 @@ export const vi = {
     // The names the Tài chính menu gives its jobs (lean nav F2, #4792): Bán hàng opens the sales invoices, Mua hàng the vendors; the screens keep their own names for tabs and Ctrl K.
     sellMenu: 'Bán hàng',
     buyMenu: 'Mua hàng',
+    // Cộng tác (lean nav F4, #4794): the menu item that holds the tasks and its two tabs.
+    tasksMenu: 'Việc',
+    myWorkTab: 'Của tôi',
+    tasksTab: 'Cả nhóm',
     agents: 'Đội ngũ AI',
     bookings: 'Lịch hẹn',
     deals: 'Cơ hội',
@@ -461,6 +465,11 @@ export const vi = {
         deptBusinessTrips: '{count, plural, other {# đơn công tác của bộ phận đang chờ bạn duyệt cấp 1}}',
         teamBirthdays: '{count, plural, other {# đồng nghiệp có sinh nhật sắp tới (gần nhất ngày {date})}}',
         teamAnniversaries: '{count, plural, other {# đồng nghiệp tròn kỷ niệm làm việc từ 1 năm trở lên (gần nhất ngày {date})}}',
+      },
+      meetings: {
+        draftsWaiting: '{count, plural, other {# biên bản nháp}} đang chờ bạn công bố',
+        unrecordedEvents: '{count, plural, other {# cuộc họp trong lịch hôm nay}} chưa có bản ghi nào',
+        nextToday: 'Cuộc họp tiếp theo của bạn hôm nay lúc {time}, hôm nay còn {count} cuộc',
       },
       ads: {
         paceOrg:'Với tốc độ này, tổ chức sẽ vượt hạn mức chi tiêu tháng',
@@ -6267,6 +6276,14 @@ export const vi = {
         default: 'Có lỗi xảy ra. Hãy thử lại.',
       },
       chip: '{title}, {date}, {time}',
+    },
+    // Ô trên trang liên hệ và trang thương vụ (#5980): cùng Vy với "hỏi về các cuộc họp", chỉ trong các cuộc họp gắn với khách này mà bạn được đọc.
+    askCustomer: {
+      label: 'Hỏi về các cuộc họp của khách này',
+      placeholder: 'Ví dụ: Họ đã hỏi gì về giá?',
+      hint: 'Vy chỉ đọc các dòng bản ghi của những cuộc họp gắn ở đây mà bạn được đọc (tối đa 40 dòng từ 8 cuộc họp), gửi tới nhà cung cấp AI của hệ thống. Câu trả lời chỉ mình bạn thấy và không được lưu.',
+      plainNote: 'Không có Vy, ô này liệt kê những dòng của các cuộc họp gắn ở đây có các từ chính của câu hỏi.',
+      none: 'Không thấy gì trong các cuộc họp gắn ở đây mà bạn được đọc',
     },
     askThis: {
       label: 'Hỏi về cuộc họp này',
@@ -16102,7 +16119,8 @@ export const vi = {
     shortcuts: 'Phím tắt: N thêm việc, J và K chọn việc sau hoặc trước, E sửa việc đã chọn.',
     shortcutsReadOnly: 'Phím tắt: J và K chọn việc sau hoặc trước.',
     filterAll: 'Tất cả',
-    filterMine: 'Của tôi',
+    // Not "Của tôi": that is the tab of Việc that opens My work (lean nav F4, #4794); this filter keeps the team tasks assigned to the member.
+    filterMine: 'Giao cho tôi',
     filterOpen: 'Đang mở',
     empty: 'Chưa có việc nào',
     emptyHint: 'Bấm Thêm việc để ghi việc đầu tiên. Việc cũng hiện ở đây khi đồng nghiệp AI cần bạn xem lại.',
@@ -23088,6 +23106,7 @@ export const vi = {
       },
       today: {
         facts: 'Xem các cuộc họp hôm nay trong lịch của bạn, kèm những gì đã chốt lần trước, việc còn dở và cơ hội đang mở của khách cho từng cuộc',
+        home: 'Liệt kê việc cần bạn trong Cuộc họp hôm nay cho trang chủ: biên bản nháp chờ công bố, cuộc họp trong lịch chưa có bản ghi và cuộc họp tiếp theo',
       },
       morning: {
         get: 'Xem cài đặt thông báo buổi sáng về các cuộc họp trong ngày của bạn',

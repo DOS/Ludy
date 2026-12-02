@@ -146,6 +146,9 @@ export const en = {
     bank: 'Bank',
     sellMenu: 'Sales',
     buyMenu: 'Purchases',
+    tasksMenu: 'Tasks',
+    myWorkTab: 'Mine',
+    tasksTab: 'Team',
     agents: 'AI team',
     bookings: 'Bookings',
     deals: 'Deals',
@@ -461,6 +464,11 @@ export const en = {
         deptBusinessTrips: '{count, plural, one {# department business trip request is waiting for your L1 review} other {# department business trip requests are waiting for your L1 review}}',
         teamBirthdays: '{count, plural, one {# teammate has an upcoming birthday (next on {date})} other {# teammates have upcoming birthdays (next on {date})}}',
         teamAnniversaries: '{count, plural, one {# teammate reaches a 1+ year work anniversary (next on {date})} other {# teammates reach a 1+ year work anniversary (next on {date})}}',
+      },
+      meetings: {
+        draftsWaiting: '{count, plural, one {# set of draft minutes is waiting for you to publish} other {# sets of draft minutes are waiting for you to publish}}',
+        unrecordedEvents: '{count, plural, one {# meeting in your calendar today has nothing recorded} other {# meetings in your calendar today have nothing recorded}}',
+        nextToday: 'Your next meeting is today at {time}, {count} left today',
       },
       ads: {
         paceOrg:'At this pace the org passes its monthly spend cap',
@@ -6269,6 +6277,14 @@ export const en = {
         default: 'Something went wrong. Try again.',
       },
       chip: '{title}, {date}, {time}',
+    },
+    // The box on a contact's and a deal's page (#5980): the same Vy as "ask about your meetings", limited to the meetings linked to this customer that the member reads.
+    askCustomer: {
+      label: 'Ask about this customer\'s meetings',
+      placeholder: 'For example: What did they ask about the price?',
+      hint: 'Vy reads only the transcript lines of the meetings linked here that you can read (up to 40 lines from 8 meetings), sent to the AI provider of this system. The answer is shown only to you and is not saved.',
+      plainNote: 'Without Vy, this box lists the lines of the meetings linked here that hold the main words of your question.',
+      none: 'Nothing found in the linked meetings you can read',
     },
     askThis: {
       label: 'Ask about this meeting',
@@ -16101,7 +16117,7 @@ export const en = {
     shortcuts: 'Shortcuts: N new task, J and K next or previous task, E edit the selected task.',
     shortcutsReadOnly: 'Shortcuts: J and K next or previous task.',
     filterAll: 'All',
-    filterMine: 'Mine',
+    filterMine: 'Assigned to me',
     filterOpen: 'Open',
     empty: 'No tasks yet',
     emptyHint: 'Press Add task to write down the first one. Tasks also show here when an AI coworker needs you to review.',
@@ -23087,6 +23103,7 @@ export const en = {
       },
       today: {
         facts: "See today's meetings in your calendar with what was decided last time, what is still open and the customer's open deals for each",
+        home: 'List what needs you in Meetings today for Home: draft minutes to publish, calendar meetings with nothing recorded and your next meeting',
       },
       morning: {
         get: "See your own setting for the morning notice of the day's meetings",

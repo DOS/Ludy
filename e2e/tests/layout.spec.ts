@@ -43,7 +43,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect.poll(sidebarWidth).toBe(64);
   await expect(topBar.getByTestId('sidebar-toggle-btn')).toHaveCount(0);
   await expect(sidebar.getByRole('list', { name: 'Ứng dụng' })).toBeVisible();
-  await expect(sidebar.getByRole('link', { name: 'Việc nhóm' })).toHaveCount(0);
+  await expect(sidebar.getByRole('link', { name: 'Việc', exact: true })).toHaveCount(0);
   await expect(sidebar.getByRole('list', { name: 'Ứng dụng' }).locator('[aria-current="true"]')).toHaveCount(0);
 
   const apps = sidebar.getByRole('list', { name: 'Ứng dụng' });
@@ -59,7 +59,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   expect(Math.round((await apps.getByRole('link', { name: 'Tài chính', exact: true }).boundingBox())?.y ?? -1)).toBe(financeY);
   expect(Math.round((await topBar.getByTestId('topbar-settings-link').boundingBox())?.x ?? -1)).toBe(settingsLinkX);
   await expect(sidebar.getByRole('link', { name: 'Sổ sách' })).toBeVisible();
-  await expect(sidebar.getByRole('link', { name: 'Việc nhóm' })).toHaveCount(0);
+  await expect(sidebar.getByRole('link', { name: 'Việc', exact: true })).toHaveCount(0);
 
   const toggleBtn = topBar.getByTestId('sidebar-toggle-btn');
   // Pressing `[` while focus sits inside the secondary sidebar restores focus to sidebar-toggle-btn instead of dropping to body.
@@ -91,7 +91,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect.poll(sidebarWidth).toBe(64);
   await quickInput.evaluate((el) => (el as HTMLElement).blur());
   await page.keyboard.press('[');
-  await expect(desktopSidebar.getByRole('link', { name: 'Việc của tôi' })).toBeVisible();
+  await expect(desktopSidebar.getByRole('link', { name: 'Việc', exact: true })).toBeVisible();
   await expect.poll(sidebarWidth).toBe(288);
   await page.goto(`/o/${slug}/journal`);
 
@@ -350,9 +350,9 @@ test.describe('at phone width', () => {
     const drawer = page.getByRole('dialog', { name: 'Menu chính' });
     // The overview shows the rail and no app menu (#3588); the app's menu comes with the app.
     await expect(drawer.getByRole('link', { name: 'Tài chính', exact: true })).toBeVisible();
-    await expect(drawer.getByRole('link', { name: 'Việc nhóm' })).toHaveCount(0);
+    await expect(drawer.getByRole('link', { name: 'Việc', exact: true })).toHaveCount(0);
     await drawer.getByRole('link', { name: 'Cộng tác', exact: true }).click();
-    await expect(drawer.getByRole('region', { name: 'Ludy Cộng tác' }).getByRole('link', { name: 'Việc nhóm' })).toBeVisible();
+    await expect(drawer.getByRole('region', { name: 'Ludy Cộng tác' }).getByRole('link', { name: 'Việc', exact: true })).toBeVisible();
     await drawer.getByRole('link', { name: 'Tài chính', exact: true }).click();
     await expect(page).toHaveURL(/\/accounting$/);
     // Tài chính is one group of job-named items, with Hàng hóa and Sổ sách folded under "Thêm" (lean nav F2, #4792).

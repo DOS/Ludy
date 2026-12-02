@@ -146,6 +146,34 @@ describe('LinkedMeetings', () => {
     expect(html).not.toContain('data-testid="linked-meeting"');
   });
 
+  it('offers the question box about this customer only when a meeting is listed and the server answered the box status, on a deal and on a contact (#5980)', () => {
+    asRole('member');
+    const status = { enabled: true, reason: null, estimate: { inputTokens: 6800, outputTokens: 600, cost: '0.0294' } };
+    client.current.setQueryData(['meetings', 'links', 'byTarget'], [row({})]);
+    // No answer of the box status yet: no box (a deployment whose API does not know it shows nothing, not a broken form).
+    client.current.removeQueries({ queryKey: ['meetings', 'ask', 'status'] });
+    expect(renderToStaticMarkup(wrap(<LinkedMeetings kind="deal" targetId="d1" />))).not.toContain('data-testid="meeting-ask-customer"');
+    client.current.setQueryData(['meetings', 'ask', 'status'], status);
+    for (const kind of ['deal', 'party'] as const) {
+      const html = renderToStaticMarkup(wrap(<LinkedMeetings kind={kind} targetId="x1" />));
+      expect(html).toContain('data-testid="meeting-ask-customer"');
+      // Static markup writes an apostrophe as an entity.
+      expect(html).toContain(en.meetings.askCustomer.label.split("'").join('&#x27;'));
+      expect(html).toContain(en.meetings.askCustomer.hint);
+      expect(html).toContain(`>${en.meetings.ask.submit}<`);
+    }
+    // No meeting listed: nothing to ask about, so no box.
+    client.current.setQueryData(['meetings', 'links', 'byTarget'], []);
+    expect(renderToStaticMarkup(wrap(<LinkedMeetings kind="party" targetId="x1" />))).not.toContain('data-testid="meeting-ask-customer"');
+    // With Vy not allowed the box says why and offers the plain list, not the model.
+    client.current.setQueryData(['meetings', 'links', 'byTarget'], [row({})]);
+    client.current.setQueryData(['meetings', 'ask', 'status'], { enabled: false, reason: 'paused', estimate: null });
+    const blocked = renderToStaticMarkup(wrap(<LinkedMeetings kind="party" targetId="x1" />));
+    expect(blocked).toContain(en.meetings.ask.blocked.paused);
+    expect(blocked).toContain(`>${en.meetings.ask.submitSearch}<`);
+    client.current.removeQueries({ queryKey: ['meetings', 'ask', 'status'] });
+  });
+
   it('draws nothing for a viewer: the server answers members and above, so no refusal is shown on a contact or deal panel', () => {
     asRole('viewer');
     client.current.setQueryData(['meetings', 'links', 'byTarget'], [row({})]);
