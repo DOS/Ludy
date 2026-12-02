@@ -145,13 +145,16 @@ export const calendarConnect = defineCommand({
     const values = { display_name: input.displayName, scopes: input.scopes, expires_at: input.expiresAt, status: 'active' as const, status_reason: null, updated_at: ctx.now };
     const existing = await ctx.trx
       .selectFrom('ludy_kernel.calendar_connection')
-      .select(['id', 'read_events'])
+      .select(['id', 'status', 'status_reason', 'read_events'])
       .where('org_id', '=', ctx.orgId)
       .where('user_id', '=', userId)
       .where('provider', '=', input.provider)
       .where('external_account', '=', input.externalAccount)
       .forUpdate()
       .executeTakeFirst();
+    if (existing && existing.status === 'disconnecting' && existing.status_reason === 'member_removed') {
+      throw new DomainError('CALENDAR_DISCONNECT_PENDING', 409, 'Đang thu hồi kết nối lịch cũ; vui lòng thử lại sau ít phút');
+    }
     let id: string;
     if (existing) {
       // The read of the member's meetings stays on only if the new grant still carries its scope (a grant is exactly what was asked for this time: connecting again for
@@ -1068,6 +1071,9 @@ export const calendarLinkRecord = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     if (!conn) throw new DomainError('CALENDAR_NOT_FOUND', 404, 'Không tìm thấy lịch đã kết nối này');
+    // Late write-back outcomes after the connection left active state (e.g. retired to disconnecting on member drop)
+    // must not recreate links that were already cleared.
+    if (conn.status !== 'active') return { connectionId: input.connectionId, eventId: input.eventId, state: input.state, skipped: true as const };
     // Only a booking event of the connection's own member is linked.
     const event = await ctx.trx
       .selectFrom('ludy_kernel.calendar_event')

@@ -24,7 +24,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { CalendarAdapter, CalendarWriteResult } from '@ludy/channel';
 import { createDb, type Db } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity, type SealedCalendarCredential } from '@ludy/kernel';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity, writeBackEventId, type SealedCalendarCredential } from '@ludy/kernel';
 import { calendarBinding, type CalendarProvider } from '@ludy/kernel-contract';
 import { CredentialVault, parseVaultKey, Runtime } from '@ludy/kernel-runtime';
 import { calendarConnectionsDropOrphans, runCalendarDisconnect, syncCalendars } from '../../src/calendar-sync.ts';
@@ -362,6 +362,12 @@ suite('removed or disabled member calendar connection cleanup on PostgreSQL (#21
     await seedDependents(orgA.orgId, colleague.id, colleagueConn.connectionId, 'google');
     await seedDependents(orgB.orgId, member.id, otherOrgConn.connectionId, 'google');
 
+    await admin((c) =>
+      c.query('UPDATE ludy_kernel.calendar_connection SET write_back = true, read_events = true WHERE org_id = $1 AND id = $2', [
+        orgA.orgId,
+        activeGoogle.connectionId,
+      ]),
+    );
     await admin((c) => c.query('DELETE FROM ludy_kernel.calendar_credential WHERE org_id = $1 AND id = $2', [orgA.orgId, noCredGoogle.connectionId]));
     await worker.execute('kernel.calendar.mark_failed', { connectionId: expiredMs.connectionId, status: 'expired', reason: 'refused (invalid_grant)' }, { actor: system, orgId: orgA.orgId });
     await api.execute('kernel.calendar.disconnect', { connectionId: disconnectingGoogle.connectionId }, { actor: asUser(member.id), orgId: orgA.orgId });
@@ -375,6 +381,31 @@ suite('removed or disabled member calendar connection cleanup on PostgreSQL (#21
     await expectDeletedImmediately(orgA.orgId, noCredGoogle.connectionId);
     await expectDisconnectingForRevoke(orgA.orgId, activeGoogle.connectionId);
     await expectDisconnectingForRevoke(orgA.orgId, activeCaldav.connectionId);
+
+    // A late in-flight write-back outcome after the connection became disconnecting does not recreate calendar_event_link.
+    const lateBookingId = await admin(async (c) => {
+      const s = new Date(Date.now() + 90_000_000).toISOString();
+      const e = new Date(Date.now() + 93_600_000).toISOString();
+      const row = await c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.calendar_event (org_id, user_id, starts_at, ends_at, time_zone, title, kind, created_by)
+         VALUES ($1, $2, $3, $4, 'UTC', 'Late booking', 'booking', $2) RETURNING id`,
+        [orgA.orgId, member.id, s, e],
+      );
+      return row.rows[0]?.id as string;
+    });
+    const lateLink = await worker.execute<{ skipped?: boolean }>(
+      'kernel.calendar.link.record',
+      {
+        connectionId: activeGoogle.connectionId,
+        eventId: lateBookingId,
+        externalId: writeBackEventId(orgA.orgId, lateBookingId, activeGoogle.connectionId),
+        state: 'written',
+        syncedHash: 'sha256:late',
+      },
+      { actor: system, orgId: orgA.orgId },
+    );
+    expect(lateLink.skipped).toBe(true);
+    expect((await countForConnection(orgA.orgId, activeGoogle.connectionId)).eventLinks).toBe(0);
 
     // Pre-existing disconnecting connection in orgA stays so the worker can finish revoking the grant (#2144).
     const disconnectingCounts = await countForConnection(orgA.orgId, disconnectingGoogle.connectionId);
@@ -397,10 +428,27 @@ suite('removed or disabled member calendar connection cleanup on PostgreSQL (#21
       agendaRows: 1,
     });
 
-    // Re-adding the member does not restore the connections or allow silently resuming on the old grant.
+    // Re-adding the member does not restore the connections, and connecting the exact same externalAccount is refused
+    // until the worker finishes revoking the old grant (so the pending credential is not overwritten and old
+    // write_back/read_events flags cannot be inherited).
     await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [orgA.orgId, member.id]));
     const listed = await api.query<unknown[]>('kernel.calendar.connections', {}, { actor: asUser(member.id), orgId: orgA.orgId });
     expect(listed).toEqual([]);
+    const resealed = vault.seal(SECRET, calendarBinding(orgA.orgId, 'google', activeGoogle.account));
+    await expect(
+      api.execute(
+        'kernel.calendar.connect',
+        {
+          provider: 'google',
+          externalAccount: activeGoogle.account,
+          displayName: activeGoogle.account,
+          scopes: ['https://www.googleapis.com/auth/calendar.freebusy'],
+          expiresAt: null,
+          credential: { keyId: resealed.keyId, envelope: resealed.envelope.toString('base64') },
+        },
+        { actor: asUser(member.id), orgId: orgA.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'CALENDAR_DISCONNECT_PENDING', status: 409 });
     const due = await workerPool.query<{ connection_id: string }>('SELECT connection_id FROM ludy_kernel.calendar_sync_due(NULL, NULL, 1000) WHERE org_id = $1', [orgA.orgId]);
     expect(due.rows.map((r) => r.connection_id).sort()).toEqual(
       [colleagueConn.connectionId, disconnectingGoogle.connectionId, activeGoogle.connectionId, activeCaldav.connectionId].sort(),
@@ -427,6 +475,24 @@ suite('removed or disabled member calendar connection cleanup on PostgreSQL (#21
     await expectDeletedImmediately(orgA.orgId, disconnectingGoogle.connectionId);
     expect(await connectionStatus(orgA.orgId, colleagueConn.connectionId)).toBe('active');
     expect(await connectionStatus(orgB.orgId, otherOrgConn.connectionId)).toBe('active');
+
+    // Once the old revoke finished, reconnecting the same externalAccount creates a fresh connection with defaults.
+    const freshReconnect = await api.execute<{ connectionId: string; reconnected: boolean }>(
+      'kernel.calendar.connect',
+      {
+        provider: 'google',
+        externalAccount: activeGoogle.account,
+        displayName: activeGoogle.account,
+        scopes: ['https://www.googleapis.com/auth/calendar.freebusy'],
+        expiresAt: null,
+        credential: { keyId: resealed.keyId, envelope: resealed.envelope.toString('base64') },
+      },
+      { actor: asUser(member.id), orgId: orgA.orgId },
+    );
+    expect(freshReconnect.reconnected).toBe(false);
+    expect(freshReconnect.connectionId).not.toBe(activeGoogle.connectionId);
+    const freshListed = await api.query<Array<{ id: string; writeBack: boolean; readEvents: boolean }>>('kernel.calendar.connections', {}, { actor: asUser(member.id), orgId: orgA.orgId });
+    expect(freshListed).toEqual([expect.objectContaining({ id: freshReconnect.connectionId, writeBack: false, readEvents: false })]);
   });
 
   it('refuses direct abuse of calendar_connections_drop_for_member by non-owners, without context, on active members, or across orgs', async () => {
@@ -650,5 +716,73 @@ suite('removed or disabled member calendar connection cleanup on PostgreSQL (#21
     await expectDeletedImmediately(o.orgId, cDisabled.connectionId);
     expect(await connectionStatus(o.orgId, cViewer.connectionId)).toBe('active');
     expect(await connectionStatus(o.orgId, cActive.connectionId)).toBe('active');
+  });
+
+  it('preserves a shared Google OAuth grant across orgs on single-org removal and revokes it once the last active org retires', async () => {
+    const sharedUser = await person('shared-google');
+    const orgA = await createOrgWithMembers([{ id: sharedUser.id, role: 'member' }]);
+    const orgB = await createOrgWithMembers([{ id: sharedUser.id, role: 'member' }]);
+    const sharedAccount = `shared-${randomUUID().slice(0, 8)}@gmail.test`;
+
+    const connA = await connect(orgA.orgId, sharedUser.id, 'google', sharedAccount);
+    const connB = await connect(orgB.orgId, sharedUser.id, 'google', sharedAccount);
+    await seedDependents(orgA.orgId, sharedUser.id, connA.connectionId, 'google');
+    await seedDependents(orgB.orgId, sharedUser.id, connB.connectionId, 'google');
+
+    // Removing sharedUser from orgA deletes orgA's row immediately without calling Google revoke, leaving orgB active.
+    await api.execute('kernel.member.remove', { userId: sharedUser.id }, { actor: asMfa(orgA.owner.id), orgId: orgA.orgId });
+    await expectDeletedImmediately(orgA.orgId, connA.connectionId);
+    expect(await connectionStatus(orgB.orgId, connB.connectionId)).toBe('active');
+    const orgBSealed = await worker.query<SealedCalendarCredential>('kernel.calendar.credential', { connectionId: connB.connectionId }, { actor: system, orgId: orgB.orgId });
+    expect(orgBSealed.externalAccount).toBe(sharedAccount);
+
+    // Removing sharedUser from orgB (now the last org holding that Google grant) moves connB to disconnecting and revokes it.
+    await api.execute('kernel.member.remove', { userId: sharedUser.id }, { actor: asMfa(orgB.owner.id), orgId: orgB.orgId });
+    await expectDisconnectingForRevoke(orgB.orgId, connB.connectionId);
+    const mock = makeMockAdapters();
+    const sweep = await syncCalendars({
+      runtime: worker,
+      broker: vault,
+      workerDb,
+      adapters: mock.adapters,
+      exclusive: async (run) => ({ ran: true as const, value: await run() }),
+    });
+    expect(sweep.disconnected).toBe(1);
+    expect(mock.revokes).toEqual([{ provider: 'google', secret: SECRET }]);
+    await expectDeletedImmediately(orgB.orgId, connB.connectionId);
+  });
+
+  it('retires and revokes a disabled user\'s connection inside an offboarding org without syncing active connections in that org', async () => {
+    const target = await person('offboard-disabled');
+    const peer = await person('offboard-peer');
+    const offOrg = await createOrgWithMembers([
+      { id: target.id, role: 'member' },
+      { id: peer.id, role: 'member' },
+    ]);
+    const targetConn = await connect(offOrg.orgId, target.id, 'google');
+    const peerConn = await connect(offOrg.orgId, peer.id, 'google');
+    await seedDependents(offOrg.orgId, target.id, targetConn.connectionId, 'google');
+    await seedDependents(offOrg.orgId, peer.id, peerConn.connectionId, 'google');
+
+    await admin((c) => c.query("UPDATE ludy_kernel.tenant SET status = 'offboarding', offboarding_at = now() WHERE org_id = $1", [offOrg.orgId]));
+    await withRole('ludy_worker', (c) => c.query('SELECT * FROM ludy_kernel.user_set_disabled($1, true)', [target.id]));
+
+    await expectDisconnectingForRevoke(offOrg.orgId, targetConn.connectionId);
+    const due = await workerPool.query<{ connection_id: string }>('SELECT connection_id FROM ludy_kernel.calendar_sync_due(NULL, NULL, 1000) WHERE org_id = $1', [offOrg.orgId]);
+    expect(due.rows.map((r) => r.connection_id)).toEqual([targetConn.connectionId]);
+
+    const mock = makeMockAdapters();
+    const sweep = await syncCalendars({
+      runtime: worker,
+      broker: vault,
+      workerDb,
+      adapters: mock.adapters,
+      exclusive: async (run) => ({ ran: true as const, value: await run() }),
+    });
+    expect(sweep.disconnected).toBe(1);
+    expect(mock.revokes).toEqual([{ provider: 'google', secret: SECRET }]);
+    await expectDeletedImmediately(offOrg.orgId, targetConn.connectionId);
+    // Peer's active connection in the offboarding org was neither synced nor touched.
+    expect((await countForConnection(offOrg.orgId, peerConn.connectionId)).busyBlocks).toBe(1);
   });
 });
