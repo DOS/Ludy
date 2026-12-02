@@ -417,7 +417,7 @@ suite("live notes as the recorder's own Vy (#3110, L4a-2)", () => {
     it('makes tainted draft notes from the new lines, creates no task, reads only what is new next time and spends nothing when nothing is', async () => {
       prompts = [];
       const meetingId = await seedMeeting('recorder', { pieces: 0 });
-      await seedLines(meetingId, [[0, 0, OLD_LINE], [1, 10, NEW_LINE]]);
+      await seedLines(meetingId, [[0, 0, OLD], [1, 10, NEW]]);
       const done = (await route('recorder', meetingId)) as LiveNotesDone;
       expect(done).toMatchObject({ state: 'ready', decisions: 1, items: 1, errorCode: null });
       expect(prompts).toHaveLength(1);
@@ -559,9 +559,16 @@ suite("live notes as the recorder's own Vy (#3110, L4a-2)", () => {
         await app.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'ready', body } }, as);
         return { runId, input };
       };
+      const OLD = 'Dòng cũ đã được đọc trong lần trước';
+      const NEW = 'Hà sẽ gửi báo giá cho khách trước thứ sáu';
+      const seedLines = async (meetingId: string, lines: Array<[number, number, string]>) => {
+        for (const [seq, start, text] of lines) {
+          await sql(`INSERT INTO ludy_meetings.live_line (org_id, id, meeting_id, seq, start_seconds, end_seconds, text) VALUES ($1, $2, $3, $4, $5, $6, $7)`, [orgId, randomUUID(), meetingId, seq, start, start + 10, text]);
+        }
+      };
       // A new line written while the model was working leaves the key alone: the copy keys the lines the run read.
       const calm = await seedMeeting('recorder', { pieces: 0 });
-      await seedLines(calm, [[0, 0, OLD_LINE], [1, 10, NEW_LINE]]);
+      await seedLines(calm, [[0, 0, OLD], [1, 10, NEW]]);
       const first = await finished(calm);
       expect(first.input.sourceThrough).toBe(1);
       await seedLines(calm, [[2, 20, 'Một dòng viết trong lúc mô hình đang chạy']]);
@@ -569,7 +576,7 @@ suite("live notes as the recorder's own Vy (#3110, L4a-2)", () => {
       expect(await count('SELECT 1 FROM ludy_meetings.meeting_result WHERE meeting_id = $1', [calm])).toBe(1);
       // An erase changes the words of a line the run read: the copy is refused and no draft is written.
       const erased = await seedMeeting('recorder', { pieces: 0 });
-      await seedLines(erased, [[0, 0, OLD_LINE], [1, 10, NEW_LINE]]);
+      await seedLines(erased, [[0, 0, OLD], [1, 10, NEW]]);
       const second = await finished(erased);
       await sql(`UPDATE ludy_meetings.live_line SET text = '[đã xóa]' WHERE org_id = $1 AND meeting_id = $2 AND seq = 1`, [orgId, erased]);
       expect(await refuses(app.execute('meetings.live.notes_copy', { meetingId: erased, runId: second.runId }, as))).toBe('LIVE_NOTES_STALE');
