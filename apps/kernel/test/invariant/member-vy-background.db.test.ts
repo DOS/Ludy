@@ -171,8 +171,13 @@ const BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[
   { t: "ludy_projects.github_task_link", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
 ];
 // Two-step pending briefing_sealed_closed policies for tables whose Step 0 registration precedes their migration:
-// skipped while absent (to_regclass(...) IS NULL), and strictly enforced once the table exists (moved into BRIEFING_SEALED_CLOSED_POLICIES in Slice 1).
-const PENDING_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[] = [];
+// skipped while absent (to_regclass(...) IS NULL), and strictly enforced once the table exists (moved into BRIEFING_SEALED_CLOSED_POLICIES in Slice 1/Slice 2).
+const PENDING_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[] = [
+  { t: "ludy_projects.portal_link", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.portal_task", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.portal_feedback", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.portal_update", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+];
 const ALL_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[] = [
   ...BRIEFING_SEALED_CLOSED_POLICIES,
   ...PENDING_BRIEFING_SEALED_CLOSED_POLICIES,
@@ -4680,8 +4685,12 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       "ludy_notes.note_discard_vy",
     ];
     // Functions whose change has not landed yet (the two-step rule of AGENTS.md: this file runs from the base branch): accepted while absent, and held to the list the moment
-    // they exist. Empty: the frozen list above is exact. Add an entry here only in an invariant-only PR that precedes the change.
-    const PENDING: string[] = [];
+    // they exist. Add an entry here only in an invariant-only PR that precedes the change.
+    // ludy_meetings.erase_drop_private_results (#5950): the owner's erasure drops the private Vy results of the meetings it rewrote, a definer because the results are sealed per member and the erasure runs as the owner.
+    // It deletes rows and returns a count, never text; it moves to the frozen list in the invariant-only PR that follows the change.
+    // ludy_meetings.redact_drop_private_results (#6038): the recorder's redaction drops EVERY member's private Vy results of the meeting (the caller's own drop reaches the caller's alone), a definer for the same reason.
+    // It deletes rows and cancels running runs for one meeting the caller records, and returns a count, never text; it moves to the frozen list in the invariant-only PR that follows the change.
+    const PENDING: string[] = ["ludy_meetings.erase_drop_private_results", "ludy_meetings.redact_drop_private_results"];
     const found = await admin((c) =>
       c.query<{ fn: string }>(
         `SELECT n.nspname || '.' || p.proname AS fn FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
