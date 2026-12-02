@@ -600,12 +600,33 @@ suite('conversation retention security guards on PostgreSQL (#2355)', () => {
           identityId,
         ]),
       ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
-      // Deleting an identity referenced by a conversation or conversation_message is refused.
+      // Deleting an identity referenced by a conversation or conversation_message is refused,
+      // and tombstoning an identity that is still referenced or backdating erased_at > 1 hour is refused.
       await expect(
         run('DELETE FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, referencedByThreadId]),
       ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
       await expect(
         run('DELETE FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, referencedByMsgId]),
+      ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
+      await expect(
+        run('UPDATE ludy_kernel.conversation_identity SET display_name = NULL, party_id = NULL, external_user_id = $1, erased_at = now() WHERE org_id = $2 AND id = $3', [
+          (await runAsUser(o.owner, "SELECT 'erased:' || ludy_kernel.conversation_identity_hash('sandbox', 'u-ref-thread') AS k")).rows[0]?.k,
+          o.orgId,
+          referencedByThreadId,
+        ]),
+      ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
+      await expect(
+        run('UPDATE ludy_kernel.conversation_identity SET display_name = NULL, party_id = NULL, external_user_id = $1, erased_at = now() WHERE org_id = $2 AND id = $3', [
+          (await runAsUser(o.owner, "SELECT 'erased:' || ludy_kernel.conversation_identity_hash('sandbox', 'u-ref-msg') AS k")).rows[0]?.k,
+          o.orgId,
+          referencedByMsgId,
+        ]),
+      ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
+      await expect(
+        run(
+          "UPDATE ludy_kernel.conversation_identity SET display_name = NULL, party_id = NULL, external_user_id = $1, erased_at = now() - interval '31 days' WHERE org_id = $2 AND id = $3",
+          [expectedHash, o.orgId, identityId],
+        ),
       ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
     }
 

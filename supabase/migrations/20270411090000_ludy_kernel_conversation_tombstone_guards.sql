@@ -10,8 +10,9 @@
 --   2. Locks down tombstone keys and state transitions:
 --      - INSERT in a sealed, legacy-GUC, or context-locked session cannot set erased_at or external_user_id LIKE 'erased:%'.
 --      - UPDATE cannot mutate id, provider, or created_at.
---      - UPDATE cannot change external_user_id unless transitioning a non-tombstoned row
---        (OLD.external_user_id NOT LIKE 'erased:%') to a valid erase tombstone (NEW.erased_at IS NOT NULL,
+--      - UPDATE cannot change external_user_id unless transitioning an unreferenced non-tombstoned row
+--        (OLD.external_user_id NOT LIKE 'erased:%', no referencing conversation or conversation_message) to a
+--        valid erase tombstone (NEW.erased_at IS NOT NULL, NEW.erased_at >= pg_catalog.now() - interval '1 hour',
 --        NEW.erased_at >= COALESCE(OLD.erased_at, NEW.erased_at), NEW.display_name IS NULL, NEW.party_id IS NULL,
 --        and NEW.external_user_id = 'erased:' || ludy_kernel.conversation_identity_hash(OLD.provider, OLD.external_user_id)).
 --      - UPDATE cannot clear erased_at (OLD.erased_at IS NOT NULL AND NEW.erased_at IS NULL) except as the
@@ -46,8 +47,6 @@ BEGIN
   IF v_ctx IS NULL THEN
     IF nullif(pg_catalog.current_setting('ludy.org_id', true), '') IS NOT NULL
        OR nullif(pg_catalog.current_setting('ludy.user_id', true), '') IS NOT NULL
-       OR nullif(pg_catalog.current_setting('crove.org_id', true), '') IS NOT NULL
-       OR nullif(pg_catalog.current_setting('crove.user_id', true), '') IS NOT NULL
        OR EXISTS (
          SELECT 1 FROM pg_catalog.pg_locks l
          WHERE l.locktype = 'advisory'
@@ -119,9 +118,18 @@ BEGIN
   IF OLD.external_user_id IS DISTINCT FROM NEW.external_user_id THEN
     IF OLD.external_user_id LIKE 'erased:%'
        OR NEW.erased_at IS NULL
+       OR NEW.erased_at < pg_catalog.now() - interval '1 hour'
        OR (OLD.erased_at IS NOT NULL AND NEW.erased_at < OLD.erased_at)
        OR NEW.display_name IS NOT NULL
        OR NEW.party_id IS NOT NULL
+       OR EXISTS (
+         SELECT 1 FROM ludy_kernel.conversation c
+         WHERE c.org_id = OLD.org_id AND c.identity_id = OLD.id
+       )
+       OR EXISTS (
+         SELECT 1 FROM ludy_kernel.conversation_message m
+         WHERE m.org_id = OLD.org_id AND m.author_identity_id = OLD.id
+       )
        OR NEW.external_user_id IS DISTINCT FROM (
          'erased:' || ludy_kernel.conversation_identity_hash(OLD.provider, OLD.external_user_id)
        ) THEN
@@ -179,8 +187,6 @@ BEGIN
   IF v_ctx IS NULL THEN
     IF nullif(pg_catalog.current_setting('ludy.org_id', true), '') IS NOT NULL
        OR nullif(pg_catalog.current_setting('ludy.user_id', true), '') IS NOT NULL
-       OR nullif(pg_catalog.current_setting('crove.org_id', true), '') IS NOT NULL
-       OR nullif(pg_catalog.current_setting('crove.user_id', true), '') IS NOT NULL
        OR EXISTS (
          SELECT 1 FROM pg_catalog.pg_locks l
          WHERE l.locktype = 'advisory'

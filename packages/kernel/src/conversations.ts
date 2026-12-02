@@ -3733,6 +3733,7 @@ export const conversationSyncRequest = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.identityId)
         .where('erased_at', 'is', null)
+        .where('external_user_id', 'not like', 'erased:%')
         .executeTakeFirst();
       if (Number(res.numUpdatedRows) === 0) return { queued: false };
       await ctx.emit(SYNC_QUEUED, { action: 'profile', connectionId: input.connectionId, identityId: input.identityId });
@@ -3926,7 +3927,7 @@ export const conversationProfileBegin = defineCommand({
       .executeTakeFirst();
     const connection = await connectionOf(ctx, input.connectionId);
     // A customer erased, already named or with no live connection is not asked about.
-    if (!identity || identity.erased_at || identity.display_name || !connection || connection.status !== 'active' || connection.provider !== identity.provider) return { action: 'none' };
+    if (!identity || identity.erased_at || identity.external_user_id.startsWith('erased:') || identity.display_name || !connection || connection.status !== 'active' || connection.provider !== identity.provider) return { action: 'none' };
     return { action: 'call', provider: identity.provider, contactId: identity.external_user_id };
   },
 });
@@ -3953,6 +3954,7 @@ export const conversationProfileApply = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.identityId)
       .where('erased_at', 'is', null)
+      .where('external_user_id', 'not like', 'erased:%')
       .where('display_name', 'is', null)
       .executeTakeFirst();
     const named = !input.retry && input.displayName !== null && Number(res.numUpdatedRows) > 0;
