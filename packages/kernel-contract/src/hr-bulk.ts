@@ -99,7 +99,7 @@ export const zHrBulkFileExportResult = z.strictObject({
   rowCount: z.number().int().min(0),
   exportedCount: z.number().int().min(0).optional(),
   limit: z.number().int().min(1).optional(),
-  truncated: z.boolean().default(false),
+  truncated: z.boolean().optional(),
   columns: z.array(z.string().min(1).max(80)).min(1).max(40),
   redactedSensitiveColumns: z.array(z.enum(HR_EMPLOYEE_EXPORT_COLUMNS)).max(HR_EMPLOYEE_EXPORT_COLUMNS.length).default([]),
 });

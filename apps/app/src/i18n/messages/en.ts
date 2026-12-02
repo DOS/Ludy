@@ -3059,7 +3059,7 @@ export const en = {
       exportDone: 'Generated export file for {count} employees.',
       exportTruncatedTitle: 'Export reached the maximum row limit',
       exportTruncatedWarning:
-        'Only the first {exported} employees were exported (maximum {limit} rows per file). Filter by legal entity or employment status to export the remaining records.',
+        'Only the first {exported} employees were exported (each export is capped at {limit} rows). Narrow the scope by legal entity or employment status when the target group fits within this limit.',
       fileTooLarge: 'File exceeds the 5 MB limit.',
       unsupportedFile: 'Only .xlsx or .csv files are supported.',
       emptyRows: 'No employee rows found in the selected file.',

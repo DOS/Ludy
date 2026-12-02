@@ -13,6 +13,7 @@ import {
   HR_EMPLOYEE_EXPORT_COLUMNS,
   HR_EMPLOYEE_SENSITIVE_ID_COLUMNS,
   HR_EMPLOYEE_WAGE_COLUMNS,
+  type HrBulkFileExportResult,
   type HrBulkFileFormat,
   type HrBulkImportCommitResult,
   type HrBulkImportPreviewResult,
@@ -35,6 +36,17 @@ export interface HrBulkExportSummary {
   exportedCount: number;
   limit: number;
   truncated: boolean;
+}
+
+export function resolveExportSummaryFromResult(
+  res: Pick<HrBulkFileExportResult, 'rowCount' | 'exportedCount' | 'limit' | 'truncated'>,
+): HrBulkExportSummary {
+  const limit = res.limit ?? HR_BULK_EXPORT_MAX_ROWS;
+  const exportedCount = res.exportedCount ?? res.rowCount;
+  // Explicit server `truncated` flag wins (`false` even at exact 5,000 rows); if talking to an older server
+  // during rollout where `truncated` is omitted, treat hitting `limit` as potentially truncated rather than silent.
+  const truncated = res.truncated ?? exportedCount >= limit;
+  return { exportedCount, limit, truncated };
 }
 
 export interface HrEmployeeBulkModalProps {
@@ -316,12 +328,7 @@ export function HrEmployeeBulkModal({
       setExportSummary(null);
     },
     onSuccess: (res) => {
-      const count = res.exportedCount ?? res.rowCount;
-      setExportSummary({
-        exportedCount: count,
-        limit: res.limit ?? HR_BULK_EXPORT_MAX_ROWS,
-        truncated: res.truncated === true,
-      });
+      setExportSummary(resolveExportSummaryFromResult(res));
       downloadBase64File(res.fileName, res.mimeType, res.contentBase64);
     },
     onError: () => {

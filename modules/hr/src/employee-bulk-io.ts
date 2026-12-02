@@ -16,6 +16,7 @@ import {
   HR_EMPLOYEE_WAGE_COLUMNS,
   HR_PAY_FUNCTIONS,
   HR_REGIONS,
+  isCalendarDate,
   tableWrite,
   zHrAccountNumber,
   zHrBirthDate,
@@ -1334,62 +1335,60 @@ export interface HrBulkPickedEmploymentTerm {
 
 function normalizeTermEffectiveDate(raw: Date | string | null | undefined): string | null {
   if (raw === null || raw === undefined) return null;
+  if (raw instanceof Date) {
+    if (Number.isNaN(raw.getTime())) return null;
+    const candidate = iso(raw);
+    return isCalendarDate(candidate) ? candidate : null;
+  }
   if (typeof raw === 'string') {
     const trimmed = raw.trim();
     if (!trimmed) return null;
     const candidate = trimmed.slice(0, 10);
-    return zLocalDate.safeParse(candidate).success ? candidate : null;
-  }
-  if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
-    const candidate = iso(raw);
-    return zLocalDate.safeParse(candidate).success ? candidate : null;
+    return isCalendarDate(candidate) ? candidate : null;
   }
   return null;
 }
 
-// Selects the single employment term row exported for an employee as of `today` (YYYY-MM-DD) (#5450):
-// 1. Sorts valid dated candidates deterministically ascending by `(effectiveFrom, id)`.
-// 2. When one or more terms have started on or before `today` (`effectiveFrom <= today`), picks the latest term
-//    in force (`valid` scanned from newest down to oldest).
-// 3. When every term is future-dated (`effectiveFrom > today`), intentionally picks `valid[0]` = the soonest
-//    upcoming scheduled term so pre-start hires with both an onboarding contract and a later scheduled raise export
-//    their actual upcoming start date (`hireDate`) and initial contract terms.
-// 4. Returns `null` safely when no valid dated term exists.
+// Selects the single employment term row exported for an employee as of `today` (YYYY-MM-DD) in a single O(n) pass (#5450):
+// 1. When one or more terms have started on or before `today` (`effectiveFrom <= today`), picks the latest term in force
+//    (greatest `effectiveFrom`, tie-breaking deterministically by greatest `id`).
+// 2. When every term is future-dated (`effectiveFrom > today`), intentionally picks the soonest upcoming scheduled term
+//    (smallest `effectiveFrom`, tie-breaking deterministically by smallest `id`) so pre-start hires with both an
+//    onboarding contract and a later scheduled raise export their actual upcoming start date (`hireDate`) and initial contract.
+// 3. Returns `null` safely when no valid dated term exists.
 export function pickExportEmploymentTerm(
   terms: ReadonlyArray<HrBulkExportTermCandidate> | null | undefined,
   today: string,
 ): HrBulkPickedEmploymentTerm | null {
   if (!terms || terms.length === 0) return null;
 
-  const valid: Array<{ effectiveFrom: string; idKey: string; row: HrBulkExportTermCandidate }> = [];
+  let latestInForce: { effectiveFrom: string; idKey: string; row: HrBulkExportTermCandidate } | null = null;
+  let soonestUpcoming: { effectiveFrom: string; idKey: string; row: HrBulkExportTermCandidate } | null = null;
+
   for (const row of terms) {
     if (!row) continue;
     const effectiveFrom = normalizeTermEffectiveDate(row.effective_from);
     if (!effectiveFrom) continue;
-    valid.push({ effectiveFrom, idKey: row.id ?? '', row });
-  }
-  if (valid.length === 0) return null;
+    const idKey = row.id ?? '';
 
-  valid.sort((a, b) => {
-    if (a.effectiveFrom !== b.effectiveFrom) {
-      return a.effectiveFrom < b.effectiveFrom ? -1 : 1;
-    }
-    if (a.idKey !== b.idKey) {
-      return a.idKey < b.idKey ? -1 : 1;
-    }
-    return 0;
-  });
-
-  let latestInForce: (typeof valid)[number] | null = null;
-  for (let i = valid.length - 1; i >= 0; i -= 1) {
-    const entry = valid[i];
-    if (entry && entry.effectiveFrom <= today) {
-      latestInForce = entry;
-      break;
+    if (effectiveFrom <= today) {
+      if (
+        latestInForce === null ||
+        effectiveFrom > latestInForce.effectiveFrom ||
+        (effectiveFrom === latestInForce.effectiveFrom && idKey > latestInForce.idKey)
+      ) {
+        latestInForce = { effectiveFrom, idKey, row };
+      }
+    } else if (
+      soonestUpcoming === null ||
+      effectiveFrom < soonestUpcoming.effectiveFrom ||
+      (effectiveFrom === soonestUpcoming.effectiveFrom && idKey < soonestUpcoming.idKey)
+    ) {
+      soonestUpcoming = { effectiveFrom, idKey, row };
     }
   }
 
-  const picked = latestInForce ?? valid[0] ?? null;
+  const picked = latestInForce ?? soonestUpcoming;
   if (!picked) return null;
 
   return {
