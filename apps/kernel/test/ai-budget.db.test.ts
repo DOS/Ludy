@@ -45,6 +45,8 @@ class MemoryStore implements BlobStore {
 const PRICE = { inputPerMTok: '3', outputPerMTok: '15' };
 const CALL_COST = '0.004500';
 const usage = { inputTokens: 1000, outputTokens: 100 };
+// These tests pin the budget's arithmetic to what a call really used, so they say the admit check projects nothing: a text call that passes no expected usage is projected at a default (#5823), which would refuse a call at 50% of these small budgets.
+const NO_PROJECTION = { inputTokens: 0, outputTokens: 0 };
 
 suite('the AI budget meter on PostgreSQL (#2382)', () => {
   const dbName = `ludy_test_ai_budget_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -94,7 +96,7 @@ suite('the AI budget meter on PostgreSQL (#2382)', () => {
     rt.execute('kernel.agent.budget.set', { scope, target, monthlyLimit }, { actor: asMfa(o.owner), orgId: o.orgId });
   // A model call as the worker makes one: through the door of @ludy/agent, as the system, for one feature.
   const call = (orgId: string, feature: 'social.draft' | 'finance.invoice_extract' = 'social.draft', agentId?: string) =>
-    withAiScope({ orgId, agentId, meter: systemMeter(worker, { price: PRICE }) }, () => metered(feature, async () => ({ usage })));
+    withAiScope({ orgId, agentId, meter: systemMeter(worker, { price: PRICE }) }, () => metered(feature, async () => ({ usage }), undefined, NO_PROJECTION));
   const status = (o: { orgId: string; owner: string }, module?: string) => rt.query<{ state: string; percent: number | null; scope: string | null }>('kernel.ai.meter.status', module ? { module } : {}, { actor: asUser(o.owner), orgId: o.orgId });
   const ledger = (orgId: string) =>
     admin(async (c) => (await c.query<{ feature: string | null; module: string | null; agent_id: string | null; amount: string; input_tokens: number | null; output_tokens: number | null }>("SELECT feature, module, agent_id, amount::text, input_tokens, output_tokens FROM ludy_kernel.org_usage WHERE org_id = $1 AND metric = 'ai_cost' ORDER BY created_at, id", [orgId])).rows);
@@ -158,10 +160,15 @@ suite('the AI budget meter on PostgreSQL (#2382)', () => {
     expect(await status(o)).toMatchObject({ state: 'ok', percent: 50, scope: 'org' });
     // Admitted at 50%, still running when another call takes the budget to 100%: it finishes, and is counted.
     await withAiScope({ orgId: o.orgId, meter: systemMeter(worker, { price: PRICE }) }, () =>
-      metered('social.draft', async () => {
-        await call(o.orgId);
-        return { usage };
-      }),
+      metered(
+        'social.draft',
+        async () => {
+          await call(o.orgId);
+          return { usage };
+        },
+        undefined,
+        NO_PROJECTION,
+      ),
     );
     expect((await ledger(o.orgId)).map((r) => r.amount)).toEqual([CALL_COST, CALL_COST, CALL_COST]);
     expect(await status(o)).toMatchObject({ state: 'stop', percent: 100, scope: 'org' });
@@ -266,10 +273,15 @@ suite('the AI budget meter on PostgreSQL (#2382)', () => {
     const reader: InvoiceReader = {
       fromText: async () => null,
       fromImage: async () => {
-        await metered('finance.invoice_extract', async () => {
-          modelCalls += 1;
-          return { usage };
-        });
+        await metered(
+          'finance.invoice_extract',
+          async () => {
+            modelCalls += 1;
+            return { usage };
+          },
+          undefined,
+          NO_PROJECTION,
+        );
         return null;
       },
     };
@@ -356,10 +368,15 @@ suite('the AI budget meter on PostgreSQL (#2382)', () => {
     const reader: InvoiceReader = {
       fromText: async () => null,
       fromImage: async () => {
-        await metered('finance.invoice_extract', async () => {
-          modelCalls += 1;
-          return { usage };
-        });
+        await metered(
+          'finance.invoice_extract',
+          async () => {
+            modelCalls += 1;
+            return { usage };
+          },
+          undefined,
+          NO_PROJECTION,
+        );
         return null;
       },
     };
@@ -375,7 +392,7 @@ suite('the AI budget meter on PostgreSQL (#2382)', () => {
     const mine = await org();
     await setBudget(mine, '5');
     const meter = systemMeter(worker, { price: PRICE, defaultMonthlyBudget: '0.009' });
-    const through = (orgId: string) => withAiScope({ orgId, meter }, () => metered('social.draft', async () => ({ usage })));
+    const through = (orgId: string) => withAiScope({ orgId, meter }, () => metered('social.draft', async () => ({ usage }), undefined, NO_PROJECTION));
     expect((await asWorker<{ org_id: string }>('SELECT org_id FROM ludy_kernel.ai_budget_seed_due(1000)')).map((r) => r.org_id)).toContain(o.orgId);
     await through(o.orgId);
     await through(o.orgId);
@@ -393,7 +410,7 @@ suite('the AI budget meter on PostgreSQL (#2382)', () => {
   it('meters the API\'s calls as the member who made them, and shows the owner this month by feature and by agent', async () => {
     const o = await org();
     await setBudget(o, '0.0045');
-    const asMember = () => withAiScope({ orgId: o.orgId, meter: memberMeter(rt, asUser(o.owner), { price: PRICE }) }, () => metered('social.rewrite', async () => ({ usage })));
+    const asMember = () => withAiScope({ orgId: o.orgId, meter: memberMeter(rt, asUser(o.owner), { price: PRICE }) }, () => metered('social.rewrite', async () => ({ usage }), undefined, NO_PROJECTION));
     await asMember();
     await expect(asMember()).rejects.toMatchObject({ name: 'AiBudgetExhaustedError', scope: 'org' });
     // The commands the meter records with are for the meter: nobody calls one for itself, and no user calls the system's.
