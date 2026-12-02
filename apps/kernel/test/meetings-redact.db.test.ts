@@ -629,6 +629,37 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
     expect(await left()).toEqual([noteIds[1]]);
   });
 
+  it('removes an org note saved from this meeting\'s summary, an attendee\'s included, when the recorder redacts it, and leaves the summary note of another meeting (#6036)', async () => {
+    const meetingId = await seedMeeting({ readers: ['attendee'], title: 'Họp có tóm tắt lưu thành ghi chú' });
+    const otherMeetingId = await seedMeeting({ readers: ['attendee'], title: 'Họp khác có tóm tắt' });
+    await exec('recorder', 'meetings.transcript.draft_store', {
+      meetingId,
+      segments: [{ startSeconds: 0, endSeconds: 5, speakerLabel: 'An', text: `Liên hệ ${PHONE_PII}` }],
+    });
+    // Two shared summary notes, written the way notes.note.from_meeting_summary writes them (this suite does not register the Notes module): by an attendee, org visible, kind 'summary'.
+    const noteIds: string[] = [];
+    for (const source of [meetingId, otherMeetingId]) {
+      const row = await sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_notes.note (org_id, author_user_id, visibility, title, body, tainted, source_meeting_id, source_kind)
+         VALUES ($1, $2, 'org', 'Tóm tắt họp', 'Liên hệ khách để chốt giá.', true, $3, 'summary') RETURNING id`,
+        [orgId, users.attendee, source],
+      );
+      noteIds.push(row[0]!.id);
+    }
+    const left = async () => (await sqlAdmin<{ id: string }>(`SELECT id FROM ludy_notes.note WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgId, noteIds])).map((r) => r.id);
+    expect((await left()).sort()).toEqual([...noteIds].sort());
+
+    const scan = await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId });
+    const onText = scan.candidates.filter((c) => c.surface === 'transcript_segment.text');
+    expect(onText.length).toBeGreaterThanOrEqual(1);
+    await exec('recorder', 'meetings.transcript.redact', {
+      meetingId,
+      confirmed: true,
+      items: onText.map((c) => ({ surface: c.surface, targetId: c.targetId, decisionIndex: null, kind: c.kind, startPos: c.startPos, version: c.version })),
+    });
+    expect(await left()).toEqual([noteIds[1]]);
+  });
+
   it('refuses a redaction whose marks would push a field past its cap, whole, and cuts nothing', async () => {
     const meetingId = await seedMeeting({ readers: ['attendee'] });
     // 72 characters (the cap of a speaker label is 80) holding five phone numbers: each mark is 10 characters longer than its number.

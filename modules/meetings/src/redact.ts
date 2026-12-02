@@ -764,8 +764,9 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       subjectId: input.meetingId,
     });
 
-    // A procedure Vy drafted from this meeting and the recorder saved as a note (#5888) is text copied from these lines, so it goes with the redaction as the private Vy results do: the note and its
-    // versions are deleted by the recorder-only function (refused for anyone else). The recorder may write it again from the redacted transcript.
+    // A note made from this meeting's text goes with the redaction as the private Vy results do: a procedure Vy drafted from the transcript and the recorder saved (#5888), and an org note saved from the
+    // summary by any reader (#6036, source_kind 'summary'). The notes and their versions are deleted by the recorder-only function (refused for anyone else), whatever their kind. The recorder may write
+    // a procedure again from the redacted transcript, and a reader may save the summary again.
     await sql`SELECT ludy_meetings.procedure_notes_erase(${input.meetingId}::uuid)`.execute(ctx.trx);
 
     // The recorder's live transcript preview (live_line, #4557) is not a surface they review or select from, so no candidate is listed for it, yet it is the model's transcription of the same audio and it
@@ -877,6 +878,11 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       else if (item.kind === 'tax_code') taxCodeCount += 1;
       else bankAccountCount += 1;
     }
+    // The private Vy results of the OTHER members (#6038): the member-scoped drop above reaches the recorder's own alone, yet another member's summary, translation, chapters or proposal of this meeting holds
+    // the value just redacted, sealed to them, for up to 30 days. They go here, once every row is rewritten (the command is one transaction: a failure above leaves them as they were), by the recorder-only
+    // definer, which checks the recorder again under the meeting row lock. Its count is the other members' results removed; the recorder's own are in droppedVyResults.
+    const droppedOtherVy = Number((await sql<{ n: number }>`SELECT ludy_meetings.redact_drop_private_results(${input.meetingId}::uuid) AS n`.execute(ctx.trx)).rows[0]?.n ?? 0);
+
     const redactedCount = input.items.length;
     const targetIds = [...new Set(input.items.map((i) => i.targetId))].sort();
 
@@ -891,6 +897,7 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       taxCodeCount,
       bankAccountCount,
       droppedVyResults: droppedVy.removed,
+      droppedOtherVyResults: droppedOtherVy,
       cancelledVyRuns: droppedVy.cancelled,
       droppedTranslations,
       clearedLiveLines,
