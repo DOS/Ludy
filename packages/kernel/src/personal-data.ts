@@ -517,7 +517,7 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason:
-      'What was said in a live recording preview before batch transcription replaced it, which may name or describe a person: found for its recorder, counted per recorder where the owner cannot read, redacted in place on request, and auto-purged after 30 days or when the meeting or recorder is removed',
+      'What was said in a live recording preview before batch transcription replaced it, which may name or describe a person: found for its recorder, counted per recorder where the owner cannot read, redacted in place on request, and auto-purged after 30 days, on meeting deletion, or 30 days after the recorder is removed',
   },
   // Short-lived Vy daily briefing prep lines (#5080, ADR-0049): held privately for the opted-in member for at most 36 hours.
   // No finder reads them; counts per org are reported via morning_brief_lines_counts(), matching rows are erased via

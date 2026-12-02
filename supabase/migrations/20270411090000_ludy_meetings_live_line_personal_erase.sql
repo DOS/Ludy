@@ -304,25 +304,28 @@ BEGIN
      AND pg_catalog.jsonb_typeof(a.detail -> 'meetings') = 'array';
   FOR m IN
     WITH hits AS MATERIALIZED (
-      SELECT s.meeting_id FROM ludy_meetings.transcript_segment s
+      SELECT s.meeting_id, true AS non_live FROM ludy_meetings.transcript_segment s
        WHERE s.org_id = v_org AND (ludy_kernel.text_mentions(s.text, p_kind, p_value) OR ludy_kernel.text_mentions(s.speaker_label, p_kind, p_value))
-      UNION
-      SELECT r.meeting_id FROM ludy_meetings.meeting_result r
+      UNION ALL
+      SELECT r.meeting_id, true FROM ludy_meetings.meeting_result r
        WHERE r.org_id = v_org AND (ludy_kernel.text_mentions(r.summary, p_kind, p_value)
                                    OR EXISTS (SELECT 1 FROM pg_catalog.jsonb_array_elements(r.decisions) e(v) WHERE pg_catalog.jsonb_typeof(e.v) = 'string' AND ludy_kernel.text_mentions(e.v #>> '{}', p_kind, p_value)))
-      UNION
-      SELECT i.meeting_id FROM ludy_meetings.action_item i
+      UNION ALL
+      SELECT i.meeting_id, true FROM ludy_meetings.action_item i
        WHERE i.org_id = v_org AND (ludy_kernel.text_mentions(i.title, p_kind, p_value) OR ludy_kernel.text_mentions(i.who_drafted, p_kind, p_value) OR ludy_kernel.text_mentions(i.when_drafted, p_kind, p_value))
-      UNION
-      SELECT x.id FROM ludy_meetings.meeting x WHERE x.org_id = v_org AND (ludy_kernel.text_mentions(x.title, p_kind, p_value) OR ludy_kernel.text_mentions(x.place, p_kind, p_value))
-      UNION
-      SELECT c.meeting_id FROM ludy_meetings.meeting_chapter c WHERE c.org_id = v_org AND ludy_kernel.text_mentions(c.title, p_kind, p_value)
-      UNION
-      SELECT l.meeting_id FROM ludy_meetings.meeting_label l WHERE l.org_id = v_org AND ludy_kernel.text_mentions(l.label, p_kind, p_value)
-      UNION
-      SELECT lv.meeting_id FROM ludy_meetings.live_line lv WHERE lv.org_id = v_org AND ludy_kernel.text_mentions(lv.text, p_kind, p_value)
+      UNION ALL
+      SELECT x.id, true FROM ludy_meetings.meeting x WHERE x.org_id = v_org AND (ludy_kernel.text_mentions(x.title, p_kind, p_value) OR ludy_kernel.text_mentions(x.place, p_kind, p_value))
+      UNION ALL
+      SELECT c.meeting_id, true FROM ludy_meetings.meeting_chapter c WHERE c.org_id = v_org AND ludy_kernel.text_mentions(c.title, p_kind, p_value)
+      UNION ALL
+      SELECT l.meeting_id, true FROM ludy_meetings.meeting_label l WHERE l.org_id = v_org AND ludy_kernel.text_mentions(l.label, p_kind, p_value)
+      UNION ALL
+      SELECT lv.meeting_id, false FROM ludy_meetings.live_line lv WHERE lv.org_id = v_org AND ludy_kernel.text_mentions(lv.text, p_kind, p_value)
     )
-    SELECT h.meeting_id FROM hits h ORDER BY h.meeting_id
+    SELECT h.meeting_id, pg_catalog.bool_or(h.non_live) AS has_non_live
+      FROM hits h
+     GROUP BY h.meeting_id
+     ORDER BY h.meeting_id
   LOOP
     SELECT x.recorder_user_id INTO recorder_user_id FROM ludy_meetings.meeting x WHERE x.org_id = v_org AND x.id = m.meeting_id FOR NO KEY UPDATE;
     IF NOT FOUND THEN
@@ -334,11 +337,6 @@ BEGIN
     SELECT COALESCE(pg_catalog.array_agg(l.id), '{}'::uuid[]) INTO v_chp FROM (SELECT c.id FROM ludy_meetings.meeting_chapter c WHERE c.org_id = v_org AND c.meeting_id = m.meeting_id FOR NO KEY UPDATE) l;
     SELECT COALESCE(pg_catalog.array_agg(l.id), '{}'::uuid[]) INTO v_lbl FROM (SELECT b.id FROM ludy_meetings.meeting_label b WHERE b.org_id = v_org AND b.meeting_id = m.meeting_id FOR NO KEY UPDATE) l;
     SELECT COALESCE(pg_catalog.array_agg(l.id), '{}'::uuid[]) INTO v_liv FROM (SELECT lv.id FROM ludy_meetings.live_line lv WHERE lv.org_id = v_org AND lv.meeting_id = m.meeting_id ORDER BY lv.id FOR NO KEY UPDATE) l;
-    DELETE FROM ludy_meetings.translation x WHERE x.org_id = v_org AND x.meeting_id = m.meeting_id;
-    DELETE FROM ludy_meetings.minutes_version x WHERE x.org_id = v_org AND x.meeting_id = m.meeting_id;
-    DELETE FROM ludy_meetings.morning_brief_lines x WHERE x.org_id = v_org AND x.meeting_id = m.meeting_id;
-    -- The procedure Vy drafted from this meeting and the recorder saved as a note is text copied from these lines (#5888): it goes with them.
-    PERFORM ludy_meetings.procedure_notes_drop(v_org, m.meeting_id);
     meeting_id := m.meeting_id;
     v_rec := ludy_meetings.is_meeting_recorder(v_org, m.meeting_id);
     v_read := ludy_meetings.is_meeting_reader(v_org, m.meeting_id);
@@ -349,6 +347,14 @@ BEGIN
         SELECT 1 FROM pg_catalog.jsonb_array_elements(v_notices) n(j)
          WHERE n.j ->> 'entry' = m.meeting_id::text || ':' || v_stamp::text
            AND ludy_meetings.notice_told(v_org, recorder_user_id, (n.j ->> 'sender')::uuid, n.j ->> 'event'));
+    END IF;
+    -- When a meeting matches only in unreadable live_line before a valid 24h notice, keep its derived artifacts untouched until live_line is actually erased.
+    IF m.has_non_live OR v_named OR v_rec THEN
+      DELETE FROM ludy_meetings.translation x WHERE x.org_id = v_org AND x.meeting_id = m.meeting_id;
+      DELETE FROM ludy_meetings.minutes_version x WHERE x.org_id = v_org AND x.meeting_id = m.meeting_id;
+      DELETE FROM ludy_meetings.morning_brief_lines x WHERE x.org_id = v_org AND x.meeting_id = m.meeting_id;
+      -- The procedure Vy drafted from this meeting and the recorder saved as a note is text copied from these lines (#5888): it goes with them.
+      PERFORM ludy_meetings.procedure_notes_drop(v_org, m.meeting_id);
     END IF;
     WITH done AS (
       UPDATE ludy_meetings.transcript_segment s

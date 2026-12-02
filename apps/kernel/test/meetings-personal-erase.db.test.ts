@@ -365,7 +365,7 @@ suite('the erasure in meeting text (#2594, L5 part 2)', () => {
   it('redacts live_line.text in-place preserving seq/created_at and enforces 24h notice + short-number rules (#6004)', async () => {
     const ownerEmail = 'live.own@khach.example';
     const hiddenEmail = 'live.hidden@khach.example';
-    const shortNum = '1234567';
+    const shortNum = '12345678';
     const runId = randomUUID();
     const insertLive = async (meetingId: string, seq: number, text: string, org = orgId, sourceRun: string | null = null, createdOffset = '2 days') =>
       (
@@ -410,6 +410,10 @@ suite('the erasure in meeting text (#2594, L5 part 2)', () => {
     // 2. Hidden meeting (org-shared where owner is NOT recorder) whose ONLY mention is in live_line.
     const sharedOther = await meeting('recorder', 'Họp chỉ có live_line ẩn', 'org');
     const hiddenLineId = await insertLive(sharedOther, 0, `Gửi mail tới ${hiddenEmail}`, orgId, runId, '3 days');
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.translation (org_id, meeting_id, member_user_id, kind, target_language, source_stage, source_hash, body) VALUES ($1, $2, $3, 'summary', 'en', 'published', $4, '[]'::jsonb)`,
+      [orgId, sharedOther, users.attendee, 'b'.repeat(64)],
+    );
     const foreignMeeting = await meeting('outsider', 'Họp org khác live_line', 'attendees', [], otherOrgId);
     const foreignLineId = await insertLive(foreignMeeting, 0, `Của org khác ${hiddenEmail}`, otherOrgId);
 
@@ -417,9 +421,10 @@ suite('the erasure in meeting text (#2594, L5 part 2)', () => {
     expect(hiddenFound.matches.filter((m) => m.column === 'ludy_meetings.live_line.text')).toHaveLength(0);
     expect(hiddenFound.meetingText?.find((m) => m.recorderUserId === users.recorder)).toMatchObject({ meetings: 1, lines: 1 });
 
-    // Before notice: kept and counted under ludy_meetings.text.
+    // Before notice: live_line and derived translations stay untouched; counted under ludy_meetings.text.
     const beforeNotice = await erase(hiddenEmail);
     expect(await textOf('live_line', hiddenLineId, 'text')).toBe(`Gửi mail tới ${hiddenEmail}`);
+    expect(await count(`SELECT 1 FROM ludy_meetings.translation WHERE org_id = $1 AND meeting_id = $2`, [orgId, sharedOther])).toBe(1);
     expect(beforeNotice.kept.find((k) => k.column === 'ludy_meetings.text')?.reason).toMatch(/send the notice/);
 
     // Notify + age 25h + mutate live_line -> stale stamp fails closed.
@@ -461,6 +466,7 @@ suite('the erasure in meeting text (#2594, L5 part 2)', () => {
     ]);
     const afterNotice = await erase(hiddenEmail);
     expect(afterNotice.kept.find((k) => k.column === 'ludy_meetings.text')).toBeUndefined();
+    expect(await count(`SELECT 1 FROM ludy_meetings.translation WHERE org_id = $1 AND meeting_id = $2`, [orgId, sharedOther])).toBe(0);
     const hiddenRow = (
       await sqlAdmin<{ seq: number; start_seconds: number; end_seconds: number; text: string; tainted: boolean; source_run_id: string | null; old: boolean }>(
         `SELECT seq, start_seconds, end_seconds, text, tainted, source_run_id, created_at < now() - interval '2 days' AS old
