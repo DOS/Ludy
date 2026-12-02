@@ -210,6 +210,7 @@ export class YouTubeConversations implements ConversationAdapter {
     };
     const sinceMs = input.since.getTime();
     const nowMs = (this.api.now ? this.api.now().getTime() : Date.now());
+    const floorMs = nowMs - 7 * 86_400_000;
     const events: InboundConversationEvent[] = [];
     const incomplete: ThreadResource[] = [];
     const uncertain = (input.uncertainComments ?? []).filter((u) => COMMENT_ID.test(u.messageId)).slice(0, 50);
@@ -284,7 +285,8 @@ export class YouTubeConversations implements ConversationAdapter {
         oldest: oldestMs !== null ? new Date(oldestMs).toISOString() : null,
         units,
         ...(quotaUntil ? { quotaUntil } : {}),
-        ...(uncertain.length > 0 ? { uncertainCheckedUntil: lastCheckedMessageId } : {}),
+        // Keep the current 25-comment batch pinned until heldForReview drains all pages so no held comments are skipped across batches.
+        ...(uncertain.length > 0 ? { uncertainCheckedUntil: nextHeldPageToken !== undefined ? null : lastCheckedMessageId } : {}),
         ...(emitPages ? { uncertainPages: pages } : {}),
       };
     };
@@ -361,14 +363,16 @@ export class YouTubeConversations implements ConversationAdapter {
     const refreshCap = Math.min(YOUTUBE_REPLY_REFRESH_MAX, Math.max(0, pollBudget - units - (hasUnconfirmed() ? 1 : 0)));
     const refreshQueue: Array<{ threadId: string; videoId: string; replySinceMs: number; replySinceIso: string }> = [];
     const seenRefreshQueue = new Set<string>();
-    const sinceIso = input.since.toISOString();
+    const sinceIso = new Date(Math.max(sinceMs, floorMs)).toISOString();
+    const clampedSinceMs = Math.max(sinceMs, floorMs);
     for (const d of deferredById.values()) {
       seenRefreshQueue.add(d.id);
+      const boundedMs = Math.max(floorMs, Math.min(clampedSinceMs, d.sinceMs));
       refreshQueue.push({
         threadId: d.id,
         videoId: d.videoId,
-        replySinceMs: Math.min(sinceMs, d.sinceMs),
-        replySinceIso: d.sinceMs < sinceMs ? d.sinceIso : sinceIso,
+        replySinceMs: boundedMs,
+        replySinceIso: new Date(boundedMs).toISOString(),
       });
     }
     for (const thread of incomplete) {
@@ -376,9 +380,10 @@ export class YouTubeConversations implements ConversationAdapter {
       const videoId = thread.snippet?.videoId as string;
       if (seenRefreshQueue.has(threadId)) continue;
       seenRefreshQueue.add(threadId);
-      refreshQueue.push({ threadId, videoId, replySinceMs: sinceMs, replySinceIso: sinceIso });
+      refreshQueue.push({ threadId, videoId, replySinceMs: clampedSinceMs, replySinceIso: sinceIso });
     }
     const exhaustedRefreshThreads = new Set<string>();
+    const nullBodyDeferred: Array<{ threadId: string; videoId: string; replySinceMs: number; replySinceIso: string }> = [];
     let refreshBreakIdx: number | null = null;
     let refreshRotateBreak = false;
     const refreshCount = Math.min(refreshQueue.length, refreshCap);
@@ -389,6 +394,8 @@ export class YouTubeConversations implements ConversationAdapter {
         units += 1;
         if (answer.body === null) {
           complete = false;
+          nextDeferred.delete(threadId);
+          nullBodyDeferred.push(refreshQueue[idx]!);
           continue;
         }
         nextDeferred.delete(threadId);
@@ -418,7 +425,7 @@ export class YouTubeConversations implements ConversationAdapter {
         units += 1;
         complete = false;
         if (c.quota) {
-          for (const leftItem of [...refreshQueue.slice(idx, refreshCount), ...refreshQueue.slice(refreshCap)]) {
+          for (const leftItem of [...refreshQueue.slice(idx, refreshCount), ...refreshQueue.slice(refreshCap), ...nullBodyDeferred]) {
             if (!nextDeferred.has(leftItem.threadId) && nextDeferred.size < MAX_DEFERRED_THREADS) {
               nextDeferred.set(leftItem.threadId, { id: leftItem.threadId, videoId: leftItem.videoId, sinceIso: leftItem.replySinceIso, sinceMs: leftItem.replySinceMs });
             }
@@ -431,20 +438,30 @@ export class YouTubeConversations implements ConversationAdapter {
           nextDeferred.delete(threadId);
           continue;
         }
-        // Connection-wide auth/scope error stops immediately; transient/rate-limit moves the failing thread behind queued peers.
-        if (c.result.code !== 'YOUTUBE_TOKEN' && c.result.code !== 'YOUTUBE_RECONNECT') {
-          nextDeferred.delete(threadId);
-          refreshRotateBreak = true;
+        // Connection-wide auth/scope rejection: stop immediately without wasting budget on runHeldPage / fetchTargetPage.
+        if (c.result.code === 'YOUTUBE_TOKEN' || c.result.code === 'YOUTUBE_RECONNECT') {
+          for (const leftItem of [...refreshQueue.slice(idx, refreshCount), ...refreshQueue.slice(refreshCap), ...nullBodyDeferred]) {
+            if (!nextDeferred.has(leftItem.threadId) && nextDeferred.size < MAX_DEFERRED_THREADS) {
+              nextDeferred.set(leftItem.threadId, { id: leftItem.threadId, videoId: leftItem.videoId, sinceIso: leftItem.replySinceIso, sinceMs: leftItem.replySinceMs });
+            }
+          }
+          return events.length > 0 ? buildOk(false) : { kind: 'failed', retry: false, code: c.result.code, units };
         }
+        // Transient/rate-limit: move the failing thread behind queued peers and stop refreshing replies for this pass.
+        nextDeferred.delete(threadId);
+        refreshRotateBreak = true;
         refreshBreakIdx = idx;
         break;
       }
     }
-    const remainingToDefer = refreshBreakIdx !== null
-      ? (refreshRotateBreak
-          ? [...refreshQueue.slice(refreshBreakIdx + 1, refreshCount), ...refreshQueue.slice(refreshCap), refreshQueue[refreshBreakIdx]!]
-          : [...refreshQueue.slice(refreshBreakIdx, refreshCount), ...refreshQueue.slice(refreshCap)])
-      : refreshQueue.slice(refreshCap);
+    const remainingToDefer = [
+      ...(refreshBreakIdx !== null
+        ? (refreshRotateBreak
+            ? [...refreshQueue.slice(refreshBreakIdx + 1, refreshCount), ...refreshQueue.slice(refreshCap), refreshQueue[refreshBreakIdx]!]
+            : [...refreshQueue.slice(refreshBreakIdx, refreshCount), ...refreshQueue.slice(refreshCap)])
+        : refreshQueue.slice(refreshCap)),
+      ...nullBodyDeferred,
+    ];
     for (const item of remainingToDefer) {
       if (!nextDeferred.has(item.threadId) && nextDeferred.size < MAX_DEFERRED_THREADS) {
         nextDeferred.set(item.threadId, { id: item.threadId, videoId: item.videoId, sinceIso: item.replySinceIso, sinceMs: item.replySinceMs });

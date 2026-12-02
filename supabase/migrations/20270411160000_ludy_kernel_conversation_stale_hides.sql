@@ -34,7 +34,7 @@ BEGIN
        AND conname = 'conversation_message_hide_call_seq_chk'
   ) THEN
     ALTER TABLE ludy_kernel.conversation_message
-      ADD CONSTRAINT conversation_message_hide_call_seq_chk CHECK (hide_call_seq >= 0) NOT VALID;
+      ADD CONSTRAINT conversation_message_hide_call_seq_chk CHECK (hide_call_seq BETWEEN 0 AND 1000) NOT VALID;
   END IF;
 END $$;
 
@@ -223,7 +223,7 @@ BEGIN
           FROM ludy_kernel.external_call base_ec
           JOIN pg_catalog.generate_series(
             1,
-            CASE WHEN c.hide_call_seq > base_ec.calls THEN c.hide_call_seq ELSE base_ec.calls END
+            pg_catalog.least(CASE WHEN c.hide_call_seq > base_ec.calls THEN c.hide_call_seq ELSE base_ec.calls END, 1000)
           ) gs(seq) ON true
           JOIN ludy_kernel.external_call ec
             ON ec.org_id = c.org_id

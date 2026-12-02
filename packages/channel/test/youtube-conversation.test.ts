@@ -772,6 +772,93 @@ describe('YouTubeConversations.history (#3134)', () => {
     if (transientRes.kind !== 'ok') return;
     expect((transientRes.uncertainPages?.deferredThreads ?? []).map((d) => d.id)).toEqual([d2, d1]);
   });
+
+  it('clamps deferredThreads at the 7-day history floor, queues null-body refreshes at the back, pins batch while heldPageToken paginates, and stops immediately on auth error (#2331)', async () => {
+    const fixedNow = () => new Date('2026-11-20T00:00:00Z');
+    const staleDeferred = 'UgxDEFSTALEFLOORRRRRRRRRRRRR';
+    const rTooOld = `${staleDeferred}.OLD99999999`;
+    const rWithin7d = `${staleDeferred}.OK7D99999999`;
+    const nullThread = 'UgxNULLREFRESHTTTTTTTTTTTTTT';
+    const gFloor = google({
+      [LIST]: [{ body: { items: [thread(nullThread, comment(nullThread, { moderationStatus: 'published', at: '2026-11-19T09:00:00Z' }), [], 5)] } }],
+    });
+    // First comments.list returns stale + recent replies for staleDeferred; second returns HTTP 200 HTML (null body) for nullThread.
+    let cIdx = 0;
+    const fetchFloor: Fetch = async (input, init) => {
+      const url = new URL(input);
+      if (url.pathname === '/youtube/v3/comments') {
+        cIdx += 1;
+        if (cIdx === 1) {
+          return new Response(JSON.stringify({
+            items: [
+              comment(rTooOld, { parentId: staleDeferred, at: '2026-11-05T00:00:00Z' }),
+              comment(rWithin7d, { parentId: staleDeferred, at: '2026-11-15T00:00:00Z' }),
+            ],
+          }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        return new Response('<html>', { status: 200 });
+      }
+      return gFloor.fetchImpl(input, init);
+    };
+    const floorRes = await new YouTubePublisher(APP, fetchFloor, fixedNow).conversations.history({
+      externalAccountId: CHANNEL,
+      secret: SECRET,
+      since: new Date('2026-11-19T00:00:00Z'),
+      maxChats: 25,
+      uncertainPages: {
+        deferredThreads: [{ id: staleDeferred, videoId: VIDEO, since: '2026-10-01T00:00:00Z' }],
+      },
+    });
+    expect(floorRes.kind).toBe('ok');
+    if (floorRes.kind !== 'ok') return;
+    expect(floorRes.events.map((e) => e.messageId)).not.toContain(rTooOld);
+    expect(floorRes.events.map((e) => e.messageId)).toContain(rWithin7d);
+    expect(floorRes.uncertainPages?.deferredThreads?.map((d) => d.id)).toEqual([nullThread]);
+
+    // When YOUTUBE_TOKEN (401) occurs during reply refresh, stop immediately without calling heldForReview / videoId.
+    const tIncAuth = 'UgxINCAUTH401TTTTTTTTTTTTTTT';
+    const gAuth = google({
+      [LIST]: [{ body: { items: [thread(tIncAuth, comment(tIncAuth, { at: '2026-11-19T10:00:00Z' }), [], 5)] } }],
+      'GET /youtube/v3/comments': [refusal(401, 'authError')],
+    });
+    const authRes = await new YouTubePublisher(APP, gAuth.fetchImpl, fixedNow).conversations.history({
+      externalAccountId: CHANNEL,
+      secret: SECRET,
+      since: new Date('2026-11-19T00:00:00Z'),
+      maxChats: 25,
+      uncertainComments: [{ messageId: 'UgxUNCAUTHHHHHHHHHHHHHHHHHHH', threadId: 'UgxUNCAUTHHHHHHHHHHHHHHHHHHH', postId: VIDEO }],
+    });
+    expect(authRes.kind).toBe('ok');
+    if (authRes.kind !== 'ok') return;
+    expect(authRes.units).toBe(2);
+    expect(gAuth.calls.filter((c) => c.route === LIST)).toHaveLength(1);
+
+    // When heldForReview returns nextPageToken (and budget ends before draining page 2), uncertainCheckedUntil stays null to pin the batch.
+    const tPinned = 'UgxPINNEDBATCHHHHHHHHHHHHHHH';
+    const sevenPagesHeld = google({
+      [LIST]: [
+        { body: { items: [], nextPageToken: 'M2' } },
+        { body: { items: [], nextPageToken: 'M3' } },
+        { body: { items: [] } },
+        { body: { items: [], nextPageToken: 'HELD_MORE' } },
+        { body: { items: [] } },
+        { body: { items: [], nextPageToken: 'HELD_STILL_MORE' } },
+        { body: { items: [], nextPageToken: 'HELD_PAGE_4' } },
+        { body: { items: [], nextPageToken: 'HELD_PAGE_5' } },
+      ],
+    });
+    const pinnedRes = await new YouTubePublisher(APP, sevenPagesHeld.fetchImpl, fixedNow).conversations.history({
+      externalAccountId: CHANNEL,
+      secret: SECRET,
+      since: new Date('2026-11-19T00:00:00Z'),
+      maxChats: 25,
+      uncertainComments: [{ messageId: tPinned, threadId: tPinned, postId: VIDEO }],
+    });
+    expect(pinnedRes.kind).toBe('ok');
+    if (pinnedRes.kind !== 'ok') return;
+    expect(pinnedRes.uncertainPages?.heldPageToken).toBe('HELD_PAGE_5');
+    expect(pinnedRes.uncertainCheckedUntil).toBeNull();
+  });
 });
 
 describe('YouTubeConversations.reply (#3134)', () => {

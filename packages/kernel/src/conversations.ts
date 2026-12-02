@@ -2885,7 +2885,7 @@ export function conversationHideCommand(options: ConversationQuotaOptions = {}) 
       if (message.hide_request !== null && message.hide_attempt > 0) {
         const wantReq = input.hidden ? 'hide' : 'unhide';
         inheritOverlap = message.hide_overlap_attempt === message.hide_attempt && wantReq === message.hide_request;
-        const maxPriorSeq = Math.max(message.hide_call_seq, 1);
+        const maxPriorSeq = Math.min(Math.max(message.hide_call_seq, 1), 1000);
         const priorKeys = Array.from({ length: maxPriorSeq }, (_, i) => hideCallKey(message.id, message.hide_attempt, i + 1));
         const priorCalls = await ctx.trx
           .selectFrom('ludy_kernel.external_call')
@@ -2950,7 +2950,7 @@ async function refuseHideBegin(
   errorKind: z.infer<typeof zErrorKind>,
   errorCode: string,
 ): Promise<HideWork> {
-  const maxSeq = Math.max(call?.calls ?? 1, message.hide_call_seq, 1);
+  const maxSeq = Math.min(Math.max(call?.calls ?? 1, message.hide_call_seq, 1), 1000);
   const secKeys = maxSeq > 1 ? Array.from({ length: maxSeq - 1 }, (_, i) => hideCallKey(message.id, message.hide_attempt, i + 2)) : [];
   const secRows = secKeys.length > 0
     ? await ctx.trx
@@ -3042,24 +3042,25 @@ export function conversationHideBeginCommand(options: ConversationQuotaOptions =
         if (!check.allowed) return refuseHideBegin(ctx, message, call, 'rate_limited', 'YOUTUBE_QUOTA');
       }
       let callKey = callKeyBase;
-      let nextCallSeq = Math.max(call?.calls ?? 1, message.hide_call_seq, 1);
+      let nextCallSeq = Math.min(Math.max(call?.calls ?? 1, message.hide_call_seq, 1), 1000);
       let secondaryStartedKeys: string[] = [];
       let priorInFlightOrAmbiguous = false;
       if (!call) {
-        nextCallSeq = Math.max(message.hide_call_seq, 1);
+        nextCallSeq = Math.min(Math.max(message.hide_call_seq, 1), 1000);
         await ctx.trx
           .insertInto('ludy_kernel.external_call')
           .values({ org_id: ctx.orgId, key: callKey, module: 'kernel', target: connection.provider, step: 'hide', retry_safety: 'idempotent', started_at: ctx.now, updated_at: ctx.now })
           .execute();
       } else if (call.state === 'ambiguous') {
         priorInFlightOrAmbiguous = true;
-        nextCallSeq = Math.max(call.calls, message.hide_call_seq, 1);
+        nextCallSeq = Math.min(Math.max(call.calls, message.hide_call_seq, 1), 1000);
         await ctx.trx.updateTable('ludy_kernel.external_call').set({ state: 'started', calls: call.calls + 1, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', call.id).execute();
       } else if (call.state === 'started') {
         priorInFlightOrAmbiguous = true;
         // Allocate the secondary sequence number on conversation_message (under lockMessage) so the prior
         // external_call row's updated_at is preserved untouched and closed base rows are never mutated.
         nextCallSeq = Math.max(call.calls, message.hide_call_seq, 1) + 1;
+        if (nextCallSeq > 1000) return refuseHideBegin(ctx, message, call, 'bad_request', 'HIDE_RETRIES_EXCEEDED');
         callKey = hideCallKey(message.id, message.hide_attempt, nextCallSeq);
         await ctx.trx
           .insertInto('ludy_kernel.external_call')
@@ -3068,7 +3069,7 @@ export function conversationHideBeginCommand(options: ConversationQuotaOptions =
       } else if (call.state === 'failed') {
         // The base row may already be 'failed' (e.g. expired as worker_lost) while a secondary key (:2..:N) is
         // still ambiguous or started and waiting to retry under this hide_attempt. Never update the closed base row.
-        const maxSeq = Math.max(call.calls, message.hide_call_seq, 1);
+        const maxSeq = Math.min(Math.max(call.calls, message.hide_call_seq, 1), 1000);
         const secKeys = maxSeq > 1
           ? Array.from({ length: maxSeq - 1 }, (_, i) => hideCallKey(message.id, message.hide_attempt, i + 2))
           : [];
@@ -3102,6 +3103,7 @@ export function conversationHideBeginCommand(options: ConversationQuotaOptions =
           priorInFlightOrAmbiguous = true;
           secondaryStartedKeys = startedSec.map((r) => r.key);
           nextCallSeq = maxSeq + 1;
+          if (nextCallSeq > 1000) return refuseHideBegin(ctx, message, call, 'bad_request', 'HIDE_RETRIES_EXCEEDED');
           callKey = hideCallKey(message.id, message.hide_attempt, nextCallSeq);
           await ctx.trx
             .insertInto('ludy_kernel.external_call')
@@ -3378,7 +3380,7 @@ export const conversationHideStale = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('key', '=', callKey)
       .executeTakeFirst();
-    const seqKeys = Array.from({ length: Math.max(baseCall?.calls ?? 1, message.hide_call_seq, 1) }, (_, i) => hideCallKey(message.id, message.hide_attempt, i + 1));
+    const seqKeys = Array.from({ length: Math.min(Math.max(baseCall?.calls ?? 1, message.hide_call_seq, 1), 1000) }, (_, i) => hideCallKey(message.id, message.hide_attempt, i + 1));
     const attemptKeys = [...new Set([...seqKeys, ...message.hide_active_calls.filter((k) => callKeyAttempt(message.id, k) === message.hide_attempt)])];
     const attemptCalls = await ctx.trx
       .selectFrom('ludy_kernel.external_call')
@@ -4167,6 +4169,40 @@ export const conversationEraseContact = defineCommand({
   target: (input) => ({ type: 'kernel.conversation', id: input.conversationId }),
   handler: async (ctx, input): Promise<ConversationErased> => {
     requireUser(ctx);
+    // Lock affected YouTube channel_connection rows BEFORE lockConversation so erase_contact shares channel_connection -> conversation
+    // lock order with conversationEraseChannel, conversationPurgeExpired, and conversationHideRecord.
+    const peekConv = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select(['id', 'identity_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.conversationId)
+      .executeTakeFirst();
+    let peekSubject = peekConv?.identity_id ?? null;
+    if (peekConv && input.messageId) {
+      const peekMsg = await ctx.trx
+        .selectFrom('ludy_kernel.conversation_message')
+        .select('author_identity_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('conversation_id', '=', peekConv.id)
+        .where('id', '=', input.messageId)
+        .executeTakeFirst();
+      if (peekMsg?.author_identity_id) peekSubject = peekMsg.author_identity_id;
+    }
+    if (peekConv) {
+      await sql`
+        SELECT cc.id
+        FROM ludy_kernel.channel_connection cc
+        WHERE cc.org_id = ${ctx.orgId}::uuid
+          AND cc.provider = 'youtube'
+          AND cc.id IN (
+            SELECT DISTINCT c.channel_connection_id
+            FROM ludy_kernel.conversation c
+            WHERE c.org_id = ${ctx.orgId}::uuid
+              AND (c.id = ${peekConv.id}::uuid OR (${peekSubject !== null}::boolean AND c.identity_id = ${peekSubject}::uuid))
+          )
+        ORDER BY cc.id
+        FOR NO KEY UPDATE`.execute(ctx.trx);
+    }
     const conversation = await lockConversation(ctx, input.conversationId);
     // The person: the thread's own customer, or the author of the message named (a customer who only replied in this thread).
     let subject = conversation.identity_id;
@@ -4497,6 +4533,24 @@ export const conversationPurgeExpired = defineCommand({
       if (left > 0) ctx.audit({ threads: 0, messages: 0, identities: left, retention_months: null });
       return { threads: 0, messages: 0, identities: left, more: false };
     }
+    // Lock YouTube connections of expired candidates BEFORE FOR UPDATE SKIP LOCKED on conversation to match eraseChannel's lock order.
+    await sql`
+      SELECT cc.id
+      FROM ludy_kernel.channel_connection cc
+      WHERE cc.org_id = ${ctx.orgId}::uuid
+        AND cc.provider = 'youtube'
+        AND cc.id IN (
+          SELECT DISTINCT c.channel_connection_id
+          FROM (
+            SELECT c.channel_connection_id
+            FROM ludy_kernel.conversation c
+            WHERE c.org_id = ${ctx.orgId}::uuid
+              AND COALESCE(c.last_message_at, c.opened_at) < ${ctx.now}::timestamptz - pg_catalog.make_interval(months => ${retention.retentionMonths}::int)
+            ORDER BY COALESCE(c.last_message_at, c.opened_at), c.id LIMIT ${input.limit}
+          ) c
+        )
+      ORDER BY cc.id
+      FOR NO KEY UPDATE`.execute(ctx.trx);
     const { rows } = await sql<{ id: string }>`
       SELECT c.id FROM ludy_kernel.conversation c
       WHERE c.org_id = ${ctx.orgId}::uuid
@@ -4699,10 +4753,12 @@ function parseUncertainPages(raw: unknown): HistoryUncertainPages {
 }
 
 // Removes target tokens whose messages are no longer hide_uncertain = true (manual hide/unhide or erasure) so stale targets never occupy the 50-slot cap.
+// Clamps any deferredThreads `since` to `floorMs` when provided so replays cannot reach past the 7-day history floor (#2331).
 async function pruneUncertainPages(
   ctx: CommandContext,
   connectionId: string,
   pages: HistoryUncertainPages,
+  floorMs?: number,
 ): Promise<{ pages: HistoryUncertainPages; changed: boolean }> {
   let changed = false;
   if (pages.targets && Object.keys(pages.targets).length > 0) {
@@ -4745,12 +4801,20 @@ async function pruneUncertainPages(
       .where('external_thread_id', 'in', deferredIds)
       .execute();
     const liveSet = new Set(live.map((r) => r.external_thread_id));
-    const kept = pages.deferredThreads.filter((d) => liveSet.has(d.id));
+    const kept = pages.deferredThreads
+      .filter((d) => liveSet.has(d.id))
+      .map((d) => {
+        if (floorMs !== undefined && Date.parse(d.since) < floorMs) {
+          changed = true;
+          return { ...d, since: new Date(floorMs).toISOString() };
+        }
+        return d;
+      });
     if (kept.length !== pages.deferredThreads.length) {
       changed = true;
-      if (kept.length > 0) pages.deferredThreads = kept;
-      else delete pages.deferredThreads;
     }
+    if (kept.length > 0) pages.deferredThreads = kept;
+    else delete pages.deferredThreads;
   }
   return { pages, changed };
 }
@@ -4879,7 +4943,7 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
         if (batch.length === 0 && (cursorAnchor !== null || uncertainPages.heldPageToken !== undefined || Object.keys(uncertainPages.targets ?? {}).length > 0 || uncertainPages.preferTargets === true)) {
           const keptDeferred =
             uncertainPages.deferredThreads && uncertainPages.deferredThreads.length > 0
-              ? (await pruneUncertainPages(ctx, input.connectionId, { deferredThreads: uncertainPages.deferredThreads })).pages
+              ? (await pruneUncertainPages(ctx, input.connectionId, { deferredThreads: uncertainPages.deferredThreads }, floor.getTime())).pages
               : {};
           await ctx.trx
             .updateTable('ludy_kernel.channel_connection')
@@ -4888,8 +4952,8 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
             .where('id', '=', input.connectionId)
             .execute();
           uncertainPages = keptDeferred;
-        } else if (batch.length > 0) {
-          const pruned = await pruneUncertainPages(ctx, input.connectionId, uncertainPages);
+        } else if (batch.length > 0 || (uncertainPages.deferredThreads?.length ?? 0) > 0) {
+          const pruned = await pruneUncertainPages(ctx, input.connectionId, uncertainPages, floor.getTime());
           uncertainPages = pruned.pages;
           if (pruned.changed) {
             await ctx.trx
