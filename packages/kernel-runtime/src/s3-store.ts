@@ -342,8 +342,9 @@ export class S3BlobStore implements BlobStore {
     if (!Number.isFinite(verifyIdleTimeoutMs) || verifyIdleTimeoutMs <= 0) {
       throw new RangeError('verifyIdleTimeoutMs must be a positive finite number');
     }
-    if (options.verifyTotalTimeoutMs !== undefined && (!Number.isFinite(options.verifyTotalTimeoutMs) || options.verifyTotalTimeoutMs <= 0)) {
-      throw new RangeError('verifyTotalTimeoutMs must be a positive finite number');
+    // setTimeout fires at once past 2^31 - 1 ms (about 24.8 days), so a larger total would abort the read immediately.
+    if (options.verifyTotalTimeoutMs !== undefined && (!Number.isFinite(options.verifyTotalTimeoutMs) || options.verifyTotalTimeoutMs <= 0 || options.verifyTotalTimeoutMs > 2_147_483_647)) {
+      throw new RangeError('verifyTotalTimeoutMs must be a positive finite number of at most 2147483647 ms');
     }
     this.client = client;
     this.bucket = bucket;

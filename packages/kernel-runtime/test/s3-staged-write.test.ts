@@ -608,9 +608,9 @@ describe('S3BlobStore streamed write', () => {
     await expect(wOk.commit(place, 'audio/webm')).resolves.toMatchObject({ sha256: sha256Hex(bytes), created: true });
   });
 
-  it('rejects non-positive or non-finite verifyTotalTimeoutMs values (#5815)', () => {
+  it('rejects non-positive, non-finite or timer-overflowing verifyTotalTimeoutMs values (#5815)', () => {
     const client = { send: async () => ({}) } as unknown as S3Sender;
-    for (const invalid of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    for (const invalid of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648]) {
       expect(() => new S3BlobStore(client, 'ludy-files', { verifyTotalTimeoutMs: invalid })).toThrow(RangeError);
     }
   });
