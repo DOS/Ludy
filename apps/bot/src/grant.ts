@@ -39,13 +39,28 @@ const ID = /^[A-Za-z0-9_=+/.-]{1,200}$/;
 const SIGNATURE = /^[A-Za-z0-9_=+/.-]{16,512}$/;
 const TOKEN = /^[A-Za-z0-9_=+/.-]{16,2048}$/;
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const hasOnly = (value: Record<string, unknown>, keys: readonly string[]): boolean => Object.keys(value).every((key) => keys.includes(key));
 
-// `.zoom.us` allows zoom.us and every host under it; `media.example.test` allows that host alone. IP addresses are allowed only by an exact entry. Empty entries are dropped.
+// `.zoom.us` allows zoom.us and every host under it; `media.example.test` allows that host alone. IP addresses are allowed only by an exact entry. Empty entries are dropped. Setting the variable REPLACES the Zoom
+// default (it does not add to it): an operator who sets it lists every host the stream may come from, Zoom's included. An entry must have at least two labels after any leading dot (`.com`, `.us` and a lone `.` would
+// allow a whole registry), only letters, digits and hyphens in each label, and no scheme, port, path or wildcard: an entry that does not is refused and the bot does not start.
+const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+export class AllowlistError extends Error {
+  constructor() {
+    // The message is a fixed word: the entry is not repeated.
+    super('ALLOWLIST_INVALID');
+    this.name = 'AllowlistError';
+  }
+}
 export function parseAllowedHosts(value: string | undefined): readonly string[] {
   const list = (value ?? '')
     .split(',')
     .map((entry) => entry.trim().toLowerCase())
     .filter((entry) => entry !== '');
+  for (const entry of list) {
+    const labels = (entry.startsWith('.') ? entry.slice(1) : entry).split('.');
+    if (labels.length < 2 || !labels.every((label) => LABEL.test(label))) throw new AllowlistError();
+  }
   return list.length > 0 ? list : DEFAULT_ALLOWED_HOSTS;
 }
 
@@ -71,6 +86,8 @@ export function parseGrant(text: string, nowMs: number, allowed: readonly string
     throw new GrantError('GRANT_MALFORMED');
   }
   if (!isRecord(parsed) || parsed.version !== 1 || !isRecord(parsed.stream)) throw new GrantError('GRANT_MALFORMED');
+  // Strict: a key the bot does not know is a grant it was not written for.
+  if (!hasOnly(parsed, ['version', 'stream', 'sinkToken', 'expiresAtMs', 'maxSeconds']) || !hasOnly(parsed.stream, ['serverUrl', 'meetingUuid', 'streamId', 'signature'])) throw new GrantError('GRANT_MALFORMED');
   const { serverUrl, meetingUuid, streamId, signature } = parsed.stream;
   const { sinkToken, expiresAtMs, maxSeconds } = parsed;
   if (typeof serverUrl !== 'string' || typeof meetingUuid !== 'string' || !ID.test(meetingUuid) || typeof streamId !== 'string' || !ID.test(streamId)) throw new GrantError('GRANT_MALFORMED');

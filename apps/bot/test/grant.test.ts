@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The grant crove-bot is started with and its egress allowlist (L4b-4, #6082): what is accepted, every way a grant can be wrong, and the addresses a stream may be read from.
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_ALLOWED_HOSTS, GrantError, MAX_GRANT_BYTES, MAX_GRANT_SECONDS, hostAllowed, parseAllowedHosts, parseGrant } from '../src/grant.ts';
+import { AllowlistError, DEFAULT_ALLOWED_HOSTS, GrantError, MAX_GRANT_BYTES, MAX_GRANT_SECONDS, hostAllowed, parseAllowedHosts, parseGrant } from '../src/grant.ts';
 import { wavOfPcm16 } from '../src/wav.ts';
 
 const NOW = 1_800_000_000_000;
@@ -24,8 +24,8 @@ const code = (text: string, allowed = DEFAULT_ALLOWED_HOSTS): string | null => {
 };
 
 describe('parseGrant', () => {
-  it('reads a grant, and nothing but the fields it names', () => {
-    expect(parseGrant(good({ extra: 'ignored' }), NOW, DEFAULT_ALLOWED_HOSTS)).toEqual({
+  it('reads a grant', () => {
+    expect(parseGrant(good(), NOW, DEFAULT_ALLOWED_HOSTS)).toEqual({
       stream: { serverUrl: 'wss://rtms.zoom.us/s', meetingUuid: 'abc==', streamId: 'stream-1', signature: 'sig-0123456789abcdef' },
       sinkToken: 'token-0123456789abcdef',
       expiresAtMs: NOW + 3600_000,
@@ -60,6 +60,12 @@ describe('parseGrant', () => {
     }
   });
 
+  it('is strict: a key it does not know, at the top or in the stream, makes it no grant', () => {
+    expect(code(good({ extra: 'x' }))).toBe('GRANT_MALFORMED');
+    expect(code(good({}, { extra: 'x' }))).toBe('GRANT_MALFORMED');
+    expect(code(good({ version: 1 }))).toBeNull();
+  });
+
   it('refuses an expired grant and one that lasts longer than any meeting, and an address off the allowlist', () => {
     expect(code(good({ expiresAtMs: NOW }))).toBe('GRANT_EXPIRED');
     expect(code(good({ expiresAtMs: NOW + (MAX_GRANT_SECONDS + 1) * 1000 }))).toBe('GRANT_EXPIRED');
@@ -91,6 +97,21 @@ describe('the egress allowlist', () => {
     expect(parseAllowedHosts(' .Zoom.us , media.example.test ,, ')).toEqual(['.zoom.us', 'media.example.test']);
     expect(parseAllowedHosts(undefined)).toEqual(DEFAULT_ALLOWED_HOSTS);
     expect(parseAllowedHosts('  ')).toEqual(DEFAULT_ALLOWED_HOSTS);
+    // Setting it replaces the default: Zoom is not added to what the operator lists.
+    expect(parseAllowedHosts('media.example.test')).toEqual(['media.example.test']);
+  });
+
+  it('refuses an entry that would allow a whole registry or that is not a host name, with a fixed word and not the entry', () => {
+    for (const bad of ['.', '.com', '.us', 'com', '*.zoom.us', 'https://zoom.us', 'zoom.us:443', 'zoom.us/x', '..zoom.us', 'zoom..us', '-a.zoom.us', 'bad host.us', '[::1]', '.zoom.us,.com']) {
+      expect(() => parseAllowedHosts(bad), bad).toThrow(AllowlistError);
+    }
+    try {
+      parseAllowedHosts('.com');
+    } catch (error) {
+      expect((error as Error).message).toBe('ALLOWLIST_INVALID');
+    }
+    // Two labels is the least: a registered name, with or without the leading dot.
+    expect(parseAllowedHosts('.zoom.us,zoom.com,203.0.113.7')).toEqual(['.zoom.us', 'zoom.com', '203.0.113.7']);
   });
 });
 

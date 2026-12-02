@@ -4,7 +4,7 @@
 //
 // Exit codes: 0 the stream ended or ran its length; 10 the grant was refused by the sink (spent, revoked or the meeting closed); 11 the stream was lost; 12 the handshake or an address was refused; 13 the sink failed or
 // could not keep up; 64 the grant is not valid (malformed, expired or an address that is not allowed); 78 no chunk endpoint is wired in this build (#6081: the kernel's chunk endpoint is a later slice).
-import { GrantError, MAX_GRANT_BYTES, parseAllowedHosts, parseGrant } from './grant.ts';
+import { AllowlistError, GrantError, MAX_GRANT_BYTES, parseAllowedHosts, parseGrant, type BotGrant } from './grant.ts';
 import { realSocket, runSession, type EndReason } from './session.ts';
 import { createSink } from './sink.ts';
 
@@ -39,8 +39,14 @@ async function readGrant(): Promise<string> {
 }
 
 async function main(): Promise<number> {
-  const allowed = parseAllowedHosts(process.env.BOT_ALLOWED_HOSTS);
-  let grant;
+  let allowed: readonly string[];
+  try {
+    allowed = parseAllowedHosts(process.env.BOT_ALLOWED_HOSTS);
+  } catch (error) {
+    console.error(error instanceof AllowlistError ? error.message : 'ALLOWLIST_INVALID');
+    return 64;
+  }
+  let grant: BotGrant;
   try {
     grant = parseGrant(await Promise.race([readGrant(), new Promise<string>((resolve) => setTimeout(() => resolve(''), GRANT_READ_MS))]), Date.now(), allowed);
   } catch (error) {

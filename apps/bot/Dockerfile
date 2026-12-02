@@ -2,7 +2,7 @@
 # Build from the repository root:
 #   docker build -f apps/bot/Dockerfile -t crove-bot .
 # Node only: no database client, no AI SDK, no credentials, no ffmpeg. It reads one Zoom RTMS audio stream with the short-lived grant it is given on standard input and hands WAV pieces to the kernel's chunk endpoint.
-# It listens on no port. Run it on a network whose only route out is to Zoom's media hosts and the kernel (the grant's addresses are also held to BOT_ALLOWED_HOSTS inside the process), with a read-only root file system,
+# It listens on no port. Run it on a network whose only route out is to Zoom's media hosts and the kernel (the grant's addresses are also held to BOT_ALLOWED_HOSTS inside the process: setting it replaces the Zoom default, and an entry needs two labels), with a read-only root file system,
 # no capabilities and a small memory limit (the audio waiting for the kernel is held to two minutes). Nothing starts it yet: the worker that does is a later slice.
 # Base images are pinned by digest (the same Node as crove-media); see "Updating pinned images" in AGENTS.md.
 FROM node:26-slim@sha256:193fe51b64e77981119c98c2002c9e32a70e2f006fb4d25068ce0558998917f0 AS build
