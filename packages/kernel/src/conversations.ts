@@ -1061,7 +1061,7 @@ async function syncObservedHideState(
 
     const attemptUpdate = async (
       setHidden: boolean,
-      extraSet: { hide_error_code?: null; hide_uncertain?: false; hide_uncertain_at?: null; hide_overlap_attempt?: null; hide_active_calls?: string[] },
+      extraSet: { hide_error_code?: null; hide_uncertain?: false; hide_uncertain_at?: Date | null; hide_overlap_attempt?: null; hide_active_calls?: string[] },
       requirePending: ObservedHideRow['hide_request'],
       requireUncertain: boolean | null,
     ): Promise<'done' | 'retry'> => {
