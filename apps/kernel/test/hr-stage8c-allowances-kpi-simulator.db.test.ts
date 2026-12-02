@@ -16,7 +16,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { AiBudgetExhaustedError, AiMeterMissingError, createRaiseImpactGenerator, generateRaiseImpactSummary } from '@ludy/agent';
+import { AiBudgetExhaustedError, AiMeterMissingError, createRaiseImpactGenerator, generateRaiseImpactSummary, type AiMeter } from '@ludy/agent';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -507,9 +507,10 @@ suite('HR Stage 8C recurring PIT-split allowances, KPI commissions & salary rais
         await o.exec(o.owner, 'hr.payroll.raise.impact_audit', { legalEntityId, month, aiReason });
       },
     };
-    const stubMeter = {
-      admit: async () => ({ admitId: randomUUID() }),
-      settle: async () => {},
+    const stubMeter: AiMeter = {
+      admit: async () => randomUUID(),
+      record: async () => {},
+      release: async () => {},
     };
 
     const offSummary = await generateHrRaiseImpactSummary(
@@ -620,7 +621,7 @@ suite('HR Stage 8C recurring PIT-split allowances, KPI commissions & salary rais
         {
           reader: {
             hrRaiseImpactSummary: async () => {
-              throw new AiMeterMissingError();
+              throw new AiMeterMissingError('hr.raise_impact_summary');
             },
           },
           budget: new DraftBudget(),
