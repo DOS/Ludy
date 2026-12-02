@@ -1422,11 +1422,15 @@ export function createHttpApp(deps: HttpDeps) {
     app.post(
       '/webhooks/mail/:provider',
       async (c, next) => {
-        if (c.req.param('provider') !== mailer.name) return c.json({ code: 'NOT_FOUND' }, 404);
+        if (c.req.param('provider') !== mailer.name) {
+          c.header('connection', 'close');
+          return c.json({ code: 'NOT_FOUND' }, 404);
+        }
         const decision = mailLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
         if (!decision.allowed) {
           warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
           c.header('retry-after', String(decision.retryAfterSeconds));
+          c.header('connection', 'close');
           return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
         }
         await next();
@@ -1470,11 +1474,15 @@ export function createHttpApp(deps: HttpDeps) {
     app.post(
       '/api/bank-feed/:provider/webhook',
       async (c, next) => {
-        if (!Object.hasOwn(bankFeedWebhooks, c.req.param('provider'))) return c.json({ code: 'NOT_FOUND' }, 404);
+        if (!Object.hasOwn(bankFeedWebhooks, c.req.param('provider'))) {
+          c.header('connection', 'close');
+          return c.json({ code: 'NOT_FOUND' }, 404);
+        }
         const decision = noticeLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
         if (!decision.allowed) {
           warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
           c.header('retry-after', String(decision.retryAfterSeconds));
+          c.header('connection', 'close');
           return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
         }
         await next();
@@ -1509,11 +1517,15 @@ export function createHttpApp(deps: HttpDeps) {
     app.post(
       '/api/bank-feed/:provider/webhook/:hookKey',
       async (c, next) => {
-        if (!Object.hasOwn(bankFeedHooks, c.req.param('provider'))) return c.json({ code: 'NOT_FOUND' }, 404);
+        if (!Object.hasOwn(bankFeedHooks, c.req.param('provider'))) {
+          c.header('connection', 'close');
+          return c.json({ code: 'NOT_FOUND' }, 404);
+        }
         const decision = hookAddressLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
         if (!decision.allowed) {
           warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
           c.header('retry-after', String(decision.retryAfterSeconds));
+          c.header('connection', 'close');
           return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
         }
         await next();
@@ -1731,6 +1743,7 @@ export function createHttpApp(deps: HttpDeps) {
         if (!decision.allowed) {
           warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
           c.header('retry-after', String(decision.retryAfterSeconds));
+          c.header('connection', 'close');
           return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
         }
         if (!getUnsignedLimit().take('global').allowed) {
@@ -1739,6 +1752,7 @@ export function createHttpApp(deps: HttpDeps) {
             lastUnsignedShedLogAt = now;
             console.warn('[misa-amis-callback] unsigned budget exhausted: CALLBACK_UNAVAILABLE');
           }
+          c.header('connection', 'close');
           return c.json({ code: 'CALLBACK_UNAVAILABLE' }, 503);
         }
         await next();
@@ -1785,6 +1799,7 @@ export function createHttpApp(deps: HttpDeps) {
           if (!decision.allowed) {
             warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
             c.header('retry-after', String(decision.retryAfterSeconds));
+            c.header('connection', 'close');
             return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
           }
         }
@@ -1817,6 +1832,7 @@ export function createHttpApp(deps: HttpDeps) {
           if (!decision.allowed) {
             warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
             c.header('retry-after', String(decision.retryAfterSeconds));
+            c.header('connection', 'close');
             return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
           }
         }
@@ -1884,6 +1900,7 @@ export function createHttpApp(deps: HttpDeps) {
       if (decision.allowed) return null;
       warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
       c.header('retry-after', String(decision.retryAfterSeconds));
+      c.header('connection', 'close');
       return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
     };
     app.get(FACEBOOK_WEBHOOK_PATH, (c) => {
@@ -1929,6 +1946,7 @@ export function createHttpApp(deps: HttpDeps) {
       if (decision.allowed) return null;
       warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
       c.header('retry-after', String(decision.retryAfterSeconds));
+      c.header('connection', 'close');
       return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
     };
     app.get(WHATSAPP_WEBHOOK_PATH, (c) => {
@@ -1976,40 +1994,49 @@ export function createHttpApp(deps: HttpDeps) {
       if (decision.allowed) return null;
       warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
       c.header('retry-after', String(decision.retryAfterSeconds));
+      c.header('connection', 'close');
       return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
     };
-    app.post(ADS_DELETION_PATH, bodyLimit({ maxSize: MAX_ADS_DELETION_BYTES }), async (c) => {
-      const limited = take(c);
-      if (limited) return limited;
-      try {
-        const outcome = await acceptMetaDeletion(
-          runtime,
-          {
-            ads: adsDeletion?.appSecret,
-            adsPrevious: adsDeletion?.appSecretPrevious,
-            adsVerifyPrevious: metaPreviousSignatures && adsDeletion?.verifyPreviousSignatures !== false,
-            adsWrite: adsWriteDeletion?.appSecret,
-            adsWritePrevious: adsWriteDeletion?.appSecretPrevious,
-            adsWriteVerifyPrevious: metaPreviousSignatures && adsWriteDeletion?.verifyPreviousSignatures !== false,
-            conversations: conversationsDeletion?.appSecret,
-            conversationsPrevious: conversationsDeletion?.appSecretPrevious,
-            conversationsVerifyPrevious: metaPreviousSignatures && conversationsDeletion?.verifyPreviousSignatures !== false,
-            instagram: conversationsDeletion?.instagramAppSecret,
-            instagramPrevious: conversationsDeletion?.instagramAppSecretPrevious,
-            instagramVerifyPrevious: metaPreviousSignatures && conversationsDeletion?.verifyPreviousSignatures !== false,
-            threads: conversationsDeletion?.threadsAppSecret,
-            threadsPrevious: conversationsDeletion?.threadsAppSecretPrevious,
-            threadsVerifyPrevious: metaPreviousSignatures && conversationsDeletion?.verifyPreviousSignatures !== false,
-          },
-          await c.req.text(),
-        );
-        if (outcome.status !== 200) return c.json({ code: outcome.code }, outcome.status);
-        // What Meta asks for: where the person can see the request's status, and the code that names it.
-        return c.json({ url: `${config.PUBLIC_URL}${ADS_DELETION_PATH}?code=${outcome.code}`, confirmation_code: outcome.code });
-      } catch (error) {
-        return problem(c, error);
-      }
-    });
+    // Rate limit before bodyLimit so a throttled chunked POST is refused before reading any body (#4092).
+    app.post(
+      ADS_DELETION_PATH,
+      async (c, next) => {
+        const limited = take(c);
+        if (limited) return limited;
+        await next();
+      },
+      bodyLimit({ maxSize: MAX_ADS_DELETION_BYTES }),
+      async (c) => {
+        try {
+          const outcome = await acceptMetaDeletion(
+            runtime,
+            {
+              ads: adsDeletion?.appSecret,
+              adsPrevious: adsDeletion?.appSecretPrevious,
+              adsVerifyPrevious: metaPreviousSignatures && adsDeletion?.verifyPreviousSignatures !== false,
+              adsWrite: adsWriteDeletion?.appSecret,
+              adsWritePrevious: adsWriteDeletion?.appSecretPrevious,
+              adsWriteVerifyPrevious: metaPreviousSignatures && adsWriteDeletion?.verifyPreviousSignatures !== false,
+              conversations: conversationsDeletion?.appSecret,
+              conversationsPrevious: conversationsDeletion?.appSecretPrevious,
+              conversationsVerifyPrevious: metaPreviousSignatures && conversationsDeletion?.verifyPreviousSignatures !== false,
+              instagram: conversationsDeletion?.instagramAppSecret,
+              instagramPrevious: conversationsDeletion?.instagramAppSecretPrevious,
+              instagramVerifyPrevious: metaPreviousSignatures && conversationsDeletion?.verifyPreviousSignatures !== false,
+              threads: conversationsDeletion?.threadsAppSecret,
+              threadsPrevious: conversationsDeletion?.threadsAppSecretPrevious,
+              threadsVerifyPrevious: metaPreviousSignatures && conversationsDeletion?.verifyPreviousSignatures !== false,
+            },
+            await c.req.text(),
+          );
+          if (outcome.status !== 200) return c.json({ code: outcome.code }, outcome.status);
+          // What Meta asks for: where the person can see the request's status, and the code that names it.
+          return c.json({ url: `${config.PUBLIC_URL}${ADS_DELETION_PATH}?code=${outcome.code}`, confirmation_code: outcome.code });
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
     app.get(ADS_DELETION_PATH, async (c) => {
       const limited = take(c);
       if (limited) return limited;
@@ -2028,17 +2055,28 @@ export function createHttpApp(deps: HttpDeps) {
     const domain = config.INBOUND_DOMAIN;
     // The previous value too while a rotation is under way (#1214): the mail worker and the kernel switch apart.
     const secrets = config.INBOUND_SECRET_PREVIOUS ? [config.INBOUND_SECRET, config.INBOUND_SECRET_PREVIOUS] : [config.INBOUND_SECRET];
-    app.post('/api/inbound/email', bodyLimit({ maxSize: MAX_EMAIL_BYTES }), async (c) => {
-      if (!secretMatches(c.req.header('authorization'), secrets)) return c.json({ code: 'UNAUTHENTICATED' }, 401);
-      try {
-        const raw = new Uint8Array(await c.req.arrayBuffer());
-        // Stored and queued only; the worker parses it and files the attachments (External-tenant gate T5).
-        const result = await acceptInboundEmail({ runtime, store, domain }, raw, readRecipientHeader(c));
-        return c.json(result, 202);
-      } catch (error) {
-        return problem(c, error);
-      }
-    });
+    // Check shared secret before bodyLimit so an unauthenticated chunked POST is refused before reading any body (#4092).
+    app.post(
+      '/api/inbound/email',
+      async (c, next) => {
+        if (!secretMatches(c.req.header('authorization'), secrets)) {
+          c.header('connection', 'close');
+          return c.json({ code: 'UNAUTHENTICATED' }, 401);
+        }
+        await next();
+      },
+      bodyLimit({ maxSize: MAX_EMAIL_BYTES }),
+      async (c) => {
+        try {
+          const raw = new Uint8Array(await c.req.arrayBuffer());
+          // Stored and queued only; the worker parses it and files the attachments (External-tenant gate T5).
+          const result = await acceptInboundEmail({ runtime, store, domain }, raw, readRecipientHeader(c));
+          return c.json(result, 202);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
   }
 
   // The public booking page (#1318), with the crm module: no account. GET reads an event type's free slots; POST either
