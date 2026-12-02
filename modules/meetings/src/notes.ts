@@ -20,20 +20,36 @@ export const notesSave = defineCommand({
   handler: async (ctx, input) => {
     await recorderMeeting(ctx, input.meetingId, 'write its notes');
     const body = input.body.trim();
+    // The limit is in code points, as the contract's and put_to_notes' (#5785): an astral character is one.
+    if (Array.from(body).length > NOTES_BODY_MAX) throw new DomainError('NOTES_TOO_LONG', 422, 'The notes are too long');
+    // The meeting row is held first, as put_to_notes holds it (brief-draft.ts): a save and a put run one after the other, never between the read and the write of the other (#5786).
+    await ctx.trx.selectFrom('ludy_meetings.meeting').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.meetingId).forUpdate().executeTakeFirst();
+    if (input.basedOn !== undefined) {
+      // The note the editor loaded must still be the note: a put_to_notes (or another tab) wrote since, and a save from the older text would silently take that away. The stamp is read the way notes.get
+      // reads and writes it (the text of the timestamp, to the millisecond), so the same value compares equal.
+      const current = await ctx.trx
+        .selectFrom('ludy_meetings.meeting_note')
+        .select(sql<string>`updated_at::text`.as('updated_at'))
+        .where('org_id', '=', ctx.orgId)
+        .where('meeting_id', '=', input.meetingId)
+        .executeTakeFirst();
+      const now = current ? new Date(current.updated_at).toISOString() : null;
+      if (now !== input.basedOn) throw new DomainError('NOTES_STALE', 409, 'The notes changed since you opened them; read them again before saving');
+    }
     if (body === '') {
       await ctx.trx.deleteFrom('ludy_meetings.meeting_note').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).execute();
       ctx.audit({ meetingId: input.meetingId, length: 0 });
-      return zNotesSaved.parse({ meetingId: input.meetingId, saved: false });
+      return zNotesSaved.parse({ meetingId: input.meetingId, saved: false, updatedAt: null });
     }
-    if (body.length > NOTES_BODY_MAX) throw new DomainError('NOTES_TOO_LONG', 422, 'The notes are too long');
     // One row a meeting: a second save at the same moment waits on the first's row and then replaces it.
-    await ctx.trx
+    const row = await ctx.trx
       .insertInto('ludy_meetings.meeting_note')
       .values({ org_id: ctx.orgId, meeting_id: input.meetingId, body })
       .onConflict((oc) => oc.columns(['org_id', 'meeting_id']).doUpdateSet({ body, updated_at: ctx.now }))
-      .execute();
+      .returning(sql<string>`updated_at::text`.as('updated_at'))
+      .executeTakeFirstOrThrow();
     ctx.audit({ meetingId: input.meetingId, length: body.length });
-    return zNotesSaved.parse({ meetingId: input.meetingId, saved: true });
+    return zNotesSaved.parse({ meetingId: input.meetingId, saved: true, updatedAt: new Date(row.updated_at).toISOString() });
   },
 });
 

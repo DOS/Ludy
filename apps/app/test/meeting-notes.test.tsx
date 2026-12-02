@@ -25,7 +25,7 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), queryClient: client.current, errorMessage: String };
 });
 
-const { MeetingNotes, NotesPreviewPanel } = await import('../src/components/meeting-notes.tsx');
+const { MeetingNotes, NotesPreviewPanel, notesSaveInput } = await import('../src/components/meeting-notes.tsx');
 
 function wrap(node: React.ReactNode) {
   return renderToStaticMarkup(
@@ -146,5 +146,20 @@ describe('the expansion', () => {
     expect(html).not.toContain('<h4');
     expect(html).not.toContain('were dropped');
     expect(html.match(/data-own=/g)).toHaveLength(2);
+  });
+});
+
+describe('saving the notes (#5786)', () => {
+  it('sends the text trimmed with the updatedAt the notes were loaded from, null when there were none, so a note that changed since is refused and not overwritten', () => {
+    expect(notesSaveInput('m1', '  báo giá khách A \n', '2026-12-02T03:00:00.123Z')).toEqual({ meetingId: 'm1', body: 'báo giá khách A', basedOn: '2026-12-02T03:00:00.123Z' });
+    expect(notesSaveInput('m1', 'dòng đầu', null)).toEqual({ meetingId: 'm1', body: 'dòng đầu', basedOn: null });
+  });
+
+  it('has words in both languages for the refusal and the button that loads the latest notes', async () => {
+    const { vi } = await import('../src/i18n/messages/vi.ts');
+    expect(en.kernelErrors.codes.NOTES_STALE).toBeTruthy();
+    expect(vi.kernelErrors.codes.NOTES_STALE).toBeTruthy();
+    expect(en.meetings.notes.reloadLatest).toBeTruthy();
+    expect(vi.meetings.notes.reloadLatest).toBeTruthy();
   });
 });

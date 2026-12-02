@@ -19,6 +19,14 @@ import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
 const NOTES_MAX = 6000;
 
+/**
+ * The input of a save: the text as the recorder wrote it and the `updatedAt` of the notes it was loaded from, so notes that changed since (a brief put into them, another tab) are refused with NOTES_STALE
+ * instead of being overwritten by the older text (#5786).
+ */
+export function notesSaveInput(meetingId: string, text: string, loadedAt: string | null) {
+  return { meetingId, body: text.trim(), basedOn: loadedAt };
+}
+
 // `minutesTemplate` is the meeting's own copy of an organization's template (#3578): a custom run's section keys (s1, s2, ...) are headed by the titles in it, as text.
 export function NotesPreviewPanel({ meetingId, runId, onCopied, minutesTemplate = null }: { meetingId: string; runId: string; onCopied: () => void; minutesTemplate?: MinutesTemplateCopy | null }) {
   const t = useTranslations('meetings');
@@ -84,15 +92,17 @@ export function MeetingNotes({ meetingId, minutesTemplate = null, redactedEpoch 
   const text = draft ?? saved;
   const dirty = draft !== null && draft.trim() !== saved.trim();
   const save = useMutation({
-    mutationFn: () => orpc.meetings.results.notesSave.call({ meetingId, body: text.trim() }),
+    mutationFn: () => orpc.meetings.results.notesSave.call(notesSaveInput(meetingId, text, notes.data?.updatedAt ?? null)),
     onSuccess: (done) => {
       // The saved text goes into the cache before the draft is let go, so a keystroke right after the save starts from what was saved, not from the text before it.
-      queryClient.setQueryData(orpc.meetings.results.notesGet.key(), { meetingId, body: done.saved ? text.trim() : '', updatedAt: done.saved ? new Date().toISOString() : null });
+      queryClient.setQueryData(orpc.meetings.results.notesGet.key(), { meetingId, body: done.saved ? text.trim() : '', updatedAt: done.updatedAt });
       setDraft(null);
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key() });
     },
   });
+  // Notes that changed since they were opened (a brief put into them): the save was refused, and the box offers the latest text instead of a silent overwrite (#5786).
+  const stale = (save.error as { code?: string } | null)?.code === 'NOTES_STALE';
   const enhance = useMutation({ mutationFn: () => orpc.meetings.results.enhance.call({ meetingId }) });
   const lastEpochRef = useRef(redactedEpoch);
   const enhanceResetRef = useRef(enhance.reset);
@@ -115,6 +125,19 @@ export function MeetingNotes({ meetingId, minutesTemplate = null, redactedEpoch 
       <CardContent className="space-y-3">
         <Textarea aria-label={t('notes.title')} placeholder={t('notes.placeholder')} value={text} maxLength={NOTES_MAX} rows={6} onChange={(e) => setDraft(e.target.value)} />
         {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
+        {stale && (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              setDraft(null);
+              save.reset();
+              void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
+            }}
+          >
+            {t('notes.reloadLatest')}
+          </Button>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" variant="outline" loading={save.isPending} disabled={!dirty} onClick={() => save.mutate()}>
             {t('notes.save')}
