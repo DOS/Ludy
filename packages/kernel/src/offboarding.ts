@@ -358,6 +358,10 @@ export const EXPORT_TABLES = {
     from: '(SELECT o.* FROM ludy_sign.envelope_obligation o WHERE ludy_sign.is_exportable_envelope_id(o.org_id, o.envelope_id))',
     omit: [],
   },
+  'sign.envelope_page_text': {
+    from: '(SELECT pt.* FROM ludy_sign.envelope_page_text pt WHERE ludy_sign.is_exportable_envelope_id(pt.org_id, pt.envelope_id))',
+    omit: ['search'],
+  },
   'sign.signer': {
     from: '(SELECT s.* FROM ludy_sign.signer s WHERE ludy_sign.is_exportable_envelope_id(s.org_id, s.envelope_id))',
     omit: ['signer_ip_hash'],

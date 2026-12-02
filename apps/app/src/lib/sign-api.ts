@@ -67,6 +67,7 @@ import {
   type SignTemplatePrefillResult,
   type SignVaultAskResult,
   type SignVaultMatchItem,
+  type SignVaultPortfolioSummaryResult,
   type SignWebhookDeliveryRecord,
   type SignWebhookEventType,
   type SignWebhookListResult,
@@ -1213,6 +1214,7 @@ export const signApi = {
   }) => client.sign.stamp.create({ ...input, idempotencyKey: crypto.randomUUID() }),
   archiveStamp: (stampId: string) =>
     client.sign.stamp.archive({ stampId, idempotencyKey: crypto.randomUUID() }),
+  getVaultPortfolioSummary: () => client.sign.vault.portfolio_summary({}),
   searchVault: (input: { question: string; status?: SignEnvelopeStatus; limit?: number }) =>
     client.sign.vault.search(input),
   askVault: (input: { question: string; status?: SignEnvelopeStatus; limit?: number }) =>
@@ -1362,6 +1364,7 @@ export type {
   SignObligationRenewalListItem,
   SignVaultAskResult,
   SignVaultMatchItem,
+  SignVaultPortfolioSummaryResult,
   SignPlaybookAiOutcome,
   SignPlaybookFindingContract,
   SignPlaybookGetResult,

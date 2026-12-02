@@ -2291,6 +2291,7 @@ export async function mergeDocxToPdf(bytes: Uint8Array): Promise<DocxMergeToPdfR
       heightPt: p.heightPt,
       rotation: p.rotation,
     })),
+    pages: inspected.pages,
     warnings: rendered.warnings,
     detectedVariables: rendered.detectedVariables,
     detectedTags: inspected.detectedTags ?? [],

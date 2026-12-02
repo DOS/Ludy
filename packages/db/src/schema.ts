@@ -2136,6 +2136,7 @@ export type SignEnvelopeObligationTable = Refine<
   G.SignEnvelopeObligationTable,
   { status: Generated<SignObligationStatus> }
 >;
+export type SignEnvelopePageTextTable = G.SignEnvelopePageTextTable;
 export type SignKycCheckTable = Refine<
   G.SignKycCheckTable,
   {
@@ -2266,6 +2267,7 @@ type Refined = Tables<{
   'ludy_sign.envelope_deposit': SignEnvelopeDepositTable;
   'ludy_sign.envelope_document': SignEnvelopeDocumentTable;
   'ludy_sign.envelope_obligation': SignEnvelopeObligationTable;
+  'ludy_sign.envelope_page_text': SignEnvelopePageTextTable;
   'ludy_sign.field': SignFieldTable;
   'ludy_sign.kyc_check': SignKycCheckTable;
   'ludy_sign.member_signature': SignMemberSignatureTable;

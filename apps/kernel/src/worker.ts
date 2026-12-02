@@ -127,6 +127,14 @@ import {
   type SignTemplateInspectJob,
 } from './sign-worker.ts';
 import {
+  SIGN_VAULT_BACKFILL_SWEEP_MS,
+  backfillSignVaultPageText,
+  isSignVaultPageIndexJob,
+  runSignVaultPageIndexJob,
+  type SignVaultBackfillState,
+  type SignVaultPageIndexJob,
+} from './sign-vault-backfill.ts';
+import {
   SIGN_HOOK_SWEEP_CRON,
   SIGN_HOOK_SWEEP_EXPIRE_SECONDS,
   runSignHookDelivery,
@@ -599,6 +607,24 @@ async function enqueueSignDocxMerge(
     {
       singletonKey: jobKey(orgId, QUEUES.signPdfInspect, `docx-merge-${item.envelopeId}${docSuffix}`),
       retryLimit: SIGN_DOCX_RETRY_LIMIT,
+      retryDelay: 20,
+      retryBackoff: true,
+    },
+  );
+}
+
+async function enqueueSignVaultPageIndex(
+  boss: JobSender,
+  orgId: string,
+  item: Omit<SignVaultPageIndexJob, 'orgId' | 'targetKind'>,
+): Promise<void> {
+  const docSuffix = item.documentId ? `-${item.documentId}` : '';
+  await boss.send(
+    QUEUES.signPdfInspect,
+    { orgId, targetKind: 'vault_page_index', ...item } satisfies SignVaultPageIndexJob,
+    {
+      singletonKey: jobKey(orgId, QUEUES.signPdfInspect, `vault-page-${item.envelopeId}${docSuffix}`),
+      retryLimit: SIGN_JOB_RETRY_LIMIT,
       retryDelay: 20,
       retryBackoff: true,
     },
@@ -1740,11 +1766,21 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   // stale secret cleanup sweeps run across all active orgs regardless of whether the org turned Sign off.
   if (sign) {
     const signConcurrency = extractWorkers(deps.extract);
-    await boss.work<SignPdfInspectJob | SignDocxConvertJob | SignDocxMergeJob>(
+    await boss.work<SignPdfInspectJob | SignDocxConvertJob | SignDocxMergeJob | SignVaultPageIndexJob>(
       QUEUES.signPdfInspect,
       { batchSize: 1, localConcurrency: signConcurrency, pollingIntervalSeconds: EXTRACT_POLL_SECONDS, includeMetadata: true },
       async ([job]) => {
         if (!job) return;
+        if (isSignVaultPageIndexJob(job.data)) {
+          const done = await runSignVaultPageIndexJob(
+            { runtime: deps.runtime, store: deps.store, extract: deps.extract },
+            job.data,
+          );
+          if (done.status !== 'skipped') {
+            console.log(`[sign-vault-index] ${job.data.envelopeId.slice(0, 8)}: ${done.status}`);
+          }
+          return;
+        }
         if (isSignDocxConvertJob(job.data)) {
           const done = await runSignDocxConvertJob(
             { runtime: deps.runtime, store: deps.store, extract: deps.extract },
@@ -3451,6 +3487,36 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   const sizeTimer = deps.runtime.installed('social') ? setInterval(() => void sizeSweep(), IMAGE_SIZE_SWEEP_MS) : null;
   if (sizeTimer) void sizeSweep();
 
+  // Backfill extracted PDF page text for Contract Vault FTS (#6023): a batch every 10 minutes.
+  const vaultBackfillState: SignVaultBackfillState = {
+    afterOrgId: null,
+    afterEnvelopeId: null,
+    afterDocIndex: null,
+    pausedUntil: 0,
+  };
+  let vaultBackfilling = false;
+  const vaultBackfillSweep = async () => {
+    if (vaultBackfilling) return;
+    vaultBackfilling = true;
+    try {
+      const done = await backfillSignVaultPageText(
+        { runtime: deps.runtime, workerDb: deps.workerDb, store: deps.store, extract: deps.extract },
+        vaultBackfillState,
+      );
+      if (done.indexed + done.unreadable > 0) {
+        console.log(`[sign-vault-backfill] indexed ${done.indexed}, unreadable ${done.unreadable}`);
+      }
+    } catch (error) {
+      console.error('[sign-vault-backfill] sweep', error);
+    } finally {
+      vaultBackfilling = false;
+    }
+  };
+  const vaultBackfillTimer = deps.runtime.installed('sign')
+    ? setInterval(() => void vaultBackfillSweep(), SIGN_VAULT_BACKFILL_SWEEP_MS)
+    : null;
+  if (vaultBackfillTimer) void vaultBackfillSweep();
+
   // Retention holds on evidence files (#1009): every 5 minutes, the posted files whose hold is missing or too short.
   const evidenceLockDays = deps.evidenceLockDays ?? 0;
   const holdState = { unavailableReportedAt: 0 };
@@ -3818,6 +3884,18 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   sourceDocxStorageKey: String(row.payload.sourceDocxStorageKey),
                   sourceDocxGeneration: String(row.payload.sourceDocxGeneration),
                   sourceDocxSha256: String(row.payload.sourceDocxSha256),
+                });
+              }
+              if (sign && row.type === 'sign.vault.page_index_queued') {
+                await enqueueSignVaultPageIndex(boss, row.org_id, {
+                  envelopeId: String(row.payload.envelopeId),
+                  ...(typeof row.payload.documentId === 'string' && row.payload.documentId
+                    ? { documentId: row.payload.documentId }
+                    : {}),
+                  docIndex: typeof row.payload.docIndex === 'number' ? row.payload.docIndex : 1,
+                  storageKey: String(row.payload.storageKey),
+                  generation: String(row.payload.generation),
+                  sourceSha256: String(row.payload.sourceSha256),
                 });
               }
               let signDocxRecoveryError: unknown;
@@ -4653,6 +4731,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (meetingsTimer) clearInterval(meetingsTimer);
     if (metricsTimer) clearInterval(metricsTimer);
     if (sizeTimer) clearInterval(sizeTimer);
+    if (vaultBackfillTimer) clearInterval(vaultBackfillTimer);
     if (holdTimer) clearInterval(holdTimer);
     if (accountTimer) clearInterval(accountTimer);
     if (externalTimer) clearInterval(externalTimer);

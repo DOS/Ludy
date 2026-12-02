@@ -405,6 +405,22 @@ export const signManifest = defineModule({
         ],
         { counterparty_name: 'pii' },
       ),
+      envelope_page_text: columns(
+        [
+          'org_id',
+          'id',
+          'envelope_id',
+          'document_id',
+          'doc_index',
+          'page_number',
+          'global_page_number',
+          'source_sha256',
+          'search',
+          'created_at',
+          'updated_at',
+        ],
+        { page_text: 'pii' },
+      ),
       field: SIGN_FIELD_TABLE,
       kyc_check: columns(
         [

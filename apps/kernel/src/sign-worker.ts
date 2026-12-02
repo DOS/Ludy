@@ -193,6 +193,9 @@ async function inspectPdfTarget(
         rotation: p.rotation,
       })),
       detectedTags: res.detectedTags ?? [],
+      ...(completeCommand === 'sign.envelope.inspect_complete'
+        ? { pages: res.pages.map((p) => ({ page: p.page, text: p.text })) }
+        : {}),
     },
     options,
   );

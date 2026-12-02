@@ -7314,6 +7314,7 @@ export function createRpcHandler(
       },
       vault: {
         search: os.sign.vault.search.handler(signQuery('sign.vault.search')),
+        portfolio_summary: os.sign.vault.portfolio_summary.handler(signQuery('sign.vault.portfolio_summary')),
         ask: os.sign.vault.ask.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             askSignVault({

@@ -957,6 +957,38 @@ describe('kernel sign-ai orchestration', () => {
         if (name === 'sign.vault.search') {
           return { items: vaultItems };
         }
+        if (name === 'sign.vault.portfolio_summary') {
+          return {
+            asOfDate: '2026-12-01',
+            totalEnvelopes: vaultItems.length,
+            statusCounts: { activeCount: 0, completedCount: vaultItems.length, draftCount: 0, closedCount: 0 },
+            currencyTotals: [
+              {
+                currency: 'VND',
+                totalValue: '24000000.00',
+                activeValue: '0.00',
+                completedValue: '24000000.00',
+                totalCount: vaultItems.length,
+                activeCount: 0,
+                completedCount: vaultItems.length,
+              },
+            ],
+            expiring: {
+              overdueExpired: { count: 0, valuesByCurrency: [] },
+              within30Days: { count: 0, valuesByCurrency: [] },
+              within60Days: { count: 0, valuesByCurrency: [] },
+              within90Days: { count: 0, valuesByCurrency: [] },
+            },
+            risks: {
+              playbookOpenRiskEnvelopes: 0,
+              playbookFailFindings: 0,
+              playbookWarnFindings: 0,
+              kycPendingCount: 0,
+              kycMismatchCount: 0,
+              kycNeedsReviewCount: 0,
+            },
+          };
+        }
         throw new Error(`Unexpected query: ${name}`);
       }),
       execute: vi.fn(async () => ({})),
@@ -1035,6 +1067,8 @@ describe('kernel sign-ai orchestration', () => {
       ],
     });
     expect(vaultCalls).toHaveLength(1);
+    expect(vaultCalls[0]).toContain('Portfolio Rollup (deterministic DB aggregate as of 2026-12-01)');
+    expect(vaultCalls[0]).toContain('24000000.00 VND');
 
     // 4. Budget exhausted returns ai: 'budget' while still returning deterministic items!
     const exhaustedMeter: AiMeter = {

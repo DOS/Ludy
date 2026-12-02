@@ -15,9 +15,11 @@ import { describe, expect, it } from 'vitest';
 import type { Database, MemberRole } from '@ludy/db';
 import type { QueryContext } from '@ludy/kernel-runtime';
 import {
+  buildVaultPortfolioSummary,
   foldVaultSearchText,
   parseSignVaultQuery,
   scoreSignVaultCandidates,
+  vaultPortfolioSummary,
   vaultSearch,
   type SignVaultCandidateInput,
 } from '../src/vault.ts';
@@ -248,5 +250,172 @@ describe('scoreSignVaultCandidates deterministic search (#4439)', () => {
       .map((s) => s.excerpt);
     expect(clauseExcerpts.sort()).toEqual(['Only Explanation', 'Only Title']);
     expect(clauseExcerpts.some((e) => e.startsWith(':') || e.endsWith(':'))).toBe(false);
+  });
+
+  it('indexes multi-doc page_text with centered excerpts and Playbook/KYC findings (#6023 Slice 7c-4)', () => {
+    const longPrefix = 'Noi dung mo dau hop dong dich vu chung voi cac dieu khoan tieu chuan khong chua tu khoa tim kiem. '.repeat(4);
+    const longPage = `${longPrefix}Dieu 14.3: Bao lanh thuc hien hop dong toi thieu 15% gia tri don hang truoc ngay 10 hang thang.${' '.repeat(4)}Cac phu luc kem theo co hieu luc cung ngay.`;
+    const multiDocCandidate: SignVaultCandidateInput = {
+      envelopeId: ENV_1,
+      title: 'Master Logistics Agreement 2027',
+      subject: 'Phụ lục vận chuyển',
+      status: 'completed',
+      sourceKind: 'standalone',
+      pageCount: 6,
+      completedAt: '2026-12-01T09:00:00.000Z',
+      updatedAt: '2026-12-01T09:00:00.000Z',
+      sharedSummaryJson: null,
+      obligation: null,
+      analysis: null,
+      pageTexts: [
+        {
+          docIndex: 1,
+          pageNumber: 1,
+          globalPageNumber: 1,
+          pageText: 'Cover page summary of Master Logistics Agreement 2027.',
+        },
+        {
+          docIndex: 3,
+          pageNumber: 2,
+          globalPageNumber: 5,
+          pageText: longPage,
+        },
+      ],
+      playbookFindings: [
+        {
+          ruleTitle: 'Liability Cap Rule',
+          severity: 'high',
+          verdict: 'fail',
+          rationale: 'Missing 100% liability cap clause in transport addendum.',
+          pageNumber: 4,
+          quoteExcerpt: 'Unlimited indemnity applies to carrier.',
+          manualNote: null,
+        },
+      ],
+      kycFindings: [
+        {
+          status: 'mismatch',
+          documentKind: 'enterprise_registration',
+          expectedEntityName: 'Cong ty Van tai Bien Dong',
+          expectedTaxCode: '0319876543',
+          extractedTaxCodes: ['0310000111'],
+          extractedNationalIds: [],
+          detailSummary: 'Extracted tax code differs from expected counterparty MST.',
+          manualNote: null,
+        },
+      ],
+    };
+
+    const pageMatches = scoreSignVaultCandidates([multiDocCandidate], 'bao lanh thuc hien 15%');
+    expect(pageMatches).toHaveLength(1);
+    const pageSnip = pageMatches[0]?.snippets.find((s) => s.kind === 'page_text');
+    expect(pageSnip).toBeDefined();
+    expect(pageSnip?.pageNumber).toBe(5);
+    expect(pageSnip?.docIndex).toBe(3);
+    expect(pageSnip?.docPageNumber).toBe(2);
+    expect(pageSnip?.excerpt).toContain('Bao lanh thuc hien');
+
+    const playbookMatches = scoreSignVaultCandidates([multiDocCandidate], 'unlimited indemnity liability cap');
+    expect(playbookMatches).toHaveLength(1);
+    expect(playbookMatches[0]?.snippets.some((s) => s.kind === 'playbook' && s.pageNumber === 4)).toBe(true);
+
+    const kycMatches = scoreSignVaultCandidates([multiDocCandidate], '0319876543');
+    expect(kycMatches).toHaveLength(1);
+    expect(kycMatches[0]?.snippets.some((s) => s.kind === 'playbook' && s.excerpt.includes('0319876543'))).toBe(true);
+  });
+
+  it('computes exact Decimal currency rollups, expiry buckets, and playbook/KYC risk counts (#6023)', async () => {
+    const summary = buildVaultPortfolioSummary({
+      asOfDate: '2026-12-01',
+      statusRows: [
+        { status: 'draft', count: '2' },
+        { status: 'sent', count: '3' },
+        { status: 'in_progress', count: '1' },
+        { status: 'completed', count: '5' },
+        { status: 'declined', count: '1' },
+        { status: 'expired', count: '2' },
+      ],
+      obligationValueRows: [
+        { status: 'sent', currency: 'VND', sumValue: '15000000.50', contractCount: '2' },
+        { status: 'in_progress', currency: 'VND', sumValue: '4999999.50', contractCount: '1' },
+        { status: 'completed', currency: 'VND', sumValue: '80000000', contractCount: '4' },
+        { status: 'completed', currency: 'USD', sumValue: '12500.25', contractCount: '1' },
+      ],
+      expiryRows: [
+        { bucket: 'overdue', currency: 'VND', sumValue: '5000000', contractCount: '1', valuedCount: '1' },
+        { bucket: 'within30', currency: 'VND', sumValue: '10000000', contractCount: '1', valuedCount: '1' },
+        { bucket: 'within60', currency: 'USD', sumValue: '2500.50', contractCount: '1', valuedCount: '1' },
+        { bucket: 'within90', currency: 'VND', sumValue: '20000000', contractCount: '1', valuedCount: '1' },
+      ],
+      playbookRisks: { openRiskEnvelopes: 2, failFindings: 1, warnFindings: 3 },
+      kycStatusRows: [
+        { status: 'pending', count: '1' },
+        { status: 'mismatch', count: '2' },
+        { status: 'needs_review', count: '1' },
+        { status: 'matched', count: '4' },
+      ],
+    });
+
+    expect(summary.totalEnvelopes).toBe(14);
+    expect(summary.statusCounts).toEqual({
+      activeCount: 4,
+      completedCount: 5,
+      draftCount: 2,
+      closedCount: 3,
+    });
+    expect(summary.currencyTotals).toEqual([
+      {
+        currency: 'VND',
+        totalValue: '100000000.00',
+        activeValue: '20000000.00',
+        completedValue: '80000000.00',
+        totalCount: 7,
+        activeCount: 3,
+        completedCount: 4,
+      },
+      {
+        currency: 'USD',
+        totalValue: '12500.25',
+        activeValue: '0.00',
+        completedValue: '12500.25',
+        totalCount: 1,
+        activeCount: 0,
+        completedCount: 1,
+      },
+    ]);
+    expect(summary.expiring.overdueExpired.count).toBe(1);
+    expect(summary.expiring.within30Days.count).toBe(1);
+    expect(summary.expiring.within60Days.count).toBe(2);
+    expect(summary.expiring.within90Days.count).toBe(3);
+    expect(summary.expiring.within90Days.valuesByCurrency).toEqual([
+      { currency: 'VND', amount: '30000000.00', contractCount: 2 },
+      { currency: 'USD', amount: '2500.50', contractCount: 1 },
+    ]);
+    expect(summary.risks).toEqual({
+      playbookOpenRiskEnvelopes: 2,
+      playbookFailFindings: 1,
+      playbookWarnFindings: 3,
+      kycPendingCount: 1,
+      kycMismatchCount: 2,
+      kycNeedsReviewCount: 1,
+    });
+
+    const { trx, queries } = createFakeTrx((compiled) => {
+      if (compiled.sql.includes('org_app_on')) {
+        return { rows: [{ enabled: true }] };
+      }
+      return { rows: [] };
+    });
+    const memberCtx = makeUserQueryCtx(trx, MEMBER_ID, 'member');
+    const queryResult = await vaultPortfolioSummary.handler(memberCtx, {});
+    expect(queryResult.totalEnvelopes).toBe(0);
+    const portfolioQueries = queries.filter((q) => q.sql.includes('"ludy_sign"."envelope"'));
+    expect(portfolioQueries.length).toBeGreaterThanOrEqual(4);
+    for (const pq of portfolioQueries) {
+      expect(pq.sql).toContain('can_access_meeting_minutes_envelope');
+      expect(pq.parameters).toContain('hr_contract');
+      expect(pq.parameters).toContain('meeting_minutes');
+      expect(pq.parameters).toContain('voided');
+    }
   });
 });

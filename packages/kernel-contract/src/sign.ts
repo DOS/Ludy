@@ -2637,6 +2637,8 @@ export const SIGN_VAULT_SNIPPET_KINDS = [
   'clause',
   'summary',
   'shared_summary',
+  'page_text',
+  'playbook',
 ] as const;
 export type SignVaultSnippetKind = (typeof SIGN_VAULT_SNIPPET_KINDS)[number];
 export const zSignVaultSnippetKind = z.enum(SIGN_VAULT_SNIPPET_KINDS);
@@ -2656,6 +2658,8 @@ export const zSignVaultAiOutcome = z.enum(SIGN_VAULT_AI_OUTCOMES);
 export const zSignVaultMatchSnippet = z.strictObject({
   kind: zSignVaultSnippetKind,
   pageNumber: z.number().int().min(1).max(SIGN_MAX_PAGES).nullable(),
+  docIndex: z.number().int().min(1).max(SIGN_MAX_PACKET_DOCS).nullable().optional(),
+  docPageNumber: z.number().int().min(1).max(SIGN_MAX_PAGES).nullable().optional(),
   excerpt: z.string().min(1).max(SIGN_VAULT_SNIPPET_MAX_CHARS),
 });
 export type SignVaultMatchSnippet = z.infer<typeof zSignVaultMatchSnippet>;
@@ -2720,6 +2724,60 @@ export const zSignVaultAskResult = z.strictObject({
   summary: zSignVaultAiSummary.nullable(),
 });
 export type SignVaultAskResult = z.infer<typeof zSignVaultAskResult>;
+
+export const zSignVaultPortfolioSummaryInput = z.strictObject({});
+export type SignVaultPortfolioSummaryInput = z.infer<typeof zSignVaultPortfolioSummaryInput>;
+
+export const zSignVaultCurrencyAmount = z.strictObject({
+  currency: zSignCurrencyCode,
+  amount: z.string(),
+  contractCount: z.number().int().min(0),
+});
+export type SignVaultCurrencyAmount = z.infer<typeof zSignVaultCurrencyAmount>;
+
+export const zSignVaultExpiryBucket = z.strictObject({
+  count: z.number().int().min(0),
+  valuesByCurrency: z.array(zSignVaultCurrencyAmount),
+});
+export type SignVaultExpiryBucket = z.infer<typeof zSignVaultExpiryBucket>;
+
+export const zSignVaultPortfolioCurrencySummary = z.strictObject({
+  currency: zSignCurrencyCode,
+  totalValue: z.string(),
+  activeValue: z.string(),
+  completedValue: z.string(),
+  totalCount: z.number().int().min(0),
+  activeCount: z.number().int().min(0),
+  completedCount: z.number().int().min(0),
+});
+export type SignVaultPortfolioCurrencySummary = z.infer<typeof zSignVaultPortfolioCurrencySummary>;
+
+export const zSignVaultPortfolioSummaryResult = z.strictObject({
+  asOfDate: zSignObligationDate,
+  totalEnvelopes: z.number().int().min(0),
+  statusCounts: z.strictObject({
+    activeCount: z.number().int().min(0),
+    completedCount: z.number().int().min(0),
+    draftCount: z.number().int().min(0),
+    closedCount: z.number().int().min(0),
+  }),
+  currencyTotals: z.array(zSignVaultPortfolioCurrencySummary),
+  expiring: z.strictObject({
+    overdueExpired: zSignVaultExpiryBucket,
+    within30Days: zSignVaultExpiryBucket,
+    within60Days: zSignVaultExpiryBucket,
+    within90Days: zSignVaultExpiryBucket,
+  }),
+  risks: z.strictObject({
+    playbookOpenRiskEnvelopes: z.number().int().min(0),
+    playbookFailFindings: z.number().int().min(0),
+    playbookWarnFindings: z.number().int().min(0),
+    kycPendingCount: z.number().int().min(0),
+    kycMismatchCount: z.number().int().min(0),
+    kycNeedsReviewCount: z.number().int().min(0),
+  }),
+});
+export type SignVaultPortfolioSummaryResult = z.infer<typeof zSignVaultPortfolioSummaryResult>;
 
 // ---------------------------------------------------------------------------
 // Slice 5b (#4440): Signed HMAC outbound webhooks, dual-secret rotation, and safe-metadata delivery logs

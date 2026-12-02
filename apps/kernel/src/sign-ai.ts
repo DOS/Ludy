@@ -67,6 +67,7 @@ import {
   type SignTemplatePrefillResult,
   type SignVaultAskInput,
   type SignVaultAskResult,
+  type SignVaultPortfolioSummaryResult,
   type SignVaultSearchResult,
   type zSignTemplateDetail,
 } from '@ludy/kernel-contract';
@@ -898,11 +899,18 @@ export async function askSignVault(params: AskSignVaultParams): Promise<SignVaul
     stoppedError: () => new SignAiStoppedError(),
   });
 
+  const portfolioSummary = await runtime.query<SignVaultPortfolioSummaryResult>(
+    'sign.vault.portfolio_summary',
+    {},
+    { actor, orgId },
+  );
+
   try {
     const answerVault = ai.reader.answerVaultQuestion.bind(ai.reader);
     const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () =>
       answerVault({
         question: input.question,
+        portfolioSummary,
         candidates: items.map((item) => ({
           envelopeId: item.envelopeId,
           title: item.title,
@@ -911,6 +919,9 @@ export async function askSignVault(params: AskSignVaultParams): Promise<SignVaul
           snippets: item.snippets.map((s) => ({
             pageNumber: s.pageNumber,
             text: s.excerpt,
+            kind: s.kind,
+            docIndex: s.docIndex ?? null,
+            docPageNumber: s.docPageNumber ?? null,
           })),
         })),
       }),

@@ -42,6 +42,11 @@ import {
   assertCanCreateMeetingMinutesEnvelope,
 } from './meeting-visibility.ts';
 import { signManifest } from './manifest.ts';
+import {
+  ENVELOPE_PAGE_TEXT_WRITE_COLS,
+  copyPageTextsBySourceSha256,
+  upsertEnvelopeDocumentPageTexts,
+} from './page-text.ts';
 import { generateRawSigningToken, hashSigningToken } from './sealing.ts';
 import {
   ENVELOPE_DEPOSIT_FREEZE_WRITE,
@@ -3076,6 +3081,7 @@ export const templateInstantiate = defineCommand({
     MAIL_MESSAGE_WRITE,
     WEBHOOK_DELIVERY_ENQUEUE_WRITE,
     ENVELOPE_DEPOSIT_FREEZE_WRITE,
+    tableWrite(signManifest.tables, 'ludy_sign', 'envelope_page_text', ENVELOPE_PAGE_TEXT_WRITE_COLS),
   ],
   handler: async (ctx, input) => {
     const userId = userIdOf(ctx);
@@ -3603,6 +3609,26 @@ export const templateInstantiate = defineCommand({
             documentId: envDocId,
           });
         }
+      } else if (d.pageCount !== null) {
+        const copied = await copyPageTextsBySourceSha256(ctx.trx, {
+          orgId: ctx.orgId,
+          envelopeId: env.id,
+          documentId: envDocId ?? null,
+          docIndex: d.docIndex,
+          sourceSha256: d.sourceSha256,
+          expectedPageCount: d.pageCount,
+          now: ctx.now,
+        });
+        if (!copied) {
+          await ctx.emit('sign.vault.page_index_queued', {
+            envelopeId: env.id,
+            ...(envDocId ? { documentId: envDocId } : {}),
+            docIndex: d.docIndex,
+            storageKey: d.storageKey,
+            generation: d.generation,
+            sourceSha256: d.sourceSha256,
+          });
+        }
       }
     }
 
@@ -3662,6 +3688,16 @@ const zDocxMergeComplete = z.discriminatedUnion('outcome', [
     pageCount: z.number().int().min(1).max(SIGN_MAX_PAGES),
     pageDimensions: zSignInspectPageDimensions,
     detectedTags: zSignInspectDetectedTags.optional().default([]),
+    pages: z
+      .array(
+        z.strictObject({
+          page: z.number().int().min(1).max(SIGN_MAX_PAGES),
+          text: z.string().max(EXTRACT_LIMITS.maxPdfInspectTextBytes),
+        }),
+      )
+      .min(1)
+      .max(SIGN_MAX_PAGES)
+      .optional(),
   }),
   z.strictObject({
     envelopeId: zId,
@@ -3706,6 +3742,7 @@ export const docxMergeComplete = defineCommand({
       'detected_tags_json',
       'updated_at',
     ]),
+    tableWrite(signManifest.tables, 'ludy_sign', 'envelope_page_text', ENVELOPE_PAGE_TEXT_WRITE_COLS),
     SIGNING_EVENT_WRITE,
   ],
   handler: async (ctx, input) => {
@@ -3913,6 +3950,17 @@ export const docxMergeComplete = defineCommand({
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', row.id)
           .execute();
+        if (input.pages && input.pages.length > 0) {
+          await upsertEnvelopeDocumentPageTexts(ctx.trx, {
+            orgId: ctx.orgId,
+            envelopeId: row.id,
+            documentId: targetDoc.id,
+            docIndex: targetDoc.doc_index,
+            sourceSha256: input.sha256,
+            pages: input.pages,
+            now: ctx.now,
+          });
+        }
       } else {
         await ctx.trx
           .updateTable('ludy_sign.envelope')
@@ -3933,6 +3981,17 @@ export const docxMergeComplete = defineCommand({
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', row.id)
           .execute();
+        if (input.pages && input.pages.length > 0) {
+          await upsertEnvelopeDocumentPageTexts(ctx.trx, {
+            orgId: ctx.orgId,
+            envelopeId: row.id,
+            documentId: null,
+            docIndex: 1,
+            sourceSha256: input.sha256,
+            pages: input.pages,
+            now: ctx.now,
+          });
+        }
       }
 
       await appendSigningEvent(ctx.trx, {

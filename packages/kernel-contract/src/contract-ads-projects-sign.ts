@@ -420,6 +420,8 @@ import {
   zSignKycRunDeterministicInput,
   zSignVaultAskInput,
   zSignVaultAskResult,
+  zSignVaultPortfolioSummaryInput,
+  zSignVaultPortfolioSummaryResult,
   zSignVaultSearchInput,
   zSignVaultSearchResult,
   zSignApiKeyCreateInput,
@@ -848,6 +850,7 @@ export const signContract = {
   vault: {
     search: oc.input(zSignVaultSearchInput).output(zSignVaultSearchResult),
     ask: oc.input(zSignVaultAskInput).output(zSignVaultAskResult),
+    portfolio_summary: oc.input(zSignVaultPortfolioSummaryInput).output(zSignVaultPortfolioSummaryResult),
   },
   webhook: {
     list: oc.input(zSignWebhookListInput).output(zSignWebhookListResult),

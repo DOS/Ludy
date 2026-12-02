@@ -1232,6 +1232,7 @@ export const zDocxMergeToPdfResult = z.strictObject({
   pdfBase64: z.base64().min(1).max(34 * MiB),
   pageCount: z.number().int().min(1).max(EXTRACT_LIMITS.maxPdfSignPages),
   pageDimensions: z.array(zDocxMergeToPdfPageDimension).min(1).max(EXTRACT_LIMITS.maxPdfSignPages),
+  pages: z.array(zPdfInspectPage).min(1).max(EXTRACT_LIMITS.maxPdfSignPages).optional(),
   warnings: z.array(zDocxToPdfWarning).max(DOCX_TO_PDF_WARNINGS.length),
   detectedVariables: z.array(zDocxMergeVariableKey).max(EXTRACT_LIMITS.maxDocxMergeVars).default([]),
   detectedTags: z.array(zPdfDetectedTag).max(EXTRACT_LIMITS.maxPdfDetectedTags).default([]),

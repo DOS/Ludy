@@ -120,13 +120,19 @@ export {
   signProfileQueries,
 } from './profiles.ts';
 export {
+  buildVaultPortfolioSummary,
   foldVaultSearchText,
   parseSignVaultQuery,
   scoreSignVaultCandidates,
   signVaultQueries,
+  vaultPortfolioSummary,
   vaultSearch,
   type ParsedVaultQuery,
+  type PortfolioAggregationInputs,
   type SignVaultCandidateInput,
+  type SignVaultKycFindingInput,
+  type SignVaultPageTextInput,
+  type SignVaultPlaybookFindingInput,
 } from './vault.ts';
 export {
   signTemplateCommands,
