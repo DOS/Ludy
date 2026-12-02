@@ -146,6 +146,9 @@ const ADMINS = ['owner', 'admin'] as const;
 
 // Ads write connections require an active owner; demoting or removing their connector closes them synchronously so the
 // sealed revoke path runs immediately and canRunAds stops without waiting for the orphan sweep (#2365).
+// Canonical lock order across membership and channel commands (#5970):
+//   lockChartChanges -> tenant_member (FOR UPDATE here, FOR SHARE in kernel.channel.connect)
+//   -> channel advisory locks in (provider, external_account_id) order -> channel_connection FOR UPDATE (by id).
 // Plain-reads candidates in canonical (provider, external_account_id, id) order, acquires channel advisory locks
 // before any channel_connection FOR UPDATE lock (preventing AB-BA deadlocks with connect/disconnect), and re-checks
 // `connected_by` under FOR UPDATE so a concurrent reconnect by another owner is never closed.

@@ -131,17 +131,46 @@ suite('follow-up mails and the erasure of a meeting (#3016)', () => {
     expect((await mail(redacted))[0]?.payload).not.toBeNull();
     const scan = await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId: redacted });
     expect(scan.candidates.length).toBeGreaterThanOrEqual(1);
-    await exec('recorder', 'meetings.transcript.redact', {
+    const done = await exec<{ droppedQueuedMails: number }>('recorder', 'meetings.transcript.redact', {
       meetingId: redacted,
       confirmed: true,
       items: scan.candidates.map((c) => ({ surface: c.surface, targetId: c.targetId, decisionIndex: c.decisionIndex, kind: c.kind, startPos: c.startPos, version: c.version })),
     });
+    // The result says how many mails still waiting will not go out (#5945): the one queued mail of this meeting.
+    expect(done.droppedQueuedMails).toBe(1);
     // The row and its status stay; the copy of the text goes, so a mail still queued fails to render rather than send the number.
     expect((await mail(redacted))[0]).toMatchObject({ payload: null, subject: null, status: 'queued' });
     expect((await mail(other))[0]?.payload).not.toBeNull();
     const rows = await audit('meetings.transcript.redact', redacted);
     expect(rows[0]?.detail).toMatchObject({ meetingId: redacted, mailPayloads: 1 });
     expect(JSON.stringify(rows[0]?.detail)).not.toContain(phone);
+  });
+
+  it('a redaction counts only the follow-up mails not yet sent: a mail already sent is not counted, though its text goes too (#5945)', async () => {
+    const sent = await seedSent({ fromDraft: true, summary: 'Gọi 0987 654 321 để chốt báo giá.' });
+    // The mail guard allows only the queue's own steps (queued, then sending, then sent) and a sent mail carries its send time.
+    await sqlAdmin("UPDATE ludy_kernel.mail_message SET status = 'sending' WHERE org_id = $1 AND source = 'meetings.followup' AND source_id = $2", [orgId, sent]);
+    await sqlAdmin("UPDATE ludy_kernel.mail_message SET status = 'sent', sent_at = now() WHERE org_id = $1 AND source = 'meetings.followup' AND source_id = $2", [orgId, sent]);
+    const scan = await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId: sent });
+    const done = await exec<{ droppedQueuedMails: number }>('recorder', 'meetings.transcript.redact', {
+      meetingId: sent,
+      confirmed: true,
+      items: scan.candidates.map((c) => ({ surface: c.surface, targetId: c.targetId, decisionIndex: c.decisionIndex, kind: c.kind, startPos: c.startPos, version: c.version })),
+    });
+    expect(done.droppedQueuedMails).toBe(0);
+    expect((await mail(sent))[0]).toMatchObject({ payload: null, subject: null, status: 'sent' });
+  });
+
+  it('the draft retention purge drops the follow-up mails sent from the draft when it deleted rows, and leaves them when no draft is due (#5945)', async () => {
+    const due = await seedSent({ fromDraft: true });
+    const young = await seedSent({ fromDraft: true });
+    await sqlAdmin("UPDATE ludy_meetings.meeting_result SET created_at = now() - interval '31 days' WHERE org_id = $1 AND meeting_id = $2", [orgId, due]);
+    expect(await worker.execute('meetings.retention.shred', { meetingId: young, kind: 'draft' }, { actor: SYSTEM, orgId })).toMatchObject({ applied: false });
+    expect((await mail(young))[0]?.payload).not.toBeNull();
+    expect(await worker.execute('meetings.retention.shred', { meetingId: due, kind: 'draft' }, { actor: SYSTEM, orgId })).toMatchObject({ applied: true });
+    expect((await mail(due))[0]).toMatchObject({ payload: null, subject: null, status: 'queued' });
+    expect((await audit('meetings.retention.shred', due))[0]?.detail).toMatchObject({ applied: true, mailPayloads: 1 });
+    expect((await audit('meetings.retention.shred', young))[0]?.detail).toMatchObject({ applied: false, mailPayloads: 0 });
   });
 
   // The send of a follow-up from the draft of `meetingId`, as the recorder's screen sends it (recipient confirmed, a repeat allowed).
