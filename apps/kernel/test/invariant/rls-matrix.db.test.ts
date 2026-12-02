@@ -7203,8 +7203,12 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               `hr-link-att-${randomUUID()}@rls.test`,
             ],
           );
-          const recUser = extraUsers[0]?.id as string;
-          const attUser = extraUsers[1]?.id as string;
+          const [recRow, attRow] = extraUsers;
+          expect(recRow).toBeDefined();
+          expect(attRow).toBeDefined();
+          if (!recRow || !attRow) throw new Error('expected two inserted user_account rows');
+          const recUser = recRow.id;
+          const attUser = attRow.id;
           const mtg = meetingsMeetingRow({ id: orgs.A.id, owner: recUser }, 'attendees');
           const markerId = randomUUID();
           const readerRow = { org_id: orgs.A.id, id: randomUUID(), meeting_id: mtg.id, user_id: attUser };
