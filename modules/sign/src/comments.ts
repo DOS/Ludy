@@ -677,6 +677,9 @@ export const envelopeCreateRevision = defineCommand({
   ],
   handler: async (ctx, input): Promise<SignEnvelopeCreateRevisionResult> => {
     const userId = userIdOf(ctx);
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`sign.deposit_profile:${ctx.orgId}`}, 0))`.execute(
+      ctx.trx,
+    );
     const parent = await ctx.trx
       .selectFrom('ludy_sign.envelope')
       .selectAll()
@@ -703,6 +706,13 @@ export const envelopeCreateRevision = defineCommand({
         'SIGN_INVALID_PARENT',
         409,
         'Completed contracts cannot create a revision; create a follow-up addendum or renewal instead',
+      );
+    }
+    if (parent.relationship_kind === 'renewal' || parent.relationship_kind === 'termination') {
+      throw new DomainError(
+        'SIGN_INVALID_PARENT',
+        409,
+        'Renewal and termination envelopes cannot be revised directly; create a new follow-up from the completed parent contract instead',
       );
     }
 
@@ -814,7 +824,7 @@ export const envelopeCreateRevision = defineCommand({
         sourceKind: childSourceKind,
         sourceId: childSourceId,
         envelopeCreatedAt: ctx.now,
-        allowTemplate: false,
+        allowTemplate: true,
       });
     }
     for (const extraDoc of parentDocs.slice(1)) {
@@ -824,7 +834,7 @@ export const envelopeCreateRevision = defineCommand({
         sourceKind: childSourceKind,
         sourceId: childSourceId,
         envelopeCreatedAt: ctx.now,
-        allowTemplate: false,
+        allowTemplate: true,
       });
     }
 

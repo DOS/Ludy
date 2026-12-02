@@ -300,6 +300,7 @@ CREATE TABLE IF NOT EXISTS ludy_sign.envelope_comment (
   tainted boolean NOT NULL DEFAULT true CHECK (author_type <> 'signer' OR tainted = true),
   status text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'answered', 'resolved')),
   signer_identity_hash text NULL CHECK (signer_identity_hash IS NULL OR signer_identity_hash ~ '^[0-9a-f]{64}$'),
+  author_email_hash text NULL CHECK (author_email_hash IS NULL OR author_email_hash ~ '^[0-9a-f]{64}$'),
   ip_hash text NULL CHECK (ip_hash IS NULL OR ip_hash ~ '^[0-9a-f]{64}$'),
   user_agent text NULL CHECK (user_agent IS NULL OR pg_catalog.char_length(user_agent) <= 500),
   resolved_by uuid NULL REFERENCES ludy_kernel.user_account (id),
@@ -337,6 +338,9 @@ CREATE INDEX IF NOT EXISTS envelope_comment_resolved_by_idx
 CREATE INDEX IF NOT EXISTS envelope_comment_document_idx
   ON ludy_sign.envelope_comment (org_id, document_id)
   WHERE document_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS envelope_comment_author_email_hash_idx
+  ON ludy_sign.envelope_comment (org_id, author_email_hash)
+  WHERE author_email_hash IS NOT NULL;
 
 CREATE OR REPLACE FUNCTION ludy_sign.envelope_comment_guard() RETURNS trigger
 LANGUAGE plpgsql
@@ -348,6 +352,18 @@ DECLARE
   v_signer_match boolean := false;
   v_parent record;
 BEGIN
+  IF TG_OP = 'DELETE' THEN
+    IF v_actor IS NULL OR v_actor = 'system' THEN
+      RETURN OLD;
+    END IF;
+    IF pg_catalog.current_setting('ludy.sign_personal_erase', true) = OLD.org_id::text THEN
+      RETURN OLD;
+    END IF;
+    RAISE EXCEPTION 'SIGN_COMMENT_IMMUTABLE'
+      USING ERRCODE = '42501',
+            DETAIL = 'comments cannot be deleted directly';
+  END IF;
+
   IF v_actor IS NULL OR v_actor = 'system' THEN
     RETURN NEW;
   END IF;
@@ -364,11 +380,11 @@ BEGIN
 
     IF (NEW.org_id, NEW.id, NEW.envelope_id, NEW.signer_id, NEW.parent_comment_id, NEW.document_id,
         NEW.doc_index, NEW.page_number, NEW.quote_excerpt, NEW.author_type, NEW.author_user_id,
-        NEW.author_label, NEW.body, NEW.tainted, NEW.signer_identity_hash, NEW.ip_hash, NEW.user_agent, NEW.created_at)
+        NEW.author_label, NEW.body, NEW.tainted, NEW.signer_identity_hash, NEW.author_email_hash, NEW.ip_hash, NEW.user_agent, NEW.created_at)
        IS DISTINCT FROM
        (OLD.org_id, OLD.id, OLD.envelope_id, OLD.signer_id, OLD.parent_comment_id, OLD.document_id,
         OLD.doc_index, OLD.page_number, OLD.quote_excerpt, OLD.author_type, OLD.author_user_id,
-        OLD.author_label, OLD.body, OLD.tainted, OLD.signer_identity_hash, OLD.ip_hash, OLD.user_agent, OLD.created_at) THEN
+        OLD.author_label, OLD.body, OLD.tainted, OLD.signer_identity_hash, OLD.author_email_hash, OLD.ip_hash, OLD.user_agent, OLD.created_at) THEN
       RAISE EXCEPTION 'SIGN_COMMENT_IMMUTABLE'
         USING ERRCODE = '42501',
               DETAIL = 'comment identity, author, and body are immutable after insert';
@@ -434,6 +450,7 @@ BEGIN
   IF v_actor = 'user' THEN
     NEW.author_type := 'member';
     NEW.author_user_id := ludy_kernel.ctx_user_id();
+    NEW.author_email_hash := NULL;
     IF NEW.parent_comment_id IS NULL THEN
       NEW.signer_identity_hash := NULL;
     ELSE
@@ -449,7 +466,7 @@ REVOKE ALL ON FUNCTION ludy_sign.envelope_comment_guard()
 
 DROP TRIGGER IF EXISTS envelope_comment_guard ON ludy_sign.envelope_comment;
 CREATE TRIGGER envelope_comment_guard
-  BEFORE INSERT OR UPDATE ON ludy_sign.envelope_comment
+  BEFORE INSERT OR UPDATE OR DELETE ON ludy_sign.envelope_comment
   FOR EACH ROW
   EXECUTE FUNCTION ludy_sign.envelope_comment_guard();
 
@@ -526,20 +543,7 @@ CREATE POLICY writer_update ON ludy_sign.envelope_comment
 DROP POLICY IF EXISTS writer_delete ON ludy_sign.envelope_comment;
 CREATE POLICY writer_delete ON ludy_sign.envelope_comment
   AS RESTRICTIVE FOR DELETE TO ludy_tenant
-  USING (
-    (SELECT ludy_kernel.ctx_actor_type()) = 'system'
-    OR (
-      (SELECT ludy_kernel.ctx_actor_type()) = 'user'
-      AND (SELECT ludy_kernel.ctx_agent_id()) IS NULL
-      AND EXISTS (
-        SELECT 1
-        FROM ludy_kernel.tenant_member m
-        WHERE m.org_id = envelope_comment.org_id
-          AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-          AND m.role IN ('owner', 'admin', 'member')
-      )
-    )
-  );
+  USING ((SELECT ludy_kernel.ctx_actor_type()) = 'system');
 
 DROP POLICY IF EXISTS hr_contract_envelope_access ON ludy_sign.envelope_comment;
 CREATE POLICY hr_contract_envelope_access ON ludy_sign.envelope_comment
@@ -598,6 +602,7 @@ DECLARE
   v_signer_count integer := 0;
   v_env_count integer := 0;
   v_signer_identity_hash text;
+  v_author_email_hash text;
   v_ip_hash text;
   v_ua text := pg_catalog.left(NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(p_user_agent, ''), '[[:cntrl:]]+', ' ', 'g')), ''), 500);
   v_author_label text;
@@ -788,6 +793,19 @@ BEGIN
   END IF;
 
   v_ip_hash := ludy_sign.public_keyed_ip_hash(v_lookup.org_id, p_ip_hash);
+  v_author_email_hash := CASE
+    WHEN NULLIF(pg_catalog.btrim(COALESCE(v_signer.email, '')), '') IS NOT NULL THEN
+      pg_catalog.encode(
+        pg_catalog.sha256(
+          pg_catalog.convert_to(
+            v_lookup.org_id::text || '|' || pg_catalog.lower(pg_catalog.btrim(v_signer.email)),
+            'UTF8'
+          )
+        ),
+        'hex'
+      )
+    ELSE NULL
+  END;
   v_author_label := pg_catalog.left(
     COALESCE(NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(v_signer.name, ''), '[[:cntrl:]]+', ' ', 'g')), ''), 'Signer'),
     200
@@ -809,6 +827,7 @@ BEGIN
     tainted,
     status,
     signer_identity_hash,
+    author_email_hash,
     ip_hash,
     user_agent,
     created_at,
@@ -830,6 +849,7 @@ BEGIN
     true,
     'open',
     v_signer_identity_hash,
+    v_author_email_hash,
     v_ip_hash,
     v_ua,
     v_now,
@@ -908,6 +928,7 @@ DECLARE
   v_in_person boolean := false;
   v_comments_enabled boolean := false;
   v_signer_identity_hash text;
+  v_author_email_hash text;
   v_ip_hash text;
   v_ua text := pg_catalog.left(NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(p_user_agent, ''), '[[:cntrl:]]+', ' ', 'g')), ''), 500);
   v_actor_label text;
@@ -1364,6 +1385,7 @@ AS $$
 DECLARE
   v_org uuid := ludy_kernel.ctx_org_id();
   v_email text;
+  v_erase_email_hash text;
   v_digits text;
   v_local_phone text;
   v_intl_phone text;
@@ -1372,6 +1394,7 @@ DECLARE
   v_delegator_only_ids uuid[];
   v_touched_env_ids uuid[];
   v_delegator_env_ids uuid[];
+  v_comment_env_ids uuid[];
   v_otps integer := 0;
   v_signers integer := 0;
   v_emails integer := 0;
@@ -1406,6 +1429,10 @@ BEGIN
         'delegatedNames', 0, 'delegatedEmails', 0, 'delegationReasons', 0
       );
     END IF;
+    v_erase_email_hash := pg_catalog.encode(
+      pg_catalog.sha256(pg_catalog.convert_to(v_org::text || '|' || v_email, 'UTF8')),
+      'hex'
+    );
   ELSIF p_kind = 'digits' THEN
     v_digits := pg_catalog.regexp_replace(COALESCE(p_value, ''), '[^0-9]', '', 'g');
     IF v_digits !~ '^[0-9]{8,20}$' THEN
@@ -1424,18 +1451,31 @@ BEGIN
     WHERE e.org_id = v_org
       AND e.status IN ('draft', 'voided', 'expired', 'declined')
       AND e.sealed_file_id IS NULL
-      AND EXISTS (
-        SELECT 1
-        FROM ludy_sign.signer s
-        WHERE s.org_id = e.org_id
-          AND s.envelope_id = e.id
-          AND (
-            (p_kind = 'email' AND (
-              (s.email IS NOT NULL AND pg_catalog.lower(s.email) = v_email)
-              OR (s.delegated_from_email IS NOT NULL AND pg_catalog.lower(s.delegated_from_email) = v_email)
-            ))
-            OR (p_kind = 'digits' AND s.phone IS NOT NULL AND pg_catalog.regexp_replace(s.phone, '[^0-9]', '', 'g') IN (v_local_phone, v_intl_phone))
+      AND (
+        EXISTS (
+          SELECT 1
+          FROM ludy_sign.signer s
+          WHERE s.org_id = e.org_id
+            AND s.envelope_id = e.id
+            AND (
+              (p_kind = 'email' AND (
+                (s.email IS NOT NULL AND pg_catalog.lower(s.email) = v_email)
+                OR (s.delegated_from_email IS NOT NULL AND pg_catalog.lower(s.delegated_from_email) = v_email)
+              ))
+              OR (p_kind = 'digits' AND s.phone IS NOT NULL AND pg_catalog.regexp_replace(s.phone, '[^0-9]', '', 'g') IN (v_local_phone, v_intl_phone))
+            )
+        )
+        OR (
+          p_kind = 'email'
+          AND EXISTS (
+            SELECT 1
+            FROM ludy_sign.envelope_comment c
+            WHERE c.org_id = e.org_id
+              AND c.envelope_id = e.id
+              AND c.author_type = 'signer'
+              AND c.author_email_hash = v_erase_email_hash
           )
+        )
       )
     ORDER BY e.id
     FOR UPDATE OF e
@@ -1610,11 +1650,28 @@ BEGIN
     FROM scrubbed;
   END IF;
 
+  IF p_kind = 'email' THEN
+    WITH erased_comments AS (
+      DELETE FROM ludy_sign.envelope_comment c
+      WHERE c.org_id = v_org
+        AND c.envelope_id = ANY (v_env_ids)
+        AND c.author_type = 'signer'
+        AND c.author_email_hash = v_erase_email_hash
+      RETURNING c.envelope_id
+    )
+    SELECT ARRAY(SELECT DISTINCT ec.envelope_id FROM erased_comments ec ORDER BY ec.envelope_id)
+    INTO v_comment_env_ids;
+  END IF;
+
   PERFORM pg_catalog.set_config('ludy.sign_personal_erase', '', true);
 
   v_touched_env_ids := ARRAY(
     SELECT DISTINCT x
-    FROM pg_catalog.unnest(COALESCE(v_touched_env_ids, '{}'::uuid[]) || COALESCE(v_delegator_env_ids, '{}'::uuid[])) AS x
+    FROM pg_catalog.unnest(
+      COALESCE(v_touched_env_ids, '{}'::uuid[])
+      || COALESCE(v_delegator_env_ids, '{}'::uuid[])
+      || COALESCE(v_comment_env_ids, '{}'::uuid[])
+    ) AS x
     ORDER BY x
   );
 

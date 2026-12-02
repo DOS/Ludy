@@ -6,6 +6,7 @@
 import { useMutation } from '@tanstack/react-query';
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
+import type { SignDocxToPdfWarning } from '@ludy/kernel-contract';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
@@ -33,15 +34,16 @@ export interface RevisionEnvelopeDialogProps {
   parentTitle: string;
   parentCanVoid: boolean;
   onClose: () => void;
-  onCreated: (envelopeId: string) => void;
+  onCreated: (envelopeId: string, docxWarnings?: readonly SignDocxToPdfWarning[]) => void;
 }
 
 export function RevisionEnvelopeDialog(props: RevisionEnvelopeDialogProps) {
   const t = useTranslations('sign.revision');
 
-  const [title, setTitle] = useState(() => t('defaultTitle', { parentTitle: props.parentTitle }).slice(0, 280));
+  const [initialTitle] = useState(() => t('defaultTitle', { parentTitle: props.parentTitle }).slice(0, 280));
+  const [title, setTitle] = useState(initialTitle);
   const [message, setMessage] = useState('');
-  const [voidParent, setVoidParent] = useState(props.parentCanVoid);
+  const [voidParent, setVoidParent] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [checkingFile, setCheckingFile] = useState(false);
   const [hasInvalidFile, setHasInvalidFile] = useState(false);
@@ -58,6 +60,7 @@ export function RevisionEnvelopeDialog(props: RevisionEnvelopeDialogProps) {
       }
       let sourceFileId: string | undefined;
       let sourceDocxSha256: string | undefined;
+      let warnings: readonly SignDocxToPdfWarning[] = [];
       if (selectedFile) {
         if (isSignDocxFile(selectedFile)) {
           setDocxStatus('converting');
@@ -70,6 +73,7 @@ export function RevisionEnvelopeDialog(props: RevisionEnvelopeDialogProps) {
           setDocxResult(converted);
           sourceFileId = converted.fileId;
           sourceDocxSha256 = converted.sourceDocxSha256;
+          warnings = converted.warnings;
         } else {
           const uploaded = await uploadSignPdf(selectedFile);
           if (!uploaded.fileId) {
@@ -78,7 +82,7 @@ export function RevisionEnvelopeDialog(props: RevisionEnvelopeDialogProps) {
           sourceFileId = uploaded.fileId;
         }
       }
-      return signApi.createRevisionEnvelope({
+      const created = await signApi.createRevisionEnvelope({
         parentEnvelopeId: props.parentEnvelopeId,
         title: trimmedTitle,
         ...(message.trim() ? { message: message.trim() } : {}),
@@ -86,11 +90,12 @@ export function RevisionEnvelopeDialog(props: RevisionEnvelopeDialogProps) {
         ...(sourceDocxSha256 ? { sourceDocxSha256 } : {}),
         voidParent: props.parentCanVoid ? voidParent : false,
       });
+      return { created, warnings };
     },
     onSuccess: (res) => {
       void queryClient.invalidateQueries({ queryKey: ['sign'] });
       toast(t('createdToast'));
-      props.onCreated(res.envelopeId);
+      props.onCreated(res.created.envelopeId, res.warnings);
     },
     onError: (err) => {
       setDocxStatus((prev) => (prev === 'converting' ? 'error' : prev));
@@ -144,10 +149,10 @@ export function RevisionEnvelopeDialog(props: RevisionEnvelopeDialogProps) {
   };
 
   const dirty =
-    title !== props.parentTitle ||
+    title !== initialTitle ||
     message.trim().length > 0 ||
     selectedFile !== null ||
-    (props.parentCanVoid && !voidParent);
+    voidParent;
 
   return (
     <FormDialog

@@ -326,7 +326,7 @@ suite('eSign Slice 7c-2 Clause Q&A & Tracked Revision product flows (#6022)', ()
     expect(revTextFields.rows.map((r) => r.value_text)).toEqual(['Net 15 default', null]);
   });
 
-  it('erases delegator-authored Q&A comments on unsealed erasure while preserving delegatee comments', async () => {
+  it('erases delegator-authored Q&A comments across multi-hop delegation while preserving delegatee comments', async () => {
     const { fileId } = await ingestPdf(ownerId, orgId, 'deleg-erase');
     const created = await runtime.execute<{ envelopeId: string }>(
       'sign.envelope.create',
@@ -380,34 +380,56 @@ suite('eSign Slice 7c-2 Clause Q&A & Tracked Revision product flows (#6022)', ()
       { envelopeId: created.envelopeId },
       { actor: asUser(ownerId), orgId },
     );
-    const rawToken = sent.links[0]!.token;
-    await verifyOtpForToken(rawToken, signer.signerId, orgId);
+    const tokenA = sent.links[0]!.token;
+    await verifyOtpForToken(tokenA, signer.signerId, orgId);
 
-    const delegatorAdd = await appPool!.query<{ r: { status: string } }>(
+    const addA = await appPool!.query<{ r: { status: string } }>(
       'SELECT ludy_sign.public_add_comment($1, $2, $3, $4, $5, $6, $7) AS r',
-      [hashSigningToken(rawToken), 1, 1, null, 'Delegator question', ipHash, 'Vitest/1.0'],
+      [hashSigningToken(tokenA), 1, 1, null, 'Delegator A question', ipHash, 'Vitest/1.0'],
     );
-    expect(delegatorAdd.rows[0]?.r.status).toBe('ok');
+    expect(addA.rows[0]?.r.status).toBe('ok');
 
-    const delRes = await appPool!.query<{
+    // A -> B
+    const delAB = await appPool!.query<{
       r: { status: string; newToken: string };
     }>('SELECT ludy_sign.public_delegate($1, $2, $3, $4, $5, $6) AS r', [
-      hashSigningToken(rawToken),
-      'Delegatee Two',
-      'delegatee2@example.com',
-      'Out of office',
+      hashSigningToken(tokenA),
+      'Delegatee B',
+      'delegateeb@example.com',
+      'Delegation hop 1',
       ipHash,
       'Vitest/1.0',
     ]);
-    expect(delRes.rows[0]?.r.status).toBe('ok');
-    const newToken = delRes.rows[0]!.r.newToken;
-    await verifyOtpForToken(newToken, signer.signerId, orgId);
+    expect(delAB.rows[0]?.r.status).toBe('ok');
+    const tokenB = delAB.rows[0]!.r.newToken;
+    await verifyOtpForToken(tokenB, signer.signerId, orgId);
 
-    const delegateeAdd = await appPool!.query<{ r: { status: string } }>(
+    const addB = await appPool!.query<{ r: { status: string } }>(
       'SELECT ludy_sign.public_add_comment($1, $2, $3, $4, $5, $6, $7) AS r',
-      [hashSigningToken(newToken), 1, 1, null, 'Delegatee question', ipHash, 'Vitest/1.0'],
+      [hashSigningToken(tokenB), 1, 1, null, 'Delegatee B question', ipHash, 'Vitest/1.0'],
     );
-    expect(delegateeAdd.rows[0]?.r.status).toBe('ok');
+    expect(addB.rows[0]?.r.status).toBe('ok');
+
+    // B -> C (overwrites delegated_from_email on signer with B's email, dropping A from signer table)
+    const delBC = await appPool!.query<{
+      r: { status: string; newToken: string };
+    }>('SELECT ludy_sign.public_delegate($1, $2, $3, $4, $5, $6) AS r', [
+      hashSigningToken(tokenB),
+      'Delegatee C',
+      'delegateec@example.com',
+      'Delegation hop 2',
+      ipHash,
+      'Vitest/1.0',
+    ]);
+    expect(delBC.rows[0]?.r.status).toBe('ok');
+    const tokenC = delBC.rows[0]!.r.newToken;
+    await verifyOtpForToken(tokenC, signer.signerId, orgId);
+
+    const addC = await appPool!.query<{ r: { status: string } }>(
+      'SELECT ludy_sign.public_add_comment($1, $2, $3, $4, $5, $6, $7) AS r',
+      [hashSigningToken(tokenC), 1, 1, null, 'Delegatee C question', ipHash, 'Vitest/1.0'],
+    );
+    expect(addC.rows[0]?.r.status).toBe('ok');
 
     await runtime.execute(
       'sign.envelope.void',
@@ -433,9 +455,12 @@ suite('eSign Slice 7c-2 Clause Q&A & Tracked Revision product flows (#6022)', ()
     }
 
     const remaining = await adminPool!.query<{ body: string; author_label: string | null }>(
-      'SELECT body, author_label FROM ludy_sign.envelope_comment WHERE org_id = $1::uuid AND envelope_id = $2::uuid',
+      'SELECT body, author_label FROM ludy_sign.envelope_comment WHERE org_id = $1::uuid AND envelope_id = $2::uuid ORDER BY created_at ASC',
       [orgId, created.envelopeId],
     );
-    expect(remaining.rows).toEqual([{ body: 'Delegatee question', author_label: 'Delegatee Two' }]);
+    expect(remaining.rows).toEqual([
+      { body: 'Delegatee B question', author_label: 'Delegatee B' },
+      { body: 'Delegatee C question', author_label: 'Delegatee C' },
+    ]);
   });
 });

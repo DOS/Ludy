@@ -5153,6 +5153,7 @@ export interface SignEnvelopeCommentTable {
   tainted: Generated<boolean>;
   status: Generated<string>;
   signer_identity_hash: string | null;
+  author_email_hash: string | null;
   ip_hash: string | null;
   user_agent: string | null;
   resolved_by: string | null;

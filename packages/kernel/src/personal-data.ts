@@ -1043,6 +1043,11 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'hashed',
     reason: 'Keyed SHA-256 identity epoch digest binding signer Q&A threads to a single recipient identity',
   },
+  'ludy_sign.envelope_comment.author_email_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Org-scoped SHA-256 hash of signer email enabling PDPL erasure across multi-hop delegation',
+  },
   'ludy_sign.envelope_comment.user_agent': {
     kind: 'other',
     handling: 'keep_record',

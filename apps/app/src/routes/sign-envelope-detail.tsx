@@ -1678,6 +1678,8 @@ export function SignEnvelopeDetailPage() {
   const canCreateRevision =
     envelope.status !== 'completed' &&
     envelope.sourceKind !== 'meeting_minutes' &&
+    envelope.relationshipKind !== 'renewal' &&
+    envelope.relationshipKind !== 'termination' &&
     Boolean(roleHere && roleHere !== 'viewer') &&
     (envelope.sourceKind !== 'hr_contract' || roleHere === 'owner' || roleHere === 'admin');
   const parentCanVoidForRevision =
@@ -3092,7 +3094,13 @@ export function SignEnvelopeDetailPage() {
           parentTitle={envelope.title}
           parentCanVoid={parentCanVoidForRevision}
           onClose={() => setRevisionOpen(false)}
-          onCreated={(newEnvelopeId) => {
+          onCreated={(newEnvelopeId, docxWarnings) => {
+            if (docxWarnings && docxWarnings.length > 0 && noticeOrg && currentUserId) {
+              saveCreatedDocxWarnings(newEnvelopeId, docxWarnings, {
+                org: noticeOrg,
+                userId: currentUserId,
+              });
+            }
             setRevisionOpen(false);
             void navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
           }}

@@ -1600,13 +1600,15 @@ export function SignCeremonyPage() {
                 void publicSignApi
                   .view(token)
                   .then((fresh) => {
-                    if (
-                      reqGen !== requestGenRef.current ||
-                      commentGen !== commentMutationGenRef.current ||
-                      fresh.state !== 'ready'
-                    ) {
+                    if (reqGen !== requestGenRef.current) return;
+                    if (fresh.state !== 'ready') {
+                      setCommentsOpen(false);
+                      setCommentError(null);
+                      setPdfBytes(null);
+                      setViewState(fresh);
                       return;
                     }
+                    if (commentGen !== commentMutationGenRef.current) return;
                     setViewState((prev) => {
                       if (!prev || prev.state !== 'ready') return prev;
                       const nextCommentsEnabled = fresh.commentsEnabled ?? prev.commentsEnabled;
@@ -1618,7 +1620,29 @@ export function SignCeremonyPage() {
                       };
                     });
                   })
-                  .catch(() => {});
+                  .catch((err) => {
+                    if (reqGen !== requestGenRef.current) return;
+                    if (isOtpRequiredError(err) || (err instanceof ApiError && (err.status === 404 || err.status === 409))) {
+                      setCommentsOpen(false);
+                      setCommentError(null);
+                      setPdfBytes(null);
+                      if (isOtpRequiredError(err) && viewState?.state === 'ready') {
+                        setOtpSent(false);
+                        setOtpCode('');
+                        setOtpError(err.message || t('otpInvalid'));
+                        setViewState(
+                          buildOtpRequiredViewState({
+                            orgName: viewState.orgName,
+                            title: viewState.title,
+                            inPerson: Boolean(inPersonMode || viewState.inPerson),
+                          }),
+                        );
+                      } else {
+                        setViewError(err instanceof Error ? err.message : t('invalidTitle'));
+                        setViewState(null);
+                      }
+                    }
+                  });
               }
             }}
             onSubmitComment={handleAddComment}

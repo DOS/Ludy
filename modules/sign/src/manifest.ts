@@ -259,6 +259,7 @@ export const SIGN_ENVELOPE_COMMENT_TABLE = columns(
     author_label: 'pii',
     body: 'pii',
     signer_identity_hash: 'sensitive',
+    author_email_hash: 'sensitive',
     ip_hash: 'sensitive',
     user_agent: 'pii',
   },
