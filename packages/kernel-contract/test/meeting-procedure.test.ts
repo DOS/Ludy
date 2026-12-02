@@ -9,6 +9,7 @@ import {
   procedureProblem,
   zProcedureAnswer,
   zProcedureProposal,
+  zProcedureResult,
   zProcedureSave,
   type ProcedureLine,
   type ProcedureStep,
@@ -89,13 +90,30 @@ describe('the shapes', () => {
     expect(zProcedureProposal.safeParse({ ...ok, steps: [{ ...step('Khóa sổ.'), mood: 'x' }] }).success).toBe(false);
   });
 
-  it('answers with a proposal or with a reason, and a save carries the meeting and the proposal as shown', () => {
+  it('answers with a proposal and the run it was stored under, or with a reason and no run, and a save carries the meeting and the run only', () => {
     const id = '11111111-1111-4111-8111-111111111111';
-    expect(zProcedureAnswer.safeParse({ proposal: null, reason: 'empty', errorCode: null, dropped: 0 }).success).toBe(true);
-    expect(zProcedureAnswer.safeParse({ proposal: null, reason: 'failed', errorCode: 'PROCEDURE_TIMEOUT', dropped: 0 }).success).toBe(true);
-    expect(zProcedureAnswer.safeParse({ proposal: null, reason: 'nobody', errorCode: null, dropped: 0 }).success).toBe(false);
-    expect(zProcedureSave.safeParse({ meetingId: id, title: 'Quy trình', steps: [step('Khóa sổ.')] }).success).toBe(true);
-    expect(zProcedureSave.safeParse({ meetingId: id, title: 'Quy trình', steps: [step('Khóa sổ.')], noteId: id }).success).toBe(false);
-    expect(zProcedureSave.safeParse({ meetingId: 'x', title: 'Quy trình', steps: [step('Khóa sổ.')] }).success).toBe(false);
+    expect(zProcedureAnswer.safeParse({ runId: id, proposal: { title: 'Quy trình', steps: [step('Khóa sổ.')] }, reason: null, errorCode: null, dropped: 0 }).success).toBe(true);
+    expect(zProcedureAnswer.safeParse({ runId: null, proposal: null, reason: 'empty', errorCode: null, dropped: 0 }).success).toBe(true);
+    expect(zProcedureAnswer.safeParse({ runId: null, proposal: null, reason: 'failed', errorCode: 'PROCEDURE_TIMEOUT', dropped: 0 }).success).toBe(true);
+    expect(zProcedureAnswer.safeParse({ proposal: null, reason: 'empty', errorCode: null, dropped: 0 }).success).toBe(false);
+    expect(zProcedureAnswer.safeParse({ runId: null, proposal: null, reason: 'nobody', errorCode: null, dropped: 0 }).success).toBe(false);
+    expect(zProcedureSave.safeParse({ meetingId: id, runId: id }).success).toBe(true);
+    // Nothing of the proposal travels with the save: no title, no steps, no note id.
+    expect(zProcedureSave.safeParse({ meetingId: id, runId: id, title: 'Quy trình' }).success).toBe(false);
+    expect(zProcedureSave.safeParse({ meetingId: id, runId: id, steps: [step('Khóa sổ.')] }).success).toBe(false);
+    expect(zProcedureSave.safeParse({ meetingId: id }).success).toBe(false);
+    expect(zProcedureSave.safeParse({ meetingId: 'x', runId: id }).success).toBe(false);
+  });
+
+  it('keeps in the run\'s private result the proposal and the fingerprint of the lines, strictly', () => {
+    const ok = { v: 1, title: 'Quy trình', steps: [step('Khóa sổ.')], dropped: 0, transcriptHash: 'a'.repeat(32) };
+    expect(zProcedureResult.safeParse(ok).success).toBe(true);
+    expect(zProcedureResult.safeParse({ ...ok, transcriptHash: 'a'.repeat(31) }).success).toBe(false);
+    expect(zProcedureResult.safeParse({ ...ok, transcriptHash: 'A'.repeat(32) }).success).toBe(false);
+    expect(zProcedureResult.safeParse({ ...ok, v: 2 }).success).toBe(false);
+    expect(zProcedureResult.safeParse({ ...ok, steps: [] }).success).toBe(false);
+    expect(zProcedureResult.safeParse({ ...ok, extra: 1 }).success).toBe(false);
+    // A run that stored nothing (a count of what was dropped) is not a proposal.
+    expect(zProcedureResult.safeParse({ v: 1, steps: 0, dropped: 2 }).success).toBe(false);
   });
 });

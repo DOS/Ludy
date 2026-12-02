@@ -638,8 +638,8 @@ export const meetingsContract = {
     list: oc.input(zSummaryRef).output(zOpenPointsAnswer),
   },
   // "Viết thành quy trình" (#5888): `status` is the button (the same answer as the chapters'), `propose` the click that has the recorder's own Vy draft, from the transcript, a title and numbered steps that each
-  // cite the line they rest on (nothing is stored but counts), and `save` the recorder's explicit second click that writes the proposal as shown into one PRIVATE note linked to the meeting, after the server
-  // loaded the transcript and checked every step again.
+  // cite the line they rest on (the run keeps the checked proposal in its private result and the answer names the run), and `save` the recorder's explicit second click, which names the run only: the server copies
+  // the stored proposal into one PRIVATE note linked to the meeting, and refuses it when the transcript changed since.
   procedure: {
     status: oc.input(zSummaryRef).output(zSummaryStatus),
     propose: oc.input(zSummaryRef).output(zProcedureAnswer),

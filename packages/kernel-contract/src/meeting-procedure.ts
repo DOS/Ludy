@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // "Viết thành quy trình" (#5888): the recorder's Vy drafts a written procedure (a title and numbered steps) from a meeting's transcript, each step citing the whole start second of a real transcript line.
-// Nothing is stored by the draft: the checked proposal goes to the recorder's browser, and the run's result row holds counts only (as open points, #4768). The recorder reads it first; only the explicit
-// save, with the proposal as it was shown, writes anything, and it writes one PRIVATE, tainted note linked to the meeting (notes.note.from_meeting_procedure, which the meeting's delete removes).
-// The checks that decide what a step may be live twice, on purpose: the full checks run in packages/agent (member-vy/meeting-procedure.ts, on the model's answer and again on the save) and the module's save
-// command applies the rules below, which are the ones every proposal the agent keeps already meets (this package is the only one both sides share, and the agent cannot import it). A tampered client
-// therefore cannot get text into a note that the plain-text, citation and figure rules would refuse. There is no field for a person's tone or judgment: a step is an action, who does it (a label the
-// transcript has, or nobody) and the lines it rests on.
+// The run stores its checked proposal in its own private result (sealed to the recorder, under the meeting as subject, so the meeting's delete, a redaction and a personal-data erase drop it) together with a
+// fingerprint of the transcript lines it was written from; the browser shows the same proposal from the run's answer. The recorder reads it first; only the explicit save writes anything, and it takes the RUN,
+// never text from the browser: the server reads the stored proposal, refuses it when the transcript changed since (the fingerprint differs), holds it to the rules below once more, and writes one PRIVATE, tainted
+// note linked to the meeting (notes.note.from_meeting_procedure, which the meeting's delete removes). The model's checks run in packages/agent (member-vy/meeting-procedure.ts); the rules below are the ones every
+// proposal the agent keeps already meets, applied again by the module's save (this package is the only one both sides share, and the agent cannot import it). There is no field for a person's tone or
+// judgment: a step is an action, who does it (a label the transcript has, or nobody) and the lines it rests on.
 import { z } from 'zod';
 import { followupClean } from './meeting-followup.ts';
 import { CHAPTER_SECOND_MAX } from './meeting-chapters.ts';
@@ -40,8 +40,10 @@ export const zProcedureProposal = z.strictObject({
 });
 export type ProcedureProposal = z.infer<typeof zProcedureProposal>;
 
-// What the one click returns: the checked proposal, or no proposal and the reason. A count of what code dropped, never the text.
+// What the one click returns: the checked proposal, or no proposal and the reason, and the run whose stored proposal the save takes (null when the run stored nothing: no proposal). A count of what code dropped.
 export const zProcedureAnswer = z.strictObject({
+  // The run the save names; null when nothing was stored (empty, refused or failed).
+  runId: zId.nullable(),
   proposal: zProcedureProposal.nullable(),
   reason: z.enum(PROCEDURE_REASONS).nullable(),
   // The fixed code of a failure (reason 'failed'), a name and never the model's or the provider's words.
@@ -53,12 +55,29 @@ export const zProcedureAnswer = z.strictObject({
 });
 export type ProcedureAnswer = z.infer<typeof zProcedureAnswer>;
 
-// The recorder's save: the proposal as it was shown. The server loads the transcript itself and checks it again; nothing here is trusted because the client sent it.
-export const zProcedureSave = z.strictObject({
-  meetingId: zId,
-  title: z.string().min(1).max(PROCEDURE_TITLE_MAX * 2),
-  steps: z.array(zProcedureStep.extend({ text: z.string().min(1).max(PROCEDURE_STEP_TEXT_MAX * 2) })).min(1).max(PROCEDURE_STEPS_MAX),
+// What a finished run keeps in its private result: the checked proposal itself and the fingerprint (the first 32 hex characters of a sha256) of ALL the transcript lines it was written from. The save reads THIS,
+// never text the browser sends, and refuses it when the lines now hash differently (a redaction, a re-transcription, a personal-data erase since).
+export const zProcedureResult = z.strictObject({
+  v: z.literal(1),
+  title: z.string().min(PROCEDURE_TITLE_MIN).max(PROCEDURE_TITLE_MAX),
+  steps: z.array(zProcedureStep).min(1).max(PROCEDURE_STEPS_MAX),
+  dropped: z.number().int().min(0).max(1000),
+  transcriptHash: z.string().regex(/^[0-9a-f]{32}$/),
 });
+export type ProcedureResult = z.infer<typeof zProcedureResult>;
+
+// The transcript lines a run is written from, as the recorder's own read returns them (the working draft lines while any exist, else all lines), with the fingerprint of exactly these lines.
+export const zProcedureLine = z.strictObject({ second: z.number().int().min(0), speaker: z.string(), text: z.string() });
+export const zProcedureFacts = z.strictObject({
+  meetingId: zId,
+  language: z.enum(['vi', 'en']),
+  lines: z.array(zProcedureLine).min(1).max(100_000),
+  transcriptHash: z.string().regex(/^[0-9a-f]{32}$/),
+});
+export type ProcedureFacts = z.infer<typeof zProcedureFacts>;
+
+// The recorder's save: the run only. The server reads the proposal that run stored; nothing here is text from the screen.
+export const zProcedureSave = z.strictObject({ meetingId: zId, runId: zId });
 export type ProcedureSave = z.infer<typeof zProcedureSave>;
 export const zProcedureSaved = z.strictObject({ meetingId: zId, noteId: zId, revision: z.number().int().min(1) });
 export type ProcedureSaved = z.infer<typeof zProcedureSaved>;
