@@ -321,7 +321,7 @@ suite('morning briefing definers (#5882)', () => {
     expect(expiredStore.error?.message).toMatch(/BRIEF_LINES_MEETING_MISSING/);
     expect(await storedLines('reader', expired)).toEqual([]);
 
-    // expired is excluded by text_retention_date <= today, so previousMeetingOf picks readableSource when both share one series.
+    // expired has series_id = NULL and was tested above; link readable and readableSource in one series with readableSource earlier.
     const readableSeriesId = randomUUID();
     await sqlAdmin(
       `UPDATE ludy_meetings.meeting SET series_id = $3 WHERE org_id = $1 AND id = $2`,

@@ -1411,7 +1411,7 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
     } finally {
       await worker.execute(
         'kernel.member_vy.run.finish',
-        { runId: started.runId, errorCode: null },
+        { runId: started.runId, errorCode: 'AGENT_RUN_NOT_LIVE' },
         { actor: SYSTEM, orgId },
       );
     }
@@ -1531,7 +1531,7 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
     } finally {
       await worker.execute(
         'kernel.member_vy.run.finish',
-        { runId: startedA.runId, errorCode: null },
+        { runId: startedA.runId, errorCode: 'AGENT_RUN_NOT_LIVE' },
         { actor: SYSTEM, orgId },
       );
     }
@@ -1959,7 +1959,7 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
     } finally {
       await worker.execute(
         'kernel.member_vy.run.finish',
-        { runId: docRun.runId, errorCode: null },
+        { runId: docRun.runId, errorCode: 'AGENT_RUN_NOT_LIVE' },
         { actor: SYSTEM, orgId },
       );
     }
@@ -2021,7 +2021,7 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
     } finally {
       await worker.execute(
         'kernel.member_vy.run.finish',
-        { runId: crmRun.runId, errorCode: null },
+        { runId: crmRun.runId, errorCode: 'AGENT_RUN_NOT_LIVE' },
         { actor: SYSTEM, orgId },
       );
     }
