@@ -241,6 +241,39 @@ describe('acceptMeetingActionItem action executor', () => {
     });
   });
 
+  it('sends the stamp of the item as the phone loaded it, so a redacted title is not put on a task, and reads a DRAFT_STALE refusal as "stale" without the raw text (#5941)', async () => {
+    const calls: unknown[] = [];
+    const client = {
+      meetings: {
+        actionItems: {
+          accept: async (input: unknown) => {
+            calls.push(input);
+            return { itemId: ITEM_ID, taskId: TASK_ID };
+          },
+        },
+      },
+    } as unknown as LudyClient;
+    const stamp = '2026-12-02T10:11:12.345Z';
+    await acceptMeetingActionItem({ client }, { item: fakeItem({ updatedAt: stamp }), role: 'member', confirmed: true });
+    expect(calls[0]).toEqual({ itemId: ITEM_ID, confirmed: true, title: 'Gửi hợp đồng cho khách', due: '2026-12-04', positionId: POS_1, basedOn: stamp });
+    // An item the server did not stamp (an older server) is sent as before, with no stamp.
+    await acceptMeetingActionItem({ client }, { item: fakeItem(), role: 'member', confirmed: true });
+    expect(calls[1]).not.toHaveProperty('basedOn');
+
+    const staleClient = {
+      meetings: {
+        actionItems: {
+          accept: async () => {
+            throw Object.assign(new Error('This draft changed since you opened it; sensitive detail'), { code: 'DRAFT_STALE', status: 409 });
+          },
+        },
+      },
+    } as unknown as LudyClient;
+    const stale = await acceptMeetingActionItem({ client: staleClient }, { item: fakeItem({ updatedAt: stamp }), role: 'member', confirmed: true });
+    expect(stale).toEqual({ ok: false, reason: 'stale', code: 'DRAFT_STALE' });
+    expect('message' in stale).toBe(false);
+  });
+
   it('maps already-accepted, auth blocking, and rate-limited refusals without leaking raw server text', async () => {
     let reportedKernelError = false;
     const acceptedClient = {
