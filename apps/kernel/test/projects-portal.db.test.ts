@@ -224,42 +224,35 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     });
     projectId = proj.projectId;
 
-    const tA = await exec<{ taskId: string }>('member', 'projects.task.create', {
-      projectId,
-      title: 'Thiết kế trang đích',
-      description: 'Mô tả nội bộ chứa mức giá 5000000 VND',
-      assigneePositionId: null,
-      due: '2026-12-20T00:00:00.000Z',
-    });
-    taskAId = tA.taskId;
+    // Insert LE-scoped tasks directly via sqlAdmin so `legal_entity_id` is set at INSERT time
+    // (`task_legal_entity_fill` is ENABLE ALWAYS and raises LEGAL_ENTITY_IMMUTABLE on UPDATE).
+    const insTaskA = await sqlAdmin<{ id: string }>(
+      `INSERT INTO ludy_kernel.task
+         (org_id, title, description, source, created_by_type, created_by_id, due, legal_entity_id)
+       VALUES ($1, $2, $3, 'human', 'user', $4, $5::timestamptz, $6)
+       RETURNING id`,
+      [orgId, 'Thiết kế trang đích', 'Mô tả nội bộ chứa mức giá 5000000 VND', users.member, '2026-12-20T00:00:00.000Z', leAId],
+    );
+    taskAId = insTaskA.rows[0]!.id;
+    await sqlAdmin(
+      `INSERT INTO ludy_projects.project_task (org_id, project_id, task_id, task_number, added_by)
+       VALUES ($1, $2, $3, 101, $4)`,
+      [orgId, projectId, taskAId, users.member],
+    );
 
-    const tB = await exec<{ taskId: string }>('leBOnly', 'projects.task.create', {
-      projectId,
-      title: 'Bàn giao pháp lý chi nhánh B',
-      assigneePositionId: null,
-      due: '2026-12-25T00:00:00.000Z',
-    });
-    taskBId = tB.taskId;
-
-    // `projects.task.create` leaves `legal_entity_id` NULL; bind taskA -> leA and taskB -> leB under replica mode
-    // so `task_legal_entity_fill` does not raise LEGAL_ENTITY_IMMUTABLE while testing cross-LE boundaries.
-    const leClient = new pg.Client({ connectionString: adminUrl });
-    await leClient.connect();
-    try {
-      await leClient.query('BEGIN');
-      await leClient.query('SET LOCAL session_replication_role = replica');
-      await leClient.query(
-        `UPDATE ludy_kernel.task SET legal_entity_id = $2 WHERE org_id = $1 AND id = $3`,
-        [orgId, leAId, taskAId],
-      );
-      await leClient.query(
-        `UPDATE ludy_kernel.task SET legal_entity_id = $2 WHERE org_id = $1 AND id = $3`,
-        [orgId, leBId, taskBId],
-      );
-      await leClient.query('COMMIT');
-    } finally {
-      await leClient.end();
-    }
+    const insTaskB = await sqlAdmin<{ id: string }>(
+      `INSERT INTO ludy_kernel.task
+         (org_id, title, source, created_by_type, created_by_id, due, legal_entity_id)
+       VALUES ($1, $2, 'human', 'user', $3, $4::timestamptz, $5)
+       RETURNING id`,
+      [orgId, 'Bàn giao pháp lý chi nhánh B', users.leBOnly, '2026-12-25T00:00:00.000Z', leBId],
+    );
+    taskBId = insTaskB.rows[0]!.id;
+    await sqlAdmin(
+      `INSERT INTO ludy_projects.project_task (org_id, project_id, task_id, task_number, added_by)
+       VALUES ($1, $2, $3, 102, $4)`,
+      [orgId, projectId, taskBId, users.leBOnly],
+    );
 
     const tHidden = await exec<{ taskId: string }>('member', 'projects.task.create', {
       projectId,
