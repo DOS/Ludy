@@ -60,7 +60,7 @@ suite('follow-up mails and the erasure of a meeting (#3016)', () => {
     await exec(
       recorder,
       'meetings.followup.send',
-      { meetingId, factsKey: draft.factsKey, subject: opts.subject ?? 'Tóm tắt', greeting: 'Xin chào,', lead: 'Cảm ơn mọi người.', closing: 'Cảm ơn.', recipients: ['attendee@erase.test'], confirmedOutsiders: [], confirmRepeat: false, fromVy: false, reviewed: false, ...(opts.fromDraft ? { stage: 'draft', confirmUnpublished: true } : {}) },
+      { meetingId, factsKey: draft.factsKey, subject: opts.subject ?? 'Tóm tắt', greeting: 'Xin chào,', lead: 'Cảm ơn mọi người.', closing: 'Cảm ơn.', recipients: ['attendee@erase.test'], confirmedOutsiders: opts.fromDraft ? ['attendee@erase.test'] : [], confirmRepeat: false, fromVy: false, reviewed: false, ...(opts.fromDraft ? { stage: 'draft', confirmUnpublished: true } : {}) },
       randomUUID(),
     );
     return meetingId;

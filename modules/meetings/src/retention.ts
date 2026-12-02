@@ -26,7 +26,7 @@ import {
   type MeetingSettings,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { dropFollowupPayloads } from './followup-erase.ts';
+import { dropFollowupPayloads, lockFollowup } from './followup-erase.ts';
 
 // The retention periods count calendar days in Vietnam (UTC+7, no daylight saving), the zone the nightly job and the database's due check use.
 const VN_OFFSET_MS = 7 * 3_600_000;
@@ -199,6 +199,8 @@ export const meetingRetentionShred = defineCommand({
       return { applied: rowCount > 0, kind: input.kind };
     }
     if (input.kind === 'text') {
+      // The follow-up lock before the purge deletes the meeting row (the order of a send, a redaction and a delete: that lock, then the row), so a send waiting on the row cannot wait on this lock (#5923).
+      await lockFollowup(ctx, input.meetingId);
       const { rows } = await sql<{ done: boolean }>`
         SELECT ludy_meetings.meeting_text_purge(${ctx.orgId}::uuid, ${input.meetingId}::uuid) AS done`.execute(ctx.trx);
       applied = rows[0]?.done === true;
@@ -225,6 +227,8 @@ export const meetingShredReplay = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<{ deleted: boolean }> => {
     requireSystem(ctx);
+    // The same order as the text purge above: the follow-up lock, then the row the replay deletes (#5923).
+    await lockFollowup(ctx, input.meetingId);
     const { rows } = await sql<{ done: boolean }>`
       SELECT ludy_meetings.meeting_replay_shred(${ctx.orgId}::uuid, ${input.meetingId}::uuid) AS done`.execute(ctx.trx);
     const deleted = rows[0]?.done === true;
