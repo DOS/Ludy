@@ -313,6 +313,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.link.project_card',
       'meetings.link.suggest',
       'meetings.reminder.overdue_items',
+      'meetings.reminder.words_access',
       'meetings.followup.draft',
       'meetings.followup.note_status',
       'meetings.deal_update.status',

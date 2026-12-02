@@ -91,6 +91,7 @@ import { IntentCache, matchContacts, suggestIntents, type ConversationAi, type C
 import { suggestCompanies, type CompanyAi } from './contact-company-ai.ts';
 import { wordReminder, type ReminderAi } from './payment-reminder-ai.ts';
 import { wordFollowup, type FollowupAi } from './followup-ai.ts';
+import { wordMeetingReminder, type MeetingReminderAi } from './meeting-reminder-ai.ts';
 import { minutesLink, postMinutesFromClick, saveMinutesChannel, type MinutesChatDeps } from './meeting-chat.ts';
 import { saveMeetingSummaryAsNote } from './notes-meeting-summary.ts';
 import { explainPayrollDiff, explainPayslip, explainSelfPayslip, flagMonth, prepareMonth, type PayrollAi, type PayrollExplainAi, type PayrollReads, type SelfPayrollExplainReads } from './payroll-coworker-ai.ts';
@@ -864,6 +865,8 @@ export function createRpcHandler(
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
   // The meetings coworker's wording of a follow-up email (L3, #2590): the same reader and model, a budget of its own. The model is told the language and the sender's name only.
   const followupAi: FollowupAi = { reader: conversationReader?.followupWords ? { followupWords: conversationReader.followupWords.bind(conversationReader) } : null, budget: suggestionBudget() };
+  // The meetings coworker's wording of the reminder for an overdue action item (#6055 step 2): the same reader and model, a budget of its own. The model is told the language and a coarse bucket of lateness only.
+  const meetingReminderAi: MeetingReminderAi = { reader: conversationReader?.meetingReminderWords ? { meetingReminderWords: conversationReader.meetingReminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
   // The finance coworker on stock (#2514): which item a goods line is about and the wording of a reorder message. The same reader and model, a budget of its own. It reads a line's
   // description and unit and the item names (no amount, party or document number), and what it answers is a suggestion a person confirms or a draft they edit.
   const stockCoworker = stockAi(
@@ -2427,6 +2430,13 @@ export function createRpcHandler(
       },
       reminder: {
         overdueItems: os.meetings.reminder.overdueItems.handler(meetingsQuery('meetings.reminder.overdue_items')),
+        // The wording of the greeting and the closing (#6055 step 2): the same access as the read of the items first (a viewer is refused before a ticket is taken), then the one model call, outside any transaction.
+        words: os.meetings.reminder.words.handler(({ context, input }) =>
+          inMeetings(context, async (orgId, actor) => {
+            await runtime.query('meetings.reminder.words_access', {}, { actor, orgId });
+            return wordMeetingReminder(meetingReminderAi, orgId, actor.userId, input);
+          }),
+        ),
       },
       template: {
         list: os.meetings.template.list.handler(meetingsQuery('meetings.template.list')),
