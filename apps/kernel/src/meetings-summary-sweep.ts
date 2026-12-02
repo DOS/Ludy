@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Periodic worker sweep that closes stale meetings.summary runs (#2906): every 5 minutes, finds expired running
-// meetings.summary runs through the worker-only definer ludy_meetings.summary_runs_expired_due (ids only, never
+// Periodic worker sweep that closes stale member-Vy runs (#2906, widened to every feature by #5817): every 5 minutes, finds expired running runs of a
+// member's Vy, of any feature (meetings.summary was the first; catch_up, notes_minutes, ask, brief, transcribe and notes.* leave the same orphans), through
+// the worker-only definer ludy_meetings.summary_runs_expired_due (the name is kept: the queue and this job already use it; ids only, never
 // prompt, result body, summary, decisions, or PII) and closes each through kernel.member_vy.run.finish in the
 // org's system context with fixed code AGENT_RUN_NOT_LIVE (or null when a ready result already exists so the run
 // closes as succeeded instead of stalling behind LIMIT 100).
@@ -44,7 +45,7 @@ async function finishExpiredRun(runtime: Runtime, orgId: string, runId: string):
   }
 }
 
-/** Closes expired running meetings.summary runs via kernel.member_vy.run.finish. */
+/** Closes expired running member-Vy runs of every feature via kernel.member_vy.run.finish. */
 export async function runMeetingsSummarySweep(deps: {
   runtime: Runtime;
   workerDb: Db;

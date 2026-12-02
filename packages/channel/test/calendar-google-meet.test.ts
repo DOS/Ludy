@@ -103,6 +103,6 @@ describe('GoogleCalendarAdapter, a Google Meet with the event', () => {
     const run = (answer: Answer) => adapterOf(google({ [POST]: [answer] }).fetchImpl).writeEvent(SECRET, { ...EVENT, conference: true });
     expect(await run({ status: 401, body: { error: { code: 401, message: 'Invalid Credentials' } } })).toEqual({ refused: 'invalid_token' });
     expect(await run({ status: 403, body: { error: { code: 403, message: 'Insufficient Permission', errors: [{ reason: 'insufficientPermissions' }] } } })).toEqual({ scope: true });
-    expect(await run({ status: 429, body: { error: { code: 429, message: 'x' } } })).toEqual({ failed: '429', transient: true });
+    expect(await run({ status: 429, body: { error: { code: 429, message: 'x' } } })).toEqual({ failed: '429', transient: true, limited: true });
   });
 });

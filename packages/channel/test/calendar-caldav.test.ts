@@ -262,7 +262,7 @@ describe('CalDavAdapter, write-back of bookings', () => {
     expect(await put(403)).toEqual({ scope: true });
     expect(await put(409)).toEqual({ failed: '409' });
     expect(await put(503)).toEqual({ failed: '503', transient: true });
-    expect(await put(429)).toEqual({ failed: '429', transient: true });
+    expect(await put(429)).toEqual({ failed: '429', transient: true, limited: true });
     expect(await put(302)).toEqual({ failed: 'REDIRECT' });
     const down = Object.assign(new Error('x'), { code: 'network' });
     expect(await new CalDavAdapter(server([], { throwWith: down }).fetchImpl).writeEvent(SECRET, BOOKING)).toEqual({ failed: 'NETWORK', transient: true });

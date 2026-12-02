@@ -8,7 +8,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { LIVE_CONNECTION_PER_MINUTE, LIVE_ORG_PER_MINUTE, createOrg, kernelCommands, kernelQueries, upsertIdentity, writeBackEventId, writeBackHash, type SealedCalendarCredential, type WriteBackAction } from '@ludy/kernel';
+import { LIVE_CONNECTION_PER_MINUTE, LIVE_ORG_PER_MINUTE, createOrg, kernelCommands, kernelQueries, upsertIdentity, writeBackBackoffMs, writeBackEventId, writeBackHash, type SealedCalendarCredential, type WriteBackAction } from '@ludy/kernel';
 import { GOOGLE_CALENDAR_EVENTS_READ_SCOPE, GOOGLE_CALENDAR_EVENTS_SCOPE, CALDAV_WRITE_SCOPE, MICROSOFT_CALENDAR_READ_SCOPE, MICROSOFT_CALENDAR_WRITE_SCOPE, calendarBinding, isVietnamHoliday, weekdayOf, zonedDate, zonedInstant } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, parseVaultKey } from '@ludy/kernel-runtime';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -85,7 +85,7 @@ suite('outside calendars on PostgreSQL (#2123)', () => {
 
   const busy = (day: string, from: number, to: number) => ({ start: at(day, from), end: at(day, to) });
   // A connection that may write: the grant carries the events scope as well.
-  const connectWriter = (o: Org, user: string) => connect(o, user, undefined, undefined, ['https://www.googleapis.com/auth/calendar.freebusy', GOOGLE_CALENDAR_EVENTS_SCOPE]);
+  const connectWriter = (o: Org, user: string, account?: string) => connect(o, user, account, undefined, ['https://www.googleapis.com/auth/calendar.freebusy', GOOGLE_CALENDAR_EVENTS_SCOPE]);
   // A confirmed booking's calendar event on a member's calendar, as the crm booking command writes it.
   async function bookingEvent(o: Org, user: string, day: string, from: number, to: number, title = 'Tư vấn: Lan') {
     const r = await admin((cl) =>
@@ -96,7 +96,7 @@ suite('outside calendars on PostgreSQL (#2123)', () => {
     );
     return (r.rows[0] as { id: string }).id;
   }
-  const plan = async (o: Org, connectionId: string) => (await o.sysQuery<{ actions: WriteBackAction[] }>('kernel.calendar.writeback_plan', { connectionId })).actions;
+  const plan = async (o: Org, connectionId: string, now?: Date) => (await o.sysQuery<{ actions: WriteBackAction[] }>('kernel.calendar.writeback_plan', { connectionId, ...(now ? { now: now.toISOString() } : {}) })).actions;
   const record = (o: Org, connectionId: string, a: WriteBackAction, state: 'written' | 'removed' | 'error', error?: string) =>
     o.sys('kernel.calendar.link.record', { connectionId, eventId: a.eventId, externalId: a.externalId, state, syncedHash: a.hash, ...(error ? { error } : {}) });
 
@@ -601,15 +601,16 @@ suite('outside calendars on PostgreSQL (#2123)', () => {
     await admin((cl) => cl.query('UPDATE ludy_kernel.calendar_event SET ends_at = $3 WHERE org_id = $1 AND id = $2', [o.orgId, e, at(day, 600)]));
     const [changed] = (await plan(o, c.connectionId)) as [WriteBackAction];
     expect(changed.kind).toBe('upsert');
-    // Failures are retried until the sixth in a row; then it waits for a change.
+    // Failures back off and are retried until the sixth in a row; then it waits for a change.
     for (let i = 1; i <= 5; i++) {
-      await record(o, c.connectionId, changed, 'error', 'rateLimitExceeded');
-      expect(await plan(o, c.connectionId)).toHaveLength(1);
+      await record(o, c.connectionId, changed, 'error', 'backendError');
+      expect(await plan(o, c.connectionId)).toEqual([]);
+      expect(await plan(o, c.connectionId, new Date(Date.now() + writeBackBackoffMs(i) + 1000))).toHaveLength(1);
     }
-    await record(o, c.connectionId, changed, 'error', 'rateLimitExceeded');
-    expect(await plan(o, c.connectionId)).toEqual([]);
+    await record(o, c.connectionId, changed, 'error', 'backendError');
+    expect(await plan(o, c.connectionId, new Date(Date.now() + writeBackBackoffMs(6) + 1000))).toEqual([]);
     const row = await admin((cl) => cl.query<{ attempts: number; last_error: string }>('SELECT attempts, last_error FROM ludy_kernel.calendar_event_link WHERE org_id = $1 AND event_id = $2', [o.orgId, e]));
-    expect(row.rows[0]).toEqual({ attempts: 6, last_error: 'rateLimitExceeded' });
+    expect(row.rows[0]).toEqual({ attempts: 6, last_error: 'backendError' });
     // A write that succeeds resets the count.
     await admin((cl) => cl.query('UPDATE ludy_kernel.calendar_event SET ends_at = $3 WHERE org_id = $1 AND id = $2', [o.orgId, e, at(day, 630)]));
     const [again] = (await plan(o, c.connectionId)) as [WriteBackAction];
@@ -675,21 +676,116 @@ suite('outside calendars on PostgreSQL (#2123)', () => {
     const [first] = (await plan(o, c.connectionId)) as [WriteBackAction];
     for (let i = 0; i < 6; i++) await record(o, c.connectionId, first, 'error', 'rateLimitExceeded');
     expect(await plan(o, c.connectionId)).toEqual([]);
-    // The booking moves: its first failure is the first of a new count, so it is planned again.
+    // The booking moves: its first failure is the first of a new count, so it is planned again after backoff.
     await admin((cl) => cl.query('UPDATE ludy_kernel.calendar_event SET ends_at = $3 WHERE org_id = $1 AND id = $2', [o.orgId, e, at(day, 600)]));
     const [moved] = (await plan(o, c.connectionId)) as [WriteBackAction];
-    await record(o, c.connectionId, moved, 'error', 'rateLimitExceeded');
+    await record(o, c.connectionId, moved, 'error', 'backendError');
     expect(await attempts()).toBe(1);
-    expect(await plan(o, c.connectionId)).toHaveLength(1);
-    // Cancelled after the sixth failure of the write: the delete is a new piece of work.
-    for (let i = 0; i < 5; i++) await record(o, c.connectionId, moved, 'error', 'rateLimitExceeded');
     expect(await plan(o, c.connectionId)).toEqual([]);
+    expect(await plan(o, c.connectionId, new Date(Date.now() + writeBackBackoffMs(1) + 1000))).toHaveLength(1);
+    // Cancelled after the sixth failure of the write: the delete is a new piece of work.
+    for (let i = 0; i < 5; i++) await record(o, c.connectionId, moved, 'error', 'backendError');
+    expect(await plan(o, c.connectionId, new Date(Date.now() + writeBackBackoffMs(6) + 1000))).toEqual([]);
     await admin((cl) => cl.query("UPDATE ludy_kernel.calendar_event SET status = 'cancelled', cancelled_at = now() WHERE org_id = $1 AND id = $2", [o.orgId, e]));
     const [gone] = (await plan(o, c.connectionId)) as [WriteBackAction];
     expect(gone.kind).toBe('delete');
-    await record(o, c.connectionId, gone, 'error', 'rateLimitExceeded');
+    await record(o, c.connectionId, gone, 'error', 'backendError');
     expect(await attempts()).toBe(1);
-    expect(await plan(o, c.connectionId)).toHaveLength(1);
+    expect(await plan(o, c.connectionId)).toEqual([]);
+    expect(await plan(o, c.connectionId, new Date(Date.now() + writeBackBackoffMs(1) + 1000))).toHaveLength(1);
+  });
+
+  it('resets error link attempts on reconnect and when re-enabling write-back, leaving written links and other connections alone (#2178)', async () => {
+    const o = await org();
+    const day = nextWorkday();
+    const c1 = await connectWriter(o, o.member);
+    const c2 = await connectWriter(o, o.member);
+    await o.exec(o.member, 'kernel.calendar.write_back.set', { connectionId: c1.connectionId, enabled: true });
+    await o.exec(o.member, 'kernel.calendar.write_back.set', { connectionId: c2.connectionId, enabled: true });
+    const eUpsert = await bookingEvent(o, o.member, day, 540, 570);
+    const eDelete = await bookingEvent(o, o.member, day, 600, 630);
+    const eWritten = await bookingEvent(o, o.member, day, 660, 690);
+    await admin((cl) => cl.query("UPDATE ludy_kernel.calendar_event SET status = 'cancelled', cancelled_at = now() WHERE org_id = $1 AND id = $2", [o.orgId, eDelete]));
+
+    const actions1 = await plan(o, c1.connectionId);
+    const aUpsert1 = actions1.find((a) => a.eventId === eUpsert) as WriteBackAction;
+    const aDelete1 = actions1.find((a) => a.eventId === eDelete) as WriteBackAction;
+    const aWritten1 = actions1.find((a) => a.eventId === eWritten) as WriteBackAction;
+    for (let i = 0; i < 6; i++) {
+      await record(o, c1.connectionId, aUpsert1, 'error', 'forbidden');
+      await record(o, c1.connectionId, aDelete1, 'error', 'backendError');
+    }
+    await record(o, c1.connectionId, aWritten1, 'written');
+
+    const actions2 = await plan(o, c2.connectionId);
+    const aUpsert2 = actions2.find((a) => a.eventId === eUpsert) as WriteBackAction;
+    for (let i = 0; i < 6; i++) await record(o, c2.connectionId, aUpsert2, 'error', 'backendError');
+    expect(await plan(o, c1.connectionId, new Date(Date.now() + writeBackBackoffMs(6) + 1000))).toEqual([]);
+
+    // Switching write-back off does not reset error attempts; switching it back on resets all error links on c1 only.
+    await o.exec(o.member, 'kernel.calendar.write_back.set', { connectionId: c1.connectionId, enabled: false });
+    const afterOff = await admin((cl) => cl.query<{ event_id: string; attempts: number }>('SELECT event_id, attempts FROM ludy_kernel.calendar_event_link WHERE org_id = $1 AND connection_id = $2', [o.orgId, c1.connectionId]));
+    expect(Object.fromEntries(afterOff.rows.map((r) => [r.event_id, r.attempts]))).toEqual({ [eUpsert]: 6, [eDelete]: 6, [eWritten]: 0 });
+
+    await o.exec(o.member, 'kernel.calendar.write_back.set', { connectionId: c1.connectionId, enabled: true });
+    const afterOn = await admin((cl) => cl.query<{ event_id: string; attempts: number }>('SELECT event_id, attempts FROM ludy_kernel.calendar_event_link WHERE org_id = $1 AND connection_id = $2', [o.orgId, c1.connectionId]));
+    expect(Object.fromEntries(afterOn.rows.map((r) => [r.event_id, r.attempts]))).toEqual({ [eUpsert]: 0, [eDelete]: 0, [eWritten]: 0 });
+    expect((await plan(o, c1.connectionId)).map((a) => a.eventId)).toEqual([eUpsert, eDelete]);
+
+    // c2's error link was untouched by c1's reset; expiring and reconnecting c2 resets c2's error links.
+    const c2Before = await admin((cl) => cl.query<{ attempts: number }>('SELECT attempts FROM ludy_kernel.calendar_event_link WHERE org_id = $1 AND connection_id = $2 AND event_id = $3', [o.orgId, c2.connectionId, eUpsert]));
+    expect(c2Before.rows[0]?.attempts).toBe(6);
+    await o.sys('kernel.calendar.mark_failed', { connectionId: c2.connectionId, status: 'expired', reason: 'refused (invalid_grant)' });
+    await connectWriter(o, o.member, c2.account);
+    const c2After = await admin((cl) => cl.query<{ attempts: number }>('SELECT attempts FROM ludy_kernel.calendar_event_link WHERE org_id = $1 AND connection_id = $2 AND event_id = $3', [o.orgId, c2.connectionId, eUpsert]));
+    expect(c2After.rows[0]?.attempts).toBe(0);
+    expect((await plan(o, c2.connectionId)).map((a) => a.eventId)).toContain(eUpsert);
+  });
+
+  it('skips backed-off error links in the plan so bookings behind them still run (#2178)', async () => {
+    const o = await org();
+    const day = nextWorkday();
+    const c = await connectWriter(o, o.member);
+    await o.exec(o.member, 'kernel.calendar.write_back.set', { connectionId: c.connectionId, enabled: true });
+    const e1 = await bookingEvent(o, o.member, day, 540, 570);
+    const e2 = await bookingEvent(o, o.member, day, 600, 630);
+    const e3 = await bookingEvent(o, o.member, day, 660, 690);
+    const e4 = await bookingEvent(o, o.member, day, 720, 750);
+    const planned = await plan(o, c.connectionId);
+    for (const id of [e1, e2, e3]) {
+      const act = planned.find((a) => a.eventId === id) as WriteBackAction;
+      await record(o, c.connectionId, act, 'error', 'forbidden');
+    }
+    // During the backoff window, e1..e3 are skipped and e4 behind them is planned at once.
+    expect((await plan(o, c.connectionId)).map((a) => a.eventId)).toEqual([e4]);
+    // After the backoff window passes, e1..e3 become eligible again along with e4.
+    const later = new Date(Date.now() + writeBackBackoffMs(1) + 1000);
+    expect((await plan(o, c.connectionId, later)).map((a) => a.eventId)).toEqual([e1, e2, e3, e4]);
+    // Clear active events and verify backed-off old cancelled deletes do not block eligible owed deletes.
+    for (const id of [e1, e2, e3, e4]) await record(o, c.connectionId, planned.find((a) => a.eventId === id) as WriteBackAction, 'written');
+    // A conference-pending event on the elected connection skips backoff so its Meet link can still be settled.
+    const meetEvent = await bookingEvent(o, o.member, day, 750, 770);
+    await admin((cl) => cl.query('UPDATE ludy_kernel.calendar_event SET conference = true WHERE org_id = $1 AND id = $2', [o.orgId, meetEvent]));
+    const [meetAction] = await plan(o, c.connectionId);
+    expect(meetAction?.eventId).toBe(meetEvent);
+    await record(o, c.connectionId, meetAction as WriteBackAction, 'error', 'backendError');
+    expect((await plan(o, c.connectionId)).map((a) => a.eventId)).toEqual([meetEvent]);
+    await record(o, c.connectionId, meetAction as WriteBackAction, 'written');
+    await admin((cl) => cl.query('UPDATE ludy_kernel.calendar_event SET conference = false WHERE org_id = $1 AND id = $2', [o.orgId, meetEvent]));
+    const owedBackedOff = await bookingEvent(o, o.member, day, 780, 810);
+    const owedReady = await bookingEvent(o, o.member, day, 840, 870);
+    for (const act of await plan(o, c.connectionId)) await record(o, c.connectionId, act, 'written');
+    await admin((cl) =>
+      cl.query(
+        "UPDATE ludy_kernel.calendar_event SET status = 'cancelled', cancelled_at = now(), starts_at = now() - interval '4 days 1 hour', ends_at = now() - interval '4 days' WHERE org_id = $1 AND id = ANY($2::uuid[])",
+        [o.orgId, [owedBackedOff, owedReady]],
+      ),
+    );
+    const owedActions = await plan(o, c.connectionId);
+    const owedFail = owedActions.find((a) => a.eventId === owedBackedOff) as WriteBackAction;
+    await record(o, c.connectionId, owedFail, 'error', 'forbidden');
+    expect((await plan(o, c.connectionId)).map((a) => a.eventId)).toEqual([owedReady]);
+    expect((await plan(o, c.connectionId, new Date(Date.now() + writeBackBackoffMs(1) + 1000))).map((a) => a.eventId)).toEqual([owedBackedOff, owedReady]);
   });
 
   it('deletes by the derived id a booking cancelled before its link was stored, once, and records that nothing was there', async () => {

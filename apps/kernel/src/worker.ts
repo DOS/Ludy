@@ -75,7 +75,14 @@ import { engageWakeFeed } from './mcp-wake-engage.ts';
 import { runMeetingHookDelivery, type MeetingHookJob } from './meeting-hook.ts';
 import { MEETINGS_MORNING_CRON, runMeetingsMorningSweep } from './meetings-morning.ts';
 import { MEETINGS_WEEKLY_CRON, runMeetingsWeeklySweep } from './meetings-weekly.ts';
-import { MEETINGS_BRIEF_DAILY_CRON, purgeExpiredMorningBriefLines, runMeetingsBriefDailySweep, type MeetingsBriefWriter } from './meetings-brief-daily.ts';
+import {
+  BRIEF_LINES_NIGHTLY_MAX_BATCHES,
+  BRIEF_LINES_SWEEP_MAX_BATCHES,
+  MEETINGS_BRIEF_DAILY_CRON,
+  drainExpiredMorningBriefLines,
+  runMeetingsBriefDailySweep,
+  type MeetingsBriefWriter,
+} from './meetings-brief-daily.ts';
 import { MEETINGS_SERIES_NUDGE_CRON, runMeetingsSeriesNudgeSweep } from './meetings-series-nudge.ts';
 import { MEETINGS_SUMMARY_SWEEP_CRON, runMeetingsSummarySweep } from './meetings-summary-sweep.ts';
 import { MEETING_HOOK_SWEEP_CRON, MEETING_HOOK_SWEEP_EXPIRE_SECONDS, runMeetingHookSweep } from './meeting-hook-sweep.ts';
@@ -1891,7 +1898,11 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     }
     if (deps.runtime.installed('meetings')) {
       try {
-        briefLinesPurged = await purgeExpiredMorningBriefLines(deps.workerDb);
+        // In bounded batches until none is due (#5788); a run that stops at its cap says so, and the 5-minute sweep goes on with the rest. Where no brief writer is set the sweep does not run,
+        // nothing new is written, and this nightly run (up to 100 000 rows) clears what is left.
+        const drain = await drainExpiredMorningBriefLines(deps.workerDb, { maxBatches: BRIEF_LINES_NIGHTLY_MAX_BATCHES });
+        briefLinesPurged = drain.deleted;
+        if (!drain.drained) console.warn(`[meetings-brief-purge] nightly run stopped at ${drain.batches} batches after deleting ${drain.deleted} expired rows: a backlog remains`);
       } catch (error) {
         failure ??= error;
       }
@@ -1994,12 +2005,20 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         price: deps.aiPrice ? { inputPerMTok: deps.aiPrice.inputPerMTok, outputPerMTok: deps.aiPrice.outputPerMTok } : undefined,
       });
       if (done.prepared + done.failures > 0) console.log(`[meetings-brief-daily] prepared ${done.prepared}, failures ${done.failures}`);
+      // The lines this sweep writes expire after 36 hours: delete the expired ones here too, a few batches a pass (#5788), so an expiry is not left to the nightly run.
+      // A failure here never fails the sweep; the nightly run tries again.
+      try {
+        const drain = await drainExpiredMorningBriefLines(deps.workerDb, { maxBatches: BRIEF_LINES_SWEEP_MAX_BATCHES });
+        if (drain.deleted > 0) console.log(`[meetings-brief-purge] deleted ${drain.deleted} expired rows in ${drain.batches} batches${drain.drained ? '' : ', a backlog remains'}`);
+      } catch (error) {
+        console.warn('[meetings-brief-purge] sweep purge failed', error instanceof Error ? error.name : 'error');
+      }
     });
     await boss.schedule(QUEUES.meetingsBriefDaily, MEETINGS_BRIEF_DAILY_CRON, null, { tz: MEMBER_VY_SWEEP_TZ });
   } else {
     await dropCron(QUEUES.meetingsBriefDaily);
   }
-  // Stale meetings.summary sweep (#2906): every 5 minutes, closes expired meetings.summary runs still stuck in running via kernel.member_vy.run.finish.
+  // Stale member-Vy run sweep (#2906, every feature since #5817): every 5 minutes, closes expired runs of a member's Vy still stuck in running via kernel.member_vy.run.finish.
   if (deps.runtime.installed('meetings')) {
     await boss.work(QUEUES.meetingsSummarySweep, { batchSize: 1 }, async () => {
       const done = await runMeetingsSummarySweep({ runtime: deps.runtime, workerDb: deps.workerDb });
