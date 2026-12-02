@@ -522,6 +522,17 @@ function isoToEpochNanos(value: string): bigint | null {
   return BigInt(wholeSecondMs) * 1_000_000n + BigInt(frac);
 }
 
+type TimestampValue = { iso: string; nanos: bigint };
+
+function parseTimestampNanos(value: string | undefined): TimestampValue | null {
+  if (!value) return null;
+  const nanos = isoToEpochNanos(value);
+  if (nanos !== null) return { iso: value, nanos };
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) return null;
+  return { iso: new Date(ms).toISOString(), nanos: BigInt(ms) * 1_000_000n };
+}
+
 async function ingestEvents(
   ctx: CommandContext,
   connectionId: string,
@@ -530,10 +541,8 @@ async function ingestEvents(
   receivedAt?: string,
   observedAt?: string,
 ): Promise<ConversationIngested> {
-  const parsedObservedAt = observedAt ? new Date(observedAt).getTime() : Number.NaN;
-  const observedAtMs = Number.isFinite(parsedObservedAt) ? parsedObservedAt : null;
-  const parsedReceivedAt = receivedAt ? new Date(receivedAt).getTime() : Number.NaN;
-  const receivedAtMs = Number.isFinite(parsedReceivedAt) ? parsedReceivedAt : null;
+  const observedTs = parseTimestampNanos(observedAt);
+  const receivedTs = parseTimestampNanos(receivedAt);
   const observedInBatch = new Set<string>();
   const out: ConversationIngested = { stored: 0, duplicates: 0, ignored: 0 };
   const reserved: MailImageSlot[] = [];
@@ -627,7 +636,7 @@ async function ingestEvents(
       out.ignored++;
       continue;
     }
-    const result = await ingestEvent(ctx, connectionId, connection.provider, event.replyWindowHours ?? rules.windowHours, event, reserved, observedAtMs, receivedAtMs, observedInBatch);
+    const result = await ingestEvent(ctx, connectionId, connection.provider, event.replyWindowHours ?? rules.windowHours, event, reserved, observedTs, receivedTs, observedInBatch);
     if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
     else out[result]++;
   }
@@ -882,6 +891,147 @@ async function applyDeliveryFailed(ctx: CommandContext, connectionId: string, ev
   return 'stored';
 }
 
+interface ObservedHideRow {
+  id: string;
+  hidden_at: Date | null;
+  hide_request: 'hide' | 'unhide' | null;
+  hide_attempt: number;
+  hide_uncertain: boolean;
+  hide_uncertain_at: Date | null;
+  hide_uncertain_at_iso: string | null;
+  hide_observed_at: Date | null;
+  hide_observed_at_iso: string | null;
+  hide_requested_at: Date | null;
+  hide_requested_at_iso: string | null;
+}
+
+const OBSERVED_HIDE_COLUMNS = [
+  'id',
+  'hidden_at',
+  'hide_request',
+  'hide_attempt',
+  'hide_uncertain',
+  'hide_uncertain_at',
+  'hide_observed_at',
+  'hide_requested_at',
+] as const;
+
+function utcIsoExpr(col: 'hide_observed_at' | 'hide_uncertain_at' | 'hide_requested_at') {
+  return sql<string | null>`CASE WHEN ${sql.ref(col)} IS NOT NULL THEN pg_catalog.to_char(${sql.ref(col)} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') ELSE NULL END`;
+}
+
+const OBSERVED_HIDE_SELECT = [
+  ...OBSERVED_HIDE_COLUMNS,
+  utcIsoExpr('hide_observed_at').as('hide_observed_at_iso'),
+  utcIsoExpr('hide_uncertain_at').as('hide_uncertain_at_iso'),
+  utcIsoExpr('hide_requested_at').as('hide_requested_at_iso'),
+] as const;
+
+function rowTsNanos(iso: string | null, date: Date | null): bigint | null {
+  if (iso) {
+    const parsed = isoToEpochNanos(iso);
+    if (parsed !== null) return parsed;
+  }
+  return date ? BigInt(date.getTime()) * 1_000_000n : null;
+}
+
+async function syncObservedHideState(
+  ctx: CommandContext,
+  initialRow: ObservedHideRow,
+  observedHidden: boolean,
+  observedTs: TimestampValue | null,
+  receivedTs: TimestampValue | null,
+  observedInBatch: Set<string>,
+): Promise<void> {
+  const incomingTs = observedTs ?? receivedTs ?? { iso: ctx.now.toISOString(), nanos: BigInt(ctx.now.getTime()) * 1_000_000n };
+  const hasTimestamp = observedTs !== null || receivedTs !== null;
+
+  const trySyncOnce = async (row: ObservedHideRow): Promise<'done' | 'retry'> => {
+    const hiddenChanged = observedHidden ? row.hidden_at === null : row.hidden_at !== null;
+    const storedObservedNanos = rowTsNanos(row.hide_observed_at_iso, row.hide_observed_at);
+    const isNewerObservation =
+      storedObservedNanos === null ||
+      incomingTs.nanos > storedObservedNanos ||
+      (observedInBatch.has(row.id) && incomingTs.nanos >= storedObservedNanos);
+
+    const attemptUpdate = async (
+      setHidden: boolean,
+      extraSet: { hide_error_code?: null; hide_uncertain?: false; hide_uncertain_at?: null },
+      requirePending: ObservedHideRow['hide_request'],
+      requireUncertain: boolean | null,
+    ): Promise<'done' | 'retry'> => {
+      let q = ctx.trx
+        .updateTable('ludy_kernel.conversation_message')
+        .set({
+          ...(setHidden ? { hidden_at: observedHidden ? ctx.now : null, ...(observedHidden ? {} : { hidden_by: null }) } : {}),
+          hide_observed_at: incomingTs.iso,
+          ...extraSet,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', row.id)
+        .where('hide_attempt', '=', row.hide_attempt)
+        .where((eb) =>
+          row.hide_observed_at_iso === null
+            ? eb('hide_observed_at', 'is', null)
+            : eb('hide_observed_at', '=', sql<Date>`${row.hide_observed_at_iso}::timestamptz`),
+        );
+      q = requirePending === null ? q.where('hide_request', 'is', null) : q.where('hide_request', '=', requirePending);
+      if (requireUncertain !== null) q = q.where('hide_uncertain', '=', requireUncertain);
+      const res = await q.executeTakeFirst();
+      if (res.numUpdatedRows === 0n) return 'retry';
+      observedInBatch.add(row.id);
+      return 'done';
+    };
+
+    if (row.hide_request !== null) {
+      // Record an observed platform state change (or advance hide_observed_at on a timestamped observation) without
+      // cancelling the pending hide/unhide request, ignoring snapshots that predate the request or a newer observation.
+      const requestedAtNanos = rowTsNanos(row.hide_requested_at_iso, row.hide_requested_at) ?? 0n;
+      if (isNewerObservation && (observedTs === null || observedTs.nanos > requestedAtNanos) && (hiddenChanged || hasTimestamp)) {
+        return attemptUpdate(hiddenChanged, {}, row.hide_request, null);
+      }
+      return 'done';
+    }
+
+    if (!row.hide_uncertain) {
+      // Advance hide_observed_at on newer timestamped observations (history sync or webhook notice), even when
+      // hidden_at already matches, so a delayed older history sync cannot overwrite current state.
+      if (isNewerObservation && (hiddenChanged || hasTimestamp)) {
+        return attemptUpdate(hiddenChanged, hiddenChanged ? { hide_error_code: null } : {}, null, false);
+      }
+      return 'done';
+    }
+
+    const uncertainSinceNanos = rowTsNanos(row.hide_uncertain_at_iso, row.hide_uncertain_at);
+    if (observedTs !== null) {
+      // A fresh history sync strictly newer than both hide_uncertain_at and hide_observed_at confirms the
+      // platform's actual state and clears hide_uncertain, even when observed state matches stored hidden_at.
+      if (uncertainSinceNanos !== null && observedTs.nanos > uncertainSinceNanos && isNewerObservation) {
+        return attemptUpdate(true, { hide_error_code: null, hide_uncertain: false, hide_uncertain_at: null }, null, true);
+      }
+      return 'done';
+    }
+
+    // A webhook notice newer than hide_uncertain_at advances hide_observed_at (and updates hidden_at if it changed)
+    // without clearing hide_uncertain (only an authoritative history sync with observedAt clears uncertainty).
+    if (receivedTs !== null && isNewerObservation && (uncertainSinceNanos === null || receivedTs.nanos > uncertainSinceNanos)) {
+      return attemptUpdate(hiddenChanged, {}, null, true);
+    }
+    return 'done';
+  };
+
+  if ((await trySyncOnce(initialRow)) === 'retry') {
+    const locked = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_message')
+      .select(OBSERVED_HIDE_SELECT)
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', initialRow.id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (locked) await trySyncOnce(locked);
+  }
+}
+
 async function ingestEvent(
   ctx: CommandContext,
   connectionId: string,
@@ -889,8 +1039,8 @@ async function ingestEvent(
   windowHours: number | null,
   original: ConversationEvent,
   reserved: MailImageSlot[],
-  observedAtMs: number | null = null,
-  receivedAtMs: number | null = null,
+  observedTs: TimestampValue | null = null,
+  receivedTs: TimestampValue | null = null,
   observedInBatch: Set<string> = new Set(),
 ): Promise<'stored' | 'duplicates' | 'ignored' | 'deferred'> {
   // The platform says a message of ours did not reach the customer (WhatsApp's status `failed`, #3131): it only marks the stored outbound message with that
@@ -902,7 +1052,15 @@ async function ingestEvent(
       : { ...original, threadId: await nestedThreadId(ctx, connectionId, provider, original) };
   const existing = await ctx.trx
     .selectFrom('ludy_kernel.conversation_message')
-    .select(['id', 'conversation_id', 'body', 'direction', 'hidden_at', 'hide_request', 'hide_attempt', 'hide_uncertain', 'hide_uncertain_at', 'hide_observed_at', 'hide_requested_at', 'platform_removed_at', 'author_identity_id', 'sender_verified'])
+    .select([
+      ...OBSERVED_HIDE_SELECT,
+      'conversation_id',
+      'body',
+      'direction',
+      'platform_removed_at',
+      'author_identity_id',
+      'sender_verified',
+    ])
     .where('org_id', '=', ctx.orgId)
     .where('channel_connection_id', '=', connectionId)
     .where('external_message_id', '=', event.messageId)
@@ -931,71 +1089,7 @@ async function ingestEvent(
         await staleDrafts(ctx, existing.conversation_id);
       }
       if (event.hidden !== undefined && existing.direction === 'in') {
-        const hiddenChanged = event.hidden ? existing.hidden_at === null : existing.hidden_at !== null;
-        const incomingObservedMs = observedAtMs ?? receivedAtMs ?? ctx.now.getTime();
-        const storedObservedMs = existing.hide_observed_at?.getTime() ?? null;
-        const isNewerObservation =
-          storedObservedMs === null ||
-          incomingObservedMs > storedObservedMs ||
-          (observedInBatch.has(existing.id) && incomingObservedMs >= storedObservedMs);
-        const applyObservedUpdate = async (
-          observedAt: Date,
-          setHidden: boolean,
-          extraSet: { hide_error_code?: null; hide_uncertain?: false; hide_uncertain_at?: null },
-          requirePending: typeof existing.hide_request,
-          requireUncertain: boolean | null,
-        ) => {
-          let q = ctx.trx
-            .updateTable('ludy_kernel.conversation_message')
-            .set({
-              ...(setHidden ? { hidden_at: event.hidden ? ctx.now : null, ...(event.hidden ? {} : { hidden_by: null }) } : {}),
-              hide_observed_at: observedAt,
-              ...extraSet,
-            })
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', existing.id)
-            .where('hide_attempt', '=', existing.hide_attempt)
-            .where((eb) =>
-              existing.hide_observed_at === null ? eb('hide_observed_at', 'is', null) : eb('hide_observed_at', '=', existing.hide_observed_at),
-            );
-          q = requirePending === null ? q.where('hide_request', 'is', null) : q.where('hide_request', '=', requirePending);
-          if (requireUncertain !== null) q = q.where('hide_uncertain', '=', requireUncertain);
-          await q.execute();
-          observedInBatch.add(existing.id);
-        };
-        if (existing.hide_request !== null) {
-          // Record an observed platform state change without cancelling the pending hide/unhide request, ignoring
-          // snapshots that predate the request or an already-recorded newer observation.
-          const requestedAtMs = existing.hide_requested_at?.getTime() ?? 0;
-          if (hiddenChanged && isNewerObservation && (observedAtMs === null || observedAtMs > requestedAtMs)) {
-            await applyObservedUpdate(new Date(incomingObservedMs), true, {}, existing.hide_request, null);
-          }
-        } else if (!existing.hide_uncertain) {
-          // Always advance hide_observed_at on newer fresh history syncs (even when hidden state already matches) so
-          // a delayed older sync cannot overwrite current state.
-          if (isNewerObservation && (hiddenChanged || observedAtMs !== null)) {
-            await applyObservedUpdate(
-              new Date(incomingObservedMs),
-              hiddenChanged,
-              hiddenChanged ? { hide_error_code: null } : {},
-              null,
-              false,
-            );
-          }
-        } else if (observedAtMs !== null) {
-          // A fresh history sync strictly newer than both hide_uncertain_at and hide_observed_at confirms the
-          // platform's actual state and clears hide_uncertain, even when observed state matches stored hidden_at.
-          const uncertainSinceMs = existing.hide_uncertain_at?.getTime() ?? null;
-          if (uncertainSinceMs !== null && observedAtMs > uncertainSinceMs && isNewerObservation) {
-            await applyObservedUpdate(
-              new Date(observedAtMs),
-              true,
-              { hide_error_code: null, hide_uncertain: false, hide_uncertain_at: null },
-              null,
-              true,
-            );
-          }
-        }
+        await syncObservedHideState(ctx, existing, event.hidden, observedTs, receivedTs, observedInBatch);
       }
       if (existing.direction === 'in' && event.attachments && event.attachments.length > 0) {
         // The message was stored before its notice brought the images (the history read stores the text alone): the images are added once, when
@@ -1332,7 +1426,7 @@ async function ingestEvent(
       author_identity_id: event.direction === 'in' ? identity.id : null,
       send_state: event.direction === 'in' ? null : 'sent',
       ...(event.direction === 'in' && event.hidden !== undefined
-        ? { ...(event.hidden ? { hidden_at: ctx.now } : {}), hide_observed_at: new Date(observedAtMs ?? receivedAtMs ?? ctx.now.getTime()) }
+        ? { ...(event.hidden ? { hidden_at: ctx.now } : {}), hide_observed_at: observedTs?.iso ?? receivedTs?.iso ?? ctx.now.toISOString() }
         : {}),
       // A customer's text is tainted external text; the org's own message seen as an echo is its own.
       tainted: event.direction === 'in',
@@ -2576,11 +2670,33 @@ export function conversationHideCommand(options: ConversationQuotaOptions = {}) 
       if (already && message.hide_request === null && !message.hide_uncertain) return { messageId: message.id };
       // YouTube meters the call (50 units of the project's day): refused up front while Google has said the quota is spent or the org's daily cap is reached.
       if (connection.provider === 'youtube') await refuseWhileYoutubeQuotaSpent(ctx, ctx.now, 'hide', orgBudget, message.hide_request !== null ? message.id : undefined);
+      // If replacing an active pending request whose external_call already started or ended ambiguously (e.g. a
+      // pre-upgrade timed-out attempt), carry hide_uncertain forward under lock so a later rejection never drops it.
+      let carryUncertainAt: Date | null = null;
+      if (message.hide_request !== null && !message.hide_uncertain && message.hide_attempt > 0) {
+        const priorCall = await ctx.trx
+          .selectFrom('ludy_kernel.external_call')
+          .select(['state', 'finished_at', 'updated_at', 'started_at'])
+          .where('org_id', '=', ctx.orgId)
+          .where('key', '=', hideCallKey(message.id, message.hide_attempt))
+          .executeTakeFirst();
+        if (priorCall && (priorCall.state === 'started' || priorCall.state === 'ambiguous')) {
+          carryUncertainAt = priorCall.finished_at ?? priorCall.updated_at ?? priorCall.started_at ?? ctx.now;
+        }
+      }
       const nextAttempt = message.hide_attempt + 1;
       const hideEventId = await ctx.emit(HIDE_QUEUED, { conversationId: message.conversation_id, messageId: message.id, connectionId: message.channel_connection_id, hideAttempt: nextAttempt });
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
-        .set({ hide_request: input.hidden ? 'hide' : 'unhide', hide_attempt: nextAttempt, hide_requested_at: ctx.now, hide_event_id: hideEventId, hide_error_code: null, hidden_by: input.hidden ? me : message.hidden_by })
+        .set({
+          hide_request: input.hidden ? 'hide' : 'unhide',
+          hide_attempt: nextAttempt,
+          hide_requested_at: ctx.now,
+          hide_event_id: hideEventId,
+          hide_error_code: null,
+          hidden_by: input.hidden ? me : message.hidden_by,
+          ...(carryUncertainAt ? { hide_uncertain: true, hide_uncertain_at: carryUncertainAt } : {}),
+        })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', message.id)
         .execute();

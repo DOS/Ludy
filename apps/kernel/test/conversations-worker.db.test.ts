@@ -652,5 +652,48 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
       events: [event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: true, hiddenOnly: true })],
     }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
     expect((await detail(o, t2)).messages[0]?.hidden).toBe(false);
+
+    // Sub-millisecond receivedAt ordering across separate ingest calls preserves microsecond precision, and a
+    // webhook notice confirming visible state advances hide_observed_at so an older history sync cannot revert it.
+    const baseMs = Date.now() + 240_000;
+    const basePrefix = new Date(baseMs).toISOString().slice(0, 23);
+    const hideMicrosAt = `${basePrefix}100Z`;
+    const unhideMicrosAt = `${basePrefix}200Z`;
+    const staleBeforeWebhookAt = new Date(baseMs - 10_000).toISOString();
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      receivedAt: hideMicrosAt,
+      events: [event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: true, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect((await detail(o, t2)).messages[0]?.hidden).toBe(true);
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      receivedAt: unhideMicrosAt,
+      events: [event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: false, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect((await detail(o, t2)).messages[0]?.hidden).toBe(false);
+    // Confirming visible again with a newer microsecond webhook notice advances hide_observed_at without changing hidden_at.
+    const confirmMicrosAt = `${basePrefix}300Z`;
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      receivedAt: confirmMicrosAt,
+      events: [event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: false, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      observedAt: staleBeforeWebhookAt,
+      events: [event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: true, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect((await detail(o, t2)).messages[0]?.hidden).toBe(false);
+
+    // Superseding a pending hide whose external_call ended ambiguously carries hideUncertain forward so a
+    // deterministic rejection on the replacement attempt keeps hideUncertain true.
+    await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    const prevAttempt = (await rows<{ hide_attempt: number }>('SELECT hide_attempt FROM ludy_kernel.conversation_message WHERE org_id = $1 AND id = $2', [o.orgId, m2]))[0]?.hide_attempt as number;
+    await worker.execute('kernel.conversation.hide_begin', { messageId: m2, hideAttempt: prevAttempt }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    await worker.execute('kernel.conversation.hide_record', { messageId: m2, callKey: `conversation.hide:${m2}:${prevAttempt}`, result: { kind: 'unknown', code: 'TIMEOUT' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    expect(await runConversationJob(jobDeps(rejectedHide), { orgId: o.orgId, messageId: m2, connectionId: o.connectionId, action: 'hide', hideAttempt: prevAttempt + 1 })).toBe('rejected');
+    expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideErrorCode: 'RATE_LIMITED', hideUncertain: true, hideRejected: true });
   });
 });
