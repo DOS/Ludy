@@ -764,6 +764,10 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       subjectId: input.meetingId,
     });
 
+    // A procedure Vy drafted from this meeting and the recorder saved as a note (#5888) is text copied from these lines, so it goes with the redaction as the private Vy results do: the note and its
+    // versions are deleted by the recorder-only function (refused for anyone else). The recorder may write it again from the redacted transcript.
+    await sql`SELECT ludy_meetings.procedure_notes_erase(${input.meetingId}::uuid)`.execute(ctx.trx);
+
     // The recorder's live transcript preview (live_line, #4557) is not a surface they review or select from, so no candidate is listed for it, yet it is the model's transcription of the same audio and it
     // feeds the next live notes run: a number redacted from the draft would come back through it. A redaction therefore clears the text of the preview whole, as it drops the private Vy results. A line
     // is not deleted but blanked (deleted and written again as a silent piece, '' at the same seq): the preview's progress is the highest seq it holds, so the next window must still start after it

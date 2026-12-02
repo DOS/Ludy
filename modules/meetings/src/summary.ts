@@ -6,10 +6,11 @@
 // against the meeting's own date, and a link, email address or phone number in a title is flagged. Nothing is shared by this; the recorder's publish does that.
 import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
-import { CHAPTERS_MAX, chapterTitleProblem, zChaptersCopied, zChaptersCopy, zChaptersResult, zSummaryCopy, zSummaryCopied, zSummaryResult, zSummaryRef, zNotesPreview, zNotesPreviewInput, zSpeakerSuggestions, zSpeakerSuggestionsInput, zNotesMinutesApplied, zNotesMinutesApply, zNotesMinutesResult, ITEMS_PER_MEETING_MAX, parseStoredSections, sectionsToText, templateSections, type Enhanced, type MeetingSummaryTemplate, type NotesMinutesApplied, type NotesMinutesResult, type NotesPreview, type SpeakerSuggestions, type SummaryResult, type TemplateSection } from '@ludy/kernel-contract';
+import { CHAPTERS_MAX, chapterTitleProblem, zChaptersCopied, zChaptersCopy, zChaptersResult, zSummaryCopy, zSummaryCopied, zSummaryResult, zSummaryRef, zNotesPreview, zNotesPreviewInput, zSpeakerSuggestions, zSpeakerSuggestionsInput, zNotesMinutesApplied, zNotesMinutesApply, zNotesMinutesResult, procedureBody, procedureClean, procedureProblem, zProcedureResult, zProcedureSave, zProcedureSaved, ITEMS_PER_MEETING_MAX, parseStoredSections, sectionsToText, templateSections, type Enhanced, type MeetingSummaryTemplate, type NotesMinutesApplied, type NotesMinutesResult, type NotesPreview, type ProcedureResult, type ProcedureSaved, type SpeakerSuggestions, type SummaryResult, type TemplateSection } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { itemFlags, recorderMeeting } from './results.ts';
 import { NOTES_MINUTES_FEATURE, loadNotesMinutesState, notesFingerprint } from './notes-minutes.ts';
+import { PROCEDURE_FEATURE, loadProcedureLines, procedureTranscriptHash } from './procedure.ts';
 import { plainName } from './plain-name.ts';
 import { attendeeNames, draftLabels } from './speaker.ts';
 import { vnDay } from './retention.ts';
@@ -483,5 +484,62 @@ export const notesMinutesApply = defineCommand({
   },
 });
 
-export const summaryCommands = [summaryCopyResult, chaptersCopyResult, notesMinutesApply];
+// The proposal a procedure run stored, read strictly (the body is the model's, checked once by the agent package, and never trusted for its shape). A run of another meeting or feature, one past its expiry,
+// one not finished and one that is not the recorder's are the same "gone" whoever asks.
+async function readProcedureResult(ctx: CommandContext, meetingId: string, runId: string, now: Date): Promise<ProcedureResult> {
+  let raw: string;
+  try {
+    raw = await readRunBody(ctx, meetingId, runId, now, PROCEDURE_FEATURE);
+  } catch (error: unknown) {
+    if (error instanceof DomainError && (error.code === 'SUMMARY_RESULT_NOT_FOUND' || error.code === 'SUMMARY_RESULT_NOT_READY')) {
+      throw new DomainError('PROCEDURE_RESULT_GONE', 404, 'The procedure is gone or not finished; ask Vy again');
+    }
+    throw error;
+  }
+  try {
+    return zProcedureResult.parse(JSON.parse(raw));
+  } catch {
+    throw new DomainError('PROCEDURE_RESULT_INVALID', 422, 'The procedure cannot be read; ask Vy again');
+  }
+}
+
+// The recorder's click that keeps a finished procedure run's proposal as ONE private note (#5888). The proposal is the run's own checked text, read from its private result (sealed to the recorder) and never
+// from the browser, so the start command's guards, the checks of the agent package and the run's own existence are not skippable. The note is born tainted, names its run and its meeting (the Notes command
+// writes it: private, linked to the meeting, removed by the meeting's delete, one note a run), and the title and steps are held to the plain-text, citation and figure rules again against the lines as they are now.
+// The meeting row is locked first (the order a save, a copy and a publish take) and the lines are read FOR SHARE, so a draft purge cannot delete a line mid-save; a proposal written from other lines than the ones
+// now (a redaction, a re-transcription, a personal-data erase since the run) is refused. The save is no model call, but it is a copy of a Vy result, so the switch and the member's right to use Vy are asked again.
+export const procedureSave = defineCommand({
+  name: 'meetings.procedure.save',
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ROLES,
+  input: zProcedureSave,
+  target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
+  handler: async (ctx, input): Promise<ProcedureSaved> => {
+    await recorderMeeting(ctx, input.meetingId, 'save a procedure from the meeting');
+    if (!isSummaryEnabled()) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+    const vyAllowed = await sql<{ ok: boolean }>`SELECT ludy_kernel.ctx_vy_use() AS ok`.execute(ctx.trx);
+    if (vyAllowed.rows[0]?.ok !== true) throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
+    // The meeting row first: from here a redaction or an erase has dropped the private result or waits for this transaction.
+    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    const lines = await loadProcedureLines(ctx, input.meetingId, true);
+    if (lines.length === 0) throw new DomainError('TRANSCRIPT_EMPTY', 422, 'There is no transcript to check the procedure against');
+    const stored = await readProcedureResult(ctx, input.meetingId, input.runId, ctx.now);
+    if (stored.transcriptHash !== procedureTranscriptHash(lines)) throw new DomainError('PROCEDURE_STALE', 409, 'The transcript changed since Vy wrote this; ask Vy again');
+    const heading = procedureClean(stored.title);
+    const steps = stored.steps.map((step) => ({ text: procedureClean(step.text), who: step.who, cites: step.cites }));
+    const broken = procedureProblem(heading, steps, lines);
+    if (broken) throw new DomainError('PROCEDURE_STEP_REFUSED', 422, 'The procedure does not pass the checks against the transcript; ask Vy again', { problem: broken.problem, step: broken.step });
+    const note = procedureBody(steps);
+    const written = await ctx.run<{ noteId: string; revision: number }>('notes.note.from_meeting_procedure', { meetingId: input.meetingId, runId: input.runId, title: heading, body: note });
+    // Ids and counts only, computed before the call (a fact that reads a classified column by name is refused by the audit-facts scan). The note's id is left out so the audit never pairs a private note with the
+    // meeting it came from (the note's own audit row has it).
+    const stepCount = steps.length;
+    const noteChars = note.length;
+    ctx.audit({ meetingId: input.meetingId, sourceRunId: input.runId, tainted: true, steps: stepCount, noteChars });
+    return zProcedureSaved.parse({ meetingId: input.meetingId, noteId: written.noteId, revision: written.revision });
+  },
+});
+
+export const summaryCommands = [summaryCopyResult, chaptersCopyResult, notesMinutesApply, procedureSave];
 export const summaryQueries = [notesPreview, summaryAttendees, speakerSuggestions];

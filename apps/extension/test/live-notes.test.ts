@@ -293,6 +293,13 @@ describe('the capture of a call', () => {
     expect(client.uploadMedia).not.toHaveBeenCalled();
   });
 
+  it('keeps `own` of the refusal when the capture that holds it is the recorder\'s own, of another meeting (#5917)', async () => {
+    const { client, deps } = setup();
+    client.createMeeting.mockImplementationOnce(() => Promise.reject(new LudyError('CAPTURE_ALREADY_RUNNING', 409, 'This meeting is already being recorded', { kind: 'desktop', since: '2027-01-20T07:02:00.000Z', own: true })));
+    expect(await startCapture(params(false), deps)).toEqual({ ok: false, reason: 'captureRunning', held: { kind: 'desktop', since: '2027-01-20T07:02:00.000Z', own: true } });
+    expect(client.recordingStopped).not.toHaveBeenCalled();
+  });
+
   it('is still refused when the refusal carries no readable details, and any other failure stays a failed setup', async () => {
     const { client, deps } = setup();
     client.createMeeting.mockImplementationOnce(() => Promise.reject(new LudyError('CAPTURE_ALREADY_RUNNING', 409, 'x')));
