@@ -15,10 +15,10 @@
 import { sql } from 'kysely';
 import { MARKETPLACE_FEE_CLEARING_COMMAND, MARKETPLACE_PAYOUT_ADJUSTMENTS_MAX, zMarketplaceBalanceInput, type MarketplaceWorklist } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money, sum, toMoney } from '@ludy/l10n-vn';
 import { bankLineStates } from './bank-match.ts';
-import type { BooksRow } from './books.ts';
+import { booksFromRows, type BooksRow } from './books.ts';
 import { balanceOf, resolveInvoiceClearingState, standingInvoiceEntry } from './marketplace-fee-clearing-record.ts';
 import { payoutOfBankLine } from './marketplace-payout-line.ts';
 import { suggestCompensationCosts } from './marketplace-payout-cost.ts';
@@ -26,10 +26,10 @@ import { requireConfirmedMarketplaceMap, MARKETPLACE_POSTING_MAPS, type Marketpl
 import { feeAccrualOffers } from './marketplace-fee-accrual.ts';
 import { returnsToConfirm } from './marketplace-return.ts';
 import { halfReversedSettlements, settlementSlotStateCte, settlementVoucherStateCte, standingSettlementWhere } from './marketplace-half-reversed.ts';
-import { postingsOf, settlementMonthsFor, settlementPosted } from './marketplace-settlement-months.ts';
+import { assertSettlementMonthsSameBooks, postingsOf, settlementMonthsFor, settlementPosted } from './marketplace-settlement-months.ts';
 import type { SettlementVatRate } from './marketplace-settlement-posting.ts';
 import { platformPartyName } from './marketplace-settlement-record.ts';
-import { offeredMonths, readRegimeCached, separateReturnCached } from './marketplace-settlement-vat.ts';
+import { offeredMonths, readBooksRowsCached, readRegimeCached, separateReturnCached } from './marketplace-settlement-vat.ts';
 import { databaseToday } from './period-lock.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -140,6 +140,19 @@ export const createMarketplaceWorklist = (options: { maps?: Maps; feeClearing?: 
         const m = { months: offered.months, waiting: stored.waiting };
         const vatGaps = offered.gaps;
         if (m.months.length === 0 && m.waiting === 0) continue;
+        let spansBooksSwitch = false;
+        if (m.waiting === 0 && vatGaps.length === 0 && m.months.length > 0) {
+          const booksRows = await readBooksRowsCached(ctx, s.legal_entity_id, booksCache);
+          try {
+            assertSettlementMonthsSameBooks(m.months, s.period_end, (date) => booksFromRows(booksRows, date));
+          } catch (error) {
+            if (error instanceof DomainError && error.code === 'MARKETPLACE_SETTLEMENT_SPANS_BOOKS_SWITCH') {
+              spansBooksSwitch = true;
+            } else {
+              throw error;
+            }
+          }
+        }
         settlements.push({
           id: s.id,
           legalEntityId: s.legal_entity_id,
@@ -151,7 +164,8 @@ export const createMarketplaceWorklist = (options: { maps?: Maps; feeClearing?: 
           net: m.waiting > 0 ? '0' : toMoney(sum(m.months.map((x) => x.net))),
           waitingLines: m.waiting,
           waitingVatMonths: vatGaps,
-          proposalId: m.waiting > 0 || vatGaps.length > 0 ? null : await pendingOf(ctx, 'finance.marketplace_settlement.record', 'settlementId', s.id),
+          ...(spansBooksSwitch ? { spansBooksSwitch: true } : {}),
+          proposalId: m.waiting > 0 || vatGaps.length > 0 || spansBooksSwitch ? null : await pendingOf(ctx, 'finance.marketplace_settlement.record', 'settlementId', s.id),
         });
       }
 

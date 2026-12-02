@@ -103,6 +103,8 @@ describe('eSign Slice 4a helpers & UI (#3817)', () => {
       'stamp',
       'date',
       'text',
+      'number',
+      'formula',
       'checkbox',
       'dropdown',
       'radio',

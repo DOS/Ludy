@@ -162,14 +162,17 @@ export function toDomainError(error: unknown): DomainError {
       }
       return new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
     case '42501':
-      // ludy_kernel.enter_mcp_member_context (ADR-0051 decision 2, slice 3b): a member-bound grant that cannot enter. The client gets the one generic
-      // answer above whatever the reason; the specific reason travels only in `audit` (never enumerable) for the security event the runtime notes.
+      // ludy_kernel.enter_mcp_member_context / enter_mcp_company_* / mcp_grant_check (ADR-0051 decision 2, #3249): a grant that cannot enter. The client gets the one generic
+      // answer above whatever the reason; the specific reason travels only in `audit` (never enumerable) for the org audit row and the security event.
       if (pg.message === 'MCP_GRANT_REVOKED' || pg.message === 'MCP_GRANT_EXPIRED' || pg.message === 'MCP_GRANT_NOT_MEMBER' || pg.message === 'MCP_GRANT_NOT_COMPANY' || pg.message === 'MCP_MEMBER_GRANTS_OFF') {
         return new DomainError('MCP_GRANT_INVALID', 401, 'Quyền kết nối MCP không còn hiệu lực', undefined, { audit: { mcpRefusal: pg.message } });
       }
-      // ludy_kernel.enter_mcp_company_draft_context (#3227): the grant does not hold the write scope the command declares (the runtime checks it first, so this is the database agreeing).
+      // ludy_kernel.enter_mcp_company_draft_context / write / proposal (#3227, #3249): the grant does not hold the write scope the command declares.
       if (pg.message === 'MCP_GRANT_SCOPE') {
-        return new DomainError('FORBIDDEN', 403, 'Quyền kết nối MCP không được thực hiện việc này', { rule: MCP_SCOPE_RULE });
+        return new DomainError('FORBIDDEN', 403, 'Quyền kết nối MCP không được thực hiện việc này', { rule: MCP_SCOPE_RULE }, { audit: { mcpRefusal: pg.message } });
+      }
+      if (pg.message === 'MCP_CONTEXT_API_ONLY' || pg.message === 'MCP_CONTEXT_WORKER_ONLY') {
+        return new DomainError('FORBIDDEN', 403, 'Không có quyền thực hiện', undefined, { audit: { mcpRefusal: pg.message } });
       }
       // A second enter_context in one transaction (plan §4.5 item 1): a bug in the caller, never a user's 403.
       if (pg.message?.includes('CONTEXT_REENTRY')) return new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
@@ -203,6 +206,11 @@ export function toDomainError(error: unknown): DomainError {
     case 'P0002':
       // Raised by note_member_vy_guard() when a note disappears or becomes unreadable before insert commits (#4725).
       if (pg.message === 'NOTE_NOT_FOUND') return new DomainError('NOTE_NOT_FOUND', 404, 'Không tìm thấy ghi chú');
+      return new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+    case '25006':
+      if (pg.message === 'MCP_WRITE_READ_ONLY' || pg.message === 'MCP_CONTEXT_READ_ONLY') {
+        return new DomainError('INTERNAL', 500, 'Lỗi hệ thống', undefined, { audit: { mcpRefusal: pg.message } });
+      }
       return new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
     case '53400':
       return new DomainError('OVERLOADED', 503, 'Hệ thống đang quá tải, hãy thử lại sau');

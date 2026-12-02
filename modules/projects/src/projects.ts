@@ -754,6 +754,7 @@ export const projectTaskCreate = defineCommand({
         start_on: input.startOn ?? null,
         cycle_id: cycleId,
         story_points: input.storyPoints ?? null,
+        estimated_minutes: input.estimatedMinutes ?? null,
         added_by: userId,
         created_at: ctx.now,
       })
@@ -1048,6 +1049,7 @@ export const projectBoard = defineQuery({
         'pt.created_at as added_at',
         'pt.cycle_id',
         'pt.story_points',
+        'pt.estimated_minutes',
         'pt.recurrence',
         'pt.recurrence_count',
         'pt.recurrence_last_due',
@@ -1176,6 +1178,7 @@ export const projectBoard = defineQuery({
         addedAt: new Date(t.added_at).toISOString(),
         cycleId: t.cycle_id,
         storyPoints: t.story_points,
+        estimatedMinutes: t.estimated_minutes,
         recurrence: parseStoredRecurrence(t.recurrence),
         recurrenceCount: t.recurrence_count,
         recurrenceLastDue: t.recurrence_last_due,

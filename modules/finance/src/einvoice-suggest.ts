@@ -9,7 +9,7 @@ import { zEInvoicePreviousInput, zEInvoiceSuggestInput, type EInvoicePrevious } 
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money, salesVatRatesOn } from '@ludy/l10n-vn';
-import { invoiceSourceText, type SourceLine } from './domain/einvoice-source.ts';
+import { invoiceSourceLines, invoiceSourceText, type SourceInvoiceLine, type SourceLine } from './domain/einvoice-source.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -38,8 +38,8 @@ export interface EInvoiceSuggestSource {
   parties: EInvoiceSuggestParty[];
   // The same over every draft of the org.
   orgRates: RateCount[];
-  // The lines of the issued invoice the person picked as part of the source (#2721), written as text for the model; null when none was picked.
-  invoice: { text: string } | null;
+  // The lines of the issued invoice the person picked as part of the source (#2721), written as text for the model (with optional structured per-line numbers); null when none was picked.
+  invoice: { text: string; lines?: readonly SourceInvoiceLine[] } | null;
   // The VAT rates of the earlier drafts to the customer the form already names (#2713), with how many lines each; null when the form names none (or one that is not a customer of the org).
   formBuyerRates: RateCount[] | null;
 }
@@ -110,7 +110,8 @@ export const einvoiceDraftSuggestSource = defineQuery({
       const entity = await resolveLegalEntity(ctx, input.legalEntityId);
       const lines = await issuedLines(ctx, input.invoiceDraftId, input.buyerPartyId, entity);
       if (lines === null) throw new DomainError('EINVOICE_DRAFT_NOT_FOUND', 404, 'Không tìm thấy hóa đơn này');
-      invoice = { text: invoiceSourceText(lines, salesVatRatesOn(input.date)) };
+      const allowed = salesVatRatesOn(input.date);
+      invoice = { text: invoiceSourceText(lines, allowed), lines: invoiceSourceLines(lines, allowed) };
     }
     const orgRatesRows = await sql<{ vat_rate: string; n: number }>`
       SELECT l.vat_rate, count(*)::int AS n
