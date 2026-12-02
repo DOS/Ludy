@@ -54,7 +54,6 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     { reason: '#5888 step 1 of 2: its migration 20270410180200 lands with PR #5920; promote to EXEMPT there', expires: '2026-12-20' },
   ],
   ['ludy_kernel.calendar_google_disconnect_pending(text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)', { reason: 'Refs #5839: Step 2 (#5938) adds calendar_google_disconnect_pending(text)', expires: '2026-12-09' }],
-  ['ludy_kernel.channel_connector_is_owner(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)', { reason: 'Refs #2365: PR #5937 adds channel_connector_is_owner(uuid)', expires: '2026-12-09' }],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -251,6 +250,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_kernel.calendar_credential_put(uuid,text,bytea)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.calendar_oauth_begin(text,text,text,integer)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.calendar_oauth_consume(text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.channel_connector_is_owner(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.command_input_hash(text,text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.context_token_valid(text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.conversation_access_mcp_member(text,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
