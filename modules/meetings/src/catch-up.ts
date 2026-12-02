@@ -141,6 +141,8 @@ const catchUpStatus = defineQuery({
   name: 'meetings.catch_up.status',
   input: zMeetingRef,
   access: ROLES,
+  // It returns the reader's own item titles from published minutes, so a read leaves the same before_read audit row as the other readers of a meeting's content (#5792).
+  sensitive: true,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<CatchUpStatus> => {
     const userId = userOf(ctx.actor);
@@ -170,6 +172,8 @@ const catchUpFacts = defineQuery({
   name: 'meetings.catch_up.facts',
   input: zMeetingRef,
   access: ROLES,
+  // The published summary, decisions and items: an audited read like meetings.result.get and meetings.digest.facts (#5792).
+  sensitive: true,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<CatchUpFacts> => {
     const userId = userOf(ctx.actor);
