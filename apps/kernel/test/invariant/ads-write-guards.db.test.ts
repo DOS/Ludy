@@ -545,6 +545,7 @@ suite('ads write-connection invariants (#2365)', () => {
     //    real ads.manage.record atomically fails the change and marks write connection expired.
     await connectWriteChannel(owner, ext, true);
     await app.execute('ads.launch.retry', { launchId }, { actor: asUser(owner), orgId });
+    await expect(runAdsLaunch({ runtime: worker, broker: vault, writers: adLaunchWriters({ sandbox }) }, { orgId, launchId })).resolves.toEqual({ steps: 0, ended: 'paused' });
     await expect(runAdsActivate({ runtime: worker, broker: vault, activators: adActivators({ sandbox }) }, { orgId, launchId })).resolves.toEqual({ steps: 4, ended: 'live' });
 
     const { changeId } = await app.execute<{ changeId: string }>('ads.budget.lower', { launchId, dailyBudget: '50000' }, { actor: asUser(owner), orgId });
