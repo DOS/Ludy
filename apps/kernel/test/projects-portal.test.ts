@@ -153,7 +153,9 @@ describe('Projects Client Portals Slice 1 contracts & edge guard (#5893)', () =>
         config,
         runtime: fakeRuntime,
         store: {} as BlobStore,
-        authenticate: async () => null,
+        authenticate: async () => {
+          throw new Error('unused');
+        },
         pool: {} as pg.Pool,
         aiEnabled: false,
       });
@@ -169,7 +171,7 @@ describe('Projects Client Portals Slice 1 contracts & edge guard (#5893)', () =>
       const rootRes = await app.request('/');
       expect(rootRes.status).toBe(200);
       expect(rootRes.headers.get('content-security-policy')).toContain('challenges.cloudflare.com');
-      expect(rootRes.headers.get('referrer-policy')).not.toBe('no-referrer');
+      expect(rootRes.headers.get('cache-control')).not.toBe('no-store');
       expect(rootRes.headers.get('x-robots-tag')).toBeNull();
     } finally {
       rmSync(webDist, { recursive: true, force: true });
