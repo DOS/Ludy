@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// "Soạn nhắc việc" (Meetings #6055, docs/plan/meetings-integrations.md): the published action items of a meeting that are past their due day and still open, with a button on each. The person
+// picks an item and says by that click that the customer owes it (an item has no contact owner: Ludy cannot tell), the text is built by code from that ONE item's title and due day and fixed words
+// (never the transcript, the summary, another item or an owner), and "Mở trong Hộp thư" leaves it in the reply box of the customer's Zalo thread. Nothing is sent from here and no AI takes part:
+// the person reads, edits and presses Hộp thư's own Send button, and the existing send path decides the rest (the 48-hour window, plan errors, `send_state`). A closed window disables the button
+// with the reason, as for "Gửi qua Zalo" (B5), whose thread and window rules this panel reuses; no template and no paid message is sent.
+import { useQueries, useQuery } from '@tanstack/react-query';
+import { useNavigate, useParams } from '@tanstack/react-router';
+import { useState } from 'react';
+import { useTranslations } from 'use-intl';
+import { MEETING_REMINDER_DRAFT_MAX, buildMeetingReminderDraft, type ConversationDetail } from '@ludy/kernel-contract';
+import { Button } from '@ludy/ui/components/button';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Textarea } from '@ludy/ui/components/textarea';
+import { ErrorText } from './ui.tsx';
+import { zaloThreadsOf } from './meeting-zalo.tsx';
+import { orpc } from '../lib/api.ts';
+import { putReplyHandoff } from '../lib/reply-handoff.ts';
+import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
+
+// The window can close between two looks: the thread is read again when the panel is seen, never trusted for long.
+const FRESH = { staleTime: 30_000, refetchOnWindowFocus: true } as const;
+const WINDOW_POLL_MS = 60_000;
+// The list of overdue items is a sensitive read that records an audit row: no refetch on window focus or remount within a few minutes.
+const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
+
+const installed = (): boolean => {
+  const modules = installedModules();
+  return modules.includes('meetings') && modules.includes('crm') && modules.includes('social');
+};
+
+const dayText = (day: string): string => day.split('-').reverse().join('/');
+
+export function MeetingReminder({ meetingId }: { meetingId: string }) {
+  useModulesVersion(); // the apps of the org can change while this screen is open
+  const on = installed();
+  // Not for a viewer: the read refuses them, and a refusal is not shown on a panel that is only an offer.
+  const overdue = useQuery({ ...orpc.meetings.reminder.overdueItems.queryOptions({ input: { meetingId } }), enabled: on, ...READ_ONCE, retry: false });
+  const links = useQuery({ ...orpc.meetings.links.list.queryOptions({ input: { meetingId } }), enabled: on && overdue.data !== undefined && overdue.data.items.length > 0 });
+  const partyIds = (links.data ?? []).filter((l) => l.kind === 'party').map((l) => l.targetId);
+  const lists = useQueries({ queries: partyIds.map((partyId) => ({ ...orpc.crm.contacts.conversations.queryOptions({ input: { partyId } }), ...FRESH, retry: false })) });
+  const threads = zaloThreadsOf(lists.map((q) => q.data));
+  const items = overdue.data?.items ?? [];
+  if (!on || items.length === 0 || threads.length === 0) return null;
+  return <ReminderPanel items={items} threads={threads} />;
+}
+
+function ReminderPanel({ items, threads }: { items: ReadonlyArray<{ itemId: string; title: string; dueOn: string }>; threads: ReadonlyArray<{ id: string; lastMessageAt: string | null }> }) {
+  const t = useTranslations('meetings.reminder');
+  const tc = useTranslations('conversations');
+  const { slug } = useParams({ strict: false }) as { slug: string };
+  const navigate = useNavigate();
+  const details = useQueries({ queries: threads.map((th) => ({ ...orpc.conversations.get.queryOptions({ input: { conversationId: th.id } }), ...FRESH, refetchInterval: WINDOW_POLL_MS, retry: false })) });
+  // The picked item is kept by its id: when the list changes under an open panel (an item done in the meantime), the pick follows its item or goes.
+  const [pickedItem, setPickedItem] = useState<string | null>(null);
+  const [pickedThread, setPickedThread] = useState<string | null>(null);
+  const [storageFailed, setStorageFailed] = useState(false);
+  const [opening, setOpening] = useState(false);
+
+  const item = items.find((i) => i.itemId === pickedItem) ?? null;
+  const index = Math.max(0, threads.findIndex((th) => th.id === pickedThread));
+  const thread = threads[index];
+  const detail = details[index]?.data as ConversationDetail | undefined;
+  const failed = details[index]?.error;
+
+  const draft = item
+    ? buildMeetingReminderDraft({
+        title: item.title,
+        dueOn: item.dueOn,
+        labels: { greeting: t('greeting'), line: (title, date) => t('line', { title, date }), closing: t('closing') },
+      })
+    : null;
+  // Open only while the last read says so, the read did not fail, and the window's own end has not passed on the clock (a page left open); the send command checks again.
+  const windowEnd = detail?.conversation.replyWindowUntil ?? null;
+  const expired = windowEnd !== null && new Date(windowEnd).getTime() <= Date.now();
+  const allowed = detail?.reply.allowed === true && !failed && !expired;
+  const reason = failed ? 'not_supported' : detail ? (!detail.reply.allowed ? (detail.reply.reason ?? 'not_supported') : expired ? 'window_closed' : null) : null;
+  const canOpen = allowed && draft !== null && draft.ok && draft.fits && !opening && thread !== undefined;
+  const name = (i: number): string => {
+    const d = details[i]?.data as ConversationDetail | undefined;
+    return t('threadOption', { name: d?.conversation.contact.partyName ?? d?.conversation.contact.displayName ?? t('noName'), channel: d?.conversation.channel.displayName ?? 'Zalo' });
+  };
+
+  const open = () => {
+    if (!canOpen || !thread || !draft) return;
+    setOpening(true);
+    // The text waits for the reply box of that thread (it only exists once the Inbox shows the thread); the address carries the thread, never the text. A second click puts the same text in the same
+    // single slot: there is no stored draft to duplicate, and the Send there carries its own key.
+    if (!putReplyHandoff(thread.id, draft.text)) {
+      setStorageFailed(true);
+      setOpening(false);
+      return;
+    }
+    setStorageFailed(false);
+    void navigate({ to: '/o/$slug/social/inbox', params: { slug }, search: { c: thread.id } });
+  };
+
+  return (
+    <section className="space-y-3 rounded-lg border border-border p-3" data-testid="meeting-reminder">
+      <div className="space-y-1">
+        <h3 className="text-sm font-medium text-foreground">{t('title')}</h3>
+        <p className="text-xs text-muted-foreground">{t('desc')}</p>
+      </div>
+      <ul className="space-y-1">
+        {items.map((it) => (
+          <li key={it.itemId} className="flex flex-wrap items-center justify-between gap-2 text-sm" data-testid="meeting-reminder-item">
+            <span className="min-w-0 break-words">
+              {it.title}
+              <span className="text-muted-foreground">{` (${t('due', { date: dayText(it.dueOn) })})`}</span>
+            </span>
+            <Button type="button" size="sm" variant={pickedItem === it.itemId ? 'default' : 'outline'} aria-pressed={pickedItem === it.itemId} onClick={() => setPickedItem(pickedItem === it.itemId ? null : it.itemId)} data-testid="meeting-reminder-write">
+              {t('write')}
+            </Button>
+          </li>
+        ))}
+      </ul>
+      {item && draft && (
+        <div className="space-y-3" data-testid="meeting-reminder-draft">
+          <p className="text-xs text-muted-foreground">{t('forWhom')}</p>
+          {threads.length > 1 && (
+            <div className="space-y-1">
+              <label htmlFor="reminder-thread" className="text-xs font-medium text-muted-foreground">
+                {t('thread')}
+              </label>
+              <NativeSelect id="reminder-thread" value={thread?.id ?? ''} onChange={(e) => setPickedThread(e.target.value)}>
+                {threads.map((th, i) => (
+                  <NativeSelectOption key={th.id} value={th.id}>
+                    {name(i)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          )}
+          <div className="space-y-1">
+            <label htmlFor="reminder-preview" className="text-xs font-medium text-muted-foreground">
+              {t('preview')}
+            </label>
+            <Textarea id="reminder-preview" readOnly rows={Math.min(10, Math.max(4, draft.text.split('\n').length))} value={draft.text} />
+            <p className={draft.fits ? 'text-xs text-muted-foreground' : 'text-xs text-destructive'}>{t('count', { count: String(draft.length), max: String(MEETING_REMINDER_DRAFT_MAX) })}</p>
+            {!draft.fits && <ErrorText>{t('tooLong')}</ErrorText>}
+          </div>
+          {!detail && !failed && <p className="text-xs text-muted-foreground">{t('loading')}</p>}
+          {reason !== null && (
+            <p className="text-xs text-foreground" role="status" data-testid="meeting-reminder-closed">
+              {t('closed', { reason: tc(`replyBlocked.${reason}` as never) })}
+            </p>
+          )}
+          {storageFailed && <ErrorText>{t('storageFailed')}</ErrorText>}
+          <p className="text-xs text-muted-foreground">{t('sendNote')}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" size="sm" disabled={!canOpen} loading={opening} onClick={open} data-testid="meeting-reminder-open">
+              {t('open')}
+            </Button>
+            <Button type="button" size="sm" variant="ghost" onClick={() => setPickedItem(null)}>
+              {t('cancel')}
+            </Button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

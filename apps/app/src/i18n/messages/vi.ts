@@ -7132,6 +7132,29 @@ export const vi = {
       draftItems: 'Việc cần làm:',
       draftDue: '(hạn {date})',
     },
+    // A reminder for an overdue action item (#6055): the person picks an overdue item and the customer's thread; the text is code from one item's title and due day, and the Inbox's Send is the approval.
+    reminder: {
+      title: 'Nhắc việc quá hạn',
+      desc: 'Các việc đã công bố này đã quá hạn và vẫn còn mở. Chọn một việc, kiểm tra việc đó của ai, rồi Ludy đặt một lời nhắc ngắn vào ô trả lời của cuộc trò chuyện Zalo của khách trong Hộp thư; bạn đọc, sửa và bấm Gửi ở đó.',
+      write: 'Soạn nhắc việc',
+      due: 'hạn {date}',
+      thread: 'Cuộc trò chuyện Zalo',
+      threadOption: '{name} ({channel})',
+      noName: 'Khách Zalo',
+      forWhom: 'Chỉ chọn việc mà khách nợ. Ludy không biết việc đó của ai.',
+      preview: 'Tin nhắn sẽ được đặt vào ô trả lời',
+      count: '{count} / {max} ký tự',
+      tooLong: 'Tin nhắn vượt giới hạn của Zalo. Hãy rút ngắn tên việc trong biên bản; Ludy không bao giờ cắt chữ của bạn.',
+      open: 'Mở trong Hộp thư',
+      sendNote: 'Khách chỉ nhận tin khi bạn bấm Gửi trong Hộp thư. Tin chỉ có đúng một việc này và hạn của nó: không có việc khác, không có tóm tắt, không có bản ghi và không có tên người phụ trách.',
+      closed: 'Chưa soạn được: {reason}',
+      storageFailed: 'Trình duyệt không giữ được tin nhắn để chuyển sang Hộp thư. Hãy cho phép lưu tạm rồi thử lại.',
+      loading: 'Đang kiểm tra thời hạn trả lời...',
+      cancel: 'Đóng',
+      greeting: 'Chào anh/chị,',
+      line: 'Bên em xin nhắc về việc "{title}", hạn {date}, hiện vẫn chưa xong.',
+      closing: 'Anh/chị cho bên em biết khi nào xong nhé. Em cảm ơn.',
+    },
     // A series of meetings (#3542): the open items of the previous meeting, and the recorder's click that says a meeting follows an earlier one.
     series: {
       title: 'Việc còn dở từ buổi trước',
@@ -23225,6 +23248,9 @@ export const vi = {
       reader: {
         add: 'Thêm người đọc cuộc họp',
         remove: 'Xóa người đọc cuộc họp',
+      },
+      reminder: {
+        overdue_items: 'Xem các việc đã công bố của cuộc họp mà quá hạn và còn mở',
       },
       search: 'Tìm trong bản ghi các cuộc họp',
       transcript: {
