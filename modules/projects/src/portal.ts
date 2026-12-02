@@ -57,6 +57,16 @@ const portalLinkNotFound = () =>
 const portalTaskNotFound = () =>
   new DomainError('PORTAL_TASK_NOT_FOUND', 404, 'Không tìm thấy công việc trong cổng khách hàng');
 
+// A task made from a meeting (a source_ref of type meetings.*, set by kernel code, never by a caller) carries a title written from what was said in a meeting whose audience is not the client's. The public
+// view shows such a task only under the title the member wrote for the client (#6107), so adding it, or editing it later, needs one.
+const taskFromMeeting = (sourceRef: unknown): boolean => {
+  if (typeof sourceRef !== 'object' || sourceRef === null) return false;
+  const type = (sourceRef as { type?: unknown }).type;
+  return typeof type === 'string' && type.startsWith('meetings.');
+};
+const clientTitleRequired = () =>
+  new DomainError('PORTAL_CLIENT_TITLE_REQUIRED', 422, 'Công việc này được tạo từ một cuộc họp: hãy viết tiêu đề dành cho khách trước khi chia sẻ');
+
 function toIso(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
@@ -716,11 +726,12 @@ export const projectPortalTaskAdd = defineCommand({
     // Reads ludy_kernel.task under caller RLS (le_scope + private_project_scope).
     const taskRow = await ctx.trx
       .selectFrom('ludy_kernel.task')
-      .select(['id', 'title', 'status', 'due'])
+      .select(['id', 'title', 'status', 'due', 'source_ref'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.taskId)
       .executeTakeFirst();
     if (!taskRow) throw taskNotFound();
+    if (taskFromMeeting(taskRow.source_ref) && !input.clientTitle?.trim()) throw clientTitleRequired();
 
     const existingRows = await ctx.trx
       .selectFrom('ludy_projects.portal_task')
@@ -847,7 +858,7 @@ export const projectPortalTaskUpdate = defineCommand({
 
     const taskRow = await ctx.trx
       .selectFrom('ludy_kernel.task')
-      .select(['id', 'title', 'status', 'due'])
+      .select(['id', 'title', 'status', 'due', 'source_ref'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', existing.task_id)
       .executeTakeFirst();
@@ -859,6 +870,7 @@ export const projectPortalTaskUpdate = defineCommand({
         : input.clientTitle === null
           ? null
           : input.clientTitle.trim();
+    if (taskFromMeeting(taskRow.source_ref) && (nextClientTitle === null || nextClientTitle === '')) throw clientTitleRequired();
     const nextClientSummary =
       input.clientSummary === undefined ? existing.client_summary : descriptionOf(input.clientSummary);
 

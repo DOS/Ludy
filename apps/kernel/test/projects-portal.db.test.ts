@@ -462,6 +462,55 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     expect(await portalView(runtime, { token: rotated.token })).toBeNull();
   });
 
+  it('never shows a meeting-derived task under its own title: a client title is required to add or keep one, and a row without it stays off the public page (#6107)', async () => {
+    const MEETING_TITLE = 'TIÊU ĐỀ CUỘC HỌP BÍ MẬT KHÁCH HÀNG NỢ 77000000';
+    const fromMeeting = async (type: string, number: number): Promise<string> => {
+      const task = await sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_kernel.task (org_id, title, source, source_ref, created_by_type, created_by_id)
+         VALUES ($1, $2, 'human', $3::jsonb, 'user', $4) RETURNING id`,
+        [orgId, `${MEETING_TITLE} ${number}`, JSON.stringify({ type, id: randomUUID() }), users.member],
+      );
+      const id = task.rows[0]!.id;
+      await sqlAdmin(
+        `INSERT INTO ludy_projects.project_task (org_id, project_id, task_id, task_number, added_by) VALUES ($1, $2, $3, $4, $5)`,
+        [orgId, projectId, id, number, users.member],
+      );
+      return id;
+    };
+    const itemTask = await fromMeeting('meetings.action_item', 301);
+    const sourceTask = await fromMeeting('meetings.meeting', 302);
+    const legacyTask = await fromMeeting('meetings.action_item', 303);
+    const link = await createLink('member', { projectId, label: 'Cổng việc từ cuộc họp', expiresInDays: 30 });
+    const refuses = (promise: Promise<unknown>) => promise.then(() => null, (error: unknown) => (error as { code?: string }).code ?? 'ERR');
+
+    // Adding one with no client title, or a blank one, is refused; both meeting source types count.
+    for (const [taskId, clientTitle] of [[itemTask, undefined], [itemTask, '   '], [sourceTask, undefined]] as const) {
+      expect(await refuses(exec('member', 'projects.portal.task.add', { portalLinkId: link.link.id, taskId, ...(clientTitle === undefined ? {} : { clientTitle }) }))).toBe('PORTAL_CLIENT_TITLE_REQUIRED');
+    }
+    // With a client title it is added, and the public page shows that title only.
+    const added = await exec<{ portalTask: { id: string } }>('member', 'projects.portal.task.add', { portalLinkId: link.link.id, taskId: itemTask, clientTitle: 'Gửi báo giá cho khách' });
+    // A task that does not come from a meeting is unchanged: it shows its own title when no client title is written.
+    await exec('member', 'projects.portal.task.add', { portalLinkId: link.link.id, taskId: taskAId });
+    // A row with no client title that was added before the rule: written directly, as the table allowed it.
+    await sqlAdmin(
+      `INSERT INTO ludy_projects.portal_task (org_id, portal_link_id, project_id, task_id, sort_order, added_by) VALUES ($1, $2, $3, $4, 9, $5)`,
+      [orgId, link.link.id, projectId, legacyTask, users.member],
+    );
+    const page = (await portalView(runtime, { token: link.token })) as { tasks: Array<{ title: string }> };
+    expect(page.tasks.map((t) => t.title).sort()).toEqual(['Gửi báo giá cho khách', 'Thiết kế trang đích'].sort());
+    expect(JSON.stringify(page)).not.toContain('TIÊU ĐỀ CUỘC HỌP');
+    expect(JSON.stringify(page)).not.toContain('77000000');
+
+    // The title cannot be cleared afterwards, and the legacy row gets no other change until a title is given.
+    expect(await refuses(exec('member', 'projects.portal.task.update', { portalTaskId: added.portalTask.id, clientTitle: null }))).toBe('PORTAL_CLIENT_TITLE_REQUIRED');
+    const legacy = await sqlAdmin<{ id: string }>('SELECT id FROM ludy_projects.portal_task WHERE org_id = $1 AND task_id = $2', [orgId, legacyTask]);
+    expect(await refuses(exec('member', 'projects.portal.task.update', { portalTaskId: legacy.rows[0]!.id, clientSummary: 'Chỉ có tóm tắt' }))).toBe('PORTAL_CLIENT_TITLE_REQUIRED');
+    await exec('member', 'projects.portal.task.update', { portalTaskId: legacy.rows[0]!.id, clientTitle: 'Nhắc khách xác nhận lịch' });
+    const after = (await portalView(runtime, { token: link.token })) as { tasks: Array<{ title: string }> };
+    expect(after.tasks.map((t) => t.title)).toContain('Nhắc khách xác nhận lịch');
+    expect(JSON.stringify(after)).not.toContain('TIÊU ĐỀ CUỘC HỌP');
+  });
+
   it('enforces RBAC, LE scope, creator removal fail-closed, and app/entitlement gates over HTTP', async () => {
     const linkByGone = await createLink('goneMember', {
       projectId,
