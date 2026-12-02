@@ -2272,11 +2272,12 @@ suite('ads on PostgreSQL (#2217)', () => {
             expect(await run(refusing(async () => ({ canRunAds: false, scopes: ['ads_read'] })), second.launch.id)).toEqual({ steps: 1, ended: 'cannot_run_ads' });
             expect(await launchNow(second.launch.id)).toMatchObject({ state: 'needs_attention', stop_reason: 'cannot_run_ads' });
             expect(await writeConnStatus(second.account)).toEqual({ status: 'expired', status_reason: 'cannot_run_ads' });
-            const third = await queued('Thiếu quyền tài khoản');
-            expect(await run(refusing(async () => { throw new AdPlatformError('permission', '200'); }), third.launch.id)).toEqual({ steps: 1, ended: 'rejected' });
-            expect(await launchNow(third.launch.id)).toMatchObject({ state: 'needs_attention', stop_reason: 'platform_refused' });
-            expect((await calls(third.launch.id))[0]).toMatchObject({ step: 'campaign', state: 'failed', error_kind: 'permission', error_code: '200' });
-            expect(await writeConnStatus(third.account)).toEqual({ status: 'expired', status_reason: '200' });
+            expect((await callAs(owner, 'ads/connectSandboxWrite', { adAccountId: second.account, idempotencyKey: key() })).status).toBe(200);
+            expect((await callAs(owner, 'ads/retryLaunch', { launchId: second.launch.id, idempotencyKey: key() })).status).toBe(200);
+            expect(await run(refusing(async () => { throw new AdPlatformError('permission', '200'); }), second.launch.id)).toEqual({ steps: 1, ended: 'rejected' });
+            expect(await launchNow(second.launch.id)).toMatchObject({ state: 'needs_attention', stop_reason: 'platform_refused' });
+            expect((await calls(second.launch.id)).at(-1)).toMatchObject({ step: 'campaign', state: 'failed', error_kind: 'permission', error_code: '200' });
+            expect(await writeConnStatus(second.account)).toEqual({ status: 'expired', status_reason: '200' });
             expect(w.received).toEqual([]);
           });
 

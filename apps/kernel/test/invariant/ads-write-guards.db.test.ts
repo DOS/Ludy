@@ -170,7 +170,7 @@ suite('ads write-connection invariants (#2365)', () => {
   }
 
   async function prepareLaunch(adAccountId: string, pageId: string, name: string) {
-    const { id: enableId } = await app.execute<{ id: string }>(
+    const { proposalId: enableId } = await app.execute<{ proposalId: string }>(
       'kernel.proposal.request',
       { command: 'ads.account.enable_write', input: { adAccountId } },
       { actor: asUser(owner), orgId },
@@ -196,7 +196,7 @@ suite('ads write-connection invariants (#2365)', () => {
       },
       { actor: asUser(owner), orgId },
     );
-    const { id: launchPropId } = await app.execute<{ id: string }>(
+    const { proposalId: launchPropId } = await app.execute<{ proposalId: string }>(
       'kernel.proposal.request',
       { command: 'ads.campaign.launch', input: { draftId } },
       { actor: asUser(owner), orgId },
