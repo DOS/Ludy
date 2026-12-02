@@ -69,8 +69,61 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: 'Two-step pre-registration for #5893 (Slice 1 client portal read view definer gated via publicPageAllowed in projects-portal.ts)',
     expires: '2026-12-16',
   },
+  {
+    fn: 'ludy_projects.portal_link_open(text,text)',
+    app: 'projects',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'projects-portal.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #5894 (Slice 2 client portal link open definer gated via publicPageAllowed in projects-portal.ts)',
+    expires: '2026-12-16',
+  },
+  {
+    fn: 'ludy_projects.portal_otp_request(text,text,text,text,text)',
+    app: 'projects',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'projects-portal.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #5894 (Slice 2 client portal OTP request definer gated via publicPageAllowed in projects-portal.ts)',
+    expires: '2026-12-16',
+  },
+  {
+    fn: 'ludy_projects.portal_otp_verify(text,text,text,text)',
+    app: 'projects',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'projects-portal.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #5894 (Slice 2 client portal OTP verify definer gated via publicPageAllowed in projects-portal.ts)',
+    expires: '2026-12-16',
+  },
+  {
+    fn: 'ludy_projects.portal_feedback_submit(text,uuid,text,text,text,text,text)',
+    app: 'projects',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'projects-portal.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #5894 (Slice 2 client portal feedback submit definer gated via publicPageAllowed in projects-portal.ts)',
+    expires: '2026-12-16',
+  },
 ];
-const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [];
+const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
+  [
+    'ludy_projects.personal_erase_portal_machinery(text)',
+    'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off',
+    {
+      reason: 'Two-step pre-registration for #5894 (Slice 2 PDPL erasure definer for MACHINERY table ludy_projects.portal_otp)',
+      expires: '2026-12-16',
+    },
+  ],
+];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_social.review_link_by_token(text,boolean)', app: 'social', mode: 'direct', entitlement: 'sql_helper', secdef: false, appExecutable: false },
