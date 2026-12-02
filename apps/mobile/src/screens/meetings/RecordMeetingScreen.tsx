@@ -16,6 +16,7 @@ import {
   deviceAudioRecorder,
   type AudioRecorderPort,
   type AudioRecorderStatus,
+  type RecordedMeetingAudio,
 } from '../../platform/audio-recorder.ts';
 import {
   activeRecordingStore,
@@ -25,7 +26,13 @@ import {
   meetingRecordingQueueStore,
   t,
 } from '../../runtime.ts';
-import type { ActiveRecordingStore, HeldRecordingStore } from './active-recording.ts';
+import {
+  recordingBelongsTo,
+  routeRefusedRecording,
+  type ActiveRecordingSessionMeta,
+  type ActiveRecordingStore,
+  type HeldRecordingStore,
+} from './active-recording.ts';
 import {
   Badge,
   Banner,
@@ -105,6 +112,15 @@ function queueErrorText(item: QueuedMeetingRecording): string | null {
   return t('meetings.record.error.generic');
 }
 
+// What the member reads for a refusal of the queue: a refusal that may pass says the audio is kept; one that cannot says why.
+function refusalText(reason: string): string {
+  if (reason === 'queue_full') return t('meetings.record.held.queueFull');
+  if (reason === 'too_large') return t('meetings.record.error.tooLarge');
+  if (reason === 'empty') return t('meetings.record.error.emptyAudio');
+  if (reason === 'viewer_forbidden') return t('meetings.record.error.forbidden');
+  return t('meetings.record.held.session');
+}
+
 export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const {
     serverUrl,
@@ -155,12 +171,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     [serverUrl, resolvedOrgId, orgSlug, userId],
   );
   const heldHere =
-    heldRecording !== null &&
-    heldRecording.meta.serverUrl === serverUrl &&
-    heldRecording.meta.orgSlug === orgSlug &&
-    heldRecording.meta.userId === userId
-      ? heldRecording
-      : null;
+    heldRecording !== null && recordingBelongsTo(heldRecording.meta, { serverUrl, orgSlug, userId }) ? heldRecording : null;
   // A full queue is known before recording, never after it: Start is off, with the reason shown.
   const queueHasRoom = loadingQueue || queueHasRoomForRecording(items);
   const scopeKey = scope ? `${scope.serverUrl}|${scope.orgId}|${scope.userId}` : '';
@@ -329,11 +340,14 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     if (busyAction || recorderAvailable !== true || !scope || (!isReadOnly && policyQuery.isPending)) return;
     setFeedback(null);
 
-    if (heldHere) {
-      setFeedback({ tone: 'warn', text: t('meetings.record.held.blocksStart') });
+    // One held recording at a time, whichever org it came from: a second would have nothing to hold it.
+    if (heldRecording !== null) {
+      setFeedback({ tone: 'warn', text: t(heldHere ? 'meetings.record.held.blocksStart' : 'meetings.record.held.otherOrg') });
       return;
     }
-    if (!queueHasRoom) {
+    // The queue is read again here: the list on the screen may be stale, or may never have loaded.
+    const current = await ctrl.load(scope).catch(() => null);
+    if (current !== null && !queueHasRoomForRecording(current)) {
       setFeedback({ tone: 'danger', text: t('meetings.record.error.queueFull', { max: String(MAX_RECORDING_QUEUE_ITEMS) }) });
       return;
     }
@@ -433,14 +447,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         return;
       }
 
-      const scopeMatches =
-        activeMeta !== null &&
-        scope !== null &&
-        activeMeta.serverUrl === scope.serverUrl &&
-        activeMeta.orgSlug === scope.orgSlug &&
-        activeMeta.userId === scope.userId;
-
-      if (!scope || !activeMeta || !scopeMatches) {
+      // A recording of another account (the session moved on while it was made) cannot be saved here, and is not kept for the account that is now signed in.
+      if (!activeMeta || !recordingBelongsTo(activeMeta, { serverUrl, orgSlug, userId })) {
         if (stopped.asset.uri) {
           await recorder.deleteLocalFile(stopped.asset.uri).catch(() => undefined);
         }
@@ -448,44 +456,27 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         return;
       }
 
-      const enqueued = await ctrl.enqueue(
-        scope,
-        {
-          title: activeMeta.title,
-          language: activeMeta.language,
-          visibility: activeMeta.visibility,
-          consentMethod: activeMeta.consentMethod,
-          consentConfirmed: true,
-          consentPolicy: activeMeta.consentPolicy,
-          role,
-          asset: stopped.asset,
-        },
-        { isOffline: isReadOnly, isReadOnly, autoDrain: !isReadOnly },
-      );
+      // The account is the member's, but its org is not resolved yet (the screen came back from an auto-lock): hold it, never delete it.
+      if (!scope) {
+        holdRecording(activeMeta, stopped.asset, 'invalid_scope');
+        return;
+      }
+
+      const keyBefore = scopeKeyRef.current;
+      const epochBefore = meetingRecordingQueueStore.epoch();
+      const enqueued = await enqueueSafely(scope, activeMeta, stopped.asset);
 
       if (!enqueued.ok) {
-        // A refusal that may pass (a full queue, a session that was not the recording's at that moment) never costs the member the recording: the file stays, held, until it is saved or the member discards it.
-        if ((enqueued.reason === 'queue_full' || enqueued.reason === 'invalid_scope') && stopped.asset.uri) {
-          heldStore.set({ meta: activeMeta, asset: stopped.asset, reason: enqueued.reason });
-          setConfirmingDiscard(false);
-          setFeedback({
-            tone: 'danger',
-            text: t(enqueued.reason === 'queue_full' ? 'meetings.record.held.queueFull' : 'meetings.record.held.session'),
-          });
+        // A sign-out or an org switch during the save wiped the queue (the epoch moved): the file belongs to a session that is gone.
+        const sessionMoved = scopeKeyRef.current !== keyBefore || meetingRecordingQueueStore.epoch() !== epochBefore;
+        if (routeRefusedRecording(enqueued.reason, sessionMoved) === 'hold') {
+          holdRecording(activeMeta, stopped.asset, enqueued.reason === 'queue_full' ? 'queue_full' : 'invalid_scope');
           return;
         }
         if (stopped.asset.uri) {
           await recorder.deleteLocalFile(stopped.asset.uri).catch(() => undefined);
         }
-        const errorText =
-          enqueued.reason === 'queue_full'
-            ? t('meetings.record.error.queueFull', { max: String(MAX_RECORDING_QUEUE_ITEMS) })
-            : enqueued.reason === 'too_large'
-              ? t('meetings.record.error.tooLarge')
-              : enqueued.reason === 'empty'
-                ? t('meetings.record.error.emptyAudio')
-                : t('meetings.record.error.generic');
-        setFeedback({ tone: 'danger', text: errorText });
+        setFeedback({ tone: 'danger', text: refusalText(enqueued.reason) });
         return;
       }
 
@@ -505,20 +496,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     setBusyAction('stopping');
     setFeedback(null);
     try {
-      const enqueued = await ctrl.enqueue(
-        scope,
-        {
-          title: heldHere.meta.title,
-          language: heldHere.meta.language,
-          visibility: heldHere.meta.visibility,
-          consentMethod: heldHere.meta.consentMethod,
-          consentConfirmed: true,
-          consentPolicy: heldHere.meta.consentPolicy,
-          role,
-          asset: heldHere.asset,
-        },
-        { isOffline: isReadOnly, isReadOnly, autoDrain: !isReadOnly },
-      );
+      const enqueued = await enqueueSafely(scope, heldHere.meta, heldHere.asset);
       if (enqueued.ok) {
         heldStore.clear();
         setConfirmingDiscard(false);
@@ -529,24 +507,57 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         return;
       }
       // Whatever the refusal, the audio stays held: only the member's own discard (or the end of the session) deletes it.
-      setFeedback({
-        tone: 'danger',
-        text: t(enqueued.reason === 'queue_full' ? 'meetings.record.held.queueFull' : 'meetings.record.held.session'),
-      });
+      if (enqueued.reason === 'queue_full' || enqueued.reason === 'invalid_scope') {
+        heldStore.set({ ...heldHere, reason: enqueued.reason });
+      }
+      setFeedback({ tone: 'danger', text: refusalText(enqueued.reason) });
     } finally {
       setBusyAction(null);
     }
   }
 
   async function handleDiscardHeld() {
-    if (!heldHere) return;
+    if (!heldRecording) return;
     if (!confirmingDiscard) {
       setConfirmingDiscard(true);
       return;
     }
+    const uri = heldRecording.asset.uri;
     heldStore.clear();
     setConfirmingDiscard(false);
-    if (heldHere.asset.uri) await recorder.deleteLocalFile(heldHere.asset.uri).catch(() => undefined);
+    if (uri) await recorder.deleteLocalFile(uri).catch(() => undefined);
+  }
+
+  function holdRecording(meta: ActiveRecordingSessionMeta, asset: RecordedMeetingAudio, reason: 'queue_full' | 'invalid_scope') {
+    heldStore.set({ meta, asset, reason });
+    setConfirmingDiscard(false);
+    setFeedback({ tone: 'danger', text: refusalText(reason) });
+  }
+
+  // The queue is asked from one place; a throw (the secure store locked, say) is a refusal that may pass, never a lost recording.
+  async function enqueueSafely(
+    target: MeetingRecordingScope,
+    meta: ActiveRecordingSessionMeta,
+    asset: RecordedMeetingAudio,
+  ): Promise<Awaited<ReturnType<MeetingRecordingController['enqueue']>>> {
+    try {
+      return await ctrl.enqueue(
+        target,
+        {
+          title: meta.title,
+          language: meta.language,
+          visibility: meta.visibility,
+          consentMethod: meta.consentMethod,
+          consentConfirmed: true,
+          consentPolicy: meta.consentPolicy,
+          role,
+          asset,
+        },
+        { isOffline: isReadOnly, isReadOnly, autoDrain: !isReadOnly },
+      );
+    } catch {
+      return { ok: false, reason: 'invalid_scope' };
+    }
   }
 
   const isActiveRecording = recorderStatus.state === 'recording' || recorderStatus.state === 'paused';
@@ -609,21 +620,23 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         </Banner>
       ) : null}
 
-      {heldHere ? (
+      {heldRecording ? (
         <View style={[styles.card, { borderColor: palette.danger, backgroundColor: palette.surface }]}>
           <SectionHeading>{t('meetings.record.held.heading')}</SectionHeading>
           <Body tone="danger">
-            {t(heldHere.reason === 'queue_full' ? 'meetings.record.held.queueFull' : 'meetings.record.held.session')}
+            {heldHere
+              ? t(heldHere.reason === 'queue_full' ? 'meetings.record.held.queueFull' : 'meetings.record.held.session')
+              : t('meetings.record.held.otherOrg')}
           </Body>
           <Text style={[styles.meta, { color: palette.muted }]}>
-            {[heldHere.meta.title, formatFileSize(heldHere.asset.sizeBytes)].join(' · ')}
+            {[heldRecording.meta.title, formatFileSize(heldRecording.asset.sizeBytes)].join(' · ')}
           </Text>
           {confirmingDiscard ? <Body tone="warning">{t('meetings.record.held.discardConfirm')}</Body> : null}
           <View style={styles.actionsRow}>
             <PrimaryButton
               label={t('meetings.record.held.saveButton')}
               busy={busyAction === 'stopping'}
-              disabled={busyAction !== null}
+              disabled={busyAction !== null || heldHere === null}
               onPress={() => void handleSaveHeld()}
             />
             <SecondaryButton
@@ -826,7 +839,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
               recorderAvailable !== true ||
               busyAction !== null ||
               !scope ||
-              heldHere !== null ||
+              heldRecording !== null ||
               !queueHasRoom ||
               (!isReadOnly && policyQuery.isPending)
             }

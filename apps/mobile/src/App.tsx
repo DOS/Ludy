@@ -23,7 +23,7 @@ import { clearDeploymentAiCache } from './screens/conversations/model.ts';
 import { HomeScreen, LockScreen, SignInScreen } from './ui/screens.tsx';
 import { usePalette } from './ui/theme.ts';
 
-// A recording the queue refused belongs to the account that made it: when the session ends or moves to another org, its audio file goes with it (a lock does not do this).
+// A recording the queue refused belongs to the account that made it: when the session ends its audio file goes with it, as the queued audio does (wipeLocalMobileData). An org switch or a lock keeps it: the member saves it when back in that org, or discards it.
 function releaseHeldRecording(): void {
   const held = heldRecordingStore.get();
   heldRecordingStore.clear();
@@ -62,7 +62,6 @@ export default function App() {
       if (previousScope.current !== null && previousScope.current !== activeScope) {
         stepUp.reset();
         activeRecordingStore.clear();
-        releaseHeldRecording();
         void deviceAudioRecorder.dispose();
         queryClient.removeQueries({ queryKey: ['contacts'] });
         queryClient.removeQueries({ queryKey: ['meetings'] });

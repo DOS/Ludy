@@ -2,6 +2,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   createHeldRecordingStore,
+  recordingBelongsTo,
+  routeRefusedRecording,
   type ActiveRecordingSessionMeta,
   type HeldRecording,
 } from '../src/screens/meetings/active-recording.ts';
@@ -45,13 +47,27 @@ describe('the held recording store', () => {
     store.set(HELD);
     expect(calls).toBe(2);
   });
+});
 
-  it('matches only the account that made the recording', () => {
-    const store = createHeldRecordingStore();
-    store.set(HELD);
-    expect(store.matchesScope({ serverUrl: SERVER, orgSlug: 'acme-vn', userId: 'user-1' })).toBe(true);
-    expect(store.matchesScope({ serverUrl: SERVER, orgSlug: 'other-org', userId: 'user-1' })).toBe(false);
-    expect(store.matchesScope({ serverUrl: SERVER, orgSlug: 'acme-vn', userId: 'user-2' })).toBe(false);
-    expect(store.matchesScope({ serverUrl: SERVER, orgSlug: 'acme-vn', userId: null })).toBe(false);
+describe('whose recording it is, and what becomes of one the queue refused', () => {
+  it('belongs only to the same deployment, org and a known user', () => {
+    expect(recordingBelongsTo(META, { serverUrl: SERVER, orgSlug: 'acme-vn', userId: 'user-1' })).toBe(true);
+    expect(recordingBelongsTo(META, { serverUrl: SERVER, orgSlug: 'other-org', userId: 'user-1' })).toBe(false);
+    expect(recordingBelongsTo(META, { serverUrl: SERVER, orgSlug: 'acme-vn', userId: 'user-2' })).toBe(false);
+    expect(recordingBelongsTo(META, { serverUrl: SERVER, orgSlug: 'acme-vn', userId: null })).toBe(false);
+    expect(recordingBelongsTo(META, { serverUrl: 'https://other.example', orgSlug: 'acme-vn', userId: 'user-1' })).toBe(false);
+  });
+
+  it('holds a recording refused for a reason that may pass, and never deletes it for a full queue', () => {
+    expect(routeRefusedRecording('queue_full', false)).toBe('hold');
+    expect(routeRefusedRecording('invalid_scope', false)).toBe('hold');
+  });
+
+  it('deletes one that can never be saved, and one whose session ended or moved during the save', () => {
+    for (const reason of ['too_large', 'empty', 'viewer_forbidden', 'invalid_source']) {
+      expect(routeRefusedRecording(reason, false)).toBe('delete');
+    }
+    expect(routeRefusedRecording('queue_full', true)).toBe('delete');
+    expect(routeRefusedRecording('invalid_scope', true)).toBe('delete');
   });
 });

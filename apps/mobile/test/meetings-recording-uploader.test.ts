@@ -701,6 +701,28 @@ describe('the recording queue limit and the uploaded entries', () => {
     expect(deletedUris).toEqual(['file:///var/mobile/meeting-1.m4a']);
   });
 
+  it('drops the oldest uploaded entry, not the oldest entry, when the queue is full of a mix', async () => {
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    const deletedUris: string[] = [];
+    const mix = [
+      storedItem(1, 'queued'),
+      ...Array.from({ length: 5 }, (_, i) => storedItem(i + 2, 'uploaded')),
+      ...Array.from({ length: MAX_RECORDING_QUEUE_ITEMS - 6 }, (_, i) => storedItem(i + 7, i % 2 === 0 ? 'queued' : 'failed')),
+    ];
+    expect(mix.length).toBe(MAX_RECORDING_QUEUE_ITEMS);
+    expect(await store.save(SCOPE, mix)).toBe(true);
+
+    const controller = queueTestController(store, deletedUris);
+    expect((await controller.enqueue(SCOPE, NEW_RECORDING, { autoDrain: false })).ok).toBe(true);
+
+    const ids = (await store.load(SCOPE)).map((i) => i.id);
+    expect(ids.length).toBe(MAX_RECORDING_QUEUE_ITEMS);
+    expect(ids).toContain('rec-1');
+    expect(ids).not.toContain('rec-2');
+    expect(ids).toContain('rec-3');
+    expect(deletedUris).toEqual(['file:///var/mobile/meeting-2.m4a']);
+  });
+
   it('keeps recent uploaded entries while there is room, and refuses with queue_full only when every entry still waits, touching nothing', async () => {
     const store = createMeetingRecordingQueueStore(memoryStore());
     const deletedUris: string[] = [];
