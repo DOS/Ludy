@@ -548,6 +548,28 @@ suite('meetings.notesMinutes route (#5129, L32)', () => {
       expect(await refuses(apply(meetingId, { summary: 'Tóm tắt khác.', decisions: [], items: [{ title: 'Việc khác', who: '', when: '' }] }))).toMatchObject({ code: 'DRAFT_EXISTS' });
     });
 
+    it('replaces only the parts a proposal brings: the recorder\'s own text of another part stays, the model\'s earlier unread text of it goes (#5802 review)', async () => {
+      const meetingId = await seedUnrecordedMeeting({ noteBody: 'Chốt kế hoạch quý 4' });
+      // The model's earlier proposal (summary and two items), then a summary-only one: the old unread items go, the new summary lands.
+      await apply(meetingId);
+      const summaryOnly = await apply(meetingId, { summary: 'Chỉ có tóm tắt.', decisions: [], items: [] });
+      expect(summaryOnly).toMatchObject({ replaced: false, alreadyApplied: false, items: 0 });
+      let rows = await draftRows(meetingId);
+      expect(rows.result.map((r) => r.summary)).toEqual(['Chỉ có tóm tắt.']);
+      expect(rows.items).toEqual([]);
+      // The same summary-only proposal again is a retry.
+      expect(await apply(meetingId, { summary: 'Chỉ có tóm tắt.', decisions: [], items: [] })).toMatchObject({ alreadyApplied: true });
+
+      // The recorder\'s own summary is not touched by an items-only proposal, and is not asked about.
+      const other = await seedUnrecordedMeeting({ noteBody: 'Gửi báo giá' });
+      await runtime.execute('meetings.summary.save', { meetingId: other, summary: 'Tóm tắt của tôi.', decisions: [] }, { actor: asUser('recorder'), orgId });
+      const itemsOnly = await apply(other, { summary: '', decisions: [], items: [{ title: 'Gửi báo giá', who: '', when: '' }] });
+      expect(itemsOnly).toMatchObject({ replaced: false, alreadyApplied: false, decisions: 0, items: 1 });
+      rows = await draftRows(other);
+      expect(rows.result.map((r) => [r.summary, r.tainted])).toEqual([['Tóm tắt của tôi.', false]]);
+      expect(rows.items.map((i) => [i.title, i.tainted])).toEqual([['Gửi báo giá', true]]);
+    });
+
     it('is the recorder\'s command only and refuses an empty proposal', async () => {
       const meetingId = await seedUnrecordedMeeting({ noteBody: 'Chốt kế hoạch quý 4' });
       expect(await refuses(apply(meetingId, {}, 'reader'))).toMatchObject({ code: 'FORBIDDEN', status: 403 });

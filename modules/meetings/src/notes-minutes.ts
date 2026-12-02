@@ -266,25 +266,33 @@ export const notesMinutesApply = defineCommand({
       .where('status', '=', 'suggested')
       .where(sql<boolean>`NOT (flags @> '["asked_aloud"]'::jsonb)`)
       .execute();
+    // What this apply leaves in the draft. The part a proposal brings (a summary, or items) replaces the draft's, a recorder's own one only when they confirmed it; a part it does
+    // not bring leaves the recorder's own text alone, but the model's earlier unread text of that part goes, so an old suggestion never sits beside a new one.
     // The same proposal already in the draft, untouched since (still the model's text): a retry. Nothing is written again.
     const key = (t: string, w: string, d: string) => JSON.stringify([t, w, d]);
     const sameDecisions = draft !== undefined && Array.isArray(draft.decisions) && draft.decisions.length === input.decisions.length && draft.decisions.every((d, i) => d === input.decisions[i]);
-    const sameResult = summary === '' ? true : draft !== undefined && draft.tainted && draft.summary === summary && sameDecisions;
+    const resultDone = summary !== '' ? draft !== undefined && draft.tainted && draft.summary === summary && sameDecisions : !(draft?.tainted ?? false);
     const wanted = items.map((i) => key(i.title, i.who, i.when)).sort();
     const present = drafted.filter((i) => i.tainted).map((i) => key(i.title, i.who_drafted, i.when_drafted)).sort();
-    const sameItems = items.length === 0 ? true : drafted.every((i) => i.tainted) && present.length === wanted.length && present.every((k, i) => k === wanted[i]);
-    if (sameResult && sameItems && (summary !== '' || items.length > 0)) {
+    const itemsDone = items.length > 0 ? drafted.every((i) => i.tainted) && present.length === wanted.length && present.every((k, i) => k === wanted[i]) : present.length === 0;
+    if (resultDone && itemsDone) {
       return zNotesMinutesApplied.parse({ meetingId: input.meetingId, decisions: summary === '' ? 0 : input.decisions.length, items: items.length, replaced: false, alreadyApplied: true });
     }
-    // What would be lost: a summary draft or a draft item the recorder wrote or read and kept. The model's own earlier draft (still tainted) goes without asking, as a new run's copy does.
+    // What would be lost: a summary draft or a draft item the recorder wrote or read and kept, in a part this proposal brings.
     const ownResult = summary !== '' && draft !== undefined && !draft.tainted;
     const ownItems = items.length > 0 && drafted.some((i) => !i.tainted);
     if ((ownResult || ownItems) && !input.replace) throw new DomainError('DRAFT_EXISTS', 409, 'You already have a draft; confirm to replace it');
-    if (summary !== '') {
-      await ctx.trx.deleteFrom('ludy_meetings.meeting_result').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'draft').execute();
-    }
+    const draftResults = ctx.trx.deleteFrom('ludy_meetings.meeting_result').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'draft');
+    await (summary !== '' ? draftResults : draftResults.where('tainted', '=', true)).execute();
+    const draftItems = ctx.trx
+      .deleteFrom('ludy_meetings.action_item')
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', '=', input.meetingId)
+      .where('stage', '=', 'draft')
+      .where('status', '=', 'suggested')
+      .where(sql<boolean>`NOT (flags @> '["asked_aloud"]'::jsonb)`);
+    await (items.length > 0 ? draftItems : draftItems.where('tainted', '=', true)).execute();
     if (items.length > 0) {
-      await ctx.trx.deleteFrom('ludy_meetings.action_item').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'draft').where('status', '=', 'suggested').where(sql<boolean>`NOT (flags @> '["asked_aloud"]'::jsonb)`).execute();
       const kept = await ctx.trx.selectFrom('ludy_meetings.action_item').select(sql<number>`count(*)::int`.as('n')).where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).executeTakeFirstOrThrow();
       if (kept.n + items.length > ITEMS_PER_MEETING_MAX) throw new DomainError('TOO_MANY_ITEMS', 422, 'A meeting holds at most 100 action items');
     }
