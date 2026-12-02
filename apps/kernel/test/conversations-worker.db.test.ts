@@ -695,5 +695,36 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
     expect(await runConversationJob(jobDeps(rejectedHide), { orgId: o.orgId, messageId: m2, connectionId: o.connectionId, action: 'hide', hideAttempt: prevAttempt + 1 })).toBe('rejected');
     expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideErrorCode: 'RATE_LIMITED', hideUncertain: true, hideRejected: true });
+
+    // A platform visible notice arriving while a hide request is pending preserves hidden_by so hide_record('done')
+    // still credits the requester. Also, if an earlier attempt is still 'started' when a newer opposite attempt
+    // completes 'done', hideUncertain remains true across both completions until a later history sync confirms state.
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      receivedAt: `${basePrefix}400Z`,
+      events: [event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: true, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    const hideAttemptPending = (await rows<{ hide_attempt: number }>('SELECT hide_attempt FROM ludy_kernel.conversation_message WHERE org_id = $1 AND id = $2', [o.orgId, m2]))[0]?.hide_attempt as number;
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      receivedAt: `${basePrefix}500Z`,
+      events: [event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: false, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect((await rows<{ hidden_by: string | null }>('SELECT hidden_by FROM ludy_kernel.conversation_message WHERE org_id = $1 AND id = $2', [o.orgId, m2]))[0]?.hidden_by).toBe(o.lan);
+    await worker.execute('kernel.conversation.hide_begin', { messageId: m2, hideAttempt: hideAttemptPending }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    // User reverses to unhide while attempt hideAttemptPending is still 'started'; unhide completes first, then stale hide finishes.
+    await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
+    expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m2, connectionId: o.connectionId, action: 'hide', hideAttempt: hideAttemptPending + 1 })).toBe('done');
+    expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideUncertain: true });
+    expect(await worker.execute('kernel.conversation.hide_record', { messageId: m2, callKey: `conversation.hide:${m2}:${hideAttemptPending}`, result: { kind: 'done' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'stale' });
+    expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideUncertain: true });
+    expect(await rows<{ state: string }>('SELECT state FROM ludy_kernel.external_call WHERE org_id = $1 AND key = $2', [o.orgId, `conversation.hide:${m2}:${hideAttemptPending}`])).toEqual([{ state: 'succeeded' }]);
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      observedAt: new Date(Date.now() + 300_000).toISOString(),
+      events: [event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: false, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect((await detail(o, t2)).messages[0]?.hideUncertain).toBeUndefined();
   });
 });

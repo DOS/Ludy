@@ -979,7 +979,10 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
   const opened = await open(deps, job);
   if (opened.kind === 'refused') return 'refused';
   let answer: Awaited<ReturnType<NonNullable<ConversationAdapter['history']>>>;
-  const observedAt = new Date().toISOString();
+  const { rows: clockRows } = await sql<{ now: string }>`
+    SELECT pg_catalog.to_char(pg_catalog.clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS now
+  `.execute(deps.workerDb);
+  const observedAt = clockRows[0]?.now ?? new Date().toISOString();
   try {
     answer = await adapter.history({
       externalAccountId: opened.externalAccountId,

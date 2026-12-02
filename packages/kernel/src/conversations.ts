@@ -920,6 +920,16 @@ function utcIsoExpr(col: 'hide_observed_at' | 'hide_uncertain_at' | 'hide_reques
   return sql<string | null>`CASE WHEN ${sql.ref(col)} IS NOT NULL THEN pg_catalog.to_char(${sql.ref(col)} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') ELSE NULL END`;
 }
 
+function dbClockNow() {
+  return sql<Date>`pg_catalog.clock_timestamp()`;
+}
+
+async function dbClockNowTs(trx: CommandContext['trx']): Promise<TimestampValue> {
+  const { rows } = await sql<{ now: string }>`SELECT pg_catalog.to_char(pg_catalog.clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS now`.execute(trx);
+  const iso = rows[0]?.now ?? new Date().toISOString();
+  return { iso, nanos: isoToEpochNanos(iso) ?? BigInt(Date.now()) * 1_000_000n };
+}
+
 const OBSERVED_HIDE_SELECT = [
   ...OBSERVED_HIDE_COLUMNS,
   utcIsoExpr('hide_observed_at').as('hide_observed_at_iso'),
@@ -943,7 +953,7 @@ async function syncObservedHideState(
   receivedTs: TimestampValue | null,
   observedInBatch: Set<string>,
 ): Promise<void> {
-  const incomingTs = observedTs ?? receivedTs ?? { iso: ctx.now.toISOString(), nanos: BigInt(ctx.now.getTime()) * 1_000_000n };
+  const incomingTs = observedTs ?? receivedTs ?? (await dbClockNowTs(ctx.trx));
   const hasTimestamp = observedTs !== null || receivedTs !== null;
 
   const trySyncOnce = async (row: ObservedHideRow): Promise<'done' | 'retry'> => {
@@ -963,7 +973,9 @@ async function syncObservedHideState(
       let q = ctx.trx
         .updateTable('ludy_kernel.conversation_message')
         .set({
-          ...(setHidden ? { hidden_at: observedHidden ? ctx.now : null, ...(observedHidden ? {} : { hidden_by: null }) } : {}),
+          // Preserve hidden_by when a pending 'hide' request exists so a concurrently arriving visible notice
+          // does not erase the requester before hide_record('done') commits hidden_by.
+          ...(setHidden ? { hidden_at: observedHidden ? ctx.now : null, ...(observedHidden || requirePending === 'hide' ? {} : { hidden_by: null }) } : {}),
           hide_observed_at: incomingTs.iso,
           ...extraSet,
         })
@@ -1426,7 +1438,7 @@ async function ingestEvent(
       author_identity_id: event.direction === 'in' ? identity.id : null,
       send_state: event.direction === 'in' ? null : 'sent',
       ...(event.direction === 'in' && event.hidden !== undefined
-        ? { ...(event.hidden ? { hidden_at: ctx.now } : {}), hide_observed_at: observedTs?.iso ?? receivedTs?.iso ?? ctx.now.toISOString() }
+        ? { ...(event.hidden ? { hidden_at: ctx.now } : {}), hide_observed_at: observedTs?.iso ?? receivedTs?.iso ?? dbClockNow() }
         : {}),
       // A customer's text is tainted external text; the org's own message seen as an echo is its own.
       tainted: event.direction === 'in',
@@ -2558,14 +2570,30 @@ export function conversationReplySettleCommand(options: ConversationQuotaOptions
           const mail = message.external_message_id
             ? await ctx.trx
                 .selectFrom('ludy_kernel.mail_message')
-                .select('status')
+                .select(['id', 'status'])
                 .where('org_id', '=', ctx.orgId)
                 .where('source', '=', EMAIL_REPLY_SOURCE)
                 .where('source_id', '=', message.id)
                 .where('message_id_header', '=', message.external_message_id)
                 .executeTakeFirst()
             : undefined;
-          if (!mail || (mail.status !== 'sent' && mail.status !== 'delivered' && mail.status !== 'bounced' && mail.status !== 'complained')) {
+          const sentByStatus =
+            mail !== undefined &&
+            (mail.status === 'sent' || mail.status === 'delivered' || mail.status === 'bounced' || mail.status === 'complained');
+          // A bounce/complaint webhook on an ambiguous-timed-out send marks the conversation reply 'failed' while
+          // mail_message.status stays 'ambiguous' (STATUS_MOVES ignores 'ambiguous'); mail_event proves the mailer took it.
+          const sentByEvent =
+            !sentByStatus && mail !== undefined && mail.status === 'ambiguous'
+              ? (await ctx.trx
+                  .selectFrom('ludy_kernel.mail_event')
+                  .select('id')
+                  .where('org_id', '=', ctx.orgId)
+                  .where('message_id', '=', mail.id)
+                  .where('kind', 'in', ['delivered', 'deferred', 'bounce_hard', 'bounce_soft', 'complaint'])
+                  .limit(1)
+                  .executeTakeFirst()) !== undefined
+              : false;
+          if (!sentByStatus && !sentByEvent) {
             throw new DomainError('MESSAGE_NOT_SETTLEABLE', 409, 'Thư này chưa được gửi đi, hãy thử gửi lại');
           }
         } else {
@@ -2672,16 +2700,16 @@ export function conversationHideCommand(options: ConversationQuotaOptions = {}) 
       if (connection.provider === 'youtube') await refuseWhileYoutubeQuotaSpent(ctx, ctx.now, 'hide', orgBudget, message.hide_request !== null ? message.id : undefined);
       // If replacing an active pending request whose external_call already started or ended ambiguously (e.g. a
       // pre-upgrade timed-out attempt), carry hide_uncertain forward under lock so a later rejection never drops it.
-      let carryUncertainAt: Date | null = null;
+      let carryUncertain = false;
       if (message.hide_request !== null && !message.hide_uncertain && message.hide_attempt > 0) {
         const priorCall = await ctx.trx
           .selectFrom('ludy_kernel.external_call')
-          .select(['state', 'finished_at', 'updated_at', 'started_at'])
+          .select(['state'])
           .where('org_id', '=', ctx.orgId)
           .where('key', '=', hideCallKey(message.id, message.hide_attempt))
           .executeTakeFirst();
         if (priorCall && (priorCall.state === 'started' || priorCall.state === 'ambiguous')) {
-          carryUncertainAt = priorCall.finished_at ?? priorCall.updated_at ?? priorCall.started_at ?? ctx.now;
+          carryUncertain = true;
         }
       }
       const nextAttempt = message.hide_attempt + 1;
@@ -2691,11 +2719,11 @@ export function conversationHideCommand(options: ConversationQuotaOptions = {}) 
         .set({
           hide_request: input.hidden ? 'hide' : 'unhide',
           hide_attempt: nextAttempt,
-          hide_requested_at: ctx.now,
+          hide_requested_at: dbClockNow(),
           hide_event_id: hideEventId,
           hide_error_code: null,
           hidden_by: input.hidden ? me : message.hidden_by,
-          ...(carryUncertainAt ? { hide_uncertain: true, hide_uncertain_at: carryUncertainAt } : {}),
+          ...(carryUncertain ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : {}),
         })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', message.id)
@@ -2736,7 +2764,7 @@ async function refuseHideBegin(
       hide_event_id: null,
       hide_error_code: errorCode,
       hidden_by: message.hidden_at ? message.hidden_by : null,
-      ...(priorCallUncertain ? { hide_uncertain: true, hide_uncertain_at: ctx.now } : {}),
+      ...(priorCallUncertain ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : {}),
     })
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', message.id)
@@ -2799,7 +2827,7 @@ export function conversationHideBeginCommand(options: ConversationQuotaOptions =
         // Made again after an unknown outcome or crashed worker before hide_record: refresh hide_uncertain_at
         // unconditionally so a sync started before this retry cannot wrongly clear uncertainty later.
         await ctx.trx.updateTable('ludy_kernel.external_call').set({ state: 'started', calls: call.calls + 1, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', call.id).execute();
-        await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ hide_uncertain: true, hide_uncertain_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
+        await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ hide_uncertain: true, hide_uncertain_at: dbClockNow() }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
       } else {
         return { action: 'none' };
       }
@@ -2838,8 +2866,43 @@ export const conversationHideRecord = defineCommand({
     const ownChannel = own ? await youtubeQuotaRow(ctx, own.channel_connection_id, false) : undefined;
     if (own && ownChannel?.provider === 'youtube') await youtubeQuotaRow(ctx, own.channel_connection_id, true);
     const message = await lockMessage(ctx, input.messageId);
-    if (!message.hide_request || input.callKey !== hideCallKey(message.id, message.hide_attempt)) return { state: 'stale' };
     const { result } = input;
+    if (!message.hide_request || input.callKey !== hideCallKey(message.id, message.hide_attempt)) {
+      // If an earlier in-flight call finishes out of order after a newer hide/unhide already superseded it, settle its
+      // external_call row and keep hide_uncertain raised when the stale call may still have mutated the platform.
+      const staleCall = input.callKey.startsWith(`conversation.hide:${message.id}:`)
+        ? await ctx.trx
+            .selectFrom('ludy_kernel.external_call')
+            .select(['id'])
+            .where('org_id', '=', ctx.orgId)
+            .where('key', '=', input.callKey)
+            .where('state', 'in', ['started', 'ambiguous'])
+            .executeTakeFirst()
+        : undefined;
+      if (staleCall) {
+        await ctx.trx
+          .updateTable('ludy_kernel.external_call')
+          .set(
+            result.kind === 'done'
+              ? { state: 'succeeded', finished_at: ctx.now, updated_at: ctx.now }
+              : result.kind === 'rejected'
+                ? { state: 'failed', error_kind: result.error, error_code: code(result.code, result.error.toUpperCase()), finished_at: ctx.now, updated_at: ctx.now }
+                : { state: 'ambiguous', error_kind: 'unknown', error_code: code(result.code, 'unknown'), updated_at: ctx.now },
+          )
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', staleCall.id)
+          .execute();
+        if (result.kind !== 'rejected') {
+          await ctx.trx
+            .updateTable('ludy_kernel.conversation_message')
+            .set({ hide_uncertain: true, hide_uncertain_at: dbClockNow() })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', message.id)
+            .execute();
+        }
+      }
+      return { state: 'stale' };
+    }
     const settle = (set: CallSet) =>
       ctx.trx
         .updateTable('ludy_kernel.external_call')
@@ -2850,9 +2913,29 @@ export const conversationHideRecord = defineCommand({
         .execute();
     if (result.kind === 'done') {
       const hide = message.hide_request === 'hide';
+      // Do not clear hide_uncertain while an earlier attempt's external_call is still actively in flight ('started'),
+      // because that call can still land out of order on the platform after this completion.
+      const earlierInFlight = await ctx.trx
+        .selectFrom('ludy_kernel.external_call')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('key', 'like', `conversation.hide:${message.id}:%`)
+        .where('key', '<>', input.callKey)
+        .where('state', '=', 'started')
+        .limit(1)
+        .executeTakeFirst();
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
-        .set({ hidden_at: hide ? ctx.now : null, hidden_by: hide ? message.hidden_by : null, hide_request: null, hide_requested_at: null, hide_event_id: null, hide_error_code: null, hide_uncertain: false, hide_uncertain_at: null, hide_observed_at: ctx.now })
+        .set({
+          hidden_at: hide ? ctx.now : null,
+          hidden_by: hide ? message.hidden_by : null,
+          hide_request: null,
+          hide_requested_at: null,
+          hide_event_id: null,
+          hide_error_code: null,
+          ...(earlierInFlight ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : { hide_uncertain: false, hide_uncertain_at: null }),
+          hide_observed_at: dbClockNow(),
+        })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', message.id)
         .execute();
@@ -2863,7 +2946,7 @@ export const conversationHideRecord = defineCommand({
     }
     if (result.kind === 'unknown') {
       // Left requested: the job asks again (the same call, which is safe); after its last try a person asks again.
-      await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ hide_error_code: code(result.code, 'UNKNOWN'), hide_uncertain: true, hide_uncertain_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
+      await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ hide_error_code: code(result.code, 'UNKNOWN'), hide_uncertain: true, hide_uncertain_at: dbClockNow() }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
       await settle({ state: 'ambiguous', error_kind: 'unknown', error_code: code(result.code, 'unknown') });
       return { state: 'unknown' };
     }
@@ -2925,7 +3008,7 @@ export const conversationHideStale = defineCommand({
         hide_event_id: null,
         hide_error_code: errorCode,
         hidden_by: message.hidden_at ? message.hidden_by : null,
-        ...(callStartedOrAmbiguous ? { hide_uncertain: true, hide_uncertain_at: ctx.now } : {}),
+        ...(callStartedOrAmbiguous ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : {}),
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', message.id)
