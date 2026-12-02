@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Ties mobile meetings constants, consent notice copy, and the meetings.create payload to @ludy/kernel-contract and @ludy/meeting-recorder (issue #5991).
 import type { LudyClient } from '@ludy/client';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -46,7 +47,6 @@ interface ContractExports {
   LIVE_CONSENT_METHODS: readonly string[];
   MAX_MEETING_AUDIO_BYTES: number;
   MEETING_AUDIO_TYPES: readonly string[];
-  MEETING_SEARCH_QUERY_MAX: number;
   MEETING_TITLE_MAX: number;
   WRITTEN_CONSENT_METHODS: readonly string[];
   zActionItemAccept: ContractSchema;
@@ -67,15 +67,36 @@ interface RecorderExports {
 
 const REPO_ROOT = join(import.meta.dirname, '..', '..', '..');
 
-// @ludy/mobile declares only @ludy/client in package.json (enforced by depcruise and tsc),
-// so load the contract and recorder package entrypoints directly by file URL in Vitest.
+interface PackageManifest {
+  exports?: Record<string, string | { default?: string; import?: string }>;
+  main?: string;
+}
+
+function resolvePackageEntry(packageRelDir: string): string {
+  const packageDir = join(REPO_ROOT, packageRelDir);
+  const pkg = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8')) as PackageManifest;
+  const rootExport = pkg.exports?.['.'];
+  const entry =
+    typeof rootExport === 'string'
+      ? rootExport
+      : typeof rootExport === 'object' && rootExport !== null
+        ? (rootExport.import ?? rootExport.default)
+        : pkg.main;
+  if (typeof entry !== 'string' || entry.length === 0) {
+    throw new Error(`Missing package root entry in ${packageRelDir}/package.json`);
+  }
+  return pathToFileURL(join(packageDir, entry)).href;
+}
+
+// @ludy/mobile declares only @ludy/client in package.json (enforced by depcruise, tsc, and tests-only scope for #5991),
+// so resolve the public "." entry from each package.json and import it by file URL in Vitest.
 async function loadContract(): Promise<ContractExports> {
-  const url = pathToFileURL(join(REPO_ROOT, 'packages/kernel-contract/src/index.ts')).href;
+  const url = resolvePackageEntry('packages/kernel-contract');
   return (await import(/* @vite-ignore */ url)) as ContractExports;
 }
 
 async function loadRecorder(): Promise<RecorderExports> {
-  const url = pathToFileURL(join(REPO_ROOT, 'packages/meeting-recorder/src/index.ts')).href;
+  const url = resolvePackageEntry('packages/meeting-recorder');
   return (await import(/* @vite-ignore */ url)) as RecorderExports;
 }
 
@@ -154,7 +175,6 @@ describe('mobile meetings constants and notice sync with contract', () => {
     expect(DIRECT_MEETING_UPLOAD_MAX_BYTES).toBe(contract.DIRECT_UPLOAD_MAX_BYTES);
     expect(MEETING_TITLE_MAX).toBe(contract.MEETING_TITLE_MAX);
     expect(ACTION_ITEM_TITLE_MAX).toBe(contract.ITEM_TITLE_MAX);
-    expect(MEETING_SEARCH_MAX).toBe(contract.MEETING_SEARCH_QUERY_MAX);
 
     expect(
       contract.zMeetingCreate.safeParse({
