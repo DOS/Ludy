@@ -373,7 +373,7 @@ export async function explainSelfPayslip(
     await reads.payslip(lineId);
     return { ai: 'off', text: null };
   }
-  return explainPayslip(ai, reads, orgId, userId, lineId, language);
+  return explainPayslip(ai, { payslip: reads.payslip }, orgId, userId, lineId, language);
 }
 
 const isPreviewQuiet = (diff: HrPayrollPreviewDiff): boolean =>

@@ -744,6 +744,31 @@ export const noteList = defineQuery({
   },
 });
 
+const zNoteSharedBodies = z.strictObject({
+  noteIds: z.array(zId).max(200),
+});
+
+/** Batch caller-scoped read of active org-shared note bodies for internal cross-module callers (e.g. HR policy acknowledgements, #5449). */
+export const noteSharedBodies = defineQuery({
+  name: 'notes.note.shared_bodies',
+  input: zNoteSharedBodies,
+  access: READERS,
+  handler: async (ctx, input): Promise<Array<{ id: string; body: string }>> => {
+    const ids = [...new Set(input.noteIds)];
+    if (ids.length === 0) return [];
+    const rows = await ctx.trx
+      .selectFrom('ludy_notes.note')
+      .select(['id', 'body'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', ids)
+      .where('visibility', '=', 'org')
+      .where('deleted_at', 'is', null)
+      .where('archived_at', 'is', null)
+      .execute();
+    return rows.map((r) => ({ id: r.id, body: r.body }));
+  },
+});
+
 export const noteGet = defineQuery({
   name: 'notes.note.get',
   input: zNoteRef,
@@ -1175,4 +1200,4 @@ export const noteCommands = [
   noteTemplateUpdate,
   noteTemplateDelete,
 ];
-export const noteQueries = [noteList, noteGet, noteVersions, noteSearch, recordPanel, privateCounts, noteTemplateList];
+export const noteQueries = [noteList, noteGet, noteSharedBodies, noteVersions, noteSearch, recordPanel, privateCounts, noteTemplateList];

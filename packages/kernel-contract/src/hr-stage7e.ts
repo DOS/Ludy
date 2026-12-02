@@ -70,6 +70,11 @@ export const zHrPayslipDisputeResolve = z.strictObject({
 });
 export type HrPayslipDisputeResolve = z.infer<typeof zHrPayslipDisputeResolve>;
 
+export const zHrSelfPayslipReceiptList = z.strictObject({
+  limit: z.number().int().min(1).max(200).default(120),
+});
+export type HrSelfPayslipReceiptList = z.input<typeof zHrSelfPayslipReceiptList>;
+
 export const zHrSelfPayslipReceiptRef = z.strictObject({ receiptId: zId });
 export type HrSelfPayslipReceiptRef = z.infer<typeof zHrSelfPayslipReceiptRef>;
 
