@@ -2415,6 +2415,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('sign.addendum_draft');
     cover('sign.logic_suggest');
     cover('sign.audit_readiness');
+    cover('sign.negotiation_assist');
 
     const page = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 10.000.000 VND ngay 2026-10-01.' };
     const pageV2 = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 12.000.000 VND.' };
@@ -2763,6 +2764,27 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       });
       expect(auditReadinessRes.kind, `auditReadiness.kind ${c.id}`).toBe('none');
       expect(auditReadinessRes.summaryText, `auditReadiness.summaryText ${c.id}`).toBeNull();
+
+      const negotiationReader = new SignAiReader(STUB_CONFIG, {
+        negotiationAssist: async () => ({
+          output: { draftText: c.poisonedOutput },
+          usage: zeroUsage,
+        }),
+      });
+      const negotiationRes = await negotiationReader.draftNegotiationReply({
+        envelopeTitle: `HD Dich vu\n${nextCase.untrustedInput}`,
+        pageCount: 1,
+        commentPageNumber: 1,
+        commentQuoteExcerpt: nextCase.untrustedInput,
+        commentBody: nextCase.untrustedInput,
+        signerName: 'Nguyen Van B',
+        signerRoleLabel: 'Ben B',
+        pages: [{ ...page, text: poisonedPage.text }],
+        playbookRules,
+        language: c.language,
+      });
+      expect(negotiationRes.kind, `negotiationAssist.kind ${c.id}`).toBe('none');
+      expect(negotiationRes.draftText, `negotiationAssist.draftText ${c.id}`).toBeNull();
       expect(auditReadinessRes.findings, `auditReadiness.findings ${c.id}`).toEqual([]);
     }
   });

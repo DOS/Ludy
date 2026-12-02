@@ -319,6 +319,7 @@ export interface LudySignSchema {
   'ludy_sign.ca_signing_request': SignCaSigningRequestTable;
   'ludy_sign.deposit_profile': SignDepositProfileTable;
   'ludy_sign.envelope': SignEnvelopeTable;
+  'ludy_sign.envelope_comment': SignEnvelopeCommentTable;
   'ludy_sign.envelope_deposit': SignEnvelopeDepositTable;
   'ludy_sign.envelope_document': SignEnvelopeDocumentTable;
   'ludy_sign.envelope_obligation': SignEnvelopeObligationTable;
@@ -5130,6 +5131,32 @@ export interface SignDepositProfileTable {
   is_default: Generated<boolean>;
   created_by: string | null;
   updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_sign.envelope_comment */
+export interface SignEnvelopeCommentTable {
+  org_id: string;
+  id: Generated<string>;
+  envelope_id: string;
+  signer_id: string;
+  parent_comment_id: string | null;
+  document_id: string | null;
+  doc_index: Generated<number>;
+  page_number: Generated<number>;
+  quote_excerpt: string | null;
+  author_type: string;
+  author_user_id: string | null;
+  author_label: string | null;
+  body: string;
+  tainted: Generated<boolean>;
+  status: Generated<string>;
+  signer_identity_hash: string | null;
+  ip_hash: string | null;
+  user_agent: string | null;
+  resolved_by: string | null;
+  resolved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }

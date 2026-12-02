@@ -149,14 +149,30 @@ export function budgetPdfPagesForAi(
   return result;
 }
 
-export async function extractPdfPagesText(rawBytes: Uint8Array | ArrayBuffer): Promise<Array<{ page: number; text: string }>> {
+export async function extractPdfPagesText(
+  rawBytes: Uint8Array | ArrayBuffer,
+  options?: { priorityPages?: readonly number[] | undefined },
+): Promise<Array<{ page: number; text: string }>> {
   const { loadingTask, doc } = await openPdfDocument(rawBytes);
   try {
     const pages: Array<{ page: number; text: string }> = [];
     const maxPages = Math.min(doc.numPages, 200);
+    const orderedPages: number[] = [];
+    const seen = new Set<number>();
+    for (const p of options?.priorityPages ?? []) {
+      if (Number.isInteger(p) && p >= 1 && p <= maxPages && !seen.has(p)) {
+        seen.add(p);
+        orderedPages.push(p);
+      }
+    }
+    for (let pageNumber = 1; pageNumber <= maxPages; pageNumber += 1) {
+      if (!seen.has(pageNumber)) {
+        orderedPages.push(pageNumber);
+      }
+    }
     const encoder = new TextEncoder();
     let usedBytes = 2;
-    for (let pageNumber = 1; pageNumber <= maxPages; pageNumber += 1) {
+    for (const pageNumber of orderedPages) {
       const page = await doc.getPage(pageNumber);
       try {
         const textContent = await page.getTextContent();

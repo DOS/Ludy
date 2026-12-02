@@ -272,7 +272,7 @@ function generateMemoCandidate(): string {
   return `CK-${code}`;
 }
 
-async function generateUniqueMemoToken(ctx: CommandContext): Promise<string> {
+export async function generateUniqueMemoToken(ctx: CommandContext): Promise<string> {
   for (let attempt = 0; attempt < MEMO_MAX_ATTEMPTS; attempt += 1) {
     const candidate = generateMemoCandidate();
     const existing = await ctx.trx

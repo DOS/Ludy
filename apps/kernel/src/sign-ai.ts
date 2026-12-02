@@ -42,6 +42,8 @@ import {
   type SignAiSuggestLogicResult,
   type SignAuditReadinessAiInput,
   type SignAuditReadinessAiResult,
+  type SignCommentDraftReplyInput,
+  type SignCommentDraftReplyResult,
   type SignDiffCompareInput,
   type SignDiffCompareResult,
   type SignDossierReadinessResult,
@@ -86,6 +88,7 @@ import {
   type SignAiProposedField,
   type SignAiRiskClause,
   type SignAiSource,
+  type SignCommentDraftSource,
   type SignDiffSourceResult,
   type SignFollowupAiSourceResult,
   type SignKycSource,
@@ -112,6 +115,7 @@ export type SignAiReaderPort = Pick<SignAiReader, 'proposeFields' | 'summarizeRi
       | 'proposeAddendumDraft'
       | 'suggestFieldLogic'
       | 'summarizeAuditReadiness'
+      | 'draftNegotiationReply'
     >
   >;
 
@@ -2313,6 +2317,108 @@ export async function analyzeSignAuditReadiness(
     }
     console.error('[sign-ai] audit readiness failed', error instanceof Error ? error.name : typeof error);
     return { ai: 'failed', readiness, summaryText: null, findings: [] };
+  } finally {
+    ticket.release();
+  }
+}
+
+export interface DraftSignCommentReplyParams {
+  ai: SignAi;
+  runtime: Pick<Runtime, 'query'>;
+  orgId: string;
+  actor: UserActor;
+  input: SignCommentDraftReplyInput;
+  meter: AiMeter | 'runtime';
+  meterOptions?: MeterOptions;
+}
+
+export async function draftSignCommentReply(
+  params: DraftSignCommentReplyParams,
+): Promise<SignCommentDraftReplyResult> {
+  const { ai, runtime, orgId, actor, input } = params;
+  const source = await runtime.query<SignCommentDraftSource>(
+    'sign.comment.draft_source',
+    { envelopeId: input.envelopeId, commentId: input.commentId },
+    { actor, orgId },
+  );
+
+  if (!ai.reader?.draftNegotiationReply || source.aiStopped) {
+    return { ai: 'off', draftText: null, tainted: true };
+  }
+
+  const pages = (input.pages ?? []).filter(
+    (p) => Number.isInteger(p.page) && p.page >= 1 && p.page <= source.pageCount && p.text.trim().length > 0,
+  );
+  if (!pages.some((p) => p.page === source.comment.pageNumber)) {
+    return { ai: 'no_text', draftText: null, tainted: true };
+  }
+
+  const ticket = ai.budget.take(orgId, actorRateKey(actor));
+  if (!ticket.allowed) {
+    return { ai: 'busy', draftText: null, tainted: true };
+  }
+
+  const isAiStopped = async (): Promise<boolean> => {
+    const latest = await runtime.query<{ aiStopped: boolean }>('sign.drafter.ai_source', {}, { actor, orgId });
+    return latest.aiStopped;
+  };
+
+  const baseMeter =
+    params.meter === 'runtime'
+      ? memberMeter(runtime as Runtime, actor, params.meterOptions ?? {})
+      : params.meter;
+  const guardedMeter = guardAiMeter(baseMeter, {
+    isStopped: isAiStopped,
+    stoppedError: () => new SignAiStoppedError(),
+  });
+
+  try {
+    const draftFn = ai.reader.draftNegotiationReply.bind(ai.reader);
+    const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () =>
+      draftFn({
+        envelopeTitle: source.envelopeTitle,
+        pageCount: source.pageCount,
+        commentPageNumber: source.comment.pageNumber,
+        commentQuoteExcerpt: source.comment.quoteExcerpt,
+        commentBody: source.comment.body,
+        signerName: source.comment.signerName,
+        signerRoleLabel: source.comment.signerRoleLabel,
+        pages,
+        playbookRules: source.playbookRules,
+        language: input.language ?? 'vi',
+      }),
+    );
+
+    if (await isAiStopped()) {
+      return { ai: 'off', draftText: null, tainted: true };
+    }
+    if (aiRes.kind === 'none' || !aiRes.draftText) {
+      return {
+        ai: aiRes.code === 'NO_TEXT' ? 'no_text' : 'failed',
+        draftText: null,
+        tainted: true,
+      };
+    }
+    return {
+      ai: 'used',
+      draftText: aiRes.draftText,
+      tainted: true,
+    };
+  } catch (error: unknown) {
+    if (error instanceof SignAiStoppedError) {
+      return { ai: 'off', draftText: null, tainted: true };
+    }
+    if (error instanceof AiBudgetExhaustedError) {
+      return { ai: 'budget', draftText: null, tainted: true };
+    }
+    if (error instanceof AiMeterMissingError) {
+      throw error;
+    }
+    if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {
+      throw error;
+    }
+    console.error('[sign-ai] negotiation assist failed', error instanceof Error ? error.name : typeof error);
+    return { ai: 'failed', draftText: null, tainted: true };
   } finally {
     ticket.release();
   }
