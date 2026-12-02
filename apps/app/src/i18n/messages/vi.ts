@@ -21688,6 +21688,7 @@ export const vi = {
           set: 'Bật hoặc tắt việc đọc tên và giờ cuộc họp trong lịch của bạn',
         },
         refresh: 'Gia hạn quyền truy cập lịch ngoài',
+        reseal: 'Mã hóa lại thông tin đăng nhập của lịch ngoài',
         write_back: {
           set: 'Bật hoặc tắt ghi lịch hẹn vào lịch ngoài',
         },
