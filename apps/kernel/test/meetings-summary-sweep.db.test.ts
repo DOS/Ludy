@@ -3,7 +3,7 @@
 //   - an expired running meetings.summary row is closed as failed on the next sweep;
 //   - a live (non-expired) running meetings.summary row stays running;
 //   - already finished (succeeded/failed) rows are untouched even past expiry;
-//   - other features (meetings.transcribe, notes.summary) are untouched even when expired and running;
+//   - other features (meetings.transcribe, notes.summary) are closed too when expired and running, and left alone while live (#5817);
 //   - an org that turned meetings off mid-run still has its expired meetings.summary run closed;
 //   - offboarding orgs are included while closed orgs are excluded;
 //   - perPass is clamped to [1, 500];
@@ -259,17 +259,21 @@ suite('meetings.summary stale-run worker sweep (#2906)', () => {
     });
   });
 
-  it('leaves non-meetings.summary expired running runs untouched', async () => {
+  it('closes the expired running runs of every other member-Vy feature too, and leaves a live one of any feature running (#5817)', async () => {
     const transcribe = await startRun(users.recorder, 'meetings.transcribe');
     await expireRun(transcribe.runId);
     const notesSummary = await startRun(users.recorder, 'notes.summary');
     await expireRun(notesSummary.runId);
+    // Another member's live transcription: not superseded by the recorder's, and not expired.
+    const liveTranscribe = await startRun(users.owner, 'meetings.transcribe');
 
-    expect(await runMeetingsSummarySweep({ runtime: workerRuntime, workerDb })).toEqual({ found: 0, closed: 0, failures: 0 });
-    expect(await readRun(transcribe.runId)).toMatchObject({ status: 'running', error: null, finished_at: null });
-    expect(await readResult(transcribe.resultId)).toEqual({ status: 'running', error_code: null, body: null });
-    expect(await readRun(notesSummary.runId)).toMatchObject({ status: 'running', error: null, finished_at: null });
-    expect(await readResult(notesSummary.resultId)).toEqual({ status: 'running', error_code: null, body: null });
+    expect(await runMeetingsSummarySweep({ runtime: workerRuntime, workerDb })).toEqual({ found: 2, closed: 2, failures: 0 });
+    for (const stale of [transcribe, notesSummary]) {
+      expect(await readRun(stale.runId)).toMatchObject({ status: 'failed', error: 'AGENT_RUN_NOT_LIVE' });
+      expect(await readResult(stale.resultId)).toEqual({ status: 'failed', error_code: 'AGENT_RUN_NOT_LIVE', body: null });
+    }
+    expect(await readRun(liveTranscribe.runId)).toMatchObject({ status: 'running', error: null, finished_at: null });
+    expect(await readResult(liveTranscribe.resultId)).toEqual({ status: 'running', error_code: null, body: null });
   });
 
   it('closes expired meetings.summary runs even when the org turned meetings off mid-run', async () => {

@@ -2018,7 +2018,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   } else {
     await dropCron(QUEUES.meetingsBriefDaily);
   }
-  // Stale meetings.summary sweep (#2906): every 5 minutes, closes expired meetings.summary runs still stuck in running via kernel.member_vy.run.finish.
+  // Stale member-Vy run sweep (#2906, every feature since #5817): every 5 minutes, closes expired runs of a member's Vy still stuck in running via kernel.member_vy.run.finish.
   if (deps.runtime.installed('meetings')) {
     await boss.work(QUEUES.meetingsSummarySweep, { batchSize: 1 }, async () => {
       const done = await runMeetingsSummarySweep({ runtime: deps.runtime, workerDb: deps.workerDb });
