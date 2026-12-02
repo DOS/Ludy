@@ -34,6 +34,7 @@ import { HrSelfAssetsCard } from '../components/hr-stage6c-panels.tsx';
 import { HrSelfPayslipReceiptBar, HrSelfPoliciesCard, receiptStatusVariant } from '../components/hr-stage7e-self-cards.tsx';
 import { HrSelfCompensationCard } from '../components/hr-stage8c-panels.tsx';
 import { HrOkrPanel } from '../components/hr-okr-panel.tsx';
+import { HrOneOnOnePanel, HrSelfPulseCard } from '../components/hr-stage8d-panels.tsx';
 import { DataTable, Empty, ErrorText, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { HrAttendanceCheckinCard } from '../components/hr-attendance-checkin-card.tsx';
 import { HrSelfShiftsCard } from '../components/hr-self-shifts-card.tsx';
@@ -879,6 +880,8 @@ export function HrSelfServicePage() {
       {profile && (linked || managesTeam) && <HrSelfAdvanceTripCards linked={linked} />}
       {profile && linked && <HrSelfAssetsCard />}
       {profile && (linked || managesTeam) && <HrOkrPanel mode="self" />}
+      {profile && (linked || managesTeam) && <HrOneOnOnePanel mode="self" />}
+      {profile && linked && <HrSelfPulseCard />}
       {profile && (linked || managesTeam) && <HrTeamDirectoryWorkspace mode="self" canViewCoverage={managesTeam} />}
     </>
   );
