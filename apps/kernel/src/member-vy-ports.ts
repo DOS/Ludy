@@ -1771,11 +1771,11 @@ export async function askStatusOf(deps: Pick<MeetingAskDeps, 'runtime' | 'price'
 }
 
 /**
- * The plain list of lines of a question about one customer (no model): a read of up to 8 linked meetings (#5980). It takes a ticket of the same budget as the question, so a member cannot read the meetings of
- * a customer in a loop through this route, which has no model call and so no AI meter to stop it. A list of one meeting, or the question itself, is not changed by this.
+ * The plain list of lines of a question (no model): a read of one meeting (up to 4000 lines and an audit row) or of the meetings linked to one customer (up to 8, #5980). It takes a ticket of the same budget as
+ * the question, whichever it reads, so a member cannot read a meeting or the meetings of a customer in a loop through this route, which has no model call and so no AI meter to stop it (#6030). The
+ * ticket only counts the call: it gives nothing back, as a read has no model call to save.
  */
 export async function plainAskLines(deps: Pick<MeetingAskDeps, 'runtime' | 'budget'>, orgId: string, actor: UserActor, input: AskInput): Promise<AskLines> {
-  if (input.target === undefined) return deps.runtime.query<AskLines>('meetings.ask.lines', input, { actor, orgId });
   const ticket = deps.budget.take(orgId, actor.userId);
   if (!ticket.allowed) throw new DomainError('ASK_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
   try {
