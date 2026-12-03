@@ -116,11 +116,6 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
 ];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   [
-    'ludy_meetings.redact_drop_private_results(uuid)',
-    'sealed-context definer (requires ctx_org_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only redaction command',
-    { reason: '#6038 the redaction drops every member\'s private Vy results of the meeting it rewrote', expires: '2026-12-31' },
-  ],
-  [
     'ludy_projects.personal_erase_portal_machinery(text)',
     'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off',
     {
@@ -543,6 +538,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_meetings.personal_notice_items(text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.personal_row_ids(text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.procedure_notes_erase(uuid)', 'sealed-context definer (requires ctx_org_id and a user actor and refuses unless the context is the meeting\'s recorder); only reachable after Runtime enforces MODULE_OFF and entitlement, called only by the recorder\'s meetings.transcript.redact to erase the notes made from the transcript it redacts'],
+  ['ludy_meetings.redact_drop_private_results(uuid)', 'sealed-context definer (requires ctx_org_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only redaction command (#6038)'],
   ['ludy_meetings.search_segment_ids(text,integer,integer)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.transcript_publish(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_notes.private_counts()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],

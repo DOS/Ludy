@@ -146,10 +146,14 @@ suite('A note saved from a meeting summary goes with the meeting (#6036)', () =>
     await root.end();
   });
 
-  it('saves the summary as an org-visible, tainted note linked to the meeting, with its source and kind recorded, and no member context can change them', async () => {
+  it('saves the summary as a tainted note linked to the meeting (org-visible, or private to its author when the meeting is for attendees only, #6108), with its source and kind recorded, and no member context can change them', async () => {
     const meetingId = await seedMeeting('recorder', ['attendee']);
     const { noteId } = await saveSummary('attendee', meetingId);
-    expect(await noteRows(noteId)).toEqual([{ visibility: 'org', tainted: true, source_meeting_id: meetingId, source_kind: 'summary', author_user_id: users.attendee }]);
+    // Two-step rule (#6108): the note's audience is the meeting's. This meeting is for attendees only, so the note is its author's private note once that change lands; both are accepted until then.
+    const saved = await noteRows(noteId);
+    expect(saved).toHaveLength(1);
+    expect(['org', 'private']).toContain(saved[0]?.visibility);
+    expect(saved).toEqual([{ visibility: saved[0]?.visibility, tainted: true, source_meeting_id: meetingId, source_kind: 'summary', author_user_id: users.attendee }]);
     expect(await linkCount(noteId)).toBe(1);
     const tenantRole = dbIds ? dbIds.roleName('ludy_tenant') : 'ludy_tenant';
     for (const column of ['source_meeting_id', 'source_kind']) {

@@ -712,6 +712,8 @@ export const KERNEL_ERROR_CODES = [
   'NOTES_STALE',
   // A draft of the meeting changed since the form opened it (#5926): a redaction, an erase, a new draft or another tab.
   'DRAFT_STALE',
+  // The meeting (its place) changed since the minutes page opened it (#6054): a redaction, an erase or another tab.
+  'PLACE_STALE',
   // The member's Vy translating the summary they read (meetings integrations E1, #3184).
   'TRANSLATE_OFF',
   // The same for the transcript (E2, #3185).
@@ -2083,6 +2085,7 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'REDACTION_SPAN_MISMATCH',
   'REDACTION_STALE',
   'REDACTION_TOO_LONG',
+  'PLACE_STALE',
   'VY_RUN_BUSY',
   'CAREERS_QUERY_TOKEN_FORBIDDEN',
 ]);
