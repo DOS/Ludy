@@ -54,6 +54,16 @@ function todayItemId(item: TodayItem): string {
   return `${item.app}:${item.id}`;
 }
 
+export function todayItemPath(slug: string, item: Pick<TodayItem, 'app' | 'id' | 'href'>): string {
+  if (item.app === 'hr' && item.href === '/hr/employees') {
+    if (item.id === 'probation-ending') return todayPath(slug, '/hr/employees?focus=probation');
+    if (item.id === 'contracts-expiring' || item.id === 'contracts-expired') {
+      return todayPath(slug, '/hr/employees?focus=expiring');
+    }
+  }
+  return todayPath(slug, item.href);
+}
+
 function TodayRow({
   item,
   slug,
@@ -77,7 +87,7 @@ function TodayRow({
   const title = useTitle();
   const itemKey = todayItemId(item);
   const itemTitle = title(item);
-  const path = todayPath(slug, item.href);
+  const path = todayItemPath(slug, item);
   const isEventTimestamp = dueAsEvent && !item.id.includes(':invoice_overdue:');
   // A plain click moves inside the app without a reload; a new tab, a copied link and the keyboard use the real href.
   const go = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -343,13 +353,13 @@ export function TodayList({ slug }: { slug: string }) {
           onNext={() => peek.step(1)}
           actions={
             <a
-              href={todayPath(slug, activeItem.href)}
+              href={todayItemPath(slug, activeItem)}
               onClick={(event) => {
                 if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
                   return;
                 }
                 event.preventDefault();
-                const targetPath = todayPath(slug, activeItem.href);
+                const targetPath = todayItemPath(slug, activeItem);
                 peek.closePeek();
                 router.history.push(targetPath);
               }}
@@ -407,7 +417,7 @@ export function TodayList({ slug }: { slug: string }) {
               ) : null}
               <div className="sm:col-span-2">
                 <dt className="text-subtle-foreground">{t('peek.destination')}</dt>
-                <dd className="font-mono break-all text-muted-foreground">{todayPath(slug, activeItem.href)}</dd>
+                <dd className="font-mono break-all text-muted-foreground">{todayItemPath(slug, activeItem)}</dd>
               </div>
             </dl>
 
