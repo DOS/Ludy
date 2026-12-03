@@ -266,6 +266,14 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
       expires: '2026-12-31',
     },
   ],
+  [
+    'ludy_finance.revert_books_regime(uuid,date)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
+    {
+      reason: 'Step 0b main pre-registration for #5310 / #6294 (owner switchback from Circular 99 to Circular 133)',
+      expires: '2026-12-31',
+    },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
