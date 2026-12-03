@@ -24,6 +24,9 @@ export interface OutboundMail {
   fromName?: string;
   // Files sent with the mail: text (#1319: a booking's .ics event) or bytes (#2695: a quote's PDF).
   attachments?: readonly MailAttachment[];
+  // RFC 2369 / RFC 8058 unsubscribe targets for marketing mail (#543): signed HTTPS URL and optional mailto:.
+  listUnsubscribe?: readonly string[];
+  listUnsubscribePost?: boolean;
 }
 
 export interface MailAttachment {

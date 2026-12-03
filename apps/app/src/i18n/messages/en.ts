@@ -22272,6 +22272,7 @@ export const en = {
       },
       subscription: {
         change: 'Change a contact topic subscription status',
+        opt_out: 'Unsubscribe a contact from a marketing email topic',
       },
       template: {
         archive: 'Archive an email template',
@@ -22288,6 +22289,9 @@ export const en = {
         create: 'Create an email topic',
         list: 'List email topics and subscriber counts',
         update: 'Update an email topic',
+      },
+      unsubscribe_token: {
+        revoke: 'Revoke a signed email unsubscribe link',
       },
     },
     ads: {

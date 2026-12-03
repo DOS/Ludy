@@ -587,16 +587,51 @@ export const beginQueuedMail = defineCommand({
       if (mail.attempts >= MAIL_MAX_ATTEMPTS) return { action: 'none', reason: 'ATTEMPTS' };
     }
     if (!mail.to_address) return stop(ctx, mail.id, again, 'NO_ADDRESS');
-    if (await isSuppressed(ctx, mail.to_hash, mail.stream, ctx.now)) {
+    const rawPayload = mail.payload && typeof mail.payload === 'object' && !Array.isArray(mail.payload) ? (mail.payload as Record<string, unknown>) : {};
+    const payloadCpId = zId.safeParse(rawPayload.contactPointId).success ? (rawPayload.contactPointId as string) : null;
+    const payloadTopicId = zId.safeParse(rawPayload.topicId).success ? (rawPayload.topicId as string) : null;
+    let topicNotSubscribed = false;
+    if (mail.stream === 'marketing' && payloadCpId && payloadTopicId) {
+      const emailOn = ctx.appEnabled ? await ctx.appEnabled('email') : ctx.installed('email');
+      if (!emailOn) {
+        topicNotSubscribed = true;
+      } else {
+        const subRow = await ctx.trx
+          .selectFrom('ludy_email.subscription as s')
+          .innerJoin('ludy_kernel.contact_point as cp', (join) =>
+            join.onRef('cp.org_id', '=', 's.org_id').onRef('cp.id', '=', 's.contact_point_id'),
+          )
+          .select(['s.status', 'cp.value_norm'])
+          .where('s.org_id', '=', ctx.orgId)
+          .where('s.contact_point_id', '=', payloadCpId)
+          .where('s.topic_id', '=', payloadTopicId)
+          .where('cp.kind', '=', 'email')
+          .where('cp.erased_at', 'is', null)
+          .where('cp.value_norm', 'is not', null)
+          .executeTakeFirst();
+        if (
+          subRow?.status !== 'subscribed' ||
+          !subRow.value_norm ||
+          (await mailAddressHash(ctx, subRow.value_norm)) !== mail.to_hash
+        ) {
+          topicNotSubscribed = true;
+        }
+      }
+    }
+    if (topicNotSubscribed || (await isSuppressed(ctx, mail.to_hash, mail.stream, ctx.now))) {
       // A queued mail is stopped before any call; one whose last send is unknown is not tried again.
       await ctx.trx
         .updateTable('ludy_kernel.mail_message')
-        .set(again ? { status: 'failed', error_code: 'SUPPRESSED', updated_at: ctx.now } : { status: 'suppressed', updated_at: ctx.now })
+        .set(
+          again
+            ? { status: 'failed', error_code: topicNotSubscribed ? 'UNSUBSCRIBED_TOPIC' : 'SUPPRESSED', updated_at: ctx.now }
+            : { status: 'suppressed', ...(topicNotSubscribed ? { error_code: 'UNSUBSCRIBED_TOPIC' } : {}), updated_at: ctx.now },
+        )
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', mail.id)
         .execute();
-      await settleConversationReply(ctx, mail.id, 'failed', 'SUPPRESSED');
-      ctx.audit({ message_id: mail.id, outcome: 'suppressed' });
+      await settleConversationReply(ctx, mail.id, 'failed', topicNotSubscribed ? 'UNSUBSCRIBED_TOPIC' : 'SUPPRESSED');
+      ctx.audit({ message_id: mail.id, outcome: 'suppressed', ...(topicNotSubscribed ? { reason: 'topic_unsubscribed' } : {}) });
       return { action: 'suppressed' };
     }
     const attempt = mail.attempts + 1;

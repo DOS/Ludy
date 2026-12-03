@@ -12,6 +12,7 @@ import { S3BlobStore, parseVaultKey, type S3Sender } from '@ludy/kernel-runtime'
 import { SES_CONFIGURATION_SET_PATTERN, SES_REGION_PATTERN, SES_SNS_TOPIC_ARN_PATTERN } from '@ludy/mail';
 import { AVAILABLE_MODULES, SAMPLE_DB_PASSWORDS } from './config.ts';
 import { parseAllowedOrigins } from './cors.ts';
+import { parseUnsubscribeKey } from './email-unsubscribe-tokens.ts';
 import { parseExportKey } from './export-seal.ts';
 import { isPositivePrice } from './price.ts';
 import { loadProberConfig } from './prober.ts';
@@ -301,6 +302,77 @@ export function checkEnv(env: Env): CheckResult[] {
       secrets.push('EXPORT_ENCRYPTION_KEY is not 32 bytes as base64 or hex (openssl rand -base64 32)');
     }
   }
+  const tryDecodeKey = (raw: string | undefined): Buffer | null => {
+    if (!raw) return null;
+    try {
+      return parseUnsubscribeKey(raw);
+    } catch {
+      return null;
+    }
+  };
+  const checkSeparateUnsubKey = (raw: string, decoded: Buffer, label: string) => {
+    for (const [otherName, otherVal] of [
+      ['EXPORT_ENCRYPTION_KEY', value(env, 'EXPORT_ENCRYPTION_KEY')],
+      ['CREDENTIAL_KEY', value(env, 'CREDENTIAL_KEY')],
+      ['LUDY_CONTEXT_TOKEN_KEY', value(env, 'LUDY_CONTEXT_TOKEN_KEY')],
+      ['AUTH_JWT_SECRET', value(env, 'AUTH_JWT_SECRET')],
+      ['INBOUND_SECRET', value(env, 'INBOUND_SECRET')],
+    ] as const) {
+      if (!otherVal) continue;
+      const otherBytes = tryDecodeKey(otherVal);
+      if (raw.trim() === otherVal.trim() || (otherBytes !== null && decoded.equals(otherBytes))) {
+        secrets.push(`${label} must be separate from ${otherName}`);
+      }
+    }
+  };
+  const unsubKey = value(env, 'EMAIL_UNSUBSCRIBE_KEY');
+  const unsubKeyFile = value(env, 'EMAIL_UNSUBSCRIBE_KEY_FILE');
+  const unsubPrev = value(env, 'EMAIL_UNSUBSCRIBE_KEY_PREVIOUS');
+  const enabledModules = new Set(list(value(env, 'LUDY_MODULES')?.toLowerCase(), /,/).filter((m) => m !== ''));
+  if (publicDeployment && enabledModules.has('email') && !unsubKey && !unsubKeyFile) {
+    secrets.push('EMAIL_UNSUBSCRIBE_KEY (or EMAIL_UNSUBSCRIBE_KEY_FILE) is required on a public deployment when LUDY_MODULES includes email');
+  }
+  if (unsubKey !== undefined) {
+    if (KNOWN_DEFAULTS.has(unsubKey) || /change-?me/i.test(unsubKey)) {
+      secrets.push('EMAIL_UNSUBSCRIBE_KEY still has a sample value');
+    } else {
+      try {
+        const parsedCurrent = parseUnsubscribeKey(unsubKey);
+        checkSeparateUnsubKey(unsubKey, parsedCurrent, 'EMAIL_UNSUBSCRIBE_KEY');
+      } catch {
+        secrets.push('EMAIL_UNSUBSCRIBE_KEY is not 32 bytes as base64 or hex (openssl rand -base64 32)');
+      }
+    }
+  }
+  if (unsubPrev !== undefined) {
+    if (!unsubKey && !unsubKeyFile) secrets.push('EMAIL_UNSUBSCRIBE_KEY_PREVIOUS is set without EMAIL_UNSUBSCRIBE_KEY or EMAIL_UNSUBSCRIBE_KEY_FILE');
+    const prevParts = unsubPrev.split(',').map((part) => part.trim()).filter((part) => part !== '');
+    if (prevParts.length === 0) {
+      secrets.push('EMAIL_UNSUBSCRIBE_KEY_PREVIOUS is empty');
+    } else {
+      for (const part of prevParts) {
+        if (KNOWN_DEFAULTS.has(part) || /change-?me/i.test(part)) {
+          secrets.push('EMAIL_UNSUBSCRIBE_KEY_PREVIOUS still has a sample value');
+        } else {
+          try {
+            const parsedPrev = parseUnsubscribeKey(part);
+            checkSeparateUnsubKey(part, parsedPrev, 'EMAIL_UNSUBSCRIBE_KEY_PREVIOUS');
+            if (unsubKey) {
+              try {
+                if (parsedPrev.equals(parseUnsubscribeKey(unsubKey))) {
+                  secrets.push('EMAIL_UNSUBSCRIBE_KEY_PREVIOUS contains EMAIL_UNSUBSCRIBE_KEY: remove it once rotation overlap ends');
+                }
+              } catch {
+                // Current key invalid, reported above.
+              }
+            }
+          } catch {
+            secrets.push('EMAIL_UNSUBSCRIBE_KEY_PREVIOUS is not 32 bytes as base64 or hex (openssl rand -base64 32)');
+          }
+        }
+      }
+    }
+  }
   if (value(env, 'INBOUND_DOMAIN')) secrets.push(secretProblem('INBOUND_SECRET', value(env, 'INBOUND_SECRET'), MIN_TOKEN_SECRET_LENGTH));
   // The previous inbound secret of a rotation (#1214), under the current one's rules, and never the same value. Its
   // value is never printed.
@@ -586,6 +658,16 @@ export function checkEnv(env: Env): CheckResult[] {
             status: 'manual' as const,
             message:
               'INBOUND_SECRET_PREVIOUS is set: an inbound secret rotation is under way and the old value is still accepted; once the mail worker sends the new INBOUND_SECRET, remove it and restart (docs/runbooks/secret-rotation.md, section 2)',
+          },
+        ]),
+    ...(unsubPrev === undefined
+      ? []
+      : [
+          {
+            item: 'Email unsubscribe key rotation',
+            status: 'manual' as const,
+            message:
+              'EMAIL_UNSUBSCRIBE_KEY_PREVIOUS is set: an unsubscribe HMAC key rotation is under way; keep the previous key for at least 12 months so already-sent marketing unsubscribe links keep verifying, then remove it',
           },
         ]),
     // A rotation of the Zalo OA secret key left half done: the previous key is still accepted, and a leaked one must never be (#2348).

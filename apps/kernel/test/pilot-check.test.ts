@@ -135,6 +135,30 @@ describe('pilot-check settings', () => {
     ]);
   });
 
+  it('requires dedicated EMAIL_UNSUBSCRIBE_KEY when email module is enabled and reminds on 12-month rotation (#543)', () => {
+    const current = Buffer.alloc(32, 11).toString('base64');
+    const previous = Buffer.alloc(32, 12).toString('hex');
+    const emailEnv = { ...READY, LUDY_MODULES: 'finance,email' };
+    expect(failing(emailEnv)).toEqual([
+      'Secrets: EMAIL_UNSUBSCRIBE_KEY (or EMAIL_UNSUBSCRIBE_KEY_FILE) is required on a public deployment when LUDY_MODULES includes email',
+    ]);
+    expect(failing({ ...emailEnv, EMAIL_UNSUBSCRIBE_KEY: READY.EXPORT_ENCRYPTION_KEY })).toEqual([
+      'Secrets: EMAIL_UNSUBSCRIBE_KEY must be separate from EXPORT_ENCRYPTION_KEY',
+    ]);
+    expect(failing({ ...emailEnv, EMAIL_UNSUBSCRIBE_KEY: 'change-me' })).toEqual([
+      'Secrets: EMAIL_UNSUBSCRIBE_KEY still has a sample value',
+    ]);
+    expect(failing({ ...emailEnv, EMAIL_UNSUBSCRIBE_KEY: current, EMAIL_UNSUBSCRIBE_KEY_PREVIOUS: previous })).toEqual([]);
+    const reminder = checkEnv({ ...emailEnv, EMAIL_UNSUBSCRIBE_KEY: current, EMAIL_UNSUBSCRIBE_KEY_PREVIOUS: previous }).find(
+      (r) => r.item === 'Email unsubscribe key rotation' && r.status === 'manual',
+    );
+    expect(reminder?.message).toContain('12 months');
+    for (const result of checkEnv({ ...emailEnv, EMAIL_UNSUBSCRIBE_KEY: current, EMAIL_UNSUBSCRIBE_KEY_PREVIOUS: previous })) {
+      expect(result.message).not.toContain(current);
+      expect(result.message).not.toContain(previous);
+    }
+  });
+
   // #2175: JSON logs carry the request and org id, so a public deployment is asked to turn them on; a reminder, never a failure.
   it('recommends LOG_FORMAT=json on a public URL as a manual item, not a failure', () => {
     const logs = (env: Env) => checkEnv(env).filter((r) => r.item === 'Logs');

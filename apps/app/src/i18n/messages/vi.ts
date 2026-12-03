@@ -22276,6 +22276,7 @@ export const vi = {
       },
       subscription: {
         change: 'Thay đổi trạng thái đăng ký nhận email của một liên hệ',
+        opt_out: 'Hủy đăng ký nhận chủ đề email tiếp thị cho liên hệ',
       },
       template: {
         archive: 'Lưu trữ một mẫu email',
@@ -22292,6 +22293,9 @@ export const vi = {
         create: 'Tạo chủ đề email tiếp thị mới',
         list: 'Xem các chủ đề email và số người đăng ký',
         update: 'Cập nhật chủ đề email',
+      },
+      unsubscribe_token: {
+        revoke: 'Thu hồi liên kết hủy đăng ký email đã ký',
       },
     },
     ads: {
