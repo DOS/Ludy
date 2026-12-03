@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Backfill legacy signup_form / opt_in_token rows with org-scoped keyed opaque surrogates and sargable slug lookups,
--- and validate constraints on subscription, signup_form, and opt_in_token before scanning consent_event in 20270418050000.
+-- and validate constraints on subscription, signup_form, and opt_in_token before scanning consent_event in 20270418070000.
 
 UPDATE ludy_email.signup_form
    SET consent_text_version = ludy_email.normalize_consent_text_version(org_id, consent_text_version)

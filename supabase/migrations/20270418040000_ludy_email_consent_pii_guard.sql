@@ -5,7 +5,7 @@
 -- 2. Restrict ludy_email.consent_event.source and evidence (plus opt_in_token.source and consent_text_version)
 --    strictly to system-issued / structured non-PII origin codes, enum channels, UUIDs, timestamps, and hashes.
 -- 3. Add NOT VALID non-PII structured CHECK constraints in a short DDL transaction (legacy row backfill and
---    VALIDATE CONSTRAINT run in 20270418030000 without holding ACCESS EXCLUSIVE locks during table scans).
+--    VALIDATE CONSTRAINT run in 20270418060000/20270418070000 without holding ACCESS EXCLUSIVE locks during table scans).
 -- 4. Update signup_form_submit + opt_in_token_put to emit/resolve distinct form_id:<id> (never colliding with legacy form:<slug>).
 SET LOCAL lock_timeout = '2s';
 
@@ -169,7 +169,7 @@ GRANT EXECUTE ON FUNCTION ludy_email.consent_event_evidence_ok(jsonb)
   TO ludy_tenant;
 
 -- ---------------------------------------------------------------------------
--- 3. Enforce non-PII constraints on new writes immediately (NOT VALID; validated in 20270418030000)
+-- 3. Enforce non-PII constraints on new writes immediately (NOT VALID; validated in 20270418060000/20270418070000)
 -- ---------------------------------------------------------------------------
 DO $$
 BEGIN
@@ -268,7 +268,7 @@ GRANT EXECUTE ON FUNCTION ludy_email.normalize_consent_text_version(uuid, text)
   TO ludy_tenant;
 
 -- Keep non-version updates on un-backfilled legacy signup_form rows (e.g. disabling a form before
--- 20270418040000 runs) valid against signup_form_consent_text_version_ck. Dropped after backfill.
+-- 20270418060000 runs) valid against signup_form_consent_text_version_ck. Dropped after backfill.
 CREATE OR REPLACE FUNCTION ludy_email.signup_form_legacy_version_norm()
 RETURNS trigger
 LANGUAGE plpgsql
