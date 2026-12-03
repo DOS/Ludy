@@ -4280,7 +4280,7 @@ export const vi = {
       title: 'Phiếu lương đã duyệt',
       subtitle: 'Chỉ hiển thị các kỳ lương đã duyệt hoặc đã chi trả (Điều 95 BLLĐ 2019).',
       empty: 'Chưa có phiếu lương nào được duyệt.',
-      emptyHint: 'Phiếu lương của một tháng hiện ở đây sau khi người sử dụng lao động duyệt kỳ lương tháng đó.',
+      emptyHint: 'Phiếu lương của một tháng hiện ở đây sau khi công ty duyệt kỳ lương tháng đó.',
       month: 'Kỳ lương',
       gross: 'Tổng thu nhập',
       net: 'Thực nhận',
