@@ -16,6 +16,8 @@ A card on the Kế toán Tổng quan (`finance.cash_forecast`, `modules/finance/
 | Left out, always said | Payroll, social insurance, tax payments, rent, loans and any other recurring cost, **each until the owner enters an item of that category**. Finance cannot read payroll (ADR-0046: `hr` depends on `finance`; no pay date or amount is stored), and no tax amount is computed anywhere. The tax due dates are shown as markers with no amount, **of the chosen entity and only for the tax calendar's own window, the next 30 days** (not the whole 90). |
 | Low point | The lowest balance of the 91 days and its day (the earliest on a tie), shown with or without AI. The five largest items up to that day drive the note; no party names. |
 
+The daily line (#6194, `apps/app/src/components/cash-forecast-line.tsx`): the card draws the 91 daily balances as one thin line over the full card width (360 px included), the low day marked and labelled, and a dashed zero line only when the balance crosses zero. The chart is an image whose caption is the card's own lowest-balance sentence; the three checkpoints stay a table below it. Amounts stay decimal strings: comparisons and the scale go through `decimal.js` (`@ludy/l10n-vn`), and only the finished position on the chart (a percentage) is a number. Colours are the chart tokens; it is deterministic, needs no model and shows nothing when there is no series.
+
 Asymmetry on purpose: an overdue receivable is not expected, an overdue payable is. Every date is derived (terms, the first day a file may go); none is stated by a document.
 
 ## The coworker's note
@@ -30,5 +32,4 @@ At most 500 customers and 500 suppliers (largest balances first), 10,000 sales i
 
 - Payroll and tax amounts computed from the books (the owner enters them as items instead). Importing items from a file, and items shared across entities.
 - Supplier payment terms on a purchase invoice, so the payable date is real: [#4395](https://github.com/DOS/Ludy/issues/4395) (Icebox, P3).
-- A chart of the daily series (the card shows the three checkpoints and the low point; the daily series is in the answer).
 - A client-facing page. (MCP exposure is built, #5346: `ludy_finance_cash_forecast`, the checkpoints, the low point and the left-out line of a company grant, no daily series, no party name and no word of an item the owner entered; see [Vy](vy.md).)
