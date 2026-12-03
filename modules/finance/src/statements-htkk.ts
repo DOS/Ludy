@@ -1,4 +1,4 @@
-// The year-end financial statements as HTKK XML (issue #920): B01a-DNN, B02-DNN and F01-DNN of a calendar year from
+// The year-end financial statements as HTKK XML (issue #920): B01a-DNN, B02-DNN and F01-DNN of a fiscal year from
 // the ledger, in the layout of domain/statements-htkk-xml.ts. GET /api/export/statements-htkk.xml?year= reads
 // finance.statements.htkk and records its download with finance.statements.export (format htkk_bctc_xml), like the
 // 01/GTGT export. finance.statements.htkk_check says, before the download, what the file would get wrong or leave out:
@@ -10,6 +10,7 @@ import { vietnamToday, zId, zStatementsHtkkYear, type StatementsHtkkCheck, type 
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { buildStatementsXml, f01Values, type BctcInput, type BctcTaxpayer } from './domain/statements-htkk-xml.ts';
 import { HtkkAmountError } from './domain/vat-01gtgt-xml.ts';
+import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { yearTrialBalance } from './ledger-reports.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { financialStatements } from './statements.ts';
@@ -31,8 +32,16 @@ export interface StatementsFiling {
 }
 
 async function loadFiling(ctx: QueryContext, year: number, legalEntityId: string): Promise<Omit<StatementsFiling, 'taxpayer'>> {
-  const current = await financialStatements(ctx, String(year), legalEntityId);
-  const previous = await financialStatements(ctx, String(year - 1), legalEntityId);
+  const fiscalYearEndMonth = await readFiscalYearEndMonth(ctx, legalEntityId);
+  if (fiscalYearEndMonth % 3 !== 0) {
+    throw new DomainError(
+      'STATEMENTS_HTKK_FISCAL_YEAR',
+      422,
+      'Theo Luật Kế toán 88/2015/QH13, kỳ kế toán năm xuất báo cáo tài chính HTKK phải kết thúc vào cuối quý (tháng 3, 6, 9 hoặc 12); hãy chọn lại tháng kết thúc năm tài chính trong Cài đặt.',
+    );
+  }
+  const current = await financialStatements(ctx, String(year), legalEntityId, fiscalYearEndMonth);
+  const previous = await financialStatements(ctx, String(year - 1), legalEntityId, fiscalYearEndMonth);
   // The file is HTKK's TT133 set (form 683, B01a-DNN, B02-DNN, F01-DNN). No HTKK form for TT99 is known (#5187): a year booked under TT99, or straddling the change, is refused rather than written as a TT133 file with wrong lines.
   if (current.regime === 'tt99' || previous.regime === 'tt99' || current.mixedCharts === true) {
     throw new DomainError(
@@ -41,15 +50,15 @@ async function loadFiling(ctx: QueryContext, year: number, legalEntityId: string
       'Tệp báo cáo tài chính cho HTKK hiện chỉ có cho sổ theo Thông tư 133. Pháp nhân này ghi sổ theo Thông tư 99 trong năm này hoặc năm trước, nên chưa xuất được tệp để nộp.',
     );
   }
-  const tb = await yearTrialBalance(ctx, year, legalEntityId);
+  const tb = await yearTrialBalance(ctx, year, legalEntityId, fiscalYearEndMonth);
   const { uncovered } = f01Values(tb);
   const warnings: StatementsHtkkWarning[] = [];
-  if (!(await isClosed(ctx, year, legalEntityId))) warnings.push('YEAR_NOT_CLOSED');
+  if (!(await isClosed(ctx, year, legalEntityId, fiscalYearEndMonth))) warnings.push('YEAR_NOT_CLOSED');
   if (!current.b01.balanced || !previous.b01.balanced) warnings.push('B01_UNBALANCED');
   if ([current, previous].some((s) => s.b01.unmapped.length > 0 || s.b02.unmapped.length > 0)) warnings.push('UNMAPPED_BALANCES');
   if (uncovered.length > 0) warnings.push('F01_UNCOVERED');
   return {
-    input: { year, current: { b01: current.b01.lines, b02: current.b02.lines }, previous: { b01: previous.b01.lines, b02: previous.b02.lines }, trialBalance: tb },
+    input: { year, fiscalYearEndMonth, current: { b01: current.b01.lines, b02: current.b02.lines }, previous: { b01: previous.b01.lines, b02: previous.b02.lines }, trialBalance: tb },
     warnings,
     uncovered,
   };

@@ -233,6 +233,16 @@ describe('buildStatementsXml', () => {
     expect(text.get(`${PL}/PL_CDTK/SoDuCuoiKy/Co/tongCong`)).toBe('100200000');
   });
 
+  it('writes fiscal year boundary dates when fiscalYearEndMonth is not December', () => {
+    const xml = build('fiscal-march', input({ year: 2026, fiscalYearEndMonth: 3 }));
+    const { text } = read(xml);
+    expect(text.get(`${TK}/KyKKhaiThue/kieuKy`)).toBe('Y');
+    expect(text.get(`${TK}/KyKKhaiThue/kyKKhai`)).toBe('2026');
+    expect(text.get(`${TK}/KyKKhaiThue/kyKKhaiTuNgay`)).toBe('01/04/2025');
+    expect(text.get(`${TK}/KyKKhaiThue/kyKKhaiDenNgay`)).toBe('31/03/2026');
+    expect(() => buildStatementsXml(input({ year: 2026, fiscalYearEndMonth: 2 }), taxpayer, { today: '2026-04-15' })).toThrow(/quarter boundary/);
+  });
+
   it('escapes the org name and keeps it and the address on one line', () => {
     const xml = build('escape', input(), { taxCode: '0101234564', name: 'A & B <"Ludy">\n  Demo', address: null });
     const { text } = read(xml);

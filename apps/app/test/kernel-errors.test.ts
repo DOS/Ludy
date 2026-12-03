@@ -89,6 +89,8 @@ const NOT_SHOWN: Record<string, string> = {
   // MISA AMIS's callback (#3903): answered to MISA's own sender on a public route, never to a screen.
   CALLBACK_UNAVAILABLE: 'misa amis callback',
   BANK_FEED_INVALID: 'worker',
+  // Year archive period consistency check (#922, #1404): only the background archive worker calls finance.archive.source/record.
+  ARCHIVE_PERIOD_MISMATCH: 'worker',
   // A late sync's page (#2044 part 2b): only the worker's record_pull raises it.
   BANK_FEED_CURSOR_MOVED: 'worker',
   // The tax portal sync (#325): a download already made for the synced list; fetchXml skips it, the SPA never gets it.

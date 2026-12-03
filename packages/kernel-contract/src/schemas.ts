@@ -1660,8 +1660,9 @@ export type BooksRegimeEntity = z.infer<typeof zBooksRegimeEntity>;
 export const zBooksRegimeState = z.object({ entities: z.array(zBooksRegimeEntity) });
 export type BooksRegimeState = z.infer<typeof zBooksRegimeState>;
 
-// A fiscal year's archive package (issue #922, plan §7.9). The fiscal year is the calendar year. Owners ask for it once
-// every month of the year is locked; the worker builds it once, and it is kept for the legal retention period.
+// A fiscal year's archive package (issue #922, plan §7.9). The fiscal year follows tax_profile.fiscal_year_end_month
+// (12: calendar year). Owners ask for it once every month of the fiscal year is locked; the worker builds it once,
+// and it is kept for the legal retention period.
 export const zArchiveYear = z.number().int().min(2000).max(2100);
 export const ARCHIVE_PART_KINDS = ['journal', 'ledger', 'statements', 'vat_working', 'vat_xml', 'manifest'] as const;
 const zArchiveSha256 = z.string().regex(/^[0-9a-f]{64}$/);
@@ -1677,8 +1678,10 @@ export const zYearArchive = z.object({
 });
 export type YearArchive = z.infer<typeof zYearArchive>;
 export const zYearArchives = z.object({
-  // Every month up to this date is locked: years up to its year (when it is the 31st of December) can be archived.
+  // Every month up to this date is locked: fiscal years whose last day (and final VAT quarter when filing quarterly) is on or before it can be archived.
   lockedThrough: zLocalDate.nullable(),
+  fiscalYearEndMonth: z.number().int().min(1).max(12).optional(),
+  vatFilingPeriod: z.enum(['month', 'quarter']).nullable().optional(),
   archives: z.array(zYearArchive),
 });
 export type YearArchives = z.infer<typeof zYearArchives>;
