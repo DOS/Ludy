@@ -75,6 +75,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_meetings.meeting_brief_draft': "private to its member: pre-meeting facts drafts readable and writable only by that member",
   'ludy_meetings.morning_brief_lines': "private to its member: short-lived 36h Vy daily briefing prep lines readable only by that member and inside the render-time member_briefing context",
   'ludy_meetings.morning_notice': "private to its member: a member's own setting for the morning notice of the day's meetings (a time of day, a time zone, a language)",
+  'ludy_meetings.next_meeting_block': "the meeting's recorder only: per-meeting link to manual calendar blocks (#6239, which are exported via kernel.calendar_event); the system context is refused by RLS",
   'ludy_meetings.weekly_notice': "private to its member: a member's own setting for the weekly notice of the week's meetings (a Monday time of day, a time zone, a language)",
   'ludy_meetings.sample_dismissal': "private to its member: a member's own write-once dismissal of the first-use sample meeting (#6178), read by that member in a user context; the system context is refused by RLS",
   'ludy_meetings.minutes_hr_link': "id-only marker on an attendees-only meeting that published minutes were attached to HR (#5914, ADR-0063): readable only by the meeting's recorder, owners and admins in a user context (the system context reads none), and the HR copy itself is exported via hr.record_minutes",

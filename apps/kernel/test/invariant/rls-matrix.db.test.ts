@@ -154,8 +154,6 @@ const PENDING_TABLES = new Set<string>([
   'ludy_meetings.bot_session',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
-  // #6239 (Step 1): per-meeting link from a published meeting to the manual calendar blocks it added. Lands before the table.
-  'ludy_meetings.next_meeting_block',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -4697,8 +4695,8 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       row: { org_id: o.id, id: randomUUID(), user_id: o.owner, send_minute: 420, time_zone: 'Asia/Ho_Chi_Minh', language: 'vi' },
     }),
   },
-  // #6239 (Step 1): per-meeting link from a meeting to the manual calendar block added by its recorder. Read, inserted and deleted by the meeting's recorder alone in a user context;
-  // UPDATE revoked from ludy_tenant; system and agent contexts read none. Its factory lands before the table (PENDING_TABLES).
+  // #6239 (Step 2): per-meeting link from a meeting to the manual calendar block added by its recorder. Read, inserted and deleted by the meeting's recorder alone in a user context;
+  // UPDATE revoked from ludy_tenant; system and agent contexts read none. Its table landed in #6239 (step 2), which removed it from PENDING_TABLES.
   'ludy_meetings.next_meeting_block': {
     make: (o) => {
       const meeting = meetingsMeetingRow(o);

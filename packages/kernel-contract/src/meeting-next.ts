@@ -31,7 +31,7 @@ const TITLE_MAX = 200;
 // - the other phrases do not collide and are read folded; whole words only, every run of spaces, hyphens and other marks counts as one space ("stand-up", a non-breaking space).
 // English "review", "sync", "check in" and "catch up" are not listed because they are as often a task as a meeting; "gặp" is listed only in the phrases that mean meeting someone ("gặp khó khăn", "gặp lỗi" are not meetings);
 // a bare "hẹn" is not listed ("hẹn trả lời khách" is a promise to reply). An item about the paperwork of a meeting (the minutes, notes, documents, preparing it) is not the meeting: its due day is not the meeting's.
-const HOP_PHRASES: readonly string[] = ['cuoc hop', 'buoi hop', 'hop lai', 'hop tiep', 'hop voi', 'hop giao ban', 'hop tuan', 'hop thang', 'hop team', 'hop nhom', 'hop khach', 'hop de', 'hop vao', 'hop luc'];
+const HOP_PHRASES: readonly string[] = ['cuoc hop', 'buoi hop', 'hop lai', 'hop tiep', 'hop voi', 'hop giao ban', 'hop tuan', 'hop thang', 'hop team', 'hop nhom', 'hop khach', 'hop vao'];
 const OTHER_PHRASES: readonly string[] = ['hen gap', 'hen hop', 'giao ban', 'gap lai', 'gap mat', 'gap khach', 'gap doi tac', 'gap nha cung cap', 'meeting', 'stand up', 'standup', 'call with'];
 const PAPERWORK: readonly string[] = ['bien ban', 'minutes', 'notes', 'tai lieu', 'chuan bi', 'prepare'];
 // "họp" with the dot below, as a whole word, in the text as written (NFC, lower case).
@@ -142,7 +142,7 @@ export const zNextMeetingConfirmed = z.strictObject({
   day: z.string().regex(DAY_RE),
   startsAt: z.string(),
   endsAt: z.string(),
-  // True when the same block (same day, start and title) was already on the calendar and nothing was added.
+  // True when the same block for this meeting (same day, start and length) was already on the calendar and nothing was added.
   alreadyAdded: z.boolean(),
 });
 export type NextMeetingConfirmed = z.infer<typeof zNextMeetingConfirmed>;

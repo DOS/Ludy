@@ -286,6 +286,7 @@ export interface LudyMeetingsSchema {
   'ludy_meetings.minutes_version': MeetingsMinutesVersionTable;
   'ludy_meetings.morning_brief_lines': MeetingsMorningBriefLinesTable;
   'ludy_meetings.morning_notice': MeetingsMorningNoticeTable;
+  'ludy_meetings.next_meeting_block': MeetingsNextMeetingBlockTable;
   'ludy_meetings.sample_dismissal': MeetingsSampleDismissalTable;
   'ludy_meetings.tracker_alert': MeetingsTrackerAlertTable;
   'ludy_meetings.tracker_term': MeetingsTrackerTermTable;
@@ -4759,6 +4760,17 @@ export interface MeetingsMorningNoticeTable {
   enabled: Generated<boolean>;
   content: Generated<string>;
   vy_lines: Generated<boolean>;
+}
+
+/** ludy_meetings.next_meeting_block */
+export interface MeetingsNextMeetingBlockTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  meeting_id: ColumnType<string, string, NotGranted>;
+  calendar_event_id: ColumnType<string, string, NotGranted>;
+  user_id: ColumnType<string, string, NotGranted>;
+  language: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_meetings.sample_dismissal */
