@@ -31,10 +31,12 @@ import {
   zMeetingsHrLinksResult,
 } from './hr-minutes-copy.ts';
 import { z } from 'zod';
+import { zFollowupReplies } from './meeting-followup-replies.ts';
 import { zSpeakingStyle, zSpeakingStyleInput } from './meeting-speaking-style.ts';
 import { zTranscriptExport, zTranscriptExportInput } from './meeting-transcript-export.ts';
 import { zSalesInsightAnswer, zSalesInsightStatus } from './meeting-sales-insight.ts';
 import { zCatchUpAnswer, zCatchUpStatus } from './meeting-catch-up.ts';
+import { zReminderOverdueItems } from './meeting-reminder.ts';
 import { zNotesMinutesAnswer, zNotesMinutesApplied, zNotesMinutesApply, zNotesMinutesStatus } from './meeting-notes-minutes.ts';
 import {
   zChapters,
@@ -276,6 +278,7 @@ import { zMeetingPlaceSet, zMeetingSetPlace } from './meeting-place.ts';
 import { zCommitmentsAnswer } from './meeting-commitments.ts';
 import { zTemplateSuggestion, zTemplateVyAnswer } from './meeting-template-suggest.ts';
 import { zVoiceCueDraft, zVoiceCueDrafted } from './meeting-voice-cue.ts';
+import { zDecisionConflictAnswer } from './meeting-decision-conflict.ts';
 import { zOpenPointsAnswer } from './meeting-open-points.ts';
 import { zProcedureAnswer, zProcedureSave, zProcedureSaved } from './meeting-procedure.ts';
 import {
@@ -510,10 +513,17 @@ export const meetingsContract = {
     // Vy's tainted suggestion for the recorder (L1, #2587): contacts and deals the transcript names. Nothing is linked by it.
     suggest: oc.input(zMeetingRef).output(zMeetingLinkSuggested),
   },
+  // A reminder for an overdue action item (#6055): the published items of a meeting that are still open and past their due day, for the callers who read the meeting. Nothing is stored or sent;
+  // the text is built on the screen by code from one item's title and due day and handed to the customer's reply box in Hộp thư.
+  reminder: {
+    overdueItems: oc.input(zMeetingRef).output(zReminderOverdueItems),
+  },
   // The follow-up email after a meeting (L3, #2590, #4292): the recorder drafts it from the published summary (or, for the recorder alone, an unpublished draft), picks either structured
   // minutes or a personal note (optionally drafted by their own member-scoped Vy), edits it and sends it, one mail per address, checked recipients. Nothing is sent without `send`.
   followup: {
     draft: oc.input(zFollowupDraftAsk).output(zFollowupDraft),
+    // Which recipients of the sent follow-up answered it (#6102): the recorder's, a verified reply and its Inbox thread, no text of the reply.
+    replies: oc.input(zMeetingRef).output(zFollowupReplies),
     wording: oc.input(zFollowupWordingAsk).output(zFollowupWording),
     noteStatus: oc.input(zMeetingRef).output(zFollowupNoteStatus),
     note: oc.input(zFollowupNoteAsk).output(zFollowupNoteAnswer),
@@ -654,6 +664,12 @@ export const meetingsContract = {
   openPoints: {
     status: oc.input(zSummaryRef).output(zSummaryStatus),
     list: oc.input(zSummaryRef).output(zOpenPointsAnswer),
+  },
+  // A decision of the draft that contradicts an earlier one of the same series (#6097): `status` is the button, `check` the click (or the card's own run before publishing) that has the recorder's own Vy
+  // compare the draft's decisions with the published decisions of the series that the recorder reads. The answer goes to the browser and is stored nowhere; it never blocks the publish.
+  decisionConflict: {
+    status: oc.input(zSummaryRef).output(zSummaryStatus),
+    check: oc.input(zSummaryRef).output(zDecisionConflictAnswer),
   },
   // "Viết thành quy trình" (#5888): `status` is the button (the same answer as the chapters'), `propose` the click that has the recorder's own Vy draft, from the transcript, a title and numbered steps that each
   // cite the line they rest on (the run keeps the checked proposal in its private result and the answer names the run), and `save` the recorder's explicit second click, which names the run only: the server copies

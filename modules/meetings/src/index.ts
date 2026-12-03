@@ -22,3 +22,4 @@ export { buildMeetingsHrAttachCommands, buildMeetingsHrAttachQueries, computeHrM
 export { versionTextProblem } from './minutes-version.ts';
 export { lineHash, setTranslationTargets, translationHash } from './translate-run.ts';
 export type { McpDecision, McpDecisions, McpMeetingRow, McpMeetings, McpMinutes, McpOpenAction, McpOpenActions, McpSearch, McpSearchHit, McpSeriesOpenItems } from './mcp.ts';
+export { followupRepliesQuery } from './followup-replies.ts';
