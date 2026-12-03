@@ -2781,6 +2781,11 @@ export function createRpcHandler(
         get: os.meetings.weekly.get.handler(meetingsQuery('meetings.weekly.get')),
         set: os.meetings.weekly.set.handler(meetingsCommand('meetings.weekly.set')),
       },
+      // Read-only sample meeting shown on first use (#6178): per-member permanent dismissal state.
+      sample: {
+        status: os.meetings.sample.status.handler(meetingsQuery('meetings.sample.status')),
+        dismiss: os.meetings.sample.dismiss.handler(meetingsCommand('meetings.sample.dismiss')),
+      },
       // Agenda adherence (#3959): `agenda` is the open-item list the recorder sees before clicking (no model), `status` the button, `check` the click that has the recorder's own Vy compare the agenda with the transcript
       // and answer, per agenda line, covered with the transcript lines it cites, or not heard. Nothing is stored; see member-vy-ports.ts.
       adherence: {

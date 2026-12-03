@@ -309,6 +309,12 @@ import {
 import { zMeetingsTodayFacts } from './meeting-today.ts';
 import { zMorningEmpty, zMorningSet, zMorningState } from './meeting-morning.ts';
 import { zWeeklyEmpty, zWeeklySet, zWeeklyState } from './meeting-weekly.ts';
+import {
+  zMeetingSampleDismissInput,
+  zMeetingSampleDismissResult,
+  zMeetingSampleStatus,
+  zMeetingSampleStatusInput,
+} from './meeting-sample.ts';
 import { zAssigneeAnswer, zAssigneeAsk, zAssigneeStatus } from './meeting-assignee.ts';
 import {
   zAdherenceAgenda,
@@ -738,6 +744,11 @@ export const meetingsContract = {
   weekly: {
     get: oc.input(zWeeklyEmpty).output(zWeeklyState),
     set: oc.input(zWeeklySet).output(zWeeklyState),
+  },
+  // Read-only sample meeting shown on first use (#6178): per-member permanent dismissal state.
+  sample: {
+    status: oc.input(zMeetingSampleStatusInput).output(zMeetingSampleStatus),
+    dismiss: oc.input(zMeetingSampleDismissInput).output(zMeetingSampleDismissResult),
   },
   // Who an action item belongs to, by Vy, when code found nobody (#3921, step 2): `status` is the button (may Vy be used now), `suggest` the click that has the member's own Vy pick one of the people they may give
   // the work to from the name said in the meeting, or nobody. The model sees names only; the answer is a number the route maps to a person; nothing is stored, and a person still picks the seat and makes the task.
