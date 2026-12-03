@@ -20,6 +20,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { useFormat } from '../i18n/provider.tsx';
 import { clientForOrg, orpc } from '../lib/api.ts';
+import { useAiAvailability } from '../lib/ai-availability.ts';
 import { toast } from '../lib/toast.ts';
 import { DateInput } from './date-input.tsx';
 import { errorCodeOf, noteVyBlocked, noteVyErrorKey } from './note-vy-panel.tsx';
@@ -137,13 +138,9 @@ export function MyWorkVyPlannerPanel({
     enabled: open && !isViewer,
     staleTime: 30_000,
   });
-  const meter = useQuery({
-    ...orpc.ai.meter.queryOptions({ input: { module: 'notes' } }),
-    enabled: open && !isViewer,
-    staleTime: 30_000,
-  });
-  const blocked = noteVyBlocked(status.data, meter.data);
-  const statusReady = status.isSuccess && meter.isSuccess;
+  const ai = useAiAvailability('notes', { enabled: open && !isViewer });
+  const blocked = noteVyBlocked(status.data, ai.status);
+  const statusReady = status.isSuccess && ai.status !== 'unknown';
 
   const [result, setResult] = useState<TodoPlanResult | null>(initialResult);
   const [focusDrafts, setFocusDrafts] = useState<Record<string, FocusRowDraft>>(() => buildFocusDrafts(initialResult));

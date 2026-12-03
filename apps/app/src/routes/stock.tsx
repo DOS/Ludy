@@ -645,10 +645,10 @@ export function StockPage() {
       ) : list.length === 0 ? (
         <Empty title={t('empty')} hint={t('emptyHint')} />
       ) : (
-        <DataTable head={[t('code'), t('name'), t('unit'), t('onHand'), '']} numeric={[3]}>
+        <DataTable head={[t('code'), t('name'), t('unit'), t('onHand'), '']} numeric={[3]} stacked>
           {list.map((i) => (
             <TableRow key={i.id} data-testid="stock-item">
-              <TableCell>{i.code}</TableCell>
+              <TableCell data-label={t('code')}>{i.code}</TableCell>
               <TableCell>
                 {i.name}
                 {!i.active && (
@@ -657,8 +657,8 @@ export function StockPage() {
                   </Badge>
                 )}
               </TableCell>
-              <TableCell>{i.unit}</TableCell>
-              <TableCell className={NUM}>
+              <TableCell data-label={t('unit')}>{i.unit}</TableCell>
+              <TableCell data-label={t('onHand')} className={NUM}>
                 {i.onHand}
                 {i.onHand.startsWith('-') && (
                   <Badge className="ml-2" variant="destructive">
