@@ -14342,6 +14342,10 @@ export const en = {
       forbiddenSelf: 'You are not allowed to see or revoke these sessions.',
     },
   },
+  aiAction: {
+    off: 'AI is off. The owner can turn it on in Ludy AI. Everything that needs no AI still works.',
+    budgetStop: "This month's AI budget is spent and reopens on {date}. Everything that needs no AI still works.",
+  },
   aiMeter: {
     off: 'AI is off on this server; the server administrator can turn it on. The books, approvals and exports keep working as usual.',
     ok: "{gm} has used {percent}% of this month's AI budget",

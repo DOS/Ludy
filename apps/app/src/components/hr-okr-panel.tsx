@@ -17,6 +17,7 @@ import {
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { AiActionButton } from './ai-action-button.tsx';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
@@ -928,7 +929,8 @@ export function HrOkrPanel({ mode }: { mode: 'manager' | 'self' }) {
                             </div>
                           )}
                           <div className="flex flex-wrap items-center gap-2">
-                            <Button
+                            <AiActionButton
+                              aiModule="hr"
                               type="button"
                               variant="outline"
                               size="sm"
@@ -938,7 +940,7 @@ export function HrOkrPanel({ mode }: { mode: 'manager' | 'self' }) {
                               data-testid="hr-okr-draft-ai-btn"
                             >
                               {t('draftAiBtn')}
-                            </Button>
+                            </AiActionButton>
                             {deterministicText && (
                               <Button
                                 type="button"
