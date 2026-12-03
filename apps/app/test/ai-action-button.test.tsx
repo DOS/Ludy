@@ -10,6 +10,9 @@ import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
 
 const apiState = vi.hoisted(() => ({ current: null as unknown as QueryClient }));
+const toastSpy = vi.hoisted(() => vi.fn());
+
+vi.mock('../src/lib/toast.ts', async (importOriginal) => ({ ...(await importOriginal<object>()), toast: toastSpy }));
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
@@ -30,7 +33,7 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), queryClient: apiState.current, errorMessage: String };
 });
 
-const { AiActionButton } = await import('../src/components/ai-action-button.tsx');
+const { AiActionButton, blockedPress } = await import('../src/components/ai-action-button.tsx');
 const { resolveAiAvailability } = await import('../src/lib/ai-availability.ts');
 
 const RESET = '2026-12-31T17:00:00.000Z';
@@ -57,13 +60,114 @@ function render(locale: 'vi' | 'en', meter: Meter | null): string {
   }
 }
 
+function renderProps(props: { blockedReason?: string | null; blockedReasonId?: string }, meter: Meter | null = null): string {
+  const qc = apiState.current;
+  qc.clear();
+  if (meter) qc.setQueryData(['ai', 'meter', { module: 'hr' }], { scope: null, ...meter });
+  setActiveLocale('en');
+  try {
+    return renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <I18nProvider>
+          <AiActionButton aiModule="hr" type="button" data-testid="trigger" {...props}>
+            Draft
+          </AiActionButton>
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+  } finally {
+    setActiveLocale('vi');
+  }
+}
+
 describe('resolveAiAvailability', () => {
   it('is unknown without a meter, off without a model, budgetStop at the stop state, else ready', () => {
-    expect(resolveAiAvailability(undefined)).toEqual({ status: 'unknown', resetAt: null });
-    expect(resolveAiAvailability({ aiOn: false, state: 'none', resetAt: RESET })).toEqual({ status: 'off', resetAt: null });
-    expect(resolveAiAvailability({ aiOn: true, state: 'stop', resetAt: RESET })).toEqual({ status: 'budgetStop', resetAt: RESET });
-    expect(resolveAiAvailability({ aiOn: true, state: 'warn', resetAt: RESET })).toEqual({ status: 'ready', resetAt: null });
-    expect(resolveAiAvailability({ aiOn: true, state: 'none', resetAt: RESET })).toEqual({ status: 'ready', resetAt: null });
+    expect(resolveAiAvailability(undefined)).toEqual({ status: 'unknown', resetAt: null, percent: null });
+    expect(resolveAiAvailability({ aiOn: false, state: 'none', resetAt: RESET })).toEqual({ status: 'off', resetAt: null, percent: null });
+    expect(resolveAiAvailability({ aiOn: true, state: 'stop', resetAt: RESET })).toEqual({ status: 'budgetStop', resetAt: RESET, percent: null });
+    expect(resolveAiAvailability({ aiOn: true, state: 'warn', resetAt: RESET })).toEqual({ status: 'ready', resetAt: null, percent: null });
+    expect(resolveAiAvailability({ aiOn: true, state: 'none', resetAt: RESET })).toEqual({ status: 'ready', resetAt: null, percent: null });
+  });
+
+  it('carries the percent of the budget used, for a screen that says "budget low" (a trigger never shows it)', () => {
+    expect(resolveAiAvailability({ aiOn: true, state: 'warn', resetAt: RESET, percent: 85 })).toEqual({ status: 'ready', resetAt: null, percent: 85 });
+    expect(resolveAiAvailability({ aiOn: true, state: 'stop', resetAt: RESET, percent: 100 }).percent).toBe(100);
+  });
+});
+
+describe('AiActionButton with the screen\'s own reason', () => {
+  it('blocks with that reason, points at no second copy when the screen shows it, and reads no meter of its own', () => {
+    const html = renderProps({ blockedReason: 'Vy is paused for this org.', blockedReasonId: 'screen-reason' });
+    expect(html).toContain('aria-disabled="true"');
+    expect(html).toContain('data-ai-blocked="screen"');
+    expect(html).toContain('aria-describedby="screen-reason"');
+    expect(html).toContain('Vy is paused for this org.');
+    expect(html).not.toContain('sr-only');
+  });
+
+  it('without a screen id adds a hidden copy of the reason, and a null reason leaves the button live even when the meter says off', () => {
+    expect(renderProps({ blockedReason: 'Nothing to translate yet.' })).toContain('class="sr-only"');
+    const live = renderProps({ blockedReason: null }, { aiOn: false, state: 'none', percent: null, resetAt: RESET });
+    expect(live).not.toContain('aria-disabled');
+    expect(live).toContain('Draft');
+  });
+});
+
+// A press on a blocked trigger does nothing but say why: no click handler of the caller, no submit, and Enter and Space are
+// handled the same as a pointer press (the button stays focusable, so a keyboard user reaches it).
+describe('blockedPress', () => {
+  const event = (over: { key?: string; detail?: number } = {}) => ({ preventDefault: vi.fn(), ...over });
+
+  it('a pointer or touch press is refused and says the reason once', () => {
+    toastSpy.mockClear();
+    const press = blockedPress('AI is off.');
+    const e = event({ detail: 1 });
+    press.onClick(e);
+    expect(e.preventDefault).toHaveBeenCalledTimes(1);
+    expect(toastSpy).toHaveBeenCalledTimes(1);
+    expect(toastSpy).toHaveBeenCalledWith('AI is off.', 'error');
+  });
+
+  it('Enter says the reason on keydown, and the click the browser makes after it is cancelled without a second toast', () => {
+    toastSpy.mockClear();
+    const press = blockedPress('AI is off.');
+    const down = event({ key: 'Enter' });
+    press.onKeyDown(down);
+    expect(down.preventDefault).toHaveBeenCalledTimes(1);
+    const click = event({ detail: 0 });
+    press.onClick(click);
+    expect(click.preventDefault).toHaveBeenCalledTimes(1);
+    expect(toastSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('Space says the reason on keydown and its keyup is cancelled, so the click that would follow does not fire', () => {
+    toastSpy.mockClear();
+    const press = blockedPress('AI is off.');
+    const down = event({ key: ' ' });
+    press.onKeyDown(down);
+    const up = event({ key: ' ' });
+    press.onKeyUp(up);
+    expect(down.preventDefault).toHaveBeenCalledTimes(1);
+    expect(up.preventDefault).toHaveBeenCalledTimes(1);
+    expect(toastSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves other keys alone, so Tab still moves on', () => {
+    toastSpy.mockClear();
+    const press = blockedPress('AI is off.');
+    const tab = event({ key: 'Tab' });
+    press.onKeyDown(tab);
+    press.onKeyUp(tab);
+    expect(tab.preventDefault).not.toHaveBeenCalled();
+    expect(toastSpy).not.toHaveBeenCalled();
+  });
+
+  it("never runs the caller's onClick: a blocked button takes the handlers of blockedPress, not the caller's", () => {
+    const source = readFileSync(fileURLToPath(new URL('../src/components/ai-action-button.tsx', import.meta.url)), 'utf8');
+    const blocked = source.slice(source.indexOf('{...blockedPress(reason)}') - 80);
+    expect(blocked).toContain('{...props}');
+    expect(blocked.indexOf('{...props}')).toBeLessThan(blocked.indexOf('{...blockedPress(reason)}'));
+    expect(blocked.slice(0, blocked.indexOf('</Button>'))).not.toContain('onClick={onClick}');
   });
 });
 

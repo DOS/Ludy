@@ -5,15 +5,16 @@
 // no figure or date they do not hold), the answer lives only in this component's state and is never stored.
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { DIGEST_DAYS, digestLines, vnDateOf, type DigestAnswer, type DigestAsk, type DigestFacts } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ErrorText } from './ui.tsx';
 import { askBlocked } from './meeting-ask.tsx';
+import { AiActionButton } from './ai-action-button.tsx';
+import { useAiAvailability } from '../lib/ai-availability.ts';
 import { FactNumber, OpenItemLine } from './meeting-open-item.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
@@ -136,10 +137,11 @@ function VyWords({ days, count }: { days: DigestAsk['days']; count: number }) {
   const ask = useTranslations('meetings.ask');
   const f = useFormat();
   const status = useQuery({ ...orpc.meetings.digest.status.queryOptions({ input: {} }), ...READ_ONCE });
-  const meter = useQuery({ ...orpc.ai.meter.queryOptions({ input: { module: 'meetings' } }), staleTime: 15_000 });
+  const ai = useAiAvailability('meetings');
+  const blockedId = useId();
   const recap = useMutation({ mutationFn: (): Promise<DigestAnswer> => orpc.meetings.digest.recap.call({ days }) });
   if (!status.data) return null;
-  const blocked = askBlocked(status.data, meter.data);
+  const blocked = askBlocked(status.data, ai.status);
   // With AI off the facts above are the whole digest: no button and no message about what is not there.
   if (blocked === 'off' || blocked === 'noModel') return null;
   const cost = status.data.estimate?.cost ?? null;
@@ -147,11 +149,11 @@ function VyWords({ days, count }: { days: DigestAsk['days']; count: number }) {
   return (
     <div className="space-y-2 border-t border-border pt-3" data-testid="digest-vy">
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="outline" loading={recap.isPending} disabled={blocked !== null || recap.isPending} onClick={() => recap.mutate()} data-testid="digest-recap">
+        <AiActionButton size="sm" variant="outline" loading={recap.isPending} disabled={recap.isPending} blockedReason={blocked !== null ? ask(`blocked.${blocked}`) : null} blockedReasonId={blockedId} onClick={() => recap.mutate()} data-testid="digest-recap">
           {t('submit')}
-        </Button>
+        </AiActionButton>
         {blocked !== null && (
-          <span className="text-xs text-muted-foreground" role="status" data-testid="digest-blocked">
+          <span className="text-xs text-muted-foreground" role="status" id={blockedId} data-testid="digest-blocked">
             {ask(`blocked.${blocked}`)}
           </span>
         )}

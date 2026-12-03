@@ -86,15 +86,15 @@ const box = (status: AskStatus | undefined, meter: { aiOn: boolean; state: 'none
 const ON: AskStatus = { enabled: true, reason: null, estimate: { inputTokens: 6800, outputTokens: 600, cost: '0.0294' } };
 
 describe('askBlocked', () => {
-  it('says why Vy cannot be asked, from the status first and then from the org meter', () => {
+  it('says why Vy cannot be asked, from the status first and then from the org's AI availability', () => {
     expect(askBlocked(undefined, undefined)).toBe('off');
     expect(askBlocked({ enabled: false, reason: 'forbidden' }, undefined)).toBe('forbidden');
     expect(askBlocked({ enabled: false, reason: 'paused' }, undefined)).toBe('paused');
     expect(askBlocked({ enabled: false, reason: 'budget' }, undefined)).toBe('budget');
     expect(askBlocked({ enabled: false, reason: null }, undefined)).toBe('off');
-    expect(askBlocked({ enabled: true, reason: null }, { aiOn: false, state: 'none' })).toBe('noModel');
-    expect(askBlocked({ enabled: true, reason: null }, { aiOn: true, state: 'stop' })).toBe('budget');
-    expect(askBlocked({ enabled: true, reason: null }, { aiOn: true, state: 'warn' })).toBeNull();
+    expect(askBlocked({ enabled: true, reason: null }, 'off')).toBe('noModel');
+    expect(askBlocked({ enabled: true, reason: null }, 'budgetStop')).toBe('budget');
+    expect(askBlocked({ enabled: true, reason: null }, 'ready')).toBeNull();
     expect(askBlocked({ enabled: true, reason: null }, undefined)).toBeNull();
   });
 

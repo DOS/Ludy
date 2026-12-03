@@ -17,6 +17,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { useAiAvailability } from '../lib/ai-availability.ts';
 import { installedModules } from '../lib/org-modules.ts';
 
 const READ_ONCE = { staleTime: 60_000, refetchOnWindowFocus: false } as const;
@@ -686,13 +687,9 @@ export function ContactMeetingFacts({
     retry: false,
   });
 
-  const aiMeter = useQuery({
-    ...orpc.ai.meter.queryOptions({ input: { module: 'crm' } }),
-    enabled: expanded,
-    staleTime: 15_000,
-    refetchOnWindowFocus: false,
-    retry: false,
-  });
+  const ai = useAiAvailability('crm', { enabled: expanded });
+  // What the children read: false when the meter says there is no model on this system, true when it says there is, undefined while it is not known.
+  const aiOn = ai.status === 'unknown' ? undefined : ai.status !== 'off';
 
   const hasContacts = (facts.data?.contacts.length ?? 0) > 0;
   const drafts = useQuery({
@@ -743,7 +740,7 @@ export function ContactMeetingFacts({
               linkedMeetingId={linkedMeetingId}
               canPutToNotes={Boolean(linkedMeetingId && effectiveRecorder)}
               meetingsEnabled={meetingsOn}
-              aiOn={aiMeter.data?.aiOn}
+              aiOn={aiOn}
               draft={draftByParty.get(contact.partyId)}
             />
           ))}
@@ -796,7 +793,7 @@ export function ContactMeetingFacts({
                   linkedMeetingId={linkedMeetingId}
                   canPutToNotes={Boolean(linkedMeetingId && effectiveRecorder)}
                   meetingsEnabled={meetingsOn}
-                  aiOn={aiMeter.data?.aiOn}
+                  aiOn={aiOn}
                   draft={draftByParty.get(contact.partyId)}
                 />
               ))}
