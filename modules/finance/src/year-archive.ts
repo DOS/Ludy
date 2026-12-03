@@ -1,6 +1,6 @@
 // Fiscal year archive packages (issue #922, plan §7.9 "Legal retention", Accounting Law 88/2015 Art. 41): once every
-// month of a year is locked, an owner asks for the year's package; the worker builds it once and it is kept for the
-// legal retention period (at least 10 years). The fiscal year is the calendar year.
+// month of a fiscal year is locked, an owner asks for the year's package; the worker builds it once and it is kept for the
+// legal retention period (at least 10 years). The fiscal year follows tax_profile.fiscal_year_end_month (12: calendar year).
 // - finance.archive.build: owners only, R3 (fresh MFA). Refuses a year with an unlocked month, a year already built and
 //   a request still in progress; asks the worker through the finance.archive_requested event.
 // - finance.archive.source: the worker's inputs (system only): the org's slug and VAT filing period, the lock, and the
@@ -12,8 +12,9 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { zArchiveYear, type YearArchive, type YearArchives } from '@ludy/kernel-contract';
+import { addCalendarDays, archiveLockEnd, fiscalYearBounds, zArchiveYear, zId, zLocalDate, type YearArchive, type YearArchives } from '@ludy/kernel-contract';
 import { DomainError, archiveKey, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { readFiscalYearEndMonth } from './fiscal-year.ts';
 
 const OWNERS: readonly MemberRole[] = ['owner'];
 // A request the worker has not recorded within this long is shown as failed and may be asked again.
@@ -44,8 +45,8 @@ export interface RecordedArchive {
   documents: number;
 }
 
-// The audit rows of one command for the org, newest first (all years, or one).
-async function auditRows(ctx: QueryContext, command: string, year?: number) {
+// The audit rows of one command for the org, newest first (all years, or one, optionally after a timestamp).
+async function auditRows(ctx: QueryContext, command: string, year?: number, minOccurredAt?: Date) {
   let query = ctx.trx
     .selectFrom('ludy_kernel.audit_event')
     .select(['occurred_at', 'detail', 'command_id'])
@@ -55,6 +56,7 @@ async function auditRows(ctx: QueryContext, command: string, year?: number) {
     // An agent never runs these commands; its audit rows never stand for them (issue #285).
     .where('actor_type', '<>', 'agent');
   if (year !== undefined) query = query.where(sql<string>`detail ->> 'year'`, '=', String(year));
+  if (minOccurredAt !== undefined) query = query.where('occurred_at', '>', minOccurredAt);
   return query.orderBy('occurred_at', 'desc').orderBy('id', 'desc').execute();
 }
 
@@ -82,8 +84,8 @@ async function lockedThrough(ctx: QueryContext): Promise<string | null> {
 }
 
 // The legal entities whose books go in a year's package (#1280): the default entity, then every other entity with an
-// entry dated up to the year's end, as the caller reads them.
-async function archiveEntities(ctx: QueryContext, year: number): Promise<Array<{ id: string; isDefault: boolean }>> {
+// entry dated up to the fiscal year's end, as the caller reads them.
+async function archiveEntities(ctx: QueryContext, yearEndDate: string): Promise<Array<{ id: string; isDefault: boolean }>> {
   const rows = await ctx.trx
     .selectFrom('ludy_kernel.legal_entity as e')
     .select(['e.id', 'e.is_default'])
@@ -97,7 +99,7 @@ async function archiveEntities(ctx: QueryContext, year: number): Promise<Array<{
             .select('j.id')
             .whereRef('j.org_id', '=', 'e.org_id')
             .whereRef('j.legal_entity_id', '=', 'e.id')
-            .where('j.entry_date', '<=', `${year}-12-31`),
+            .where('j.entry_date', '<=', yearEndDate),
         ),
       ]),
     )
@@ -110,8 +112,8 @@ async function archiveEntities(ctx: QueryContext, year: number): Promise<Array<{
 // A package holds the books of several legal entities, so its timeline rows go one per entity, each read only where
 // that entity is (#1725): a member limited to one entity sees that its year was archived and nothing of another's.
 // detail is shown only when the package is one entity's (a count over every entity would tell of the others).
-async function archiveActivity(ctx: CommandContext, year: number, kind: string, summary: string, detail: string): Promise<void> {
-  const entities = await archiveEntities(ctx, year);
+async function archiveActivity(ctx: CommandContext, yearEndDate: string, kind: string, summary: string, detail: string): Promise<void> {
+  const entities = await archiveEntities(ctx, yearEndDate);
   for (const entity of entities) {
     await ctx.activity('finance.archive', ctx.orgId, kind, entities.length === 1 ? `${summary}${detail}` : summary, { legalEntityId: entity.id });
   }
@@ -127,6 +129,121 @@ async function archiveOf(ctx: QueryContext, year: number): Promise<YearArchive |
   return { year, state: 'requested', requestedAt: requested.occurred_at.toISOString(), builtAt: null, manifestSha256: null, parts: null, documents: null };
 }
 
+const zRequestedPeriod = z.object({
+  year: zArchiveYear,
+  fiscal_year_end_month: z.number().int().min(1).max(12).optional(),
+  vat_filing_period: z.enum(['month', 'quarter']).nullable().optional(),
+  period_from: zLocalDate.optional(),
+  period_to: zLocalDate.optional(),
+});
+
+const zRecordedPeriod = z.object({
+  period_from: zLocalDate.optional(),
+  period_to: zLocalDate.optional(),
+});
+
+const monthsBetweenStarts = (from: string, to: string): number =>
+  (Number(to.slice(0, 4)) - Number(from.slice(0, 4))) * 12 + (Number(to.slice(5, 7)) - Number(from.slice(5, 7)));
+
+type FrozenRequest =
+  | { superseded: true }
+  | { superseded: false; fiscalYearEndMonth: number; vatFilingPeriod: 'month' | 'quarter' | null | undefined; from: string; to: string };
+
+async function resolveFrozenRequestPeriod(
+  ctx: QueryContext,
+  year: number,
+  requestCommandId?: string | null,
+): Promise<FrozenRequest | null> {
+  const rows = await auditRows(ctx, 'finance.archive.build', year);
+  const latest = rows[0];
+  if (!latest) return null;
+  if (requestCommandId && latest.command_id !== requestCommandId) {
+    return { superseded: true };
+  }
+  const parsed = zRequestedPeriod.safeParse(latest.detail);
+  // Pre-upgrade build rows omitted fiscal_year_end_month and always meant a calendar year (month 12).
+  const fyEndMonth = parsed.success && parsed.data.fiscal_year_end_month !== undefined ? parsed.data.fiscal_year_end_month : 12;
+  const vatFilingPeriod = parsed.success && parsed.data.vat_filing_period !== undefined ? parsed.data.vat_filing_period : undefined;
+  const bounds = fiscalYearBounds(year, fyEndMonth);
+  if (
+    (parsed.success && parsed.data.period_from !== undefined && parsed.data.period_from !== bounds.from) ||
+    (parsed.success && parsed.data.period_to !== undefined && parsed.data.period_to !== bounds.to)
+  ) {
+    throw new DomainError('ARCHIVE_PERIOD_MISMATCH', 409, `Kỳ đóng gói lưu trữ năm ${year} không nhất quán; hãy yêu cầu lại`);
+  }
+  return { superseded: false, fiscalYearEndMonth: fyEndMonth, vatFilingPeriod, from: bounds.from, to: bounds.to };
+}
+
+interface ArchiveSpanEntry {
+  year: number;
+  state: 'built' | 'active_request';
+  from: string;
+  to: string;
+}
+
+async function collectArchiveSpans(ctx: QueryContext, includeActiveRequests: boolean, excludeYear?: number): Promise<Map<number, ArchiveSpanEntry>> {
+  const spans = new Map<number, ArchiveSpanEntry>();
+  for (const row of await auditRows(ctx, 'finance.archive.record')) {
+    if (!zRecorded.safeParse(row.detail).success) continue;
+    const yr = zArchiveYear.safeParse((row.detail as { year?: unknown } | null)?.year);
+    if (!yr.success || yr.data === excludeYear || spans.has(yr.data)) continue;
+    const period = zRecordedPeriod.safeParse(row.detail);
+    const fallback = fiscalYearBounds(yr.data, 12);
+    spans.set(yr.data, {
+      year: yr.data,
+      state: 'built',
+      from: period.success && period.data.period_from ? period.data.period_from : fallback.from,
+      to: period.success && period.data.period_to ? period.data.period_to : fallback.to,
+    });
+  }
+  if (!includeActiveRequests) return spans;
+  const cutoff = new Date(Date.now() - ARCHIVE_REQUEST_COOLDOWN_MINUTES * 60_000);
+  for (const row of await auditRows(ctx, 'finance.archive.build', undefined, cutoff)) {
+    const yr = zArchiveYear.safeParse((row.detail as { year?: unknown } | null)?.year);
+    if (!yr.success || yr.data === excludeYear || spans.has(yr.data)) continue;
+    const parsed = zRequestedPeriod.safeParse(row.detail);
+    const fyEndMonth = parsed.success && parsed.data.fiscal_year_end_month !== undefined ? parsed.data.fiscal_year_end_month : 12;
+    const bounds = fiscalYearBounds(yr.data, fyEndMonth);
+    spans.set(yr.data, {
+      year: yr.data,
+      state: 'active_request',
+      from: parsed.success && parsed.data.period_from ? parsed.data.period_from : bounds.from,
+      to: parsed.success && parsed.data.period_to ? parsed.data.period_to : bounds.to,
+    });
+  }
+  return spans;
+}
+
+function continuityError(
+  spans: Map<number, ArchiveSpanEntry>,
+  year: number,
+  from: string,
+  to: string,
+): { kind: 'pending_prev'; prevYear: number } | { kind: 'gap_or_overlap' } | null {
+  let prev: ArchiveSpanEntry | null = null;
+  let next: ArchiveSpanEntry | null = null;
+  for (const entry of spans.values()) {
+    if (entry.year < year && (!prev || entry.year > prev.year)) prev = entry;
+    if (entry.year > year && (!next || entry.year < next.year)) next = entry;
+  }
+  if (prev && prev.year === year - 1 && prev.state === 'active_request') {
+    return { kind: 'pending_prev', prevYear: prev.year };
+  }
+  if (prev) {
+    const afterPrev = addCalendarDays(prev.to, 1);
+    if (!afterPrev.endsWith('-01') || !from.endsWith('-01') || monthsBetweenStarts(afterPrev, from) !== (year - prev.year - 1) * 12) {
+      return { kind: 'gap_or_overlap' };
+    }
+  }
+  if (next) {
+    const afterCurrent = addCalendarDays(to, 1);
+    if (!afterCurrent.endsWith('-01') || !next.from.endsWith('-01') || monthsBetweenStarts(afterCurrent, next.from) !== (next.year - year - 1) * 12) {
+      return { kind: 'gap_or_overlap' };
+    }
+  }
+  return null;
+}
+
 export const yearArchiveBuild = defineCommand({
   name: 'finance.archive.build',
   input: z.object({ year: zArchiveYear }),
@@ -136,11 +253,34 @@ export const yearArchiveBuild = defineCommand({
   access: OWNERS,
   handler: async (ctx, input): Promise<YearArchive> => {
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu mới đóng gói lưu trữ được');
-    // One request per org and year at a time: two owners asking at once queue one build.
-    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.archive:${ctx.orgId}:${input.year}`}, 0))`.execute(ctx.trx);
+    // Serialize with tax_profile edits and all archive requests/records for this org.
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(${`ludy_kernel.tax_profile:${ctx.orgId}`}))`.execute(ctx.trx);
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.archive:${ctx.orgId}`}, 0))`.execute(ctx.trx);
+    const fyEndMonth = await readFiscalYearEndMonth(ctx);
+    const tenant = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select('vat_filing_period')
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirstOrThrow();
+    const { from: yearStart, to: yearEnd } = fiscalYearBounds(input.year, fyEndMonth);
+    if (yearStart < '2000-01-01') {
+      throw new DomainError('ARCHIVE_YEAR_UNSUPPORTED', 422, `Năm ${input.year} có kỳ lưu trữ ngoài phạm vi hợp lệ nên chưa đóng gói được`);
+    }
+    const continuity = continuityError(await collectArchiveSpans(ctx, true), input.year, yearStart, yearEnd);
+    if (continuity?.kind === 'pending_prev') {
+      throw new DomainError('ARCHIVE_PENDING', 409, `Gói lưu trữ năm ${continuity.prevYear} đang được tạo; hãy đợi xong rồi yêu cầu năm ${input.year}`);
+    }
+    if (continuity?.kind === 'gap_or_overlap') {
+      throw new DomainError('ARCHIVE_YEAR_UNSUPPORTED', 422, `Năm ${input.year} có kỳ lưu trữ ngoài phạm vi hợp lệ nên chưa đóng gói được`);
+    }
+    const requiredLock = archiveLockEnd(input.year, fyEndMonth, tenant.vat_filing_period);
     const through = await lockedThrough(ctx);
-    if (!through || through < `${input.year}-12-31`) {
-      throw new DomainError('ARCHIVE_YEAR_OPEN', 422, `Năm ${input.year} còn tháng chưa khóa sổ; hãy khóa sổ đến tháng 12/${input.year} rồi đóng gói lưu trữ`);
+    if (!through || through < requiredLock) {
+      throw new DomainError(
+        'ARCHIVE_YEAR_OPEN',
+        422,
+        `Năm ${input.year} còn tháng chưa khóa sổ; hãy khóa sổ đến tháng ${requiredLock.slice(5, 7)}/${input.year} rồi đóng gói lưu trữ`,
+      );
     }
     const current = await archiveOf(ctx, input.year);
     if (current?.state === 'built') {
@@ -149,8 +289,15 @@ export const yearArchiveBuild = defineCommand({
     if (current?.requestedAt && Date.parse(current.requestedAt) > Date.now() - ARCHIVE_REQUEST_COOLDOWN_MINUTES * 60_000) {
       throw new DomainError('ARCHIVE_PENDING', 409, `Gói lưu trữ năm ${input.year} đang được tạo; hãy đợi xong rồi xem lại`);
     }
-    ctx.audit({ year: input.year, locked_through: through });
-    await archiveActivity(ctx, input.year, 'archive.requested', `Yêu cầu đóng gói lưu trữ năm ${input.year}`, '');
+    ctx.audit({
+      year: input.year,
+      fiscal_year_end_month: fyEndMonth,
+      vat_filing_period: tenant.vat_filing_period,
+      period_from: yearStart,
+      period_to: yearEnd,
+      locked_through: through,
+    });
+    await archiveActivity(ctx, yearEnd, 'archive.requested', `Yêu cầu đóng gói lưu trữ năm ${input.year}`, '');
     await ctx.emit('finance.archive_requested', { year: input.year, requestCommandId: ctx.commandId });
     return { year: input.year, state: 'requested', requestedAt: ctx.now.toISOString(), builtAt: null, manifestSha256: null, parts: null, documents: null };
   },
@@ -168,27 +315,52 @@ export interface ArchiveSourceFile {
 export interface ArchiveSource {
   orgSlug: string;
   vatFilingPeriod: 'month' | 'quarter' | null;
+  fiscalYearEndMonth: number;
+  periodFrom: string;
+  periodTo: string;
+  superseded?: boolean;
   hasTaxCode: boolean;
   lockedThrough: string | null;
   // The package already recorded for the year, if any: the worker builds nothing more (a job retried after its record).
   recorded: RecordedArchive | null;
-  // The original file (plus any attached original e-invoice XML) of every document (purchase or sale) whose entry is dated in the year, once each.
+  // The original file (plus any attached original e-invoice XML) of every document (purchase or sale) whose entry is dated in the fiscal year, once each.
   files: ArchiveSourceFile[];
   // The legal entities whose books go in the package (#1280): the default entity, then every other entity with an entry
-  // dated up to the year's end. Each gets its own journal, ledger, statements and VAT working.
+  // dated up to the fiscal year's end. Each gets its own journal, ledger, statements and VAT working.
   legalEntities: Array<{ id: string; isDefault: boolean }>;
 }
 
 export const yearArchiveSource = defineQuery({
   name: 'finance.archive.source',
-  input: z.object({ year: zArchiveYear }),
+  input: z.object({ year: zArchiveYear, requestCommandId: zId.optional() }),
   access: 'system',
   handler: async (ctx, input): Promise<ArchiveSource> => {
+    const frozen = await resolveFrozenRequestPeriod(ctx, input.year, input.requestCommandId);
     const tenant = await ctx.trx
       .selectFrom('ludy_kernel.tenant')
       .select(['slug', 'vat_filing_period', 'tax_code'])
       .where('org_id', '=', ctx.orgId)
       .executeTakeFirstOrThrow();
+    const recordedArchive = (await auditRows(ctx, 'finance.archive.record', input.year)).map(recorded).find((r) => r !== null) ?? null;
+    if (frozen?.superseded) {
+      const fallbackBounds = fiscalYearBounds(input.year, 12);
+      return {
+        orgSlug: tenant.slug,
+        vatFilingPeriod: tenant.vat_filing_period,
+        fiscalYearEndMonth: 12,
+        periodFrom: fallbackBounds.from,
+        periodTo: fallbackBounds.to,
+        superseded: true,
+        hasTaxCode: tenant.tax_code !== null,
+        lockedThrough: await lockedThrough(ctx),
+        recorded: recordedArchive,
+        files: [],
+        legalEntities: [],
+      };
+    }
+    const fyEndMonth = frozen?.fiscalYearEndMonth ?? (await readFiscalYearEndMonth(ctx));
+    const { from: yearStart, to: yearEnd } = frozen ?? fiscalYearBounds(input.year, fyEndMonth);
+    const vatFilingPeriod = frozen?.vatFilingPeriod !== undefined ? frozen.vatFilingPeriod : tenant.vat_filing_period;
     const files = await ctx.trx
       .with('docs', (db) =>
         db
@@ -197,8 +369,8 @@ export const yearArchiveSource = defineQuery({
           .select(['d.org_id', 'd.source_file_id', 'd.proposal_id'])
           .where('j.org_id', '=', ctx.orgId)
           .where('j.source_type', '=', 'finance.purchase_document')
-          .where('j.entry_date', '>=', `${input.year}-01-01`)
-          .where('j.entry_date', '<=', `${input.year}-12-31`),
+          .where('j.entry_date', '>=', yearStart)
+          .where('j.entry_date', '<=', yearEnd),
       )
       .selectFrom('docs')
       .innerJoin('ludy_kernel.file as f', (join) => join.onRef('f.org_id', '=', 'docs.org_id').onRef('f.id', '=', 'docs.source_file_id'))
@@ -216,10 +388,13 @@ export const yearArchiveSource = defineQuery({
       )
       .orderBy('id')
       .execute();
-    const legalEntities = await archiveEntities(ctx, input.year);
+    const legalEntities = await archiveEntities(ctx, yearEnd);
     return {
       orgSlug: tenant.slug,
-      vatFilingPeriod: tenant.vat_filing_period,
+      vatFilingPeriod,
+      fiscalYearEndMonth: fyEndMonth,
+      periodFrom: yearStart,
+      periodTo: yearEnd,
       hasTaxCode: tenant.tax_code !== null,
       lockedThrough: await lockedThrough(ctx),
       recorded: (await auditRows(ctx, 'finance.archive.record', input.year)).map(recorded).find((r) => r !== null) ?? null,
@@ -236,6 +411,10 @@ export const zArchiveRecord = z.object({
   manifestGeneration: zGeneration,
   parts: z.number().int().min(0),
   documents: z.number().int().min(0),
+  requestCommandId: zId.nullable().optional(),
+  fiscalYearEndMonth: z.number().int().min(1).max(12).optional(),
+  periodFrom: zLocalDate.optional(),
+  periodTo: zLocalDate.optional(),
 });
 
 export const yearArchiveRecord = defineCommand({
@@ -250,22 +429,46 @@ export const yearArchiveRecord = defineCommand({
     if (input.manifestKey !== archiveKey(ctx.orgId, input.year, input.manifestSha256)) {
       throw new DomainError('INVALID_STORAGE_KEY', 422, 'Khóa lưu trữ của gói không hợp lệ');
     }
-    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.archive:${ctx.orgId}:${input.year}`}, 0))`.execute(ctx.trx);
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.archive:${ctx.orgId}`}, 0))`.execute(ctx.trx);
     // Written once: a second build of the same year (two workers at once) keeps the first record.
     if ((await archiveOf(ctx, input.year))?.state === 'built') {
       ctx.audit({ year: input.year, duplicate: true, manifest_key: input.manifestKey });
       return { recorded: false };
     }
+    const frozen = await resolveFrozenRequestPeriod(ctx, input.year, input.requestCommandId);
+    if (frozen?.superseded) {
+      ctx.audit({ year: input.year, superseded: true, manifest_key: input.manifestKey });
+      return { recorded: false };
+    }
+    const fyEndMonth = frozen?.fiscalYearEndMonth ?? input.fiscalYearEndMonth ?? (await readFiscalYearEndMonth(ctx));
+    const bounds = fiscalYearBounds(input.year, fyEndMonth);
+    const yearStart = frozen?.from ?? input.periodFrom ?? bounds.from;
+    const yearEnd = frozen?.to ?? bounds.to;
+    if (
+      (input.fiscalYearEndMonth !== undefined && input.fiscalYearEndMonth !== fyEndMonth) ||
+      (input.periodFrom !== undefined && input.periodFrom !== yearStart) ||
+      (input.periodTo !== undefined && input.periodTo !== yearEnd) ||
+      yearStart > yearEnd
+    ) {
+      throw new DomainError('ARCHIVE_PERIOD_MISMATCH', 409, `Kỳ đóng gói lưu trữ năm ${input.year} không khớp với yêu cầu ban đầu; hãy tạo lại gói`);
+    }
+    if (continuityError(await collectArchiveSpans(ctx, true, input.year), input.year, yearStart, yearEnd) !== null) {
+      ctx.audit({ year: input.year, superseded: true, manifest_key: input.manifestKey });
+      return { recorded: false };
+    }
     ctx.audit({
       format: ARCHIVE_FORMAT,
       year: input.year,
+      fiscal_year_end_month: fyEndMonth,
+      period_from: yearStart,
+      period_to: yearEnd,
       manifest_key: input.manifestKey,
       manifest_sha256: input.manifestSha256,
       manifest_generation: input.manifestGeneration,
       parts: input.parts,
       documents: input.documents,
     });
-    await archiveActivity(ctx, input.year, 'archive.built', `Đã đóng gói lưu trữ năm ${input.year}`, ` (${input.documents} chứng từ gốc)`);
+    await archiveActivity(ctx, yearEnd, 'archive.built', `Đã đóng gói lưu trữ năm ${input.year}`, ` (${input.documents} chứng từ gốc)`);
     return { recorded: true };
   },
 });
@@ -287,7 +490,13 @@ export const yearArchiveList = defineQuery({
       const archive = await archiveOf(ctx, year);
       if (archive) archives.push(archive);
     }
-    return { lockedThrough: await lockedThrough(ctx), archives };
+    const tenant = await ctx.trx.selectFrom('ludy_kernel.tenant').select('vat_filing_period').where('org_id', '=', ctx.orgId).executeTakeFirst();
+    return {
+      lockedThrough: await lockedThrough(ctx),
+      fiscalYearEndMonth: await readFiscalYearEndMonth(ctx),
+      vatFilingPeriod: tenant?.vat_filing_period ?? null,
+      archives,
+    };
   },
 });
 

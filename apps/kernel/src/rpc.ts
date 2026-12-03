@@ -4951,7 +4951,18 @@ export function createRpcHandler(
     // "Ask the books in plain words" (#5181): the coworker only chooses a report and a kind of period; the report is then read as the asking member, in their own transaction, so the read's own role list, scope and refusal apply unchanged.
     financeAskBooks: {
       ask: os.financeAskBooks.ask.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) => askBooks(financeAskBooksAi, <T>(name: string, ask: Record<string, unknown>) => runtime.query<T>(name, ask, { actor, orgId }), orgId, actor.userId, input)),
+        inFinance(context, (orgId, actor) =>
+          askBooks(
+            financeAskBooksAi,
+            <T>(name: string, ask: Record<string, unknown>) => runtime.query<T>(name, ask, { actor, orgId }),
+            orgId,
+            actor.userId,
+            input,
+            undefined,
+            undefined,
+            () => runtime.query<{ fiscalYearEndMonth: number }>('kernel.tax_profile.get', {}, { actor, orgId }).then((p) => p.fiscalYearEndMonth),
+          ),
+        ),
       ),
     },
     financeExpenseVariance: {

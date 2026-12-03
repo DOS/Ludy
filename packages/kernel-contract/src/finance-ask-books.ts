@@ -16,6 +16,7 @@
 // - stock_value      finance.stock.report, the closing value of a month summed over the items
 import { z } from 'zod';
 import { zId, zLedgerPeriod, zLocalDate, zMoney } from './schemas.ts';
+import { fiscalYearBounds, fiscalYearOfDate } from './tax-calendar.ts';
 
 export const ASK_BOOKS_ENTRIES = ['profit_loss', 'cash_balance', 'receivables_top', 'payables_top', 'receivables_aging', 'payables_aging', 'customers_top_sales', 'suppliers_top_purchases', 'vat_position', 'stock_value'] as const;
 export const zAskBooksEntry = z.enum(ASK_BOOKS_ENTRIES);
@@ -168,9 +169,9 @@ function quarterPeriod(year: number, quarter: number, today: string): AskBooksRe
   const to = `${year}-${pad(last)}-${pad(daysIn(year, last))}`;
   return { kind: 'quarter', value: `${year}-Q${quarter}`, from: `${year}-${pad(first)}-01`, to, partial: to > today };
 }
-function yearPeriod(year: number, today: string): AskBooksResolvedPeriod {
-  const to = `${year}-12-31`;
-  return { kind: 'year', value: String(year), from: `${year}-01-01`, to, partial: to > today };
+function yearPeriod(year: number, today: string, fiscalYearEndMonth = 12): AskBooksResolvedPeriod {
+  const { from, to } = fiscalYearBounds(year, fiscalYearEndMonth);
+  return { kind: 'year', value: String(year), from, to, partial: to > today };
 }
 
 // A month or quarter before this one, going back across years.
@@ -187,7 +188,7 @@ function quartersBack(year: number, quarter: number, back: number): { year: numb
 export const askBooksAllows = (entry: AskBooksEntry, kind: AskBooksPeriodKind): boolean => ASK_BOOKS_ALLOWED_KINDS[entry].includes(kind);
 
 /** The period of a relative word, from the database day `today` (YYYY-MM-DD): 'as_of_today' is the month so far. Pure. */
-export function resolveRelativePeriod(token: AskBooksRelativeToken, today: string): AskBooksResolvedPeriod {
+export function resolveRelativePeriod(token: AskBooksRelativeToken, today: string, fiscalYearEndMonth = 12): AskBooksResolvedPeriod {
   const year = yearOf(today);
   const month = monthOf(today);
   const quarter = quarterOfMonth(month);
@@ -206,19 +207,20 @@ export function resolveRelativePeriod(token: AskBooksRelativeToken, today: strin
       return quarterPeriod(before.year, before.quarter, today);
     }
     case 'this_year':
-      return yearPeriod(year, today);
+      return yearPeriod(fiscalYearOfDate(today, fiscalYearEndMonth), today, fiscalYearEndMonth);
     case 'last_year':
-      return yearPeriod(year - 1, today);
+      return yearPeriod(fiscalYearOfDate(today, fiscalYearEndMonth) - 1, today, fiscalYearEndMonth);
   }
 }
 
 /** The period a picked value names (YYYY-MM, YYYY-Qn or YYYY), or null when it is not a period that has begun. Pure. */
-export function resolvePickedPeriod(value: string, today: string): AskBooksResolvedPeriod | null {
+export function resolvePickedPeriod(value: string, today: string, fiscalYearEndMonth = 12): AskBooksResolvedPeriod | null {
   const parsed = zLedgerPeriod.safeParse(value);
   if (!parsed.success) return null;
   const year = Number(value.slice(0, 4));
   const rest = value.slice(5);
-  const period = rest === '' ? yearPeriod(year, today) : rest.startsWith('Q') ? quarterPeriod(year, Number(rest.slice(1)), today) : monthPeriod(year, Number(rest), today);
+  const period =
+    rest === '' ? yearPeriod(year, today, fiscalYearEndMonth) : rest.startsWith('Q') ? quarterPeriod(year, Number(rest.slice(1)), today) : monthPeriod(year, Number(rest), today);
   // A period that has not begun has no books yet.
   return period.from > today ? null : period;
 }
@@ -227,15 +229,21 @@ export function resolvePickedPeriod(value: string, today: string): AskBooksResol
  * The period of the coworker's choice, resolved by code: a relative word from the database day, or the month, quarter or year code found in the question. A period the entry's read does not take (a year for VAT), a question
  * that named none or more than one, or one that has not begun gives `pick`, and the owner chooses from a list: nothing is guessed. Pure.
  */
-export function resolveAskPeriod(entry: AskBooksEntry, token: AskBooksRelativeToken | 'named', named: AskBooksNamedInput, today: string): AskBooksPeriodOutcome {
+export function resolveAskPeriod(
+  entry: AskBooksEntry,
+  token: AskBooksRelativeToken | 'named',
+  named: AskBooksNamedInput,
+  today: string,
+  fiscalYearEndMonth = 12,
+): AskBooksPeriodOutcome {
   let period: AskBooksResolvedPeriod | null;
-  if (token !== 'named') period = resolveRelativePeriod(token, today);
+  if (token !== 'named') period = resolveRelativePeriod(token, today, fiscalYearEndMonth);
   else if (named.kind !== 'named') period = null;
   else {
     const found = named.named;
     const year = yearOf(today);
     const month = monthOf(today);
-    if (found.kind === 'year') period = found.year >= 2000 && found.year <= 2099 ? yearPeriod(found.year, today) : null;
+    if (found.kind === 'year') period = found.year >= 2000 && found.year <= 2099 ? yearPeriod(found.year, today, fiscalYearEndMonth) : null;
     else if (found.kind === 'month') {
       // No year typed: the most recent such month up to this one.
       const useYear = found.year ?? (found.month > month ? year - 1 : year);
@@ -250,7 +258,7 @@ export function resolveAskPeriod(entry: AskBooksEntry, token: AskBooksRelativeTo
 }
 
 /** The periods the picker lists for an entry, newest first: the last months, quarters and years its read takes, up to the one that has begun. Pure. */
-export function askBooksPickOptions(entry: AskBooksEntry, today: string): AskBooksPickPeriod['options'] {
+export function askBooksPickOptions(entry: AskBooksEntry, today: string, fiscalYearEndMonth = 12): AskBooksPickPeriod['options'] {
   const year = yearOf(today);
   const month = monthOf(today);
   const quarter = quarterOfMonth(month);
@@ -268,7 +276,8 @@ export function askBooksPickOptions(entry: AskBooksEntry, today: string): AskBoo
     }
   }
   if (askBooksAllows(entry, 'year')) {
-    for (let back = 0; back < ASK_BOOKS_PICK_YEARS; back += 1) options.push({ kind: 'year', value: String(year - back) });
+    const fy = fiscalYearOfDate(today, fiscalYearEndMonth);
+    for (let back = 0; back < ASK_BOOKS_PICK_YEARS; back += 1) options.push({ kind: 'year', value: String(fy - back) });
   }
   return options;
 }

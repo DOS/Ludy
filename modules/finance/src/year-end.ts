@@ -16,16 +16,16 @@ import { isClosed } from './year-closing.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
-// The parties and accounts to look at at the year's last day: a 131 party with a credit balance (the customer paid more than was invoiced), a 331 party with a debit balance (an advance to a
+// The parties and accounts to look at at the fiscal year's last day: a 131 party with a credit balance (the customer paid more than was invoiced), a 331 party with a debit balance (an advance to a
 // supplier), and a 3387 or 141 account with any balance (revenue received in advance, an advance to staff). Each is a legitimate state that a person decides on, so the item says "to look at"
 // and never "wrong". Every entry and reversal through the day is summed, so a reversed one nets out, as the closing entry reads the result accounts.
-async function balancesToReview(ctx: QueryContext, entity: string, year: number): Promise<number> {
+async function balancesToReview(ctx: QueryContext, entity: string, year: number, fiscalYearEndMonth: number): Promise<number> {
   const { rows } = await sql<{ n: string }>`
     SELECT pg_catalog.count(*)::text AS n FROM (
       SELECT l.account_code, l.party_id, pg_catalog.sum(l.debit) - pg_catalog.sum(l.credit) AS balance
       FROM ludy_finance.journal_line l
       JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
-      WHERE l.org_id = ${ctx.orgId}::uuid AND l.legal_entity_id = ${entity}::uuid AND j.entry_date <= ${yearLast(year)}::date
+      WHERE l.org_id = ${ctx.orgId}::uuid AND l.legal_entity_id = ${entity}::uuid AND j.entry_date <= ${yearLast(year, fiscalYearEndMonth)}::date
         AND (l.account_code LIKE '131%' OR l.account_code LIKE '331%' OR l.account_code LIKE '3387%' OR l.account_code LIKE '141%')
       GROUP BY l.account_code, l.party_id
     ) x
@@ -33,14 +33,16 @@ async function balancesToReview(ctx: QueryContext, entity: string, year: number)
   return Number(rows[0]?.n ?? 0);
 }
 
-// The asset months of the year not depreciated, through the last month that has ended; null when the entity has no fixed asset or prepaid cost that starts by the year's end.
-async function assetMonthsOpen(ctx: QueryContext, entity: string, year: number, today: string): Promise<number | null> {
+// The asset months of the fiscal year not depreciated, through the last month that has ended; null when the entity has no fixed asset or prepaid cost that starts by the year's end.
+async function assetMonthsOpen(ctx: QueryContext, entity: string, year: number, today: string, fiscalYearEndMonth: number): Promise<number | null> {
+  const from = yearStart(year, fiscalYearEndMonth);
+  const to = yearLast(year, fiscalYearEndMonth);
   const assets = await ctx.trx
     .selectFrom('ludy_finance.fixed_asset')
     .select(['id', 'cost', 'months', sql<string>`pg_catalog.to_char(start_month, 'YYYY-MM-DD')`.as('start_month'), sql<string | null>`pg_catalog.to_char(ended_month, 'YYYY-MM-DD')`.as('ended_month')])
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', entity)
-    .where('start_month', '<=', yearLast(year))
+    .where('start_month', '<=', to)
     .execute();
   if (assets.length === 0) return null;
   const lines = await ctx.trx
@@ -48,8 +50,8 @@ async function assetMonthsOpen(ctx: QueryContext, entity: string, year: number, 
     .select(['asset_id', sql<string>`pg_catalog.to_char(month, 'YYYY-MM-DD')`.as('month')])
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', entity)
-    .where('month', '>=', yearStart(year))
-    .where('month', '<=', yearLast(year))
+    .where('month', '>=', from)
+    .where('month', '<=', to)
     .execute();
   const posted = new Set(lines.map((l) => `${l.asset_id}|${l.month}`));
   return openAssetMonths(
@@ -57,16 +59,19 @@ async function assetMonthsOpen(ctx: QueryContext, entity: string, year: number, 
     posted,
     year,
     today,
+    fiscalYearEndMonth,
   );
 }
 
-// Whether the entity keeps stock (an active stock item) and has a confirmed count dated in December of the year (Law 88/2015/QH13 Art. 40 asks for a count at the end of the accounting year and fixes no window).
-async function stockCount(ctx: QueryContext, entity: string, year: number): Promise<{ kept: boolean; counted: boolean }> {
+// Whether the entity keeps stock (an active stock item) and has a confirmed count dated in the last month of the fiscal year (Law 88/2015/QH13 Art. 40 asks for a count at the end of the accounting year and fixes no window).
+async function stockCount(ctx: QueryContext, entity: string, year: number, fiscalYearEndMonth: number): Promise<{ kept: boolean; counted: boolean }> {
+  const last = yearLast(year, fiscalYearEndMonth);
+  const lastMonthStart = `${last.slice(0, 7)}-01`;
   const { rows } = await sql<{ kept: boolean; counted: boolean }>`
     SELECT
       EXISTS (SELECT 1 FROM ludy_finance.stock_item i WHERE i.org_id = ${ctx.orgId}::uuid AND i.legal_entity_id = ${entity}::uuid AND i.active) AS kept,
       EXISTS (SELECT 1 FROM ludy_finance.stock_count c WHERE c.org_id = ${ctx.orgId}::uuid AND c.legal_entity_id = ${entity}::uuid AND c.status = 'confirmed'
-        AND c.count_date >= ${`${year}-12-01`}::date AND c.count_date <= ${yearLast(year)}::date) AS counted`.execute(ctx.trx);
+        AND c.count_date >= ${lastMonthStart}::date AND c.count_date <= ${last}::date) AS counted`.execute(ctx.trx);
   return { kept: rows[0]?.kept === true, counted: rows[0]?.counted === true };
 }
 
@@ -122,16 +127,18 @@ export async function financeYearEnd(ctx: QueryContext, input: FinanceYearEndInp
   const today = await databaseToday(ctx.trx);
   const kind = await ctx.trx.selectFrom('ludy_kernel.legal_entity').select('kind').where('org_id', '=', ctx.orgId).where('id', '=', entity).executeTakeFirst();
   const household = kind?.kind === 'household';
-  const stock = await stockCount(ctx, entity, input.year);
+  const tax = household ? { obligations: [], fiscalYearEndMonth: 12, marked: new Set<TaxObligation>() } : await taxMarks(ctx, entity, input.year);
+  const fyEndMonth = tax.fiscalYearEndMonth;
+  const stock = await stockCount(ctx, entity, input.year, fyEndMonth);
   return buildYearEnd(entity, input.year, today, {
     household,
-    balances: await balancesToReview(ctx, entity, input.year),
-    assetMonthsOpen: await assetMonthsOpen(ctx, entity, input.year, today),
+    balances: await balancesToReview(ctx, entity, input.year, fyEndMonth),
+    assetMonthsOpen: await assetMonthsOpen(ctx, entity, input.year, today, fyEndMonth),
     stockKept: stock.kept,
     stockCounted: stock.counted,
-    closed: household ? false : await isClosed(ctx, input.year, entity),
+    closed: household ? false : await isClosed(ctx, input.year, entity, fyEndMonth),
     lockedThrough: await periodLockedThrough(ctx, entity),
-    tax: household ? { obligations: [], fiscalYearEndMonth: 12, marked: new Set() } : await taxMarks(ctx, entity, input.year),
+    tax,
     householdReturn: household ? await householdReturn(ctx, entity, input.year) : { required: false, prepared: false },
     einvoice: await einvoiceSeries(ctx, entity, input.year),
   });

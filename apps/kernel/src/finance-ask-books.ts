@@ -58,12 +58,12 @@ export function askBooksAi(reader: AskBooksAi['reader'], budget: DraftBudget): A
 }
 
 const none = (ai: AskBooksAnswer['ai']): AskBooksAnswer => ({ ai, state: 'none', lead: null, card: null, pick: null });
-const pickPeriod = (ai: AskBooksAnswer['ai'], entry: AskBooksEntry, today: string, lead: string | null): AskBooksAnswer => ({
+const pickPeriod = (ai: AskBooksAnswer['ai'], entry: AskBooksEntry, today: string, lead: string | null, fiscalYearEndMonth = 12): AskBooksAnswer => ({
   ai,
   state: 'pick_period',
   lead,
   card: null,
-  pick: { entry, options: askBooksPickOptions(entry, today) },
+  pick: { entry, options: askBooksPickOptions(entry, today, fiscalYearEndMonth) },
 });
 
 // The amount of one statement line; a line the statement does not hold is a bug, not a zero.
@@ -75,19 +75,30 @@ function lineAmount(lines: ReadonlyArray<{ code: string; amount: string }>, code
 
 const figure = (key: AskBooksFigureKey, amount: string): { key: AskBooksFigureKey; amount: string } => ({ key, amount });
 
+const alignedPeriod = (period: AskBooksResolvedPeriod, actual: { from?: string; to?: string } | undefined, today?: string): AskBooksResolvedPeriod => {
+  if (!actual?.from || !actual?.to || (actual.from === period.from && actual.to === period.to)) return period;
+  return { ...period, from: actual.from, to: actual.to, partial: today ? actual.from <= today && today < actual.to : period.partial };
+};
+
 // One catalogue entry's read, run as the asking member for a resolved period, and the card from what it returned.
-export async function runAskBooksEntry(query: AskBooksQuery, entry: AskBooksEntry, period: AskBooksResolvedPeriod, legalEntityId: string | undefined): Promise<AskBooksCard> {
+export async function runAskBooksEntry(
+  query: AskBooksQuery,
+  entry: AskBooksEntry,
+  period: AskBooksResolvedPeriod,
+  legalEntityId: string | undefined,
+  today?: string,
+): Promise<AskBooksCard> {
   const entity = legalEntityId ? { legalEntityId } : {};
   const base = { entry, period, top: [] as AskBooksCard['top'], partyCount: 0, notes: [] as AskBooksCard['notes'] };
   switch (entry) {
     case 'profit_loss': {
       const statements = await query<FinancialStatements>('finance.statements.period', { period: period.value, ...entity });
       const lines = statements.b02.lines;
-      return { ...base, figures: [figure('revenue', lineAmount(lines, '10')), figure('cost_of_goods', lineAmount(lines, '11')), figure('profit_before_tax', lineAmount(lines, '50')), figure('profit_after_tax', lineAmount(lines, '60'))], notes: [] };
+      return { ...base, period: alignedPeriod(period, statements.period, today), figures: [figure('revenue', lineAmount(lines, '10')), figure('cost_of_goods', lineAmount(lines, '11')), figure('profit_before_tax', lineAmount(lines, '50')), figure('profit_after_tax', lineAmount(lines, '60'))], notes: [] };
     }
     case 'cash_balance': {
       const statements = await query<FinancialStatements>('finance.statements.period', { period: period.value, ...entity });
-      return { ...base, figures: [figure('cash', lineAmount(statements.b01.lines, '110'))], notes: [] };
+      return { ...base, period: alignedPeriod(period, statements.period, today), figures: [figure('cash', lineAmount(statements.b01.lines, '110'))], notes: [] };
     }
     case 'receivables_top':
     case 'payables_top': {
@@ -102,6 +113,7 @@ export async function runAskBooksEntry(query: AskBooksQuery, entry: AskBooksEntr
       const otherSide = balances.filter((row) => row.amount.isNegative()).reduce((sum, row) => sum.minus(row.amount), money(0));
       return {
         ...base,
+        period: alignedPeriod(period, report.period, today),
         figures: [figure('total', owedTotal.toFixed()), ...(otherSide.greaterThan(0) ? [figure('advances', otherSide.toFixed())] : [])],
         top: owed.slice(0, ASK_BOOKS_TOP).map((row) => ({ name: row.name, amount: row.amount.toFixed() })),
         partyCount: owed.length,
@@ -136,6 +148,7 @@ export async function runAskBooksEntry(query: AskBooksQuery, entry: AskBooksEntr
       const ranking = await query<FinancePartyRanking>('finance.party_ranking', { side: entry === 'customers_top_sales' ? 'sales' : 'purchases', period: period.value, ...entity });
       return {
         ...base,
+        period: alignedPeriod(period, ranking, today),
         figures: [figure('total', money(ranking.total).toFixed())],
         top: ranking.parties.slice(0, ASK_BOOKS_TOP).map((row) => ({ name: row.name.slice(0, 300), amount: money(row.amount).toFixed() })),
         partyCount: ranking.partyCount,
@@ -161,10 +174,17 @@ export async function runAskBooksEntry(query: AskBooksQuery, entry: AskBooksEntr
 }
 
 // What a chip or the picker named, as the period outcome: a relative word or a picked value, kept to the kinds the entry's read takes.
-function outcomeOfPick(pick: AskBooksPick, today: string): AskBooksPeriodOutcome {
-  const period = pick.period.kind === 'relative' ? resolveRelativePeriod(pick.period.token, today) : resolvePickedPeriod(pick.period.value, today);
+function outcomeOfPick(pick: AskBooksPick, today: string, fiscalYearEndMonth = 12): AskBooksPeriodOutcome {
+  const period =
+    pick.period.kind === 'relative' ? resolveRelativePeriod(pick.period.token, today, fiscalYearEndMonth) : resolvePickedPeriod(pick.period.value, today, fiscalYearEndMonth);
   if (period === null || !askBooksAllows(pick.entry, period.kind)) return { kind: 'pick' };
   return { kind: 'period', period };
+}
+
+function needsFiscalYearForPick(pick: AskBooksPick): boolean {
+  if (!askBooksAllows(pick.entry, 'year')) return false;
+  if (pick.period.kind === 'relative') return pick.period.token === 'this_year' || pick.period.token === 'last_year';
+  return /^\d{4}$/.test(pick.period.value);
 }
 
 export async function askBooks(
@@ -176,15 +196,22 @@ export async function askBooks(
   now: () => number = Date.now,
   // The books' day in Vietnam time from the server's clock: the database's own day, but for the minute around midnight; it only decides which month "this month" names.
   todayOf: () => string = () => vietnamToday(),
+  fiscalYearEndMonth: number | (() => Promise<number>) = 12,
 ): Promise<AskBooksAnswer> {
   const today = todayOf();
   const language = input.lang ?? 'vi';
+  let cachedFy: Promise<number> | null = null;
+  const readFy = () => (typeof fiscalYearEndMonth === 'number' ? Promise.resolve(fiscalYearEndMonth) : (cachedFy ??= fiscalYearEndMonth()));
 
   // A report and period the owner chose on the card: no model, no meter.
   if (input.pick) {
-    const outcome = outcomeOfPick(input.pick, today);
-    if (outcome.kind === 'pick') return pickPeriod('picked', input.pick.entry, today, null);
-    return { ai: 'picked', state: 'card', lead: null, card: await runAskBooksEntry(query, input.pick.entry, outcome.period, input.legalEntityId), pick: null };
+    const fyEndMonth = needsFiscalYearForPick(input.pick) ? await readFy() : 12;
+    const outcome = outcomeOfPick(input.pick, today, fyEndMonth);
+    if (outcome.kind === 'pick') {
+      const pickFy = askBooksAllows(input.pick.entry, 'year') ? await readFy() : fyEndMonth;
+      return pickPeriod('picked', input.pick.entry, today, null, pickFy);
+    }
+    return { ai: 'picked', state: 'card', lead: null, card: await runAskBooksEntry(query, input.pick.entry, outcome.period, input.legalEntityId, today), pick: null };
   }
 
   if (input.question === undefined) return none('failed');
@@ -235,7 +262,16 @@ export async function askBooks(
   // The period is code's: a relative word from the day, or what the parser found in the question. Anything the entry's read does not take, or that is not clear, is a list to pick from.
   // What code found in the question wins over the word the model gave: an explicit month, quarter or year (or two of them, which is a list) is the owner's, not the model's reading.
   const token: AskBooksRelativeToken | 'named' = prepared.named.kind === 'none' ? choice.period : 'named';
-  const outcome = resolveAskPeriod(choice.entry, token, prepared.named, today);
-  if (outcome.kind === 'pick') return pickPeriod('used', choice.entry, today, lead);
-  return { ai: 'used', state: 'card', lead, card: await runAskBooksEntry(query, choice.entry, outcome.period, input.legalEntityId), pick: null };
+  const resolvesYear =
+    token === 'this_year' ||
+    token === 'last_year' ||
+    (token === 'named' && prepared.named.kind === 'named' && prepared.named.named.kind === 'year') ||
+    (token === 'named' && prepared.named.kind !== 'named');
+  const fyEndMonth = resolvesYear ? await readFy() : 12;
+  const outcome = resolveAskPeriod(choice.entry, token, prepared.named, today, fyEndMonth);
+  if (outcome.kind === 'pick') {
+    const pickFy = askBooksAllows(choice.entry, 'year') ? await readFy() : 12;
+    return pickPeriod('used', choice.entry, today, lead, pickFy);
+  }
+  return { ai: 'used', state: 'card', lead, card: await runAskBooksEntry(query, choice.entry, outcome.period, input.legalEntityId, today), pick: null };
 }

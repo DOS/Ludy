@@ -8,6 +8,7 @@ export interface VisibleEntity {
   id: string;
   name: string;
   isDefault: boolean;
+  kind?: string;
 }
 
 // The screens that work in one entity: the finance books (the tax portal's purchase list among them), the Overview
