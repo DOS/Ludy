@@ -247,9 +247,9 @@ SUITE('email unsubscribe security invariants (#543)', () => {
       const matrix: Array<[string, readonly string[], readonly string[]]> = [
         [`${ids.schema('email')}.unsubscribe_view(uuid,uuid,uuid,uuid,text)`, ['ludy_app'], ['ludy_app']],
         [`${ids.schema('email')}.unsubscribe_apply(uuid,uuid,uuid,uuid,text,text,uuid[],uuid[])`, ['ludy_app'], ['ludy_app']],
-        // Both ludy_app and ludy_worker inherit ludy_tenant, so check exact direct ACL grant (['ludy_tenant']) plus effective privileges and context guard.
-        [`${ids.schema('email')}.unsubscribe_token_revoke(text,uuid,uuid,text)`, ['ludy_tenant'], ['ludy_tenant', 'ludy_app', 'ludy_worker']],
-        [`${ids.schema('email')}.personal_data_erase_unsubscribe_revocations(uuid[])`, ['ludy_tenant'], ['ludy_tenant', 'ludy_app', 'ludy_worker']],
+        // ludy_app, ludy_worker, ludy_definer_tenant, and ludy_definer_einvoice inherit ludy_tenant, so check exact direct ACL grant (['ludy_tenant']) plus effective privileges and context guard.
+        [`${ids.schema('email')}.unsubscribe_token_revoke(text,uuid,uuid,text)`, ['ludy_tenant'], ['ludy_tenant', 'ludy_app', 'ludy_worker', 'ludy_definer_tenant', 'ludy_definer_einvoice']],
+        [`${ids.schema('email')}.personal_data_erase_unsubscribe_revocations(uuid[])`, ['ludy_tenant'], ['ludy_tenant', 'ludy_app', 'ludy_worker', 'ludy_definer_tenant', 'ludy_definer_einvoice']],
         [`${ids.schema('email')}.unsubscribe_token_resolve_mail(uuid,text)`, ['ludy_worker'], ['ludy_worker']],
       ];
       for (const [fn, expectedDirect, expectedEffective] of matrix) {
