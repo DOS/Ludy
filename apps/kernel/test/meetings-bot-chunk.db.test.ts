@@ -19,7 +19,6 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
 const CREATE = { title: 'Họp khách', consentMethod: 'told_at_start' as const, visibility: 'org' as const, language: 'vi' as const, keepVideo: false, liveNotes: true };
-const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 
 suite('the meeting bot sends audio pieces (L4b-3, #6081)', () => {
   const dbName = `ludy_test_botchunk_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -126,6 +125,12 @@ suite('the meeting bot sends audio pieces (L4b-3, #6081)', () => {
     expect(new Date(row?.token_expires_at as Date).getTime() - Date.now()).toBeGreaterThan(4 * 3600 * 1000);
     // Spent: the same grant again gets nothing, and the token is nowhere in clear.
     expect(await exchangeBotGrant(appDb, started.grant, meetingId)).toBeNull();
+    // The claim left exactly one audit row (the system's, naming the session, the meeting and the recorder), with no grant, token or hash in it.
+    const claimed = (await sqlAdmin<{ detail: Record<string, unknown> }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.bot.session_claimed' AND target_id = $2", [orgId, meetingId])).rows;
+    expect(claimed).toHaveLength(1);
+    expect(claimed[0]?.detail).toEqual({ actorVia: 'bot', botSession: started.sessionId, meetingId, recorder: users.recorder });
+    const everything = JSON.stringify(claimed[0]?.detail);
+    for (const secret of [started.grant, done?.token as string, hashBotSecret(started.grant), hashBotSecret(done?.token as string)]) expect(everything).not.toContain(secret);
     const clear = await sqlAdmin<{ hit: boolean }>(`SELECT EXISTS (SELECT 1 FROM ludy_meetings.bot_session s WHERE s::text LIKE '%' || $1 || '%') AS hit`, [done?.token]);
     expect(clear.rows[0]?.hit).toBe(false);
   });

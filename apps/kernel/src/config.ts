@@ -762,6 +762,9 @@ const schema = z.object({
   MEETINGS_DESKTOP_CAPTURE: z.enum(['on', 'off']).default('off'),
   // The meeting bot (ADR-0052 L4b, #6080): off until its slices exist and the owner's open questions are answered. With this off meetings.bot.start refuses with BOT_OFF and nothing else of Meetings changes.
   MEETINGS_BOT: z.enum(['on', 'off']).default('off'),
+  // The Zoom RTMS part of the bot (ADR-0052 L4b, #6081): the grant carries the stream's server_urls, checked against a fixed Zoom host allowlist and signed by the kernel. That slice (minting the grant from the doorbell, #6091) is not built, so
+  // this stays off and MEETINGS_BOT=on without it refuses to boot: the bot's routes and command exist, but no deployment may switch the bot on before its URLs are checked.
+  MEETINGS_BOT_ZOOM_RTMS: z.enum(['on', 'off']).default('off'),
   // The languages besides vi and en a member's Vy may translate a meeting INTO (E3, #3186): a comma-separated list from zh, ja, ko, empty (none) by default. Each is a separate switch because each needs a
   // native reader's check of its quality before a deployment offers it; it works only where MEETINGS_SUMMARY is on. An unknown name stops the boot, so a typo never silently leaves a language off.
   MEETINGS_TRANSLATION_LANGUAGES: optional.transform((value, ctx): readonly TranslationFlaggedTarget[] => {
@@ -1009,6 +1012,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error(`invalid configuration: ${fields}`);
   }
   const raw = parsed.data;
+  if (raw.MEETINGS_BOT === 'on' && raw.MEETINGS_BOT_ZOOM_RTMS !== 'on') {
+    throw new Error('invalid configuration: MEETINGS_BOT=on needs MEETINGS_BOT_ZOOM_RTMS=on (the bot is not switched on before the stream addresses of its grant are checked, #6081)');
+  }
   if (!raw.AUTH_ISSUER) {
     throw new Error('set AUTH_ISSUER to the issuer of your Supabase Auth access tokens (bundled: GOTRUE_JWT_ISSUER)');
   }

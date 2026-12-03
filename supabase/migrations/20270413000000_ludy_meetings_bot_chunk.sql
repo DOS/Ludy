@@ -9,7 +9,8 @@
 --   * last_chunk_at: the last piece stored, for the audit and for the restart rule below.
 -- Definers (all SECURITY DEFINER, search_path = pg_catalog, pg_temp, never '' ):
 --   * bot_grant_exchange(grant hash, meeting, token hash): the API login (ludy_app) with no member context. Spends the grant exactly once (the UPDATE that finds it row-locks it, so two exchanges of one grant cannot both
---     win) and stores the token hash. One row, or none for every refusal alike (unknown, spent, expired, another meeting, the recorder gone or disabled, the capture no longer open).
+--     win) and stores the token hash, and writes one audit row (meetings.bot.session_claimed: the session, the meeting and the recorder, never a grant, token or hash). One row, or none for every refusal alike
+--     (unknown, spent, expired, another meeting, the recorder gone or disabled, the capture no longer open).
 --   * bot_session_verify(token hash): the API login with no member context. Turns the token's hash into its session while the session is claimed, the token unexpired, the capture of the meeting open and the recorder
 --     still an owner, admin or member of an active org. One row, or none for every refusal alike. Read only.
 --   * bot_session_use(session, meeting): the recorder's own context, in the transaction of a piece. Locks the session row (FOR UPDATE), re-reads every fact of bot_session_verify, then renews the heartbeat of the
@@ -39,6 +40,12 @@ CREATE OR REPLACE FUNCTION ludy_meetings.bot_grant_exchange(p_grant_hash text, p
 RETURNS TABLE (org_id uuid, session_id uuid, meeting_id uuid, recorder_user_id uuid, token_expires_at timestamptz)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 #variable_conflict use_column
+DECLARE
+  v_org uuid;
+  v_id uuid;
+  v_meeting uuid;
+  v_user uuid;
+  v_expires timestamptz;
 BEGIN
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_app', 'MEMBER') OR ludy_kernel.ctx_org_id() IS NOT NULL THEN
     RAISE EXCEPTION 'BOT_API_ONLY' USING ERRCODE = '42501';
@@ -46,25 +53,31 @@ BEGIN
   IF p_grant_hash IS NULL OR p_grant_hash !~ '^[0-9a-f]{64}$' OR p_meeting IS NULL OR p_token_hash IS NULL OR p_token_hash !~ '^[0-9a-f]{64}$' THEN
     RETURN;
   END IF;
-  RETURN QUERY
-    WITH claimed AS (
-      UPDATE ludy_meetings.bot_session s
-         SET status = 'claimed', claimed_at = pg_catalog.now(), token_hash = p_token_hash,
-             token_expires_at = pg_catalog.now() + interval '15300 seconds'
-       WHERE s.grant_hash = p_grant_hash AND s.meeting_id = p_meeting AND s.status = 'waiting' AND s.expires_at > pg_catalog.now()
-         AND s.token_hash IS NULL
-         AND EXISTS (
-           SELECT 1
-             FROM ludy_kernel.tenant_member tm
-             JOIN ludy_kernel.tenant t ON t.org_id = tm.org_id AND t.status = 'active'
-             JOIN ludy_kernel.user_account u ON u.id = tm.user_id AND u.disabled_at IS NULL
-            WHERE tm.org_id = s.org_id AND tm.user_id = s.recorder_user_id AND tm.role IN ('owner', 'admin', 'member'))
-         AND EXISTS (
-           SELECT 1 FROM ludy_meetings.capture_session c
-            WHERE c.org_id = s.org_id AND c.meeting_id = s.meeting_id AND c.kind = 'bot' AND c.ended_at IS NULL)
-      RETURNING s.org_id, s.id, s.meeting_id, s.recorder_user_id, s.token_expires_at
-    )
-    SELECT k.org_id, k.id, k.meeting_id, k.recorder_user_id, k.token_expires_at FROM claimed k;
+  -- The UPDATE that finds the grant row-locks it and spends it, so two exchanges of one grant cannot both win.
+  UPDATE ludy_meetings.bot_session s
+     SET status = 'claimed', claimed_at = pg_catalog.now(), token_hash = p_token_hash,
+         token_expires_at = pg_catalog.now() + interval '15300 seconds'
+   WHERE s.grant_hash = p_grant_hash AND s.meeting_id = p_meeting AND s.status = 'waiting' AND s.expires_at > pg_catalog.now()
+     AND s.token_hash IS NULL
+     AND EXISTS (
+       SELECT 1
+         FROM ludy_kernel.tenant_member tm
+         JOIN ludy_kernel.tenant t ON t.org_id = tm.org_id AND t.status = 'active'
+         JOIN ludy_kernel.user_account u ON u.id = tm.user_id AND u.disabled_at IS NULL
+        WHERE tm.org_id = s.org_id AND tm.user_id = s.recorder_user_id AND tm.role IN ('owner', 'admin', 'member'))
+     AND EXISTS (
+       SELECT 1 FROM ludy_meetings.capture_session c
+        WHERE c.org_id = s.org_id AND c.meeting_id = s.meeting_id AND c.kind = 'bot' AND c.ended_at IS NULL)
+  RETURNING s.org_id, s.id, s.meeting_id, s.recorder_user_id, s.token_expires_at INTO v_org, v_id, v_meeting, v_user, v_expires;
+  IF NOT FOUND THEN
+    RETURN;
+  END IF;
+  -- Claiming a capture grant is security-relevant, so it leaves an audit row (the system's, as the exchange has no member context): ids and names only, never the grant, the token or a hash of either.
+  INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, target_type, target_id, input_sha256, detail)
+  VALUES (v_org, 'system', NULL, 'meetings.bot.session_claimed', ludy_kernel.uuid_v7(), 'ok', 'meetings.meeting', v_meeting,
+          pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(v_id::text, 'UTF8')), 'hex'),
+          pg_catalog.jsonb_build_object('actorVia', 'bot', 'botSession', v_id, 'meetingId', v_meeting, 'recorder', v_user));
+  RETURN QUERY SELECT v_org, v_id, v_meeting, v_user, v_expires;
 END $$;
 REVOKE ALL ON FUNCTION ludy_meetings.bot_grant_exchange(text, uuid, text) FROM PUBLIC;
 DO $$
