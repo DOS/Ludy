@@ -917,6 +917,7 @@ export const employeeErase = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'candidate', ['referred_by_employee_id', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'offboarding_task', ['status', 'note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'one_on_one_note', ['summary', 'action_items', 'employee_reflection', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'record_minutes', ['summary', 'decisions', 'action_items', 'consent_subject_name', 'erased_at', 'updated_at']),
     // The person's key, deleted by ludy_kernel.subject_key_shred.
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'subject_key', ['ref']),
   ],
@@ -1281,6 +1282,23 @@ export const employeeErase = defineCommand({
       )
       .returning('id')
       .execute();
+    const erasedRecordMinutes = await ctx.trx
+      .updateTable('ludy_hr.record_minutes')
+      .set({
+        summary: '[erased]',
+        decisions: sql`'[]'::jsonb`,
+        action_items: sql`'[]'::jsonb`,
+        consent_subject_name: HR_ERASED_NAME,
+        erased_at: sql`COALESCE(erased_at, ${ctx.now})`,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where(
+        sql<boolean>`(erased_at IS NULL OR summary <> '[erased]' OR decisions <> '[]'::jsonb OR action_items <> '[]'::jsonb OR consent_subject_name <> ${HR_ERASED_NAME})`,
+      )
+      .returning('id')
+      .execute();
     const { rows } = await sql<{ n: number }>`SELECT ludy_kernel.subject_key_shred(ARRAY[${subjectOf(input.employeeId)}]::text[]) AS n`.execute(ctx.trx);
     const shreddedKeys = Number(rows[0]?.n ?? 0);
     ctx.audit({
@@ -1311,6 +1329,7 @@ export const employeeErase = defineCommand({
       erasedKpiCommissions: erasedKpiCommissions.length,
       erasedOffboardingTasks: erasedOffboardingTasks.length,
       erasedOneOnOneNotes: erasedOneOnOneNotes.length,
+      erasedRecordMinutes: erasedRecordMinutes.length,
       retentionEnded: until,
     });
     return {
@@ -1343,6 +1362,7 @@ export const employeeErase = defineCommand({
         'kpi and commission titles and notes',
         'offboarding task notes',
         'one-on-one check-in summaries, action items and employee reflections',
+        'attached meeting minutes copies',
       ],
       kept: [
         { what: 'the identity number, the account number, the tax code, the insurance number and the work permit number', reason: 'They stay in their row, but the key that opens them is deleted: nobody can read them again' },

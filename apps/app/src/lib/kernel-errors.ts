@@ -196,6 +196,7 @@ export const KERNEL_ERROR_CODES = [
   'DEAL_NEIGHBOUR_INVALID',
   // Vy proposing the update of the deal a meeting is linked to (#4766).
   'DEAL_CLOSED',
+  'DEAL_UPDATE_AUDIENCE_UNCONFIRMED',
   'DEAL_UPDATE_DATE_INVALID',
   // The next meeting from the minutes (#6186): a day the minutes do not give, a time that has passed, minutes not published.
   'NEXT_MEETING_DATE_INVALID',
@@ -623,6 +624,7 @@ export const KERNEL_ERROR_CODES = [
   'MEETING_HAS_PROJECT',
   'PROJECT_LINK_UNAVAILABLE',
   'TRANSCRIPT_SEGMENT_NOT_FOUND',
+  'TRANSCRIPT_CORRECTION_HAS_PERSONAL_DATA',
   // The follow-up email of a meeting (L3, #2590, #4292).
   'NO_PUBLISHED_SUMMARY',
   'NO_DRAFT_SUMMARY',
@@ -747,6 +749,8 @@ export const KERNEL_ERROR_CODES = [
   'TEMPLATE_SUGGEST_NOT_NEEDED',
   // Vy listing what a meeting left open (#4768).
   'OPEN_POINTS_BUSY',
+  // Vy comparing a draft's decisions with the series' earlier ones (#6097).
+  'DECISION_CONFLICT_BUSY',
   // Vy writing a procedure from a meeting and the recorder's save of it (#5888).
   'PROCEDURE_BUSY',
   'PROCEDURE_STEP_REFUSED',
@@ -782,6 +786,13 @@ export const KERNEL_ERROR_CODES = [
   'DIGEST_BUSY',
   // The published minutes as a Word file (#4774).
   'MINUTES_NOT_PUBLISHED',
+  // Attaching published interview or 1:1 meeting minutes to HR records (#5914).
+  'HR_MINUTES_ALREADY_ATTACHED',
+  'HR_MINUTES_COPY_NOT_FOUND',
+  'HR_MINUTES_LEGAL_SIGNOFF_MISSING',
+  'HR_MINUTES_LINK_NOT_FOUND',
+  'HR_MINUTES_MEETING_VISIBILITY',
+  'HR_MINUTES_OFF',
   // Vy naming who an action item belongs to (#3921).
   'ASSIGNEE_OFF',
   'ASSIGNEE_BUSY',
@@ -927,6 +938,7 @@ export const KERNEL_ERROR_CODES = [
   'PORTAL_LINK_LIMIT_REACHED',
   'PORTAL_LINK_NOT_FOUND',
   'PORTAL_LINK_REVOKED',
+  'PORTAL_CLIENT_TITLE_REQUIRED',
   'PORTAL_TASK_ALREADY_EXISTS',
   'PORTAL_TASK_LIMIT_REACHED',
   'PORTAL_TASK_NOT_FOUND',
@@ -2098,6 +2110,7 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'REDACTION_SPAN_MISMATCH',
   'REDACTION_STALE',
   'REDACTION_TOO_LONG',
+  'TRANSCRIPT_CORRECTION_HAS_PERSONAL_DATA',
   'PLACE_STALE',
   'VY_RUN_BUSY',
   'CAREERS_QUERY_TOKEN_FORBIDDEN',

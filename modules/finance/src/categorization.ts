@@ -154,7 +154,7 @@ export async function learnFromApproval(
     direction?: DocumentDirection;
     partyId: string;
     documentId: string;
-    lines: ReadonlyArray<Pick<ProposedLine, 'lineNo' | 'description' | 'amount' | 'debitAccount' | 'reason' | 'accountRule'>>;
+    lines: ReadonlyArray<Pick<ProposedLine, 'lineNo' | 'description' | 'amount' | 'account' | 'reason' | 'accountRule'>>;
   },
 ): Promise<Array<{ ruleId: string; lineNo: number; account: string; created: boolean }>> {
   if (ctx.actor.type !== 'user') return [];
@@ -164,7 +164,7 @@ export async function learnFromApproval(
   const sale = direction === 'sale';
   const byText = new Map<string, (typeof input.lines)[number]>();
   for (const line of userChosenLines(input.lines)) {
-    if (isRevenueAccount(line.debitAccount) !== sale) continue;
+    if (isRevenueAccount(line.account) !== sale) continue;
     const text = descriptionRuleText(line.description);
     if (text === null) continue;
     const kept = byText.get(text);
@@ -176,7 +176,7 @@ export async function learnFromApproval(
   for (const [text, line] of [...byText.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     const provenance = {
       label: line.description.trim().slice(0, 500),
-      debit_account: line.debitAccount,
+      debit_account: line.account,
       confirmed_by: ctx.actor.userId,
       confirmed_at: ctx.now,
       source_document_id: input.documentId,
@@ -187,7 +187,7 @@ export async function learnFromApproval(
       .onConflict((oc) => oc.constraint('categorization_rule_match_uq').doUpdateSet(provenance))
       .returning(['id', sql<boolean>`(xmax = 0)`.as('created')])
       .executeTakeFirstOrThrow();
-    learned.push({ ruleId: row.id, lineNo: line.lineNo, account: line.debitAccount, created: row.created });
+    learned.push({ ruleId: row.id, lineNo: line.lineNo, account: line.account, created: row.created });
   }
   return learned;
 }

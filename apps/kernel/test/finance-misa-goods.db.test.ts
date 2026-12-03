@@ -154,7 +154,7 @@ suite('MISA SME goods purchases: codes per stock account and the goods template 
     const edited = await rpc('inbox/edit', owner, {
       id,
       revision: before.revision,
-      lineAccounts: before.payload.lines.map((l) => ({ lineNo: l.lineNo, debitAccount: accounts[l.lineNo] ?? '6422' })),
+      lineAccounts: before.payload.lines.map((l) => ({ lineNo: l.lineNo, account: accounts[l.lineNo] ?? '6422' })),
       idempotencyKey: randomUUID(),
     });
     expect(edited).toMatchObject({ status: 200, body: { changed: true } });
