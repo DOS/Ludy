@@ -21,7 +21,7 @@ import { BankSupplierLine } from '../components/bank-supplier-line.tsx';
 import { SkippedStatementRowsAlert } from '../components/skipped-statement-rows-alert.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DateInput } from '../components/date-input.tsx';
-import { CardSkeleton, DataTable, Empty, ErrorText, Notice, PageHeader, Spinner, TableSkeleton } from '../components/ui.tsx';
+import { CardSkeleton, DataTable, Empty, ErrorText, LoadError, Notice, PageHeader, Spinner, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
@@ -448,7 +448,7 @@ export function BankPage() {
       {accounts.isLoading ? (
         <TableSkeleton columns={5} />
       ) : accounts.error ? (
-        <ErrorText>{errorMessage(accounts.error)}</ErrorText>
+        <LoadError error={accounts.error} refetch={accounts.refetch} isFetching={accounts.isFetching} />
       ) : account === null ? (
         <Empty
           title={t('noAccounts')}
@@ -490,7 +490,7 @@ export function BankPage() {
           {lines.isLoading ? (
             <TableSkeleton columns={5} />
           ) : lines.error ? (
-            <ErrorText>{errorMessage(lines.error)}</ErrorText>
+            <LoadError error={lines.error} refetch={lines.refetch} isFetching={lines.isFetching} />
           ) : lines.data && lines.data.lines.length === 0 ? (
             <Empty title={t('empty')} hint={canImport ? t('emptyHint') : undefined} />
           ) : lines.data ? (

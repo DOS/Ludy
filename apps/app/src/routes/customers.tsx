@@ -13,9 +13,9 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { EditParty, MergeParty, PartyDuplicates } from '../components/party-edit.tsx';
-import { DataTable, Empty, ErrorText, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorMessage, orpc } from '../lib/api.ts';
+import { orpc } from '../lib/api.ts';
 import { nextCustomerCursor } from '../lib/parties.ts';
 
 const NUM = 'text-right tabular-nums';
@@ -129,7 +129,7 @@ export function CustomersPage() {
       {customers.isPending ? (
         <TableSkeleton columns={4} />
       ) : customers.error && rows.length === 0 ? (
-        <ErrorText>{errorMessage(customers.error)}</ErrorText>
+        <LoadError error={customers.error} refetch={customers.refetch} isFetching={customers.isFetching} />
       ) : rows.length === 0 ? (
         <Empty title={term ? t('noMatch') : t('empty')} hint={term ? undefined : t('emptyHint')} />
       ) : (
@@ -141,7 +141,7 @@ export function CustomersPage() {
           </DataTable>
           {customers.error && (
             <div className="mt-3">
-              <ErrorText>{errorMessage(customers.error)}</ErrorText>
+              <LoadError error={customers.error} refetch={customers.refetch} isFetching={customers.isFetching} />
             </div>
           )}
           {customers.hasNextPage && (

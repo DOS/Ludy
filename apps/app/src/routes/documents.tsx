@@ -12,7 +12,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
-import { DataTable, Empty, ErrorText, PageHeader, PeekSheet, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, LoadError, PageHeader, PeekSheet, TableSkeleton } from '../components/ui.tsx';
 import { errorMessage, fetchFile, orpc } from '../lib/api.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
 import { useFormat } from '../i18n/provider.tsx';
@@ -457,7 +457,7 @@ export function DocumentsPage() {
       {docs.isPending ? (
         <TableSkeleton columns={6} />
       ) : docs.error ? (
-        <ErrorText>{errorMessage(docs.error)}</ErrorText>
+        <LoadError error={docs.error} refetch={docs.refetch} isFetching={docs.isFetching} />
       ) : (docs.data?.length ?? 0) === 0 ? (
         <Empty title={t('empty')} hint={t('emptyHint')} />
       ) : (shown?.length ?? 0) === 0 ? (

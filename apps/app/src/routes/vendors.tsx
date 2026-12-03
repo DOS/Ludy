@@ -12,7 +12,7 @@ import { SupplierBankPanel } from '../components/supplier-bank-panel.tsx';
 import { SupplierPayablePanel } from '../components/supplier-payable-panel.tsx';
 import { SupplierPaymentsPanel } from '../components/supplier-payments-panel.tsx';
 import { EditParty, MergeParty, PartyDuplicates, refreshParties } from '../components/party-edit.tsx';
-import { DataTable, Empty, ErrorText, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { accountLabel, pickableAccounts, type ChartAccount } from '../lib/accounts.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -194,7 +194,7 @@ export function VendorsPage() {
       {vendors.isLoading ? (
         <TableSkeleton columns={4} />
       ) : vendors.error ? (
-        <ErrorText>{errorMessage(vendors.error)}</ErrorText>
+        <LoadError error={vendors.error} refetch={vendors.refetch} isFetching={vendors.isFetching} />
       ) : (vendors.data?.length ?? 0) === 0 ? (
         term ? (
           <Empty title={t('noMatch')} />
