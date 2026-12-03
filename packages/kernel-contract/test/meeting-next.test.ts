@@ -16,16 +16,66 @@ const item = (title: string, whenDate: string | null, when = '') => ({ title, wh
 const ID = '11111111-1111-4111-8111-111111111111';
 
 describe('nextMeetingWordIn', () => {
-  it('finds the phrases that name a meeting, with or without accents and in any case', () => {
-    for (const text of ['Họp lại với khách A', 'HỌP LẠI VỚI KHÁCH A', 'hop lai voi khach A', 'Cuộc họp giao ban tuần sau', 'Hẹn gặp anh Nam', 'Gặp lại chị Lan', 'Gặp khách hàng mới', 'Weekly meeting', 'Team standup', 'Họp với nhà cung cấp', 'Giao ban đầu tuần']) {
+  it('finds the phrases that name a meeting, with or without accents, in any case, with any spacing', () => {
+    for (const text of [
+      'Họp lại với khách A',
+      'HỌP LẠI VỚI KHÁCH A',
+      'hop lai voi khach A',
+      'Cuộc họp giao ban tuần sau',
+      'Hẹn gặp anh Nam',
+      'Gặp lại chị Lan',
+      'Gặp khách hàng mới',
+      'Weekly meeting',
+      'Team standup',
+      'Daily stand-up',
+      'Họp  lại\u00a0với khách',
+      'Họp triển khai',
+      'Họp ban giám đốc',
+      'Họp thứ Sáu',
+      'Họp với nhà cung cấp',
+      'Giao ban đầu tuần',
+      'Call with client',
+    ]) {
       expect(nextMeetingWordIn(text), text).toBe(true);
     }
   });
 
-  it('does not take other uses of the same words for a meeting', () => {
-    for (const text of ['Gặp khó khăn với nhà cung cấp', 'Gặp lỗi khi đăng nhập', 'Gặp vấn đề về giá', 'Review the code of the invoice module', 'Rà soát hợp đồng với khách', 'Hợp đồng số 12 cần ký', 'Hợp lý hóa chi phí', 'Hợp tác với đối tác', 'Sync data to the ERP', 'Check in the stock', 'Catch up on invoices', 'Gửi báo giá']) {
+  it('does not take the other words that sound or fold the same for a meeting', () => {
+    for (const text of [
+      'Gặp khó khăn với nhà cung cấp',
+      'Gặp lỗi khi đăng nhập',
+      'Gặp vấn đề về giá',
+      'Review the code of the invoice module',
+      'Rà soát hợp đồng với khách',
+      'Hợp đồng số 12 cần ký',
+      'Hợp lý hóa chi phí',
+      'Hợp tác với đối tác',
+      'Kiểm tra giá phù hợp với ngân sách',
+      'Phù hợp quy định mới',
+      'Làm chứng nhận hợp quy',
+      'phù hợp khách hàng',
+      'phu hop voi ngan sach',
+      'Mua hộp để quà',
+      'Hợp lại hai bảng',
+      'Hẹn trả lời khách',
+      'Sync data to the ERP',
+      'Check in the stock',
+      'Catch up on invoices',
+      'Gửi báo giá',
+    ]) {
       expect(nextMeetingWordIn(text), text).toBe(false);
     }
+  });
+
+  it('does not take the paperwork of a meeting for the meeting: its due day is not the meeting\'s', () => {
+    for (const text of ['Gửi biên bản cuộc họp cho khách', 'Chuẩn bị tài liệu cho cuộc họp', 'Chuẩn bị họp lại với khách A', 'Send meeting notes by Friday', 'Prepare the meeting with Acme', 'Meeting minutes for the board']) {
+      expect(nextMeetingWordIn(text), text).toBe(false);
+    }
+  });
+
+  it('reads the dot-below letter whatever the normalization of the text', () => {
+    const decomposed = 'Ho' + String.fromCodePoint(0x0323) + 'p lại';
+    expect(nextMeetingWordIn(decomposed)).toBe(true);
   });
 });
 
@@ -60,6 +110,8 @@ describe('nextMeetingCandidates', () => {
     expect(found).toEqual(['2026-12-03', '2027-06-01']);
     expect(NEXT_MEETING_DAYS_MAX).toBe(180);
     expect(nextMeetingCandidates([item('Họp lại', '2026-12-09')], 'not a day')).toEqual([]);
+    // A day that is not on the calendar is not a day, whatever today is (2026-02-31 would read as 2026-03-03).
+    expect(nextMeetingCandidates([item('Họp lại', '2026-02-31')], '2026-02-01')).toEqual([]);
   });
 
   it('offers at most five days', () => {
@@ -97,7 +149,11 @@ describe('nextMeetingTitle', () => {
     expect(nextMeetingTitle({ visibility: 'org', language: 'vi', title: '  Họp   giao\n ban  ' })).toBe('Họp tiếp: Họp giao ban');
     expect(nextMeetingTitle({ visibility: 'org', language: 'vi', title: '   ' })).toBe('Họp tiếp');
     const long = nextMeetingTitle({ visibility: 'org', language: 'vi', title: 'x'.repeat(500) });
-    expect(Array.from(long)).toHaveLength(200);
+    expect(long).toHaveLength(200);
+    // Counted in UTF-16 units, as the calendar's own limit is, and never cut inside an emoji.
+    const emoji = nextMeetingTitle({ visibility: 'org', language: 'vi', title: '\u{1f600}'.repeat(300) });
+    expect(emoji.length).toBeLessThanOrEqual(200);
+    expect(/[\ud800-\udbff]$/u.test(emoji)).toBe(false);
   });
 });
 

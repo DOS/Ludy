@@ -82,7 +82,10 @@ test('a day the minutes give for a meeting becomes one block on the recorder\'s 
     meeting(slug, other, 'Họp không có ngày tiếp');
     item(slug, other, 'Họp lại với khách C', null);
     item(slug, other, 'Gặp khó khăn với nhà cung cấp', 6);
+    // The card's answer must have come back before its absence means anything.
+    const answered = page.waitForResponse((r) => /meetings\/next\/status/.test(r.url()), { timeout: 30_000 });
     await page.goto(`/o/${slug}/meetings/${other}`);
+    expect((await answered).ok()).toBe(true);
     await expect(page.getByTestId('meeting-results')).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('meeting-next')).toHaveCount(0);
   });

@@ -25,41 +25,30 @@ export const NEXT_MEETING_TITLE_FIXED = { vi: 'Họp tiếp', en: 'Next meeting'
 const TITLE_PREFIX = { vi: 'Họp tiếp: ', en: 'Next meeting: ' } as const;
 const TITLE_MAX = 200;
 
-// The phrases that say an item is about a meeting, folded (no accents, lower case). Whole words only. A bare "họp" is not listed because "hợp đồng" (a contract), "hợp lý" and "hợp tác" fold to "hop" too;
-// "gặp" is listed only in the phrases that mean meeting someone ("gặp khó khăn" and "gặp lỗi" are not meetings); English "review", "sync", "check in" and "catch up" are not listed because they are as often a task as a meeting.
-const MEETING_PHRASES: readonly string[] = [
-  'cuoc hop',
-  'buoi hop',
-  'hop lai',
-  'hop tiep',
-  'hop voi',
-  'hop giao ban',
-  'hop tuan',
-  'hop thang',
-  'hop quy',
-  'hop team',
-  'hop nhom',
-  'hop khach',
-  'hop de',
-  'hop vao',
-  'hop luc',
-  'hen',
-  'hen gap',
-  'giao ban',
-  'gap lai',
-  'gap mat',
-  'gap khach',
-  'gap doi tac',
-  'gap nha cung cap',
-  'meeting',
-  'stand up',
-  'standup',
-];
+// How an item's words are read for a meeting. Vietnamese "họp" (to meet), "hợp" (to suit: "phù hợp", "hợp đồng", "hợp lý", "hợp quy") and "hộp" (a box) all fold to "hop", so the folded text alone cannot tell them apart:
+// - the word "họp" with its dot below (the one letter that "hợp" and "hộp" do not have) names a meeting by itself, in any case and any normalization;
+// - a text typed with no accents at all ("hop lai voi khach") is read by the folded phrases of HOP_PHRASES, except where "phu hop" (phù hợp) is in it;
+// - the other phrases do not collide and are read folded; whole words only, every run of spaces, hyphens and other marks counts as one space ("stand-up", a non-breaking space).
+// English "review", "sync", "check in" and "catch up" are not listed because they are as often a task as a meeting; "gặp" is listed only in the phrases that mean meeting someone ("gặp khó khăn", "gặp lỗi" are not meetings);
+// a bare "hẹn" is not listed ("hẹn trả lời khách" is a promise to reply). An item about the paperwork of a meeting (the minutes, notes, documents, preparing it) is not the meeting: its due day is not the meeting's.
+const HOP_PHRASES: readonly string[] = ['cuoc hop', 'buoi hop', 'hop lai', 'hop tiep', 'hop voi', 'hop giao ban', 'hop tuan', 'hop thang', 'hop team', 'hop nhom', 'hop khach', 'hop de', 'hop vao', 'hop luc'];
+const OTHER_PHRASES: readonly string[] = ['hen gap', 'hen hop', 'giao ban', 'gap lai', 'gap mat', 'gap khach', 'gap doi tac', 'gap nha cung cap', 'meeting', 'stand up', 'standup', 'call with'];
+const PAPERWORK: readonly string[] = ['bien ban', 'minutes', 'notes', 'tai lieu', 'chuan bi', 'prepare'];
+// "họp" with the dot below, as a whole word, in the text as written (NFC, lower case).
+const HOP_DOT_BELOW = new RegExp(`(?:^|[^\\p{L}\\p{N}])h${String.fromCodePoint(0x1ecd)}p(?:[^\\p{L}\\p{N}]|$)`, 'u');
 
-/** Whether the words of an item (its title or its "when" words) name a meeting. Folded as search folds, whole words only. */
+/** Whether the words of an item (its title or its "when" words) name a meeting. See the notes above for what is and is not read as one. */
 export function nextMeetingWordIn(text: string): boolean {
-  const folded = foldVietnameseText(text);
-  return MEETING_PHRASES.some((phrase) => foldedTextHasWord(folded, phrase));
+  const raw = text.normalize('NFC').toLowerCase();
+  // Folded as search folds, then every run of marks and spaces is one space.
+  const folded = foldVietnameseText(text).replace(/[^a-z0-9]+/gu, ' ').trim();
+  if (folded === '') return false;
+  if (PAPERWORK.some((word) => foldedTextHasWord(folded, word))) return false;
+  if (HOP_DOT_BELOW.test(raw)) return true;
+  // A text with no accent at all, typed so: the folded phrases of "hop", unless it says "phù hợp".
+  const unaccented = raw.replace(/[^a-z0-9]+/gu, ' ').trim() === folded;
+  if (unaccented && !foldedTextHasWord(folded, 'phu hop') && HOP_PHRASES.some((phrase) => foldedTextHasWord(folded, phrase))) return true;
+  return OTHER_PHRASES.some((phrase) => foldedTextHasWord(folded, phrase));
 }
 
 const DAY_RE = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/u;
@@ -86,7 +75,8 @@ export function nextMeetingCandidates(items: readonly NextMeetingItem[], today: 
     const day = item.whenDate;
     if (day === null || !DAY_RE.test(day)) continue;
     const at = Date.parse(`${day}T00:00:00Z`);
-    if (!Number.isFinite(at) || at < from || at - from > NEXT_MEETING_DAYS_MAX * DAY_MS) continue;
+    // A day that is not on the calendar (2026-02-31 reads as 2026-03-03) is not a day.
+    if (!Number.isFinite(at) || new Date(at).toISOString().slice(0, 10) !== day || at < from || at - from > NEXT_MEETING_DAYS_MAX * DAY_MS) continue;
     if (!nextMeetingWordIn(item.title) && !nextMeetingWordIn(item.when)) continue;
     if (!byDay.has(day)) byDay.set(day, item.title);
   }
@@ -116,7 +106,11 @@ export function nextMeetingTitle(meeting: { visibility: string; language: string
   if (meeting.visibility !== 'org') return NEXT_MEETING_TITLE_FIXED[language];
   const title = meeting.title.replace(/\s+/gu, ' ').trim();
   if (title === '') return NEXT_MEETING_TITLE_FIXED[language];
-  return Array.from(`${TITLE_PREFIX[language]}${title}`).slice(0, TITLE_MAX).join('').trim();
+  // Cut to the units a calendar title is counted in (UTF-16), never inside a surrogate pair.
+  let cut = `${TITLE_PREFIX[language]}${title}`.slice(0, TITLE_MAX);
+  const last = cut.charCodeAt(cut.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
+  return cut.trim();
 }
 
 export const zNextMeetingStatus = z.strictObject({

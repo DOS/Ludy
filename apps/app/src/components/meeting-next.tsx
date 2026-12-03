@@ -35,11 +35,13 @@ export function MeetingNextMeeting({ meetingId }: { meetingId: string }) {
 function NextMeetingCard({ meetingId, status, refresh }: { meetingId: string; status: NextMeetingStatus; refresh: () => void }) {
   const t = useTranslations('meetings.next');
   const locale = useLocale();
-  const [day, setDay] = useState(status.candidates[0]?.day ?? '');
+  const [pickedDay, setDay] = useState(status.candidates[0]?.day ?? '');
+  // The days are read again after a refusal or a click: a day that is no longer offered gives way to the first one, so the select and what is sent never differ.
+  const day = status.candidates.some((c) => c.day === pickedDay) ? pickedDay : (status.candidates[0]?.day ?? '');
   const [time, setTime] = useState(toTime(status.startMinute));
   const [length, setLength] = useState(status.lengthMinutes);
   const [done, setDone] = useState<NextMeetingConfirmed | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'ok' | 'failed' | null>(null);
   const minute = toMinute(time);
   const lengths = LENGTHS.includes(length as (typeof LENGTHS)[number]) ? LENGTHS : ([...LENGTHS, length] as number[]).sort((a, b) => a - b);
   const dayText = (d: string): string => new Intl.DateTimeFormat(locale, { dateStyle: 'full', timeZone: 'UTC' }).format(new Date(`${d}T00:00:00Z`));
@@ -61,17 +63,23 @@ function NextMeetingCard({ meetingId, status, refresh }: { meetingId: string; st
 
   // The agenda as text for an invite the recorder sends themselves: the block's title, the day and time, and the still-open items. Copied, never stored or sent by Ludy.
   const agendaText = (): string =>
-    [`${status.title}`, `${dayText(day)} ${time}`, '', ...(status.agenda.length > 0 ? [t('agendaTitle'), ...status.agenda.map((a) => `- ${a}`)] : [])].join('\n');
+    [status.title, `${dayText(day)} ${toTime(minute ?? 0)}`, '', ...(status.agenda.length > 0 ? [t('agendaTitle'), ...status.agenda.map((a) => `- ${a}`)] : [])].join('\n');
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(agendaText());
-      setCopied(true);
+      setCopied('ok');
     } catch {
-      setCopied(false);
+      setCopied('failed');
     }
   };
 
   const ids = { day: `next-day-${meetingId}`, time: `next-time-${meetingId}`, length: `next-length-${meetingId}`, why: `next-why-${meetingId}` };
+  // Any edit starts a new proposal: the answer of the last click, a copy notice and an error of the last try no longer describe what is on screen.
+  const edited = () => {
+    setDone(null);
+    setCopied(null);
+    add.reset();
+  };
   const blocked = minute === null || day === '';
   return (
     <section className="space-y-3 rounded-lg border p-3" data-testid="meeting-next" aria-label={t('title')}>
@@ -90,7 +98,7 @@ function NextMeetingCard({ meetingId, status, refresh }: { meetingId: string; st
             value={day}
             onChange={(e) => {
               setDay(e.target.value);
-              setDone(null);
+              edited();
             }}
           >
             {status.candidates.map((c) => (
@@ -110,9 +118,11 @@ function NextMeetingCard({ meetingId, status, refresh }: { meetingId: string; st
             step={NEXT_MEETING_STEP * 60}
             className="max-md:min-h-11"
             value={time}
+            aria-invalid={minute === null}
+            aria-describedby={minute === null ? ids.why : undefined}
             onChange={(e) => {
               setTime(e.target.value);
-              setDone(null);
+              edited();
             }}
           />
         </div>
@@ -126,7 +136,7 @@ function NextMeetingCard({ meetingId, status, refresh }: { meetingId: string; st
             value={String(length)}
             onChange={(e) => {
               setLength(Number(e.target.value));
-              setDone(null);
+              edited();
             }}
           >
             {lengths.map((n) => (
@@ -172,7 +182,7 @@ function NextMeetingCard({ meetingId, status, refresh }: { meetingId: string; st
       {add.error && <ErrorText>{errorMessage(add.error)}</ErrorText>}
       <p className="text-xs text-muted-foreground" role="status" aria-live="polite" data-testid="next-state">
         {done !== null ? (done.alreadyAdded ? t('alreadyAdded') : t('saved')) : chosen?.added ? t('onCalendar') : ''}
-        {copied ? ` ${t('copied')}` : ''}
+        {copied === 'ok' ? ` ${t('copied')}` : copied === 'failed' ? ` ${t('copyFailed')}` : ''}
       </p>
     </section>
   );

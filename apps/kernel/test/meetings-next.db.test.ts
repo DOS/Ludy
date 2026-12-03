@@ -228,6 +228,22 @@ suite('the next meeting proposed from the minutes (#6186)', () => {
     expect(await blocks('rec')).toEqual([]);
   });
 
+  it('gives a meeting past its text retention date no card and no block', async () => {
+    const id = await meeting('attendees');
+    await item(id, 'Họp lại với khách A', vnDay(7));
+    await sqlAdmin('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2', [orgId, id]);
+    expect(await refuses(status('rec', id))).not.toBeNull();
+    expect(await refuses(confirm('rec', id, vnDay(7)))).not.toBeNull();
+    expect(await blocks('rec')).toEqual([]);
+  });
+
+  it('does not take an item that only sounds like a meeting for one: "phù hợp", "hợp đồng", "hộp", and the paperwork of a meeting give no day', async () => {
+    const id = await meeting('attendees');
+    for (const [i, title] of ['Kiểm tra giá phù hợp với ngân sách', 'Rà soát hợp đồng với khách', 'Mua hộp để quà', 'Gửi biên bản cuộc họp cho khách', 'Hẹn trả lời khách'].entries()) await item(id, title, vnDay(3 + i));
+    expect((await status('rec', id)).candidates).toEqual([]);
+    expect(await refuses(confirm('rec', id, vnDay(3)))).toBe('NEXT_MEETING_DATE_INVALID');
+  });
+
   it('writes an audit row with ids, the day and the length, and never a title or an item\'s words', async () => {
     const id = await meeting('org', [], 'Tiêu đề rất riêng qqzz');
     const day = vnDay(7);
@@ -238,5 +254,13 @@ suite('the next meeting proposed from the minutes (#6186)', () => {
     expect(audits[0]!.row).toContain(day);
     expect(audits[0]!.row).not.toContain('qqzz');
     expect(audits[0]!.row).not.toContain('wwxx');
+    // The card's read of the minutes is audited too (a sensitive query), with ids only.
+    await status('rec', id);
+    const reads = (await sqlAdmin<{ row: string }>(`SELECT row_to_json(a)::text AS row FROM ludy_kernel.audit_event a WHERE a.org_id = $1 AND a.command = 'meetings.next.status'`, [orgId])).rows;
+    expect(reads.length).toBeGreaterThan(0);
+    for (const read of reads) {
+      expect(read.row).not.toContain('qqzz');
+      expect(read.row).not.toContain('wwxx');
+    }
   });
 });

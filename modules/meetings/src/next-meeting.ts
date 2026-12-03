@@ -22,16 +22,12 @@ import {
   type NextMeetingItem,
   type NextMeetingStatus,
 } from '@ludy/kernel-contract';
-import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { vnDay, vnDayStart } from './retention.ts';
 import { openItemsOf } from './series.ts';
 import { ROLES, lockMeeting, openMeeting, userOf } from './transcript.ts';
 
 type Trx = QueryContext['trx'];
-
-// Any member may ask (a viewer who reads an org-visible meeting gets an empty answer, not an error): only the recorder is offered anything.
-const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
 const DAY = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/u;
 const DAY_MS = 86_400_000;
@@ -82,7 +78,9 @@ async function blocksOn(trx: Trx, orgId: string, userId: string, title: string, 
 export const nextMeetingStatus = defineQuery({
   name: 'meetings.next.status',
   input: zNextMeetingStatusInput,
-  access: READERS,
+  access: ROLES,
+  // It returns the titles of published items (the meeting's text), so a read leaves an audit row, as meetings.series.open_items does.
+  sensitive: true,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<NextMeetingStatus> => {
     const userId = userOf(ctx.actor);
