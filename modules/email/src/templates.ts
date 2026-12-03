@@ -585,6 +585,7 @@ export const emailTemplatePreviewHtml = defineQuery({
       .select(['id', 'kind', 'locale', 'subject', 'preheader', 'blocks'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.target.templateId)
+      .where('archived_at', 'is', null)
       .executeTakeFirst()) as Pick<TemplateRow, 'id' | 'kind' | 'locale' | 'subject' | 'preheader' | 'blocks'> | undefined;
     if (!template) throw templateNotFound();
 

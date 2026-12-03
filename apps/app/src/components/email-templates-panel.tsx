@@ -400,6 +400,8 @@ export function EmailTemplatesPanel() {
       onSuccess: async () => {
         toast(t('archivedToast'));
         setEditingId(null);
+        setPreviewUrl(null);
+        setPreviewError(null);
         await refreshTemplates();
       },
     }),
@@ -410,6 +412,8 @@ export function EmailTemplatesPanel() {
       onSuccess: async () => {
         toast(t('deletedToast'));
         setEditingId(null);
+        setPreviewUrl(null);
+        setPreviewError(null);
         await refreshTemplates();
       },
     }),
@@ -714,17 +718,21 @@ export function EmailTemplatesPanel() {
                         )}
                       </div>
                       <div className="flex flex-wrap gap-2">
-                        <Button type="button" variant="outline" className={TOUCH_BUTTON} onClick={() => loadTemplateIntoForm(tpl)}>
-                          {t('edit')}
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          className={TOUCH_BUTTON}
-                          onClick={() => void openPreview({ source: 'template', templateId: tpl.id })}
-                        >
-                          {t('previewButton')}
-                        </Button>
+                        {!tpl.archivedAt && (
+                          <>
+                            <Button type="button" variant="outline" className={TOUCH_BUTTON} onClick={() => loadTemplateIntoForm(tpl)}>
+                              {t('edit')}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              className={TOUCH_BUTTON}
+                              onClick={() => void openPreview({ source: 'template', templateId: tpl.id })}
+                            >
+                              {t('previewButton')}
+                            </Button>
+                          </>
+                        )}
                         {tpl.publishedVersion === null ? (
                           <ConfirmDialog
                             render={<Button type="button" variant="outline" className={TOUCH_BUTTON} />}

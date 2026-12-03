@@ -281,7 +281,24 @@ suite('email block templates, sandboxed preview, and message log on PostgreSQL (
       { actor: asUser(ownerA), orgId: ownerA.orgId },
     );
     await api.execute<EmailTemplatePublishResult>('email.template.publish', { id: activeDraft.id }, { actor: asUser(ownerA), orgId: ownerA.orgId });
+    const tokenForArchive = await tokenFor(ownerA, { mfa: true });
+    const preArchiveTicketRes = await app.request('/api/email/preview/ticket', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${tokenForArchive}`,
+        'x-ludy-org': ownerA.orgSlug,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ source: 'template', templateId: activeDraft.id }),
+    });
+    expect(preArchiveTicketRes.status).toBe(200);
+    const preArchivePreviewUrl = new URL(((await preArchiveTicketRes.json()) as { previewUrl: string }).previewUrl);
     await api.execute<EmailTemplateSummary>('email.template.archive', { id: activeDraft.id }, { actor: asUser(ownerA), orgId: ownerA.orgId });
+    await expect(
+      api.query('email.template.preview_html', { target: { source: 'template', templateId: activeDraft.id } }, { actor: asUser(ownerA), orgId: ownerA.orgId }),
+    ).rejects.toMatchObject({ code: 'EMAIL_TEMPLATE_NOT_FOUND', status: 404 });
+    const postArchivePreviewRes = await app.request(preArchivePreviewUrl.pathname + preArchivePreviewUrl.search);
+    expect(postArchivePreviewRes.status).toBe(401);
     const afterArchive = await api.query<EmailTemplateList>('email.template.list', {}, { actor: asUser(ownerA), orgId: ownerA.orgId });
     expect(afterArchive.templates[0]?.id).toBe(draft.id);
     expect(afterArchive.templates[1]?.id).toBe(activeDraft.id);
@@ -466,5 +483,32 @@ suite('email block templates, sandboxed preview, and message log on PostgreSQL (
     const removedPreview = await app.request(adminPreviewPath);
     expect(removedPreview.status).toBe(401);
     expect(await removedPreview.json()).toEqual({ code: 'EMAIL_PREVIEW_TICKET_INVALID' });
+
+    // 6. Org with only an 'en' invite override resolves and sends the English invite template.
+    const enInviteDraft = await api.execute<EmailTemplateSummary>(
+      'email.template.create',
+      {
+        kind: 'transactional',
+        slot: 'kernel.member.invite',
+        locale: 'en',
+        name: 'Invite EN override',
+        subject: '[EN INVITE] Join {{org_name}}',
+        preheader: '',
+        blocks: [
+          { type: 'heading', level: 1, text: 'Welcome to {{org_name}}' },
+          { type: 'text', text: '{{inviter_name}} invited you as {{role}}. {{expires_at}}' },
+          { type: 'button', label: 'Accept invite', url: '{{accept_url}}' },
+        ],
+      },
+      { actor: asUser(ownerB), orgId: ownerB.orgId },
+    );
+    await api.execute('email.template.publish', { id: enInviteDraft.id }, { actor: asUser(ownerB), orgId: ownerB.orgId });
+    sentMails.length = 0;
+    const tokenB = await tokenFor(ownerB, { mfa: true });
+    const enInviteRes = await rpc('org/invite', tokenB, { email: 'en-invite@example.test', role: 'admin' }, ownerB.orgSlug);
+    expect(enInviteRes.status).toBe(200);
+    expect(sentMails).toHaveLength(1);
+    expect(sentMails[0]!.subject).toBe('[EN INVITE] Join Org b');
+    expect(sentMails[0]!.html).toContain('invited you as Admin.');
   });
 });

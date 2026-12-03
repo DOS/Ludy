@@ -1573,18 +1573,24 @@ export function createRpcHandler(
             let sent: DeliveryResult | undefined;
             let inviteTemplate: { locale: EmailTemplateLocale; subject: string; preheader: string; blocks: EmailBlock[] } | undefined;
             if (runtime.installed('email')) {
-              const resolved = await runtime
-                .query<{ source: 'override' | 'builtin'; locale: EmailTemplateLocale; subject: string; preheader: string; blocks: EmailBlock[] }>(
-                  'email.template.resolve',
-                  { slot: 'kernel.member.invite', locale: 'vi' },
-                  { actor, orgId: org.orgId },
-                )
-                .catch((error: unknown) => {
-                  if (!(error instanceof DomainError && error.code === 'MODULE_OFF')) {
-                    console.error(`[mail] invite template resolution fell back to default: ${error instanceof Error ? error.name : 'unknown error'}`);
-                  }
-                  return null;
-                });
+              type ResolvedInvite = { source: 'override' | 'builtin'; locale: EmailTemplateLocale; subject: string; preheader: string; blocks: EmailBlock[] };
+              let moduleOff = false;
+              const resolveFor = (locale: EmailTemplateLocale) =>
+                runtime
+                  .query<ResolvedInvite>('email.template.resolve', { slot: 'kernel.member.invite', locale }, { actor, orgId: org.orgId })
+                  .catch((error: unknown) => {
+                    if (error instanceof DomainError && error.code === 'MODULE_OFF') {
+                      moduleOff = true;
+                    } else {
+                      console.error(`[mail] invite template resolution fell back to default: ${error instanceof Error ? error.name : 'unknown error'}`);
+                    }
+                    return null;
+                  });
+              let resolved = await resolveFor('vi');
+              if (!moduleOff && resolved?.source !== 'override') {
+                const resolvedEn = await resolveFor('en');
+                if (resolvedEn?.source === 'override') resolved = resolvedEn;
+              }
               if (resolved?.source === 'override') {
                 inviteTemplate = {
                   locale: resolved.locale,
