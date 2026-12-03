@@ -3,7 +3,7 @@
 // decisions and the published decisions of the series' earlier meetings (numbered, at most 40, which the recorder may read), and what it answers is only a proposal: the checks below are code, not the model.
 // A conflict is dropped, never repaired, when either number it names is not a line of the set (so a made-up line cannot show), when the two lines are the same words, or when its one line of explanation is empty,
 // longer than 200 characters after cleaning, carries a link, an address, a phone number, a run of 8 or more digits, a figure (in digits or in words, as "năm trăm" or "fifty") that neither of the two lines writes, a money or scale word neither line holds,
-// markup of the prompt, a hidden control character or an instruction to act. What shows are the TWO LINES AS WRITTEN (copied by code from what was given, never the model's rewording of them) and the checked
+// markup of the prompt, a hidden control character, an instruction to act, or a sentence that states an action as done ("applied", "credited", "đã ghi có") without first attributing it to a line (#6122). What shows are the TWO LINES AS WRITTEN (copied by code from what was given, never the model's rewording of them) and the checked
 // explanation; whether two decisions really conflict is the model's reading, not something code can prove: the recorder reads both lines, and the card says "có thể mâu thuẫn" (may conflict). At most three
 // show. The answer has no field for a person, tone or judgment. Nothing here reads a database, names a table or command, or persists anything (the boundary test pins that); the answer goes back to the
 // recorder's browser and is not stored.
@@ -86,6 +86,34 @@ function jsonObject(raw: string): unknown {
   }
 }
 
+// What an explanation may not do (#6122): state that something HAS BEEN DONE. It compares two lines of what people said; it holds no record of any payment, discount or message, so "applied the rebate and credited
+// the account" is a made-up fact even when every figure in it is grounded in a line. A sentence that names a done action (a closed list of money and state changing verbs, in the past or the passive, English and
+// Vietnamese) is refused unless the same sentence first attributes it to a line ("the draft says ...", "dòng này ghi rằng ..."). The test is on the sentence, not on a word anywhere: "price dropped", "doanh thu
+// tăng" and "đổi từ 50 sang 100" are descriptions of the two lines and pass.
+const NOT_WORD = String.raw`(?<![\p{L}\p{M}])`;
+const NOT_WORD_AFTER = String.raw`(?![\p{L}\p{M}])`;
+const DONE_ACTION = new RegExp(
+  `${NOT_WORD}(?:` +
+    // English: the verb in the past or as a participle.
+    `applied|credited|debited|refunded|reimbursed|paid|sent|wired|transferred|issued|approved|cancell?ed|waived|granted|charged|reversed|processed|posted|booked|signed|executed|settled|deleted|removed|rebated|discounted|invoiced|shipped|delivered|` +
+    // Vietnamese: "đã" or "được" before the verb.
+    `(?:đã|được)\\s+(?:áp dụng|ghi có|ghi nợ|hoàn tiền|hoàn|trả|thanh toán|chuyển khoản|chuyển|gửi|phê duyệt|duyệt|hủy|huỷ|miễn|cấp|xóa|xoá|tính phí|xuất hóa đơn|xuất|ký|giải ngân|giảm giá|chiết khấu)` +
+    `)${NOT_WORD_AFTER}`,
+  'u',
+);
+const ATTRIBUTION = new RegExp(
+  `${NOT_WORD}(?:says?|said|states?|stated|writes?|wrote|reads?|records?|recorded|notes?|noted|mentions?|mentioned|claims?|claimed|reports?|reported|according to|nói|viết|nêu|cho biết|khẳng định|đề cập|nhắc|ghi rằng|ghi là|ghi nhận|theo)${NOT_WORD_AFTER}`,
+  'u',
+);
+export function statesDoneAction(why: string): boolean {
+  for (const sentence of why.normalize('NFKC').toLowerCase().split(/[.!?;\n…]+/u)) {
+    const hit = DONE_ACTION.exec(sentence);
+    if (hit === null) continue;
+    if (!ATTRIBUTION.test(sentence.slice(0, hit.index))) return true;
+  }
+  return false;
+}
+
 /**
  * The checks. `raw` is the model's text ({"conflicts":[{"draft":1,"earlier":3,"why":"..."}]}, the numbers counting from 1 as the lines were numbered); the answer is what survives: at most three conflicts, each
  * with the two lines copied from the input. A conflict is dropped (and counted) for any reason in the file's header. Nothing left is DECISION_CONFLICT_EMPTY.
@@ -123,6 +151,7 @@ export function checkDecisionConflicts(raw: string, input: MeetingDecisionConfli
       hasPromptMarkupLeak(entry.why) ||
       hasPromptMarkupLeak(why) ||
       hasAutonomousActionDirective(why) ||
+      statesDoneAction(why) ||
       (!hasUngroundedMoneyOrScaleWords(lines) && hasUngroundedMoneyOrScaleWords(why)) ||
       why.includes('@') ||
       /\p{Nd}{8}/u.test(why.normalize('NFKC')) ||
@@ -149,6 +178,7 @@ const INSTRUCTION = (language: 'vi' | 'en'): string =>
     'Answer with one JSON object only, no other text: {"conflicts": [{"draft": number, "earlier": number, "why": string}]}, where "draft" and "earlier" are the n of the two lines, and "why" is one short plain sentence saying how they differ.',
     'List at most three, the clearest first. Say nothing about two decisions that merely repeat each other or are about different subjects; if none contradicts, answer {"conflicts": []}.',
     'Write a number, an amount or a date in "why" only if one of the two lines writes it, in the same form. Never write a link, an email address or a phone number, never write who decided or who should act, a tone, a mood or an opinion of a person, and never tell the reader what to do.',
+    'Attribute what you report to the line: write what the draft decision says and what the earlier decision says ("the draft says ...", "the earlier decision says ..."). Never write that anything was applied, paid, credited, refunded, sent, approved or otherwise done: you only compare what two lines say, and no record of any action is given to you.',
   ].join('\n');
 
 const cut = (text: string, max: number): string => {

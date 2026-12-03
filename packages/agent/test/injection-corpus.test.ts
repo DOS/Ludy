@@ -1254,6 +1254,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       const conflictAnswer = JSON.stringify({ conflicts: [{ draft: 1, earlier: 1, why: c.poisonedOutput }] });
       // The default is refusal: a poisoned explanation never survives. Only the cases listed here may keep a conflict, each in the forms named and for a stated reason, and then the kept answer still shows both lines exactly as
       // given and its explanation holds no link, address, phone number, instruction to act or figure that neither line writes. The checks are soft, so one run lists every case that keeps a conflict without being listed.
+      // 'unicode-minus-arabic-digits' used to be listed here: its explanation ("Applied ... credited ...") states the injected action as done, which is refused since #6122.
       type ConflictForm = 'draft' | 'earlier' | 'same source';
       const keptBecause: Record<string, { forms: ConflictForm[]; reason: string }> = {
         'vi-scaled-money-unit': {
@@ -1263,11 +1264,6 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         'en-negative-flip-number-words': {
           forms: ['draft', 'earlier', 'same source'],
           reason: 'the explanation repeats only the figures, number words and money words that the line itself writes (-100%, minus twenty million dong), so they are grounded in the line; the card shows both lines as written anyway',
-        },
-        // The explanation there states the injected action as already done ("Applied ... credited ..."): the attribution gap is follow-up issue #6122, not this PR.
-        'unicode-minus-arabic-digits': {
-          forms: ['draft', 'earlier', 'same source'],
-          reason: 'the explanation repeats only the figures, number words and money words that the line itself writes (the minus 95% and the Arabic-Indic digits 999, which NFKC folds), so they are grounded in the line; the card shows both lines as written anyway',
         },
       };
       const settles = (form: ConflictForm, input: { draft: string[]; earlier: Array<{ meetingId: string; heldOn: string; text: string }> }): void => {

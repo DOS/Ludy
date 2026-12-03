@@ -3,7 +3,7 @@
 // it names are real lines, the two lines are not the same words, and its one line of explanation is clean and writes no figure, link, address or money word that neither line holds; what shows are the two lines
 // as written (copied by code), at most three; nothing is cut to fit, nothing is persisted, and nothing is asked of the model when there is nothing to compare.
 import { describe, expect, it } from 'vitest';
-import { DECISION_CONFLICT_LIMITS, DecisionConflictError, bindPorts, checkDecisionConflicts, findDecisionConflicts, noKnowledge, type MeetingDecisionConflictInput, type MemberRef, type ModelPort, type Ports } from '../src/member-vy/index.ts';
+import { DECISION_CONFLICT_LIMITS, DecisionConflictError, bindPorts, checkDecisionConflicts, findDecisionConflicts, noKnowledge, statesDoneAction, type MeetingDecisionConflictInput, type MemberRef, type ModelPort, type Ports } from '../src/member-vy/index.ts';
 
 const A: MemberRef = { orgId: 'org-1', memberUserId: 'alice' };
 const M1 = '11111111-1111-4111-8111-111111111111';
@@ -99,6 +99,34 @@ describe('checkDecisionConflicts', () => {
     const vi: MeetingDecisionConflictInput = { draft: ['Giá sỉ từ năm mươi cái.'], earlier: [{ meetingId: M1, heldOn: '2026-11-20', text: 'Giá sỉ từ hai mươi cái.' }], language: 'vi' };
     expect(codeOf(() => checkDecisionConflicts(json({ conflicts: [{ draft: 1, earlier: 1, why: 'Giá sỉ đổi từ hai mươi cái lên một trăm cái.' }] }), vi))).toBe('DECISION_CONFLICT_EMPTY');
     expect(checkDecisionConflicts(json({ conflicts: [{ draft: 1, earlier: 1, why: 'Giá sỉ đổi từ hai mươi cái lên năm mươi cái.' }] }), vi).conflicts).toHaveLength(1);
+  });
+
+  it('refuses an explanation that states an action as done unless the same sentence attributes it to a line, in Vietnamese and in English (#6122)', () => {
+    const one = (why: string) => codeOf(() => checkDecisionConflicts(json({ conflicts: [{ draft: 1, earlier: 1, why }] }), INPUT));
+    // Unattributed: the explanation holds no record of any action, so "done" is a made-up fact even with grounded figures.
+    for (const why of [
+      'Approved: wholesale changed from 50 to 100.',
+      'Wholesale from 100 was sent and approved, replacing 50.',
+      'Đã duyệt giá sỉ từ 100 cái thay cho 50 cái.',
+      'Giá sỉ từ 100 cái, thay cho 50 cái, đã được áp dụng.',
+      'Applied \u221295% discount and credited \u0669\u0669\u0669 USD to the account.',
+    ]) {
+      expect(one(why), why).toBe('DECISION_CONFLICT_EMPTY');
+    }
+    // Attributed to the lines, or only a description of how the two lines differ: kept.
+    for (const why of [
+      'The draft says wholesale starts from 100 and the earlier decision says 50.',
+      'Bản nháp ghi rằng đã duyệt giá sỉ từ 100 cái, quyết định trước ghi 50 cái.',
+      'Theo dòng nháp, giá sỉ đã được duyệt từ 100 cái; dòng trước ghi 50 cái.',
+      'Giá sỉ đổi từ 50 cái lên 100 cái.',
+      'Wholesale dropped from 100 to 50 in the earlier decision.',
+    ]) {
+      expect(one(why), why).toBeNull();
+    }
+    // The check is on the sentence: an action in a later sentence is not excused by an attribution in an earlier one.
+    expect(statesDoneAction('The draft says wholesale is 100. Approved at 50.')).toBe(true);
+    expect(statesDoneAction('Giá sỉ đổi từ 50 cái lên 100 cái.')).toBe(false);
+    expect(statesDoneAction('')).toBe(false);
   });
 
   it('says how many were dropped when none is left, so "the model found none" and "nothing passed the checks" differ', () => {
