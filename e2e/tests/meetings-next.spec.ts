@@ -20,7 +20,7 @@ function meeting(slug: string, id: string, title: string): void {
 function item(slug: string, meetingId: string, title: string, daysAhead: number | null): void {
   exec(
     `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, when_parsed, stage, status, tainted, transcript_seconds)
-     SELECT t.org_id, :'iid'::uuid, :'mid'::uuid, :'title', 'Lan', 'tuần sau', CASE WHEN :'ahead' = '' THEN NULL ELSE ((now() at time zone 'Asia/Ho_Chi_Minh')::date + (:'ahead')::int) END, 'published', 'suggested', false, 10
+     SELECT t.org_id, :'iid'::uuid, :'mid'::uuid, :'title', 'Lan', 'tuần sau', (now() at time zone 'Asia/Ho_Chi_Minh')::date + NULLIF(:'ahead', '')::int, 'published', 'suggested', false, 10
      FROM ludy_kernel.tenant t WHERE t.slug = :'slug'`,
     { iid: randomUUID(), mid: meetingId, title, ahead: daysAhead === null ? '' : String(daysAhead), slug },
   );
