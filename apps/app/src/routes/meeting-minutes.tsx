@@ -37,6 +37,7 @@ export function MinutesSheet({ model, company, title, place, template }: { model
         <div className="text-center">
           <h1 className="text-xl font-bold tracking-wide">{t('minutes.heading')}</h1>
           <p className="font-medium">{t('minutes.subject', { title })}</p>
+          {/* Capitals kept: the draft stamp of a printed sheet, two words (#6147). */}
           {!m.published && (
             <p className="mt-2 inline-block rounded border-2 border-foreground px-3 py-1 text-base font-bold uppercase tracking-widest" data-testid="minutes-draft">
               {t('minutes.draft')}

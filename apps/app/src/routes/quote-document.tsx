@@ -158,6 +158,7 @@ export function QuoteDocumentPage() {
           </header>
 
           <section className="space-y-0.5 break-words rounded-md border border-border p-4 print:break-inside-avoid">
+            {/* Capitals kept here, on the table head and on the notes, terms and bank captions below: each is one or two words (#6147). */}
             <h3 className="text-xs font-medium uppercase text-muted-foreground">{t('buyer')}</h3>
             <p className="font-medium text-foreground">{doc.buyer.name}</p>
             {doc.buyer.taxCode && <p className="text-muted-foreground">{t('taxCode', { code: doc.buyer.taxCode })}</p>}
