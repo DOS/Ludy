@@ -23536,6 +23536,9 @@ export const vi = {
       speaking_style: {
         get: 'Xem cách nói của từng người trong cuộc họp: tốc độ, từ đệm và đoạn nói liền dài nhất',
       },
+      deal: {
+        minutes_excerpt: 'Đọc phần biên bản đã đăng của các cuộc họp gắn với một cơ hội để Dy gợi ý dòng hàng cho báo giá',
+      },
       deal_update: {
         confirm: 'Lưu phần cập nhật cơ hội của người ghi biên bản cuộc họp',
         facts: 'Đọc biên bản đã chia sẻ và cơ hội được liên kết để đề xuất cập nhật cơ hội',

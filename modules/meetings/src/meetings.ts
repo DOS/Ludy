@@ -39,6 +39,7 @@ import { translateRunCommands, translateRunQueries } from './translate-run.ts';
 import { askRunCommands, askRunQueries } from './ask.ts';
 import { briefCommands, briefQueries } from './brief.ts';
 import { briefDraftCommands, briefDraftQueries } from './brief-draft.ts';
+import { dealMinutesQueries } from './deal-minutes.ts';
 import { digestCommands, digestQueries } from './digest.ts';
 import { highlightsCommands, highlightsQueries } from './highlights.ts';
 import { labelsCommands, labelsQueries } from './labels.ts';
@@ -1322,6 +1323,7 @@ export const meetingsQueries = [
   ...briefQueries,
   ...briefDraftQueries,
   ...digestQueries,
+  ...dealMinutesQueries,
   ...loadQueries,
   ...trackersQueries,
   ...trackerAlertQueries,

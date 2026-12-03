@@ -23532,6 +23532,9 @@ export const en = {
       speaking_style: {
         get: 'See how each speaker spoke in a meeting: pace, filler words and longest stretch',
       },
+      deal: {
+        minutes_excerpt: 'Read the published minutes of the meetings linked to a deal, so Dy can suggest quote lines',
+      },
       deal_update: {
         confirm: 'Save the recorder\'s update of the deal a meeting is linked to',
         facts: 'Read the published minutes and the linked deal to propose a deal update',

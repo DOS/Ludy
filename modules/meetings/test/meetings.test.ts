@@ -279,6 +279,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.brief_draft.list',
       'meetings.digest.facts',
       'meetings.digest.status',
+      'meetings.deal.minutes_excerpt',
       'meetings.load.week',
       'meetings.tracker.list',
       'meetings.tracker.hits',
