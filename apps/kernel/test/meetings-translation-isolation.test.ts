@@ -196,6 +196,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_sign_vault_pages.sql',
       // #6022 (eSign Slice 7c-2): org_purge restates the full table list with ludy_sign.envelope_comment added.
       'ludy_kernel_org_purge_sign_comments.sql',
+      // #5914 (ADR-0063 Slice B): org_purge restates the full table list with ludy_hr.record_minutes and ludy_meetings.minutes_hr_link added.
+      'ludy_kernel_org_purge_hr_record_minutes.sql',
       // #6009 (HR Stage 9A S9-1): org_purge restates the full table list with ludy_hr.attendance_correction_request and ludy_hr.comp_off_entry added.
       'ludy_kernel_org_purge_stage9a.sql',
     ]);

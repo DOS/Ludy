@@ -538,7 +538,12 @@ suite('HR Stage 9A self-service attendance corrections & OT comp-off ledger (#60
     await o1.exec(o1.admin, 'hr.overtime.credit_comp_off', { requestId: sundayRollupOt.requestId });
     const sheetAfterConvert = await o1.query<HrRunSheet>(o1.admin, 'hr.payroll.run.sheet', { runId: run.runId });
     const staffLineAfterConvert = sheetAfterConvert.lines.find((l) => l.employeeId === o1.staffEmp);
-    expect(staffLineAfterConvert?.inputs.overtime.some((e) => e.dayKind === 'weekly_rest_day')).toBe(false);
+    const overtimeInputs = (staffLineAfterConvert?.inputs.overtime ?? []) as ReadonlyArray<{
+      dayKind: string;
+      night: boolean;
+      hours: string;
+    }>;
+    expect(overtimeInputs.some((e) => e.dayKind === 'weekly_rest_day')).toBe(false);
 
     // Once a month's payroll_run is approved/paid/closed, overtime.approve_final with creditToCompOff=true is refused!
     const lockRunPrep = await adminPool.connect();
