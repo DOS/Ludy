@@ -47,6 +47,29 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter "@ludy/e2e"
 
+      # The browser's system packages (35 MB of fonts and libraries) come from the runner's Ubuntu mirror with `apt-get`, and one run
+      # spent 10 min 47 s on them at 54 kB/s (#3756; the browser download itself took 7 s). The .deb files are cached with the browser
+      # by Playwright version and runner image: on a hit `apt-get` finds them in /var/cache/apt/archives and downloads nothing, and
+      # apt checks every file against the signed package index, so a cached file that does not match is fetched again. Only a push to
+      # dev saves a cache the pull requests read; a pull request's own cache is visible to that pull request alone.
+      - name: Playwright version
+        id: playwright
+        run: |
+          echo "version=$(pnpm --filter @ludy/e2e exec playwright --version | grep -oE '[0-9]+(\.[0-9]+)+' | head -n1)" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+
+      # The cache action runs as the runner user: it can only put the files in this directory when the runner owns it (apt, as root, still writes there).
+      - name: Let the cache restore the apt packages
+        run: sudo chown "$USER" /var/cache/apt/archives
+
+      - name: Cache the browser and its system packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            /var/cache/apt/archives/*.deb
+          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.image }}-${{ steps.playwright.outputs.version }}
+
       - name: Install Chromium
         run: pnpm --filter @ludy/e2e exec playwright install --with-deps chromium
 
@@ -115,6 +138,29 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter "@ludy/e2e"
+
+      # The browser's system packages (35 MB of fonts and libraries) come from the runner's Ubuntu mirror with `apt-get`, and one run
+      # spent 10 min 47 s on them at 54 kB/s (#3756; the browser download itself took 7 s). The .deb files are cached with the browser
+      # by Playwright version and runner image: on a hit `apt-get` finds them in /var/cache/apt/archives and downloads nothing, and
+      # apt checks every file against the signed package index, so a cached file that does not match is fetched again. Only a push to
+      # dev saves a cache the pull requests read; a pull request's own cache is visible to that pull request alone.
+      - name: Playwright version
+        id: playwright
+        run: |
+          echo "version=$(pnpm --filter @ludy/e2e exec playwright --version | grep -oE '[0-9]+(\.[0-9]+)+' | head -n1)" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+
+      # The cache action runs as the runner user: it can only put the files in this directory when the runner owns it (apt, as root, still writes there).
+      - name: Let the cache restore the apt packages
+        run: sudo chown "$USER" /var/cache/apt/archives
+
+      - name: Cache the browser and its system packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            /var/cache/apt/archives/*.deb
+          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.image }}-${{ steps.playwright.outputs.version }}
 
       - name: Install Chromium
         run: pnpm --filter @ludy/e2e exec playwright install --with-deps chromium

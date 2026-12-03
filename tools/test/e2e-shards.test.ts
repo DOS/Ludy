@@ -100,4 +100,24 @@ describe('Playwright shards', () => {
     const joined = /\n {4}networks:\n((?: {6}- .+\n?)+)/.exec(block)?.[1]?.trim().split('\n').map((l) => l.trim());
     expect(joined).toEqual(['- model']);
   });
+
+  it('caches the browser and its apt packages by Playwright version before the install, in the shards and in the AI job (#3756)', () => {
+    const workflow = readFileSync(`${ROOT}.github/workflows/e2e.yml`, 'utf8');
+    const steps = workflow.split('\n').filter((line) => !line.trim().startsWith('#'));
+    const text = steps.join('\n');
+    // The cache action is pinned by commit like every other action, once per job that installs the browser.
+    expect(text.match(/uses: actions\/cache@[0-9a-f]{40} # v\d+\.\d+\.\d+/g)).toHaveLength(2);
+    expect(text.match(/--with-deps chromium/g)).toHaveLength(2);
+    expect(text.match(/key: playwright-chromium-\$\{\{ runner\.os \}\}-\$\{\{ steps\.playwright\.outputs\.image \}\}-\$\{\{ steps\.playwright\.outputs\.version \}\}/g)).toHaveLength(2);
+    expect(text.match(/\/var\/cache\/apt\/archives\/\*\.deb/g)).toHaveLength(2);
+    // In each job the cache is restored before the browser is installed, so the install finds the files.
+    let from = 0;
+    for (let n = 0; n < 2; n += 1) {
+      const cache = text.indexOf('uses: actions/cache@', from);
+      const install = text.indexOf('--with-deps chromium', from);
+      expect(cache, `cache ${n}`).toBeGreaterThan(-1);
+      expect(install, `install ${n}`).toBeGreaterThan(cache);
+      from = install + 1;
+    }
+  });
 });
