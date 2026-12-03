@@ -44,6 +44,7 @@ import {
 import { createHttpApp } from '../src/http.ts';
 import { acceptInboundEmail, processInboundEmail } from '../src/inbound.ts';
 import { runMailJob, type MailTemplates } from '../src/mail-queue.ts';
+import { orgPurgeCommand, runOrgPurge } from '../src/org-purge.ts';
 import { createRpcHandler } from '../src/rpc.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { inProcessExtract } from './extract-service.ts';
@@ -220,7 +221,10 @@ SUITE('email one-click unsubscribe and preference page (#543)', () => {
       queries: [...kernelQueries({ inboundDomain: INBOUND_DOMAIN }), ...emailQueries],
     };
     api = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off') }).register(registered);
-    worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off') }).register(registered);
+    worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off') }).register({
+      commands: [...registered.commands, orgPurgeCommand({ store })],
+      queries: registered.queries,
+    });
     extract = await inProcessExtract();
     webDistDir = mkdtempSync(join(tmpdir(), 'ludy-e6-web-'));
     writeFileSync(join(webDistDir, 'index.html'), '<!doctype html><title>Ludy</title>');
@@ -766,53 +770,54 @@ SUITE('email one-click unsubscribe and preference page (#543)', () => {
     );
     expect(forgedRes).toMatchObject({ duplicate: false, fileIds: [], unsubscribe: 'dropped' });
 
-    // Record a revocation row and verify org_purge deletes ludy_email.unsubscribe_revocation cleanly within a transaction.
+    // Record a revocation row and verify org_purge deletes ludy_email.unsubscribe_revocation cleanly via kernel.org.purge.
     await api.execute(
       'email.unsubscribe_token.revoke',
       { tokenSha256: sha256Hex('dummy-token'), contactPointId: contact.id, mailId: mail.id, reason: 'purge-check' },
       { actor: asUser(owner.userId), orgId: owner.orgId },
     );
     const dayMs = 86_400_000;
-    const workerRoot = new pg.Client({
-      connectionString: (() => {
-        const u = new URL(adminUrl);
-        u.username = 'ludy_worker';
-        u.password = 'test-worker-pw';
-        return u.toString();
-      })(),
-    });
-    await workerRoot.connect();
+    const cAdmin = new pg.Client({ connectionString: adminUrl });
+    await cAdmin.connect();
     try {
-      const cAdmin = new pg.Client({ connectionString: adminUrl });
-      await cAdmin.connect();
-      try {
-        await cAdmin.query('BEGIN');
-        await cAdmin.query('SET LOCAL session_replication_role = replica');
-        await cAdmin.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [owner.orgId]);
-        await cAdmin.query('COMMIT');
-        for (const [command, actorType, actorId, daysAgo, detail] of [
-          ['kernel.org.offboard', 'user', owner.userId, 36, {}],
-          ['kernel.org.export.record', 'system', null, 31, { format: 'crove.org-export.v2' }],
-        ] as const) {
-          await cAdmin.query(
-            `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
-             VALUES ($1, $2, $3, $4, $5, $6, 'ok', $7, $8)`,
-            [owner.orgId, new Date(Date.now() - daysAgo * dayMs), actorType, actorId, command, randomUUID(), '0'.repeat(64), JSON.stringify(detail)],
-          );
-        }
-      } finally {
-        await cAdmin.end();
-      }
-      await workerRoot.query('BEGIN');
-      await workerRoot.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [owner.orgId]);
-      const purge = await workerRoot.query<{ outcome: string; counts: { deleted: Record<string, number> } }>(
-        'SELECT * FROM ludy_kernel.org_purge(30)',
+      await cAdmin.query('BEGIN');
+      await cAdmin.query('SET LOCAL session_replication_role = replica');
+      await cAdmin.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [owner.orgId]);
+      await cAdmin.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, $2, 'user', $3, 'kernel.org.offboard', $4, 'ok', $5, '{}'::jsonb),
+                ($1, $6, 'system', NULL, 'kernel.org.export.record', $7, 'ok', $5, '{"format":"crove.org-export.v2"}'::jsonb)`,
+        [
+          owner.orgId,
+          new Date(Date.now() - 36 * dayMs),
+          owner.userId,
+          randomUUID(),
+          '0'.repeat(64),
+          new Date(Date.now() - 31 * dayMs),
+          randomUUID(),
+        ],
       );
-      await workerRoot.query('COMMIT');
-      expect(purge.rows[0]?.outcome).toBe('ok');
-      expect(purge.rows[0]?.counts.deleted['ludy_email.unsubscribe_revocation']).toBe(1);
+      await cAdmin.query('COMMIT');
     } finally {
-      await workerRoot.end();
+      await cAdmin.end();
     }
+    const purgeLogs: string[] = [];
+    const purgeCode = await runOrgPurge(
+      { runtime: worker, minDays: 30, log: (l) => purgeLogs.push(l), error: (l) => purgeLogs.push(l) },
+      [owner.orgId, '--reason', 'E6 unsubscribe org_purge check'],
+    );
+    expect(purgeCode, purgeLogs.join('\n')).toBe(0);
+    const revRemaining = await admin<{ n: string }>(
+      `SELECT count(*)::text AS n FROM ludy_email.unsubscribe_revocation WHERE org_id = $1`,
+      [owner.orgId],
+    );
+    expect(revRemaining[0]?.n).toBe('0');
+    const purgeAudit = await admin<{ deleted_count: string }>(
+      `SELECT detail->'counts'->'deleted'->>'ludy_email.unsubscribe_revocation' AS deleted_count
+         FROM ludy_kernel.audit_event
+        WHERE org_id = $1 AND command = 'kernel.org.purge' AND outcome = 'ok'`,
+      [owner.orgId],
+    );
+    expect(purgeAudit[0]?.deleted_count).toBe('1');
   });
 });

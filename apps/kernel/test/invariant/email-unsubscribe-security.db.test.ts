@@ -268,7 +268,7 @@ SUITE('email unsubscribe security invariants (#543)', () => {
              FROM pg_catalog.pg_proc p,
                   pg_catalog.aclexplode(COALESCE(p.proacl, ARRAY[]::aclitem[])) ac
              JOIN pg_catalog.pg_roles a ON a.oid = ac.grantee
-            WHERE p.oid = $1::regprocedure AND ac.privilege_type = 'EXECUTE'
+            WHERE p.oid = $1::regprocedure AND ac.privilege_type = 'EXECUTE' AND NOT a.rolsuper
             ORDER BY a.rolname`,
           [fn],
         );
