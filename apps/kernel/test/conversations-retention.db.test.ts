@@ -1348,9 +1348,9 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
       sandboxNoticeBody({
         accountId: o.accountId,
         events: [
-          { ...hideBase, contact: { id: '' }, text: '', hiddenOnly: true, hidden: true },
+          { ...hideBase, contact: { id: `commenter:${hideBase.threadId}` }, text: '', hiddenOnly: true, hidden: true },
           { ...hideBase, hidden: false },
-          { ...hideBase, messageId: 'm-hide-missing', contact: { id: '' }, text: '', hiddenOnly: true, hidden: true },
+          { ...hideBase, messageId: 'm-hide-missing', contact: { id: `commenter:${hideBase.threadId}` }, text: '', hiddenOnly: true, hidden: true },
         ],
       }),
     );
@@ -1361,7 +1361,7 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
         ?.hidden_at,
     ).toBeNull();
     // Reverse toggle starting from hidden state: hiddenOnly unhide followed by content re-hide in one batch must end hidden.
-    await park(sandboxNoticeBody({ accountId: o.accountId, events: [{ ...hideBase, contact: { id: '' }, text: '', hiddenOnly: true, hidden: true }] }));
+    await park(sandboxNoticeBody({ accountId: o.accountId, events: [{ ...hideBase, contact: { id: `commenter:${hideBase.threadId}` }, text: '', hiddenOnly: true, hidden: true }] }));
     await intake();
     expect(
       (await rows<{ hidden_at: Date | null }>('SELECT hidden_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [o.orgId, 'm-hide-seq']))[0]
@@ -1371,7 +1371,7 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
       sandboxNoticeBody({
         accountId: o.accountId,
         events: [
-          { ...hideBase, contact: { id: '' }, text: '', hiddenOnly: true, hidden: false },
+          { ...hideBase, contact: { id: `commenter:${hideBase.threadId}` }, text: '', hiddenOnly: true, hidden: false },
           { ...hideBase, hidden: true },
         ],
       }),
@@ -1389,7 +1389,7 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
       await rows<{ hidden_at: Date | null }>('SELECT hidden_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [o.orgId, 'm-hide-seq'])
     )[0]?.hidden_at;
     expect(hiddenBefore).not.toBeNull();
-    await park(sandboxNoticeBody({ accountId: o.accountId, events: [{ ...hideBase, contact: { id: '' }, text: '', hiddenOnly: true, hidden: true }] }));
+    await park(sandboxNoticeBody({ accountId: o.accountId, events: [{ ...hideBase, contact: { id: `commenter:${hideBase.threadId}` }, text: '', hiddenOnly: true, hidden: true }] }));
     await intake();
     expect(
       (await rows<{ hidden_at: Date | null }>('SELECT hidden_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [o.orgId, 'm-hide-seq']))[0]
