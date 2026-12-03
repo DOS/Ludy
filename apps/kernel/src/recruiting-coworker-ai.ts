@@ -117,6 +117,8 @@ export async function generateRecruitingBrief(
     strengths: result.strengths,
     risks: result.risks,
     interviewQuestions: result.interviewQuestions,
+    returningDelta: result.returningDelta ?? null,
+    autoRejected: false,
     ai: result.ai,
   };
 }
