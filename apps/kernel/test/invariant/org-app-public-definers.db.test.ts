@@ -113,6 +113,39 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: 'Two-step pre-registration for #6092 (Slice 7c-3 2-way self-serve public .docx intake public_hub_start overload)',
     expires: '2026-12-31',
   },
+  {
+    fn: 'ludy_hr.public_interview_booking_resolve(text)',
+    app: 'hr',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'hr-interview-booking-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #6012 (Stage 9D S9-4 1-time candidate interview booking org lookup definer gated via isHrAllowedForOrg in hr-interview-booking-http.ts)',
+    expires: '2026-12-31',
+  },
+  {
+    fn: 'ludy_hr.public_interview_booking_view(text)',
+    app: 'hr',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'hr-interview-booking-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #6012 (Stage 9D S9-4 1-time candidate interview booking view definer gated via resolveBookingOrg in hr-interview-booking-http.ts)',
+    expires: '2026-12-31',
+  },
+  {
+    fn: 'ludy_hr.public_interview_booking_consume(text,timestamp with time zone,timestamp with time zone)',
+    app: 'hr',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'hr-interview-booking-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #6012 (Stage 9D S9-4 1-time candidate interview booking consume definer gated via resolveBookingOrg in hr-interview-booking-http.ts)',
+    expires: '2026-12-31',
+  },
 ];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   [
@@ -136,6 +169,30 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'sealed-context definer (requires ctx_org_id and system actor); only reachable after Runtime enforces MODULE_OFF and entitlement',
     {
       reason: 'Step 1 of 2 pre-registration for #540 (Email E3 cross-org sender domain uniqueness check definer, granted to ludy_tenant)',
+      expires: '2026-12-31',
+    },
+  ],
+  [
+    'ludy_hr.attendance_correction_employee_name(uuid,uuid)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
+    {
+      reason: 'Two-step pre-registration for #6009 (Stage 9A attendance correction employee display name lookup, granted to ludy_tenant)',
+      expires: '2026-12-31',
+    },
+  ],
+  [
+    'ludy_hr.employee_scheduled_hours_per_day(uuid,uuid,date)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
+    {
+      reason: 'Two-step pre-registration for #6009 (Stage 9A self/manager scheduled hours lookup without exposing salary columns, granted to ludy_tenant)',
+      expires: '2026-12-31',
+    },
+  ],
+  [
+    'ludy_hr.self_payroll_dependents(uuid)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
+    {
+      reason: 'Two-step pre-registration for #6010 (Stage 9B self-service dependent list without sealed ID/tax values, granted to ludy_tenant)',
       expires: '2026-12-31',
     },
   ],
@@ -1321,6 +1378,9 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
         } else if (entry.callerFile === 'hr-careers-http.ts') {
           expect(src).toMatch(appOnRe);
           blockGateRe = /\bisHrAllowedForOrg\s*\(/;
+        } else if (entry.callerFile === 'hr-interview-booking-http.ts') {
+          expect(src).toMatch(appOnRe);
+          blockGateRe = bareName === 'public_interview_booking_resolve' ? /\bisHrAllowedForOrg\s*\(/ : /\bresolveBookingOrg\s*\(/;
         } else if (entry.callerFile === 'projects-github-webhook.ts') {
           expect(src).toMatch(appOnRe);
           blockGateRe = appOnRe;
