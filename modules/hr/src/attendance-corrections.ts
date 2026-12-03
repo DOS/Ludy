@@ -614,7 +614,32 @@ export const attendanceCorrectionApproveFinal = defineCommand({
     if (!preRead) throw correctionNotFound();
 
     const preMonth = iso(preRead.attendance_date).slice(0, 7);
-    await lockOvertimeRun(ctx.trx, ctx.orgId, preRead.legal_entity_id, preMonth);
+    const preWorkDate = iso(preRead.attendance_date);
+    const [preEmp, preLog] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_hr.payroll_employee')
+        .select(['legal_entity_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', preRead.employee_id)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_hr.attendance_log')
+        .select(['legal_entity_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('employee_id', '=', preRead.employee_id)
+        .where('work_date', '=', preWorkDate)
+        .executeTakeFirst(),
+    ]);
+    const preEntityIds = Array.from(
+      new Set([
+        preRead.legal_entity_id,
+        ...(preEmp ? [preEmp.legal_entity_id] : []),
+        ...(preLog ? [preLog.legal_entity_id] : []),
+      ]),
+    ).sort();
+    for (const entityId of preEntityIds) {
+      await lockOvertimeRun(ctx.trx, ctx.orgId, entityId, preMonth);
+    }
     const selfApproved = await assertNotSelfApprover(ctx.trx, ctx.orgId, callerUserId, role, preRead.employee_id, true);
     await lockEmployeeErasure(ctx.trx, ctx.orgId, preRead.employee_id);
     const emp = await ctx.trx
@@ -641,11 +666,23 @@ export const attendanceCorrectionApproveFinal = defineCommand({
 
     const workDate = iso(existing.attendance_date);
     const workMonth = workDate.slice(0, 7);
+    const logRow = await ctx.trx
+      .selectFrom('ludy_hr.attendance_log')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', emp.id)
+      .where('work_date', '=', workDate)
+      .forUpdate()
+      .executeTakeFirst();
+
+    const lockEntityIds = Array.from(
+      new Set([existing.legal_entity_id, emp.legal_entity_id, ...(logRow ? [logRow.legal_entity_id] : [])]),
+    );
     const lockedRun = await ctx.trx
       .selectFrom('ludy_hr.payroll_run')
       .select(['id'])
       .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', existing.legal_entity_id)
+      .where('legal_entity_id', 'in', lockEntityIds)
       .where('month', '=', workMonth)
       .where('status', 'in', ['approved', 'paid', 'closed'])
       .limit(1)
@@ -655,15 +692,6 @@ export const attendanceCorrectionApproveFinal = defineCommand({
         'Kỳ lương tháng này đã được duyệt hoặc chi trả, không thể duyệt chốt đơn giải trình chấm công của tháng đã khóa',
       );
     }
-
-    const logRow = await ctx.trx
-      .selectFrom('ludy_hr.attendance_log')
-      .selectAll()
-      .where('org_id', '=', ctx.orgId)
-      .where('employee_id', '=', emp.id)
-      .where('work_date', '=', workDate)
-      .forUpdate()
-      .executeTakeFirst();
 
     const nextCheckIn = existing.requested_check_in ?? logRow?.checked_in_at ?? null;
     const nextCheckOut = existing.requested_check_out ?? logRow?.checked_out_at ?? null;
