@@ -504,7 +504,7 @@ jobs:
         run: pnpm --filter @ludy/extension check:manifest
 
       # The browser's system packages (35 MB of fonts and libraries) come from the runner's Ubuntu mirror with `apt-get`, and one run
-      # of the extension job hung on them (#3756; the Playwright jobs of e2e.yml lost up to 10 min 47 s at 54 kB/s, and the browser download itself
+      # of the marketing-site job hung on the same packages (#3756; this job installs them too; the Playwright jobs of e2e.yml lost up to 10 min 47 s at 54 kB/s, and the browser download itself
       # takes 7 s). The same cache and check as e2e.yml: the .deb files are cached by Playwright
       # version and runner image: on a hit `apt-get` finds them in /var/cache/apt/archives and downloads nothing. apt itself only
       # compares the size of a file it finds there, so the step after the restore checks the name and the SHA-256 of every cached

@@ -63,6 +63,11 @@ describe('the apt cache of the browser in ci.yml (#3756)', () => {
       expect(order).toEqual([...order].sort((a, b) => a - b));
       // The job holds no secret: a restored cache is only ever read in a job without one.
       expect(text).not.toMatch(/secrets\./);
+      // No permissions of its own (the workflow's contents: read stands), and no environment that could carry a secret.
+      expect(text).not.toMatch(/^ {4}permissions:/m);
+      // The push guard sits on the save step and the hit guard on the check step.
+      expect(text).toMatch(/- name: Save the apt packages for the next runs\n {8}if: github\.event_name == 'push' && steps\.browser-cache\.outputs\.cache-hit != 'true'\n {8}uses: actions\/cache\/save@/);
+      expect(text).toMatch(/- name: Check the cached apt packages against the package index\n {8}if: steps\.browser-cache\.outputs\.cache-hit == 'true'\n/);
     });
 
     it(`${name}: runs the same check as e2e.yml, so the two cannot drift apart`, () => {
