@@ -33,7 +33,7 @@ const adapterOf = (channelProvider: string): string | null => {
 type Ctx = Pick<QueryContext, 'trx' | 'orgId'>;
 
 // The entity a connection issues for and the seller's tax code it issues under: the entity's own code unless one is typed, and a typed one must be the entity's when
-// the entity has one. The API asks this before it seals anything, so no credential is made for an account the entity cannot use; the link command asks it again.
+// the entity has one. The API asks this before it seals anything, so no credential is made for an account the entity cannot use; the connect command asks it again.
 async function resolveSeller(ctx: Ctx, requestedEntity: string | null, requestedTaxCode: string | null): Promise<{ legalEntityId: string; sellerTaxCode: string }> {
   const legalEntityId = await resolveLegalEntity(ctx, requestedEntity);
   const entity = await ctx.trx.selectFrom('ludy_kernel.legal_entity').select('tax_code').where('org_id', '=', ctx.orgId).where('id', '=', legalEntityId).executeTakeFirstOrThrow();
@@ -221,22 +221,41 @@ export const einvoiceConnectionList = defineQuery({
     const rows = await ctx.trx
       .selectFrom('ludy_finance.einvoice_connection as c')
       .innerJoin('ludy_kernel.channel_connection as ch', (join) => join.onRef('ch.org_id', '=', 'c.org_id').onRef('ch.id', '=', 'c.channel_connection_id'))
-      .select(['c.id', 'c.channel_connection_id', 'c.legal_entity_id', 'c.provider', 'c.seller_tax_code', 'c.last_test_state', 'c.last_tested_at', 'ch.display_name', 'ch.status'])
+      .leftJoin('ludy_kernel.tenant_member as m', (join) => join.onRef('m.org_id', '=', 'ch.org_id').onRef('m.user_id', '=', 'ch.connected_by'))
+      .select([
+        'c.id',
+        'c.channel_connection_id',
+        'c.legal_entity_id',
+        'c.provider',
+        'c.seller_tax_code',
+        'c.last_test_state',
+        'c.last_tested_at',
+        'ch.display_name',
+        'ch.status',
+        'ch.status_reason',
+        'm.role as connector_role',
+      ])
       .where('c.org_id', '=', ctx.orgId)
       .orderBy('c.created_at')
       .orderBy('c.id')
       .execute();
-    return rows.map((r) => ({
-      id: r.id,
-      connectionId: r.channel_connection_id,
-      legalEntityId: r.legal_entity_id,
-      provider: r.provider.slice('einvoice_'.length),
-      sellerTaxCode: r.seller_tax_code,
-      displayName: r.display_name,
-      status: r.status,
-      lastTestState: r.last_test_state,
-      lastTestedAt: r.last_tested_at ? new Date(r.last_tested_at).toISOString() : null,
-    }));
+    return rows.map((r) => {
+      // The worker opens the sealed credential only while `channel_connection.connected_by` is still an owner or admin; surface that loss immediately before an issue attempt marks the channel expired.
+      const connectorActive = r.connector_role === 'owner' || r.connector_role === 'admin';
+      const ownerLeft = (r.status === 'active' && !connectorActive) || (r.status === 'expired' && r.status_reason === 'owner_left');
+      return {
+        id: r.id,
+        connectionId: r.channel_connection_id,
+        legalEntityId: r.legal_entity_id,
+        provider: r.provider.slice('einvoice_'.length),
+        sellerTaxCode: r.seller_tax_code,
+        displayName: r.display_name,
+        status: ownerLeft ? ('expired' as const) : r.status,
+        ...(ownerLeft ? { statusReason: 'owner_left' as const } : {}),
+        lastTestState: r.last_test_state,
+        lastTestedAt: r.last_tested_at ? new Date(r.last_tested_at).toISOString() : null,
+      };
+    });
   },
 });
 

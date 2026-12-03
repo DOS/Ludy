@@ -36,6 +36,7 @@ const STATUS: DealUpdateStatus = {
   reason: null,
   deal: { id: '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5c', title: 'Hợp đồng cà phê', stage: 'Đàm phán' },
   minutesKey: 'k1',
+  orgVisible: true,
 };
 
 function render(status: DealUpdateStatus, locale: 'en' | 'vi' = 'en') {
@@ -54,7 +55,7 @@ describe('MeetingDealUpdate', () => {
 
   it('shows nothing when there is no deal, no published minutes or the deal is closed', () => {
     for (const reason of ['no_deal', 'no_minutes', 'deal_closed', 'not_recorder'] as const) {
-      expect(render({ ...STATUS, available: false, enabled: false, reason, deal: null, minutesKey: null }), reason).toBe('');
+      expect(render({ ...STATUS, available: false, enabled: false, reason, deal: null, minutesKey: null, orgVisible: false }), reason).toBe('');
     }
   });
 
@@ -76,6 +77,15 @@ describe('MeetingDealUpdate', () => {
     expect(html).toContain(en.meetings.dealUpdate.state.off);
     expect(html).toContain('data-testid="deal-update-save"');
     expect(html).toContain(en.meetings.dealUpdate.step);
+  });
+
+  it('an attendees-only meeting shows the audience box and keeps Save disabled until it is ticked; an org-wide meeting shows none (#6109)', () => {
+    const closed = render({ ...STATUS, orgVisible: false });
+    expect(closed).toContain('data-testid="deal-update-audience"');
+    expect(closed).toContain(en.meetings.dealUpdate.audience);
+    expect(closed).toMatch(/<button[^>]*disabled[^>]*data-testid="deal-update-save"|<button[^>]*data-testid="deal-update-save"[^>]*disabled/u);
+    expect(render(STATUS)).not.toContain('data-testid="deal-update-audience"');
+    expect(render({ ...STATUS, orgVisible: false }, 'vi')).toContain(viMessages.meetings.dealUpdate.audience);
   });
 
   it('reads in Vietnamese', () => {

@@ -23,6 +23,15 @@ import { projectsManifest } from './manifest.ts';
 import { allocateProjectTaskNumber } from './github.ts';
 import { READERS, WRITERS, assertNotArchived, loadProject, taskNotFound, userOf } from './shared.ts';
 
+// The meetings.* type a task's source_ref names, directly or through an earlier occurrence of a recurring series (`via`), else null.
+function meetingTypeOf(sourceRef: unknown): string | null {
+  if (typeof sourceRef !== 'object' || sourceRef === null) return null;
+  const { type, via } = sourceRef as { type?: unknown; via?: unknown };
+  if (typeof type === 'string' && type.startsWith('meetings.')) return type;
+  if (typeof via === 'string' && via.startsWith('meetings.')) return via;
+  return null;
+}
+
 const DAY_MS = 86_400_000;
 const MAX_WAKE_REASONS = 50;
 const TABLES = projectsManifest.tables;
@@ -456,7 +465,7 @@ export const projectRecurringAdvance = defineCommand({
 
     const srcTask = await ctx.trx
       .selectFrom('ludy_kernel.task')
-      .select(['id', 'title', 'description', 'status', 'assignee_position_id', 'legal_entity_id', 'tainted'])
+      .select(['id', 'title', 'description', 'status', 'assignee_position_id', 'legal_entity_id', 'tainted', 'source_ref'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.taskId)
       .executeTakeFirst();
@@ -540,7 +549,8 @@ export const projectRecurringAdvance = defineCommand({
         status: 'todo',
         due: dueInstant,
         source: 'schedule',
-        source_ref: JSON.stringify({ type: 'projects.recurring', id: input.taskId }),
+        // An occurrence copies the title of a task made from a meeting, so it keeps the meeting type of its origin in `via`: the Client Portal reads it to show such a task only under a client title (#6107).
+        source_ref: JSON.stringify({ type: 'projects.recurring', id: input.taskId, ...(meetingTypeOf(srcTask.source_ref) === null ? {} : { via: meetingTypeOf(srcTask.source_ref) }) }),
         created_by_type: 'system',
         tainted: srcTask.tainted,
         created_at: ctx.now,

@@ -15,6 +15,7 @@ import { placeCommands } from './place.ts';
 import { titleCommands, titleQueries } from './title.ts';
 import { commitmentsCommands, commitmentsQueries } from './commitments.ts';
 import { templateSuggestCommands, templateSuggestQueries } from './template-suggest.ts';
+import { decisionConflictCommands, decisionConflictQueries } from './decision-conflict.ts';
 import { openPointsCommands, openPointsQueries } from './open-points.ts';
 import { procedureCommands, procedureQueries } from './procedure.ts';
 import { catchUpCommands, catchUpQueries } from './catch-up.ts';
@@ -39,6 +40,7 @@ import { translateRunCommands, translateRunQueries } from './translate-run.ts';
 import { askRunCommands, askRunQueries } from './ask.ts';
 import { briefCommands, briefQueries } from './brief.ts';
 import { briefDraftCommands, briefDraftQueries } from './brief-draft.ts';
+import { dealMinutesQueries } from './deal-minutes.ts';
 import { digestCommands, digestQueries } from './digest.ts';
 import { highlightsCommands, highlightsQueries } from './highlights.ts';
 import { labelsCommands, labelsQueries } from './labels.ts';
@@ -55,6 +57,7 @@ import { adherenceCommands, adherenceQueries } from './adherence.ts';
 import { agendaCommands, agendaQueries } from './agenda.ts';
 import { chatCommands, chatQueries } from './chat.ts';
 import { linkCommands, linkQueries } from './links.ts';
+import { reminderQueries } from './reminder.ts';
 import { hookCommands, hookQueries } from './hook.ts';
 import { liveNotesCommands } from './live-notes.ts';
 import { liveRunCommands, liveRunQueries } from './live-run.ts';
@@ -64,11 +67,14 @@ import { liveAssembleCommands, liveAssembleQueries } from './live-assemble.ts';
 import { lockMeetingMedia, recordSealedMedia } from './media-record.ts';
 import { createMeetingRow } from './meeting-core.ts';
 import { importCommands } from './import.ts';
+import { sampleCommands, sampleQueries } from './sample.ts';
 import { meetingMinutesEsignGet, meetingMinutesEsignSet } from './minutes-esign.ts';
 import { minutesLinkCommands, minutesLinkQueries } from './minutes-link.ts';
+import { meetingsHrAttachCommands, meetingsHrAttachQueries } from './hr-attach.ts';
 import { dropFollowupPayloads } from './followup-erase.ts';
 import { dealUpdateCommands, dealUpdateQueries } from './deal-update.ts';
 import { followupCommands, followupQueries } from './followup.ts';
+import { followupReplyQueries } from './followup-replies.ts';
 import {
   dayText,
   meetingMediaDiscard,
@@ -1220,6 +1226,7 @@ export const meetingsCommands = [
   meetingConsentPolicySet,
   meetingMinutesEsignSet,
   ...minutesLinkCommands,
+  ...meetingsHrAttachCommands,
   meetingRetentionShred,
   meetingShredReplay,
   meetingMediaDiscard,
@@ -1241,6 +1248,7 @@ export const meetingsCommands = [
   ...commitmentsCommands,
   ...templateSuggestCommands,
   ...openPointsCommands,
+  ...decisionConflictCommands,
   ...procedureCommands,
   ...catchUpCommands,
   ...notesMinutesCommands,
@@ -1277,6 +1285,7 @@ export const meetingsCommands = [
   ...liveNotesCommands,
   ...hookCommands,
   ...importCommands,
+  ...sampleCommands,
 ];
 
 export const meetingsQueries = [
@@ -1292,6 +1301,7 @@ export const meetingsQueries = [
   meetingConsentPolicyGet,
   meetingMinutesEsignGet,
   ...minutesLinkQueries,
+  ...meetingsHrAttachQueries,
   meetingMediaOrphanKeys,
   transcriptGet,
   ...redactQueries,
@@ -1305,6 +1315,7 @@ export const meetingsQueries = [
   ...commitmentsQueries,
   ...templateSuggestQueries,
   ...openPointsQueries,
+  ...decisionConflictQueries,
   ...procedureQueries,
   ...catchUpQueries,
   ...notesMinutesQueries,
@@ -1321,6 +1332,7 @@ export const meetingsQueries = [
   ...briefQueries,
   ...briefDraftQueries,
   ...digestQueries,
+  ...dealMinutesQueries,
   ...loadQueries,
   ...trackersQueries,
   ...trackerAlertQueries,
@@ -1336,7 +1348,9 @@ export const meetingsQueries = [
   ...captureQueries,
   ...chatQueries,
   ...linkQueries,
+  ...reminderQueries,
   ...followupQueries,
+  ...followupReplyQueries,
   ...dealUpdateQueries,
   ...liveRunQueries,
   ...liveAssembleQueries,
@@ -1344,4 +1358,5 @@ export const meetingsQueries = [
   ...mcpMeetingsQueries,
   ...transcriptExportQueries,
   ...speakingStyleQueries,
+  ...sampleQueries,
 ];

@@ -124,8 +124,8 @@ describe('suggestDebitAccount order (#1399)', () => {
     // Only a nature the invoice declares counts: one a model read from a photo or PDF is unclassified.
     expect(suggestDebitAccount(discount, null)).toMatchObject({ account: UNCLASSIFIED_ACCOUNT, rule: { source: 'unclassified' } });
     const bySource = (source: 'einvoice_xml' | 'ai') => bookableLines({ source, lines: [{ ...discount, amount: '-200000' }] } as unknown as ParsedInvoice, null)[0];
-    expect(bySource('einvoice_xml')).toMatchObject({ debitAccount: '6422', accountRule: { source: 'builtin' } });
-    expect(bySource('ai')).toMatchObject({ debitAccount: UNCLASSIFIED_ACCOUNT, accountRule: { source: 'unclassified' } });
+    expect(bySource('einvoice_xml')).toMatchObject({ account: '6422', accountRule: { source: 'builtin' } });
+    expect(bySource('ai')).toMatchObject({ account: UNCLASSIFIED_ACCOUNT, accountRule: { source: 'unclassified' } });
     // A learned rule, the vendor default and a built-in keyword still win over it, unchanged.
     expect(suggestDebitAccount(line('Khoản không rõ'), '156').rule.source).toBe('vendor_default');
     expect(suggestDebitAccount(line('Khoản không rõ'), null, [rule({ id: 'k', kind: 'keyword', text: 'khong ro', account: '5211' })]).rule.source).toBe('learned');
@@ -136,7 +136,7 @@ describe('suggestDebitAccount order (#1399)', () => {
     const invoice = {
       lines: [line('Dịch vụ tư vấn')],
     } as unknown as ParsedInvoice;
-    expect(bookableSaleLines(invoice)[0]).toMatchObject({ debitAccount: '511', accountRule: { source: 'builtin' } });
+    expect(bookableSaleLines(invoice)[0]).toMatchObject({ account: '511', accountRule: { source: 'builtin' } });
   });
 
   it('proposes learned sales rules by specificity and customer scope, ignoring purchase and non-revenue rules', () => {
@@ -177,8 +177,8 @@ describe('suggestDebitAccount order (#1399)', () => {
       lines: [line('Dịch vụ tư vấn 11/2026'), line('Sản phẩm khác')],
     } as unknown as ParsedInvoice;
     const proposed = bookableSaleLines(invoice, rules);
-    expect(proposed[0]).toMatchObject({ debitAccount: '5113', accountRule: { source: 'learned', ruleId: 's-cust-desc' } });
-    expect(proposed[1]).toMatchObject({ debitAccount: '511', accountRule: { source: 'builtin' } });
+    expect(proposed[0]).toMatchObject({ account: '5113', accountRule: { source: 'learned', ruleId: 's-cust-desc' } });
+    expect(proposed[1]).toMatchObject({ account: '511', accountRule: { source: 'builtin' } });
   });
 
   it('ignores sales rules on purchase suggestions and allows valid non-511 revenue accounts on sales', () => {
@@ -207,7 +207,7 @@ describe('suggestDebitAccount order (#1399)', () => {
     expect(
       bookableSaleLines({ lines: [line('Dịch vụ tư vấn')] } as unknown as ParsedInvoice, [omittedDirectionRevenue, omittedDirection511])[0],
     ).toMatchObject({
-      debitAccount: '511',
+      account: '511',
       accountRule: { source: 'builtin' },
     });
 
@@ -233,19 +233,22 @@ describe('classification check (#2091)', () => {
     expect(unclassifiedLineNos(lines)).toEqual([1, 3]);
     expect(classificationCheck(lines)).toMatchObject({ id: 'accounts', status: 'warn', code: 'accounts.unclassified', params: { count: '2', lines: '1, 3' } });
     // A reviewer picked the accounts: the lines are classified (source 'user') and the check passes.
-    const picked = lines.map((l) => (isUnclassifiedLine(l) ? { ...l, debitAccount: '6422', accountRule: { source: 'user' as const } } : l));
+    const picked = lines.map((l) => (isUnclassifiedLine(l) ? { ...l, account: '6422', accountRule: { source: 'user' as const } } : l));
     expect(unclassifiedLineNos(picked)).toEqual([]);
     expect(classificationCheck(picked)).toMatchObject({ id: 'accounts', status: 'pass', code: 'accounts.classified' });
     expect(classificationCheck([])).toBeNull();
   });
 
   it('treats the placeholder account as unclassified even without its mark', () => {
+    expect(isUnclassifiedLine({ account: UNCLASSIFIED_ACCOUNT })).toBe(true);
+    expect(isUnclassifiedLine({ account: '6422', accountRule: { source: 'builtin' } })).toBe(false);
+    // Legacy stored payloads carrying debitAccount remain readable.
     expect(isUnclassifiedLine({ debitAccount: UNCLASSIFIED_ACCOUNT })).toBe(true);
     expect(isUnclassifiedLine({ debitAccount: '6422', accountRule: { source: 'builtin' } })).toBe(false);
   });
 
   it('names at most 20 lines and keeps the count whole', () => {
-    const lines = Array.from({ length: 30 }, (_, i) => ({ lineNo: i + 1, debitAccount: UNCLASSIFIED_ACCOUNT }));
+    const lines = Array.from({ length: 30 }, (_, i) => ({ lineNo: i + 1, account: UNCLASSIFIED_ACCOUNT }));
     const check = classificationCheck(lines);
     expect(check?.params?.count).toBe('30');
     expect((check?.params?.lines ?? '').endsWith(', ...')).toBe(true);
@@ -290,7 +293,7 @@ describe('suggestDebitAccount under Circular 99 (#1403)', () => {
 
   it('proposes a purchase line under the regime it is given', () => {
     const invoice = { source: 'einvoice_xml', lines: [line('Cước internet')] } as unknown as ParsedInvoice;
-    expect(bookableLines(invoice, null, [], 'tt99')[0]).toMatchObject({ debitAccount: '6427' });
-    expect(bookableLines(invoice, null, [])[0]).toMatchObject({ debitAccount: '6422' });
+    expect(bookableLines(invoice, null, [], 'tt99')[0]).toMatchObject({ account: '6427' });
+    expect(bookableLines(invoice, null, [])[0]).toMatchObject({ account: '6422' });
   });
 });

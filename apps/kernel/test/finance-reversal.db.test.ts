@@ -10,13 +10,14 @@ import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { createDb, createPool, type Db } from '@ludy/db';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { kernelCommands, kernelQueries } from '@ludy/kernel';
-import { Runtime, fileKey, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
+import { Runtime, defineCommand, fileKey, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { money, sum } from '@ludy/l10n-vn';
-import { extractAndPropose, financeCommands, financeQueries, purchaseRows, type PurchaseVoucher } from '@ludy/mod-finance';
+import { extractAndPropose, financeCommands, financeQueries, postReversal, purchaseRows, type PurchaseVoucher } from '@ludy/mod-finance';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
@@ -346,7 +347,7 @@ suite('journal reversal through the API, and voided purchase documents (#165)', 
       pendingReversalId: null,
       document: { voided: true },
     });
-    expect(byId.get(reversalEntry)).toMatchObject({ reverses: { id: firstEntry, entryDate: '2026-09-15' }, reversedBy: null, sourceType: 'kernel.proposal' });
+    expect(byId.get(reversalEntry)).toMatchObject({ reverses: { id: firstEntry, entryDate: '2026-09-15' }, reversedBy: null, sourceType: 'reversal', sourceId: firstEntry });
     expect(byId.get(reversalEntry)).not.toHaveProperty('document');
 
     // The Inbox's posted tab (#2054): the purchase whose document was voided says so, for every member, and the
@@ -425,11 +426,11 @@ suite('journal reversal through the API, and voided purchase documents (#165)', 
     expect(checks.length).toBeGreaterThan(0);
     expect(checks.map((c) => c.id)).not.toContain('duplicate');
 
-    const line = fresh.body?.payload?.lines?.[0] as { lineNo: number; debitAccount: string };
-    const corrected = line.debitAccount === '156' ? '153' : '156';
+    const line = fresh.body?.payload?.lines?.[0] as { lineNo: number; account: string };
+    const corrected = line.account === '156' ? '153' : '156';
     const edited = await runtime.execute<{ revision: number }>(
       'kernel.proposal.edit',
-      { id: proposalId, revision: 1, lineAccounts: [{ lineNo: line.lineNo, debitAccount: corrected }] },
+      { id: proposalId, revision: 1, lineAccounts: [{ lineNo: line.lineNo, account: corrected }] },
       { actor: asUser(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
     const recorded = await approve(String(proposalId), edited.revision);
@@ -714,5 +715,103 @@ suite('journal reversal through the API, and voided purchase documents (#165)', 
       ]);
       expect(rows).toEqual([{ reversal_entry_id: reversal, reason: 'Đảo bút toán (lý do: cũ)', voided_by: null }]);
     });
+  });
+
+  it('replays an already-reversed purchase entry cleanly without duplicating voids, activities, or events (#1339)', async () => {
+    const p4 = await read(await ingest(invoice('7004')));
+    const prop4 = String(p4.proposalId);
+    const rec4 = await approve(prop4);
+    const doc4 = String(rec4.documentId);
+    const entry4 = rec4.journalEntryId;
+
+    const req1 = await rpc('inbox/request', await tokenFor(owner), {
+      command: 'finance.journal.reverse',
+      input: { entryId: entry4, entryDate: '2026-10-20', reason: 'Đảo hóa đơn 7004' },
+      idempotencyKey: randomUUID(),
+    });
+    expect(req1.status).toBe(200);
+    const p1 = String(req1.body.proposalId);
+
+    // Pre-existing duplicate proposal (same date) and conflicting proposal (different date).
+    const copy = (entryDate: string) =>
+      admin(async (c) => {
+        const { rows } = await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors, legal_entity_id)
+           SELECT org_id, kind, command, title, jsonb_set(payload, '{entryDate}', to_jsonb($3::text)), eligible_approvers, authors, legal_entity_id
+           FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2 RETURNING id`,
+          [org.orgId, p1, entryDate],
+        );
+        return rows[0]?.id ?? '';
+      });
+    const pSame = await copy('2026-10-20');
+
+    const done1 = await approve(p1);
+    const rev4 = done1.journalEntryId;
+    expect(done1).toMatchObject({ journalEntryId: rev4, reversedEntryId: entry4, voidedDocumentId: doc4 });
+
+    const counts = () =>
+      admin(async (c) => {
+        const reversals = (await c.query<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_finance.journal_entry WHERE org_id = $1 AND reverses_entry_id = $2`, [org.orgId, entry4])).rows[0]?.n;
+        const voids = (await c.query<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_finance.purchase_document_void WHERE org_id = $1 AND document_id = $2`, [org.orgId, doc4])).rows[0]?.n;
+        const entryActs = (await c.query<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_kernel.activity WHERE org_id = $1 AND record_id = $2 AND kind = 'journal_entry.reversed'`, [org.orgId, entry4])).rows[0]?.n;
+        const docActs = (await c.query<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_kernel.activity WHERE org_id = $1 AND record_id = $2 AND kind = 'purchase.voided'`, [org.orgId, doc4])).rows[0]?.n;
+        const entryEvents = (await c.query<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'finance.journal_entry.reversed' AND payload->>'entryId' = $2`, [org.orgId, entry4])).rows[0]?.n;
+        const docEvents = (await c.query<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'finance.purchase.voided' AND payload->>'documentId' = $2`, [org.orgId, doc4])).rows[0]?.n;
+        return { reversals, voids, entryActs, docActs, entryEvents, docEvents };
+      });
+    const beforeReplay = await counts();
+    expect(beforeReplay).toEqual({ reversals: 1, voids: 1, entryActs: 1, docActs: 1, entryEvents: 1, docEvents: 1 });
+
+    // Approving pSame replays cleanly and transitions pSame to executed with zero duplicate side effects.
+    const doneSame = await approve(pSame);
+    expect(doneSame).toEqual(done1);
+    const pSameStatus = await admin(async (c) => (await c.query<{ status: string }>(`SELECT status FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`, [org.orgId, pSame])).rows[0]?.status);
+    expect(pSameStatus).toBe('executed');
+    expect(await counts()).toEqual(beforeReplay);
+
+    // New reversal request for an already-reversed entry is refused at request time (checked before any pending copy exists).
+    expect(
+      await rpc('inbox/request', await tokenFor(owner), {
+        command: 'finance.journal.reverse',
+        input: { entryId: entry4, entryDate: '2026-10-20', reason: 'Thử lại' },
+        idempotencyKey: randomUUID(),
+      }),
+    ).toMatchObject({ status: 409, body: { code: 'ALREADY_REVERSED' } });
+
+    // Approving a pre-existing proposal with a different date rejects with 409 IDEMPOTENCY_CONFLICT and leaves it pending.
+    const pDiff = await copy('2026-10-21');
+    await expect(approve(pDiff)).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT', status: 409 });
+    const pDiffStatus = await admin(async (c) => (await c.query<{ status: string }>(`SELECT status FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`, [org.orgId, pDiff])).rows[0]?.status);
+    expect(pDiffStatus).toBe('pending');
+    expect(await counts()).toEqual(beforeReplay);
+
+    // Direct postReversal replay (same date & mirror lines) returns the existing reversal without duplicating side effects.
+    const directReplay = defineCommand({
+      name: 'test.reversal.direct',
+      input: z.object({ entryDate: z.string() }),
+      risk: 'R1',
+      sideEffect: 'internal',
+      access: ['owner'],
+      handler: async (ctx, input) => {
+        const entryRow = await ctx.trx
+          .selectFrom('ludy_finance.journal_entry')
+          .select(['id', 'entry_date', 'description', 'source_type', 'source_id', 'legal_entity_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', entry4)
+          .executeTakeFirstOrThrow();
+        return postReversal({ ...ctx, proposalId: p1 }, entryRow, input.entryDate, 'Gọi trực tiếp');
+      },
+    });
+    const directRt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands, directReplay],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
+    const directResult = await directRt.execute('test.reversal.direct', { entryDate: '2026-10-20' }, { actor: asUser(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() });
+    expect(directResult).toEqual({ journalEntryId: rev4, reversedEntryId: entry4, voidedDocumentId: doc4 });
+    expect(await counts()).toEqual(beforeReplay);
+    await expect(
+      directRt.execute('test.reversal.direct', { entryDate: '2026-10-21' }, { actor: asUser(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() }),
+    ).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT', status: 409 });
+    expect(await counts()).toEqual(beforeReplay);
   });
 });

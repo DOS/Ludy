@@ -3,6 +3,7 @@
 import { kernelManifest } from '@ludy/kernel';
 import type { ManifestTables } from '@ludy/kernel-runtime';
 import { crmManifest } from '@ludy/mod-crm';
+import { emailManifest } from '@ludy/mod-email';
 import { financeManifest } from '@ludy/mod-finance';
 import { hrManifest } from '@ludy/mod-hr';
 import { notesManifest } from '@ludy/mod-notes';
@@ -11,4 +12,4 @@ import { meetingsManifest } from '@ludy/mod-meetings';
 import { projectsManifest } from '@ludy/mod-projects';
 import { signManifest } from '@ludy/mod-sign';
 
-export const TEST_MANIFESTS: readonly ManifestTables[] = [kernelManifest, financeManifest, socialManifest, crmManifest, notesManifest, hrManifest, meetingsManifest, projectsManifest, signManifest].map((m) => m.tables);
+export const TEST_MANIFESTS: readonly ManifestTables[] = [kernelManifest, financeManifest, socialManifest, crmManifest, emailManifest, notesManifest, hrManifest, meetingsManifest, projectsManifest, signManifest].map((m) => m.tables);
