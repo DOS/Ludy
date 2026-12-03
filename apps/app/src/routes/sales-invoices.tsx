@@ -18,7 +18,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DateInput } from '../components/date-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
-import { DataTable, Empty, ErrorText, FieldError, fieldControl, fieldHintId, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, fieldControl, FieldError, fieldHintId, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { reasonButtonOff, reasonFill } from '../lib/einvoice-reason.ts';
@@ -1290,7 +1290,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
       {drafts.isPending ? (
         <TableSkeleton columns={5} />
       ) : drafts.error ? (
-        <ErrorText>{errorMessage(drafts.error)}</ErrorText>
+        <LoadError error={drafts.error} refetch={drafts.refetch} isFetching={drafts.isFetching} />
       ) : drafts.data.length === 0 ? (
         <Empty title={t('empty')} hint={t('emptyHint')} />
       ) : (

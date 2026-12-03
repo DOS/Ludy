@@ -9,11 +9,11 @@ import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Spinner as SpinnerIcon } from '@ludy/ui/components/spinner';
 import { Table, TableBody, TableFooter, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
-import { useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslations } from 'use-intl';
 import { brandName } from '../i18n/brand.ts';
-import { takeOrgLeftNotice } from '../lib/api.ts';
+import { errorMessage, takeOrgLeftNotice } from '../lib/api.ts';
 import { SM_UP, useMediaQuery } from '../lib/media.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
 import { useScreenTitle } from '../lib/screen-title.ts';
@@ -58,6 +58,43 @@ export function ErrorText({ id, children }: { id?: string | undefined; children:
   return (
     <Alert id={id} variant="destructive" className="border-destructive/30 bg-destructive/10">
       {children}
+    </Alert>
+  );
+}
+
+// The focus of a retry (#6193). A list with no data goes back to its skeleton while it retries, so the alert and its button are unmounted and a new one mounts if the retry fails again; an alert that stays (a refresh that
+// failed under rows already shown) has its button disabled while it refetches, and a disabled button cannot take the focus. So the click only marks that a retry is under way, and the alert that is on screen once the refetch has
+// settled (the same one, enabled again, or the new one) takes the focus. The mark lapses after a moment: a retry that succeeds leaves no alert to take it.
+export const retryFocus = { pending: false };
+export async function retryLoad(refetch: () => unknown, lapseMs = 1500): Promise<void> {
+  retryFocus.pending = true;
+  try {
+    await refetch();
+  } finally {
+    setTimeout(() => {
+      retryFocus.pending = false;
+    }, lapseMs);
+  }
+}
+
+// A list or a card that failed to load (follow-up #6193; DESIGN.md 4.3 and 5.3): the same destructive alert as `ErrorText`, the message worded in the catalog (`errorMessage`, so a network failure and a kernel code read in the
+// product's words and never as server internals), and the one action that fixes it, "Thử lại", which only re-reads the query (`refetch`): nothing typed or selected is lost. The button is busy while it refetches, is 44 px on a phone
+// and the alert gets the focus back after a failed retry (see `retryFocus`). Not for a form's submit error: a mutation keeps its own handling.
+export function LoadError({ error, refetch, isFetching = false }: { error: unknown; refetch: () => unknown; isFetching?: boolean }) {
+  const t = useTranslations('common');
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (retryFocus.pending && !isFetching) {
+      retryFocus.pending = false;
+      button.current?.focus();
+    }
+  }, [isFetching]);
+  return (
+    <Alert variant="destructive" className="border-destructive/30 bg-destructive/10" data-testid="load-error">
+      <p>{errorMessage(error)}</p>
+      <Button ref={button} type="button" variant="outline" size="sm" loading={isFetching} className="mt-2 min-h-11 md:min-h-8" onClick={() => void retryLoad(refetch)} data-testid="load-error-retry">
+        {t('retry')}
+      </Button>
     </Alert>
   );
 }
