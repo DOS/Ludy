@@ -644,15 +644,49 @@ async function ingestEvents(
         eventNanos > receivedAtNanos + WHATSAPP_CLOCK_SKEW_NANOS);
     return !rules.kinds.includes(event.kind) || businessMismatch || (ownerUserId !== null && event.contact.id === ownerUserId) || whatsappBlocked;
   };
-  // Acquire all customer advisory locks for the entire batch upfront in deterministic sorted order before locking any conversation or
+  // Pre-filter unchanged duplicate redeliveries before hashing or acquiring customer/thread locks so history syncs of already-stored
+  // messages take zero customer advisory locks and zero conversation row locks.
+  const eligibleEvents = events.filter(
+    ({ event, eventNanos }) => !isEventBlocked(event, eventNanos) && !event.deliveryFailed && !TOMBSTONE_KEY_RE.test(event.contact.id) && !event.hiddenOnly,
+  );
+  const uniqueMsgIds = [...new Set(eligibleEvents.map(({ event }) => event.messageId))];
+  const existingByExtId = new Map<string, { body: string; direction: string; hidden_at: Date | null; platform_removed_at: Date | null }>();
+  if (uniqueMsgIds.length > 0) {
+    const existingRows = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_message')
+      .select(['external_message_id', 'body', 'direction', 'hidden_at', 'platform_removed_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connectionId)
+      .where('external_message_id', 'in', uniqueMsgIds)
+      .execute();
+    for (const r of existingRows) {
+      if (r.external_message_id) {
+        existingByExtId.set(r.external_message_id, {
+          body: r.body,
+          direction: r.direction,
+          hidden_at: r.hidden_at,
+          platform_removed_at: r.platform_removed_at,
+        });
+      }
+    }
+  }
+  const needsLockOrWrite = (event: ConversationEvent): boolean => {
+    const ex = existingByExtId.get(event.messageId);
+    if (!ex) return true;
+    if (event.removed && !ex.platform_removed_at) return true;
+    if (!event.removed && !ex.platform_removed_at) {
+      const willEdit = Boolean(event.edited && ex.direction === 'in' && event.text !== '' && event.text !== ex.body);
+      const willHideToggle = Boolean(event.hidden !== undefined && ex.direction === 'in' && (event.hidden ? ex.hidden_at === null : ex.hidden_at !== null));
+      const willAttach = Boolean(ex.direction === 'in' && event.attachments && event.attachments.length > 0);
+      const willMailImageSlots = Boolean(event.kind === 'email' && event.mailImages && ex.direction === 'in');
+      return willEdit || willHideToggle || willAttach || willMailImageSlots;
+    }
+    return false;
+  };
+  const lockEvents = eligibleEvents.filter(({ event }) => needsLockOrWrite(event));
+  // Acquire all customer advisory locks for non-duplicate events upfront in deterministic sorted order before locking any conversation or
   // identity row, preventing intra-batch lock inversion with concurrent erase_contact transactions.
-  const batchContactIds = [
-    ...new Set(
-      events
-        .filter(({ event, eventNanos }) => !isEventBlocked(event, eventNanos) && !event.deliveryFailed && !TOMBSTONE_KEY_RE.test(event.contact.id))
-        .map(({ event }) => event.contact.id),
-    ),
-  ];
+  const batchContactIds = [...new Set(lockEvents.map(({ event }) => event.contact.id))];
   const tombstoneKeyByContact = new Map<string, string>();
   if (batchContactIds.length > 0) {
     const hashedBatch = await sql<{ u: string; h: string }>`
@@ -660,25 +694,7 @@ async function ingestEvents(
       FROM pg_catalog.unnest(${batchContactIds}::text[]) AS t(u)`.execute(ctx.trx);
     for (const row of hashedBatch.rows) tombstoneKeyByContact.set(row.u, row.h);
     await lockCustomerKeys(ctx, connection.provider, [...batchContactIds, ...tombstoneKeyByContact.values()]);
-    // Pre-lock existing batch conversations only for new (not yet stored) messages in deterministic id order in a single batch query
-    // (skipping existing duplicate/redelivery messages so history syncs take zero conversation locks).
-    const eligibleEvents = events.filter(
-      ({ event, eventNanos }) => !isEventBlocked(event, eventNanos) && !event.deliveryFailed && !TOMBSTONE_KEY_RE.test(event.contact.id) && !event.hiddenOnly,
-    );
-    const uniqueMsgIds = [...new Set(eligibleEvents.map(({ event }) => event.messageId))];
-    const existingMsgIds = new Set<string>();
-    if (uniqueMsgIds.length > 0) {
-      const existingRows = await ctx.trx
-        .selectFrom('ludy_kernel.conversation_message')
-        .select('external_message_id')
-        .where('org_id', '=', ctx.orgId)
-        .where('channel_connection_id', '=', connectionId)
-        .where('external_message_id', 'in', uniqueMsgIds)
-        .execute();
-      for (const r of existingRows) {
-        if (r.external_message_id) existingMsgIds.add(r.external_message_id);
-      }
-    }
+    // Pre-lock existing batch conversations only for new (not yet stored) messages in deterministic id order in a single batch query.
     const directKeys = new Set<string>();
     const directKinds: string[] = [];
     const directThreads: string[] = [];
@@ -696,8 +712,8 @@ async function ingestEvents(
       directKinds.push(kind);
       directThreads.push(extId);
     };
-    for (const { event } of eligibleEvents) {
-      if (existingMsgIds.has(event.messageId)) continue;
+    for (const { event } of lockEvents) {
+      if (existingByExtId.has(event.messageId)) continue;
       if (event.kind === 'email') {
         addDirectPair('email', event.messageId);
         if (event.verified === true && event.refs && event.refs.length > 0) {
@@ -3069,10 +3085,38 @@ export const conversationLinkContact = defineCommand({
   target: (input) => ({ type: 'kernel.conversation', id: input.conversationId }),
   handler: async (ctx, input): Promise<{ conversationId: string }> => {
     requireUser(ctx);
-    const conversation = await lockConversation(ctx, input.conversationId);
+    const convPeek = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select(['id', 'identity_id', 'kind'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.conversationId)
+      .executeTakeFirst();
+    if (!convPeek) throw notFound();
     if (input.partyId) {
       const party = await ctx.trx.selectFrom('ludy_kernel.party').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.partyId).executeTakeFirst();
       if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ này');
+    }
+    // Lock the target conversation and all matching same-kind verified sibling threads in deterministic id order (matching erase_contact)
+    // before updating so concurrent erasures never hit AB-BA deadlocks across multi-thread contacts.
+    const locked = await sql<{ id: string; identity_id: string | null; kind: string }>`
+      SELECT c.id, c.identity_id, c.kind
+      FROM ludy_kernel.conversation c
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND (
+          c.id = ${convPeek.id}::uuid
+          OR (
+            ${convPeek.identity_id !== null}
+            AND c.identity_id = ${convPeek.identity_id}::uuid
+            AND c.kind = ${convPeek.kind}
+            AND c.sender_unverified = false
+          )
+        )
+      ORDER BY c.id
+      FOR UPDATE OF c`.execute(ctx.trx);
+    const conversation = locked.rows.find((r) => r.id === convPeek.id);
+    if (!conversation) throw notFound();
+    if (conversation.identity_id !== convPeek.identity_id || conversation.kind !== convPeek.kind) {
+      throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
     }
     // A person's decision about who this is: it holds for the customer's other threads of the same kind, never across kinds.
     await ctx.trx.updateTable('ludy_kernel.conversation').set({ party_id: input.partyId, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', conversation.id).execute();
@@ -3714,22 +3758,32 @@ export const conversationEraseContact = defineCommand({
       if (subjectRow && tombstoneKey) {
         if (k1Row && plainRow && k1Row.id !== plainRow.id) {
           // Compare watermarks in PostgreSQL (and keep k1Row if still referenced by any legacy rows) so whichever row carries the
-          // later erased_at survives without tripping the deferred tombstone-delete guard or BEFORE DELETE reference guard.
-          const cmp = await sql<{ keep_k1: boolean; max_erased_at: Date }>`
-            SELECT
-              (
-                EXISTS (SELECT 1 FROM ludy_kernel.conversation c WHERE c.org_id = k.org_id AND c.identity_id = k.id)
-                OR EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m WHERE m.org_id = k.org_id AND m.author_identity_id = k.id)
-                OR (k.erased_at IS NOT NULL AND (p.erased_at IS NULL OR k.erased_at >= p.erased_at))
-              ) AS keep_k1,
-              GREATEST(pg_catalog.clock_timestamp(), COALESCE(k.erased_at, pg_catalog.clock_timestamp()), COALESCE(p.erased_at, pg_catalog.clock_timestamp())) AS max_erased_at
+          // later erased_at survives at full microsecond precision without tripping the deferred tombstone-delete or reference guard.
+          const cmp = await sql<{ keep_k1: boolean }>`
+            SELECT (
+              EXISTS (SELECT 1 FROM ludy_kernel.conversation c WHERE c.org_id = k.org_id AND c.identity_id = k.id)
+              OR EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m WHERE m.org_id = k.org_id AND m.author_identity_id = k.id)
+              OR (k.erased_at IS NOT NULL AND (p.erased_at IS NULL OR k.erased_at >= p.erased_at))
+            ) AS keep_k1
             FROM ludy_kernel.conversation_identity k
             JOIN ludy_kernel.conversation_identity p ON p.org_id = k.org_id
             WHERE k.org_id = ${ctx.orgId}::uuid AND k.id = ${k1Row.id}::uuid AND p.id = ${plainRow.id}::uuid`.execute(ctx.trx);
           if (cmp.rows[0]?.keep_k1) {
             const upd = await ctx.trx
               .updateTable('ludy_kernel.conversation_identity')
-              .set({ display_name: null, party_id: null, erased_at: cmp.rows[0].max_erased_at, updated_at: ctx.now })
+              .set({
+                display_name: null,
+                party_id: null,
+                erased_at: sql<Date>`GREATEST(
+                  pg_catalog.clock_timestamp(),
+                  COALESCE(ludy_kernel.conversation_identity.erased_at, pg_catalog.clock_timestamp()),
+                  COALESCE(
+                    (SELECT p.erased_at FROM ludy_kernel.conversation_identity p WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ${plainRow.id}::uuid),
+                    pg_catalog.clock_timestamp()
+                  )
+                )`,
+                updated_at: ctx.now,
+              })
               .where('org_id', '=', ctx.orgId)
               .where('id', '=', k1Row.id)
               .executeTakeFirst();

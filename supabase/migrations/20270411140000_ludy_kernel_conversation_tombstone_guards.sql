@@ -169,7 +169,11 @@ BEGIN
           AND p.erased_at IS NOT NULL
           AND p.erased_at >= NEW.erased_at
           AND ('erased:' || ludy_kernel.conversation_identity_hash(p.provider, p.external_user_id)) = OLD.external_user_id;
-        NEW.erased_at := COALESCE(LEAST(NEW.erased_at, v_peer_max), GREATEST(v_now, COALESCE(OLD.erased_at, v_now)));
+        IF v_peer_max IS NOT NULL THEN
+          NEW.erased_at := LEAST(NEW.erased_at, v_peer_max);
+        ELSE
+          NEW.erased_at := GREATEST(v_now, COALESCE(OLD.erased_at, v_now));
+        END IF;
       ELSE
         NEW.erased_at := GREATEST(v_now, COALESCE(OLD.erased_at, v_now));
       END IF;

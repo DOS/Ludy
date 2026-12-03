@@ -1081,6 +1081,35 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
     expect(keptBoth?.external_user_id).toBe(bothHash);
     expect(keptBoth?.erased_at.getTime()).toBeGreaterThan(Date.now() + 90_000);
 
+    // Consolidating when a legacy k1 row still has a referencing conversation and the plain row carries a higher sub-millisecond
+    // erased_at preserves the full microsecond watermark directly in PostgreSQL without failing the deferred tombstone-delete guard.
+    const refMicroHash = await orgHash('sandbox', 'u-ref-micro');
+    const refK1ConvId = await thread(o, 'ref-k1-micro-conv', 'Tin k1 cũ giữ ref', 'u-ref-micro-placeholder');
+    const refK1IdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, refK1ConvId]))[0]?.identity_id as string;
+    const refPlainConvId = await thread(o, 'ref-plain-micro-conv', 'Tin mới micro', 'u-ref-micro');
+    const refPlainIdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, refPlainConvId]))[0]?.identity_id as string;
+    const microPrefix = new Date(Math.floor((Date.now() + 120_000) / 1000) * 1000).toISOString().slice(0, 19);
+    await rows("UPDATE ludy_kernel.conversation_identity SET external_user_id = $1, display_name = NULL, party_id = NULL, erased_at = now() + interval '1 minute' WHERE org_id = $2 AND id = $3", [
+      refMicroHash,
+      o.orgId,
+      refK1IdentId,
+    ]);
+    await rows('UPDATE ludy_kernel.conversation_identity SET erased_at = $1::timestamptz WHERE org_id = $2 AND id = $3', [
+      `${microPrefix}.987654Z`,
+      o.orgId,
+      refPlainIdentId,
+    ]);
+    const refMicroRes = await rt.execute<{ threads: number; messages: number }>('kernel.conversation.erase_contact', { conversationId: refPlainConvId, confirm: true }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
+    expect(refMicroRes).toEqual({ threads: 1, messages: 1 });
+    expect((await rows('SELECT id FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, refPlainIdentId])).length).toBe(0);
+    const keptRefMicro = (
+      await rows<{ erased_at_iso: string }>(
+        "SELECT pg_catalog.to_char(erased_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS erased_at_iso FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2",
+        [o.orgId, refK1IdentId],
+      )
+    )[0];
+    expect(keptRefMicro?.erased_at_iso).toBe(`${microPrefix}.987654Z`);
+
     // Boundary years outside 4 digits (9999-12-31T23:59:59-01:00 rolling into 10000 UTC and 0000-01-01T00:00:00Z BC) cast cleanly to PostgreSQL timestamptz.
     const boundaryRes = await worker.execute<{ stored: number; duplicates: number; ignored: number }>(
       'kernel.conversation.ingest',

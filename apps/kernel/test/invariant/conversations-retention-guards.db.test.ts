@@ -811,6 +811,13 @@ suite('conversation retention security guards on PostgreSQL (#2355)', () => {
     const clamped = await readIdentity(clampId);
     expect(clamped?.erased_at).toBeInstanceOf(Date);
     expect(clamped?.erased_at?.getTime()).toBeLessThan(Date.now() + 30_000);
+    // Updating an existing k1 tombstone with erased_at in (now(), now() + 5m] when no matching peer row exists also clamps back to now().
+    await runAsUser(o.admin, "UPDATE ludy_kernel.conversation_identity SET erased_at = now() + interval '3 minutes' WHERE org_id = $1 AND id = $2", [
+      o.orgId,
+      clampId,
+    ]);
+    const clampedK1 = await readIdentity(clampId);
+    expect(clampedK1?.erased_at?.getTime()).toBeLessThan(Date.now() + 30_000);
     await runAsSystem('DELETE FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, clampId]);
 
     // System actor can clear erased_at (30-day retention purge) while leaving external_user_id unchanged, then delete the orphan tombstone;
