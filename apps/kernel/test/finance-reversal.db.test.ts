@@ -425,11 +425,11 @@ suite('journal reversal through the API, and voided purchase documents (#165)', 
     expect(checks.length).toBeGreaterThan(0);
     expect(checks.map((c) => c.id)).not.toContain('duplicate');
 
-    const line = fresh.body?.payload?.lines?.[0] as { lineNo: number; debitAccount: string };
-    const corrected = line.debitAccount === '156' ? '153' : '156';
+    const line = fresh.body?.payload?.lines?.[0] as { lineNo: number; account: string };
+    const corrected = line.account === '156' ? '153' : '156';
     const edited = await runtime.execute<{ revision: number }>(
       'kernel.proposal.edit',
-      { id: proposalId, revision: 1, lineAccounts: [{ lineNo: line.lineNo, debitAccount: corrected }] },
+      { id: proposalId, revision: 1, lineAccounts: [{ lineNo: line.lineNo, account: corrected }] },
       { actor: asUser(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
     const recorded = await approve(String(proposalId), edited.revision);

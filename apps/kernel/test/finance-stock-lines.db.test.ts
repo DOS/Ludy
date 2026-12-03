@@ -129,8 +129,8 @@ suite('stock from document lines (#2512)', () => {
         id: proposalId,
         revision: 1,
         lineAccounts: [
-          { lineNo: 1, debitAccount: account },
-          { lineNo: 2, debitAccount: account },
+          { lineNo: 1, account },
+          { lineNo: 2, account },
         ],
       },
       { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
