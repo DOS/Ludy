@@ -51,7 +51,7 @@ const MACHINERY = new Set([
   'ludy_finance.marketplace_hook_notice',
   // The sealed copy of a closed ads connection's token (W2-1, #2296): read only by the revoke worker through a definer.
   'ludy_ads.ad_token_seal',
-  // #540 (Email E3, step 0): the sealed DKIM private key of a sender domain, one per domain: reached only by the dkim_key_put definer, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
+  // #540 (Email E3): the sealed DKIM private key of a sender domain, one per domain: reached only by the dkim_key_put definer, RLS enabled, no login role grant.
   'ludy_email.dkim_key',
   // #5425 (Stage 8D): per-survey HMAC participation marks, anonymous pulse eNPS responses, and per-survey HMAC secrets:
   // reached only by definers with RLS enabled and zero login role grants. Their tables landed in #5425, which removed them from PENDING_TABLES.
@@ -134,14 +134,13 @@ const MACHINERY = new Set([
 // until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
-  // #540 (Email E3, step 0): the sender domains of the Email module and their sealed DKIM keys (org_id, apply_tenant_rls; the key table is definer-only machinery).
-  'ludy_email.dkim_key',
-  'ludy_email.sender_domain',
   // Stage 9 (#6010, #6012, step 0): dependent registration drafts and 1-time candidate interview booking links (org_id, le_scope, apply_tenant_rls).
   'ludy_hr.dependent_request',
   'ludy_hr.interview_booking_link',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
+  // #6178 (meetings sample on first use, step 1): per-member write-once dismissal marker, strict user own-row RLS, UPDATE and DELETE revoked from ludy_tenant.
+  'ludy_meetings.sample_dismissal',
   // #2603 / #5892 Step 0 (Projects Client Portals, ADR-0062): Slice 1 (#5893) landed portal_link and portal_task; Slice 2 (#5894) adds portal_feedback, portal_update, and MACHINERY portal_otp.
   'ludy_projects.portal_feedback',
   'ludy_projects.portal_otp',
@@ -289,6 +288,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_meetings.minutes_version', () => 'false'], // The recorder's published second-language version of the minutes, read by the meeting's readers, users (#4777).
   ['ludy_meetings.morning_brief_lines', () => 'false'], // Short-lived 36h prep lines for opted-in members, read in user and member_briefing contexts only (#5073 / #5080, ADR-0049 #5108); member_vy reads none.
   ['ludy_meetings.morning_notice', () => 'false'], // A member's own opt-in to the morning notice of the day's meetings, read by that member, a user (#3955).
+  ['ludy_meetings.sample_dismissal', () => 'false'], // A member's own write-once dismissal of the first-use sample meeting, read by that member, a user (#6178); an agent context reads none.
   ['ludy_meetings.tracker_alert', () => 'false'], // A member's own opt-in to the alert when a tracked keyword comes up in a new meeting, read by that member, a user (meetings tracker alerts, #4873); an agent context reads none.
   ['ludy_meetings.tracker_term', () => 'false'], // The org's tracked keywords, read by the members of the org, users (meetings trackers, #4818); an agent context reads none.
   ['ludy_meetings.transcript_segment', () => 'false'], // As above (transcript segments, ADR-0047).
@@ -466,6 +466,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_meetings.morning_brief_lines', 'false'],
   // A member's own morning notice setting (#3955): the member's alone; worker system context reads and writes nothing (its one reader is a definer).
   ['ludy_meetings.morning_notice', 'false'],
+  // A member's own write-once dismissal of the first-use sample meeting (#6178): the member's alone, users only; worker system context reads and writes nothing.
+  ['ludy_meetings.sample_dismissal', 'false'],
   // A member's own opt-in to tracker alerts (#4873): the member's alone, users only; worker system context reads and writes nothing (its one reader is a definer).
   ['ludy_meetings.tracker_alert', 'false'],
   // The org's tracked keywords (meetings trackers, #4818): read by the members, written by an owner or admin, users only; worker system context reads and writes nothing.
@@ -1616,7 +1618,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // The sealed DKIM key of such a domain (#540, step 0 of 2): definer-only, so the matrix proves its grants and its RLS; the row names a domain of its own.
+  // The sealed DKIM key of such a domain (#540): definer-only, so the matrix proves its grants and its RLS; the row names a domain of its own.
   'ludy_email.dkim_key': {
     make: (o) => {
       const domain = randomUUID();
@@ -1628,7 +1630,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // Email sender domains (#540, E3, step 0 of 2: the factory lands before the table, so PENDING_TABLES holds it until the migration of step 2): a domain the org sends from, pending until the
+  // Email sender domains (#540, E3): a domain the org sends from, pending until the
   // worker's check proves it. The row starts pending and unchecked (the guard b_sender_domain_guard refuses anything else on insert), and a tenant role updates only the check's columns
   // (a column grant): the system moves the result, a user only next_check_at, so the update probes assign updated_at to itself. A domain is unique per org; each seeded one takes a name of
   // its own, and none is verified, so the one-org-per-verified-domain index is not touched.
@@ -4487,6 +4489,13 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     make: (o) => ({
       row: { org_id: o.id, id: randomUUID(), user_id: o.owner, send_minute: 420, time_zone: 'Asia/Ho_Chi_Minh', language: 'vi' },
     }),
+  },
+  // #6178 (sample meeting on first use): per-member write-once dismissal marker, one row per member. Read and inserted by that member alone in a user context; UPDATE and DELETE revoked from ludy_tenant; system and agent contexts read none. Lands in step 2.
+  'ludy_meetings.sample_dismissal': {
+    make: (o) => ({
+      row: { org_id: o.id, id: randomUUID(), user_id: o.owner },
+    }),
+    noInsertControl: "one row per member (UNIQUE (org_id, user_id)) and the own-row policy admits only the acting member's own user id, so the seed already holds the owner's row and a second insert as that member would be a duplicate; insert, idempotency, UPDATE/DELETE refusal and viewer refusal are tested in meetings-sample.db.test.ts",
   },
   // #4873 (meetings tracker alerts): a member's own opt-in to be told when a tracked keyword comes up in a meeting they may read, one row per member. Read, inserted and deleted by that member alone, all in a
   // user context; the system context and an agent context read none. No UPDATE for a login role. Its table landed in #4873 (step 2), which removed it from PENDING_TABLES.

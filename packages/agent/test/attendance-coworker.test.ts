@@ -217,7 +217,10 @@ describe('HR Stage 5C attendance coworker Ly (#4447)', () => {
           return {
             output: {
               summary: '2 pending attendance corrections for 2026-11 (1 matches approved shift/trip).',
-              highlights: ['E1 client_visit on 2026-11-20 matches approved trip and shift.'],
+              highlights: [
+                'E1 client_visit on 2026-11-20 matches approved trip and shift.',
+                'E2 missed_checkout on 2026-11-21 needs manual verification.',
+              ],
             },
           };
         },
@@ -227,6 +230,9 @@ describe('HR Stage 5C attendance coworker Ly (#4447)', () => {
     expect(capturedPrompt).not.toContain('Trần Văn Minh');
     expect(capturedPrompt).toContain('"cleanMatch":true');
     expect(aiOut.ai).toEqual({ ok: true, reason: 'ok' });
-    expect(aiOut.highlights[0]).toContain('Nguyễn Thị Lan');
+    expect(aiOut.highlights.join('\n')).not.toContain('E1');
+    expect(aiOut.highlights.join('\n')).not.toContain('E2');
+    expect(aiOut.highlights.join('\n')).toContain('Nguyễn Thị Lan');
+    expect(aiOut.highlights.join('\n')).toContain('Trần Văn Minh');
   });
 });

@@ -15,6 +15,7 @@ import { askBlocked, failureKey } from './meeting-ask.tsx';
 import { clock } from './meeting-transcript.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import { useAiAvailability } from '../lib/ai-availability.ts';
 
 const READ_ONCE = { staleTime: 60_000, refetchOnWindowFocus: false } as const;
 
@@ -92,7 +93,7 @@ export function MeetingAskThis({ meetingId, hasTranscript, onJump }: { meetingId
   const ta = useTranslations('meetings.ask');
   const f = useFormat();
   const status = useQuery({ ...orpc.meetings.ask.status.queryOptions({ input: {} }), ...READ_ONCE, enabled: hasTranscript });
-  const meter = useQuery({ ...orpc.ai.meter.queryOptions({ input: { module: 'meetings' } }), staleTime: 15_000, enabled: hasTranscript });
+  const ai = useAiAvailability('meetings', { enabled: hasTranscript });
   const [text, setText] = useState('');
   const [tooShort, setTooShort] = useState(false);
   const [asked, setAsked] = useState<string | null>(null);
@@ -105,7 +106,7 @@ export function MeetingAskThis({ meetingId, hasTranscript, onJump }: { meetingId
     staleTime: 30_000,
     refetchOnWindowFocus: false,
   });
-  const blocked = askBlocked(status.data, meter.data);
+  const blocked = askBlocked(status.data, ai.status);
   const cost = status.data?.estimate?.cost ?? null;
 
   const submit = (e: FormEvent) => {

@@ -510,7 +510,7 @@ suite('HR Stage 9A self-service attendance corrections & OT comp-off ledger (#60
     const rollup = await o1.exec<HrAttendanceRollupResult>(o1.admin, 'hr.attendance.rollup_to_payroll', { runId: run.runId });
     const staffRollup = rollup.rows.find((r) => r.employeeId === o1.staffEmp);
     expect(staffRollup?.paidLeaveDays).toBe('1');
-    expect(staffRollup?.overtimeHours).toBe('0.00');
+    expect(staffRollup?.overtimeHours).toBe('0');
 
     // Double-payout check: when rollup_to_payroll has already populated Sunday cash OT (overtimeFromRequests=false),
     // converting a Sunday OT request to comp-off still deducts those Sunday cash OT hours from the open draft pay line!
@@ -533,7 +533,7 @@ suite('HR Stage 9A self-service attendance corrections & OT comp-off ledger (#60
       note: 'Chấm công Chủ nhật 29/11',
     });
     const rollupBeforeConvert = await o1.exec<HrAttendanceRollupResult>(o1.admin, 'hr.attendance.rollup_to_payroll', { runId: run.runId });
-    expect(rollupBeforeConvert.rows.find((r) => r.employeeId === o1.staffEmp)?.overtimeHours).toBe('4.00');
+    expect(rollupBeforeConvert.rows.find((r) => r.employeeId === o1.staffEmp)?.overtimeHours).toBe('4');
 
     await o1.exec(o1.admin, 'hr.overtime.credit_comp_off', { requestId: sundayRollupOt.requestId });
     const sheetAfterConvert = await o1.query<HrRunSheet>(o1.admin, 'hr.payroll.run.sheet', { runId: run.runId });
