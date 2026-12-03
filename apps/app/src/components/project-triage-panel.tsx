@@ -25,6 +25,7 @@ import {
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { AiActionButton } from './ai-action-button.tsx';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import {
   Dialog,
@@ -804,7 +805,8 @@ export function ProjectTriagePanel({
                         </Badge>
                         <span className="text-sm font-medium text-foreground">{t('ai.heading')}</span>
                       </div>
-                      <Button
+                      <AiActionButton
+                        aiModule="projects"
                         type="button"
                         size="sm"
                         variant="outline"
@@ -815,7 +817,7 @@ export function ProjectTriagePanel({
                         data-testid="triage-vy-assist-btn"
                       >
                         {t('ai.askBtn')}
-                      </Button>
+                      </AiActionButton>
                     </div>
 
                     {aiStatus && !aiStatus.available && (
