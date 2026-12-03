@@ -27456,7 +27456,7 @@ export const vi = {
       statsTagSanitized: 'Đã vô hiệu hóa ký tự thẻ: {count}',
       vyCheckButton: 'Nhờ Vy kiểm tra & gợi ý ghép cột',
       vyCheckingButton: 'Vy đang kiểm tra...',
-      vyDisabledOffReason: 'Trợ lý AI đang tắt trên hệ thống; phần kiểm tra tự động vẫn hoạt động 100%.',
+      vyDisabledOffReason: 'Đồng nghiệp AI đang tắt trên hệ thống; phần kiểm tra tự động vẫn hoạt động 100%.',
       vyDisabledBudgetReason: 'Ngân sách AI tháng này đã hết; phần kiểm tra tự động vẫn hoạt động 100%.',
       vyProposalTitle: 'Đề xuất từ Vy (cần bạn xác nhận)',
       vyProposalBadge: 'Đề xuất',
@@ -27567,7 +27567,6 @@ export const vi = {
         cancelled: 'Đã hủy',
       },
       recipientErrors: {
-        none: '',
         dispatchFailed: 'Không thể tạo hoặc gửi hồ sơ ký cho người nhận này.',
         docxMergeFailed: 'Không trộn được biến Word sang PDF cho dòng này.',
         recipientErased: 'Dữ liệu người nhận đã bị xóa theo yêu cầu bảo vệ dữ liệu.',

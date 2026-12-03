@@ -31,7 +31,7 @@ import {
   type SignTemplateDetail,
   type SignTemplateSummary,
 } from '../lib/sign-api.ts';
-import { buildBulkResultsCsv } from '../lib/sign-bulk-csv.ts';
+import { buildBulkResultsCsv, downloadBulkCsvFile } from '../lib/sign-bulk-csv.ts';
 import { buildSigningUrl, copyTextToClipboard } from '../lib/sign-hash.ts';
 import { toast } from '../lib/toast.ts';
 
@@ -51,16 +51,6 @@ const RECIPIENT_BADGE_VARIANT: Record<SignBulkRecipientStatus, 'secondary' | 'br
   failed: 'destructive',
   cancelled: 'outline',
 };
-
-function downloadCsvFile(filename: string, content: string): void {
-  const blob = new Blob([content], { type: 'text/csv;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.click();
-  URL.revokeObjectURL(url);
-}
 
 export function parseSignBulkSearch(search: Record<string, unknown>): { templateId?: string } {
   const raw = search.templateId;
@@ -334,8 +324,8 @@ export function SignBulkBatchDetailPage() {
     [recipients],
   );
 
-  const formatRecipientError = (errorCode: string | null): string => {
-    if (!errorCode) return t('recipientErrors.none');
+  const formatRecipientError = (errorCode: string | null): string | null => {
+    if (!errorCode) return null;
     switch (errorCode) {
       case 'SIGN_BULK_DISPATCH_FAILED':
         return t('recipientErrors.dispatchFailed');
@@ -415,10 +405,10 @@ export function SignBulkBatchDetailPage() {
       recipients: rows,
       locale,
       statusLabel: (status) => t(`recipientStatuses.${status}`),
-      errorLabel: formatRecipientError,
+      errorLabel: (code) => formatRecipientError(code) ?? '',
     });
     const suffix = onlyFailed ? 'failed' : 'results';
-    downloadCsvFile(`bulk-send-${batch.id.slice(0, 8)}-${suffix}.csv`, csv);
+    downloadBulkCsvFile(`bulk-send-${batch.id.slice(0, 8)}-${suffix}.csv`, csv);
   };
 
   return (

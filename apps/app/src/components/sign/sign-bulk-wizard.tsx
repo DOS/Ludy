@@ -43,6 +43,7 @@ import {
   applyServerHeaderSuggestions,
   buildMappedBulkDraftRows,
   buildSampleBulkCsv,
+  downloadBulkCsvFile,
   evaluateBulkTemplateEligibility,
   guessBulkColumnMapping,
   isBulkSpreadsheetXlsx,
@@ -88,16 +89,6 @@ export interface SignBulkWizardProps {
   onRetryTemplateDetail: () => void;
   onCancel?: (() => void) | undefined;
   onBatchCreated: (bulkSendId: string) => void;
-}
-
-function downloadTextFile(filename: string, content: string): void {
-  const blob = new Blob([content], { type: 'text/csv;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.click();
-  URL.revokeObjectURL(url);
 }
 
 export function SignBulkWizard({
@@ -489,7 +480,7 @@ export function SignBulkWizard({
 
   const handleDownloadSample = () => {
     const csv = buildSampleBulkCsv(mergeVariables, locale);
-    downloadTextFile('ludy-bulk-send-sample.csv', csv);
+    downloadBulkCsvFile('ludy-bulk-send-sample.csv', csv);
   };
 
   const toggleCrmContact = (contact: CrmContactCandidate) => {
@@ -1007,7 +998,7 @@ export function SignBulkWizard({
                     refetch={() => void crmContactsQuery.refetch()}
                     isFetching={crmContactsQuery.isFetching}
                   />
-                ) : crmContacts.length === 0 ? (
+                ) : crmContacts.length === 0 && crmSearch.trim() === '' ? (
                   <p className="text-sm text-muted-foreground">{t('crmEmptyHint')}</p>
                 ) : (
                   <>
@@ -1024,15 +1015,17 @@ export function SignBulkWizard({
                         />
                       </div>
                       <div className="flex flex-wrap gap-2">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          className="min-h-11"
-                          onClick={handleSelectAllVisibleCrm}
-                          data-testid="sign-bulk-crm-select-all"
-                        >
-                          {t('crmSelectAllVisible', { count: String(filteredCrmContacts.length) })}
-                        </Button>
+                        {filteredCrmContacts.length > 0 ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            className="min-h-11"
+                            onClick={handleSelectAllVisibleCrm}
+                            data-testid="sign-bulk-crm-select-all"
+                          >
+                            {t('crmSelectAllVisible', { count: String(filteredCrmContacts.length) })}
+                          </Button>
+                        ) : null}
                         <Button
                           type="button"
                           variant="ghost"
@@ -1055,32 +1048,36 @@ export function SignBulkWizard({
                       <p className="text-xs text-muted-foreground">{t('crmMergeHint')}</p>
                     ) : null}
 
-                    <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
-                      {filteredCrmContacts.map((contact) => {
-                        const isChecked = selectedCrmIds.includes(contact.id);
-                        const boxId = `sign-bulk-crm-${contact.id}`;
-                        return (
-                          <label
-                            key={contact.id}
-                            htmlFor={boxId}
-                            className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-sm hover:bg-muted/30"
-                          >
-                            <span className="flex min-w-0 items-center gap-3">
-                              <Checkbox
-                                id={boxId}
-                                checked={isChecked}
-                                onCheckedChange={() => toggleCrmContact(contact)}
-                                data-testid={`sign-bulk-crm-checkbox-${contact.id}`}
-                              />
-                              <span className="min-w-0 truncate font-medium text-foreground">{contact.name}</span>
-                            </span>
-                            <span className="shrink-0 text-xs text-muted-foreground">
-                              {contact.email || t('crmNoEmailNote')}
-                            </span>
-                          </label>
-                        );
-                      })}
-                    </div>
+                    {filteredCrmContacts.length === 0 ? (
+                      <p className="text-sm text-muted-foreground">{t('crmEmptyHint')}</p>
+                    ) : (
+                      <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
+                        {filteredCrmContacts.map((contact) => {
+                          const isChecked = selectedCrmIds.includes(contact.id);
+                          const boxId = `sign-bulk-crm-${contact.id}`;
+                          return (
+                            <label
+                              key={contact.id}
+                              htmlFor={boxId}
+                              className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-sm hover:bg-muted/30"
+                            >
+                              <span className="flex min-w-0 items-center gap-3">
+                                <Checkbox
+                                  id={boxId}
+                                  checked={isChecked}
+                                  onCheckedChange={() => toggleCrmContact(contact)}
+                                  data-testid={`sign-bulk-crm-checkbox-${contact.id}`}
+                                />
+                                <span className="min-w-0 truncate font-medium text-foreground">{contact.name}</span>
+                              </span>
+                              <span className="shrink-0 text-xs text-muted-foreground">
+                                {contact.email || t('crmNoEmailNote')}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
 
                     {crmContactsQuery.hasNextPage ? (
                       <div>

@@ -27452,7 +27452,7 @@ export const en = {
       statsTagSanitized: 'Tags sanitized: {count}',
       vyCheckButton: 'Ask Vy to check & map columns',
       vyCheckingButton: 'Vy is checking...',
-      vyDisabledOffReason: 'AI is turned off on this workspace; deterministic validation remains 100% active.',
+      vyDisabledOffReason: 'AI coworker is turned off on this workspace; deterministic validation remains 100% active.',
       vyDisabledBudgetReason: 'Monthly AI budget is exhausted; deterministic validation remains 100% active.',
       vyProposalTitle: 'Vy proposals (explicit confirmation required)',
       vyProposalBadge: 'Proposed',
@@ -27563,7 +27563,6 @@ export const en = {
         cancelled: 'Cancelled',
       },
       recipientErrors: {
-        none: '',
         dispatchFailed: 'Could not create or dispatch signing envelope for this recipient.',
         docxMergeFailed: 'Failed to merge Word variables into PDF for this row.',
         recipientErased: 'Recipient data was erased under data protection rules.',

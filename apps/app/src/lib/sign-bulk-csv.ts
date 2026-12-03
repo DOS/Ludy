@@ -753,3 +753,13 @@ export function buildBulkResultsCsv(input: {
   }
   return `\uFEFF${lines.join('\r\n')}\r\n`;
 }
+
+export function downloadBulkCsvFile(filename: string, content: string): void {
+  const blob = new Blob([content], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 100);
+}
