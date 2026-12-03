@@ -13,7 +13,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
-import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput } from './date-input.tsx';
 import { ErrorText } from './ui.tsx';
 import { MeetingDealUpdate } from './meeting-deal-update.tsx';
@@ -587,49 +586,29 @@ export function SaveSummaryAsNote({
     },
   });
   const disabled = save.isPending || unsavedDraft;
+  // The server decides: the note is shared with the org only when the meeting is open to the org, and is the author's private note otherwise (#6108). The label says which.
+  const shared = visibility === 'org';
   return (
     <div className="space-y-2 border-t pt-3" data-testid="save-summary-as-note-box">
-      {visibility !== 'org' ? (
-        <ConfirmDialog
-          render={
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              loading={save.isPending}
-              {...(unsavedDraft ? { 'aria-describedby': hintId } : {})}
-              data-testid="save-summary-as-note"
-            />
-          }
-          disabled={disabled}
-          title={t('saveAsNoteConfirmTitle')}
-          description={t('saveAsNoteConfirmDesc')}
-          confirm={t('saveAsNoteConfirmAction')}
-          onConfirm={() => save.mutate()}
-        >
-          {t('saveAsNote')}
-        </ConfirmDialog>
-      ) : (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          loading={save.isPending}
-          disabled={disabled}
-          {...(unsavedDraft ? { 'aria-describedby': hintId } : {})}
-          onClick={() => save.mutate()}
-          data-testid="save-summary-as-note"
-        >
-          {t('saveAsNote')}
-        </Button>
-      )}
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        loading={save.isPending}
+        disabled={disabled}
+        {...(unsavedDraft ? { 'aria-describedby': hintId } : {})}
+        onClick={() => save.mutate()}
+        data-testid="save-summary-as-note"
+      >
+        {t(shared ? 'saveAsNote' : 'saveAsPrivateNote')}
+      </Button>
       <div id={hintId} role="status" aria-live="polite" className="empty:mb-0" data-testid={unsavedDraft ? 'save-summary-unsaved-warning' : undefined}>
         {unsavedDraft ? <p className="text-xs text-warning">{t('saveAsNoteUnsavedDraft')}</p> : null}
       </div>
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
       {savedNoteId !== null && (
         <p role="status" className="text-xs text-muted-foreground" data-testid="saved-summary-note">
-          {t('savedAsNote')}
+          {t(shared ? 'savedAsNote' : 'savedAsPrivateNote')}
           {slug ? (
             <>
               {' '}

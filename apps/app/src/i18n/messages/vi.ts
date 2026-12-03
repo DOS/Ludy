@@ -8107,11 +8107,10 @@ export const vi = {
       reviewNoteTranscript: 'Bản ghi lời nói ({count} dòng) do máy chép và bạn chưa đánh dấu là đã đọc. Chia sẻ sẽ cho người đọc cuộc họp thấy bản ghi này, nên hãy xem lại bản ghi trước khi xác nhận.',
       reviewed: 'Tôi đã đọc',
       saveAsNote: 'Lưu thành ghi chú chung',
-      saveAsNoteConfirmTitle: 'Lưu bản tóm tắt thành ghi chú dùng chung?',
-      saveAsNoteConfirmDesc: 'Cuộc họp này chỉ cho người tham gia xem. Lưu thành ghi chú dùng chung sẽ chia sẻ bản tóm tắt này với các thành viên có quyền toàn tổ chức (trừ người chỉ xem và thành viên giới hạn theo pháp nhân).',
-      saveAsNoteConfirmAction: 'Lưu thành ghi chú chung',
-      saveAsNoteUnsavedDraft: 'Bản nháp có thay đổi chưa lưu. Hãy bấm Lưu bản nháp trước khi lưu thành ghi chú chung.',
+      saveAsPrivateNote: 'Lưu thành ghi chú riêng của tôi',
+      saveAsNoteUnsavedDraft: 'Bản nháp có thay đổi chưa lưu. Hãy bấm Lưu bản nháp trước khi lưu thành ghi chú.',
       savedAsNote: 'Đã lưu thành ghi chú dùng chung (đánh dấu cần rà soát cho tới khi bạn sửa).',
+      savedAsPrivateNote: 'Đã lưu thành ghi chú riêng của bạn vì cuộc họp này chỉ dành cho người dự (đánh dấu cần rà soát cho tới khi bạn sửa). Bạn có thể chia sẻ sau trong Ghi chú.',
       openSavedNote: 'Mở ghi chú',
     },
     redaction: {
@@ -10034,9 +10033,11 @@ export const vi = {
     status: {
       active: 'Đang kết nối',
       expired: 'Đã hết hạn, hãy kết nối lại',
+      owner_left: 'Cần kết nối lại',
       revoked: 'Đã ngắt',
       error: 'Có lỗi, hãy kết nối lại',
     },
+    ownerLeftNotice: 'Người đã kết nối nhà cung cấp này không còn là chủ sở hữu hoặc quản trị viên nên thông tin đăng nhập đã lưu không dùng được. Chủ sở hữu hoặc quản trị viên cần kết nối lại.',
     states: {
       works: 'Kết nối dùng được',
       wrong_credentials: 'Sai thông tin đăng nhập',
