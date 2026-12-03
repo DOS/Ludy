@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // English copy of the Ludy eSign page (/en/esign), in the shape of esign-vi.ts. Covers v0.3.18 (Slices 1-7b-2 + lean
-// nav F7 on pilot/main) plus Wave 2-3 Slices 7c-1..7c-5 landed on dev awaiting dev -> main promotion. The example
-// company and vendors stay Vietnamese only where they are already allowed proper names in test/vietnamese.ts.
+// nav F7 live on pilot), Slices 7c-1/7c-2/7c-4/7c-5 + Wave 4A E2E on main (awaiting v* tag deploy to pilot), and Slice
+// 7c-3 landed on dev (awaiting dev -> main promotion). The example company and vendors stay Vietnamese only where they
+// are already allowed proper names in test/vietnamese.ts.
 import type { EsignCopy } from './esign-vi';
 import { N } from './roster';
 
@@ -16,18 +17,18 @@ export const esignEn: EsignCopy = {
   crumbLabel: 'Breadcrumb',
   hero: {
     title: 'Sign PDFs and 2-way Word (.docx) intake via Zalo, QR, with VAT formulas, dynamic VietQR and Audit ZIPs.',
-    lead: `Upload PDFs or Word (.docx), accept 2-way public variable intake with sequential internal countersigners, reuse 1-5 file template bundles pre-filled from Ludy CRM, configure conditional rules and server decimal.js formulas or hand off from Engage, Meetings, Projects and HR, with 16 optional suggestions from ${N.gm}. Send via Zalo OA or QR scan, collect formula-linked VietQR deposits, export quarterly Audit Dossier ZIPs and search every page.`,
+    lead: `Upload PDFs or Word (.docx), accept 2-way public variable intake with up to one pre-assigned sequential internal countersigner, reuse 1-5 file template bundles pre-filled from Ludy CRM, configure conditional rules and server decimal.js formulas or hand off from Engage, Meetings, Projects and HR, with 16 optional suggestions from ${N.gm}. Send via Zalo OA or QR scan, collect formula-linked VietQR deposits, export quarterly Audit Dossier ZIPs and search every page.`,
     primary: 'Start free trial',
     secondary: 'Self-host for free',
-    note: 'Works out of the box with zero setup or AI for a solo founder on Ludy Cloud, or self-host under AGPL-3.0.',
+    note: 'Ready on Ludy Cloud or self-hosted AGPL-3.0 with zero AI setup (solo workspaces simply toggle eSign on once in Settings).',
   },
   how: {
     title: 'Four steps from 2-way template intake to sealed packet, cash bridge and audit ZIP',
-    lead: 'Works out of the box with AI off using SME defaults on Ludy Cloud or Docker Compose, with zero paid external keys.',
+    lead: 'Works out of the box with SME defaults and AI off on Ludy Cloud or Docker Compose (solo workspaces toggle eSign on once), with zero paid external keys.',
     steps: [
       {
         name: 'Prepare & 2-way intake',
-        body: `Upload PDFs or .docx (up to 10 MB, converted offline to A4 PDFs with Be Vietnam Pro and Track Changes blocked), build 1-5 file bundles, prefill {{var_key}} values 1-by-1 from Ludy CRM/sales orders or open 2-way self-serve intake (/-/sign/d#, /-/sign/p/<orgSlug>) for counterparties to fill variables with a sequential internal countersigner (${N.gm} assists when enabled).`,
+        body: `Upload PDFs or .docx (up to 10 MB, converted offline to A4 PDFs with Be Vietnam Pro and Track Changes blocked), build 1-5 file bundles, prefill {{var_key}} values 1-by-1 from Ludy CRM/sales orders or open 2-way self-serve intake (/-/sign/d#, /-/sign/p/<orgSlug>) for counterparties to fill variables with up to one sequential internal countersigner (${N.gm} assists when enabled).`,
         outcome: 'Packet ready',
         tone: 'neutral',
       },
@@ -39,13 +40,13 @@ export const esignEn: EsignCopy = {
       },
       {
         name: 'Send, Q&A & countersign',
-        body: 'Parallel or sequential routing via fragment-only Zalo links, 48h Zalo OA Engage Inbox, desktop-to-phone or counter QR scan, or direct self-serve links; signers ask Clause Q&A questions for internal replies (with sign.negotiation_assist) or 1-click tracked revisions, and internal countersigners sign directly from Today.',
+        body: 'Parallel or sequential routing via fragment-only Zalo links, 48h Zalo OA Engage Inbox, desktop-to-phone or counter QR scan, or direct self-serve links; when email OTP is enabled and verified on non-confidential remote envelopes, signers post Clause Q&A questions (with sign.negotiation_assist) or senders launch 1-click tracked revisions on in-flight envelopes, and an assigned countersigner signs from Today.',
         outcome: 'Sent & countersigned',
         tone: 'ok',
       },
       {
         name: 'Seal, dynamic VietQR & Audit ZIP',
-        body: 'Flatten signatures, stamps and certificates; trigger dynamic formula-linked VietQR deposits after remote signing and 1-click post-seal Finance invoice or CRM handoffs; index every page in Vault FTS, chain 1-click renewals clearing old expiry alerts and export quarterly Audit Dossier ZIPs.',
+        body: 'Flatten signatures, stamps and certificates; trigger dynamic VietQR deposits (formula field x deposit_percent) after remote signing and 1-click post-seal Finance invoice or CRM handoffs (excluding confidential envelopes); index every page in Vault FTS, chain 1-click renewals/addenda from completed contracts (clearing old expiry alerts) and export quarterly Audit Dossier ZIPs.',
         outcome: 'Sealed & audit-ready',
         tone: 'ok',
       },
@@ -61,7 +62,7 @@ export const esignEn: EsignCopy = {
         lead: 'Start from an uploaded PDF, a Word (.docx) template pre-filled from Ludy CRM or filled 2-way on public intake with an internal countersigner, a 1-5 file template bundle or 5 Vietnamese SME starters inside a zero-egress sandbox.',
         points: [
           'Zero-egress pure-JS sandbox converts native Word (.docx up to 10 MB) into A4 PDFs preserving {{signature, r1}} signing-field placeholders with embedded Be Vietnam Pro fonts for preview and signing (zero LibreOffice, zero external binaries; the signed output is always PDF, so review the converted PDF preview before sending if the source had images, headers or complex layout), rejects unaccepted Track Changes, hidden text, legacy .doc files and encrypted or scripted PDFs, and keeps eSign storage isolated from Finance invoice OCR',
-          `Word (.docx) merge variables 1-by-1 from Ludy CRM & 2-way public intake: detects up to 40 {{var_key}} placeholders even across split Word XML runs, pre-fills each agreement 1-by-1 from Ludy CRM contacts, organizations or sales orders (with 100% manual input when CRM/AI are off) plus optional ${N.gm} prefill (sign.template_prefill), neutralizes {{ / }} against tag injection; also supports single-doc variable .docx templates on /-/sign/d# and /-/sign/p/<orgSlug> with an optional sequential fixed-member internal countersigner and 1-click Today countersign readiness (never bulk CSV mail-merge spam)`,
+          `Word (.docx) merge variables 1-by-1 from Ludy CRM & 2-way public intake: detects up to 40 {{var_key}} placeholders even across split Word XML runs, pre-fills each agreement 1-by-1 from Ludy CRM contacts, organizations or sales orders (with 100% manual input when CRM/AI are off) plus optional ${N.gm} prefill (sign.template_prefill), neutralizes {{ / }} against tag injection; also supports single-doc variable .docx templates on /-/sign/d# and /-/sign/p/<orgSlug> with up to one pre-assigned sequential fixed-member internal countersigner and 1-click Today countersign readiness (never bulk CSV mail-merge spam)`,
           'Reusable multi-document template bundles & signing packets (1-5 PDF or .docx files within 25 MiB and 200 pages total): group recurring packets (such as Main Contract + Pricing Annex + NDA) into one template, add, remove and reorder documents, place per-document fields once and instantiate atomically into a multi-document envelope with one unified consent; 2-5 PDF packets seal into one bookmarked PDF with a unified per-document SHA-256 audit certificate, deterministic missing-signature checks and optional AI cross-doc consistency review (sign.packet_consistency)',
           'Offline Vietnamese and bilingual starter contract drafter (Mutual NDA, Service Agreement, Acceptance Minutes, Liquidation Minutes, Freelancer Contract) generating A4 PDFs with {{signature, r1}} and {{date, r1}} signing-field placeholders, plus optional AI clause drafts as proposals',
           'Reusable template library (paired with Envelopes in one tabbed workspace, with Verify one click from the header and Settings under Settings > Connections) supporting Signer, Approver and CC roles, with deterministic PDF text tag parsing ({{signature, r1}}, {{date, r1}}, {{text, r1}}, {{dropdown, r1, ...}}) inside the sandbox with zero AI needed (supporting permanent direct links and 2-way countersigned intake on single-document templates)',
@@ -74,9 +75,9 @@ export const esignEn: EsignCopy = {
         title: 'Post-seal Finance/CRM cash bridge, Zalo OA 48h, Meetings, Projects and HR',
         lead: 'Start envelopes from quotes or sales orders, insert signing links into 48h Zalo OA chats, collect formula-linked VietQR deposits and bridge sealed contracts into Finance invoices or CRM updates while preserving module boundaries.',
         points: [
-          'One-click handoff from Ludy Engage quotes or sales orders (draft, sent or non-expired accepted): exports the quote/order PDF, pre-fills the buyer, shows live signing status back on the quote/order and unlocks the Post-Seal Cash Bridge (PostSealBridgeCard, sign.post_seal_draft) for explicit human-clicked Ludy Accounting invoice drafts and Ludy CRM deal or quote acceptance updates',
+          'One-click handoff from Ludy Engage quotes or sales orders (draft, sent or non-expired accepted): exports the quote/order PDF, pre-fills the buyer, shows live signing status back on the quote/order and unlocks the Post-Seal Cash Bridge (PostSealBridgeCard, sign.post_seal_draft) for explicit human-clicked Ludy Accounting invoice drafts (excluding HR and meeting minutes) and Ludy CRM quote or sales-order updates',
           'Zalo OA Ludy Engage signing-link insertion: on non-confidential envelopes, pick an active signer and an open direct Zalo OA thread inside the 48-hour reply window to pre-fill a deterministic Vietnamese draft with the signing link (zero AI calls, without requiring ZNS templates); a person reviews and clicks Send in Inbox (once sent via Zalo OA, the message text containing that link is stored in Engage conversation history)',
-          'Fixed or dynamic formula-linked NAPAS VietQR deposits bridged to Ludy Accounting: configure an org receiving bank profile (upload an optional static VietQR PNG <= 256 KB, or link deposit_percent to a server decimal.js formula field so the exact deposit amount resolves atomically when the final signer finishes; when no static QR is uploaded and a bank entry lacks a verified catalog NAPAS BIN, signers see copyable bank account, amount and CK-... transfer details), freeze the payee bank snapshot on send, show the non-blocking deposit card after remote signing finishes (hidden on in-person counter or ?in_person=1 sessions, zero escrow) and propose money-in bank statement matches for accountant confirmation in Ludy Accounting',
+          'Fixed or dynamic formula-linked NAPAS VietQR deposits bridged to Ludy Accounting: configure an org receiving bank profile (upload an optional static VietQR PNG <= 256 KB, or select a server decimal.js formula field plus a deposit_percent from 1 to 100 before sending so the server computes deposit = formula_value x deposit_percent / 100 when the final signer finishes; when no static QR is uploaded and a bank entry lacks a verified catalog NAPAS BIN, signers see copyable bank account, amount and CK-... transfer details), freeze the payee bank snapshot on send, show the non-blocking deposit card after remote signing finishes (hidden on in-person counter or ?in_person=1 sessions, zero escrow) and propose money-in bank statement matches for accountant confirmation in Ludy Accounting',
           'Handoff from explicitly shared meeting minutes in Ludy Teamwork: generates an A4 minutes PDF pre-filled with attendees while enforcing strict reader-scoped confidentiality (404 zero-existence parity for non-readers, even owners or admins not shared on an attendees-only meeting)',
           'One-click acceptance minutes from non-private projects in Ludy Projects: builds a completed-task table deterministically when AI is off or uses a metered deliverable summary, then opens a pre-filled Ludy Accounting sales invoice draft once sealed for human review',
           'Handoff from labor contracts in Ludy HR locked strictly to workspace owners, admins and the envelope creator (strictly excluded from Zalo OA handoffs, public VietQR deposits, webhooks and MCP), displaying a Decree 337/2025/ND-CP compliance notice',
@@ -89,8 +90,8 @@ export const esignEn: EsignCopy = {
         points: [
           'Each 32-byte token sits only in the URL fragment (/-/sign#<token>): the eSign token ledger stores only its SHA-256 hash (while optional Zalo OA messages sent through Engage Inbox are stored in conversation history), the page clears the fragment on load, responses enforce Referrer-Policy: no-referrer, CAPTCHAs are never required, and sequential signers cannot fetch PDF bytes early',
           'QR scan-to-sign for desktop-to-phone and counter handoff: renders an offline dependency-free SVG QR strictly in browser memory (zero external requests); desktop signers scan to draw finger signatures on their phone with 4-second auto-sync, while counter staff show an isolated customer QR (/-/sign?in_person=1#<token>) for the customer’s own phone with zero shared staff cookies',
-          'Supports Zalo links, email invitations with optional 6-digit OTP (10-minute TTL, max 5 guesses, max 3 sends/hour), permanent direct links (/-/sign/d#<token>) and an opt-in Public Form Hub (/-/sign/p/<orgSlug>) supporting 2-way .docx variable intake routed sequentially to a pre-assigned internal countersigner who clicks Countersign now on Today',
-          'Mobile ceremony supports drawn or typed PNG signatures (SVG/XML blocked) and saved signatures, red company or title stamps, dropdown and radio choices, live conditional field display and auto-calculated VAT/pricing previews (server recomputes every formula via decimal.js with dependencyHash checks and pre-OTP dependency protection), inline Clause Q&A threads so signers can ask questions on specific pages for internal replies (with sign.negotiation_assist grounded in the SME playbook and 1-click tracked revision envelopes), verified supporting attachments (CCCD, ERC business registration, Power of Attorney up to 10 MB PDF/PNG/JPEG), a lightweight Approver view and optional sender-approved reference summaries without public LLM calls',
+          'Supports Zalo links, email invitations with optional 6-digit OTP (10-minute TTL, max 5 guesses, max 3 sends/hour), permanent direct links (/-/sign/d#<token>) and an opt-in Public Form Hub (/-/sign/p/<orgSlug>) supporting 2-way .docx variable intake routed sequentially to up to one pre-assigned internal countersigner who clicks Countersign now on Today',
+          'Mobile ceremony supports drawn or typed PNG signatures (SVG/XML blocked) and saved signatures, red company or title stamps, dropdown and radio choices, live conditional field display and auto-calculated VAT/pricing previews (server recomputes every formula via decimal.js with dependencyHash checks and pre-OTP dependency protection); on non-confidential remote envelopes where email OTP is enabled and verified, signers can open inline Clause Q&A threads for internal replies (with sign.negotiation_assist grounded in the SME playbook and 1-click tracked revisions on in-flight envelopes), upload verified attachments (CCCD, ERC business registration, Power of Attorney up to 10 MB PDF/PNG/JPEG), view sender-approved reference summaries without public LLM calls or use a lightweight Approver view',
           'Supports in-flight correction of unsigned recipients without voiding completed signatures (revoking prior tokens atomically), opt-in audited signer delegation (max 2 times) and isolated 30-minute in-person counter signing on /-/sign recording the host member in the audit trail',
         ],
       },
@@ -108,13 +109,13 @@ export const esignEn: EsignCopy = {
       {
         id: 'obligations-playbook-and-vy',
         title: 'SME playbook, 1-click renewal/revision chains, Today & full-page Vault FTS',
-        lead: 'Completed contracts get indexed page by page with deterministic multi-currency portfolio rollups, chain in 1 click into renewals, addenda, terminations or tracked revisions, and trigger proactive Today alerts.',
+        lead: 'Completed contracts get indexed page by page with permission-scoped decimal.js portfolio rollups, chain in 1 click from completed contracts into renewals/addenda/terminations (or clone in-flight packets into tracked revisions), and trigger Today alerts.',
         points: [
           'Ships 6 editable Vietnam SME playbook rules out of the box (including Commercial Law 2005 Article 301 8% penalty cap, 30-day payment terms, balanced termination notice, auto-renewal notice, Vietnam dispute venue and acceptance criteria): runs deterministic keyword checks offline or metered AI review with page quotes and 1-click copyable suggested redlines',
           'Post-signature obligation and renewal tracker in the Renewals / Obligations tab storing confirmed effective/expiry dates, renewal notice windows, decimal-string contract values and payment or delivery milestones, edited manually or proposed by AI with page citations and deposit suggestions',
-          `1-click Contract Renewal, Addendum, Termination & Revision chain: from any completed contract (excluding meeting minutes), create a draft renewal, addendum or termination linked in a permission-scoped parent-child lineage chain; generate deterministic Vietnamese/English A4 PDFs offline even with AI off plus optional ${N.gm} clause proposals (sign.addendum_draft), copy prior signers and automatically clear old renewal alerts across Renewals, Today and MCP once a renewal or termination seals; on active negotiated envelopes with Clause Q&A, launch a 1-click tracked revision envelope`,
+          `1-click Renewal/Addendum/Termination (completed) & Tracked Revision (in-flight): from any completed contract (excluding meeting minutes), create a draft renewal, addendum or termination linked in a permission-scoped parent-child lineage chain; generate deterministic Vietnamese/English A4 PDFs offline even with AI off plus optional ${N.gm} clause proposals (sign.addendum_draft), copy prior signers and automatically clear old renewal alerts across Renewals, Today and MCP once a renewal or termination seals; on active in-flight envelopes with Clause Q&A, launch a 1-click tracked revision envelope (never applicable to completed contracts and does not clear renewal alerts)`,
           'Deterministic Today alerts (zero AI cost) surface envelopes expiring within 48h, unacknowledged declines, 30-day renewal notice windows, overdue obligations and 2-way envelopes waiting for internal countersign readiness, plus up to one automatic 24h pre-expiry reminder email to pending email signers',
-          'Full-page Contract Vault FTS & deterministic portfolio rollups: GIN-indexes up to 200 pages across 1-5 PDF/.docx documents (instant keyword search and exact decimal.js multi-currency status rollups when AI is off) or answers natural-language questions (sign.vault_qa) with verified document and page citations while filtering HR contracts and private meeting minutes before any count or model call',
+          'Full-page Contract Vault FTS & deterministic portfolio rollups: GIN-indexes up to 200 pages across 1-5 PDF/.docx documents (instant keyword search and exact decimal.js multi-currency status rollups when AI is off) or answers natural-language questions (sign.vault_qa) with verified document and page citations strictly scoped to each caller’s permissions (owners/admins/creators see HR contracts and shared meeting readers see minutes, while unauthorized members never see them)',
         ],
       },
       {
@@ -132,7 +133,7 @@ export const esignEn: EsignCopy = {
   },
   soon: {
     title: 'Coming soon',
-    lead: 'These items rely on external partner credentials, expanded bank catalog synchronization or legal counsel sign-off before general rollout.',
+    lead: 'These items rely on external partner credentials, expanded bank catalog synchronization or legal counsel sign-off before general rollout. For release tracking: v0.3.18 (Slices 1-7b-2 + lean nav F7) is live on pilot, Slices 7c-1/7c-2/7c-4/7c-5 and Wave 4A E2E are on main awaiting the next v* pilot release tag, and Slice 7c-3 is on dev awaiting promotion to main.',
     label: 'Coming soon',
     items: [
       {
@@ -168,11 +169,11 @@ export const esignEn: EsignCopy = {
   },
   audience: {
     title: 'Who Ludy eSign is for',
-    lead: 'Works out of the box for a solo user with sensible defaults, connected across sales, projects, finance, meetings and HR, or integrated into your own stack.',
+    lead: 'Works with zero AI setup using sensible defaults (solo workspaces simply toggle eSign on once), connected across sales, projects, finance, meetings and HR, or integrated into your own stack.',
     items: [
       {
         title: 'Solo founders and SMEs in Vietnam',
-        body: 'Zero-setup defaults work with AI off: reuse 1-5 file .docx/PDF bundles or 2-way countersigned intake, check the Article 301 8% penalty rule, stamp company seals, send via Zalo OA or QR, collect formula-linked VietQR deposits and export quarterly Audit Dossier ZIPs.',
+        body: 'Toggle eSign on once and start with AI off: reuse 1-5 file .docx/PDF bundles or 2-way intake with up to one internal countersigner, check the Article 301 8% penalty rule, stamp company seals, send via Zalo OA or QR, collect formula-linked VietQR deposits and export quarterly Audit Dossier ZIPs.',
       },
       {
         title: 'Sales, project, meeting, finance and HR teams on Ludy',
@@ -193,19 +194,19 @@ export const esignEn: EsignCopy = {
       },
       {
         q: 'Do signers via Zalo, QR scan, 2-way intake or Clause Q&A need an account or CAPTCHA?',
-        a: 'No. Recipients open fragment links (/-/sign#<token>, /-/sign?in_person=1#<token> via counter QR, /-/sign/d#<token> or forms on /-/sign/p/<orgSlug>), can fill 2-way .docx merge variables before signing, post inline Clause Q&A questions for internal team replies, pass an optional 6-digit email OTP if enabled, complete signatures, stamps, choices or attachments and give one unified consent across all packet PDFs with zero Ludy accounts and zero CAPTCHA.',
+        a: 'No. To sign, recipients simply open fragment links (/-/sign#<token>, /-/sign?in_person=1#<token> via counter QR, /-/sign/d#<token> or forms on /-/sign/p/<orgSlug>) with zero Ludy accounts and zero CAPTCHA (2-way .docx templates also let them fill merge variables before signing). Inline Clause Q&A threads are gated to non-confidential remote envelopes (never in-person counter, HR or meeting minutes) where the sender enabled 6-digit email OTP and the signer verified that OTP.',
       },
       {
         q: 'Do all shipped eSign features keep working when AI is turned off?',
-        a: `Yes. Native .docx to A4 PDF conversion (up to 10 MB), {{var_key}} merge variable pre-fill from Ludy CRM contacts or sales orders, 2-way public variable intake with internal countersign readiness on Today, reusable 1-5 file template bundles and deterministic missing-signature checks, 11 field types including conditional visibility and server-verified decimal.js formulas with 1-click SME presets, 1-click offline renewal/addendum/termination/revision A4 PDFs, Clause Q&A threads, QR scan-to-sign, 48h Zalo OA Engage drafts, fixed or dynamic formula-linked VietQR deposits and Accounting invoice/CRM cash bridges, full-page Vault search with decimal.js portfolio rollups, quarterly Audit Dossier ZIP exports, 5 starter A4 contracts, keyword playbook checks, MST/CCCD extraction, webhooks, REST API and offline verify all run without AI. All 16 ${N.gm} features are strictly optional.`,
+        a: `Yes. Native .docx to A4 PDF conversion (up to 10 MB), {{var_key}} merge variable pre-fill from Ludy CRM contacts or sales orders, 2-way public variable intake with up to one internal countersigner on Today, reusable 1-5 file template bundles and deterministic missing-signature checks, 11 field types including conditional visibility and server-verified decimal.js formulas with 1-click SME presets, 1-click offline renewal/addendum/termination PDFs from completed contracts and tracked revisions from in-flight envelopes, Clause Q&A threads (when email OTP is enabled), QR scan-to-sign, 48h Zalo OA Engage drafts, fixed or formula-computed VietQR deposits and Accounting invoice/CRM cash bridges, permission-scoped full-page Vault search with decimal.js portfolio rollups, quarterly Audit Dossier ZIP exports, 5 starter A4 contracts, keyword playbook checks, MST/CCCD extraction, webhooks, REST API and offline verify all run without AI. All 16 ${N.gm} features are strictly optional.`,
       },
       {
         q: 'How are HR contracts and private meeting minutes protected from unauthorized access?',
-        a: 'HR labor contracts (hr_contract) are restricted to workspace owners, admins and the envelope creator across lists, details, dossier exports and downloads; meeting minutes (meeting_minutes) inherit strict meeting reader scope with 404 parity for non-readers. Both are automatically excluded from Zalo OA Engage handoffs, public VietQR deposit notices, outbound webhooks, MCP reads and the /api/v1/sign/* REST API.',
+        a: 'HR labor contracts (hr_contract) are restricted to workspace owners, admins and the envelope creator across lists, Vault reads, dossier exports and downloads; meeting minutes (meeting_minutes) inherit strict meeting reader scope with 404 parity for non-readers. Both are automatically excluded from Zalo OA Engage handoffs, public Clause Q&A threads, public VietQR deposit notices, post-seal Accounting/CRM cash bridges, outbound webhooks, MCP reads and the /api/v1/sign/* REST API.',
       },
       {
         q: 'Does post-sign VietQR deposit custody funds or block signing?',
-        a: 'No. The VietQR deposit card (fixed or dynamically resolved from a server decimal.js formula field via deposit_percent on final completion) appears only after remote signing finishes (hidden on in-person counter or ?in_person=1 sessions), so it never blocks signature completion. Funds transfer directly to your organization’s bank account using the payee snapshot frozen immutably on send (zero escrow or PSP custody), and the CK-... memo token lets Ludy Accounting suggest matches when bank statements arrive.',
+        a: 'No. The VietQR deposit card (fixed amount or computed on final signer completion as selected formula field value x pre-configured deposit_percent 1..100 / 100) appears only after remote signing finishes (hidden on in-person counter or ?in_person=1 sessions), so it never blocks signature completion. Funds transfer directly to your organization’s bank account using the payee snapshot frozen immutably on send (zero escrow or PSP custody), and the CK-... memo token lets Ludy Accounting suggest matches when bank statements arrive.',
       },
       {
         q: 'How can anyone verify a signed PDF or export dossiers for tax audits without external tools?',
@@ -244,7 +245,7 @@ export const esignEn: EsignCopy = {
       vyTitle: `${N.gm} packet & SME playbook check`,
       vyClause: 'Clause 5.2: Late delivery penalty 8% of delayed batch (passes Article 301). No cross-doc discrepancies flagged across 2 PDFs (human reviews).',
       vyRisk: 'Proposed · Playbook 6/6 (Doc #1) · 2-PDF check',
-      postSignNote: 'After remote sign: dynamic formula VietQR CK-8K2M4P (30% · 9,720,000 VND, non-blocking)',
+      postSignNote: 'After remote sign: VietQR (30% of Total formula -> CK-8K2M4P: 9,720,000 VND, non-blocking)',
       sendBtn: 'Send for signature',
       sendNote: 'Only a person locks fields, freezes payee details and sends',
     },
@@ -315,7 +316,7 @@ export const esignEn: EsignCopy = {
         },
         {
           from: 'Dynamic formula VietQR -> Ludy Accounting/CRM bridge',
-          to: 'Resolves deposit_percent from formula fields on completion (zero escrow), proposes bank matches and opens Accounting invoice or CRM updates (sign.post_seal_draft)',
+          to: 'Selects a formula field and deposit_percent (1-100%) to compute the deposit on completion (zero escrow), proposes bank matches and opens Accounting invoice or CRM updates on non-confidential envelopes (sign.post_seal_draft)',
           badge: 'Cash bridge',
           code: 'CK-8K2M4P',
           tone: 'ok',
@@ -362,8 +363,8 @@ export const esignEn: EsignCopy = {
       consent: 'I agree to use an electronic signature and confirm the contents of all 2 documents in this packet.',
       submitBtn: 'Finish signing',
       declineBtn: 'Decline',
-      depositPreview: 'After remote signing finishes: formula-linked VietQR deposit card (CK-8K2M4P · 30% = 9,720,000 VND, non-blocking; hidden in person)',
-      delegateNote: 'Supports Clause Q&A (sign.negotiation_assist), in-flight recipient fixes, audited delegation (max 2x) and 30-min in-person counter signing',
+      depositPreview: 'After remote signing finishes: VietQR card (30% of Total formula -> CK-8K2M4P · 9,720,000 VND, non-blocking; hidden in person)',
+      delegateNote: 'Supports Clause Q&A when email OTP is enabled (sign.negotiation_assist), recipient fixes, delegation (max 2x) and 30-min in-person counter signing',
     },
     sealing: {
       title: 'Unified SHA-256 sealing, quarterly Audit Dossier ZIP & offline verify',
@@ -392,14 +393,14 @@ export const esignEn: EsignCopy = {
       renewalTitle: 'Renewal tracking, countersign & Today alerts',
       renewalMeta: 'Bao Bì Phú Thịnh · 120,000,000 VND · Expires 31/12/2026',
       renewalBadge: '30-day notice · 24h alert · Countersign now',
-      lineageTitle: '1-click Renewal, Addendum, Termination & Revision chain',
+      lineageTitle: '1-click Renewal/Addendum (sealed) & Revision (in-flight)',
       lineageCode: 'sign.addendum_draft',
-      lineageBadge: 'Auto-clears old alert on seal',
-      lineageNote: 'Parent 2026 -> 2027 Renewal / Tracked Revision (offline A4 PDF + copied signers; clears superseded expiry alert when sealed).',
+      lineageBadge: 'Clears old alert on renewal seal',
+      lineageNote: 'Completed 2026 -> 2027 Renewal (clears superseded expiry alert on seal); in-flight negotiated packet -> 1-click tracked Revision.',
       vaultTitle: 'Full-page Vault FTS & portfolio rollups (sign.vault_qa)',
       vaultQuery: 'Which contracts auto-renew this quarter?',
-      vaultAnswer: '1 matching contract (Doc #1, Page 2): auto-renews unless 30-day notice is given. Portfolio total 120,000,000 VND; excludes HR & meetings.',
-      aiOffNote: 'With AI off, .docx conversion, 2-way intake with countersign, 1-5 PDF packets, renewal/revision PDFs, Clause Q&A, QR, Zalo OA, dynamic VietQR, Vault FTS & Audit ZIPs work identically.',
+      vaultAnswer: '1 matching contract (Doc #1, Page 2): auto-renews unless 30-day notice is given. Portfolio total 120,000,000 VND; excludes envelopes you lack permission to read.',
+      aiOffNote: 'With AI off, .docx conversion, 2-way intake with 1 countersigner, 1-5 PDF packets, renewal PDFs, in-flight revisions, Clause Q&A (OTP-enabled), QR, Zalo OA, dynamic VietQR, Vault FTS & Audit ZIPs work identically.',
     },
     integrations: {
       title: 'HMAC webhooks, 4 read-only MCP tools & /api/v1/sign/* REST API',
@@ -437,7 +438,7 @@ export const esignEn: EsignCopy = {
         id: 'self-host-licensing',
         label: 'Self-host & licensing model',
         values: [
-          'Full AGPL-3.0 self-host via docker compose up with zero-setup solo defaults and zero per-seat or per-envelope license fees.',
+          'Full AGPL-3.0 self-host via docker compose up with zero-AI SME defaults and zero per-seat or per-envelope fees (solo workspaces toggle eSign on once).',
           'AGPL-3.0 Community Edition for evaluation, plus paid commercial editions or per-user Cloud tiers.',
           'Closed SaaS only, billed via annual per-user seat plans, envelope caps and IAM tiers.',
           'Closed Vietnam SaaS billed via annual software license, document packs and MISA eSign CA.',
@@ -457,7 +458,7 @@ export const esignEn: EsignCopy = {
         id: 'docx-multi-doc',
         label: '2-way Word .docx, CRM variables, bundles & formulas',
         values: [
-          'Pure-JS sandbox (zero LibreOffice) converts .docx to A4 PDF, fills {{var_key}} from CRM or 2-way public intake on /-/sign/d# and /-/sign/p with sequential fixed internal countersigners, reuses 1-5 PDF/.docx bundles, and evaluates up to 10 conditional rules plus server-computed decimal.js formulas.',
+          'Pure-JS sandbox (zero LibreOffice) converts .docx to A4 PDF, fills {{var_key}} from CRM or 1 external role on 2-way public intake (/-/sign/d#, /-/sign/p) with up to 1 sequential fixed internal countersigner, reuses 1-5 PDF/.docx bundles, and evaluates up to 10 conditional rules plus server decimal.js formulas.',
           'Server-side LibreOffice conversion for .docx uploads, direct links and multi-document envelopes (without 2-way .docx intake or server decimal.js VAT formulas).',
           'Native Word .docx intake, Document Generation merge, multi-doc bundles and conditional/formula fields on Business Pro or higher IAM plans.',
           'Word .docx to PDF conversion, multi-document template packs and batch signing without a standalone decimal.js VAT formula engine.',
@@ -467,7 +468,7 @@ export const esignEn: EsignCopy = {
         id: 'post-sign-vietqr',
         label: 'Dynamic formula VietQR & post-seal cash bridge',
         values: [
-          'Fixed or dynamic formula-linked NAPAS VietQR deposits after remote signing (zero escrow), Ludy Accounting bank-statement match suggestions and post-seal invoice/CRM bridge handoffs.',
+          'Fixed or formula-computed NAPAS VietQR deposits (formula field x deposit_percent 1-100%) after remote signing (zero escrow), Ludy Accounting bank-statement match suggestions and post-seal invoice/CRM bridge on non-confidential envelopes.',
           'Not included in core e-signing, VietQR or accounting handoffs.',
           'Card or ACH payment collection on higher Business Pro plans, without local VietQR.',
           'Separate billing handled via external AMIS Accounting and meInvoice modules.',
@@ -507,7 +508,7 @@ export const esignEn: EsignCopy = {
         id: 'renewal-addendum-chain',
         label: 'Clause Q&A, tracked revisions & 1-click renewals',
         values: [
-          'Inline signer-side Clause Q&A threads on signing links, 1-click tracked revision envelopes, offline renewal/addendum/termination A4 PDFs and auto-cleared old expiry alerts once sealed.',
+          'Clause Q&A threads (on non-confidential remote envelopes with verified email OTP), 1-click tracked revisions from in-flight envelopes, plus 1-click renewals/addenda from completed contracts clearing old expiry alerts on seal.',
           'Standalone per-envelope requests with no inline Clause Q&A threads, revision lineage or alert clearing.',
           'Agreement Manager tracks renewals and negotiation on upper IAM tiers, without 1-click offline Vietnamese addendum PDFs.',
           'Supports addendum templates and internal routing without automatic chain-wide clearing of parent renewal alerts.',
@@ -517,7 +518,7 @@ export const esignEn: EsignCopy = {
         id: 'vault-fts-portfolio',
         label: 'Full-page Vault search & portfolio rollups',
         values: [
-          'Full-page GIN search indexing up to 200 pages across 1-5 files, exact decimal.js multi-currency portfolio rollups and page-cited Q&A respecting HR and private meeting boundaries.',
+          'Full-page GIN search indexing up to 200 pages across 1-5 files, exact decimal.js multi-currency portfolio rollups and page-cited Q&A filtered strictly by each member’s read permissions (including HR and meeting minutes).',
           'Envelope title search and AI query helper, without full-page indexing or multi-currency decimal.js portfolio rollups.',
           'Agreement Manager AI search and portfolio insights on upper commercial IAM tiers.',
           'Contract lookup and status filters; financial totals live separately in AMIS Accounting.',
@@ -537,13 +538,13 @@ export const esignEn: EsignCopy = {
         id: 'handoffs-api-mcp',
         label: 'Suite handoffs, Webhooks, REST API & MCP',
         values: [
-          'Hands off from Quotes, Sales Orders, Meetings, HR and Projects into Ludy Accounting/CRM drafts, paired with HMAC webhooks, scoped /api/v1/sign/* REST API and 4 read-only ludy.read MCP tools.',
+          'Ingests from Quotes, Sales Orders, Meetings, HR and Projects; bridges sealed non-confidential envelopes out to Ludy Accounting invoice drafts and quote/order CRM updates, paired with HMAC webhooks, /api/v1/sign/* REST API and 4 read-only MCP tools.',
           'Developer-centric TypeScript SDK v2, React embed components, webhooks and MCP ecosystem.',
           'Maestro workflow orchestration and connectors available on upper commercial tiers.',
           'Tightly integrated across AMIS Accounting, meInvoice, CRM and social insurance modules.',
         ],
       },
     ],
-    note: 'Comparison note: in release rollout, v0.3.18 (Slices 1-7b-2 + lean nav F7) is live on pilot/main while Wave 2-3 Slices 7c-1..7c-5 have landed on dev awaiting the next promotion to main. Capabilities for Documenso, DocuSign and MISA AMIS WeSign + MISA eSign reflect publicly documented product scopes as of December 2026; live public CA credentials (#62), Decree 337/2025 VNeID sync (Slice 6e) and dynamic NAPAS bank registry updates (#2535) remain under Coming soon.',
+    note: 'Comparison note: v0.3.18 (Slices 1-7b-2 + lean nav F7) is live on pilot; Slices 7c-1, 7c-2, 7c-4, 7c-5 and Wave 4A E2E (#6139) are on main awaiting the next v* pilot release tag, and Slice 7c-3 is on dev awaiting promotion to main. Capabilities for Documenso, DocuSign and MISA AMIS WeSign + MISA eSign reflect publicly documented product scopes as of December 2026; live public CA credentials (#62), Decree 337/2025 VNeID sync (Slice 6e) and dynamic NAPAS bank registry updates (#2535) remain under Coming soon.',
   },
 };
