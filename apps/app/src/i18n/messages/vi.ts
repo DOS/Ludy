@@ -23480,8 +23480,10 @@ export const vi = {
         get: 'Xem bản ghi của cuộc họp',
         redact: 'Ẩn dữ liệu cá nhân đã xác nhận trong bản nháp cuộc họp',
         redact_candidates: 'Quét bản nháp cuộc họp tìm số cá nhân và địa chỉ email',
+        replace_word: 'Sửa một từ nghe sai ở các dòng đã chọn của bản ghi nháp',
         start: 'Nhờ Vy ghi lời cuộc họp',
         status: 'Xem Vy ghi lời cuộc họp đến đâu',
+        word_matches: 'Liệt kê các dòng bản ghi nháp có một từ',
       },
       translate: {
         start: 'Nhờ Vy dịch bản tóm tắt cuộc họp bạn đọc',

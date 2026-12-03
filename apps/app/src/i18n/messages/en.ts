@@ -23476,8 +23476,10 @@ export const en = {
         get: 'Read the transcript of a meeting',
         redact: 'Hide confirmed personal data in the draft meeting text',
         redact_candidates: 'Scan draft meeting text for personal numbers and email addresses',
+        replace_word: 'Fix a misheard word on the chosen lines of the draft transcript',
         start: 'Ask Vy to transcribe a meeting',
         status: 'See how the transcription of a meeting is going',
+        word_matches: 'List the draft transcript lines that hold a word',
       },
       translate: {
         start: 'Ask Vy to translate the meeting summary you read',

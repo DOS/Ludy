@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// "Sửa ở mọi dòng" on PostgreSQL 17 (#6190, slice 1): the recorder fixes a misheard word on the draft lines they tick, and nowhere else.
+// - the offer lists the draft lines that hold the word whole and exactly as typed (a different tone mark, another case and the word inside a longer word are not matches; a decomposed (NFD) spelling is);
+// - the rewrite changes exactly the ticked lines, keeps their times, marks them corrected, and its audit row holds ids and counts, never a word;
+// - a line that changed since the offer, a published transcript, a member who is not the recorder, a new text that would hold personal data the old one did not, an invalid or unchanged word and a repeated key are handled as stated.
+// Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb, createPool } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type { TranscriptWordMatches } from '@ludy/kernel-contract';
+import { Runtime } from '@ludy/kernel-runtime';
+import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { TEST_MANIFESTS } from './manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+interface Line {
+  id: string;
+  text: string;
+  start_seconds: string;
+  end_seconds: string;
+  corrected: boolean;
+  stage: string;
+}
+
+suite('fix a misheard word on every chosen draft line on PostgreSQL (#6190)', () => {
+  const dbName = `ludy_test_transcript_replace_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  const pools: pg.Pool[] = [];
+  let orgId = '';
+  let runtime: Runtime;
+  const users: Record<string, string> = {};
+  const asUser = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal1' as const });
+  const refuses = (promise: Promise<unknown>) => promise.then(() => null, (error: unknown) => (error as { code?: string }).code ?? 'ERR');
+
+  async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
+    const client = new pg.Client({ connectionString: adminUrl });
+    await client.connect();
+    try {
+      return await fn(client);
+    } finally {
+      await client.end();
+    }
+  }
+  const sql = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) => admin(async (c) => (await c.query<R>(text, params)).rows);
+  const lines = (meetingId: string) =>
+    sql<Line>('SELECT id, text, start_seconds::text, end_seconds::text, corrected, stage FROM ludy_meetings.transcript_segment WHERE org_id = $1 AND meeting_id = $2 ORDER BY start_seconds, id', [orgId, meetingId]);
+
+  // A meeting of the recorder with these draft lines, one every ten seconds.
+  async function meetingWith(texts: string[]): Promise<{ meetingId: string; lines: Line[] }> {
+    const { meetingId } = await runtime.execute<{ meetingId: string }>(
+      'meetings.meeting.create',
+      { title: `Họp ${randomUUID().slice(0, 8)}`, language: 'vi', visibility: 'org', keepVideo: false, liveNotes: false, summaryTemplate: 'general', consentMethod: 'told_at_start' },
+      { actor: asUser('recorder'), orgId },
+    );
+    await runtime.execute(
+      'meetings.transcript.draft_store',
+      { meetingId, segments: texts.map((text, i) => ({ startSeconds: i * 10, endSeconds: i * 10 + 9, speakerLabel: 'Người nói 1', text })) },
+      { actor: asUser('recorder'), orgId },
+    );
+    return { meetingId, lines: await lines(meetingId) };
+  }
+  const matches = (who: string, meetingId: string, from: string) =>
+    runtime.query<TranscriptWordMatches>('meetings.transcript.word_matches', { meetingId, from }, { actor: asUser(who), orgId });
+  const replace = (who: string, meetingId: string, from: string, to: string, chosen: Array<{ segmentId: string; version: string }>, idempotencyKey?: string) =>
+    runtime.execute<{ meetingId: string; segments: number; occurrences: number }>(
+      'meetings.transcript.replace_word',
+      { meetingId, from, to, segments: chosen },
+      { actor: asUser(who), orgId, ...(idempotencyKey === undefined ? {} : { idempotencyKey }) },
+    );
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+    const login = (user: string, password: string) => {
+      const url = new URL(adminUrl);
+      url.username = user;
+      url.password = password;
+      return url.toString();
+    };
+    const appPool = createPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 });
+    pools.push(appPool);
+    runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] });
+    for (const key of ['owner', 'recorder', 'other']) {
+      users[key] = await upsertIdentity(createDb(appPool), { issuer: 'transcript-replace', subject: key, email: `${key}@transcript-replace.test`, name: null });
+    }
+    orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Sửa từ')).orgId;
+    await sql("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member')", [orgId, users.recorder, users.other]);
+  }, 300_000);
+
+  afterAll(async () => {
+    await Promise.all(pools.map((p) => p.end()));
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('offers the lines that hold the word whole and exactly, rewrites only the ticked ones, keeps their times, and audits ids and counts only', async () => {
+    const decomposed = 'Crôp mới ra mắt'; // "Crôp" written with a combining circumflex
+    const made = await meetingWith([
+      'Crôp ra mắt hôm nay, Crôp rất tốt', // 2
+      'Anh Thanh nói về Crôp', // 1; "Thanh" is not "Thành"
+      'Crôpx và Thành duyệt', // 0: inside a longer word
+      'crôp viết thường', // 0: another case
+      'Thành duyệt Crôp.', // 1, not ticked
+      decomposed, // 1: the decomposed spelling
+    ]);
+    const [a, b, c, d, e, f] = made.lines as [Line, Line, Line, Line, Line, Line];
+
+    const offer = await matches('recorder', made.meetingId, 'Crôp');
+    expect(offer.capped).toBe(false);
+    expect(offer.matches.map((m) => [m.segmentId, m.occurrences])).toEqual([[a.id, 2], [b.id, 1], [e.id, 1], [f.id, 1]]);
+    // A different tone mark is not the same word.
+    expect((await matches('recorder', made.meetingId, 'Thanh')).matches.map((m) => m.segmentId)).toEqual([b.id]);
+    expect((await matches('recorder', made.meetingId, 'Thành')).matches.map((m) => m.segmentId)).toEqual([c.id, e.id]);
+
+    // The recorder ticks three of the four offered lines.
+    const version = (id: string) => offer.matches.find((m) => m.segmentId === id)!.version;
+    const done = await replace('recorder', made.meetingId, 'Crôp', 'Crove', [a, b, f].map((l) => ({ segmentId: l.id, version: version(l.id) })));
+    expect(done).toEqual({ meetingId: made.meetingId, segments: 3, occurrences: 4 });
+
+    const after = new Map((await lines(made.meetingId)).map((l) => [l.id, l]));
+    expect(after.get(a.id)?.text).toBe('Crove ra mắt hôm nay, Crove rất tốt');
+    expect(after.get(b.id)?.text).toBe('Anh Thanh nói về Crove');
+    expect(after.get(f.id)?.text).toBe('Crove mới ra mắt');
+    // The line that was not ticked, the longer word, the other case and the other tone mark are as they were; the times of every line are as they were.
+    for (const untouched of [c, d, e]) expect(after.get(untouched.id)?.text).toBe(untouched.text);
+    for (const line of made.lines) {
+      expect(after.get(line.id)?.start_seconds).toBe(line.start_seconds);
+      expect(after.get(line.id)?.end_seconds).toBe(line.end_seconds);
+    }
+    expect([a, b, f].every((l) => after.get(l.id)?.corrected === true)).toBe(true);
+    expect([c, d, e].every((l) => after.get(l.id)?.corrected === false)).toBe(true);
+
+    // The audit row names the meeting, the lines and the counts, and no word.
+    const audits = await sql<{ detail: Record<string, unknown> }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.transcript.replace_word' AND outcome = 'ok'", [orgId]);
+    expect(audits).toHaveLength(1);
+    expect(audits[0]?.detail).toEqual(expect.objectContaining({ meetingId: made.meetingId, segmentIds: [a.id, b.id, f.id].sort(), segments: 3, occurrences: 4 }));
+    const detail = JSON.stringify(audits[0]?.detail);
+    expect(detail).not.toContain('Crôp');
+    expect(detail).not.toContain('Crove');
+    expect(detail).not.toContain('Cro\u0302p');
+  });
+
+  it('refuses a member who is not the recorder, a changed line, a published transcript, a duplicate line and a word that may not be written', async () => {
+    const made = await meetingWith(['Crôp một', 'Crôp hai']);
+    const [x, y] = made.lines as [Line, Line];
+    const offer = await matches('recorder', made.meetingId, 'Crôp');
+    const chosen = offer.matches.map((m) => ({ segmentId: m.segmentId, version: m.version }));
+
+    // Not the recorder: the same answer as for a meeting that is not there, for the offer and for the rewrite.
+    expect(await refuses(matches('other', made.meetingId, 'Crôp'))).toBe('MEETING_NOT_FOUND');
+    expect(await refuses(replace('other', made.meetingId, 'Crôp', 'Crove', chosen))).toBe('MEETING_NOT_FOUND');
+    expect(await refuses(replace('owner', made.meetingId, 'Crôp', 'Crove', chosen))).toBe('MEETING_NOT_FOUND');
+
+    // A word that may not be written, an unchanged word, a line named twice, and a line of another meeting.
+    expect(await refuses(replace('recorder', made.meetingId, 'Crôp', 'Cr<b>ove', chosen))).toBe('TRANSCRIPT_WORD_INVALID');
+    expect(await refuses(replace('recorder', made.meetingId, 'Crôp', 'Cro​ve', chosen))).toBe('TRANSCRIPT_WORD_INVALID');
+    expect(await refuses(replace('recorder', made.meetingId, 'Crôp', 'Crôp', chosen))).toBe('TRANSCRIPT_WORD_UNCHANGED');
+    expect(await refuses(replace('recorder', made.meetingId, 'Crôp', 'Crove', [chosen[0]!, chosen[0]!]))).not.toBeNull();
+    const other = await meetingWith(['Crôp ở họp khác']);
+    expect(await refuses(replace('recorder', made.meetingId, 'Crôp', 'Crove', [{ segmentId: other.lines[0]!.id, version: chosen[0]!.version }]))).toBe('TRANSCRIPT_SEGMENT_NOT_FOUND');
+    // A chosen line that was fixed by hand since the offer no longer holds the word: it is refused as changed, and the offer lists the other line only.
+    await runtime.execute('meetings.transcript.correct', { segmentId: y.id, text: 'Giờ là Crove hai' }, { actor: asUser('recorder'), orgId });
+    expect(await refuses(replace('recorder', made.meetingId, 'Crôp', 'Crove', [{ segmentId: y.id, version: chosen[1]!.version }]))).toBe('TRANSCRIPT_SEGMENT_STALE');
+    const fresh = (await matches('recorder', made.meetingId, 'Crôp')).matches;
+    expect(fresh.map((m) => m.segmentId)).toEqual([x.id]);
+
+    // A line that changed since the offer is refused, and nothing is written for any line of the call.
+    await runtime.execute('meetings.transcript.correct', { segmentId: x.id, text: 'Crôp một, đã sửa tay' }, { actor: asUser('recorder'), orgId });
+    expect(await refuses(replace('recorder', made.meetingId, 'Crôp', 'Crove', [{ segmentId: x.id, version: fresh[0]!.version }]))).toBe('TRANSCRIPT_SEGMENT_STALE');
+    expect((await lines(made.meetingId)).find((l) => l.id === x.id)?.text).toBe('Crôp một, đã sửa tay');
+
+    // A published transcript: not offered, not rewritten.
+    const published = await meetingWith(['Crôp đã công bố']);
+    await sql("UPDATE ludy_meetings.transcript_segment SET stage = 'published' WHERE org_id = $1 AND meeting_id = $2", [orgId, published.meetingId]);
+    expect((await matches('recorder', published.meetingId, 'Crôp')).matches).toEqual([]);
+    expect(await refuses(replace('recorder', published.meetingId, 'Crôp', 'Crove', [{ segmentId: published.lines[0]!.id, version: chosen[0]!.version }]))).toBe('TRANSCRIPT_NOT_DRAFT');
+    expect((await lines(published.meetingId))[0]?.text).toBe('Crôp đã công bố');
+  });
+
+  it('refuses a new text that holds personal data the old one did not, and lets a line that already held it be fixed', async () => {
+    const made = await meetingWith(['Gửi Crôp cho lan@example.com', 'Crôp thứ hai']);
+    const [p, q] = made.lines as [Line, Line];
+    const offer = (await matches('recorder', made.meetingId, 'Crôp')).matches;
+    const version = (id: string) => offer.find((m) => m.segmentId === id)!.version;
+
+    // The new word is an email address: the detector finds a value the old text did not hold.
+    expect(await refuses(replace('recorder', made.meetingId, 'Crôp', 'minh@example.com', [{ segmentId: q.id, version: version(q.id) }]))).toBe('TRANSCRIPT_REPLACEMENT_HAS_PERSONAL_DATA');
+    expect((await lines(made.meetingId)).find((l) => l.id === q.id)?.text).toBe('Crôp thứ hai');
+
+    // A line that already holds an address is fixed as any other: the count of personal values does not grow.
+    expect(await replace('recorder', made.meetingId, 'Crôp', 'Crove', [{ segmentId: p.id, version: version(p.id) }])).toMatchObject({ segments: 1, occurrences: 1 });
+    expect((await lines(made.meetingId)).find((l) => l.id === p.id)?.text).toBe('Gửi Crove cho lan@example.com');
+  });
+
+  it('writes once for a repeated key', async () => {
+    const made = await meetingWith(['Crôp lặp lại']);
+    const [r] = made.lines as [Line];
+    const offer = (await matches('recorder', made.meetingId, 'Crôp')).matches;
+    const chosen = [{ segmentId: r.id, version: offer[0]!.version }];
+    const key = randomUUID();
+    const before = (await sql<{ n: string }>("SELECT count(*)::text AS n FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.transcript.replace_word' AND target_id = $2", [orgId, made.meetingId]))[0]?.n;
+    const first = await replace('recorder', made.meetingId, 'Crôp', 'Crove', chosen, key);
+    const stamp = (await lines(made.meetingId))[0];
+    const second = await replace('recorder', made.meetingId, 'Crôp', 'Crove', chosen, key);
+    expect(second).toEqual(first);
+    expect((await lines(made.meetingId))[0]).toEqual(stamp);
+    const afterRows = (await sql<{ n: string }>("SELECT count(*)::text AS n FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.transcript.replace_word' AND target_id = $2", [orgId, made.meetingId]))[0]?.n;
+    expect(Number(afterRows) - Number(before)).toBe(1);
+  });
+});
