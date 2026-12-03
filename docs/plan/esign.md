@@ -806,3 +806,14 @@ Owner decision (JOY, `2026-11-29` in eSign PO chat): approved Slice 7a (`Điền
 
 6. **Wave 4A E2E & Wave 4B Web/Docs Sync ([#6139](https://github.com/DOS/Ludy/issues/6139) / PR [#6140](https://github.com/DOS/Ludy/pull/6140) at `240131fa6`, [#6278](https://github.com/DOS/Ludy/issues/6278)):**
    - Playwright E2E coverage across `7c-1`, `7c-4`, `7c-5`, and `7c-2` (`e2e/tests/sign-slice7c.spec.ts`) alongside `7c-3` 2-way `.docx` intake + countersign (`e2e/tests/sign-slice7c3.spec.ts`), plus `ludy.vn/esign` (`vi`/`en`) & `v9` competitor/plan docs sync (`#6278`, all `7c-1..7c-5` `ready-for-prod` on `dev` awaiting `dev -> main` promotion while `pilot` remains `v0.3.18`).
+
+### Slice 8: Bulk Send from One Template (`#6296`, `#6297`)
+
+Owner decision (JOY, `2026-12-03`): approved Slice 8 (`Gửi hàng loạt từ 1 mẫu` / Bulk send from one template, capped at `<= 200` recipients per batch and `<= 1,000` recipients per 24h) for SME recurring agreements (NDAs, HR/freelance addendums, vendor terms).
+
+1. **Slice 8a ([#6296](https://github.com/DOS/Ludy/issues/6296), PR [#6313](https://github.com/DOS/Ludy/pull/6313), landed on `dev`):**
+   - **Title:** `feat(sign): Bulk Send from One Template (Slice 8a backend, worker, Vy check, tests) (#6313)`
+   - **Scope & Invariants:** Creates `ludy_sign.bulk_send` and `ludy_sign.bulk_send_recipient` (`29th` and `30th` `ludy_sign.*` tables, full tenant RLS, `PERSONAL_DATA_COLUMNS`, `org_purge`, `offboarding`), commands `sign.bulk.{create,cancel,retry_failed,mint_link}` and queries `sign.bulk.{list,get,check_source}`, worker fan-out with per-recipient `.docx` merge, `> 25`-recipient fresh MFA (`aal2`) enforcement, and `17th` metered `Vy` feature `'sign.bulk_list_check'` (`tools: []`, tainted mapping proposals + deterministic checks).
+2. **Slice 8b ([#6297](https://github.com/DOS/Ludy/issues/6297), implementing on `dev`):**
+   - **Title:** `feat(web,sign): bulk send from one template wizard, CRM/CSV/XLSX picker, progress view and E2E (Slice 8b)`
+   - **Scope & Invariants:** Adds `/o/$slug/sign/bulk` and `/o/$slug/sign/bulk/$batchId` (`packages/kernel-contract/src/screens.ts`, `apps/app/src/router.tsx`), 5-step accessible wizard (`sign-bulk-wizard.tsx`) with browser-only `.csv`/`.tsv`/`.xlsx` parsing (`refuseMacros: true, refuseFormulas: true` in `sign-bulk-csv.ts`), `org.apps`-gated CRM contact picker, deterministic validation & VN/EN header heuristics (100% AI-off parity), `Vy` `sign.bulk_list_check` proposal surface (`Apply`/`Dismiss` + pre-click disabled state when AI is off/budget-stopped), live progress polling (`refetchInterval`), on-demand link minting, retry failed, cancel remaining, formula-safe CSV export (`csvCell`), unit tests (`sign-bulk-csv.test.ts`), and Playwright E2E (`e2e/tests/sign-bulk.spec.ts`).

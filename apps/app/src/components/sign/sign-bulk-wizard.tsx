@@ -1,0 +1,1221 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// 5-step accessible wizard for Bulk Send from One Template (#6297, Slice 8b).
+import { useQuery } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { Textarea } from '@ludy/ui/components/textarea';
+import { useAiAvailability } from '../../lib/ai-availability.ts';
+import { errorMessage, orpc } from '../../lib/api.ts';
+import { getConfig } from '../../lib/auth.ts';
+import type { ParsedCsv } from '../../lib/contact-csv.ts';
+import {
+  SIGN_BULK_CHECK_ROWS_MAX,
+  SIGN_BULK_MAX_RECIPIENTS,
+  SIGN_BULK_MFA_THRESHOLD,
+  useCheckSignBulkListMutation,
+  useCreateSignBulkMutation,
+  type SignBulkCheckListResult,
+  type SignBulkSourceKind,
+  type SignDeliveryMode,
+  type SignTemplateDetail,
+  type SignTemplateSummary,
+} from '../../lib/sign-api.ts';
+import {
+  BulkFileParseError,
+  applyServerHeaderSuggestions,
+  buildMappedBulkDraftRows,
+  buildSampleBulkCsv,
+  evaluateBulkTemplateEligibility,
+  guessBulkColumnMapping,
+  isBulkSpreadsheetXlsx,
+  parseBulkSpreadsheetFile,
+  validateBulkDraftRows,
+  type BulkDraftRowInput,
+  type BulkTargetField,
+} from '../../lib/sign-bulk-csv.ts';
+import { toast } from '../../lib/toast.ts';
+import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
+import { DataTable, Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
+
+type WizardStep = 1 | 2 | 3 | 4 | 5;
+type SourceMode = 'file' | 'crm';
+
+interface CrmContactCandidate {
+  id: string;
+  name: string;
+  email: string | null;
+  phone: string | null;
+}
+
+export interface SignBulkWizardProps {
+  templates: readonly SignTemplateSummary[];
+  templatesLoading: boolean;
+  templatesError: unknown;
+  onRetryTemplates: () => void;
+  selectedTemplateId: string;
+  onSelectTemplateId: (templateId: string) => void;
+  templateDetail: SignTemplateDetail | null;
+  templateDetailLoading: boolean;
+  templateDetailError: unknown;
+  onRetryTemplateDetail: () => void;
+  onCancel?: (() => void) | undefined;
+  onBatchCreated: (bulkSendId: string) => void;
+}
+
+function downloadTextFile(filename: string, content: string): void {
+  const blob = new Blob([content], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+
+export function SignBulkWizard({
+  templates,
+  templatesLoading,
+  templatesError,
+  onRetryTemplates,
+  selectedTemplateId,
+  onSelectTemplateId,
+  templateDetail,
+  templateDetailLoading,
+  templateDetailError,
+  onRetryTemplateDetail,
+  onCancel,
+  onBatchCreated,
+}: SignBulkWizardProps) {
+  const t = useTranslations('sign.bulk');
+  const locale = useLocale() === 'en' ? 'en' : 'vi';
+
+  const [step, setStep] = useState<WizardStep>(1);
+  const [sourceMode, setSourceMode] = useState<SourceMode>('file');
+  const [parsedFile, setParsedFile] = useState<{
+    name: string;
+    kind: 'csv' | 'xlsx';
+    table: ParsedCsv;
+  } | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [columnMapping, setColumnMapping] = useState<(BulkTargetField | null)[]>([]);
+
+  const [crmSearch, setCrmSearch] = useState('');
+  const [selectedCrmIds, setSelectedCrmIds] = useState<string[]>([]);
+  const [crmMergeOverrides, setCrmMergeOverrides] = useState<Record<string, Record<string, string>>>({});
+
+  const [batchTitle, setBatchTitle] = useState('');
+  const [deliveryMode, setDeliveryMode] = useState<SignDeliveryMode>('email');
+  const [requireEmailOtp, setRequireEmailOtp] = useState(false);
+  const [allowDelegation, setAllowDelegation] = useState(false);
+  const [subject, setSubject] = useState('');
+  const [message, setMessage] = useState('');
+  const [expiresInDays, setExpiresInDays] = useState('');
+  const [confirmed, setConfirmed] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  const [vyCheckResult, setVyCheckResult] = useState<SignBulkCheckListResult | null>(null);
+  const [vyCheckDismissed, setVyCheckDismissed] = useState(false);
+  const [vyAiChecked, setVyAiChecked] = useState(false);
+
+  const initializedTplRef = useRef<string | null>(null);
+
+  const eligibility = useMemo(
+    () => (templateDetail ? evaluateBulkTemplateEligibility(templateDetail) : null),
+    [templateDetail],
+  );
+  const mergeVariables = eligibility?.mergeVariables ?? [];
+
+  useEffect(() => {
+    if (!templateDetail || !eligibility) return;
+    if (initializedTplRef.current === templateDetail.template.id) return;
+    initializedTplRef.current = templateDetail.template.id;
+    setBatchTitle(templateDetail.template.title);
+    setSubject(templateDetail.template.subject ?? '');
+    setMessage(templateDetail.template.message ?? '');
+    if (eligibility.targetRole) {
+      setDeliveryMode(eligibility.targetRole.deliveryMode);
+      setRequireEmailOtp(eligibility.targetRole.requireEmailOtp);
+    }
+    setConfirmed(false);
+    setSubmitError(null);
+    setVyCheckResult(null);
+    setVyCheckDismissed(false);
+    setVyAiChecked(false);
+  }, [templateDetail, eligibility]);
+
+  // Re-guess mappings whenever template merge variables change on an already loaded spreadsheet.
+  useEffect(() => {
+    if (!parsedFile) return;
+    setColumnMapping(guessBulkColumnMapping(parsedFile.table.header, mergeVariables));
+    setVyCheckResult(null);
+    setVyCheckDismissed(false);
+  }, [parsedFile, mergeVariables.join('|')]);
+
+  const hasOrgAppsQuery = Boolean(
+    (orpc as { org?: { apps?: { queryOptions?: () => unknown } } }).org?.apps?.queryOptions,
+  );
+  const orgAppsQuery = useQuery(
+    hasOrgAppsQuery
+      ? {
+          ...orpc.org.apps.queryOptions(),
+          enabled: step >= 2,
+          retry: false,
+        }
+      : {
+          queryKey: ['org', 'apps', 'bulk-noop'],
+          queryFn: async () => null,
+          enabled: false,
+        },
+  );
+  const crmEnabled = Boolean(orgAppsQuery.data?.apps.find((a) => a.id === 'crm')?.effective === true);
+
+  const hasCrmContactsQuery = Boolean(
+    (orpc as { crm?: { contacts?: { list?: { queryOptions?: (args: unknown) => unknown } } } }).crm?.contacts?.list
+      ?.queryOptions,
+  );
+  const crmContactsQuery = useQuery(
+    hasCrmContactsQuery
+      ? {
+          ...orpc.crm.contacts.list.queryOptions({ input: { limit: 200 } }),
+          enabled: step >= 2 && crmEnabled,
+          retry: false,
+        }
+      : {
+          queryKey: ['crm', 'contacts', 'list', 'bulk-noop'],
+          queryFn: async () => null,
+          enabled: false,
+        },
+  );
+
+  const crmContacts = useMemo<CrmContactCandidate[]>(() => {
+    const items = crmContactsQuery.data?.items ?? [];
+    return items.map((c) => ({
+      id: c.id,
+      name: c.name,
+      email: c.email ?? null,
+      phone: c.phone ?? null,
+    }));
+  }, [crmContactsQuery.data]);
+
+  const filteredCrmContacts = useMemo(() => {
+    const q = crmSearch.trim().toLowerCase();
+    if (!q) return crmContacts;
+    return crmContacts.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        (c.email ?? '').toLowerCase().includes(q) ||
+        (c.phone ?? '').toLowerCase().includes(q),
+    );
+  }, [crmContacts, crmSearch]);
+
+  const selectedCrmRows = useMemo<BulkDraftRowInput[]>(() => {
+    const byId = new Map(crmContacts.map((c) => [c.id, c]));
+    return selectedCrmIds
+      .map((id, idx) => {
+        const contact = byId.get(id);
+        if (!contact) return null;
+        return {
+          rowIndex: idx + 1,
+          name: contact.name,
+          email: contact.email ?? '',
+          phone: contact.phone ?? '',
+          crmPartyId: contact.id,
+          mergeValues: crmMergeOverrides[contact.id] ?? {},
+          rawCells: {},
+        } satisfies BulkDraftRowInput;
+      })
+      .filter((r): r is BulkDraftRowInput => r !== null);
+  }, [crmContacts, selectedCrmIds, crmMergeOverrides]);
+
+  const fileDraftRows = useMemo<BulkDraftRowInput[]>(() => {
+    if (!parsedFile) return [];
+    return buildMappedBulkDraftRows(parsedFile.table, columnMapping, mergeVariables);
+  }, [parsedFile, columnMapping, mergeVariables]);
+
+  const activeDraftRows = sourceMode === 'file' ? fileDraftRows : selectedCrmRows;
+  const validation = useMemo(
+    () =>
+      validateBulkDraftRows(activeDraftRows, {
+        deliveryMode,
+        requireEmailOtp,
+        mergeVariables,
+        requireMergeValues: Boolean(eligibility?.hasSourceDocx && mergeVariables.length > 0),
+      }),
+    [activeDraftRows, deliveryMode, requireEmailOtp, mergeVariables, eligibility?.hasSourceDocx],
+  );
+
+  const systemAiOn = getConfig().aiEnabled === true;
+  const aiAvailability = useAiAvailability('sign', { enabled: step === 3 });
+  const vyDisabledReason = !systemAiOn
+    ? t('vyDisabledOffReason')
+    : aiAvailability.status === 'off'
+      ? t('vyDisabledOffReason')
+      : aiAvailability.status === 'budgetStop'
+        ? t('vyDisabledBudgetReason')
+        : null;
+  const vyButtonDisabled = vyDisabledReason !== null;
+
+  const checkListMutation = useCheckSignBulkListMutation();
+  const createMutation = useCreateSignBulkMutation();
+
+  const handleFilePicked = async (file: File | null) => {
+    setFileError(null);
+    setVyCheckResult(null);
+    setVyCheckDismissed(false);
+    setVyAiChecked(false);
+    if (!file) {
+      setParsedFile(null);
+      setColumnMapping([]);
+      return;
+    }
+    try {
+      const table = await parseBulkSpreadsheetFile(file);
+      const kind: 'csv' | 'xlsx' = isBulkSpreadsheetXlsx(file) ? 'xlsx' : 'csv';
+      setParsedFile({ name: file.name, kind, table });
+      setColumnMapping(guessBulkColumnMapping(table.header, mergeVariables));
+      setSourceMode('file');
+    } catch (error) {
+      setParsedFile(null);
+      setColumnMapping([]);
+      if (error instanceof BulkFileParseError) {
+        setFileError(t(`fileErrors.${error.code}`));
+      } else {
+        setFileError(errorMessage(error));
+      }
+    }
+  };
+
+  const handleDownloadSample = () => {
+    const csv = buildSampleBulkCsv(mergeVariables, locale);
+    downloadTextFile('ludy-bulk-send-sample.csv', csv);
+  };
+
+  const toggleCrmContact = (id: string) => {
+    setSelectedCrmIds((prev) => {
+      if (prev.includes(id)) return prev.filter((item) => item !== id);
+      if (prev.length >= SIGN_BULK_MAX_RECIPIENTS) return prev;
+      return [...prev, id];
+    });
+  };
+
+  const handleSelectAllVisibleCrm = () => {
+    setSelectedCrmIds((prev) => {
+      const merged = [...prev];
+      for (const item of filteredCrmContacts) {
+        if (!merged.includes(item.id) && merged.length < SIGN_BULK_MAX_RECIPIENTS) {
+          merged.push(item.id);
+        }
+      }
+      return merged;
+    });
+  };
+
+  const handleRunVyCheck = async () => {
+    if (vyButtonDisabled || !templateDetail || activeDraftRows.length === 0) return;
+    setVyCheckDismissed(false);
+    const headers =
+      sourceMode === 'file' && parsedFile
+        ? parsedFile.table.header.slice(0, 60)
+        : ['name', 'email', 'phone', ...mergeVariables];
+    const rowsPayload = activeDraftRows.slice(0, SIGN_BULK_CHECK_ROWS_MAX).map((r) => ({
+      rowIndex: r.rowIndex,
+      name: r.name.slice(0, 200),
+      email: r.email ? r.email.slice(0, 320) : null,
+      phone: r.phone ? r.phone.slice(0, 40) : null,
+      ...(Object.keys(r.mergeValues).length > 0 ? { mergeValues: r.mergeValues } : {}),
+      ...(Object.keys(r.rawCells).length > 0 ? { rawCells: r.rawCells } : {}),
+    }));
+    try {
+      const res = await checkListMutation.mutateAsync({
+        templateId: templateDetail.template.id,
+        deliveryMode,
+        headers,
+        rows: rowsPayload,
+        useAi: true,
+        language: locale,
+      });
+      setVyCheckResult(res);
+      if (res.ai === 'used') {
+        setVyAiChecked(true);
+      } else if (res.ai === 'off' || res.ai === 'budget') {
+        toast(t('vyOffToast'));
+      } else if (res.ai === 'busy') {
+        toast(t('vyBusyToast'));
+      } else if (res.ai === 'failed') {
+        toast(t('vyFailedToast'));
+      }
+    } catch (error) {
+      toast(errorMessage(error), 'error');
+    }
+  };
+
+  const handleApplyVySuggestions = () => {
+    if (!vyCheckResult || !parsedFile) return;
+    setColumnMapping((prev) =>
+      applyServerHeaderSuggestions(parsedFile.table.header, prev, vyCheckResult.headerMappings, mergeVariables),
+    );
+    setVyAiChecked(true);
+    setVyCheckDismissed(true);
+    toast(t('vyAppliedToast'));
+  };
+
+  const handleLaunchBatch = async () => {
+    if (!templateDetail || !eligibility?.eligible) return;
+    if (!confirmed || validation.invalidRows > 0 || validation.validRecipients.length === 0) {
+      setSubmitError(t('confirmError'));
+      return;
+    }
+    setSubmitError(null);
+
+    let expiresAtIso: string | null = null;
+    const trimmedDays = expiresInDays.trim();
+    if (trimmedDays) {
+      const parsedDays = Number.parseInt(trimmedDays, 10);
+      if (!Number.isFinite(parsedDays) || parsedDays < 1 || parsedDays > 180) {
+        setSubmitError(t('expiresInDaysLabel'));
+        return;
+      }
+      expiresAtIso = new Date(Date.now() + parsedDays * 86_400_000).toISOString();
+    }
+
+    const sourceKind: SignBulkSourceKind =
+      sourceMode === 'crm' ? 'crm' : parsedFile?.kind === 'xlsx' ? 'xlsx' : 'csv';
+
+    try {
+      const created = await createMutation.mutateAsync({
+        templateId: templateDetail.template.id,
+        title: batchTitle.trim() || templateDetail.template.title,
+        subject: subject.trim() || null,
+        message: message.trim() || null,
+        ...(eligibility.targetRole ? { targetRoleKey: eligibility.targetRole.roleKey } : {}),
+        deliveryMode,
+        requireEmailOtp,
+        allowDelegation,
+        expiresAt: expiresAtIso,
+        sourceKind,
+        aiChecked: vyAiChecked,
+        confirmedCount: validation.validRecipients.length,
+        recipients: validation.validRecipients,
+      });
+      toast(t('createdToast'));
+      onBatchCreated(created.bulkSendId);
+    } catch (error) {
+      setSubmitError(errorMessage(error));
+    }
+  };
+
+  const hasNameMapping = sourceMode === 'crm' || columnMapping.includes('name');
+  const canProceedStep1 = Boolean(templateDetail && eligibility?.eligible);
+  const canProceedStep2 = activeDraftRows.length >= 1 && activeDraftRows.length <= SIGN_BULK_MAX_RECIPIENTS;
+  const canProceedStep3 =
+    hasNameMapping && validation.totalRows > 0 && validation.invalidRows === 0 && validation.validRows > 0;
+  const canProceedStep4 =
+    Boolean(batchTitle.trim()) && confirmed && validation.invalidRows === 0 && validation.validRows > 0;
+
+  const maxReachableStep: WizardStep = !canProceedStep1
+    ? 1
+    : !canProceedStep2
+      ? 2
+      : !canProceedStep3
+        ? 3
+        : !canProceedStep4
+          ? 4
+          : 5;
+
+  const stepItems: ReadonlyArray<{ id: WizardStep; label: string }> = [
+    { id: 1, label: t('steps.template') },
+    { id: 2, label: t('steps.source') },
+    { id: 3, label: t('steps.mapping') },
+    { id: 4, label: t('steps.review') },
+    { id: 5, label: t('steps.launch') },
+  ];
+
+  const issueLabel = (code: string, field: string | null): string => {
+    switch (code) {
+      case 'missing_name':
+        return t('rowIssueLabels.missing_name');
+      case 'missing_email':
+        return t('rowIssueLabels.missing_email');
+      case 'invalid_email':
+        return t('rowIssueLabels.invalid_email');
+      case 'duplicate_email':
+        return t('rowIssueLabels.duplicate_email');
+      case 'invalid_phone':
+        return t('rowIssueLabels.invalid_phone');
+      case 'missing_merge_var':
+        return t('rowIssueLabels.missing_merge_var', { field: field ?? '' });
+      case 'unknown_merge_var':
+        return t('rowIssueLabels.unknown_merge_var');
+      case 'merge_var_too_long':
+        return t('rowIssueLabels.merge_var_too_long');
+      case 'tag_injection_stripped':
+        return t('rowIssueLabels.tag_injection_stripped', { field: field ?? '' });
+      default:
+        return code;
+    }
+  };
+
+  return (
+    <Card data-testid="sign-bulk-wizard">
+      <CardHeader className="space-y-3 pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle className="text-base">{t('wizardHeading')}</CardTitle>
+          <span className="text-xs font-medium text-muted-foreground" aria-live="polite">
+            {t('stepShort', { step: String(step) })}
+          </span>
+        </div>
+
+        <nav aria-label={t('stepProgressLabel')}>
+          <ol className="grid grid-cols-1 gap-2 sm:grid-cols-5">
+            {stepItems.map((item) => {
+              const isCurrent = step === item.id;
+              const isUnlocked = item.id <= maxReachableStep;
+              return (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    disabled={!isUnlocked}
+                    aria-current={isCurrent ? 'step' : undefined}
+                    onClick={() => {
+                      if (isUnlocked) setStep(item.id);
+                    }}
+                    className={`flex min-h-11 w-full items-center justify-start rounded-md border px-3 py-2 text-left text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 ${
+                      isCurrent
+                        ? 'border-primary bg-primary/10 text-foreground'
+                        : isUnlocked
+                          ? 'border-border bg-card text-foreground hover:bg-muted/40'
+                          : 'cursor-not-allowed border-border bg-muted/30 text-muted-foreground opacity-60'
+                    }`}
+                    data-testid={`sign-bulk-step-tab-${item.id}`}
+                  >
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+        </nav>
+      </CardHeader>
+
+      <CardContent className="space-y-4">
+        {step === 1 ? (
+          <div className="space-y-4" data-testid="sign-bulk-step-1">
+            <div className="space-y-1">
+              <h2 className="text-base font-semibold text-foreground">{t('step1Title')}</h2>
+              <p className="text-sm text-muted-foreground">{t('step1Hint')}</p>
+            </div>
+
+            {templatesLoading ? <ListSkeleton rows={3} /> : null}
+            {templatesError ? (
+              <LoadError error={templatesError} refetch={onRetryTemplates} isFetching={templatesLoading} />
+            ) : null}
+
+            {!templatesLoading && !templatesError && templates.length === 0 ? (
+              <Empty title={t('noTemplatesTitle')} hint={t('noTemplatesHint')} compact />
+            ) : null}
+
+            {templates.length > 0 ? (
+              <div className="space-y-1.5">
+                <Label htmlFor="sign-bulk-template-select">{t('templateSelectLabel')}</Label>
+                <NativeSelect
+                  id="sign-bulk-template-select"
+                  className="min-h-11"
+                  value={selectedTemplateId}
+                  onChange={(e) => {
+                    initializedTplRef.current = null;
+                    onSelectTemplateId(e.target.value);
+                  }}
+                  data-testid="sign-bulk-template-select"
+                >
+                  <NativeSelectOption value="">{t('templateSelectPlaceholder')}</NativeSelectOption>
+                  {templates.map((tpl) => (
+                    <NativeSelectOption key={tpl.id} value={tpl.id}>
+                      {tpl.title}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            ) : null}
+
+            {selectedTemplateId && templateDetailLoading ? <ListSkeleton rows={2} /> : null}
+            {selectedTemplateId && templateDetailError ? (
+              <LoadError
+                error={templateDetailError}
+                refetch={onRetryTemplateDetail}
+                isFetching={templateDetailLoading}
+              />
+            ) : null}
+
+            {templateDetail && eligibility ? (
+              <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-3 text-sm" data-testid="sign-bulk-template-eligibility">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium text-foreground">{templateDetail.template.title}</span>
+                  <Badge variant={eligibility.eligible ? 'success' : 'destructive'}>
+                    {eligibility.eligible ? t('eligibleBadge') : t('ineligibleBadge')}
+                  </Badge>
+                </div>
+                {eligibility.eligible && eligibility.targetRole ? (
+                  <p className="text-xs text-muted-foreground">
+                    {t('targetRoleSummary', {
+                      role: eligibility.targetRole.roleLabel,
+                      key: eligibility.targetRole.roleKey,
+                    })}
+                  </p>
+                ) : (
+                  <p className="text-xs text-destructive" role="alert">
+                    {t(`ineligibleReasons.${eligibility.reason as Exclude<typeof eligibility.reason, 'ok'>}`)}
+                  </p>
+                )}
+                {eligibility.mergeVariables.length > 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    {t('mergeVarsSummary', {
+                      vars: eligibility.mergeVariables.map((v) => `{{${v}}}`).join(', '),
+                    })}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {step === 2 ? (
+          <div className="space-y-4" data-testid="sign-bulk-step-2">
+            <div className="space-y-1">
+              <h2 className="text-base font-semibold text-foreground">{t('step2Title')}</h2>
+              <p className="text-sm text-muted-foreground">{t('step2Hint')}</p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label={t('step2Title')}>
+              <Button
+                type="button"
+                role="tab"
+                aria-selected={sourceMode === 'file'}
+                variant={sourceMode === 'file' ? 'default' : 'outline'}
+                className="min-h-11"
+                onClick={() => setSourceMode('file')}
+                data-testid="sign-bulk-source-tab-file"
+              >
+                {t('sourceTabFile')}
+              </Button>
+              <Button
+                type="button"
+                role="tab"
+                aria-selected={sourceMode === 'crm'}
+                variant={sourceMode === 'crm' ? 'default' : 'outline'}
+                className="min-h-11"
+                onClick={() => setSourceMode('crm')}
+                data-testid="sign-bulk-source-tab-crm"
+              >
+                {t('sourceTabCrm')}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11"
+                onClick={handleDownloadSample}
+                data-testid="sign-bulk-download-sample-btn"
+              >
+                {t('downloadSampleButton')}
+              </Button>
+            </div>
+
+            {sourceMode === 'file' ? (
+              <div className="space-y-3 rounded-lg border border-border bg-card p-4">
+                <Label htmlFor="sign-bulk-file-input">{t('fileInputLabel')}</Label>
+                <input
+                  id="sign-bulk-file-input"
+                  type="file"
+                  accept=".csv,.tsv,.xlsx,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                  className="block min-h-11 w-full text-sm text-muted-foreground file:mr-3 file:min-h-11 file:rounded-md file:border file:border-border file:bg-muted file:px-3 file:py-2 file:text-xs file:font-medium file:text-foreground"
+                  onChange={(e) => void handleFilePicked(e.target.files?.[0] ?? null)}
+                  data-testid="sign-bulk-file-input"
+                />
+                {fileError ? (
+                  <ErrorText>
+                    <span role="alert">{fileError}</span>
+                  </ErrorText>
+                ) : null}
+                {parsedFile ? (
+                  <p className="text-xs font-medium text-foreground" aria-live="polite" data-testid="sign-bulk-file-loaded">
+                    {t('selectedFileInfo', {
+                      name: parsedFile.name,
+                      rows: String(parsedFile.table.rows.length),
+                      cols: String(parsedFile.table.header.length),
+                    })}
+                  </p>
+                ) : null}
+              </div>
+            ) : (
+              <div className="space-y-3 rounded-lg border border-border bg-card p-4" data-testid="sign-bulk-crm-picker">
+                {!crmEnabled ? (
+                  <Alert>
+                    <AlertDescription>{t('crmDisabledHint')}</AlertDescription>
+                  </Alert>
+                ) : crmContactsQuery.isLoading ? (
+                  <ListSkeleton rows={3} />
+                ) : crmContactsQuery.isError ? (
+                  <LoadError
+                    error={crmContactsQuery.error}
+                    refetch={() => void crmContactsQuery.refetch()}
+                    isFetching={crmContactsQuery.isFetching}
+                  />
+                ) : crmContacts.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">{t('crmEmptyHint')}</p>
+                ) : (
+                  <>
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+                      <div className="w-full space-y-1 sm:max-w-xs">
+                        <Label htmlFor="sign-bulk-crm-search">{t('crmSearchLabel')}</Label>
+                        <Input
+                          id="sign-bulk-crm-search"
+                          className="min-h-11"
+                          value={crmSearch}
+                          placeholder={t('crmSearchPlaceholder')}
+                          onChange={(e) => setCrmSearch(e.target.value)}
+                          data-testid="sign-bulk-crm-search"
+                        />
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="min-h-11"
+                          onClick={handleSelectAllVisibleCrm}
+                          data-testid="sign-bulk-crm-select-all"
+                        >
+                          {t('crmSelectAllVisible', { count: String(filteredCrmContacts.length) })}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          className="min-h-11"
+                          onClick={() => setSelectedCrmIds([])}
+                          data-testid="sign-bulk-crm-clear"
+                        >
+                          {t('crmClearSelection')}
+                        </Button>
+                      </div>
+                    </div>
+
+                    <p className="text-xs text-muted-foreground" aria-live="polite">
+                      {t('crmSelectedCount', { count: String(selectedCrmIds.length) })}
+                    </p>
+                    {mergeVariables.length > 0 ? (
+                      <p className="text-xs text-muted-foreground">{t('crmMergeHint')}</p>
+                    ) : null}
+
+                    <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
+                      {filteredCrmContacts.map((contact) => {
+                        const isChecked = selectedCrmIds.includes(contact.id);
+                        const boxId = `sign-bulk-crm-${contact.id}`;
+                        return (
+                          <label
+                            key={contact.id}
+                            htmlFor={boxId}
+                            className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-sm hover:bg-muted/30"
+                          >
+                            <span className="flex min-w-0 items-center gap-3">
+                              <Checkbox
+                                id={boxId}
+                                checked={isChecked}
+                                onCheckedChange={() => toggleCrmContact(contact.id)}
+                                data-testid={`sign-bulk-crm-checkbox-${contact.id}`}
+                              />
+                              <span className="min-w-0 truncate font-medium text-foreground">{contact.name}</span>
+                            </span>
+                            <span className="shrink-0 text-xs text-muted-foreground">
+                              {contact.email || t('crmNoEmailNote')}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        ) : null}
+
+        {step === 3 ? (
+          <div className="space-y-4" data-testid="sign-bulk-step-3">
+            <div className="space-y-1">
+              <h2 className="text-base font-semibold text-foreground">{t('step3Title')}</h2>
+              <p className="text-sm text-muted-foreground">{t('step3Hint')}</p>
+            </div>
+
+            {sourceMode === 'file' && parsedFile ? (
+              <div className="space-y-3 rounded-lg border border-border bg-card p-4">
+                <h3 className="text-sm font-semibold text-foreground">{t('columnMappingHeading')}</h3>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {parsedFile.table.header.map((colHeader, idx) => {
+                    const selectId = `sign-bulk-map-col-${idx}`;
+                    const current = columnMapping[idx] ?? '';
+                    return (
+                      <div key={`${colHeader}-${idx}`} className="space-y-1">
+                        <Label htmlFor={selectId} className="truncate text-xs">
+                          {colHeader || `#${idx + 1}`}
+                        </Label>
+                        <NativeSelect
+                          id={selectId}
+                          className="min-h-11"
+                          value={current}
+                          onChange={(e) => {
+                            const val = e.target.value as BulkTargetField | '';
+                            setColumnMapping((prev) => {
+                              const next = [...prev];
+                              if (val) {
+                                for (let i = 0; i < next.length; i += 1) {
+                                  if (i !== idx && next[i] === val) next[i] = null;
+                                }
+                              }
+                              next[idx] = val || null;
+                              return next;
+                            });
+                          }}
+                          data-testid={`sign-bulk-map-select-${idx}`}
+                        >
+                          <NativeSelectOption value="">{t('skipColumnOption')}</NativeSelectOption>
+                          <NativeSelectOption value="name">{t('fieldOptions.name')}</NativeSelectOption>
+                          <NativeSelectOption value="email">{t('fieldOptions.email')}</NativeSelectOption>
+                          <NativeSelectOption value="phone">{t('fieldOptions.phone')}</NativeSelectOption>
+                          {mergeVariables.map((v) => (
+                            <NativeSelectOption key={v} value={`var:${v}`}>
+                              {t('fieldOptions.mergeVar', { name: `{{${v}}}` })}
+                            </NativeSelectOption>
+                          ))}
+                        </NativeSelect>
+                      </div>
+                    );
+                  })}
+                </div>
+                {!hasNameMapping ? (
+                  <ErrorText>
+                    <span role="alert">{t('mappingRequiredNameError')}</span>
+                  </ErrorText>
+                ) : null}
+              </div>
+            ) : null}
+
+            <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-4">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="space-y-1">
+                  <p className="text-sm font-medium text-foreground" aria-live="polite">
+                    {t('deterministicSummary', {
+                      valid: String(validation.validRows),
+                      total: String(validation.totalRows),
+                      invalid: String(validation.invalidRows),
+                    })}
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    <Badge variant="success">{t('statsValid', { count: String(validation.validRows) })}</Badge>
+                    {validation.invalidRows > 0 ? (
+                      <Badge variant="destructive">{t('statsInvalid', { count: String(validation.invalidRows) })}</Badge>
+                    ) : null}
+                    {validation.duplicateEmailCount > 0 ? (
+                      <Badge variant="outline">{t('statsDuplicateEmail', { count: String(validation.duplicateEmailCount) })}</Badge>
+                    ) : null}
+                    {validation.missingEmailCount > 0 ? (
+                      <Badge variant="outline">{t('statsMissingEmail', { count: String(validation.missingEmailCount) })}</Badge>
+                    ) : null}
+                    {validation.invalidEmailCount > 0 ? (
+                      <Badge variant="outline">{t('statsInvalidEmail', { count: String(validation.invalidEmailCount) })}</Badge>
+                    ) : null}
+                    {validation.missingNameCount > 0 ? (
+                      <Badge variant="outline">{t('statsMissingName', { count: String(validation.missingNameCount) })}</Badge>
+                    ) : null}
+                    {validation.missingMergeVarCount > 0 ? (
+                      <Badge variant="outline">{t('statsMissingMergeVar', { count: String(validation.missingMergeVarCount) })}</Badge>
+                    ) : null}
+                    {validation.tagInjectionSanitizedCount > 0 ? (
+                      <Badge variant="warning">{t('statsTagSanitized', { count: String(validation.tagInjectionSanitizedCount) })}</Badge>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="space-y-1 sm:text-right">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="min-h-11 gap-1.5"
+                    disabled={vyButtonDisabled || checkListMutation.isPending || activeDraftRows.length === 0}
+                    aria-disabled={vyButtonDisabled ? 'true' : undefined}
+                    loading={checkListMutation.isPending}
+                    onClick={() => void handleRunVyCheck()}
+                    data-testid="sign-bulk-vy-check-btn"
+                  >
+                    <NavIcon name="appAi" className="text-proposal" />
+                    <span>{checkListMutation.isPending ? t('vyCheckingButton') : t('vyCheckButton')}</span>
+                  </Button>
+                  {vyDisabledReason ? (
+                    <p className="text-xs text-muted-foreground" data-testid="sign-bulk-vy-disabled-reason">
+                      {vyDisabledReason}
+                    </p>
+                  ) : null}
+                </div>
+              </div>
+
+              {vyCheckResult && !vyCheckDismissed ? (
+                <ProposalSurface proposed className="space-y-2.5 rounded-lg p-3" data-testid="sign-bulk-vy-proposal">
+                  <CoworkerAttribution coworker="gm" title={t('vyProposalTitle')} badgeLabel={t('vyProposalBadge')} tag="ai" />
+                  {vyCheckResult.summaryText ? (
+                    <p className="text-xs text-foreground">{vyCheckResult.summaryText}</p>
+                  ) : null}
+                  {vyCheckResult.warnings.length > 0 ? (
+                    <ul className="list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
+                      {vyCheckResult.warnings.map((w, idx) => (
+                        <li key={idx}>{w}</li>
+                      ))}
+                    </ul>
+                  ) : null}
+                  <div className="flex flex-wrap gap-2">
+                    {sourceMode === 'file' && parsedFile && vyCheckResult.headerMappings.length > 0 ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        className="min-h-11"
+                        onClick={handleApplyVySuggestions}
+                        data-testid="sign-bulk-vy-apply-btn"
+                      >
+                        {t('vyApplySuggestionsButton')}
+                      </Button>
+                    ) : null}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="min-h-11"
+                      onClick={() => setVyCheckDismissed(true)}
+                      data-testid="sign-bulk-vy-dismiss-btn"
+                    >
+                      {t('vyDismissSuggestionsButton')}
+                    </Button>
+                  </div>
+                </ProposalSurface>
+              ) : null}
+            </div>
+
+            <div className="space-y-2">
+              <h3 className="text-sm font-semibold text-foreground">
+                {t('previewRowsHeading', { count: String(validation.rows.length) })}
+              </h3>
+              <DataTable
+                head={[
+                  t('colRow'),
+                  t('colName'),
+                  t('colEmail'),
+                  t('colPhone'),
+                  ...(mergeVariables.length > 0 ? [t('colMergeValues')] : []),
+                  t('colCheckStatus'),
+                ]}
+                stacked
+              >
+                {validation.rows.map((row) => (
+                  <TableRow key={row.rowIndex} data-testid={`sign-bulk-preview-row-${row.rowIndex}`}>
+                    <TableCell data-label={t('colRow')} className="tabular-nums text-xs">
+                      {row.rowIndex}
+                    </TableCell>
+                    <TableCell data-label={t('colName')} className="text-sm font-medium text-foreground">
+                      {row.sanitizedName || '-'}
+                    </TableCell>
+                    <TableCell data-label={t('colEmail')} className="text-sm">
+                      {row.sanitizedEmail || '-'}
+                    </TableCell>
+                    <TableCell data-label={t('colPhone')} className="text-sm">
+                      {row.sanitizedPhone || '-'}
+                    </TableCell>
+                    {mergeVariables.length > 0 ? (
+                      <TableCell data-label={t('colMergeValues')} className="space-y-1 text-xs">
+                        {sourceMode === 'crm' && row.crmPartyId ? (
+                          <div className="grid grid-cols-1 gap-1.5">
+                            {mergeVariables.map((v) => (
+                              <Input
+                                key={v}
+                                className="min-h-11 text-xs"
+                                aria-label={`${row.sanitizedName} - ${v}`}
+                                placeholder={v}
+                                value={crmMergeOverrides[row.crmPartyId!]?.[v] ?? ''}
+                                onChange={(e) => {
+                                  const partyId = row.crmPartyId!;
+                                  const val = e.target.value;
+                                  setCrmMergeOverrides((prev) => ({
+                                    ...prev,
+                                    [partyId]: {
+                                      ...prev[partyId],
+                                      [v]: val,
+                                    },
+                                  }));
+                                }}
+                              />
+                            ))}
+                          </div>
+                        ) : (
+                          mergeVariables.map((v) => (
+                            <div key={v} className="truncate text-muted-foreground">
+                              <span className="font-mono">{v}:</span> {row.sanitizedMergeValues[v] ?? '-'}
+                            </div>
+                          ))
+                        )}
+                      </TableCell>
+                    ) : null}
+                    <TableCell data-label={t('colCheckStatus')} className="space-y-1 text-xs">
+                      <Badge
+                        variant={
+                          !row.isValid ? 'destructive' : row.warnings.length > 0 ? 'warning' : 'success'
+                        }
+                      >
+                        {!row.isValid
+                          ? t('rowStatusError')
+                          : row.warnings.length > 0
+                            ? t('rowStatusWarning')
+                            : t('rowStatusValid')}
+                      </Badge>
+                      {[...row.errors, ...row.warnings].map((issue, idx) => (
+                        <p
+                          key={`${issue.code}-${idx}`}
+                          className={
+                            row.errors.includes(issue) ? 'text-destructive' : 'text-warning'
+                          }
+                        >
+                          {issueLabel(issue.code, issue.field)}
+                        </p>
+                      ))}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </DataTable>
+            </div>
+          </div>
+        ) : null}
+
+        {step === 4 ? (
+          <div className="space-y-4" data-testid="sign-bulk-step-4">
+            <div className="space-y-1">
+              <h2 className="text-base font-semibold text-foreground">{t('step4Title')}</h2>
+              <p className="text-sm text-muted-foreground">{t('step4Hint')}</p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label htmlFor="sign-bulk-batch-title">{t('batchTitleLabel')}</Label>
+                <Input
+                  id="sign-bulk-batch-title"
+                  className="min-h-11"
+                  maxLength={300}
+                  value={batchTitle}
+                  onChange={(e) => setBatchTitle(e.target.value)}
+                  data-testid="sign-bulk-batch-title-input"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label htmlFor="sign-bulk-delivery-mode">{t('deliveryModeLabel')}</Label>
+                <NativeSelect
+                  id="sign-bulk-delivery-mode"
+                  className="min-h-11"
+                  value={deliveryMode}
+                  onChange={(e) => setDeliveryMode(e.target.value as SignDeliveryMode)}
+                  data-testid="sign-bulk-delivery-mode-select"
+                >
+                  <NativeSelectOption value="email">{t('deliveryModeEmail')}</NativeSelectOption>
+                  <NativeSelectOption value="link">{t('deliveryModeLink')}</NativeSelectOption>
+                </NativeSelect>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label htmlFor="sign-bulk-subject">{t('subjectLabel')}</Label>
+                <Input
+                  id="sign-bulk-subject"
+                  className="min-h-11"
+                  maxLength={300}
+                  value={subject}
+                  onChange={(e) => setSubject(e.target.value)}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label htmlFor="sign-bulk-expires-days">{t('expiresInDaysLabel')}</Label>
+                <Input
+                  id="sign-bulk-expires-days"
+                  type="number"
+                  min={1}
+                  max={180}
+                  className="min-h-11"
+                  value={expiresInDays}
+                  onChange={(e) => setExpiresInDays(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <Label htmlFor="sign-bulk-message">{t('messageLabel')}</Label>
+              <Textarea
+                id="sign-bulk-message"
+                rows={2}
+                maxLength={5000}
+                value={message}
+                onChange={(e) => setMessage(e.target.value)}
+              />
+            </div>
+
+            <div className="space-y-2">
+              <label htmlFor="sign-bulk-require-otp" className="flex min-h-11 cursor-pointer items-center gap-3 text-sm">
+                <Checkbox
+                  id="sign-bulk-require-otp"
+                  checked={requireEmailOtp}
+                  onCheckedChange={(checked) => setRequireEmailOtp(checked === true)}
+                />
+                <span>{t('requireOtpLabel')}</span>
+              </label>
+
+              <label htmlFor="sign-bulk-allow-delegation" className="flex min-h-11 cursor-pointer items-center gap-3 text-sm">
+                <Checkbox
+                  id="sign-bulk-allow-delegation"
+                  checked={allowDelegation}
+                  onCheckedChange={(checked) => setAllowDelegation(checked === true)}
+                />
+                <span>{t('allowDelegationLabel')}</span>
+              </label>
+            </div>
+
+            {validation.invalidRows > 0 ? (
+              <ErrorText>
+                <span role="alert">
+                  {t('deterministicSummary', {
+                    valid: String(validation.validRows),
+                    total: String(validation.totalRows),
+                    invalid: String(validation.invalidRows),
+                  })}
+                </span>
+              </ErrorText>
+            ) : null}
+
+            {validation.validRows > SIGN_BULK_MFA_THRESHOLD ? (
+              <Alert data-testid="sign-bulk-mfa-warning">
+                <AlertDescription>
+                  {t('mfaThresholdWarning', { count: String(validation.validRows) })}
+                </AlertDescription>
+              </Alert>
+            ) : null}
+
+            <label
+              htmlFor="sign-bulk-confirm-checkbox"
+              className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg border border-border bg-muted/20 p-3 text-sm font-medium text-foreground"
+            >
+              <Checkbox
+                id="sign-bulk-confirm-checkbox"
+                checked={confirmed}
+                onCheckedChange={(checked) => setConfirmed(checked === true)}
+                data-testid="sign-bulk-confirm-checkbox"
+              />
+              <span>
+                {t('confirmCheckboxLabel', {
+                  count: String(validation.validRows),
+                  template: templateDetail?.template.title ?? '',
+                })}
+              </span>
+            </label>
+          </div>
+        ) : null}
+
+        {step === 5 ? (
+          <div className="space-y-4" data-testid="sign-bulk-step-5">
+            <div className="space-y-1">
+              <h2 className="text-base font-semibold text-foreground">{t('step5Title')}</h2>
+              <p className="text-sm text-muted-foreground">{t('step5Hint')}</p>
+            </div>
+
+            <div className="space-y-1.5 rounded-lg border border-border bg-muted/20 p-4 text-sm">
+              <p className="font-medium text-foreground">{batchTitle}</p>
+              <p className="text-xs text-muted-foreground">
+                {t('batchSummaryTemplate', { template: templateDetail?.template.title ?? '' })}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {t('batchSummaryChannel', {
+                  channel: deliveryMode === 'email' ? t('deliveryModeEmail') : t('deliveryModeLink'),
+                  total: String(validation.validRecipients.length),
+                })}
+              </p>
+            </div>
+
+            {submitError ? (
+              <ErrorText>
+                <span role="alert">{submitError}</span>
+              </ErrorText>
+            ) : null}
+
+            <Button
+              type="button"
+              className="min-h-11"
+              loading={createMutation.isPending}
+              disabled={!canProceedStep4 || createMutation.isPending}
+              onClick={() => void handleLaunchBatch()}
+              data-testid="sign-bulk-launch-btn"
+            >
+              {createMutation.isPending
+                ? t('launchingButton')
+                : t('launchButton', { count: String(validation.validRecipients.length) })}
+            </Button>
+          </div>
+        ) : null}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
+          <div className="flex flex-wrap gap-2">
+            {step > 1 ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11"
+                onClick={() => setStep((prev) => (prev > 1 ? ((prev - 1) as WizardStep) : 1))}
+                data-testid="sign-bulk-prev-btn"
+              >
+                {t('prevButton')}
+              </Button>
+            ) : null}
+            {onCancel ? (
+              <Button
+                type="button"
+                variant="ghost"
+                className="min-h-11"
+                onClick={onCancel}
+                data-testid="sign-bulk-cancel-wizard-btn"
+              >
+                {t('cancelWizardButton')}
+              </Button>
+            ) : null}
+          </div>
+
+          {step < 5 ? (
+            <Button
+              type="button"
+              className="min-h-11"
+              disabled={
+                (step === 1 && !canProceedStep1) ||
+                (step === 2 && !canProceedStep2) ||
+                (step === 3 && !canProceedStep3) ||
+                (step === 4 && !canProceedStep4)
+              }
+              onClick={() => setStep((prev) => (prev < 5 ? ((prev + 1) as WizardStep) : 5))}
+              data-testid="sign-bulk-next-btn"
+            >
+              {t('nextButton')}
+            </Button>
+          ) : null}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
