@@ -550,10 +550,10 @@ suite('HR Stage 9A self-service attendance corrections & OT comp-off ledger (#60
     try {
       await lockRunPrep.query('BEGIN');
       await lockRunPrep.query('SET LOCAL session_replication_role = replica');
-      await lockRunPrep.query(`UPDATE ludy_hr.payroll_run SET status = 'approved' WHERE org_id = $1 AND id = $2`, [
-        o1.orgId,
-        run.runId,
-      ]);
+      await lockRunPrep.query(
+        `UPDATE ludy_hr.payroll_run SET status = 'approved', approved_by = $3, approved_at = NOW() WHERE org_id = $1 AND id = $2`,
+        [o1.orgId, run.runId, o1.owner],
+      );
       await lockRunPrep.query('COMMIT');
     } finally {
       lockRunPrep.release();
