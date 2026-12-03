@@ -742,7 +742,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
       `INSERT INTO ludy_kernel.task (org_id, id, title, source, source_ref, created_by_type) VALUES ($1, $2, 'Việc ở tổ chức khác', 'human', $3::jsonb, 'system')`,
       [otherOrg, foreignId, JSON.stringify({ type: 'projects.roadmap_item', id: olderItem })],
     );
-    const migration = readFileSync(`${MIGRATIONS}/20270414050000_ludy_projects_roadmap_task_meeting_via.sql`, 'utf8');
+    const migration = readFileSync(`${MIGRATIONS}/20270414080000_ludy_projects_roadmap_task_meeting_via.sql`, 'utf8');
     await sqlAdmin(migration);
     expect(await sourceRefOf(olderTask)).toEqual({ type: 'projects.roadmap_item', id: olderItem, via: 'meetings.meeting' });
     expect(await sourceRefOf(plainTask)).not.toHaveProperty('via');
