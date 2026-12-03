@@ -21,7 +21,6 @@
 //   (`parseTranscript`) and the same bounding and staging as above follow. An adapter with `transcript` (Meet, Teams) never reaches this branch.
 // - A transient failure (the platform or the network) throws so the queue retries; the last try, and every permanent failure, is recorded on the row as a short code, never the platform's message.
 import {
-  dropSelectors,
   MEETING_PLATFORM_IMPORT_MAX_BYTES,
   MEETING_PLATFORM_TRANSCRIPT_MAX_BYTES,
   MEETING_PLATFORM_VIDEO_MAX_BYTES,
@@ -34,7 +33,7 @@ import {
   type TranscriptSegmentInput,
 } from '@ludy/kernel-contract';
 import type { MeetingPlatformAdapter, MeetingPlatformDownload, MeetingPlatformTranscript } from '@ludy/channel';
-import { MeetingPlatformError } from '@ludy/channel';
+import { dropVariationSelectors, MeetingPlatformError } from '@ludy/channel';
 import { DomainError, EgressError, guardedStream, type BlobStore, type CredentialBroker, type EgressStream, type EgressStreamOptions, type Runtime } from '@ludy/kernel-runtime';
 import { freshCredential } from './meeting-platform-credential.ts';
 import { MEDIA_JOIN_FRAME, MEDIA_LIMITS } from '@ludy/media-contract/extract';
@@ -313,17 +312,17 @@ export function stageTranscript(transcript: MeetingPlatformTranscript): Uint8Arr
   const clamp = (seconds: number) => Math.min(86_400, Math.max(0, seconds));
   for (const entry of transcript.entries.slice(0, TRANSCRIPT_SEGMENTS_MAX)) {
     // A NUL byte is no text and Postgres refuses it in a text column, which would fail the whole import: it is dropped here.
-    const text = dropSelectors(entry.text.replaceAll('\u0000', '')).trim().slice(0, TRANSCRIPT_TEXT_MAX).trim();
+    const text = dropVariationSelectors(entry.text.replaceAll('\u0000', '')).trim().slice(0, TRANSCRIPT_TEXT_MAX).trim();
     if (text === '' || !Number.isFinite(entry.startSeconds) || !Number.isFinite(entry.endSeconds)) continue;
     const startSeconds = clamp(entry.startSeconds);
-    const speakerLabel = dropSelectors((entry.speaker ?? '').replaceAll('\u0000', '')).trim().slice(0, TRANSCRIPT_SPEAKER_MAX).trim() || UNKNOWN_SPEAKER;
+    const speakerLabel = dropVariationSelectors((entry.speaker ?? '').replaceAll('\u0000', '')).trim().slice(0, TRANSCRIPT_SPEAKER_MAX).trim() || UNKNOWN_SPEAKER;
     segments.push({ startSeconds, endSeconds: Math.max(startSeconds, clamp(entry.endSeconds)), speakerLabel, text });
   }
   if (segments.length === 0) throw new MeetingPlatformError('no_transcript');
   // Cut by the adapter (its own cap) or by the draft's (the lines beyond TRANSCRIPT_SEGMENTS_MAX are dropped above): the member is told the draft stops early. Absent when whole, so the staged bytes of a whole
   // transcript are what they always were.
   // Lines past the cap count only when one of them would have been a line (an empty or invalid one lost is no loss).
-  const lostPastCap = transcript.entries.slice(TRANSCRIPT_SEGMENTS_MAX).some((e) => dropSelectors(e.text.replaceAll('\u0000', '')).trim() !== '' && Number.isFinite(e.startSeconds) && Number.isFinite(e.endSeconds));
+  const lostPastCap = transcript.entries.slice(TRANSCRIPT_SEGMENTS_MAX).some((e) => dropVariationSelectors(e.text.replaceAll('\u0000', '')).trim() !== '' && Number.isFinite(e.startSeconds) && Number.isFinite(e.endSeconds));
   const cut = transcript.truncated || lostPastCap;
   const bytes = new TextEncoder().encode(JSON.stringify(cut ? { segments, truncated: true } : { segments }));
   if (bytes.byteLength > MEETING_PLATFORM_TRANSCRIPT_MAX_BYTES) throw new MeetingPlatformError('too_large');
