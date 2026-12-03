@@ -25,9 +25,9 @@ BEGIN
     GET DIAGNOSTICS v_stack = PG_CONTEXT;
     v_lines := pg_catalog.string_to_array(coalesce(v_stack, ''), E'\n');
     IF (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = CURRENT_USER) IS DISTINCT FROM v_purger
-       OR pg_catalog.coalesce(v_lines[1], '') !~ '^PL/pgSQL function ludy_kernel\.tax_profile_purge_gate\(\) line [0-9]+ at GET DIAGNOSTICS$'
-       OR pg_catalog.coalesce(v_lines[2], '') !~ '^SQL statement "DELETE FROM ludy_kernel\.tax_profile tp WHERE tp\.org_id = *(v_org|\$1) *"$'
-       OR pg_catalog.coalesce(v_lines[3], '') !~ '^PL/pgSQL function ludy_kernel\.org_purge\(integer\) line [0-9]+ at SQL statement$'
+       OR coalesce(v_lines[1], '') !~ '^PL/pgSQL function ludy_kernel\.tax_profile_purge_gate\(\) line [0-9]+ at GET DIAGNOSTICS$'
+       OR coalesce(v_lines[2], '') !~ '^SQL statement "DELETE FROM ludy_kernel\.tax_profile tp WHERE tp\.org_id = *(v_org|\$1) *"$'
+       OR coalesce(v_lines[3], '') !~ '^PL/pgSQL function ludy_kernel\.org_purge\(integer\) line [0-9]+ at SQL statement$'
        OR v_mark IS DISTINCT FROM OLD.org_id::text
        OR NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER')
        OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'system'
