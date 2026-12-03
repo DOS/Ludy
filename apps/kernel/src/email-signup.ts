@@ -91,7 +91,7 @@ export async function emailSignupFormSubmit(
     email: string;
     name: string | null;
     metaSha256: string;
-    mailer?: MailProvider;
+    mailer?: MailProvider | undefined;
     publicUrl: string;
   },
 ): Promise<{ status: string; doubleOptIn: boolean } | null> {
@@ -242,10 +242,10 @@ function pageShell(title: string, bodyHtml: string, brand = DEFAULT_BRAND_NAME, 
 
 export function renderSignupFormPage(opts: {
   form: EmailSignupFormPublicView;
-  brand?: string;
-  turnstileSiteKey?: string | null;
-  submitted?: { status: string; doubleOptIn: boolean };
-  errorMessage?: string;
+  brand?: string | undefined;
+  turnstileSiteKey?: string | null | undefined;
+  submitted?: { status: string; doubleOptIn: boolean } | undefined;
+  errorMessage?: string | undefined;
 }): string {
   const f = opts.form;
   const header = `<h1>${escapeHtml(f.title)}</h1><p class="meta">${escapeHtml(f.orgName)} · Chủ đề: ${escapeHtml(f.topicName)}</p>`;
@@ -271,7 +271,7 @@ export function renderSignupFormPage(opts: {
   return pageShell(f.title, `${header}${desc}${err}${formHtml}`, opts.brand, opts.turnstileSiteKey ?? null);
 }
 
-export function renderSignupConfirmPromptPage(opts: { token: string; brand?: string }): string {
+export function renderSignupConfirmPromptPage(opts: { token: string; brand?: string | undefined }): string {
   const body = `
     <h1>Xác nhận đăng ký nhận email</h1>
     <p class="desc">Nhấn nút dưới đây để xác nhận bạn đồng ý nhận email tiếp thị.</p>
@@ -281,7 +281,7 @@ export function renderSignupConfirmPromptPage(opts: { token: string; brand?: str
   return pageShell('Xác nhận đăng ký', body, opts.brand);
 }
 
-export function renderSignupConfirmResultPage(opts: { confirmed: boolean; topicName: string | null; orgName: string | null; brand?: string }): string {
+export function renderSignupConfirmResultPage(opts: { confirmed: boolean; topicName: string | null; orgName: string | null; brand?: string | undefined }): string {
   const body = opts.confirmed
     ? `<h1>Đã xác nhận đăng ký</h1><div class="ok">Bạn đã xác nhận đăng ký nhận email từ <strong>${escapeHtml(opts.orgName ?? '')}</strong> cho chủ đề <strong>${escapeHtml(opts.topicName ?? '')}</strong>.</div>`
     : `<h1>Không thể xác nhận</h1><div class="error">Liên kết xác nhận không hợp lệ, đã hết hạn hoặc địa chỉ không còn được phép nhận thư.</div>`;
