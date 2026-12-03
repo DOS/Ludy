@@ -5,7 +5,7 @@
 //
 //   meetings.decisions.list   one page of decisions with the filters (series, linked deal, linked project, date range, text), and the series the caller can filter by.
 //
-// The text filter is folded the way search folds (case and Vietnamese marks), and is never audited: the read is not a sensitive one (like meetings.ask.lines).
+// The text filter is folded the way search folds (case and Vietnamese marks). The read is a sensitive one (like meetings.result.get and meetings.ask.lines): its audit row holds a hash of the input, never the words typed.
 import { z } from 'zod';
 import { zId } from './schemas.ts';
 
@@ -15,11 +15,12 @@ export const DECISIONS_PAGE_MAX = 50;
 export const DECISIONS_OFFSET_MAX = 1000;
 export const DECISIONS_SERIES_MAX = 30;
 // How many linked deals and projects are offered as filters (the newest meetings' first).
-export const DECISIONS_LINKS_MAX = 30;
+export const DECISIONS_LINKS_MAX = 10;
 export const DECISION_TEXT_MAX = 500;
 
 const DAY_RE = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/u;
-const zDay = z.string().regex(DAY_RE);
+// A day that is on the calendar (2026-02-31 matches the form and is not a day): the database would refuse it with an error, so it is refused here.
+const zDay = z.string().regex(DAY_RE).refine((v) => new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v, 'a day on the calendar');
 
 export const zDecisionRegisterInput = z
   .strictObject({

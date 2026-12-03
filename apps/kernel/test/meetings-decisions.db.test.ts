@@ -196,10 +196,13 @@ suite('the decision register (#6257)', () => {
     expect(texts(await list('lan', { q: 'chiet khau' }))).toEqual(['Chiết khấu bậc thang cho đại lý', 'Chiết khấu 10% cho khách cũ']);
     expect(texts(await list('lan', { q: 'CHIẾT KHẤU đại' }))).toEqual(['Chiết khấu bậc thang cho đại lý']);
     expect(texts(await list('lan', { q: 'chiet khau dai ly khach' }))).toEqual([]);
-    // `%` and `_` are characters, not patterns.
+    // `%` and `_` are not patterns: a word is folded as search folds it (every run of other characters is a space), so "10%" is the word 10 and "trị_tối" the two words trị tối.
     expect(texts(await list('lan', { q: '10%' }))).toEqual(['Chiết khấu 10% cho khách cũ']);
-    expect(texts(await list('lan', { q: '%' }))).toEqual(['Chiết khấu 10% cho khách cũ']);
-    expect(texts(await list('lan', { q: '_' }))).toEqual(['Giá trị_tối thiểu là 5 triệu']);
+    expect(texts(await list('lan', { q: 'tri_toi' }))).toEqual(['Giá trị_tối thiểu là 5 triệu']);
+    // A word that folds to nothing is no filter (never a match of everything by accident, never a hidden one).
+    expect(texts(await list('lan', { q: '%' }))).toHaveLength(3);
+    expect(texts(await list('lan', { q: '_' }))).toHaveLength(3);
+    expect(texts(await list('lan', { q: '- 10%' }))).toEqual(['Chiết khấu 10% cho khách cũ']);
     // Spaces only is no filter.
     expect((await list('lan', { q: '   ' })).rows).toHaveLength(3);
   });
@@ -219,6 +222,18 @@ suite('the decision register (#6257)', () => {
     expect(await refuses(list('lan', { offset: 1001 }))).not.toBeNull();
     expect(await refuses(list('lan', { limit: 51 }))).not.toBeNull();
     expect(await refuses(list('lan', { from: vnDay(-1), to: vnDay(-3) }))).not.toBeNull();
+    // A day that is not on the calendar is refused as input, not as a database error.
+    expect(await refuses(list('lan', { from: '2026-02-31' }))).toBe('VALIDATION');
+    // The last reachable page never says there is a next one.
+    expect((await list('lan', { limit: 50, offset: 1000 })).hasMore).toBe(false);
+  });
+
+  it('leaves an audit row for the read that holds no word typed', async () => {
+    await meeting({ decisions: ['Quyết định có từ khóa riêng'] });
+    await list('lan', { q: 'tukhoa-rieng-qqzz' });
+    const rows = (await sqlAdmin<{ row: string }>(`SELECT row_to_json(a)::text AS row FROM ludy_kernel.audit_event a WHERE a.org_id = $1 AND a.command = 'meetings.decisions.list'`, [orgId])).rows;
+    expect(rows.length).toBeGreaterThan(0);
+    for (const r of rows) expect(r.row).not.toContain('qqzz');
   });
 
   it('skips a blank line, and shows a redacted line with its mark exactly as it is stored', async () => {

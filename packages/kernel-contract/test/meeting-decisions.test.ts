@@ -21,7 +21,7 @@ describe('the decision register input (#6257)', () => {
   });
 
   it('refuses a day that is not a calendar form, two days the wrong way round, and a page beyond the caps', () => {
-    for (const bad of ['2026-13-01', '2026-00-10', '2026-12-32', '12/01/2026', '2026-1-1', '']) {
+    for (const bad of ['2026-13-01', '2026-00-10', '2026-12-32', '2026-02-31', '2026-04-31', '12/01/2026', '2026-1-1', '']) {
       expect(zDecisionRegisterInput.safeParse({ from: bad }).success).toBe(false);
     }
     expect(zDecisionRegisterInput.safeParse({ from: '2026-12-10', to: '2026-12-09' }).success).toBe(false);

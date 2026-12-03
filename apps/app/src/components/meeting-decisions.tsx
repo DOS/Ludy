@@ -5,7 +5,7 @@
 // meeting the member does not read is not there, and an erased or deleted meeting is gone with no code of its own. No AI takes part, so it works with AI off.
 import { keepPreviousData, useQueries, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import type { DecisionRegisterRow } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -25,14 +25,14 @@ const projectsInstalled = (): boolean => installedModules().includes('projects')
 
 // The names of the linked deals and projects, asked of CRM and Projects one by one (a deployment without the module offers none, and one the member cannot open is left out of the list).
 function useDealOptions(ids: readonly string[]): Array<{ id: string; name: string }> {
-  const results = useQueries({ queries: ids.map((dealId) => ({ ...orpc.crm.deals.get.queryOptions({ input: { dealId } }), enabled: crmInstalled(), retry: false })) });
+  const results = useQueries({ queries: ids.map((dealId) => ({ ...orpc.crm.deals.get.queryOptions({ input: { dealId } }), enabled: crmInstalled(), retry: false, staleTime: 300_000 })) });
   return ids.flatMap((id, i) => {
     const deal = results[i]?.data;
     return deal ? [{ id, name: `${deal.title} (${deal.partyName})` }] : [];
   });
 }
 function useProjectOptions(ids: readonly string[]): Array<{ id: string; name: string }> {
-  const results = useQueries({ queries: ids.map((id) => ({ ...orpc.projects.get.queryOptions({ input: { id } }), enabled: projectsInstalled(), retry: false })) });
+  const results = useQueries({ queries: ids.map((id) => ({ ...orpc.projects.get.queryOptions({ input: { id } }), enabled: projectsInstalled(), retry: false, staleTime: 300_000 })) });
   return ids.flatMap((id, i) => {
     const project = results[i]?.data;
     return project ? [{ id, name: project.name }] : [];
@@ -69,6 +69,7 @@ export function MeetingDecisions({ slug }: { slug: string }) {
   // The words typed, applied with Enter or the button; every other filter applies when it is chosen.
   const [typed, setTyped] = useState('');
   const [page, setPage] = useState(0);
+  const listRef = useRef<HTMLDivElement>(null);
   const query = useQuery({
     ...orpc.meetings.decisions.list.queryOptions({ input: decisionInput(filters, page) }),
     placeholderData: keepPreviousData,
@@ -96,6 +97,11 @@ export function MeetingDecisions({ slug }: { slug: string }) {
     setPage(0);
   };
   const filtered = Object.values(filters).some((v) => v !== '');
+  // A page changes under the member's focus: it moves to the list, so a keyboard or screen reader user starts at the top of the new page.
+  const turn = (delta: -1 | 1) => {
+    setPage((p) => Math.max(0, p + delta));
+    listRef.current?.focus();
+  };
   const dateOrder = filters.from !== '' && filters.to !== '' && filters.from > filters.to;
 
   return (
@@ -160,7 +166,7 @@ export function MeetingDecisions({ slug }: { slug: string }) {
         </div>
         <div className="space-y-1">
           <Label htmlFor="decisions-to">{t('to')}</Label>
-          <Input id="decisions-to" type="date" value={filters.to} onChange={(e) => change({ to: e.target.value })} aria-invalid={dateOrder} className="max-md:min-h-11" />
+          <Input id="decisions-to" type="date" value={filters.to} onChange={(e) => change({ to: e.target.value })} aria-invalid={dateOrder} aria-describedby={dateOrder ? 'decisions-date-order' : undefined} className="max-md:min-h-11" />
         </div>
         {filtered && (
           <div className="flex items-end">
@@ -170,9 +176,13 @@ export function MeetingDecisions({ slug }: { slug: string }) {
           </div>
         )}
       </form>
-      {dateOrder && <ErrorText>{t('dateOrder')}</ErrorText>}
+      {dateOrder && <ErrorText id="decisions-date-order">{t('dateOrder')}</ErrorText>}
 
-      <div aria-live="polite" className="space-y-3">
+      {/* One short line is announced when a page arrives; the cards themselves are not read out again. */}
+      <p role="status" className="sr-only">
+        {data ? t('status', { count: String(data.rows.length) }) : ''}
+      </p>
+      <div ref={listRef} tabIndex={-1} className="space-y-3 outline-none" data-testid="decision-region">
         {query.error && !data ? (
           <ErrorText>{errorMessage(query.error)}</ErrorText>
         ) : !data ? (
@@ -188,11 +198,11 @@ export function MeetingDecisions({ slug }: { slug: string }) {
         )}
         {data && (page > 0 || data.hasMore) && (
           <div className="flex items-center gap-2">
-            <Button type="button" size="sm" variant="outline" disabled={page === 0} onClick={() => setPage((p) => Math.max(0, p - 1))} className="max-md:min-h-11">
+            <Button type="button" size="sm" variant="outline" disabled={page === 0} onClick={() => turn(-1)} className="max-md:min-h-11">
               {t('previous')}
             </Button>
             <span className="text-xs text-muted-foreground">{t('page', { page: String(page + 1) })}</span>
-            <Button type="button" size="sm" variant="outline" disabled={!data.hasMore} onClick={() => setPage((p) => p + 1)} className="max-md:min-h-11">
+            <Button type="button" size="sm" variant="outline" disabled={!data.hasMore} onClick={() => turn(1)} className="max-md:min-h-11">
               {t('next')}
             </Button>
           </div>

@@ -6273,6 +6273,7 @@ export const en = {
       previous: 'Previous',
       next: 'Next',
       page: 'Page {page}',
+      status: 'Decisions on this page: {count}',
     },
     contentSearch: {
       label: 'Search inside meetings',

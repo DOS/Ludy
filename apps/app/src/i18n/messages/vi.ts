@@ -6273,6 +6273,7 @@ export const vi = {
       previous: 'Trước',
       next: 'Sau',
       page: 'Trang {page}',
+      status: 'Số quyết định trên trang này: {count}',
     },
     contentSearch: {
       label: 'Tìm trong nội dung các cuộc họp',
