@@ -62,6 +62,7 @@ The questions: what the kernel owns and what `crm` owns, how times are stored, h
 - Column and table names: `host_user_id` (plan: `host_member_id`), `availability_rule` (plan: `availability`).
 - Property tests use a seeded generator, not fast-check.
 - Team event types (C8) were built with v1; C6 and C7 wait for the owner's OAuth apps.
+- A meeting is linked to a deal, and a deal is read by the sales coworker (#5889): the CRM line's quote suggestion also reads the published minutes of the meetings linked to the deal, through the Meetings module's own query `meetings.deal.minutes_excerpt` ([ADR-0047](0047-meeting-notes-audio-and-transcripts.md) point 3), so the CRM module still reads no Meetings table and the calendar service is unchanged.
 
 ## Consequences
 

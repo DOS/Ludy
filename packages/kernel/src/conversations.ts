@@ -912,7 +912,8 @@ async function nestedThreadId(ctx: CommandContext, connectionId: string, provide
 
 const SES_REWRITTEN_MESSAGE_ID = /^<([^<>\s@]+)@(?:[a-z0-9-]+\.)?amazonses\.com>$/i;
 
-function sesProviderIdsFromRefs(refs: readonly string[]): string[] {
+// Exported for the meetings module (#6102): a customer's reply to a follow-up mail names the SES form of our Message-ID in its References, and the follow-up's `mail_message` holds the provider's id.
+export function sesProviderIdsFromRefs(refs: readonly string[]): string[] {
   const ids: string[] = [];
   for (const ref of refs) {
     const match = SES_REWRITTEN_MESSAGE_ID.exec(ref);

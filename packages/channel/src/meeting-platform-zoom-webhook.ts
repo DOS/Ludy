@@ -23,6 +23,18 @@ export const ZOOM_PLAIN_TOKEN = /^[A-Za-z0-9_-]{1,128}$/;
 const SIGNATURE = /^v0=([0-9a-f]{64})$/i;
 const TIMESTAMP = /^[0-9]{1,13}$/;
 const HOST_ID = /^[A-Za-z0-9_-]{1,200}$/;
+// A meeting instance id and a stream id as Zoom writes them: base64-like text (a meeting uuid may hold / + = and a leading /), kept short and free of anything a key or a log could not carry.
+const RTMS_ID = /^[A-Za-z0-9_=+/.-]{1,200}$/;
+// The events of a Realtime Media Streams session (L4b, #6079, ADR-0052): a stream started, stopped or interrupted, and the app's concurrency limit. Meetings and webinars name the same events.
+export const ZOOM_RTMS_EVENTS: readonly string[] = [
+  'meeting.rtms_started',
+  'meeting.rtms_stopped',
+  'meeting.rtms_interrupted',
+  'webinar.rtms_started',
+  'webinar.rtms_stopped',
+  'webinar.rtms_interrupted',
+  'rtms.concurrency_limited',
+];
 
 // THE KEY OF A ZOOM ACCOUNT. Zoom user ids are case-sensitive, but Ludy keys a connection by the id in lower case: the connect step (meeting-platform-zoom.ts) stores it so, a notice's host id is read
 // so (parseZoomNotice), and ludy_kernel.meeting_platform_ring compares it so. This one function is the rule for the two sides in this package, so they cannot drift (a test ties them by behaviour); the connect command's schema in
@@ -79,6 +91,8 @@ export type ZoomNotice =
   | { kind: 'validation'; plainToken: unknown }
   // A recording (or its transcript) is finished: the host's Zoom user id (lower case, the way a connection keys its account) and the meeting instance, for the replay guard.
   | { kind: 'recording'; event: string; hostId: string; uuid: string; eventTs: string }
+  // A Realtime Media Streams event (#6079): which event, the meeting instance and the stream, and Zoom's event time for the replay guard. The stream's addresses (`server_urls`) and every other field of the notice are never read.
+  | { kind: 'rtms'; event: string; uuid: string; streamId: string; eventTs: string }
   // Any other event, or a recording notice with no usable host id: acknowledged and ignored.
   | { kind: 'ignored' };
 
@@ -96,6 +110,20 @@ export function parseZoomNotice(body: Uint8Array): ZoomNotice {
   if (!isRecord(parsed) || typeof parsed.event !== 'string') throw new ZoomNoticeError();
   const payload = isRecord(parsed.payload) ? parsed.payload : {};
   if (parsed.event === 'endpoint.url_validation') return { kind: 'validation', plainToken: payload.plainToken };
+  if (ZOOM_RTMS_EVENTS.includes(parsed.event)) {
+    // Zoom puts the meeting and stream ids in the payload itself; the object under it is read too, so either shape of the documentation is taken. A notice with no usable meeting id or event time cannot be replay-guarded and is ignored.
+    const inner = isRecord(payload.object) ? payload.object : {};
+    // `rtms.concurrency_limited` carries its meeting under `id_field` (Zoom's webhook reference, read 2026-12-02: operator_id, concurrency_number, id_field { meeting_uuid }), and no stream id.
+    const idField = isRecord(payload.id_field) ? payload.id_field : {};
+    const pick = (key: string): string => {
+      const value = typeof payload[key] === 'string' ? (payload[key] as string) : typeof inner[key] === 'string' ? (inner[key] as string) : typeof idField[key] === 'string' ? (idField[key] as string) : '';
+      return RTMS_ID.test(value.trim()) ? value.trim() : '';
+    };
+    const uuid = pick('meeting_uuid') || pick('webinar_uuid');
+    const rtmsEventTs = typeof parsed.event_ts === 'number' && Number.isFinite(parsed.event_ts) ? String(parsed.event_ts) : '';
+    if (uuid === '' || rtmsEventTs === '') return { kind: 'ignored' };
+    return { kind: 'rtms', event: parsed.event, uuid, streamId: pick('rtms_stream_id'), eventTs: rtmsEventTs };
+  }
   if (parsed.event !== 'recording.completed' && parsed.event !== 'recording.transcript_completed') return { kind: 'ignored' };
   const object = isRecord(payload.object) ? payload.object : {};
   const hostId = typeof object.host_id === 'string' ? object.host_id.trim() : '';
