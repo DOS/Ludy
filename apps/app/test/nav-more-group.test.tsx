@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The "Thêm" group at the foot of an app menu (lean navigation F1, #4790). The real manifests flag Hàng hóa and Sổ sách in Tài chính (F2, #4792) and Xác minh tệp in eSign (F7, #4797); the other per-app trims are
-// still to come, so a fixture flags Tuyển dụng in Nhân sự. Everything else here is the real shell code: the menus, the current-item marker, the palette's list, the role filter.
+// The "Thêm" group at the foot of an app menu (lean navigation F1, #4790). The real manifests flag Hàng hóa and Sổ sách in Tài chính (F2, #4792), Lịch hẹn, Quảng cáo and Báo cáo in Engage (F5, #4795), Tuyển dụng in
+// Nhân sự (F6, #4796) and Xác minh tệp in eSign (F7, #4797). Everything here is the real shell code and the real manifests: the menus, the current-item marker, the palette's list, the role filter.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
@@ -10,15 +10,6 @@ import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
 
 const state = vi.hoisted(() => ({ client: null as unknown as QueryClient, pathname: '/o/acme/overview' }));
-
-vi.mock('@ludy/kernel-contract', async (importOriginal) => {
-  const real = await importOriginal<typeof import('@ludy/kernel-contract')>();
-  const flag = (module: 'hr', path: string) => ({
-    ...real.MODULE_SCREENS[module],
-    nav: real.MODULE_SCREENS[module].nav.map((nav) => (nav.path === path ? { ...nav, more: true as const } : nav)),
-  });
-  return { ...real, MODULE_SCREENS: { ...real.MODULE_SCREENS, hr: flag('hr', 'hr/recruiting') } };
-});
 
 vi.mock('../src/lib/auth.ts', () => ({
   getConfig: () => ({ modules: ['kernel', 'finance', 'hr', 'social', 'crm', 'ads', 'notes', 'meetings', 'projects', 'sign'], mcpEnabled: true, supportUrl: 'mailto:support@example.com', statusPage: true }),
@@ -387,6 +378,39 @@ describe('the Engage menu: Hội thoại, Liên hệ, Cơ hội, Bài đăng, an
     expect(finds('lịch hẹn')).toContain('go:/o/$slug/bookings');
     expect(finds('quảng cáo')).toContain('go:/o/$slug/ads');
     expect(finds('báo cáo')).toContain('go:/o/$slug/reports');
+  });
+});
+
+// Nhân sự (lean nav F6, #4796): Bảng kê khai báo is a tab of Bảng lương, and Tuyển dụng is in "Thêm"; Cổng nhân viên stays the one item a member sees.
+describe('the Nhân sự menu: Nhân viên, Chấm công, Bảng lương, Cổng nhân viên, and "Thêm" (Tuyển dụng)', () => {
+  const menuNames = (html: string) => [...html.matchAll(/<span class="min-w-0 flex-1 truncate">([^<]*)<\/span>/g)].map((m) => m[1]);
+  const member = { manager: false, hrMember: true, showAiConnections: false };
+
+  it('draws four items and Tuyển dụng under "Thêm" for a manager, and Cổng nhân viên alone for a member', () => {
+    expect(menuNames(shell('/o/acme/hr/employees'))).toEqual(['Nhân viên', 'Chấm công', 'Bảng lương', 'Cổng nhân viên', 'Tuyển dụng']);
+    expect(menuNames(shell('/o/acme/hr/my', 'vi', 'sidebar', visibleApps(apps, member)))).toEqual(['Cổng nhân viên']);
+    expect(shell('/o/acme/hr/employees')).not.toContain('href="/o/acme/hr/declarations"');
+    expect(moreButton(shell('/o/acme/hr/employees'))).toContain('aria-expanded="false"');
+    expect(moreButton(shell('/o/acme/hr/recruiting'))).toContain('aria-expanded="true"');
+  });
+
+  it('marks Bảng lương current on its declarations and bank templates, and keeps the role filter on the tabs', () => {
+    for (const path of ['hr/payroll', 'hr/declarations', 'hr/bank-templates']) expect(currentMenuItem(`/o/acme/${path}`), path).toBe('/o/$slug/hr/payroll');
+    expect(TAB_GROUPS.find((g) => g.menu === 'hr/payroll')?.tabs.map((tab) => tab.path)).toEqual(['hr/payroll', 'hr/declarations', 'hr/bank-templates']);
+    expect(appOfPath('/o/acme/hr/declarations')).toBe('hr');
+    // The strip draws only what the shell lets the role see (ScreenTabs reads the filtered list): a member gets none of the three tabs.
+    const labelsFor = (visibility: { manager: boolean; hrMember: boolean; showAiConnections: boolean }) => ALL_NAV.filter((item) => !isShellItemHidden(item, visibility)).map((item) => item.label as string);
+    for (const label of ['payroll', 'declarations', 'bankTemplates', 'recruiting']) {
+      expect(labelsFor(member), label).not.toContain(label);
+      expect(labelsFor({ manager: true, hrMember: true, showAiConnections: false }), label).toContain(label);
+    }
+    expect(labelsFor(member)).toContain('hrMy');
+  });
+
+  it('finds Bảng kê khai báo and Tuyển dụng in Ctrl K by their names', () => {
+    const entries = ALL_NAV.map((item) => ({ id: `go:${item.to}`, group: 'go' as const, label: (viMessages.nav as unknown as Record<string, string>)[item.label] ?? item.label }));
+    expect(filterPalette(entries, 'bảng kê khai báo').map((e) => e.id)).toContain('go:/o/$slug/hr/declarations');
+    expect(filterPalette(entries, 'tuyển dụng').map((e) => e.id)).toContain('go:/o/$slug/hr/recruiting');
   });
 });
 
