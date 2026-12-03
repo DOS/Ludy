@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { QueryClientProvider } from '@tanstack/react-query';
+import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
 import type { EmailMessageListResult, EmailTemplateList } from '@ludy/kernel-contract';
-import { en } from '../src/i18n/messages/en.ts';
-import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { I18nProvider } from '../src/i18n/provider.tsx';
+import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 
@@ -38,14 +38,16 @@ vi.mock('../src/lib/api.ts', async () => {
 const { EmailTemplatesPanel } = await import('../src/components/email-templates-panel.tsx');
 const { EmailMessagesPanel } = await import('../src/components/email-messages-panel.tsx');
 
-function renderWithIntl(locale: 'vi' | 'en', node: React.ReactElement): string {
-  const messages = locale === 'vi' ? viMessages : en;
+function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
+  setActiveLocale(locale);
   return renderToStaticMarkup(
-    <IntlProvider locale={locale} messages={messages} timeZone="Asia/Ho_Chi_Minh">
-      <I18nProvider locale={locale}>
-        <QueryClientProvider client={client.current}>{node}</QueryClientProvider>
-      </I18nProvider>
-    </IntlProvider>,
+    <I18nProvider>
+      <QueryClientProvider client={client.current}>
+        <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+          {node}
+        </IntlProvider>
+      </QueryClientProvider>
+    </I18nProvider>,
   );
 }
 
