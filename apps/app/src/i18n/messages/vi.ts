@@ -861,6 +861,10 @@ export const vi = {
     opening: 'Tiền trong sổ ngày {date}: {amount}',
     low: 'Số dư thấp nhất dự kiến: {amount} vào ngày {date}',
     lowNegative: 'Số dư dự kiến xuống dưới 0.',
+    chart: {
+      caption: 'Số dư dự kiến mỗi ngày trong {days} ngày tới',
+      lowLabel: 'Thấp nhất: {amount}',
+    },
     table: {
       caption: 'Số dư dự kiến sau 30, 60 và 90 ngày, cùng các khoản thu và chi',
       after: 'Sau',
