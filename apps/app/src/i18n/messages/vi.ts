@@ -21372,6 +21372,7 @@ export const vi = {
       TOPIC_NOT_FOUND: 'Không tìm thấy chủ đề gửi thư này',
       TOPIC_ARCHIVED: 'Chủ đề gửi thư này đã được lưu trữ',
       CONTACT_POINT_NOT_FOUND: 'Không tìm thấy địa chỉ liên hệ email này',
+      MAIL_NOT_FOUND: 'Không tìm thấy thư tiếp thị hợp lệ cho địa chỉ liên hệ này',
       SIGNUP_FORM_NOT_FOUND: 'Không tìm thấy biểu mẫu đăng ký này',
       SIGNUP_FORM_SLUG_TAKEN: 'Đường dẫn biểu mẫu đăng ký này đã được dùng',
       CONTACT_ERASED_SUPPRESSED: 'Địa chỉ này đã được xóa theo yêu cầu và bị chặn gửi tiếp',

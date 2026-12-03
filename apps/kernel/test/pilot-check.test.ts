@@ -145,6 +145,14 @@ describe('pilot-check settings', () => {
     expect(failing({ ...emailEnv, EMAIL_UNSUBSCRIBE_KEY: READY.EXPORT_ENCRYPTION_KEY })).toEqual([
       'Secrets: EMAIL_UNSUBSCRIBE_KEY must be separate from EXPORT_ENCRYPTION_KEY',
     ]);
+    const ctxBytes = Buffer.alloc(32, 13);
+    expect(
+      failing({
+        ...emailEnv,
+        EMAIL_UNSUBSCRIBE_KEY: ctxBytes.toString('base64'),
+        LUDY_CONTEXT_TOKEN_KEY: ctxBytes.toString('base64url'),
+      }),
+    ).toEqual(['Secrets: EMAIL_UNSUBSCRIBE_KEY must be separate from LUDY_CONTEXT_TOKEN_KEY']);
     expect(failing({ ...emailEnv, EMAIL_UNSUBSCRIBE_KEY: 'change-me' })).toEqual([
       'Secrets: EMAIL_UNSUBSCRIBE_KEY still has a sample value',
     ]);
@@ -580,6 +588,7 @@ describe('pilot-check settings', () => {
       'CROVE_WORKER_DB_PASSWORD',
       'CROVE_PROBER_DB_PASSWORD',
       'CROVE_REPORTER_DB_PASSWORD',
+      'EMAIL_UNSUBSCRIBE_KEY',
       'INBOUND_SECRET',
       'S3_SECRET_ACCESS_KEY',
     ]);

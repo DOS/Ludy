@@ -631,7 +631,7 @@ export const beginQueuedMail = defineCommand({
         .where('id', '=', mail.id)
         .execute();
       await settleConversationReply(ctx, mail.id, 'failed', topicNotSubscribed ? 'UNSUBSCRIBED_TOPIC' : 'SUPPRESSED');
-      ctx.audit({ message_id: mail.id, outcome: 'suppressed', ...(topicNotSubscribed ? { reason: 'topic_unsubscribed' } : {}) });
+      ctx.audit({ message_id: mail.id, outcome: 'suppressed', ...(topicNotSubscribed ? { suppression_code: 'topic_unsubscribed' } : {}) });
       return { action: 'suppressed' };
     }
     const attempt = mail.attempts + 1;

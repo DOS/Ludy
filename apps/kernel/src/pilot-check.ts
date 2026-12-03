@@ -8,7 +8,7 @@
 // Exit codes: 0 every automatic check passed, 1 a check failed, 2 the check could not run (bad arguments).
 import { randomBytes } from 'node:crypto';
 import { ORG_HEADER } from '@ludy/kernel-contract';
-import { S3BlobStore, parseVaultKey, type S3Sender } from '@ludy/kernel-runtime';
+import { S3BlobStore, contextTokenKeyBytes, parseVaultKey, type S3Sender } from '@ludy/kernel-runtime';
 import { SES_CONFIGURATION_SET_PATTERN, SES_REGION_PATTERN, SES_SNS_TOPIC_ARN_PATTERN } from '@ludy/mail';
 import { AVAILABLE_MODULES, SAMPLE_DB_PASSWORDS } from './config.ts';
 import { parseAllowedOrigins } from './cors.ts';
@@ -61,6 +61,7 @@ export const KNOWN_DEFAULTS: ReadonlySet<string> = new Set([
   'local-only-jwt-secret-change-me-0123456789',
   // docker-compose.split.yml (a local test stack)
   'split-stack-inbound-secret-0123456789abcdef',
+  '73706c69742d737461636b2d756e7375627363726962652d6b65792d30313233',
   'ludy-split-minio-secret',
   'crove-split-minio-secret',
 ]);
@@ -310,6 +311,14 @@ export function checkEnv(env: Env): CheckResult[] {
       return null;
     }
   };
+  const tryDecodeContextKey = (raw: string | undefined): Buffer | null => {
+    if (!raw) return null;
+    try {
+      return contextTokenKeyBytes(raw);
+    } catch {
+      return null;
+    }
+  };
   const checkSeparateUnsubKey = (raw: string, decoded: Buffer, label: string) => {
     for (const [otherName, otherVal] of [
       ['EXPORT_ENCRYPTION_KEY', value(env, 'EXPORT_ENCRYPTION_KEY')],
@@ -319,7 +328,7 @@ export function checkEnv(env: Env): CheckResult[] {
       ['INBOUND_SECRET', value(env, 'INBOUND_SECRET')],
     ] as const) {
       if (!otherVal) continue;
-      const otherBytes = tryDecodeKey(otherVal);
+      const otherBytes = otherName === 'LUDY_CONTEXT_TOKEN_KEY' ? tryDecodeContextKey(otherVal) : tryDecodeKey(otherVal);
       if (raw.trim() === otherVal.trim() || (otherBytes !== null && decoded.equals(otherBytes))) {
         secrets.push(`${label} must be separate from ${otherName}`);
       }

@@ -435,7 +435,6 @@ BEGIN
             'unsubscribe:preferences',
             pg_catalog.jsonb_build_object(
               'mailId', p_mail_id,
-              'preferenceText', v_target_pref_text,
               'preferenceTextSha256', pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(v_target_pref_text, 'UTF8')), 'hex')
             ),
             v_now

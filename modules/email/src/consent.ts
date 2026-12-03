@@ -1823,7 +1823,7 @@ export const emailUnsubscribeTokenRevoke = defineCommand({
       if (code === 'MAIL_NOT_FOUND') throw new DomainError('MAIL_NOT_FOUND', 404, 'Không tìm thấy thư');
       throw error;
     }
-    ctx.audit({ tokenSha256: input.tokenSha256, contactPointId: input.contactPointId ?? null, mailId: input.mailId ?? null });
+    ctx.audit({ contactPointId: input.contactPointId ?? null, mailId: input.mailId ?? null });
     return { revoked: true };
   },
 });

@@ -436,9 +436,9 @@ SUITE('email one-click unsubscribe and preference page (#543)', () => {
     );
     expect(prefOptInEv[0]?.evidence).toMatchObject({
       mailId: mail1.id,
-      preferenceText: 'Thông báo tính năng mới',
       preferenceTextSha256: sha256Hex('Thông báo tính năng mới'),
     });
+    expect(prefOptInEv[0]?.evidence).not.toHaveProperty('preferenceText');
     const auditRows = await admin<{ command: string; actor_type: string; target_id: string }>(
       `SELECT command, actor_type, target_id FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'email.unsubscribe.apply' ORDER BY occurred_at ASC`,
       [owner.orgId],
