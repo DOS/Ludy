@@ -5,6 +5,7 @@ import { useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   HR_PROBATION_DECISIONS,
+  type HrEmploymentView,
   type HrProbationAiState,
   type HrProbationDecision,
   type HrProbationPreviewResult,
@@ -12,6 +13,7 @@ import {
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { AiActionButton } from './ai-action-button.tsx';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
@@ -76,7 +78,15 @@ interface ProbationDraftAiVars {
   lang: 'en' | 'vi';
 }
 
-export function HrProbationPanel({ employeeId }: { employeeId: string }) {
+export function HrProbationPanel({
+  employeeId,
+  employments,
+  onConvertToOfficial,
+}: {
+  employeeId: string;
+  employments?: readonly HrEmploymentView[];
+  onConvertToOfficial?: () => void;
+}) {
   const t = useTranslations('hrEmployees.probation');
   const f = useFormat();
   const { locale } = useLocaleSetting();
@@ -211,12 +221,41 @@ export function HrProbationPanel({ employeeId }: { employeeId: string }) {
   });
 
   const history: readonly HrProbationReviewView[] = listQ.data ?? [];
+  const latestPass = history[0]?.decision === 'pass' ? history[0] : null;
+  const passCutoff =
+    latestPass?.extendedUntil ??
+    latestPass?.probationEndOn ??
+    latestPass?.periodEnd ??
+    preview?.probationEndOn ??
+    null;
+  const alreadyConvertedAfterPass =
+    passCutoff !== null &&
+    (employments ?? []).some((row) => row.probationEndOn === null && row.effectiveFrom > passCutoff);
+  const hasUnconvertedPass = Boolean(latestPass) && !alreadyConvertedAfterPass;
+  const showConvertOfficial =
+    Boolean(onConvertToOfficial) &&
+    !alreadyConvertedAfterPass &&
+    (hasUnconvertedPass || Boolean(preview?.probationEndOn));
 
   return (
     <Card className="mt-4 block space-y-4 p-4" data-testid="hr-probation-panel">
-      <div>
-        <h3 className="text-sm font-semibold text-foreground">{t('title')}</h3>
-        <p className="mt-1 text-xs text-subtle-foreground">{t('subtitle')}</p>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-semibold text-foreground">{t('title')}</h3>
+          <p className="mt-1 text-xs text-subtle-foreground">{t('subtitle')}</p>
+        </div>
+        {showConvertOfficial && (
+          <Button
+            type="button"
+            variant={hasUnconvertedPass ? 'default' : 'outline'}
+            size="sm"
+            className={PHONE_TARGET}
+            onClick={onConvertToOfficial}
+            data-testid="hr-probation-convert-official"
+          >
+            {t('convertOfficialBtn')}
+          </Button>
+        )}
       </div>
 
       <form className="flex flex-wrap items-end gap-3" onSubmit={handleLoadFacts}>
@@ -333,7 +372,8 @@ export function HrProbationPanel({ employeeId }: { employeeId: string }) {
 
           <div className="space-y-2 border-t pt-3">
             <div className="flex flex-wrap items-center gap-2">
-              <Button
+              <AiActionButton
+                aiModule="hr"
                 type="button"
                 variant="outline"
                 size="sm"
@@ -351,7 +391,7 @@ export function HrProbationPanel({ employeeId }: { employeeId: string }) {
                 data-testid="hr-probation-draft-ai"
               >
                 {t('draftAiBtn')}
-              </Button>
+              </AiActionButton>
               {aiStatus && (
                 <Badge variant={aiStatus === 'used' ? 'proposal' : 'outline'} data-testid="hr-probation-ai-status">
                   {t(`aiStates.${aiStatus}`)}

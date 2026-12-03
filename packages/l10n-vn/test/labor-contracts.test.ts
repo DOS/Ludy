@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   JOB_LOSS_TERMINATION_REASONS,
   PROBATION_CAPS,
+  addCalendarDaysIso,
+  analyzeContractRenewalHistory,
   calculateJobLossAllowance,
   calculateSeveranceAllowance,
   calculateThirteenthMonthSalary,
@@ -12,6 +14,7 @@ import {
   evaluateContractAlerts,
   isValidCalendarDate,
   parseIsoCalendarDate,
+  resolveSuggestedRenewalSchedule,
   roundSeveranceQualifyingYears,
   validateLaborContractKind,
 } from '../src/index.ts';
@@ -896,5 +899,138 @@ describe('calculateThirteenthMonthSalary (plan section 7 & rows 3, 11)', () => {
     expect(() =>
       calculateThirteenthMonthSalary({ baseWage: '12000000', workedMonths: '13' }),
     ).toThrow(/cannot exceed 12/);
+  });
+});
+
+describe('analyzeContractRenewalHistory (Labor Code 2019 Art. 20(2), #6011)', () => {
+  it('distinguishes mid-term wage raises from consecutive fixed-term contracts and resets on indefinite conversion', () => {
+    expect(addCalendarDaysIso('2026-02-28', 1)).toBe('2026-03-01');
+    expect(addCalendarDaysIso('2024-02-28', 1)).toBe('2024-02-29');
+
+    // Empty or probation-only 'none' history -> 0 definite-term contracts, recommends 1st fixed-term.
+    expect(
+      analyzeContractRenewalHistory([
+        {
+          effectiveFrom: '2026-01-01',
+          contractType: 'none',
+          termMonths: null,
+          contractEndOn: null,
+          fixedTermSequence: null,
+          probationEndOn: '2026-03-01',
+        },
+      ]),
+    ).toEqual({
+      consecutiveFixedTermCount: 0,
+      activeContractStartDate: '2026-01-01',
+      activeFixedTermEndOn: null,
+      activeFixedTermSequence: null,
+      mustConvertToIndefinite: false,
+      nextFixedTermSequence: 1,
+      recommendedContractType: 'fixed_term',
+    });
+
+    // 1st fixed-term contract + mid-term raise on same contract -> still 1 consecutive contract and original start date preserved.
+    expect(
+      analyzeContractRenewalHistory([
+        { effectiveFrom: '2026-01-01', contractType: 'fixed_term', termMonths: 12, contractEndOn: '2026-12-31', fixedTermSequence: 1 },
+        { effectiveFrom: '2026-06-01', contractType: 'fixed_term', termMonths: 12, contractEndOn: '2026-12-31', fixedTermSequence: 1 },
+      ]),
+    ).toEqual({
+      consecutiveFixedTermCount: 1,
+      activeContractStartDate: '2026-01-01',
+      activeFixedTermEndOn: '2026-12-31',
+      activeFixedTermSequence: 1,
+      mustConvertToIndefinite: false,
+      nextFixedTermSequence: 2,
+      recommendedContractType: 'fixed_term',
+    });
+
+    // Substantive under-one-month contracts also count under Art. 20(2).
+    expect(
+      analyzeContractRenewalHistory([
+        { effectiveFrom: '2026-01-01', contractType: 'fixed_term', termMonths: 12, contractEndOn: '2026-12-31', fixedTermSequence: 1 },
+        { effectiveFrom: '2027-01-01', contractType: 'none', contractForm: 'electronic', termMonths: null, contractEndOn: '2027-01-20', fixedTermSequence: null, probationEndOn: null },
+      ]),
+    ).toEqual({
+      consecutiveFixedTermCount: 2,
+      activeContractStartDate: '2027-01-01',
+      activeFixedTermEndOn: '2027-01-20',
+      activeFixedTermSequence: null,
+      mustConvertToIndefinite: true,
+      nextFixedTermSequence: null,
+      recommendedContractType: 'indefinite',
+    });
+
+    // 2 consecutive fixed-term contracts -> mustConvertToIndefinite = true.
+    expect(
+      analyzeContractRenewalHistory([
+        { effectiveFrom: '2026-01-01', contractType: 'fixed_term', termMonths: 12, contractEndOn: '2026-12-31', fixedTermSequence: 1 },
+        { effectiveFrom: '2027-01-01', contractType: 'fixed_term', termMonths: 12, contractEndOn: '2027-12-31', fixedTermSequence: 2 },
+      ]),
+    ).toEqual({
+      consecutiveFixedTermCount: 2,
+      activeContractStartDate: '2027-01-01',
+      activeFixedTermEndOn: '2027-12-31',
+      activeFixedTermSequence: 2,
+      mustConvertToIndefinite: true,
+      nextFixedTermSequence: null,
+      recommendedContractType: 'indefinite',
+    });
+
+    // Converting to indefinite resets the streak back to 0.
+    expect(
+      analyzeContractRenewalHistory([
+        { effectiveFrom: '2026-01-01', contractType: 'fixed_term', termMonths: 12, contractEndOn: '2026-12-31', fixedTermSequence: 1 },
+        { effectiveFrom: '2027-01-01', contractType: 'fixed_term', termMonths: 12, contractEndOn: '2027-12-31', fixedTermSequence: 2 },
+        { effectiveFrom: '2028-01-01', contractType: 'indefinite', termMonths: null, contractEndOn: null, fixedTermSequence: null },
+      ]),
+    ).toEqual({
+      consecutiveFixedTermCount: 0,
+      activeContractStartDate: '2028-01-01',
+      activeFixedTermEndOn: null,
+      activeFixedTermSequence: null,
+      mustConvertToIndefinite: false,
+      nextFixedTermSequence: 1,
+      recommendedContractType: 'fixed_term',
+    });
+
+    // Probation conversion inside an active 1st fixed-term contract preserves contractEndOn & sequence 1,
+    // and renewing an existing indefinite contract keeps contractType='indefinite'.
+    expect(
+      resolveSuggestedRenewalSchedule({
+        mode: 'probation_conversion',
+        latestEffectiveFrom: '2026-01-01',
+        latestContractType: 'fixed_term',
+        latestTermMonths: 12,
+        latestContractEndOn: '2026-12-31',
+        latestProbationEndOn: '2026-01-25',
+        todayVn: '2026-01-25',
+        art20: { mustConvertToIndefinite: false, recommendedContractType: 'fixed_term', nextFixedTermSequence: 2, activeFixedTermSequence: 1 },
+      }),
+    ).toEqual({
+      effectiveFrom: '2026-01-26',
+      contractType: 'fixed_term',
+      termMonths: 12,
+      contractEndOn: '2026-12-31',
+      fixedTermSequence: 1,
+    });
+    expect(
+      resolveSuggestedRenewalSchedule({
+        mode: 'contract_renewal',
+        latestEffectiveFrom: '2026-01-01',
+        latestContractType: 'indefinite',
+        latestTermMonths: null,
+        latestContractEndOn: null,
+        latestProbationEndOn: null,
+        todayVn: '2026-06-01',
+        art20: { mustConvertToIndefinite: false, recommendedContractType: 'fixed_term', nextFixedTermSequence: 1, activeFixedTermSequence: null },
+      }),
+    ).toEqual({
+      effectiveFrom: '2026-06-01',
+      contractType: 'indefinite',
+      termMonths: null,
+      contractEndOn: null,
+      fixedTermSequence: null,
+    });
   });
 });

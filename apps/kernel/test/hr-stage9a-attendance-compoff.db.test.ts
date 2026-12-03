@@ -509,7 +509,7 @@ suite('HR Stage 9A self-service attendance corrections & OT comp-off ledger (#60
     });
     const rollup = await o1.exec<HrAttendanceRollupResult>(o1.admin, 'hr.attendance.rollup_to_payroll', { runId: run.runId });
     const staffRollup = rollup.rows.find((r) => r.employeeId === o1.staffEmp);
-    expect(staffRollup?.paidLeaveDays).toBe('1.00');
+    expect(staffRollup?.paidLeaveDays).toBe('1');
     expect(staffRollup?.overtimeHours).toBe('0.00');
 
     // Double-payout check: when rollup_to_payroll has already populated Sunday cash OT (overtimeFromRequests=false),

@@ -2576,14 +2576,14 @@ export const personalDataErase = defineCommand({
                 FROM ludy_meetings.personal_erase(${probe.kind}, ${probeValue(probe)})`.execute(ctx.trx)
           ).rows,
         );
-    const erasedMeetingIds = (redaction ?? []).map((r) => r.meeting_id);
-    if (erasedMeetingIds.length > 0) {
-      const erasedMeetingSql = sql`${erasedMeetingIds}::uuid[]`;
+    const changedMeetings = [...new Set((redaction ?? []).filter((r) => Number(r.lines) + Number(r.results) + Number(r.items) + Number(r.titles) > 0).map((r) => r.meeting_id))];
+    if (changedMeetings.length > 0) {
+      const changedMeetingSql = sql`${changedMeetings}::uuid[]`;
       const meetingBriefLinesErased = await meetingScan(ctx.trx, async () =>
         Number(
           (
             await sql<{ erased: string }>`
-              SELECT ludy_meetings.morning_brief_lines_erase_for(${probe.kind}, ${probeValue(probe)}, ARRAY[]::uuid[], false, ${erasedMeetingSql})::text AS erased`.execute(ctx.trx)
+              SELECT ludy_meetings.morning_brief_lines_erase_for(${probe.kind}, ${probeValue(probe)}, ARRAY[]::uuid[], false, ${changedMeetingSql})::text AS erased`.execute(ctx.trx)
           ).rows[0]?.erased ?? 0,
         ),
       );
@@ -2606,7 +2606,6 @@ export const personalDataErase = defineCommand({
     // The private Vy results of the meetings this erasure rewrote (#5950): a result held under the subject (meeting, id) can hold the words the rows no longer do (a summary, chapters, a transcription, the minutes of
     // a note, a procedure), and lives 30 days; they are dropped here, whatever the feature and whichever member asked, and so are the results of the meetings recorded by a member whose rough notes were rewritten.
     // The definer is the owner's (the results are sealed to their member, so no member-scoped command reaches them all); a failure here rolls the whole erasure back.
-    const changedMeetings = [...new Set((redaction ?? []).filter((r) => Number(r.lines) + Number(r.results) + Number(r.items) + Number(r.titles) > 0).map((r) => r.meeting_id))];
     const changedRecorders = [...new Set((noteErase ?? []).filter((r) => r.notes > 0).map((r) => r.recorderUserId))];
     const privateResultsDropped =
       changedMeetings.length + changedRecorders.length === 0
