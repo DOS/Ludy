@@ -31,6 +31,7 @@ import { HrSelfOnboardingCard, HrSelfOvertimeCard, type HrOvertimeCardPrefill } 
 import { HrSelfAdvanceTripCards } from '../components/hr-stage6b-cards.tsx';
 import { HrSelfCoworkerCard, type HrSelfLeavePrefill, type HrSelfOvertimePrefill } from '../components/hr-self-coworker-card.tsx';
 import { HrSelfAssetsCard } from '../components/hr-stage6c-panels.tsx';
+import { HrSelfDependentsCard } from '../components/hr-dependents-cards.tsx';
 import { HrSelfPayslipReceiptBar, HrSelfPoliciesCard, receiptStatusVariant } from '../components/hr-stage7e-self-cards.tsx';
 import { HrSelfCompensationCard } from '../components/hr-stage8c-panels.tsx';
 import { HrOkrPanel } from '../components/hr-okr-panel.tsx';
@@ -264,6 +265,8 @@ export function HrSelfServicePage() {
   const [kind, setKind] = useState<HrLeaveRequestKind>('annual_leave');
   const [days, setDays] = useState('1');
   const [reason, setReason] = useState('');
+  const [hospitalDischargeOn, setHospitalDischargeOn] = useState('');
+  const [bhxhCertificateNo, setBhxhCertificateNo] = useState('');
   const [leaveAiDrafted, setLeaveAiDrafted] = useState(false);
   const [otPrefill, setOtPrefill] = useState<HrOvertimeCardPrefill | null>(null);
   const [lastSubmit, setLastSubmit] = useState<HrSelfLeaveSubmitResult | null>(null);
@@ -311,6 +314,7 @@ export function HrSelfServicePage() {
       queryClient.invalidateQueries({ queryKey: orpc.hr.payroll.leave.key() }),
     ]);
 
+  const isBhxhKind = kind === 'sickness_bhxh' || kind === 'maternity_bhxh';
   const submitMut = useMutation({
     mutationFn: () =>
       client.hr.self.leave.submit({
@@ -319,10 +323,14 @@ export function HrSelfServicePage() {
         kind,
         days,
         ...(reason.trim() ? { reason: reason.trim() } : {}),
+        ...(isBhxhKind && hospitalDischargeOn.trim() ? { hospitalDischargeOn: hospitalDischargeOn.trim() } : {}),
+        ...(isBhxhKind && bhxhCertificateNo.trim() ? { bhxhCertificateNo: bhxhCertificateNo.trim() } : {}),
       }),
     onSuccess: async (res) => {
       setLastSubmit(res);
       setReason('');
+      setHospitalDischargeOn('');
+      setBhxhCertificateNo('');
       setLeaveAiDrafted(false);
       await refreshSelf();
     },
@@ -507,6 +515,18 @@ export function HrSelfServicePage() {
                   <dt className="text-xs text-subtle-foreground">{t('leave.personalPaid')}</dt>
                   <dd className="tabular-nums">{balanceQ.data.balance.personalPaidDays}</dd>
                 </div>
+                {Number(balanceQ.data.balance.sicknessBhxhDays) > 0 && (
+                  <div>
+                    <dt className="text-xs text-subtle-foreground">{t('leave.kinds.sickness_bhxh')}</dt>
+                    <dd className="tabular-nums">{balanceQ.data.balance.sicknessBhxhDays}</dd>
+                  </div>
+                )}
+                {Number(balanceQ.data.balance.maternityBhxhDays) > 0 && (
+                  <div>
+                    <dt className="text-xs text-subtle-foreground">{t('leave.kinds.maternity_bhxh')}</dt>
+                    <dd className="tabular-nums">{balanceQ.data.balance.maternityBhxhDays}</dd>
+                  </div>
+                )}
               </dl>
             )}
 
@@ -549,7 +569,14 @@ export function HrSelfServicePage() {
                     id="hr-my-kind"
                     className={`w-full ${PHONE_SELECT_TARGET}`}
                     value={kind}
-                    onChange={(ev) => setKind(ev.target.value as HrLeaveRequestKind)}
+                    onChange={(ev) => {
+                      const next = ev.target.value as HrLeaveRequestKind;
+                      setKind(next);
+                      if (next !== 'sickness_bhxh' && next !== 'maternity_bhxh') {
+                        setHospitalDischargeOn('');
+                        setBhxhCertificateNo('');
+                      }
+                    }}
                     data-testid="hr-my-kind"
                   >
                     {HR_LEAVE_REQUEST_KINDS.map((k) => (
@@ -571,6 +598,33 @@ export function HrSelfServicePage() {
                   />
                 </div>
               </div>
+              {isBhxhKind && (
+                <div className="grid gap-3 rounded-md border bg-muted/30 p-3 sm:grid-cols-2" data-testid="hr-my-bhxh-fields">
+                  <div className="space-y-1">
+                    <Label htmlFor="hr-my-hospital-discharge">{t('leave.hospitalDischargeOn')}</Label>
+                    <Input
+                      id="hr-my-hospital-discharge"
+                      type="date"
+                      className={PHONE_INPUT_TARGET}
+                      value={hospitalDischargeOn}
+                      onChange={(ev) => setHospitalDischargeOn(ev.target.value)}
+                      data-testid="hr-my-hospital-discharge"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="hr-my-bhxh-cert">{t('leave.bhxhCertificateNo')}</Label>
+                    <Input
+                      id="hr-my-bhxh-cert"
+                      className={PHONE_INPUT_TARGET}
+                      maxLength={64}
+                      placeholder={t('leave.bhxhCertificatePlaceholder')}
+                      value={bhxhCertificateNo}
+                      onChange={(ev) => setBhxhCertificateNo(ev.target.value)}
+                      data-testid="hr-my-bhxh-cert"
+                    />
+                  </div>
+                </div>
+              )}
               <div className="flex flex-wrap items-end gap-3">
                 <div className="min-w-60 flex-1 space-y-1">
                   <Label htmlFor="hr-my-reason">{t('leave.reason')}</Label>
@@ -622,6 +676,16 @@ export function HrSelfServicePage() {
                             <Badge variant="outline">{t(`leave.kinds.${r.kind}`)}</Badge>
                             <Badge variant={statusVariant(r.status)}>{t(`leave.statuses.${r.status}`)}</Badge>
                           </div>
+                          {(r.hospitalDischargeOn || r.bhxhCertificateNo) && (
+                            <p className="text-xs text-subtle-foreground tabular-nums">
+                              {[
+                                r.hospitalDischargeOn ? t('leave.hospitalDischargeMeta', { date: f.date(r.hospitalDischargeOn) }) : null,
+                                r.bhxhCertificateNo ? t('leave.bhxhCertificateMeta', { code: r.bhxhCertificateNo }) : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </p>
+                          )}
                           {r.reason && <p className="text-xs text-subtle-foreground">{r.reason}</p>}
                           {r.decisionNote && <p className="text-xs text-muted-foreground">{r.decisionNote}</p>}
                         </div>
@@ -696,6 +760,16 @@ export function HrSelfServicePage() {
                         {th('peek.inspect')}
                       </Button>
                     </div>
+                    {(r.hospitalDischargeOn || r.bhxhCertificateNo) && (
+                      <p className="text-xs text-subtle-foreground tabular-nums">
+                        {[
+                          r.hospitalDischargeOn ? t('leave.hospitalDischargeMeta', { date: f.date(r.hospitalDischargeOn) }) : null,
+                          r.bhxhCertificateNo ? t('leave.bhxhCertificateMeta', { code: r.bhxhCertificateNo }) : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
+                    )}
                     {r.reason && <p className="text-xs text-subtle-foreground">{r.reason}</p>}
                     <HrTeammateOverlapAlert overlaps={r.teammateOverlaps} />
                     {pendingL1 && (
@@ -771,6 +845,12 @@ export function HrSelfServicePage() {
                       days: activeTeamRequest.days,
                     })}`,
                   },
+                  ...(activeTeamRequest.hospitalDischargeOn
+                    ? [{ label: t('leave.hospitalDischargeOn'), value: f.date(activeTeamRequest.hospitalDischargeOn) }]
+                    : []),
+                  ...(activeTeamRequest.bhxhCertificateNo
+                    ? [{ label: t('leave.bhxhCertificateNo'), value: activeTeamRequest.bhxhCertificateNo }]
+                    : []),
                   ...(activeTeamRequest.reason ? [{ label: th('peek.reason'), value: activeTeamRequest.reason, span2: true }] : []),
                   ...(activeTeamRequest.teammateOverlaps?.length
                     ? [
@@ -882,6 +962,7 @@ export function HrSelfServicePage() {
       {profile && linked && <HrSelfPoliciesCard />}
 
       {profile && linked && <HrSelfOnboardingCard />}
+      {profile && linked && <HrSelfDependentsCard linked={linked} />}
       {profile && (linked || managesTeam) && <HrSelfOvertimeCard linked={linked} prefill={otPrefill} />}
       {profile && (linked || managesTeam) && <HrSelfAdvanceTripCards linked={linked} />}
       {profile && linked && <HrSelfAssetsCard />}
