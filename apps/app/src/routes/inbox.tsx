@@ -19,7 +19,7 @@ import { ProposalBadges } from '../components/proposal-badges.tsx';
 import { ProposalDetail } from '../components/proposal-detail.tsx';
 import { ProposalGroups } from '../components/proposal-groups.tsx';
 import { StepUpPrompt, TwoFactorOffer } from '../components/two-factor.tsx';
-import { DataTable, Empty, ErrorText, PageHeader, Spinner, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, LoadError, PageHeader, Spinner, TableSkeleton } from '../components/ui.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { listedEntity } from '../lib/legal-entity-choice.ts';
 import { cleanGroups } from '../lib/proposal-groups.ts';
@@ -557,6 +557,9 @@ export function InboxPage() {
           )}
           {items.isLoading ? (
             <TableSkeleton columns={split ? 2 : 5} />
+          ) : items.error && listed.length === 0 ? (
+            // A list that failed to load is not an empty one: say so, and offer the retry (#6193).
+            <LoadError error={items.error} refetch={items.refetch} isFetching={items.isFetching} />
           ) : listed.length === 0 ? (
             <Empty
               title={unclassifiedFilter ? t('filter.unclassifiedEmpty') : tab === 'pending' ? t('emptyPending') : t('emptyOther')}
