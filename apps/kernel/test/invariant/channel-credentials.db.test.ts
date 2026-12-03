@@ -37,6 +37,7 @@ const suite = ADMIN ? describe : describe.skip;
 // allowance the step before it carried.
 const SEALED_STORES = [
   'ludy_ads.ad_token_seal.envelope',
+  'ludy_email.dkim_key.envelope',
   'ludy_kernel.calendar_credential.envelope',
   'ludy_kernel.credential.envelope',
   'ludy_kernel.meeting_platform_credential.envelope',
@@ -45,11 +46,7 @@ const SEALED_STORES = [
 ];
 // Stores that are allowed until a date, each with the issue and the reason. The test accepts the store being absent (the table lands in a later change) or
 // present, and fails on the day after `expires` (yyyy-mm-dd), so the allowance is replaced by pinned tests or removed before then. None is open.
-const SEALED_ALLOWANCES: Readonly<Record<string, { issue: string; expires: string; reason: string }>> = {
-  // Step 0 of 2 of Email E3 (#540): the DKIM private key of a sender domain, sealed by the credential broker (ADR-0025) into a definer-only table; the table is absent until step 2, which
-  // moves the store to SEALED_STORES and removes this allowance.
-  'ludy_email.dkim_key.envelope': { issue: '#540', expires: '2026-12-31', reason: 'the sealed DKIM private key of a sender domain, definer-only (ludy_email.dkim_key), landing in step 2 of Email E3' },
-};
+const SEALED_ALLOWANCES: Readonly<Record<string, { issue: string; expires: string; reason: string }>> = {};
 
 suite('channel credentials on PostgreSQL (ADR-0025)', () => {
   const dbName = `ludy_test_channels_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
