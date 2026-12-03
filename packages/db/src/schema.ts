@@ -1408,10 +1408,23 @@ export const HR_LINE_KINDS = ['pay', 'adjustment'] as const;
 export const HR_LINE_STATUSES = ['calculated', 'refused'] as const;
 export const HR_LEAVE_ENTRY_KINDS = ['opening_balance', 'annual_leave', 'personal_paid', 'unpaid_leave', 'sickness_bhxh', 'maternity_bhxh'] as const;
 export type HrLeaveEntryKind = (typeof HR_LEAVE_ENTRY_KINDS)[number];
-export const HR_LEAVE_REQUEST_KINDS = ['annual_leave', 'personal_paid', 'unpaid_leave'] as const;
+export const HR_LEAVE_REQUEST_KINDS = ['annual_leave', 'personal_paid', 'unpaid_leave', 'sickness_bhxh', 'maternity_bhxh'] as const;
 export type HrLeaveRequestKind = (typeof HR_LEAVE_REQUEST_KINDS)[number];
 export const HR_LEAVE_REQUEST_STATUSES = ['pending_l1', 'pending_final', 'approved', 'rejected', 'cancelled'] as const;
 export type HrLeaveRequestStatus = (typeof HR_LEAVE_REQUEST_STATUSES)[number];
+export const HR_DEPENDENT_RELATIONS = ['child', 'spouse', 'parent', 'other'] as const;
+export type HrDependentRelation = (typeof HR_DEPENDENT_RELATIONS)[number];
+export const HR_DEPENDENT_REQUEST_STATUSES = ['pending', 'approved', 'rejected', 'cancelled'] as const;
+export type HrDependentRequestStatus = (typeof HR_DEPENDENT_REQUEST_STATUSES)[number];
+export type HrDependentRequestTable = Refine<
+  G.HrDependentRequestTable,
+  {
+    relationship: ColumnType<HrDependentRelation, HrDependentRelation, never>;
+    status: Generated<HrDependentRequestStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export type HrPayrollLeaveEntryTable = Refine<
   G.HrPayrollLeaveEntryTable,
   { kind: ColumnType<HrLeaveEntryKind, HrLeaveEntryKind, never>; legal_entity_id: LegalEntityColumn },
@@ -2262,6 +2275,7 @@ type Refined = Tables<{
   'ludy_hr.candidate_stage_transition': HrCandidateStageTransitionTable;
   'ludy_hr.contract_addendum': HrContractAddendumTable;
   'ludy_hr.department': HrDepartmentTable;
+  'ludy_hr.dependent_request': HrDependentRequestTable;
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
   'ludy_hr.interview_booking_link': HrInterviewBookingLinkTable;
   'ludy_hr.interview_scorecard': HrInterviewScorecardTable;

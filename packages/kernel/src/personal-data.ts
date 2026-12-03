@@ -668,8 +668,15 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.payroll_employee.bank_code': { kind: 'other', handling: 'erase', reason: "The code of the bank an employee is paid at (#2897); hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.payroll_employee.work_permit_expires_on': { kind: 'other', handling: 'erase', reason: "A foreign employee's work permit expiry date; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.payroll_dependent.display_name': { kind: 'name', handling: 'erase', reason: "A dependent's name; hr.payroll.employee.erase replaces it with a placeholder together with its employee's record" },
+  'ludy_hr.payroll_dependent.birth_date': { kind: 'other', handling: 'erase', reason: "A dependent's optional birth date; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.dependent_request.full_name': { kind: 'name', handling: 'erase', reason: "A dependent's name on a self-service registration draft; hr.payroll.employee.erase replaces it with a placeholder once the retention after the last day of work has passed" },
+  'ludy_hr.dependent_request.birth_date': { kind: 'other', handling: 'erase', reason: "A dependent's birth date on a self-service registration draft; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.dependent_request.note': { kind: 'other', handling: 'erase', reason: "An employee's note on a dependent registration draft; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.dependent_request.decision_note': { kind: 'other', handling: 'erase', reason: "An approver's note on a dependent registration draft; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.leave_request.reason': { kind: 'other', handling: 'erase', reason: "An employee's free-text leave reason; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.leave_request.decision_note': { kind: 'other', handling: 'erase', reason: "An approver's note on an employee's leave request; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.leave_request.hospital_discharge_on': { kind: 'other', handling: 'erase', reason: "An employee's optional BHXH hospital discharge date on a sickness/maternity leave request; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.leave_request.bhxh_certificate_no': { kind: 'other', handling: 'erase', reason: "An employee's optional BHXH certificate reference on a sickness/maternity leave request; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.attendance_log.note': { kind: 'other', handling: 'erase', reason: "An employee's or HR admin's free-text note on a daily attendance log; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.attendance_qr_config.qr_secret_hash': { kind: 'other', handling: 'not_personal', machinery: true, reason: 'Org/entity-scoped SHA-256 hash of the office attendance QR check-in token; identifies an office entity only, never an individual' },
   'ludy_hr.onboarding_submission.address': { kind: 'address', handling: 'erase', reason: "An employee's submitted onboarding address; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
@@ -1131,6 +1138,22 @@ export const SEALED_COLUMNS: Readonly<Record<string, { handling: 'shred'; reason
   'ludy_hr.payroll_employee.work_permit_number_sealed': {
     handling: 'shred',
     reason: "A foreign employee's work permit number, sealed under the subject key employee:<id>; hr.payroll.employee.erase deletes the key, so the text that stays in the row can never be opened again",
+  },
+  'ludy_hr.dependent_request.national_id_sealed': {
+    handling: 'shred',
+    reason: "A dependent's submitted identity number, sealed under the employee's subject key employee:<id>; hr.payroll.employee.erase clears the column and deletes the key",
+  },
+  'ludy_hr.dependent_request.tax_code_sealed': {
+    handling: 'shred',
+    reason: "A dependent's submitted tax code, sealed under the employee's subject key employee:<id>; hr.payroll.employee.erase clears the column and deletes the key",
+  },
+  'ludy_hr.payroll_dependent.national_id_sealed': {
+    handling: 'shred',
+    reason: "A dependent's identity number, sealed under the employee's subject key employee:<id>; hr.payroll.employee.erase clears the column and deletes the key",
+  },
+  'ludy_hr.payroll_dependent.tax_code_sealed': {
+    handling: 'shred',
+    reason: "A dependent's tax code, sealed under the employee's subject key employee:<id>; hr.payroll.employee.erase clears the column and deletes the key",
   },
   'ludy_hr.onboarding_submission.national_id_sealed': {
     handling: 'shred',
