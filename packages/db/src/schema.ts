@@ -1321,6 +1321,8 @@ export const HR_SCORECARD_RECOMMENDATIONS = ['strong_yes', 'yes', 'neutral', 'no
 export type HrScorecardRecommendation = (typeof HR_SCORECARD_RECOMMENDATIONS)[number];
 export const HR_JOB_OFFER_STATUSES = ['draft', 'approved', 'sent', 'accepted', 'declined', 'voided'] as const;
 export type HrJobOfferStatus = (typeof HR_JOB_OFFER_STATUSES)[number];
+export const HR_INTERVIEW_BOOKING_LINK_STATUSES = ['active', 'booked', 'cancelled', 'expired'] as const;
+export type HrInterviewBookingLinkStatus = (typeof HR_INTERVIEW_BOOKING_LINK_STATUSES)[number];
 // Departments per legal entity (#3412): optional team structure with default pay_function.
 export type HrDepartmentTable = Refine<
   G.HrDepartmentTable,
@@ -1348,6 +1350,14 @@ export type HrCandidateTable = Refine<
     stage: Generated<(typeof HR_CANDIDATE_STAGES)[number]>;
     source: Generated<HrCandidateSource>;
     cv_mime_type: HrCvMimeType | null;
+  },
+  'legal_entity_id'
+>;
+export type HrInterviewBookingLinkTable = Refine<
+  G.HrInterviewBookingLinkTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    status: Generated<HrInterviewBookingLinkStatus>;
   },
   'legal_entity_id'
 >;
@@ -2253,6 +2263,7 @@ type Refined = Tables<{
   'ludy_hr.contract_addendum': HrContractAddendumTable;
   'ludy_hr.department': HrDepartmentTable;
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
+  'ludy_hr.interview_booking_link': HrInterviewBookingLinkTable;
   'ludy_hr.interview_scorecard': HrInterviewScorecardTable;
   'ludy_hr.job_offer': HrJobOfferTable;
   'ludy_hr.job_opening': HrJobOpeningTable;
