@@ -807,4 +807,50 @@ suite('ledger reports per month, quarter or year (#321)', () => {
       body: { code: 'STATEMENTS_HTKK_FISCAL_YEAR' },
     });
   });
+
+  it('puts an opening balance entry dated on period.from into B03 opening cash and B09 opening balances, never into period movements (#967)', async () => {
+    const created = await rpc('org/create', await tokenFor(owner), { name: 'Công ty B09 Đầu kỳ', idempotencyKey: randomUUID() }, null);
+    expect(created.status).toBe(200);
+    const openOrg = { slug: String(created.body?.slug), orgId: String(created.body?.orgId) };
+
+    const posted = await rpc(
+      'openingBalance/post',
+      await tokenFor(owner, { mfa: true }),
+      {
+        asOf: '2026-01-01',
+        rows: [
+          { rowNo: 2, accountCode: '1111', accountName: '', debit: '50000000', credit: '' },
+          { rowNo: 3, accountCode: '131', accountName: '', partyTaxCode: '0312345670', partyName: 'Khách hàng Đầu kỳ', debit: '20000000', credit: '' },
+          { rowNo: 4, accountCode: '156', accountName: '', debit: '30000000', credit: '' },
+          { rowNo: 5, accountCode: '331', accountName: '', partyTaxCode: '0101234564', partyName: 'Nhà cung cấp Đầu kỳ', debit: '', credit: '10000000' },
+          { rowNo: 6, accountCode: '4111', accountName: '', debit: '', credit: '90000000' },
+        ],
+        idempotencyKey: randomUUID(),
+      },
+      openOrg.slug,
+    );
+    expect(posted.status, JSON.stringify(posted.body)).toBe(200);
+
+    const stmt = await statementsOf('2026', openOrg.slug);
+    expect(byCode(stmt.b03.lines)).toMatchObject({ '31': '0', '50': '0', '60': '50000000', '70': '50000000' });
+    expect(stmt.b09.cash.total).toEqual({ opening: '50000000', increase: '0', decrease: '0', closing: '50000000' });
+    expect(stmt.b09.inventories.total).toEqual({ opening: '30000000', increase: '0', decrease: '0', closing: '30000000' });
+    expect(stmt.b09.receivables.total).toEqual({
+      openingDebit: '20000000',
+      openingCredit: '0',
+      debit: '0',
+      credit: '0',
+      closingDebit: '20000000',
+      closingCredit: '0',
+    });
+    expect(stmt.b09.payables.total).toEqual({
+      openingDebit: '0',
+      openingCredit: '10000000',
+      debit: '0',
+      credit: '0',
+      closingDebit: '0',
+      closingCredit: '10000000',
+    });
+    expect(stmt.b09.equity.total).toEqual({ opening: '90000000', increase: '0', decrease: '0', closing: '90000000' });
+  });
 });

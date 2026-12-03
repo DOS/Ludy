@@ -184,7 +184,15 @@ function groupCashEntries(raw: ReadonlyArray<RawCashLine>): CashFlowEntry[] {
   return [...byId.values()];
 }
 
-const b09RowsQuery = (ctx: QueryContext, legalEntityId: string, from: string | null, to: string, inclusiveTo: boolean) => {
+const isOpeningEntrySql = sql<boolean>`(
+  j.source_type = 'finance.opening_balance'
+  OR EXISTS (
+    SELECT 1 FROM ludy_finance.journal_entry og
+    WHERE og.org_id = j.org_id AND og.id = j.reverses_entry_id AND og.source_type = 'finance.opening_balance'
+  )
+)`;
+
+const b09RowsQuery = (ctx: QueryContext, legalEntityId: string, from: string, to: string, mode: 'opening' | 'movements') => {
   const partyExpr = sql<string | null>`CASE WHEN l.account_code LIKE '131%' OR l.account_code LIKE '331%' THEN COALESCE(dp.duplicate_of, l.party_id) ELSE NULL END`;
   let q = ctx.trx
     .selectFrom('ludy_finance.journal_line as l')
@@ -195,18 +203,18 @@ const b09RowsQuery = (ctx: QueryContext, legalEntityId: string, from: string | n
     .select((eb) => [eb.fn.sum<string>('l.debit').as('debit'), eb.fn.sum<string>('l.credit').as('credit')])
     .where('l.org_id', '=', ctx.orgId)
     .where('l.legal_entity_id', '=', legalEntityId);
-  if (from !== null) q = q.where('j.entry_date', '>=', from);
-  q = inclusiveTo ? q.where('j.entry_date', '<=', to) : q.where('j.entry_date', '<', to);
+  if (mode === 'opening') {
+    q = q.where((eb) =>
+      eb.or([
+        eb('j.entry_date', '<', from),
+        eb.and([eb('j.entry_date', '>=', from), eb('j.entry_date', '<=', to), isOpeningEntrySql]),
+      ]),
+    );
+  } else {
+    q = q.where('j.entry_date', '>=', from).where('j.entry_date', '<=', to).where(sql<boolean>`NOT ${isOpeningEntrySql}`);
+  }
   return q.groupBy(['l.account_code', partyExpr]);
 };
-
-const isOpeningEntrySql = sql<boolean>`(
-  j.source_type = 'finance.opening_balance'
-  OR EXISTS (
-    SELECT 1 FROM ludy_finance.journal_entry og
-    WHERE og.org_id = j.org_id AND og.id = j.reverses_entry_id AND og.source_type = 'finance.opening_balance'
-  )
-)`;
 
 const cashOpeningSql = (ctx: QueryContext, legalEntityId: string, from: string, to: string) => sql<string>`(
   SELECT COALESCE(pg_catalog.sum(l.debit - l.credit), 0)::text
@@ -268,8 +276,8 @@ async function statementSnapshot(
     return { split, cashOpening: '0', cashLines: [], lastYearCashOpening: '0', lastYearCashLines: [], b09Opening: [], b09Movements: [], b09Parties: new Map() };
   }
 
-  const b09OpenSql = options.includeB09 ? b09RowsQuery(ctx, legalEntityId, null, period.from, false) : sql`SELECT NULL::text AS account_code, NULL::uuid AS party_id, '0'::numeric AS debit, '0'::numeric AS credit WHERE false`;
-  const b09ActSql = options.includeB09 ? b09RowsQuery(ctx, legalEntityId, period.from, period.to, true) : sql`SELECT NULL::text AS account_code, NULL::uuid AS party_id, '0'::numeric AS debit, '0'::numeric AS credit WHERE false`;
+  const b09OpenSql = options.includeB09 ? b09RowsQuery(ctx, legalEntityId, period.from, period.to, 'opening') : sql`SELECT NULL::text AS account_code, NULL::uuid AS party_id, '0'::numeric AS debit, '0'::numeric AS credit WHERE false`;
+  const b09ActSql = options.includeB09 ? b09RowsQuery(ctx, legalEntityId, period.from, period.to, 'movements') : sql`SELECT NULL::text AS account_code, NULL::uuid AS party_id, '0'::numeric AS debit, '0'::numeric AS credit WHERE false`;
   const cashOpen = options.includeB03 ? cashOpeningSql(ctx, legalEntityId, period.from, period.to) : sql<string>`'0'::text`;
   const cashLines = options.includeB03 ? cashEntriesSql(ctx, legalEntityId, period.from, period.to) : sql<RawCashLine[]>`'[]'::json`;
   const lastCashOpen = options.includeB03 && plan?.lastYear ? cashOpeningSql(ctx, legalEntityId, plan.lastYear.from, plan.lastYear.to) : sql<string>`'0'::text`;
