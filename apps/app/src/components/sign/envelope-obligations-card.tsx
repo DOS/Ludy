@@ -14,6 +14,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage, queryClient } from '../../lib/api.ts';
+import { AiActionButton } from '../ai-action-button.tsx';
 import {
   downloadSignPdfBytes,
   signApi,
@@ -426,7 +427,7 @@ export function EnvelopeObligationsCard({
         ) : null}
 
         {canEdit ? (
-          <Button
+          <AiActionButton aiModule="sign"
             type="button"
             size="sm"
             variant="outline"
@@ -436,7 +437,7 @@ export function EnvelopeObligationsCard({
             data-testid="sign-obligation-extract-btn"
           >
             {extractMutation.isPending ? t('extracting') : t('extractButton')}
-          </Button>
+          </AiActionButton>
         ) : null}
 
         {canEdit && proposal ? (

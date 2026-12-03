@@ -15,6 +15,7 @@ import { Label } from '@ludy/ui/components/label';
 import { Empty, ErrorText } from '../ui.tsx';
 import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage } from '../../lib/api.ts';
+import { AiActionButton } from '../ai-action-button.tsx';
 import {
   signApi,
   type SignVaultAskResult,
@@ -338,7 +339,7 @@ export function ContractVaultBar({
               {t('vault.searchButton')}
             </Button>
             {canAskVy ? (
-              <Button
+              <AiActionButton aiModule="sign"
                 type="button"
                 disabled={!trimmedQuestion || isBusy}
                 loading={askMutation.isPending}
@@ -347,7 +348,7 @@ export function ContractVaultBar({
                 data-testid="sign-vault-ask-btn"
               >
                 {askMutation.isPending ? t('vault.askingVy') : t('vault.askVyButton')}
-              </Button>
+              </AiActionButton>
             ) : null}
             {result !== null || question.length > 0 ? (
               <Button

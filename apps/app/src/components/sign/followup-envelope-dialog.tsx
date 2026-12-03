@@ -24,6 +24,7 @@ import { FormDialog } from '../form-dialog.tsx';
 import { ProposalSurface } from '../proposal-surface.tsx';
 import { ErrorText } from '../ui.tsx';
 import { errorMessage, queryClient } from '../../lib/api.ts';
+import { AiActionButton } from '../ai-action-button.tsx';
 import {
   SIGN_UPLOAD_ACCEPT,
   convertSignDocx,
@@ -584,7 +585,7 @@ export function FollowupEnvelopeDialog({
               />
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <Button
+              <AiActionButton aiModule="sign"
                 type="button"
                 size="sm"
                 variant="outline"
@@ -594,7 +595,7 @@ export function FollowupEnvelopeDialog({
                 data-testid="followup-vy-draft-btn"
               >
                 {vyDraftMutation.isPending ? t('vyDraftingButton') : t('vyDraftButton')}
-              </Button>
+              </AiActionButton>
               <Badge variant="proposal">{t('proposalBadge')}</Badge>
             </div>
             {vyAiNotice ? (

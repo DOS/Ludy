@@ -23,6 +23,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { AiMeter } from '../ai-meter.tsx';
 import { ErrorText } from '../ui.tsx';
 import { errorMessage } from '../../lib/api.ts';
+import { AiActionButton } from '../ai-action-button.tsx';
 import { signApi, uploadSignPdf } from '../../lib/sign-api.ts';
 import {
   base64ToPdfBytes,
@@ -460,7 +461,7 @@ export function ContractDrafterDialog({
                 data-testid="drafter-vy-instructions"
               />
             </div>
-            <Button
+            <AiActionButton aiModule="sign"
               type="button"
               size="sm"
               variant="outline"
@@ -471,7 +472,7 @@ export function ContractDrafterDialog({
               data-testid="drafter-vy-propose-btn"
             >
               {proposeClausesMutation.isPending ? t('vyProposingButton') : t('vyProposeButton')}
-            </Button>
+            </AiActionButton>
             {vyAiNotice ? (
               <p className="rounded bg-card px-2.5 py-1.5 text-muted-foreground" data-testid="drafter-vy-notice">
                 {vyAiNotice}

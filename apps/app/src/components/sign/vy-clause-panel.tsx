@@ -16,6 +16,7 @@ import {
   SheetTitle,
 } from '@ludy/ui/components/sheet';
 import type { SignAiAnalysis, SignProposedField } from '../../lib/sign-api.ts';
+import { AiActionButton } from '../ai-action-button.tsx';
 import { AiMeter } from '../ai-meter.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 
@@ -177,7 +178,7 @@ export function VyClausePanel({
 
       {editable && !isOffOrExhausted ? (
         <div className="flex flex-wrap gap-2">
-          <Button
+          <AiActionButton aiModule="sign"
             type="button"
             size="sm"
             variant="outline"
@@ -186,7 +187,7 @@ export function VyClausePanel({
             onClick={onAnalyze}
           >
             {analyzing ? t('analyzing') : t('analyzeButton')}
-          </Button>
+          </AiActionButton>
         </div>
       ) : null}
 

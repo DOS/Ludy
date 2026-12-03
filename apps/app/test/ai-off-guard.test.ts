@@ -79,3 +79,36 @@ describe('the one AI-off rule', () => {
     expect(ownMeterChecks({ 'components/note.tsx': `// gated on orpc.ai.meter.queryOptions and meter.data.aiOn\nconst x = 1;` })).toEqual([]);
   });
 });
+
+// The Sign AI triggers say before the click that AI is off or the budget is spent (#6170): a plain Button on one of them fails
+// here. Each is found by the text of its own opening tag; the sign module's budget covers them.
+const SIGN_TRIGGERS = [
+  ['components/sign/contract-drafter-dialog.tsx', 'data-testid="drafter-vy-propose-btn"'],
+  ['components/sign/audit-dossier-dialog.tsx', 'data-testid="sign-audit-dossier-vy-btn"'],
+  ['components/sign/followup-envelope-dialog.tsx', 'data-testid="followup-vy-draft-btn"'],
+  ['components/sign/envelope-obligations-card.tsx', 'data-testid="sign-obligation-extract-btn"'],
+  ['components/sign/envelope-playbook-card.tsx', 'data-testid="playbook-run-ai-btn"'],
+  ['components/sign/vy-clause-panel.tsx', 'onClick={onAnalyze}'],
+  ['components/sign/envelope-kyc-card.tsx', 'data-testid={`sign-kyc-analyze-vy-${slot.fieldId}`}'],
+  ['components/sign/contract-vault-bar.tsx', 'data-testid="sign-vault-ask-btn"'],
+  ['routes/sign-envelope-detail.tsx', 'data-testid="vy-suggest-logic-btn"'],
+] as const;
+
+describe('Sign AI triggers', () => {
+  const files = readSources();
+  for (const [file, marker] of SIGN_TRIGGERS) {
+    it(`${marker} in ${file} is an AiActionButton for the sign budget`, () => {
+      const source = files[file];
+      expect(source, file).toBeDefined();
+      const at = source!.indexOf(marker);
+      expect(at, marker).toBeGreaterThan(-1);
+      const open = source!.lastIndexOf('<AiActionButton', at);
+      expect(open, `${marker} must be an AiActionButton`).toBeGreaterThan(source!.lastIndexOf('<Button', at));
+      expect(source!.slice(open, at)).toContain('aiModule="sign"');
+    });
+  }
+
+  it('the version diff dialog turns off its AI part before the click through useAiBlock', () => {
+    expect(files['components/sign/version-diff-dialog.tsx']).toContain("useAiBlock('sign')");
+  });
+});

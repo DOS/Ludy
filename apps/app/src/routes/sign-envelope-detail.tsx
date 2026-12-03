@@ -55,6 +55,7 @@ import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { ErrorText, isEmailAddress, ListSkeleton, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { AiActionButton } from '../components/ai-action-button.tsx';
 import {
   SignSessionMismatchError,
   canManageEnvelopeLinks,
@@ -2176,7 +2177,7 @@ export function SignEnvelopeDetailPage() {
 
                 <div className="space-y-2 border-t border-border pt-2" data-testid="vy-logic-suggest-section">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Button
+                    <AiActionButton aiModule="sign"
                       type="button"
                       variant="outline"
                       size="sm"
@@ -2187,7 +2188,7 @@ export function SignEnvelopeDetailPage() {
                       data-testid="vy-suggest-logic-btn"
                     >
                       {suggestLogicMutation.isPending ? t('vy.suggestingLogic') : t('vy.suggestLogicButton')}
-                    </Button>
+                    </AiActionButton>
                   </div>
 
                   {vyLogicResult ? (
