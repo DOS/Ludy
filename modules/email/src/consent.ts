@@ -478,8 +478,10 @@ async function hydrateContacts(
     created_at: Date;
     updated_at: Date;
   }>,
+  options: { includeOperatorNotes?: boolean } = { includeOperatorNotes: true },
 ): Promise<EmailContact[]> {
   if (rows.length === 0) return [];
+  const includeOperatorNotes = options.includeOperatorNotes !== false;
   const cpIds = rows.map((r) => r.id);
   const subs = await ctx.trx
     .selectFrom('ludy_email.subscription as s')
@@ -499,7 +501,7 @@ async function hydrateContacts(
       topicName: s.topic_name,
       status: s.status,
       latestEventId: s.latest_event_id,
-      operatorNote: s.operator_note,
+      ...(includeOperatorNotes ? { operatorNote: s.operator_note } : {}),
       updatedAt: s.updated_at.toISOString(),
     });
     subByCp.set(s.contact_point_id, arr);
@@ -616,6 +618,10 @@ export const emailContactCreate = defineCommand({
 
     const toHash = await mailAddressHash(ctx, emailNorm);
     const topicIds = [...new Set(input.topicIds ?? [])];
+    const operatorNote = input.note === undefined ? undefined : sanitizeContactText(input.note, 300);
+    if (operatorNote !== undefined && operatorNote !== null && topicIds.length === 0) {
+      throw new DomainError('VALIDATION', 422, 'Hãy chọn ít nhất một chủ đề email khi nhập ghi chú đăng ký');
+    }
     if (topicIds.length > 0) {
       assertNotSuppressedForOptIn(await liveSuppressionForHash(ctx, toHash));
       const foundTopics = await ctx.trx
@@ -700,7 +706,6 @@ export const emailContactCreate = defineCommand({
     const basis = input.consentBasis ?? 'in_person';
     const origin = input.consentSource;
     const source = origin ? `origin:${origin}` : actorUserId ? `member:${actorUserId}` : 'member';
-    const operatorNote = input.note === undefined ? undefined : sanitizeContactText(input.note, 300);
     for (const topicId of topicIds) {
       await appendConsentAndSyncSubscription(ctx, {
         contactPointId: cp.id,
@@ -718,7 +723,8 @@ export const emailContactCreate = defineCommand({
     }
 
     ctx.audit({ contactPointId: cp.id, partyId: party.id, topicCount: topicIds.length });
-    const hydrated = await hydrateContacts(ctx, [{ ...cp, party_name: party.name }]);
+    // Omit mutable operator_note from command return so idempotency_key.response never caches PDPL-erasable notes.
+    const hydrated = await hydrateContacts(ctx, [{ ...cp, party_name: party.name }], { includeOperatorNotes: false });
     return hydrated[0]!;
   },
 });
@@ -833,7 +839,6 @@ export const emailSubscriptionChange = defineCommand({
       topicName: topic.name,
       status: res.status,
       latestEventId: res.eventId,
-      operatorNote: res.operatorNote,
       updatedAt: ctx.now.toISOString(),
     };
   },
@@ -1490,7 +1495,7 @@ export const emailImportCommit = defineCommand({
               channel: 'csv_import',
               attestedBasis: item.rowBasis ?? att.basis,
               attestedOrigin: att.source,
-              consentedAt: att.consentedAt,
+              consentedAt: new Date(att.consentedAt).toISOString(),
               consentTextVersion: attConsentVersion,
               legalConfirmed: true,
               importedBy: actorUserId,

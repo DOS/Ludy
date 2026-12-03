@@ -3,7 +3,9 @@
 -- 1. Move mutable operator notes off append-only ludy_email.consent_event onto ludy_email.subscription.operator_note
 --    (PDPL-erasable via kernel.personal_data.erase).
 -- 2. Restrict ludy_email.consent_event.source and evidence (plus opt_in_token.source and consent_text_version)
---    strictly to structured non-PII origin codes, enum channels, UUIDs, timestamps, and hashes.
+--    strictly to system-issued / structured non-PII origin codes, enum channels, UUIDs, timestamps, and hashes.
+-- 3. Normalize any pre-existing mutable signup_form / opt_in_token rows before enforcing constraints, and update
+--    ludy_email.signup_form_submit to record system form:<id> (UUID) instead of user-chosen form:<slug>.
 SET LOCAL lock_timeout = '2s';
 
 -- ---------------------------------------------------------------------------
@@ -43,6 +45,7 @@ DECLARE
   s text;
   c_uuid constant text := '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
   c_iso constant text := '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$';
+  c_ver constant text := '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|[a-z][a-z0-9-]{0,19}-v[1-9][0-9]{0,3})$';
 BEGIN
   IF p_evidence IS NULL OR pg_catalog.jsonb_typeof(p_evidence) <> 'object' THEN
     RETURN false;
@@ -101,7 +104,7 @@ BEGIN
   IF p_evidence ? 'consentTextVersion' THEN
     v := p_evidence -> 'consentTextVersion';
     s := p_evidence ->> 'consentTextVersion';
-    IF pg_catalog.jsonb_typeof(v) <> 'string' OR s !~ '^[A-Za-z0-9._-]{1,40}$' THEN
+    IF pg_catalog.jsonb_typeof(v) <> 'string' OR s !~ c_ver THEN
       RETURN false;
     END IF;
   END IF;
@@ -156,8 +159,26 @@ REVOKE ALL ON FUNCTION ludy_email.consent_event_evidence_ok(jsonb)
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
 -- ---------------------------------------------------------------------------
--- 3. Enforce structured non-PII constraints on consent_event, opt_in_token, signup_form
+-- 3. Normalize existing mutable rows and enforce non-PII constraints
 -- ---------------------------------------------------------------------------
+UPDATE ludy_email.signup_form
+   SET consent_text_version = 'v1'
+ WHERE consent_text_version !~ '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|[a-z][a-z0-9-]{0,19}-v[1-9][0-9]{0,3})$';
+
+UPDATE ludy_email.opt_in_token
+   SET source = CASE
+         WHEN source ~ '^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|unsubscribe:(?:one_click|preference|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$'
+           THEN source
+         ELSE 'double_opt_in'
+       END,
+       consent_text_version = CASE
+         WHEN consent_text_version ~ '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|[a-z][a-z0-9-]{0,19}-v[1-9][0-9]{0,3})$'
+           THEN consent_text_version
+         ELSE 'v1'
+       END
+ WHERE source !~ '^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|unsubscribe:(?:one_click|preference|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$'
+    OR consent_text_version !~ '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|[a-z][a-z0-9-]{0,19}-v[1-9][0-9]{0,3})$';
+
 DO $$
 BEGIN
   IF NOT EXISTS (
@@ -169,7 +190,7 @@ BEGIN
     ALTER TABLE ludy_email.consent_event
       ADD CONSTRAINT consent_event_source_structured_ck
       CHECK (
-        source ~ '^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form:[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])?|unsubscribe:(?:one_click|preference|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$'
+        source ~ '^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|unsubscribe:(?:one_click|preference|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$'
       ) NOT VALID;
   END IF;
 
@@ -193,8 +214,8 @@ BEGIN
     ALTER TABLE ludy_email.opt_in_token
       ADD CONSTRAINT opt_in_token_source_structured_ck
       CHECK (
-        source ~ '^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form:[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])?|unsubscribe:(?:one_click|preference|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$'
-      ) NOT VALID;
+        source ~ '^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|unsubscribe:(?:one_click|preference|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$'
+      );
   END IF;
 
   IF NOT EXISTS (
@@ -205,7 +226,7 @@ BEGIN
   ) THEN
     ALTER TABLE ludy_email.opt_in_token
       ADD CONSTRAINT opt_in_token_consent_text_version_ck
-      CHECK (consent_text_version ~ '^[A-Za-z0-9._-]{1,40}$') NOT VALID;
+      CHECK (consent_text_version ~ '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|[a-z][a-z0-9-]{0,19}-v[1-9][0-9]{0,3})$');
   END IF;
 
   IF NOT EXISTS (
@@ -216,6 +237,265 @@ BEGIN
   ) THEN
     ALTER TABLE ludy_email.signup_form
       ADD CONSTRAINT signup_form_consent_text_version_ck
-      CHECK (consent_text_version ~ '^[A-Za-z0-9._-]{1,40}$') NOT VALID;
+      CHECK (consent_text_version ~ '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|[a-z][a-z0-9-]{0,19}-v[1-9][0-9]{0,3})$');
   END IF;
+END $$;
+
+-- ---------------------------------------------------------------------------
+-- 4. Update ludy_email.signup_form_submit to store system form:<id> instead of form:<slug>
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION ludy_email.signup_form_submit(
+  p_slug text,
+  p_email text,
+  p_name text,
+  p_token_sha256 text,
+  p_meta_hash text
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_form record;
+  v_email text := pg_catalog.lower(pg_catalog.btrim(COALESCE(p_email, '')));
+  v_name text := NULLIF(pg_catalog.btrim(COALESCE(p_name, '')), '');
+  v_hash text;
+  v_suppressed boolean := false;
+  v_party_id uuid;
+  v_cp_id uuid;
+  v_existing_status text;
+  v_event_id uuid;
+  v_sub_id uuid;
+  v_token_id uuid;
+  v_msg_id uuid;
+  v_msg_hdr text;
+  v_expires_at timestamptz;
+  v_source text;
+  v_evidence jsonb;
+  v_now timestamptz := pg_catalog.now();
+BEGIN
+  IF p_slug IS NULL OR p_slug !~ '^[a-z0-9]([a-z0-9-]{0,58}[a-z0-9])?$' THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT f.org_id, f.id, f.slug, f.title, f.topic_id, f.consent_text_version, f.double_opt_in,
+         t.name AS org_name, tp.name AS topic_name, tp.preference_text
+    INTO v_form
+    FROM ludy_email.signup_form f
+    JOIN ludy_email.topic tp ON tp.org_id = f.org_id AND tp.id = f.topic_id AND tp.archived_at IS NULL
+    JOIN ludy_kernel.tenant t ON t.org_id = f.org_id AND t.status = 'active'
+   WHERE f.slug = p_slug
+     AND f.enabled
+     AND ludy_kernel.org_app_on(t.org_id, 'email');
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+
+  IF pg_catalog.length(v_email) NOT BETWEEN 3 AND 254 OR v_email !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' THEN
+    RAISE EXCEPTION 'VALIDATION' USING ERRCODE = '22023';
+  END IF;
+  IF v_name IS NOT NULL THEN
+    v_name := NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(v_name, '[[:cntrl:]]+', ' ', 'g')), '');
+  END IF;
+  IF v_name IS NOT NULL AND v_name ~ '^[=+\-@]' THEN
+    v_name := '''' || pg_catalog.left(v_name, 199);
+  ELSIF v_name IS NOT NULL AND pg_catalog.length(v_name) > 200 THEN
+    v_name := pg_catalog.left(v_name, 200);
+  END IF;
+  IF p_token_sha256 IS NOT NULL AND p_token_sha256 !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION 'VALIDATION' USING ERRCODE = '22023';
+  END IF;
+  IF p_meta_hash IS NOT NULL AND p_meta_hash !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION 'VALIDATION' USING ERRCODE = '22023';
+  END IF;
+
+  v_hash := ludy_kernel.mail_address_hash(v_email);
+
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(pg_catalog.concat('ludy_email.signup_email:', v_form.org_id::text, ':', v_email), 0));
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('ludy_email.signup_form:' OPERATOR(pg_catalog.||) v_form.id::text, 0));
+  v_source := 'form:' || v_form.id::text;
+
+  IF (
+    SELECT pg_catalog.count(*)
+      FROM ludy_email.consent_event ce
+     WHERE ce.org_id = v_form.org_id
+       AND ce.source IN (v_source, 'form:' || v_form.slug)
+       AND ce.created_at > v_now - interval '1 hour'
+  ) >= 120 THEN
+    RAISE EXCEPTION 'RATE_LIMITED' USING ERRCODE = '54000';
+  END IF;
+
+  SELECT EXISTS (
+    SELECT 1
+      FROM ludy_kernel.mail_suppression ms
+     WHERE ms.org_id = v_form.org_id
+       AND ms.to_hash = v_hash
+       AND ms.lifted_at IS NULL
+       AND (ms.scope = 'all' OR (ms.scope = 'marketing' AND ms.reason = 'erasure'))
+  ) INTO v_suppressed;
+
+  IF v_suppressed THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'orgId', v_form.org_id,
+      'formId', v_form.id,
+      'doubleOptIn', v_form.double_opt_in,
+      'sendConfirmation', false
+    );
+  END IF;
+
+  IF NOT v_form.double_opt_in AND EXISTS (
+    SELECT 1
+      FROM ludy_kernel.mail_suppression ms
+     WHERE ms.org_id = v_form.org_id
+       AND ms.to_hash = v_hash
+       AND ms.lifted_at IS NULL
+       AND ms.scope = 'marketing'
+  ) THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'orgId', v_form.org_id,
+      'formId', v_form.id,
+      'doubleOptIn', false,
+      'sendConfirmation', false
+    );
+  END IF;
+
+  SELECT cp.id, cp.party_id
+    INTO v_cp_id, v_party_id
+    FROM ludy_kernel.contact_point cp
+    JOIN ludy_kernel.party p ON p.org_id = cp.org_id AND p.id = cp.party_id
+   WHERE cp.org_id = v_form.org_id
+     AND cp.kind = 'email'
+     AND cp.value_norm = v_email
+     AND cp.erased_at IS NULL
+     AND p.duplicate_of IS NULL
+   ORDER BY cp.created_at ASC, cp.id ASC
+   LIMIT 1;
+
+  IF v_cp_id IS NULL THEN
+    SELECT p.id INTO v_party_id
+      FROM ludy_kernel.party p
+     WHERE p.org_id = v_form.org_id
+       AND p.duplicate_of IS NULL
+       AND p.email IS NOT NULL
+       AND pg_catalog.lower(pg_catalog.btrim(p.email)) = v_email
+     ORDER BY p.created_at ASC, p.id ASC
+     LIMIT 1;
+
+    IF v_party_id IS NULL THEN
+      v_party_id := ludy_kernel.uuid_v7();
+      INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, source_trust, created_at, updated_at)
+      VALUES (v_form.org_id, v_party_id, 'person', COALESCE(v_name, 'Người đăng ký'), v_email, 'external', v_now, v_now);
+    END IF;
+
+    v_cp_id := ludy_kernel.uuid_v7();
+    INSERT INTO ludy_kernel.contact_point (org_id, id, party_id, kind, value_norm, source_trust, created_at, updated_at)
+    VALUES (v_form.org_id, v_cp_id, v_party_id, 'email', v_email, 'external', v_now, v_now);
+  END IF;
+
+  IF (
+    SELECT pg_catalog.count(*)
+      FROM ludy_email.opt_in_token ot
+     WHERE ot.org_id = v_form.org_id
+       AND ot.contact_point_id = v_cp_id
+       AND ot.topic_id = v_form.topic_id
+       AND ot.created_at > v_now - interval '1 hour'
+  ) >= 5 THEN
+    RAISE EXCEPTION 'RATE_LIMITED' USING ERRCODE = '54000';
+  END IF;
+
+  SELECT s.id, s.status INTO v_sub_id, v_existing_status
+    FROM ludy_email.subscription s
+   WHERE s.org_id = v_form.org_id
+     AND s.contact_point_id = v_cp_id
+     AND s.topic_id = v_form.topic_id
+   FOR UPDATE;
+
+  IF v_existing_status = 'subscribed' THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'orgId', v_form.org_id,
+      'formId', v_form.id,
+      'doubleOptIn', v_form.double_opt_in,
+      'sendConfirmation', false
+    );
+  END IF;
+
+  v_evidence := pg_catalog.jsonb_build_object('consentTextVersion', v_form.consent_text_version);
+  IF p_meta_hash IS NOT NULL THEN
+    v_evidence := v_evidence || pg_catalog.jsonb_build_object('metaHash', p_meta_hash);
+  END IF;
+
+  IF v_form.double_opt_in THEN
+    IF p_token_sha256 IS NULL THEN
+      RAISE EXCEPTION 'VALIDATION' USING ERRCODE = '22023';
+    END IF;
+
+    INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence, occurred_at)
+    VALUES (v_form.org_id, v_cp_id, v_form.topic_id, 'opt_in', 'double_opt_in', v_source, v_evidence, v_now)
+    RETURNING id INTO v_event_id;
+
+    INSERT INTO ludy_email.subscription (org_id, contact_point_id, topic_id, status, latest_event_id, created_at, updated_at)
+    VALUES (v_form.org_id, v_cp_id, v_form.topic_id, 'pending', v_event_id, v_now, v_now)
+    ON CONFLICT (org_id, contact_point_id, topic_id) DO UPDATE
+      SET status = EXCLUDED.status,
+          latest_event_id = EXCLUDED.latest_event_id,
+          updated_at = EXCLUDED.updated_at;
+
+    v_expires_at := v_now + interval '24 hours';
+    v_token_id := ludy_kernel.uuid_v7();
+    INSERT INTO ludy_email.opt_in_token (org_id, id, contact_point_id, topic_id, token_sha256, source, consent_text_version, expires_at, created_at)
+    VALUES (v_form.org_id, v_token_id, v_cp_id, v_form.topic_id, p_token_sha256, v_source, v_form.consent_text_version, v_expires_at, v_now);
+
+    v_msg_id := ludy_kernel.uuid_v7();
+    v_msg_hdr := '<' || v_msg_id::text || '@ludy.local>';
+    INSERT INTO ludy_kernel.mail_message (
+      org_id, id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_at, updated_at
+    ) VALUES (
+      v_form.org_id, v_msg_id, 'transactional', 'email.signup.confirm', v_token_id, 'email.signup_direct_confirm',
+      v_email, v_hash, 'Xác nhận đăng ký nhận email từ ' || v_form.org_name,
+      pg_catalog.jsonb_build_object(
+        'contactPointId', v_cp_id,
+        'topicId', v_form.topic_id,
+        'orgName', v_form.org_name,
+        'topicName', v_form.topic_name,
+        'preferenceText', v_form.preference_text,
+        'formTitle', v_form.title,
+        'source', v_source,
+        'consentTextVersion', v_form.consent_text_version
+      ),
+      v_msg_hdr, 'sending', v_now, v_now
+    );
+
+    RETURN pg_catalog.jsonb_build_object(
+      'orgId', v_form.org_id,
+      'formId', v_form.id,
+      'doubleOptIn', true,
+      'sendConfirmation', true,
+      'messageId', v_msg_id,
+      'messageIdHeader', v_msg_hdr,
+      'orgName', v_form.org_name,
+      'formTitle', v_form.title,
+      'topicName', v_form.topic_name,
+      'preferenceText', v_form.preference_text,
+      'expiresAt', v_expires_at
+    );
+  END IF;
+
+  INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence, occurred_at)
+  VALUES (v_form.org_id, v_cp_id, v_form.topic_id, 'opt_in', 'form', v_source, v_evidence, v_now)
+  RETURNING id INTO v_event_id;
+
+  INSERT INTO ludy_email.subscription (org_id, contact_point_id, topic_id, status, latest_event_id, created_at, updated_at)
+  VALUES (v_form.org_id, v_cp_id, v_form.topic_id, 'subscribed', v_event_id, v_now, v_now)
+  ON CONFLICT (org_id, contact_point_id, topic_id) DO UPDATE
+    SET status = EXCLUDED.status,
+        latest_event_id = EXCLUDED.latest_event_id,
+        updated_at = EXCLUDED.updated_at;
+
+  RETURN pg_catalog.jsonb_build_object(
+    'orgId', v_form.org_id,
+    'formId', v_form.id,
+    'doubleOptIn', false,
+    'sendConfirmation', false
+  );
 END $$;

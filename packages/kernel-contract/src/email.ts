@@ -201,9 +201,10 @@ export const EMAIL_CONSENT_ORIGINS = [
   'other',
 ] as const;
 export type EmailConsentOrigin = (typeof EMAIL_CONSENT_ORIGINS)[number];
-export const EMAIL_CONSENT_VERSION_PATTERN = /^[A-Za-z0-9._-]{1,40}$/;
+export const EMAIL_CONSENT_VERSION_PATTERN =
+  /^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|[a-z][a-z0-9-]{0,19}-v[1-9][0-9]{0,3})$/;
 export const EMAIL_CONSENT_SOURCE_PATTERN =
-  /^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form:[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])?|unsubscribe:(?:one_click|preference|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$/;
+  /^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|unsubscribe:(?:one_click|preference|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$/;
 export const zEmailConsentOrigin = z.enum(EMAIL_CONSENT_ORIGINS);
 export const zEmailConsentSource = z.string().regex(EMAIL_CONSENT_SOURCE_PATTERN);
 
@@ -246,7 +247,7 @@ export const zEmailSubscriptionSummary = z.strictObject({
   topicName: z.string(),
   status: z.enum(EMAIL_SUBSCRIPTION_STATUSES),
   latestEventId: zId,
-  operatorNote: z.string().nullable(),
+  operatorNote: z.string().nullable().optional(),
   updatedAt: z.iso.datetime({ offset: true }),
 });
 export type EmailSubscriptionSummary = z.infer<typeof zEmailSubscriptionSummary>;

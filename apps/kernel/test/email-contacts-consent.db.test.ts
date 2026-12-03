@@ -545,7 +545,8 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
     );
 
-    // 1. Contract rejects arbitrary free-text / PII in consentSource, source, and attestation.source.
+    // 1. Contract rejects arbitrary free-text / PII in consentSource, source, attestation.source, and consentTextVersion,
+    // and email.contact.create refuses note without topicIds.
     await expect(
       api.execute(
         'email.contact.create',
@@ -553,6 +554,13 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
         { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
       ),
     ).rejects.toMatchObject({ status: 422 });
+    await expect(
+      api.execute(
+        'email.contact.create',
+        { email: 'no-topic-note@example.com', topicIds: [], note: 'Ghi chú bị mồ côi' },
+        { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
     await expect(
       api.execute(
         'email.import.commit',
@@ -563,6 +571,7 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
             source: 'Nguyễn Văn A - 0901234567' as never,
             basis: 'in_person',
             consentedAt: '2026-12-01T00:00:00.000Z',
+            consentTextVersion: '0901234567',
             legalConfirmed: true,
           },
           rows: [{ email: 'blocked@example.com' }],
@@ -571,20 +580,27 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       ),
     ).rejects.toMatchObject({ status: 422 });
 
-    // 2. Operator notes live on mutable ludy_email.subscription.operator_note, never in append-only consent_event, and are erased by PDPL.
+    // 2. Operator notes live on mutable ludy_email.subscription.operator_note, never in append-only consent_event or idempotency_key.response, and are erased by PDPL.
     const primary = await api.execute<EmailContact>(
       'email.contact.create',
       { email: 'primary-note@example.com', name: 'Primary', topicIds: [topic.id], consentBasis: 'in_person', consentSource: 'front_desk', note: 'Đăng ký tại quầy' },
       { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
     );
-    expect(primary.subscriptions[0]?.operatorNote).toBe('Đăng ký tại quầy');
+    expect(primary.subscriptions[0]?.operatorNote).toBeUndefined();
+    const primaryListed = await api.query<EmailContactList>(
+      'email.contact.list',
+      { query: 'primary-note@example.com' },
+      { actor: asUser(a.userId), orgId: a.orgId },
+    );
+    expect(primaryListed.contacts[0]?.subscriptions[0]?.operatorNote).toBe('Đăng ký tại quầy');
 
     const secondary = await api.execute<EmailContact>(
       'email.contact.create',
       { email: 'secondary-note@example.com', name: 'Secondary', topicIds: [topic.id], consentBasis: 'in_person', consentSource: 'trade_show' },
       { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
     );
-    const changed = await api.execute<{ operatorNote: string | null }>(
+    const changeIdemKey = randomUUID();
+    const changed = await api.execute<Record<string, unknown>>(
       'email.subscription.change',
       {
         contactPointId: secondary.id,
@@ -594,9 +610,16 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
         source: 'phone_call',
         note: 'Giới thiệu bởi primary-note@example.com',
       },
-      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: changeIdemKey },
     );
-    expect(changed.operatorNote).toBe('Giới thiệu bởi primary-note@example.com');
+    expect(changed).not.toHaveProperty('operatorNote');
+
+    const secondaryListed = await api.query<EmailContactList>(
+      'email.contact.list',
+      { query: 'secondary-note@example.com' },
+      { actor: asUser(a.userId), orgId: a.orgId },
+    );
+    expect(secondaryListed.contacts[0]?.subscriptions[0]?.operatorNote).toBe('Giới thiệu bởi primary-note@example.com');
 
     const secHistory = await api.query<{ events: Array<{ source: string; evidence: Record<string, unknown> }> }>(
       'email.consent.history',
@@ -614,6 +637,21 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
     );
     expect(erasePrimary.erased).toContainEqual({ column: 'ludy_email.subscription.operator_note', rows: 2 });
 
+    // Replaying original idempotencyKey after erasure never leaks the erased note.
+    const replayed = await api.execute<Record<string, unknown>>(
+      'email.subscription.change',
+      {
+        contactPointId: secondary.id,
+        topicId: topic.id,
+        action: 'opt_in',
+        basis: 'in_person',
+        source: 'phone_call',
+        note: 'Giới thiệu bởi primary-note@example.com',
+      },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: changeIdemKey },
+    );
+    expect(replayed).not.toHaveProperty('operatorNote');
+
     const secondaryAfter = await api.query<EmailContactList>(
       'email.contact.list',
       { query: 'secondary-note@example.com' },
@@ -621,11 +659,18 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
     );
     expect(secondaryAfter.contacts[0]?.subscriptions[0]?.operatorNote).toBeNull();
 
-    // 3. Database CHECK constraints reject free-text source or note/attestedSource/unknown evidence keys directly at SQL level.
+    // 3. Database CHECK constraints reject free-text source, user form:<slug>, or note/attestedSource/unknown evidence keys directly at SQL level.
     await expect(
       admin(
         `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
          VALUES ($1, $2, $3, 'opt_in', 'in_person', 'lan@example.com', '{"channel":"manual"}'::jsonb)`,
+        [a.orgId, secondary.id, topic.id],
+      ),
+    ).rejects.toThrow(/consent_event_source_structured_ck/);
+    await expect(
+      admin(
+        `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
+         VALUES ($1, $2, $3, 'opt_in', 'form', 'form:nguyen-van-a', '{"channel":"web_form"}'::jsonb)`,
         [a.orgId, secondary.id, topic.id],
       ),
     ).rejects.toThrow(/consent_event_source_structured_ck/);
@@ -637,9 +682,9 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       ),
     ).rejects.toThrow(/consent_event_evidence_structured_ck/);
 
-    // 4. Hosted signup form submission maps SQL 22023 -> HTTP 422 and SQL 54000 -> HTTP 429 through Runtime.orgless.
+    // 4. Hosted signup form submission records system form:<id> (UUID), and maps SQL 22023 -> HTTP 422 and SQL 54000 -> HTTP 429 through Runtime.orgless.
     const slug = `limit-${randomUUID().slice(0, 8)}`;
-    await api.execute(
+    const limitForm = await api.execute<EmailSignupForm>(
       'email.signup_form.create',
       { slug, title: 'Rate limit form', topicId: topic.id, consentText: 'Đồng ý nhận tin', doubleOptIn: true, enabled: true },
       { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
@@ -664,6 +709,18 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
         publicUrl: 'https://ludy.test',
       });
     }
+    const burstContacts = await api.query<EmailContactList>(
+      'email.contact.list',
+      { query: 'burst@example.com' },
+      { actor: asUser(a.userId), orgId: a.orgId },
+    );
+    const burstHistory = await api.query<{ events: Array<{ source: string }> }>(
+      'email.consent.history',
+      { contactPointId: burstContacts.contacts[0]!.id },
+      { actor: asUser(a.userId), orgId: a.orgId },
+    );
+    expect(burstHistory.events[0]?.source).toBe(`form:${limitForm.id}`);
+
     await expect(
       emailSignupFormSubmit(api, {
         slug,
