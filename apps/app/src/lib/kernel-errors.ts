@@ -664,6 +664,10 @@ export const KERNEL_ERROR_CODES = [
   'CHAT_SAVE_LIMIT',
   'CHAT_CHANNEL_OWNER_LEFT',
   'FOLLOWUP_TOO_LARGE',
+  // Reading verified customer replies to the follow-up mail per action item (#6299).
+  'FOLLOWUP_REPLY_NO_INBOX',
+  'FOLLOWUP_REPLY_AUTO_DRAFT_OFF',
+  'FOLLOWUP_REPLY_BUSY',
   // Transcription as the recorder's own Vy (#2578, M4b).
   'TRANSCRIBE_OFF',
   'TRANSCRIBE_NO_BROKER',
