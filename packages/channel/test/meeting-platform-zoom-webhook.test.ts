@@ -101,13 +101,28 @@ describe('parseZoomNotice: Realtime Media Streams events (L4b, #6079)', () => {
     ...over,
   });
 
-  it('reads the event, the meeting instance, the stream and the event time, and never the stream addresses', () => {
+  it('reads the event, the meeting instance, the stream and the event time, and the addresses of a started stream only', () => {
     const notice = parseZoomNotice(body(rtms()));
-    expect(notice).toEqual({ kind: 'rtms', event: 'meeting.rtms_started', uuid: '4444AAAiAAAAAiAiAiiAii==', streamId: 'stream-1', eventTs: '1731931200000' });
-    expect(JSON.stringify(notice)).not.toMatch(/never-read|wss|srt|operator|acc/);
+    expect(notice).toEqual({ kind: 'rtms', event: 'meeting.rtms_started', uuid: '4444AAAiAAAAAiAiAiiAii==', streamId: 'stream-1', eventTs: '1731931200000', serverUrls: ['wss://rtms.example.invalid/never-read', 'srt://rtms.example.invalid:9/never-read'] });
+    expect(JSON.stringify(notice)).not.toMatch(/operator|acc/);
     // Every event of a session, for a meeting and for a webinar, is read the same way; the ids may sit under `object` too.
     for (const event of ZOOM_RTMS_EVENTS) expect(parseZoomNotice(body(rtms({ event })))).toMatchObject({ kind: 'rtms', event });
-    expect(parseZoomNotice(body({ event: 'meeting.rtms_stopped', event_ts: 5, payload: { object: { meeting_uuid: 'u/1+2=', rtms_stream_id: 's' } } }))).toEqual({ kind: 'rtms', event: 'meeting.rtms_stopped', uuid: 'u/1+2=', streamId: 's', eventTs: '5' });
+    expect(parseZoomNotice(body({ event: 'meeting.rtms_stopped', event_ts: 5, payload: { object: { meeting_uuid: 'u/1+2=', rtms_stream_id: 's' } } }))).toEqual({ kind: 'rtms', event: 'meeting.rtms_stopped', uuid: 'u/1+2=', streamId: 's', eventTs: '5', serverUrls: [] });
+  });
+
+  it('gives no address for any event but a start, even when the notice carries one', () => {
+    for (const event of ZOOM_RTMS_EVENTS.filter((e) => !e.endsWith('.rtms_started'))) expect(parseZoomNotice(body(rtms({ event }))), event).toMatchObject({ kind: 'rtms', serverUrls: [] });
+    for (const event of ZOOM_RTMS_EVENTS.filter((e) => e.endsWith('.rtms_started'))) expect(parseZoomNotice(body(rtms({ event }))), event).toMatchObject({ kind: 'rtms', serverUrls: ['wss://rtms.example.invalid/never-read', 'srt://rtms.example.invalid:9/never-read'] });
+  });
+
+  it('takes the addresses as one comma separated string or as a list, from the payload or its object, as strings only and at most sixteen', () => {
+    const urls = (payload: Record<string, unknown>) => (parseZoomNotice(body(rtms({}, payload))) as { serverUrls: string[] }).serverUrls;
+    expect(urls({ server_urls: ' wss://a.example.invalid , ,wss://b.example.invalid ' })).toEqual(['wss://a.example.invalid', 'wss://b.example.invalid']);
+    expect(urls({ server_urls: ['wss://a.example.invalid', 5, null, { x: 1 }, '', 'wss://b.example.invalid'] })).toEqual(['wss://a.example.invalid', 'wss://b.example.invalid']);
+    expect(urls({ server_urls: undefined, object: { server_urls: 'wss://c.example.invalid' } })).toEqual(['wss://c.example.invalid']);
+    expect(urls({ server_urls: 7 })).toEqual([]);
+    expect(urls({ server_urls: undefined })).toEqual([]);
+    expect(urls({ server_urls: Array.from({ length: 40 }, (_, i) => `wss://h${i}.example.invalid`) })).toHaveLength(16);
   });
 
   it('reads the meeting of a concurrency limit from id_field, where Zoom puts it, and has no stream id for it', () => {
