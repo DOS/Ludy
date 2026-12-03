@@ -1825,6 +1825,12 @@ export type MeetingsMeetingTable = Refine<
 export type MeetingsTrackerAlertTable = Refine<G.MeetingsTrackerAlertTable, { language: Generated<MeetingLanguage> }>;
 export type MeetingsSampleDismissalTable = G.MeetingsSampleDismissalTable;
 
+// Links a published meeting to the manual calendar blocks its recorder added (#6239): language is one of the two the CHECK allows.
+export type MeetingsNextMeetingBlockTable = Refine<
+  G.MeetingsNextMeetingBlockTable,
+  { language: ColumnType<MeetingLanguage, MeetingLanguage, never> }
+>;
+
 // The morning briefing delivery setting of a member (#5080): content mode is 'count' (titles omitted in mail body) or 'full'.
 export const MORNING_NOTICE_CONTENTS = ['count', 'full'] as const;
 export type MorningNoticeContent = (typeof MORNING_NOTICE_CONTENTS)[number];
@@ -2398,6 +2404,7 @@ type Refined = Tables<{
   'ludy_meetings.meeting_result': MeetingsMeetingResultTable;
   'ludy_meetings.minutes_version': MeetingsMinutesVersionTable;
   'ludy_meetings.morning_notice': MeetingsMorningNoticeTable;
+  'ludy_meetings.next_meeting_block': MeetingsNextMeetingBlockTable;
   'ludy_meetings.sample_dismissal': MeetingsSampleDismissalTable;
   'ludy_meetings.tracker_alert': MeetingsTrackerAlertTable;
   'ludy_meetings.transcript_segment': MeetingsTranscriptSegmentTable;
