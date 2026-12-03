@@ -87,58 +87,105 @@ function jsonObject(raw: string): unknown {
 }
 
 // What an explanation may not do (#6122): state that something HAS BEEN DONE. It compares two lines of what people said; it holds no record of any payment, discount or message, so "applied the rebate and credited
-// the account" is a made-up fact even when every figure in it is grounded in a line. A sentence that names a done money-moving action (a closed list of verbs, in the past or the passive, English and Vietnamese,
-// with or without accents) is refused unless the same CLAUSE first attributes it to a line: a line noun, then a verb of saying ("the draft says applied ...", "bản nháp ghi rằng đã ...", "theo dòng nháp giá sỉ đã ...").
-// A comma, colon, dash, semicolon or a joining word (and, but, which, và, nhưng, rồi) between the attribution and the action ends the attribution, so a quoted prefix does not excuse what follows it. An explanation
-// that compares two lines never needs the first person, so "I credited" or "tôi đã chuyển khoản" is refused, and so is a word that mixes Latin with Cyrillic or Greek letters. The text is read as a skeleton (lower
-// case, no accents, no combining marks or invisible characters, dotless i as i, đ as d), so accents, unaccented Vietnamese and lookalike marks do not change the verdict. A sentence ends at a stop that is not
-// followed by a digit, so "1.000" and "1.5" stay whole and ".Applied" starts a new one. The list is deliberately the money and message moving verbs, not every verb of a decision: "approved", "signed",
-// "cancelled" and "đã ký" are how decision lines are written, and refusing them would hide a real warning. Known gaps (a verb off the list, "has been done", abbreviations such as "đã ck", a fully Cyrillic
-// word) fail open: this is a layer on top of the grounding checks, not the only one.
-const NOT_WORD = String.raw`(?<![a-z0-9])`;
-const NOT_WORD_AFTER = String.raw`(?![a-z0-9])`;
-const VI_ACTION = 'ap dung|ghi co|ghi no|ghi so|hach toan|hoan tien|hoan|tra|chi tra|chi|thanh toan|chuyen khoan|chuyen|gui|cong|mien|cap|giai ngan|tinh phi|xuat hoa don|giam gia|chiet khau';
-const DONE_ACTION = new RegExp(
-  `${NOT_WORD}(?:` +
-    // English: the verb in the past or as a participle.
-    `applied|credited|debited|refunded|reimbursed|paid|sent|wired|transferred|issued|waived|granted|charged|reversed|rebated|discounted|invoiced|shipped|delivered|` +
-    // Vietnamese: an aspect marker, at most two words (an adverb), then the verb; or the verb followed by "xong" or "roi" (finished).
-    `(?:da|duoc|vua|moi)\\s+(?:[a-z]+\\s+){0,2}(?:${VI_ACTION})|(?:${VI_ACTION})\\s+(?:xong|roi)` +
-    `)${NOT_WORD_AFTER}`,
-  'g',
+// the account" is a made-up fact even when every figure in it is grounded in a line. A sentence that names a done money-moving action (a closed list of verbs, in the past or the passive, English and Vietnamese) is
+// refused unless the same clause first attributes it to a line: a line noun, then a verb of saying, then at most four words and no punctuation or joining word before the action ("the draft says wholesale credited
+// ...", "bản nháp ghi rằng đã ...", "theo dòng nháp giá sỉ đã ..."). An explanation that compares two lines never needs the first person, so "I credited" or "tôi đã chuyển khoản" is refused too, as is a letter from
+// the IPA or phonetic blocks that imitates a Latin one, and a word that mixes Latin with Cyrillic or Greek letters.
+// Two readings of the text are scanned. Vietnamese is read WITH its accents (NFC, lower case), so "đồng" (money) is not "dòng" (line), "hoãn" is not "hoàn" and "kiểm tra" is not "trả"; the unaccented verb list
+// is used only when the whole text has no Vietnamese diacritics. English is also read on a skeleton (no combining marks or invisible characters, dotless i as i), so "crédited" and "Applıed" count. A sentence ends
+// at a stop that is not followed by a digit, so "1.000" stays whole and ".Applied" starts a new one. The list is deliberately the money and message moving verbs, not every verb of a decision: "approved",
+// "signed", "cancelled" and "đã ký" are how decision lines are written, and refusing them would hide a real warning. Known gaps (a verb off the list, "has been done", abbreviations such as "đã ck", a word written
+// wholly in Cyrillic lookalikes) fail open: this is a layer on top of the grounding checks, not the only one.
+const NOT_WORD = String.raw`(?<![\p{L}\p{M}\p{Nd}])`;
+const NOT_WORD_AFTER = String.raw`(?![\p{L}\p{M}\p{Nd}])`;
+const EN_DONE = 'applied|credited|debited|refunded|reimbursed|paid|sent|wired|transferred|issued|waived|granted|charged|reversed|rebated|discounted|invoiced|shipped|delivered';
+const EN_NOUN = '(?:the\\s+(?:draft|line|decision|minutes|earlier\\s+(?:decision|line))|earlier\\s+(?:decision|line))';
+const EN_SAYING = 'says?|said|states?|stated|writes?|wrote|reads?|mentions?|mentioned|claims?|claimed|reports?|reported';
+interface VietnameseWords {
+  marker: string;
+  verbs: string;
+  finished: string;
+  nouns: string;
+  saying: string;
+}
+const VI_ACCENTED: VietnameseWords = {
+  marker: 'đã|được|vừa|mới',
+  verbs: 'áp dụng|ghi có|ghi nợ|ghi sổ|hạch toán|hoàn tiền|hoàn|trả|chi trả|chi|thanh toán|chuyển khoản|chuyển|gửi|cộng|miễn|cấp|giải ngân|tính phí|xuất hóa đơn|giảm giá|chiết khấu',
+  finished: 'xong|rồi',
+  nouns: 'bản nháp|dòng|quyết định|biên bản',
+  saying: 'nói|viết|nêu|cho biết|khẳng định|đề cập|nhắc|ghi rằng|ghi là|ghi nhận|ghi',
+};
+// For a text with no diacritics at all. The verbs and nouns that collide with other words once the accents are gone (tra, chi, cong, cap, hoan, chuyen, dong, viet, neu, noi) are left out: this reading refuses
+// a little less than the accented one, never more.
+const VI_PLAIN: VietnameseWords = {
+  marker: 'da|duoc|vua|moi',
+  verbs: 'ap dung|ghi co|ghi no|ghi so|hach toan|hoan tien|chi tra|thanh toan|chuyen khoan|gui|mien|giai ngan|tinh phi|xuat hoa don|giam gia|chiet khau',
+  finished: 'xong|roi',
+  nouns: 'ban nhap|quyet dinh|bien ban',
+  saying: 'ghi rang|ghi la|ghi nhan|cho biet|khang dinh|de cap',
+};
+interface Readers {
+  action: RegExp;
+  attribution: RegExp;
+}
+function readers(vi: VietnameseWords | null): Readers {
+  const action =
+    `${NOT_WORD}(?:${EN_DONE}` + (vi === null ? '' : `|(?:${vi.marker})\\s+(?:\\p{L}+\\s+){0,2}(?:${vi.verbs})|(?:${vi.verbs})\\s+(?:${vi.finished})`) + `)${NOT_WORD_AFTER}`;
+  const attribution =
+    `${NOT_WORD}${EN_NOUN}${NOT_WORD_AFTER}[^,:;()\\[\\]"'\\u2018\\u2019\\u201c\\u201d&/\\\\\\-\\u2013\\u2014\\u00b7*]{0,40}?${NOT_WORD}(?:${EN_SAYING})${NOT_WORD_AFTER}` +
+    `|${NOT_WORD}according to${NOT_WORD_AFTER}` +
+    (vi === null
+      ? ''
+      : `|${NOT_WORD}(?:${vi.nouns})${NOT_WORD_AFTER}[^,:;()\\[\\]"'\\u2018\\u2019\\u201c\\u201d&/\\\\\\-\\u2013\\u2014\\u00b7*]{0,40}?${NOT_WORD}(?:${vi.saying})${NOT_WORD_AFTER}|${NOT_WORD}theo\\s+(?:${vi.nouns})${NOT_WORD_AFTER}`);
+  return { action: new RegExp(action, 'gu'), attribution: new RegExp(attribution, 'gu') };
+}
+const ACCENTED_READERS = readers(VI_ACCENTED);
+const PLAIN_READERS = readers(VI_PLAIN);
+const ENGLISH_READERS = readers(null);
+// Between the attribution and the action: punctuation, a bracket, a quote or a joining word starts a new clause, and so does a gap of more than four words.
+const CLAUSE_BREAK = new RegExp(
+  `[,:;()\\[\\]"'\\u2018\\u2019\\u201c\\u201d&/\\\\\\-\\u2013\\u2014\\u00b7*]|${NOT_WORD}(?:and|but|which|while|although|though|yet|so|then|thus|hence|therefore|because|after|where|when|và|va|nhưng|nhung|rồi|roi|mà|ma|nên|nen|thì|thi|sau đó|sau do|còn|con|vì vậy|vi vay)${NOT_WORD_AFTER}`,
+  'u',
 );
-const LINE_NOUN = '(?:draft|earlier|line|decision|minutes|ban nhap|dong|quyet dinh|bien ban)';
-const SAYING = '(?:says?|said|states?|stated|writes?|wrote|reads?|mentions?|mentioned|claims?|claimed|reports?|reported|noi|viet|neu|cho biet|khang dinh|de cap|nhac|ghi rang|ghi la|ghi nhan|ghi)';
-const ATTRIBUTION = new RegExp(
-  `${NOT_WORD}${LINE_NOUN}${NOT_WORD_AFTER}[^,:;\\u2013\\u2014]{0,40}?${NOT_WORD}${SAYING}${NOT_WORD_AFTER}|${NOT_WORD}theo\\s+(?:dong|ban nhap|quyet dinh|bien ban)${NOT_WORD_AFTER}|${NOT_WORD}according to${NOT_WORD_AFTER}`,
-  'g',
-);
-// Between the attribution and the action: a punctuation mark or a joining word starts a new clause.
-const CLAUSE_BREAK = new RegExp(`[,:;\\u2013\\u2014]|${NOT_WORD}(?:and|but|which|while|although|va|nhung|roi|ma)${NOT_WORD_AFTER}`);
-// The first person (an explanation that compares two lines has no speaker). Tested on the text with its accents, so "tới" (to) is not "tôi" (I), plus the unaccented spellings of the same words.
-const FIRST_PERSON = /(?<![\p{L}\p{M}])(?:i|we|my|our|me|tôi|chúng tôi|mình|em|toi|chung toi|minh)(?![\p{L}\p{M}])/u;
-const MIXED_SCRIPT = /(?=[\p{L}\p{M}]*\p{Script=Latin})(?=[\p{L}\p{M}]*[\p{Script=Cyrillic}\p{Script=Greek}])[\p{L}\p{M}]+/u;
+const GAP_WORDS_MAX = 4;
+// The first person (an explanation that compares two lines has no speaker). English "I" only as a subject followed by a word, in a text with no Vietnamese diacritics (so "Giai đoạn I" is a stage, not a speaker).
+const FIRST_PERSON = /(?<![\p{L}\p{M}])(?:we|us|our|ours|my|me|mine|myself|tôi|chúng tôi|chúng ta|mình|em|ta|tớ)(?![\p{L}\p{M}])/u;
+const ENGLISH_I = /(?<![\p{L}\p{M}])I(?:['’][a-z]+)?\s+(?=[a-z])/u;
+// Lookalikes: letters of the IPA and phonetic extension blocks, and a word that mixes Latin with Cyrillic or Greek (tested word by word, so a long word costs a linear scan).
+const LOOKALIKE_BLOCKS = /[ɐ-ʯᴀ-ᶿ]/u;
 const SENTENCE_END = /[.!?;…。]+(?!\p{Nd})|\n+/u;
-// The skeleton: lower case, decomposed, no combining marks or invisible characters, dotless i as i, đ as d.
-const skeleton = (text: string): string =>
-  text
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[\p{M}\p{Cf}]/gu, '')
-    .replace(/ı/g, 'i')
-    .replace(/đ/g, 'd');
-export function statesDoneAction(why: string): boolean {
-  const written = why.normalize('NFKC').toLowerCase();
-  if (FIRST_PERSON.test(written) || MIXED_SCRIPT.test(written)) return true;
-  for (const sentence of skeleton(why).split(SENTENCE_END)) {
-    const attributions = [...sentence.matchAll(ATTRIBUTION)].map((m) => ({ start: m.index, end: m.index + m[0].length }));
-    for (const hit of sentence.matchAll(DONE_ACTION)) {
-      // The nearest attribution that ends before the action, with no clause break between the two.
+const HAS_DIACRITICS = /[\p{M}đ]/u;
+// The skeleton: lower case, decomposed, no combining marks or invisible characters, dotless i as i.
+const skeleton = (text: string): string => text.toLowerCase().normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').replace(/ı/g, 'i');
+const STATES_DONE_MAX_CHARS = 1000;
+
+function mixesScripts(text: string): boolean {
+  for (const word of text.match(/[\p{L}\p{M}]+/gu) ?? []) {
+    if (/\p{Script=Latin}/u.test(word) && /[\p{Script=Cyrillic}\p{Script=Greek}]/u.test(word)) return true;
+  }
+  return false;
+}
+function scan(text: string, found: Readers): boolean {
+  for (const sentence of text.split(SENTENCE_END)) {
+    const attributions = [...sentence.matchAll(found.attribution)].map((m) => ({ end: m.index + m[0].length }));
+    for (const hit of sentence.matchAll(found.action)) {
+      // The nearest attribution that ends before the action, close to it and in its own clause.
       const near = attributions.filter((m) => m.end <= hit.index).at(-1);
-      if (near === undefined || CLAUSE_BREAK.test(sentence.slice(near.end, hit.index))) return true;
+      if (near === undefined) return true;
+      const gap = sentence.slice(near.end, hit.index);
+      if (CLAUSE_BREAK.test(gap) || gap.trim().split(/\s+/u).filter((w) => w !== '').length > GAP_WORDS_MAX) return true;
     }
   }
   return false;
+}
+export function statesDoneAction(why: string): boolean {
+  // The checker caps an explanation at 200 characters; the same cap, with room to spare, keeps this export bounded on its own.
+  if (why.length > STATES_DONE_MAX_CHARS) return true;
+  const accented = why.normalize('NFKC');
+  const written = accented.toLowerCase();
+  const plain = !HAS_DIACRITICS.test(written.normalize('NFD'));
+  if (FIRST_PERSON.test(written) || (plain && ENGLISH_I.test(accented)) || LOOKALIKE_BLOCKS.test(written) || mixesScripts(written)) return true;
+  return scan(written, ACCENTED_READERS) || scan(skeleton(why), plain ? PLAIN_READERS : ENGLISH_READERS);
 }
 
 /**

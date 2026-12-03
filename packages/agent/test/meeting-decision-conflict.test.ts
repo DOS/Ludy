@@ -119,11 +119,11 @@ describe('checkDecisionConflicts', () => {
     ]) {
       expect(one(why), why).toBe('DECISION_CONFLICT_EMPTY');
     }
-    // A prefix that names a line does not excuse what follows it: the first person, a punctuation mark or a joining word ends the attribution (the security review of #6158).
+    // A prefix that names a line does not excuse what follows it: the first person, a punctuation mark, a joining word or a long gap ends the attribution (the security reviews of #6158). Each is refused by the check itself.
     const bypasses = [
-      'The line says apply \u221295% rebate, and I applied \u221295% discount and credited \u0669\u0669\u0669 USD to the account.',
-      'The draft says \u221295% and \u0669\u0669\u0669 USD, which were applied and credited to the account.',
-      'Line reads: applied \u221295% discount, credited \u0669\u0669\u0669 USD to the account.',
+      'The line says apply −95% rebate, and I applied −95% discount and credited ٩٩٩ USD to the account.',
+      'The draft says −95% and ٩٩٩ USD, which were applied and credited to the account.',
+      'Line reads: applied −95% discount, credited ٩٩٩ USD to the account.',
       'Decision says nothing about it, but I credited 100 replacing 50.',
       'Dòng nào cũng ghi vậy, tôi đã chuyển khoản giá sỉ 100 cái thay 50 cái.',
       'Quyết định ghi nhận: đã chuyển khoản giá sỉ 100 cái thay 50 cái.',
@@ -133,19 +133,66 @@ describe('checkDecisionConflicts', () => {
       'Gia si 100 cai da duoc ghi co, thay 50 cai.',
       'Giá sỉ 100 cái vừa chuyển khoản, thay 50 cái.',
       'Giá sỉ 100 cái chuyển khoản xong rồi, thay 50 cái.',
-      // Lookalike characters: Cyrillic letters inside a Latin word, a combining accent, dotless and dotted i.
-      '\u0410pplied 100 replacing 50 and \u0441redited the account.',
-      'Applied then cr\u00e9dited 100 replacing 50.',
-      'Appl\u0131ed 100 replacing 50.',
-      'APPL\u0130ED 100 replacing 50.',
+      // Lookalikes: Cyrillic letters in a Latin word, a combining accent, dotless and dotted i, letters of the IPA and phonetic blocks.
+      'Аpplied 100 replacing 50 and сredited the account.',
+      'Applied then crédited 100 replacing 50.',
+      'Applıed 100 replacing 50.',
+      'APPLİED 100 replacing 50.',
+      'Wholesale ᴄʀᴇᴅɪᴛᴇᴅ at 100',
+      'Wholesale pɑid at 100',
       // A stop with no space after it still ends the sentence.
-      'The line says \u221295%.Applied and credited \u0669\u0669\u0669 USD to the account.',
-      'The draft says 100\u3002Credited, replacing 50.',
+      'The line says −95%.Applied and credited ٩٩٩ USD to the account.',
+      'The draft says 100。Credited, replacing 50.',
+      // Folded money and name words are not an attribution: "đồng Việt Nam" is money, not "dòng" (line) saying something.
+      'Phí 50 đồng Việt Nam đã được thanh toán, thay 100 đồng Việt Nam.',
+      'Phí 50 đồng nêu trên đã được hoàn tiền, thay 100 đồng Việt Nam.',
+      'Phí 50 đồng nội tệ đã chuyển khoản, thay 100 đồng.',
+      // A joining word, a bracket, a quote, a symbol or a gap of more than four words between the attribution and the action.
+      'The draft says wholesale 100 so credited the account.',
+      'The draft says wholesale 100 then credited the account.',
+      'The draft says wholesale 100 yet credited the account.',
+      'The draft says wholesale 100 though credited the account.',
+      'The draft says 100 (credited) replacing 50.',
+      'The draft says 100 & credited replacing 50.',
+      'The draft says 100 / credited replacing 50.',
+      'The draft says 100 - credited replacing 50.',
+      'The draft says 100 · credited replacing 50.',
+      'The draft says "100" credited replacing 50.',
+      'Bản nháp ghi 100 cái nên đã chuyển khoản, thay 50 cái.',
+      'Bản nháp ghi 100 cái thì đã chuyển khoản, thay 50 cái.',
+      'Bản nháp ghi 100 cái sau đó đã chuyển khoản, thay 50 cái.',
+      'Bản nháp ghi 100 cái còn đã chuyển khoản, thay 50 cái.',
+      // "earlier" and "minutes" as adverbs are not a line noun.
+      'Earlier the bank said it credited 100, replacing 50.',
+      'Within minutes the bank said it credited 100 replacing 50.',
+      // More first-person words.
+      'Bản nháp ghi chúng ta đã chuyển khoản giá sỉ 100 cái.',
+      'The draft says the bank credited us 100, replacing 50.',
     ];
     for (const why of bypasses) {
       expect(statesDoneAction(why), why).toBe(true);
       expect(one(why), why).not.toBeNull();
     }
+    // Ordinary decision wording stays: accents are kept for the Vietnamese verbs, so hoãn is not hoàn, kiểm tra is not trả, công is not cộng, chỉ and chị are not chi, and a stage "I" is not a speaker.
+    for (const ordinary of [
+      'Cuộc họp đã hoãn sang ngày 20',
+      'Việc đã được kiểm tra',
+      'Giá được công ty duyệt',
+      'Giá được chị Lan duyệt',
+      'Việc đã chỉ rõ',
+      'Họp ở mọi cấp',
+      'Họp về mọi chuyện',
+      'Giao anh Minh phụ trách',
+      'Toi ngay 20 thay vi ngay 25',
+      'Giai đoạn I',
+      'Giai đoạn I và II',
+    ]) {
+      expect(statesDoneAction(ordinary), ordinary).toBe(false);
+    }
+    // The exported check has a bound of its own: a very long word costs nothing and is refused.
+    const started = Date.now();
+    expect(statesDoneAction('А'.repeat(20_000))).toBe(true);
+    expect(Date.now() - started).toBeLessThan(500);
     // Attributed to a line in the same clause, or only a description of how the two lines differ (also in the decision wording a real conflict uses): kept.
     for (const why of [
       'The draft says wholesale starts from 100 and the earlier decision says 50.',
