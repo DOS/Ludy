@@ -115,7 +115,7 @@ function openingEnd(text: string, from: number): number {
 
 // The index of the `</tag>` that closes the element whose opening tag ended at `from`: a nested element of the same name is skipped.
 function closingTag(text: string, tag: string, from: number): number {
-  const escaped = tag.replace(/\./g, '\\.');
+  const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   let depth = 1;
   for (const m of text.slice(from).matchAll(new RegExp(`<(/?)${escaped}(?=[\\s>/])`, 'g'))) {
     const at = from + m.index;
