@@ -7249,10 +7249,13 @@ BEGIN
     AND o.invalidated_at IS NULL
     AND o.verified_at IS NULL;
 
-  v_final_exp := CASE
-    WHEN v_env.expires_at IS NOT NULL AND v_env.expires_at > p_now THEN v_env.expires_at
-    ELSE p_expires_at
-  END;
+  v_final_exp := LEAST(
+    CASE
+      WHEN v_env.expires_at IS NOT NULL AND v_env.expires_at > p_now THEN v_env.expires_at
+      ELSE p_expires_at
+    END,
+    p_now + interval '720 hours'
+  );
 
   INSERT INTO ludy_sign.signing_token (org_id, envelope_id, signer_id, token_sha256, expires_at, created_by)
   VALUES (v_org, v_env.id, v_signer.id, v_token_hash, v_final_exp, v_env.created_by)
