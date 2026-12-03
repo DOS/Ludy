@@ -464,11 +464,13 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
 
   it('never shows a meeting-derived task under its own title: a client title is required to add or keep one, and a row without it stays off the public page (#6107)', async () => {
     const MEETING_TITLE = 'TIÊU ĐỀ CUỘC HỌP BÍ MẬT KHÁCH HÀNG NỢ 77000000';
-    const fromMeeting = async (type: string, number: number, extra: Record<string, string> = {}): Promise<string> => {
+    // The note of a deal update after a meeting is the description of its task (#6037): it is not the client's to read either.
+    const NOTE_CANARY = 'GHI CHÚ SAU CUỘC HỌP BÍ MẬT GÓI THỬ 12000000';
+    const fromMeeting = async (type: string, number: number, extra: Record<string, string> = {}, description: string | null = null): Promise<string> => {
       const task = await sqlAdmin<{ id: string }>(
-        `INSERT INTO ludy_kernel.task (org_id, title, source, source_ref, created_by_type, created_by_id)
-         VALUES ($1, $2, 'human', $3::jsonb, 'user', $4) RETURNING id`,
-        [orgId, `${MEETING_TITLE} ${number}`, JSON.stringify({ type, id: randomUUID(), ...extra }), users.member],
+        `INSERT INTO ludy_kernel.task (org_id, title, description, source, source_ref, created_by_type, created_by_id)
+         VALUES ($1, $2, $5, 'human', $3::jsonb, 'user', $4) RETURNING id`,
+        [orgId, `${MEETING_TITLE} ${number}`, JSON.stringify({ type, id: randomUUID(), ...extra }), users.member, description],
       );
       const id = task.rows[0]!.id;
       await sqlAdmin(
@@ -478,7 +480,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
       return id;
     };
     const itemTask = await fromMeeting('meetings.action_item', 301);
-    const sourceTask = await fromMeeting('meetings.meeting', 302);
+    const sourceTask = await fromMeeting('meetings.meeting', 302, {}, NOTE_CANARY);
     const legacyTask = await fromMeeting('meetings.action_item', 303);
     // An occurrence of a recurring series that copied a meeting task keeps the meeting type of its origin in `via`.
     const recurringTask = await fromMeeting('projects.recurring', 304, { via: 'meetings.action_item' });
@@ -523,6 +525,13 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     expect(viaPage.tasks.map((t) => t.title)).toContain('Lịch lặp hằng tuần cho khách');
     expect(JSON.stringify(viaPage)).not.toContain('TIÊU ĐỀ CUỘC HỌP');
     expect(JSON.stringify(after)).not.toContain('TIÊU ĐỀ CUỘC HỌP');
+
+    // A task made from a meeting that holds a deal-update note as its description, shown with a client title and a client summary: the page has those two and never the note.
+    await exec('member', 'projects.portal.task.add', { portalLinkId: link.link.id, taskId: sourceTask, clientTitle: 'Cập nhật bước tiếp theo cho khách', clientSummary: 'Hai bên đã thống nhất bước tiếp theo' });
+    const notePage = (await portalView(runtime, { token: link.token })) as { tasks: Array<{ title: string }> };
+    expect(notePage.tasks.map((t) => t.title)).toContain('Cập nhật bước tiếp theo cho khách');
+    expect(JSON.stringify(notePage)).not.toContain('GHI CHÚ SAU CUỘC HỌP');
+    expect(JSON.stringify(notePage)).not.toContain('12000000');
   });
 
   it('enforces RBAC, LE scope, creator removal fail-closed, and app/entitlement gates over HTTP', async () => {

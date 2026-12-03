@@ -243,11 +243,21 @@ suite('the recorder\'s Vy updating the deal a meeting is linked to (#4766)', () 
     expect(await tasksOf(meetingId)).toHaveLength(1);
     expect(await activityOf(partyId)).toHaveLength(1);
     // Audit: ids, flags and counts, never the texts.
-    const audit = await sqlAdmin<{ command: string; detail: unknown }>(`SELECT command, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command IN ('meetings.deal_update.confirm', 'crm.deal.meeting_update.apply')`, [orgId]);
+    // The note is the description of the task now (#6037): the audit rows of the command that wrote it (kernel.task.create_from_source) and of a later edit by a member (kernel.task.update) hold no text either.
+    const EDITED = 'Đã sửa: gói thử 3 tuần tại xưởng Bình Minh.';
+    await exec('other', 'kernel.task.update', { id: done.taskId, description: EDITED });
+    expect((await tasksOf(meetingId))[0]?.description).toBe(EDITED);
+    const audit = await sqlAdmin<{ command: string; detail: unknown }>(
+      `SELECT command, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command IN ('meetings.deal_update.confirm', 'crm.deal.meeting_update.apply', 'kernel.task.create_from_source', 'kernel.task.update')`,
+      [orgId],
+    );
     expect(audit.rows.length).toBeGreaterThan(0);
+    expect(audit.rows.map((r) => r.command)).toEqual(expect.arrayContaining(['kernel.task.create_from_source', 'kernel.task.update']));
     const text = JSON.stringify(audit.rows);
     expect(text).not.toContain('Bình Minh');
     expect(text).not.toContain(STEP);
+    expect(text).not.toContain(NOTE);
+    expect(text).not.toContain(EDITED);
     expect(text).toContain(String(done.taskId));
   });
 
