@@ -8,8 +8,8 @@
 -- source is that meeting, takes a meeting id and nothing else, and returns how many rows it changed (never text). Who may call it is checked here, not trusted from the caller: a signed-in member who is the meeting's recorder or an
 -- owner or admin of the org who is not a viewer now (the recorder's redaction and delete, an owner's compliance delete), or the system context of the worker login (the retention job's draft shred and the
 -- replay of a shred); any other context is refused.
--- Called by: the delete trigger of ludy_meetings.meeting (restated below from 20270412020000 with the call added, only when the context is the org of the row and a member or the system, and not the org purge, which
--- deletes the signals and the triage items itself; a delete by a database operator has no such context and runs as before), so the recorder's and an owner's delete, the retention text shred (it deletes the meeting) and the
+-- Called by: the delete trigger of ludy_meetings.meeting (restated below from 20270412020000 with the call added, only when the context is the org of the row and a member or the system, and not the org purge (the
+-- ludy.org_purge setting, or the system context of an offboarding or closed org: the purge deletes the signals and the triage items itself); a delete by a database operator has no such context and runs as before), so the recorder's and an owner's delete, the retention text shred (it deletes the meeting) and the
 -- replay of a shred reach it through the trigger; meetings.transcript.redact and meetings.retention.shred kind draft call it themselves, as those two keep the meeting.
 -- A backfill clears the same copies of meetings that no longer exist, org by org through the join, which is safe to run again.
 -- EXECUTE goes to the tenant login (the recorder's commands), the worker (the retention job) and the app login, which #6131 registered this definer for (the org-app-public-definers registry pins it; the caller check above
@@ -84,10 +84,16 @@ BEGIN
   -- migration-lint: cross-module the meeting's delete removes the notes made from its transcript (#5888); the notes schema has no hook of its own for a meeting
   DELETE FROM ludy_notes.note n WHERE n.org_id = OLD.org_id AND n.source_meeting_id = OLD.id;
 
-  -- The quote and the text copied into roadmap signals and triage items (#6037). Only in the org's own member or system context, and not in the org purge (it runs in the system context of the org it closes and
-  -- deletes the signals and the triage items itself, so a call per meeting would be two scans of a triage table with no index on its source for rows about to go); a database operator has no such context.
+  -- The quote and the text copied into roadmap signals and triage items (#6037). Only in the org's own member or system context, and not in the org purge: it runs in the system context of the org it closes and
+  -- deletes the signals and the triage items itself, so a call per meeting would be two scans of a triage table with no index on its source for rows about to go. Two guards, because ludy_kernel.org_purge sets
+  -- ludy.org_purge only around its first block of deletes and resets it before the per-table deletes that reach the meetings: the setting, and the system context of an org whose tenant row is offboarding or
+  -- closed (ludy_kernel.org_purge_refusal lets a purge run only for an offboarding org, and its copies go with the purge). A database operator has no such context.
   IF ludy_kernel.ctx_org_id() IS NOT DISTINCT FROM OLD.org_id AND ludy_kernel.ctx_actor_type() IN ('user', 'system')
-     AND pg_catalog.current_setting('ludy.org_purge', true) IS DISTINCT FROM OLD.org_id::text THEN
+     AND pg_catalog.current_setting('ludy.org_purge', true) IS DISTINCT FROM OLD.org_id::text
+     AND NOT (
+       ludy_kernel.ctx_actor_type() = 'system'
+       AND EXISTS (SELECT 1 FROM ludy_kernel.tenant t WHERE t.org_id = OLD.org_id AND t.status IN ('offboarding', 'closed'))
+     ) THEN
     PERFORM ludy_meetings.meeting_copies_clear(OLD.id);
   END IF;
 
