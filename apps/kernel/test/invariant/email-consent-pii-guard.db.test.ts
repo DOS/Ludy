@@ -178,6 +178,7 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
       { actor: asUser(userId), orgId, idempotencyKey: randomUUID() },
     );
 
+    const createIdemKey = randomUUID();
     const contact = await api.execute<EmailContact>(
       'email.contact.create',
       {
@@ -188,8 +189,10 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
         consentSource: 'front_desk',
         note: 'Ghi chú cần xóa theo PDPL',
       },
-      { actor: asUser(userId), orgId, idempotencyKey: randomUUID() },
+      { actor: asUser(userId), orgId, idempotencyKey: createIdemKey },
     );
+    expect(JSON.stringify(contact)).not.toContain('Ghi chú cần xóa theo PDPL');
+    expect(contact.subscriptions.every((s) => s.operatorNote === undefined)).toBe(true);
 
     const bystander = await api.execute<EmailContact>(
       'email.contact.create',
@@ -332,6 +335,21 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
     );
     expect(JSON.stringify(findReplayed)).not.toContain('Ghi chú cần xóa theo PDPL');
     expect(JSON.stringify(findReplayed)).not.toContain('Giới thiệu bởi subject@example.com');
+
+    const replayedCreate = await api.execute<EmailContact>(
+      'email.contact.create',
+      {
+        email: 'subject@example.com',
+        name: 'Subject',
+        topicIds: [topic.id],
+        consentBasis: 'in_person',
+        consentSource: 'front_desk',
+        note: 'Ghi chú cần xóa theo PDPL',
+      },
+      { actor: asUser(userId), orgId, idempotencyKey: createIdemKey },
+    );
+    expect(JSON.stringify(replayedCreate)).not.toContain('Ghi chú cần xóa theo PDPL');
+    expect(replayedCreate.subscriptions.every((s) => s.operatorNote === undefined)).toBe(true);
 
     const replayed = await api.execute<Record<string, unknown>>(
       'email.subscription.change',

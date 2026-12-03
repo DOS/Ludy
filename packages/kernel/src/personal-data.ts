@@ -1684,9 +1684,10 @@ async function findPersonalData(
   probe: Probe,
   privateCounts: boolean,
   documentedPartyIds: readonly string[] = [],
-  options: { includePendingNoteAttachments?: boolean } = {},
+  options: { includePendingNoteAttachments?: boolean; includeLegacyConsentEvents?: boolean } = {},
 ): Promise<PersonalDataResult> {
   const includePendingNoteAttachments = options.includePendingNoteAttachments ?? true;
+  const includeLegacyConsentEvents = options.includeLegacyConsentEvents ?? true;
   const matches: PersonalDataResult['matches'] = [];
   let truncated = false;
   let pendingSharedAttachments = 0;
@@ -1952,7 +1953,7 @@ async function findPersonalData(
   // Pre-#6306 append-only consent_event rows could hold free-text PII in source or legacy evidence fields.
   // Surface matching legacy rows (by SQL EXISTS on contact_point/party or free-text mention) as keep_record
   // without copying free-text fields into find results or idempotency_key.response.
-  if (await hasUnvalidatedLegacyConsentEvents(trx)) {
+  if (includeLegacyConsentEvents && (await hasUnvalidatedLegacyConsentEvents(trx))) {
     const legacyConsentEvents = await sql<{ id: string; contact_point_id: string; topic_id: string; occurred_at: Date }>`
       SELECT ce.id, ce.contact_point_id, ce.topic_id, ce.occurred_at
         FROM ludy_email.consent_event ce
@@ -3937,6 +3938,7 @@ export const personalDataErase = defineCommand({
     // skip recounting pending note attachments here since erase already queried both pending and failed attachment queues.
     const after = await findPersonalData(ctx.trx, ctx.orgId, probe, false, documentedPartyIds, {
       includePendingNoteAttachments: false,
+      includeLegacyConsentEvents: false,
     });
     // Count all unredacted quote_excerpt rows skipped by shortNumber in one org-scoped aggregate (both readable rows
     // beyond PERSONAL_DATA_ROW_LIMIT and unreadable, expired, or deleted meeting rows omitted by findPersonalData),

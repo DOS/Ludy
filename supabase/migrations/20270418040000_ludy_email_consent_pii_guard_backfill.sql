@@ -32,10 +32,11 @@ ALTER TABLE ludy_email.subscription
 ALTER TABLE ludy_email.signup_form
   VALIDATE CONSTRAINT signup_form_consent_text_version_ck;
 
-DROP TRIGGER IF EXISTS a_signup_form_legacy_version_norm ON ludy_email.signup_form;
-
 ALTER TABLE ludy_email.opt_in_token
   VALIDATE CONSTRAINT opt_in_token_source_structured_ck;
 
 ALTER TABLE ludy_email.opt_in_token
   VALIDATE CONSTRAINT opt_in_token_consent_text_version_ck;
+
+-- Drop the temporary trigger last in this file so ACCESS EXCLUSIVE on signup_form does not span opt_in_token validation.
+DROP TRIGGER IF EXISTS a_signup_form_legacy_version_norm ON ludy_email.signup_form;
