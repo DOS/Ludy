@@ -65,15 +65,15 @@ export function InvoiceTable({ invoices, partyLabel }: { invoices: Invoice[]; pa
   const t = useTranslations('vat');
   const f = useFormat();
   return (
-    <DataTable numeric={[4, 5]} head={[t('columns.issueDate'), t('columns.number'), partyLabel, t('columns.rate'), t('columns.taxable'), t('columns.vat'), t('columns.notes')]}>
+    <DataTable numeric={[4, 5]} stacked head={[t('columns.issueDate'), t('columns.number'), partyLabel, t('columns.rate'), t('columns.taxable'), t('columns.vat'), t('columns.notes')]}>
       {invoices.flatMap((invoice) =>
         invoice.rates.map((rate, i) => (
           <TableRow key={`${invoice.id}-${rate.rate}`}>
-            <TableCell className="text-muted-foreground tabular-nums">
+            <TableCell data-label={i === 0 ? t('columns.issueDate') : undefined} className="text-muted-foreground tabular-nums">
               {i === 0 ? f.date(invoice.issueDate) : ''}
               {i === 0 && invoice.saleDate && <span className="block text-xs text-subtle-foreground">{t('saleOn', { date: f.date(invoice.saleDate) })}</span>}
             </TableCell>
-            <TableCell className="font-mono text-xs text-foreground">
+            <TableCell data-label={i === 0 ? t('columns.number') : undefined} className="font-mono text-xs text-foreground">
               {i === 0 ? `${invoice.series ? `${invoice.series}-` : ''}${invoice.number}` : ''}
             </TableCell>
             <TableCell className="text-foreground">
@@ -84,9 +84,9 @@ export function InvoiceTable({ invoices, partyLabel }: { invoices: Invoice[]; pa
                 </>
               )}
             </TableCell>
-            <TableCell className="text-muted-foreground">{t(`rates.${rate.rate}`)}</TableCell>
-            <TableCell className={`${NUM} text-foreground`}>{f.money(rate.taxable)}</TableCell>
-            <TableCell className={`${NUM} text-foreground`}>{f.money(rate.vat)}</TableCell>
+            <TableCell data-label={t('columns.rate')} className="text-muted-foreground">{t(`rates.${rate.rate}`)}</TableCell>
+            <TableCell data-label={t('columns.taxable')} className={`${NUM} text-foreground`}>{f.money(rate.taxable)}</TableCell>
+            <TableCell data-label={t('columns.vat')} className={`${NUM} text-foreground`}>{f.money(rate.vat)}</TableCell>
             <TableCell>
               {i === 0 && (
                 <div className="flex flex-wrap gap-1">
@@ -212,14 +212,14 @@ export function LateSales({ data }: { data: Pick<VatReport, 'lateSales'> }) {
         {t('lateSales.title', { count: f.number(data.lateSales.length) })}
       </h2>
       <p className="mb-2 text-sm text-muted-foreground">{t('lateSales.hint')}</p>
-      <DataTable numeric={[4]} head={[t('columns.number'), t('columns.buyer'), t('lateSales.saleDate'), t('lateSales.originalPeriod'), t('columns.vat'), t('columns.notes')]}>
+      <DataTable numeric={[4]} stacked head={[t('columns.number'), t('columns.buyer'), t('lateSales.saleDate'), t('lateSales.originalPeriod'), t('columns.vat'), t('columns.notes')]}>
         {data.lateSales.map((sale) => (
           <TableRow key={sale.documentId}>
-            <TableCell className="font-mono text-xs text-foreground">{`${sale.series ? `${sale.series}-` : ''}${sale.number}`}</TableCell>
-            <TableCell className="text-foreground">{sale.partyName}</TableCell>
-            <TableCell className="text-muted-foreground tabular-nums">{f.date(sale.saleDate)}</TableCell>
-            <TableCell className="text-foreground">{sale.originalPeriod}</TableCell>
-            <TableCell className={`${NUM} text-foreground`}>{f.money(sale.vatAmount)}</TableCell>
+            <TableCell data-label={t('columns.number')} className="font-mono text-xs text-foreground">{`${sale.series ? `${sale.series}-` : ''}${sale.number}`}</TableCell>
+            <TableCell data-label={t('columns.buyer')} className="text-foreground">{sale.partyName}</TableCell>
+            <TableCell data-label={t('lateSales.saleDate')} className="text-muted-foreground tabular-nums">{f.date(sale.saleDate)}</TableCell>
+            <TableCell data-label={t('lateSales.originalPeriod')} className="text-foreground">{sale.originalPeriod}</TableCell>
+            <TableCell data-label={t('columns.vat')} className={`${NUM} text-foreground`}>{f.money(sale.vatAmount)}</TableCell>
             <TableCell>
               <Badge variant="warning">{sale.supplementary ? t('lateSales.supplementary') : t('lateSales.counted')}</Badge>
             </TableCell>
@@ -255,6 +255,7 @@ function PaymentChecks({ data, canMark, legalEntityId }: { data: VatReport; canM
         <>
           <DataTable
             numeric={[2, 3]}
+            stacked
             head={[t('columns.invoice'), t('columns.seller'), t('columns.total'), t('columns.vat'), t('columns.method'), t('columns.status'), ...(canMark ? [t('columns.actions')] : [])]}
           >
             {checks.items.map((item) => {
@@ -266,10 +267,10 @@ function PaymentChecks({ data, canMark, legalEntityId }: { data: VatReport; canM
                     <span className="font-mono text-xs">{doc ? `${doc.series ? `${doc.series}-` : ''}${doc.number}` : ''}</span>
                     {doc && <span className="block text-xs text-subtle-foreground">{f.date(doc.issueDate)}</span>}
                   </TableCell>
-                  <TableCell className="text-foreground">{doc?.partyName ?? ''}</TableCell>
-                  <TableCell className={NUM}>{f.money(item.total)}</TableCell>
-                  <TableCell className={NUM}>{f.money(item.vatAmount)}</TableCell>
-                  <TableCell className="text-muted-foreground">{item.paymentMethod ?? t('methodMissing')}</TableCell>
+                  <TableCell data-label={t('columns.seller')} className="text-foreground">{doc?.partyName ?? ''}</TableCell>
+                  <TableCell data-label={t('columns.total')} className={NUM}>{f.money(item.total)}</TableCell>
+                  <TableCell data-label={t('columns.vat')} className={NUM}>{f.money(item.vatAmount)}</TableCell>
+                  <TableCell data-label={t('columns.method')} className="text-muted-foreground">{item.paymentMethod ?? t('methodMissing')}</TableCell>
                   <TableCell>
                     <Badge variant={item.mark?.outcome === 'paid_by_bank' ? 'success' : 'warning'}>{status(item)}</Badge>
                     {item.mark?.voucherId && <span className="block text-xs text-subtle-foreground">{t('withVoucher')}</span>}
