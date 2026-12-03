@@ -24,11 +24,20 @@ export const ASK_ESTIMATE = { inputTokens: 6_800, outputTokens: 600 } as const;
 // The status and the start take nothing: the question is read only by the lines query and the route.
 export const zAskEmpty = z.strictObject({});
 
-// `meetingId` limits the question to one meeting (#4815, the box on a meeting's page): the same run, meter and checks, over the lines of that meeting the member reads. Absent, the question is across meetings.
-export const zAskInput = z.strictObject({ question: z.string().trim().min(ASK_QUESTION_MIN).max(ASK_QUESTION_MAX), meetingId: zId.optional() });
+// What the question is limited to, besides the whole of the lines the member reads (#5980): `meetingId` is one meeting (#4815, the box on a meeting's page); `target` is one customer, a party (a contact) or a deal, and the
+// question is then answered from the meetings linked to it that the member reads (the box on the contact page and on the deal page). The same run, meter key and checks as the question across meetings; the target adds no
+// door: the meetings are the ones the member's own row security shows, linked to that party or deal. Both at once is refused.
+// `thread` (#5980 step 2) is an Inbox conversation: `targetId` is the conversation id, and the SERVER turns it into the thread's customer, only when the caller reads the thread and its customer is verified
+// (a person linked a contact, and an email thread's sender is one the receiving server vouched for). The client never sends the customer of a thread, so a sender nobody vouched for pulls no customer's meetings.
+export const ASK_TARGET_KINDS = ['party', 'deal', 'thread'] as const;
+export const zAskTarget = z.strictObject({ kind: z.enum(ASK_TARGET_KINDS), targetId: zId });
+export type AskTarget = z.infer<typeof zAskTarget>;
+const askBase = z.strictObject({ question: z.string().trim().min(ASK_QUESTION_MIN).max(ASK_QUESTION_MAX), meetingId: zId.optional(), target: zAskTarget.optional() });
+export const zAskInput = askBase.refine((v) => v.meetingId === undefined || v.target === undefined, { message: 'Ask about one meeting or one customer, not both' });
 export type AskInput = z.infer<typeof zAskInput>;
-// The plain list of one meeting's lines (no model): `meetingId` is required, so the route is one bounded read of a meeting the caller reads, never the cross-meeting search without the question box's budget.
-export const zAskMeetingLinesInput = zAskInput.required({ meetingId: true });
+// The plain list of the lines of one meeting or one customer's meetings (no model): one of `meetingId` and `target` is required, so the route is one bounded read of meetings the caller reads, never the cross-meeting search
+// without the question box's budget.
+export const zAskMeetingLinesInput = askBase.refine((v) => (v.meetingId === undefined) !== (v.target === undefined), { message: 'Name one meeting or one customer' });
 
 // Whether Vy may be asked now, and why not: the deployment's switch is off (`off`), the member may not work with Vy (`forbidden`), a kill switch of the org, the module or the operator holds AI (`paused`), or this month's budget of the org or
 // the meetings module is spent (`budget`). `estimate` is the cost of one question; null cost when the deployment sets no price. The amount left is not here: only an owner or an admin reads the

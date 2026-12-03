@@ -21,7 +21,7 @@ const HANDOFF_ELIGIBLE_QUOTE_STATUSES = new Set<QuoteStatus>(['draft', 'sent', '
 const RETRYABLE_ENVELOPE_STATUSES = new Set<SignEnvelopeStatus>(['voided', 'expired', 'declined']);
 const zValidEmail = z.email().max(254);
 
-const SIGN_STATUS_BADGE_VARIANT: Record<
+export const SIGN_STATUS_BADGE_VARIANT: Record<
   SignEnvelopeStatus,
   'secondary' | 'warning' | 'success' | 'destructive' | 'outline'
 > = {

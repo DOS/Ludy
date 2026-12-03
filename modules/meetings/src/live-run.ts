@@ -30,7 +30,7 @@ import {
   type LiveNotesInput,
   type LiveStatus,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, sha256Hex, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { assembleFacts, assembleState } from './live-assemble.ts';
 import { isSummaryEnabled } from './summary-run.ts';
 import { vnDay } from './retention.ts';
@@ -248,7 +248,9 @@ export const liveStatus = defineQuery({
 // STARTED (not after the draft was copied: a line the ticks copy while the model is working must be read by the next refresh, not skipped); a line the last refresh also
 // read may come back once, which the previous notes absorb. Read in the recorder's own context, so only the recorder can ask. When the recorder holds a draft of their own
 // the live notes do not fight it and read nothing, so nothing is spent.
-async function notesInput(ctx: CommandContext | QueryContext, meetingId: string): Promise<LiveNotesInput> {
+//
+// `through` bounds the lines to those written up to that line (#5932): the copy of a finished run keys the lines the run read and not the ones written while the model was working. Without it the latest lines count.
+async function notesInput(ctx: CommandContext | QueryContext, meetingId: string, through: number | null = null): Promise<LiveNotesInput> {
   const meeting = await ctx.trx
     .selectFrom('ludy_meetings.meeting')
     .select(['language'])
@@ -280,28 +282,42 @@ async function notesInput(ctx: CommandContext | QueryContext, meetingId: string)
         .where('stage', '=', 'draft')
         .where('source_run_id', 'is not', null)
         .orderBy('created_at')
+        // Items made in one statement share a time: the id fixes their order, so the key of the previous notes is the same wherever it is computed (#5932).
+        .orderBy('id')
         .execute()
     : [];
-  let lines: Array<{ start_seconds: number; end_seconds: number; text: string }> = [];
+  let lines: Array<{ seq: number; start_seconds: number; end_seconds: number; text: string }> = [];
   if (!other) {
     let query = ctx.trx
       .selectFrom('ludy_meetings.live_line')
-      .select(['start_seconds', 'end_seconds', 'text'])
+      .select(['seq', 'start_seconds', 'end_seconds', 'text'])
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', meetingId)
       .where('text', '<>', '');
     if (since) query = query.where('created_at', '>', since);
+    if (through !== null) query = query.where('seq', '<=', through);
     // At most the latest LIVE_NOTES_LINES_MAX lines: a gap longer than that (the page was closed, the budget was out) is not read by the live notes; the batch summary
     // after the meeting reads the whole transcript.
     lines = (await query.orderBy('seq', 'desc').limit(LIVE_NOTES_LINES_MAX).execute()).reverse();
   }
   const decisions = draft ? ((typeof draft.decisions === 'string' ? JSON.parse(draft.decisions) : draft.decisions) as unknown) : [];
+  const previous = draft ? { summary: draft.summary, decisions: Array.isArray(decisions) ? decisions.filter((d): d is string => typeof d === 'string') : [], items: items.map((i) => i.title) } : null;
+  const shown = lines.map((l) => ({ startSeconds: l.start_seconds, endSeconds: l.end_seconds, text: l.text }));
   return zLiveNotesInput.parse({
     meetingId,
     language: meeting.language,
-    previous: draft ? { summary: draft.summary, decisions: Array.isArray(decisions) ? decisions.filter((d): d is string => typeof d === 'string') : [], items: items.map((i) => i.title) } : null,
-    lines: lines.map((l) => ({ startSeconds: l.start_seconds, endSeconds: l.end_seconds, text: l.text })),
+    previous,
+    lines: shown,
+    // The key of exactly what the model is given: the previous notes and these lines (#5932).
+    sourceKey: sha256Hex(JSON.stringify(['live_source', previous, shown.map((l) => [l.startSeconds, l.endSeconds, l.text])])),
+    // The lines are in seq order, so the last one is the furthest the run reads.
+    sourceThrough: lines.at(-1)?.seq ?? -1,
   });
+}
+
+/** The key of the lines and the previous notes a live notes run read, as they are now (#5932): what `meetings.live.notes_copy` compares with the key the run stored. `through` is the last line the run read. */
+export async function currentLiveSourceKey(ctx: CommandContext | QueryContext, meetingId: string, through: number): Promise<string> {
+  return (await notesInput(ctx, meetingId, through)).sourceKey as string;
 }
 
 // The most lines one refresh reads: about forty minutes of speech at one line per piece.

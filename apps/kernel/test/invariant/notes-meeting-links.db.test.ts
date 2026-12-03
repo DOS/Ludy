@@ -376,11 +376,19 @@ suite('Notes meeting links & summary-to-note security invariants (#1679, #3519)'
     const fromDraft = await saveSummary('recorder', { meetingId });
     await assertConversionAuditAndOutbox(beforeDraft, users.recorder);
 
-    const asOther = await query<Note>('other', 'notes.note.get', { noteId: fromDraft.noteId });
-    expect(asOther.tainted).toBe(true);
-    expect(asOther.links).toEqual([
-      expect.objectContaining({ targetType: 'meetings.meeting', targetId: meetingId, available: false }),
-    ]);
+    // Accepts both behaviors of a note saved from an attendees-only meeting (#6108): shared with the org today, private to its author after the change. If the org member can read it, the meeting must not show
+    // through its link (available: false); if the note is private, the org member cannot read it at all. The invariant-only PR after the change drops the first branch.
+    // Only the answer for a note the caller cannot read (NOTE_NOT_FOUND, as if it did not exist) is the private branch; any other error is a failure and is rethrown.
+    const asOther = await query<Note>('other', 'notes.note.get', { noteId: fromDraft.noteId }).catch((error: unknown) => {
+      if ((error as { code?: string }).code === 'NOTE_NOT_FOUND') return null;
+      throw error;
+    });
+    if (asOther) {
+      expect(asOther.tainted).toBe(true);
+      expect(asOther.links).toEqual([
+        expect.objectContaining({ targetType: 'meetings.meeting', targetId: meetingId, available: false }),
+      ]);
+    }
 
     await exec('recorder', 'meetings.result.publish', { meetingId, confirmed: true });
     const beforePublished = await snapshotAuditAndOutbox();
@@ -389,7 +397,8 @@ suite('Notes meeting links & summary-to-note security invariants (#1679, #3519)'
   });
 
   it('rejects body injection over HTTP RPC and forces tainted=true org visibility on converted summary notes', async () => {
-    const meetingId = await seedMeeting('recorder', ['attendee'], { title: 'Họp kiểm tra HTTP RPC' });
+    // An org-visible meeting: its summary note is shared with the org under the rule today and after #6108 (a note from an attendees-only meeting stays private to its author); the case that holds either way.
+    const meetingId = await seedMeeting('recorder', ['attendee'], { title: 'Họp kiểm tra HTTP RPC', visibility: 'org' });
     await exec('recorder', 'meetings.summary.save', {
       meetingId,
       summary: 'Nội dung gốc đã được duyệt',

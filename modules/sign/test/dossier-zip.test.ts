@@ -400,4 +400,48 @@ describe('computeDossierReadiness deterministic checks (#5965)', () => {
     expect(res.readinessStatus).toBe('incomplete');
     expect(res.issues.map((i) => i.code)).toEqual(['kyc_missing']);
   });
+
+  it('keeps depositAmount null (never literal "null") when unresolved formula deposit has amount = null (#5964)', () => {
+    const res = computeDossierReadiness({
+      envelopeId: '01900000-0000-7000-8000-000000000014',
+      title: 'Hop dong dat coc cong thuc dang cho dien',
+      status: 'sent',
+      sealStatus: null,
+      certificateCode: null,
+      sourceKind: 'standalone',
+      parentEnvelopeId: null,
+      sentAt: '2026-07-01T00:00:00.000Z',
+      completedAt: null,
+      obligation: null,
+      formulaFields: [{ fieldKey: 'tong_coc', label: 'Tong cong', valueText: null }],
+      taxCodeFields: [],
+      kycChecks: [],
+      hasChildFollowup: false,
+      deposit: {
+        memoToken: 'CK-FORM0001',
+        amount: null,
+        currency: 'VND',
+        signerProofFileId: null,
+      },
+    });
+
+    expect(res.depositMemo).toBe('CK-FORM0001');
+    expect(res.depositAmount).toBeNull();
+    expect(res.depositCurrency).toBe('VND');
+    expect(res.hasDepositProof).toBe(false);
+
+    const csv = buildAuditDossierCsv([
+      {
+        envelopeId: res.envelopeId,
+        folderName: '01-env-hop-dong',
+        sealedSha256: null,
+        parentEnvelopeId: null,
+        relationshipKind: null,
+        files: [],
+        readiness: res,
+      },
+    ]);
+    expect(csv).toContain('CK-FORM0001,,VND');
+    expect(csv).not.toContain(',null,');
+  });
 });

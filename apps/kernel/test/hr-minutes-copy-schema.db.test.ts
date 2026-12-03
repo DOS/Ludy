@@ -306,6 +306,7 @@ suite('ADR-0063 Slice B schema, RLS, O1 gate, cascade, personal-data & org_purge
 
     // JSON shape guard rejects nested objects in decisions and action_items (23514).
     await inUserTx(o1.owner, o1.orgId, async (c) => {
+      await c.query('SAVEPOINT sp_decisions_shape');
       await expect(
         c.query(
           `INSERT INTO ludy_hr.record_minutes (
@@ -318,6 +319,9 @@ suite('ADR-0063 Slice B schema, RLS, O1 gate, cascade, personal-data & org_purge
           [o1.orgId, randomUUID(), candidateId, randomUUID(), hash, o1.owner, HR_MINUTES_COPY_NOTICE_VERSION],
         ),
       ).rejects.toMatchObject({ code: '23514', message: expect.stringMatching(/RECORD_MINUTES_DECISIONS_SHAPE/) });
+      await c.query('ROLLBACK TO SAVEPOINT sp_decisions_shape');
+
+      await c.query('SAVEPOINT sp_action_items_shape');
       await expect(
         c.query(
           `INSERT INTO ludy_hr.record_minutes (
@@ -330,6 +334,7 @@ suite('ADR-0063 Slice B schema, RLS, O1 gate, cascade, personal-data & org_purge
           [o1.orgId, randomUUID(), candidateId, randomUUID(), hash, o1.owner, HR_MINUTES_COPY_NOTICE_VERSION],
         ),
       ).rejects.toMatchObject({ code: '23514', message: expect.stringMatching(/RECORD_MINUTES_ACTION_ITEMS_SHAPE/) });
+      await c.query('ROLLBACK TO SAVEPOINT sp_action_items_shape');
     });
 
     // Seed attendees-only marker on meetingId for M6 visibility and cascade verification.

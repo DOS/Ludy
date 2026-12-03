@@ -15,6 +15,10 @@ import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { SignCeremonyDepositCard } from '../components/sign/sign-ceremony-deposit-card.tsx';
 import { CounterpartySummaryBanner } from '../components/sign/shared-summary-card.tsx';
+import {
+  CeremonyCommentsDrawer,
+  CeremonyCommentsTrigger,
+} from '../components/sign/ceremony-comments-drawer.tsx';
 import { SignQrModal } from '../components/sign/sign-qr-modal.tsx';
 import { SignaturePadModal } from '../components/sign/signature-pad-modal.tsx';
 import { StampPadModal } from '../components/sign/stamp-pad-modal.tsx';
@@ -595,6 +599,7 @@ export function SignCeremonyQrEndedCard({ title }: { title: string }) {
 export function SignCeremonyPage() {
   const t = useTranslations('sign.ceremony');
   const tQr = useTranslations('sign.qrHandoff');
+  const tComments = useTranslations('sign.comments');
 
   const [inPersonMode, setInPersonMode] = useState<boolean>(() => {
     const inPerson = hasInPersonQueryFlag();
@@ -666,17 +671,26 @@ export function SignCeremonyPage() {
   const [qrOpen, setQrOpen] = useState(false);
   const [qrPollTimedOut, setQrPollTimedOut] = useState(false);
   const [qrHandoffEndedTitle, setQrHandoffEndedTitle] = useState<string | null>(null);
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  const [commentSubmitting, setCommentSubmitting] = useState(false);
+  const [commentError, setCommentError] = useState<string | null>(null);
 
   const fieldCardRefs = useRef<Record<string, HTMLElement | null>>({});
   const qrButtonRef = useRef<HTMLButtonElement | null>(null);
+  const commentsButtonRef = useRef<HTMLButtonElement | null>(null);
   const requestGenRef = useRef(0);
+  const commentMutationGenRef = useRef(0);
 
   const resetCeremonyTransientState = useCallback(() => {
     requestGenRef.current += 1;
+    commentMutationGenRef.current += 1;
     pdfLoadGenRef.current += 1;
     setQrOpen(false);
     setQrPollTimedOut(false);
     setQrHandoffEndedTitle(null);
+    setCommentsOpen(false);
+    setCommentSubmitting(false);
+    setCommentError(null);
     setViewState(null);
     setLoadingView(false);
     setViewError(null);
@@ -1257,6 +1271,61 @@ export function SignCeremonyPage() {
     }
   };
 
+  const handleAddComment = async (input: {
+    docIndex: number;
+    pageNumber: number;
+    quoteExcerpt?: string | undefined;
+    body: string;
+  }): Promise<boolean> => {
+    if (!token || !viewState || viewState.state !== 'ready') return false;
+    const reqGen = requestGenRef.current;
+    setCommentSubmitting(true);
+    setCommentError(null);
+    try {
+      const res = await publicSignApi.addComment({
+        token,
+        docIndex: input.docIndex,
+        pageNumber: input.pageNumber,
+        quoteExcerpt: input.quoteExcerpt,
+        body: input.body,
+      });
+      if (reqGen !== requestGenRef.current) return false;
+      commentMutationGenRef.current += 1;
+      setViewState((prev) => {
+        if (!prev || prev.state !== 'ready') return prev;
+        return {
+          ...prev,
+          commentsEnabled: true,
+          comments: [...(prev.comments ?? []), res.comment],
+        };
+      });
+      toast(tComments('public.submittedToast'));
+      return true;
+    } catch (error) {
+      if (reqGen !== requestGenRef.current) return false;
+      if (isOtpRequiredError(error)) {
+        setCommentsOpen(false);
+        setOtpSent(false);
+        setOtpCode('');
+        setOtpError(error.message || t('otpInvalid'));
+        setPdfBytes(null);
+        setViewState(
+          buildOtpRequiredViewState({
+            orgName: viewState.orgName,
+            title: viewState.title,
+            inPerson: Boolean(inPersonMode || viewState.inPerson),
+          }),
+        );
+        toast(t('otpInvalid'), 'error');
+        return false;
+      }
+      setCommentError(error instanceof Error ? error.message : t('invalidTitle'));
+      return false;
+    } finally {
+      setCommentSubmitting(false);
+    }
+  };
+
   const isInPerson = Boolean(inPersonMode || (viewState && 'inPerson' in viewState && viewState.inPerson));
   const qrHandoffEligible = canShowCeremonyQrHandoff({
     viewState,
@@ -1515,6 +1584,68 @@ export function SignCeremonyPage() {
             onDelegateSubmit={(event) => void handleDelegate(event)}
             onOpenQr={qrHandoffEligible ? () => setQrOpen(true) : undefined}
             qrButtonRef={qrButtonRef}
+            commentsOpen={commentsOpen}
+            commentsTriggerRef={commentsButtonRef}
+            commentSubmitting={commentSubmitting}
+            commentError={commentError}
+            onCommentsOpenChange={(open) => {
+              setCommentsOpen(open);
+              if (!open) {
+                setCommentError(null);
+                return;
+              }
+              if (token) {
+                const reqGen = requestGenRef.current;
+                const commentGen = commentMutationGenRef.current;
+                void publicSignApi
+                  .view(token)
+                  .then((fresh) => {
+                    if (reqGen !== requestGenRef.current) return;
+                    if (fresh.state !== 'ready') {
+                      setCommentsOpen(false);
+                      setCommentError(null);
+                      setPdfBytes(null);
+                      setViewState(fresh);
+                      return;
+                    }
+                    if (commentGen !== commentMutationGenRef.current) return;
+                    setViewState((prev) => {
+                      if (!prev || prev.state !== 'ready') return prev;
+                      const nextCommentsEnabled = fresh.commentsEnabled ?? prev.commentsEnabled;
+                      const nextComments = fresh.comments ?? prev.comments;
+                      return {
+                        ...prev,
+                        ...(nextCommentsEnabled !== undefined ? { commentsEnabled: nextCommentsEnabled } : {}),
+                        ...(nextComments !== undefined ? { comments: nextComments } : {}),
+                      };
+                    });
+                  })
+                  .catch((err) => {
+                    if (reqGen !== requestGenRef.current) return;
+                    if (isOtpRequiredError(err) || (err instanceof PublicSignError && (err.status === 404 || err.status === 409))) {
+                      setCommentsOpen(false);
+                      setCommentError(null);
+                      setPdfBytes(null);
+                      if (isOtpRequiredError(err) && viewState?.state === 'ready') {
+                        setOtpSent(false);
+                        setOtpCode('');
+                        setOtpError(err.message || t('otpInvalid'));
+                        setViewState(
+                          buildOtpRequiredViewState({
+                            orgName: viewState.orgName,
+                            title: viewState.title,
+                            inPerson: Boolean(inPersonMode || viewState.inPerson),
+                          }),
+                        );
+                      } else {
+                        setViewError(err instanceof Error ? err.message : t('invalidTitle'));
+                        setViewState(null);
+                      }
+                    }
+                  });
+              }
+            }}
+            onSubmitComment={handleAddComment}
             savedSignatures={savedSignatures}
             savedStamps={savedStamps}
             canSaveSignatureProfile={Boolean(workspaceOrgSlug)}
@@ -1599,6 +1730,19 @@ export interface SignCeremonyReadyViewProps {
   onDelegateSubmit?: (event: React.FormEvent<HTMLFormElement>) => void;
   onOpenQr?: (() => void) | undefined;
   qrButtonRef?: RefObject<HTMLButtonElement | null> | undefined;
+  commentsOpen?: boolean | undefined;
+  commentsTriggerRef?: RefObject<HTMLButtonElement | null> | undefined;
+  commentSubmitting?: boolean | undefined;
+  commentError?: string | null | undefined;
+  onCommentsOpenChange?: ((open: boolean) => void) | undefined;
+  onSubmitComment?:
+    | ((input: {
+        docIndex: number;
+        pageNumber: number;
+        quoteExcerpt?: string | undefined;
+        body: string;
+      }) => Promise<boolean>)
+    | undefined;
   savedSignatures?: readonly SignMemberSignatureItem[];
   savedStamps?: readonly SignOrgStampItem[];
   canSaveSignatureProfile?: boolean;
@@ -1695,6 +1839,14 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
           ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {viewState.commentsEnabled && !isInPerson && props.onCommentsOpenChange ? (
+            <CeremonyCommentsTrigger
+              count={(viewState.comments ?? []).length}
+              open={Boolean(props.commentsOpen)}
+              onToggle={() => props.onCommentsOpenChange?.(!props.commentsOpen)}
+              buttonRef={props.commentsTriggerRef}
+            />
+          ) : null}
           {!isInPerson && props.onOpenQr ? (
             <Button
               ref={props.qrButtonRef}
@@ -2424,6 +2576,21 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
             </form>
           </DialogContent>
         </Dialog>
+      ) : null}
+
+      {viewState.commentsEnabled && !isInPerson && props.onCommentsOpenChange && props.onSubmitComment ? (
+        <CeremonyCommentsDrawer
+          open={Boolean(props.commentsOpen)}
+          onOpenChange={props.onCommentsOpenChange}
+          triggerRef={props.commentsTriggerRef}
+          comments={viewState.comments ?? []}
+          activeDocIndex={activeDoc.docIndex}
+          activeDocTitle={activeDoc.title}
+          activePageNumber={props.pageNumber}
+          submitting={Boolean(props.commentSubmitting)}
+          submitError={props.commentError ?? null}
+          onSubmitComment={props.onSubmitComment}
+        />
       ) : null}
     </div>
   );

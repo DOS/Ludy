@@ -182,9 +182,18 @@ suite('ADR-0063 hr_minutes_attach switch and O1 gate invariants (#5914)', () => 
         [o1.orgId, o1.owner],
       );
       const aId = agentRes.rows[0]!.id;
+      const defaultLe = await c.query<{ id: string }>(
+        'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1::uuid AND is_default LIMIT 1',
+        [o1.orgId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.position (org_id, title, module, role_key, holder_agent_id, le_scope)
+         VALUES ($1::uuid, 'Probe Seat', 'finance', 'finance.chief_accountant', $2::uuid, ARRAY[$3::text])`,
+        [o1.orgId, aId, defaultLe.rows[0]!.id],
+      );
       const runRes = await c.query<{ id: string }>(
         `INSERT INTO ludy_kernel.ai_run (org_id, agent_id, module, status, expires_at)
-         VALUES ($1::uuid, $2::uuid, 'hr', 'running', now() + interval '10 minutes')
+         VALUES ($1::uuid, $2::uuid, 'finance', 'running', now() + interval '10 minutes')
          RETURNING id`,
         [o1.orgId, aId],
       );

@@ -1,0 +1,640 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit and SSR tests for Issue #5964 Slice 7c-1 Post-Seal Contract-to-Cash Bridge:
+//   - SalesInvoiceHandoffSearch backward-compatible prefill parsing and sanitization
+//   - Deterministic pure-JS sales order PDF 1.4 generation with signature anchors and injection guard
+//   - SignDepositConfigCard formula % mode UI and null-safe pending deposit amount rendering
+//   - PostSealBridgeCard visibility, confidentiality exclusion, module gating, double-VAT guard, and AI-off fallback
+//   - OrderSignHandoff gating on org sign enablement, batched envelope prop, and confirmed order status
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Quote, SalesOrder, SignEnvelopeDepositRecordContract } from '@ludy/kernel-contract';
+import { I18nProvider } from '../src/i18n/provider.tsx';
+import { activeLocale, setActiveLocale } from '../src/i18n/runtime.ts';
+import {
+  buildSalesInvoiceAcceptanceSearch,
+  buildSalesInvoiceEnvelopeSearch,
+  normalizeSalesInvoiceSearchVatRate,
+  parseSalesInvoiceHandoffSearch,
+} from '../src/lib/project-acceptance-pdf.ts';
+import { buildSalesOrderFilename, buildSalesOrderPdfBytes } from '../src/lib/sales-order-pdf.ts';
+
+const testState = vi.hoisted(() => ({
+  qc: null as unknown as QueryClient,
+  modules: ['sign', 'finance', 'crm'] as string[],
+  throwOnModules: false,
+}));
+
+vi.mock('../src/lib/auth.ts', () => ({
+  getConfig: () => ({ modules: testState.modules }),
+}));
+
+vi.mock('../src/lib/org-modules.ts', async () => {
+  const actual = await vi.importActual<typeof import('../src/lib/org-modules.ts')>('../src/lib/org-modules.ts');
+  return {
+    ...actual,
+    installedModules: () => {
+      if (testState.throwOnModules) {
+        throw new Error('config not loaded');
+      }
+      return testState.modules;
+    },
+  };
+});
+
+vi.mock('@tanstack/react-router', () => ({
+  useParams: () => ({ slug: 'acme' }),
+  useNavigate: () => vi.fn(),
+  Link: ({ children, to, ...rest }: { children?: unknown; to?: string; [k: string]: unknown }) => (
+    <a href={typeof to === 'string' ? to : '#'} {...rest}>
+      {children as never}
+    </a>
+  ),
+}));
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  testState.qc = new QC({ defaultOptions: { queries: { retry: false } } });
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return (options?: { input?: unknown }) => ({
+            queryKey: options?.input === undefined ? path : [...path, options.input],
+            queryFn: () => Promise.reject(new Error('not fetched')),
+          });
+        }
+        if (prop === 'mutationOptions') return () => ({ mutationFn: () => Promise.resolve({}) });
+        if (prop === 'key') return () => path;
+        return node([...path, prop]);
+      },
+    });
+  return {
+    orpc: node([]),
+    queryClient: testState.qc,
+    client: {},
+    clientForOrg: () => ({}),
+    orglessClient: {},
+    getCurrentOrg: () => 'acme',
+    errorMessage: (e: unknown) => String(e),
+    isStepUpRequired: () => false,
+    apiFetch: vi.fn(),
+    fetchFile: vi.fn(),
+    uploadFiles: vi.fn(),
+  };
+});
+
+const { SignDepositConfigCard } = await import('../src/components/sign/sign-deposit-config-card.tsx');
+const {
+  PostSealBridgeCard,
+  areSameMoneyAmounts,
+  canShowPostSealBridge,
+  findWonPipelineStage,
+  isPositiveMoneyAmount,
+  resolvePostSealCounterparty,
+  resolvePostSealInvoiceAmount,
+  resolveSalesInvoicePrefillPricing,
+} = await import('../src/components/sign/post-seal-bridge-card.tsx');
+const { OrderSignHandoff } = await import('../src/components/order-sign-handoff.tsx');
+
+function renderWithIntl(node: React.ReactElement, locale: 'vi' | 'en' = 'vi') {
+  const prev = activeLocale();
+  setActiveLocale(locale);
+  try {
+    return renderToStaticMarkup(
+      <QueryClientProvider client={testState.qc}>
+        <I18nProvider>{node}</I18nProvider>
+      </QueryClientProvider>,
+    );
+  } finally {
+    setActiveLocale(prev);
+  }
+}
+
+beforeEach(() => {
+  testState.modules = ['sign', 'finance', 'crm'];
+  testState.throwOnModules = false;
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('SalesInvoiceHandoffSearch & prefill helpers (#5964)', () => {
+  it('keeps backward compatibility with acceptance search and sanitizes envelope prefill params', () => {
+    const acc = buildSalesInvoiceAcceptanceSearch({
+      projectName: 'Du an Website',
+      certificateCode: 'NT-001',
+      envelopeId: '01900000-0000-7000-8000-000000000011',
+    });
+    expect(parseSalesInvoiceHandoffSearch(acc)).toEqual({
+      description: 'Nghiệm thu bàn giao dự án: Du an Website',
+      reference: 'NT-001',
+    });
+
+    const built = buildSalesInvoiceEnvelopeSearch({
+      title: 'Hop dong phan mem',
+      envelopeId: '01900000-0000-7000-8000-000000000012',
+      descriptionOverride: '  Hop dong phan mem \n ABC  ',
+      depositMemoToken: 'CK-7C1ABC',
+      amount: '55000000.0000',
+      vatRate: '10%',
+      buyerName: 'Cong ty TNHH An Phat',
+      buyerTaxCode: '0312345678',
+      sourceKind: 'crm_quote',
+    });
+    expect(built).toMatchObject({
+      description: 'Hop dong phan mem ABC',
+      unitPrice: '55000000.0000',
+      vatRate: '10%',
+      buyerName: 'Cong ty TNHH An Phat',
+      buyerTaxCode: '0312345678',
+      sourceKind: 'crm_quote',
+    });
+    expect(built.reference).toContain('CK-7C1ABC');
+
+    const invalid = parseSalesInvoiceHandoffSearch({
+      description: 'HD',
+      unitPrice: 'not-a-number',
+      buyerTaxCode: 'abc!@#',
+      vatRate: '99%',
+    });
+    expect(invalid.description).toBe('HD');
+    expect(invalid.unitPrice).toBeUndefined();
+    expect(invalid.buyerTaxCode).toBeUndefined();
+    expect(invalid.vatRate).toBeUndefined();
+  });
+
+  it('normalizes and validates custom KHAC:x% VAT rates while rejecting invalid KHAC inputs (#6128)', () => {
+    expect(normalizeSalesInvoiceSearchVatRate('KHAC:7.5%')).toBe('KHAC:7.5%');
+    expect(normalizeSalesInvoiceSearchVatRate('KHAC:5.26%')).toBe('KHAC:5.26%');
+    expect(normalizeSalesInvoiceSearchVatRate('KHAC:100%')).toBe('KHAC:100%');
+    expect(normalizeSalesInvoiceSearchVatRate('khac:7.50%')).toBe('KHAC:7.5%');
+    expect(normalizeSalesInvoiceSearchVatRate('KHAC:3.5')).toBe('KHAC:3.5%');
+
+    expect(parseSalesInvoiceHandoffSearch({ vatRate: 'KHAC:7.5%' }).vatRate).toBe('KHAC:7.5%');
+    expect(parseSalesInvoiceHandoffSearch({ vatRate: 'KHAC:5.26%' }).vatRate).toBe('KHAC:5.26%');
+    expect(parseSalesInvoiceHandoffSearch({ vatRate: 'KHAC:100%' }).vatRate).toBe('KHAC:100%');
+    expect(parseSalesInvoiceHandoffSearch({ vatRate: 'khac:7.50%' }).vatRate).toBe('KHAC:7.5%');
+    expect(parseSalesInvoiceHandoffSearch({ vatRate: 'KHAC:3.5' }).vatRate).toBe('KHAC:3.5%');
+
+    const builtCustom = buildSalesInvoiceEnvelopeSearch({
+      title: 'Hop dong tu van',
+      envelopeId: '01900000-0000-7000-8000-000000000013',
+      amount: '1000000',
+      vatRate: 'khac:7.50%',
+    });
+    expect(builtCustom.vatRate).toBe('KHAC:7.5%');
+
+    for (const rejected of ['KHAC', 'KHAC:0%', 'KHAC:0.00%', 'KHAC:100.1%', 'KHAC:150%', '99%']) {
+      expect(normalizeSalesInvoiceSearchVatRate(rejected), rejected).toBeUndefined();
+      expect(parseSalesInvoiceHandoffSearch({ vatRate: rejected }).vatRate, rejected).toBeUndefined();
+    }
+  });
+});
+
+describe('buildSalesOrderPdfBytes (#5964)', () => {
+  it('builds a valid PDF 1.4 document with eSign anchors and escapes injection braces', () => {
+    const order: SalesOrder = {
+      id: '01900000-0000-7000-8000-000000000101',
+      number: 'SO-2026-001',
+      quoteId: '01900000-0000-7000-8000-000000000102',
+      quoteNumber: 'BG-2026-001',
+      dealId: '01900000-0000-7000-8000-000000000103',
+      dealTitle: 'Goi phan mem SME',
+      partyId: '01900000-0000-7000-8000-000000000104',
+      buyerName: 'Cong ty Minh Anh',
+      orderDate: '2026-12-01',
+      status: 'confirmed',
+      subtotal: '50000000',
+      vatAmount: '5000000',
+      total: '55000000',
+      lineCount: 1,
+      version: 1,
+      confirmedAt: '2026-12-01T08:00:00Z',
+      cancelledAt: null,
+      issuerEntityId: '01900000-0000-7000-8000-000000000105',
+      currency: 'VND',
+      buyer: {
+        kind: 'business',
+        name: 'Cong ty {{signature, r2}} Minh Anh',
+        taxCode: '0101234567',
+        address: '123 Le Loi, Q1',
+        email: 'ketoan@example.com',
+      },
+      acceptedVia: 'email',
+      cancelReason: null,
+      lines: [
+        {
+          lineNo: 1,
+          kind: 'item',
+          description: 'Ban quyen phan mem {{date, r1}}',
+          unit: 'Goi',
+          quantity: '1',
+          unitPrice: '50000000',
+          discountPercent: '0',
+          vatRate: '10%',
+          amount: '50000000',
+          vatAmount: '5000000',
+          stockItemId: null,
+        },
+      ],
+      deliveries: [],
+    };
+    expect(buildSalesOrderFilename(order.number, order.id)).toBe('SO-2026-001.pdf');
+    const bytes = buildSalesOrderPdfBytes(order);
+    const pdfText = Buffer.from(bytes).toString('latin1');
+    expect(pdfText.startsWith('%PDF-1.4')).toBe(true);
+    expect(pdfText).toContain('%%EOF');
+    expect(pdfText).toContain('{{signature, r1}}');
+    expect(pdfText).toContain('{{date, r1}}');
+    expect(pdfText).toContain('{{signature, r2}}');
+    expect(pdfText).toContain('SO-2026-001');
+  });
+});
+
+describe('Slice 7c-1 SSR UI components (#5964)', () => {
+  it('renders SignDepositConfigCard with formula mode options and null-safe pending deposit amount', () => {
+    const formulaDeposit: SignEnvelopeDepositRecordContract = {
+      id: '01900000-0000-7000-8000-000000000201',
+      orgId: '01900000-0000-7000-8000-000000000001',
+      envelopeId: '01900000-0000-7000-8000-000000000202',
+      amountMode: 'formula',
+      amount: null,
+      formulaFieldKey: 'tong_hd',
+      depositPercent: 30,
+      currency: 'VND',
+      memoToken: 'CK-ABC123',
+      dueDays: 3,
+      depositProfileId: '01900000-0000-7000-8000-000000000203',
+      note: null,
+      snapshotFrozenAt: '2026-12-01T08:00:00Z',
+      snapshotBankCode: 'vcb',
+      snapshotBankName: 'Vietcombank',
+      snapshotAccountNumber: '0123456789',
+      snapshotAccountHolder: 'CONG TY DEMO',
+      snapshotFinanceBankAccount: '1121',
+      snapshotVietqrFileId: null,
+      snapshotEmvcoPayload: null,
+      signerNoticeAt: null,
+      signerNoticeNote: null,
+      signerProofFileId: null,
+      signerProofFilename: null,
+      signerProofSha256: null,
+      createdBy: '01900000-0000-7000-8000-000000000010',
+      updatedBy: '01900000-0000-7000-8000-000000000010',
+      createdAt: '2026-12-01T08:00:00Z',
+      updatedAt: '2026-12-01T08:00:00Z',
+    };
+
+    const draftHtml = renderWithIntl(
+      <SignDepositConfigCard
+        slug="acme"
+        envelopeId={formulaDeposit.envelopeId}
+        envelopeStatus="draft"
+        sourceKind="standalone"
+        canEditDraft
+        deposit={formulaDeposit}
+        fields={[{ fieldKey: 'tong_hd', label: 'Tong hop dong', fieldType: 'formula' }]}
+      />,
+    );
+    expect(draftHtml).toContain('sign-deposit-mode-fixed');
+    expect(draftHtml).toContain('sign-deposit-mode-formula');
+    expect(draftHtml).toContain('sign-deposit-formula-field-select');
+    expect(draftHtml).toContain('sign-deposit-percent-input');
+    expect(draftHtml).toContain('tong_hd');
+
+    const sentPendingHtml = renderWithIntl(
+      <SignDepositConfigCard
+        slug="acme"
+        envelopeId={formulaDeposit.envelopeId}
+        envelopeStatus="sent"
+        sourceKind="standalone"
+        canEditDraft={false}
+        deposit={formulaDeposit}
+      />,
+    );
+    expect(sentPendingHtml).toContain('Chờ tính (30% của tong_hd)');
+    expect(sentPendingHtml).not.toContain('NaN');
+
+    const hrHtml = renderWithIntl(
+      <SignDepositConfigCard
+        slug="acme"
+        envelopeId={formulaDeposit.envelopeId}
+        envelopeStatus="draft"
+        sourceKind="hr_contract"
+        canEditDraft
+        deposit={null}
+      />,
+    );
+    expect(hrHtml).toBe('');
+  });
+
+  it('enforces PostSealBridgeCard visibility, confidentiality exclusion, and module gating', () => {
+    expect(
+      canShowPostSealBridge({ status: 'completed', sealStatus: 'sealed', sourceKind: 'standalone' }),
+    ).toBe(true);
+    expect(
+      canShowPostSealBridge({ status: 'completed', sealStatus: 'pending', sourceKind: 'standalone' }),
+    ).toBe(false);
+    expect(
+      canShowPostSealBridge({ status: 'completed', sealStatus: 'sealed', sourceKind: 'hr_contract' }),
+    ).toBe(false);
+    expect(
+      canShowPostSealBridge({ status: 'completed', sealStatus: 'sealed', sourceKind: 'meeting_minutes' }),
+    ).toBe(false);
+
+    const sealedHtml = renderWithIntl(
+      <PostSealBridgeCard
+        slug="acme"
+        envelope={{
+          id: '01900000-0000-7000-8000-000000000301',
+          title: 'Hop dong dich vu',
+          status: 'completed',
+          sealStatus: 'sealed',
+          certificateCode: 'CERT-7C1',
+          sourceKind: 'crm_quote',
+          sourceId: '01900000-0000-7000-8000-000000000302',
+          createdAt: '2026-12-01T08:00:00Z',
+        }}
+        deposit={null}
+        canEdit
+      />,
+    );
+    expect(sealedHtml).toContain('sign-post-seal-bridge-card');
+    expect(sealedHtml).toContain('post-seal-create-invoice-btn');
+    expect(sealedHtml).toContain('post-seal-vy-draft-btn');
+    expect(sealedHtml).toContain('post-seal-crm-section');
+
+    const hrBridgeHtml = renderWithIntl(
+      <PostSealBridgeCard
+        slug="acme"
+        envelope={{
+          id: '01900000-0000-7000-8000-000000000303',
+          title: 'HD lao dong',
+          status: 'completed',
+          sealStatus: 'sealed',
+          sourceKind: 'hr_contract',
+          sourceId: null,
+          createdAt: '2026-12-01T08:00:00Z',
+        }}
+        deposit={null}
+        canEdit
+      />,
+    );
+    expect(hrBridgeHtml).toBe('');
+
+    testState.modules = ['sign'];
+    const signOnlyHtml = renderWithIntl(
+      <PostSealBridgeCard
+        slug="acme"
+        envelope={{
+          id: '01900000-0000-7000-8000-000000000304',
+          title: 'HD standalone',
+          status: 'completed',
+          sealStatus: 'sealed',
+          sourceKind: 'standalone',
+          sourceId: null,
+          createdAt: '2026-12-01T08:00:00Z',
+        }}
+        deposit={null}
+        canEdit
+      />,
+    );
+    expect(signOnlyHtml).toBe('');
+
+    testState.throwOnModules = true;
+    const unconfiguredHtml = renderWithIntl(
+      <PostSealBridgeCard
+        slug="acme"
+        envelope={{
+          id: '01900000-0000-7000-8000-000000000305',
+          title: 'HD standalone unconfigured',
+          status: 'completed',
+          sealStatus: 'sealed',
+          sourceKind: 'standalone',
+          sourceId: null,
+          createdAt: '2026-12-01T08:00:00Z',
+        }}
+        deposit={null}
+        canEdit
+      />,
+    );
+    expect(unconfiguredHtml).toBe('');
+  });
+
+  it('compares decimals exactly, guards VAT double-charging, ignores mismatched KYC, and gates OrderSignHandoff', () => {
+    expect(areSameMoneyAmounts('100', '100.0000')).toBe(true);
+    expect(areSameMoneyAmounts('100', '100.50')).toBe(false);
+    expect(isPositiveMoneyAmount('0.0000')).toBe(false);
+    expect(isPositiveMoneyAmount('55000000')).toBe(true);
+
+    expect(
+      findWonPipelineStage([
+        { id: 's1', name: 'Moi', kind: 'open', position: 0 },
+        { id: 's2', name: 'Thang 2', kind: 'won', position: 5 },
+        { id: 's3', name: 'Thang', kind: 'won', position: 4 },
+      ])?.id,
+    ).toBe('s3');
+
+    const quoteUniform: Quote = {
+      id: 'q1',
+      dealId: 'd1',
+      dealTitle: 'Deal',
+      partyId: 'p1',
+      partyName: 'Cong ty CRM',
+      number: 'BG-1',
+      revision: 1,
+      revisesId: null,
+      status: 'sent',
+      expired: false,
+      validUntil: '2026-12-31',
+      subtotal: '100000',
+      vatAmount: '10000',
+      total: '110000',
+      lineCount: 1,
+      sentAt: '2026-12-01T00:00:00Z',
+      sentVia: 'link',
+      firstViewedAt: null,
+      version: 1,
+      createdBy: '01900000-0000-7000-8000-000000000010',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+      actorOrigin: 'ui',
+      tainted: false,
+      notes: null,
+      terms: null,
+      buyer: { name: 'Cong ty CRM', taxCode: '0301112223', address: null, email: null },
+      lines: [
+        {
+          lineNo: 1,
+          kind: 'item',
+          description: 'Dich vu',
+          unit: 'Goi',
+          quantity: '1',
+          unitPrice: '100000',
+          discountPercent: '0',
+          vatRate: '10%',
+          amount: '100000',
+          vatAmount: '10000',
+          stockItemId: null,
+        },
+      ],
+      links: [],
+    };
+    expect(resolveSalesInvoicePrefillPricing({ quote: quoteUniform })).toEqual({
+      amount: '100000',
+      vatRate: '10%',
+    });
+    expect(resolveSalesInvoicePrefillPricing({ quote: null })).toEqual({ amount: null, vatRate: null });
+
+    const cp = resolvePostSealCounterparty({
+      obligation: null,
+      kycItems: [
+        {
+          fieldId: 'f0',
+          signerId: 's0',
+          signerName: 'Mismatch',
+          signerEmail: null,
+          signerRoleLabel: 'Ben A',
+          fieldLabel: 'DKKD',
+          fileId: 'file-0',
+          filename: 'wrong.pdf',
+          contentType: 'application/pdf',
+          sizeBytes: 100,
+          fileSha256: 'b'.repeat(64),
+          filledAt: null,
+          obligationCounterpartyName: null,
+          check: {
+            id: 'chk-0',
+            envelopeId: 'env-1',
+            fieldId: 'f0',
+            fileId: 'file-0',
+            fileSha256: 'b'.repeat(64),
+            status: 'mismatch',
+            mode: 'deterministic',
+            checkedBy: null,
+            checkedAt: null,
+            createdAt: '2026-12-01T00:00:00Z',
+            updatedAt: '2026-12-01T00:00:00Z',
+            findings: {
+              documentKind: 'dkkd',
+              mimeType: 'application/pdf',
+              sizeBytes: 100,
+              sha256Verified: true,
+              pageCount: 1,
+              inspectState: 'inspected',
+              inspectError: null,
+              expectedSignerName: null,
+              expectedEntityName: 'Cong ty Sai',
+              expectedTaxCode: '0300000009',
+              extractedTaxCodes: ['0300000009'],
+              extractedNationalIds: [],
+              extractedTextPreview: null,
+              deterministicChecks: [],
+              aiProposal: null,
+              manualNote: null,
+            },
+          },
+        },
+        {
+          fieldId: 'f1',
+          signerId: 's1',
+          signerName: 'Nguyen Van A',
+          signerEmail: null,
+          signerRoleLabel: 'Ben B',
+          fieldLabel: 'DKKD',
+          fileId: 'file-1',
+          filename: 'dkkd.pdf',
+          contentType: 'application/pdf',
+          sizeBytes: 100,
+          fileSha256: 'a'.repeat(64),
+          filledAt: null,
+          obligationCounterpartyName: null,
+          check: {
+            id: 'chk-1',
+            envelopeId: 'env-1',
+            fieldId: 'f1',
+            fileId: 'file-1',
+            fileSha256: 'a'.repeat(64),
+            status: 'matched',
+            mode: 'deterministic',
+            checkedBy: null,
+            checkedAt: null,
+            createdAt: '2026-12-01T00:00:00Z',
+            updatedAt: '2026-12-01T00:00:00Z',
+            findings: {
+              documentKind: 'dkkd',
+              mimeType: 'application/pdf',
+              sizeBytes: 100,
+              sha256Verified: true,
+              pageCount: 1,
+              inspectState: 'inspected',
+              inspectError: null,
+              expectedSignerName: null,
+              expectedEntityName: 'Cong ty KYC',
+              expectedTaxCode: '0309998887',
+              extractedTaxCodes: ['0309998887'],
+              extractedNationalIds: [],
+              extractedTextPreview: null,
+              deterministicChecks: [],
+              aiProposal: null,
+              manualNote: null,
+            },
+          },
+        },
+      ],
+      quote: null,
+      order: null,
+    });
+    expect(cp).toEqual({ buyerName: 'Cong ty KYC', buyerTaxCode: '0309998887' });
+    expect(resolvePostSealInvoiceAmount({ obligation: null, quote: null, order: null })).toBeNull();
+
+    const orderReadyHtml = renderWithIntl(
+      <OrderSignHandoff
+        order={{
+          id: '01900000-0000-7000-8000-000000000400',
+          number: 'SO-2026-00',
+          dealTitle: 'Deal Ready',
+          buyerName: 'Buyer Ready',
+          status: 'confirmed',
+        }}
+        canEdit
+        signEnabled
+        envelope={null}
+        envelopeLoading={false}
+      />,
+    );
+    expect(orderReadyHtml).toContain('order-send-esign');
+
+    const orderOffHtml = renderWithIntl(
+      <OrderSignHandoff
+        order={{
+          id: '01900000-0000-7000-8000-000000000401',
+          number: 'SO-2026-01',
+          dealTitle: 'Deal A',
+          buyerName: 'Buyer A',
+          status: 'confirmed',
+        }}
+        canEdit
+        signEnabled={false}
+      />,
+    );
+    expect(orderOffHtml).toBe('');
+
+    const orderCancelledHtml = renderWithIntl(
+      <OrderSignHandoff
+        order={{
+          id: '01900000-0000-7000-8000-000000000402',
+          number: 'SO-2026-02',
+          dealTitle: 'Deal B',
+          buyerName: 'Buyer B',
+          status: 'cancelled',
+        }}
+        canEdit
+        signEnabled
+      />,
+    );
+    expect(orderCancelledHtml).toBe('');
+  });
+});
