@@ -116,12 +116,12 @@ describe('AiActionButton with the screen\'s own reason', () => {
 // A press on a blocked trigger does nothing but say why: no click handler of the caller, no submit, and Enter and Space are
 // handled the same as a pointer press (the button stays focusable, so a keyboard user reaches it).
 describe('blockedPress', () => {
-  const event = (over: { key?: string; detail?: number } = {}) => ({ preventDefault: vi.fn(), ...over });
+  const event = (over: { key?: string; repeat?: boolean } = {}) => ({ preventDefault: vi.fn(), ...over });
 
-  it('a pointer or touch press is refused and says the reason once', () => {
+  it('a click (pointer, touch, screen reader, voice) is refused and says the reason once', () => {
     toastSpy.mockClear();
     const press = blockedPress('AI is off.');
-    const e = event({ detail: 1 });
+    const e = event();
     press.onClick(e);
     expect(e.preventDefault).toHaveBeenCalledTimes(1);
     expect(toastSpy).toHaveBeenCalledTimes(1);
@@ -134,9 +134,19 @@ describe('blockedPress', () => {
     const down = event({ key: 'Enter' });
     press.onKeyDown(down);
     expect(down.preventDefault).toHaveBeenCalledTimes(1);
-    const click = event({ detail: 0 });
+    const click = event();
     press.onClick(click);
     expect(click.preventDefault).toHaveBeenCalledTimes(1);
+    expect(toastSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('a key held down says the reason once, not on every repeat', () => {
+    toastSpy.mockClear();
+    const press = blockedPress('AI is off.');
+    press.onKeyDown(event({ key: 'Enter' }));
+    const repeat = event({ key: 'Enter', repeat: true });
+    press.onKeyDown(repeat);
+    expect(repeat.preventDefault).toHaveBeenCalledTimes(1);
     expect(toastSpy).toHaveBeenCalledTimes(1);
   });
 

@@ -72,9 +72,9 @@ describe('translateBlocked', () => {
     expect(translateBlocked(undefined, undefined)).toBe('off');
     expect(translateBlocked({ enabled: false, reason: 'off' }, undefined)).toBe('off');
     expect(translateBlocked({ enabled: false, reason: 'nothing' }, undefined)).toBe('nothing');
-    expect(translateBlocked({ enabled: true, reason: null }, { aiOn: false, state: 'none' })).toBe('noModel');
-    expect(translateBlocked({ enabled: true, reason: null }, { aiOn: true, state: 'stop' })).toBe('budget');
-    expect(translateBlocked({ enabled: true, reason: null }, { aiOn: true, state: 'warn' })).toBeNull();
+    expect(translateBlocked({ enabled: true, reason: null }, 'off')).toBe('noModel');
+    expect(translateBlocked({ enabled: true, reason: null }, 'budgetStop')).toBe('budget');
+    expect(translateBlocked({ enabled: true, reason: null }, 'ready')).toBeNull();
     expect(translateBlocked({ enabled: true, reason: null }, undefined)).toBeNull();
   });
 });

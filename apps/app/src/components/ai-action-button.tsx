@@ -13,23 +13,30 @@ import { useFormat } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { toast } from '../lib/toast.ts';
 
-type PressEvent = { preventDefault: () => void; key?: string; detail?: number };
+type PressEvent = { preventDefault: () => void; key?: string; repeat?: boolean };
+
+// A click this soon after a key press that already said the reason is that same press, not a second one.
+const SAME_PRESS_MS = 400;
 
 /**
  * What a press does on a blocked trigger: nothing but say why. The caller's onClick never runs, so no request goes out and
- * no state changes; a `type="submit"` cannot submit. A pointer or touch press toasts on click; Enter and Space toast on
- * keydown, and the click the browser would then make (`detail` 0) and the Space keyup are cancelled, so one press is one toast.
+ * no state changes; a `type="submit"` cannot submit. Every click toasts (a pointer, a touch, and the clicks a screen reader
+ * or voice control sends); Enter and Space toast on keydown and cancel the click the browser would then make and the Space
+ * keyup, and a click right after such a key press is not said twice. A held key says it once.
  */
 export function blockedPress(reason: string) {
+  let keyedAt = Number.NEGATIVE_INFINITY;
   const say = () => toast(reason, 'error');
   return {
     onClick: (event: PressEvent) => {
       event.preventDefault();
-      if ((event.detail ?? 0) > 0) say();
+      if (Date.now() - keyedAt > SAME_PRESS_MS) say();
     },
     onKeyDown: (event: PressEvent) => {
       if (event.key !== 'Enter' && event.key !== ' ') return;
       event.preventDefault();
+      if (event.repeat) return;
+      keyedAt = Date.now();
       say();
     },
     onKeyUp: (event: PressEvent) => {
