@@ -137,7 +137,8 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION ludy_email.subscription_guard() FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 DROP TRIGGER IF EXISTS b_subscription_guard ON ludy_email.subscription;
-CREATE TRIGGER b_subscription_guard BEFORE INSERT OR UPDATE ON ludy_email.subscription
+-- AFTER INSERT OR UPDATE so PostgreSQL evaluates RLS WITH CHECK (42501) before subscription_guard runs.
+CREATE TRIGGER b_subscription_guard AFTER INSERT OR UPDATE ON ludy_email.subscription
   FOR EACH ROW EXECUTE FUNCTION ludy_email.subscription_guard();
 ALTER TABLE ludy_email.subscription ENABLE ALWAYS TRIGGER b_subscription_guard;
 
@@ -487,9 +488,18 @@ BEGIN
     INSERT INTO ludy_kernel.mail_message (
       org_id, id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_at, updated_at
     ) VALUES (
-      v_form.org_id, v_msg_id, 'transactional', 'email.signup.confirm', v_token_id, 'email.signup_confirm',
+      v_form.org_id, v_msg_id, 'transactional', 'email.signup.confirm', v_token_id, 'email.signup_direct_confirm',
       v_email, v_hash, 'Xác nhận đăng ký nhận email từ ' || v_form.org_name,
-      pg_catalog.jsonb_build_object('topicName', v_form.topic_name, 'orgName', v_form.org_name),
+      pg_catalog.jsonb_build_object(
+        'contactPointId', v_cp_id,
+        'topicId', v_form.topic_id,
+        'orgName', v_form.org_name,
+        'topicName', v_form.topic_name,
+        'preferenceText', v_form.preference_text,
+        'formTitle', v_form.title,
+        'source', v_source,
+        'consentTextVersion', v_form.consent_text_version
+      ),
       v_msg_hdr, 'sending', v_now, v_now
     );
 

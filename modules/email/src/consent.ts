@@ -132,7 +132,7 @@ export function formatSignupConfirmMailBody(opts: {
   orgName: string;
   topicName: string;
   preferenceText: string;
-  formTitle?: string;
+  formTitle?: string | undefined;
   confirmUrl: string;
 }): { subject: string; text: string; html: string } {
   const org = oneLine(opts.orgName, 200);
@@ -1005,7 +1005,7 @@ interface ClassifiedImportRow {
 async function classifyImportRows(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   topicId: string,
-  rows: ReadonlyArray<{ email: string; name?: string | null }>,
+  rows: ReadonlyArray<{ email: string; name?: string | null | undefined }>,
 ): Promise<ClassifiedImportRow[]> {
   const seen = new Set<string>();
   const normalizedPerRow = rows.map((r, i) => {
@@ -1437,6 +1437,9 @@ export const emailOptInTokenIssue = defineCommand({
   },
 });
 
+// Records HTTP delivery outcome for synchronous hosted-form confirmation mails inserted with status = 'sending'
+// (source = 'email.signup.confirm', template_key = 'email.signup_direct_confirm'). Queued CSV import mails use
+// source = 'email.import.commit', status = 'queued', and template_key = 'email.signup_confirm' via kernel.mail.queue.record.
 export const emailSignupRecordConfirmMail = defineCommand({
   name: 'email.signup.record_confirm_mail',
   input: z.strictObject({
