@@ -87,6 +87,7 @@ export function StatementLines({ fileId, shownConflicts, shownFeed }: { fileId: 
         </Alert>
       )}
       {total > rows.length && <p className="text-xs text-subtle-foreground">{t('linesTruncated', { shown: rows.length, total })}</p>}
+      {/* Not `stacked` (#6225): a statement waiting to be imported can hold hundreds of rows (the bank screen keeps its import preview a table for the same reason), and as cards they would be a very long scroll on a phone. */}
       <DataTable numeric={[4]} head={[t('colRow'), t('colDate'), t('colReference'), t('colDescription'), t('colAmount')]}>
         {rows.map((row) => (
           <TableRow key={row.rowNo}>
