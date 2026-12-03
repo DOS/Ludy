@@ -27,7 +27,14 @@ export const ROLE_SCOPE_VALUES = ['org', 'legal_entity'] as const;
 export const zRoleScope = z.enum(ROLE_SCOPE_VALUES);
 
 // Permissions a role grants that something checks today.
-export const ROLE_PERMISSIONS = ['finance.proposal.approve', 'finance.period.unlock', 'finance.vat.file', 'kernel.conversation.direct.read', 'vy.use'] as const;
+export const ROLE_PERMISSIONS = [
+  'finance.proposal.approve',
+  'finance.period.unlock',
+  'finance.vat.file',
+  'kernel.conversation.direct.read',
+  'kernel.conversation.direct.write',
+  'vy.use',
+] as const;
 export type RolePermission = (typeof ROLE_PERMISSIONS)[number];
 // One constant per permission, for the app's display gates (#1641): typed as a RolePermission, so a key that leaves
 // ROLE_PERMISSIONS (which the manifest check keeps equal to the declared ones a role grants) fails typecheck, and
@@ -36,8 +43,9 @@ export const PROPOSAL_APPROVE_PERMISSION: RolePermission = 'finance.proposal.app
 export const PERIOD_UNLOCK_PERMISSION: RolePermission = 'finance.period.unlock';
 // "Làm việc với Vy" / "Work with Vy" (ADR-0049 decision 10): the one permission a viewer may hold, and the one display gate of the buttons that start Vy for a member.
 export const VY_USE_PERMISSION: RolePermission = 'vy.use';
-// Reading and answering private messages / sending private replies to comments (CV3/CV4, #2306/#2308/#2658).
+// Reading private messages vs writing/answering private messages and sending private replies to comments (CV3/CV4, #2306/#2308/#2331/#2658).
 export const CONVERSATION_DIRECT_READ_PERMISSION: RolePermission = 'kernel.conversation.direct.read';
+export const CONVERSATION_DIRECT_WRITE_PERMISSION: RolePermission = 'kernel.conversation.direct.write';
 
 // A role the deployment offers (its module is installed), with what it grants.
 export const zRoleCatalogEntry = z.object({

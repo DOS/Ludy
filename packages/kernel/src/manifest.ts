@@ -168,6 +168,7 @@ export const kernelManifest = defineModule({
   // for desk.agent: owners, admins and the holders of that role read private messages, other members and viewers never.
   permissions: [
     { key: 'kernel.conversation.direct.read', risk: 'R1', defaultRoles: ['desk.agent'] },
+    { key: 'kernel.conversation.direct.write', risk: 'R1', defaultRoles: ['desk.agent'] },
     // "Làm việc với Vy" (ADR-0049 decision 10): the base roles owner, admin and member hold it by default; these are the preset roles that grant it.
     { key: 'vy.use', risk: 'R1', defaultRoles: ['crm.sales', 'desk.agent', 'external_accountant', 'finance.accountant', 'finance.chief_accountant', 'hr.manager', 'social.marketer'] },
   ],

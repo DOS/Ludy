@@ -20353,6 +20353,7 @@ export const vi = {
       MEETING_HAS_PROJECT: 'Cuộc họp này đã liên kết với một dự án. Hãy gỡ liên kết đó trước.',
       PROJECT_LINK_UNAVAILABLE: 'Hệ thống này chưa có phần quản lý dự án nên chưa liên kết được',
       TRANSCRIPT_SEGMENT_NOT_FOUND: 'Không tìm thấy đoạn bản ghi này',
+      TRANSCRIPT_CORRECTION_HAS_PERSONAL_DATA: 'Nội dung sửa không được thêm thông tin cá nhân mới (như email, số điện thoại, CCCD)',
       TRANSCRIBE_OFF: 'Hệ thống này chưa bật tính năng ghi lời.',
       TRANSCRIBE_NO_BROKER: 'Tính năng ghi lời cần khóa mã hóa thông tin kết nối của hệ thống. Hãy báo người quản trị hệ thống.',
       TRANSCRIBE_RUNNING: 'Vy đang ghi lời cuộc họp này rồi.',
