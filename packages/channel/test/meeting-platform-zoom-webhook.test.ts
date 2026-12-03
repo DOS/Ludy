@@ -127,7 +127,7 @@ describe('parseZoomNotice: Realtime Media Streams events (L4b, #6079)', () => {
 
   it('reads the meeting of a concurrency limit from id_field, where Zoom puts it, and has no stream id for it', () => {
     const limited = { event: 'rtms.concurrency_limited', event_ts: 7, payload: { operator_id: 'op', concurrency_number: 5, id_field: { meeting_uuid: 'uuid-limited' } } };
-    expect(parseZoomNotice(body(limited))).toEqual({ kind: 'rtms', event: 'rtms.concurrency_limited', uuid: 'uuid-limited', streamId: '', eventTs: '7' });
+    expect(parseZoomNotice(body(limited))).toEqual({ kind: 'rtms', event: 'rtms.concurrency_limited', uuid: 'uuid-limited', streamId: '', eventTs: '7', serverUrls: [] });
     // With no meeting anywhere in it, it is ignored.
     expect(parseZoomNotice(body({ ...limited, payload: { operator_id: 'op', concurrency_number: 5 } }))).toEqual({ kind: 'ignored' });
   });
