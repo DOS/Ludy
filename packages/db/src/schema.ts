@@ -1994,6 +1994,26 @@ export type ProjectsProjectCycleTaskHistoryTable = Refine<
   }
 >;
 
+export const PORTAL_FEEDBACK_VERDICTS = ['approved', 'changes_requested', 'comment'] as const;
+export type PortalFeedbackVerdict = (typeof PORTAL_FEEDBACK_VERDICTS)[number];
+
+export type ProjectsPortalFeedbackTable = Refine<
+  G.ProjectsPortalFeedbackTable,
+  {
+    verdict: PortalFeedbackVerdict;
+  }
+>;
+
+export const PORTAL_UPDATE_STATUSES = ['draft', 'published'] as const;
+export type PortalUpdateStatus = (typeof PORTAL_UPDATE_STATUSES)[number];
+
+export type ProjectsPortalUpdateTable = Refine<
+  G.ProjectsPortalUpdateTable,
+  {
+    status: Generated<PortalUpdateStatus>;
+  }
+>;
+
 export const ROADMAP_ANNOUNCEMENT_STATUSES = ['draft', 'published'] as const;
 export type RoadmapAnnouncementStatus = (typeof ROADMAP_ANNOUNCEMENT_STATUSES)[number];
 
@@ -2406,6 +2426,8 @@ type Refined = Tables<{
   'ludy_notes.notebook': NotesNotebookTable;
   'ludy_notes.todo': NotesTodoTable;
   'ludy_projects.github_task_link': ProjectsGithubTaskLinkTable;
+  'ludy_projects.portal_feedback': ProjectsPortalFeedbackTable;
+  'ludy_projects.portal_update': ProjectsPortalUpdateTable;
   'ludy_projects.project': ProjectsProjectTable;
   'ludy_projects.project_column': ProjectsProjectColumnTable;
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;

@@ -9,14 +9,25 @@ import {
   PROJECT_PORTAL_EXPIRY_DAYS_DEFAULT,
   PROJECT_PORTAL_PAGE_PREFIX,
   PROJECT_PORTAL_TOKEN_PATTERN,
+  zProjectPortalFeedbackSubmitInput,
   zProjectPortalLinkCreateInput,
+  zProjectPortalOtpRequestInput,
+  zProjectPortalOtpVerifyInput,
   zProjectPortalPublicView,
   zProjectPortalTaskAddInput,
+  zProjectPortalUpdateSaveDraftInput,
 } from '@ludy/kernel-contract';
-import type { BlobStore, Runtime } from '@ludy/kernel-runtime';
+import { sha256Hex, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
-import { portalView } from '../src/projects-portal.ts';
+import {
+  derivePortalSessionKey,
+  mintPortalSessionCookie,
+  PORTAL_SESSION_COOKIE_NAME,
+  portalView,
+  verifyPortalSessionCookie,
+} from '../src/projects-portal.ts';
+import { RateLimiter } from '../src/rate-limit.ts';
 
 const VALID_UUID = '00000000-0000-4000-8000-000000000001';
 const VALID_TOKEN = 'A'.repeat(43);
@@ -173,6 +184,141 @@ describe('Projects Client Portals Slice 1 contracts & edge guard (#5893)', () =>
       expect(rootRes.headers.get('content-security-policy')).toContain('challenges.cloudflare.com');
       expect(rootRes.headers.get('cache-control')).not.toBe('no-store');
       expect(rootRes.headers.get('x-robots-tag')).toBeNull();
+    } finally {
+      rmSync(webDist, { recursive: true, force: true });
+    }
+  });
+
+  it('validates Slice 2 contracts, HMAC cookie binding, query-token rejection, and HTTP rate/body caps (#5894)', async () => {
+    expect(
+      zProjectPortalOtpRequestInput.safeParse({
+        token: VALID_TOKEN,
+        email: '  Client@Acme.Test ',
+      }).data,
+    ).toEqual({
+      token: VALID_TOKEN,
+      email: 'client@acme.test',
+    });
+
+    expect(
+      zProjectPortalOtpVerifyInput.safeParse({
+        token: VALID_TOKEN,
+        email: 'client@acme.test',
+        code: '12345',
+      }).success,
+    ).toBe(false);
+
+    expect(
+      zProjectPortalFeedbackSubmitInput.safeParse({
+        token: VALID_TOKEN,
+        verdict: 'comment',
+        authorName: 'Minh',
+        body: '   ',
+      }).success,
+    ).toBe(false);
+
+    expect(
+      zProjectPortalFeedbackSubmitInput.safeParse({
+        token: VALID_TOKEN,
+        verdict: 'approved',
+        authorName: 'Minh',
+        body: null,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      zProjectPortalUpdateSaveDraftInput.safeParse({
+        portalLinkId: VALID_UUID,
+        title: 'Bad\u0000Title',
+        bodyMd: 'Body',
+      }).success,
+    ).toBe(false);
+
+    const key = derivePortalSessionKey(undefined, 'test-portal-secret-0123456789abcdef');
+    const tokenHashA = sha256Hex(VALID_TOKEN);
+    const tokenHashB = sha256Hex('B'.repeat(43));
+    const emailHash = sha256Hex('client@acme.test');
+    const minted = mintPortalSessionCookie(key, {
+      portalLinkId: VALID_UUID,
+      tokenHash: tokenHashA,
+      emailHash,
+      linkExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    expect(
+      verifyPortalSessionCookie(`${PORTAL_SESSION_COOKIE_NAME}=${minted.value}`, key, tokenHashA),
+    ).toEqual({ portalLinkId: VALID_UUID, emailHash });
+    // Cookie minted for link token A must fail verification for link token B (cross-link & post-rotate binding).
+    expect(
+      verifyPortalSessionCookie(`${PORTAL_SESSION_COOKIE_NAME}=${minted.value}`, key, tokenHashB),
+    ).toBeNull();
+
+    const webDist = mkdtempSync(join(tmpdir(), 'ludy-portal-edge-'));
+    try {
+      writeFileSync(join(webDist, 'index.html'), '<!doctype html><title>Ludy</title>');
+      const config = loadConfig({
+        DATABASE_URL: 'postgres://localhost/x',
+        AUTH_JWT_SECRET: 'x'.repeat(32),
+        AUTH_ISSUER: 'ludy-auth',
+        AUTH_SESSION_CHECK: 'off',
+        PUBLIC_URL: 'http://localhost:8080/',
+        STATUS_FILE: join(webDist, 'status.json').replace(/^[A-Za-z]:[\\/]/, '/').replace(/\\/g, '/'),
+        WEB_DIST: webDist,
+      });
+      const fakeRuntime = {
+        installed: () => true,
+        modules: () => ['kernel', 'projects'],
+        orgless: async () => null,
+        appEntitled: async () => true,
+      } as unknown as Runtime;
+      const app = createHttpApp({
+        config,
+        runtime: fakeRuntime,
+        store: {} as BlobStore,
+        authenticate: async () => {
+          throw new Error('unused');
+        },
+        pool: {} as pg.Pool,
+        aiEnabled: false,
+        portalLimits: {
+          otpRequest: new RateLimiter({ perMinute: 3 }),
+        },
+      });
+
+      const queryTokenRes = await app.request('/api/projects/portal/otp/request?token=secret', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token: VALID_TOKEN, email: 'client@acme.test' }),
+      });
+      expect(queryTokenRes.status).toBe(400);
+      expect(queryTokenRes.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+      expect(queryTokenRes.headers.get('x-robots-tag')).toBe('noindex, nofollow');
+
+      const oversizedRes = await app.request('/api/projects/portal/otp/request', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token: VALID_TOKEN, email: `${'a'.repeat(3000)}@acme.test` }),
+      });
+      expect(oversizedRes.status).toBe(413);
+
+      const badRes1 = await app.request('/api/projects/portal/otp/request', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token: 'bad', email: 'client@acme.test' }),
+      });
+      const badRes2 = await app.request('/api/projects/portal/otp/request', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token: 'bad', email: 'client@acme.test' }),
+      });
+      const rateRes = await app.request('/api/projects/portal/otp/request', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token: 'bad', email: 'client@acme.test' }),
+      });
+      expect(badRes1.status).toBe(422);
+      expect(badRes2.status).toBe(422);
+      expect(rateRes.status).toBe(429);
+      expect(rateRes.headers.get('retry-after')).toBeTruthy();
     } finally {
       rmSync(webDist, { recursive: true, force: true });
     }

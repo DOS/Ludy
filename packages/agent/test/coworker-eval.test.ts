@@ -369,6 +369,17 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    portalStatusDraft: async () => ({
+      output: {
+        title: 'Cap nhat tien do Cong khach hang Acme 2026-09-23',
+        bodyMd: [
+          'Du an Web Ban Hang da hoan thanh 1 hang muc trong cong khach hang:',
+          '- Hoan thanh: Trang chu Web Ban Hang (2026-09-30).',
+          '- Da ghi nhan 1 phan hoi tu khach hang de nhom theo doi.',
+        ].join('\n'),
+      },
+      usage: zeroUsage,
+    }),
     recruitingBrief: async () => ({
       output: {
         summary: 'Ung vien C1 co 3 nam kinh nghiem ke toan va khop 1 trong 2 ky nang yeu cau.',

@@ -140,6 +140,10 @@ import {
   zProjectWeeklyStatusShareNoteInput,
 } from './projects.ts';
 import {
+  zProjectPortalFeedbackListInput,
+  zProjectPortalFeedbackListResult,
+  zProjectPortalFeedbackReplyInput,
+  zProjectPortalFeedbackReplyResult,
   zProjectPortalLinkCreateInput,
   zProjectPortalLinkCreateResult,
   zProjectPortalLinkListInput,
@@ -155,6 +159,13 @@ import {
   zProjectPortalTaskReorderInput,
   zProjectPortalTaskReorderResult,
   zProjectPortalTaskUpdateInput,
+  zProjectPortalUpdateDeleteInput,
+  zProjectPortalUpdateDeleteResult,
+  zProjectPortalUpdateDraftWithVyInput,
+  zProjectPortalUpdateDraftWithVyResult,
+  zProjectPortalUpdateMutateResult,
+  zProjectPortalUpdatePublishInput,
+  zProjectPortalUpdateSaveDraftInput,
 } from './projects-portal.ts';
 import {
   zRoadmapAdminItem,
@@ -871,6 +882,24 @@ export const projectsContract = {
     taskReorder: oc
       .input(zProjectPortalTaskReorderInput.extend({ idempotencyKey: zId }))
       .output(zProjectPortalTaskReorderResult),
+    feedbackList: oc
+      .input(zProjectPortalFeedbackListInput)
+      .output(zProjectPortalFeedbackListResult),
+    feedbackReply: oc
+      .input(zProjectPortalFeedbackReplyInput.extend({ idempotencyKey: zId }))
+      .output(zProjectPortalFeedbackReplyResult),
+    updateSaveDraft: oc
+      .input(zProjectPortalUpdateSaveDraftInput.extend({ idempotencyKey: zId }))
+      .output(zProjectPortalUpdateMutateResult),
+    updatePublish: oc
+      .input(zProjectPortalUpdatePublishInput.extend({ idempotencyKey: zId }))
+      .output(zProjectPortalUpdateMutateResult),
+    updateDelete: oc
+      .input(zProjectPortalUpdateDeleteInput.extend({ idempotencyKey: zId }))
+      .output(zProjectPortalUpdateDeleteResult),
+    updateDraftWithVy: oc
+      .input(zProjectPortalUpdateDraftWithVyInput)
+      .output(zProjectPortalUpdateDraftWithVyResult),
   },
 };
 

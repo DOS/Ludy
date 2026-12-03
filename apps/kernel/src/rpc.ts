@@ -84,7 +84,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import type { FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectCycleSummarySource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectCycleSummarySource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -173,6 +173,7 @@ import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
 import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-research-ai.ts';
 import { prepareProjectWeeklyStatus, projectWeeklyStatusAi } from './project-weekly-status-ai.ts';
 import { prepareProjectCycleSummary, projectCycleSummaryAi } from './project-cycle-summary-ai.ts';
+import { preparePortalStatusDraft, projectPortalAi } from './project-portal-ai.ts';
 import { prepareRoadmapChangelogDraft, prepareRoadmapDedupe, prepareRoadmapSignalMatch, projectRoadmapAi } from './project-roadmap-ai.ts';
 import { prepareProjectTriageAssist, projectTriageAi } from './project-triage-ai.ts';
 import { prepareProjectGithubIssueMatch, prepareProjectGithubPrSummary, projectGithubAi } from './project-github-ai.ts';
@@ -947,6 +948,10 @@ export function createRpcHandler(
   );
   const projectCycleSummaryCoworker = projectCycleSummaryAi(
     conversationReader?.projectCycleSummary ? { projectCycleSummary: conversationReader.projectCycleSummary.bind(conversationReader) } : null,
+    suggestionBudget(),
+  );
+  const projectPortalCoworker = projectPortalAi(
+    conversationReader?.portalStatusDraft ? { portalStatusDraft: conversationReader.portalStatusDraft.bind(conversationReader) } : null,
     suggestionBudget(),
   );
   const projectRoadmapCoworker = projectRoadmapAi(
@@ -2479,6 +2484,10 @@ export function createRpcHandler(
       create: os.meetings.create.handler(meetingsOptionalKeyCommand('meetings.meeting.create')),
       importStart: os.meetings.importStart.handler(meetingsCommand('meetings.import.start')),
       importDiscardEmpty: os.meetings.importDiscardEmpty.handler(meetingsCommand('meetings.import.discard_empty')),
+      next: {
+        status: os.meetings.next.status.handler(meetingsQuery('meetings.next.status')),
+        confirm: os.meetings.next.confirm.handler(meetingsCommand('meetings.next.confirm')),
+      },
       setTemplate: os.meetings.setTemplate.handler(meetingsCommand('meetings.minutes.set_template')),
       rename: os.meetings.rename.handler(meetingsCommand('meetings.meeting.rename')),
       setPlace: os.meetings.setPlace.handler(meetingsCommand('meetings.meeting.set_place')),
@@ -7309,6 +7318,28 @@ export function createRpcHandler(
         taskUpdate: os.projects.portal.taskUpdate.handler(projectsCommand('projects.portal.task.update')),
         taskRemove: os.projects.portal.taskRemove.handler(projectsCommand('projects.portal.task.remove')),
         taskReorder: os.projects.portal.taskReorder.handler(projectsCommand('projects.portal.task.reorder')),
+        feedbackList: os.projects.portal.feedbackList.handler(projectsQuery('projects.portal.feedback.list')),
+        feedbackReply: os.projects.portal.feedbackReply.handler(projectsCommand('projects.portal.feedback.reply')),
+        updateSaveDraft: os.projects.portal.updateSaveDraft.handler(projectsCommand('projects.portal.update.save_draft')),
+        updatePublish: os.projects.portal.updatePublish.handler(projectsCommand('projects.portal.update.publish')),
+        updateDelete: os.projects.portal.updateDelete.handler(projectsCommand('projects.portal.update.delete')),
+        updateDraftWithVy: os.projects.portal.updateDraftWithVy.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectPortalStatusDraftSource>(
+              'projects.portal.status_draft_source',
+              { portalLinkId: input.portalLinkId },
+              { actor, orgId },
+            );
+            return preparePortalStatusDraft(
+              projectPortalCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.language ?? 'vi',
+              input.periodLabel,
+            );
+          }),
+        ),
       },
     },
     sign: {

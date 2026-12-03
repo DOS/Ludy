@@ -1,11 +1,12 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Issue #542 (Email E5): restate ludy_kernel.org_purge from
--- 20270416120100_ludy_kernel_org_purge_stage9a.sql preserving all
--- existing tables (including ludy_hr.comp_off_entry,
--- ludy_hr.attendance_correction_request, ludy_email.template_version, and
--- ludy_email.template) and adding ludy_email.opt_in_token,
--- ludy_email.subscription, ludy_email.consent_event, ludy_email.signup_form,
--- ludy_email.topic, and ludy_kernel.contact_point in FK-safe order.
+-- 20270416130000_ludy_projects_client_portal_slice2.sql preserving all
+-- existing tables (including ludy_projects.portal_otp, portal_feedback,
+-- portal_update, ludy_hr.comp_off_entry, attendance_correction_request,
+-- ludy_email.template_version, and ludy_email.template) and adding
+-- ludy_email.opt_in_token, ludy_email.subscription, ludy_email.consent_event,
+-- ludy_email.signup_form, ludy_email.topic, and ludy_kernel.contact_point in
+-- FK-safe order.
 SET LOCAL lock_timeout = '2s';
 
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
@@ -61,7 +62,7 @@ DECLARE
     'ludy_ads.ad_flag_setting', 'ludy_ads.ad_campaign_request', 'ludy_ads.ad_campaign_draft', 'ludy_ads.ad_spend_cap', 'ludy_ads.ad_org_setting', 'ludy_ads.ad_sync_run', 'ludy_ads.ad_spend_day', 'ludy_ads.ad_account',
     'ludy_kernel.member_coworker_thread', 'ludy_kernel.org_coworker_entitlement', 'ludy_kernel.member_home_layout', 'ludy_kernel.today_mail', 'ludy_kernel.saved_view', 'ludy_notes.link', 'ludy_notes.todo', 'ludy_notes.todo_list', 'ludy_notes.attachment', 'ludy_notes.note_version', 'ludy_notes.note', 'ludy_notes.notebook', 'ludy_notes.note_template',
     'ludy_projects.roadmap_signal', 'ludy_projects.roadmap_announcement', 'ludy_projects.roadmap_vote', 'ludy_projects.roadmap_subscriber', 'ludy_projects.roadmap_otp', 'ludy_projects.roadmap_item', 'ludy_projects.roadmap_board',
-    'ludy_projects.portal_task', 'ludy_projects.portal_link',
+    'ludy_projects.portal_otp', 'ludy_projects.portal_feedback', 'ludy_projects.portal_update', 'ludy_projects.portal_task', 'ludy_projects.portal_link',
     'ludy_projects.github_webhook_notice', 'ludy_projects.github_webhook_hook', 'ludy_projects.github_sync_delivery', 'ludy_projects.github_task_link', 'ludy_projects.github_project_repo', 'ludy_projects.github_project_binding',
     'ludy_projects.project_cycle_snapshot', 'ludy_projects.project_cycle_task_history',
     'ludy_projects.project_triage_item', 'ludy_projects.time_entry', 'ludy_projects.task_dependency', 'ludy_projects.project_task', 'ludy_projects.project_column', 'ludy_projects.project_cycle', 'ludy_projects.project_member', 'ludy_projects.member_capacity', 'ludy_projects.project',
@@ -381,7 +382,7 @@ BEGIN
     SELECT rolname FROM pg_catalog.pg_roles
     WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
   LOOP
-    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM %I', v_role);
+        EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM %I', v_role);
   END LOOP;
 END $$;
 GRANT EXECUTE ON FUNCTION ludy_kernel.org_purge(integer) TO ludy_worker;
