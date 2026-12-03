@@ -203,7 +203,8 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
   it('an owner\'s compliance delete, who is not the recorder, clears them too', async () => {
     const byOwner = await seedMeeting('attendee');
     const copies = await seedCopies(byOwner);
-    await exec('owner', 'meetings.meeting.owner_delete', { meetingId: byOwner });
+    // The owner's compliance delete asks for a second factor within the last five minutes.
+    await runtime.execute('meetings.meeting.owner_delete', { meetingId: byOwner }, { actor: { ...asUser('owner'), aal: 'aal2' as const, mfaAt: Math.floor(Date.now() / 1000) }, orgId });
     await expectCopiesGone(copies);
     await noCanaryInAudit();
   });
@@ -352,13 +353,12 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
   });
 
   it('the org purge does not call the definer per meeting (it deletes the signals and the triage items itself), while a recorder\'s delete does', async () => {
-    // A probe on the two tables counts the UPDATEs the definer would make, per org.
+    // A probe on the two tables counts the UPDATEs the definer makes (the quote becoming NULL, a title becoming the mark), per org; the foreign keys of other tables update these rows too while the purge deletes, which is not the definer's.
     await sqlAdmin('CREATE TABLE public.copies_clear_probe (org_id uuid NOT NULL)');
     await sqlAdmin(`CREATE FUNCTION public.copies_clear_probe_fn() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
       BEGIN INSERT INTO public.copies_clear_probe (org_id) VALUES (NEW.org_id); RETURN NEW; END $$`);
-    for (const table of ['roadmap_signal', 'project_triage_item']) {
-      await sqlAdmin(`CREATE TRIGGER copies_clear_probe BEFORE UPDATE ON ludy_projects.${table} FOR EACH ROW EXECUTE FUNCTION public.copies_clear_probe_fn()`);
-    }
+    await sqlAdmin(`CREATE TRIGGER copies_clear_probe BEFORE UPDATE ON ludy_projects.roadmap_signal FOR EACH ROW WHEN (OLD.quote_excerpt IS NOT NULL AND NEW.quote_excerpt IS NULL) EXECUTE FUNCTION public.copies_clear_probe_fn()`);
+    await sqlAdmin(`CREATE TRIGGER copies_clear_probe BEFORE UPDATE ON ludy_projects.project_triage_item FOR EACH ROW WHEN (NEW.title = '${MARK}' AND OLD.title IS DISTINCT FROM NEW.title) EXECUTE FUNCTION public.copies_clear_probe_fn()`);
     const probed = async (org: string) => Number((await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM public.copies_clear_probe WHERE org_id = $1', [org]))[0]?.n);
     try {
       // Control: a recorder's delete reaches the definer through the trigger, so the probe sees its UPDATEs.
