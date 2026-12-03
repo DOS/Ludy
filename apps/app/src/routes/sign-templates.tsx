@@ -95,6 +95,7 @@ interface EditableTemplateRole {
   routingOrder: number;
   deliveryMode: SignDeliveryMode;
   requireEmailOtp: boolean;
+  fixedUserId?: string | null | undefined;
 }
 
 interface RecipientDraft {
@@ -114,6 +115,7 @@ function toEditableRoles(roles: readonly SignTemplateRoleRecord[]): EditableTemp
     routingOrder: r.routingOrder,
     deliveryMode: r.deliveryMode,
     requireEmailOtp: r.requireEmailOtp,
+    fixedUserId: r.fixedUserId ?? null,
   }));
 }
 
@@ -409,18 +411,28 @@ export function TemplateRolesCard({
   roles,
   editable,
   saving,
+  members,
+  currentUserId,
+  onApplyTwoWayPreset,
   onChangeRoles,
   onSaveRoles,
 }: {
   roles: readonly EditableTemplateRole[];
   editable: boolean;
   saving: boolean;
+  members?: ReadonlyArray<{ userId: string; displayName: string | null; email: string; role: string }>;
+  currentUserId?: string | null;
+  onApplyTwoWayPreset?: (() => void) | undefined;
   onChangeRoles: (next: EditableTemplateRole[]) => void;
   onSaveRoles: () => void;
 }) {
   const t = useTranslations('sign.templates');
   const tSign = useTranslations('sign');
   const controlsDisabled = !editable || saving;
+  const assignableMembers = useMemo(
+    () => (members ?? []).filter((m) => m.role === 'owner' || m.role === 'admin' || m.role === 'member'),
+    [members],
+  );
 
   const updateRole = (idx: number, patch: Partial<EditableTemplateRole>) => {
     if (controlsDisabled) return;
@@ -430,6 +442,7 @@ export function TemplateRolesCard({
         const next = { ...r, ...patch };
         if (next.signerRole === 'cc') {
           next.requireEmailOtp = false;
+          next.fixedUserId = null;
         }
         return next;
       }),
@@ -449,6 +462,7 @@ export function TemplateRolesCard({
         routingOrder: roles.length + 1,
         deliveryMode: 'link',
         requireEmailOtp: false,
+        fixedUserId: null,
       },
     ]);
   };
@@ -459,6 +473,18 @@ export function TemplateRolesCard({
         <CardTitle className="text-base">{t('rolesSectionTitle', { count: String(roles.length) })}</CardTitle>
         {editable ? (
           <div className="flex flex-wrap gap-2">
+            {currentUserId && onApplyTwoWayPreset ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={saving}
+                onClick={onApplyTwoWayPreset}
+                data-testid="sign-tpl-two-way-preset-btn"
+              >
+                {t('twoWayPresetButton')}
+              </Button>
+            ) : null}
             <Button
               type="button"
               variant="outline"
@@ -577,6 +603,29 @@ export function TemplateRolesCard({
                 </div>
               </div>
 
+              {role.signerRole !== 'cc' ? (
+                <div className="space-y-1">
+                  <Label htmlFor={`sign-tpl-role-fixed-user-${idx}`}>{t('roleAssigneeLabel')}</Label>
+                  <NativeSelect
+                    id={`sign-tpl-role-fixed-user-${idx}`}
+                    disabled={controlsDisabled}
+                    value={role.fixedUserId ?? ''}
+                    onChange={(e) => updateRole(idx, { fixedUserId: e.target.value || null })}
+                    data-testid={`sign-tpl-role-fixed-user-${idx}`}
+                  >
+                    <NativeSelectOption value="">{t('roleAssigneeExternal')}</NativeSelectOption>
+                    {assignableMembers.map((m) => (
+                      <NativeSelectOption key={m.userId} value={m.userId}>
+                        {m.displayName ? `${m.displayName} (${m.email})` : m.email}
+                      </NativeSelectOption>
+                    ))}
+                    {role.fixedUserId && !assignableMembers.some((m) => m.userId === role.fixedUserId) ? (
+                      <NativeSelectOption value={role.fixedUserId}>{role.fixedUserId}</NativeSelectOption>
+                    ) : null}
+                  </NativeSelect>
+                </div>
+              ) : null}
+
               <div className="flex items-center gap-2 pt-1">
                 <Checkbox
                   id={otpId}
@@ -592,6 +641,45 @@ export function TemplateRolesCard({
       </CardContent>
     </Card>
   );
+}
+
+export function hasDirectLinkEligibleRoles(
+  roles: ReadonlyArray<{ signerRole: SignSignerRole; routingOrder: number; fixedUserId?: string | null | undefined }>,
+  routingMode: SignRoutingMode,
+): boolean {
+  const nonCc = roles.filter((r) => r.signerRole !== 'cc');
+  const fixed = nonCc.filter((r) => Boolean(r.fixedUserId));
+  const unfixed = nonCc.filter((r) => !r.fixedUserId);
+  if (nonCc.length === 1 && fixed.length === 0) return true;
+  if (
+    nonCc.length === 2 &&
+    unfixed.length === 1 &&
+    fixed.length === 1 &&
+    routingMode === 'sequential' &&
+    unfixed[0]!.routingOrder < fixed[0]!.routingOrder
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isDirectLinkEligible(detail: SignTemplateDetail): {
+  eligible: boolean;
+  reason: 'multi_doc' | 'merge_vars_no_docx' | 'role_shape' | 'ok';
+  nonCcCount: number;
+} {
+  const nonCcCount = detail.roles.filter((r) => r.signerRole !== 'cc').length;
+  const isMultiDoc = (detail.documents?.length ?? 1) > 1;
+  const hasMergeVars = (detail.template.mergeVariables?.length ?? 0) > 0;
+  const hasSourceDocx = Boolean(detail.template.sourceDocxFileId || detail.documents?.[0]?.sourceDocxFileId);
+  if (isMultiDoc) return { eligible: false, reason: 'multi_doc', nonCcCount };
+  if (hasMergeVars && !hasSourceDocx) return { eligible: false, reason: 'merge_vars_no_docx', nonCcCount };
+  const rolesOk = hasDirectLinkEligibleRoles(detail.roles, detail.template.routingMode);
+  const eligible =
+    detail.template.status === 'active' &&
+    detail.template.inspectStatus === 'passed' &&
+    rolesOk;
+  return { eligible, reason: eligible ? 'ok' : 'role_shape', nonCcCount };
 }
 
 export function DirectLinkCard({
@@ -618,15 +706,8 @@ export function DirectLinkCard({
   onCopyUrl: (url: string) => void;
 }) {
   const t = useTranslations('sign.templates');
-  const nonCcCount = detail.roles.filter((r) => r.signerRole !== 'cc').length;
-  const isMultiDoc = (detail.documents?.length ?? 1) > 1;
-  const hasMergeVars = (detail.template.mergeVariables?.length ?? 0) > 0;
-  const eligible =
-    !isMultiDoc &&
-    !hasMergeVars &&
-    detail.template.status === 'active' &&
-    detail.template.inspectStatus === 'passed' &&
-    nonCcCount === 1;
+  const eligibility = isDirectLinkEligible(detail);
+  const { eligible, reason, nonCcCount } = eligibility;
   const enabled = Boolean(detail.directLink?.enabled);
   const requireEmailOtp = Boolean(detail.directLink?.requireEmailOtp);
   const listedOnPublicHub = Boolean(detail.directLink?.listedOnPublicHub);
@@ -641,9 +722,9 @@ export function DirectLinkCard({
       <CardContent className="space-y-3 text-sm">
         {!eligible ? (
           <p className="text-xs text-muted-foreground">
-            {isMultiDoc
+            {reason === 'multi_doc'
               ? t('directLinkMultiDocBlockedHint')
-              : hasMergeVars
+              : reason === 'merge_vars_no_docx'
                 ? t('directLinkMergeVarsBlockedHint')
                 : t('directLinkRuleHint', { count: String(nonCcCount) })}
           </p>
@@ -872,12 +953,14 @@ const EMPTY_TEMPLATE_DOCUMENTS: readonly SignTemplateDocumentSummary[] = [];
 const EMPTY_MERGE_VALUES: Readonly<Record<string, string>> = {};
 const EMPTY_CRM_CONTACTS: readonly { id: string; name: string; kind: string; taxCode: string | null }[] = [];
 const EMPTY_CRM_SALES_ORDERS: readonly { id: string; number: string; buyerName: string; total: string }[] = [];
+const EMPTY_TEMPLATE_MEMBERS: readonly { userId: string; displayName: string | null; email: string; role: string }[] = [];
 const NOOP_VAR_CHANGE = (_varKey: string, _value: string) => {};
 const NOOP_STR_CHANGE = (_value: string) => {};
 const NOOP_VOID = () => {};
 
 export function InstantiateTemplateForm({
   roles,
+  members = EMPTY_TEMPLATE_MEMBERS,
   documents = EMPTY_TEMPLATE_DOCUMENTS,
   title,
   recipients,
@@ -908,6 +991,7 @@ export function InstantiateTemplateForm({
   onSubmit,
 }: {
   roles: readonly SignTemplateRoleRecord[];
+  members?: ReadonlyArray<{ userId: string; displayName: string | null; email: string; role: string }>;
   documents?: readonly SignTemplateDocumentSummary[];
   title: string;
   recipients: Readonly<Record<string, RecipientDraft>>;
@@ -1080,6 +1164,30 @@ export function InstantiateTemplateForm({
       ) : null}
 
       {roles.map((role) => {
+        if (role.signerRole !== 'cc' && role.fixedUserId) {
+          const matchedMember = members.find((m) => m.userId === role.fixedUserId);
+          const memberText = matchedMember
+            ? matchedMember.displayName
+              ? `${matchedMember.displayName} (${matchedMember.email})`
+              : matchedMember.email
+            : role.fixedUserId;
+          return (
+            <div
+              key={role.id}
+              className="space-y-1.5 rounded-md border border-border bg-muted/20 p-3"
+              data-testid={`sign-tpl-inst-fixed-role-${role.roleKey}`}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium text-foreground">{role.roleLabel}</span>
+                <Badge variant="outline">{role.roleKey}</Badge>
+                <Badge variant="secondary">{tSign(`signer.roles.${role.signerRole}`)}</Badge>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {t('fixedRecipientReadonlyHint', { member: memberText })}
+              </p>
+            </div>
+          );
+        }
         const draft = recipients[role.roleKey] ?? {
           name: '',
           email: '',
@@ -1600,7 +1708,7 @@ export function SignTemplatesPage() {
   });
 
   const updateMutation = useMutation({
-    mutationFn: (patch: { templateId?: string; status?: 'draft' | 'active'; includeMeta?: boolean }) =>
+    mutationFn: (patch: { templateId?: string; status?: 'draft' | 'active'; routingMode?: SignRoutingMode; includeMeta?: boolean }) =>
       signApi.updateTemplate({
         templateId: patch.templateId ?? detail!.template.id,
         ...(patch.includeMeta
@@ -1611,7 +1719,9 @@ export function SignTemplatesPage() {
               subject: metaSubject.trim() || null,
               message: metaMessage.trim() || null,
             }
-          : {}),
+          : patch.routingMode
+            ? { routingMode: patch.routingMode }
+            : {}),
         ...(patch.status ? { status: patch.status } : {}),
       }),
     onSuccess: async (res) => {
@@ -1628,6 +1738,7 @@ export function SignTemplatesPage() {
     mutationFn: (vars: {
       templateId: string;
       rolesRev: number;
+      routingMode?: SignRoutingMode;
       roles: Array<{
         id?: string;
         roleKey: string;
@@ -1636,8 +1747,9 @@ export function SignTemplatesPage() {
         routingOrder: number;
         deliveryMode: SignDeliveryMode;
         requireEmailOtp: boolean;
+        fixedUserId?: string | null;
       }>;
-    }) => signApi.setTemplateRoles(vars.templateId, vars.roles),
+    }) => signApi.setTemplateRoles(vars.templateId, vars.roles, vars.routingMode),
     onSuccess: async (res, vars) => {
       if (draftTracker.getLoadedTemplateId() === res.templateId) {
         if (draftTracker.acceptSavedRoles(res.templateId, vars.rolesRev, res.version)) {
@@ -1654,7 +1766,7 @@ export function SignTemplatesPage() {
           return prev;
         });
         setActiveRoleId((prev) => (prev && nonCcIds.has(prev) ? prev : nonCcRoles[0]?.id ?? ''));
-        if (nonCcRoles.length !== 1) {
+        if (!hasDirectLinkEligibleRoles(res.roles, vars.routingMode ?? detail?.template.routingMode ?? metaRouting)) {
           setFreshDirectUrl(null);
         }
       }
@@ -1746,6 +1858,12 @@ export function SignTemplatesPage() {
       ? orpc.me.get.queryOptions()
       : { queryKey: ['me', 'get', 'noop'], queryFn: async () => null, enabled: false },
   );
+  const hasOrgQuery = Boolean((orpc as { org?: { get?: { queryOptions?: () => unknown } } }).org?.get?.queryOptions);
+  const orgQuery = useQuery(
+    hasOrgQuery
+      ? orpc.org.get.queryOptions()
+      : { queryKey: ['org', 'get', 'noop'], queryFn: async () => null, enabled: false },
+  );
   const defaultPartyAName = meQuery.data?.orgs.find((o) => o.slug === slug)?.name ?? '';
 
   const canEditTemplateSharedSummary = useMemo(() => {
@@ -1775,6 +1893,7 @@ export function SignTemplatesPage() {
     mutationFn: async (vars: { capturedSlug: string | undefined }) => {
       if (!detail) throw new Error('No template selected');
       const recipients = detail.roles.flatMap((role) => {
+        if (role.signerRole !== 'cc' && role.fixedUserId) return [];
         const rec = instRecipients[role.roleKey];
         const name = rec?.name.trim() ?? '';
         const email = rec?.email.trim() || null;
@@ -2389,11 +2508,64 @@ export function SignTemplatesPage() {
                   roles={rolesDraft}
                   editable={editable}
                   saving={rolesMutation.isPending}
+                  members={orgQuery.data?.members ?? []}
+                  currentUserId={meQuery.data?.userId ?? null}
+                  onApplyTwoWayPreset={() => {
+                    const userId = meQuery.data?.userId ?? null;
+                    if (!userId || !detail) return;
+                    const first = rolesDraft[0];
+                    const second = rolesDraft[1];
+                    const firstKey = first?.roleKey || 'r1';
+                    const secondKey =
+                      second?.roleKey && second.roleKey !== firstKey
+                        ? second.roleKey
+                        : nextRoleKey([
+                            {
+                              localId: first?.localId ?? 'r1',
+                              roleKey: firstKey,
+                              signerRole: 'signer',
+                              roleLabel: first?.roleLabel ?? '',
+                              routingOrder: 1,
+                              deliveryMode: 'link',
+                              requireEmailOtp: false,
+                              fixedUserId: null,
+                            },
+                          ]);
+                    const nextRoles: EditableTemplateRole[] = [
+                      {
+                        localId: first?.localId ?? `new-${crypto.randomUUID()}`,
+                        ...(first?.id ? { id: first.id } : {}),
+                        roleKey: firstKey,
+                        signerRole: 'signer',
+                        roleLabel: first?.roleLabel?.trim() || t('twoWayGuestDefaultLabel'),
+                        routingOrder: 1,
+                        deliveryMode: 'link',
+                        requireEmailOtp: first?.requireEmailOtp ?? false,
+                        fixedUserId: null,
+                      },
+                      {
+                        localId: second?.localId ?? `new-${crypto.randomUUID()}`,
+                        ...(second?.id ? { id: second.id } : {}),
+                        roleKey: secondKey,
+                        signerRole: 'signer',
+                        roleLabel: second?.roleLabel?.trim() || t('twoWayInternalDefaultLabel'),
+                        routingOrder: 2,
+                        deliveryMode: 'link',
+                        requireEmailOtp: false,
+                        fixedUserId: userId,
+                      },
+                    ];
+                    updateRolesDraft(nextRoles);
+                    if (metaRouting !== 'sequential') {
+                      setMetaRouting('sequential');
+                    }
+                  }}
                   onChangeRoles={updateRolesDraft}
                   onSaveRoles={() =>
                     rolesMutation.mutate({
                       templateId: detail.template.id,
                       rolesRev: draftTracker.getRolesRevision(detail.template.id),
+                      ...(metaRouting !== detail.template.routingMode ? { routingMode: metaRouting } : {}),
                       roles: rolesDraft.map((r) => ({
                         ...(r.id ? { id: r.id } : {}),
                         roleKey: r.roleKey,
@@ -2402,6 +2574,7 @@ export function SignTemplatesPage() {
                         routingOrder: r.routingOrder,
                         deliveryMode: r.deliveryMode,
                         requireEmailOtp: r.signerRole === 'cc' ? false : r.requireEmailOtp,
+                        fixedUserId: r.signerRole === 'cc' ? null : (r.fixedUserId ?? null),
                       })),
                     })
                   }
@@ -2965,6 +3138,7 @@ export function SignTemplatesPage() {
           ) : (
             <InstantiateTemplateForm
               roles={detail?.roles ?? []}
+              members={orgQuery.data?.members ?? []}
               documents={bundleDocuments}
               title={instTitle}
               recipients={instRecipients}

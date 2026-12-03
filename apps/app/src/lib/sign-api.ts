@@ -231,6 +231,7 @@ export interface SignEnvelopeSummary {
 
 export interface SignSignerRecord {
   id: string;
+  userId?: string | null | undefined;
   routingOrder: number;
   signerRole: SignSignerRole;
   roleLabel: string | null;
@@ -517,6 +518,11 @@ export type PublicSignViewState =
       signerRole?: SignSignerRole;
       inPerson?: boolean;
       deposit?: SignPublicDepositSummary | null;
+    }
+  | {
+      state: 'preparing' | 'prepare_failed';
+      orgName: string;
+      title: string;
     }
   | {
       state: 'declined' | 'expired' | 'voided';
@@ -985,6 +991,8 @@ export const signApi = {
   }) => client.sign.signer.correct_recipient(input),
   startInPersonSigning: (envelopeId: string, signerId: string, expiresInMinutes?: number) =>
     client.sign.signer.start_in_person({ envelopeId, signerId, ...(expiresInMinutes ? { expiresInMinutes } : {}) }),
+  startSelfSign: (envelopeId: string, signerId: string) =>
+    client.sign.signer.start_self_sign({ envelopeId, signerId }),
   setFields: (
     envelopeId: string,
     fields: Array<{
@@ -1125,8 +1133,16 @@ export const signApi = {
       routingOrder: number;
       deliveryMode: SignDeliveryMode;
       requireEmailOtp: boolean;
+      fixedUserId?: string | null;
     }>,
-  ) => client.sign.template.roles_set({ templateId, roles, idempotencyKey: crypto.randomUUID() }),
+    routingMode?: SignRoutingMode,
+  ) =>
+    client.sign.template.roles_set({
+      templateId,
+      roles,
+      ...(routingMode !== undefined ? { routingMode } : {}),
+      idempotencyKey: crypto.randomUUID(),
+    }),
   setTemplateFields: (
     templateId: string,
     fields: Array<{
@@ -1594,6 +1610,7 @@ export interface SignTemplateRoleRecord {
   routingOrder: number;
   deliveryMode: SignDeliveryMode;
   requireEmailOtp: boolean;
+  fixedUserId?: string | null | undefined;
 }
 
 export interface SignTemplateFieldRecord {
@@ -2090,6 +2107,9 @@ export type PublicDirectSignViewState =
       pageCount: number;
       pageDimensions?: Array<{ pageNumber: number; widthPt: number; heightPt: number }>;
       fieldCount: number;
+      mergeVariables?: string[];
+      hasCountersigner?: boolean;
+      countersignerRoleLabel?: string | null;
       sharedSummary?: SignSharedSummary | null;
     };
 
@@ -2123,38 +2143,7 @@ export const publicDirectSignApi = {
       token,
       ...(otpSessionToken ? { otpSessionToken } : {}),
     });
-    if (raw.state === 'otp_required') {
-      return {
-        state: 'otp_required',
-        orgName: typeof raw.orgName === 'string' ? raw.orgName : '',
-        title: String(raw.title ?? ''),
-        description: typeof raw.description === 'string' ? raw.description : null,
-        roleLabel: typeof raw.roleLabel === 'string' ? raw.roleLabel : '',
-        signerRole: raw.signerRole === 'approver' ? 'approver' : 'signer',
-        requireEmailOtp: true,
-      };
-    }
-    return {
-      state: 'ready',
-      orgName: typeof raw.orgName === 'string' ? raw.orgName : '',
-      title: String(raw.title ?? ''),
-      description: typeof raw.description === 'string' ? raw.description : null,
-      message: typeof raw.message === 'string' ? raw.message : null,
-      roleLabel: typeof raw.roleLabel === 'string' ? raw.roleLabel : '',
-      signerRole: raw.signerRole === 'approver' ? 'approver' : 'signer',
-      emailRequired: Boolean(raw.emailRequired),
-      requireEmailOtp: Boolean(raw.requireEmailOtp),
-      otpVerified: Boolean(raw.otpVerified),
-      verifiedEmail: typeof raw.verifiedEmail === 'string' ? raw.verifiedEmail : null,
-      pageCount: Number(raw.pageCount ?? 1),
-      ...(Array.isArray(raw.pageDimensions)
-        ? { pageDimensions: raw.pageDimensions as Array<{ pageNumber: number; widthPt: number; heightPt: number }> }
-        : {}),
-      fieldCount: Number(raw.fieldCount ?? 0),
-      ...(normalizePublicSharedSummary(raw.sharedSummary)
-        ? { sharedSummary: normalizePublicSharedSummary(raw.sharedSummary) }
-        : {}),
-    };
+    return normalizePublicDirectView(raw);
   },
 
   pdf: async (token: string, otpSessionToken?: string | null): Promise<Uint8Array> => {
@@ -2182,12 +2171,19 @@ export const publicDirectSignApi = {
     throw new PublicSignError(response.status, data.code ?? 'SIGN_LINK_INVALID', data.message);
   },
 
-  start: (input: { token: string; name: string; email?: string | null; otpSessionToken?: string | null }) =>
+  start: (input: {
+    token: string;
+    name: string;
+    email?: string | null;
+    otpSessionToken?: string | null;
+    mergeValues?: Record<string, string>;
+  }) =>
     postPublicJson<PublicDirectStartResult>('/api/sign/direct/start', {
       token: input.token,
       name: input.name,
       ...(input.email ? { email: input.email } : {}),
       ...(input.otpSessionToken ? { otpSessionToken: input.otpSessionToken } : {}),
+      ...(input.mergeValues ? { mergeValues: input.mergeValues } : {}),
     }),
 };
 
@@ -2199,6 +2195,8 @@ export interface PublicHubTemplateItem {
   signerRole: 'signer' | 'approver';
   requireEmailOtp: boolean;
   pageCount: number;
+  hasMergeVariables?: boolean;
+  hasCountersigner?: boolean;
 }
 
 export interface PublicHubListResponse {
@@ -2240,6 +2238,16 @@ function normalizePublicDirectView(raw: Record<string, unknown>): PublicDirectSi
       ? { pageDimensions: raw.pageDimensions as Array<{ pageNumber: number; widthPt: number; heightPt: number }> }
       : {}),
     fieldCount: Number(raw.fieldCount ?? 0),
+    ...(Array.isArray(raw.mergeVariables)
+      ? { mergeVariables: raw.mergeVariables.filter((v): v is string => typeof v === 'string') }
+      : {}),
+    ...(typeof raw.hasCountersigner === 'boolean' ? { hasCountersigner: raw.hasCountersigner } : {}),
+    ...(raw.countersignerRoleLabel !== undefined
+      ? { countersignerRoleLabel: typeof raw.countersignerRoleLabel === 'string' ? raw.countersignerRoleLabel : null }
+      : {}),
+    ...(normalizePublicSharedSummary(raw.sharedSummary)
+      ? { sharedSummary: normalizePublicSharedSummary(raw.sharedSummary) }
+      : {}),
   };
 }
 
@@ -2302,13 +2310,21 @@ export const publicHubSignApi = {
     throw new PublicSignError(response.status, data.code ?? 'SIGN_LINK_INVALID', data.message);
   },
 
-  start: (input: { orgSlug: string; templateId: string; name: string; email?: string | null; otpSessionToken?: string | null }) =>
+  start: (input: {
+    orgSlug: string;
+    templateId: string;
+    name: string;
+    email?: string | null;
+    otpSessionToken?: string | null;
+    mergeValues?: Record<string, string>;
+  }) =>
     postPublicJson<PublicDirectStartResult>(publicHubPathOf(input.orgSlug), {
       action: 'start',
       templateId: input.templateId,
       name: input.name,
       ...(input.email ? { email: input.email } : {}),
       ...(input.otpSessionToken ? { otpSessionToken: input.otpSessionToken } : {}),
+      ...(input.mergeValues ? { mergeValues: input.mergeValues } : {}),
     }),
 };
 
