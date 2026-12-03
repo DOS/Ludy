@@ -82,7 +82,9 @@ suite('email block templates, sandboxed preview, and message log on PostgreSQL (
     }
   };
 
-  async function tokenFor(who: Account): Promise<string> {
+  async function tokenFor(who: Account, options: { mfa?: boolean } = {}): Promise<string> {
+    const now = Math.floor(Date.now() / 1000);
+    const mfa = options.mfa ? { aal: 'aal2', amr: [{ method: 'totp', timestamp: now }] } : {};
     return new SignJWT({
       role: 'authenticated',
       email: who.email,
@@ -90,6 +92,7 @@ suite('email block templates, sandboxed preview, and message log on PostgreSQL (
       aal: 'aal1',
       is_anonymous: false,
       user_metadata: { full_name: who.name },
+      ...mfa,
     })
       .setProtectedHeader({ alg: 'HS256' })
       .setSubject(who.subject)
@@ -292,7 +295,7 @@ suite('email block templates, sandboxed preview, and message log on PostgreSQL (
   });
 
   it('uses built-in invite default when email module is off and published override when email is on', async () => {
-    const tokenA = await tokenFor(ownerA);
+    const tokenA = await tokenFor(ownerA, { mfa: true });
 
     // 1. Turn email off for ownerA -> org.invite MUST still succeed using the built-in default template.
     await api.execute('kernel.org.set_app', { module: 'email', enabled: false }, { actor: asUser(ownerA), orgId: ownerA.orgId });
