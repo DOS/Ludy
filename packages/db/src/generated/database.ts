@@ -1690,6 +1690,7 @@ export interface FinanceMarketplaceConnectionFileTable {
   file_id: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   disconnected_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  ingested_by_system: ColumnType<boolean, boolean | undefined, NotGranted>;
 }
 
 /** ludy_finance.marketplace_connection */
@@ -1721,6 +1722,7 @@ export interface FinanceMarketplaceConnectionTable {
   last_income_polled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   last_income_poll_state: string | null;
   partner_app: Generated<boolean>;
+  auto_confirm: Generated<boolean>;
 }
 
 /** ludy_finance.marketplace_party */
@@ -3608,6 +3610,7 @@ export interface KernelExtractionTable {
   legal_entity_id: ColumnType<string, string, NotGranted>;
   original_of_proposal_id: ColumnType<string | null, string | null, NotGranted>;
   original_differs: ColumnType<boolean | null, boolean | null, NotGranted>;
+  recorded_by_system: Generated<boolean>;
 }
 
 /** ludy_kernel.file */
@@ -4381,6 +4384,7 @@ export interface KernelTenantTable {
   meeting_minutes_link: Generated<boolean>;
   tax_lookup_enabled: Generated<boolean>;
   hr_minutes_attach: Generated<boolean>;
+  marketplace_confirmed_profiles: ColumnType<unknown, string | undefined, string>;
 }
 
 /** ludy_kernel.today_mail */
