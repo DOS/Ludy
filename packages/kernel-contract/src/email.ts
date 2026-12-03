@@ -53,7 +53,7 @@ export const zEmailSenderDomain = z.strictObject({
   checkError: z.enum(['dns_unavailable']).nullable(),
   // Another org holds the domain verified: this one waits until that org removes its row.
   heldElsewhere: z.boolean(),
-  // Whether marketing may go out from the domain: verified, SPF or DKIM aligned, and DMARC present.
+  // Whether marketing may go out from the domain: verified, DKIM (or SPF when MAIL_SPF_INCLUDE is set) aligned, and DMARC present.
   marketingReady: z.boolean(),
   verifiedAt: z.iso.datetime({ offset: true }).nullable(),
   failingSince: z.iso.datetime({ offset: true }).nullable(),

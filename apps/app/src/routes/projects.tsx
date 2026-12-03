@@ -55,7 +55,7 @@ import {
 } from '../components/project-task-dialog.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { TaskFilterBar } from '../components/task-filter-bar.tsx';
-import { Empty, ErrorText, ListSkeleton, PageHeader, PageSkeleton } from '../components/ui.tsx';
+import { Empty, ErrorText, ListSkeleton, LoadError, PageHeader, PageSkeleton } from '../components/ui.tsx';
 import { ViewTabs, type ViewState } from '../components/view-tabs.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -305,7 +305,7 @@ export function ProjectsPage() {
           {query.isPending ? (
             <ListSkeleton />
           ) : query.error ? (
-            <ErrorText>{errorMessage(query.error)}</ErrorText>
+            <LoadError error={query.error} refetch={query.refetch} isFetching={query.isFetching} />
           ) : projects.length === 0 ? (
             <Empty
               title={search.trim() || statusFilter !== 'open' ? t('emptyFiltered') : t('empty')}
@@ -617,7 +617,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
   };
 
   if (!boardQuery.data) {
-    if (boardQuery.error) return <ErrorText>{errorMessage(boardQuery.error)}</ErrorText>;
+    if (boardQuery.error) return <LoadError error={boardQuery.error} refetch={boardQuery.refetch} isFetching={boardQuery.isFetching} />;
     return <PageSkeleton />;
   }
 
