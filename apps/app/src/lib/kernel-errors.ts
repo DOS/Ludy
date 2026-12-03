@@ -1404,7 +1404,6 @@ export const KERNEL_ERROR_CODES = [
   'DEPRECIATION_BOOKS_CHANGED',
   // The choice of Circular 99 for an entity's books (#1403, slice B1).
   'BOOKS_DATE_INVALID',
-  'BOOKS_FISCAL_YEAR_UNSUPPORTED',
   'BOOKS_ALREADY_TT99',
   'BOOKS_LATER_ROW',
   'BOOKS_NOT_FOUND',

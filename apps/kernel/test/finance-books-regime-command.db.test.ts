@@ -127,7 +127,7 @@ suite('an owner chooses Circular 99 for an entity (#1403 slice B1)', () => {
     expect(await rowsOf(entity)).toEqual([]);
   });
 
-  it('refuses a date that is not a 1 January, or is before 2026, and an org whose fiscal year does not end in December', async () => {
+  it('refuses a date that is not the start of a fiscal year or is before 2026-01-01, and supports non-December fiscal years and household entities (#5309)', async () => {
     // An org of its own: an org that keeps Circular 99 books cannot move its fiscal-year month (#5311), and the org of the other tests does by now.
     const shared = orgId;
     const june = await upsertIdentity(db, { issuer: 'test', subject: 'june-owner', email: 'june-owner@books-switch.test', name: null });
@@ -139,13 +139,50 @@ suite('an owner chooses Circular 99 for an entity (#1403 slice B1)', () => {
         expect(await refusal(setRegime(entity, date)), date).toMatchObject({ code: 'BOOKS_DATE_INVALID', status: 422 });
       }
       await admin((a) => a.query(`INSERT INTO ludy_kernel.tax_profile (org_id, fiscal_year_end_month, updated_by) VALUES ($1, 6, $2)`, [orgId, who.owner]));
-      try {
-        expect(await refusal(setRegime(entity, '2027-01-01'))).toMatchObject({ code: 'BOOKS_FISCAL_YEAR_UNSUPPORTED', status: 422 });
-        expect((await stateOf(entity))?.blockers).toEqual([{ code: 'FISCAL_YEAR_UNSUPPORTED', fiscalYearEndMonth: 6 }]);
-      } finally {
-        await admin((a) => a.query(`DELETE FROM ludy_kernel.tax_profile WHERE org_id = $1`, [orgId]));
+      expect(await stateOf(entity)).toMatchObject({ nextSwitchDate: '2026-07-01', blockers: [] });
+      for (const date of ['2027-01-01', '2027-07-02', '2025-07-01']) {
+        expect(await refusal(setRegime(entity, date)), date).toMatchObject({ code: 'BOOKS_DATE_INVALID', status: 422 });
       }
+      // Opening entry on 2026-06-30 (day before 2026-07-01) blocks 2026-07-01, reversed or not, and offers 2027-07-01.
+      const opening = await entry(entity, '2026-06-30', 'finance.opening_balance');
+      expect(await refusal(setRegime(entity, '2026-07-01'))).toMatchObject({
+        code: 'BOOKS_OPENING_ENTRY_BLOCKS',
+        status: 409,
+        details: { entryId: opening, entryDate: '2026-06-30', reversed: false, nextEffectiveFrom: '2027-07-01' },
+      });
+      await entry(entity, '2026-06-30', 'kernel.proposal', opening);
+      expect(await stateOf(entity)).toMatchObject({
+        nextSwitchDate: '2027-07-01',
+        blockers: [
+          { code: 'ENTRIES_ON_OR_AFTER', lastEntryDate: '2026-07-01', nextSwitchDate: '2027-07-01' },
+          { code: 'OPENING_ENTRY_BLOCKS', entryId: opening, entryDate: '2026-06-30', reversed: true, nextSwitchDate: '2027-07-01' },
+        ],
+      });
+      expect(await setRegime(entity, '2027-07-01')).toEqual({
+        legalEntityId: entity,
+        regime: 'tt99',
+        chartVersion: '2026.1',
+        effectiveFrom: '2027-07-01',
+      });
+      expect(await rowsOf(entity)).toEqual([{ regime: 'tt99', effective_from: '2027-07-01', created_by: who.owner }]);
+      await cancel(entity, '2027-07-01');
       expect(await rowsOf(entity)).toEqual([]);
+
+      // Household entities always follow calendar month 12 even when the org's tax_profile ends in month 6.
+      const household = await admin(
+        async (a) =>
+          (await a.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Hộ kinh doanh', 'household', $2) RETURNING id`, [orgId, who.owner])).rows[0]
+            ?.id as string,
+      );
+      expect(await stateOf(household)).toMatchObject({ nextSwitchDate: '2026-01-01', blockers: [] });
+      expect(await refusal(setRegime(household, '2027-07-01'))).toMatchObject({ code: 'BOOKS_DATE_INVALID', status: 422 });
+      expect(await setRegime(household, '2027-01-01')).toEqual({
+        legalEntityId: household,
+        regime: 'tt99',
+        chartVersion: '2026.1',
+        effectiveFrom: '2027-01-01',
+      });
+      await cancel(household, '2027-01-01');
     } finally {
       orgId = shared;
     }

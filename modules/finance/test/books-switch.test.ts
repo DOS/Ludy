@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The state of an entity's books switch (issue #1403, slice B1): what is in force, a choice for a year to come, why a switch is not offered, and the first 1 January it can start from.
+// The state of an entity's books switch (issue #1403, slice B1, #5309): what is in force, a choice for a year to come, why a switch is not offered, and the first fiscal-year start it can start from.
 import { describe, expect, it } from 'vitest';
-import { switchState, type SwitchFacts } from '../src/domain/books-switch.ts';
+import { firstFiscalYearStartAfter, switchState, type SwitchFacts } from '../src/domain/books-switch.ts';
 
 const facts = (over: Partial<SwitchFacts> = {}): SwitchFacts => ({
   today: '2026-11-28',
@@ -46,10 +46,65 @@ describe('switchState', () => {
     expect(switchState(facts({ openingEntries: [{ ...opening, entryDate: '2026-06-30' }] })).blockers.map((b) => b.code)).toEqual(['ENTRIES_ON_OR_AFTER']);
   });
 
-  it('offers nothing for an org whose fiscal year does not end in December, or an entity that already has a Circular 99 row', () => {
-    expect(switchState(facts({ fiscalYearEndMonth: 6 }))).toMatchObject({ nextSwitchDate: null, blockers: [{ code: 'FISCAL_YEAR_UNSUPPORTED', fiscalYearEndMonth: 6 }] });
+  it('offers nothing for an entity that already has a Circular 99 row', () => {
     const row = { regime: 'tt99', chartVersion: '2026.1', effectiveFrom: '2026-01-01' };
     expect(switchState(facts({ rows: [row] }))).toMatchObject({ regime: 'tt99', since: '2026-01-01', scheduled: null, nextSwitchDate: null, blockers: [{ code: 'ALREADY_TT99', effectiveFrom: '2026-01-01' }] });
+  });
+
+  it('supports non-December fiscal years: offers the first fiscal-year start on or after 2026-01-01 and handles entries and opening entries on the day before', () => {
+    // Fiscal year ending March (starts 1 April): earliest TT99 fiscal year is 2026-04-01.
+    expect(switchState(facts({ fiscalYearEndMonth: 3 }))).toEqual({
+      regime: 'tt133',
+      chartVersion: '2026.1',
+      since: null,
+      scheduled: null,
+      nextSwitchDate: '2026-04-01',
+      blockers: [],
+    });
+    // Entries before 2026-04-01 do not hold back 2026-04-01 and emit no blocker.
+    expect(switchState(facts({ fiscalYearEndMonth: 3, lastOrdinaryDate: '2026-03-31' }))).toMatchObject({
+      nextSwitchDate: '2026-04-01',
+      blockers: [],
+    });
+    // An ordinary entry on or after 2026-04-01 pushes to 2027-04-01; an entry in early 2027 (before April 1) stays before 2027-04-01.
+    expect(switchState(facts({ fiscalYearEndMonth: 3, lastOrdinaryDate: '2026-04-01' }))).toMatchObject({
+      nextSwitchDate: '2027-04-01',
+      blockers: [{ code: 'ENTRIES_ON_OR_AFTER', lastEntryDate: '2026-04-01', nextSwitchDate: '2027-04-01' }],
+    });
+    expect(switchState(facts({ fiscalYearEndMonth: 3, lastOrdinaryDate: '2027-03-31' })).nextSwitchDate).toBe('2027-04-01');
+    expect(switchState(facts({ fiscalYearEndMonth: 3, lastOrdinaryDate: '2027-04-01' })).nextSwitchDate).toBe('2028-04-01');
+
+    // An opening entry dated 31 March (day before 1 April), reversed or not, blocks that 1 April.
+    const opening = { id: '22222222-2222-4222-8222-222222222222', entryDate: '2026-03-31' };
+    for (const reversed of [false, true]) {
+      const state = switchState(facts({ fiscalYearEndMonth: 3, openingEntries: [{ ...opening, reversed }] }));
+      expect(state.nextSwitchDate).toBe('2027-04-01');
+      expect(state.blockers).toEqual([
+        { code: 'ENTRIES_ON_OR_AFTER', lastEntryDate: '2026-04-01', nextSwitchDate: '2027-04-01' },
+        { code: 'OPENING_ENTRY_BLOCKS', entryId: opening.id, entryDate: '2026-03-31', reversed, nextSwitchDate: '2027-04-01' },
+      ]);
+    }
+
+    // A 31 December opening entry under a March fiscal year is not on the day before a fiscal-year start, so it does not raise OPENING_ENTRY_BLOCKS.
+    expect(
+      switchState(facts({ fiscalYearEndMonth: 3, openingEntries: [{ ...opening, entryDate: '2026-12-31', reversed: false }] })).blockers.map((b) => b.code),
+    ).toEqual(['ENTRIES_ON_OR_AFTER']);
+
+    // Fiscal years ending in January (starts Feb 1), June (starts Jul 1), September (starts Oct 1).
+    expect(firstFiscalYearStartAfter(null, 1)).toBe('2026-02-01');
+    expect(firstFiscalYearStartAfter('2026-01-31', 1)).toBe('2026-02-01');
+    expect(firstFiscalYearStartAfter('2026-02-01', 1)).toBe('2027-02-01');
+    expect(firstFiscalYearStartAfter(null, 6)).toBe('2026-07-01');
+    expect(firstFiscalYearStartAfter('2026-06-30', 6)).toBe('2026-07-01');
+    expect(firstFiscalYearStartAfter('2026-07-01', 6)).toBe('2027-07-01');
+    expect(firstFiscalYearStartAfter(null, 9)).toBe('2026-10-01');
+    expect(firstFiscalYearStartAfter('2026-09-30', 9)).toBe('2026-10-01');
+    expect(firstFiscalYearStartAfter('2026-10-01', 9)).toBe('2027-10-01');
+
+    // Scheduled non-December choice cancellability with an opening entry on the preceding day.
+    const scheduledRow = { regime: 'tt99', chartVersion: '2026.1', effectiveFrom: '2027-04-01' };
+    expect(switchState(facts({ fiscalYearEndMonth: 3, rows: [scheduledRow], lastOrdinaryDate: '2027-03-31' })).scheduled?.cancellable).toBe(true);
+    expect(switchState(facts({ fiscalYearEndMonth: 3, rows: [scheduledRow], openingEntries: [{ ...opening, entryDate: '2027-03-31', reversed: false }] })).scheduled?.cancellable).toBe(false);
   });
 
   it('shows a choice for a year to come, and whether it can still be taken back', () => {

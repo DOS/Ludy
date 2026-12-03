@@ -1625,13 +1625,12 @@ export const zBooksRegimeSetInput = z.object({ legalEntityId: zId.optional(), ef
 export const zBooksRegimeCancelInput = z.object({ legalEntityId: zId.optional(), effectiveFrom: zLocalDate });
 export const zBooksRegimeResult = z.object({ legalEntityId: zId, regime: z.string(), chartVersion: z.string(), effectiveFrom: zLocalDate });
 export type BooksRegimeResult = z.infer<typeof zBooksRegimeResult>;
-// Why a switch is not offered, or only from a later year. FISCAL_YEAR_UNSUPPORTED: the org's fiscal year does not end in December. ALREADY_TT99: a Circular 99 row exists (in force or for a year to
-// come); effectiveFrom is its date. ENTRIES_ON_OR_AFTER: the entity has entries up to lastEntryDate, so only a year starting after it can be chosen (nextSwitchDate). OPENING_ENTRY_BLOCKS: an opening entry dated
-// the day before a 1 January (reversed or not) keeps that year on the old chart; entryId, entryDate and reversed name it, nextSwitchDate is the earliest 1 January that can be chosen.
-export const BOOKS_SWITCH_BLOCKERS = ['FISCAL_YEAR_UNSUPPORTED', 'ALREADY_TT99', 'ENTRIES_ON_OR_AFTER', 'OPENING_ENTRY_BLOCKS', 'PENDING_PROPOSALS'] as const;
+// Why a switch is not offered, or only from a later year. ALREADY_TT99: a Circular 99 row exists (in force or for a year to
+// come); effectiveFrom is its date. ENTRIES_ON_OR_AFTER: the entity has entries up to lastEntryDate, so only a fiscal year starting after it can be chosen (nextSwitchDate). OPENING_ENTRY_BLOCKS: an opening entry dated
+// the day before a fiscal year start (reversed or not) keeps that year on the old chart; entryId, entryDate and reversed name it, nextSwitchDate is the earliest fiscal year start that can be chosen.
+export const BOOKS_SWITCH_BLOCKERS = ['ALREADY_TT99', 'ENTRIES_ON_OR_AFTER', 'OPENING_ENTRY_BLOCKS', 'PENDING_PROPOSALS'] as const;
 export const zBooksBlocker = z.object({
   code: z.enum(BOOKS_SWITCH_BLOCKERS),
-  fiscalYearEndMonth: z.number().int().min(1).max(12).optional(),
   effectiveFrom: zLocalDate.optional(),
   lastEntryDate: zLocalDate.optional(),
   entryId: zId.optional(),
@@ -1652,7 +1651,7 @@ export const zBooksRegimeEntity = z.object({
   since: zLocalDate.nullable(),
   // A Circular 99 row for a year to come, and whether it can still be taken back (no entry falls under it yet).
   scheduled: z.object({ effectiveFrom: zLocalDate, cancellable: z.boolean() }).nullable(),
-  // The first 1 January a switch can start from, null when none is offered (see the blockers).
+  // The first day of a fiscal year a switch can start from, null when none is offered (see the blockers).
   nextSwitchDate: zLocalDate.nullable(),
   blockers: z.array(zBooksBlocker),
 });

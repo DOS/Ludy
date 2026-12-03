@@ -164,8 +164,8 @@ export const taxProfileGet = defineQuery({
   handler: async (ctx): Promise<StoredTaxProfile> => readTaxProfile(ctx),
 });
 
-// The table's guard (the finance module's tax_profile_fiscal_year_guard trigger on ludy_kernel.tax_profile, #5311) refuses a change of the month the fiscal year ends while the org keeps Circular 99
-// books, which start on a 1 January; any other error is rethrown for the runtime to map.
+// The table's guard (the finance module's tax_profile_fiscal_year_guard trigger on ludy_kernel.tax_profile, #5311, #5309) refuses a change of the month the fiscal year ends while the org keeps Circular 99
+// books; any other error is rethrown for the runtime to map.
 function fiscalYearRefusal(error: unknown): never {
   const e = error as { code?: unknown; message?: unknown } | null;
   if (e?.code === 'P0001' && e.message === 'FISCAL_YEAR_END_LOCKED') {
