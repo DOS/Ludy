@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Client-side fetch and helper utilities for Projects Client Portals (#5893 Slice 1, #5894 Slice 2, ADR-0062).
-// Tokens travel strictly in POST JSON bodies with same-origin cookie handling (HttpOnly OTP session) and Referrer-Policy: no-referrer.
+// Client-side fetch and helper utilities for Projects Client Portals (#5893 Slice 1, #5894 Slice 2, #6305, ADR-0062).
+// Tokens travel strictly in POST JSON bodies with signed session header support (for split-origin app.ludy.vn -> api.ludy.vn) and Referrer-Policy: no-referrer.
 import {
+  PORTAL_SESSION_HEADER,
   PROJECT_PORTAL_EMAILS_MAX,
   PROJECT_PORTAL_OTP_CODE_PATTERN,
   PROJECT_PORTAL_TOKEN_PATTERN,
@@ -22,6 +23,52 @@ import { apiErrorFromResponse } from './errors.ts';
 
 type PortalTaskStatus = ProjectPortalPublicTask['status'];
 
+const memoryPortalSessions = new Map<string, string>();
+const PORTAL_SESSION_STORAGE_PREFIX = 'ludy.portal.session.v1:';
+
+function portalSessionStorageKey(token: string): string {
+  return `${PORTAL_SESSION_STORAGE_PREFIX}${token.trim()}`;
+}
+
+export function loadPortalSessionToken(token: string): string | null {
+  const key = portalSessionStorageKey(token);
+  const mem = memoryPortalSessions.get(key);
+  if (mem) return mem;
+  if (typeof window === 'undefined') return null;
+  try {
+    const stored = window.sessionStorage?.getItem(key);
+    if (stored) {
+      memoryPortalSessions.set(key, stored);
+      return stored;
+    }
+  } catch {
+    // Ignore storage restriction inside strict third-party contexts.
+  }
+  return null;
+}
+
+export function rememberPortalSessionToken(token: string, sessionToken: string): void {
+  const key = portalSessionStorageKey(token);
+  memoryPortalSessions.set(key, sessionToken);
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage?.setItem(key, sessionToken);
+  } catch {
+    // Ignore storage restriction; in-memory token remains active.
+  }
+}
+
+export function forgetPortalSessionToken(token: string): void {
+  const key = portalSessionStorageKey(token);
+  memoryPortalSessions.delete(key);
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage?.removeItem(key);
+  } catch {
+    // Ignore storage restriction.
+  }
+}
+
 export type ProjectPortalLoadResult =
   | { kind: 'ok'; view: ProjectPortalPublicView }
   | { kind: 'invalid' }
@@ -37,8 +84,7 @@ export type ProjectPortalOtpVerifyActionResult =
   | { kind: 'verified' }
   | { kind: 'invalidLink' }
   | { kind: 'rateLimited' }
-  | { kind: 'locked' }
-  | { kind: 'wrongCode'; reason: string; attemptsRemaining: number }
+  | { kind: 'invalidCode' }
   | { kind: 'validationError'; code?: string; message: string };
 
 export type ProjectPortalFeedbackSubmitActionResult =
@@ -59,16 +105,23 @@ export const PORTAL_STATUS_ORDER: readonly PortalTaskStatus[] = [
   'cancelled',
 ];
 
-async function readErrorField(res: Response): Promise<{ code?: string; message?: string; reason?: string; attemptsRemaining?: number }> {
+async function readErrorField(res: Response): Promise<{ code?: string; message?: string }> {
   const json: unknown = await res.json().catch(() => null);
   if (!json || typeof json !== 'object') return {};
   const obj = json as Record<string, unknown>;
   return {
     ...(typeof obj.code === 'string' ? { code: obj.code } : {}),
     ...(typeof obj.message === 'string' ? { message: obj.message } : {}),
-    ...(typeof obj.reason === 'string' ? { reason: obj.reason } : {}),
-    ...(typeof obj.attemptsRemaining === 'number' ? { attemptsRemaining: obj.attemptsRemaining } : {}),
   };
+}
+
+function buildPortalHeaders(token: string): Record<string, string> {
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  const sessionToken = loadPortalSessionToken(token);
+  if (sessionToken) {
+    headers[PORTAL_SESSION_HEADER] = sessionToken;
+  }
+  return headers;
 }
 
 export async function loadProjectPortalView(
@@ -81,17 +134,26 @@ export async function loadProjectPortalView(
   }
   const res = await doFetch(apiUrl('/api/projects/portal/view'), {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: buildPortalHeaders(token),
     body: JSON.stringify({ token }),
-    credentials: 'same-origin',
     referrerPolicy: 'no-referrer',
   });
-  if (res.status === 404) return { kind: 'invalid' };
+  if (res.status === 404) {
+    forgetPortalSessionToken(token);
+    return { kind: 'invalid' };
+  }
+  if (res.status === 401) {
+    forgetPortalSessionToken(token);
+  }
   if (res.status === 429) return { kind: 'rateLimited' };
   if (!res.ok) throw await apiErrorFromResponse(res);
   const json: unknown = await res.json().catch(() => null);
   const parsed = zProjectPortalPublicView.safeParse(json);
-  return parsed.success ? { kind: 'ok', view: parsed.data } : { kind: 'invalid' };
+  if (!parsed.success) return { kind: 'invalid' };
+  if (parsed.data.requiresEmailOtp) {
+    forgetPortalSessionToken(token);
+  }
+  return { kind: 'ok', view: parsed.data };
 }
 
 export async function requestProjectPortalOtp(
@@ -111,7 +173,6 @@ export async function requestProjectPortalOtp(
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ token, email: parsedEmail.data }),
-    credentials: 'same-origin',
     referrerPolicy: 'no-referrer',
   });
   if (res.status === 404) return { kind: 'invalidLink' };
@@ -149,20 +210,14 @@ export async function verifyProjectPortalOtp(
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ token, email: parsedEmail.data, code }),
-    credentials: 'same-origin',
     referrerPolicy: 'no-referrer',
   });
-  if (res.status === 404) return { kind: 'invalidLink' };
-  if (res.status === 429) return { kind: 'rateLimited' };
-  if (res.status === 423) return { kind: 'locked' };
-  if (res.status === 401) {
-    const err = await readErrorField(res);
-    return {
-      kind: 'wrongCode',
-      reason: err.reason ?? 'invalid',
-      attemptsRemaining: err.attemptsRemaining ?? 0,
-    };
+  if (res.status === 404) {
+    forgetPortalSessionToken(token);
+    return { kind: 'invalidLink' };
   }
+  if (res.status === 429) return { kind: 'rateLimited' };
+  if (res.status === 401) return { kind: 'invalidCode' };
   if (res.status === 422) {
     const err = await readErrorField(res);
     return {
@@ -174,7 +229,11 @@ export async function verifyProjectPortalOtp(
   if (!res.ok) throw await apiErrorFromResponse(res);
   const json: unknown = await res.json().catch(() => null);
   const parsed = zProjectPortalOtpVerifyResult.safeParse(json);
-  return parsed.success ? { kind: 'verified' } : { kind: 'invalidLink' };
+  if (!parsed.success) return { kind: 'invalidLink' };
+  if (parsed.data.sessionToken) {
+    rememberPortalSessionToken(token, parsed.data.sessionToken);
+  }
+  return { kind: 'verified' };
 }
 
 export async function submitProjectPortalFeedback(
@@ -185,14 +244,17 @@ export async function submitProjectPortalFeedback(
   if (!parsedInput.success) {
     return { kind: 'validationError', message: parsedInput.error.issues[0]?.message ?? 'Invalid feedback input' };
   }
+  const token = parsedInput.data.token;
   const res = await doFetch(apiUrl('/api/projects/portal/feedback'), {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: buildPortalHeaders(token),
     body: JSON.stringify(parsedInput.data),
-    credentials: 'same-origin',
     referrerPolicy: 'no-referrer',
   });
-  if (res.status === 401) return { kind: 'otpRequired' };
+  if (res.status === 401) {
+    forgetPortalSessionToken(token);
+    return { kind: 'otpRequired' };
+  }
   if (res.status === 403) return { kind: 'disabled' };
   if (res.status === 404) {
     const err = await readErrorField(res);
@@ -203,6 +265,7 @@ export async function submitProjectPortalFeedback(
         message: err.message ?? 'Deliverable not found',
       };
     }
+    forgetPortalSessionToken(token);
     return { kind: 'invalidLink' };
   }
   if (res.status === 429) {

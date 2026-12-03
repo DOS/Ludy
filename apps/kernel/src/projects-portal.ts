@@ -26,6 +26,7 @@ export const PORTAL_PUBLIC_VIEWS_PER_MINUTE = 60;
 export const PORTAL_PUBLIC_OTP_REQUESTS_PER_MINUTE = 5;
 export const PORTAL_PUBLIC_OTP_EMAIL_REQUESTS_PER_MINUTE = 3;
 export const PORTAL_PUBLIC_OTP_VERIFIES_PER_MINUTE = 10;
+export const PORTAL_PUBLIC_OTP_EMAIL_VERIFIES_PER_MINUTE = 5;
 export const PORTAL_PUBLIC_FEEDBACK_PER_MINUTE = 10;
 
 export const PORTAL_SESSION_COOKIE_NAME = 'ludy_portal_session';
@@ -38,6 +39,7 @@ const COOKIE_SHAPE = /^pp1\.([A-Za-z0-9_-]{1,512})\.([A-Za-z0-9_-]{43})$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 
 interface PortalSessionPayload {
+  orgId?: string;
   portalLinkId: string;
   tokenHash: string;
   emailHash: string;
@@ -68,6 +70,7 @@ export function derivePortalSessionKey(
 export function mintPortalSessionCookie(
   key: Buffer,
   params: {
+    orgId?: string;
     portalLinkId: string;
     tokenHash: string;
     emailHash: string;
@@ -83,6 +86,7 @@ export function mintPortalSessionCookie(
   const iat = Math.floor(nowMs / 1000);
   const exp = Math.max(iat + 1, Math.floor(maxExpMs / 1000));
   const payload: PortalSessionPayload = {
+    ...(params.orgId ? { orgId: params.orgId } : {}),
     portalLinkId: params.portalLinkId,
     tokenHash: params.tokenHash,
     emailHash: params.emailHash,
@@ -110,15 +114,15 @@ function readCookieValue(cookieHeader: string | undefined, name: string): string
   return null;
 }
 
-export function verifyPortalSessionCookie(
-  cookieHeader: string | undefined,
+export function verifyPortalSessionToken(
+  rawToken: string | null | undefined,
   key: Buffer,
   expectedTokenHash: string,
   nowMs = Date.now(),
-): { portalLinkId: string; emailHash: string } | null {
-  const rawToken = readCookieValue(cookieHeader, PORTAL_SESSION_COOKIE_NAME);
-  if (!rawToken || rawToken.length > 700 || !SHA256_RE.test(expectedTokenHash)) return null;
-  const match = COOKIE_SHAPE.exec(rawToken);
+): { orgId?: string; portalLinkId: string; emailHash: string } | null {
+  const trimmed = rawToken?.trim();
+  if (!trimmed || trimmed.length > 700 || !SHA256_RE.test(expectedTokenHash)) return null;
+  const match = COOKIE_SHAPE.exec(trimmed);
   if (!match) return null;
   const bodyB64 = match[1] as string;
   const sigB64 = match[2] as string;
@@ -139,6 +143,7 @@ export function verifyPortalSessionCookie(
   const payload = parsed as Partial<PortalSessionPayload>;
   const nowSec = Math.floor(nowMs / 1000);
   if (
+    (payload.orgId !== undefined && (typeof payload.orgId !== 'string' || payload.orgId.length === 0)) ||
     typeof payload.portalLinkId !== 'string' ||
     typeof payload.tokenHash !== 'string' ||
     typeof payload.emailHash !== 'string' ||
@@ -151,9 +156,36 @@ export function verifyPortalSessionCookie(
     return null;
   }
   return {
+    ...(payload.orgId ? { orgId: payload.orgId } : {}),
     portalLinkId: payload.portalLinkId,
     emailHash: payload.emailHash,
   };
+}
+
+export function verifyPortalSessionCookie(
+  cookieHeader: string | undefined,
+  key: Buffer,
+  expectedTokenHash: string,
+  nowMs = Date.now(),
+): { orgId?: string; portalLinkId: string; emailHash: string } | null {
+  return verifyPortalSessionToken(readCookieValue(cookieHeader, PORTAL_SESSION_COOKIE_NAME), key, expectedTokenHash, nowMs);
+}
+
+export function verifyPortalSessionForBody(
+  body: unknown,
+  sessionHeader: string | undefined,
+  cookieHeader: string | undefined,
+  key: Buffer,
+  nowMs = Date.now(),
+): { orgId?: string; portalLinkId: string; emailHash: string } | null {
+  const parsed = zPortalTokenOnly.safeParse(body);
+  if (!parsed.success) return null;
+  const expectedTokenHash = sha256Hex(parsed.data.token);
+  if (sessionHeader !== undefined && sessionHeader.trim().length > 0) {
+    const fromHeader = verifyPortalSessionToken(sessionHeader, key, expectedTokenHash, nowMs);
+    if (fromHeader) return fromHeader;
+  }
+  return verifyPortalSessionCookie(cookieHeader, key, expectedTokenHash, nowMs);
 }
 
 export function verifyPortalCookieForBody(
@@ -161,10 +193,8 @@ export function verifyPortalCookieForBody(
   cookieHeader: string | undefined,
   key: Buffer,
   nowMs = Date.now(),
-): { portalLinkId: string; emailHash: string } | null {
-  const parsed = zPortalTokenOnly.safeParse(body);
-  if (!parsed.success) return null;
-  return verifyPortalSessionCookie(cookieHeader, key, sha256Hex(parsed.data.token), nowMs);
+): { orgId?: string; portalLinkId: string; emailHash: string } | null {
+  return verifyPortalSessionForBody(body, undefined, cookieHeader, key, nowMs);
 }
 
 export function formatPortalSessionSetCookie(
@@ -276,7 +306,6 @@ type SqlOtpVerifyRow =
       emailHash?: string;
       expiresAt?: string;
       reason?: string;
-      attemptsRemaining?: number;
     }
   | null;
 
@@ -285,11 +314,12 @@ export async function portalOtpVerify(
   body: unknown,
   ip: string | null,
   sessionKey: Buffer,
+  limitEmail?: PortalRateLimiterFn,
 ): Promise<
   | { status: 'not_found' }
+  | { status: 'rate_limited'; retryAfterSeconds: number }
   | { status: 'validation_error'; message: string }
-  | { status: 'locked'; reason: 'locked'; attemptsRemaining: 0 }
-  | { status: 'invalid'; reason: string; attemptsRemaining: number }
+  | { status: 'invalid'; reason: 'invalid' }
   | {
       status: 'ok';
       result: ProjectPortalOtpVerifyResult;
@@ -309,6 +339,11 @@ export async function portalOtpVerify(
   const emailHash = sha256Hex(normalizedEmail);
   const ipHash = sha256Hex(ip?.trim() || 'unknown');
 
+  const emailDecision = limitEmail?.(`${tokenHash}:${emailHash}`);
+  if (emailDecision && !emailDecision.allowed) {
+    return { status: 'rate_limited', retryAfterSeconds: emailDecision.retryAfterSeconds };
+  }
+
   const res = await runtime.orgless(async (db) => {
     const { rows } = await sql<{ result: SqlOtpVerifyRow }>`
       SELECT ludy_projects.portal_otp_verify(
@@ -323,20 +358,17 @@ export async function portalOtpVerify(
   if (!res) return { status: 'not_found' };
   if (res.verified === true && res.portalLinkId && res.expiresAt) {
     const cookie = mintPortalSessionCookie(sessionKey, {
+      orgId: res.orgId,
       portalLinkId: res.portalLinkId,
       tokenHash,
       emailHash: res.emailHash ?? emailHash,
       linkExpiresAt: res.expiresAt,
     });
-    return { status: 'ok', result: { verified: true }, cookie };
-  }
-  if (res.reason === 'locked') {
-    return { status: 'locked', reason: 'locked', attemptsRemaining: 0 };
+    return { status: 'ok', result: { verified: true, sessionToken: cookie.value }, cookie };
   }
   return {
     status: 'invalid',
-    reason: res.reason ?? 'invalid',
-    attemptsRemaining: Number(res.attemptsRemaining ?? 0),
+    reason: 'invalid',
   };
 }
 
@@ -350,6 +382,7 @@ export async function portalFeedbackSubmit(
   body: unknown,
   cookieHeader: string | undefined,
   sessionKey: Buffer,
+  sessionHeader?: string | undefined,
 ): Promise<
   | { status: 'not_found' }
   | { status: 'otp_required'; message: string }
@@ -368,7 +401,10 @@ export async function portalFeedbackSubmit(
   }
 
   const tokenHash = sha256Hex(input.data.token);
-  const verified = verifyPortalSessionCookie(cookieHeader, sessionKey, tokenHash);
+  const verified =
+    (sessionHeader !== undefined && sessionHeader.trim().length > 0
+      ? verifyPortalSessionToken(sessionHeader, sessionKey, tokenHash)
+      : null) ?? verifyPortalSessionCookie(cookieHeader, sessionKey, tokenHash);
   const submitterEmailHash = verified
     ? createHmac('sha256', sessionKey)
         .update(`submitter:${verified.portalLinkId}:${verified.emailHash}`, 'utf8')

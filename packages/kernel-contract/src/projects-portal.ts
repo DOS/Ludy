@@ -8,6 +8,7 @@ import { zId, zTaskStatus } from './schemas.ts';
 
 export const PROJECT_PORTAL_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 export const PROJECT_PORTAL_PAGE_PREFIX = '/-/portal';
+export const PORTAL_SESSION_HEADER = 'x-ludy-portal-session';
 export const PROJECT_PORTAL_LABEL_MAX = 120;
 export const PROJECT_PORTAL_TASK_TITLE_MAX = 200;
 export const PROJECT_PORTAL_TASK_SUMMARY_MAX = 2000;
@@ -166,6 +167,7 @@ export type ProjectPortalOtpVerifyInput = z.infer<typeof zProjectPortalOtpVerify
 
 export const zProjectPortalOtpVerifyResult = z.strictObject({
   verified: z.literal(true),
+  sessionToken: z.string().min(1).max(700).optional(),
 });
 export type ProjectPortalOtpVerifyResult = z.infer<typeof zProjectPortalOtpVerifyResult>;
 
