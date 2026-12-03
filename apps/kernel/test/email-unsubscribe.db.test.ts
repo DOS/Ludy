@@ -32,7 +32,8 @@ import type { MailProvider, OutboundMail } from '@ludy/mail';
 import { emailCommands, emailQueries } from '@ludy/mod-email';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
-import { EMAIL_UNSUBSCRIBE_HEADERS } from '../src/email-unsubscribe.ts';
+import { computePreferencesVersion, EMAIL_UNSUBSCRIBE_HEADERS, UNSUBSCRIBE_PREFS_MAX_BODY } from '../src/email-unsubscribe.ts';
+import { emailSignupConfirmCommit, emailSignupFormSubmit } from '../src/email-signup.ts';
 import {
   parseUnsubscribeKeyRing,
   signUnsubscribeMailtoToken,
@@ -543,6 +544,117 @@ SUITE('email one-click unsubscribe and preference page (#543)', () => {
       [owner.orgId, contact.id, topicB.id],
     );
     expect(stillUnsub[0]?.status).toBe('unsubscribed');
+
+    // Renaming a topic changes computePreferencesVersion so stale prefsVersion is rejected (#6327).
+    const beforeRenameRes = await app.request(`http://api.ludy-test.example/-/u/${token}`);
+    const beforeRenameVer = /name="prefsVersion" value="([0-9a-f]{32})"/.exec(await beforeRenameRes.text())?.[1];
+    expect(beforeRenameVer).toMatch(/^[0-9a-f]{32}$/);
+    await api.execute(
+      'email.topic.update',
+      { id: topicB.id, name: 'Sản phẩm mới (Đổi tên)' },
+      { actor: asUser(owner.userId), orgId: owner.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(
+      computePreferencesVersion([
+        { id: topicA.id, name: topicA.name, preferenceText: topicA.preferenceText, subscribed: false },
+        { id: topicB.id, name: 'Sản phẩm mới (Đổi tên)', preferenceText: topicB.preferenceText, subscribed: false },
+      ]),
+    ).not.toBe(beforeRenameVer);
+    const staleRenamePost = await app.request(`http://api.ludy-test.example/-/u/${token}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: `action=preferences&prefsVersion=${beforeRenameVer}&topics=${encodeURIComponent(topicB.id)}`,
+    });
+    expect(staleRenamePost.status).toBe(200);
+    expect(await staleRenamePost.text()).toContain('Topic options changed');
+
+    // Re-subscribe topicA via DOI then verify unsubscribe_apply supersedes an unredeemed opt_in_token (#6327).
+    const doiSent: OutboundMail[] = [];
+    const doiMailer: MailProvider = {
+      name: 'smtp',
+      enabled: true,
+      sendRetrySafety: 'idempotent',
+      async send(m) {
+        doiSent.push(m);
+        return { status: 'accepted' };
+      },
+    };
+    const slugUnsub = `unsub-sup-${randomUUID().slice(0, 6)}`;
+    await api.execute(
+      'email.signup_form.create',
+      { slug: slugUnsub, title: 'Form Unsub', topicId: topicA.id, consentText: 'Đồng ý', doubleOptIn: true, enabled: true },
+      { actor: asUser(owner.userId), orgId: owner.orgId, idempotencyKey: randomUUID() },
+    );
+    await emailSignupFormSubmit(api, {
+      slug: slugUnsub,
+      email: 'nguoinhan@example.com',
+      name: 'Nguyễn Văn Nhận',
+      metaSha256: 'e'.repeat(64),
+      mailer: doiMailer,
+      publicUrl: 'https://api.ludy-test.example',
+    });
+    const unredeemedTok = /\/-\/f\/confirm\/([A-Za-z0-9_-]+)/.exec(doiSent[0]!.text)![1]!;
+    const unsubPostAgain = await app.request(`http://api.ludy-test.example/-/u/${token}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'List-Unsubscribe=One-Click',
+    });
+    expect(unsubPostAgain.status).toBe(200);
+    expect(await emailSignupConfirmCommit(api, unredeemedTok)).toBeNull();
+  });
+
+  it('handles 200-topic preference submissions within UNSUBSCRIBE_PREFS_MAX_BODY (#6327)', async () => {
+    expect(UNSUBSCRIBE_PREFS_MAX_BODY).toBeGreaterThanOrEqual(32 * 1024);
+    const owner = await seedOwner('E6 200 Topics');
+    const topicIds: string[] = [];
+    for (let i = 0; i < 200; i += 1) {
+      const tp = await api.execute<EmailTopic>(
+        'email.topic.create',
+        { name: `Topic ${String(i).padStart(3, '0')}`, preferenceText: `Preference ${i}`, isDefault: i === 0 },
+        { actor: asUser(owner.userId), orgId: owner.orgId, idempotencyKey: randomUUID() },
+      );
+      topicIds.push(tp.id);
+    }
+    const contact = await api.execute<EmailContact>(
+      'email.contact.create',
+      { email: 'many-topics@example.com', topicIds: [topicIds[0]!], consentBasis: 'in_person' },
+      { actor: asUser(owner.userId), orgId: owner.orgId, idempotencyKey: randomUUID() },
+    );
+    const mail = await api.execute<{ id: string }>(
+      'email.test_marketing.enqueue',
+      { to: 'many-topics@example.com', contactPointId: contact.id, topicId: topicIds[0]!, subject: '200 topics' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const { app, ring } = buildAppAndKeyRing({ key: currentKey });
+    const token = signUnsubscribeToken(
+      { orgId: owner.orgId, contactPointId: contact.id, topicId: topicIds[0]!, mailId: mail.id },
+      ring,
+    )!;
+    const getRes = await app.request(`http://api.ludy-test.example/-/u/${token}`);
+    expect(getRes.status).toBe(200);
+    const getHtml = await getRes.text();
+    const prefsVersion = /name="prefsVersion" value="([0-9a-f]{32})"/.exec(getHtml)![1]!;
+    const shownTopics = /name="shownTopics" value="([^"]+)"/.exec(getHtml)![1]!;
+    const params = new URLSearchParams();
+    params.set('action', 'preferences');
+    params.set('prefsVersion', prefsVersion);
+    params.set('shownTopics', shownTopics);
+    for (const id of topicIds) params.append('topics', id);
+    const body = params.toString();
+    expect(Buffer.byteLength(body, 'utf8')).toBeGreaterThan(16_384);
+    expect(Buffer.byteLength(body, 'utf8')).toBeLessThan(UNSUBSCRIBE_PREFS_MAX_BODY);
+
+    const postRes = await app.request(`http://api.ludy-test.example/-/u/${token}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body,
+    });
+    expect(postRes.status).toBe(200);
+    const subCount = await admin<{ n: string }>(
+      `SELECT count(*)::text AS n FROM ludy_email.subscription WHERE org_id = $1 AND contact_point_id = $2 AND status = 'subscribed'`,
+      [owner.orgId, contact.id],
+    );
+    expect(subCount[0]?.n).toBe('200');
   });
 
   it('supports 12-month key rotation overlap, RPC token revocation, and PDPL erasure', async () => {

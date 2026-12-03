@@ -1373,7 +1373,6 @@ export const emailImportCommit = defineCommand({
         });
       } else {
         if (contactOnly) continue;
-        updatedContacts += 1;
         workItems.push({
           emailNorm,
           contactOnly: false,
@@ -1447,6 +1446,8 @@ export const emailImportCommit = defineCommand({
         .map((item) => item.existingCpId!)
         .sort();
       const aliveExistingCpIds = new Set<string>();
+      const existingSubStatusByCp = new Map<string, EmailSubscriptionStatus>();
+      const lastOptOutMsByCp = new Map<string, number>();
       if (existingCpIds.length > 0) {
         const lockedCps = await ctx.trx
           .selectFrom('ludy_kernel.contact_point')
@@ -1459,8 +1460,38 @@ export const emailImportCommit = defineCommand({
         for (const row of lockedCps) {
           if (row.erased_at === null) aliveExistingCpIds.add(row.id);
         }
+        if (topic) {
+          const existingSubs = await ctx.trx
+            .selectFrom('ludy_email.subscription')
+            .select(['contact_point_id', 'status'])
+            .where('org_id', '=', ctx.orgId)
+            .where('topic_id', '=', topic.id)
+            .where('contact_point_id', 'in', existingCpIds)
+            .orderBy('contact_point_id', 'asc')
+            .forUpdate()
+            .execute();
+          for (const sub of existingSubs) {
+            existingSubStatusByCp.set(sub.contact_point_id, sub.status);
+          }
+          if (input.consentMode === 'import_attested' && att) {
+            const optOutRows = await ctx.trx
+              .selectFrom('ludy_email.consent_event')
+              .select(['contact_point_id', sql<Date | string>`max(occurred_at)`.as('last_opt_out_at')])
+              .where('org_id', '=', ctx.orgId)
+              .where('topic_id', '=', topic.id)
+              .where('contact_point_id', 'in', existingCpIds)
+              .where('action', '=', 'opt_out')
+              .groupBy('contact_point_id')
+              .execute();
+            for (const row of optOutRows) {
+              const ms = row.last_opt_out_at instanceof Date ? row.last_opt_out_at.getTime() : Date.parse(String(row.last_opt_out_at));
+              if (Number.isFinite(ms)) lastOptOutMsByCp.set(row.contact_point_id, ms);
+            }
+          }
+        }
       }
 
+      const attestedAtMs = att ? new Date(att.consentedAt).getTime() : Number.NaN;
       const eventValues: Array<{
         org_id: string;
         contact_point_id: string;
@@ -1480,8 +1511,21 @@ export const emailImportCommit = defineCommand({
 
       for (const item of chunk) {
         if (item.contactOnly || !topic) continue;
-        if (item.existingCpId && !aliveExistingCpIds.has(item.existingCpId)) {
-          throw new DomainError('CONTACT_POINT_NOT_FOUND', 404, 'Không tìm thấy điểm liên hệ hoặc đã bị xóa theo PDPL');
+        if (item.existingCpId) {
+          if (!aliveExistingCpIds.has(item.existingCpId)) {
+            throw new DomainError('CONTACT_POINT_NOT_FOUND', 404, 'Không tìm thấy điểm liên hệ hoặc đã bị xóa theo PDPL');
+          }
+          if (existingSubStatusByCp.get(item.existingCpId) === 'subscribed') {
+            continue;
+          }
+          if (input.consentMode === 'import_attested' && att) {
+            const lastOptOutMs = lastOptOutMsByCp.get(item.existingCpId);
+            if (lastOptOutMs !== undefined && attestedAtMs <= lastOptOutMs) {
+              skippedSuppressed += 1;
+              continue;
+            }
+          }
+          updatedContacts += 1;
         }
         if (input.consentMode === 'import_attested' && att) {
           eventValues.push({

@@ -93,7 +93,7 @@ function parseCsvLine(line: string): string[] {
 
 const CSV_BASES = new Set(['none', 'form', 'in_person', 'api']);
 
-function parseEmailCsv(raw: string): EmailImportRowInput[] {
+export function parseEmailCsv(raw: string): EmailImportRowInput[] {
   const clean = raw.replace(/^\uFEFF/, '');
   const lines = clean
     .split(/\r?\n/)
@@ -104,7 +104,7 @@ function parseEmailCsv(raw: string): EmailImportRowInput[] {
   const emailCol = first.findIndex((h) => h === 'email' || h === 'e-mail' || h === 'mail');
   const nameCol = first.findIndex((h) => h === 'name' || h === 'full_name' || h === 'fullname' || h === 'ten' || h === 'họ tên' || h === 'ho ten');
   const basisCol = first.findIndex((h) => h === 'basis' || h === 'consent_basis' || h === 'can_cu' || h === 'căn cứ');
-  const hasHeader = emailCol !== -1 || first.includes('name') || basisCol !== -1;
+  const hasHeader = emailCol !== -1 || nameCol !== -1 || basisCol !== -1;
   const startIdx = hasHeader ? 1 : 0;
   const eIdx = emailCol !== -1 ? emailCol : 0;
   const nIdx = nameCol !== -1 ? nameCol : hasHeader ? -1 : 1;

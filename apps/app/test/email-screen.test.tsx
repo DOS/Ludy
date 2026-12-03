@@ -40,7 +40,7 @@ vi.mock('../src/lib/api.ts', async () => {
 
 const { EmailTemplatesPanel } = await import('../src/components/email-templates-panel.tsx');
 const { EmailMessagesPanel } = await import('../src/components/email-messages-panel.tsx');
-const { CsvImportTab, hostedSignupFormUrl } = await import('../src/routes/email.tsx');
+const { CsvImportTab, hostedSignupFormUrl, parseEmailCsv } = await import('../src/routes/email.tsx');
 
 function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
   setActiveLocale(locale);
@@ -200,5 +200,23 @@ describe('Email E4 UI panels (#541)', () => {
     const enHtml = renderWithIntl('en', <CsvImportTab topics={[]} initialConsentMode="import_attested" />);
     expect(enHtml).toContain('Front desk');
     expect(enHtml).toContain('Trade show / event');
+  });
+
+  it('detects full_name/fullname/ten headers accurately in parseEmailCsv and defers recipient search (#6327)', () => {
+    expect(parseEmailCsv('contact,full_name\nalice@example.com,Alice Nguyen')).toEqual([
+      { email: 'alice@example.com', name: 'Alice Nguyen' },
+    ]);
+    expect(parseEmailCsv('fullname,email\nBob Tran,bob@example.com')).toEqual([
+      { email: 'bob@example.com', name: 'Bob Tran' },
+    ]);
+    expect(parseEmailCsv('ten,e-mail\nAn Le,an@example.com')).toEqual([
+      { email: 'an@example.com', name: 'An Le' },
+    ]);
+    expect(parseEmailCsv('alice@example.com,Alice')).toEqual([
+      { email: 'alice@example.com', name: 'Alice' },
+    ]);
+
+    const panelSource = readFileSync(new URL('../src/components/email-messages-panel.tsx', import.meta.url), 'utf8');
+    expect(panelSource).toContain('useDeferredValue');
   });
 });

@@ -12,6 +12,7 @@ import { publicPageAllowed } from './public-page-gate.ts';
 
 export const EMAIL_UNSUBSCRIBE_VIEWS_PER_MINUTE = 120;
 export const EMAIL_UNSUBSCRIBE_POSTS_PER_MINUTE = 30;
+export const UNSUBSCRIBE_PREFS_MAX_BODY = 32 * 1024;
 
 export const EMAIL_UNSUBSCRIBE_PAGE_CSP = [
   "default-src 'none'",
@@ -175,7 +176,7 @@ export function computePreferencesVersion(topics: readonly EmailUnsubscribeTopic
   const hash = createHash('sha256');
   const sorted = [...topics].sort((a, b) => a.id.localeCompare(b.id));
   for (const t of sorted) {
-    hash.update(t.id).update('\0').update(t.preferenceText).update('\n');
+    hash.update(t.id).update('\0').update(t.name).update('\0').update(t.preferenceText).update('\n');
   }
   return hash.digest('hex').slice(0, 32);
 }

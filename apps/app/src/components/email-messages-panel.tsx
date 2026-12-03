@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useDeferredValue, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { EMAIL_MESSAGE_STATUSES, EMAIL_STREAMS, type EmailMessageStatus, type EmailStream } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -30,7 +30,7 @@ export function EmailMessagesPanel() {
   const [status, setStatus] = useState<EmailMessageStatus | ''>('');
   const [stream, setStream] = useState<EmailStream | ''>('');
 
-  const trimmedRecipient = recipient.trim();
+  const trimmedRecipient = useDeferredValue(recipient.trim());
   const messages = useQuery(
     orpc.email.messages.queryOptions({
       input: {

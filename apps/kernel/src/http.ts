@@ -387,6 +387,7 @@ import {
   emailUnsubscribeView,
   renderGenericUnsubscribePage,
   renderUnsubscribePage,
+  UNSUBSCRIBE_PREFS_MAX_BODY,
   type UnsubscribeAction,
 } from './email-unsubscribe.ts';
 import { createTurnstileVerifier, type TurnstileVerifier } from './turnstile.ts';
@@ -3934,6 +3935,7 @@ export function createHttpApp(deps: HttpDeps) {
       try {
         let email = '';
         let name: string | null = null;
+        let formVersion: string | undefined;
         let turnstileToken: unknown;
         if (isJson) {
           const body: unknown = await c.req.json().catch(() => null);
@@ -3941,12 +3943,14 @@ export function createHttpApp(deps: HttpDeps) {
             const obj = body as Record<string, unknown>;
             if (typeof obj.email === 'string') email = obj.email;
             if (typeof obj.name === 'string') name = obj.name;
+            if (obj.formVersion !== undefined) formVersion = typeof obj.formVersion === 'string' ? obj.formVersion : '';
             turnstileToken = obj.turnstile;
           }
         } else {
           const body = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
           if (typeof body.email === 'string') email = body.email;
           if (typeof body.name === 'string') name = body.name;
+          if (body.formVersion !== undefined) formVersion = typeof body.formVersion === 'string' ? body.formVersion : '';
           turnstileToken = body['cf-turnstile-response'] ?? body.turnstile;
         }
         if (emailTurnstile) {
@@ -3964,6 +3968,7 @@ export function createHttpApp(deps: HttpDeps) {
           email,
           name,
           metaSha256,
+          ...(formVersion !== undefined ? { expectedFormVersion: formVersion } : {}),
           mailer: deps.mailer,
           publicUrl: appUrl(config),
         });
@@ -3979,7 +3984,7 @@ export function createHttpApp(deps: HttpDeps) {
           emailPageHeaders(false),
         );
       } catch (error) {
-        if (!isJson && error instanceof DomainError && error.code === 'INVALID_EMAIL') {
+        if (!isJson && error instanceof DomainError && (error.code === 'INVALID_EMAIL' || error.code === 'SIGNUP_FORM_VERSION_CHANGED')) {
           const form = await emailSignupFormView(runtime, slug);
           if (!form) return emailNotFound(c);
           return c.html(
@@ -3987,9 +3992,9 @@ export function createHttpApp(deps: HttpDeps) {
               form,
               brand: config.BRAND_NAME,
               turnstileSiteKey: emailTurnstileSiteKey,
-              errorMessage: error.message,
+              ...(error.code === 'SIGNUP_FORM_VERSION_CHANGED' ? { staleForm: true } : { errorMessage: error.message }),
             }),
-            422,
+            error.code === 'SIGNUP_FORM_VERSION_CHANGED' ? 409 : 422,
             emailPageHeaders(Boolean(emailTurnstileSiteKey)),
           );
         }
@@ -4019,7 +4024,7 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
 
-    app.post('/-/u/:token', bodyLimit({ maxSize: 16_384 }), async (c) => {
+    app.post('/-/u/:token', bodyLimit({ maxSize: UNSUBSCRIBE_PREFS_MAX_BODY }), async (c) => {
       const limited = emailBudget(c, emailUnsubscribePosts);
       if (limited) return limited;
       c.header('cache-control', 'no-store');
