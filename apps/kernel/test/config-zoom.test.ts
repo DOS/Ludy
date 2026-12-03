@@ -49,3 +49,14 @@ describe('ZOOM_WEBHOOK_SECRET_TOKEN and ZOOM_WEBHOOK_SECRET_TOKEN_PREVIOUS', () 
     for (const bad of ['short', 'fifteen-chars-1', 'has a space in it 12345', 'x'.repeat(201)]) expect(() => loadConfig({ ...BASE, ...ZOOM, ZOOM_WEBHOOK_SECRET_TOKEN: bad }), bad).toThrow(/secret token of the Zoom app/);
   });
 });
+
+describe('MEETINGS_BOT_ZOOM_RTMS (L4b, #6079)', () => {
+  const TOKEN = 'zoom-secret-token-not-real-0001';
+  it('is off by default, on or off only, and on needs the webhook secret token', () => {
+    expect(loadConfig({ ...BASE }).MEETINGS_BOT_ZOOM_RTMS).toBe('off');
+    expect(loadConfig({ ...BASE, MEETINGS_BOT_ZOOM_RTMS: 'off' }).MEETINGS_BOT_ZOOM_RTMS).toBe('off');
+    expect(loadConfig({ ...BASE, ...ZOOM, ZOOM_WEBHOOK_SECRET_TOKEN: TOKEN, MEETINGS_BOT_ZOOM_RTMS: 'on' }).MEETINGS_BOT_ZOOM_RTMS).toBe('on');
+    expect(() => loadConfig({ ...BASE, MEETINGS_BOT_ZOOM_RTMS: 'on' })).toThrow(/needs ZOOM_WEBHOOK_SECRET_TOKEN/);
+    for (const bad of ['true', 'yes']) expect(() => loadConfig({ ...BASE, MEETINGS_BOT_ZOOM_RTMS: bad }), bad).toThrow();
+  });
+});

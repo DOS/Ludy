@@ -23,7 +23,7 @@ import {
   HrPendingBlock,
   TeamworkMyWorkBlock,
 } from '../components/home-blocks.tsx';
-import { HomeCreateBar } from '../components/home-create-bar.tsx';
+import { HomeCreateBar, HomeCreateRow } from '../components/home-create-bar.tsx';
 import { HomeCustomizePanel } from '../components/home-customize-panel.tsx';
 import { HomeVyBar } from '../components/home-vy-bar.tsx';
 import { MoneyTiles } from '../components/money-tiles.tsx';
@@ -662,6 +662,9 @@ export function OverviewPage() {
           </Button>
         }
       />
+
+      {/* The jobs of Home on a desktop: the first five that apply (the phone has its thumb row at the foot). */}
+      <HomeCreateRow slug={slug} items={createItems} />
 
       {/* Row 1: Anchored "Hôm nay cần bạn" queue + compact inline Vy prompt bar (#2383, #4644, #4928), then Day-1 start card (#4783). */}
       <TodayList slug={slug} />

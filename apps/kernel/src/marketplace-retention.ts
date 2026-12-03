@@ -93,7 +93,12 @@ async function sweep(deps: SweepDeps, kind: SweepKind): Promise<MarketplaceReten
             await deps.store.delete(key.storageKey, { retention: 'expire' });
             run.objects += 1;
           }
-          const out = await deps.runtime.execute<{ applied: boolean; versions: number }>('finance.marketplace_retention.apply', { fileId: row.file_id, ...kind.input }, options);
+          const objectDeleted = Boolean(kind.input.disconnected && !key.shared);
+          const out = await deps.runtime.execute<{ applied: boolean; versions: number; originalDeleted?: boolean }>(
+            'finance.marketplace_retention.apply',
+            { fileId: row.file_id, ...kind.input, ...(objectDeleted ? { objectDeleted: true } : {}) },
+            options,
+          );
           if (out.applied) {
             run.deleted += 1;
             run.versions += out.versions;
@@ -101,6 +106,9 @@ async function sweep(deps: SweepDeps, kind: SweepKind): Promise<MarketplaceReten
             // after the marker closes that window. From here on a duplicate upload clears the marker (file_original_restore) and the next run deletes it again.
             if (!key.shared) await deps.store.delete(key.storageKey, { retention: 'expire' });
           } else {
+            // In purge mode, if the object was deleted and apply returned false (for example, a member imported the file in between), apply marked original_deleted_at on the file row;
+            // delete once more to close any same-bytes upload window before the marker was set.
+            if (out.originalDeleted && !key.shared) await deps.store.delete(key.storageKey, { retention: 'expire' });
             failedNow.add(row.file_id);
           }
         } else {

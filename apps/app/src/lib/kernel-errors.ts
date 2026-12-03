@@ -196,6 +196,7 @@ export const KERNEL_ERROR_CODES = [
   'DEAL_NEIGHBOUR_INVALID',
   // Vy proposing the update of the deal a meeting is linked to (#4766).
   'DEAL_CLOSED',
+  'DEAL_UPDATE_AUDIENCE_UNCONFIRMED',
   'DEAL_UPDATE_DATE_INVALID',
   'DEAL_UPDATE_EMPTY',
   'DEAL_UPDATE_TEXT_INVALID',
@@ -287,6 +288,8 @@ export const KERNEL_ERROR_CODES = [
   'HR_RETENTION_NOT_PASSED',
   'HR_EMPLOYMENT_NOT_NEWER',
   'HR_CONTRACT_INVALID',
+  'HR_ART20_INDEFINITE_REQUIRED',
+  'HR_ART20_EXCEPTION_MISMATCH',
   'HR_BANK_UNKNOWN',
   'HR_BANK_TEMPLATE_NAME_TAKEN',
   'HR_BANK_TEMPLATE_NOT_FOUND',
@@ -617,6 +620,7 @@ export const KERNEL_ERROR_CODES = [
   'MEETING_HAS_PROJECT',
   'PROJECT_LINK_UNAVAILABLE',
   'TRANSCRIPT_SEGMENT_NOT_FOUND',
+  'TRANSCRIPT_CORRECTION_HAS_PERSONAL_DATA',
   // The follow-up email of a meeting (L3, #2590, #4292).
   'NO_PUBLISHED_SUMMARY',
   'NO_DRAFT_SUMMARY',
@@ -741,6 +745,8 @@ export const KERNEL_ERROR_CODES = [
   'TEMPLATE_SUGGEST_NOT_NEEDED',
   // Vy listing what a meeting left open (#4768).
   'OPEN_POINTS_BUSY',
+  // Vy comparing a draft's decisions with the series' earlier ones (#6097).
+  'DECISION_CONFLICT_BUSY',
   // Vy writing a procedure from a meeting and the recorder's save of it (#5888).
   'PROCEDURE_BUSY',
   'PROCEDURE_STEP_REFUSED',
@@ -776,6 +782,13 @@ export const KERNEL_ERROR_CODES = [
   'DIGEST_BUSY',
   // The published minutes as a Word file (#4774).
   'MINUTES_NOT_PUBLISHED',
+  // Attaching published interview or 1:1 meeting minutes to HR records (#5914).
+  'HR_MINUTES_ALREADY_ATTACHED',
+  'HR_MINUTES_COPY_NOT_FOUND',
+  'HR_MINUTES_LEGAL_SIGNOFF_MISSING',
+  'HR_MINUTES_LINK_NOT_FOUND',
+  'HR_MINUTES_MEETING_VISIBILITY',
+  'HR_MINUTES_OFF',
   // Vy naming who an action item belongs to (#3921).
   'ASSIGNEE_OFF',
   'ASSIGNEE_BUSY',
@@ -1110,6 +1123,13 @@ export const KERNEL_ERROR_CODES = [
   'BANK_FEED_FROM_UNKNOWN',
   // Ads (ADR-0040, #2217).
   'ADS_ACCOUNT_NOT_FOUND',
+  // Email sender domains (#540).
+  'SENDER_DOMAIN_NOT_FOUND',
+  'SENDER_DOMAIN_INVALID',
+  'SENDER_DOMAIN_EXISTS',
+  'SENDER_DOMAIN_LIMIT',
+  'CHECK_TOO_SOON',
+  'MAIL_NOT_CONFIGURED',
   'ADS_CURRENCY_UNKNOWN',
   'ADS_CONNECTION_NOT_FOUND',
   'ADS_CONNECTION_INACTIVE',
@@ -2086,6 +2106,7 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'REDACTION_SPAN_MISMATCH',
   'REDACTION_STALE',
   'REDACTION_TOO_LONG',
+  'TRANSCRIPT_CORRECTION_HAS_PERSONAL_DATA',
   'PLACE_STALE',
   'VY_RUN_BUSY',
   'CAREERS_QUERY_TOKEN_FORBIDDEN',

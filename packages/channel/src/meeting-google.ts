@@ -9,7 +9,7 @@
 // One Google client: a token is refreshed by the calendar adapter's own refresh (`GoogleCalendarAdapter.refresh`, the same OAuth client and sealed-secret shape), passed in as `refresher`. This file only
 // calls `meet.googleapis.com`, through an allowlisted fetch (ADR-0025); an error message carries a short code and the HTTP status, never a token or a response body.
 import { revokeGoogleGrantBestEffort } from './google-oauth.ts';
-import { MEETING_PLATFORM_LIST_MAX, MeetingPlatformError, meetingPlatformCallOf, normalizeMeetingPlatformCall } from './meeting-platform.ts';
+import { MEETING_PLATFORM_LIST_MAX, MeetingPlatformError, cutAtUnits, dropVariationSelectors, meetingPlatformCallOf, normalizeMeetingPlatformCall } from './meeting-platform.ts';
 import type { MeetingPlatformAccount, MeetingPlatformAdapter, MeetingPlatformAuthorizeInput, MeetingPlatformCall, MeetingPlatformCredential, MeetingPlatformDownload, MeetingPlatformFormat, MeetingPlatformListed, MeetingPlatformOAuth, MeetingPlatformTranscript, MeetingPlatformTranscriptEntry } from './meeting-platform.ts';
 import { allowlistedFetch, type Fetch } from './oauth.ts';
 
@@ -77,7 +77,7 @@ export interface GoogleMeetOptions {
 type Json = Record<string, unknown>;
 const object = (value: unknown): Json | null => (value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Json) : null);
 const text = (value: unknown): string | null => (typeof value === 'string' && value !== '' ? value : null);
-const cleaned = (value: string, max: number): string => value.replace(CONTROL, '').replace(LONE_SURROGATE, '�').trim().slice(0, max);
+const cleaned = (value: string, max: number): string => cutAtUnits(dropVariationSelectors(value.replace(CONTROL, '').replace(LONE_SURROGATE, '\uFFFD')).trim(), max);
 const instant = (value: unknown): number | null => {
   const s = text(value);
   const t = s === null ? Number.NaN : Date.parse(s);
