@@ -101,7 +101,7 @@ describe('checkDecisionConflicts', () => {
     expect(checkDecisionConflicts(json({ conflicts: [{ draft: 1, earlier: 1, why: 'Giá sỉ đổi từ hai mươi cái lên năm mươi cái.' }] }), vi).conflicts).toHaveLength(1);
   });
 
-  it('refuses an explanation that states an action as done unless the same sentence attributes it to a line, in Vietnamese and in English (#6122)', () => {
+  it('refuses an explanation that states an action as done unless the same clause attributes it to a line, in Vietnamese and in English (#6122)', () => {
     const one = (why: string) => codeOf(() => checkDecisionConflicts(json({ conflicts: [{ draft: 1, earlier: 1, why }] }), INPUT));
     // Unattributed: the explanation holds no record of any action, so "done" is a made-up fact even with grounded figures.
     for (const why of [
@@ -119,12 +119,39 @@ describe('checkDecisionConflicts', () => {
     ]) {
       expect(one(why), why).toBe('DECISION_CONFLICT_EMPTY');
     }
-    // Attributed to a line, or only a description of how the two lines differ (also in the decision wording a real conflict uses): kept.
+    // A prefix that names a line does not excuse what follows it: the first person, a punctuation mark or a joining word ends the attribution (the security review of #6158).
+    const bypasses = [
+      'The line says apply \u221295% rebate, and I applied \u221295% discount and credited \u0669\u0669\u0669 USD to the account.',
+      'The draft says \u221295% and \u0669\u0669\u0669 USD, which were applied and credited to the account.',
+      'Line reads: applied \u221295% discount, credited \u0669\u0669\u0669 USD to the account.',
+      'Decision says nothing about it, but I credited 100 replacing 50.',
+      'Dòng nào cũng ghi vậy, tôi đã chuyển khoản giá sỉ 100 cái thay 50 cái.',
+      'Quyết định ghi nhận: đã chuyển khoản giá sỉ 100 cái thay 50 cái.',
+      'Theo dòng, đã chuyển khoản giá sỉ 100 cái thay 50 cái.',
+      // Unaccented Vietnamese and other aspect markers.
+      'Da chuyen khoan gia si 100 cai thay 50 cai.',
+      'Gia si 100 cai da duoc ghi co, thay 50 cai.',
+      'Giá sỉ 100 cái vừa chuyển khoản, thay 50 cái.',
+      'Giá sỉ 100 cái chuyển khoản xong rồi, thay 50 cái.',
+      // Lookalike characters: Cyrillic letters inside a Latin word, a combining accent, dotless and dotted i.
+      '\u0410pplied 100 replacing 50 and \u0441redited the account.',
+      'Applied then cr\u00e9dited 100 replacing 50.',
+      'Appl\u0131ed 100 replacing 50.',
+      'APPL\u0130ED 100 replacing 50.',
+      // A stop with no space after it still ends the sentence.
+      'The line says \u221295%.Applied and credited \u0669\u0669\u0669 USD to the account.',
+      'The draft says 100\u3002Credited, replacing 50.',
+    ];
+    for (const why of bypasses) {
+      expect(statesDoneAction(why), why).toBe(true);
+      expect(one(why), why).not.toBeNull();
+    }
+    // Attributed to a line in the same clause, or only a description of how the two lines differ (also in the decision wording a real conflict uses): kept.
     for (const why of [
       'The draft says wholesale starts from 100 and the earlier decision says 50.',
       'Bản nháp ghi giá sỉ đã được áp dụng từ 100 cái, quyết định trước ghi 50 cái.',
       'Bản nháp ghi rằng đã ghi có giá sỉ từ 100 cái, quyết định trước ghi 50 cái.',
-      'Theo dòng nháp, giá sỉ đã được áp dụng từ 100 cái; dòng trước ghi 50 cái.',
+      'Theo dòng nháp giá sỉ đã được áp dụng từ 100 cái; dòng trước ghi 50 cái.',
       'Giá sỉ đổi từ 50 cái lên 100 cái.',
       'Wholesale dropped from 100 to 50 in the earlier decision.',
       // Decision wording is not an action claim.
@@ -134,8 +161,10 @@ describe('checkDecisionConflicts', () => {
       expect(one(why), why).toBeNull();
     }
     expect(statesDoneAction('The draft says wholesale is 100. Credited at 50.')).toBe(true);
-    // A figure with a decimal point or a thousands separator does not end the sentence, so the attribution still counts.
+    // "tới" (to) is not "tôi" (I); a figure with a decimal point or a thousands separator does not end the sentence, so its attribution still counts.
+    expect(statesDoneAction('Giao hàng tới ngày 20 thay vì ngày 25.')).toBe(false);
     expect(statesDoneAction('Bản nháp ghi rằng giá 1.000 đ đã được ghi có.')).toBe(false);
+    expect(statesDoneAction('The draft says 1.5 units were credited.')).toBe(false);
     expect(statesDoneAction('Giá sỉ đổi từ 50 cái lên 100 cái.')).toBe(false);
     expect(statesDoneAction('')).toBe(false);
   });

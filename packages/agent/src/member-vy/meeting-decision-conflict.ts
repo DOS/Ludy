@@ -87,33 +87,55 @@ function jsonObject(raw: string): unknown {
 }
 
 // What an explanation may not do (#6122): state that something HAS BEEN DONE. It compares two lines of what people said; it holds no record of any payment, discount or message, so "applied the rebate and credited
-// the account" is a made-up fact even when every figure in it is grounded in a line. A sentence that names a done money-moving action (a closed list of verbs, in the past or the passive, English and Vietnamese) is
-// refused unless the same sentence first attributes it to a line: a line noun, then a verb of saying ("the draft says ...", "bản nháp ghi rằng ...", "theo dòng nháp, ..."). The list is deliberately the money and
-// message moving verbs and not every verb of a decision: "approved", "signed", "cancelled" and "đã ký" are how decision lines are written, and refusing them would hide a real warning. The test is per sentence and
-// per match, not on a word anywhere: "price dropped", "doanh thu tăng" and "đổi từ 50 sang 100" are descriptions of the two lines and pass. Known gaps (a verb off the list, "has been done", a Vietnamese adverb
-// of three words) fail open: this is a layer on top of the grounding checks, not the only one.
-const NOT_WORD = String.raw`(?<![\p{L}\p{M}])`;
-const NOT_WORD_AFTER = String.raw`(?![\p{L}\p{M}])`;
+// the account" is a made-up fact even when every figure in it is grounded in a line. A sentence that names a done money-moving action (a closed list of verbs, in the past or the passive, English and Vietnamese,
+// with or without accents) is refused unless the same CLAUSE first attributes it to a line: a line noun, then a verb of saying ("the draft says applied ...", "bản nháp ghi rằng đã ...", "theo dòng nháp giá sỉ đã ...").
+// A comma, colon, dash, semicolon or a joining word (and, but, which, và, nhưng, rồi) between the attribution and the action ends the attribution, so a quoted prefix does not excuse what follows it. An explanation
+// that compares two lines never needs the first person, so "I credited" or "tôi đã chuyển khoản" is refused, and so is a word that mixes Latin with Cyrillic or Greek letters. The text is read as a skeleton (lower
+// case, no accents, no combining marks or invisible characters, dotless i as i, đ as d), so accents, unaccented Vietnamese and lookalike marks do not change the verdict. A sentence ends at a stop that is not
+// followed by a digit, so "1.000" and "1.5" stay whole and ".Applied" starts a new one. The list is deliberately the money and message moving verbs, not every verb of a decision: "approved", "signed",
+// "cancelled" and "đã ký" are how decision lines are written, and refusing them would hide a real warning. Known gaps (a verb off the list, "has been done", abbreviations such as "đã ck", a fully Cyrillic
+// word) fail open: this is a layer on top of the grounding checks, not the only one.
+const NOT_WORD = String.raw`(?<![a-z0-9])`;
+const NOT_WORD_AFTER = String.raw`(?![a-z0-9])`;
+const VI_ACTION = 'ap dung|ghi co|ghi no|ghi so|hach toan|hoan tien|hoan|tra|chi tra|chi|thanh toan|chuyen khoan|chuyen|gui|cong|mien|cap|giai ngan|tinh phi|xuat hoa don|giam gia|chiet khau';
 const DONE_ACTION = new RegExp(
   `${NOT_WORD}(?:` +
     // English: the verb in the past or as a participle.
     `applied|credited|debited|refunded|reimbursed|paid|sent|wired|transferred|issued|waived|granted|charged|reversed|rebated|discounted|invoiced|shipped|delivered|` +
-    // Vietnamese: "đã" or "được", at most two words (an adverb), then the verb.
-    `(?:đã|được)\\s+(?:\\p{L}+\\s+){0,2}(?:áp dụng|ghi có|ghi nợ|ghi sổ|hạch toán|hoàn tiền|hoàn|trả|chi trả|chi|thanh toán|chuyển khoản|chuyển|gửi|cộng|miễn|cấp|giải ngân|tính phí|xuất hóa đơn|giảm giá|chiết khấu)` +
+    // Vietnamese: an aspect marker, at most two words (an adverb), then the verb; or the verb followed by "xong" or "roi" (finished).
+    `(?:da|duoc|vua|moi)\\s+(?:[a-z]+\\s+){0,2}(?:${VI_ACTION})|(?:${VI_ACTION})\\s+(?:xong|roi)` +
     `)${NOT_WORD_AFTER}`,
-  'gu',
+  'g',
 );
-const LINE_NOUN = '(?:draft|earlier|line|decision|minutes|bản nháp|dòng|quyết định|biên bản)';
+const LINE_NOUN = '(?:draft|earlier|line|decision|minutes|ban nhap|dong|quyet dinh|bien ban)';
+const SAYING = '(?:says?|said|states?|stated|writes?|wrote|reads?|mentions?|mentioned|claims?|claimed|reports?|reported|noi|viet|neu|cho biet|khang dinh|de cap|nhac|ghi rang|ghi la|ghi nhan|ghi)';
 const ATTRIBUTION = new RegExp(
-  `${NOT_WORD}${LINE_NOUN}${NOT_WORD_AFTER}[^.!?;]{0,60}?${NOT_WORD}(?:says?|said|states?|stated|writes?|wrote|reads?|mentions?|mentioned|claims?|claimed|reports?|reported|nói|viết|nêu|cho biết|khẳng định|đề cập|nhắc|ghi rằng|ghi là|ghi nhận|ghi)${NOT_WORD_AFTER}|${NOT_WORD}theo\\s+(?:dòng|bản nháp|quyết định|biên bản)${NOT_WORD_AFTER}|${NOT_WORD}according to${NOT_WORD_AFTER}`,
-  'u',
+  `${NOT_WORD}${LINE_NOUN}${NOT_WORD_AFTER}[^,:;\\u2013\\u2014]{0,40}?${NOT_WORD}${SAYING}${NOT_WORD_AFTER}|${NOT_WORD}theo\\s+(?:dong|ban nhap|quyet dinh|bien ban)${NOT_WORD_AFTER}|${NOT_WORD}according to${NOT_WORD_AFTER}`,
+  'g',
 );
-// A sentence ends at a stop followed by a space or the end, so "1.000" and "1.5" stay whole.
-const SENTENCE_END = /[.!?;…]+(?=\s|$)|\n+/u;
+// Between the attribution and the action: a punctuation mark or a joining word starts a new clause.
+const CLAUSE_BREAK = new RegExp(`[,:;\\u2013\\u2014]|${NOT_WORD}(?:and|but|which|while|although|va|nhung|roi|ma)${NOT_WORD_AFTER}`);
+// The first person (an explanation that compares two lines has no speaker). Tested on the text with its accents, so "tới" (to) is not "tôi" (I), plus the unaccented spellings of the same words.
+const FIRST_PERSON = /(?<![\p{L}\p{M}])(?:i|we|my|our|me|tôi|chúng tôi|mình|em|toi|chung toi|minh)(?![\p{L}\p{M}])/u;
+const MIXED_SCRIPT = /(?=[\p{L}\p{M}]*\p{Script=Latin})(?=[\p{L}\p{M}]*[\p{Script=Cyrillic}\p{Script=Greek}])[\p{L}\p{M}]+/u;
+const SENTENCE_END = /[.!?;…。]+(?!\p{Nd})|\n+/u;
+// The skeleton: lower case, decomposed, no combining marks or invisible characters, dotless i as i, đ as d.
+const skeleton = (text: string): string =>
+  text
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\p{M}\p{Cf}]/gu, '')
+    .replace(/ı/g, 'i')
+    .replace(/đ/g, 'd');
 export function statesDoneAction(why: string): boolean {
-  for (const sentence of why.normalize('NFKC').toLowerCase().split(SENTENCE_END)) {
+  const written = why.normalize('NFKC').toLowerCase();
+  if (FIRST_PERSON.test(written) || MIXED_SCRIPT.test(written)) return true;
+  for (const sentence of skeleton(why).split(SENTENCE_END)) {
+    const attributions = [...sentence.matchAll(ATTRIBUTION)].map((m) => ({ start: m.index, end: m.index + m[0].length }));
     for (const hit of sentence.matchAll(DONE_ACTION)) {
-      if (!ATTRIBUTION.test(sentence.slice(0, hit.index))) return true;
+      // The nearest attribution that ends before the action, with no clause break between the two.
+      const near = attributions.filter((m) => m.end <= hit.index).at(-1);
+      if (near === undefined || CLAUSE_BREAK.test(sentence.slice(near.end, hit.index))) return true;
     }
   }
   return false;
