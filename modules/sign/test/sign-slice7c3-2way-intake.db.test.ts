@@ -478,7 +478,7 @@ suite('eSign Slice 7c-3 2-way public .docx intake & internal countersign product
 
     await runtime.execute(
       'kernel.personal_data.erase',
-      { kind: 'email', target: 'erase-me@example.com', confirm: true },
+      { value: 'erase-me@example.com' },
       { actor: asMfa(ownerId), orgId },
     );
 
