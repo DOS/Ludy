@@ -55,6 +55,8 @@ const MACHINERY = new Set([
   'ludy_email.dkim_key',
   // #542 (Email E5): single-use hashed double opt-in confirmation token (token_sha256 only): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
   'ludy_email.opt_in_token',
+  // #543 (Email E6): hashed unsubscribe token revocation markers (token_sha256 only): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
+  'ludy_email.unsubscribe_revocation',
   // #5425 (Stage 8D): per-survey HMAC participation marks, anonymous pulse eNPS responses, and per-survey HMAC secrets:
   // reached only by definers with RLS enabled and zero login role grants. Their tables landed in #5425, which removed them from PENDING_TABLES.
   'ludy_hr.pulse_participation',
@@ -148,6 +150,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
+  // #543 (Email E6, step 1): hashed unsubscribe token revocation markers (MACHINERY, definer-only).
+  'ludy_email.unsubscribe_revocation',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #6080 (L4b-2, ADR-0052): the session of a meeting bot (recorder, one meeting, expiry, status) and the hash of its single-use capture grant (org_id, apply_tenant_rls; definer-only machinery).
@@ -1820,6 +1824,12 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     update: { set: 'updated_at = updated_at' },
     make: (o) => ({
       row: { org_id: o.id, id: randomUUID(), name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' },
+    }),
+  },
+  // #543 (Email E6): hashed unsubscribe token revocation markers (token_sha256 only, never raw tokens). Definer-only MACHINERY, lands in PENDING_TABLES before its migration.
+  'ludy_email.unsubscribe_revocation': {
+    make: (o) => ({
+      row: { org_id: o.id, id: randomUUID(), token_sha256: hex64() },
     }),
   },
   // The number of a bank account (#2183): the digits a statement file names, recorded on a bank account of an entity (the
