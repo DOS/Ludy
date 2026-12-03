@@ -1,12 +1,12 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Ludy kernel (issue #5309, follow-up of #1403 and #1404):
 --   1. Add a SECURITY INVOKER BEFORE DELETE gate (ludy_kernel.tax_profile_purge_gate) on ludy_kernel.tax_profile so
---      only ludy_kernel.org_purge(integer) (running as its definer owner with PG_CONTEXT immediate caller frame
---      ludy_kernel.org_purge(integer), ludy.org_purge set, ludy_worker session role, system context, matching org_id,
---      and offboarding status) may carry a purge mark; any other caller trying to spoof ludy.org_purge (even a
---      v_purger-owned definer or dynamic EXECUTE injection) is refused with 42501 ORG_PURGE_FORBIDDEN before the
---      finance guard runs.
---   2. Restate ludy_kernel.org_purge(integer) from 20270416130000_ludy_projects_client_portal_slice2.sql with
+--      only ludy_kernel.org_purge(integer) (running as its definer owner with PG_CONTEXT 3-line SPI caller stack
+--      tax_profile_purge_gate -> DELETE FROM ludy_kernel.tax_profile -> ludy_kernel.org_purge(integer),
+--      ludy.org_purge set, ludy_worker session role, system context, matching org_id, and offboarding status) may
+--      carry a purge mark; any other caller trying to spoof ludy.org_purge (even a v_purger-owned definer or
+--      dynamic EXECUTE injection) is refused with 42501 ORG_PURGE_FORBIDDEN before the finance guard runs.
+--   2. Restate ludy_kernel.org_purge(integer) from 20270417060000_ludy_kernel_org_purge_email_consent.sql with
 --      ludy_kernel.tax_profile deleted inside the ludy.org_purge window so purging a non-December TT99 org succeeds.
 --   3. Keep tax_profile_fiscal_year_guard attached on ludy_kernel.tax_profile while the paired finance migration
 --      updates its function body and upgrades the trigger to also cover created_at, id, and DELETE.
@@ -25,8 +25,9 @@ BEGIN
     GET DIAGNOSTICS v_stack = PG_CONTEXT;
     v_lines := pg_catalog.string_to_array(coalesce(v_stack, ''), E'\n');
     IF (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = CURRENT_USER) IS DISTINCT FROM v_purger
-       OR coalesce(v_lines[1], '') !~ '^PL/pgSQL function ludy_kernel\.tax_profile_purge_gate\(\) line [0-9]+ at GET DIAGNOSTICS$'
-       OR coalesce(v_lines[2], '') !~ '^PL/pgSQL function ludy_kernel\.org_purge\(integer\) line [0-9]+ at SQL statement$'
+       OR pg_catalog.coalesce(v_lines[1], '') !~ '^PL/pgSQL function ludy_kernel\.tax_profile_purge_gate\(\) line [0-9]+ at GET DIAGNOSTICS$'
+       OR pg_catalog.coalesce(v_lines[2], '') !~ '^SQL statement "DELETE FROM ludy_kernel\.tax_profile tp WHERE tp\.org_id = *(v_org|\$1) *"$'
+       OR pg_catalog.coalesce(v_lines[3], '') !~ '^PL/pgSQL function ludy_kernel\.org_purge\(integer\) line [0-9]+ at SQL statement$'
        OR v_mark IS DISTINCT FROM OLD.org_id::text
        OR NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER')
        OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'system'
@@ -84,7 +85,9 @@ DECLARE
   -- ludy_kernel.tax_profile is deleted inside the ludy.org_purge window above so tax_profile_fiscal_year_guard permits
   -- purging an org with non-December Circular 99 books.
   v_kernel_first text[] := ARRAY[
+    'ludy_email.signup_form', 'ludy_email.topic',
     'ludy_email.template_version', 'ludy_email.template', 'ludy_email.dkim_key', 'ludy_email.sender_domain',
+    'ludy_kernel.contact_point',
     'ludy_sign.api_key',
     'ludy_sign.playbook_check', 'ludy_sign.playbook_rule',
     'ludy_sign.webhook_delivery', 'ludy_sign.webhook',
@@ -145,6 +148,15 @@ BEGIN
   END IF;
 
   PERFORM pg_catalog.set_config('ludy.org_purge', v_org::text, true);
+  DELETE FROM ludy_email.opt_in_token oit WHERE oit.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_email.opt_in_token', v_n);
+  DELETE FROM ludy_email.subscription sub WHERE sub.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_email.subscription', v_n);
+  DELETE FROM ludy_email.consent_event ce WHERE ce.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_email.consent_event', v_n);
   DELETE FROM ludy_kernel.task_comment c WHERE c.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_kernel.task_comment', v_n);
