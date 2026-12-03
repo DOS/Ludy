@@ -85,6 +85,7 @@ export interface McpMessage {
   sendState: string | null;
   sendErrorCode: string | null;
   hidden: boolean;
+  hideUncertain?: true;
   removed: boolean;
   images: number;
   tainted: boolean;
@@ -216,7 +217,7 @@ export const mcpConversation = defineQuery({
     if (!row) throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện');
     let q = ctx.trx
       .selectFrom('ludy_kernel.conversation_message')
-      .select(['id', 'seq', 'direction', 'author_kind', 'author_identity_id', 'body', 'attachments', 'sent_at', 'send_state', 'send_error_code', 'hidden_at', 'platform_removed_at', 'tainted'])
+      .select(['id', 'seq', 'direction', 'author_kind', 'author_identity_id', 'body', 'attachments', 'sent_at', 'send_state', 'send_error_code', 'hidden_at', 'hide_uncertain', 'platform_removed_at', 'tainted'])
       .where('org_id', '=', ctx.orgId)
       .where('conversation_id', '=', input.conversationId);
     if (input.beforeSeq !== undefined) q = q.where('seq', '<', input.beforeSeq);
@@ -243,6 +244,7 @@ export const mcpConversation = defineQuery({
         sendState: m.send_state,
         sendErrorCode: optionalLine(m.send_error_code, 100),
         hidden: m.hidden_at !== null,
+        ...(m.hide_uncertain ? { hideUncertain: true } : {}),
         removed,
         images: m.attachments.length,
         // A customer's message is tainted external text, and so is anything the table marks.

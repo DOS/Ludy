@@ -68,7 +68,7 @@ export function MinutesPageView({ view, onRetry }: { view: MinutesView; onRetry?
       {page && (
         <article className="space-y-6 text-sm" aria-labelledby="minutes-title">
           <header className="space-y-2">
-            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground" data-testid="minutes-shared-by">
+            <p className="text-xs font-medium text-muted-foreground" data-testid="minutes-shared-by">
               {t('sharedBy', { org: page.orgName })}
             </p>
             <h1 id="minutes-title" className="break-words text-xl font-semibold text-foreground">
@@ -89,7 +89,7 @@ export function MinutesPageView({ view, onRetry }: { view: MinutesView; onRetry?
 
           {page.summary.trim() !== '' && (
             <section className="space-y-1 print:break-inside-avoid" aria-labelledby="minutes-summary-title">
-              <h2 id="minutes-summary-title" className="text-xs font-medium uppercase text-muted-foreground">
+              <h2 id="minutes-summary-title" className="text-xs font-medium text-muted-foreground">
                 {t('summary')}
               </h2>
               {/* Text with its line breaks kept; a tag in it stays a tag on the screen. */}
@@ -100,7 +100,7 @@ export function MinutesPageView({ view, onRetry }: { view: MinutesView; onRetry?
           )}
 
           <section className="space-y-1 print:break-inside-avoid" aria-labelledby="minutes-decisions-title">
-            <h2 id="minutes-decisions-title" className="text-xs font-medium uppercase text-muted-foreground">
+            <h2 id="minutes-decisions-title" className="text-xs font-medium text-muted-foreground">
               {t('decisions')}
             </h2>
             {page.decisions.length === 0 ? (
@@ -117,7 +117,7 @@ export function MinutesPageView({ view, onRetry }: { view: MinutesView; onRetry?
           </section>
 
           <section className="space-y-1" aria-labelledby="minutes-actions-title">
-            <h2 id="minutes-actions-title" className="text-xs font-medium uppercase text-muted-foreground">
+            <h2 id="minutes-actions-title" className="text-xs font-medium text-muted-foreground">
               {t('actions')}
             </h2>
             {page.actionItems.length === 0 ? (

@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The text "Soạn nhắc việc" puts in a customer's reply box (Meetings #6055): one item's title and due day and fixed words, nothing else; no braces; never cut; and the shapes of the overdue read.
+import { describe, expect, it } from 'vitest';
+import {
+  CONVERSATION_PROVIDER_RULES,
+  MEETING_REMINDER_DRAFT_MAX,
+  REMINDER_ITEMS_MAX,
+  buildMeetingReminderDraft,
+  hasNamePlaceholder,
+  zReminderOverdueItems,
+  type MeetingReminderInput,
+} from '../src/index.ts';
+
+const labels = {
+  greeting: 'Chào anh/chị,',
+  line: (title: string, due: string) => `Bên em xin nhắc việc "${title}", hạn ${due}, vẫn chưa xong.`,
+  closing: 'Anh/chị cho bên em biết khi nào xong nhé.',
+};
+const base: MeetingReminderInput = { title: 'Gửi báo giá đợt hai', dueOn: '2026-12-01', labels };
+
+describe('buildMeetingReminderDraft', () => {
+  it('takes its limit from the Zalo rule of the conversation core', () => {
+    expect(CONVERSATION_PROVIDER_RULES.zalo_oa).toBeDefined();
+    expect(MEETING_REMINDER_DRAFT_MAX).toBe(CONVERSATION_PROVIDER_RULES.zalo_oa?.replyMax);
+  });
+
+  it('writes the fixed words around one title and one due day, written day/month/year', () => {
+    const draft = buildMeetingReminderDraft(base);
+    expect(draft.ok).toBe(true);
+    expect(draft.text).toBe('Chào anh/chị,\n\nBên em xin nhắc việc "Gửi báo giá đợt hai", hạn 01/12/2026, vẫn chưa xong.\n\nAnh/chị cho bên em biết khi nào xong nhé.');
+    expect(draft.length).toBe(draft.text.length);
+    expect(draft.fits).toBe(true);
+  });
+
+  it('has no field for anything but the item: the input type names a title, a day, the words and a limit', () => {
+    // A caller that adds a summary, a transcript, another item or an owner is refused by the type; at run time such a key changes nothing.
+    const extra = { ...base, summary: 'NỘI BỘ', transcript: 'NỘI BỘ', owner: 'Chị Lan', items: ['NỘI BỘ'] } as unknown as MeetingReminderInput;
+    expect(buildMeetingReminderDraft(extra).text).not.toContain('NỘI BỘ');
+    expect(buildMeetingReminderDraft(extra).text).not.toContain('Chị Lan');
+  });
+
+  it('keeps the title to one clean line: control and invisible characters and braces are gone', () => {
+    const draft = buildMeetingReminderDraft({ ...base, title: '  Gửi\nbáo\tgiá​ {name}\u0007 xong  ' });
+    expect(draft.ok).toBe(true);
+    expect(draft.text).toContain('"Gửi báo giá name xong"');
+    for (const ch of ['{', '}', String.fromCharCode(0x200b), String.fromCharCode(7)]) expect(draft.text.includes(ch), JSON.stringify(ch)).toBe(false);
+    expect(hasNamePlaceholder(draft.text)).toBe(false);
+  });
+
+  it('writes nothing for an empty title or anything that is not a day', () => {
+    for (const dueOn of ['', 'hôm qua', '2026-13-01', '2026-02-30', '2026-12-1', '01/12/2026']) expect(buildMeetingReminderDraft({ ...base, dueOn }), dueOn).toMatchObject({ text: '', ok: false });
+    expect(buildMeetingReminderDraft({ ...base, title: ' ​ ' })).toMatchObject({ text: '', ok: false });
+  });
+
+  it('never cuts a text over the limit: it says it does not fit', () => {
+    const long = 'x'.repeat(300);
+    const over = buildMeetingReminderDraft({ ...base, title: long, max: 120 });
+    expect(over.ok).toBe(true);
+    expect(over.fits).toBe(false);
+    expect(over.text).toContain(long);
+    expect(over.length).toBeGreaterThan(120);
+  });
+
+  it('cannot write the contact-name placeholder even through a fixed word', () => {
+    const risky = buildMeetingReminderDraft({ ...base, labels: { ...labels, closing: 'Cảm ơn {{name}}' } });
+    // The braces are gone from every block, so no label can write the placeholder the send command refuses.
+    expect(hasNamePlaceholder(risky.text)).toBe(false);
+  });
+});
+
+describe('the overdue read shapes', () => {
+  const id = '0197a3c0-1111-7000-8000-000000000001';
+  it('takes a meeting id and returns items with a title and a due day', () => {
+    expect(zReminderOverdueItems.safeParse({ meetingId: id, items: [{ itemId: id, title: 'Gửi báo giá', dueOn: '2026-12-01' }] }).success).toBe(true);
+    expect(zReminderOverdueItems.safeParse({ meetingId: id, items: [{ itemId: id, title: '', dueOn: '2026-12-01' }] }).success).toBe(false);
+    expect(zReminderOverdueItems.safeParse({ meetingId: id, items: [{ itemId: id, title: 'x', dueOn: '01/12/2026' }] }).success).toBe(false);
+    expect(zReminderOverdueItems.safeParse({ meetingId: id, items: [{ itemId: id, title: 'x', dueOn: '2026-12-01', who: 'Lan' }] }).success).toBe(false);
+    expect(zReminderOverdueItems.safeParse({ meetingId: id, items: Array.from({ length: REMINDER_ITEMS_MAX + 1 }, () => ({ itemId: id, title: 'x', dueOn: '2026-12-01' })) }).success).toBe(false);
+  });
+});

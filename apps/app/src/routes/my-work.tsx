@@ -1819,6 +1819,7 @@ export function MyWorkPage() {
       <div className="grid gap-4 md:grid-cols-[220px_minmax(0,1fr)] md:items-start">
         <aside aria-label={t('listsTitle')} data-testid="my-work-lists-sidebar" className="space-y-2">
           <div className="flex items-center justify-between px-1">
+            {/* Capitals kept: a one-word caption (#6147). */}
             <h2 className="text-xs font-medium tracking-wide text-subtle-foreground uppercase">{t('listsTitle')}</h2>
             <Button
               type="button"

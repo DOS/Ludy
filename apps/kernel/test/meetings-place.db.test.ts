@@ -192,4 +192,72 @@ suite("the place of a meeting (#5013)", () => {
     const left = await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, meetingId]);
     expect(left.rows[0]?.n).toBe('0');
   });
+
+  it('refuses to overwrite a redacted or updated meeting when basedOn carries an older updatedAt stamp (#6054)', async () => {
+    const meetingId = await seedMeeting('recorder', 'attendees');
+    await exec('recorder', 'meetings.meeting.set_place', { meetingId, place: 'Tầng 2, khách@cu.example' });
+    const loaded = await query<{ place: string | null; updatedAt: string }>('recorder', 'meetings.meeting.get', { meetingId });
+    expect(loaded.place).toBe('Tầng 2, khách@cu.example');
+
+    // Simulate a personal-data erasure / redaction bumping place and meeting.updated_at while the minutes page still holds the old place.
+    await sqlAdmin(
+      `UPDATE ludy_meetings.meeting SET place = $3, updated_at = updated_at + interval '1 second' WHERE org_id = $1 AND id = $2`,
+      [orgId, meetingId, 'Tầng 2, [đã xóa]'],
+    );
+
+    expect(
+      await refuses(exec('recorder', 'meetings.meeting.set_place', { meetingId, place: 'Tầng 2, khách@cu.example', basedOn: loaded.updatedAt })),
+    ).toBe('PLACE_STALE');
+    expect(await placeOf(meetingId)).toBe('Tầng 2, [đã xóa]');
+
+    // Also waits behind a concurrent row lock before checking the updated stamp, then refuses stale saves.
+    const refreshed = await query<{ updatedAt: string }>('recorder', 'meetings.meeting.get', { meetingId });
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SELECT 1 FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE', [orgId, meetingId]);
+      let settled = false;
+      const save = refuses(
+        exec('recorder', 'meetings.meeting.set_place', { meetingId, place: 'Sửa cũ', basedOn: refreshed.updatedAt }),
+      ).finally(() => {
+        settled = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      expect(settled).toBe(false);
+      await c.query(
+        `UPDATE ludy_meetings.meeting SET place = $3, updated_at = updated_at + interval '2 seconds' WHERE org_id = $1 AND id = $2`,
+        [orgId, meetingId, 'Địa điểm mới nhất'],
+      );
+      await c.query('COMMIT');
+      expect(await save).toBe('PLACE_STALE');
+    });
+    expect(await placeOf(meetingId)).toBe('Địa điểm mới nhất');
+
+    // Sub-millisecond changes (same millisecond, different microseconds) still count as stale so no millisecond truncation hides a concurrent redaction.
+    const sameMsMeetingId = await seedMeeting('recorder', 'attendees');
+    await sqlAdmin(
+      `UPDATE ludy_meetings.meeting SET place = 'Trước che', updated_at = '2026-12-03T01:00:00.123100Z'::timestamptz WHERE org_id = $1 AND id = $2`,
+      [orgId, sameMsMeetingId],
+    );
+    const loadedSubMs = await query<{ updatedAt: string }>('recorder', 'meetings.meeting.get', { meetingId: sameMsMeetingId });
+    expect(loadedSubMs.updatedAt).toBe('2026-12-03T01:00:00.123100Z');
+    await sqlAdmin(
+      `UPDATE ludy_meetings.meeting SET place = '[đã xóa]', updated_at = '2026-12-03T01:00:00.123900Z'::timestamptz WHERE org_id = $1 AND id = $2`,
+      [orgId, sameMsMeetingId],
+    );
+    expect(
+      await refuses(exec('recorder', 'meetings.meeting.set_place', { meetingId: sameMsMeetingId, place: 'Trước che', basedOn: loadedSubMs.updatedAt })),
+    ).toBe('PLACE_STALE');
+    expect(await placeOf(sameMsMeetingId)).toBe('[đã xóa]');
+
+    // Saving with the current updatedAt stamp succeeds, and callers omitting basedOn keep compatibility.
+    const current = await query<{ updatedAt: string }>('recorder', 'meetings.meeting.get', { meetingId });
+    expect(await exec('recorder', 'meetings.meeting.set_place', { meetingId, place: 'Phòng họp mới', basedOn: current.updatedAt })).toEqual({
+      meetingId,
+      place: 'Phòng họp mới',
+    });
+    expect(await exec('recorder', 'meetings.meeting.set_place', { meetingId, place: 'Không dấu thời gian' })).toEqual({
+      meetingId,
+      place: 'Không dấu thời gian',
+    });
+  });
 });

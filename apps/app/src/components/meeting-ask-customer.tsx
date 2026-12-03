@@ -16,6 +16,7 @@ import { AskResult, askBlocked } from './meeting-ask.tsx';
 import { SearchResults } from './meeting-search.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import { useAiAvailability } from '../lib/ai-availability.ts';
 
 const READ_ONCE = { staleTime: 60_000, refetchOnWindowFocus: false } as const;
 
@@ -40,7 +41,7 @@ export function MeetingAskCustomer({ kind, targetId }: AskTarget) {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const target: AskTarget = { kind, targetId };
   const status = useQuery({ ...orpc.meetings.ask.status.queryOptions({ input: {} }), ...READ_ONCE });
-  const meter = useQuery({ ...orpc.ai.meter.queryOptions({ input: { module: 'meetings' } }), staleTime: 15_000 });
+  const ai = useAiAvailability('meetings');
   const [text, setText] = useState('');
   const [tooShort, setTooShort] = useState(false);
   const [asked, setAsked] = useState<string | null>(null);
@@ -55,7 +56,7 @@ export function MeetingAskCustomer({ kind, targetId }: AskTarget) {
   });
   // Nothing shows before the server has answered (a deployment whose API does not know the box would show nothing, not a broken form). Every hook is above this line.
   if (!status.data) return null;
-  const blocked = askBlocked(status.data, meter.data);
+  const blocked = askBlocked(status.data, ai.status);
   const cost = status.data.estimate?.cost ?? null;
 
   const submit = (e: FormEvent) => {

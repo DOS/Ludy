@@ -44,12 +44,13 @@ describe('meetings manifest and constants', () => {
     expect(meetingsManifest.tables.ludy_meetings.audio_segment).toBeDefined();
     expect(meetingsManifest.tables.ludy_meetings.meeting_video).toBeDefined();
     expect(meetingsManifest.tables.ludy_meetings.media_key).toBeDefined();
-    expect(meetingsManifest.routes).toHaveLength(4);
+    expect(meetingsManifest.routes).toHaveLength(5);
     expect(meetingsManifest.routes[0].path).toBe('meetings');
     expect(meetingsManifest.routes[1].path).toBe('meetings/record');
-    expect(meetingsManifest.routes[2].path).toBe('meetings/$id');
+    expect(meetingsManifest.routes[2].path).toBe('meetings/sample');
+    expect(meetingsManifest.routes[3].path).toBe('meetings/$id');
     // The printable minutes, outside the org's frame (A4, #3162).
-    expect(meetingsManifest.routes[3].path).toBe('print/meeting-minutes/$id');
+    expect(meetingsManifest.routes[4].path).toBe('print/meeting-minutes/$id');
     // One menu item, in the Cộng tác app next to the team's tasks and notes (#3225).
     expect(meetingsManifest.nav).toEqual([{ app: 'teamwork', group: 'work', path: 'meetings', label: 'meetings' }]);
   });
@@ -96,6 +97,8 @@ describe('meetings commands and queries construction', () => {
       'meetings.minutes_link.switch.set',
       'meetings.minutes_link.create',
       'meetings.minutes_link.revoke',
+      'meetings.minutes.attach_hr',
+      'meetings.minutes.detach_hr',
       'meetings.retention.shred',
       'meetings.shred.replay',
       'meetings.media.discard',
@@ -208,6 +211,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.import.start',
       'meetings.import.discard_empty',
       'meetings.import.take_transcript',
+      'meetings.sample.dismiss',
     ]);
 
     expect(meetingMediaRecord.name).toBe('meetings.media.record');
@@ -233,6 +237,8 @@ describe('meetings commands and queries construction', () => {
       'meetings.minutes_link.switch.get',
       'meetings.minutes_link.list',
       'meetings.minutes_link.org_list',
+      'meetings.minutes.hr_links',
+      'meetings.minutes.hr_status',
       'meetings.media.orphan_keys',
       'meetings.transcript.get',
       'meetings.transcript.redact_candidates',
@@ -282,6 +288,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.brief_draft.list',
       'meetings.digest.facts',
       'meetings.digest.status',
+      'meetings.deal.minutes_excerpt',
       'meetings.load.week',
       'meetings.tracker.list',
       'meetings.tracker.hits',
@@ -315,8 +322,10 @@ describe('meetings commands and queries construction', () => {
       'meetings.link.by_target',
       'meetings.link.project_card',
       'meetings.link.suggest',
+      'meetings.reminder.overdue_items',
       'meetings.followup.draft',
       'meetings.followup.note_status',
+      'meetings.followup.replies',
       'meetings.deal_update.status',
       'meetings.deal_update.facts',
       'meetings.live.status',
@@ -334,6 +343,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.mcp.visible_ids',
       'meetings.transcript.download',
       'meetings.speaking_style.get',
+      'meetings.sample.status',
     ]);
 
     expect(meetingList.name).toBe('meetings.meeting.list');

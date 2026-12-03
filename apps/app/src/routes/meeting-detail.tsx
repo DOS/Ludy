@@ -582,6 +582,7 @@ export function MeetingDetailPage() {
         meetingId={id}
         slug={slug}
         visibility={meeting.visibility}
+        language={meeting.language}
         readers={meeting.readers}
         template={meeting.summaryTemplate}
         minutesTemplate={meeting.minutesTemplate}
@@ -600,7 +601,7 @@ export function MeetingDetailPage() {
             }
           : {})}
         minutesLink={
-          <Link to="/o/$slug/print/meeting-minutes/$id" params={{ slug, id }} className="text-sm text-link underline">
+          <Link to="/o/$slug/print/meeting-minutes/$id" params={{ slug, id }} className="inline-flex min-h-6 items-center text-sm text-link underline max-md:min-h-11">
             {t('minutes.open')}
           </Link>
         }

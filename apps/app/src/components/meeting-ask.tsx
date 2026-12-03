@@ -17,6 +17,7 @@ import { clock } from './meeting-transcript.tsx';
 import { SearchResults } from './meeting-search.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import { useAiAvailability, type AiAvailabilityStatus } from '../lib/ai-availability.ts';
 
 const READ_ONCE = { staleTime: 60_000, refetchOnWindowFocus: false } as const;
 const KNOWN_FAILURES = ['AI_BUDGET_EXHAUSTED', 'AI_STOPPED', 'ASK_TIMEOUT', 'ASK_FAILED', 'ASK_UNPARSABLE', 'ASK_TOO_LONG', 'ASK_NOTHING', 'ASK_BUSY'] as const;
@@ -24,12 +25,12 @@ const KNOWN_FAILURES = ['AI_BUDGET_EXHAUSTED', 'AI_STOPPED', 'ASK_TIMEOUT', 'ASK
 const LOW_PERCENT_LEFT = 15;
 
 // Why the question cannot go to Vy now, as a key under `meetings.ask.blocked`, or null when it can. The status is the server's (the switch, the member's right to work with Vy, a kill
-// switch, a spent budget of the org or the meetings module); the meter is the org's own (aiOn false: no model on this system; state stop: a budget that covers meetings is spent).
-export function askBlocked(status: Pick<AskStatus, 'enabled' | 'reason'> | undefined, meter: { aiOn: boolean; state: 'none' | 'ok' | 'warn' | 'stop' } | undefined): 'off' | 'forbidden' | 'paused' | 'budget' | 'noModel' | null {
+// switch, a spent budget of the org or the meetings module); the availability is the org's own meter (off: no model on this system; budgetStop: a budget that covers meetings is spent).
+export function askBlocked(status: Pick<AskStatus, 'enabled' | 'reason'> | undefined, ai: AiAvailabilityStatus | undefined): 'off' | 'forbidden' | 'paused' | 'budget' | 'noModel' | null {
   if (!status) return 'off';
   if (!status.enabled) return status.reason ?? 'off';
-  if (meter && !meter.aiOn) return 'noModel';
-  if (meter && meter.state === 'stop') return 'budget';
+  if (ai === 'off') return 'noModel';
+  if (ai === 'budgetStop') return 'budget';
   return null;
 }
 
@@ -101,7 +102,7 @@ export function MeetingAsk({ slug }: { slug: string }) {
   const t = useTranslations('meetings.ask');
   const f = useFormat();
   const status = useQuery({ ...orpc.meetings.ask.status.queryOptions({ input: {} }), ...READ_ONCE });
-  const meter = useQuery({ ...orpc.ai.meter.queryOptions({ input: { module: 'meetings' } }), staleTime: 15_000 });
+  const ai = useAiAvailability('meetings');
   const [text, setText] = useState('');
   const [tooShort, setTooShort] = useState(false);
   // What was asked, for the highlight of the plain hit list and the plain search when Vy cannot be asked.
@@ -114,10 +115,10 @@ export function MeetingAsk({ slug }: { slug: string }) {
     staleTime: 30_000,
     refetchOnWindowFocus: false,
   });
-  const blocked = askBlocked(status.data, meter.data);
+  const blocked = askBlocked(status.data, ai.status);
   const cost = status.data?.estimate?.cost ?? null;
   const tokens = status.data?.estimate ? status.data.estimate.inputTokens + status.data.estimate.outputTokens : null;
-  const left = meter.data?.percent != null ? Math.max(0, 100 - meter.data.percent) : null;
+  const left = ai.percent != null ? Math.max(0, 100 - ai.percent) : null;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();

@@ -1198,6 +1198,12 @@ export const AD_SYNC_RUN_STATUSES = ['ok', 'failed'] as const;
 export const AD_ERROR_KINDS = ['token_expired', 'permission', 'bad_request', 'rate_limited', 'transient', 'unknown'] as const;
 export type AdErrorKind = (typeof AD_ERROR_KINDS)[number];
 export type AdsAdAccountTable = Refine<G.AdsAdAccountTable, { last_error_kind: AdErrorKind | null }>;
+// The email module (#540, email plan 3.4): where a sender domain stands, and why its last check could not say.
+export const EMAIL_SENDER_DOMAIN_STATUSES = ['pending', 'verified', 'failing'] as const;
+export type EmailSenderDomainStatus = (typeof EMAIL_SENDER_DOMAIN_STATUSES)[number];
+export const EMAIL_SENDER_DOMAIN_CHECK_ERRORS = ['dns_unavailable'] as const;
+export type EmailSenderDomainCheckError = (typeof EMAIL_SENDER_DOMAIN_CHECK_ERRORS)[number];
+export type EmailSenderDomainTable = Refine<G.EmailSenderDomainTable, { status: Generated<EmailSenderDomainStatus>; check_error: EmailSenderDomainCheckError | null }>;
 export type AdsAdSpendDayTable = Refine<G.AdsAdSpendDayTable, { level: ColumnType<(typeof AD_LEVELS)[number], (typeof AD_LEVELS)[number], never> }>;
 export type AdsAdSyncRunTable = Refine<
   G.AdsAdSyncRunTable,
@@ -1654,6 +1660,25 @@ export type HrPulseSurveyTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_RECORD_MINUTES_KINDS = ['interview', 'one_on_one'] as const;
+export type HrRecordMinutesKind = (typeof HR_RECORD_MINUTES_KINDS)[number];
+export const HR_RECORD_MINUTES_LANGUAGES = ['vi', 'en'] as const;
+export type HrRecordMinutesLanguage = (typeof HR_RECORD_MINUTES_LANGUAGES)[number];
+export const HR_RECORD_MINUTES_FEATURES = ['manual', 'meetings.summary', 'meetings.live_notes'] as const;
+export type HrRecordMinutesFeature = (typeof HR_RECORD_MINUTES_FEATURES)[number];
+export const HR_RECORD_MINUTES_CONSENT_METHODS = ['told_at_start', 'in_invite', 'in_writing', 'in_call_chat'] as const;
+export type HrRecordMinutesConsentMethod = (typeof HR_RECORD_MINUTES_CONSENT_METHODS)[number];
+export type HrRecordMinutesTable = Refine<
+  G.HrRecordMinutesTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    kind: ColumnType<HrRecordMinutesKind, HrRecordMinutesKind, G.NotGranted>;
+    language: ColumnType<HrRecordMinutesLanguage, HrRecordMinutesLanguage, G.NotGranted>;
+    feature: ColumnType<HrRecordMinutesFeature, HrRecordMinutesFeature, G.NotGranted>;
+    consent_method: ColumnType<HrRecordMinutesConsentMethod, HrRecordMinutesConsentMethod, G.NotGranted>;
+  },
+  'legal_entity_id'
+>;
 export type HrPayrollRunTable = Refine<G.HrPayrollRunTable, { status: Generated<(typeof HR_RUN_STATUSES)[number]> }>;
 export type HrPayrollLineTable = Refine<
   G.HrPayrollLineTable,
@@ -1718,6 +1743,7 @@ export type MeetingsMeetingTable = Refine<
 
 // A member's own opt-in to the alert when a tracked word comes up in a new meeting (#4873): the language of their mail is one of the two the CHECK allows.
 export type MeetingsTrackerAlertTable = Refine<G.MeetingsTrackerAlertTable, { language: Generated<MeetingLanguage> }>;
+export type MeetingsSampleDismissalTable = G.MeetingsSampleDismissalTable;
 
 // The morning briefing delivery setting of a member (#5080): content mode is 'count' (titles omitted in mail body) or 'full'.
 export const MORNING_NOTICE_CONTENTS = ['count', 'full'] as const;
@@ -2194,6 +2220,7 @@ export type SignPlaybookRuleTable = Refine<
   }
 >;
 type Refined = Tables<{
+  'ludy_email.sender_domain': EmailSenderDomainTable;
   'ludy_ads.ad_account': AdsAdAccountTable;
   'ludy_ads.ad_campaign_draft': AdsAdCampaignDraftTable;
   'ludy_ads.ad_campaign_request': AdsAdCampaignRequestTable;
@@ -2248,6 +2275,7 @@ type Refined = Tables<{
   'ludy_hr.policy_acknowledgement': HrPolicyAcknowledgementTable;
   'ludy_hr.probation_review': HrProbationReviewTable;
   'ludy_hr.pulse_survey': HrPulseSurveyTable;
+  'ludy_hr.record_minutes': HrRecordMinutesTable;
   'ludy_hr.recurring_allowance': HrRecurringAllowanceTable;
   'ludy_hr.salary_advance_request': HrSalaryAdvanceRequestTable;
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;
@@ -2264,6 +2292,7 @@ type Refined = Tables<{
   'ludy_meetings.meeting_result': MeetingsMeetingResultTable;
   'ludy_meetings.minutes_version': MeetingsMinutesVersionTable;
   'ludy_meetings.morning_notice': MeetingsMorningNoticeTable;
+  'ludy_meetings.sample_dismissal': MeetingsSampleDismissalTable;
   'ludy_meetings.tracker_alert': MeetingsTrackerAlertTable;
   'ludy_meetings.transcript_segment': MeetingsTranscriptSegmentTable;
   'ludy_meetings.translation': MeetingsTranslationTable;

@@ -220,6 +220,10 @@ import {
   HR_OFFBOARDING_TASK_CATEGORIES,
   HR_OFFBOARDING_TASK_STATUSES,
   HR_PULSE_SURVEY_STATUSES,
+  HR_RECORD_MINUTES_CONSENT_METHODS,
+  HR_RECORD_MINUTES_FEATURES,
+  HR_RECORD_MINUTES_KINDS,
+  HR_RECORD_MINUTES_LANGUAGES,
   HR_OKR_METRIC_TYPES,
   HR_OKR_SCOPES,
   HR_OKR_STATUSES,
@@ -238,6 +242,7 @@ import {
   AD_REQUEST_STATES,
   AD_CAP_SCOPES,
   AD_ERROR_KINDS,
+  EMAIL_SENDER_DOMAIN_STATUSES,
   AD_LEVELS,
   AD_SYNC_RUN_STATUSES,
   AD_REVOKE_ERROR_KINDS,
@@ -353,7 +358,7 @@ import {
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
-const SCHEMAS = ['ludy_kernel', 'ludy_finance', 'ludy_social', 'ludy_crm', 'ludy_notes', 'ludy_ads', 'ludy_hr', 'ludy_meetings', 'ludy_projects', 'ludy_sign'];
+const SCHEMAS = ['ludy_kernel', 'ludy_finance', 'ludy_social', 'ludy_crm', 'ludy_notes', 'ludy_ads', 'ludy_hr', 'ludy_meetings', 'ludy_projects', 'ludy_sign', 'ludy_email'];
 const suite = ADMIN ? describe : describe.skip;
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
@@ -431,11 +436,16 @@ const UNIONS = unions({
   'ludy_hr.offboarding_task.category': HR_OFFBOARDING_TASK_CATEGORIES,
   'ludy_hr.offboarding_task.status': HR_OFFBOARDING_TASK_STATUSES,
   'ludy_hr.pulse_survey.status': HR_PULSE_SURVEY_STATUSES,
+  'ludy_hr.record_minutes.consent_method': HR_RECORD_MINUTES_CONSENT_METHODS,
+  'ludy_hr.record_minutes.feature': HR_RECORD_MINUTES_FEATURES,
+  'ludy_hr.record_minutes.kind': HR_RECORD_MINUTES_KINDS,
+  'ludy_hr.record_minutes.language': HR_RECORD_MINUTES_LANGUAGES,
   'ludy_hr.payroll_employment.pay_basis': HR_PAY_BASES,
   'ludy_hr.payroll_employment.pay_function': HR_PAY_FUNCTIONS,
   'ludy_hr.payroll_employment.probation_role_tier': HR_PROBATION_ROLE_TIERS,
   'ludy_hr.payroll_employment.region': HR_REGIONS,
   'ludy_ads.ad_account.last_error_kind': AD_ERROR_KINDS,
+  'ludy_email.sender_domain.status': EMAIL_SENDER_DOMAIN_STATUSES,
   'ludy_ads.ad_campaign_draft.objective': AD_OBJECTIVES,
   'ludy_ads.ad_campaign_draft.origin': AD_DRAFT_ORIGINS,
   'ludy_ads.ad_campaign_draft.status': AD_DRAFT_STATUSES,

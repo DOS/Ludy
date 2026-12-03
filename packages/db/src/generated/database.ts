@@ -3,8 +3,8 @@
 
 import type { ColumnType, Generated } from 'kysely';
 
-/** Every table of ludy_kernel, ludy_finance, ludy_social, ludy_crm, ludy_notes, ludy_ads, ludy_hr, ludy_meetings, ludy_projects, ludy_sign that ludy_tenant may read. */
-export type Database = LudyAdsSchema & LudyCrmSchema & LudyFinanceSchema & LudyHrSchema & LudyKernelSchema & LudyMeetingsSchema & LudyNotesSchema & LudyProjectsSchema & LudySignSchema & LudySocialSchema;
+/** Every table of ludy_kernel, ludy_finance, ludy_social, ludy_crm, ludy_notes, ludy_ads, ludy_hr, ludy_meetings, ludy_projects, ludy_sign, ludy_email that ludy_tenant may read. */
+export type Database = LudyAdsSchema & LudyCrmSchema & LudyEmailSchema & LudyFinanceSchema & LudyHrSchema & LudyKernelSchema & LudyMeetingsSchema & LudyNotesSchema & LudyProjectsSchema & LudySignSchema & LudySocialSchema;
 
 /**
  * The insert or update type of a column ludy_tenant may not insert or update: no value but undefined, which
@@ -45,6 +45,10 @@ export interface LudyCrmSchema {
   'ludy_crm.sales_order': CrmSalesOrderTable;
   'ludy_crm.sales_order_delivery': CrmSalesOrderDeliveryTable;
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
+}
+
+export interface LudyEmailSchema {
+  'ludy_email.sender_domain': EmailSenderDomainTable;
 }
 
 export interface LudyFinanceSchema {
@@ -154,6 +158,7 @@ export interface LudyHrSchema {
   'ludy_hr.policy_acknowledgement': HrPolicyAcknowledgementTable;
   'ludy_hr.probation_review': HrProbationReviewTable;
   'ludy_hr.pulse_survey': HrPulseSurveyTable;
+  'ludy_hr.record_minutes': HrRecordMinutesTable;
   'ludy_hr.recurring_allowance': HrRecurringAllowanceTable;
   'ludy_hr.salary_advance_request': HrSalaryAdvanceRequestTable;
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;
@@ -269,11 +274,13 @@ export interface LudyMeetingsSchema {
   'ludy_meetings.meeting_reader': MeetingsMeetingReaderTable;
   'ludy_meetings.meeting_result': MeetingsMeetingResultTable;
   'ludy_meetings.meeting_video': MeetingsMeetingVideoTable;
+  'ludy_meetings.minutes_hr_link': MeetingsMinutesHrLinkTable;
   'ludy_meetings.minutes_link': MeetingsMinutesLinkTable;
   'ludy_meetings.minutes_template': MeetingsMinutesTemplateTable;
   'ludy_meetings.minutes_version': MeetingsMinutesVersionTable;
   'ludy_meetings.morning_brief_lines': MeetingsMorningBriefLinesTable;
   'ludy_meetings.morning_notice': MeetingsMorningNoticeTable;
+  'ludy_meetings.sample_dismissal': MeetingsSampleDismissalTable;
   'ludy_meetings.tracker_alert': MeetingsTrackerAlertTable;
   'ludy_meetings.tracker_term': MeetingsTrackerTermTable;
   'ludy_meetings.transcript_segment': MeetingsTranscriptSegmentTable;
@@ -980,6 +987,31 @@ export interface CrmSalesOrderTable {
   created_by: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_email.sender_domain */
+export interface EmailSenderDomainTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  domain: ColumnType<string, string, NotGranted>;
+  status: Generated<string>;
+  verify_token: ColumnType<string, string, NotGranted>;
+  dkim_selector: ColumnType<string, string, NotGranted>;
+  dkim_public_key: ColumnType<string, string, NotGranted>;
+  txt_ok: boolean | null;
+  spf_ok: boolean | null;
+  dkim_ok: boolean | null;
+  dmarc_present: boolean | null;
+  check_error: string | null;
+  held_elsewhere: Generated<boolean>;
+  verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  failing_since: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  checked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  check_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  next_check_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
@@ -2819,6 +2851,32 @@ export interface HrPulseSurveyTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_hr.record_minutes */
+export interface HrRecordMinutesTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  kind: ColumnType<string, string, NotGranted>;
+  candidate_id: ColumnType<string | null, string | null, NotGranted>;
+  employee_id: ColumnType<string | null, string | null, NotGranted>;
+  meeting_id: ColumnType<string, string, NotGranted>;
+  language: ColumnType<string, string, NotGranted>;
+  minutes_key: ColumnType<string, string, NotGranted>;
+  summary: string;
+  decisions: ColumnType<unknown, string | undefined, string>;
+  action_items: ColumnType<unknown, string | undefined, string>;
+  feature: ColumnType<string, string, NotGranted>;
+  consent_method: ColumnType<string, string, NotGranted>;
+  consent_confirmed_by: ColumnType<string, string, NotGranted>;
+  consent_confirmed_at: ColumnType<Date, Date | string, NotGranted>;
+  consent_notice_version: ColumnType<string, string, NotGranted>;
+  consent_subject_name: string;
+  erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_hr.recurring_allowance */
 export interface HrRecurringAllowanceTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -3180,6 +3238,8 @@ export interface KernelChannelConnectionTable {
   refresh_failures: Generated<number>;
   refresh_last_error: string | null;
   refresh_next_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  hide_uncertain_cursor: string | null;
+  hide_uncertain_pages: ColumnType<unknown, string | undefined, string>;
 }
 
 /** ludy_kernel.conversation_attachment */
@@ -3282,6 +3342,21 @@ export interface KernelConversationMessageTable {
   author_identity_id: ColumnType<string | null, string | null, NotGranted>;
   email_refs: ColumnType<string[], string[] | undefined, NotGranted>;
   sender_verified: ColumnType<boolean | null, boolean | null, NotGranted>;
+  hide_uncertain: Generated<boolean>;
+  hide_uncertain_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  hide_observed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  hide_settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  hide_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  hide_event_id: string | null;
+  hide_active_calls: Generated<string[]>;
+  hide_overlap_attempt: number | null;
+  hide_rejected: Generated<boolean>;
+  hide_call_seq: Generated<number>;
+  hide_contradicted: Generated<boolean>;
+  hide_call_started_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  hide_settled_call_started_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  hide_uncheckable: Generated<boolean>;
+  hide_recheck_after: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_kernel.conversation_note */
@@ -4166,6 +4241,7 @@ export interface KernelTenantTable {
   hr_overtime_require_l1: Generated<boolean>;
   meeting_minutes_link: Generated<boolean>;
   tax_lookup_enabled: Generated<boolean>;
+  hr_minutes_attach: Generated<boolean>;
 }
 
 /** ludy_kernel.today_mail */
@@ -4468,6 +4544,16 @@ export interface MeetingsMeetingVideoTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
+/** ludy_meetings.minutes_hr_link */
+export interface MeetingsMinutesHrLinkTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  meeting_id: ColumnType<string, string, NotGranted>;
+  copy_id: ColumnType<string, string, NotGranted>;
+  created_by: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
 /** ludy_meetings.minutes_link */
 export interface MeetingsMinutesLinkTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -4534,6 +4620,14 @@ export interface MeetingsMorningNoticeTable {
   enabled: Generated<boolean>;
   content: Generated<string>;
   vy_lines: Generated<boolean>;
+}
+
+/** ludy_meetings.sample_dismissal */
+export interface MeetingsSampleDismissalTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  user_id: ColumnType<string, string, NotGranted>;
+  dismissed_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_meetings.tracker_alert */

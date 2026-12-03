@@ -157,6 +157,36 @@ export const transcriptCorrect = defineCommand({
     if (!segment) throw new DomainError('TRANSCRIPT_SEGMENT_NOT_FOUND', 404, 'Transcript segment not found');
     const meeting = await openMeeting(ctx.trx, ctx.orgId, segment.meeting_id);
     if (meeting.recorder_user_id !== userId) throw new DomainError('TRANSCRIPT_SEGMENT_NOT_FOUND', 404, 'Transcript segment not found');
+    await lockMeeting(ctx.trx, ctx.orgId, segment.meeting_id);
+    const locked = await ctx.trx
+      .selectFrom('ludy_meetings.transcript_segment')
+      .select(['id', 'text', 'speaker_label'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.segmentId)
+      .where('stage', '=', 'draft')
+      .forUpdate()
+      .executeTakeFirst();
+    if (!locked) throw new DomainError('TRANSCRIPT_SEGMENT_NOT_FOUND', 404, 'Transcript segment not found');
+    // Refuse corrections that introduce new personal data detected by text_detect (#6200).
+    const checkText = input.text !== undefined;
+    const checkLabel = input.speakerLabel !== undefined;
+    const { rows: detected } = await sql<{ text_adds_pii: boolean; label_adds_pii: boolean }>`
+      SELECT
+        CASE WHEN ${checkText}::boolean THEN
+          (SELECT count(*)::int FROM ludy_kernel.text_detect(${input.text ?? ''}::text))
+          > (SELECT count(*)::int FROM ludy_kernel.text_detect(${locked.text}::text))
+        ELSE false END AS text_adds_pii,
+        CASE WHEN ${checkLabel}::boolean THEN
+          (SELECT count(*)::int FROM ludy_kernel.text_detect(${input.speakerLabel ?? ''}::text))
+          > (SELECT count(*)::int FROM ludy_kernel.text_detect(${locked.speaker_label}::text))
+        ELSE false END AS label_adds_pii`.execute(ctx.trx);
+    if (detected[0]?.text_adds_pii || detected[0]?.label_adds_pii) {
+      throw new DomainError(
+        'TRANSCRIPT_CORRECTION_HAS_PERSONAL_DATA',
+        422,
+        'Corrected text cannot add new personal data such as an email, phone number, or ID number',
+      );
+    }
     await ctx.trx
       .updateTable('ludy_meetings.transcript_segment')
       .set({
@@ -167,6 +197,7 @@ export const transcriptCorrect = defineCommand({
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.segmentId)
+      .where('stage', '=', 'draft')
       .execute();
     const textChanged = input.text !== undefined;
     const labelChanged = input.speakerLabel !== undefined;

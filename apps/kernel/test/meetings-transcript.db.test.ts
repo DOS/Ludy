@@ -400,4 +400,43 @@ suite('the meeting transcript (#2578, M4a)', () => {
     expect(gone.status).toBe(200);
     expect(await rows(meetingId)).toEqual([]);
   });
+
+  it('refuses corrections that introduce new personal data detected by text_detect (#6200)', async () => {
+    const meetingId = await newMeeting('Họp kiểm tra sửa lỗi');
+    await storeDraft('recorder', meetingId, [
+      segment(0, 10, '[đã ẩn: email] vui lòng liên hệ'),
+      segment(10, 20, 'Liên hệ demo@example.com trước thứ sáu'),
+    ]);
+    const [redactedLine, existingLine] = await rows(meetingId);
+
+    // Adding a new detected email in text or speakerLabel is refused.
+    const badText = await rpc('meetings/transcript/correct', 'recorder', {
+      segmentId: redactedLine!.id,
+      text: 'Liên hệ khach.hang@example.com vui lòng liên hệ',
+    });
+    expect(badText.status).toBe(422);
+    expect(JSON.stringify(badText.body)).toContain('TRANSCRIPT_CORRECTION_HAS_PERSONAL_DATA');
+
+    const badSpeaker = await rpc('meetings/transcript/correct', 'recorder', {
+      segmentId: redactedLine!.id,
+      speakerLabel: 'khach.hang@example.com',
+    });
+    expect(badSpeaker.status).toBe(422);
+    expect(JSON.stringify(badSpeaker.body)).toContain('TRANSCRIPT_CORRECTION_HAS_PERSONAL_DATA');
+
+    // Refused edits leave the redacted line untouched.
+    const untouched = (await rows(meetingId)).find((r) => r.id === redactedLine!.id)!;
+    expect(untouched.text).toBe('[đã ẩn: email] vui lòng liên hệ');
+    expect(untouched.corrected).toBe(false);
+
+    // Editing surrounding wording when detected value count does not increase still succeeds.
+    const okEdit = await rpc('meetings/transcript/correct', 'recorder', {
+      segmentId: existingLine!.id,
+      text: 'Email mới demo@example.com trước thứ sáu',
+    });
+    expect(okEdit.status).toBe(200);
+    const updated = (await rows(meetingId)).find((r) => r.id === existingLine!.id)!;
+    expect(updated.text).toBe('Email mới demo@example.com trước thứ sáu');
+    expect(updated.corrected).toBe(true);
+  });
 });
