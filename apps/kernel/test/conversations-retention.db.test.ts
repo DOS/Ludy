@@ -1082,13 +1082,13 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
     expect(keptBoth?.erased_at.getTime()).toBeGreaterThan(Date.now() + 90_000);
 
     // Consolidating when a legacy k1 row still has a referencing conversation and the plain row carries a higher sub-millisecond
-    // erased_at preserves the full microsecond watermark directly in PostgreSQL without failing the deferred tombstone-delete guard.
+    // erased_at (even >5 minutes ahead of server clock) preserves the full microsecond watermark directly in PostgreSQL without failing.
     const refMicroHash = await orgHash('sandbox', 'u-ref-micro');
     const refK1ConvId = await thread(o, 'ref-k1-micro-conv', 'Tin k1 cũ giữ ref', 'u-ref-micro-placeholder');
     const refK1IdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, refK1ConvId]))[0]?.identity_id as string;
     const refPlainConvId = await thread(o, 'ref-plain-micro-conv', 'Tin mới micro', 'u-ref-micro');
     const refPlainIdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, refPlainConvId]))[0]?.identity_id as string;
-    const microPrefix = new Date(Math.floor((Date.now() + 120_000) / 1000) * 1000).toISOString().slice(0, 19);
+    const microPrefix = new Date(Math.floor((Date.now() + 10 * 60_000) / 1000) * 1000).toISOString().slice(0, 19);
     await rows("UPDATE ludy_kernel.conversation_identity SET external_user_id = $1, display_name = NULL, party_id = NULL, erased_at = now() + interval '1 minute' WHERE org_id = $2 AND id = $3", [
       refMicroHash,
       o.orgId,

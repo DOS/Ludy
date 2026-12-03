@@ -156,8 +156,7 @@ BEGIN
              OR NEW.party_id IS NOT NULL
            )
          )
-         OR NEW.erased_at < v_now - interval '5 minutes'
-         OR NEW.erased_at > v_now + interval '5 minutes' THEN
+         OR NEW.erased_at < v_now - interval '5 minutes' THEN
         RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
       END IF;
       IF v_is_tomb_key AND NEW.erased_at > GREATEST(v_now, COALESCE(OLD.erased_at, v_now)) THEN
@@ -171,9 +170,13 @@ BEGIN
           AND ('erased:' || ludy_kernel.conversation_identity_hash(p.provider, p.external_user_id)) = OLD.external_user_id;
         IF v_peer_max IS NOT NULL THEN
           NEW.erased_at := LEAST(NEW.erased_at, v_peer_max);
+        ELSIF NEW.erased_at > v_now + interval '5 minutes' THEN
+          RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
         ELSE
           NEW.erased_at := GREATEST(v_now, COALESCE(OLD.erased_at, v_now));
         END IF;
+      ELSIF NOT v_is_tomb_key AND NEW.erased_at > v_now + interval '5 minutes' THEN
+        RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
       ELSE
         NEW.erased_at := GREATEST(v_now, COALESCE(OLD.erased_at, v_now));
       END IF;

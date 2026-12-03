@@ -644,49 +644,71 @@ async function ingestEvents(
         eventNanos > receivedAtNanos + WHATSAPP_CLOCK_SKEW_NANOS);
     return !rules.kinds.includes(event.kind) || businessMismatch || (ownerUserId !== null && event.contact.id === ownerUserId) || whatsappBlocked;
   };
-  // Pre-filter unchanged duplicate redeliveries before hashing or acquiring customer/thread locks so history syncs of already-stored
-  // messages take zero customer advisory locks and zero conversation row locks.
+  // Pre-filter unchanged duplicate redeliveries in PostgreSQL (without transferring message bodies to Node) before hashing or
+  // acquiring customer/thread locks so history syncs of already-stored messages take zero advisory locks and zero row locks.
   const eligibleEvents = events.filter(
     ({ event, eventNanos }) => !isEventBlocked(event, eventNanos) && !event.deliveryFailed && !TOMBSTONE_KEY_RE.test(event.contact.id) && !event.hiddenOnly,
   );
-  const uniqueMsgIds = [...new Set(eligibleEvents.map(({ event }) => event.messageId))];
-  const existingByExtId = new Map<string, { body: string; direction: string; hidden_at: Date | null; platform_removed_at: Date | null }>();
-  if (uniqueMsgIds.length > 0) {
-    const existingRows = await ctx.trx
-      .selectFrom('ludy_kernel.conversation_message')
-      .select(['external_message_id', 'body', 'direction', 'hidden_at', 'platform_removed_at'])
-      .where('org_id', '=', ctx.orgId)
-      .where('channel_connection_id', '=', connectionId)
-      .where('external_message_id', 'in', uniqueMsgIds)
-      .execute();
-    for (const r of existingRows) {
-      if (r.external_message_id) {
-        existingByExtId.set(r.external_message_id, {
-          body: r.body,
-          direction: r.direction,
-          hidden_at: r.hidden_at,
-          platform_removed_at: r.platform_removed_at,
-        });
-      }
+  const needLockIdx = new Set<number>();
+  const newMsgIdx = new Set<number>();
+  if (eligibleEvents.length > 0) {
+    const qIdx: number[] = [];
+    const qIds: string[] = [];
+    const qRemoved: boolean[] = [];
+    const qEdited: boolean[] = [];
+    const qTexts: string[] = [];
+    const qHiddenMode: number[] = [];
+    const qHasAttach: boolean[] = [];
+    const qHasMailImages: boolean[] = [];
+    for (let idx = 0; idx < eligibleEvents.length; idx++) {
+      const event = eligibleEvents[idx]!.event;
+      qIdx.push(idx);
+      qIds.push(event.messageId);
+      qRemoved.push(Boolean(event.removed));
+      qEdited.push(Boolean(event.edited));
+      qTexts.push(event.text);
+      qHiddenMode.push(event.hidden === undefined ? -1 : event.hidden ? 1 : 0);
+      qHasAttach.push(Boolean(event.attachments && event.attachments.length > 0));
+      qHasMailImages.push(Boolean(event.kind === 'email' && event.mailImages));
+    }
+    const needRows = await sql<{ idx: number; already_exists: boolean }>`
+      SELECT r.idx, (m.id IS NOT NULL) AS already_exists
+      FROM ROWS FROM (
+        pg_catalog.unnest(${qIdx}::int[]),
+        pg_catalog.unnest(${qIds}::text[]),
+        pg_catalog.unnest(${qRemoved}::boolean[]),
+        pg_catalog.unnest(${qEdited}::boolean[]),
+        pg_catalog.unnest(${qTexts}::text[]),
+        pg_catalog.unnest(${qHiddenMode}::int[]),
+        pg_catalog.unnest(${qHasAttach}::boolean[]),
+        pg_catalog.unnest(${qHasMailImages}::boolean[])
+      ) AS r(idx, msg_id, is_removed, is_edited, txt, hidden_mode, has_attach, has_mail_images)
+      LEFT JOIN ludy_kernel.conversation_message m
+        ON m.org_id = ${ctx.orgId}::uuid
+       AND m.channel_connection_id = ${connectionId}::uuid
+       AND m.external_message_id = r.msg_id
+      WHERE m.id IS NULL
+         OR (r.is_removed AND m.platform_removed_at IS NULL)
+         OR (
+           NOT r.is_removed
+           AND m.platform_removed_at IS NULL
+           AND (
+             (r.is_edited AND m.direction = 'in' AND r.txt <> '' AND r.txt IS DISTINCT FROM m.body)
+             OR (r.hidden_mode = 1 AND m.direction = 'in' AND m.hidden_at IS NULL)
+             OR (r.hidden_mode = 0 AND m.direction = 'in' AND m.hidden_at IS NOT NULL)
+             OR (r.has_attach AND m.direction = 'in')
+             OR (r.has_mail_images AND m.direction = 'in')
+           )
+         )`.execute(ctx.trx);
+    for (const r of needRows.rows) {
+      needLockIdx.add(r.idx);
+      if (!r.already_exists) newMsgIdx.add(r.idx);
     }
   }
-  const needsLockOrWrite = (event: ConversationEvent): boolean => {
-    const ex = existingByExtId.get(event.messageId);
-    if (!ex) return true;
-    if (event.removed && !ex.platform_removed_at) return true;
-    if (!event.removed && !ex.platform_removed_at) {
-      const willEdit = Boolean(event.edited && ex.direction === 'in' && event.text !== '' && event.text !== ex.body);
-      const willHideToggle = Boolean(event.hidden !== undefined && ex.direction === 'in' && (event.hidden ? ex.hidden_at === null : ex.hidden_at !== null));
-      const willAttach = Boolean(ex.direction === 'in' && event.attachments && event.attachments.length > 0);
-      const willMailImageSlots = Boolean(event.kind === 'email' && event.mailImages && ex.direction === 'in');
-      return willEdit || willHideToggle || willAttach || willMailImageSlots;
-    }
-    return false;
-  };
-  const lockEvents = eligibleEvents.filter(({ event }) => needsLockOrWrite(event));
+  const lockEntries = eligibleEvents.map((entry, idx) => ({ ...entry, idx })).filter(({ idx }) => needLockIdx.has(idx));
   // Acquire all customer advisory locks for non-duplicate events upfront in deterministic sorted order before locking any conversation or
   // identity row, preventing intra-batch lock inversion with concurrent erase_contact transactions.
-  const batchContactIds = [...new Set(lockEvents.map(({ event }) => event.contact.id))];
+  const batchContactIds = [...new Set(lockEntries.map(({ event }) => event.contact.id))];
   const tombstoneKeyByContact = new Map<string, string>();
   if (batchContactIds.length > 0) {
     const hashedBatch = await sql<{ u: string; h: string }>`
@@ -712,8 +734,8 @@ async function ingestEvents(
       directKinds.push(kind);
       directThreads.push(extId);
     };
-    for (const { event } of lockEvents) {
-      if (existingByExtId.has(event.messageId)) continue;
+    for (const { event, idx } of lockEntries) {
+      if (!newMsgIdx.has(idx)) continue;
       if (event.kind === 'email') {
         addDirectPair('email', event.messageId);
         if (event.verified === true && event.refs && event.refs.length > 0) {
@@ -1241,11 +1263,11 @@ async function ingestEvent(
   // An edit of a Telegram message the core does not hold stores nothing: it would be a message the org never took in (one that came before its account was
   // allowed, or that was purged with its thread), brought back by a replayed or late edit that carries the first date of the message.
   if (event.edited && provider === 'telegram') return 'ignored';
-  let tombstoneKey = tombstoneKeyByContact.get(original.contact.id);
+  const tombstoneKey = tombstoneKeyByContact.get(original.contact.id);
+  // If a message appeared unchanged before the batch lock step and disappeared mid-batch, retry the transaction with full batch locks
+  // instead of acquiring a new customer advisory lock while holding other customers' locks.
   if (!tombstoneKey) {
-    const hashed = await sql<{ h: string }>`SELECT ludy_kernel.conversation_identity_hash(${provider}, ${original.contact.id}) AS h`.execute(ctx.trx);
-    tombstoneKey = `erased:${hashed.rows[0]?.h ?? ''}`;
-    await lockCustomerKeys(ctx, provider, [tombstoneKey, original.contact.id]);
+    throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
   }
   // The thread is found again under the lock: a mail of this customer that was in flight at the same time (the first mail, as this one answers it) has
   // committed by now, and the first lookup may have missed it.
@@ -3096,24 +3118,29 @@ export const conversationLinkContact = defineCommand({
       const party = await ctx.trx.selectFrom('ludy_kernel.party').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.partyId).executeTakeFirst();
       if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ này');
     }
-    // Lock the target conversation and all matching same-kind verified sibling threads in deterministic id order (matching erase_contact)
-    // before updating so concurrent erasures never hit AB-BA deadlocks across multi-thread contacts.
+    // Lock the target conversation and all matching same-kind verified sibling threads in deterministic id order in PostgreSQL
+    // while returning only the target conversation row (matching erase_contact) so large histories do not transfer unbounded lists.
     const locked = await sql<{ id: string; identity_id: string | null; kind: string }>`
-      SELECT c.id, c.identity_id, c.kind
-      FROM ludy_kernel.conversation c
-      WHERE c.org_id = ${ctx.orgId}::uuid
-        AND (
-          c.id = ${convPeek.id}::uuid
-          OR (
-            ${convPeek.identity_id !== null}
-            AND c.identity_id = ${convPeek.identity_id}::uuid
-            AND c.kind = ${convPeek.kind}
-            AND c.sender_unverified = false
+      WITH locked AS MATERIALIZED (
+        SELECT c.id, c.identity_id, c.kind
+        FROM ludy_kernel.conversation c
+        WHERE c.org_id = ${ctx.orgId}::uuid
+          AND (
+            c.id = ${convPeek.id}::uuid
+            OR (
+              ${convPeek.identity_id !== null}
+              AND c.identity_id = ${convPeek.identity_id}::uuid
+              AND c.kind = ${convPeek.kind}
+              AND c.sender_unverified = false
+            )
           )
-        )
-      ORDER BY c.id
-      FOR UPDATE OF c`.execute(ctx.trx);
-    const conversation = locked.rows.find((r) => r.id === convPeek.id);
+        ORDER BY c.id
+        FOR UPDATE OF c
+      )
+      SELECT id, identity_id, kind
+      FROM locked
+      WHERE id = ${convPeek.id}::uuid`.execute(ctx.trx);
+    const conversation = locked.rows[0];
     if (!conversation) throw notFound();
     if (conversation.identity_id !== convPeek.identity_id || conversation.kind !== convPeek.kind) {
       throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
