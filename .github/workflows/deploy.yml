@@ -14,7 +14,8 @@ name: deploy
 # Opt-in (#2704): when the variable DEPLOY_IDP_ENVIRONMENT names the environment being deployed, the deploy writes the identity
 # provider settings (variables DEPLOY_IDP_AUTH_ISSUER, DEPLOY_IDP_AUTH_JWKS_URL, DEPLOY_IDP_PUBLIC_AUTH_URL,
 # DEPLOY_IDP_PUBLIC_AUTH_ANON_KEY, DEPLOY_IDP_AUTH_OAUTH_PROVIDERS, DEPLOY_IDP_AUTH_HOSTED_LOGIN_URL,
-# DEPLOY_IDP_AUTH_HOSTED_LOGIN_TOKEN_URL, DEPLOY_IDP_AUTH_HOSTED_LOGIN_NAME and the secret DEPLOY_IDP_AUTH_ALLOWED_EMAILS)
+# DEPLOY_IDP_AUTH_HOSTED_LOGIN_TOKEN_URL, DEPLOY_IDP_AUTH_HOSTED_LOGIN_NAME, DEPLOY_IDP_AUTH_OAUTH_CLIENT_ID,
+# DEPLOY_IDP_AUTH_SIGN_IN, DEPLOY_IDP_AUTH_OAUTH_NAME and the secret DEPLOY_IDP_AUTH_ALLOWED_EMAILS)
 # into the host's env file (docs/runbooks/pilot-sign-in-remote-idp.md, step 5). Define them in the environment only, never at
 # repository or organization level: those fall back into every environment. Without the opt-in the env file is never edited.
 #
@@ -334,11 +335,14 @@ jobs:
           DEPLOY_IDP_AUTH_HOSTED_LOGIN_URL: ${{ vars.DEPLOY_IDP_AUTH_HOSTED_LOGIN_URL }}
           DEPLOY_IDP_AUTH_HOSTED_LOGIN_TOKEN_URL: ${{ vars.DEPLOY_IDP_AUTH_HOSTED_LOGIN_TOKEN_URL }}
           DEPLOY_IDP_AUTH_HOSTED_LOGIN_NAME: ${{ vars.DEPLOY_IDP_AUTH_HOSTED_LOGIN_NAME }}
+          DEPLOY_IDP_AUTH_OAUTH_CLIENT_ID: ${{ vars.DEPLOY_IDP_AUTH_OAUTH_CLIENT_ID }}
+          DEPLOY_IDP_AUTH_SIGN_IN: ${{ vars.DEPLOY_IDP_AUTH_SIGN_IN }}
+          DEPLOY_IDP_AUTH_OAUTH_NAME: ${{ vars.DEPLOY_IDP_AUTH_OAUTH_NAME }}
           DEPLOY_IDP_AUTH_ALLOWED_EMAILS: ${{ secrets.DEPLOY_IDP_AUTH_ALLOWED_EMAILS }}
         run: |
           set -euo pipefail
           # The settings carry the kernel's own names (the lines of the env file) behind the DEPLOY_IDP_ prefix.
-          names=(AUTH_ISSUER AUTH_JWKS_URL PUBLIC_AUTH_URL PUBLIC_AUTH_ANON_KEY AUTH_ALLOWED_EMAILS AUTH_OAUTH_PROVIDERS AUTH_HOSTED_LOGIN_URL AUTH_HOSTED_LOGIN_TOKEN_URL AUTH_HOSTED_LOGIN_NAME)
+          names=(AUTH_ISSUER AUTH_JWKS_URL PUBLIC_AUTH_URL PUBLIC_AUTH_ANON_KEY AUTH_ALLOWED_EMAILS AUTH_OAUTH_PROVIDERS AUTH_HOSTED_LOGIN_URL AUTH_HOSTED_LOGIN_TOKEN_URL AUTH_HOSTED_LOGIN_NAME AUTH_OAUTH_CLIENT_ID AUTH_SIGN_IN AUTH_OAUTH_NAME)
           given=()
           for name in "${names[@]}"; do
             src="DEPLOY_IDP_$name"
