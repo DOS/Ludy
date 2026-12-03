@@ -69,6 +69,7 @@ import { createMeetingRow } from './meeting-core.ts';
 import { importCommands } from './import.ts';
 import { meetingMinutesEsignGet, meetingMinutesEsignSet } from './minutes-esign.ts';
 import { minutesLinkCommands, minutesLinkQueries } from './minutes-link.ts';
+import { meetingsHrAttachCommands, meetingsHrAttachQueries } from './hr-attach.ts';
 import { dropFollowupPayloads } from './followup-erase.ts';
 import { dealUpdateCommands, dealUpdateQueries } from './deal-update.ts';
 import { followupCommands, followupQueries } from './followup.ts';
@@ -1224,6 +1225,7 @@ export const meetingsCommands = [
   meetingConsentPolicySet,
   meetingMinutesEsignSet,
   ...minutesLinkCommands,
+  ...meetingsHrAttachCommands,
   meetingRetentionShred,
   meetingShredReplay,
   meetingMediaDiscard,
@@ -1297,6 +1299,7 @@ export const meetingsQueries = [
   meetingConsentPolicyGet,
   meetingMinutesEsignGet,
   ...minutesLinkQueries,
+  ...meetingsHrAttachQueries,
   meetingMediaOrphanKeys,
   transcriptGet,
   ...redactQueries,

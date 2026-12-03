@@ -1746,6 +1746,7 @@ export const candidateErase = defineCommand({
     ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'interview_scorecard', ['notes', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'job_offer', ['notes', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'record_minutes', ['summary', 'decisions', 'action_items', 'consent_subject_name', 'erased_at', 'updated_at']),
   ],
   handler: async (ctx, input): Promise<HrCandidateEraseInternalResult> => {
     const userId = userOf(ctx.actor);
@@ -1815,12 +1816,28 @@ export const candidateErase = defineCommand({
       .where('candidate_id', '=', existing.id)
       .where('notes', 'is not', null)
       .execute();
+    await ctx.trx
+      .updateTable('ludy_hr.record_minutes')
+      .set({
+        summary: '[erased]',
+        decisions: sql`'[]'::jsonb`,
+        action_items: sql`'[]'::jsonb`,
+        consent_subject_name: HR_ERASED_NAME,
+        erased_at: sql`COALESCE(erased_at, ${ctx.now})`,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('candidate_id', '=', existing.id)
+      .where(
+        sql<boolean>`(erased_at IS NULL OR summary <> '[erased]' OR decisions <> '[]'::jsonb OR action_items <> '[]'::jsonb OR consent_subject_name <> ${HR_ERASED_NAME})`,
+      )
+      .execute();
     ctx.audit({
       candidateId: existing.id,
       legalEntityId: existing.legal_entity_id,
       stage: existing.stage,
       erasedAt: ctx.now.toISOString(),
-      cleared: ['displayName', 'email', 'phone', 'notes', 'cvFilename', 'scorecardNotes', 'offerNotes'],
+      cleared: ['displayName', 'email', 'phone', 'notes', 'cvFilename', 'scorecardNotes', 'offerNotes', 'recordMinutes'],
       cancelledInterviewEventId,
     });
     return {
