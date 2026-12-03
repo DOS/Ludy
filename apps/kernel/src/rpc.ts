@@ -2277,6 +2277,14 @@ export function createRpcHandler(
               };
             }),
           ),
+          returningHistory: os.hr.recruiting.candidates.returningHistory.handler(
+            hrQuery('hr.recruiting.candidate.returning_history'),
+          ),
+        },
+        interviewBookings: {
+          list: os.hr.recruiting.interviewBookings.list.handler(hrQuery('hr.recruiting.interview_booking.list')),
+          create: os.hr.recruiting.interviewBookings.create.handler(hrCommand('hr.recruiting.interview_booking.create')),
+          cancel: os.hr.recruiting.interviewBookings.cancel.handler(hrCommand('hr.recruiting.interview_booking.cancel')),
         },
         scorecards: {
           list: os.hr.recruiting.scorecards.list.handler(hrQuery('hr.recruiting.scorecard.list')),
