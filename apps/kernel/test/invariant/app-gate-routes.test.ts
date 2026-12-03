@@ -114,6 +114,9 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/projects/portal/feedback': { app: 'projects', gate: 'pending', why: '#5892 / #5894 (ADR-0062 client portal feedback pre-registration; gated in SQL via ludy_projects.public_page_org + runtime.appEntitled + portal_feedback -> 404)' },
   // #6022 Slice 7c-2 (eSign Wave 2): /api/sign/comment gated in SQL via ludy_sign.public_add_comment + org_app_on + entitlement -> opaque 404.
   '/api/sign/comment': { app: 'sign', gate: 'sql', why: '#6022 Slice 7c-2 (eSign public clause Q&A comment; gated in SQL via ludy_sign.public_add_comment + org_app_on + entitlement -> 404)' },
+  // #6012 (HR Stage 9D S9-4, 1-time candidate interview slot picker): Stage 9D moves /view and /book from 'pending' to 'sql' (public_interview_booking_* definers + edge entitlement gate -> opaque 404).
+  '/api/hr/interview-booking/view': { app: 'hr', gate: 'pending', why: '#6012 Stage 9D S9-4 (public 1-time candidate interview slot-picker view pre-registration; gated in SQL via ludy_hr.public_interview_booking_resolve + public_interview_booking_view + org_app_on + entitlement -> opaque 404)' },
+  '/api/hr/interview-booking/book': { app: 'hr', gate: 'pending', why: '#6012 Stage 9D S9-4 (public 1-time candidate interview slot-picker confirmation pre-registration; gated in SQL via ludy_hr.public_interview_booking_resolve + public_interview_booking_consume + org_app_on + entitlement -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that
