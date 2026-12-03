@@ -1477,9 +1477,17 @@ export const KERNEL_ERROR_CODES = [
   'RULE_TEXT_TOO_SHORT',
   'RULE_EXISTS',
   'RULE_NOT_FOUND',
-  // Cash and bank vouchers (#327), and bank vouchers made from a statement line (#326).
+  // Cash and bank vouchers (#327), bank vouchers from a statement line (#326), and FX settlements (#963).
   'VOUCHER_INVALID',
   'JOURNAL_VOUCHER_INVALID',
+  'FX_INVOICE_OVERSETTLED',
+  'FX_SETTLEMENT_INVALID',
+  'FX_SETTLEMENT_STALE',
+  'FX_DATE_BEFORE_INVOICE',
+  'FX_DOCUMENT_NOT_OPEN',
+  'FX_PARTY_MISMATCH',
+  'FX_PAID_AMOUNT_MISMATCH',
+  'FX_SETTLEMENT_EXISTS',
   // The personal-data finder (#923).
   'PERSONAL_DATA_QUERY',
   // A meeting being edited while the erasure ran (#2917).
