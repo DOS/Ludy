@@ -95,7 +95,7 @@ describe('invoice check codes', () => {
     // And the reviser this one, for a rate the accountant entered (#918).
     enteredRateCheck('USD', '25450'),
     // And the account check (#2091): lines no rule matched, and every line with its account.
-    ...[[{ lineNo: 1, debitAccount: '000' }], [{ lineNo: 1, debitAccount: '6422' }]].map((lines) => classificationCheck(lines)!),
+    ...[[{ lineNo: 1, account: '000' }], [{ lineNo: 1, account: '6422' }]].map((lines) => classificationCheck(lines)!),
     // And the anomaly flags (#2380): a bank account the vendor never used, an unusual amount, a unit price that jumped.
     // And the pay run's cash flag (#2532) and plain-voucher payroll payable warning (#2793).
     payrollCashCheck(3)!,

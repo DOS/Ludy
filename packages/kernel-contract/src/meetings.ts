@@ -620,7 +620,9 @@ export type MeetingSearchResult = z.infer<typeof zMeetingSearchResult>;
 // result (member_vy_result); the recorder's own action then copies that result into the draft transcript.
 export const TRANSCRIBE_STATES = ['none', 'running', 'ready', 'failed'] as const;
 export type TranscribeState = (typeof TRANSCRIBE_STATES)[number];
-export const zTranscribeStart = z.strictObject({ meetingId: zId });
+// `confirmRedo`: the recorder's own confirmation that the meeting is transcribed again although a finished transcription of it exists (#6032): the provider bills the audio minutes again, so a start that finds a finished run
+// without it is refused TRANSCRIBE_DONE (409). Left out, a first transcription and a retry after a failed or stopped run need nothing.
+export const zTranscribeStart = z.strictObject({ meetingId: zId, confirmRedo: z.literal(true).optional() });
 export const zTranscribeStarted = z.strictObject({ meetingId: zId, runId: zId });
 // The recorder stops their own transcription run of a meeting (#3033): `cancelled` is false when there was nothing running to stop.
 export const zTranscribeCancel = z.strictObject({ meetingId: zId });
@@ -670,6 +672,14 @@ export const REDACTION_SURFACES = [
   'action_item.when_drafted',
   'meeting_chapter.title',
   'meeting.title',
+  // The recorder's own text that is not a publish surface but is still read back or shared (#6039): the place printed on the biên bản, the rough notes a new minutes-from-notes run builds from, and the labels
+  // the readers of the meeting see (a label saved before the digit rule was tightened can still hold a number the scan finds). None is a published row, so none is refused as published. An action item that is
+  // already accepted is NOT scanned yet (the recorder's role cannot lock or change it: the action_item policies cover suggested items only, a follow-up is filed), so a value in one can still reach the
+  // draft follow-up mail and the draft translations, which read every draft item whatever its status. Also not scanned: published rows (immutable by design) and the private brief drafts of the members,
+  // the recorder's own included (each member's own private text, never read by anyone else).
+  'meeting.place',
+  'meeting_note.body',
+  'meeting_label.label',
 ] as const;
 export type RedactionSurface = (typeof REDACTION_SURFACES)[number];
 export const zRedactionSurface = z.enum(REDACTION_SURFACES);

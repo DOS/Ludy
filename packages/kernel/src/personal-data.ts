@@ -727,6 +727,10 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.candidate.cv_filename': { kind: 'free_text', handling: 'erase', reason: 'Uploaded CV filename for a candidate, which may name the applicant: cleared on direct erasure and mentions redacted on text match' },
   'ludy_hr.interview_scorecard.notes': { kind: 'free_text', handling: 'erase', reason: 'Interviewer notes on a candidate scorecard, which may mention personal details: cleared on candidate erasure and mentions redacted on text match' },
   'ludy_hr.job_offer.notes': { kind: 'free_text', handling: 'erase', reason: 'Optional terms or remarks on a candidate job offer, which may mention personal details: cleared on candidate erasure and mentions redacted on text match' },
+  'ludy_hr.record_minutes.summary': { kind: 'free_text', handling: 'erase', reason: 'Published meeting summary copied to an HR candidate or employee record (#5914, ADR-0063): cleared on candidate or employee erasure and mentions redacted on text match' },
+  'ludy_hr.record_minutes.decisions': { kind: 'free_text', handling: 'erase', reason: 'Published meeting decisions copied to an HR candidate or employee record (#5914, ADR-0063): cleared on candidate or employee erasure and mentions redacted on text match' },
+  'ludy_hr.record_minutes.action_items': { kind: 'free_text', handling: 'erase', reason: 'Published meeting action items copied to an HR candidate or employee record (#5914, ADR-0063): cleared on candidate or employee erasure and mentions redacted on text match' },
+  'ludy_hr.record_minutes.consent_subject_name': { kind: 'name', handling: 'erase', reason: 'Data subject name recorded on an HR minutes-copy consent record (#5914, ADR-0063): redacted on candidate or employee erasure' },
   'ludy_projects.project.name': { kind: 'free_text', handling: 'erase', reason: "A project's title, which may name a person: mentions are replaced with a redaction marker" },
   'ludy_projects.project.description': { kind: 'free_text', handling: 'erase', reason: "A project's description, which may name a person: mentions are replaced with a redaction marker" },
   'ludy_projects.project.template_tasks': {
@@ -1046,6 +1050,41 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'hashed',
     reason: 'Keyed SHA-256 hash of signer IP address recorded on post-sign deposit transfer notice without storing raw IP',
   },
+  'ludy_sign.envelope_comment.quote_excerpt': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Contract clause excerpt quoted in signer Q&A negotiation thread; purged on org deletion',
+  },
+  'ludy_sign.envelope_comment.author_label': {
+    kind: 'name',
+    handling: 'keep_record',
+    reason: 'Comment author display label on signer Q&A negotiation thread; purged on org deletion',
+  },
+  'ludy_sign.envelope_comment.body': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Clause Q&A negotiation message body retained with envelope history; purged on org deletion',
+  },
+  'ludy_sign.envelope_comment.ip_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Keyed SHA-256 hash of signer IP address recorded on clause Q&A submission without storing raw IP',
+  },
+  'ludy_sign.envelope_comment.signer_identity_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Keyed SHA-256 identity epoch digest binding signer Q&A threads to a single recipient identity',
+  },
+  'ludy_sign.envelope_comment.author_email_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Org-scoped SHA-256 hash of signer email enabling PDPL erasure across multi-hop delegation',
+  },
+  'ludy_sign.envelope_comment.user_agent': {
+    kind: 'other',
+    handling: 'keep_record',
+    reason: 'Device user-agent string recorded on clause Q&A submission; purged on org deletion',
+  },
 } as const satisfies Record<string, PersonalDataColumn>;
 
 export type PersonalDataColumnKey = keyof typeof PERSONAL_DATA_COLUMNS;
@@ -1141,6 +1180,30 @@ const templateTasksMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuild
      WHERE ${freeTextMatch(probe, sql`item ->> 'title'`)}
         OR (pg_catalog.jsonb_typeof(item -> 'description') = 'string'
             AND ${freeTextMatch(probe, sql`item ->> 'description'`)})
+  )`;
+
+const recordMinutesDecisionsMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
+  EXISTS (
+    SELECT 1
+      FROM pg_catalog.jsonb_array_elements(${column}) AS d(val)
+     WHERE pg_catalog.jsonb_typeof(d.val) = 'string'
+       AND ${freeTextMatch(probe, sql`(d.val #>> '{}')`)}
+  )`;
+
+const recordMinutesActionItemsMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
+  EXISTS (
+    SELECT 1
+      FROM pg_catalog.jsonb_array_elements(${column}) AS a(val)
+     WHERE (pg_catalog.jsonb_typeof(a.val) = 'string' AND ${freeTextMatch(probe, sql`(a.val #>> '{}')`)})
+        OR (
+          pg_catalog.jsonb_typeof(a.val) = 'object'
+          AND EXISTS (
+            SELECT 1
+              FROM pg_catalog.jsonb_each(a.val) AS kv(key, value)
+             WHERE pg_catalog.jsonb_typeof(kv.value) = 'string'
+               AND ${freeTextMatch(probe, sql`(kv.value #>> '{}')`)}
+          )
+        )
   )`;
 
 const templateTasksRedact = (probe: Probe, column: RawBuilder<unknown>, mark: string): RawBuilder<unknown> => sql`
@@ -1441,7 +1504,14 @@ async function findPersonalData(
       : entry.jsonbSteps
         ? sql`(SELECT coalesce(pg_catalog.string_agg(s.step ->> 'text', ' | '), '') FROM pg_catalog.jsonb_array_elements(${ref}) AS s(step))`
         : ref;
-    const match = key === 'ludy_projects.project.template_tasks' ? templateTasksMatch(probe, ref) : columnMatch(entry.kind, probe, expr);
+    const match =
+      key === 'ludy_projects.project.template_tasks'
+        ? templateTasksMatch(probe, ref)
+        : key === 'ludy_hr.record_minutes.decisions'
+          ? recordMinutesDecisionsMatch(probe, ref)
+          : key === 'ludy_hr.record_minutes.action_items'
+            ? recordMinutesActionItemsMatch(probe, ref)
+            : columnMatch(entry.kind, probe, expr);
     if (!match) continue;
     // Row security already hides other members' private notes; the finder's own private ones are counted below too,
     // not listed, so every author's are reported alike.
@@ -1741,6 +1811,9 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_hr.candidate.cv_filename',
   'ludy_hr.interview_scorecard.notes',
   'ludy_hr.job_offer.notes',
+  'ludy_hr.record_minutes.summary',
+  'ludy_hr.record_minutes.decisions',
+  'ludy_hr.record_minutes.action_items',
 ]);
 // The meeting text columns the redaction of ludy_meetings.personal_erase would change, left as they are for a short number (#3064).
 const SHORT_NUMBER_MEETING_COLUMNS = new Set([
@@ -2081,6 +2154,30 @@ export const personalDataErase = defineCommand({
          WHERE jo.org_id = ${ctx.orgId}::uuid AND jo.candidate_id = ANY(${matchedCandidateIds}::uuid[]) AND jo.notes IS NOT NULL
          RETURNING jo.id`.execute(ctx.trx);
       add('ludy_hr.job_offer.notes', clearedOfferNotes.length);
+      const { rows: clearedRecordMinutes } = await sql<{ id: string }>`
+        UPDATE ludy_hr.record_minutes rm
+           SET summary = '[erased]',
+               decisions = '[]'::jsonb,
+               action_items = '[]'::jsonb,
+               consent_subject_name = ${ERASED_PARTY_NAME},
+               erased_at = COALESCE(rm.erased_at, ${ctx.now}),
+               updated_at = ${ctx.now}
+         WHERE rm.org_id = ${ctx.orgId}::uuid
+           AND rm.candidate_id = ANY(${matchedCandidateIds}::uuid[])
+           AND (
+             rm.erased_at IS NULL
+             OR rm.summary <> '[erased]'
+             OR rm.decisions <> '[]'::jsonb
+             OR rm.action_items <> '[]'::jsonb
+             OR rm.consent_subject_name <> ${ERASED_PARTY_NAME}
+           )
+         RETURNING rm.id`.execute(ctx.trx);
+      if (clearedRecordMinutes.length > 0) {
+        add('ludy_hr.record_minutes.summary', clearedRecordMinutes.length);
+        add('ludy_hr.record_minutes.decisions', clearedRecordMinutes.length);
+        add('ludy_hr.record_minutes.action_items', clearedRecordMinutes.length);
+        add('ludy_hr.record_minutes.consent_subject_name', clearedRecordMinutes.length);
+      }
     }
 
     // Rows of a contact import not yet committed (#2229), matched by email, phone or tax code: deleted whole, for the row
@@ -2225,6 +2322,7 @@ export const personalDataErase = defineCommand({
         delegatedNames?: number;
         delegatedEmails?: number;
         delegationReasons?: number;
+        comments?: number;
       };
     }>`
       SELECT ludy_sign.personal_erase_unsealed_signers(${probe.kind}, ${probeValue(probe)}) AS counts
@@ -2241,6 +2339,7 @@ export const personalDataErase = defineCommand({
       add('ludy_sign.signer.delegated_from_name', erasedSign.delegatedNames ?? 0);
       add('ludy_sign.signer.delegated_from_email', erasedSign.delegatedEmails ?? 0);
       add('ludy_sign.signer.delegation_reason', erasedSign.delegationReasons ?? 0);
+      add('ludy_sign.envelope_comment.body', erasedSign.comments ?? 0);
     }
     if (probe.kind === 'email') {
       const { rows: signOtp } = await sql<{ count: number }>`
@@ -2474,14 +2573,14 @@ export const personalDataErase = defineCommand({
                 FROM ludy_meetings.personal_erase(${probe.kind}, ${probeValue(probe)})`.execute(ctx.trx)
           ).rows,
         );
-    const erasedMeetingIds = (redaction ?? []).map((r) => r.meeting_id);
-    if (erasedMeetingIds.length > 0) {
-      const erasedMeetingSql = sql`${erasedMeetingIds}::uuid[]`;
+    const changedMeetings = [...new Set((redaction ?? []).filter((r) => Number(r.lines) + Number(r.results) + Number(r.items) + Number(r.titles) > 0).map((r) => r.meeting_id))];
+    if (changedMeetings.length > 0) {
+      const changedMeetingSql = sql`${changedMeetings}::uuid[]`;
       const meetingBriefLinesErased = await meetingScan(ctx.trx, async () =>
         Number(
           (
             await sql<{ erased: string }>`
-              SELECT ludy_meetings.morning_brief_lines_erase_for(${probe.kind}, ${probeValue(probe)}, ARRAY[]::uuid[], false, ${erasedMeetingSql})::text AS erased`.execute(ctx.trx)
+              SELECT ludy_meetings.morning_brief_lines_erase_for(${probe.kind}, ${probeValue(probe)}, ARRAY[]::uuid[], false, ${changedMeetingSql})::text AS erased`.execute(ctx.trx)
           ).rows[0]?.erased ?? 0,
         ),
       );
@@ -2504,7 +2603,6 @@ export const personalDataErase = defineCommand({
     // The private Vy results of the meetings this erasure rewrote (#5950): a result held under the subject (meeting, id) can hold the words the rows no longer do (a summary, chapters, a transcription, the minutes of
     // a note, a procedure), and lives 30 days; they are dropped here, whatever the feature and whichever member asked, and so are the results of the meetings recorded by a member whose rough notes were rewritten.
     // The definer is the owner's (the results are sealed to their member, so no member-scoped command reaches them all); a failure here rolls the whole erasure back.
-    const changedMeetings = [...new Set((redaction ?? []).filter((r) => Number(r.lines) + Number(r.results) + Number(r.items) + Number(r.titles) > 0).map((r) => r.meeting_id))];
     const changedRecorders = [...new Set((noteErase ?? []).filter((r) => r.notes > 0).map((r) => r.recorderUserId))];
     const privateResultsDropped =
       changedMeetings.length + changedRecorders.length === 0
@@ -3109,6 +3207,90 @@ export const personalDataErase = defineCommand({
          WHERE o.org_id = jo.org_id AND o.id = jo.id AND jo.org_id = ${ctx.orgId}::uuid AND coalesce(${offerNotes}, false)
          RETURNING coalesce(${freeTextMatch(probe, sql.ref('o.notes'))}, false) AS notes`.execute(ctx.trx);
       add('ludy_hr.job_offer.notes', offerNoteRows.filter((r) => r.notes).length);
+
+      const rmSummaryMatch = freeTextMatch(probe, sql.ref('rm.summary'));
+      const rmDecisionsMatch = recordMinutesDecisionsMatch(probe, sql.ref('rm.decisions'));
+      const rmActionItemsMatch = recordMinutesActionItemsMatch(probe, sql.ref('rm.action_items'));
+      const rmSummaryRedact = freeTextRedact(probe, sql.ref('rm.summary'), REDACTED_MARK);
+      const rmDecisionVal = sql<string>`(d.val #>> '{}')`;
+      const rmDecisionValMatch = freeTextMatch(probe, rmDecisionVal);
+      const rmDecisionValRedact = freeTextRedact(probe, rmDecisionVal, REDACTED_MARK);
+      const rmActionObjVal = sql<string>`(kv.value #>> '{}')`;
+      const rmActionObjValMatch = freeTextMatch(probe, rmActionObjVal);
+      const rmActionObjValRedact = freeTextRedact(probe, rmActionObjVal, REDACTED_MARK);
+      const rmActionStrVal = sql<string>`(a.val #>> '{}')`;
+      const rmActionStrValMatch = freeTextMatch(probe, rmActionStrVal);
+      const rmActionStrValRedact = freeTextRedact(probe, rmActionStrVal, REDACTED_MARK);
+      const rmReturningSummaryMatch = freeTextMatch(probe, sql.ref('o.summary'));
+      const rmReturningDecisionsMatch = recordMinutesDecisionsMatch(probe, sql.ref('o.decisions'));
+      const rmReturningActionItemsMatch = recordMinutesActionItemsMatch(probe, sql.ref('o.action_items'));
+      const { rows: recordMinuteRows } = await sql<{ summary: boolean; decisions: boolean; action_items: boolean }>`
+        UPDATE ludy_hr.record_minutes rm
+           SET summary = CASE
+                           WHEN coalesce(${rmSummaryMatch}, false)
+                             THEN COALESCE(NULLIF(pg_catalog.btrim(pg_catalog.left(${rmSummaryRedact}, 8000)), ''), ${REDACTED_MARK})
+                           ELSE rm.summary
+                         END,
+               decisions = CASE
+                             WHEN coalesce(${rmDecisionsMatch}, false)
+                               THEN COALESCE(
+                                 (
+                                   SELECT pg_catalog.jsonb_agg(
+                                     CASE
+                                       WHEN pg_catalog.jsonb_typeof(d.val) = 'string' AND ${rmDecisionValMatch}
+                                         THEN pg_catalog.to_jsonb(${rmDecisionValRedact})
+                                       ELSE d.val
+                                     END
+                                     ORDER BY d.ord
+                                   )
+                                   FROM pg_catalog.jsonb_array_elements(rm.decisions) WITH ORDINALITY AS d(val, ord)
+                                 ),
+                                 '[]'::jsonb
+                               )
+                             ELSE rm.decisions
+                           END,
+               action_items = CASE
+                                WHEN coalesce(${rmActionItemsMatch}, false)
+                                  THEN COALESCE(
+                                    (
+                                      SELECT pg_catalog.jsonb_agg(
+                                        CASE
+                                          WHEN pg_catalog.jsonb_typeof(a.val) = 'object' THEN COALESCE(
+                                            (
+                                              SELECT pg_catalog.jsonb_object_agg(
+                                                kv.key,
+                                                CASE
+                                                  WHEN pg_catalog.jsonb_typeof(kv.value) = 'string' AND ${rmActionObjValMatch}
+                                                    THEN pg_catalog.to_jsonb(${rmActionObjValRedact})
+                                                  ELSE kv.value
+                                                END
+                                              )
+                                              FROM pg_catalog.jsonb_each(a.val) AS kv(key, value)
+                                            ),
+                                            '{}'::jsonb
+                                          )
+                                          WHEN pg_catalog.jsonb_typeof(a.val) = 'string' AND ${rmActionStrValMatch}
+                                            THEN pg_catalog.to_jsonb(${rmActionStrValRedact})
+                                          ELSE a.val
+                                        END
+                                        ORDER BY a.ord
+                                      )
+                                      FROM pg_catalog.jsonb_array_elements(rm.action_items) WITH ORDINALITY AS a(val, ord)
+                                    ),
+                                    '[]'::jsonb
+                                  )
+                                ELSE rm.action_items
+                              END,
+               updated_at = ${ctx.now}
+          FROM ludy_hr.record_minutes o
+         WHERE o.org_id = rm.org_id AND o.id = rm.id AND rm.org_id = ${ctx.orgId}::uuid
+           AND (coalesce(${rmSummaryMatch}, false) OR coalesce(${rmDecisionsMatch}, false) OR coalesce(${rmActionItemsMatch}, false))
+         RETURNING coalesce(${rmReturningSummaryMatch}, false) AS summary,
+                   coalesce(${rmReturningDecisionsMatch}, false) AS decisions,
+                   coalesce(${rmReturningActionItemsMatch}, false) AS action_items`.execute(ctx.trx);
+      add('ludy_hr.record_minutes.summary', recordMinuteRows.filter((r) => r.summary).length);
+      add('ludy_hr.record_minutes.decisions', recordMinuteRows.filter((r) => r.decisions).length);
+      add('ludy_hr.record_minutes.action_items', recordMinuteRows.filter((r) => r.action_items).length);
     }
 
     // What stays, with its reason: the finder's answer after the erasure (the cleared values no longer match);

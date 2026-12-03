@@ -871,7 +871,7 @@ suite('kernel invariants on PostgreSQL', () => {
   }
 
   const view = (orgId: string, userId: string, id: string) =>
-    runtime.query<Decision & { payload: { lines: Array<{ lineNo: number; debitAccount: string }> } }>('kernel.inbox.get', { id }, { actor: asUser(userId), orgId });
+    runtime.query<Decision & { payload: { lines: Array<{ lineNo: number; account: string }> } }>('kernel.inbox.get', { id }, { actor: asUser(userId), orgId });
   const approveAs = (orgId: string, userId: string, id: string, revision: number) =>
     runtime.execute<{ journalEntryId: string }>('kernel.proposal.approve', { acceptUnverifiedSignature: true, id, revision }, { actor: asMfa(userId), orgId });
 
@@ -964,7 +964,7 @@ suite('kernel invariants on PostgreSQL', () => {
     await expect(approveAs(orgId, member, id, 1)).rejects.toMatchObject({ status: 403 });
     await expect(approveAs(orgId, viewer, id, 1)).rejects.toMatchObject({ status: 403 });
     await expect(
-      runtime.execute('kernel.proposal.edit', { id, revision: 1, lineAccounts: [{ lineNo: 1, debitAccount: '6421' }] }, { actor: asUser(viewer), orgId }),
+      runtime.execute('kernel.proposal.edit', { id, revision: 1, lineAccounts: [{ lineNo: 1, account: '6421' }] }, { actor: asUser(viewer), orgId }),
     ).rejects.toMatchObject({ status: 403 });
     // The owner did not upload it, so they approve without self-approval.
     expect(await view(orgId, owner, id)).toMatchObject({ canApprove: true, approveReason: 'ok' });
@@ -1034,9 +1034,10 @@ suite('kernel invariants on PostgreSQL', () => {
     const id = await proposeIn(orgId, member, '2006');
     const before = await view(orgId, owner, id);
     expect(before).toMatchObject({ revision: 1, canApprove: true });
-    const line = before.payload.lines[0] as { lineNo: number; debitAccount: string };
-    const account = line.debitAccount === '6421' ? '6422' : '6421';
-    const changed = [{ lineNo: line.lineNo, debitAccount: account }];
+    const line = before.payload.lines[0] as { lineNo: number; account: string };
+    const current = line.account;
+    const account = current === '6421' ? '6422' : '6421';
+    const changed = [{ lineNo: line.lineNo, account }];
 
     // Approve never carries an edit.
     await expect(
@@ -1044,10 +1045,10 @@ suite('kernel invariants on PostgreSQL', () => {
     ).rejects.toMatchObject({ code: 'CONTENT_CHANGED' });
     // An edit that changes nothing creates no revision.
     await expect(
-      runtime.execute('kernel.proposal.edit', { id, revision: 1, lineAccounts: [line] }, { actor: asUser(owner), orgId }),
+      runtime.execute('kernel.proposal.edit', { id, revision: 1, lineAccounts: [{ lineNo: line.lineNo, account: current }] }, { actor: asUser(owner), orgId }),
     ).resolves.toEqual({ revision: 1, changed: false });
     await expect(
-      runtime.execute('kernel.proposal.edit', { id, revision: 1, lineAccounts: [{ lineNo: line.lineNo, debitAccount: '99999' }] }, { actor: asUser(owner), orgId }),
+      runtime.execute('kernel.proposal.edit', { id, revision: 1, lineAccounts: [{ lineNo: line.lineNo, account: '99999' }] }, { actor: asUser(owner), orgId }),
     ).rejects.toMatchObject({ code: 'UNKNOWN_ACCOUNT' });
 
     await expect(
@@ -1068,7 +1069,9 @@ suite('kernel invariants on PostgreSQL', () => {
     await expect(approveAs(orgId, admin, id, 1)).rejects.toMatchObject({ code: 'STALE_REVISION' });
     const after = await view(orgId, owner, id);
     expect(after).toMatchObject({ revision: 2, canApprove: false, approveReason: 'four_eyes', canEdit: true });
-    expect(after.payload.lines[0]).toMatchObject({ debitAccount: account, reason: 'Người dùng chọn' });
+    expect(after.payload.lines[0]?.account).toBe(account);
+    expect(Object.hasOwn(after.payload.lines[0] ?? {}, 'debitAccount')).toBe(false);
+    expect(after.payload.lines[0]).toMatchObject({ reason: 'Người dùng chọn' });
     await expect(approveAs(orgId, owner, id, 2)).rejects.toMatchObject({ code: 'FOUR_EYES_REQUIRED' });
     expect(await view(orgId, admin, id)).toMatchObject({ canApprove: true, approveReason: 'ok' });
     const { journalEntryId } = await approveAs(orgId, admin, id, 2);
@@ -1082,9 +1085,9 @@ suite('kernel invariants on PostgreSQL', () => {
     const { orgId, owner, people } = await policyOrg('All authors', ['admin']);
     const admin = people[0] as string;
     const id = await proposeIn(orgId, owner, '2101');
-    const line = (await view(orgId, admin, id)).payload.lines[0] as { lineNo: number; debitAccount: string };
-    const account = line.debitAccount === '6421' ? '6422' : '6421';
-    await runtime.execute('kernel.proposal.edit', { id, revision: 1, lineAccounts: [{ lineNo: line.lineNo, debitAccount: account }] }, { actor: asUser(admin), orgId });
+    const line = (await view(orgId, admin, id)).payload.lines[0] as { lineNo: number; account: string };
+    const account = line.account === '6421' ? '6422' : '6421';
+    await runtime.execute('kernel.proposal.edit', { id, revision: 1, lineAccounts: [{ lineNo: line.lineNo, account }] }, { actor: asUser(admin), orgId });
 
     // Both eligible approvers wrote revision 2 (the owner uploaded it, the admin edited it): four-eyes cannot be met.
     expect(await view(orgId, admin, id)).toMatchObject({ revision: 2, canApprove: false, approveReason: 'four_eyes' });
@@ -1102,9 +1105,9 @@ suite('kernel invariants on PostgreSQL', () => {
     const { orgId, owner, people } = await policyOrg('One non-author', ['admin', 'admin']);
     const [editor, other] = people as [string, string];
     const id = await proposeIn(orgId, owner, '2102');
-    const line = (await view(orgId, editor, id)).payload.lines[0] as { lineNo: number; debitAccount: string };
-    const account = line.debitAccount === '6421' ? '6422' : '6421';
-    await runtime.execute('kernel.proposal.edit', { id, revision: 1, lineAccounts: [{ lineNo: line.lineNo, debitAccount: account }] }, { actor: asUser(editor), orgId });
+    const line = (await view(orgId, editor, id)).payload.lines[0] as { lineNo: number; account: string };
+    const account = line.account === '6421' ? '6422' : '6421';
+    await runtime.execute('kernel.proposal.edit', { id, revision: 1, lineAccounts: [{ lineNo: line.lineNo, account }] }, { actor: asUser(editor), orgId });
 
     expect(await view(orgId, owner, id)).toMatchObject({ canApprove: false, approveReason: 'four_eyes' });
     await expect(approveAs(orgId, owner, id, 2)).rejects.toMatchObject({ code: 'FOUR_EYES_REQUIRED' });
@@ -1119,15 +1122,15 @@ suite('kernel invariants on PostgreSQL', () => {
     const id = await proposeIn(orgId, uploader, '2103');
     const detail = await view(orgId, owner, id);
     expect(detail).toMatchObject({ canEdit: true });
-    const line = detail.payload.lines[0] as { lineNo: number; debitAccount: string };
+    const line = detail.payload.lines[0] as { lineNo: number; account: string };
+    const setColumn = (column: 'authors' | 'command', value: string) =>
+      withAdmin((admin) => admin.query(`UPDATE ludy_kernel.proposal SET ${column} = $2 WHERE id = $1`, [id, value]));
     const edit = () =>
       runtime.execute(
         'kernel.proposal.edit',
-        { id, revision: 1, lineAccounts: [{ lineNo: line.lineNo, debitAccount: line.debitAccount === '6421' ? '6422' : '6421' }] },
+        { id, revision: 1, lineAccounts: [{ lineNo: line.lineNo, account: line.account === '6421' ? '6422' : '6421' }] },
         { actor: asUser(owner), orgId },
       );
-    const setColumn = (column: 'authors' | 'command', value: string) =>
-      withAdmin((admin) => admin.query(`UPDATE ludy_kernel.proposal SET ${column} = $2 WHERE id = $1`, [id, value]));
 
     // Authors that cannot be read: the edit refuses, so the Inbox offers no edit.
     await setColumn('authors', JSON.stringify([{ type: 'robot' }]));
@@ -1157,7 +1160,7 @@ suite('kernel invariants on PostgreSQL', () => {
         ctx.run(
           input.command,
           input.command === 'finance.purchase.revise'
-            ? { payload, lineAccounts: [{ lineNo, debitAccount: '6422' }] }
+            ? { payload, lineAccounts: [{ lineNo, account: '6422' }] }
             : { payload, acceptFailedChecks: true },
           { proposalId: input.proposalId },
         ),

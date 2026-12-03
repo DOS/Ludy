@@ -1137,7 +1137,7 @@ export function ConversationThreadScreen(props: ConversationThreadScreenProps) {
                   borderColor: isOutbound ? palette.primary : palette.border,
                   borderWidth: isOutbound ? 1.5 : 1,
                   backgroundColor: palette.surface,
-                  opacity: msg.hidden ? 0.72 : 1,
+                  opacity: msg.hidden && !msg.hideUncertain ? 0.72 : 1,
                 },
               ]}
             >
@@ -1169,7 +1169,7 @@ export function ConversationThreadScreen(props: ConversationThreadScreenProps) {
                 </Text>
               ) : null}
 
-              {(isOutbound && msg.sendState) || msg.hidden ? (
+              {(isOutbound && msg.sendState) || msg.hideUncertain || msg.hidden ? (
                 <View style={styles.actionsRow}>
                   {isOutbound && msg.sendState ? (
                     <Badge
@@ -1185,7 +1185,9 @@ export function ConversationThreadScreen(props: ConversationThreadScreenProps) {
                       }
                     />
                   ) : null}
-                  {msg.hidden ? (
+                  {msg.hideUncertain ? (
+                    <Badge label={t('conversations.message.hideUncertain')} tone="warn" />
+                  ) : msg.hidden ? (
                     <Badge label={t('conversations.message.hidden')} tone="warn" />
                   ) : null}
                 </View>

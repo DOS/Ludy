@@ -216,7 +216,7 @@ describe('the list screen holds the list and "Mark all as read" only', () => {
   });
 
   it('links to the preferences, the Settings tab of the member\'s own notifications', () => {
-    expect(page({ items: [] })).toContain('href="/o/hoa-mai/settings/notifications#notification-settings"');
+    expect(page({ items: [] })).toContain('href="/o/hoa-mai/settings/security#notification-settings"');
     expect(page({ items: [] })).toContain(catalog('en').notifications.settingsLink);
     expect(page({ items: [] }, 'vi')).toContain('Cài đặt thông báo');
   });
@@ -651,7 +651,7 @@ describe('Clarify-style 2-column Notifications master-detail (#4927)', () => {
     expect(cappedHtml).toContain('data-testid="notifications-unread-count">99+<');
     expect(cappedHtml).not.toContain('data-testid="notifications-unread-count">100<');
     expect(cappedHtml).toContain('focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset');
-    expect(cappedHtml).toContain('href="/o/hoa-mai/settings/notifications#notification-settings"');
+    expect(cappedHtml).toContain('href="/o/hoa-mai/settings/security#notification-settings"');
 
     const exactHtml = page({ items: approvals(1), unread: 99 }, 'vi');
     expect(exactHtml).toContain('data-testid="notifications-unread-count">99<');

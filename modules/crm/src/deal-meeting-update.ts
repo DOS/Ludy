@@ -8,6 +8,7 @@
 //     gets a task of its own with fixed words for a title; the timeline gets one line of fixed words (kind crm.deal.meeting_update);
 //   - the stale-deal reminder (no activity, past close) closed (closeNextSteps; a quote reminder stays), so the daily rule does not raise one on top of a step a person just confirmed.
 // Who may do it is who may edit a deal (crm.deal.update): owner, admin and member, any deal they read. The audit row holds ids, flags and counts, never a text.
+// A meeting for its attendees only may speak for a deal only with the recorder's tick that the whole organization reads the task and its comment (#6109); the audit row records that tick as `audienceAck`.
 import { DEAL_UPDATE_ACTIVITY_KIND, zDealMeetingUpdateApply, zDealUpdateConfirmed, type DealUpdateConfirmed } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand } from '@ludy/kernel-runtime';
@@ -15,6 +16,7 @@ import { closeNextSteps } from './next-steps.ts';
 
 interface MeetingRead {
   isRecorder: boolean;
+  visibility: string;
 }
 interface LinkRead {
   kind: string;
@@ -59,6 +61,13 @@ export const dealMeetingUpdateApply = defineCommand({
       throw new DomainError('FORBIDDEN', 403, 'Chỉ người ghi cuộc họp mới cập nhật được cơ hội từ cuộc họp này');
     }
 
+    // A task and its comment have no audience of their own, so a meeting for its attendees only may speak for a deal only when the recorder ticked that the whole organization will read it (#6109). The meetings
+    // command checks this first; the command is registered, so any other way in is checked here as well. The meeting's own visibility is read here, never taken from the input.
+    const orgVisible = meeting.value.visibility === 'org';
+    if (!orgVisible && !input.orgVisibleAck) {
+      throw new DomainError('DEAL_UPDATE_AUDIENCE_UNCONFIRMED', 409, 'Cuộc họp này chỉ dành cho người dự; bước tiếp theo và ghi chú sẽ hiện cho cả công ty. Hãy xác nhận trước khi lưu');
+    }
+
     // The next step is a human task (tainted, its source the meeting). A note alone becomes a task too, with fixed words for a title, so the note has a record to live on.
     const created = await ctx.run<{ taskId: string }>('kernel.task.create_from_source', {
       sourceType: 'meetings.meeting',
@@ -73,7 +82,7 @@ export const dealMeetingUpdateApply = defineCommand({
     if (input.note !== null) await ctx.run('kernel.task.comment', { id: taskId, body: input.note });
     await ctx.activity('kernel.party', deal.party_id, DEAL_UPDATE_ACTIVITY_KIND, ACTIVITY_SUMMARY);
     const remindersClosed = await closeNextSteps(ctx, deal.id, 'deal_edited', ['no_activity', 'past_close']);
-    ctx.audit({ dealId: deal.id, meetingId: input.meetingId, taskId, noteSaved: hasNote, remindersClosed });
+    ctx.audit({ dealId: deal.id, meetingId: input.meetingId, taskId, noteSaved: hasNote, remindersClosed, audienceAck: !orgVisible });
     return zDealUpdateConfirmed.parse({ dealId: deal.id, taskId, noteSaved: hasNote, remindersClosed });
   },
 });

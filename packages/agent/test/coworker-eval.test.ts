@@ -107,6 +107,8 @@ function createStubRuntime() {
         text = JSON.stringify({ labels: ['Ke hoach ban hang'] });
       } else if (feature === 'meetings.open_points') {
         text = JSON.stringify({ points: [{ kind: 'question', text: 'Ai se gui bao cao truoc thu Sau?', second: 0 }] });
+      } else if (feature === 'meetings.decision_conflict') {
+        text = JSON.stringify({ conflicts: [{ draft: 1, earlier: 1, why: 'Gia si doi tu 50 cai len 100 cai.' }] });
       } else if (feature === 'meetings.procedure') {
         text = JSON.stringify({ title: 'Quy trinh gui bao cao', steps: [{ text: 'Gui bao cao truoc thu Sau.', who: null, cites: [0] }] });
       } else if (feature === 'meetings.catch_up') {
@@ -762,6 +764,13 @@ function createStubRuntime() {
         output: {
           invoiceDescription: 'Thanh toan Hop dong dich vu thiet ke Website 2026 - CERT-2026-001',
           summaryNote: 'Ho so da niem phong gia tri 25.000.000 VND, doi tac Cong ty TNHH Minh Anh (ma coc CK-AB12CD).',
+        },
+        usage: zeroUsage,
+      }),
+      negotiationAssist: async () => ({
+        output: {
+          draftText:
+            'Theo Dieu 3, thoi han thanh toan la trong vong 15 ngay ke tu ngay hai ben ky bien ban nghiem thu.',
         },
         usage: zeroUsage,
       }),

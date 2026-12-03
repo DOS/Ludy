@@ -52,11 +52,13 @@ function cleanOptionalNote(note: string | undefined): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
+type LineAccountChoice = { lineNo: number; account: string } | { lineNo: number; debitAccount: string };
+
 interface ApproveInboxInput {
   id: string;
   revision: number;
   prompt: string;
-  lineAccounts?: Array<{ lineNo: number; debitAccount: string }>;
+  lineAccounts?: LineAccountChoice[];
   note?: string;
   acceptFailedChecks?: boolean;
   acceptUnverifiedSignature?: boolean;
@@ -94,7 +96,7 @@ export async function approveInboxProposal(
 interface EditInboxInput {
   id: string;
   revision: number;
-  lineAccounts?: Array<{ lineNo: number; debitAccount: string }>;
+  lineAccounts?: LineAccountChoice[];
   exchangeRate?: string;
   legalEntityId?: string;
   idempotencyKey?: string;

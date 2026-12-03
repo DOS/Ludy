@@ -457,7 +457,8 @@ suite('conversations on PostgreSQL (#2303)', () => {
     const begin = () => sys<{ action: string; callKey?: string; hidden?: boolean; externalMessageId?: string }>(o, 'kernel.conversation.hide_begin', { messageId });
     const call = await begin();
     expect(call).toMatchObject({ action: 'call', hidden: true, externalMessageId: 'm-spam' });
-    // The same hide is made again (idempotent on the platform): one call row, counted twice.
+    // The same hide is retried after an unclear outcome (idempotent on the platform): one call row, counted twice.
+    await sys(o, 'kernel.conversation.hide_record', { messageId, callKey: call.callKey, result: { kind: 'unknown', code: 'NET' } });
     expect((await begin()).action).toBe('call');
     expect(await rows("SELECT calls, retry_safety FROM ludy_kernel.external_call WHERE org_id = $1 AND step = 'hide'", [o.orgId])).toEqual([{ calls: 2, retry_safety: 'idempotent' }]);
     await sys(o, 'kernel.conversation.hide_record', { messageId, callKey: call.callKey, result: { kind: 'done' } });

@@ -8,8 +8,8 @@ import type {
   SignContractClauseItem,
   SignContractCurrency,
   SignContractDraftVariables,
+  SignFollowupRelationshipKind,
   SignFollowupTemplateKind,
-  SignRelationshipKind,
   SignStarterTemplateKind,
 } from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
@@ -518,7 +518,7 @@ export function renderStarterContractPdf(
 
 export interface FollowupTemplateMeta {
   readonly kind: SignFollowupTemplateKind;
-  readonly relationshipKind: SignRelationshipKind;
+  readonly relationshipKind: SignFollowupRelationshipKind;
   readonly labelVi: string;
   readonly labelEn: string;
   readonly headingVi: string;
@@ -552,7 +552,7 @@ export const FOLLOWUP_CONTRACT_TEMPLATES: Readonly<Record<SignFollowupTemplateKi
   },
 };
 
-export function relationshipToFollowupTemplateKind(kind: SignRelationshipKind): SignFollowupTemplateKind {
+export function relationshipToFollowupTemplateKind(kind: SignFollowupRelationshipKind): SignFollowupTemplateKind {
   switch (kind) {
     case 'renewal':
       return 'contract_renewal';

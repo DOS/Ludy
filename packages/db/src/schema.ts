@@ -1172,10 +1172,16 @@ export type CrmBookingTable = Refine<
 // The notes module (issue #1671, ADR-0037): a note is private to its author or shared with the org, and links to a
 // party, a file, a purchase document, a journal entry, a booking, a task, a project or a meeting (#1672, #2595, #1679).
 export const NOTE_VISIBILITIES = ['private', 'org'] as const;
+// What a note with a source meeting was copied from (#6036): a written procedure Vy drafted from the transcript, or the meeting's shared summary and decisions.
+export const NOTE_SOURCE_KINDS = ['procedure', 'summary'] as const;
+export type NoteSourceKind = (typeof NOTE_SOURCE_KINDS)[number];
 export const NOTE_LINK_TARGET_TYPES = ['kernel.party', 'kernel.file', 'kernel.task', 'finance.purchase_document', 'finance.journal_entry', 'crm.booking', 'projects.project', 'meetings.meeting'] as const;
 export const NOTE_ATTACHMENT_EXTRACT_STATUSES = ['pending', 'done', 'skipped', 'failed'] as const;
 export type NoteAttachmentExtractStatus = (typeof NOTE_ATTACHMENT_EXTRACT_STATUSES)[number];
-export type NotesNoteTable = Refine<G.NotesNoteTable, { visibility: Generated<(typeof NOTE_VISIBILITIES)[number]> }>;
+export type NotesNoteTable = Refine<
+  G.NotesNoteTable,
+  { visibility: Generated<(typeof NOTE_VISIBILITIES)[number]>; source_kind: ColumnType<NoteSourceKind, NoteSourceKind | undefined, never> }
+>;
 export type NotesNoteTemplateTable = Refine<G.NotesNoteTemplateTable, { visibility: Generated<(typeof NOTE_VISIBILITIES)[number]> }>;
 export type NotesNotebookTable = Refine<G.NotesNotebookTable, { visibility: Generated<(typeof NOTE_VISIBILITIES)[number]> }>;
 export type NotesLinkTable = Refine<G.NotesLinkTable, { target_type: (typeof NOTE_LINK_TARGET_TYPES)[number] }>;
@@ -1192,6 +1198,12 @@ export const AD_SYNC_RUN_STATUSES = ['ok', 'failed'] as const;
 export const AD_ERROR_KINDS = ['token_expired', 'permission', 'bad_request', 'rate_limited', 'transient', 'unknown'] as const;
 export type AdErrorKind = (typeof AD_ERROR_KINDS)[number];
 export type AdsAdAccountTable = Refine<G.AdsAdAccountTable, { last_error_kind: AdErrorKind | null }>;
+// The email module (#540, email plan 3.4): where a sender domain stands, and why its last check could not say.
+export const EMAIL_SENDER_DOMAIN_STATUSES = ['pending', 'verified', 'failing'] as const;
+export type EmailSenderDomainStatus = (typeof EMAIL_SENDER_DOMAIN_STATUSES)[number];
+export const EMAIL_SENDER_DOMAIN_CHECK_ERRORS = ['dns_unavailable'] as const;
+export type EmailSenderDomainCheckError = (typeof EMAIL_SENDER_DOMAIN_CHECK_ERRORS)[number];
+export type EmailSenderDomainTable = Refine<G.EmailSenderDomainTable, { status: Generated<EmailSenderDomainStatus>; check_error: EmailSenderDomainCheckError | null }>;
 export type AdsAdSpendDayTable = Refine<G.AdsAdSpendDayTable, { level: ColumnType<(typeof AD_LEVELS)[number], (typeof AD_LEVELS)[number], never> }>;
 export type AdsAdSyncRunTable = Refine<
   G.AdsAdSyncRunTable,
@@ -1648,6 +1660,25 @@ export type HrPulseSurveyTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_RECORD_MINUTES_KINDS = ['interview', 'one_on_one'] as const;
+export type HrRecordMinutesKind = (typeof HR_RECORD_MINUTES_KINDS)[number];
+export const HR_RECORD_MINUTES_LANGUAGES = ['vi', 'en'] as const;
+export type HrRecordMinutesLanguage = (typeof HR_RECORD_MINUTES_LANGUAGES)[number];
+export const HR_RECORD_MINUTES_FEATURES = ['manual', 'meetings.summary', 'meetings.live_notes'] as const;
+export type HrRecordMinutesFeature = (typeof HR_RECORD_MINUTES_FEATURES)[number];
+export const HR_RECORD_MINUTES_CONSENT_METHODS = ['told_at_start', 'in_invite', 'in_writing', 'in_call_chat'] as const;
+export type HrRecordMinutesConsentMethod = (typeof HR_RECORD_MINUTES_CONSENT_METHODS)[number];
+export type HrRecordMinutesTable = Refine<
+  G.HrRecordMinutesTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    kind: ColumnType<HrRecordMinutesKind, HrRecordMinutesKind, G.NotGranted>;
+    language: ColumnType<HrRecordMinutesLanguage, HrRecordMinutesLanguage, G.NotGranted>;
+    feature: ColumnType<HrRecordMinutesFeature, HrRecordMinutesFeature, G.NotGranted>;
+    consent_method: ColumnType<HrRecordMinutesConsentMethod, HrRecordMinutesConsentMethod, G.NotGranted>;
+  },
+  'legal_entity_id'
+>;
 export type HrPayrollRunTable = Refine<G.HrPayrollRunTable, { status: Generated<(typeof HR_RUN_STATUSES)[number]> }>;
 export type HrPayrollLineTable = Refine<
   G.HrPayrollLineTable,
@@ -1712,6 +1743,7 @@ export type MeetingsMeetingTable = Refine<
 
 // A member's own opt-in to the alert when a tracked word comes up in a new meeting (#4873): the language of their mail is one of the two the CHECK allows.
 export type MeetingsTrackerAlertTable = Refine<G.MeetingsTrackerAlertTable, { language: Generated<MeetingLanguage> }>;
+export type MeetingsSampleDismissalTable = G.MeetingsSampleDismissalTable;
 
 // The morning briefing delivery setting of a member (#5080): content mode is 'count' (titles omitted in mail body) or 'full'.
 export const MORNING_NOTICE_CONTENTS = ['count', 'full'] as const;
@@ -1948,7 +1980,7 @@ export const SIGN_SOURCE_KINDS = [
   'meeting_minutes',
 ] as const;
 export type SignSourceKind = (typeof SIGN_SOURCE_KINDS)[number];
-export const SIGN_RELATIONSHIP_KINDS = ['renewal', 'addendum', 'termination'] as const;
+export const SIGN_RELATIONSHIP_KINDS = ['renewal', 'addendum', 'termination', 'revision'] as const;
 export type SignRelationshipKind = (typeof SIGN_RELATIONSHIP_KINDS)[number];
 export const SIGN_INSPECT_STATUSES = ['pending', 'passed', 'failed'] as const;
 export type SignInspectStatus = (typeof SIGN_INSPECT_STATUSES)[number];
@@ -2011,6 +2043,10 @@ export const SIGN_EVENT_TYPES = [
   'signer_viewed',
   'signer_otp_verified',
   'attachment_uploaded',
+  'comment_added',
+  'comment_replied',
+  'comment_resolved',
+  'revision_created',
   'deposit_notice_recorded',
   'signer_signed',
   'in_person_signed',
@@ -2060,6 +2096,10 @@ export const SIGN_KYC_CHECK_MODES = ['deterministic', 'ai', 'manual'] as const;
 export type SignKycCheckMode = (typeof SIGN_KYC_CHECK_MODES)[number];
 export const SIGN_DEPOSIT_CURRENCIES = ['VND'] as const;
 export type SignDepositCurrency = (typeof SIGN_DEPOSIT_CURRENCIES)[number];
+export const SIGN_COMMENT_AUTHOR_TYPES = ['signer', 'member'] as const;
+export type SignCommentAuthorType = (typeof SIGN_COMMENT_AUTHOR_TYPES)[number];
+export const SIGN_COMMENT_STATUSES = ['open', 'answered', 'resolved'] as const;
+export type SignCommentStatus = (typeof SIGN_COMMENT_STATUSES)[number];
 export const SIGN_DEPOSIT_AMOUNT_MODES = ['fixed', 'formula'] as const;
 export type SignDepositAmountMode = (typeof SIGN_DEPOSIT_AMOUNT_MODES)[number];
 
@@ -2134,6 +2174,13 @@ export type SignEnvelopeDepositTable = Refine<
   G.SignEnvelopeDepositTable,
   { currency: Generated<SignDepositCurrency>; amount_mode: Generated<SignDepositAmountMode> }
 >;
+export type SignEnvelopeCommentTable = Refine<
+  G.SignEnvelopeCommentTable,
+  {
+    author_type: SignCommentAuthorType;
+    status: Generated<SignCommentStatus>;
+  }
+>;
 export type SignEnvelopeObligationTable = Refine<
   G.SignEnvelopeObligationTable,
   { status: Generated<SignObligationStatus> }
@@ -2173,6 +2220,7 @@ export type SignPlaybookRuleTable = Refine<
   }
 >;
 type Refined = Tables<{
+  'ludy_email.sender_domain': EmailSenderDomainTable;
   'ludy_ads.ad_account': AdsAdAccountTable;
   'ludy_ads.ad_campaign_draft': AdsAdCampaignDraftTable;
   'ludy_ads.ad_campaign_request': AdsAdCampaignRequestTable;
@@ -2227,6 +2275,7 @@ type Refined = Tables<{
   'ludy_hr.policy_acknowledgement': HrPolicyAcknowledgementTable;
   'ludy_hr.probation_review': HrProbationReviewTable;
   'ludy_hr.pulse_survey': HrPulseSurveyTable;
+  'ludy_hr.record_minutes': HrRecordMinutesTable;
   'ludy_hr.recurring_allowance': HrRecurringAllowanceTable;
   'ludy_hr.salary_advance_request': HrSalaryAdvanceRequestTable;
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;
@@ -2243,6 +2292,7 @@ type Refined = Tables<{
   'ludy_meetings.meeting_result': MeetingsMeetingResultTable;
   'ludy_meetings.minutes_version': MeetingsMinutesVersionTable;
   'ludy_meetings.morning_notice': MeetingsMorningNoticeTable;
+  'ludy_meetings.sample_dismissal': MeetingsSampleDismissalTable;
   'ludy_meetings.tracker_alert': MeetingsTrackerAlertTable;
   'ludy_meetings.transcript_segment': MeetingsTranscriptSegmentTable;
   'ludy_meetings.translation': MeetingsTranslationTable;
@@ -2266,6 +2316,7 @@ type Refined = Tables<{
   'ludy_sign.ca_signing_request': SignCaSigningRequestTable;
   'ludy_sign.deposit_profile': G.SignDepositProfileTable;
   'ludy_sign.envelope': SignEnvelopeTable;
+  'ludy_sign.envelope_comment': SignEnvelopeCommentTable;
   'ludy_sign.envelope_deposit': SignEnvelopeDepositTable;
   'ludy_sign.envelope_document': SignEnvelopeDocumentTable;
   'ludy_sign.envelope_obligation': SignEnvelopeObligationTable;

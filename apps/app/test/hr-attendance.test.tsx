@@ -661,5 +661,73 @@ describe('HR Stage 5C Attendance UI (#4447)', () => {
     expect(adminHtml).toContain(`data-testid="hr-attendance-geofence-toggle-${geoId}"`);
     expect(adminHtml).toContain(`data-testid="hr-attendance-approve-exc-${logId}"`);
     expect(adminHtml).toContain(`data-testid="hr-attendance-reject-exc-${logId}"`);
+
+    // #5709: Multi-office per-card aria-labels include workplace name (VI/EN) and checkout re-open badges stay transparent.
+    const geoId2 = '00000000-0000-7000-8000-000000000078';
+    const reopenedSelf: HrSelfAttendanceListResult = {
+      ...selfWithGeofence,
+      logs: [
+        {
+          ...selfWithGeofence.logs[0]!,
+          checkoutGeofenceStatus: 'out_of_zone',
+          checkoutDistanceMeters: 1200,
+          exceptionStatus: 'pending',
+          exceptionDecidedAt: `${month}-24T04:00:00.000Z`,
+        },
+      ],
+    };
+    cache.current.setQueryData(['hr', 'self', 'attendance', 'list', { month }], reopenedSelf);
+    const selfReopenedVi = wrap(<HrAttendanceCheckinCard enabled />, 'vi');
+    expect(selfReopenedVi).toContain('Check-out ngoài vùng (1200m)');
+    expect(selfReopenedVi).toContain('Mở lại khi check-out (đã duyệt check-in)');
+    const selfReopenedEn = wrap(<HrAttendanceCheckinCard enabled />, 'en');
+    expect(selfReopenedEn).toContain('Check-out out of zone (1200m)');
+    expect(selfReopenedEn).toContain('Re-opened on check-out (check-in approved)');
+
+    const adminMultiOffice: HrAttendanceListResult = {
+      ...adminWithGeofence,
+      logs: [
+        {
+          ...adminWithGeofence.logs[0]!,
+          checkoutGeofenceStatus: 'out_of_zone',
+          checkoutDistanceMeters: 1200,
+          exceptionStatus: 'pending',
+          exceptionDecidedAt: `${month}-24T04:00:00.000Z`,
+        },
+      ],
+      geofences: [
+        adminWithGeofence.geofences![0]!,
+        {
+          id: geoId2,
+          legalEntityId: leId,
+          name: 'Chi nhánh Thủ Đức',
+          latitude: '10.849000',
+          longitude: '106.771000',
+          radiusMeters: 150,
+          wifiBssid: null,
+          wifiSsid: null,
+          enforcementMode: 'strict',
+          requireOnCheckout: true,
+          enabled: false,
+          updatedAt: `${month}-02T00:00:00.000Z`,
+        },
+      ],
+    };
+    cache.current.setQueryData(['hr', 'attendance', 'list', { month, anomaliesOnly: false }], adminMultiOffice);
+    const adminMultiVi = wrap(<HrAttendancePage />, 'vi');
+    expect(adminMultiVi).toContain('aria-label="Tắt vùng chấm công Văn phòng Quận 1"');
+    expect(adminMultiVi).toContain('aria-label="Sửa vùng chấm công Văn phòng Quận 1"');
+    expect(adminMultiVi).toContain('aria-label="Bật vùng chấm công Chi nhánh Thủ Đức"');
+    expect(adminMultiVi).toContain('aria-label="Sửa vùng chấm công Chi nhánh Thủ Đức"');
+    expect(adminMultiVi).toContain('Check-out ngoài vùng (1200m)');
+    expect(adminMultiVi).toContain('Mở lại khi check-out (đã duyệt check-in)');
+
+    const adminMultiEn = wrap(<HrAttendancePage />, 'en');
+    expect(adminMultiEn).toContain('aria-label="Disable workplace geofence Văn phòng Quận 1"');
+    expect(adminMultiEn).toContain('aria-label="Edit workplace geofence Văn phòng Quận 1"');
+    expect(adminMultiEn).toContain('aria-label="Enable workplace geofence Chi nhánh Thủ Đức"');
+    expect(adminMultiEn).toContain('aria-label="Edit workplace geofence Chi nhánh Thủ Đức"');
+    expect(adminMultiEn).toContain('Check-out out of zone (1200m)');
+    expect(adminMultiEn).toContain('Re-opened on check-out (check-in approved)');
   });
 });

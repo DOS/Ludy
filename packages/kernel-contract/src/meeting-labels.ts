@@ -48,7 +48,8 @@ export function labelProblem(text: string): LabelProblem | null {
     }
   }
   if (clean.includes('@')) return 'address';
-  if (/\d(?:[\s.\-/()+]?\d){6,}/.test(clean)) return 'digits';
+  // Seven digits, with any run of separators between them (a phone number is written "+84 (912) 345 678" as well as "0912 345 678"): everything the personal-data scan reports needs eight digits, so none of it fits in a label (#6039).
+  if (/\d(?:[\s.\-/()+]*\d){6,}/.test(clean)) return 'digits';
   return null;
 }
 

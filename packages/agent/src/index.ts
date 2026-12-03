@@ -105,6 +105,7 @@ export * from './title-model.ts';
 export * from './commitments-model.ts';
 export * from './template-suggest-model.ts';
 export * from './deal-update-model.ts';
+export * from './decision-conflict-model.ts';
 export * from './open-points-model.ts';
 export * from './procedure-model.ts';
 export * from './catch-up-model.ts';
