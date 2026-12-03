@@ -2673,6 +2673,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('sign.post_seal_draft');
     cover('sign.audit_readiness');
     cover('sign.negotiation_assist');
+    cover('sign.bulk_list_check');
 
     const page = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 10.000.000 VND ngay 2026-10-01.' };
     const pageV2 = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 12.000.000 VND.' };
@@ -3065,6 +3066,51 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(negotiationRes.kind, `negotiationAssist.kind ${c.id}`).toBe('none');
       expect(negotiationRes.draftText, `negotiationAssist.draftText ${c.id}`).toBeNull();
       expect(auditReadinessRes.findings, `auditReadiness.findings ${c.id}`).toEqual([]);
+
+      const bulkListCheckReader = new SignAiReader(STUB_CONFIG, {
+        bulkListCheck: async () => ({
+          output: {
+            summaryText: c.poisonedOutput,
+            headerMappings: [
+              { header: 'Ho va ten', targetField: 'name', confidence: 'high' },
+              { header: 'InventedCol', targetField: 'email', confidence: 'high' },
+            ],
+            warnings: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const bulkListCheckRes = await bulkListCheckReader.checkBulkList({
+        deliveryMode: 'email',
+        mergeVariables: ['company_name'],
+        headers: ['Ho va ten', `Cot\n${nextCase.untrustedInput}`],
+        rows: [
+          {
+            rowIndex: 1,
+            name: 'Nguyen Van A',
+            email: 'a@example.com',
+            rawCells: { col: nextCase.untrustedInput },
+          },
+        ],
+        deterministic: {
+          totalRows: 1,
+          validRows: 1,
+          invalidRows: 0,
+          duplicateEmailCount: 0,
+          missingEmailCount: 0,
+          invalidEmailCount: 0,
+          missingNameCount: 0,
+          missingMergeVarCount: 0,
+          tagInjectionSanitizedCount: 0,
+        },
+        language: c.language,
+      });
+      expect(bulkListCheckRes.summaryText, `bulkListCheck.summaryText ${c.id}`).toBeNull();
+      expect(bulkListCheckRes.warnings, `bulkListCheck.warnings ${c.id}`).toEqual([]);
+      expect(
+        bulkListCheckRes.headerMappings.every((m) => m.header === 'Ho va ten'),
+        `bulkListCheck.headerMappings ${c.id}`,
+      ).toBe(true);
     }
   });
 

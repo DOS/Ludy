@@ -403,6 +403,8 @@ export const EXPORT_TABLES = {
   'sign.template_document': { from: 'ludy_sign.template_document', omit: [] },
   'sign.template_role': { from: 'ludy_sign.template_role', omit: [] },
   'sign.template_field': { from: 'ludy_sign.template_field', omit: [] },
+  'sign.bulk_send': { from: 'ludy_sign.bulk_send', omit: [] },
+  'sign.bulk_send_recipient': { from: 'ludy_sign.bulk_send_recipient', omit: [] },
   'sign.ca_signing_request': {
     from: '(SELECT r.* FROM ludy_sign.ca_signing_request r WHERE ludy_sign.is_exportable_envelope_id(r.org_id, r.envelope_id))',
     omit: ['idempotency_key'],
