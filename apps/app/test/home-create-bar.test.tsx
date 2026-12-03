@@ -91,8 +91,8 @@ describe('homeCreateItems', () => {
     expect(ids(homeCreateItems(items(['finance'])))).toEqual(['uploadDocument', 'createSalesInvoice', 'importBankStatement', 'paySupplier']);
   });
 
-  it('shows a member only what a member may do: no supplier to pay, no payroll to run', () => {
-    expect(ids(homeCreateItems(items(['finance', 'hr', 'sign'], 'member'), 8))).toEqual(['uploadDocument', 'createSalesInvoice', 'importBankStatement', 'fileVat', 'newSignEnvelope']);
+  it('shows a member only what a member may do: no supplier to pay, no VAT to file, no payroll to run', () => {
+    expect(ids(homeCreateItems(items(['finance', 'hr', 'sign'], 'member'), 8))).toEqual(['uploadDocument', 'createSalesInvoice', 'importBankStatement', 'newSignEnvelope']);
     expect(ids(homeCreateItems(items(['finance', 'hr'], 'admin'), 8))).toContain('paySupplier');
     expect(ids(homeCreateItems(items(['finance', 'hr'], 'admin'), 8))).toContain('runPayroll');
   });

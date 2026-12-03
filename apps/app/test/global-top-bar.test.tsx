@@ -116,8 +116,8 @@ describe('buildQuickCreateItems', () => {
       canCreateTeamTask: false,
       canQuickCapture: false,
     });
-    // A member does not pay suppliers: the payable panel and the payroll screen are owners' and admins' (lean nav F10, #4800).
-    expect(minimalMember.map((i) => i.id)).toEqual(['uploadDocument', 'recordExpense', 'createSalesInvoice', 'importBankStatement', 'fileVat']);
+    // A member does not pay suppliers, file the VAT return or run payroll: those are owners' and admins' (lean nav F10, #4800).
+    expect(minimalMember.map((i) => i.id)).toEqual(['uploadDocument', 'recordExpense', 'createSalesInvoice', 'importBankStatement']);
   });
 });
 

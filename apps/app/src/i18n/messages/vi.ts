@@ -1804,6 +1804,7 @@ export const vi = {
     openInbox: 'Mở Chứng từ chờ duyệt',
     payable: {
       title: 'Hóa đơn cần chi',
+      none: 'Hiện không có hóa đơn nào đang chờ chi.',
       hint: 'Hóa đơn mua vào chưa có khoản chi. "Xin chi" gửi đề xuất chờ duyệt vào Hộp thư: một người khác duyệt (hoặc bạn, với xác thực hai lớp mới và giữ 24 giờ nếu tài khoản mới). Ludy không chuyển tiền.',
       ask: 'Xin chi',
       askOf: 'Xin chi cho {name}, hóa đơn {number}',

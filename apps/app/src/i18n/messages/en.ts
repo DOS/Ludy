@@ -1803,6 +1803,7 @@ export const en = {
     openInbox: 'Open the Document inbox',
     payable: {
       title: 'Invoices to pay',
+      none: 'No invoice is waiting to be paid.',
       hint: 'Received invoices that have no payment yet. "Ask to pay" sends a request for approval to the Inbox: a second person approves it (or you, with a fresh second factor and a 24 hour hold on a new account). Ludy does not move money.',
       ask: 'Ask to pay',
       askOf: 'Ask to pay {name}, invoice {number}',

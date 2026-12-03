@@ -61,7 +61,7 @@ export function buildQuickCreateItems(input: {
   if (!role || role === 'viewer') return [];
 
   const has = (mod: string) => modules.includes(mod);
-  // Paying a supplier and running payroll are owners' and admins' (the payable panel and the payroll screen are theirs).
+  // Paying a supplier, filing the VAT return and running payroll are owners' and admins' (the payable panel, the filing and the payroll screen are theirs).
   const manager = role === 'owner' || role === 'admin';
   const items: QuickCreateItem[] = [];
 
@@ -78,7 +78,8 @@ export function buildQuickCreateItems(input: {
     items.push({ id: 'importBankStatement', kind: 'link', to: '/o/$slug/bank', icon: 'bank' });
     // The "Hóa đơn cần chi" panel of Mua hàng: paying a supplier starts in one click, where it took about nine over three screens.
     if (manager) items.push({ id: 'paySupplier', kind: 'link', to: '/o/$slug/vendors', hash: 'supplier-payable', icon: 'vendors' });
-    items.push({ id: 'fileVat', kind: 'link', to: '/o/$slug/vat', icon: 'vat' });
+    // Filing is the permission `finance.vat.file`, which the Thuế screen checks for its own actions; the shortcut is for the roles that hold it by default.
+    if (manager) items.push({ id: 'fileVat', kind: 'link', to: '/o/$slug/vat', icon: 'vat' });
   }
   if (has('notes') && canQuickCapture) {
     items.push({ id: 'quickCapture', kind: 'action', icon: 'myWork', shortcut: 'Alt+Q' });

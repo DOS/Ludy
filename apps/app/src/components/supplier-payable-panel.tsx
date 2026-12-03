@@ -114,16 +114,28 @@ export function SupplierPayablePanel({ slug }: { slug: string }) {
   const requests = Object.values(asked);
   const visible = rows.length > 0 || requests.length > 0;
   // The Home action "Trả nhà cung cấp" links here (#supplier-payable): the invoices to pay arrive after the page opens, so the panel brings itself into view and takes the focus when it shows for that link (lean nav F10, #4800).
+  // When nothing waits to be paid, that link still gets its answer, once the list has been read: the panel says so, and is otherwise absent.
+  const linked = typeof window !== 'undefined' && window.location.hash === '#supplier-payable';
+  const none = !visible && linked && list.data !== undefined;
+  const shown = visible || none;
   useEffect(() => {
-    if (!visible || window.location.hash !== '#supplier-payable') return;
+    if (!shown || window.location.hash !== '#supplier-payable') return;
     const section = document.getElementById('supplier-payable');
     section?.scrollIntoView({ block: 'start' });
     section?.focus({ preventScroll: true });
-  }, [visible]);
+  }, [shown]);
+  if (none) {
+    return (
+      <section id="supplier-payable" tabIndex={-1} className="mb-6 scroll-mt-20 rounded-md border border-border p-4 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none print:hidden" aria-label={t('title')} data-testid="supplier-payable-none">
+        <h2 className="mb-1 text-sm font-semibold">{t('title')}</h2>
+        <p className="text-sm text-muted-foreground">{t('none')}</p>
+      </section>
+    );
+  }
   if (!visible) return null;
   return (
     // The anchor of the Home action "Trả nhà cung cấp" (lean nav F10, #4800): the link lands here, focused, with the invoices to pay.
-    <section id="supplier-payable" tabIndex={-1} className="mb-6 scroll-mt-20 rounded-md border border-border p-4 outline-none print:hidden" aria-label={t('title')} data-testid="supplier-payable">
+    <section id="supplier-payable" tabIndex={-1} className="mb-6 scroll-mt-20 rounded-md border border-border p-4 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none print:hidden" aria-label={t('title')} data-testid="supplier-payable">
       <h2 className="mb-1 text-sm font-semibold">{t('title')}</h2>
       <p className="mb-3 text-sm text-muted-foreground">{t('hint')}</p>
       {facts && (
