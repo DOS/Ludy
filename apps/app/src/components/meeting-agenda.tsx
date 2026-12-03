@@ -90,7 +90,7 @@ function AgendaDisabledNotice({
     return (
       <p className="text-xs text-muted-foreground" data-testid={offTestId}>
         {t('off')}{' '}
-        <Link to="/o/$slug/settings/bookings" params={{ slug }} hash="booking-settings" className="font-medium text-foreground underline">
+        <Link to="/o/$slug/settings/sales" params={{ slug }} hash="booking-settings" className="font-medium text-foreground underline">
           {t('offLink')}
         </Link>
       </p>
