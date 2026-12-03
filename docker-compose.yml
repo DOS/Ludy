@@ -475,6 +475,8 @@ services:
       default:
       extract:
       media:
+      # The bot's chunk endpoint is the kernel's own port (ludy-bot profile, #6100); no other service is on this network.
+      bot:
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -545,6 +547,37 @@ services:
       MEDIA_BODY_TIMEOUT_MS: ${MEDIA_BODY_TIMEOUT_MS:-300000}
     networks:
       media:
+
+  # The meeting bot's stream reader (L4b-4 and L4b-5, #6082, #6100, ADR-0052), off by default: it starts only with `--profile bot` and nothing in the default stack starts it.
+  # One run reads one Zoom RTMS stream: the worker that starts it (a later slice) hands it the short-lived grant on standard input (`docker compose run -T --rm ludy-bot < grant.json`), never
+  # in an argument or an environment variable, so the container needs `stdin_open` and no variables of its own. No credentials, no database client, no published port.
+  # What holds it if the process is subverted: a memory limit (a frame is checked for size only after it is whole, so the limit is the real ceiling), a read-only root, no capabilities, no new privileges, a small tmpfs.
+  # Network: it must reach Zoom's RTMS media hosts and the kernel, and nothing else. The `bot` network cannot be `internal` (the bot has to reach the internet for Zoom), and Docker cannot filter by host name, so
+  # Docker alone does NOT close the route. Two things hold it: the in-process allowlist (BOT_ALLOWED_HOSTS, Zoom by default) refuses any other stream address in the grant, and the OPERATOR's egress rule for the
+  # `bot` network (a host firewall or an egress proxy) must allow only the Zoom RTMS hosts and the kernel's chunk endpoint, and must block the cloud metadata address (169.254.169.254) and the host gateway
+  # (the Docker bridge's gateway address, which reaches the host's own services). Until that rule is in place do not start this profile on a host that holds cloud credentials. The kernel is the only other
+  # service on the `bot` network; the pilot and split layouts do not carry this service yet (nothing starts the bot until #6081 and #6084).
+  ludy-bot:
+    build:
+      context: .
+      dockerfile: apps/bot/Dockerfile
+    image: ludy-bot:local
+    profiles: ['bot']
+    stdin_open: true
+    restart: 'no'
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${BOT_MEM_LIMIT:-128m}
+    memswap_limit: ${BOT_MEM_LIMIT:-128m}
+    cpus: 0.5
+    pids_limit: 64
+    networks:
+      bot:
 
   # Health prober and alerts (plan §4.13), off by default: `docker compose --profile prober up -d`. Checks every
   # PROBER_INTERVAL_SECONDS and posts to ALERT_WEBHOOK_URL (stdout when unset). Test the path with
@@ -655,6 +688,8 @@ networks:
     internal: true
   media:
     internal: true
+  # Only the kernel and the bot (profile `bot`). Not internal: the bot must reach Zoom, so the route to everything else is closed by the operator's egress rule, not by Docker.
+  bot:
 
 volumes:
   db-data:
