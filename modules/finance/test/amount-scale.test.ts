@@ -38,7 +38,7 @@ describe('amount scale refusal', () => {
 });
 
 describe('invoice amounts below one dong', () => {
-  const line = (amount: string) => ({ lineNo: 1, description: 'x', unit: null, quantity: null, unitPrice: null, amount, vatRate: null, debitAccount: '6422', reason: '' });
+  const line = (amount: string) => ({ lineNo: 1, description: 'x', unit: null, quantity: null, unitPrice: null, amount, vatRate: null, account: '6422', reason: '' });
   const payload = (amounts: { line: string; subtotal: string; vatTotal: string; total: string }) =>
     ({ invoice: { subtotal: amounts.subtotal, vatTotal: amounts.vatTotal, total: amounts.total }, lines: [line(amounts.line)] }) as unknown as Parameters<
       typeof belowOneDongBooked

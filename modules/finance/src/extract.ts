@@ -820,7 +820,8 @@ export async function extractAndPropose(
       ...(related ? { related } : {}),
       ...(converted ? { foreign: { ...converted.foreign, source: 'invoice' as const } } : {}),
     },
-    lines,
+    // Transitional Step 1 mirror for origin/dev extraction-redteam.db.test.ts (reads raw p.payload.lines[].debitAccount); drop in #430 Step 2.
+    lines: lines.map((l) => ({ ...l, debitAccount: l.account })),
     ...(lookup.regime ? { regime: lookup.regime, ...(lookup.chartVersion ? { chartVersion: lookup.chartVersion } : {}) } : {}),
     journal: sale ? buildSalesJournal(lines, booked.vatTotal, memo, lookup.regime) : buildPurchaseJournal(lines, booked.vatTotal, memo),
     checks,

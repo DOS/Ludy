@@ -234,8 +234,8 @@ suite('invoice draft and stock move from a sales order (#2818)', () => {
         id: proposalId,
         revision: 1,
         lineAccounts: [
-          { lineNo: 1, debitAccount: '5111' },
-          { lineNo: 2, debitAccount: '5111' },
+          { lineNo: 1, account: '5111' },
+          { lineNo: 2, account: '5111' },
         ],
       },
       { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
