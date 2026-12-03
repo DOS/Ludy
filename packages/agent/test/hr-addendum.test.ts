@@ -8,11 +8,14 @@ import {
   InboxReader,
   PayrollPromptLeakError,
   evaluateAddendumCompleteness,
+  evaluateContractRenewalCompleteness,
   reviewAddendumDraft,
+  reviewContractRenewalDraft,
   withAiScope,
   type AiMeter,
   type HrAddendumCheckGenerator,
   type HrAddendumCheckInput,
+  type HrContractRenewalCheckInput,
 } from '../src/index.ts';
 
 const CONFIG = { baseURL: 'http://model.invalid/v1', apiKey: null, model: 'test', maxRetries: 0 };
@@ -229,5 +232,200 @@ describe('hr.addendum_check (#4528 Stage 6C)', () => {
     expect(rateLimited.reason).toBe('rate_limited');
     expect(rateLimited.readyToIssue).toBe(true);
     expect(rateLimited.lyNote).toBeNull();
+  });
+});
+
+function sampleRenewalInput(over: Partial<HrContractRenewalCheckInput> = {}): HrContractRenewalCheckInput {
+  return {
+    language: 'vi',
+    mode: 'contract_renewal',
+    consecutiveFixedTermCount: 1,
+    previousContractType: 'fixed_term',
+    previousEffectiveFrom: '2026-01-01',
+    previousContractEndOn: '2026-12-31',
+    previousProbationEndOn: null,
+    previousPayRate: '18000000',
+    previousTitle: 'Chuyên viên Nhân sự',
+    latestProbationDecision: null,
+    effectiveFrom: '2027-01-01',
+    contractType: 'fixed_term',
+    contractForm: 'electronic',
+    termMonths: 12,
+    contractEndOn: '2027-12-31',
+    fixedTermSequence: 2,
+    newPayRate: '20000000',
+    art20ExceptionCode: null,
+    art20ExceptionNote: null,
+    ...over,
+  };
+}
+
+describe('hr.addendum_check renewal/probation conversion mode (#6011 Stage 9C)', () => {
+  it('enforces Art. 20 deterministically with AI off and supports explicit exception overrides', async () => {
+    const secondFixed = evaluateContractRenewalCompleteness(sampleRenewalInput());
+    expect(secondFixed.readyToRenew).toBe(true);
+    expect(secondFixed.art20Status).toBe('second_final_fixed_term');
+    expect(secondFixed.findings.map((f) => f.code)).toContain('final_fixed_term_renewal');
+
+    // Mid-contract probation conversion preserving 1st fixed-term end date & sequence 1 stays first_fixed_term.
+    const midTermProbation = evaluateContractRenewalCompleteness(
+      sampleRenewalInput({
+        mode: 'probation_conversion',
+        consecutiveFixedTermCount: 1,
+        activeContractStartDate: '2026-01-01',
+        previousEffectiveFrom: '2026-01-01',
+        previousContractEndOn: '2026-12-31',
+        previousProbationEndOn: '2026-02-28',
+        latestProbationDecision: 'pass',
+        effectiveFrom: '2026-03-01',
+        termMonths: 12,
+        contractEndOn: '2026-12-31',
+        fixedTermSequence: 1,
+      }),
+    );
+    expect(midTermProbation.readyToRenew).toBe(true);
+    expect(midTermProbation.art20Status).toBe('first_fixed_term');
+    expect(midTermProbation.findings.map((f) => f.code)).not.toContain('final_fixed_term_renewal');
+
+    // Real 2nd renewal with fixedTermSequence=1 fails deterministically matching contractRenew.
+    const badSeqRenewal = evaluateContractRenewalCompleteness(
+      sampleRenewalInput({
+        consecutiveFixedTermCount: 1,
+        fixedTermSequence: 1,
+      }),
+    );
+    expect(badSeqRenewal.readyToRenew).toBe(false);
+    expect(badSeqRenewal.findings.map((f) => f.code)).toContain('invalid_fixed_term_sequence');
+
+    const thirdBlocked = evaluateContractRenewalCompleteness(
+      sampleRenewalInput({ consecutiveFixedTermCount: 2 }),
+    );
+    expect(thirdBlocked.readyToRenew).toBe(false);
+    expect(thirdBlocked.art20Status).toBe('indefinite_required');
+    expect(thirdBlocked.findings.map((f) => f.code)).toContain('must_convert_to_indefinite');
+
+    // Mid-term probation_conversion after 2 consecutive contracts MUST NOT bypass Art. 20(2).
+    const probationBypassBlocked = evaluateContractRenewalCompleteness(
+      sampleRenewalInput({
+        mode: 'probation_conversion',
+        consecutiveFixedTermCount: 2,
+        activeContractStartDate: '2027-01-01',
+        previousEffectiveFrom: '2027-01-01',
+        previousContractEndOn: '2027-12-31',
+        effectiveFrom: '2027-06-01',
+        contractEndOn: '2027-12-31',
+        fixedTermSequence: 2,
+      }),
+    );
+    expect(probationBypassBlocked.readyToRenew).toBe(false);
+    expect(probationBypassBlocked.art20Status).toBe('indefinite_required');
+
+    const thirdWithOverride = evaluateContractRenewalCompleteness(
+      sampleRenewalInput({
+        consecutiveFixedTermCount: 2,
+        isForeign: true,
+        art20ExceptionCode: 'foreign_employee',
+        art20ExceptionNote: 'Giấy phép lao động còn hiệu lực đến hết 2028.',
+      }),
+    );
+    expect(thirdWithOverride.readyToRenew).toBe(true);
+    expect(thirdWithOverride.art20Status).toBe('exception_applied');
+
+    // foreign_employee exception fails deterministically when isForeign=false (parity with hr.contract.renew).
+    const mismatchedForeign = evaluateContractRenewalCompleteness(
+      sampleRenewalInput({
+        consecutiveFixedTermCount: 2,
+        isForeign: false,
+        art20ExceptionCode: 'foreign_employee',
+        art20ExceptionNote: 'Số GPLD ABC12345.',
+      }),
+    );
+    expect(mismatchedForeign.readyToRenew).toBe(false);
+    expect(mismatchedForeign.art20Status).toBe('indefinite_required');
+    expect(mismatchedForeign.findings.map((f) => f.code)).toContain('art20_exception_mismatch');
+
+    // Never forwards raw exception note text (which may contain work permit numbers) into the LLM prompt.
+    let capturedPrompt = '';
+    await reviewContractRenewalDraft(
+      sampleRenewalInput({
+        consecutiveFixedTermCount: 2,
+        isForeign: true,
+        art20ExceptionCode: 'foreign_employee',
+        art20ExceptionNote: 'Số GPLD WP-2026-XYZ9988 còn hạn đến 2028.',
+      }),
+      {
+        generate: async ({ prompt }) => {
+          capturedPrompt = prompt;
+          return { output: { note: 'P1 gia hạn theo ngoại lệ Điều 20(2) từ 01/01/2027.' } };
+        },
+      },
+    );
+    expect(capturedPrompt).not.toContain('WP-2026-XYZ9988');
+
+    // contract_end_before_start must keep readyToRenew = false instead of being dropped.
+    const invalidEndBeforeStart = evaluateContractRenewalCompleteness(
+      sampleRenewalInput({
+        termMonths: null,
+        contractEndOn: '2026-12-15',
+      }),
+    );
+    expect(invalidEndBeforeStart.readyToRenew).toBe(false);
+    expect(invalidEndBeforeStart.findings.map((f) => f.code)).toContain('contract_end_before_start');
+
+    // Switching monthly -> hourly emits pay_basis_changed instead of false wage_decreased.
+    const changedBasis = evaluateContractRenewalCompleteness(
+      sampleRenewalInput({
+        previousPayBasis: 'monthly',
+        previousPayRate: '18000000',
+        newPayBasis: 'hourly',
+        newPayRate: '120000',
+      }),
+    );
+    expect(changedBasis.findings.map((f) => f.code)).toContain('pay_basis_changed');
+    expect(changedBasis.findings.map((f) => f.code)).not.toContain('wage_decreased');
+
+    // Under-one-month target after 2 consecutive contracts is also blocked by Art. 20(2).
+    const thirdUnderOneMonth = evaluateContractRenewalCompleteness(
+      sampleRenewalInput({
+        consecutiveFixedTermCount: 2,
+        contractType: 'none',
+        termMonths: null,
+        contractEndOn: '2027-01-20',
+        fixedTermSequence: null,
+      }),
+    );
+    expect(thirdUnderOneMonth.readyToRenew).toBe(false);
+    expect(thirdUnderOneMonth.art20Status).toBe('indefinite_required');
+
+    const aiOff = await reviewContractRenewalDraft(sampleRenewalInput({ contractType: 'indefinite', termMonths: null, contractEndOn: null, fixedTermSequence: null }), {
+      generate: null,
+    });
+    expect(aiOff.readyToRenew).toBe(true);
+    expect(aiOff.art20Status).toBe('indefinite_selected');
+    expect(aiOff.reason).toBe('ai_off');
+    expect(aiOff.lyNote).toBeNull();
+  });
+
+  it('uses pseudonym P1 via hr.addendum_check meter, refuses PII/hallucinations, and guards InboxReader', async () => {
+    const reader = new InboxReader(CONFIG, {
+      hrAddendumCheck: async () => ({
+        output: {
+          note: 'P1 chuyển từ lương 18.000.000 lên 20.000.000 VND từ 01/01/2027; đây là hợp đồng xác định thời hạn lần 2 theo Điều 20.',
+        },
+        usage: { inputTokens: 50, outputTokens: 25 },
+      }),
+    });
+    const ok = await reader.hrContractRenewalCheck(sampleRenewalInput());
+    expect(ok.reason).toBe('ok');
+    expect(ok.lyNote).toContain('P1');
+
+    const leakName = await reviewContractRenewalDraft(sampleRenewalInput(), {
+      forbidden: ['Nguyễn Thị Hằng'],
+      generate: async () => ({
+        output: { note: 'Nguyễn Thị Hằng gia hạn hợp đồng từ 2027-01-01.' },
+      }),
+    });
+    expect(leakName.reason).toBe('leak_refused');
+    expect(leakName.lyNote).toBeNull();
   });
 });
