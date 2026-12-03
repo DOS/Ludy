@@ -736,6 +736,8 @@ suite('ledger reports per month, quarter or year (#321)', () => {
     expect(stmt2026.b01.asOf).toBe('2026-03-31');
     expect(stmt2026.b02).toMatchObject({ from: '2025-04-01', to: '2026-03-31' });
     expect(byCode(stmt2026.b02.lines)['24']).toBe('3600000');
+    expect(stmt2026.b03).toMatchObject({ method: 'direct', from: '2025-04-01', to: '2026-03-31' });
+    expect(stmt2026.b09.payables.total.closingCredit).toBe('5940000');
     expect(stmt2026.comparison.startOfYear.asOf).toBe('2025-03-31');
     expect(stmt2026.comparison.startOfYear.amounts['311']).toBe('1980000');
     expect(stmt2026.comparison.lastYear).toMatchObject({ period: '2025', from: '2024-04-01', to: '2025-03-31' });
@@ -756,6 +758,20 @@ suite('ledger reports per month, quarter or year (#321)', () => {
     expect(xmlValue(xml, 'SoDauNam/ct311')).toBe('1980000');
     expect(xmlValue(xml, 'NamNay/ct24')).toBe('3600000');
     expect(xmlValue(xml, 'NamTruoc/ct24')).toBe('1800000');
+    expect(xml).not.toContain('<PL_LCTTTT>');
+
+    // Optional B03-DNN appendix via RPC (#967): emits PL_LCTTTT between PL_KQHDSXKD and PL_CDTK and records audit row.
+    const b03Export = await rpc('ledger/statementsHtkkExport', await tokenFor(viewer), { year: 2026, cashFlowMethod: 'direct' });
+    expect(b03Export.status).toBe(200);
+    expect(b03Export.body.xml).toContain('<PL_LCTTTT>');
+    expect(b03Export.body.xml.indexOf('<PL_LCTTTT>')).toBeGreaterThan(b03Export.body.xml.indexOf('<PL_KQHDSXKD>'));
+    expect(b03Export.body.xml.indexOf('<PL_CDTK>')).toBeGreaterThan(b03Export.body.xml.indexOf('<PL_LCTTTT>'));
+
+    const fyB03Export = await rpc('ledger/statementsHtkkExport', await tokenFor(owner), { year: 2026, cashFlowMethod: 'direct' }, fyOrg.slug);
+    expect(fyB03Export.status).toBe(200);
+    expect(xmlValue(fyB03Export.body.xml, 'kyKKhaiTuNgay')).toBe('01/04/2025');
+    expect(xmlValue(fyB03Export.body.xml, 'kyKKhaiDenNgay')).toBe('31/03/2026');
+    expect(fyB03Export.body.xml).toContain('<PL_LCTTTT>');
 
     await expect(
       runtime.query('finance.statements.period', { period: '2026', fiscalYearEndMonth: 12 }, { actor: asUser(owner), orgId: fyOrg.orgId }),
@@ -790,5 +806,57 @@ suite('ledger reports per month, quarter or year (#321)', () => {
       status: 422,
       body: { code: 'STATEMENTS_HTKK_FISCAL_YEAR' },
     });
+  });
+
+  it('puts an opening balance entry dated on period.from into B03 opening cash and B09 opening balances, never into period movements (#967)', async () => {
+    const freshOwner: Account = { subject: randomUUID(), email: 'opening-owner@ledger.test', session: randomUUID(), userId: '' };
+    const me = await rpc('me/get', await tokenFor(freshOwner), undefined, null);
+    expect(me.status).toBe(200);
+    freshOwner.userId = String(me.body?.userId);
+    const created = await rpc('org/create', await tokenFor(freshOwner), { name: 'Công ty B09 Đầu kỳ', idempotencyKey: randomUUID() }, null);
+    expect(created.status).toBe(200);
+    const openOrg = { slug: String(created.body?.slug), orgId: String(created.body?.orgId) };
+
+    const posted = await rpc(
+      'openingBalance/post',
+      await tokenFor(freshOwner, { mfa: true }),
+      {
+        asOf: '2026-01-01',
+        rows: [
+          { rowNo: 2, accountCode: '1111', accountName: '', debit: '50000000', credit: '' },
+          { rowNo: 3, accountCode: '131', accountName: '', partyTaxCode: '0312345670', partyName: 'Khách hàng Đầu kỳ', debit: '20000000', credit: '' },
+          { rowNo: 4, accountCode: '156', accountName: '', debit: '30000000', credit: '' },
+          { rowNo: 5, accountCode: '331', accountName: '', partyTaxCode: '0101234564', partyName: 'Nhà cung cấp Đầu kỳ', debit: '', credit: '10000000' },
+          { rowNo: 6, accountCode: '4111', accountName: '', debit: '', credit: '90000000' },
+        ],
+        idempotencyKey: randomUUID(),
+      },
+      openOrg.slug,
+    );
+    expect(posted.status, JSON.stringify(posted.body)).toBe(200);
+
+    const stmtRes = await rpc('ledger/statements', await tokenFor(freshOwner), { period: '2026' }, openOrg.slug);
+    expect(stmtRes.status).toBe(200);
+    const stmt = stmtRes.body;
+    expect(byCode(stmt.b03.lines)).toMatchObject({ '31': '0', '50': '0', '60': '50000000', '70': '50000000' });
+    expect(stmt.b09.cash.total).toEqual({ opening: '50000000', increase: '0', decrease: '0', closing: '50000000' });
+    expect(stmt.b09.inventories.total).toEqual({ opening: '30000000', increase: '0', decrease: '0', closing: '30000000' });
+    expect(stmt.b09.receivables.total).toEqual({
+      openingDebit: '20000000',
+      openingCredit: '0',
+      debit: '0',
+      credit: '0',
+      closingDebit: '20000000',
+      closingCredit: '0',
+    });
+    expect(stmt.b09.payables.total).toEqual({
+      openingDebit: '0',
+      openingCredit: '10000000',
+      debit: '0',
+      credit: '0',
+      closingDebit: '0',
+      closingCredit: '10000000',
+    });
+    expect(stmt.b09.equity.total).toEqual({ opening: '90000000', increase: '0', decrease: '0', closing: '90000000' });
   });
 });

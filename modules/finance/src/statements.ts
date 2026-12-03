@@ -23,6 +23,8 @@ import { DomainError, defineCommand, defineQuery, type QueryContext } from '@lud
 import { chartAccounts } from './accounts.ts';
 import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
+import { buildB03Direct, type B03DirectReport, type CashFlowEntry } from './domain/b03-cash-flow.ts';
+import { buildB09Notes, type B09NotesReport, type B09PartyInfo, type B09RawRow } from './domain/b09-notes.ts';
 import { ledgerPeriod, type LedgerPeriod } from './domain/ledger-reports.ts';
 import { comparisonPlan, type ComparisonPlan } from './domain/statement-comparison.ts';
 import { CLOSING_ACCOUNT, buildB01, buildB02, type ReportEntry, type ReportLine, type ReportLineDef, type UnmappedBalance } from './domain/tt133-reports.ts';
@@ -47,6 +49,12 @@ export interface StatementLine extends ReportLine {
   total: boolean;
 }
 
+export interface B03Statement extends B03DirectReport {
+  from: string;
+  to: string;
+  lastYear: { period: string; from: string; to: string; amounts: ColumnAmounts } | null;
+}
+
 // What financialStatements() reads, and what the HTKK export builds on (statements-htkk.ts).
 export interface StatementsBody {
   period: LedgerPeriod;
@@ -56,6 +64,8 @@ export interface StatementsBody {
   mixedCharts?: boolean;
   b01: { asOf: string; lines: StatementLine[]; unmapped: UnmappedRow[]; balanced: boolean };
   b02: { from: string; to: string; lines: StatementLine[]; unmapped: UnmappedRow[] };
+  b03?: B03Statement;
+  b09?: B09NotesReport;
 }
 
 // The line amounts of one column, by line code; a code the column's period has no entries for reads 0, never absent.
@@ -144,23 +154,181 @@ export function balances(ctx: QueryContext, legalEntityId: string, from: string 
 }
 
 type Part = 'b01' | 'b02' | 'start' | 'last_year' | 'previous';
+type RawCashLine = [string, boolean, string, string, string];
+type RawB09Row = { account_code: string; party_id: string | null; debit: string | null; credit: string | null };
+type RawB09Party = { id: string; name: string; tax_code: string | null };
 
-// B01's balances (every entry up to the period end) and B02's (the period's entries without a closing line) in ONE
-// statement (#365), so both statements see the same entries even in the query's READ COMMITTED transaction: an entry
-// posted while they read is in both or in neither. The comparison columns' balances (#2090) ride in the same
-// statement: B01 at the end of the previous year, and B02 of the periods `plan` names. The names of unmapped accounts
-// and parties are read afterwards; they only label rows whose amounts come from this statement.
-async function statementBalances(ctx: QueryContext, period: LedgerPeriod, legalEntityId: string, plan: ComparisonPlan | null): Promise<Record<Part, BalanceRow[]>> {
+interface SnapshotResult {
+  split: Record<Part, BalanceRow[]>;
+  cashOpening: string;
+  cashLines: RawCashLine[];
+  lastYearCashOpening: string;
+  lastYearCashLines: RawCashLine[];
+  b09Opening: B09RawRow[];
+  b09Movements: B09RawRow[];
+  b09Parties: Map<string, B09PartyInfo>;
+}
+
+const emptySplit = (): Record<Part, BalanceRow[]> => ({ b01: [], b02: [], start: [], last_year: [], previous: [] });
+
+function groupCashEntries(raw: ReadonlyArray<RawCashLine>): CashFlowEntry[] {
+  const byId = new Map<string, CashFlowEntry>();
+  for (const [entryId, reversal, accountCode, debit, credit] of raw) {
+    let entry = byId.get(entryId);
+    if (!entry) {
+      entry = { entryId, reversal, lines: [] };
+      byId.set(entryId, entry);
+    }
+    (entry.lines as CashFlowEntry['lines'][number][]).push({ accountCode, debit, credit });
+  }
+  return [...byId.values()];
+}
+
+const isOpeningEntrySql = sql<boolean>`(
+  j.source_type = 'finance.opening_balance'
+  OR EXISTS (
+    SELECT 1 FROM ludy_finance.journal_entry og
+    WHERE og.org_id = j.org_id AND og.id = j.reverses_entry_id AND og.source_type = 'finance.opening_balance'
+  )
+)`;
+
+const b09RowsQuery = (ctx: QueryContext, legalEntityId: string, from: string, to: string, mode: 'opening' | 'movements') => {
+  const partyExpr = sql<string | null>`CASE WHEN l.account_code LIKE '131%' OR l.account_code LIKE '331%' THEN COALESCE(dp.duplicate_of, l.party_id) ELSE NULL END`;
+  let q = ctx.trx
+    .selectFrom('ludy_finance.journal_line as l')
+    .innerJoin('ludy_finance.journal_entry as j', (join) => join.onRef('j.org_id', '=', 'l.org_id').onRef('j.id', '=', 'l.entry_id'))
+    .leftJoin('ludy_kernel.party as dp', (join) => join.onRef('dp.org_id', '=', 'l.org_id').onRef('dp.id', '=', 'l.party_id'))
+    .select('l.account_code')
+    .select(partyExpr.as('party_id'))
+    .select((eb) => [eb.fn.sum<string>('l.debit').as('debit'), eb.fn.sum<string>('l.credit').as('credit')])
+    .where('l.org_id', '=', ctx.orgId)
+    .where('l.legal_entity_id', '=', legalEntityId);
+  if (mode === 'opening') {
+    q = q.where((eb) =>
+      eb.or([
+        eb('j.entry_date', '<', from),
+        eb.and([eb('j.entry_date', '>=', from), eb('j.entry_date', '<=', to), isOpeningEntrySql]),
+      ]),
+    );
+  } else {
+    q = q.where('j.entry_date', '>=', from).where('j.entry_date', '<=', to).where(sql<boolean>`NOT ${isOpeningEntrySql}`);
+  }
+  return q.groupBy(['l.account_code', partyExpr]);
+};
+
+const cashOpeningSql = (ctx: QueryContext, legalEntityId: string, from: string, to: string) => sql<string>`(
+  SELECT COALESCE(pg_catalog.sum(l.debit - l.credit), 0)::text
+  FROM ludy_finance.journal_line l
+  JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
+  WHERE l.org_id = ${ctx.orgId}
+    AND l.legal_entity_id = ${legalEntityId}
+    AND (
+      j.entry_date < ${from}::date
+      OR (j.entry_date >= ${from}::date AND j.entry_date <= ${to}::date AND ${isOpeningEntrySql})
+    )
+    AND (l.account_code LIKE '111%' OR l.account_code LIKE '112%')
+)`;
+
+const cashEntriesSql = (ctx: QueryContext, legalEntityId: string, from: string, to: string) => sql<RawCashLine[]>`(
+  SELECT COALESCE(json_agg(json_build_array(r.entry_id, r.reversal, r.account_code, r.debit, r.credit) ORDER BY r.entry_id, r.line_no), '[]'::json)
+  FROM (
+    SELECT j.id::text AS entry_id, (j.reverses_entry_id IS NOT NULL) AS reversal, l.line_no, l.account_code, l.debit::text AS debit, l.credit::text AS credit
+    FROM ludy_finance.journal_entry j
+    JOIN ludy_finance.journal_line l ON l.org_id = j.org_id AND l.entry_id = j.id
+    WHERE j.org_id = ${ctx.orgId}
+      AND j.legal_entity_id = ${legalEntityId}
+      AND j.entry_date >= ${from}::date
+      AND j.entry_date <= ${to}::date
+      AND NOT ${isOpeningEntrySql}
+      AND EXISTS (
+        SELECT 1 FROM ludy_finance.journal_line l2
+        WHERE l2.org_id = j.org_id AND l2.entry_id = j.id
+          AND (l2.account_code LIKE '111%' OR l2.account_code LIKE '112%')
+      )
+      AND EXISTS (
+        SELECT 1 FROM ludy_finance.journal_line l3
+        WHERE l3.org_id = j.org_id AND l3.entry_id = j.id
+          AND l3.account_code NOT LIKE '111%' AND l3.account_code NOT LIKE '112%'
+      )
+  ) AS r
+)`;
+
+// All journal reads for B01, B02, comparison columns, B03-DNN, and B09-DNN in ONE statement (#365), so every
+// statement sees the exact same entries even in the query's READ COMMITTED transaction.
+async function statementSnapshot(
+  ctx: QueryContext,
+  period: LedgerPeriod,
+  legalEntityId: string,
+  plan: ComparisonPlan | null,
+  options: { includeB03: boolean; includeB09: boolean },
+): Promise<SnapshotResult> {
   let query = balances(ctx, legalEntityId, null, period.to, false)
     .select(sql.lit('b01').as('part'))
     .unionAll(balances(ctx, legalEntityId, period.from, period.to, true).select(sql.lit('b02').as('part')));
   if (plan?.startOfYear) query = query.unionAll(balances(ctx, legalEntityId, null, plan.startOfYear, false).select(sql.lit('start').as('part')));
   if (plan?.lastYear) query = query.unionAll(balances(ctx, legalEntityId, plan.lastYear.from, plan.lastYear.to, true).select(sql.lit('last_year').as('part')));
   if (plan?.previous) query = query.unionAll(balances(ctx, legalEntityId, plan.previous.from, plan.previous.to, true).select(sql.lit('previous').as('part')));
-  const rows = await query.orderBy('part').orderBy('account_code').execute();
-  const split: Record<Part, BalanceRow[]> = { b01: [], b02: [], start: [], last_year: [], previous: [] };
-  for (const { part, ...row } of rows) split[part as Part].push(row as BalanceRow);
-  return split;
+
+  if (!options.includeB03 && !options.includeB09) {
+    const rows = await query.orderBy('part').orderBy('account_code').execute();
+    const split = emptySplit();
+    for (const { part, ...row } of rows) split[part as Part].push(row as BalanceRow);
+    return { split, cashOpening: '0', cashLines: [], lastYearCashOpening: '0', lastYearCashLines: [], b09Opening: [], b09Movements: [], b09Parties: new Map() };
+  }
+
+  const b09OpenSql = options.includeB09 ? b09RowsQuery(ctx, legalEntityId, period.from, period.to, 'opening') : sql`SELECT NULL::text AS account_code, NULL::uuid AS party_id, '0'::numeric AS debit, '0'::numeric AS credit WHERE false`;
+  const b09ActSql = options.includeB09 ? b09RowsQuery(ctx, legalEntityId, period.from, period.to, 'movements') : sql`SELECT NULL::text AS account_code, NULL::uuid AS party_id, '0'::numeric AS debit, '0'::numeric AS credit WHERE false`;
+  const cashOpen = options.includeB03 ? cashOpeningSql(ctx, legalEntityId, period.from, period.to) : sql<string>`'0'::text`;
+  const cashLines = options.includeB03 ? cashEntriesSql(ctx, legalEntityId, period.from, period.to) : sql<RawCashLine[]>`'[]'::json`;
+  const lastCashOpen = options.includeB03 && plan?.lastYear ? cashOpeningSql(ctx, legalEntityId, plan.lastYear.from, plan.lastYear.to) : sql<string>`'0'::text`;
+  const lastCashLines = options.includeB03 && plan?.lastYear ? cashEntriesSql(ctx, legalEntityId, plan.lastYear.from, plan.lastYear.to) : sql<RawCashLine[]>`'[]'::json`;
+
+  interface SnapshotRow {
+    balances: Array<BalanceRow & { part: Part }>;
+    cash_opening: string;
+    cash_lines: RawCashLine[];
+    last_cash_opening: string;
+    last_cash_lines: RawCashLine[];
+    b09_opening: RawB09Row[];
+    b09_activity: RawB09Row[];
+    b09_parties: RawB09Party[];
+  }
+  const { rows } = await sql<SnapshotRow>`
+    WITH bal AS (${query}),
+    b09_open AS (${b09OpenSql}),
+    b09_act AS (${b09ActSql})
+    SELECT
+      (SELECT coalesce(json_agg(json_build_object('part', b.part, 'account_code', b.account_code, 'party_id', b.party_id, 'reversal', b.reversal, 'debit', b.debit::text, 'credit', b.credit::text) ORDER BY b.part, b.account_code), '[]'::json) FROM bal AS b) AS balances,
+      ${cashOpen} AS cash_opening,
+      ${cashLines} AS cash_lines,
+      ${lastCashOpen} AS last_cash_opening,
+      ${lastCashLines} AS last_cash_lines,
+      (SELECT coalesce(json_agg(json_build_object('account_code', o.account_code, 'party_id', o.party_id, 'debit', o.debit::text, 'credit', o.credit::text)), '[]'::json) FROM b09_open AS o) AS b09_opening,
+      (SELECT coalesce(json_agg(json_build_object('account_code', a.account_code, 'party_id', a.party_id, 'debit', a.debit::text, 'credit', a.credit::text)), '[]'::json) FROM b09_act AS a) AS b09_activity,
+      (SELECT coalesce(json_agg(json_build_object('id', p.id, 'name', p.name, 'tax_code', p.tax_code)), '[]'::json)
+       FROM ludy_kernel.party AS p
+       WHERE p.org_id = ${ctx.orgId}
+         AND p.id IN (SELECT party_id FROM b09_open WHERE party_id IS NOT NULL UNION SELECT party_id FROM b09_act WHERE party_id IS NOT NULL)) AS b09_parties
+  `.execute(ctx.trx);
+
+  const row = rows[0];
+  if (!row) throw new Error('the statements snapshot returned no row');
+  const split = emptySplit();
+  for (const { part, ...b } of row.balances) split[part].push(b);
+  const b09Parties = new Map<string, B09PartyInfo>();
+  for (const p of row.b09_parties) b09Parties.set(p.id, { name: p.name, taxCode: p.tax_code });
+  const toB09 = (list: RawB09Row[]): B09RawRow[] =>
+    list.map((r) => ({ accountCode: r.account_code, partyId: r.party_id, debit: r.debit ?? '0', credit: r.credit ?? '0' }));
+  return {
+    split,
+    cashOpening: row.cash_opening ?? '0',
+    cashLines: row.cash_lines ?? [],
+    lastYearCashOpening: row.last_cash_opening ?? '0',
+    lastYearCashLines: row.last_cash_lines ?? [],
+    b09Opening: toB09(row.b09_opening ?? []),
+    b09Movements: toB09(row.b09_activity ?? []),
+    b09Parties,
+  };
 }
 
 const amountsOf = (lines: ReportLine[]): ColumnAmounts => Object.fromEntries(lines.map((line) => [line.code, line.amount]));
@@ -189,34 +357,64 @@ async function unmappedRows(ctx: QueryContext, unmapped: UnmappedBalance[]): Pro
   }));
 }
 
-async function readStatements(ctx: QueryContext, periodText: string, legalEntityId: string, withComparison: boolean, fiscalYearEndMonth?: number) {
+async function readStatements(
+  ctx: QueryContext,
+  periodText: string,
+  legalEntityId: string,
+  withComparison: boolean,
+  fiscalYearEndMonth?: number,
+  options: { includeCashFlow?: boolean; includeNotes?: boolean } = {},
+) {
   const fyEndMonth = fiscalYearEndMonth ?? (await readFiscalYearEndMonth(ctx, legalEntityId));
   const period = ledgerPeriod(periodText, fyEndMonth);
   const plan = withComparison ? comparisonPlan(period, fyEndMonth) : null;
-  const sums = await statementBalances(ctx, period, legalEntityId, plan);
   // The chart is the entity's books on the period's last day; the period and its comparison columns are read with that one map (a part booked under another chart is flagged, not refused).
   // B01's start-of-year column is a balance at one day, so its span is that day (#5204).
   const spans = [period, ...(plan?.lastYear ? [plan.lastYear] : []), ...(plan?.previous ? [plan.previous] : [])].map((p) => ({ from: p.from, to: p.to }));
   if (plan?.startOfYear) spans.push({ from: plan.startOfYear, to: plan.startOfYear });
   const books = await statementsBooks(ctx, legalEntityId, period.to, spans);
+  const includeB03 = books.regime === 'tt133' && (options.includeCashFlow ?? withComparison);
+  const includeB09 = books.regime === 'tt133' && (options.includeNotes ?? withComparison);
+  const snapshot = await statementSnapshot(ctx, period, legalEntityId, plan, { includeB03, includeB09 });
+  const sums = snapshot.split;
   const defs = b02LinesFor(books.regime);
   const setup = b01For(books.regime);
   const b01 = buildB01(asEntries(sums.b01, period.to, legalEntityId), legalEntityId, period.to, 'VND', setup);
   const b02 = buildB02(asEntries(sums.b02, period.from, legalEntityId), legalEntityId, period.from, period.to, 'VND', defs);
+  let b03: B03Statement | undefined;
+  if (includeB03) {
+    const currentB03 = buildB03Direct(snapshot.cashOpening, groupCashEntries(snapshot.cashLines));
+    const lastB03 = plan?.lastYear ? buildB03Direct(snapshot.lastYearCashOpening, groupCashEntries(snapshot.lastYearCashLines)) : null;
+    b03 = {
+      ...currentB03,
+      from: period.from,
+      to: period.to,
+      lastYear: plan?.lastYear && lastB03 ? { period: plan.lastYear.period, from: plan.lastYear.from, to: plan.lastYear.to, amounts: amountsOf(lastB03.lines) } : null,
+    };
+  }
+  const b09 = includeB09 ? buildB09Notes({ opening: snapshot.b09Opening, movements: snapshot.b09Movements, parties: snapshot.b09Parties }) : undefined;
   const body: StatementsBody = {
     period,
     regime: books.regime,
     mixedCharts: books.mixedCharts,
     b01: { asOf: period.to, lines: withTotals(b01.lines, setup.defs), unmapped: await unmappedRows(ctx, b01.unmapped), balanced: b01.balanced },
     b02: { from: period.from, to: period.to, lines: withTotals(b02.lines, defs), unmapped: await unmappedRows(ctx, b02.unmapped) },
+    ...(b03 ? { b03 } : {}),
+    ...(b09 ? { b09 } : {}),
   };
   return { body, sums, plan, regime: books.regime, setup };
 }
 
 // The statements of one legal entity (#1280), without the comparison columns: what the HTKK export reads for the year
 // and the year before it.
-export async function financialStatements(ctx: QueryContext, periodText: string, legalEntityId: string, fiscalYearEndMonth?: number): Promise<StatementsBody> {
-  return (await readStatements(ctx, periodText, legalEntityId, false, fiscalYearEndMonth)).body;
+export async function financialStatements(
+  ctx: QueryContext,
+  periodText: string,
+  legalEntityId: string,
+  fiscalYearEndMonth?: number,
+  options?: { includeCashFlow?: boolean },
+): Promise<StatementsBody> {
+  return (await readStatements(ctx, periodText, legalEntityId, false, fiscalYearEndMonth, options)).body;
 }
 
 // The same with the comparison columns (#2090), for the screen and the workbook.
@@ -250,7 +448,7 @@ export const statementsPeriodQuery = defineQuery({
 // (the period) is the record of who took the statements out, and a failure stops the download. The HTKK XML of a
 // year's statements (#920) also records its format and the warnings the file was made with; the Excel workbook
 // records no format, as before.
-export const STATEMENTS_EXPORT_FORMATS = ['htkk_bctc_xml'] as const;
+export const STATEMENTS_EXPORT_FORMATS = ['htkk_bctc_xml', 'htkk_bctc_xml_b03'] as const;
 export const statementsExport = defineCommand({
   name: 'finance.statements.export',
   input: zStatementsInput.extend({

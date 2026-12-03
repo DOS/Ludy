@@ -6,17 +6,18 @@ balance into HTKK, the accountant downloads them as the XML file HTKK itself pro
 (B01a - DNN)", completes what Ludy does not hold (notes, signers, the tax office), then files it.
 
 - **Where:** "Sổ sách" screen, tab "Báo cáo tài chính", with a year picked: section "Báo cáo tài chính năm ... cho
-  HTKK", button "Xuất XML cho HTKK" (`GET /api/export/statements-htkk.xml?year=2026`). The section first lists what the
+  HTKK", button "Xuất XML cho HTKK" (`GET /api/export/statements-htkk.xml?year=2026` for the default B01a + B02 + F01 set, or `orpc.ledger.statementsHtkkExport` when the optional DRAFT B03-DNN appendix is selected). The section first lists what the
   file would get wrong or leave out (`ledger.statementsHtkkCheck`, below); the file is still written. The route refuses
   an org without a tax code (422 `TAX_CODE_REQUIRED`) or a blank name (422 `TAXPAYER_NAME_REQUIRED`), and a year
   outside 2001-2099 (422; the previous year must be a ledger period too).
 - **Who:** every member of the org (the roles of the statements), behind the Finance module switch. Each download
-  writes one audit row (`finance.statements.export`, detail `{ period: "2026", format: "htkk_bctc_xml", warnings }`,
+  writes one audit row (`finance.statements.export`, detail `{ period: "2026", format: "htkk_bctc_xml" | "htkk_bctc_xml_b03", warnings }`,
   never the figures); no row, no file. The response is `private, no-store`.
 - **Code:** the layout and the values are `modules/finance/src/domain/statements-htkk-xml.ts` (`HTKK_BCTC` holds the
-  form code, version and texts as data; `F01_ACCOUNTS` HTKK's account list); the queries are
-  `modules/finance/src/statements-htkk.ts`; the route is in `apps/kernel/src/http.ts`. Tests:
-  `modules/finance/test/statements-htkk-xml.test.ts` and the HTKK part of `apps/kernel/test/finance-ledger.db.test.ts`.
+  form code, version and texts as data; `F01_ACCOUNTS` HTKK's account list; `modules/finance/src/domain/b03-cash-flow.ts`
+  and `modules/finance/src/domain/b09-notes.ts` hold the DRAFT B03-DNN and B09-DNN builders); the queries are
+  `modules/finance/src/statements-htkk.ts` and `modules/finance/src/statements.ts`; the HTTP route is in `apps/kernel/src/http.ts` and the optional B03 export RPC in `apps/kernel/src/rpc.ts`. Tests:
+  `modules/finance/test/statements-htkk-xml.test.ts`, `modules/finance/test/b03-cash-flow.test.ts`, `modules/finance/test/b09-notes.test.ts`, and `apps/kernel/test/finance-ledger.db.test.ts`.
 
 ## Which form and version
 
@@ -96,11 +97,22 @@ Values:
 - Not verified: opening the file in HTKK and filing it on eTax. That is the acceptance step of #920 and needs the
   partner's accountant.
 
-## Not in this file
+## DRAFT B03-DNN and B09-DNN (issue #967, pending accountant confirmation #61)
 
-- The notes, B09-DNN: written by the accountant in HTKK (follow-up #967, with the cash flow statement).
-- The cash flow statement, B03-DNN (optional appendices `PL_LCTTTT`, `PL_LCTTGT`; #967).
-- B01b-DNN, B01-DNNKLT and B01-DNSN, and a supplementary filing.
+- **B03-DNN (Direct method `PL_LCTTTT`, DRAFT):** computed from posted journal entries touching cash and bank accounts
+  (`111`, `112`) and their counter-accounts (`modules/finance/src/domain/b03-cash-flow.ts`), excluding internal
+  `111`/`112` transfers and `finance.opening_balance` entries (which feed `ct60` opening cash) while separating gross
+  inflows and outflows in mixed vouchers and reversing entries in the opposite direction so `ct50 + ct60 + ct61 = ct70`
+  equals closing cash. Emitted in HTKK XML inside `PLuc/PL_LCTTTT` (between `PL_KQHDSXKD` and `PL_CDTK` per
+  `133_B01A_DNN_BCTC_232.xsd`) ONLY when selected (`cashFlowMethod: 'direct'`); default exports stay `B01a` + `B02` +
+  `F01`. Open points for `#61`: `6351` vs `635` for loan interest (`ct04`), credit purchases of fixed assets settled
+  later on `331` (`ct21` vs `ct02`), and `PL_LCTTGT` (Indirect method, deferred pending `#61` on `515`/`711`/`811`/working-capital splits).
+- **B09-DNN (Notes worksheet, DRAFT):** computed from the ledger (`modules/finance/src/domain/b09-notes.ts`) and shown
+  on the Statements screen and in the `B09-DNN` sheet of `statements.xlsx` for cash (`111`, `112`), receivables (`131`)
+  and payables (`331`) by party, inventories (`151`-`157`), fixed assets (`211`, `214`), and equity (`411`, `421`).
+  Narrative notes and accounting policies remain in HTKK.
+- **Not in this file:** B09-DNN XML nodes (HTKK does not include B09 in form 683 XML), `PL_LCTTGT` (deferred pending #61),
+  B01b-DNN, B01-DNNKLT and B01-DNSN, and a supplementary filing.
 
 ## Questions for the partner's accountant
 
