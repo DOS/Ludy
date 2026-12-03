@@ -11,6 +11,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import type { NextMeetingConfirmed, NextMeetingStatus } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { contextToken } from './invariant/fixtures/context-token.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -27,6 +28,7 @@ const vnInstant = (day: string, minute: number): string => new Date(Date.parse(`
 suite('the next meeting proposed from the minutes (#6186)', () => {
   const dbName = `ludy_test_next_meeting_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
+  let appUrl = '';
   const pools: pg.Pool[] = [];
   let orgId = '';
   let orgBId = '';
@@ -48,6 +50,18 @@ suite('the next meeting proposed from the minutes (#6186)', () => {
     }
   }
   const sqlAdmin = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) => admin((c) => c.query<R>(text, params));
+  async function asMember<T>(who: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = new pg.Client({ connectionString: appUrl });
+    await c.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(users[who] as string, orgId)]);
+      return await fn(c);
+    } finally {
+      await c.query('ROLLBACK').catch(() => {});
+      await c.end();
+    }
+  }
 
   // A meeting recorded by `rec`, started 09:00 in Vietnam three days ago and an hour long, readable by `readers`.
   const startedAt = vnInstant(vnDay(-3), 9 * 60);
@@ -95,10 +109,11 @@ suite('the next meeting proposed from the minutes (#6186)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
-    const appUrl = new URL(adminUrl);
-    appUrl.username = 'ludy_app';
-    appUrl.password = 'test-app-pw';
-    const appPool = createPool({ connectionString: appUrl.toString(), max: 4 });
+    const app = new URL(adminUrl);
+    app.username = 'ludy_app';
+    app.password = 'test-app-pw';
+    appUrl = app.toString();
+    const appPool = createPool({ connectionString: appUrl, max: 4 });
     const workerUrl = new URL(adminUrl);
     workerUrl.username = 'ludy_worker';
     workerUrl.password = 'test-worker-pw';
@@ -423,5 +438,74 @@ suite('the next meeting proposed from the minutes (#6186)', () => {
     await sqlAdmin("UPDATE ludy_meetings.action_item SET title = 'Công việc đã ẩn', when_drafted = '' WHERE org_id = $1 AND id = $2", [orgId, itemId]);
     expect(await refuses(confirm('rec', id, day, { startMinute: 15 * 60 }))).toBe('NEXT_MEETING_DATE_INVALID');
     expect(await blocks('rec')).toHaveLength(countBefore);
+  });
+
+  it('enforces calendar_event owner and manual kind in next_meeting_block RLS and reset_next_meeting_block_titles (#6307)', async () => {
+    const seedEvent = async (who: string, kind: 'manual' | 'time_off' | 'booking', title: string, dayOffset: number, startHour: number): Promise<string> => {
+      const eventId = randomUUID();
+      const d = vnDay(dayOffset);
+      await sqlAdmin(
+        `INSERT INTO ludy_kernel.calendar_event (org_id, id, user_id, starts_at, ends_at, time_zone, title, kind, status, created_by)
+         VALUES ($1, $2, $3, $4::timestamptz, $5::timestamptz, 'Asia/Ho_Chi_Minh', $6, $7, 'active', $3)`,
+        [orgId, eventId, users[who], vnInstant(d, startHour * 60), vnInstant(d, startHour * 60 + 30), title, kind],
+      );
+      return eventId;
+    };
+    const eventTitle = async (eventId: string) =>
+      (await sqlAdmin<{ title: string | null }>('SELECT title FROM ludy_kernel.calendar_event WHERE org_id = $1 AND id = $2', [orgId, eventId])).rows[0]?.title;
+
+    const mUpdate = await meeting('org', [], 'Họp dự án RLS');
+    const otherManual = await seedEvent('other', 'manual', 'Lịch riêng của người khác', 9, 9);
+    const recTimeOff = await seedEvent('rec', 'time_off', 'Nghỉ phép riêng', 9, 10);
+    const recBooking = await seedEvent('rec', 'booking', 'Lịch hẹn khách hàng', 9, 11);
+    const recManual = await seedEvent('rec', 'manual', 'Họp tiếp: Tiêu đề cũ', 9, 12);
+
+    // Direct tenant SQL inserts under rec's RLS context: reject other user's manual event and rec's non-manual events, allow rec's own manual event.
+    await asMember('rec', async (c) => {
+      const attemptInsert = async (eventId: string): Promise<string> => {
+        await c.query('SAVEPOINT p_block');
+        try {
+          await c.query(
+            `INSERT INTO ludy_meetings.next_meeting_block (org_id, id, meeting_id, calendar_event_id, user_id, language)
+             VALUES ($1, $2, $3, $4, $5, 'vi')`,
+            [orgId, randomUUID(), mUpdate, eventId, users.rec],
+          );
+          await c.query('RELEASE SAVEPOINT p_block');
+          return 'allowed';
+        } catch (error) {
+          await c.query('ROLLBACK TO SAVEPOINT p_block');
+          return (error as { code?: string }).code ?? 'ERR';
+        }
+      };
+
+      expect(await attemptInsert(otherManual)).toBe('42501');
+      expect(await attemptInsert(recTimeOff)).toBe('42501');
+      expect(await attemptInsert(recBooking)).toBe('42501');
+      expect(await attemptInsert(recManual)).toBe('allowed');
+    });
+
+    // Defense-in-depth trigger check on UPDATE: bypass RLS via admin seed to link all 3 events, then rename meeting.
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.next_meeting_block (org_id, id, meeting_id, calendar_event_id, user_id, language)
+       VALUES ($1, $2, $3, $4, $5, 'vi'), ($1, $6, $3, $7, $5, 'vi'), ($1, $8, $3, $9, $5, 'vi')`,
+      [orgId, randomUUID(), mUpdate, otherManual, users.rec, randomUUID(), recTimeOff, randomUUID(), recManual],
+    );
+    await exec('rec', 'meetings.meeting.rename', { meetingId: mUpdate, title: 'Họp đã đổi tên' });
+    expect(await eventTitle(otherManual)).toBe('Lịch riêng của người khác');
+    expect(await eventTitle(recTimeOff)).toBe('Nghỉ phép riêng');
+    expect(await eventTitle(recManual)).toBe('Họp tiếp');
+
+    // Defense-in-depth trigger check on DELETE: other user's linked manual event stays untouched while rec's own resets cleanly.
+    const mDel = await meeting('org', [], 'Họp sắp xóa RLS');
+    const otherManualDel = await seedEvent('other', 'manual', 'Lịch khác lúc xóa', 10, 9);
+    const recManualDel = await seedEvent('rec', 'manual', 'Họp tiếp: Sắp xóa', 10, 12);
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.next_meeting_block (org_id, id, meeting_id, calendar_event_id, user_id, language)
+       VALUES ($1, $2, $3, $4, $5, 'vi'), ($1, $6, $3, $7, $5, 'vi')`,
+      [orgId, randomUUID(), mDel, otherManualDel, users.rec, randomUUID(), recManualDel],
+    );
+    await exec('rec', 'meetings.meeting.delete', { meetingId: mDel });
+    expect(await eventTitle(otherManualDel)).toBe('Lịch khác lúc xóa');
+    expect(await eventTitle(recManualDel)).toBe('Họp tiếp');
   });
 });
