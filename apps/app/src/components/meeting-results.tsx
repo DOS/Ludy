@@ -6,7 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
-import { MEETING_SUMMARY_TEMPLATES, templateSections, textToSections, type ActionItemView, type AssigneeAnswer, type MeetingSummaryTemplate, type MeetingVisibility, type MinutesTemplateCopy, type TranscriptRedacted } from '@ludy/kernel-contract';
+import { MEETING_SUMMARY_TEMPLATES, templateSections, textToSections, type ActionItemView, type AssigneeAnswer, type MeetingLanguage, type MeetingSummaryTemplate, type MeetingVisibility, type MinutesTemplateCopy, type TranscriptRedacted } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -24,6 +24,7 @@ import { DraftRedactionDialog, RedactionNudge, useRedactCandidatesQuery } from '
 import { MeetingZalo } from './meeting-zalo.tsx';
 import { MeetingChatPost } from './meeting-chat.tsx';
 import { MinutesLinkPanel } from './minutes-link.tsx';
+import { MeetingHrAttachPanel } from './meeting-hr-attach.tsx';
 import { MeetingTranslation } from './meeting-translation.tsx';
 import { MeetingCatchUp } from './meeting-catch-up.tsx';
 import { MeetingNotesMinutes } from './meeting-notes-minutes.tsx';
@@ -658,6 +659,7 @@ export function MeetingResults({
   minutesTemplate = null,
   title = '',
   visibility,
+  language,
   slug,
   minutesLink,
   signInfo,
@@ -670,6 +672,7 @@ export function MeetingResults({
   minutesTemplate?: MinutesTemplateCopy | null;
   title?: string;
   visibility?: MeetingVisibility;
+  language?: MeetingLanguage;
   slug?: string;
   minutesLink?: ReactNode;
   signInfo?: {
@@ -820,6 +823,14 @@ export function MeetingResults({
         {isRecorder && published !== null && <MinutesLinkPanel key={`link-${meetingId}`} meetingId={meetingId} slug={slug} />}
         {/* #4947: an owner or admin who is not the recorder sees the links of this meeting and can end one (the recorder may be away); no create button, and nothing is drawn for them when there is no link. */}
         {!isRecorder && published !== null && <MinutesLinkPanel key={`link-manage-${meetingId}`} meetingId={meetingId} slug={slug} manager />}
+        <MeetingHrAttachPanel
+          key={`hr-attach-${meetingId}`}
+          meetingId={meetingId}
+          isRecorder={isRecorder}
+          hasPublished={published !== null}
+          {...(visibility !== undefined ? { visibility } : {})}
+          {...(language !== undefined ? { language } : {})}
+        />
         {isRecorder && <TemplatePicker meetingId={meetingId} template={template} copy={minutesTemplate} />}
         {/* Cues spoken to Vy in the meeting (#4807): the recorder's click drafts a marked item for each, found by code */}
         {isRecorder && <MeetingVoiceCues key={`cues-${meetingId}`} meetingId={meetingId} />}

@@ -43,6 +43,7 @@ import { PlatformRecordings } from '../components/meeting-recordings.tsx';
 import { ConsentPolicyCard, useConsentPolicy } from '../components/consent-policy.tsx';
 import { MinutesEsignCard } from '../components/minutes-esign.tsx';
 import { MinutesLinkSwitchCard } from '../components/minutes-link.tsx';
+import { HrMinutesAttachSwitchCard } from '../components/hr-minutes-attach-switch.tsx';
 import { MeetingHookCard } from '../components/meeting-hook.tsx';
 import { MinutesChannelsCard } from '../components/meeting-chat.tsx';
 import { RecordingNotice } from '../components/recording-notice.tsx';
@@ -1014,6 +1015,7 @@ export function MeetingsPage() {
                 <ConsentPolicyCard />
                 <MinutesEsignCard />
                 <MinutesLinkSwitchCard slug={slug} />
+                <HrMinutesAttachSwitchCard />
                 <MeetingHookCard />
                 <MinutesChannelsCard />
               </>

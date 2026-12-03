@@ -58,6 +58,7 @@ import { LeaveBalancePanel } from '../components/hr-leave-panel.tsx';
 import { HrProbationPanel } from '../components/hr-probation-panel.tsx';
 import { HrOkrPanel } from '../components/hr-okr-panel.tsx';
 import { HrOffboardingPanel, HrOneOnOnePanel, HrPulseAdminPanel } from '../components/hr-stage8d-panels.tsx';
+import { HrRecordMinutesPanel } from '../components/hr-record-minutes-panel.tsx';
 import { SeveranceCalculatorPanel } from '../components/hr-severance-panel.tsx';
 import { HrAddendumPanel, HrAssetsPanel, HrCareerTimelinePanel, countUnreturnedAssets } from '../components/hr-stage6c-panels.tsx';
 import { HrOnboardingReviewQueue, HrOvertimeReviewQueue } from '../components/hr-stage5b-queues.tsx';
@@ -2387,6 +2388,8 @@ export function Detail({
         </div>
       )}
       {endEmployee.error && <ErrorText>{errorMessage(endEmployee.error)}</ErrorText>}
+
+      <HrRecordMinutesPanel employeeId={e.id} />
 
       {owner && e.status === 'ended' && !e.erased && (
         <div className="mt-5 border-t pt-4">

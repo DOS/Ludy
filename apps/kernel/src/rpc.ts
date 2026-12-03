@@ -1616,6 +1616,10 @@ export function createRpcHandler(
         }),
       ),
       export: os.org.export.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.org.export.get', {}, { actor, orgId }))),
+      hrMinutesAttach: {
+        get: os.org.hrMinutesAttach.get.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.org.hr_minutes_attach.get', {}, { actor, orgId }))),
+        set: os.org.hrMinutesAttach.set.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.org.set_hr_minutes_attach', input, { actor, orgId }))),
+      },
     },
     hr: {
       departments: {
@@ -2237,6 +2241,11 @@ export function createRpcHandler(
           }),
         ),
       },
+      minutesCopy: {
+        list: os.hr.minutesCopy.list.handler(hrQuery('hr.minutes_copy.list')),
+        get: os.hr.minutesCopy.get.handler(hrQuery('hr.minutes_copy.get')),
+        delete: os.hr.minutesCopy.delete.handler(hrCommand('hr.minutes_copy.delete')),
+      },
     },
     notes: {
       list: os.notes.list.handler(notesQuery('notes.note.list')),
@@ -2462,6 +2471,11 @@ export function createRpcHandler(
         revoke: os.meetings.minutesLink.revoke.handler(meetingsCommand('meetings.minutes_link.revoke')),
         list: os.meetings.minutesLink.list.handler(meetingsQuery('meetings.minutes_link.list')),
         orgList: os.meetings.minutesLink.orgList.handler(meetingsQuery('meetings.minutes_link.org_list')),
+      },
+      minutesHr: {
+        list: os.meetings.minutesHr.list.handler(meetingsQuery('meetings.minutes.hr_links')),
+        attach: os.meetings.minutesHr.attach.handler(meetingsCommand('meetings.minutes.attach_hr')),
+        detach: os.meetings.minutesHr.detach.handler(meetingsCommand('meetings.minutes.detach_hr')),
       },
       search: os.meetings.search.handler(meetingsQuery('meetings.search')),
       speakingStyle: { get: os.meetings.speakingStyle.get.handler(meetingsQuery('meetings.speaking_style.get')) },
