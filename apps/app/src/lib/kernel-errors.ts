@@ -743,6 +743,8 @@ export const KERNEL_ERROR_CODES = [
   'TEMPLATE_SUGGEST_NOT_NEEDED',
   // Vy listing what a meeting left open (#4768).
   'OPEN_POINTS_BUSY',
+  // Vy comparing a draft's decisions with the series' earlier ones (#6097).
+  'DECISION_CONFLICT_BUSY',
   // Vy writing a procedure from a meeting and the recorder's save of it (#5888).
   'PROCEDURE_BUSY',
   'PROCEDURE_STEP_REFUSED',

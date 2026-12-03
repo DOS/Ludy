@@ -15,6 +15,7 @@ import { placeCommands } from './place.ts';
 import { titleCommands, titleQueries } from './title.ts';
 import { commitmentsCommands, commitmentsQueries } from './commitments.ts';
 import { templateSuggestCommands, templateSuggestQueries } from './template-suggest.ts';
+import { decisionConflictCommands, decisionConflictQueries } from './decision-conflict.ts';
 import { openPointsCommands, openPointsQueries } from './open-points.ts';
 import { procedureCommands, procedureQueries } from './procedure.ts';
 import { catchUpCommands, catchUpQueries } from './catch-up.ts';
@@ -1243,6 +1244,7 @@ export const meetingsCommands = [
   ...commitmentsCommands,
   ...templateSuggestCommands,
   ...openPointsCommands,
+  ...decisionConflictCommands,
   ...procedureCommands,
   ...catchUpCommands,
   ...notesMinutesCommands,
@@ -1307,6 +1309,7 @@ export const meetingsQueries = [
   ...commitmentsQueries,
   ...templateSuggestQueries,
   ...openPointsQueries,
+  ...decisionConflictQueries,
   ...procedureQueries,
   ...catchUpQueries,
   ...notesMinutesQueries,

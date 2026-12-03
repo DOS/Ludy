@@ -269,6 +269,7 @@ import { zMeetingPlaceSet, zMeetingSetPlace } from './meeting-place.ts';
 import { zCommitmentsAnswer } from './meeting-commitments.ts';
 import { zTemplateSuggestion, zTemplateVyAnswer } from './meeting-template-suggest.ts';
 import { zVoiceCueDraft, zVoiceCueDrafted } from './meeting-voice-cue.ts';
+import { zDecisionConflictAnswer } from './meeting-decision-conflict.ts';
 import { zOpenPointsAnswer } from './meeting-open-points.ts';
 import { zProcedureAnswer, zProcedureSave, zProcedureSaved } from './meeting-procedure.ts';
 import {
@@ -646,6 +647,12 @@ export const meetingsContract = {
   openPoints: {
     status: oc.input(zSummaryRef).output(zSummaryStatus),
     list: oc.input(zSummaryRef).output(zOpenPointsAnswer),
+  },
+  // A decision of the draft that contradicts an earlier one of the same series (#6097): `status` is the button, `check` the click (or the card's own run before publishing) that has the recorder's own Vy
+  // compare the draft's decisions with the published decisions of the series that the recorder reads. The answer goes to the browser and is stored nowhere; it never blocks the publish.
+  decisionConflict: {
+    status: oc.input(zSummaryRef).output(zSummaryStatus),
+    check: oc.input(zSummaryRef).output(zDecisionConflictAnswer),
   },
   // "Viết thành quy trình" (#5888): `status` is the button (the same answer as the chapters'), `propose` the click that has the recorder's own Vy draft, from the transcript, a title and numbered steps that each
   // cite the line they rest on (the run keeps the checked proposal in its private result and the answer names the run), and `save` the recorder's explicit second click, which names the run only: the server copies
