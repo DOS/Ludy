@@ -92,22 +92,66 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     expires: '2026-12-16',
   },
   {
-    fn: 'ludy_sign.public_add_comment(text,integer,integer,text,text,text,text)',
+    fn: 'ludy_sign.public_direct_start(text,text,text,text,text,jsonb,text,text)',
     app: 'sign',
     mode: 'direct',
     entitlement: 'edge_entitlement',
-    callerFile: 'sign-link.ts',
+    callerFile: 'sign-direct-link.ts',
     secdef: true,
     appExecutable: true,
-    reason: 'Two-step pre-registration for #6022 (Slice 7c-2 OTP-gated public clause question definer)',
+    reason: 'Two-step pre-registration for #6092 (Slice 7c-3 2-way self-serve public .docx intake public_direct_start overload)',
+    expires: '2026-12-31',
+  },
+  {
+    fn: 'ludy_sign.public_hub_start(text,uuid,text,text,text,text,jsonb,text,text)',
+    app: 'sign',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'sign-public-hub.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #6092 (Slice 7c-3 2-way self-serve public .docx intake public_hub_start overload)',
+    expires: '2026-12-31',
+  },
+  {
+    fn: 'ludy_hr.public_interview_booking_resolve(text)',
+    app: 'hr',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'hr-interview-booking-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #6012 (Stage 9D S9-4 1-time candidate interview booking org lookup definer gated via isHrAllowedForOrg in hr-interview-booking-http.ts)',
+    expires: '2026-12-31',
+  },
+  {
+    fn: 'ludy_hr.public_interview_booking_view(text)',
+    app: 'hr',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'hr-interview-booking-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #6012 (Stage 9D S9-4 1-time candidate interview booking view definer gated via resolveBookingOrg in hr-interview-booking-http.ts)',
+    expires: '2026-12-31',
+  },
+  {
+    fn: 'ludy_hr.public_interview_booking_consume(text,timestamp with time zone,timestamp with time zone)',
+    app: 'hr',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'hr-interview-booking-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #6012 (Stage 9D S9-4 1-time candidate interview booking consume definer gated via resolveBookingOrg in hr-interview-booking-http.ts)',
     expires: '2026-12-31',
   },
 ];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   [
-    'ludy_meetings.redact_drop_private_results(uuid)',
-    'sealed-context definer (requires ctx_org_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only redaction command',
-    { reason: '#6038 the redaction drops every member\'s private Vy results of the meeting it rewrote', expires: '2026-12-31' },
+    'ludy_meetings.erase_void_minutes_envelopes(uuid[])',
+    'sealed-context definer (requires ctx_org_id and an owner of the org); reachable only after the Runtime has run the owner-only erasure command, which hands it the meetings it rewrote; it voids the unsigned minutes envelopes of those meetings and keeps the signed ones',
+    { reason: 'Step 1 of 2 pre-registration for #6110 (the personal-data erase voids the unsigned eSign minutes envelopes of the meetings it rewrote and counts the signed ones it keeps)', expires: '2026-12-31' },
   ],
   [
     'ludy_meetings.action_item_redact_lock(uuid,uuid[])',
@@ -140,6 +184,30 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'sealed-context definer (requires ctx_org_id and system actor); only reachable after Runtime enforces MODULE_OFF and entitlement',
     {
       reason: 'Step 1 of 2 pre-registration for #540 (Email E3 cross-org sender domain uniqueness check definer, granted to ludy_tenant)',
+      expires: '2026-12-31',
+    },
+  ],
+  [
+    'ludy_hr.attendance_correction_employee_name(uuid,uuid)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
+    {
+      reason: 'Two-step pre-registration for #6009 (Stage 9A attendance correction employee display name lookup, granted to ludy_tenant)',
+      expires: '2026-12-31',
+    },
+  ],
+  [
+    'ludy_hr.employee_scheduled_hours_per_day(uuid,uuid,date)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
+    {
+      reason: 'Two-step pre-registration for #6009 (Stage 9A self/manager scheduled hours lookup without exposing salary columns, granted to ludy_tenant)',
+      expires: '2026-12-31',
+    },
+  ],
+  [
+    'ludy_hr.self_payroll_dependents(uuid)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
+    {
+      reason: 'Two-step pre-registration for #6010 (Stage 9B self-service dependent list without sealed ID/tax values, granted to ludy_tenant)',
       expires: '2026-12-31',
     },
   ],
@@ -212,6 +280,7 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_sign.public_deposit_qr_source(text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_deposit_notice_preflight(text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_record_deposit_notice(text,text,text,text,integer,text,text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_add_comment(text,integer,integer,text,text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.api_key_authenticate(text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.api_key_envelopes_list(text,text,integer)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.api_key_envelope_get(text,uuid)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-api-v1.ts', secdef: true, appExecutable: true },
@@ -539,6 +608,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_meetings.personal_notice_items(text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.personal_row_ids(text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.procedure_notes_erase(uuid)', 'sealed-context definer (requires ctx_org_id and a user actor and refuses unless the context is the meeting\'s recorder); only reachable after Runtime enforces MODULE_OFF and entitlement, called only by the recorder\'s meetings.transcript.redact to erase the notes made from the transcript it redacts'],
+  ['ludy_meetings.redact_drop_private_results(uuid)', 'sealed-context definer (requires ctx_org_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only redaction command (#6038)'],
   ['ludy_meetings.search_segment_ids(text,integer,integer)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.transcript_publish(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_notes.private_counts()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
@@ -1321,6 +1391,9 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
         } else if (entry.callerFile === 'hr-careers-http.ts') {
           expect(src).toMatch(appOnRe);
           blockGateRe = /\bisHrAllowedForOrg\s*\(/;
+        } else if (entry.callerFile === 'hr-interview-booking-http.ts') {
+          expect(src).toMatch(appOnRe);
+          blockGateRe = bareName === 'public_interview_booking_resolve' ? /\bisHrAllowedForOrg\s*\(/ : /\bresolveBookingOrg\s*\(/;
         } else if (entry.callerFile === 'projects-github-webhook.ts') {
           expect(src).toMatch(appOnRe);
           blockGateRe = appOnRe;

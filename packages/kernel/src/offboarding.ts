@@ -348,6 +348,10 @@ export const EXPORT_TABLES = {
     from: '(SELECT e.* FROM ludy_sign.envelope e WHERE ludy_sign.is_exportable_envelope_id(e.org_id, e.id))',
     omit: [],
   },
+  'sign.envelope_comment': {
+    from: '(SELECT ec.* FROM ludy_sign.envelope_comment ec WHERE ludy_sign.is_exportable_envelope_id(ec.org_id, ec.envelope_id))',
+    omit: ['ip_hash', 'signer_identity_hash', 'author_email_hash'],
+  },
   'sign.envelope_deposit': {
     from: '(SELECT d.* FROM ludy_sign.envelope_deposit d WHERE ludy_sign.is_exportable_envelope_id(d.org_id, d.envelope_id))',
     omit: ['signer_ip_hash'],
@@ -644,6 +648,8 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.candidate_stage_transition': { from: 'ludy_hr.candidate_stage_transition', omit: [] },
   'hr.interview_scorecard': { from: 'ludy_hr.interview_scorecard', omit: [] },
   'hr.job_offer': { from: 'ludy_hr.job_offer', omit: [] },
+  // Frozen HR copy of published interview or 1:1 meeting minutes attached to a candidate or employee record with its own consent record (#5914, ADR-0063), readable by owners and admins only.
+  'hr.record_minutes': { from: 'ludy_hr.record_minutes', omit: [] },
   // The glossary the org keeps for Vy's spelling (#4043): plain text an owner or admin wrote (no personal data by its rules). Its owner_admin policy shows the system actor nothing, so the snapshot would
   // export an empty table: the owner's own session reads it here.
   'meetings.glossary_term': { from: 'ludy_meetings.glossary_term', omit: [] },
