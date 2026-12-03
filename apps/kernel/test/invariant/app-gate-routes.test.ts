@@ -117,6 +117,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   // #6012 (HR Stage 9D S9-4, 1-time candidate interview slot picker): Stage 9D moves /view and /book from 'pending' to 'sql' (public_interview_booking_* definers + edge entitlement gate -> opaque 404).
   '/api/hr/interview-booking/view': { app: 'hr', gate: 'pending', why: '#6012 Stage 9D S9-4 (public 1-time candidate interview slot-picker view pre-registration; gated in SQL via ludy_hr.public_interview_booking_resolve + public_interview_booking_view + org_app_on + entitlement -> opaque 404)' },
   '/api/hr/interview-booking/book': { app: 'hr', gate: 'pending', why: '#6012 Stage 9D S9-4 (public 1-time candidate interview slot-picker confirmation pre-registration; gated in SQL via ludy_hr.public_interview_booking_resolve + public_interview_booking_consume + org_app_on + entitlement -> opaque 404)' },
+  // #541 (Email E4): sandboxed HTML preview route; Step 2 moves to gate: 'runtime' (email.template.preview_html enforces MODULE_OFF + entitlement).
+  '/api/email/preview': { app: 'email', gate: 'pending', why: '#541 Email E4 (ticket-authenticated sandboxed template preview pre-registration; ticket minted behind authenticate() and GET re-checks session + runtime email.template.preview_html MODULE_OFF gate)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that
