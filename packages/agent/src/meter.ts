@@ -156,6 +156,8 @@ export const AI_FEATURES = {
   // The recorder's Vy listing what a meeting left open (#4768): one call over the transcript, the recorder waiting for it, through their own meter.
   'meetings.open_points': 'meetings',
   'meetings.decision_conflict': 'meetings',
+  // The recorder's Vy reading published decisions and action items of a meeting linked to overdue invoices to propose pausing payment reminders (#6098): one foreground call, counts only stored, through their own meter.
+  'meetings.pay_promise': 'meetings',
   // The recorder's Vy drafting a written procedure (a title and cited steps) from a meeting's transcript (#5888): one call over the transcript, the recorder waiting for it, through their own meter.
   'meetings.procedure': 'meetings',
   // A member's Vy catching them up in a few cited lines on published minutes they missed (#5130): one call over published minutes only, through their own meter.

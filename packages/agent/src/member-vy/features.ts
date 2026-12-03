@@ -46,6 +46,8 @@ export const MEMBER_VY_FEATURE_TABLE = {
   'meetings.open_points': { module: 'meetings', expiryMinutes: 30 },
   // The recorder's Vy comparing the decisions of a draft with the published decisions of the same series the recorder reads, in the foreground (#6097): one model call, the answer to the browser, counts only in the result row.
   'meetings.decision_conflict': { module: 'meetings', expiryMinutes: 30 },
+  // The recorder's Vy checking published decisions and action items for a promise-to-pay date in the foreground (#6098): one model call, the proposal shown for explicit confirmation, counts only in the result row.
+  'meetings.pay_promise': { module: 'meetings', expiryMinutes: 30 },
   // The recorder's Vy drafting a written procedure, a title and numbered steps that each cite the transcript lines they rest on, from the transcript in the foreground (#5888): one model call, the recorder waiting for it, the run's subject the meeting; the run's private result (sealed to the recorder) holds the checked proposal and a fingerprint of the transcript lines, which the recorder's explicit save copies into a private note and refuses when the transcript changed since. Its own key, so it never cuts off a transcription, a summary, a translation, a question, a brief, chapters, commitments, a title or the open points (#3029).
   'meetings.procedure': { module: 'meetings', expiryMinutes: 30 },
   // A member's Vy catching them up in a few cited lines on published minutes they missed (#5130, L33): one foreground model call over published minutes only, shown and never stored (counts only). Its own key, so it never cuts off any other meeting feature (#3029).
