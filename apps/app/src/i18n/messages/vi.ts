@@ -8738,6 +8738,7 @@ export const vi = {
     sendAgainUnknown: 'Chưa thấy trên nền tảng, gửi lại',
     wasSent: 'Đã gửi rồi',
     hidden: 'Đã ẩn',
+    hideUncertain: 'Chưa rõ đang ẩn hay hiện',
     hiding: 'Đang ẩn…',
     unhiding: 'Đang hiện lại…',
     hideFailed: 'Chưa đổi được.',
@@ -9947,9 +9948,11 @@ export const vi = {
     status: {
       active: 'Đang kết nối',
       expired: 'Đã hết hạn, hãy kết nối lại',
+      owner_left: 'Cần kết nối lại',
       revoked: 'Đã ngắt',
       error: 'Có lỗi, hãy kết nối lại',
     },
+    ownerLeftNotice: 'Người đã kết nối nhà cung cấp này không còn là chủ sở hữu hoặc quản trị viên nên thông tin đăng nhập đã lưu không dùng được. Chủ sở hữu hoặc quản trị viên cần kết nối lại.',
     states: {
       works: 'Kết nối dùng được',
       wrong_credentials: 'Sai thông tin đăng nhập',
@@ -22831,6 +22834,7 @@ export const vi = {
         follow_up_approved: "Tạo công việc cho nhóm, gắn với một cuộc hội thoại (do đồng nghiệp AI đề xuất, người duyệt)",
         hide_begin: 'Bắt đầu gọi nền tảng để ẩn bình luận',
         hide_record: 'Ghi kết quả ẩn bình luận từ nền tảng',
+        hide_stale: 'Đóng yêu cầu ẩn bình luận quá hạn chưa có kết quả',
         history_begin: 'Bắt đầu đọc lịch sử trò chuyện từ nền tảng',
         history_record: 'Ghi kết quả đọc lịch sử trò chuyện từ nền tảng',
         ingest: 'Nhận bình luận và tin nhắn từ nền tảng',
