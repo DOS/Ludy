@@ -4,7 +4,7 @@
 // published; until then it says "Bản nháp". The facts come from the meeting row and code (see lib/minutes.ts); Ludy signs nothing, so the signature block is blank.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { MEETING_PLACE_MAX, type MeetingLanguage, type MeetingSummaryTemplate } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -146,11 +146,25 @@ export function MinutesSheet({ model, company, title, place, template }: { model
   );
 }
 
+export type PlaceDraft = { text: string; basedOn: string };
+
+/** Pins the meeting's loaded updatedAt on first edit so background refetches never overwrite the stale check stamp (#6054). */
+export function editPlace(draft: PlaceDraft | null, text: string, loadedAt: string): PlaceDraft {
+  return { text, basedOn: draft ? draft.basedOn : loadedAt };
+}
+
+/** Shapes the `meetings.meeting.set_place` call with trimmed empty-to-null conversion and loaded stamp (#6054). */
+export function placeSaveInput(meetingId: string, value: string, basedOn: string) {
+  return { meetingId, place: value.trim() === '' ? null : value, basedOn };
+}
+
 export function MeetingMinutesPage() {
   const t = useTranslations('meetings');
   const { slug, id } = useParams({ strict: false }) as { slug: string; id: string };
-  // What the person typed since the page opened; null until then, so the field shows the place the recorder saved (#5013).
-  const [typed, setTyped] = useState<string | null>(null);
+  // What the person typed since the page opened plus the meeting updatedAt it loaded from (#5013, #6054).
+  const [typed, setTyped] = useState<PlaceDraft | null>(null);
+  const [reloadingPlace, setReloadingPlace] = useState(false);
+  const placeRef = useRef<HTMLInputElement>(null);
   // Paper gets the light theme while printing, whatever the screen uses.
   usePrintInLight();
   // Outside the shell nothing else names the tab (WCAG 2.4.2, DESIGN.md section 7).
@@ -158,9 +172,17 @@ export function MeetingMinutesPage() {
   const meeting = useQuery(orpc.meetings.get.queryOptions({ input: { meetingId: id } }));
   // The recorder saves the place on the meeting; it is then in the meeting's own read, for the recorder and the readers.
   const savePlace = useMutation({
-    mutationFn: (value: string) => orpc.meetings.setPlace.call({ meetingId: id, place: value.trim() === '' ? null : value }),
-    onSuccess: () => {
-      setTyped(null);
+    mutationFn: (value: PlaceDraft) => orpc.meetings.setPlace.call(placeSaveInput(id, value.text, value.basedOn)),
+    onSuccess: async (_saved, vars) => {
+      const refetched = await meeting.refetch();
+      const freshStamp = refetched.data?.updatedAt;
+      if (!refetched.isError) {
+        setTyped((cur) => {
+          if (!cur) return null;
+          if (cur.text === vars.text && cur.basedOn === vars.basedOn) return null;
+          return freshStamp ? { text: cur.text, basedOn: freshStamp } : cur;
+        });
+      }
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.key() });
     },
   });
@@ -191,9 +213,10 @@ export function MeetingMinutesPage() {
   }
   const members = org.data.members;
   const savedPlace = meeting.data.place ?? '';
-  const place = typed ?? savedPlace;
+  const place = typed ? typed.text : savedPlace;
   // The limit is counted in code points, as the server and the database count it (#5043): an emoji is one, so the field's maxLength is only the loose UTF-16 bound the schemas use (two units a character at most).
   const placeTooLong = [...place.trim()].length > MEETING_PLACE_MAX;
+  const placeStale = (savePlace.error as { code?: string } | null)?.code === 'PLACE_STALE';
   const placeError = savePlace.error ? errorMessage(savePlace.error) : placeTooLong ? t('minutes.placeTooLong', { max: String(MEETING_PLACE_MAX) }) : null;
   const model = buildMinutes(meeting.data, results.data, (userId) => memberLabel(members, userId, t('results.unknownMember')));
   const originalLanguage: MeetingLanguage =
@@ -211,14 +234,48 @@ export function MeetingMinutesPage() {
         <div className="flex flex-wrap items-end gap-3">
           <div className="space-y-1">
             <Label htmlFor="minutes-place">{t('minutes.placeLabel')}</Label>
-            <Input {...fieldControl('minutes-place', { hint: true, error: placeError !== null })} value={place} maxLength={MEETING_PLACE_MAX * 2} onChange={(e) => setTyped(e.target.value)} className="w-72" />
+            <Input
+              ref={placeRef}
+              {...fieldControl('minutes-place', { hint: true, error: placeError !== null })}
+              value={place}
+              maxLength={MEETING_PLACE_MAX * 2}
+              disabled={reloadingPlace}
+              onChange={(e) => setTyped((cur) => editPlace(cur, e.target.value, meeting.data.updatedAt))}
+              className="w-72"
+            />
             <p id={fieldHintId('minutes-place')} className="text-xs text-muted-foreground">
               {t(meeting.data.isRecorder ? 'minutes.placeHintRecorder' : 'minutes.placeHint')}
             </p>
             <FieldError id="minutes-place">{placeError}</FieldError>
+            {placeStale && (
+              <Button
+                type="button"
+                variant="outline"
+                className="whitespace-normal h-auto min-h-8 py-1.5 max-w-full text-left"
+                loading={reloadingPlace}
+                disabled={reloadingPlace}
+                onClick={async () => {
+                  setReloadingPlace(true);
+                  let refetchedOk = false;
+                  try {
+                    const res = await meeting.refetch();
+                    if (!res.isError) {
+                      refetchedOk = true;
+                      setTyped(null);
+                      savePlace.reset();
+                    }
+                  } finally {
+                    setReloadingPlace(false);
+                  }
+                  if (refetchedOk) requestAnimationFrame(() => placeRef.current?.focus());
+                }}
+              >
+                {t('minutes.placeReloadLatest')}
+              </Button>
+            )}
           </div>
           {meeting.data.isRecorder && place.trim() !== savedPlace && (
-            <Button type="button" variant="outline" loading={savePlace.isPending} disabled={placeTooLong} onClick={() => savePlace.mutate(place)}>
+            <Button type="button" variant="outline" loading={savePlace.isPending} disabled={placeTooLong || reloadingPlace} onClick={() => savePlace.mutate({ text: place, basedOn: typed ? typed.basedOn : meeting.data.updatedAt })}>
               {t('minutes.placeSave')}
             </Button>
           )}

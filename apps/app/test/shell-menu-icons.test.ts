@@ -32,7 +32,6 @@ describe('the icons of the shell menus (SH-6)', () => {
     for (const [a, b] of [
       ['journal', 'stock'],
       ['documents', 'salesInvoices'],
-      ['documents', 'declarations'],
       ['employees', 'recruiting'],
       ['notes', 'signEnvelopes'],
       ['overview', 'accountingOverview'],

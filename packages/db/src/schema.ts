@@ -1954,7 +1954,7 @@ export const SIGN_SOURCE_KINDS = [
   'meeting_minutes',
 ] as const;
 export type SignSourceKind = (typeof SIGN_SOURCE_KINDS)[number];
-export const SIGN_RELATIONSHIP_KINDS = ['renewal', 'addendum', 'termination'] as const;
+export const SIGN_RELATIONSHIP_KINDS = ['renewal', 'addendum', 'termination', 'revision'] as const;
 export type SignRelationshipKind = (typeof SIGN_RELATIONSHIP_KINDS)[number];
 export const SIGN_INSPECT_STATUSES = ['pending', 'passed', 'failed'] as const;
 export type SignInspectStatus = (typeof SIGN_INSPECT_STATUSES)[number];
@@ -2017,6 +2017,10 @@ export const SIGN_EVENT_TYPES = [
   'signer_viewed',
   'signer_otp_verified',
   'attachment_uploaded',
+  'comment_added',
+  'comment_replied',
+  'comment_resolved',
+  'revision_created',
   'deposit_notice_recorded',
   'signer_signed',
   'in_person_signed',
@@ -2066,6 +2070,10 @@ export const SIGN_KYC_CHECK_MODES = ['deterministic', 'ai', 'manual'] as const;
 export type SignKycCheckMode = (typeof SIGN_KYC_CHECK_MODES)[number];
 export const SIGN_DEPOSIT_CURRENCIES = ['VND'] as const;
 export type SignDepositCurrency = (typeof SIGN_DEPOSIT_CURRENCIES)[number];
+export const SIGN_COMMENT_AUTHOR_TYPES = ['signer', 'member'] as const;
+export type SignCommentAuthorType = (typeof SIGN_COMMENT_AUTHOR_TYPES)[number];
+export const SIGN_COMMENT_STATUSES = ['open', 'answered', 'resolved'] as const;
+export type SignCommentStatus = (typeof SIGN_COMMENT_STATUSES)[number];
 export const SIGN_DEPOSIT_AMOUNT_MODES = ['fixed', 'formula'] as const;
 export type SignDepositAmountMode = (typeof SIGN_DEPOSIT_AMOUNT_MODES)[number];
 
@@ -2139,6 +2147,13 @@ export type SignCaSigningRequestTable = Refine<
 export type SignEnvelopeDepositTable = Refine<
   G.SignEnvelopeDepositTable,
   { currency: Generated<SignDepositCurrency>; amount_mode: Generated<SignDepositAmountMode> }
+>;
+export type SignEnvelopeCommentTable = Refine<
+  G.SignEnvelopeCommentTable,
+  {
+    author_type: SignCommentAuthorType;
+    status: Generated<SignCommentStatus>;
+  }
 >;
 export type SignEnvelopeObligationTable = Refine<
   G.SignEnvelopeObligationTable,
@@ -2272,6 +2287,7 @@ type Refined = Tables<{
   'ludy_sign.ca_signing_request': SignCaSigningRequestTable;
   'ludy_sign.deposit_profile': G.SignDepositProfileTable;
   'ludy_sign.envelope': SignEnvelopeTable;
+  'ludy_sign.envelope_comment': SignEnvelopeCommentTable;
   'ludy_sign.envelope_deposit': SignEnvelopeDepositTable;
   'ludy_sign.envelope_document': SignEnvelopeDocumentTable;
   'ludy_sign.envelope_obligation': SignEnvelopeObligationTable;

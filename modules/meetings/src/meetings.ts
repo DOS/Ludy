@@ -208,6 +208,7 @@ interface MeetingRow {
   updated_at: Date | string;
   started_at_iso?: string | null;
   created_at_iso?: string;
+  updated_at_iso?: string;
 }
 
 function toSummary(
@@ -240,7 +241,7 @@ function toSummary(
     platform,
     readersCount,
     createdAt: r.created_at_iso ?? new Date(r.created_at).toISOString(),
-    updatedAt: new Date(r.updated_at).toISOString(),
+    updatedAt: r.updated_at_iso ?? new Date(r.updated_at).toISOString(),
   };
 }
 
@@ -714,6 +715,7 @@ export function buildMeetingListQuery(db: Db, orgId: string, today: string, inpu
     .select([
       sql<string | null>`pg_catalog.to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('started_at_iso'),
       sql<string>`pg_catalog.to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('created_at_iso'),
+      sql<string>`pg_catalog.to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('updated_at_iso'),
     ])
     .where('org_id', '=', orgId)
     // A meeting past its text date is gone from its day, not from the nightly job's run (#2579).
@@ -841,6 +843,7 @@ export const meetingGet = defineQuery({
       .select([
         sql<string | null>`pg_catalog.to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('started_at_iso'),
         sql<string>`pg_catalog.to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('created_at_iso'),
+        sql<string>`pg_catalog.to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('updated_at_iso'),
       ])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.meetingId)
