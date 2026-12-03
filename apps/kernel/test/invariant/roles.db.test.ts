@@ -182,30 +182,21 @@ suite('role assignments on PostgreSQL (#1279)', () => {
     expect(roles.filter((r) => r.scope === 'legal_entity').map((r) => r.key)).toEqual(['external_accountant', 'finance.entity_chief_accountant']);
     expect(roles.find((r) => r.key === 'social.marketer')).toEqual({ key: 'social.marketer', module: 'social', scope: 'org' });
     // Both chief accountants mark the VAT return filed too (finance.vat.file, #1508), for their entities.
-    // The Service inbox (CV3, #2306) seeds kernel.conversation.direct.read for desk.agent; step 2 of #2331 item 7 adds
-    // kernel.conversation.direct.write so read and write grants on direct/email threads are split in the database.
-    // Accept both the unsplit seed and the split seed in step 1 so step 2 passes Invariant suite (from base).
+    // The Service inbox (CV3, #2306) seeds kernel.conversation.direct.read and #2331 item 7 adds kernel.conversation.direct.write for desk.agent.
     // vy.use (ADR-0049 decision 10, #2612) is the one permission a viewer may hold and the one every preset role of the
     // catalog but finance.viewer grants; every other row is pinned below.
     const VY_ROLES = ['crm.sales', 'desk.agent', 'external_accountant', 'finance.accountant', 'finance.chief_accountant', 'hr.manager', 'social.marketer'];
     const vyRows = permissions.filter((p) => p.permission === 'vy.use').map((p) => p.role_key);
     expect(vyRows).toEqual(VY_ROLES);
-    const beforeDirectWriteSplit = [
+    expect(permissions.filter((p) => p.permission !== 'vy.use')).toEqual([
       { role_key: 'desk.agent', permission: 'kernel.conversation.direct.read' },
+      { role_key: 'desk.agent', permission: 'kernel.conversation.direct.write' },
       { role_key: 'finance.chief_accountant', permission: 'finance.period.unlock' },
       { role_key: 'finance.chief_accountant', permission: 'finance.proposal.approve' },
       { role_key: 'finance.chief_accountant', permission: 'finance.vat.file' },
       { role_key: 'finance.entity_chief_accountant', permission: 'finance.period.unlock' },
       { role_key: 'finance.entity_chief_accountant', permission: 'finance.vat.file' },
-    ];
-    const afterDirectWriteSplit = [
-      { role_key: 'desk.agent', permission: 'kernel.conversation.direct.read' },
-      { role_key: 'desk.agent', permission: 'kernel.conversation.direct.write' },
-      ...beforeDirectWriteSplit.slice(1),
-    ];
-    const nonVy = permissions.filter((p) => p.permission !== 'vy.use');
-    const hasDirectWrite = nonVy.some((p) => p.role_key === 'desk.agent' && p.permission === 'kernel.conversation.direct.write');
-    expect(nonVy).toEqual(hasDirectWrite ? afterDirectWriteSplit : beforeDirectWriteSplit);
+    ]);
     // The base roles are not assignable roles.
     expect(roles.map((r) => r.key)).not.toContain('owner');
   });
