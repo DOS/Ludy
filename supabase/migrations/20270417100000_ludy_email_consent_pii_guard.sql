@@ -157,6 +157,8 @@ END $$;
 
 REVOKE ALL ON FUNCTION ludy_email.consent_event_evidence_ok(jsonb)
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+GRANT EXECUTE ON FUNCTION ludy_email.consent_event_evidence_ok(jsonb)
+  TO ludy_tenant;
 
 -- ---------------------------------------------------------------------------
 -- 3. Normalize existing mutable rows and enforce non-PII constraints
