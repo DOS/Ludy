@@ -57,7 +57,7 @@ export function CashForecastLine({ data }: { data: CashForecast }) {
   const negative = money(data.low.balance).isNegative() && !money(data.low.balance).isZero();
   const first = data.series[0]!;
   const last = data.series[data.series.length - 1]!;
-  const caption = `${t('chart.caption', { days: data.series.length - 1 })}. ${t('low', { date: f.date(data.low.date), amount: f.money(data.low.balance) })}`;
+  const caption = `${t('chart.caption', { days: String(data.series.length - 1) })}. ${t('low', { date: f.date(data.low.date), amount: f.money(data.low.balance) })}`;
   // The label sits above the marker when the marker is in the lower half, and keeps inside the box at either end.
   const above = line.low.y > 50;
   // The "0" label is left out when the lowest label is that close to it (the two would overlap); the dashed line stays.
