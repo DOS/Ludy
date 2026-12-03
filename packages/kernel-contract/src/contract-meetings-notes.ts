@@ -266,6 +266,7 @@ import {
   zAskMeetingLinesInput,
   zAskStatus,
 } from './meeting-ask.ts';
+import { zDecisionRegister, zDecisionRegisterInput } from './meeting-decisions.ts';
 import {
   zBriefAnswer,
   zBriefEmpty,
@@ -618,6 +619,10 @@ export const meetingsContract = {
   },
   // Search across the transcript lines the caller reads (L2, #2589): plain folded text search, no model call.
   search: oc.input(zMeetingSearchInput).output(zMeetingSearchResult),
+  // Sổ quyết định (#6257): the decisions of the published minutes the caller reads, as a read with filters; nothing is stored (no model).
+  decisions: {
+    list: oc.input(zDecisionRegisterInput).output(zDecisionRegister),
+  },
   // How each speaker spoke (#4919): pace, filler words and the longest stretch without a pause, counted by code from the lines the caller reads. Counts and words of a fixed list only.
   speakingStyle: { get: oc.input(zSpeakingStyleInput).output(zSpeakingStyle) },
   // Ask across meetings (A3, #3161): the member's own Vy answers a question from the lines the member's own search finds, each sentence with a citation to a transcript line; nothing is stored or sent.

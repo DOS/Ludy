@@ -6247,6 +6247,33 @@ export const vi = {
       metaVisibility: 'Phạm vi: {visibility}',
     },
     searchLabel: 'Tìm cuộc họp',
+    decisions: {
+      title: 'Sổ quyết định',
+      hint: 'Các quyết định trong biên bản đã công bố mà bạn được xem, cuộc họp mới nhất trước. Không có gì được sao chép: cuộc họp bạn không được xem, đã bị xóa hoặc đã bị xóa dữ liệu thì không hiện ở đây.',
+      search: {
+        label: 'Tìm trong các quyết định',
+        placeholder: 'Từ trong quyết định, có dấu hoặc không dấu',
+        submit: 'Tìm',
+      },
+      series: 'Chuỗi cuộc họp',
+      anySeries: 'Mọi chuỗi',
+      deal: 'Cơ hội gắn kèm',
+      anyDeal: 'Mọi cơ hội',
+      project: 'Dự án gắn kèm',
+      anyProject: 'Mọi dự án',
+      from: 'Họp từ ngày',
+      to: 'Họp đến ngày',
+      dateOrder: 'Ngày đầu sau ngày cuối: hãy đổi một trong hai.',
+      clear: 'Bỏ các bộ lọc',
+      none: 'Chưa có quyết định nào',
+      noneHint: 'Quyết định hiện ở đây khi biên bản của cuộc họp có ghi nó được công bố.',
+      noneFiltered: 'Không có quyết định nào khớp các bộ lọc này',
+      openMinutes: 'Mở biên bản {title}',
+      inSeries: 'Chuỗi: {title}',
+      previous: 'Trước',
+      next: 'Sau',
+      page: 'Trang {page}',
+    },
     contentSearch: {
       label: 'Tìm trong nội dung các cuộc họp',
       placeholder: 'Gõ vài từ đã nói, ví dụ: chiết khấu',
@@ -6715,6 +6742,7 @@ export const vi = {
       recorded: 'Cuộc họp đã ghi',
       today: 'Hôm nay',
       upcoming: 'Sắp tới',
+      decisions: 'Quyết định',
     },
     tools: {
       digest: 'Tuần này',
@@ -23717,6 +23745,9 @@ export const vi = {
       template_suggest: {
         start: 'Nhờ Vy gợi ý mẫu biên bản hợp với một cuộc họp',
         status: 'Xem Vy có gợi ý được mẫu biên bản của cuộc họp không',
+      },
+      decisions: {
+        list: 'Đọc các quyết định trong biên bản đã công bố mà thành viên được xem, cho sổ quyết định',
       },
       decision_conflict: {
         facts: 'Đọc các quyết định của bản nháp và các quyết định đã đăng của những cuộc họp trước trong chuỗi để Vy so sánh',

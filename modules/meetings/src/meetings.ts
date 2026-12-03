@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import type { Db, MemberRole } from '@ludy/db';
 import { CONSENT_NOTICE_VERSION, MEETING } from './manifest.ts';
+import { decisionRegisterQueries } from './decisions.ts';
 import { meetingSearch } from './search.ts';
 import { labelsOfMeetings } from './labels.ts';
 import { transcriptCorrect, transcriptDraftStore, transcriptGet } from './transcript.ts';
@@ -1306,6 +1307,7 @@ export const meetingsQueries = [
   transcriptGet,
   ...redactQueries,
   meetingSearch,
+  ...decisionRegisterQueries,
   ...transcribeRunQueries,
   ...resultQueries,
   ...notesQueries,

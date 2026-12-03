@@ -243,6 +243,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.transcript.get',
       'meetings.transcript.redact_candidates',
       'meetings.search',
+      'meetings.decisions.list',
       'meetings.transcript.status',
       'meetings.result.get',
       'meetings.action_item.source',
