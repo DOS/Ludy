@@ -399,6 +399,11 @@ export function HrGeofencePanel({
                     variant="outline"
                     loading={toggleMut.isPending}
                     className={PHONE_TARGET}
+                    aria-label={
+                      g.enabled
+                        ? t('disableAria', { name: g.name })
+                        : t('enableAria', { name: g.name })
+                    }
                     onClick={() => toggleMut.mutate({ geofenceId: g.id, enabled: !g.enabled })}
                     data-testid={`hr-attendance-geofence-toggle-${g.id}`}
                   >
@@ -409,6 +414,7 @@ export function HrGeofencePanel({
                     size="sm"
                     variant="ghost"
                     className={PHONE_TARGET}
+                    aria-label={t('editAria', { name: g.name })}
                     onClick={() => openEdit(g)}
                     data-testid={`hr-attendance-geofence-edit-${g.id}`}
                   >

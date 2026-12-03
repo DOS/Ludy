@@ -1072,8 +1072,30 @@ export function HrAttendancePage() {
                     {row.wifiVerified === true && (
                       <Badge variant="secondary">{ta('geofenceBadges.wifiOk')}</Badge>
                     )}
+                    {row.checkoutGeofenceStatus === 'verified' && (
+                      <Badge variant="secondary">
+                        {typeof row.checkoutDistanceMeters === 'number'
+                          ? ta('geofenceBadges.checkoutVerifiedDistance', { meters: String(row.checkoutDistanceMeters) })
+                          : ta('geofenceBadges.checkoutVerified')}
+                      </Badge>
+                    )}
+                    {row.checkoutGeofenceStatus === 'out_of_zone' && (
+                      <Badge variant="warning">
+                        {typeof row.checkoutDistanceMeters === 'number'
+                          ? ta('geofenceBadges.checkoutOutOfZoneDistance', { meters: String(row.checkoutDistanceMeters) })
+                          : ta('geofenceBadges.checkoutOutOfZone')}
+                      </Badge>
+                    )}
+                    {row.checkoutGeofenceStatus === 'unverified' && (
+                      <Badge variant="outline">{ta('geofenceBadges.checkoutUnverified')}</Badge>
+                    )}
                     {row.exceptionStatus === 'pending' && (
-                      <Badge variant="outline">{ta('geofenceBadges.exceptionPending')}</Badge>
+                      <Badge variant="outline">
+                        {row.exceptionDecidedAt &&
+                        (row.checkoutGeofenceStatus === 'out_of_zone' || row.checkoutGeofenceStatus === 'unverified')
+                          ? ta('geofenceBadges.exceptionReopenedCheckout')
+                          : ta('geofenceBadges.exceptionPending')}
+                      </Badge>
                     )}
                     {row.exceptionStatus === 'approved' && (
                       <Badge variant="brand">{ta('geofenceBadges.exceptionApproved')}</Badge>
