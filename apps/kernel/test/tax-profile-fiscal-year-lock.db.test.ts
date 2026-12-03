@@ -221,6 +221,22 @@ suite('the fiscal-year month is locked while an org keeps Circular 99 books (#53
       code: 'P0001',
       message: 'FISCAL_YEAR_END_LOCKED',
     });
+    // Spoofing ludy.org_purge outside an offboarding worker system context does not bypass the DELETE guard.
+    expect(
+      await refusal(
+        admin(async (a) => {
+          await a.query('BEGIN');
+          try {
+            await a.query(`SELECT pg_catalog.set_config('ludy.org_purge', $1, true)`, [o.orgId]);
+            await a.query(`DELETE FROM ludy_kernel.tax_profile WHERE org_id = $1`, [o.orgId]);
+            await a.query('COMMIT');
+          } catch (error) {
+            await a.query('ROLLBACK');
+            throw error;
+          }
+        }),
+      ),
+    ).toMatchObject({ code: 'P0001', message: 'FISCAL_YEAR_END_LOCKED' });
     expect(
       await refusal(
         admin((a) =>
