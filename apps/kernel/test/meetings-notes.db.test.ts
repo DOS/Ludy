@@ -124,11 +124,12 @@ suite('the recorder\'s rough notes and Vy\'s expansion of them (A5, #3163)', () 
     setSummaryEnabled(false);
     const meetingId = await seedMeeting('recorder');
     expect(await query('recorder', 'meetings.notes.get', { meetingId })).toMatchObject({ body: '', updatedAt: null });
-    expect(await exec('recorder', 'meetings.notes.save', { meetingId, body: `  ${NOTES}  ` })).toEqual({ meetingId, saved: true, updatedAt: expect.any(String) });
+    const first = await exec<{ meetingId: string; saved: boolean; updatedAt: string | null }>('recorder', 'meetings.notes.save', { meetingId, body: `  ${NOTES}  ` });
+    expect(first).toEqual({ meetingId, saved: true, updatedAt: expect.any(String) });
     expect(await query('recorder', 'meetings.notes.get', { meetingId })).toMatchObject({ body: NOTES });
-    await exec('recorder', 'meetings.notes.save', { meetingId, body: 'một dòng mới' });
+    const replaced = await exec<{ updatedAt: string | null }>('recorder', 'meetings.notes.save', { meetingId, body: 'một dòng mới', basedOn: first.updatedAt });
     expect((await noteRows(meetingId)).map((r) => r.body)).toEqual(['một dòng mới']);
-    expect(await exec('recorder', 'meetings.notes.save', { meetingId, body: '   ' })).toEqual({ meetingId, saved: false, updatedAt: null });
+    expect(await exec('recorder', 'meetings.notes.save', { meetingId, body: '   ', basedOn: replaced.updatedAt })).toEqual({ meetingId, saved: false, updatedAt: null });
     expect(await noteRows(meetingId)).toEqual([]);
     // Too long for the contract.
     expect(await refuses(exec('recorder', 'meetings.notes.save', { meetingId, body: 'a'.repeat(6001) }))).not.toBeNull();
@@ -145,10 +146,11 @@ suite('the recorder\'s rough notes and Vy\'s expansion of them (A5, #3163)', () 
     // The note reads back whole, and the same text can be saved again unchanged (the editor sends back what it loaded).
     const read = await query<{ body: string; updatedAt: string }>('recorder', 'meetings.notes.get', { meetingId });
     expect(Array.from(read.body)).toHaveLength(6000);
-    expect(await exec('recorder', 'meetings.notes.save', { meetingId, body: read.body, basedOn: read.updatedAt })).toMatchObject({ saved: true });
-    // One character more is too long, whatever its size; the note is as it was.
-    expect(await refuses(exec('recorder', 'meetings.notes.save', { meetingId, body: `${full}${EMOJI}` }))).not.toBeNull();
-    expect(await refuses(exec('recorder', 'meetings.notes.save', { meetingId, body: `${full}a` }))).not.toBeNull();
+    const saved = await exec<{ updatedAt: string | null }>('recorder', 'meetings.notes.save', { meetingId, body: read.body, basedOn: read.updatedAt });
+    expect(saved).toMatchObject({ saved: true });
+    // One character more is too long, whatever its size (even with the current basedOn stamp); the note is as it was.
+    expect(await refuses(exec('recorder', 'meetings.notes.save', { meetingId, body: `${full}${EMOJI}`, basedOn: saved.updatedAt }))).not.toBeNull();
+    expect(await refuses(exec('recorder', 'meetings.notes.save', { meetingId, body: `${full}a`, basedOn: saved.updatedAt }))).not.toBeNull();
     expect((await noteRows(meetingId)).map((r) => Array.from(r.body).length)).toEqual([6000]);
   });
 
@@ -161,7 +163,7 @@ suite('the recorder\'s rough notes and Vy\'s expansion of them (A5, #3163)', () 
     // The answer's stamp is the one the notes read carries.
     expect(await query('recorder', 'meetings.notes.get', { meetingId })).toMatchObject({ body: 'một', updatedAt: first.updatedAt });
     // Another writer (a brief put into the notes, another tab) replaces the note after the editor loaded it.
-    await exec('recorder', 'meetings.notes.save', { meetingId, body: 'một\n\nbản tóm tắt vừa thêm' });
+    await exec('recorder', 'meetings.notes.save', { meetingId, body: 'một\n\nbản tóm tắt vừa thêm', basedOn: first.updatedAt });
     expect(await refuses(exec('recorder', 'meetings.notes.save', { meetingId, body: 'một (sửa)', basedOn: first.updatedAt }))).toBe('NOTES_STALE');
     expect((await noteRows(meetingId)).map((r) => r.body)).toEqual(['một\n\nbản tóm tắt vừa thêm']);
     // A save from the latest stamp goes through, and its answer carries the next one.
@@ -173,11 +175,24 @@ suite('the recorder\'s rough notes and Vy\'s expansion of them (A5, #3163)', () 
     expect(await refuses(exec('recorder', 'meetings.notes.save', { meetingId, body: 'x', basedOn: null }))).toBe('NOTES_STALE');
     expect(await refuses(exec('recorder', 'meetings.notes.save', { meetingId, body: '', basedOn: first.updatedAt }))).toBe('NOTES_STALE');
     expect((await noteRows(meetingId)).map((r) => r.body)).toEqual(['một\n\nbản tóm tắt vừa thêm\nthêm dòng']);
-    // Clearing from the latest stamp works and answers null; a save with no stamp at all replaces whatever is there, as it always did.
+    // Clearing from the latest stamp works and answers null; a fresh save omitting basedOn starts cleanly while overwriting or clearing an existing note without basedOn is refused (#6060).
     expect(await exec('recorder', 'meetings.notes.save', { meetingId, body: '  ', basedOn: next.updatedAt })).toEqual({ meetingId, saved: false, updatedAt: null });
     expect(await noteRows(meetingId)).toEqual([]);
-    expect(await exec('recorder', 'meetings.notes.save', { meetingId, body: 'không cần dấu thời gian' })).toMatchObject({ saved: true });
-    expect(await exec('recorder', 'meetings.notes.save', { meetingId, body: 'cũng vậy' })).toMatchObject({ saved: true });
+    const createdWithoutStamp = await exec<{ saved: boolean; updatedAt: string | null }>('recorder', 'meetings.notes.save', { meetingId, body: 'ghi chú ban đầu giữ bí mật khach@cu.example' });
+    expect(createdWithoutStamp).toMatchObject({ saved: true, updatedAt: expect.any(String) });
+    expect(await refuses(exec('recorder', 'meetings.notes.save', { meetingId, body: 'ghi đè không dấu thời gian' }))).toBe('NOTES_STALE');
+    expect(await refuses(exec('recorder', 'meetings.notes.save', { meetingId, body: '' }))).toBe('NOTES_STALE');
+    expect((await noteRows(meetingId)).map((r) => r.body)).toEqual(['ghi chú ban đầu giữ bí mật khach@cu.example']);
+    // After a redaction updates the note and bumps updated_at, an old editor saving pre-redaction text without basedOn or with the old stamp is refused.
+    const redacted = await exec<{ updatedAt: string | null }>('recorder', 'meetings.notes.save', {
+      meetingId,
+      body: 'ghi chú ban đầu giữ bí mật [đã che]',
+      basedOn: createdWithoutStamp.updatedAt,
+    });
+    expect(redacted.updatedAt).toBeTruthy();
+    expect(await refuses(exec('recorder', 'meetings.notes.save', { meetingId, body: 'ghi chú ban đầu giữ bí mật khach@cu.example' }))).toBe('NOTES_STALE');
+    expect(await refuses(exec('recorder', 'meetings.notes.save', { meetingId, body: 'ghi chú ban đầu giữ bí mật khach@cu.example', basedOn: createdWithoutStamp.updatedAt }))).toBe('NOTES_STALE');
+    expect((await noteRows(meetingId)).map((r) => r.body)).toEqual(['ghi chú ban đầu giữ bí mật [đã che]']);
   });
 
   it('holds a save on the meeting lock a put holds, and refuses it as stale when the note changed meanwhile, so the put is not lost (#5881)', async () => {
@@ -235,7 +250,10 @@ suite('the recorder\'s rough notes and Vy\'s expansion of them (A5, #3163)', () 
     const own = await seedMeeting('owner');
     await exec('owner', 'meetings.notes.save', { meetingId: own, body: `gửi hợp đồng cho ${email}\nmột dòng khác` });
     const theirs = await seedMeeting('recorder');
-    await exec('recorder', 'meetings.notes.save', { meetingId: theirs, body: `nhắc ${email} về báo giá\n${email} lần hai` });
+    const savedTheirs = await exec<{ updatedAt: string | null }>('recorder', 'meetings.notes.save', {
+      meetingId: theirs,
+      body: `nhắc ${email} về báo giá\n${email} lần hai`,
+    });
     const clean = await seedMeeting('recorder');
     await exec('recorder', 'meetings.notes.save', { meetingId: clean, body: 'ghi chú không nhắc ai' });
     const find = () => runtime.execute<PersonalDataResult>('kernel.personal_data.find', { value: email }, { actor: asUser('owner'), orgId, idempotencyKey: randomUUID() });
@@ -265,6 +283,12 @@ suite('the recorder\'s rough notes and Vy\'s expansion of them (A5, #3163)', () 
     expect(erased.kept.some((k) => k.column.startsWith('ludy_meetings.meeting_note'))).toBe(false);
     // Every mention is replaced, in the member's note too; the lines around it and an untouched note stay as written.
     expect((await noteRows(own)).map((r) => r.body)).toEqual(['gửi hợp đồng cho [đã xóa]\nmột dòng khác']);
+    expect((await noteRows(theirs)).map((r) => r.body)).toEqual(['nhắc [đã xóa] về báo giá\n[đã xóa] lần hai']);
+    // Wait: personal_data.erase must bump meeting_note.updated_at or reject stale saves so a stale editor (with old stamp or omitting basedOn) cannot put the erased email back (#6060).
+    expect(await refuses(exec('recorder', 'meetings.notes.save', { meetingId: theirs, body: `nhắc ${email} về báo giá\n${email} lần hai` }))).toBe('NOTES_STALE');
+    expect(
+      await refuses(exec('recorder', 'meetings.notes.save', { meetingId: theirs, body: `nhắc ${email} về báo giá\n${email} lần hai`, basedOn: savedTheirs.updatedAt })),
+    ).toBe('NOTES_STALE');
     expect((await noteRows(theirs)).map((r) => r.body)).toEqual(['nhắc [đã xóa] về báo giá\n[đã xóa] lần hai']);
     expect((await noteRows(clean)).map((r) => r.body)).toEqual(['ghi chú không nhắc ai']);
     expect((await find()).meetingText).toEqual([]);

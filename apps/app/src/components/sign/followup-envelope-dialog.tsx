@@ -9,9 +9,9 @@ import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'r
 import { useTranslations } from 'use-intl';
 import {
   SIGN_CONTRACT_CURRENCIES,
-  SIGN_RELATIONSHIP_KINDS,
+  SIGN_FOLLOWUP_RELATIONSHIP_KINDS,
   type SignContractCurrency,
-  type SignRelationshipKind,
+  type SignFollowupRelationshipKind,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -55,7 +55,7 @@ interface EditableClause {
 export interface FollowupEnvelopeDialogProps {
   parentEnvelopeId: string;
   parentTitle: string;
-  defaultRelationshipKind?: SignRelationshipKind | undefined;
+  defaultRelationshipKind?: SignFollowupRelationshipKind | undefined;
   defaultExpiryDate?: string | null | undefined;
   defaultContractValue?: string | null | undefined;
   defaultCurrency?: string | null | undefined;
@@ -73,7 +73,7 @@ function defaultTodayVnIso(): string {
 }
 
 function buildDefaultTitle(
-  kind: SignRelationshipKind,
+  kind: SignFollowupRelationshipKind,
   parentTitle: string,
   t: ReturnType<typeof useTranslations<'sign.followup'>>,
 ): string {
@@ -82,7 +82,7 @@ function buildDefaultTitle(
 }
 
 function buildDefaultClauseForKind(
-  kind: SignRelationshipKind,
+  kind: SignFollowupRelationshipKind,
   parentTitle: string,
   effectiveDate: string,
   newExpiryDate: string,
@@ -152,7 +152,7 @@ export function FollowupEnvelopeDialog({
 
   const initialEffective = defaultTodayVnIso();
   const initialCurrency: SignContractCurrency = defaultCurrency === 'USD' ? 'USD' : 'VND';
-  const [relationshipKind, setRelationshipKind] = useState<SignRelationshipKind>(defaultRelationshipKind);
+  const [relationshipKind, setRelationshipKind] = useState<SignFollowupRelationshipKind>(defaultRelationshipKind);
   const [title, setTitle] = useState(() => buildDefaultTitle(defaultRelationshipKind, parentTitle, t));
   const [titleEdited, setTitleEdited] = useState(false);
   const [sourceMode, setSourceMode] = useState<'template' | 'upload'>('template');
@@ -184,7 +184,7 @@ export function FollowupEnvelopeDialog({
     };
   }, []);
 
-  const handleKindChange = (nextKind: SignRelationshipKind) => {
+  const handleKindChange = (nextKind: SignFollowupRelationshipKind) => {
     setRelationshipKind(nextKind);
     setDirty(true);
     if (!titleEdited) {
@@ -441,10 +441,10 @@ export function FollowupEnvelopeDialog({
           id="followup-relationship-kind"
           value={relationshipKind}
           className="w-full max-md:min-h-11"
-          onChange={(e) => handleKindChange(e.target.value as SignRelationshipKind)}
+          onChange={(e) => handleKindChange(e.target.value as SignFollowupRelationshipKind)}
           data-testid="followup-relationship-select"
         >
-          {SIGN_RELATIONSHIP_KINDS.map((kind) => (
+          {SIGN_FOLLOWUP_RELATIONSHIP_KINDS.map((kind) => (
             <NativeSelectOption key={kind} value={kind}>
               {t(`kinds.${kind}`)}
             </NativeSelectOption>

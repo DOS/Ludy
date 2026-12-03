@@ -34,14 +34,17 @@ import {
   type CreatedDocxWarningScope,
   type PendingCreatedDocxNotice,
 } from '../lib/sign-docx-notices.ts';
+import { EnvelopeCommentsCard } from '../components/sign/envelope-comments-card.tsx';
 import { EnvelopeKycCard } from '../components/sign/envelope-kyc-card.tsx';
 import { EnvelopeLineageCard } from '../components/sign/envelope-lineage-card.tsx';
 import { EnvelopeObligationsCard } from '../components/sign/envelope-obligations-card.tsx';
 import { EnvelopePlaybookCard } from '../components/sign/envelope-playbook-card.tsx';
 import { FollowupEnvelopeDialog } from '../components/sign/followup-envelope-dialog.tsx';
+import { RevisionEnvelopeDialog } from '../components/sign/revision-envelope-dialog.tsx';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { SignPacketManager } from '../components/sign/sign-packet-manager.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
+import { PostSealBridgeCard } from '../components/sign/post-seal-bridge-card.tsx';
 import { SignDepositConfigCard } from '../components/sign/sign-deposit-config-card.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import { SignerPanel, type AddSignerFormInput } from '../components/sign/signer-panel.tsx';
@@ -505,6 +508,7 @@ export function SignEnvelopeDetailPage() {
   const [autoRemindInput, setAutoRemindInput] = useState(true);
   const [sendDialogOpen, setSendDialogOpen] = useState(false);
   const [followupOpen, setFollowupOpen] = useState(false);
+  const [revisionOpen, setRevisionOpen] = useState(false);
   const [vyOpen, setVyOpen] = useState(false);
   const [vyLogicResult, setVyLogicResult] = useState<SignAiSuggestLogicResult | null>(null);
   const vyTriggerRef = useRef<HTMLButtonElement>(null);
@@ -1105,14 +1109,18 @@ export function SignEnvelopeDetailPage() {
     },
   });
 
+  const saveUnsavedDraftChanges = async () => {
+    if (metaDirty) {
+      await updateMetaMutation.mutateAsync(buildMetadataPayload(envelope?.title ?? ''));
+    }
+    if (fieldsDirty) {
+      await saveFieldsMutation.mutateAsync(draftFields);
+    }
+  };
+
   const sendMutation = useMutation({
     mutationFn: async () => {
-      if (metaDirty) {
-        await updateMetaMutation.mutateAsync(buildMetadataPayload(envelope?.title ?? ''));
-      }
-      if (fieldsDirty) {
-        await saveFieldsMutation.mutateAsync(draftFields);
-      }
+      await saveUnsavedDraftChanges();
       return signApi.sendEnvelope(id);
     },
     onSuccess: async (res) => {
@@ -1121,6 +1129,12 @@ export function SignEnvelopeDetailPage() {
       setMintedLinks(res.links.map((item) => ({ signerId: item.signerId, url: buildSigningUrl(item.token) })));
       await invalidateAll();
     },
+    onError: (err) => toast(errorMessage(err), 'error'),
+  });
+
+  const prepareRevisionMutation = useMutation({
+    mutationFn: saveUnsavedDraftChanges,
+    onSuccess: () => setRevisionOpen(true),
     onError: (err) => toast(errorMessage(err), 'error'),
   });
 
@@ -1672,6 +1686,20 @@ export function SignEnvelopeDetailPage() {
     envelope.sourceKind !== 'meeting_minutes' &&
     Boolean(roleHere && roleHere !== 'viewer') &&
     (envelope.sourceKind !== 'hr_contract' || roleHere === 'owner' || roleHere === 'admin');
+  const canCreateRevision =
+    envelope.status !== 'completed' &&
+    envelope.sourceKind !== 'meeting_minutes' &&
+    envelope.relationshipKind !== 'renewal' &&
+    envelope.relationshipKind !== 'termination' &&
+    Boolean(roleHere && roleHere !== 'viewer') &&
+    (envelope.sourceKind !== 'hr_contract' || roleHere === 'owner' || roleHere === 'admin');
+  const parentCanVoidForRevision =
+    canVoid && envelope.status !== 'declined' && envelope.status !== 'expired' && envelope.status !== 'voided';
+  const canUseClauseComments =
+    envelope.sourceKind !== 'hr_contract' && envelope.sourceKind !== 'meeting_minutes';
+  const canWriteClauseComments = Boolean(
+    canUseClauseComments && (meQuery.data ? Boolean(roleHere && roleHere !== 'viewer') : orgQuery.data ? canWriteSign : false),
+  );
 
   return (
     <div className="space-y-4">
@@ -1740,6 +1768,29 @@ export function SignEnvelopeDetailPage() {
                 data-testid="sign-detail-followup-btn"
               >
                 {t('followup.openButton')}
+              </Button>
+            ) : null}
+            {canCreateRevision ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="max-md:min-h-11"
+                loading={prepareRevisionMutation.isPending}
+                disabled={
+                  prepareRevisionMutation.isPending ||
+                  updateMetaMutation.isPending ||
+                  saveFieldsMutation.isPending
+                }
+                onClick={() => {
+                  if (metaDirty || fieldsDirty) {
+                    prepareRevisionMutation.mutate();
+                  } else {
+                    setRevisionOpen(true);
+                  }
+                }}
+                data-testid="sign-detail-revision-btn"
+              >
+                {t('revision.openButton')}
               </Button>
             ) : null}
             {envelope.status === 'declined' ? (
@@ -2275,8 +2326,21 @@ export function SignEnvelopeDetailPage() {
             sourceKind={envelope.sourceKind}
             canEditDraft={canEditDraft}
             deposit={detailQuery.data?.deposit ?? null}
+            fields={draftFields}
             onDownloadFile={(fileId, filename) => handleDownload(fileId, filename)}
           />
+
+          {envelope.status === 'completed' &&
+          envelope.sealStatus === 'sealed' &&
+          envelope.sourceKind !== 'hr_contract' &&
+          envelope.sourceKind !== 'meeting_minutes' ? (
+            <PostSealBridgeCard
+              slug={slug}
+              envelope={envelope}
+              deposit={detailQuery.data?.deposit ?? null}
+              canEdit={Boolean(roleHere && roleHere !== 'viewer')}
+            />
+          ) : null}
 
           {envelope.status === 'completed' ? (
             <EnvelopeObligationsCard
@@ -2294,6 +2358,49 @@ export function SignEnvelopeDetailPage() {
           ) : null}
 
           <EnvelopeLineageCard slug={slug} envelopeId={envelope.id} />
+
+          {canUseClauseComments ? (
+            <EnvelopeCommentsCard
+              envelopeId={envelope.id}
+              canWrite={canWriteClauseComments}
+              envelopeStatus={envelope.status}
+              signerStatusesById={Object.fromEntries(signers.map((s) => [s.id, s.status]))}
+              signerOtpRequiredById={Object.fromEntries(signers.map((s) => [s.id, s.requireEmailOtp]))}
+              pdfBytes={primarySource?.reusableDoc1Bytes ?? null}
+              activeDocIndex={activeDoc?.docIndex ?? 1}
+              loadDocumentPdfBytes={async (documentId, docIndex) => {
+                const matched =
+                  (documentId ? documents.find((d) => d.id === documentId) : null) ??
+                  documents.find((d) => d.docIndex === docIndex) ??
+                  documents[0];
+                const targetFileId = matched?.fileId ?? (docIndex === 1 ? envelope.sourceFileId : null);
+                if (!targetFileId) return null;
+                if (!isViewingSealedUnified && activeDoc?.docIndex === docIndex && pdfQuery.data) {
+                  return pdfQuery.data;
+                }
+                return downloadSignPdfBytes(targetFileId);
+              }}
+              onJumpToPage={(targetDocIndex, targetPage) => {
+                if (isViewingSealedUnified) {
+                  let offset = 0;
+                  for (const doc of documents) {
+                    if (doc.docIndex < targetDocIndex) {
+                      offset += Math.max(0, doc.pageCount ?? 0);
+                    }
+                  }
+                  const targetDoc = documents.find((d) => d.docIndex === targetDocIndex);
+                  const maxDocPage = Math.max(1, targetDoc?.pageCount ?? envelope.pageCount ?? effectivePageCount);
+                  const clampedDocPage = Math.min(maxDocPage, Math.max(1, targetPage));
+                  setPageNumber(Math.min(effectivePageCount, Math.max(1, offset + clampedDocPage)));
+                  return;
+                }
+                const targetDoc = documents.find((d) => d.docIndex === targetDocIndex) ?? documents[0];
+                const targetPages = Math.max(1, targetDoc?.pageCount ?? envelope.pageCount ?? effectivePageCount);
+                setActiveDocKey(targetDoc?.id ?? doc1Id ?? 'doc-1');
+                setPageNumber(Math.min(targetPages, Math.max(1, targetPage)));
+              }}
+            />
+          ) : null}
 
           {!isDraft ? (
             <EnvelopeKycCard
@@ -3014,6 +3121,24 @@ export function SignEnvelopeDetailPage() {
           onClose={() => setFollowupOpen(false)}
           onCreated={(newEnvelopeId) => {
             setFollowupOpen(false);
+            void navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
+          }}
+        />
+      ) : null}
+      {revisionOpen ? (
+        <RevisionEnvelopeDialog
+          parentEnvelopeId={envelope.id}
+          parentTitle={envelope.title}
+          parentCanVoid={parentCanVoidForRevision}
+          onClose={() => setRevisionOpen(false)}
+          onCreated={(newEnvelopeId, docxWarnings) => {
+            if (docxWarnings && docxWarnings.length > 0 && noticeOrg && currentUserId) {
+              saveCreatedDocxWarnings(newEnvelopeId, docxWarnings, {
+                org: noticeOrg,
+                userId: currentUserId,
+              });
+            }
+            setRevisionOpen(false);
             void navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
           }}
         />

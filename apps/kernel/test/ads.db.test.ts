@@ -6243,13 +6243,15 @@ suite('ads on PostgreSQL (#2217)', () => {
       });
       const post = (body: string) => limited.request('/api/ads/meta/data-deletion', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body });
       const before = await row<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_ads.deletion_request`);
-      // A body past 8 KiB is refused whatever it holds, before it is read (so it does not use up the address's calls).
+      // The per-address limit runs ahead of bodyLimit (#4092), so an oversized probe counts toward the address's calls
+      // and answers 413 while within budget, then 429 once limited (before reading any chunked body).
       const big = await post(`signed_request=${'a'.repeat(9 * 1024)}`);
       expect(big.status).toBe(413);
-      // Three calls a minute from one address: the fourth is refused, with the time to wait, and still stores nothing.
-      for (let i = 0; i < 3; i++) expect((await post('other=1')).status).toBe(400);
+      // Three calls a minute from one address (including the oversized probe above): the fourth is refused, with the time to wait, and still stores nothing.
+      for (let i = 0; i < 2; i++) expect((await post('other=1')).status).toBe(400);
       const refused = await post(form(signed('4242')));
       expect(refused.status).toBe(429);
+      expect(refused.headers.get('connection')).toBe('close');
       expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(0);
       expect(await row(`SELECT count(*)::text AS n FROM ludy_ads.deletion_request`)).toEqual(before);
       // The status page shares the limit: it too answers 429 once the address has used it.
