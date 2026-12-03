@@ -37,6 +37,7 @@ import { zTranscriptExport, zTranscriptExportInput } from './meeting-transcript-
 import { zSalesInsightAnswer, zSalesInsightStatus } from './meeting-sales-insight.ts';
 import { zCatchUpAnswer, zCatchUpStatus } from './meeting-catch-up.ts';
 import { zReminderOverdueItems } from './meeting-reminder.ts';
+import { zPayPromiseCheckOutput } from './meeting-pay-promise.ts';
 import { zNotesMinutesAnswer, zNotesMinutesApplied, zNotesMinutesApply, zNotesMinutesStatus } from './meeting-notes-minutes.ts';
 import {
   zChapters,
@@ -523,6 +524,11 @@ export const meetingsContract = {
   // the text is built on the screen by code from one item's title and due day and handed to the customer's reply box in Hộp thư.
   reminder: {
     overdueItems: oc.input(zMeetingRef).output(zReminderOverdueItems),
+  },
+  // Deterministic payment-promise pause proposal (#6098 step 1): reads published decisions/action items and
+  // proposes pausing payment reminders until the cited date when linked customers have overdue invoices.
+  payPromise: {
+    check: oc.input(zMeetingRef).output(zPayPromiseCheckOutput),
   },
   // The follow-up email after a meeting (L3, #2590, #4292): the recorder drafts it from the published summary (or, for the recorder alone, an unpublished draft), picks either structured
   // minutes or a personal note (optionally drafted by their own member-scoped Vy), edits it and sends it, one mail per address, checked recipients. Nothing is sent without `send`.
