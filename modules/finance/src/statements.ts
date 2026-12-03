@@ -19,8 +19,9 @@ import { sql, type SelectQueryBuilder } from 'kysely';
 import { z } from 'zod';
 import type { Database, MemberRole } from '@ludy/db';
 import { zId, zLedgerPeriod } from '@ludy/kernel-contract';
-import { defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { chartAccounts } from './accounts.ts';
+import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { ledgerPeriod, type LedgerPeriod } from './domain/ledger-reports.ts';
 import { comparisonPlan, type ComparisonPlan } from './domain/statement-comparison.ts';
@@ -188,9 +189,10 @@ async function unmappedRows(ctx: QueryContext, unmapped: UnmappedBalance[]): Pro
   }));
 }
 
-async function readStatements(ctx: QueryContext, periodText: string, legalEntityId: string, withComparison: boolean) {
-  const period = ledgerPeriod(periodText);
-  const plan = withComparison ? comparisonPlan(period) : null;
+async function readStatements(ctx: QueryContext, periodText: string, legalEntityId: string, withComparison: boolean, fiscalYearEndMonth?: number) {
+  const fyEndMonth = fiscalYearEndMonth ?? (await readFiscalYearEndMonth(ctx, legalEntityId));
+  const period = ledgerPeriod(periodText, fyEndMonth);
+  const plan = withComparison ? comparisonPlan(period, fyEndMonth) : null;
   const sums = await statementBalances(ctx, period, legalEntityId, plan);
   // The chart is the entity's books on the period's last day; the period and its comparison columns are read with that one map (a part booked under another chart is flagged, not refused).
   // B01's start-of-year column is a balance at one day, so its span is that day (#5204).
@@ -213,13 +215,13 @@ async function readStatements(ctx: QueryContext, periodText: string, legalEntity
 
 // The statements of one legal entity (#1280), without the comparison columns: what the HTKK export reads for the year
 // and the year before it.
-export async function financialStatements(ctx: QueryContext, periodText: string, legalEntityId: string): Promise<StatementsBody> {
-  return (await readStatements(ctx, periodText, legalEntityId, false)).body;
+export async function financialStatements(ctx: QueryContext, periodText: string, legalEntityId: string, fiscalYearEndMonth?: number): Promise<StatementsBody> {
+  return (await readStatements(ctx, periodText, legalEntityId, false, fiscalYearEndMonth)).body;
 }
 
 // The same with the comparison columns (#2090), for the screen and the workbook.
-export async function comparedStatements(ctx: QueryContext, periodText: string, legalEntityId: string): Promise<FinancialStatements> {
-  const { body, sums, plan, regime, setup } = await readStatements(ctx, periodText, legalEntityId, true);
+export async function comparedStatements(ctx: QueryContext, periodText: string, legalEntityId: string, fiscalYearEndMonth?: number): Promise<FinancialStatements> {
+  const { body, sums, plan, regime, setup } = await readStatements(ctx, periodText, legalEntityId, true, fiscalYearEndMonth);
   const start = plan?.startOfYear ?? null;
   const startB01 = start === null ? null : buildB01(asEntries(sums.start, start, legalEntityId), legalEntityId, start, 'VND', setup);
   return {
@@ -234,9 +236,14 @@ export async function comparedStatements(ctx: QueryContext, periodText: string, 
 
 export const statementsPeriodQuery = defineQuery({
   name: 'finance.statements.period',
-  input: zStatementsInput,
+  input: zStatementsInput.extend({ fiscalYearEndMonth: z.number().int().min(1).max(12).optional() }),
   access: ALL,
-  handler: async (ctx, input): Promise<FinancialStatements> => comparedStatements(ctx, input.period, await resolveLegalEntity(ctx, input.legalEntityId)),
+  handler: async (ctx, input): Promise<FinancialStatements> => {
+    if (input.fiscalYearEndMonth !== undefined && ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Không thể tự chọn tháng kết thúc năm tài chính');
+    }
+    return comparedStatements(ctx, input.period, await resolveLegalEntity(ctx, input.legalEntityId), input.fiscalYearEndMonth);
+  },
 });
 
 // Records one export of a period's financial statements after the file is built. It changes nothing: its audit row

@@ -21,6 +21,7 @@ import { numbersIn } from './domain/bank-match.ts';
 import { classifyLine, invoiceKey, sharedInvoices, type Classified } from './domain/bank-groups.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
+import { fiscalYearEndMonthForPeriod } from './fiscal-year.ts';
 import { openForeignInvoicesByNumbers } from './fx-settlement.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { latestRevision } from './source-entry.ts';
@@ -68,8 +69,8 @@ export const bankMatchGroups = defineQuery({
   input: z.object({ bankAccount: zAccountCode, period: zLedgerPeriod, legalEntityId: zId.optional() }),
   access: REQUESTERS,
   handler: async (ctx, input): Promise<BankMatchGroups> => {
-    const period = ledgerPeriod(input.period);
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const period = ledgerPeriod(input.period, await fiscalYearEndMonthForPeriod(ctx, input.period, legalEntityId));
     const ids = await ctx.trx
       .selectFrom('ludy_finance.bank_line')
       .select('id')
@@ -207,8 +208,8 @@ export const bankMatched = defineQuery({
   input: z.object({ bankAccount: zAccountCode.optional(), period: zLedgerPeriod, legalEntityId: zId.optional() }),
   access: ALL,
   handler: async (ctx, input): Promise<BankMatched> => {
-    const period = ledgerPeriod(input.period);
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const period = ledgerPeriod(input.period, await fiscalYearEndMonthForPeriod(ctx, input.period, legalEntityId));
     const { rows } = await sql<MatchedRow>`
       SELECT v.bank_line_id::text AS line_id, v.id::text AS voucher_id, v.voucher_type, v.number,
              pg_catalog.to_char(v.voucher_date, 'YYYY-MM-DD') AS voucher_date, v.amount::text AS amount,

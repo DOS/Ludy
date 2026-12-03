@@ -5,8 +5,8 @@ import { describe, expect, it } from 'vitest';
 import { ledgerPeriod } from '../src/domain/ledger-reports.ts';
 import { comparisonPlan } from '../src/domain/statement-comparison.ts';
 
-const plan = (period: string) => {
-  const p = comparisonPlan(ledgerPeriod(period));
+const plan = (period: string, fiscalYearEndMonth = 12) => {
+  const p = comparisonPlan(ledgerPeriod(period, fiscalYearEndMonth), fiscalYearEndMonth);
   return { startOfYear: p.startOfYear, lastYear: p.lastYear?.period ?? null, previous: p.previous?.period ?? null };
 };
 
@@ -41,5 +41,18 @@ describe('comparisonPlan', () => {
     expect(plan('2000-01')).toEqual({ startOfYear: null, lastYear: null, previous: null });
     expect(plan('2000-Q1')).toEqual({ startOfYear: null, lastYear: null, previous: null });
     expect(plan('2001-Q1')).toEqual({ startOfYear: '2000-12-31', lastYear: '2000-Q1', previous: '2000-Q4' });
+  });
+
+  it('uses the previous fiscal year end as startOfYear for a non-calendar fiscal year', () => {
+    expect(plan('2026', 3)).toEqual({ startOfYear: '2025-03-31', lastYear: '2025', previous: null });
+    const fy = comparisonPlan(ledgerPeriod('2026', 3), 3);
+    expect([fy.lastYear?.from, fy.lastYear?.to]).toEqual(['2024-04-01', '2025-03-31']);
+    // January 2026 falls in fiscal year 2026 (2025-04-01..2026-03-31), while April 2026 starts fiscal year 2027.
+    expect(plan('2026-01', 3)).toEqual({ startOfYear: '2025-03-31', lastYear: '2025-01', previous: '2025-12' });
+    expect(plan('2026-04', 3)).toEqual({ startOfYear: '2026-03-31', lastYear: '2025-04', previous: '2026-03' });
+    expect(plan('2026-Q1', 3)).toEqual({ startOfYear: '2025-03-31', lastYear: '2025-Q1', previous: '2025-Q4' });
+    expect(plan('2026-Q2', 3)).toEqual({ startOfYear: '2026-03-31', lastYear: '2025-Q2', previous: '2026-Q1' });
+    expect(plan('2000', 3)).toEqual({ startOfYear: null, lastYear: null, previous: null });
+    expect(plan('2000-06', 3)).toEqual({ startOfYear: '2000-03-31', lastYear: null, previous: '2000-05' });
   });
 });

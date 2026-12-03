@@ -37,6 +37,8 @@ import { zMarketplaceVatRateSet, zMarketplaceVatRates, zMarketplaceVatRatesGet }
 import {
   zMarketplaceAuthorizeReturn,
   zMarketplaceAuthorizeStarted,
+  zMarketplaceAutoConfirmResult,
+  zMarketplaceAutoConfirmSet,
   zMarketplaceConnect,
   zMarketplaceConnection,
   zMarketplaceConnectionTestAnswer,
@@ -661,6 +663,10 @@ export const financeContractParts = {
       // MARKETPLACE_PUSH_UNSUPPORTED (422) for an adapter that takes no push or a deployment that does not run it, CHANNEL_NOT_ACTIVE (409), FORBIDDEN (403) unless owner or admin.
       pushHookSet: oc.input(zMarketplacePushHookSet).output(zMarketplacePushHookCreated),
       pushHook: oc.input(zMarketplacePushHookSet).output(zMarketplacePushHookStatus),
+      // Lets owners and admins opt an active connection in to auto-confirming polled order reports (#2802).
+      // System confirmation still requires >= 1 prior human-confirmed import for that platform; otherwise polled files stay staged in the Inbox.
+      // MARKETPLACE_CONNECTION_NOT_FOUND (404), CHANNEL_NOT_ACTIVE (409), FORBIDDEN (403) unless owner or admin.
+      setAutoConfirm: oc.input(zMarketplaceAutoConfirmSet).output(zMarketplaceAutoConfirmResult),
     },
     // The VAT method and rate of an entity's marketplace sales (#4303 S3a): dated entries, by effective date and, within a date, in the order entered (the last of a date is in force); every role reads, owners and admins add rows from a date
     // (R1, audited; append-only, a wrong row is corrected by a later entry for any date outside a locked period). The suggested schedule on the settings field applies only when a person picks the method and confirms it.

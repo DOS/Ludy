@@ -49,6 +49,7 @@ import { loadOpenForeignInvoices } from './fx-settlement.ts';
 import { payoutVouchersOfLines, unreversedPayoutForLine } from './marketplace-payout-line.ts';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
 import { payrollPaymentMention } from './domain/bank-payroll.ts';
+import { fiscalYearEndMonthForPeriod } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { latestRevision, reversedSource } from './source-entry.ts';
 
@@ -365,9 +366,9 @@ export const bankSuggestions = defineQuery({
   input: z.object({ bankAccount: zAccountCode, period: zLedgerPeriod, legalEntityId: zId.optional() }),
   access: REQUESTERS,
   handler: async (ctx, input): Promise<BankLineVoucher[]> => {
-    const period = ledgerPeriod(input.period);
     // The lines of one legal entity (#1280).
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const period = ledgerPeriod(input.period, await fiscalYearEndMonthForPeriod(ctx, input.period, legalEntityId));
     const ids = await ctx.trx
       .selectFrom('ludy_finance.bank_line')
       .select('id')

@@ -18,7 +18,7 @@ import { YearArchivePanel } from '../components/year-archive.tsx';
 import { DataTable, Empty, ErrorText, LoadError, Notice, PageHeader, TableSkeleton, TOTAL_RULE } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, errorMessage, getCurrentOrg, orpc } from '../lib/api.ts';
-import { exportQuery } from '../lib/legal-entity-choice.ts';
+import { effectiveFiscalYearEndMonth, exportQuery } from '../lib/legal-entity-choice.ts';
 import { withSearch } from '../lib/search.ts';
 import { partySearch } from '../lib/parties.ts';
 import {
@@ -29,6 +29,7 @@ import {
   defaultLedgerPeriod,
   ledgerChoiceOf,
   ledgerPeriodKey,
+  ledgerYearOptions,
   switchLedgerKind,
   type LedgerPeriodChoice,
   type LedgerPeriodKind,
@@ -460,19 +461,24 @@ export function LedgerPage() {
   const search: LedgerSearch = useSearch({ strict: false });
   const navigate = useNavigate();
   const setSearch = (next: Parameters<typeof withSearch<LedgerSearch>>[1]) => void navigate({ to: '/o/$slug/ledger', params: { slug }, search: withSearch(search, next) });
+  // Every report and download of the page is for the entity chosen in the shell (#1280).
+  const entity = useChosenEntity();
+  const taxProfile = useQuery(orpc.org.taxProfile.queryOptions());
+  const fyEndMonth = effectiveFiscalYearEndMonth(entity.entities, entity.legalEntityId, taxProfile.data?.fiscalYearEndMonth);
+  const chosenEntity = entity.entities.find((e) => e.id === entity.legalEntityId) ?? entity.entities.find((e) => e.isDefault) ?? entity.entities[0];
+  const profileFy = chosenEntity?.kind === 'household' ? 12 : taxProfile.data?.fiscalYearEndMonth;
   const defaultKey = ledgerPeriodKey(defaultLedgerPeriod());
-  const choice = (search.period ? ledgerChoiceOf(search.period) : null) ?? defaultLedgerPeriod();
+  const choice = (search.period ? ledgerChoiceOf(search.period, undefined, profileFy) : null) ?? defaultLedgerPeriod();
   const setChoice = (next: LedgerPeriodChoice) => {
     const key = ledgerPeriodKey(next);
     setSearch({ period: key === defaultKey ? undefined : key });
   };
+  const years = choice.kind === 'year' ? ledgerYearOptions(undefined, fyEndMonth) : yearOptions();
   const tab: LedgerTab = search.report ?? 'trialBalance';
   const setTab = (next: LedgerTab) => setSearch({ report: next === 'trialBalance' ? undefined : next });
   const picked = search.account ?? null;
   const setPicked = (account: string) => setSearch({ account });
   const period = ledgerPeriodKey(choice);
-  // Every report and download of the page is for the entity chosen in the shell (#1280).
-  const entity = useChosenEntity();
   const report = useQuery({ ...orpc.ledger.period.queryOptions({ input: { period, legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
   const data = report.data;
   // The trial balance, general ledger and party tabs wait for this report. The statements tab runs its own query, so a
@@ -514,7 +520,7 @@ export function LedgerPage() {
             aria-label={t('kind')}
             className="mt-1 w-32"
             value={choice.kind}
-            onChange={(e) => setChoice(switchLedgerKind(choice, e.target.value as LedgerPeriodKind))}>
+            onChange={(e) => setChoice(switchLedgerKind(choice, e.target.value as LedgerPeriodKind, fyEndMonth, new Date()))}>
             <NativeSelectOption value="month">{t('month')}</NativeSelectOption>
             <NativeSelectOption value="quarter">{t('quarter')}</NativeSelectOption>
             <NativeSelectOption value="year">{t('year')}</NativeSelectOption>
@@ -539,7 +545,7 @@ export function LedgerPage() {
         <label className="text-xs">
           <span className="text-subtle-foreground">{t('year')}</span>
           <NativeSelect aria-label={t('year')} className="mt-1 w-28" value={choice.year} onChange={(e) => setChoice({ ...choice, year: Number(e.target.value) })}>
-            {yearOptions().map((y) => (
+            {years.map((y) => (
               <NativeSelectOption key={y} value={y}>
                 {y}
               </NativeSelectOption>

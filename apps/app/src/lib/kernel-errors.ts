@@ -1095,8 +1095,9 @@ export const KERNEL_ERROR_CODES = [
   'NOT_A_HIT',
   // The quarter card sums only a quarter that has ended (#5183).
   'QUARTER_NOT_ENDED',
-  // The year-end filing file (HTKK) exists only for TT133 books (#5187).
+  // The year-end filing file (HTKK) exists only for TT133 books (#5187) ending on a calendar quarter (#1404).
   'STATEMENTS_HTKK_REGIME',
+  'STATEMENTS_HTKK_FISCAL_YEAR',
   'LEGAL_ENTITY_MISMATCH',
   'LEGAL_ENTITY_MOVE_REFUSED',
   // A VND invoice with an amount below one dong that was not rounded to the dong (#1308, #2235).
@@ -1110,6 +1111,7 @@ export const KERNEL_ERROR_CODES = [
   'PERIOD_NOT_ENDED',
   // Fiscal year archive packages (#922).
   'ARCHIVE_YEAR_OPEN',
+  'ARCHIVE_YEAR_UNSUPPORTED',
   'ARCHIVE_EXISTS',
   'ARCHIVE_PENDING',
   // A late purchase invoice posted in an open month (#478).
@@ -1510,6 +1512,7 @@ export const KERNEL_ERROR_CODES = [
   // Year-end closing (#889).
   'YEAR_NOT_ENDED',
   'YEAR_CLOSED',
+  'LATER_YEAR_CLOSED',
   'CLOSING_EMPTY',
   'CLOSING_UNSUPPORTED',
   'CLOSING_STALE',
