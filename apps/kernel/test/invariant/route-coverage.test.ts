@@ -127,6 +127,12 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/email/preview':
+    'sandboxed email template preview (#541, Email E4, email plan section 3.5): ticket-authenticated HTML preview served only for sandboxed iframe embedding (no allow-scripts, no allow-same-origin, strict CSP, nosniff, private no-store, no-referrer); ticket minted behind authenticate() for org managers with email app on, re-checks session standing on every GET',
+  '/api/hr/interview-booking/view':
+    'public 1-time candidate interview slot-picker view (#6012, Stage 9D S9-4): zero CAPTCHA (#203), SHA-256-hashed 43-char fragment token in POST JSON body (never URL query strings), checks org_app_on + entitlement + active non-erased link with opaque 404, no-store/no-referrer headers, and zero candidate/interviewer PII',
+  '/api/hr/interview-booking/book':
+    'public 1-time candidate interview slot-picker confirmation (#6012, Stage 9D S9-4): zero CAPTCHA (#203), SHA-256-hashed 43-char fragment token in POST JSON body, checks org_app_on + entitlement with opaque 404, atomic single-use consume under candidate/host/link locks sharing host calendar lock with CRM, writes role-only calendar_event + audit_event, and cancels remaining active links',
   '/api/projects/portal/otp/request':
     'public Projects client portal email OTP request (#2603 / #5892 Step 0 / #5894 Slice 2, ADR-0062): zero CAPTCHA per #203; checks org_app_on + entitlement opaque 404, mail_suppression, edge IP/token/email rate limits, 2 KB body cap, DB hourly caps in MACHINERY portal_otp, and uniform opaque response to prevent allowed_emails enumeration',
   '/api/projects/portal/otp/verify':
@@ -135,6 +141,10 @@ const PENDING: Record<string, string> = {
     'public Projects client portal deliverable feedback submit (#2603 / #5892 Step 0 / #5894 Slice 2, ADR-0062): checks org_app_on + entitlement opaque 404, allow_client_feedback = true, optional OTP cookie when allowed_emails is set, rate limit, 8 KB body cap, max 200 entries per link, forces tainted = true (ADR-0018), and never mutates ludy_kernel.task.status',
   '/api/sign/comment':
     'public eSign OTP-gated signer clause Q&A comment (#6022 Slice 7c-2): requires active non-in_person signing token + verified email OTP, enforces org_app_on + entitlement opaque 404, excludes hr_contract and meeting_minutes, rate limited, 1..1000 char body capped per signer/envelope, and forces tainted = true (ADR-0018)',
+  '/-/f/:form':
+    'public Email hosted signup form (#542, Email E5, ADR-0034): GET renders server-side HTML with strict CSP, no-store/no-referrer, and opaque 404 when Email is off/unentitled; POST enforces 4 KB body cap, per-IP and per-form rate limits, optional Turnstile check when configured, and double opt-in by default',
+  '/-/f/confirm/:token':
+    'public Email double opt-in confirmation (#542, Email E5, ADR-0034): single-use 256-bit token hashed via SHA-256 (stored only as hash in MACHINERY opt_in_token), checks org_app_on + entitlement opaque 404, per-IP rate limit, writes append-only consent_event confirm row and activates subscription',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

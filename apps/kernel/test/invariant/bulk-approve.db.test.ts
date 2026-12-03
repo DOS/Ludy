@@ -133,13 +133,13 @@ suite('bulk approval on PostgreSQL (#315)', () => {
 
   // A new revision authored by the editor: the first line moves to another expense account.
   async function editAs(orgId: string, userId: string, id: string): Promise<number> {
-    const detail = await runtime.query<{ revision: number; payload: { lines: Array<{ lineNo: number; debitAccount: string }> } }>(
+    const detail = await runtime.query<{ revision: number; payload: { lines: Array<{ lineNo: number; account?: string; debitAccount?: string }> } }>(
       'kernel.inbox.get',
       { id },
       { actor: asUser(userId), orgId },
     );
-    const line = detail.payload.lines[0] as { lineNo: number; debitAccount: string };
-    const lineAccounts = [{ lineNo: line.lineNo, debitAccount: line.debitAccount === '6421' ? '6422' : '6421' }];
+    const line = detail.payload.lines[0] as { lineNo: number; account?: string; debitAccount?: string };
+    const lineAccounts = [{ lineNo: line.lineNo, debitAccount: (line.account ?? line.debitAccount) === '6421' ? '6422' : '6421' }];
     const { revision } = await runtime.execute<{ revision: number }>('kernel.proposal.edit', { id, revision: detail.revision, lineAccounts }, { actor: asUser(userId), orgId });
     return revision;
   }
