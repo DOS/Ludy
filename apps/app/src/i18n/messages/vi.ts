@@ -14344,6 +14344,10 @@ export const vi = {
       forbiddenSelf: 'Bạn không có quyền xem hoặc thu hồi các phiên đăng nhập này.',
     },
   },
+  aiAction: {
+    off: 'AI đang tắt. Chủ sở hữu bật trong Ludy AI. Phần việc không cần AI vẫn dùng bình thường.',
+    budgetStop: 'Đã hết ngân sách AI của tháng, tự mở lại vào {date}. Phần việc không cần AI vẫn dùng bình thường.',
+  },
   aiMeter: {
     off: 'AI đang tắt trên máy chủ này; người quản trị máy chủ có thể bật. Sổ sách, duyệt chứng từ và xuất báo cáo vẫn chạy bình thường.',
     ok: '{gm} đã dùng {percent}% ngân sách AI tháng này',
