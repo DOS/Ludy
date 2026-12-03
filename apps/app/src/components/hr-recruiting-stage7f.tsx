@@ -362,7 +362,7 @@ export function InterviewScorecardsPanel({
               <span className="text-xs font-medium text-foreground">{t('criteriaTitle')}</span>
               {previewAvg && (
                 <Badge variant="secondary" className="tabular-nums">
-                  {t('averageBadge', { avg: previewAvg })}
+                  {t('averageBadge', { avg: f.decimal(previewAvg, 2) })}
                 </Badge>
               )}
             </div>
@@ -477,7 +477,7 @@ export function InterviewScorecardsPanel({
                   <Badge variant="outline">{t(`recommendations.${sc.recommendation}`)}</Badge>
                   {sc.averageScore && (
                     <Badge variant="secondary" className="tabular-nums">
-                      {t('averageBadge', { avg: sc.averageScore })}
+                      {t('averageBadge', { avg: f.decimal(sc.averageScore, 2) })}
                     </Badge>
                   )}
                   <span className="text-muted-foreground">{f.dateTime(sc.updatedAt)}</span>

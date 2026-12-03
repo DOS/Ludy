@@ -601,6 +601,7 @@ export function HrOffboardingPanel({
 
 export function HrOneOnOnePanel({ mode }: { mode: 'manager' | 'self' }) {
   const t = useTranslations('hrStage8d.oneOnOne');
+  const f = useFormat();
   const { locale } = useLocaleSetting();
   const lang = locale === 'en' ? 'en' : 'vi';
 
@@ -809,7 +810,7 @@ export function HrOneOnOnePanel({ mode }: { mode: 'manager' | 'self' }) {
                 <NativeSelectOption value="">{t('noLinkedOkr')}</NativeSelectOption>
                 {objectives.map((obj) => (
                   <NativeSelectOption key={obj.id} value={obj.id}>
-                    {`${obj.quarter} - ${obj.title} (${obj.progressPct}%)`}
+                    {`${obj.quarter} - ${obj.title} (${f.decimal(obj.progressPct, 2)}%)`}
                   </NativeSelectOption>
                 ))}
               </NativeSelect>
@@ -946,7 +947,7 @@ export function HrOneOnOnePanel({ mode }: { mode: 'manager' | 'self' }) {
                     {note.quarter && <Badge variant="secondary">{note.quarter}</Badge>}
                     {note.okrObjectiveTitle && (
                       <Badge variant="outline">
-                        {`${note.okrObjectiveTitle}${note.okrObjectiveProgressPct ? ` (${note.okrObjectiveProgressPct}%)` : ''}`}
+                        {`${note.okrObjectiveTitle}${note.okrObjectiveProgressPct ? ` (${f.decimal(note.okrObjectiveProgressPct, 2)}%)` : ''}`}
                       </Badge>
                     )}
                   </div>
@@ -1069,6 +1070,7 @@ export function HrOneOnOnePanel({ mode }: { mode: 'manager' | 'self' }) {
 
 export function HrPulseAdminPanel({ departments = [] }: { departments?: readonly HrDepartmentView[] }) {
   const t = useTranslations('hrStage8d.pulse');
+  const f = useFormat();
   const { locale } = useLocaleSetting();
   const lang = locale === 'en' ? 'en' : 'vi';
 
@@ -1323,13 +1325,13 @@ export function HrPulseAdminPanel({ departments = [] }: { departments?: readonly
                       <div>
                         <div className="text-xs text-muted-foreground">{t('enpsScoreLabel')}</div>
                         <div className="mt-0.5 text-base font-semibold tabular-nums text-foreground" data-testid="hr-pulse-enps-value">
-                          {agg.enpsScore ?? '0'}
+                          {f.decimal(agg.enpsScore ?? '0', 2)}
                         </div>
                       </div>
                       <div>
                         <div className="text-xs text-muted-foreground">{t('avgScoreLabel')}</div>
                         <div className="mt-0.5 text-base font-semibold tabular-nums text-foreground">
-                          {`${agg.averageScore ?? '0'}/10`}
+                          {`${f.decimal(agg.averageScore ?? '0', 2)}/10`}
                         </div>
                       </div>
                       <div>
@@ -1397,6 +1399,7 @@ export function HrPulseAdminPanel({ departments = [] }: { departments?: readonly
 
 export function HrSelfPulseCard() {
   const t = useTranslations('hrStage8d.pulse');
+  const f = useFormat();
 
   const [selectedScores, setSelectedScores] = useState<Record<string, number | undefined>>({});
   const [comments, setComments] = useState<Record<string, string>>({});
@@ -1544,13 +1547,13 @@ export function HrSelfPulseCard() {
                     <div>
                       <div className="text-xs text-muted-foreground">{t('enpsScoreLabel')}</div>
                       <div className="mt-0.5 text-sm font-semibold tabular-nums text-foreground">
-                        {resultsQ.data.enpsScore ?? '0'}
+                        {f.decimal(resultsQ.data.enpsScore ?? '0', 2)}
                       </div>
                     </div>
                     <div>
                       <div className="text-xs text-muted-foreground">{t('avgScoreLabel')}</div>
                       <div className="mt-0.5 text-sm font-semibold tabular-nums text-foreground">
-                        {`${resultsQ.data.averageScore ?? '0'}/10`}
+                        {`${f.decimal(resultsQ.data.averageScore ?? '0', 2)}/10`}
                       </div>
                     </div>
                     <div>
