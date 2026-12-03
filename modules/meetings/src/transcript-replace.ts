@@ -142,9 +142,21 @@ export const transcriptReplaceWord = defineCommand({
       FOR NO KEY UPDATE`.execute(ctx.trx);
     const locked = new Map(rows.map((r) => [r.id, r]));
     const versions = new Map(input.segments.map((s) => [s.segmentId, s.version]));
+    // Row security lets a locking read return only the draft lines the recorder may update, so a published line is missing from `locked`: a plain read (which shows it to a reader of the meeting) tells the two apart.
+    const missing = ids.filter((id) => !locked.has(id));
+    const seen = new Map<string, DraftLine['stage']>();
+    if (missing.length > 0) {
+      const probe = await sql<{ id: string; stage: DraftLine['stage'] }>`
+        SELECT id, stage FROM ludy_meetings.transcript_segment
+        WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid AND id = ANY(${sql.val(missing)}::uuid[])`.execute(ctx.trx);
+      for (const r of probe.rows) seen.set(r.id, r.stage);
+    }
     for (const id of ids) {
       const line = locked.get(id);
-      if (!line) throw new DomainError('TRANSCRIPT_SEGMENT_NOT_FOUND', 404, 'Transcript segment not found');
+      if (!line) {
+        if (seen.get(id) === 'published') throw new DomainError('TRANSCRIPT_NOT_DRAFT', 409, 'Only the lines of a draft transcript can be fixed');
+        throw new DomainError('TRANSCRIPT_SEGMENT_NOT_FOUND', 404, 'Transcript segment not found');
+      }
       if (line.stage !== 'draft') throw new DomainError('TRANSCRIPT_NOT_DRAFT', 409, 'Only the lines of a draft transcript can be fixed');
       if (line.version !== versions.get(id)) throw new DomainError('TRANSCRIPT_SEGMENT_STALE', 409, 'A line changed since it was offered; look again');
     }
