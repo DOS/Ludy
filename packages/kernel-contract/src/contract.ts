@@ -4,7 +4,7 @@ import { crmContract, hrContract } from './contract-crm-hr.ts';
 import { meetingsContract, notesContract } from './contract-meetings-notes.ts';
 import { socialContract } from './contract-social.ts';
 import { financeContractParts } from './contract-finance.ts';
-import { adsContract, projectsContract, signContract } from './contract-ads-projects-sign.ts';
+import { adsContract, emailContract, projectsContract, signContract } from './contract-ads-projects-sign.ts';
 import { inboxContractParts } from './contract-inbox.ts';
 
 export { zProposalPolicy } from './contract-core.ts';
@@ -82,6 +82,7 @@ export type ContractRouter = {
   bankFeeds: typeof financeContractParts.bankFeeds;
   bankAccountNumbers: typeof financeContractParts.bankAccountNumbers;
   ads: typeof adsContract;
+  email: typeof emailContract;
   chart: typeof inboxContractParts.chart;
   agents: typeof inboxContractParts.agents;
   ai: typeof inboxContractParts.ai;
@@ -158,6 +159,7 @@ export const contract: ContractRouter = {
   bankFeeds: financeContractParts.bankFeeds,
   bankAccountNumbers: financeContractParts.bankAccountNumbers,
   ads: adsContract,
+  email: emailContract,
   chart: inboxContractParts.chart,
   agents: inboxContractParts.agents,
   ai: inboxContractParts.ai,

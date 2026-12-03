@@ -13,6 +13,7 @@ import { hrReceiptOcrAi, runHrReceiptOcrAutofill } from './hr-receipt-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
 import { sandboxAdPlatform, sandboxWriteLogin, type AdPlatform } from '@ludy/ad-platform';
 import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type ConnectionState, type EInvoiceProvider } from '@ludy/einvoice';
+import { EMAIL_DKIM_PROVIDER, MAX_SENDER_DOMAINS_PER_ORG, newDomainMaterial, normalizeDomain } from '@ludy/mod-email';
 import { assertSignCaProviderAllowed, validateSignaturePngBase64 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
 import type { ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
@@ -81,7 +82,7 @@ import { getPartyTaxLookupAdapter } from './tax-lookup-casso.ts';
 import { runContactImportTaxLookup } from './tax-lookup-import.ts';
 import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
-import type { FollowupSource, MeetingBriefSource, QuoteSuggestSource, SuggestedSlots } from '@ludy/mod-crm';
+import type { FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, Notes, Transcript } from '@ludy/kernel-contract';
 import type { ProjectCycleSummarySource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource } from '@ludy/mod-projects';
@@ -176,7 +177,7 @@ import { prepareRoadmapChangelogDraft, prepareRoadmapDedupe, prepareRoadmapSigna
 import { prepareProjectTriageAssist, projectTriageAi } from './project-triage-ai.ts';
 import { prepareProjectGithubIssueMatch, prepareProjectGithubPrSummary, projectGithubAi } from './project-github-ai.ts';
 import { prepareProjectWorkloadRebalanceAssist, projectWorkloadAi } from './project-workload-ai.ts';
-import { quoteAi, suggestQuoteLines } from './quote-ai.ts';
+import { quoteAi, suggestQuoteForDeal } from './quote-ai.ts';
 import {
   analyzeSignAuditReadiness,
   analyzeSignPacketConsistency,
@@ -196,7 +197,7 @@ import {
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
-import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, runMeetingOpenPoints, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest } from './member-vy-ports.ts';
+import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
@@ -1293,6 +1294,7 @@ export function createRpcHandler(
 
   // The ads module (#2217): its procedures answer 404 when the deployment leaves it out, as the notes module's do.
   const ads = runtime.installed('ads');
+  const email = runtime.installed('email');
   // The proposal request an ads change makes (kernel.proposal.request): the command it would run once approved, and what that
   // command's preparer takes.
   const adsRequestOf = (change: AdsChangeRequest) => {
@@ -1318,6 +1320,10 @@ export function createRpcHandler(
       case 'schedule_extend':
         return { command: 'ads.schedule.extend', input: { launchId: change.launchId, endOn: change.endOn } };
     }
+  };
+  const inEmail = async <T>(context: RpcContext, fn: (orgId: string, actor: UserActor) => Promise<T>) => {
+    if (!email) throw new ORPCError('NOT_FOUND', { status: 404, message: 'Mô-đun Email chưa được bật' });
+    return inOrg(context, fn);
   };
   const inAds = async <T>(context: RpcContext, fn: (orgId: string, actor: UserActor) => Promise<T>) => {
     if (!ads) throw new ORPCError('NOT_FOUND', { status: 404, message: 'Mô-đun Quảng cáo chưa được bật' });
@@ -2390,6 +2396,8 @@ export function createRpcHandler(
       ),
       followup: {
         draft: os.meetings.followup.draft.handler(meetingsQuery('meetings.followup.draft')),
+        // Which recipients answered the sent follow-up (#6102): the recorder's, a verified reply and its Inbox thread, no text of the reply.
+        replies: os.meetings.followup.replies.handler(meetingsQuery('meetings.followup.replies')),
         // The wording is asked of the model outside any transaction, from the language and sender the draft read in the recorder's own one (recorder only).
         wording: os.meetings.followup.wording.handler(({ context, input }) =>
           inMeetings(context, async (orgId, actor) => {
@@ -2454,6 +2462,9 @@ export function createRpcHandler(
         byTarget: os.meetings.links.byTarget.handler(meetingsQuery('meetings.link.by_target')),
         projectCard: os.meetings.links.projectCard.handler(meetingsQuery('meetings.link.project_card')),
         suggest: os.meetings.links.suggest.handler(meetingsQuery('meetings.link.suggest')),
+      },
+      reminder: {
+        overdueItems: os.meetings.reminder.overdueItems.handler(meetingsQuery('meetings.reminder.overdue_items')),
       },
       template: {
         list: os.meetings.template.list.handler(meetingsQuery('meetings.template.list')),
@@ -2663,6 +2674,14 @@ export function createRpcHandler(
           inMeetings(context, (orgId, actor) => runMeetingOpenPoints({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input.meetingId)),
         ),
       },
+      // A decision of the draft that contradicts an earlier one of the same series (#6097): `status` feeds the card, `check` runs the recorder's own Vy once over the draft's decisions and the series' published
+      // ones the recorder reads, and returns the checked conflicts (both lines as written, one line of why) to the browser; nothing is stored, sent or published, and it never blocks the publish. See member-vy-ports.ts.
+      decisionConflict: {
+        status: os.meetings.decisionConflict.status.handler(meetingsQuery('meetings.decision_conflict.status')),
+        check: os.meetings.decisionConflict.check.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => runMeetingDecisionConflict({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input.meetingId)),
+        ),
+      },
       // "Viết thành quy trình" (#5888): `status` feeds the button, `propose` runs the recorder's own Vy once, stores the checked proposal in the run's private result and returns it, with the run's id, to the browser.
       // `save` is the recorder's second click and takes the run only: the stored proposal is read, refused if the transcript changed since, and one private note linked to the meeting is written. See member-vy-ports.ts.
       procedure: {
@@ -2853,8 +2872,8 @@ export function createRpcHandler(
         report: os.crm.quotes.report.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote.report', input, { actor, orgId }))),
         suggest: os.crm.quotes.suggest.handler(({ context, input }) =>
           inCrm(context, async (orgId, actor) => {
-            const source = await runtime.query<QuoteSuggestSource>('crm.quote.suggest_source', input, { actor, orgId });
-            return suggestQuoteLines(quoteCoworker, orgId, actor.userId, source);
+            // The published minutes of the deal's meetings the member reads join the source (#5889), asked for inside the suggestion once the model, the org's switch and the budget say yes.
+            return suggestQuoteForDeal(runtime, quoteCoworker, orgId, actor, input);
           }),
         ),
         save: os.crm.quotes.save.handler(crmCommand('crm.quote.save')),
@@ -5946,6 +5965,44 @@ export function createRpcHandler(
           return runtime.execute('finance.bank_account_number.clear', rest, { actor, orgId, idempotencyKey });
         }),
       ),
+    },
+    // Email (#540, email plan 3.4). A new domain's proof token and DKIM key are made here and the private half is sealed by the credential broker
+    // before the command sees it (the API never opens a credential, ADR-0025); the worker's check reads the DNS records. The commands check the role again.
+    email: {
+      domains: os.email.domains.handler(({ context }) => inEmail(context, (orgId, actor) => runtime.query('email.sender_domain.list', {}, { actor, orgId }))),
+      addDomain: os.email.addDomain.handler(({ context, input }) =>
+        inEmail(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới thêm được tên miền gửi thư');
+          const domain = normalizeDomain(input.domain);
+          if (!domain) throw new DomainError('SENDER_DOMAIN_INVALID', 422, 'Hãy nhập tên miền công khai của doanh nghiệp, ví dụ congty.vn (không phải địa chỉ thư, đường dẫn hay tên nội bộ)');
+          if (!channels || channels.broker.id === 'none') throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          // A repeat and the cap are refused before a 2048-bit key is made, so repeated calls cost no CPU (the command checks them again in its transaction).
+          const have = await runtime.query<{ domains: Array<{ domain: string }> }>('email.sender_domain.list', {}, { actor, orgId });
+          if (have.domains.some((d) => d.domain === domain)) throw new DomainError('SENDER_DOMAIN_EXISTS', 409, 'Tên miền này đã có trong danh sách của bạn');
+          if (have.domains.length >= MAX_SENDER_DOMAINS_PER_ORG) throw new DomainError('SENDER_DOMAIN_LIMIT', 409, `Mỗi tổ chức có tối đa ${MAX_SENDER_DOMAINS_PER_ORG} tên miền gửi thư`);
+          const material = await newDomainMaterial();
+          const sealed = channels.broker.seal(material.privateKeyPem, { orgId, provider: EMAIL_DKIM_PROVIDER, externalAccountId: domain });
+          return runtime.execute(
+            'email.sender_domain.add',
+            { domain, dkimSelector: material.dkimSelector, dkimPublicKey: material.dkimPublicKey, credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') } },
+            { actor, orgId },
+          );
+        }),
+      ),
+      checkDomain: os.email.checkDomain.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.sender_domain.check', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      removeDomain: os.email.removeDomain.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.sender_domain.remove', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      from: os.email.from.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.sender.from', input, { actor, orgId }))),
     },
     // Ads (ADR-0040, #2217). The sandbox's secret is made and sealed here, and the account linked at once; the API never
     // opens a credential, and the first sync (the worker's) reads the platform. The commands check the role again.
