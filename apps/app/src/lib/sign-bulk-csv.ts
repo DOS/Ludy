@@ -404,17 +404,25 @@ export function applyServerHeaderSuggestions(
   const next: (BulkTargetField | null)[] = [...currentMapping];
   const taken = new Set<BulkTargetField>();
 
-  // First pass: apply unambiguous server suggestions matched strictly by exact sent header key.
+  // Pass 1: apply approved server suggestions first so they supersede conflicting earlier columns.
   headers.forEach((h, idx) => {
     const headerKey = h.trim().slice(0, 120);
     const suggested = byExactHeader.get(headerKey);
     if (suggested && !taken.has(suggested)) {
       next[idx] = suggested;
       taken.add(suggested);
-    } else if (next[idx] && !taken.has(next[idx]!)) {
-      taken.add(next[idx]!);
     } else {
       next[idx] = null;
+    }
+  });
+
+  // Pass 2: preserve existing manual/guessed mappings for columns without an approved override.
+  headers.forEach((_h, idx) => {
+    if (next[idx] !== null) return;
+    const prev = currentMapping[idx] ?? null;
+    if (prev && !taken.has(prev)) {
+      next[idx] = prev;
+      taken.add(prev);
     }
   });
   return next;

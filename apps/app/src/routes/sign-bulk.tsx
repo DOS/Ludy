@@ -290,6 +290,7 @@ export function SignBulkBatchDetailPage() {
   const [cancelOpen, setCancelOpen] = useState(false);
   const [mintingRecipientId, setMintingRecipientId] = useState<string | null>(null);
   const mintReqSeqRef = useRef(0);
+  const mintedLinkInputRef = useRef<HTMLInputElement | null>(null);
   const [latestMintedLink, setLatestMintedLink] = useState<{
     recipientId: string;
     recipientName: string;
@@ -372,6 +373,19 @@ export function SignBulkBatchDetailPage() {
     }
   };
 
+  const copyMintedLinkWithFeedback = async (url: string) => {
+    const copied = await copyTextToClipboard(url);
+    if (copied) {
+      toast(t('mintedLinkCopiedToast'));
+      return;
+    }
+    requestAnimationFrame(() => {
+      mintedLinkInputRef.current?.focus();
+      mintedLinkInputRef.current?.select();
+    });
+    toast(t('copyFailedToast'), 'error');
+  };
+
   const handleMintLink = async (recipientId: string, recipientName: string) => {
     if (!batch || mintingRecipientId !== null) return;
     const activeBatchId = batch.id;
@@ -382,10 +396,7 @@ export function SignBulkBatchDetailPage() {
       if (reqId !== mintReqSeqRef.current || activeBatchId !== batchId) return;
       const url = buildSigningUrl(minted.token);
       setLatestMintedLink({ recipientId, recipientName, url });
-      const copied = await copyTextToClipboard(url);
-      if (copied && reqId === mintReqSeqRef.current && activeBatchId === batchId) {
-        toast(t('mintedLinkCopiedToast'));
-      }
+      await copyMintedLinkWithFeedback(url);
     } catch (error) {
       if (reqId === mintReqSeqRef.current && activeBatchId === batchId) {
         toast(errorMessage(error), 'error');
@@ -529,12 +540,14 @@ export function SignBulkBatchDetailPage() {
                   className="space-y-2 rounded-lg border border-border bg-muted/30 p-3"
                   data-testid="sign-bulk-minted-link-box"
                 >
-                  <p className="text-xs font-semibold text-foreground">
+                  <p id="sign-bulk-minted-link-title" className="text-xs font-semibold text-foreground">
                     {t('mintedLinkBoxTitle', { name: latestMintedLink.recipientName })}
                   </p>
                   <div className="flex flex-col gap-2 sm:flex-row">
                     <Input
+                      ref={mintedLinkInputRef}
                       readOnly
+                      aria-labelledby="sign-bulk-minted-link-title"
                       value={latestMintedLink.url}
                       className="min-h-11 font-mono text-xs"
                       data-testid="sign-bulk-minted-link-input"
@@ -543,9 +556,10 @@ export function SignBulkBatchDetailPage() {
                       type="button"
                       variant="outline"
                       className="min-h-11 shrink-0"
-                      onClick={() => void copyTextToClipboard(latestMintedLink.url)}
+                      onClick={() => void copyMintedLinkWithFeedback(latestMintedLink.url)}
+                      data-testid="sign-bulk-copy-minted-link-btn"
                     >
-                      {t('mintLinkButton')}
+                      {t('copyLinkButton')}
                     </Button>
                   </div>
                 </div>

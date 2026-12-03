@@ -235,6 +235,14 @@ describe('sign-bulk-csv parsing & validation (#6297)', () => {
       [],
     );
     expect(ambiguous).toEqual([null, null, 'name']);
+
+    const overrideEarlier = applyServerHeaderSuggestions(
+      ['Col A', 'Col B'],
+      ['email', null],
+      [{ header: 'Col B', targetField: 'email' }],
+      [],
+    );
+    expect(overrideEarlier).toEqual([null, 'email']);
   });
 
   it('validates duplicates, missing/invalid emails, missing merge vars, and strips tag injection', () => {

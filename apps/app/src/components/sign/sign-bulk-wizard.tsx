@@ -59,6 +59,7 @@ import { DataTable, Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx'
 const SIGN_BULK_MAX_EXPIRES_DAYS = 30;
 const SIGN_BULK_MAX_CHECK_LIST_JSON_BYTES = 800_000;
 const SIGN_BULK_MAX_CREATE_JSON_BYTES = 900_000;
+const PREVIEW_PAGE_SIZE = 25;
 
 function utf8ByteLength(value: string): number {
   return new TextEncoder().encode(value).length;
@@ -127,6 +128,8 @@ export function SignBulkWizard({
   const [columnMapping, setColumnMapping] = useState<(BulkTargetField | null)[]>([]);
 
   const [crmSearch, setCrmSearch] = useState('');
+  const [debouncedCrmSearch, setDebouncedCrmSearch] = useState('');
+  const [previewPage, setPreviewPage] = useState(0);
   const [selectedCrmIds, setSelectedCrmIds] = useState<string[]>([]);
   const [selectedCrmContactsMap, setSelectedCrmContactsMap] = useState<Record<string, CrmContactCandidate>>({});
   const [crmMergeOverrides, setCrmMergeOverrides] = useState<Record<string, Record<string, string>>>({});
@@ -237,16 +240,27 @@ export function SignBulkWizard({
   );
   const crmEnabled = Boolean(orgAppsQuery.data?.apps.find((a) => a.id === 'crm')?.effective === true);
 
+  useEffect(() => {
+    const trimmed = crmSearch.trim();
+    const timer = setTimeout(() => {
+      setDebouncedCrmSearch(trimmed);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [crmSearch]);
+
   const hasCrmContactsClient = Boolean(
     (client as { crm?: { contacts?: { list?: unknown } } }).crm?.contacts?.list,
   );
   const crmContactsQuery = useInfiniteQuery({
-    queryKey: ['crm', 'contacts', 'bulk-picker', CONTACT_PAGE_MAX],
+    queryKey: ['crm', 'contacts', 'bulk-picker', CONTACT_PAGE_MAX, debouncedCrmSearch],
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ pageParam }) => {
       if (!hasCrmContactsClient) return { items: [], next: null };
       return client.crm.contacts.list({
         limit: CONTACT_PAGE_MAX,
+        ...(debouncedCrmSearch
+          ? { filters: { v: 1 as const, all: [{ field: 'search', op: 'contains' as const, value: debouncedCrmSearch }] } }
+          : {}),
         ...(pageParam ? { cursor: pageParam } : {}),
       });
     },
@@ -770,6 +784,14 @@ export function SignBulkWizard({
 
   const launchBusy = isLaunching || createMutation.isPending;
 
+  const previewTotalPages = Math.max(1, Math.ceil(validation.rows.length / PREVIEW_PAGE_SIZE));
+  const safePreviewPage = Math.min(previewPage, previewTotalPages - 1);
+  const previewStartIdx = safePreviewPage * PREVIEW_PAGE_SIZE;
+  const pagedValidationRows = useMemo(
+    () => validation.rows.slice(previewStartIdx, previewStartIdx + PREVIEW_PAGE_SIZE),
+    [validation.rows, previewStartIdx],
+  );
+
   return (
     <Card data-testid="sign-bulk-wizard">
       <CardHeader className="space-y-3 pb-3">
@@ -784,7 +806,7 @@ export function SignBulkWizard({
           <ol className="grid grid-cols-1 gap-2 sm:grid-cols-5">
             {stepItems.map((item) => {
               const isCurrent = step === item.id;
-              const isUnlocked = item.id <= maxReachableStep;
+              const isUnlocked = item.id <= maxReachableStep && !launchBusy;
               return (
                 <li key={item.id}>
                   <button
@@ -1320,9 +1342,44 @@ export function SignBulkWizard({
             </div>
 
             <div className="space-y-2">
-              <h3 className="text-sm font-semibold text-foreground">
-                {t('previewRowsHeading', { count: String(validation.rows.length) })}
-              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-foreground">
+                  {t('previewRowsHeading', { count: String(validation.rows.length) })}
+                </h3>
+                {validation.rows.length > PREVIEW_PAGE_SIZE ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs text-muted-foreground tabular-nums">
+                      {t('previewPageRange', {
+                        from: String(previewStartIdx + 1),
+                        to: String(Math.min(previewStartIdx + PREVIEW_PAGE_SIZE, validation.rows.length)),
+                        total: String(validation.rows.length),
+                      })}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11"
+                      disabled={safePreviewPage === 0}
+                      onClick={() => setPreviewPage((p) => Math.max(0, p - 1))}
+                      data-testid="sign-bulk-preview-prev-page"
+                    >
+                      {t('previewPrevPage')}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11"
+                      disabled={safePreviewPage >= previewTotalPages - 1}
+                      onClick={() => setPreviewPage((p) => Math.min(previewTotalPages - 1, p + 1))}
+                      data-testid="sign-bulk-preview-next-page"
+                    >
+                      {t('previewNextPage')}
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
               <DataTable
                 head={[
                   t('colRow'),
@@ -1334,7 +1391,7 @@ export function SignBulkWizard({
                 ]}
                 stacked
               >
-                {validation.rows.map((row) => (
+                {pagedValidationRows.map((row) => (
                   <TableRow key={row.rowIndex} data-testid={`sign-bulk-preview-row-${row.rowIndex}`}>
                     <TableCell data-label={t('colRow')} className="tabular-nums text-xs">
                       {row.rowIndex}
@@ -1623,10 +1680,8 @@ export function SignBulkWizard({
                 type="button"
                 variant="outline"
                 className="min-h-11"
+                disabled={launchBusy}
                 onClick={() => {
-                  launchSessionSeqRef.current += 1;
-                  launchInFlightRef.current = false;
-                  setIsLaunching(false);
                   setStep((prev) => (prev > 1 ? ((prev - 1) as WizardStep) : 1));
                 }}
                 data-testid="sign-bulk-prev-btn"
@@ -1639,12 +1694,8 @@ export function SignBulkWizard({
                 type="button"
                 variant="ghost"
                 className="min-h-11"
-                onClick={() => {
-                  launchSessionSeqRef.current += 1;
-                  launchInFlightRef.current = false;
-                  setIsLaunching(false);
-                  onCancel();
-                }}
+                disabled={launchBusy}
+                onClick={onCancel}
                 data-testid="sign-bulk-cancel-wizard-btn"
               >
                 {t('cancelWizardButton')}
