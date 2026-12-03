@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { DecisionConflictModelError, DECISION_CONFLICT_TIMEOUT_MS, generateMeetingDecisionConflictText, PayPromiseModelError, PAY_PROMISE_TIMEOUT_MS, generateMeetingPayPromiseText, generateMeetingLabelSuggestText, LABEL_SUGGEST_TIMEOUT_MS, LabelSuggestModelError, generateMeetingDealUpdateText, DEAL_UPDATE_TIMEOUT_MS, DealUpdateModelError, ADHERENCE_TIMEOUT_MS, AdherenceModelError, generateMeetingAdherenceText, ASK_TIMEOUT_MS, DIGEST_TIMEOUT_MS, DigestModelError, generateMeetingDigestText, ASSIGNEE_TIMEOUT_MS, AssigneeModelError, generateMeetingAssigneeText, AiBudgetExhaustedError, AiMeterMissingError, AskModelError, BRIEF_TIMEOUT_MS, BriefModelError, CHAPTERS_TIMEOUT_MS, ChaptersModelError, generateMeetingBriefText, generateMeetingChaptersText, SUMMARY_TIMEOUT_MS, SummaryModelError, TASKS_FROM_NOTE_TIMEOUT_MS, TasksFromNoteModelError, TranslationModelError, aiCost, generateMeetingAskText, generateMeetingSummaryText, generateMeetingTranslationText, generateNoteOrganizeText, generateNoteSummaryText, generateTasksFromNoteText, generateTasksFromSourceText, generateTodoPlanText, generateTodoSuggestText, withAiScope, type AiConfig, type AiMeter, generateMeetingTitleText, TITLE_TIMEOUT_MS, TitleModelError, generateMeetingCommitmentsText, COMMITMENTS_TIMEOUT_MS, CommitmentsModelError, generateMeetingFollowupNoteText, FOLLOWUP_NOTE_TIMEOUT_MS, FollowupNoteModelError, OPEN_POINTS_TIMEOUT_MS, PROCEDURE_TIMEOUT_MS, ProcedureModelError, generateMeetingProcedureText, OpenPointsModelError, generateMeetingOpenPointsText, CATCH_UP_TIMEOUT_MS, CatchUpModelError, generateMeetingCatchUpText, NOTES_MINUTES_TIMEOUT_MS, NotesMinutesModelError, generateMeetingNotesMinutesText, SALES_INSIGHT_TIMEOUT_MS, SalesInsightModelError, generateMeetingSalesInsightText, TEMPLATE_SUGGEST_TIMEOUT_MS, TemplateSuggestModelError, generateMeetingTemplateSuggestText } from '@ludy/agent';
-import { DecisionConflictError, findDecisionConflicts, PayPromiseError, proposeMeetingPayPromise, LABEL_SUGGEST_LIMITS, LabelSuggestError, suggestMeetingLabels, type LabelRules, DealUpdateError, proposeDealUpdate, AdherenceError, checkAgenda, NOTE_AI_LIMITS, NOTE_AI_TIMEOUT_MS, TASKS_FROM_NOTE_LIMITS, AskError, DigestError, writeDigest, AssigneeError, pickAssignee, BriefError, writeBrief, ChaptersError, chapterMeeting, NoteAiError, NoteAiModelError, NoteOrganizeError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError, TranslationError, askAcrossMeetings, bindPorts, noKnowledge, organizeUnfiledNotes, planTodosForToday, privateText, proposeTasksFromNote, proposeTasksFromSource, revealPrivateText, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote, translateSummary, translateTranscriptChunk, planTranscriptChunks, chunkExpectedUsage, lineHash, type MemberRef, type MemoryEntry, type MemoryPort, type ModelPort, type NoteOrganizeInputNote, type NoteOrganizeInputNotebook, type Ports, type TaskSourceKind, type TodoPlanInputItem, TitleError, suggestMeetingTitles, CommitmentsError, listCommitments, FollowupNoteError, draftFollowupPersonalNote, OpenPointsError, ProcedureError, draftProcedure, type MeetingProcedureAnswer, listOpenPoints, CatchUpError, writeCatchUp, NotesMinutesError, draftMinutesFromNotes, SalesInsightError, analyzeSalesInsight, computeCustomerTalkShare, TemplateSuggestError, suggestMeetingTemplate } from '@ludy/agent/member-vy';
+import { DecisionConflictError, findDecisionConflicts, PayPromiseError, proposeMeetingPayPromise, serializePayPromiseSubject, LABEL_SUGGEST_LIMITS, LabelSuggestError, suggestMeetingLabels, type LabelRules, DealUpdateError, proposeDealUpdate, AdherenceError, checkAgenda, NOTE_AI_LIMITS, NOTE_AI_TIMEOUT_MS, TASKS_FROM_NOTE_LIMITS, AskError, DigestError, writeDigest, AssigneeError, pickAssignee, BriefError, writeBrief, ChaptersError, chapterMeeting, NoteAiError, NoteAiModelError, NoteOrganizeError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError, TranslationError, askAcrossMeetings, bindPorts, noKnowledge, organizeUnfiledNotes, planTodosForToday, privateText, proposeTasksFromNote, proposeTasksFromSource, revealPrivateText, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote, translateSummary, translateTranscriptChunk, planTranscriptChunks, chunkExpectedUsage, lineHash, type MemberRef, type MemoryEntry, type MemoryPort, type ModelPort, type NoteOrganizeInputNote, type NoteOrganizeInputNotebook, type Ports, type TaskSourceKind, type TodoPlanInputItem, TitleError, suggestMeetingTitles, CommitmentsError, listCommitments, FollowupNoteError, draftFollowupPersonalNote, OpenPointsError, ProcedureError, draftProcedure, type MeetingProcedureAnswer, listOpenPoints, CatchUpError, writeCatchUp, NotesMinutesError, draftMinutesFromNotes, SalesInsightError, analyzeSalesInsight, computeCustomerTalkShare, TemplateSuggestError, suggestMeetingTemplate } from '@ludy/agent/member-vy';
 import { MEETING_LABELS_MAX, type DecisionConflictAnswer, type DecisionConflictFacts, type PayPromiseFacts, type PayPromiseVyAnswer, transcriptSourceText, withLiveSource, withSourceKey, cleanLabelText, labelKey, labelProblem, type LabelSuggestAnswer, type MeetingLabels, type MeetingLabelsInUse, type DealUpdateAnswer, type DealUpdateAsk, type DealUpdateStatus, ADHERENCE_ESTIMATE, type AdherenceAnswer, type AdherenceAsk, type AdherenceFacts, type AdherenceStatus, ASK_ESTIMATE, ASK_HITS_MAX, DIGEST_ESTIMATE, digestLines, type DigestAnswer, type DigestAsk, type DigestFacts, type DigestStatus, type AssigneeAnswer, type AssigneeAsk, type AssigneeFacts, type AssigneeStatus, BRIEF_ESTIMATE, briefLines, type BriefAnswer, type BriefFacts, type BriefStatus, type BriefTarget, DEFAULT_TIME_ZONE, zNoteTodoSuggestion, zTranscriptTranslationResult, zonedDate, templateSections, type AskAnswer, type AskInput, type AskLines, type AskTarget, type AskStatus, type FollowupDraft, type FollowupNoteAnswer, type FollowupNoteAsk, type FollowupNoteStatus, type LiveNotesDone, type LiveNotesInput, type MeetingSummaryTemplate, type MinutesTemplateCopy, type Note, type NoteOrganizeInput, type NoteOrganizeResult, type NoteOrganizeSuggestion, type NoteSuggestTodosInput, type NoteSuggestTodosResult, type NoteSummarizeInput, type NoteSummarizeResult, type NoteVyResults, type NoteVyStatus, type ProjectSeat, type ProjectTaskSourceType, type ProjectTasksFromNoteInput, type ProjectTasksFromNoteResult, type ProjectTasksFromNoteStatus, type ProjectTasksFromSourceInput, type ProjectTasksFromSourceResult, type ProjectTasksFromSourceStatus, type Summarized, type TodoPlanFocusItem, type TodoPlanInput, type TodoPlanRescheduleItem, type TodoPlanResult, type Transcript, type TranscriptSource, type TranscriptStarted, type TranscriptTranslated, type TranscriptTranslationStatus, type Translated, type TranslationSource, type TranslationTarget, type TranslationStatus, type TitleAnswer, type CommitmentsAnswer, type OpenPointsAnswer, type ProcedureAnswer, type ProcedureFacts, CATCH_UP_ESTIMATE, type CatchUpAnswer, type CatchUpFacts, type CatchUpStatus, NOTES_MINUTES_ESTIMATE, type NotesMinutesAnswer, type NotesMinutesFacts, type NotesMinutesStatus, type SalesInsightAnswer, type SalesInsightStatus, type TemplateVyAnswer } from '@ludy/kernel-contract';
 import { readTasksFromSourceData, type SourceQueryFn } from '@ludy/mod-projects';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
@@ -1315,6 +1315,18 @@ export async function runMeetingPayPromise(
       ticket.refund?.();
       return none(facts.parties);
     }
+    const payPromiseInput = {
+      lines: facts.lines,
+      overdueInvoiceCount: facts.overdueInvoiceCount,
+      meetingDay: facts.meetingDay,
+      today: facts.today,
+      maxDay: facts.maxDay,
+      language: facts.language,
+    };
+    if (serializePayPromiseSubject(payPromiseInput).tooLong) {
+      ticket.refund?.();
+      return failed('PAY_PROMISE_TOO_LONG', facts.parties);
+    }
     let started: { meetingId: string; runId: string };
     try {
       started = await deps.runtime.execute<{ meetingId: string; runId: string }>('meetings.pay_promise.start', { meetingId }, as);
@@ -1342,24 +1354,11 @@ export async function runMeetingPayPromise(
       const bound = bindPorts({ orgId, memberUserId: actor.userId }, { model, memory: nothingToRemember, knowledge: noKnowledge });
       answer = (
         await withDeadline(
-          withAiScope({ orgId, memberRunId: runId, meter }, () =>
-            proposeMeetingPayPromise(
-              {
-                lines: facts.lines,
-                overdueInvoiceCount: facts.overdueInvoiceCount,
-                meetingDay: facts.meetingDay,
-                today: facts.today,
-                maxDay: facts.maxDay,
-                language: facts.language,
-              },
-              bound,
-            ),
-          ),
+          withAiScope({ orgId, memberRunId: runId, meter }, () => proposeMeetingPayPromise(payPromiseInput, bound)),
           timeoutMs,
         )
       ).answer;
     } catch (error: unknown) {
-      if (error instanceof PayPromiseError && (error.code === 'PAY_PROMISE_NOTHING' || error.code === 'PAY_PROMISE_TOO_LONG')) ticket.refund?.();
       if (error instanceof PayPromiseError && error.code === 'PAY_PROMISE_EMPTY') {
         try {
           await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, found: 0, dropped: error.dropped }) } }, as);

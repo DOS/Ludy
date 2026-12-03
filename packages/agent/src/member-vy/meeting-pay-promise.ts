@@ -44,7 +44,7 @@ export interface MeetingPayPromiseLine {
   sourceIndex: number | null;
   itemId: string | null;
   text: string;
-  whenDrafted?: string | null;
+  whenDrafted?: string | null | undefined;
 }
 
 export interface MeetingPayPromiseInput {
@@ -117,7 +117,7 @@ const VI_MODAL_NEGATION_RE =
 const EN_MODAL_NEGATION_RE =
   /\b(?:never|not|no|cannot|can t|won t|will not|do not|don t|did not|didn t|unable|refuse|refused|decline|declined)\s+(?:to\s+)?(?:[a-z0-9]+\s+){0,2}(?:pay|paying|settle|settling|remit|wire|transfer|clear)\b/u;
 
-const NON_THIS_MONTH_CUOI_THANG_RE = /\bcuoi\s+thang\s+(?:\d{1,2}|mot|hai|ba|tu|bon|nam|sau|bay|tam|chin|muoi|truoc|sau|toi|qua)\b/u;
+const NON_THIS_MONTH_CUOI_THANG_RE = /\bcuoi\s+thang\s+(?:\d{1,2}|mot|hai|ba|tu|bon|nam|sau(?!\s+khi)|bay|tam|chin|muoi|truoc|toi|qua)\b/u;
 const DOT_AMOUNT_UNIT_AFTER_RE = /^\s*(?:%|(?:trieu|ty|ti|nghin|ngan|tram|dong|vnd|usd|eur|percent)\b|d(?![a-z0-9]))/u;
 
 const PAYMENT_PHRASES = [
@@ -450,7 +450,7 @@ export function extractGroundedPayDates(text: string, meetingDay: string): { dat
   const endThisWeek = has('cuoi tuan nay') || has('end of this week');
   const endNextWeek = has('cuoi tuan sau') || has('cuoi tuan toi') || has('end of next week');
   const startNextWeek = has('dau tuan sau') || has('dau tuan toi') || has('sang dau tuan') || has('early next week') || has('start of next week');
-  const endNextMonth = has('cuoi thang sau') || has('cuoi thang toi') || has('end of next month');
+  const endNextMonth = (has('cuoi thang sau') && !has('cuoi thang sau khi')) || has('cuoi thang toi') || has('end of next month');
   const endThisMonth =
     has('cuoi thang nay') ||
     has('end of this month') ||
@@ -690,10 +690,7 @@ const INSTRUCTION = (_language: 'vi' | 'en'): string =>
     'Answer with one JSON object only, no other text: {"proposal": {"n": number, "date": "YYYY-MM-DD"}} or {"proposal": null}.',
   ].join('\n');
 
-export async function proposeMeetingPayPromise(input: MeetingPayPromiseInput, ports: BoundPorts): Promise<MeetingPayPromiseResult> {
-  if (input.lines.length === 0 || input.overdueInvoiceCount <= 0) {
-    throw new PayPromiseError('PAY_PROMISE_NOTHING');
-  }
+export function serializePayPromiseSubject(input: MeetingPayPromiseInput): { data: string; lines: readonly MeetingPayPromiseLine[]; tooLong: boolean } {
   const lines = input.lines.slice(0, PAY_PROMISE_LIMITS.lines);
   const data = JSON.stringify({
     meetingDay: input.meetingDay,
@@ -706,7 +703,19 @@ export async function proposeMeetingPayPromise(input: MeetingPayPromiseInput, po
       text: cut(formatLineForPrompt(line), PAY_PROMISE_LIMITS.lineChars),
     })),
   });
-  if (new TextEncoder().encode(data).length > PAY_PROMISE_LIMITS.sourceBytes) {
+  return {
+    data,
+    lines,
+    tooLong: new TextEncoder().encode(data).length > PAY_PROMISE_LIMITS.sourceBytes,
+  };
+}
+
+export async function proposeMeetingPayPromise(input: MeetingPayPromiseInput, ports: BoundPorts): Promise<MeetingPayPromiseResult> {
+  if (input.lines.length === 0 || input.overdueInvoiceCount <= 0) {
+    throw new PayPromiseError('PAY_PROMISE_NOTHING');
+  }
+  const { data, lines, tooLong } = serializePayPromiseSubject(input);
+  if (tooLong) {
     throw new PayPromiseError('PAY_PROMISE_TOO_LONG');
   }
   const out = await runFeature(

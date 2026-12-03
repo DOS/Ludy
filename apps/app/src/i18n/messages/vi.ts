@@ -20480,6 +20480,7 @@ export const vi = {
       TEMPLATE_SUGGEST_NOT_NEEDED: 'Hệ thống đã gợi ý được loại cuộc họp này, hoặc cuộc họp không còn ở dạng tóm tắt chung. Hãy tải lại trang.',
       OPEN_POINTS_BUSY: 'Vy đang bận liệt kê những gì cuộc họp còn bỏ ngỏ. Hãy thử lại sau vài phút.',
       DECISION_CONFLICT_BUSY: 'Vy đang bận so các quyết định. Hãy thử lại sau vài phút.',
+      PAY_PROMISE_BUSY: 'Vy đang bận kiểm tra lời hẹn thanh toán. Hãy thử lại sau vài phút.',
       PROCEDURE_BUSY: 'Vy đang bận viết quy trình. Hãy thử lại sau vài phút.',
       PROCEDURE_STEP_REFUSED: 'Quy trình này không qua được các bước kiểm tra với bản ghi lời nói. Hãy nhờ Vy viết lại.',
       PROCEDURE_STALE: 'Bản ghi lời nói đã đổi từ lúc Vy viết quy trình này. Hãy nhờ Vy viết lại.',

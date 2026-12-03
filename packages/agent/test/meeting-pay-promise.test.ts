@@ -23,7 +23,7 @@ const line = (text: string, extra?: { sourceKind?: 'decision' | 'action_item'; s
   sourceIndex: extra?.sourceIndex === undefined ? 0 : extra.sourceIndex,
   itemId: extra?.itemId ?? null,
   text,
-  whenDrafted: extra?.whenDrafted,
+  ...(extra?.whenDrafted !== undefined ? { whenDrafted: extra.whenDrafted } : {}),
 });
 
 describe('extractGroundedPayDates (#6098 step 2)', () => {
@@ -67,6 +67,10 @@ describe('extractGroundedPayDates (#6098 step 2)', () => {
       invalid: false,
     });
     expect(extractGroundedPayDates('Khách hẹn thanh toán vào cuối tháng 3 năm 2027.', '2026-12-03')).toEqual({ dates: [], invalid: false });
+    expect(extractGroundedPayDates('Cuối tháng, sau khi đối soát xong, khách thanh toán.', '2026-12-03')).toEqual({
+      dates: ['2026-12-31'],
+      invalid: false,
+    });
   });
 
   it('rejects past week or conflicting week modifiers', () => {
