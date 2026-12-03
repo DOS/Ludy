@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Promise-to-pay pause proposal (#6098 step 1) on PostgreSQL 17:
+// - `meetings.pay_promise.check` is strictly recorder-only (non-reader/other-org -> MEETING_NOT_FOUND; reader/non-recorder
+//   on org meeting/viewer/system -> FORBIDDEN), reads ONLY published decisions and published action items (never draft,
+//   summary, or transcript), chunks linked parties > MEETING_FACTS_CONTACTS_MAX (3) across finance.party.invoice_summary
+//   without exposing amounts, collapses duplicate parties to their kept party, handles partial legal-entity scope and
+//   Finance-disabled deployments cleanly, and audits meetingId only with zero text/names/amounts.
+// - Explicit confirmation through existing `finance.customer_collection.set` ({ partyId, pausedUntil }) sets pausedUntil
+//   while preserving custom termsDays.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb, createPool, type Db } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { zonedDate, type PayPromiseCheckOutput } from '@ludy/kernel-contract';
+import { Runtime } from '@ludy/kernel-runtime';
+import { addDays, financeCommands, financeQueries } from '@ludy/mod-finance';
+import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { TEST_MANIFESTS } from './manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+const VN = 'Asia/Ho_Chi_Minh';
+
+suite('promise-to-pay pause proposal (#6098 step 1)', () => {
+  const dbName = `ludy_test_pay_promise_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  const pools: pg.Pool[] = [];
+  let db!: Db;
+  let runtime!: Runtime;
+  let noFinanceRuntime!: Runtime;
+  let orgId = '';
+  let otherOrgId = '';
+  let entityId = '';
+  let branchId = '';
+  const users: Record<string, string> = {};
+
+  const asUser = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal1' as const });
+  const refuses = (p: Promise<unknown>) => p.then(() => null, (err: unknown) => (err as { code?: string }).code ?? 'ERR');
+
+  async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = new pg.Client({ connectionString: adminUrl });
+    await c.connect();
+    try {
+      return await fn(c);
+    } finally {
+      await c.end();
+    }
+  }
+  const sqlAdmin = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) =>
+    admin((c) => c.query<R>(text, params));
+
+  async function createParty(name: string, duplicateOf: string | null = null, targetOrg = orgId): Promise<string> {
+    const { rows } = await sqlAdmin<{ id: string }>(
+      `INSERT INTO ludy_kernel.party (org_id, name, kind, duplicate_of) VALUES ($1, $2, 'organization', $3) RETURNING id`,
+      [targetOrg, name, duplicateOf],
+    );
+    return rows[0]!.id;
+  }
+
+  async function overdueSale(partyId: string, invoiceNo: string, total = '2000000'): Promise<void> {
+    const today = zonedDate(VN, Date.now());
+    const date = addDays(today, -45);
+    await admin(async (c) => {
+      const doc = randomUUID();
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+           VALUES ($1, $2, $3, 'C26TAA', $4, $5, 'VND', $6, 0, $6, 'sale', $7)`,
+          [orgId, doc, partyId, invoiceNo, date, total, entityId],
+        );
+        const entry = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, $3, $4, 'finance.purchase_document', $5, $6)`,
+          [orgId, entry, date, `HĐ bán ${invoiceNo}`, doc, entityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           VALUES ($1, $2, 1, '131', $3, 0, $4, $5), ($1, $2, 2, '511', 0, $3, NULL, $5)`,
+          [orgId, entry, total, partyId, entityId],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+  }
+
+  async function seedMeeting(
+    recorderKey: string,
+    readers: string[],
+    opts: { visibility?: 'attendees' | 'org'; targetOrg?: string } = {},
+  ): Promise<string> {
+    const id = randomUUID();
+    const targetOrg = opts.targetOrg ?? orgId;
+    const visibility = opts.visibility ?? 'attendees';
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+       VALUES ($1, $2, 'Họp công nợ khách hàng', 'vi', now(), now() + interval '30 minutes', 1800, $3, $4, 'ready', 'told_at_start', $3, now(), '1.0', current_date + 30, current_date + 365)`,
+      [targetOrg, id, users[recorderKey], visibility],
+    );
+    for (const who of readers) {
+      await sqlAdmin(
+        'INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)',
+        [targetOrg, randomUUID(), id, users[who]],
+      );
+    }
+    return id;
+  }
+
+  async function linkParty(meetingId: string, partyId: string, createdByKey = 'rec'): Promise<void> {
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, party_id, created_by) VALUES ($1, $2, $3, $4, $5)`,
+      [orgId, randomUUID(), meetingId, partyId, users[createdByKey]],
+    );
+  }
+
+  async function addResult(
+    meetingId: string,
+    opts: { stage: 'draft' | 'published'; summary?: string; decisions: string[] },
+  ): Promise<void> {
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting_result (org_id, id, meeting_id, stage, feature, summary, decisions, tainted)
+       VALUES ($1, $2, $3, $4, 'manual', $5, $6::jsonb, false)`,
+      [orgId, randomUUID(), meetingId, opts.stage, opts.summary ?? '-', JSON.stringify(opts.decisions)],
+    );
+  }
+
+  async function addActionItem(
+    meetingId: string,
+    title: string,
+    opts: { stage?: 'draft' | 'published'; status?: 'suggested' | 'accepted'; whenDrafted?: string } = {},
+  ): Promise<string> {
+    const id = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, stage, status, tainted, transcript_seconds)
+       VALUES ($1, $2, $3, $4, 'Khách', $5, $6, $7, false, 15)`,
+      [orgId, id, meetingId, title, opts.whenDrafted ?? '', opts.stage ?? 'published', opts.status ?? 'suggested'],
+    );
+    return id;
+  }
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw' });
+
+    const login = new URL(adminUrl);
+    login.username = 'ludy_app';
+    login.password = 'test-app-pw';
+    const pool = createPool({ connectionString: login.toString(), max: 4 });
+    pools.push(pool);
+    db = createDb(pool);
+
+    runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands, ...meetingsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries, ...meetingsQueries],
+    });
+    noFinanceRuntime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...meetingsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries],
+    });
+
+    for (const key of ['owner', 'admin', 'rec', 'reader', 'other', 'branchMember', 'viewer', 'outsider']) {
+      users[key] = await upsertIdentity(db, {
+        issuer: 'pay-promise',
+        subject: key,
+        email: `${key}@pay-promise.test`,
+        name: key,
+      });
+    }
+
+    orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Hẹn Trả')).orgId;
+    otherOrgId = (await createOrg(runtime, asUser('outsider'), 'Công ty Khác')).orgId;
+
+    const { rows: entities } = await sqlAdmin<{ id: string }>(
+      'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+      [orgId],
+    );
+    entityId = entities[0]!.id;
+    const { rows: branches } = await sqlAdmin<{ id: string }>(
+      "INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id",
+      [orgId, users.owner],
+    );
+    branchId = branches[0]!.id;
+
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member'), ($1, $6, 'member'), ($1, $7, 'viewer')`,
+      [orgId, users.admin, users.rec, users.reader, users.other, users.branchMember, users.viewer],
+    );
+    await sqlAdmin(
+      "INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)",
+      [orgId, users.branchMember, branchId, users.owner],
+    );
+  }, 300_000);
+
+  afterAll(async () => {
+    for (const pool of pools) await pool.end();
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  const queryCheck = (who: string, meetingId: string, rt = runtime) =>
+    rt.query<PayPromiseCheckOutput>('meetings.pay_promise.check', { meetingId }, { actor: asUser(who), orgId });
+
+  it('proposes pause from published decision, enforces recorder-only/tenancy/audit, and preserves custom termsDays on click', async () => {
+    const today = zonedDate(VN, Date.now());
+    const promiseDay = addDays(today, 10);
+    const earlierPauseDay = addDays(today, 3);
+    const keptParty = await createParty('Công ty Hoa Mai');
+    const dupParty = await createParty('Công ty Hoa Mai (trùng)', keptParty);
+    await overdueSale(keptParty, 'HD-101', '3500000');
+
+    // Give the customer custom payment terms and an earlier pause before promiseDay.
+    await runtime.execute(
+      'finance.customer_collection.set',
+      { partyId: keptParty, termsDays: 45, pausedUntil: earlierPauseDay },
+      { actor: asUser('rec'), orgId },
+    );
+
+    const m = await seedMeeting('rec', ['reader']);
+    await linkParty(m, dupParty);
+    const decisionLine = `Khách hẹn thanh toán vào ${promiseDay}`;
+    await addResult(m, { stage: 'published', decisions: [decisionLine] });
+
+    const out = await queryCheck('rec', m);
+    expect(out).toEqual({
+      meetingId: m,
+      parties: [{ partyId: keptParty, name: 'Công ty Hoa Mai', pausedUntil: earlierPauseDay }],
+      proposal: {
+        promisedOn: promiseDay,
+        citedLine: decisionLine,
+        sourceKind: 'decision',
+        sourceIndex: 0,
+        itemId: null,
+      },
+    });
+
+    // Attendees-only meeting: reader & viewer read the row and get FORBIDDEN; non-reader owner/admin/other & other org get MEETING_NOT_FOUND; system gets FORBIDDEN.
+    for (const nonRecorder of ['reader', 'viewer']) {
+      expect(await refuses(queryCheck(nonRecorder, m)), nonRecorder).toBe('FORBIDDEN');
+    }
+    for (const nonReader of ['owner', 'admin', 'other']) {
+      expect(await refuses(queryCheck(nonReader, m)), nonReader).toBe('MEETING_NOT_FOUND');
+    }
+    expect(await refuses(runtime.query('meetings.pay_promise.check', { meetingId: m }, { actor: { type: 'system', component: 'test' }, orgId }))).toBe('FORBIDDEN');
+    expect(
+      await refuses(runtime.query('meetings.pay_promise.check', { meetingId: m }, { actor: asUser('outsider'), orgId: otherOrgId })),
+    ).toBe('MEETING_NOT_FOUND');
+
+    // Org-visible meeting: non-recorder owner/admin/other can read the meeting via RLS, so they receive FORBIDDEN from recorder-only check.
+    const mOrg = await seedMeeting('rec', [], { visibility: 'org' });
+    for (const nonRecorder of ['owner', 'admin', 'other', 'viewer']) {
+      expect(await refuses(queryCheck(nonRecorder, mOrg)), `org:${nonRecorder}`).toBe('FORBIDDEN');
+    }
+
+    // Audit check: records target_id = meetingId without cited text, party name, or monetary amounts.
+    const { rows: auditRows } = await sqlAdmin<{ text: string; target_id: string | null }>(
+      `SELECT audit_event::text AS text, target_id::text AS target_id FROM ludy_kernel.audit_event
+       WHERE org_id = $1 AND command = 'meetings.pay_promise.check' AND target_id = $2`,
+      [orgId, m],
+    );
+    expect(auditRows.length).toBeGreaterThanOrEqual(1);
+    for (const row of auditRows) {
+      expect(row.target_id).toBe(m);
+      expect(row.text).not.toContain('hẹn thanh toán');
+      expect(row.text).not.toContain('Hoa Mai');
+      expect(row.text).not.toContain('3500000');
+    }
+
+    // Without Finance installed, lookup returns empty cleanly.
+    expect(await queryCheck('rec', m, noFinanceRuntime)).toEqual({ meetingId: m, parties: [], proposal: null });
+
+    // Confirm click calls finance.customer_collection.set with { partyId, pausedUntil } and keeps termsDays = 45.
+    const updated = await runtime.execute<{ partyId: string; termsDays: number | null; pausedUntil: string | null }>(
+      'finance.customer_collection.set',
+      { partyId: keptParty, pausedUntil: promiseDay },
+      { actor: asUser('rec'), orgId },
+    );
+    expect(updated).toMatchObject({ partyId: keptParty, termsDays: 45, pausedUntil: promiseDay });
+
+    // Subsequent check reflects updated pausedUntil.
+    const refreshed = await queryCheck('rec', m);
+    expect(refreshed.parties[0]?.pausedUntil).toBe(promiseDay);
+  });
+
+  it('supports published action item with when_drafted fallback and ignores drafts, summaries, and transcripts', async () => {
+    const today = zonedDate(VN, Date.now());
+    const promiseDay = addDays(today, 12);
+    const leakedFutureDay = addDays(today, 25);
+    const customer = await createParty('Công ty An Phát');
+    await overdueSale(customer, 'HD-102', '1200000');
+
+    const m = await seedMeeting('rec', []);
+    await linkParty(m, customer);
+
+    // Non-published / non-decision sources that MUST NOT trigger a proposal.
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, speaker_label, text, start_seconds, end_seconds, stage, tainted)
+       VALUES ($1, $2, $3, 'S1', $4, 0, 5, 'published', false)`,
+      [orgId, randomUUID(), m, `Khách hẹn thanh toán vào ${leakedFutureDay}`],
+    );
+    await addResult(m, { stage: 'draft', decisions: [`Khách hẹn thanh toán vào ${leakedFutureDay}`] });
+    await addResult(m, { stage: 'published', summary: `Khách sẽ chuyển khoản vào ${leakedFutureDay}`, decisions: [] });
+    await addActionItem(m, `Khách hẹn thanh toán vào ${leakedFutureDay}`, { stage: 'draft', status: 'suggested' });
+
+    // Nothing valid yet -> null proposal.
+    expect(await queryCheck('rec', m)).toEqual({ meetingId: m, parties: [], proposal: null });
+
+    // Add valid published accepted action item using when_drafted.
+    const itemId = await addActionItem(m, 'Khách sẽ chuyển khoản công nợ', {
+      stage: 'published',
+      status: 'accepted',
+      whenDrafted: promiseDay,
+    });
+    const out = await queryCheck('rec', m);
+    expect(out).toEqual({
+      meetingId: m,
+      parties: [{ partyId: customer, name: 'Công ty An Phát', pausedUntil: null }],
+      proposal: {
+        promisedOn: promiseDay,
+        citedLine: `Khách sẽ chuyển khoản công nợ (${promiseDay})`,
+        sourceKind: 'action_item',
+        sourceIndex: null,
+        itemId,
+      },
+    });
+  });
+
+  it('chunks 4+ linked parties cleanly across finance.party.invoice_summary and handles zero-overdue / partial legal-entity scope', async () => {
+    const today = zonedDate(VN, Date.now());
+    const promiseDay = addDays(today, 7);
+
+    // 1. Linked party with ZERO overdue invoices -> empty.
+    const cleanParty = await createParty('Công ty Không Nợ');
+    const m1 = await seedMeeting('rec', []);
+    await linkParty(m1, cleanParty);
+    await addResult(m1, { stage: 'published', decisions: [`Khách hẹn thanh toán ${promiseDay}`] });
+    expect(await queryCheck('rec', m1)).toEqual({ meetingId: m1, parties: [], proposal: null });
+
+    // 2. Partial legal-entity scope member recording a meeting linked to an overdue party -> empty (graceful SIGNAL_PARTIAL_VIEW).
+    const debtor = await createParty('Công ty Nợ Quá Hạn');
+    await overdueSale(debtor, 'HD-103', '900000');
+    const m2 = await seedMeeting('branchMember', []);
+    await linkParty(m2, debtor, 'branchMember');
+    await addResult(m2, { stage: 'published', decisions: [`Khách hẹn thanh toán ${promiseDay}`] });
+    expect(await queryCheck('branchMember', m2)).toEqual({ meetingId: m2, parties: [], proposal: null });
+
+    // 3. 4 linked parties (> MEETING_FACTS_CONTACTS_MAX = 3): chunks invoice_summary calls and returns only the overdue ones.
+    const pA = await createParty('Khách A Đã Trả');
+    const pB = await createParty('Khách B Quá Hạn');
+    const pC = await createParty('Khách C Đã Trả');
+    const pD = await createParty('Khách D Quá Hạn');
+    await overdueSale(pB, 'HD-104', '500000');
+    await overdueSale(pD, 'HD-105', '700000');
+
+    const m4 = await seedMeeting('rec', []);
+    for (const pid of [pA, pB, pC, pD]) await linkParty(m4, pid);
+    await addResult(m4, { stage: 'published', decisions: [`Khách hẹn thanh toán ${promiseDay}`] });
+    const res4 = await queryCheck('rec', m4);
+    expect(res4.parties).toEqual([
+      { partyId: pB, name: 'Khách B Quá Hạn', pausedUntil: null },
+      { partyId: pD, name: 'Khách D Quá Hạn', pausedUntil: null },
+    ]);
+    expect(res4.proposal?.promisedOn).toBe(promiseDay);
+  });
+});
