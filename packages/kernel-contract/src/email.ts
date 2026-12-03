@@ -92,7 +92,7 @@ export type EmailSubscriptionStatus = (typeof EMAIL_SUBSCRIPTION_STATUSES)[numbe
 export const EMAIL_CONTACT_KINDS = ['email', 'phone'] as const;
 export type EmailContactKind = (typeof EMAIL_CONTACT_KINDS)[number];
 export const EMAIL_IMPORT_MAX_ROWS = 2000;
-export const EMAIL_IMPORT_CONSENT_MODES = ['double_opt_in', 'import_attested'] as const;
+export const EMAIL_IMPORT_CONSENT_MODES = ['none', 'double_opt_in', 'import_attested'] as const;
 export type EmailImportConsentMode = (typeof EMAIL_IMPORT_CONSENT_MODES)[number];
 export const EMAIL_OPT_IN_TOKEN_TTL_DAYS = 7;
 
@@ -256,11 +256,12 @@ export type EmailSignupFormUpdateCall = z.infer<typeof zEmailSignupFormUpdateCal
 export const zEmailImportRowInput = z.strictObject({
   email: z.string().max(320),
   name: z.string().max(200).nullable().optional(),
+  basis: z.enum(['none', 'form', 'in_person', 'api']).optional(),
 });
 export type EmailImportRowInput = z.infer<typeof zEmailImportRowInput>;
 
 export const zEmailImportPreviewCall = z.strictObject({
-  topicId: zId,
+  topicId: zId.optional(),
   rows: z.array(zEmailImportRowInput).min(1).max(EMAIL_IMPORT_MAX_ROWS),
 });
 export type EmailImportPreviewCall = z.infer<typeof zEmailImportPreviewCall>;
@@ -270,6 +271,7 @@ export const zEmailImportPreviewRow = z.strictObject({
   email: z.string(),
   normalizedEmail: z.string().nullable(),
   name: z.string().nullable(),
+  basis: z.enum(['none', 'form', 'in_person', 'api']).nullable(),
   status: z.enum(['new', 'existing_contact', 'existing_party', 'duplicate_in_file', 'suppressed', 'invalid']),
   partyId: zId.nullable(),
   contactPointId: zId.nullable(),
@@ -293,12 +295,13 @@ export const zEmailImportAttestation = z.strictObject({
   source: z.string().trim().min(1).max(200),
   basis: z.enum(['form', 'in_person', 'api']),
   consentedAt: z.iso.datetime({ offset: true }),
+  consentTextVersion: z.string().trim().min(1).max(40).optional(),
   legalConfirmed: z.literal(true),
 });
 export type EmailImportAttestation = z.infer<typeof zEmailImportAttestation>;
 
 export const zEmailImportCommitCall = z.strictObject({
-  topicId: zId,
+  topicId: zId.optional(),
   consentMode: z.enum(EMAIL_IMPORT_CONSENT_MODES),
   rows: z.array(zEmailImportRowInput).min(1).max(EMAIL_IMPORT_MAX_ROWS),
   attestation: zEmailImportAttestation.optional(),
@@ -310,6 +313,7 @@ export type EmailImportCommitCall = z.infer<typeof zEmailImportCommitCall>;
 export const zEmailImportCommitResult = z.strictObject({
   createdContacts: z.number().int().min(0),
   updatedContacts: z.number().int().min(0),
+  contactOnlyCount: z.number().int().min(0),
   subscribedCount: z.number().int().min(0),
   pendingConfirmCount: z.number().int().min(0),
   skippedSuppressed: z.number().int().min(0),

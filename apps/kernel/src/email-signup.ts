@@ -4,7 +4,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import { DomainError, type Runtime } from '@ludy/kernel-runtime';
-import { formatSignupConfirmMailBody, normalizeContactEmail } from '@ludy/mod-email';
+import { formatSignupConfirmMailBody, normalizeContactEmail, sanitizeContactText } from '@ludy/mod-email';
 import { DEFAULT_BRAND_NAME } from './config.ts';
 import { deliver, type MailProvider } from './mail.ts';
 import { publicPageAllowed } from './public-page-gate.ts';
@@ -96,15 +96,15 @@ export async function emailSignupFormSubmit(
   },
 ): Promise<{ status: string; doubleOptIn: boolean } | null> {
   if (!SLUG.test(opts.slug)) return null;
+  if (!(await publicPageAllowed(runtime, { module: 'email', kind: 'signup_form' }, opts.slug))) return null;
   const emailNorm = normalizeContactEmail(opts.email);
   if (!emailNorm) {
     throw new DomainError('INVALID_EMAIL', 422, 'Địa chỉ email không hợp lệ');
   }
-  if (!(await publicPageAllowed(runtime, { module: 'email', kind: 'signup_form' }, opts.slug))) return null;
 
   const rawToken = randomBytes(32).toString('base64url');
   const tokenHash = sha256Hex(rawToken);
-  const cleanName = opts.name ? opts.name.trim().slice(0, 200) || null : null;
+  const cleanName = sanitizeContactText(opts.name, 200);
 
   const result = await runtime
     .orgless(async (db) => {
@@ -223,7 +223,7 @@ function pageShell(title: string, bodyHtml: string, brand = DEFAULT_BRAND_NAME, 
     .meta { font-size: 13px; color: #475569; margin: 0 0 16px; }
     .desc { font-size: 14px; color: #334155; margin: 0 0 18px; line-height: 1.5; }
     label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
-    input[type="email"], input[type="text"] { width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 14px; margin-bottom: 14px; }
+    input[type="email"], input[type="text"] { width: 100%; box-sizing: border-box; min-height: 44px; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 16px; margin-bottom: 14px; }
     .consent { font-size: 13px; color: #334155; background: #f1f5f9; padding: 12px; border-radius: 8px; margin-bottom: 16px; line-height: 1.5; }
     .error { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; padding: 10px 12px; border-radius: 8px; font-size: 13px; margin-bottom: 14px; }
     .ok { background: #f0fdf4; color: #166534; border: 1px solid #bbf7d0; padding: 12px 14px; border-radius: 8px; font-size: 14px; line-height: 1.5; }
@@ -254,9 +254,9 @@ export function renderSignupFormPage(opts: {
     const msg = opts.submitted.doubleOptIn
       ? 'Đã ghi nhận yêu cầu. Nếu địa chỉ hợp lệ và chưa bị chặn, chúng tôi đã gửi liên kết xác nhận hai bước tới hộp thư của bạn.'
       : 'Đăng ký nhận email thành công.';
-    return pageShell(f.title, `${header}<div class="ok">${escapeHtml(msg)}</div>`, opts.brand);
+    return pageShell(f.title, `${header}<div class="ok" role="status">${escapeHtml(msg)}</div>`, opts.brand);
   }
-  const err = opts.errorMessage ? `<div class="error">${escapeHtml(opts.errorMessage)}</div>` : '';
+  const err = opts.errorMessage ? `<div class="error" role="alert">${escapeHtml(opts.errorMessage)}</div>` : '';
   const turnstileBox = opts.turnstileSiteKey ? `<div class="cf-turnstile" data-sitekey="${escapeHtml(opts.turnstileSiteKey)}" style="margin-bottom:14px"></div>` : '';
   const formHtml = `
     <form method="post" action="/-/f/${escapeHtml(encodeURIComponent(f.slug))}">
@@ -283,7 +283,7 @@ export function renderSignupConfirmPromptPage(opts: { token: string; brand?: str
 
 export function renderSignupConfirmResultPage(opts: { confirmed: boolean; topicName: string | null; orgName: string | null; brand?: string | undefined }): string {
   const body = opts.confirmed
-    ? `<h1>Đã xác nhận đăng ký</h1><div class="ok">Bạn đã xác nhận đăng ký nhận email từ <strong>${escapeHtml(opts.orgName ?? '')}</strong> cho chủ đề <strong>${escapeHtml(opts.topicName ?? '')}</strong>.</div>`
-    : `<h1>Không thể xác nhận</h1><div class="error">Liên kết xác nhận không hợp lệ, đã hết hạn hoặc địa chỉ không còn được phép nhận thư.</div>`;
+    ? `<h1>Đã xác nhận đăng ký</h1><div class="ok" role="status">Bạn đã xác nhận đăng ký nhận email từ <strong>${escapeHtml(opts.orgName ?? '')}</strong> cho chủ đề <strong>${escapeHtml(opts.topicName ?? '')}</strong>.</div>`
+    : `<h1>Không thể xác nhận</h1><div class="error" role="alert">Liên kết xác nhận không hợp lệ, đã hết hạn hoặc địa chỉ không còn được phép nhận thư.</div>`;
   return pageShell('Xác nhận đăng ký', body, opts.brand);
 }

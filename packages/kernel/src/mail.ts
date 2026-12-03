@@ -46,6 +46,21 @@ export async function mailAddressHash(ctx: Pick<CommandContext, 'trx'>, address:
   return hash;
 }
 
+// Keyed hashes for a deduplicated batch of addresses in one round trip.
+export async function mailAddressHashes(ctx: Pick<CommandContext, 'trx'>, addresses: readonly string[]): Promise<Map<string, string>> {
+  const unique = [...new Set(addresses)];
+  const out = new Map<string, string>();
+  if (unique.length === 0) return out;
+  const { rows } = await sql<{ email: string; hash: string | null }>`
+    SELECT e AS email, ludy_kernel.mail_address_hash(e) AS hash
+      FROM pg_catalog.unnest(${unique}::text[]) AS e`.execute(ctx.trx);
+  for (const r of rows) {
+    if (!r.hash) throw new DomainError('VALIDATION', 422, 'Địa chỉ email trống');
+    out.set(r.email, r.hash);
+  }
+  return out;
+}
+
 // Soft bounces (#539, Email plan §3.3): SOFT_BOUNCE_LIMIT of them within SOFT_BOUNCE_WINDOW_MS suppress marketing to
 // the address for SOFT_BOUNCE_PAUSE_MS after the last one. Worked out from mail_event when a marketing mail is
 // written, so the pause ends by itself and no row has to be lifted.
@@ -109,18 +124,97 @@ export interface MailRecord {
   messageIdHeader: string;
 }
 
-// Writes the mail_message row for one mail, as suppressed when the address is suppressed for its stream.
-export async function createMailMessage(ctx: CommandContext, mail: MailToSend): Promise<MailRecord> {
-  const to = mail.to.trim().toLowerCase();
-  // One mailbox: a list in this field would go to every address in it and slip past the suppression check, which hashes the whole string.
-  if (!isMailAddress(to)) throw new DomainError('VALIDATION', 422, 'Địa chỉ email người nhận không hợp lệ');
-  const hash = await mailAddressHash(ctx, to);
-  const status = (await isSuppressed(ctx, hash, mail.stream, ctx.now)) ? 'suppressed' : mail.status;
-  const messageIdHeader = `<${randomUUID()}@${mail.messageIdDomain ?? deploymentMessageIdDomain ?? DEFAULT_MESSAGE_ID_DOMAIN}>`;
-  const row = await ctx.trx
-    .insertInto('ludy_kernel.mail_message')
-    .values({
+// Writes a batch of mail_message rows with batched hash and suppression lookups.
+export async function batchCreateMailMessages(ctx: CommandContext, mails: readonly MailToSend[]): Promise<MailRecord[]> {
+  if (mails.length === 0) return [];
+  const normalized = mails.map((mail) => {
+    const to = mail.to.trim().toLowerCase();
+    // One mailbox: a list in this field would go to every address in it and slip past the suppression check, which hashes the whole string.
+    if (!isMailAddress(to)) throw new DomainError('VALIDATION', 422, 'Địa chỉ email người nhận không hợp lệ');
+    return { mail, to };
+  });
+
+  const hashesByTo = await mailAddressHashes(
+    ctx,
+    normalized.map((n) => n.to),
+  );
+  const uniqueHashes = [...new Set(hashesByTo.values())];
+  const suppressionScopes = new Map<string, Set<MailScope>>();
+  if (uniqueHashes.length > 0) {
+    const liveRows = await ctx.trx
+      .selectFrom('ludy_kernel.mail_suppression')
+      .select(['to_hash', 'scope'])
+      .where('org_id', '=', ctx.orgId)
+      .where('to_hash', 'in', uniqueHashes)
+      .where('lifted_at', 'is', null)
+      .execute();
+    for (const r of liveRows) {
+      let set = suppressionScopes.get(r.to_hash);
+      if (!set) {
+        set = new Set();
+        suppressionScopes.set(r.to_hash, set);
+      }
+      set.add(r.scope as MailScope);
+    }
+  }
+
+  const marketingHashes = new Set<string>();
+  for (const n of normalized) {
+    if (n.mail.stream === 'marketing') {
+      const h = hashesByTo.get(n.to)!;
+      const scopes = suppressionScopes.get(h);
+      if (!scopes?.has('all') && !scopes?.has('marketing')) {
+        marketingHashes.add(h);
+      }
+    }
+  }
+  const softBounceSuppressed = new Set<string>();
+  if (marketingHashes.size > 0) {
+    const since = new Date(ctx.now.getTime() - SOFT_BOUNCE_PAUSE_MS - SOFT_BOUNCE_WINDOW_MS);
+    const { rows: sbRows } = await sql<{ to_hash: string; at: Date }>`
+      SELECT m.to_hash, e.occurred_at AS at
+        FROM ludy_kernel.mail_event e
+        JOIN ludy_kernel.mail_message m ON m.org_id = e.org_id AND m.id = e.message_id
+       WHERE e.org_id = ${ctx.orgId}::uuid
+         AND m.to_hash = ANY(${[...marketingHashes]}::text[])
+         AND e.kind = 'bounce_soft'
+         AND e.occurred_at >= ${since}
+       ORDER BY m.to_hash, e.occurred_at`.execute(ctx.trx);
+    const byHash = new Map<string, Date[]>();
+    for (const r of sbRows) {
+      let arr = byHash.get(r.to_hash);
+      if (!arr) {
+        arr = [];
+        byHash.set(r.to_hash, arr);
+      }
+      arr.push(r.at);
+    }
+    for (const [h, ats] of byHash) {
+      const paused = ats.some(
+        (at, i) =>
+          i >= SOFT_BOUNCE_LIMIT - 1 &&
+          at.getTime() >= ctx.now.getTime() - SOFT_BOUNCE_PAUSE_MS &&
+          at.getTime() - (ats[i - SOFT_BOUNCE_LIMIT + 1]?.getTime() ?? Number.NEGATIVE_INFINITY) < SOFT_BOUNCE_WINDOW_MS,
+      );
+      if (paused) softBounceSuppressed.add(h);
+    }
+  }
+
+  const createdBy = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+  const records: MailRecord[] = [];
+  const values = normalized.map(({ mail, to }) => {
+    const hash = hashesByTo.get(to)!;
+    const scopes = suppressionScopes.get(hash);
+    const suppressed = Boolean(
+      scopes?.has('all') || (mail.stream === 'marketing' && (scopes?.has('marketing') || softBounceSuppressed.has(hash))),
+    );
+    const status: MailRecord['status'] = suppressed ? 'suppressed' : mail.status;
+    const id = randomUUID();
+    const messageIdHeader = `<${randomUUID()}@${mail.messageIdDomain ?? deploymentMessageIdDomain ?? DEFAULT_MESSAGE_ID_DOMAIN}>`;
+    records.push({ id, status, messageIdHeader });
+    return {
       org_id: ctx.orgId,
+      id,
       stream: mail.stream,
       source: mail.source,
       source_id: mail.sourceId ?? null,
@@ -131,12 +225,19 @@ export async function createMailMessage(ctx: CommandContext, mail: MailToSend): 
       payload: mail.payload ? JSON.stringify(mail.payload) : null,
       message_id_header: messageIdHeader,
       status,
-      ...(status === 'suppressed' && mail.status === 'suppressed' && mail.errorCode ? { error_code: mail.errorCode.slice(0, 200) } : {}),
-      created_by: ctx.actor.type === 'user' ? ctx.actor.userId : null,
-    })
-    .returning('id')
-    .executeTakeFirstOrThrow();
-  return { id: row.id, status, messageIdHeader };
+      error_code: status === 'suppressed' && mail.status === 'suppressed' && mail.errorCode ? mail.errorCode.slice(0, 200) : null,
+      created_by: createdBy,
+    };
+  });
+
+  await ctx.trx.insertInto('ludy_kernel.mail_message').values(values).execute();
+  return records;
+}
+
+// Writes the mail_message row for one mail, as suppressed when the address is suppressed for its stream.
+export async function createMailMessage(ctx: CommandContext, mail: MailToSend): Promise<MailRecord> {
+  const [record] = await batchCreateMailMessages(ctx, [mail]);
+  return record!;
 }
 
 const zSource = z

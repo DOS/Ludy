@@ -91,13 +91,25 @@ BEGIN
      WHERE conrelid = 'ludy_kernel.mail_suppression'::pg_catalog.regclass
        AND contype = 'c'
        AND conname = 'mail_suppression_lifted'
-       AND pg_catalog.pg_get_constraintdef(oid) LIKE '%double_opt_in%'
+       AND pg_catalog.pg_get_constraintdef(oid) LIKE '%unsubscribe_all%'
   ) THEN
     ALTER TABLE ludy_kernel.mail_suppression DROP CONSTRAINT IF EXISTS mail_suppression_lifted;
     ALTER TABLE ludy_kernel.mail_suppression
       ADD CONSTRAINT mail_suppression_lifted CHECK (
-        (lifted_at IS NULL) = (lift_reason IS NULL)
-        AND ((lifted_at IS NULL AND lifted_by IS NULL) OR lifted_by IS NOT NULL OR lift_reason = 'double_opt_in')
+        (
+          lifted_at IS NULL
+          AND lifted_by IS NULL
+          AND lift_reason IS NULL
+        )
+        OR (
+          lifted_at IS NOT NULL
+          AND lift_reason IS NOT NULL
+          AND reason <> 'erasure'
+          AND (
+            lifted_by IS NOT NULL
+            OR (lift_reason = 'double_opt_in' AND scope = 'marketing' AND reason IN ('unsubscribe_all', 'complaint'))
+          )
+        )
       );
   END IF;
 END $$;

@@ -2115,7 +2115,7 @@ export const personalDataErase = defineCommand({
       probe.kind === 'email' || partyIdList.length > 0
         ? await ctx.trx
             .selectFrom('ludy_kernel.contact_point')
-            .select(['id', 'kind', 'value_norm'])
+            .select(['id', 'party_id', 'kind', 'value_norm'])
             .where('org_id', '=', ctx.orgId)
             .where('erased_at', 'is', null)
             .where((eb) => {
@@ -2200,6 +2200,29 @@ export const personalDataErase = defineCommand({
         .where('id', 'in', cpIds)
         .execute();
       add('ludy_kernel.contact_point.value_norm', cpIds.length);
+      const extraCpPartyIds = [...new Set(contactPoints.map((c) => c.party_id))].filter((pid) => !partyIdList.includes(pid));
+      if (extraCpPartyIds.length > 0) {
+        const { rows: erasedCpParties } = await sql<{ id: string }>`
+          UPDATE ludy_kernel.party p
+             SET name = ${ERASED_PARTY_NAME}, updated_at = ${ctx.now}
+           WHERE p.org_id = ${ctx.orgId}::uuid
+             AND p.id = ANY(${extraCpPartyIds}::uuid[])
+             AND p.kind = 'person'
+             AND p.email IS NULL
+             AND p.phone IS NULL
+             AND p.address IS NULL
+             AND p.tax_code IS NULL
+             AND p.name <> ${ERASED_PARTY_NAME}
+             AND NOT EXISTS (
+               SELECT 1 FROM ludy_kernel.contact_point cp
+                WHERE cp.org_id = p.org_id AND cp.party_id = p.id AND cp.erased_at IS NULL
+             )
+             AND NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document d WHERE d.org_id = p.org_id AND d.party_id = p.id)
+             AND NOT EXISTS (SELECT 1 FROM ludy_finance.cash_voucher v WHERE v.org_id = p.org_id AND v.party_id = p.id)
+             AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_line l WHERE l.org_id = p.org_id AND l.party_id = p.id)
+           RETURNING p.id`.execute(ctx.trx);
+        add('ludy_kernel.party.name', erasedCpParties.length);
+      }
     }
     if (forgottenPartyIds.length > 0) {
       const { rows: clearedDealSignals } = await sql<{ id: string; had_label: boolean }>`

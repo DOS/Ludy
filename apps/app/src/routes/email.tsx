@@ -6,7 +6,7 @@
 // - Sender domains: verify SPF, DKIM and DMARC for org sending domains.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
-import { useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useId, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   EMAIL_IMPORT_MAX_ROWS,
@@ -80,6 +80,8 @@ function parseCsvLine(line: string): string[] {
   return fields;
 }
 
+const CSV_BASES = new Set(['none', 'form', 'in_person', 'api']);
+
 function parseEmailCsv(raw: string): EmailImportRowInput[] {
   const clean = raw.replace(/^\uFEFF/, '');
   const lines = clean
@@ -90,16 +92,20 @@ function parseEmailCsv(raw: string): EmailImportRowInput[] {
   const first = parseCsvLine(lines[0]!).map((c) => c.toLowerCase());
   const emailCol = first.findIndex((h) => h === 'email' || h === 'e-mail' || h === 'mail');
   const nameCol = first.findIndex((h) => h === 'name' || h === 'full_name' || h === 'fullname' || h === 'ten' || h === 'họ tên' || h === 'ho ten');
-  const hasHeader = emailCol !== -1 || first.includes('name');
+  const basisCol = first.findIndex((h) => h === 'basis' || h === 'consent_basis' || h === 'can_cu' || h === 'căn cứ');
+  const hasHeader = emailCol !== -1 || first.includes('name') || basisCol !== -1;
   const startIdx = hasHeader ? 1 : 0;
   const eIdx = emailCol !== -1 ? emailCol : 0;
   const nIdx = nameCol !== -1 ? nameCol : hasHeader ? -1 : 1;
+  const bIdx = basisCol;
   const rows: EmailImportRowInput[] = [];
   for (let i = startIdx; i < lines.length && rows.length < EMAIL_IMPORT_MAX_ROWS; i += 1) {
     const cells = parseCsvLine(lines[i]!);
     const email = cells[eIdx] ?? '';
     const name = nIdx >= 0 ? (cells[nIdx] || null) : null;
-    if (email) rows.push({ email, ...(name ? { name } : {}) });
+    const rawBasis = bIdx >= 0 ? (cells[bIdx]?.toLowerCase() ?? '') : '';
+    const basis = CSV_BASES.has(rawBasis) ? (rawBasis as EmailImportRowInput['basis']) : undefined;
+    if (email) rows.push({ email, ...(name ? { name } : {}), ...(basis ? { basis } : {}) });
   }
   return rows;
 }
@@ -721,6 +727,7 @@ function TopicsFormsTab({ canManage, topics, forms }: { canManage: boolean; topi
 
 function CsvImportTab({ topics }: { topics: EmailTopic[] }) {
   const t = useTranslations('email.importTab');
+  const tc = useTranslations('email.contacts');
   const activeTopics = topics.filter((tp) => tp.archivedAt === null);
   const [topicId, setTopicId] = useState(activeTopics[0]?.id ?? '');
   const [csvText, setCsvText] = useState('');
@@ -755,6 +762,7 @@ function CsvImportTab({ topics }: { topics: EmailTopic[] }) {
         toast(
           t('commitToast', {
             createdContacts: String(res.createdContacts),
+            contactOnlyCount: String(res.contactOnlyCount),
             subscribedCount: String(res.subscribedCount),
             pendingConfirmCount: String(res.pendingConfirmCount),
             skippedSuppressed: String(res.skippedSuppressed),
@@ -776,19 +784,21 @@ function CsvImportTab({ topics }: { topics: EmailTopic[] }) {
     setLocalError(null);
   };
 
+  const requiresTopic = consentMode !== 'none';
+
   const runPreview = () => {
     const rows = parseEmailCsv(csvText);
-    if (rows.length === 0 || !targetTopicId) {
+    if (rows.length === 0 || (requiresTopic && !targetTopicId)) {
       setLocalError(t('emptyRowsError'));
       return;
     }
     setLocalError(null);
-    previewMutation.mutate({ topicId: targetTopicId, rows });
+    previewMutation.mutate({ ...(targetTopicId ? { topicId: targetTopicId } : {}), rows });
   };
 
   const runCommit = () => {
     const rows = parseEmailCsv(csvText);
-    if (rows.length === 0 || !targetTopicId) {
+    if (rows.length === 0 || (requiresTopic && !targetTopicId)) {
       setLocalError(t('emptyRowsError'));
       return;
     }
@@ -798,7 +808,7 @@ function CsvImportTab({ topics }: { topics: EmailTopic[] }) {
     }
     setLocalError(null);
     commitMutation.mutate({
-      topicId: targetTopicId,
+      ...(targetTopicId ? { topicId: targetTopicId } : {}),
       consentMode,
       rows,
       ...(consentMode === 'import_attested'
@@ -827,7 +837,7 @@ function CsvImportTab({ topics }: { topics: EmailTopic[] }) {
           <label htmlFor={topicSelectId} className="block text-sm font-medium text-foreground">
             {t('topicLabel')}
           </label>
-          <NativeSelect id={topicSelectId} className="w-full" value={targetTopicId} onChange={(e) => setTopicId(e.target.value)}>
+          <NativeSelect id={topicSelectId} className="w-full" disabled={!requiresTopic} value={targetTopicId} onChange={(e) => setTopicId(e.target.value)}>
             {activeTopics.map((tp) => (
               <NativeSelectOption key={tp.id} value={tp.id}>
                 {tp.name}
@@ -847,6 +857,7 @@ function CsvImportTab({ topics }: { topics: EmailTopic[] }) {
           >
             <NativeSelectOption value="double_opt_in">{t('modeDoi')}</NativeSelectOption>
             <NativeSelectOption value="import_attested">{t('modeAttested')}</NativeSelectOption>
+            <NativeSelectOption value="none">{t('modeNone')}</NativeSelectOption>
           </NativeSelect>
         </div>
       </div>
@@ -855,7 +866,7 @@ function CsvImportTab({ topics }: { topics: EmailTopic[] }) {
         <label htmlFor={fileInputId} className="block text-sm font-medium text-foreground">
           {t('fileLabel')}
         </label>
-        <input id={fileInputId} type="file" accept=".csv,text/csv" className="block text-sm text-muted-foreground" onChange={(e) => void onFile(e)} />
+        <input id={fileInputId} type="file" accept=".csv,text/csv" className="block min-h-[44px] w-full py-2 text-sm text-muted-foreground" onChange={(e) => void onFile(e)} />
       </div>
 
       <Field label={t('pasteLabel')}>
@@ -884,9 +895,9 @@ function CsvImportTab({ topics }: { topics: EmailTopic[] }) {
                 {t('attestedBasis')}
               </label>
               <NativeSelect id={basisSelectId} className="w-full" value={attestedBasis} onChange={(e) => setAttestedBasis(e.target.value as 'form' | 'in_person' | 'api')}>
-                <NativeSelectOption value="form">form</NativeSelectOption>
-                <NativeSelectOption value="in_person">in_person</NativeSelectOption>
-                <NativeSelectOption value="api">api</NativeSelectOption>
+                <NativeSelectOption value="form">{tc('basis.form')}</NativeSelectOption>
+                <NativeSelectOption value="in_person">{tc('basis.in_person')}</NativeSelectOption>
+                <NativeSelectOption value="api">{tc('basis.api')}</NativeSelectOption>
               </NativeSelect>
             </div>
             <Field label={t('attestedDate')}>
@@ -906,10 +917,10 @@ function CsvImportTab({ topics }: { topics: EmailTopic[] }) {
       </label>
 
       <div className="flex flex-wrap gap-3">
-        <Button type="button" variant="outline" className={TOUCH_BUTTON} disabled={previewMutation.isPending || !targetTopicId} onClick={runPreview}>
+        <Button type="button" variant="outline" className={TOUCH_BUTTON} disabled={previewMutation.isPending || (requiresTopic && !targetTopicId)} onClick={runPreview}>
           {t('previewButton')}
         </Button>
-        <Button type="button" className={TOUCH_BUTTON} disabled={commitMutation.isPending || !targetTopicId} onClick={runCommit}>
+        <Button type="button" className={TOUCH_BUTTON} disabled={commitMutation.isPending || (requiresTopic && !targetTopicId)} onClick={runCommit}>
           {t('commitButton')}
         </Button>
       </div>
@@ -933,6 +944,15 @@ function CsvImportTab({ topics }: { topics: EmailTopic[] }) {
           </p>
           <div className="max-h-64 overflow-y-auto">
             <table className="w-full text-left text-xs">
+              <caption className="sr-only">{t('previewCaption')}</caption>
+              <thead>
+                <tr className="border-b border-border text-muted-foreground">
+                  <th scope="col" className="py-1.5 pe-2 font-medium">{t('colRow')}</th>
+                  <th scope="col" className="py-1.5 pe-2 font-medium">{t('colEmail')}</th>
+                  <th scope="col" className="py-1.5 pe-2 font-medium">{t('colName')}</th>
+                  <th scope="col" className="py-1.5 font-medium">{t('colStatus')}</th>
+                </tr>
+              </thead>
               <tbody>
                 {preview.rows.slice(0, 50).map((row) => (
                   <tr key={row.rowNumber} className="border-t border-border">
@@ -951,6 +971,8 @@ function CsvImportTab({ topics }: { topics: EmailTopic[] }) {
   );
 }
 
+const EMAIL_TAB_KEYS: readonly EmailTab[] = ['contacts', 'topics', 'import', 'domains'];
+
 export function EmailPage() {
   const t = useTranslations('email');
   const { slug } = useParams({ strict: false });
@@ -960,6 +982,20 @@ export function EmailPage() {
   const canUseEmail = role === 'owner' || role === 'admin' || role === 'member';
   const [tab, setTab] = useState<EmailTab>('contacts');
   const [watchUntil, setWatchUntil] = useState(0);
+  const tabRefs = useRef<Partial<Record<EmailTab, HTMLButtonElement | null>>>({});
+
+  const onTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex: number | null = null;
+    if (e.key === 'ArrowRight') nextIndex = (index + 1) % EMAIL_TAB_KEYS.length;
+    else if (e.key === 'ArrowLeft') nextIndex = (index - 1 + EMAIL_TAB_KEYS.length) % EMAIL_TAB_KEYS.length;
+    else if (e.key === 'Home') nextIndex = 0;
+    else if (e.key === 'End') nextIndex = EMAIL_TAB_KEYS.length - 1;
+    if (nextIndex === null) return;
+    e.preventDefault();
+    const nextTab = EMAIL_TAB_KEYS[nextIndex]!;
+    setTab(nextTab);
+    tabRefs.current[nextTab]?.focus();
+  };
 
   const topicsQuery = useQuery({
     ...orpc.email.topics.queryOptions(),
@@ -994,49 +1030,58 @@ export function EmailPage() {
     <div className="mx-auto max-w-4xl space-y-6">
       <PageHeader title={t('title')} subtitle={t('subtitle')} />
       <div role="tablist" aria-label={t('title')} className="flex flex-wrap gap-2 border-b border-border pb-2">
-        {(['contacts', 'topics', 'import', 'domains'] as const).map((key) => (
+        {EMAIL_TAB_KEYS.map((key, index) => (
           <Button
             key={key}
+            ref={(el) => {
+              tabRefs.current[key] = el;
+            }}
+            id={`email-tab-${key}`}
             type="button"
             role="tab"
             aria-selected={tab === key}
+            aria-controls={`email-panel-${key}`}
+            tabIndex={tab === key ? 0 : -1}
             variant={tab === key ? 'default' : 'outline'}
             className={TOUCH_BUTTON}
             onClick={() => setTab(key)}
+            onKeyDown={(e) => onTabKeyDown(e, index)}
           >
             {t(`tabs.${key}`)}
           </Button>
         ))}
       </div>
 
-      {tab === 'contacts' && <ContactsTab topics={topics} />}
-      {tab === 'topics' && <TopicsFormsTab canManage={canManage} topics={topics} forms={forms} />}
-      {tab === 'import' && <CsvImportTab topics={topics} />}
-      {tab === 'domains' &&
-        (!canManage ? (
-          <p className="text-sm text-muted-foreground" role="status">
-            {t('managersOnly')}
-          </p>
-        ) : (
-          <>
-            <Card className="p-4">
-              <AddDomain />
-            </Card>
-            {domains.isError ? (
-              <ErrorText>{t('loadError')}</ErrorText>
-            ) : !domains.data ? (
-              <CardSkeleton />
-            ) : domains.data.domains.length === 0 ? (
-              <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
-            ) : (
-              <div className="space-y-4">
-                {domains.data.domains.map((domain) => (
-                  <DomainCard key={domain.id} domain={domain} onChecked={() => setWatchUntil(Date.now() + WATCH_MS)} />
-                ))}
-              </div>
-            )}
-          </>
-        ))}
+      <div role="tabpanel" id={`email-panel-${tab}`} aria-labelledby={`email-tab-${tab}`} tabIndex={0}>
+        {tab === 'contacts' && <ContactsTab topics={topics} />}
+        {tab === 'topics' && <TopicsFormsTab canManage={canManage} topics={topics} forms={forms} />}
+        {tab === 'import' && <CsvImportTab topics={topics} />}
+        {tab === 'domains' &&
+          (!canManage ? (
+            <p className="text-sm text-muted-foreground" role="status">
+              {t('managersOnly')}
+            </p>
+          ) : (
+            <>
+              <Card className="p-4">
+                <AddDomain />
+              </Card>
+              {domains.isError ? (
+                <ErrorText>{t('loadError')}</ErrorText>
+              ) : !domains.data ? (
+                <CardSkeleton />
+              ) : domains.data.domains.length === 0 ? (
+                <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
+              ) : (
+                <div className="space-y-4">
+                  {domains.data.domains.map((domain) => (
+                    <DomainCard key={domain.id} domain={domain} onChecked={() => setWatchUntil(Date.now() + WATCH_MS)} />
+                  ))}
+                </div>
+              )}
+            </>
+          ))}
+      </div>
     </div>
   );
 }

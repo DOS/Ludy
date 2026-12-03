@@ -103,6 +103,7 @@ GRANT UPDATE (status, latest_event_id, updated_at) ON ludy_email.subscription TO
 CREATE OR REPLACE FUNCTION ludy_email.subscription_guard() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
+  v_latest_id uuid;
   v_action text;
   v_basis text;
   v_expected text;
@@ -120,13 +121,14 @@ BEGIN
     END IF;
   END IF;
 
-  SELECT ce.action, ce.basis INTO v_action, v_basis
+  SELECT ce.id, ce.action, ce.basis INTO v_latest_id, v_action, v_basis
     FROM ludy_email.consent_event ce
    WHERE ce.org_id = NEW.org_id
-     AND ce.id = NEW.latest_event_id
      AND ce.contact_point_id = NEW.contact_point_id
-     AND ce.topic_id = NEW.topic_id;
-  IF NOT FOUND THEN
+     AND ce.topic_id = NEW.topic_id
+   ORDER BY ce.occurred_at DESC, ce.id DESC
+   LIMIT 1;
+  IF NOT FOUND OR v_latest_id IS DISTINCT FROM NEW.latest_event_id THEN
     RAISE EXCEPTION 'SUBSCRIPTION_EVENT_REQUIRED' USING ERRCODE = '23514';
   END IF;
 
@@ -324,18 +326,6 @@ BEGIN
   IF p_slug IS NULL OR p_slug !~ '^[a-z0-9]([a-z0-9-]{0,58}[a-z0-9])?$' THEN
     RETURN NULL;
   END IF;
-  IF pg_catalog.length(v_email) NOT BETWEEN 3 AND 254 OR v_email !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' THEN
-    RAISE EXCEPTION 'VALIDATION' USING ERRCODE = '22023';
-  END IF;
-  IF v_name IS NOT NULL AND pg_catalog.length(v_name) > 200 THEN
-    v_name := pg_catalog.left(v_name, 200);
-  END IF;
-  IF p_token_sha256 IS NOT NULL AND p_token_sha256 !~ '^[0-9a-f]{64}$' THEN
-    RAISE EXCEPTION 'VALIDATION' USING ERRCODE = '22023';
-  END IF;
-  IF p_meta_hash IS NOT NULL AND p_meta_hash !~ '^[0-9a-f]{64}$' THEN
-    RAISE EXCEPTION 'VALIDATION' USING ERRCODE = '22023';
-  END IF;
 
   SELECT f.org_id, f.id, f.slug, f.title, f.topic_id, f.consent_text_version, f.double_opt_in,
          t.name AS org_name, tp.name AS topic_name, tp.preference_text
@@ -350,9 +340,28 @@ BEGIN
     RETURN NULL;
   END IF;
 
+  IF pg_catalog.length(v_email) NOT BETWEEN 3 AND 254 OR v_email !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' THEN
+    RAISE EXCEPTION 'VALIDATION' USING ERRCODE = '22023';
+  END IF;
+  IF v_name IS NOT NULL THEN
+    v_name := NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(v_name, '[[:cntrl:]]+', ' ', 'g')), '');
+  END IF;
+  IF v_name IS NOT NULL AND v_name ~ '^[=+\-@]' THEN
+    v_name := '''' || pg_catalog.left(v_name, 199);
+  ELSIF v_name IS NOT NULL AND pg_catalog.length(v_name) > 200 THEN
+    v_name := pg_catalog.left(v_name, 200);
+  END IF;
+  IF p_token_sha256 IS NOT NULL AND p_token_sha256 !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION 'VALIDATION' USING ERRCODE = '22023';
+  END IF;
+  IF p_meta_hash IS NOT NULL AND p_meta_hash !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION 'VALIDATION' USING ERRCODE = '22023';
+  END IF;
+
   v_hash := ludy_kernel.mail_address_hash(v_email);
 
-  -- Serialize per form + per email hash to enforce DB hourly anti-spam caps.
+  -- Serialize per org + normalized email first, then per form, so two forms sharing a topic cannot race on contact_point or subscription (23505) and hourly anti-spam caps hold cleanly.
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(pg_catalog.concat('ludy_email.signup_email:', v_form.org_id::text, ':', v_email), 0));
   PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('ludy_email.signup_form:' OPERATOR(pg_catalog.||) v_form.id::text, 0));
   v_source := 'form:' || v_form.slug;
 
@@ -478,14 +487,12 @@ BEGIN
     INSERT INTO ludy_email.consent_event (org_id, id, contact_point_id, topic_id, action, basis, source, evidence, occurred_at, created_at)
     VALUES (v_form.org_id, v_event_id, v_cp_id, v_form.topic_id, 'opt_in', 'double_opt_in', v_source, v_evidence, v_now, v_now);
 
-    IF v_sub_id IS NULL THEN
-      INSERT INTO ludy_email.subscription (org_id, contact_point_id, topic_id, status, latest_event_id, created_at, updated_at)
-      VALUES (v_form.org_id, v_cp_id, v_form.topic_id, 'pending', v_event_id, v_now, v_now);
-    ELSE
-      UPDATE ludy_email.subscription
-         SET status = 'pending', latest_event_id = v_event_id, updated_at = v_now
-       WHERE org_id = v_form.org_id AND id = v_sub_id;
-    END IF;
+    INSERT INTO ludy_email.subscription (org_id, contact_point_id, topic_id, status, latest_event_id, created_at, updated_at)
+    VALUES (v_form.org_id, v_cp_id, v_form.topic_id, 'pending', v_event_id, v_now, v_now)
+    ON CONFLICT (org_id, contact_point_id, topic_id) DO UPDATE
+      SET status = EXCLUDED.status,
+          latest_event_id = EXCLUDED.latest_event_id,
+          updated_at = EXCLUDED.updated_at;
 
     v_expires_at := v_now + interval '24 hours';
     v_token_id := ludy_kernel.uuid_v7();
@@ -531,14 +538,12 @@ BEGIN
   INSERT INTO ludy_email.consent_event (org_id, id, contact_point_id, topic_id, action, basis, source, evidence, occurred_at, created_at)
   VALUES (v_form.org_id, v_event_id, v_cp_id, v_form.topic_id, 'opt_in', 'form', v_source, v_evidence, v_now, v_now);
 
-  IF v_sub_id IS NULL THEN
-    INSERT INTO ludy_email.subscription (org_id, contact_point_id, topic_id, status, latest_event_id, created_at, updated_at)
-    VALUES (v_form.org_id, v_cp_id, v_form.topic_id, 'subscribed', v_event_id, v_now, v_now);
-  ELSE
-    UPDATE ludy_email.subscription
-       SET status = 'subscribed', latest_event_id = v_event_id, updated_at = v_now
-     WHERE org_id = v_form.org_id AND id = v_sub_id;
-  END IF;
+  INSERT INTO ludy_email.subscription (org_id, contact_point_id, topic_id, status, latest_event_id, created_at, updated_at)
+  VALUES (v_form.org_id, v_cp_id, v_form.topic_id, 'subscribed', v_event_id, v_now, v_now)
+  ON CONFLICT (org_id, contact_point_id, topic_id) DO UPDATE
+    SET status = EXCLUDED.status,
+        latest_event_id = EXCLUDED.latest_event_id,
+        updated_at = EXCLUDED.updated_at;
 
   RETURN pg_catalog.jsonb_build_object(
     'orgId', v_form.org_id,

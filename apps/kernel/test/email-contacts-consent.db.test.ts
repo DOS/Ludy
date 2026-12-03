@@ -10,7 +10,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { ERASED_PARTY_NAME, createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type {
   EmailContact,
   EmailContactList,
@@ -320,5 +320,176 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
         { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
       ),
     ).rejects.toMatchObject({ code: 'CONTACT_ERASED_SUPPRESSED', status: 409 });
+
+    // includeErased masks partyName of erased contact points.
+    const erasedView = await api.query<EmailContactList>(
+      'email.contact.list',
+      { includeErased: true },
+      { actor: asUser(a.userId), orgId: a.orgId },
+    );
+    const erasedRow = erasedView.contacts.find((c) => c.erasedAt !== null);
+    expect(erasedRow).toBeDefined();
+    expect(erasedRow?.partyName).toBe(ERASED_PARTY_NAME);
+  });
+
+  it('enforces mail_suppression_lifted SQL constraint, subscription_guard no-rewind, concurrent form upserts, opaque 404, no-basis CSV, and sanitization', async () => {
+    const topic = await api.execute<EmailTopic>(
+      'email.topic.create',
+      { name: `Bảo mật ${randomUUID().slice(0, 6)}`, preferenceText: 'Kiểm thử bảo mật E5', isDefault: false },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // 1. mail_suppression_lifted CHECK constraint regressions.
+    const supHashRows = await admin<{ h: string }>("SELECT ludy_kernel.mail_address_hash('erased-check@example.com') AS h");
+    const supHash = supHashRows[0]!.h;
+    const bounceHashRows = await admin<{ h: string }>("SELECT ludy_kernel.mail_address_hash('bounce-check@example.com') AS h");
+    const bounceHash = bounceHashRows[0]!.h;
+    const unsubHashRows = await admin<{ h: string }>("SELECT ludy_kernel.mail_address_hash('unsub-check@example.com') AS h");
+    const unsubHash = unsubHashRows[0]!.h;
+
+    await admin(
+      "INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason) VALUES ($1, $2, 'marketing', 'erasure'), ($1, $3, 'all', 'hard_bounce'), ($1, $4, 'marketing', 'unsubscribe_all')",
+      [a.orgId, supHash, bounceHash, unsubHash],
+    );
+    await expect(
+      admin("UPDATE ludy_kernel.mail_suppression SET lifted_at = now(), lifted_by = $2, lift_reason = 'manual' WHERE org_id = $1 AND to_hash = $3", [
+        a.orgId,
+        a.userId,
+        supHash,
+      ]),
+    ).rejects.toThrow(/mail_suppression_lifted/);
+    await expect(
+      admin('UPDATE ludy_kernel.mail_suppression SET lifted_by = $2 WHERE org_id = $1 AND to_hash = $3', [a.orgId, a.userId, unsubHash]),
+    ).rejects.toThrow(/mail_suppression_lifted/);
+    await expect(
+      admin("UPDATE ludy_kernel.mail_suppression SET lifted_at = now(), lifted_by = NULL, lift_reason = 'double_opt_in' WHERE org_id = $1 AND to_hash = $2", [
+        a.orgId,
+        bounceHash,
+      ]),
+    ).rejects.toThrow(/mail_suppression_lifted/);
+    await admin("UPDATE ludy_kernel.mail_suppression SET lifted_at = now(), lifted_by = NULL, lift_reason = 'double_opt_in' WHERE org_id = $1 AND to_hash = $2", [
+      a.orgId,
+      unsubHash,
+    ]);
+
+    // 2. subscription_guard rejects rewinding latest_event_id to an older opt_in after opt_out.
+    const guardContact = await api.execute<EmailContact>(
+      'email.contact.create',
+      { email: 'rewind@example.com', name: '\t=SUM(1,1)', topicIds: [topic.id], consentBasis: 'in_person' },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(guardContact.partyName).toBe("'=SUM(1,1)");
+    await api.execute(
+      'email.subscription.change',
+      { contactPointId: guardContact.id, topicId: topic.id, action: 'opt_out', basis: 'in_person' },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    const guardHistory = await api.query<{ events: Array<{ id: string; action: string }> }>(
+      'email.consent.history',
+      { contactPointId: guardContact.id },
+      { actor: asUser(a.userId), orgId: a.orgId },
+    );
+    const oldOptInId = guardHistory.events.find((e) => e.action === 'opt_in')!.id;
+    await expect(
+      admin("UPDATE ludy_email.subscription SET status = 'subscribed', latest_event_id = $1 WHERE contact_point_id = $2 AND topic_id = $3", [
+        oldOptInId,
+        guardContact.id,
+        topic.id,
+      ]),
+    ).rejects.toThrow(/SUBSCRIPTION_EVENT_REQUIRED/);
+
+    // 3. Opaque 404 before email validation on disabled/unknown form, plus concurrent submissions across two forms sharing one topic.
+    expect(
+      await emailSignupFormSubmit(api, {
+        slug: 'no-such-form',
+        email: 'not-an-email',
+        name: null,
+        metaSha256: 'b'.repeat(64),
+        publicUrl: 'https://ludy.test',
+      }),
+    ).toBeNull();
+
+    const slug1 = `shared-a-${randomUUID().slice(0, 6)}`;
+    const slug2 = `shared-b-${randomUUID().slice(0, 6)}`;
+    await api.execute(
+      'email.signup_form.create',
+      { slug: slug1, title: 'Form A', topicId: topic.id, consentText: 'Đồng ý nhận tin', doubleOptIn: true, enabled: true },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    await api.execute(
+      'email.signup_form.create',
+      { slug: slug2, title: 'Form B', topicId: topic.id, consentText: 'Đồng ý nhận tin', doubleOptIn: true, enabled: true },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    const [res1, res2] = await Promise.all([
+      emailSignupFormSubmit(api, { slug: slug1, email: 'race@example.com', name: '+CMD', metaSha256: 'c'.repeat(64), publicUrl: 'https://ludy.test' }),
+      emailSignupFormSubmit(api, { slug: slug2, email: 'race@example.com', name: '@evil', metaSha256: 'd'.repeat(64), publicUrl: 'https://ludy.test' }),
+    ]);
+    expect(res1?.status).toBe('pending_confirmation');
+    expect(res2?.status).toBe('pending_confirmation');
+
+    // 4. CSV import without consent basis (contact-only) + attested import with consentTextVersion + formula sanitization.
+    const noBasisPreview = await api.query<EmailImportPreviewResult>(
+      'email.import.preview',
+      { rows: [{ email: 'contactonly@example.com', name: '-evil' }] },
+      { actor: asUser(a.userId), orgId: a.orgId },
+    );
+    expect(noBasisPreview.newCount).toBe(1);
+    const noBasisCommit = await api.execute<EmailImportCommitResult>(
+      'email.import.commit',
+      { consentMode: 'none', rows: [{ email: 'contactonly@example.com', name: '-evil' }] },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(noBasisCommit).toMatchObject({ createdContacts: 1, contactOnlyCount: 1, subscribedCount: 0, pendingConfirmCount: 0 });
+    const contactOnlyRows = await api.query<EmailContactList>(
+      'email.contact.list',
+      { query: 'contactonly@example.com' },
+      { actor: asUser(a.userId), orgId: a.orgId },
+    );
+    expect(contactOnlyRows.contacts[0]?.partyName).toBe("'-evil");
+    expect(contactOnlyRows.contacts[0]?.subscriptions).toHaveLength(0);
+
+    const attestedCommit = await api.execute<EmailImportCommitResult>(
+      'email.import.commit',
+      {
+        topicId: topic.id,
+        consentMode: 'import_attested',
+        attestation: {
+          source: 'pos-checkout',
+          basis: 'in_person',
+          consentedAt: '2026-12-01T00:00:00.000Z',
+          consentTextVersion: 'pos-v2',
+          legalConfirmed: true,
+        },
+        rows: [
+          { email: 'attested2@example.com', name: 'Hợp lệ' },
+          { email: 'contactonly2@example.com', name: 'Chỉ lưu', basis: 'none' },
+        ],
+      },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(attestedCommit).toMatchObject({ createdContacts: 2, contactOnlyCount: 1, subscribedCount: 1, pendingConfirmCount: 0 });
+    const attestedList = await api.query<EmailContactList>('email.contact.list', { query: 'attested2@example.com' }, { actor: asUser(a.userId), orgId: a.orgId });
+    const attestedHistory = await api.query<{ events: Array<{ evidence: Record<string, unknown> }> }>(
+      'email.consent.history',
+      { contactPointId: attestedList.contacts[0]!.id },
+      { actor: asUser(a.userId), orgId: a.orgId },
+    );
+    expect(attestedHistory.events[0]?.evidence).toMatchObject({ consentTextVersion: 'pos-v2', attestedBasis: 'in_person' });
+
+    // 5. PDPL erasure via secondary contact_point also anonymizes undocumented party.name when no PII remains.
+    const cpOnlyPartyId = randomUUID();
+    await admin(
+      "INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, source_trust) VALUES ($1, $2, 'person', 'Tên bí mật', NULL, 'user')",
+      [a.orgId, cpOnlyPartyId],
+    );
+    await api.execute(
+      'email.contact.create',
+      { partyId: cpOnlyPartyId, email: 'cp-only@example.com', topicIds: [topic.id] },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    await api.execute('kernel.personal_data.erase', { value: 'cp-only@example.com' }, { actor: asMfa(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() });
+    const cpOnlyPartyRows = await admin<{ name: string }>('SELECT name FROM ludy_kernel.party WHERE org_id = $1 AND id = $2', [a.orgId, cpOnlyPartyId]);
+    expect(cpOnlyPartyRows[0]?.name).toBe(ERASED_PARTY_NAME);
   });
 });
