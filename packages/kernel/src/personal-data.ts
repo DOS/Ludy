@@ -1924,6 +1924,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_hr.record_minutes.summary',
   'ludy_hr.record_minutes.decisions',
   'ludy_hr.record_minutes.action_items',
+  'ludy_email.subscription.operator_note',
 ]);
 // The meeting text columns the redaction of ludy_meetings.personal_erase would change, left as they are for a short number (#3064).
 const SHORT_NUMBER_MEETING_COLUMNS = new Set([
@@ -2303,13 +2304,18 @@ export const personalDataErase = defineCommand({
         add('ludy_kernel.party.name', erasedCpParties.length);
       }
     }
-    const { rows: clearedMentionNotes } = await sql<{ id: string }>`
-      UPDATE ludy_email.subscription
-         SET operator_note = NULL, updated_at = ${ctx.now}
-       WHERE org_id = ${ctx.orgId}::uuid
-         AND operator_note IS NOT NULL
-         AND ${freeTextMatch(probe, sql.ref('operator_note'))}
-       RETURNING id`.execute(ctx.trx);
+    const shortNumber = probe.kind === 'digits' && probe.digits.length < ACTIVITY_REDACT_MIN_DIGITS;
+    const clearedMentionNotes = shortNumber
+      ? []
+      : (
+          await sql<{ id: string }>`
+            UPDATE ludy_email.subscription
+               SET operator_note = NULL, updated_at = ${ctx.now}
+             WHERE org_id = ${ctx.orgId}::uuid
+               AND operator_note IS NOT NULL
+               AND ${freeTextMatch(probe, sql.ref('operator_note'))}
+             RETURNING id`.execute(ctx.trx)
+        ).rows;
     add('ludy_email.subscription.operator_note', clearedEmailSubNotes + clearedMentionNotes.length);
     if (forgottenPartyIds.length > 0) {
       const { rows: clearedDealSignals } = await sql<{ id: string; had_label: boolean }>`
@@ -2788,7 +2794,6 @@ export const personalDataErase = defineCommand({
     // changes: the taint of a draft, the audio, the video and the files stay as they are; the private Vy results of a meeting it rewrote are dropped (#5950), those of the others stay. A scan the statement timeout stopped redacts nothing and is said so.
     // A number of fewer than 10 digits may as well be a date or a figure in the text (#3064), and a redaction cannot be undone: the definer is not called, nothing of the meeting text (nor its
     // follow-up mails, nor the retention dates it would have reported) changes, and the rows are counted below, as the activity lines and tasks are (ACTIVITY_REDACT_MIN_DIGITS).
-    const shortNumber = probe.kind === 'digits' && probe.digits.length < ACTIVITY_REDACT_MIN_DIGITS;
     const matchedPartyIds = parties.map((p) => p.id);
     const matchedPartySql = matchedPartyIds.length > 0 ? sql`${matchedPartyIds}::uuid[]` : sql`ARRAY[]::uuid[]`;
     const briefLinesErased =

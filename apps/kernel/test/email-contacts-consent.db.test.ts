@@ -748,5 +748,37 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
         publicUrl: 'https://ludy.test',
       }),
     ).rejects.toMatchObject({ code: 'RATE_LIMITED', status: 429 });
+
+    // 5. opt_in_token_put maps a legacy form:<uuid-shaped-slug> source to form:<form.id> before accepting canonical form:<uuid>.
+    const uuidSlug = randomUUID().toLowerCase();
+    const uuidSlugForm = await api.execute<EmailSignupForm>(
+      'email.signup_form.create',
+      { slug: uuidSlug, title: 'UUID slug form', topicId: topic.id, consentText: 'Đồng ý nhận tin', doubleOptIn: true, enabled: true },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    const uuidSlugContact = await api.execute<EmailContact>(
+      'email.contact.create',
+      { email: 'uuid-slug@example.com', name: 'UUID Slug', topicIds: [topic.id] },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    await admin(
+      `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
+       VALUES ($1, $2, $3, 'opt_in', 'form', $4, '{"channel":"web_form","consentTextVersion":"v1"}'::jsonb)`,
+      [a.orgId, uuidSlugContact.id, topic.id, `form:${uuidSlug}`],
+    );
+    await api.execute(
+      'email.opt_in_token.issue',
+      { contactPointId: uuidSlugContact.id, topicId: topic.id, wrapKey: 'a'.repeat(64) },
+      { actor: SYSTEM, orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    const issuedTokens = await admin<{ source: string; consent_text_version: string }>(
+      `SELECT source, consent_text_version
+         FROM ludy_email.opt_in_token
+        WHERE org_id = $1 AND contact_point_id = $2 AND topic_id = $3
+        ORDER BY created_at DESC
+        LIMIT 1`,
+      [a.orgId, uuidSlugContact.id, topic.id],
+    );
+    expect(issuedTokens[0]).toEqual({ source: `form:${uuidSlugForm.id}`, consent_text_version: 'v1' });
   });
 });
