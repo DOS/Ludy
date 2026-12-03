@@ -866,6 +866,8 @@ export const createTaskFromSource = defineCommand({
     sourceType: z.enum(['notes.note', 'meetings.meeting', 'kernel.conversation']),
     sourceId: zId,
     title: zTaskTitle,
+    // Optional text for the task's description (the CRM deal update keeps its meeting note here, #6037); absent or null leaves it empty.
+    description: z.string().max(10000).nullable().optional(),
     positionId: zId.nullable(),
     due: z.iso.datetime({ offset: true }).nullable(),
   }),
@@ -886,7 +888,7 @@ export const createTaskFromSource = defineCommand({
     }
     const created = await insertHumanTask(ctx, {
       title: input.title,
-      description: null,
+      description: input.description ?? null,
       assigneePositionId: input.positionId,
       due: input.due,
       sourceRef: { type: input.sourceType, id: input.sourceId },

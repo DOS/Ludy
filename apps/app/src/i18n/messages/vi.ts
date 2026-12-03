@@ -7495,7 +7495,7 @@ export const vi = {
       stepHint: 'Một việc ngắn gọn, ví dụ "Gửi báo giá".',
       due: 'Hạn {date}, đúng ngày cuộc họp ghi cho việc cần làm này.',
       note: 'Ghi chú cho cơ hội',
-      noteHint: 'Hai hoặc ba câu về điều đã thống nhất. Ghi chú được lưu thành bình luận của việc, mọi người trong tổ chức đều đọc được.',
+      noteHint: 'Hai hoặc ba câu về điều đã thống nhất. Ghi chú được lưu thành phần mô tả của việc, mọi người trong tổ chức đều đọc và sửa được.',
       needText: 'Hãy viết bước tiếp theo hoặc ghi chú để lưu.',
       needRead: 'Hãy tick "Tôi đã đọc" để lưu nội dung Vy viết.',
       tooLong: 'Cuộc họp có quá nhiều việc cần làm để Vy đọc một lần. Bạn vẫn có thể tự viết phần cập nhật.',
@@ -7505,7 +7505,7 @@ export const vi = {
       save: 'Lưu vào cơ hội',
       saved: 'Đã lưu.',
       taskSaved: 'Việc đã nằm trong danh sách việc.',
-      noteSaved: 'Ghi chú đã thành bình luận của việc đó.',
+      noteSaved: 'Ghi chú đã thành phần mô tả của việc đó.',
       remindersClosed: 'Đã đóng nhắc việc "cơ hội này đã lâu không có thay đổi".',
       state: {
         used: 'Vy đề xuất từ biên bản cuộc họp. Hãy đọc kỹ, chỉnh sửa nếu cần rồi tick "Tôi đã đọc" trước khi lưu.',

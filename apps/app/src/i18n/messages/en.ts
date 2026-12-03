@@ -7494,7 +7494,7 @@ export const en = {
       stepHint: 'One short action, for example "Send the quote".',
       due: 'Due {date}, the day the meeting wrote for this action item.',
       note: 'Note for the deal',
-      noteHint: 'Two or three sentences on what was agreed. It is kept as a comment on the task, which everyone in the organization can read.',
+      noteHint: 'Two or three sentences on what was agreed. It is kept as the description of the task, which everyone in the organization can read and fix.',
       needText: 'Write a next step or a note to save.',
       needRead: 'Tick "I have read it" to save Vy\'s text.',
       tooLong: 'This meeting has too many action items for Vy to read at once. You can still write the update yourself.',
@@ -7504,7 +7504,7 @@ export const en = {
       save: 'Save to the deal',
       saved: 'Saved.',
       taskSaved: 'The task is in your task list.',
-      noteSaved: 'The note is a comment on that task.',
+      noteSaved: 'The note is the description of that task.',
       remindersClosed: 'The reminder that this deal had gone quiet was closed.',
       state: {
         used: 'Vy proposed this from the minutes. Read it carefully, edit it if needed and tick "I have read it" before you save.',
