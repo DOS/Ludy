@@ -499,6 +499,33 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
            VALUES ($1, $2, $3, 'opt_in', 'in_person', 'origin:front_desk', '{"channel":"manual","note":"Bà Trần Thị Mẫu"}'::jsonb)`,
           [upgOrgId, cpId, upgTopic.id],
         );
+        await upgAdmin.query(
+          `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
+           VALUES ($1, $2, $3, 'opt_in', 'in_person', 'manual', '{"channel":"manual","recordedBy":"legacy-pii@example.com"}'::jsonb)`,
+          [upgOrgId, cpId, upgTopic.id],
+        );
+        // Phone-only contact_point (party.phone IS NULL) with non-mentioning legacy consent_event and post-upgrade subscription note.
+        const phoneParty = await upgAdmin.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.party (org_id, kind, name, source_trust)
+           VALUES ($1, 'person', 'Khách Tổng Đài', 'manual') RETURNING id`,
+          [upgOrgId],
+        );
+        const phoneCp = await upgAdmin.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.contact_point (org_id, party_id, kind, value_norm, source_trust)
+           VALUES ($1, $2, 'phone', '0912345678', 'manual') RETURNING id`,
+          [upgOrgId, phoneParty.rows[0]!.id],
+        );
+        const phoneCe = await upgAdmin.query<{ id: string }>(
+          `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
+           VALUES ($1, $2, $3, 'opt_in', 'in_person', 'manual', '{"channel":"manual","note":"Khách gọi tổng đài"}'::jsonb)
+           RETURNING id`,
+          [upgOrgId, phoneCp.rows[0]!.id, upgTopic.id],
+        );
+        await upgAdmin.query(
+          `INSERT INTO ludy_email.subscription (org_id, contact_point_id, topic_id, status, latest_event_id)
+           VALUES ($1, $2, $3, 'subscribed', $4)`,
+          [upgOrgId, phoneCp.rows[0]!.id, upgTopic.id, phoneCe.rows[0]!.id],
+        );
       } finally {
         await upgAdmin.end();
       }
@@ -509,6 +536,20 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
       upgAppPool = createDbPool({ connectionString: appU.toString(), max: 2 }, upgIds);
       const postApi = new Runtime(createDb(upgAppPool), { manifests: TEST_MANIFESTS }).register(registered);
 
+      const postAdmin = createDbClient({ connectionString: upgAdminUrl }, upgIds);
+      await postAdmin.connect();
+      try {
+        await postAdmin.query(
+          `UPDATE ludy_email.subscription s
+              SET operator_note = 'Đăng ký qua tổng đài'
+             FROM ludy_kernel.contact_point cp
+            WHERE s.org_id = $1 AND cp.org_id = s.org_id AND cp.id = s.contact_point_id AND cp.value_norm = '0912345678'`,
+          [upgOrgId],
+        );
+      } finally {
+        await postAdmin.end();
+      }
+
       const legacyFindKey = randomUUID();
       const foundLegacy = await postApi.execute<{ matches: Array<{ column: string; handling: string; row: Record<string, unknown> }> }>(
         'kernel.personal_data.find',
@@ -516,7 +557,7 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
         { actor: asUser(uid), orgId: upgOrgId, idempotencyKey: legacyFindKey },
       );
       const ceMatches = foundLegacy.matches.filter((m) => m.column === 'ludy_email.consent_event');
-      expect(ceMatches).toHaveLength(4);
+      expect(ceMatches).toHaveLength(5);
       expect(ceMatches.every((m) => m.handling === 'keep_record')).toBe(true);
       expect(JSON.stringify(ceMatches)).not.toContain('Legacy note mentioning legacy-pii@example.com');
       expect(JSON.stringify(ceMatches)).not.toContain('Unknown field comment for legacy-pii@example.com');
@@ -534,7 +575,31 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
       expect(erasedLegacy.kept).toContainEqual(
         expect.objectContaining({
           column: 'ludy_email.consent_event',
-          rows: 4,
+          rows: 5,
+        }),
+      );
+
+      // Phone-only contact_point (party.phone IS NULL) find + erase cleans operator_note and reports legacy consent_event.
+      const foundPhone = await postApi.execute<{ matches: Array<{ column: string; handling: string; row: Record<string, unknown> }> }>(
+        'kernel.personal_data.find',
+        { value: '0912345678' },
+        { actor: asUser(uid), orgId: upgOrgId, idempotencyKey: randomUUID() },
+      );
+      expect(foundPhone.matches.filter((m) => m.column === 'ludy_email.subscription.operator_note')).toHaveLength(1);
+      expect(foundPhone.matches.filter((m) => m.column === 'ludy_email.consent_event')).toHaveLength(1);
+      expect(JSON.stringify(foundPhone)).not.toContain('Đăng ký qua tổng đài');
+      expect(JSON.stringify(foundPhone)).not.toContain('Khách gọi tổng đài');
+
+      const erasedPhone = await postApi.execute<PersonalDataErasure>(
+        'kernel.personal_data.erase',
+        { value: '0912345678' },
+        { actor: asMfa(uid), orgId: upgOrgId, idempotencyKey: randomUUID() },
+      );
+      expect(erasedPhone.erased).toContainEqual({ column: 'ludy_email.subscription.operator_note', rows: 1 });
+      expect(erasedPhone.kept).toContainEqual(
+        expect.objectContaining({
+          column: 'ludy_email.consent_event',
+          rows: 1,
         }),
       );
 

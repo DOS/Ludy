@@ -1299,7 +1299,7 @@ function liveContactPointExistsSql(
 }
 
 function legacyConsentEventMatch(probe: Probe, cpIds: readonly string[] | null): RawBuilder<boolean> {
-  // Partial index predicate matching consent_event_legacy_unstructured_idx verbatim so PostgreSQL prunes clean orgs in O(1).
+  // Partial index superset predicate matching consent_event_legacy_unstructured_idx verbatim so every invalid row matches and clean orgs prune in O(1).
   const indexPredicate = sql<boolean>`(
     (
       ce.source NOT IN (
@@ -1320,19 +1320,121 @@ function legacyConsentEventMatch(probe: Probe, cpIds: readonly string[] | null):
                   - 'recordedBy' - 'importedBy' - 'consentedAt' - 'erasedAt' - 'legalConfirmed'
     ) <> '{}'::jsonb
     OR (
-      ce.evidence ? 'consentTextVersion'
-      AND NOT (
-        (COALESCE(ce.evidence ->> 'consentTextVersion', '') ~ '^v[1-9][0-9]{0,5}' AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(ce.evidence ->> 'consentTextVersion', ''), 2), '0123456789') = '')
-        OR (COALESCE(ce.evidence ->> 'consentTextVersion', '') ~ '^import-attestation-v[1-9][0-9]{0,3}' AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(ce.evidence ->> 'consentTextVersion', ''), 21), '0123456789') = '')
-        OR (COALESCE(ce.evidence ->> 'consentTextVersion', '') ~ '^pos-v[1-9][0-9]{0,3}' AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(ce.evidence ->> 'consentTextVersion', ''), 6), '0123456789') = '')
-        OR (COALESCE(ce.evidence ->> 'consentTextVersion', '') ~ '^legacy-[0-9a-f]{16}' AND pg_catalog.length(COALESCE(ce.evidence ->> 'consentTextVersion', '')) = 23)
+      ce.evidence ? 'channel'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'channel') <> 'string'
+        OR COALESCE(ce.evidence ->> 'channel', '') NOT IN (
+          'web_form', 'csv_import', 'import_double_opt_in', 'manual', 'api', 'erasure', 'unsubscribe'
+        )
       )
     )
     OR (
-      ce.evidence ? 'channel'
-      AND COALESCE(ce.evidence ->> 'channel', '') NOT IN (
-        'web_form', 'csv_import', 'import_double_opt_in', 'manual', 'api', 'erasure', 'unsubscribe'
+      ce.evidence ? 'origin'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'origin') <> 'string'
+        OR COALESCE(ce.evidence ->> 'origin', '') NOT IN (
+          'front_desk', 'trade_show', 'paper_form', 'phone_call', 'checkout', 'web_form', 'api', 'crm_sync', 'other'
+        )
       )
+    )
+    OR (
+      ce.evidence ? 'attestedOrigin'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'attestedOrigin') <> 'string'
+        OR COALESCE(ce.evidence ->> 'attestedOrigin', '') NOT IN (
+          'front_desk', 'trade_show', 'paper_form', 'phone_call', 'checkout', 'web_form', 'api', 'crm_sync', 'other'
+        )
+      )
+    )
+    OR (
+      ce.evidence ? 'attestedBasis'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'attestedBasis') <> 'string'
+        OR COALESCE(ce.evidence ->> 'attestedBasis', '') NOT IN ('form', 'in_person', 'api')
+      )
+    )
+    OR (
+      ce.evidence ? 'declaredBasis'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'declaredBasis') <> 'string'
+        OR COALESCE(ce.evidence ->> 'declaredBasis', '') NOT IN ('form', 'in_person', 'api')
+      )
+    )
+    OR (
+      ce.evidence ? 'consentTextVersion'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'consentTextVersion') <> 'string'
+        OR NOT (
+          (COALESCE(ce.evidence ->> 'consentTextVersion', '') ~ '^v[1-9][0-9]{0,5}' AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(ce.evidence ->> 'consentTextVersion', ''), 2), '0123456789') = '')
+          OR (COALESCE(ce.evidence ->> 'consentTextVersion', '') ~ '^import-attestation-v[1-9][0-9]{0,3}' AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(ce.evidence ->> 'consentTextVersion', ''), 21), '0123456789') = '')
+          OR (COALESCE(ce.evidence ->> 'consentTextVersion', '') ~ '^pos-v[1-9][0-9]{0,3}' AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(ce.evidence ->> 'consentTextVersion', ''), 6), '0123456789') = '')
+          OR (COALESCE(ce.evidence ->> 'consentTextVersion', '') ~ '^legacy-[0-9a-f]{16}' AND pg_catalog.length(COALESCE(ce.evidence ->> 'consentTextVersion', '')) = 23)
+        )
+      )
+    )
+    OR (
+      ce.evidence ? 'metaHash'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'metaHash') <> 'string'
+        OR NOT (COALESCE(ce.evidence ->> 'metaHash', '') ~ '^[0-9a-f]{64}' AND pg_catalog.length(COALESCE(ce.evidence ->> 'metaHash', '')) = 64)
+      )
+    )
+    OR (
+      ce.evidence ? 'preferenceTextSha256'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'preferenceTextSha256') <> 'string'
+        OR NOT (COALESCE(ce.evidence ->> 'preferenceTextSha256', '') ~ '^[0-9a-f]{64}' AND pg_catalog.length(COALESCE(ce.evidence ->> 'preferenceTextSha256', '')) = 64)
+      )
+    )
+    OR (
+      ce.evidence ? 'tokenId'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'tokenId') <> 'string'
+        OR NOT (COALESCE(ce.evidence ->> 'tokenId', '') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' AND pg_catalog.length(COALESCE(ce.evidence ->> 'tokenId', '')) = 36)
+      )
+    )
+    OR (
+      ce.evidence ? 'mailId'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'mailId') <> 'string'
+        OR NOT (COALESCE(ce.evidence ->> 'mailId', '') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' AND pg_catalog.length(COALESCE(ce.evidence ->> 'mailId', '')) = 36)
+      )
+    )
+    OR (
+      ce.evidence ? 'recordedBy'
+      AND pg_catalog.jsonb_typeof(ce.evidence -> 'recordedBy') <> 'null'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'recordedBy') <> 'string'
+        OR NOT (COALESCE(ce.evidence ->> 'recordedBy', '') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' AND pg_catalog.length(COALESCE(ce.evidence ->> 'recordedBy', '')) = 36)
+      )
+    )
+    OR (
+      ce.evidence ? 'importedBy'
+      AND pg_catalog.jsonb_typeof(ce.evidence -> 'importedBy') <> 'null'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'importedBy') <> 'string'
+        OR NOT (COALESCE(ce.evidence ->> 'importedBy', '') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' AND pg_catalog.length(COALESCE(ce.evidence ->> 'importedBy', '')) = 36)
+      )
+    )
+    OR (
+      ce.evidence ? 'consentedAt'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'consentedAt') <> 'string'
+        OR COALESCE(ce.evidence ->> 'consentedAt', '') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
+        OR COALESCE(ce.evidence ->> 'consentedAt', '') ~ '[^0-9TZ:.+-]'
+      )
+    )
+    OR (
+      ce.evidence ? 'erasedAt'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'erasedAt') <> 'string'
+        OR COALESCE(ce.evidence ->> 'erasedAt', '') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
+        OR COALESCE(ce.evidence ->> 'erasedAt', '') ~ '[^0-9TZ:.+-]'
+      )
+    )
+    OR (
+      ce.evidence ? 'legalConfirmed'
+      AND (ce.evidence -> 'legalConfirmed') <> 'true'::jsonb
     )
   )`;
   const cpMatch =
@@ -1796,6 +1898,7 @@ async function findPersonalData(
   const seenSubNoteIds = new Set(
     matches.filter((m) => m.column === 'ludy_email.subscription.operator_note' && m.rowId !== null).map((m) => m.rowId!),
   );
+  let subNoteMatchCount = matches.filter((m) => m.column === 'ludy_email.subscription.operator_note').length;
   const ownedSubNoteRows = await sql<{ id: string; row: Record<string, unknown> }>`
     SELECT s.id, (pg_catalog.to_jsonb(s) - 'operator_note') AS row
       FROM ludy_email.subscription s
@@ -1804,10 +1907,15 @@ async function findPersonalData(
        AND ${liveContactPointExistsSql(probe, sql.ref('s.org_id'), sql.ref('s.contact_point_id'))}
      ORDER BY s.updated_at DESC, s.id
      LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
-  if (ownedSubNoteRows.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
   const subNoteEntry = PERSONAL_DATA_COLUMNS['ludy_email.subscription.operator_note'];
-  for (const r of ownedSubNoteRows.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+  for (const r of ownedSubNoteRows.rows) {
     if (seenSubNoteIds.has(r.id)) continue;
+    if (subNoteMatchCount >= PERSONAL_DATA_ROW_LIMIT) {
+      truncated = true;
+      break;
+    }
+    seenSubNoteIds.add(r.id);
+    subNoteMatchCount += 1;
     matches.push({
       column: 'ludy_email.subscription.operator_note',
       handling: subNoteEntry.handling,
@@ -2330,8 +2438,9 @@ export const personalDataErase = defineCommand({
     // revoke pending opt-in tokens, append an erasure opt-out event to unsubscribe live subscriptions, and record a non-liftable
     // 'erasure' hash in mail_suppression so the address stays suppressed after the value is cleared.
     const partyIdList = parties.map((p) => p.id);
+    const phoneCpMatch = probe.kind === 'digits' ? match('phone', 'value_norm') : null;
     const contactPoints =
-      probe.kind === 'email' || partyIdList.length > 0
+      probe.kind === 'email' || phoneCpMatch !== null || partyIdList.length > 0
         ? await ctx.trx
             .selectFrom('ludy_kernel.contact_point')
             .select(['id', 'party_id', 'kind', 'value_norm'])
@@ -2341,6 +2450,9 @@ export const personalDataErase = defineCommand({
               const ors = [];
               if (probe.kind === 'email') {
                 ors.push(eb.and([eb('kind', '=', 'email'), eb(sql<string>`pg_catalog.lower(value_norm)`, '=', probe.email)]));
+              }
+              if (phoneCpMatch) {
+                ors.push(eb.and([eb('kind', '=', 'phone'), phoneCpMatch]));
               }
               if (partyIdList.length > 0) {
                 ors.push(eb('party_id', 'in', partyIdList));

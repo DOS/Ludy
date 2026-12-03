@@ -24,18 +24,120 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS consent_event_legacy_unstructured_idx
                - 'recordedBy' - 'importedBy' - 'consentedAt' - 'erasedAt' - 'legalConfirmed'
     ) <> '{}'::jsonb
     OR (
-      evidence ? 'consentTextVersion'
-      AND NOT (
-        (COALESCE(evidence ->> 'consentTextVersion', '') ~ '^v[1-9][0-9]{0,5}' AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(evidence ->> 'consentTextVersion', ''), 2), '0123456789') = '')
-        OR (COALESCE(evidence ->> 'consentTextVersion', '') ~ '^import-attestation-v[1-9][0-9]{0,3}' AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(evidence ->> 'consentTextVersion', ''), 21), '0123456789') = '')
-        OR (COALESCE(evidence ->> 'consentTextVersion', '') ~ '^pos-v[1-9][0-9]{0,3}' AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(evidence ->> 'consentTextVersion', ''), 6), '0123456789') = '')
-        OR (COALESCE(evidence ->> 'consentTextVersion', '') ~ '^legacy-[0-9a-f]{16}' AND pg_catalog.length(COALESCE(evidence ->> 'consentTextVersion', '')) = 23)
+      evidence ? 'channel'
+      AND (
+        pg_catalog.jsonb_typeof(evidence -> 'channel') <> 'string'
+        OR COALESCE(evidence ->> 'channel', '') NOT IN (
+          'web_form', 'csv_import', 'import_double_opt_in', 'manual', 'api', 'erasure', 'unsubscribe'
+        )
       )
     )
     OR (
-      evidence ? 'channel'
-      AND COALESCE(evidence ->> 'channel', '') NOT IN (
-        'web_form', 'csv_import', 'import_double_opt_in', 'manual', 'api', 'erasure', 'unsubscribe'
+      evidence ? 'origin'
+      AND (
+        pg_catalog.jsonb_typeof(evidence -> 'origin') <> 'string'
+        OR COALESCE(evidence ->> 'origin', '') NOT IN (
+          'front_desk', 'trade_show', 'paper_form', 'phone_call', 'checkout', 'web_form', 'api', 'crm_sync', 'other'
+        )
       )
+    )
+    OR (
+      evidence ? 'attestedOrigin'
+      AND (
+        pg_catalog.jsonb_typeof(evidence -> 'attestedOrigin') <> 'string'
+        OR COALESCE(evidence ->> 'attestedOrigin', '') NOT IN (
+          'front_desk', 'trade_show', 'paper_form', 'phone_call', 'checkout', 'web_form', 'api', 'crm_sync', 'other'
+        )
+      )
+    )
+    OR (
+      evidence ? 'attestedBasis'
+      AND (
+        pg_catalog.jsonb_typeof(evidence -> 'attestedBasis') <> 'string'
+        OR COALESCE(evidence ->> 'attestedBasis', '') NOT IN ('form', 'in_person', 'api')
+      )
+    )
+    OR (
+      evidence ? 'declaredBasis'
+      AND (
+        pg_catalog.jsonb_typeof(evidence -> 'declaredBasis') <> 'string'
+        OR COALESCE(evidence ->> 'declaredBasis', '') NOT IN ('form', 'in_person', 'api')
+      )
+    )
+    OR (
+      evidence ? 'consentTextVersion'
+      AND (
+        pg_catalog.jsonb_typeof(evidence -> 'consentTextVersion') <> 'string'
+        OR NOT (
+          (COALESCE(evidence ->> 'consentTextVersion', '') ~ '^v[1-9][0-9]{0,5}' AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(evidence ->> 'consentTextVersion', ''), 2), '0123456789') = '')
+          OR (COALESCE(evidence ->> 'consentTextVersion', '') ~ '^import-attestation-v[1-9][0-9]{0,3}' AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(evidence ->> 'consentTextVersion', ''), 21), '0123456789') = '')
+          OR (COALESCE(evidence ->> 'consentTextVersion', '') ~ '^pos-v[1-9][0-9]{0,3}' AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(evidence ->> 'consentTextVersion', ''), 6), '0123456789') = '')
+          OR (COALESCE(evidence ->> 'consentTextVersion', '') ~ '^legacy-[0-9a-f]{16}' AND pg_catalog.length(COALESCE(evidence ->> 'consentTextVersion', '')) = 23)
+        )
+      )
+    )
+    OR (
+      evidence ? 'metaHash'
+      AND (
+        pg_catalog.jsonb_typeof(evidence -> 'metaHash') <> 'string'
+        OR NOT (COALESCE(evidence ->> 'metaHash', '') ~ '^[0-9a-f]{64}' AND pg_catalog.length(COALESCE(evidence ->> 'metaHash', '')) = 64)
+      )
+    )
+    OR (
+      evidence ? 'preferenceTextSha256'
+      AND (
+        pg_catalog.jsonb_typeof(evidence -> 'preferenceTextSha256') <> 'string'
+        OR NOT (COALESCE(evidence ->> 'preferenceTextSha256', '') ~ '^[0-9a-f]{64}' AND pg_catalog.length(COALESCE(evidence ->> 'preferenceTextSha256', '')) = 64)
+      )
+    )
+    OR (
+      evidence ? 'tokenId'
+      AND (
+        pg_catalog.jsonb_typeof(evidence -> 'tokenId') <> 'string'
+        OR NOT (COALESCE(evidence ->> 'tokenId', '') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' AND pg_catalog.length(COALESCE(evidence ->> 'tokenId', '')) = 36)
+      )
+    )
+    OR (
+      evidence ? 'mailId'
+      AND (
+        pg_catalog.jsonb_typeof(evidence -> 'mailId') <> 'string'
+        OR NOT (COALESCE(evidence ->> 'mailId', '') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' AND pg_catalog.length(COALESCE(evidence ->> 'mailId', '')) = 36)
+      )
+    )
+    OR (
+      evidence ? 'recordedBy'
+      AND pg_catalog.jsonb_typeof(evidence -> 'recordedBy') <> 'null'
+      AND (
+        pg_catalog.jsonb_typeof(evidence -> 'recordedBy') <> 'string'
+        OR NOT (COALESCE(evidence ->> 'recordedBy', '') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' AND pg_catalog.length(COALESCE(evidence ->> 'recordedBy', '')) = 36)
+      )
+    )
+    OR (
+      evidence ? 'importedBy'
+      AND pg_catalog.jsonb_typeof(evidence -> 'importedBy') <> 'null'
+      AND (
+        pg_catalog.jsonb_typeof(evidence -> 'importedBy') <> 'string'
+        OR NOT (COALESCE(evidence ->> 'importedBy', '') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' AND pg_catalog.length(COALESCE(evidence ->> 'importedBy', '')) = 36)
+      )
+    )
+    OR (
+      evidence ? 'consentedAt'
+      AND (
+        pg_catalog.jsonb_typeof(evidence -> 'consentedAt') <> 'string'
+        OR COALESCE(evidence ->> 'consentedAt', '') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
+        OR COALESCE(evidence ->> 'consentedAt', '') ~ '[^0-9TZ:.+-]'
+      )
+    )
+    OR (
+      evidence ? 'erasedAt'
+      AND (
+        pg_catalog.jsonb_typeof(evidence -> 'erasedAt') <> 'string'
+        OR COALESCE(evidence ->> 'erasedAt', '') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
+        OR COALESCE(evidence ->> 'erasedAt', '') ~ '[^0-9TZ:.+-]'
+      )
+    )
+    OR (
+      evidence ? 'legalConfirmed'
+      AND (evidence -> 'legalConfirmed') <> 'true'::jsonb
     )
   );
