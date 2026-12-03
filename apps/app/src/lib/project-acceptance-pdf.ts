@@ -71,6 +71,21 @@ function sliceCodePoints(value: string, maxPoints: number): string {
   return points.length <= maxPoints ? value : points.slice(0, maxPoints).join('').trimEnd();
 }
 
+/** Normalizes and validates a VAT rate search param, supporting standard codes and canonical KHAC:r% rates (0 < r <= 100). */
+export function normalizeSalesInvoiceSearchVatRate(raw: string): string | undefined {
+  const compact = raw.replace(/\s+/g, '').toUpperCase();
+  if (SALES_INVOICE_SEARCH_VAT_RATES.has(compact)) return compact;
+  const match = /^KHAC:(\d{1,3})(?:\.(\d{1,4}))?%?$/.exec(compact);
+  if (!match?.[1]) return undefined;
+  const intVal = Number(match[1]);
+  const frac = (match[2] ?? '').replace(/0+$/, '');
+  if ((intVal === 0 && frac === '') || intVal > 100 || (intVal === 100 && frac !== '')) {
+    return undefined;
+  }
+  const canonical = frac ? `KHAC:${intVal}.${frac}%` : `KHAC:${intVal}%`;
+  return canonical.length <= 20 ? canonical : undefined;
+}
+
 /** Validates URL search parameters arriving on /o/$slug/sales-invoices from an ADR-0050 browser handoff. */
 export function parseSalesInvoiceHandoffSearch(search: Record<string, unknown>): SalesInvoiceHandoffSearch {
   const rawDescription = typeof search.description === 'string' ? stripUnsafeSearchChars(search.description) : '';
@@ -90,7 +105,7 @@ export function parseSalesInvoiceHandoffSearch(search: Record<string, unknown>):
     !/^0+(?:\.0+)?$/.test(rawUnitPrice)
       ? rawUnitPrice
       : undefined;
-  const vatRate = SALES_INVOICE_SEARCH_VAT_RATES.has(rawVatRate) ? rawVatRate : undefined;
+  const vatRate = rawVatRate ? normalizeSalesInvoiceSearchVatRate(rawVatRate) : undefined;
   const buyerName = rawBuyerName ? sliceCodePoints(rawBuyerName, SALES_INVOICE_SEARCH_BUYER_NAME_MAX) : undefined;
   const buyerTaxCode =
     rawBuyerTaxCode &&

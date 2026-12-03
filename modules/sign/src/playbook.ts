@@ -441,7 +441,7 @@ async function isPlaybookInitializedOnTrx(
   return Boolean(marker);
 }
 
-async function listEffectivePlaybookRulesOnTrx(
+export async function listEffectivePlaybookRulesOnTrx(
   trx: QueryContext['trx'],
   orgId: string,
 ): Promise<{ items: SignPlaybookRuleRecord[]; isSeeded: boolean }> {

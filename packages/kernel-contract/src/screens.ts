@@ -21,8 +21,9 @@ const KERNEL_SCREENS = {
     { path: 'tasks' },
     { path: 'tasks/$id', app: 'teamwork' },
     { path: 'agents' },
-    { path: 'ai-usage' },
-    { path: 'ai-connections' },
+    // The AI budget is the second tab of Đội ngũ AI (lean nav F8, #4798), found with Ctrl K as "Ngân sách AI"; the connections of other AI tools are a card of Settings > Kết nối, and found with Ctrl K as "Kết nối AI".
+    { path: 'ai-usage', app: 'ai', find: 'aiUsage' },
+    { path: 'ai-connections', app: 'ai', find: 'aiConnections' },
     { path: 'settings' },
     // The other tabs of Settings (#3589), each with its own address; the first tab is `settings` itself. Ctrl K finds each by its tab name. The accounting tab opens where finance runs, the
     // connections tab (the bank feed, the e-invoice provider, the bank account numbers, and eSign setup #4797) where finance or sign runs, and the sales and quotes tabs (the deal board, the quotes) where crm runs.
@@ -50,8 +51,6 @@ const KERNEL_SCREENS = {
     // The Inbox is Finance's "Chứng từ" (its first tab is "Chờ duyệt"): shown where finance runs.
     { app: 'finance', group: 'books', path: 'inbox', label: 'documents', modules: ['finance'] },
     { app: 'ai', group: 'ai', path: 'agents', label: 'agents' },
-    { app: 'ai', group: 'ai', path: 'ai-usage', label: 'aiUsage' },
-    { app: 'ai', group: 'ai', path: 'ai-connections', label: 'aiConnections' },
     // The org's own screens, under every app.
     { app: null, rail: 'foot', path: 'settings', label: 'settings' },
   ],
@@ -202,16 +201,16 @@ const ADS_SCREENS = {
 // HR (#2530, payroll plan 6.1): the people payroll is run for, in an app of its own (Ludy Nhân sự, owner decision 2026-11-04). Owners and admins only, which the database's policies and
 // every query enforce; the item is hidden from everyone else by the app's role check.
 const HR_SCREENS = {
-  // The bank templates of the salary file are the second tab of Bảng lương (#3225).
-  routes: [{ path: 'hr/employees' }, { path: 'hr/attendance' }, { path: 'hr/recruiting' }, { path: 'hr/payroll' }, { path: 'hr/declarations' }, { path: 'hr/bank-templates', find: 'bankTemplates' }, { path: 'hr/my' }],
+  // The declarations follow payroll (lean nav F6, #4796): the second tab of Bảng lương, found with Ctrl K as "Bảng kê khai báo"; the bank templates of the salary file are its third tab (#3225).
+  routes: [{ path: 'hr/employees' }, { path: 'hr/attendance' }, { path: 'hr/recruiting' }, { path: 'hr/payroll' }, { path: 'hr/declarations', find: 'declarations' }, { path: 'hr/bank-templates', find: 'bankTemplates' }, { path: 'hr/my' }],
   // Opt-in public careers portal (#5383 Stage 7F): /careers/$orgSlug, no account.
   outside: [{ path: '/careers/$orgSlug', public: true }],
   nav: [
     { app: 'hr', group: 'people', path: 'hr/employees', label: 'employees' },
     { app: 'hr', group: 'people', path: 'hr/attendance', label: 'hrAttendance' },
-    { app: 'hr', group: 'people', path: 'hr/recruiting', label: 'recruiting' },
+    // Hiring is occasional, below the monthly bar: in "Thêm" for everyone (lean nav F6, #4796).
+    { app: 'hr', group: 'people', path: 'hr/recruiting', label: 'recruiting', more: true },
     { app: 'hr', group: 'people', path: 'hr/payroll', label: 'payroll' },
-    { app: 'hr', group: 'people', path: 'hr/declarations', label: 'declarations' },
     { app: 'hr', group: 'people', path: 'hr/my', label: 'hrMy' },
   ],
 } as const satisfies ModuleScreens;

@@ -1046,6 +1046,41 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'hashed',
     reason: 'Keyed SHA-256 hash of signer IP address recorded on post-sign deposit transfer notice without storing raw IP',
   },
+  'ludy_sign.envelope_comment.quote_excerpt': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Contract clause excerpt quoted in signer Q&A negotiation thread; purged on org deletion',
+  },
+  'ludy_sign.envelope_comment.author_label': {
+    kind: 'name',
+    handling: 'keep_record',
+    reason: 'Comment author display label on signer Q&A negotiation thread; purged on org deletion',
+  },
+  'ludy_sign.envelope_comment.body': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Clause Q&A negotiation message body retained with envelope history; purged on org deletion',
+  },
+  'ludy_sign.envelope_comment.ip_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Keyed SHA-256 hash of signer IP address recorded on clause Q&A submission without storing raw IP',
+  },
+  'ludy_sign.envelope_comment.signer_identity_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Keyed SHA-256 identity epoch digest binding signer Q&A threads to a single recipient identity',
+  },
+  'ludy_sign.envelope_comment.author_email_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Org-scoped SHA-256 hash of signer email enabling PDPL erasure across multi-hop delegation',
+  },
+  'ludy_sign.envelope_comment.user_agent': {
+    kind: 'other',
+    handling: 'keep_record',
+    reason: 'Device user-agent string recorded on clause Q&A submission; purged on org deletion',
+  },
 } as const satisfies Record<string, PersonalDataColumn>;
 
 export type PersonalDataColumnKey = keyof typeof PERSONAL_DATA_COLUMNS;
@@ -2225,6 +2260,7 @@ export const personalDataErase = defineCommand({
         delegatedNames?: number;
         delegatedEmails?: number;
         delegationReasons?: number;
+        comments?: number;
       };
     }>`
       SELECT ludy_sign.personal_erase_unsealed_signers(${probe.kind}, ${probeValue(probe)}) AS counts
@@ -2241,6 +2277,7 @@ export const personalDataErase = defineCommand({
       add('ludy_sign.signer.delegated_from_name', erasedSign.delegatedNames ?? 0);
       add('ludy_sign.signer.delegated_from_email', erasedSign.delegatedEmails ?? 0);
       add('ludy_sign.signer.delegation_reason', erasedSign.delegationReasons ?? 0);
+      add('ludy_sign.envelope_comment.body', erasedSign.comments ?? 0);
     }
     if (probe.kind === 'email') {
       const { rows: signOtp } = await sql<{ count: number }>`

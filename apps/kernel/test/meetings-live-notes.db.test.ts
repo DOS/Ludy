@@ -651,6 +651,26 @@ suite("live notes as the recorder's own Vy (#3110, L4a-2)", () => {
       expect(everywhere.rows[0]?.n).toBe('0');
     });
 
+    it('a copy the recorder read and published is still the copy of its run: copying the run again is refused, and no draft is made (#5932, no erase)', async () => {
+      // The same guard as the erase case above reached without an erase (after #5950 an erase drops the run's result, so that case now ends in LIVE_NOTES_NOT_FOUND): copy the run, read and publish the draft,
+      // then copy the same run again. The run's result and its key are untouched, so only the copied mark stops it.
+      const meetingId = await seedMeeting('owner', { pieces: 0 });
+      await sql(`INSERT INTO ludy_meetings.live_line (org_id, id, meeting_id, seq, start_seconds, end_seconds, text) VALUES ($1, $2, $3, 0, 0, 10, 'Dòng đầu của cuộc họp')`, [orgId, randomUUID(), meetingId]);
+      const run = await finishedWindow('owner', meetingId, { summary: 'Hà gửi báo giá cho khách hàng.', decisions: [], items: [] });
+      await copyOf('owner', meetingId, run);
+      const draft = await sql<{ id: string }>(`SELECT id FROM ludy_meetings.meeting_result WHERE org_id = $1 AND meeting_id = $2 AND stage = 'draft'`, [orgId, meetingId]);
+      expect(draft.rows).toHaveLength(1);
+      await app.execute('meetings.draft.review', { meetingId, confirmed: true, ids: [draft.rows[0]!.id] }, { actor: asUser('owner'), orgId });
+      await app.execute('meetings.result.publish', { meetingId, confirmed: true }, { actor: asUser('owner'), orgId });
+      const published = await sql<{ summary: string }>(`SELECT summary FROM ludy_meetings.meeting_result WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published' AND source_run_id = $3`, [orgId, meetingId, run]);
+      expect(published.rows).toHaveLength(1);
+      expect(await refuses(copyOf('owner', meetingId, run))).toBe('LIVE_NOTES_ALREADY_COPIED');
+      // No new draft, and the published copy is the one there was.
+      expect(await draftSummaries(meetingId)).toEqual([]);
+      const after = await sql<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_meetings.meeting_result WHERE org_id = $1 AND meeting_id = $2 AND source_run_id = $3`, [orgId, meetingId, run]);
+      expect(after.rows[0]?.n).toBe('1');
+    });
+
     it('a REAL redaction that changes the previous notes refuses the next copy, and no draft is written (#5932)', async () => {
       const PHONE = '0987 654 321';
       const meetingId = await seedMeeting('recorder', { pieces: 0 });

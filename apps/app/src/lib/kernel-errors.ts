@@ -646,6 +646,7 @@ export const KERNEL_ERROR_CODES = [
   'TRANSCRIBE_OFF',
   'TRANSCRIBE_NO_BROKER',
   'TRANSCRIBE_RUNNING',
+  'TRANSCRIBE_DONE',
   'TRANSCRIBE_OTHER_RUNNING',
   'MEETING_NO_AUDIO',
   'TRANSCRIPT_EMPTY',
@@ -711,6 +712,8 @@ export const KERNEL_ERROR_CODES = [
   'NOTES_STALE',
   // A draft of the meeting changed since the form opened it (#5926): a redaction, an erase, a new draft or another tab.
   'DRAFT_STALE',
+  // The meeting (its place) changed since the minutes page opened it (#6054): a redaction, an erase or another tab.
+  'PLACE_STALE',
   // The member's Vy translating the summary they read (meetings integrations E1, #3184).
   'TRANSLATE_OFF',
   // The same for the transcript (E2, #3185).
@@ -1944,6 +1947,12 @@ export const KERNEL_ERROR_CODES = [
   'SIGN_DOSSIER_TOO_LARGE',
   'SIGN_DOSSIER_TOO_MANY_ENTRIES',
   'SIGN_DOSSIER_TOO_MANY_ENVELOPES',
+  // eSign Slice 7c-2 signer clause Q&A & revision envelopes (#6022).
+  'SIGN_COMMENT_LIMIT_REACHED',
+  'SIGN_COMMENT_NOT_FOUND',
+  'SIGN_COMMENT_RESOLVED',
+  'SIGN_CONFIDENTIAL_COMMENTS_FORBIDDEN',
+  'SIGN_INVALID_PARENT_COMMENT',
   // Projects GitHub integration (#5158).
   'GITHUB_APP_NOT_CONFIGURED',
   'GITHUB_BAD_REQUEST',
@@ -2077,6 +2086,7 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'REDACTION_SPAN_MISMATCH',
   'REDACTION_STALE',
   'REDACTION_TOO_LONG',
+  'PLACE_STALE',
   'VY_RUN_BUSY',
   'CAREERS_QUERY_TOKEN_FORBIDDEN',
 ]);
