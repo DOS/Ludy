@@ -678,6 +678,74 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     expect(stillStamped.rows[0]?.source_ref.via).toBe('meetings.meeting');
   });
 
+  it('stamps the meeting origin on a task converted from a roadmap item that a meeting supports, so deleting the signal or the item afterwards keeps it hidden; the backfill stamps older ones and no other (#6173)', async () => {
+    const SECRET = 'TIÊU ĐỀ Ý TƯỞNG TỪ CUỘC HỌP KÍN 55000000';
+    const board = await sqlAdmin<{ id: string }>(
+      `INSERT INTO ludy_projects.roadmap_board (org_id, slug, title, enabled, project_id, created_by) VALUES ($1, $2, 'Lộ trình chuyển đổi', false, $3, $4) RETURNING id`,
+      [orgId, `portal-via-${randomUUID().slice(0, 8)}`, projectId, users.member],
+    );
+    const item = async (title: string, signalType: 'meetings.meeting' | 'crm.deal'): Promise<string> => {
+      const row = await sqlAdmin<{ id: string }>(`INSERT INTO ludy_projects.roadmap_item (org_id, board_id, source, public_title) VALUES ($1, $2, 'internal', $3) RETURNING id`, [orgId, board.rows[0]!.id, title]);
+      await sqlAdmin(
+        `INSERT INTO ludy_projects.roadmap_signal (org_id, board_id, roadmap_item_id, source_type, source_id, created_by) VALUES ($1, $2, $3, $4, $5, $6)`,
+        [orgId, board.rows[0]!.id, row.rows[0]!.id, signalType, randomUUID(), users.member],
+      );
+      return row.rows[0]!.id;
+    };
+    const sourceRefOf = async (id: string) => (await sqlAdmin<{ source_ref: Record<string, string> }>('SELECT source_ref FROM ludy_kernel.task WHERE org_id = $1 AND id = $2', [orgId, id])).rows[0]!.source_ref;
+    const meetingItem = await item(SECRET, 'meetings.meeting');
+    const dealItem = await item('Ý tưởng từ giao dịch', 'crm.deal');
+    const converted = (itemId: string) => exec<{ taskId: string }>('member', 'projects.roadmap.item.convert_to_task', { itemId, projectId });
+    const fromMeeting = (await converted(meetingItem)).taskId;
+    const fromDeal = (await converted(dealItem)).taskId;
+    expect(await sourceRefOf(fromMeeting)).toEqual({ type: 'projects.roadmap_item', id: meetingItem, via: 'meetings.meeting' });
+    expect(await sourceRefOf(fromDeal)).toEqual({ type: 'projects.roadmap_item', id: dealItem });
+
+    // The portal holds the converted task back: refused without a client title, and a row without one (written directly) stays off the page.
+    const link = await createLink('member', { projectId, label: 'Cổng ý tưởng từ cuộc họp', expiresInDays: 30 });
+    const refuses = (promise: Promise<unknown>) => promise.then(() => null, (error: unknown) => (error as { code?: string }).code ?? 'ERR');
+    expect(await refuses(exec('member', 'projects.portal.task.add', { portalLinkId: link.link.id, taskId: fromMeeting }))).toBe('PORTAL_CLIENT_TITLE_REQUIRED');
+    await sqlAdmin(`INSERT INTO ludy_projects.portal_task (org_id, portal_link_id, project_id, task_id, sort_order, added_by) VALUES ($1, $2, $3, $4, 9, $5)`, [orgId, link.link.id, projectId, fromMeeting, users.member]);
+    // The signal is deleted, then the item itself (its signals go with it): the stamp keeps the task hidden and the title required.
+    await sqlAdmin(`DELETE FROM ludy_projects.roadmap_signal WHERE org_id = $1 AND roadmap_item_id = $2`, [orgId, meetingItem]);
+    await sqlAdmin(`DELETE FROM ludy_projects.roadmap_item WHERE org_id = $1 AND id = $2`, [orgId, meetingItem]);
+    const page = (await portalView(runtime, { token: link.token })) as { tasks: Array<{ title: string }> };
+    expect(JSON.stringify(page)).not.toContain('55000000');
+    expect(page.tasks).toEqual([]);
+    expect(await refuses(exec('member', 'projects.portal.task.add', { portalLinkId: link.link.id, taskId: fromMeeting }))).toBe('PORTAL_CLIENT_TITLE_REQUIRED');
+
+    // The backfill stamps the older tasks: one made before the stamp existed (no `via`) whose item has a meeting signal today, and not one whose item has a deal signal, none, or another organization's.
+    const olderItem = await item('Ý tưởng cũ từ cuộc họp', 'meetings.meeting');
+    const plainItem = await item('Ý tưởng cũ không tín hiệu cuộc họp', 'crm.deal');
+    const older = async (itemId: string, title: string, number: number): Promise<string> => {
+      const task = await sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_kernel.task (org_id, title, source, source_ref, created_by_type, created_by_id) VALUES ($1, $2, 'human', $3::jsonb, 'user', $4) RETURNING id`,
+        [orgId, title, JSON.stringify({ type: 'projects.roadmap_item', id: itemId }), users.member],
+      );
+      await sqlAdmin(`INSERT INTO ludy_projects.project_task (org_id, project_id, task_id, task_number, added_by) VALUES ($1, $2, $3, $4, $5)`, [orgId, projectId, task.rows[0]!.id, number, users.member]);
+      return task.rows[0]!.id;
+    };
+    const olderTask = await older(olderItem, 'Việc cũ từ ý tưởng cuộc họp', 421);
+    const plainTask = await older(plainItem, 'Việc cũ từ ý tưởng giao dịch', 422);
+    const otherOrg = (await createOrg(runtime, asUser('owner'), 'Công ty ý tưởng khác')).orgId;
+    const foreignId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.task (org_id, id, title, source, source_ref, created_by_type) VALUES ($1, $2, 'Việc ở tổ chức khác', 'human', $3::jsonb, 'system')`,
+      [otherOrg, foreignId, JSON.stringify({ type: 'projects.roadmap_item', id: olderItem })],
+    );
+    const migration = readFileSync(`${MIGRATIONS}/20270412200000_ludy_projects_roadmap_task_meeting_via.sql`, 'utf8');
+    await sqlAdmin(migration);
+    expect(await sourceRefOf(olderTask)).toEqual({ type: 'projects.roadmap_item', id: olderItem, via: 'meetings.meeting' });
+    expect(await sourceRefOf(plainTask)).not.toHaveProperty('via');
+    const foreign = await sqlAdmin<{ source_ref: Record<string, string> }>('SELECT source_ref FROM ludy_kernel.task WHERE org_id = $1 AND id = $2', [otherOrg, foreignId]);
+    expect(foreign.rows[0]?.source_ref).not.toHaveProperty('via');
+    // Run again: nothing changes.
+    const stamp = async () => (await sqlAdmin<{ updated_at: Date }>('SELECT updated_at FROM ludy_kernel.task WHERE org_id = $1 AND id = $2', [orgId, olderTask])).rows[0]!.updated_at.toISOString();
+    const before = await stamp();
+    await sqlAdmin(migration);
+    expect(await stamp()).toBe(before);
+  });
+
   it('enforces RBAC, LE scope, creator removal fail-closed, and app/entitlement gates over HTTP', async () => {
     const linkByGone = await createLink('goneMember', {
       projectId,

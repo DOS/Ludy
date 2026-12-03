@@ -937,6 +937,9 @@ export const createTaskFromRoadmap = defineCommand({
     description: z.string().max(4000).nullable(),
     positionId: zId.nullable(),
     tainted: z.boolean().default(true),
+    // Set by the projects convert command when the item has a meeting signal (an org-scoped roadmap_signal row of source type meetings.meeting): the task keeps that meeting origin in source_ref.via, so the
+    // Client Portal holds its title back even if the signals change later (an item merge, a deleted signal or item, #6173). The kernel cannot read the projects tables, so it trusts the caller: no RPC route reaches it.
+    via: z.literal('meetings.meeting').optional(),
   }),
   risk: 'R1',
   sideEffect: 'internal',
@@ -948,10 +951,10 @@ export const createTaskFromRoadmap = defineCommand({
       description: input.description,
       assigneePositionId: input.positionId,
       due: null,
-      sourceRef: { type: 'projects.roadmap_item', id: input.itemId },
+      sourceRef: { type: 'projects.roadmap_item', id: input.itemId, ...(input.via === undefined ? {} : { via: input.via }) },
       tainted: input.tainted,
     });
-    ctx.audit({ taskId: created.taskId, itemId: input.itemId, positionId: input.positionId, tainted: input.tainted });
+    ctx.audit({ taskId: created.taskId, itemId: input.itemId, positionId: input.positionId, tainted: input.tainted, meetingOrigin: input.via !== undefined });
     return created;
   },
 });
@@ -969,6 +972,8 @@ export const createTaskFromTriage = defineCommand({
     positionId: zId.nullable(),
     due: z.iso.datetime({ offset: true }).nullable(),
     tainted: z.boolean(),
+    // For a roadmap item that has a meeting signal, as for kernel.task.create_from_roadmap (#6173): the caller (projects.triage.accept) checks the signal and passes it; no RPC route reaches this.
+    via: z.literal('meetings.meeting').optional(),
   }),
   risk: 'R1',
   sideEffect: 'internal',
@@ -989,7 +994,7 @@ export const createTaskFromTriage = defineCommand({
       description: input.description,
       assigneePositionId: input.positionId,
       due: input.due,
-      sourceRef: { type: input.sourceType, id: input.sourceId },
+      sourceRef: { type: input.sourceType, id: input.sourceId, ...(input.via === undefined || input.sourceType !== 'projects.roadmap_item' ? {} : { via: input.via }) },
       tainted: input.tainted,
     });
     ctx.audit({
