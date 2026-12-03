@@ -744,7 +744,6 @@ suite('journal reversal through the API, and voided purchase documents (#165)', 
         return rows[0]?.id ?? '';
       });
     const pSame = await copy('2026-10-20');
-    const pDiff = await copy('2026-10-21');
 
     const done1 = await approve(p1);
     const rev4 = done1.journalEntryId;
@@ -770,13 +769,7 @@ suite('journal reversal through the API, and voided purchase documents (#165)', 
     expect(pSameStatus).toBe('executed');
     expect(await counts()).toEqual(beforeReplay);
 
-    // Approving pDiff rejects with 409 IDEMPOTENCY_CONFLICT and leaves pDiff pending.
-    await expect(approve(pDiff)).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT', status: 409 });
-    const pDiffStatus = await admin(async (c) => (await c.query<{ status: string }>(`SELECT status FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`, [org.orgId, pDiff])).rows[0]?.status);
-    expect(pDiffStatus).toBe('pending');
-    expect(await counts()).toEqual(beforeReplay);
-
-    // New reversal request for an already-reversed entry is refused at request time.
+    // New reversal request for an already-reversed entry is refused at request time (checked before any pending copy exists).
     expect(
       await rpc('inbox/request', await tokenFor(owner), {
         command: 'finance.journal.reverse',
@@ -784,6 +777,13 @@ suite('journal reversal through the API, and voided purchase documents (#165)', 
         idempotencyKey: randomUUID(),
       }),
     ).toMatchObject({ status: 409, body: { code: 'ALREADY_REVERSED' } });
+
+    // Approving a pre-existing proposal with a different date rejects with 409 IDEMPOTENCY_CONFLICT and leaves it pending.
+    const pDiff = await copy('2026-10-21');
+    await expect(approve(pDiff)).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT', status: 409 });
+    const pDiffStatus = await admin(async (c) => (await c.query<{ status: string }>(`SELECT status FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`, [org.orgId, pDiff])).rows[0]?.status);
+    expect(pDiffStatus).toBe('pending');
+    expect(await counts()).toEqual(beforeReplay);
 
     // Direct postReversal replay (same date & mirror lines) returns the existing reversal without duplicating side effects.
     const directReplay = defineCommand({
