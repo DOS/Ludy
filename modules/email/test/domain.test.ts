@@ -4,6 +4,8 @@
 import { describe, expect, it } from 'vitest';
 import { readDomain } from '../src/check.ts';
 import {
+  DNS_UNAVAILABLE_LIMIT_SECONDS,
+  FAILING_HOLD_LIMIT_SECONDS,
   dnsNames,
   evaluateReads,
   expectedRecords,
@@ -147,9 +149,30 @@ describe('nextStatus', () => {
     expect(nextStatus('verified', { ...good, dmarcPresent: false }, false).status).toBe('verified');
   });
 
-  it('moves nothing when the resolver did not answer, so an outage never turns a working domain failing', () => {
+  it('moves nothing when the resolver did not answer within the outage limit, then moves verified to failing after 24h and releases failing after 7d', () => {
     const outage = { txtOk: false, spfOk: false, dkimOk: false, dmarcPresent: false, unavailable: true };
+    const now = Date.UTC(2026, 11, 10, 12, 0, 0);
     for (const status of ['pending', 'verified', 'failing'] as const) expect(nextStatus(status, outage, false)).toMatchObject({ status, nextCheckSeconds: 900 });
+    expect(nextStatus('verified', outage, false, { nowMs: now, unavailableSinceMs: now - (DNS_UNAVAILABLE_LIMIT_SECONDS - 60) * 1000, failingSinceMs: null })).toMatchObject({
+      status: 'verified',
+      nextCheckSeconds: 900,
+    });
+    expect(nextStatus('verified', outage, false, { nowMs: now, unavailableSinceMs: now - DNS_UNAVAILABLE_LIMIT_SECONDS * 1000, failingSinceMs: null })).toMatchObject({
+      status: 'failing',
+      nextCheckSeconds: 3600,
+    });
+    expect(nextStatus('pending', outage, false, { nowMs: now, unavailableSinceMs: now - DNS_UNAVAILABLE_LIMIT_SECONDS * 1000, failingSinceMs: null })).toMatchObject({
+      status: 'pending',
+      nextCheckSeconds: 3600,
+    });
+    expect(nextStatus('failing', outage, false, { nowMs: now, unavailableSinceMs: now - 10 * 86_400 * 1000, failingSinceMs: now - FAILING_HOLD_LIMIT_SECONDS * 1000 })).toMatchObject({
+      status: 'pending',
+      heldElsewhere: false,
+      nextCheckSeconds: 3600,
+    });
+    expect(
+      nextStatus('failing', { ...good, txtOk: false }, false, { nowMs: now, unavailableSinceMs: null, failingSinceMs: now - FAILING_HOLD_LIMIT_SECONDS * 1000 }),
+    ).toMatchObject({ status: 'pending', heldElsewhere: false, nextCheckSeconds: 3600 });
   });
 
   it('keeps a pending domain pending, with the reason, while another org holds it, and never takes a held domain from its own holder', () => {
@@ -163,24 +186,33 @@ const domain = (name: string, over: Partial<SenderDomainState> = {}): SenderDoma
 const base = { orgName: 'Công ty A', orgReplyTo: 'ketoan@example.com', deploymentFrom: 'noreply@ludy.test' } as const;
 
 describe('marketingEligible', () => {
-  it('wants a verified domain, SPF or DKIM aligned and a DMARC record', () => {
-    expect(marketingEligible(domain('a.example.com'))).toBe(true);
-    expect(marketingEligible(domain('a.example.com', { spfOk: false }))).toBe(true);
-    expect(marketingEligible(domain('a.example.com', { dkimOk: false }))).toBe(true);
-    expect(marketingEligible(domain('a.example.com', { spfOk: false, dkimOk: false }))).toBe(false);
-    expect(marketingEligible(domain('a.example.com', { dmarcPresent: false }))).toBe(false);
-    expect(marketingEligible(domain('a.example.com', { dmarcPresent: null }))).toBe(false);
-    expect(marketingEligible(domain('a.example.com', { status: 'failing' }))).toBe(false);
-    expect(marketingEligible(domain('a.example.com', { status: 'pending' }))).toBe(false);
+  it('requires DKIM when MAIL_SPF_INCLUDE is unset, and accepts SPF or DKIM when MAIL_SPF_INCLUDE is configured', () => {
+    expect(marketingEligible(domain('a.example.com'), null)).toBe(true);
+    expect(marketingEligible(domain('a.example.com', { spfOk: false }), null)).toBe(true);
+    expect(marketingEligible(domain('a.example.com', { dkimOk: false }), null)).toBe(false);
+    expect(marketingEligible(domain('a.example.com', { dkimOk: false }), 'spf.provider.test')).toBe(true);
+    expect(marketingEligible(domain('a.example.com', { spfOk: false, dkimOk: false }), 'spf.provider.test')).toBe(false);
+    expect(marketingEligible(domain('a.example.com', { dmarcPresent: false }), 'spf.provider.test')).toBe(false);
+    expect(marketingEligible(domain('a.example.com', { dmarcPresent: null }), null)).toBe(false);
+    expect(marketingEligible(domain('a.example.com', { status: 'failing' }), 'spf.provider.test')).toBe(false);
+    expect(marketingEligible(domain('a.example.com', { status: 'pending' }), null)).toBe(false);
   });
 });
 
 describe('resolveFrom (email plan 3.4)', () => {
   it('sends marketing only from an eligible org domain and refuses it otherwise', () => {
-    expect(resolveFrom({ ...base, stream: 'marketing', domains: [domain('example.com')] })).toEqual({ ok: true, address: 'no-reply@example.com', name: 'Công ty A', replyTo: 'ketoan@example.com', domain: 'example.com' });
-    for (const domains of [[], [domain('a.example.com', { status: 'failing' })], [domain('a.example.com', { status: 'pending' })], [domain('a.example.com', { dmarcPresent: false })], [domain('a.example.com', { spfOk: false, dkimOk: false })]]) {
-      expect(resolveFrom({ ...base, stream: 'marketing', domains }), JSON.stringify(domains)).toEqual({ ok: false, code: 'MARKETING_DOMAIN_REQUIRED' });
+    expect(resolveFrom({ ...base, stream: 'marketing', domains: [domain('example.com')] }, null)).toEqual({ ok: true, address: 'no-reply@example.com', name: 'Công ty A', replyTo: 'ketoan@example.com', domain: 'example.com' });
+    for (const domains of [
+      [],
+      [domain('a.example.com', { status: 'failing' })],
+      [domain('a.example.com', { status: 'pending' })],
+      [domain('a.example.com', { dmarcPresent: false })],
+      [domain('a.example.com', { dkimOk: false })],
+      [domain('a.example.com', { spfOk: false, dkimOk: false })],
+    ]) {
+      expect(resolveFrom({ ...base, stream: 'marketing', domains }, null), JSON.stringify(domains)).toEqual({ ok: false, code: 'MARKETING_DOMAIN_REQUIRED' });
     }
+    expect(resolveFrom({ ...base, stream: 'marketing', domains: [domain('a.example.com', { dkimOk: false })] }, 'spf.provider.test')).toMatchObject({ ok: true, address: 'no-reply@a.example.com' });
   });
 
   it('picks the first eligible domain by name for marketing, skipping one that cannot carry it', () => {

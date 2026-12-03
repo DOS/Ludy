@@ -16,8 +16,8 @@ const METER_READ = /\borpc\.ai\.meter\./;
 const METER_USE = /\.aiOn\b|\bmeter(?:Query)?\.data\b/;
 const SHARED = /\buseAiAvailability\b|\bAiActionButton\b/;
 
-// Files that read the meter and are not an on-demand trigger, or are not moved yet. One reason each; a file that stops matching
-// must leave this list (the second test).
+// Files that read the meter and are not an on-demand trigger: the pills, the shell and the pure status helpers. One reason each;
+// a file that stops matching must leave this list (the second test).
 const ALLOWED: Record<string, string> = {
   'components/ai-meter.tsx': 'the meter pill itself: it shows the figures, it gates nothing',
   'components/global-top-bar.tsx': 'the shell pill and the Vy entry colour, fed by the org layout; not a trigger',
@@ -26,12 +26,6 @@ const ALLOWED: Record<string, string> = {
   'routes/org-layout.tsx': 'the shell reads the org-wide meter once and passes it to the top bar',
   'routes/overview.tsx': 'the Home overview reads the org-wide meter for its ambient Vy slots',
   'routes/agents.tsx': 'reads the agents report, not the meter',
-  // Moved in the next pull requests of #6170 (notes and my-work, then sign); each leaves this list when it moves.
-  'components/note-vy-panel.tsx': 'not moved yet (notes, #6170 PR 2)',
-  'components/notes-vy-organizer.tsx': 'not moved yet (notes, #6170 PR 2)',
-  'components/my-work-vy-planner.tsx': 'not moved yet (my-work, #6170 PR 2)',
-  'components/note-task-proposals.tsx': 'not moved yet (notes, #6170 PR 2)',
-  'components/project-tasks-from-source-dialog.tsx': 'not moved yet (projects, #6170 PR 2)',
 };
 
 function withoutComments(source: string): string {

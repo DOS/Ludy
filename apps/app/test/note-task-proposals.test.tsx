@@ -89,14 +89,14 @@ function renderBox(
 }
 
 describe('noteProposalBlocked & helpers', () => {
-  it('detects blocked reasons cleanly across server status and org meter', () => {
+  it('detects blocked reasons cleanly across server status and org AI availability', () => {
     expect(noteProposalBlocked(undefined, undefined)).toBe('off');
-    expect(noteProposalBlocked(undefined, { aiOn: false })).toBe('noModel');
-    expect(noteProposalBlocked({ available: false, reason: 'forbidden', resetOn: null }, { aiOn: true })).toBe('forbidden');
-    expect(noteProposalBlocked({ available: false, reason: 'paused', resetOn: null }, { aiOn: true })).toBe('paused');
-    expect(noteProposalBlocked({ available: false, reason: 'budget', resetOn: '2026-12-01' }, { aiOn: true })).toBe('budget');
-    expect(noteProposalBlocked({ available: true, reason: null, resetOn: null }, { aiOn: false })).toBe('noModel');
-    expect(noteProposalBlocked({ available: true, reason: null, resetOn: null }, { aiOn: true })).toBeNull();
+    expect(noteProposalBlocked(undefined, 'off')).toBe('noModel');
+    expect(noteProposalBlocked({ available: false, reason: 'forbidden', resetOn: null }, 'ready')).toBe('forbidden');
+    expect(noteProposalBlocked({ available: false, reason: 'paused', resetOn: null }, 'ready')).toBe('paused');
+    expect(noteProposalBlocked({ available: false, reason: 'budget', resetOn: '2026-12-01' }, 'ready')).toBe('budget');
+    expect(noteProposalBlocked({ available: true, reason: null, resetOn: null }, 'off')).toBe('noModel');
+    expect(noteProposalBlocked({ available: true, reason: null, resetOn: null }, 'ready')).toBeNull();
   });
 
   it('maps known failure codes and MODULE_OFF errors cleanly', () => {
@@ -166,7 +166,7 @@ describe('NoteTaskProposals UI', () => {
       projects: [{ id: 'p1', name: 'Dự án Q4', status: 'active' }],
     });
     expect(pausedHtml).toContain('AI đang tạm dừng');
-    expect(pausedHtml).toMatch(/disabled=""[^>]*data-testid="note-task-proposals-ask"/);
+    expect(pausedHtml).toMatch(/<button(?=[^>]*aria-disabled="true")(?=[^>]*data-testid="note-task-proposals-ask")/);
 
     const budgetHtml = renderBox('en', {
       status: { available: false, reason: 'budget', resetOn: '2026-12-01' },

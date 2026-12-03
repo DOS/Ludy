@@ -862,6 +862,10 @@ export const vi = {
     opening: 'Tiền trong sổ ngày {date}: {amount}',
     low: 'Số dư thấp nhất dự kiến: {amount} vào ngày {date}',
     lowNegative: 'Số dư dự kiến xuống dưới 0.',
+    chart: {
+      caption: 'Số dư dự kiến mỗi ngày trong {days} ngày tới',
+      lowLabel: 'Thấp nhất: {amount}',
+    },
     table: {
       caption: 'Số dư dự kiến sau 30, 60 và 90 ngày, cùng các khoản thu và chi',
       after: 'Sau',
@@ -10602,6 +10606,7 @@ export const vi = {
     marketingReady: 'Sẵn sàng gửi tiếp thị',
     heldElsewhere: 'Một tổ chức khác trên máy chủ này đã xác minh tên miền này. Chỉ khi tổ chức đó gỡ nó đi thì tên miền mới xác minh được ở đây.',
     dnsUnavailable: 'Lần kiểm tra gần nhất không gọi được dịch vụ DNS nên chưa có gì thay đổi. Hệ thống sẽ thử lại sớm.',
+    dnsUnavailableFailing: 'Lần kiểm tra gần nhất không gọi được dịch vụ DNS (tên miền không phản hồi DNS suốt 24 giờ sẽ chuyển sang đang lỗi). Hệ thống sẽ xác minh lại khi DNS phản hồi.',
     failingBody: 'Các bản ghi đã mất từ {since}.',
     checkedAt: 'Kiểm tra lần cuối {at}',
     notCheckedYet: 'Chưa kiểm tra',
