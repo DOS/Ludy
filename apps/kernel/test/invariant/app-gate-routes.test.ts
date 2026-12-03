@@ -122,6 +122,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   // #542 (Email E5): hosted signup form and double opt-in confirmation gated via publicPageAllowed + ludy_email.public_page_org + signup_form_* -> opaque 404.
   '/-/f/:form': { app: 'email', gate: 'sql', why: '#542 Email E5 (hosted signup form gated via publicPageAllowed + ludy_email.public_page_org + signup_form_view/submit -> opaque 404)' },
   '/-/f/confirm/:token': { app: 'email', gate: 'sql', why: '#542 Email E5 (double opt-in confirmation gated via publicPageAllowed + ludy_email.public_page_org + signup_form_confirm -> opaque 404)' },
+  // #543 (Email E6): one-click unsubscribe (RFC 8058) and preference page pre-registration; Step 2 moves gate to 'sql' (publicPageAllowed + ludy_email.public_page_org + unsubscribe_* -> generic page, no mutation).
+  '/-/u/:token': { app: 'email', gate: 'pending', why: '#543 Email E6 (one-click unsubscribe and preference page; Step 2 gates via publicPageAllowed + ludy_email.public_page_org + unsubscribe_* -> generic page)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that
