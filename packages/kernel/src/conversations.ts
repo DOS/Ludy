@@ -1212,7 +1212,7 @@ async function syncObservedHideState(
 
     const attemptUpdate = async (
       setHidden: boolean,
-      extraSet: { hide_error_code?: null; hide_uncertain?: boolean; hide_uncertain_at?: Date | ReturnType<typeof dbClockNow> | null; hide_overlap_attempt?: null; hide_active_calls?: string[]; hide_contradicted?: boolean },
+      extraSet: { hide_error_code?: null; hide_uncertain?: boolean; hide_uncertain_at?: Date | ReturnType<typeof dbClockNow> | null; hide_overlap_attempt?: null; hide_active_calls?: string[]; hide_contradicted?: boolean; hide_uncheckable?: boolean },
       requirePending: ObservedHideRow['hide_request'],
       requireUncertain: boolean | null,
     ): Promise<'done' | 'retry'> => {
@@ -1345,7 +1345,7 @@ async function syncObservedHideState(
           true,
           hadOverlap
             ? { hide_active_calls: remainingActive, ...raiseUncertainAt }
-            : { hide_error_code: null, hide_uncertain: false, hide_uncertain_at: null, hide_overlap_attempt: null, hide_active_calls: [] },
+            : { hide_error_code: null, hide_uncertain: false, hide_uncertain_at: null, hide_overlap_attempt: null, hide_active_calls: [], hide_uncheckable: false },
           null,
           true,
         );
@@ -3080,6 +3080,7 @@ export function conversationHideCommand(options: ConversationQuotaOptions = {}) 
           hide_call_started_at: null,
           hide_overlap_attempt: oppositeAmbiguous || inheritOverlap ? nextAttempt : null,
           hide_active_calls: nextActiveCalls,
+          hide_uncheckable: false,
           hidden_by: input.hidden ? me : message.hidden_by,
           ...(carryUncertain ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : {}),
         })
@@ -3494,7 +3495,7 @@ export const conversationHideRecord = defineCommand({
                 hide_uncertain: true,
                 hide_uncertain_at: uncertainFloorAt,
               }
-            : { hide_overlap_attempt: null, hide_uncertain: false, hide_uncertain_at: null }),
+            : { hide_overlap_attempt: null, hide_uncertain: false, hide_uncertain_at: null, hide_uncheckable: false }),
           hide_settled_at: dbClockNow(),
         })
         .where('org_id', '=', ctx.orgId)
@@ -3507,10 +3508,12 @@ export const conversationHideRecord = defineCommand({
     }
     const nextActive = message.hide_active_calls.filter((k) => k !== input.callKey);
     if (result.kind === 'unknown') {
+      const unknownAmbigTag = `ambig:${message.hide_request}`;
+      const nextUnknownActive = nextActive.includes(unknownAmbigTag) ? nextActive : [...nextActive, unknownAmbigTag];
       // Left requested: the job asks again (the same call, which is safe); after its last try a person asks again.
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
-        .set({ hide_error_code: code(result.code, 'UNKNOWN'), hide_rejected: false, hide_uncertain: true, hide_uncertain_at: dbClockNow(), hide_call_started_at: null, hide_active_calls: nextActive })
+        .set({ hide_error_code: code(result.code, 'UNKNOWN'), hide_rejected: false, hide_uncertain: true, hide_uncertain_at: dbClockNow(), hide_call_started_at: null, hide_active_calls: nextUnknownActive })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', message.id)
         .execute();
@@ -4731,49 +4734,74 @@ export const conversationPurgeExpired = defineCommand({
       if (left > 0) ctx.audit({ threads: 0, messages: 0, identities: left, retention_months: null });
       return { threads: 0, messages: 0, identities: left, more: false };
     }
-    // Snapshot a bounded slice of expired candidates first so we only lock YouTube channel_connections that actually appear
-    // in that slice (in ascending cc.id order, SKIP LOCKED), then re-check the cutoff under conversation FOR UPDATE SKIP LOCKED.
+    // Advance across bounded candidate slices via keyset pagination whenever a front batch is completely locked,
+    // locking only YouTube connections in each slice in strictly ascending cc.id order (SKIP LOCKED) before conversation rows.
     const cutoffSql = sql`${ctx.now}::timestamptz - pg_catalog.make_interval(months => ${retention.retentionMonths}::int)`;
     const candidateLimit = Math.min(Math.max(input.limit * 4, 50), 1000);
-    const candidates = await sql<{ id: string; channel_connection_id: string }>`
-      SELECT c.id, c.channel_connection_id
-      FROM ludy_kernel.conversation c
-      WHERE c.org_id = ${ctx.orgId}::uuid
-        AND COALESCE(c.last_message_at, c.opened_at) < ${cutoffSql}
-      ORDER BY COALESCE(c.last_message_at, c.opened_at), c.id
-      LIMIT ${candidateLimit}`.execute(ctx.trx);
-    if (candidates.rows.length === 0) {
-      const left = await deleteOrphanIdentities(ctx);
-      if (left > 0) ctx.audit({ threads: 0, messages: 0, identities: left, retention_months: retention.retentionMonths });
-      return { threads: 0, messages: 0, identities: left, more: false };
-    }
-    const candidateConnIds = [...new Set(candidates.rows.map((r) => r.channel_connection_id))];
-    const lockedYt = await sql<{ id: string }>`
-      SELECT cc.id
-      FROM ludy_kernel.channel_connection cc
-      WHERE cc.org_id = ${ctx.orgId}::uuid
-        AND cc.provider = 'youtube'
-        AND cc.id = ANY (${candidateConnIds}::uuid[])
-      ORDER BY cc.id
-      FOR NO KEY UPDATE SKIP LOCKED`.execute(ctx.trx);
-    const lockedYtConnIds = lockedYt.rows.map((r) => r.id);
-    const candidateIds = candidates.rows.map((r) => r.id);
-    const { rows } = await sql<{ id: string }>`
-      SELECT c.id FROM ludy_kernel.conversation c
-      WHERE c.org_id = ${ctx.orgId}::uuid
-        AND c.id = ANY (${candidateIds}::uuid[])
-        AND COALESCE(c.last_message_at, c.opened_at) < ${cutoffSql}
-        AND (
-          ${lockedYtConnIds.length > 0 ? sql`c.channel_connection_id = ANY (${lockedYtConnIds}::uuid[]) OR ` : sql``}NOT EXISTS (
-            SELECT 1 FROM ludy_kernel.channel_connection cc
-            WHERE cc.org_id = c.org_id
-              AND cc.id = c.channel_connection_id
-              AND cc.provider = 'youtube'
+    let cursorTs: string | null = null;
+    let cursorId: string | null = null;
+    let maxLockedYtId: string | null = null;
+    const allLockedYtIds: string[] = [];
+    let rows: Array<{ id: string }> = [];
+    let exhausted = false;
+    for (let scan = 0; scan < 10 && rows.length === 0 && !exhausted; scan++) {
+      const candidates = await sql<{ id: string; channel_connection_id: string; sort_ts_iso: string }>`
+        SELECT
+          c.id,
+          c.channel_connection_id,
+          pg_catalog.to_char(COALESCE(c.last_message_at, c.opened_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS sort_ts_iso
+        FROM ludy_kernel.conversation c
+        WHERE c.org_id = ${ctx.orgId}::uuid
+          AND COALESCE(c.last_message_at, c.opened_at) < ${cutoffSql}
+          ${cursorTs !== null && cursorId !== null
+            ? sql`AND (
+              COALESCE(c.last_message_at, c.opened_at) > ${cursorTs}::timestamptz
+              OR (COALESCE(c.last_message_at, c.opened_at) = ${cursorTs}::timestamptz AND c.id > ${cursorId}::uuid)
+            )`
+            : sql``}
+        ORDER BY COALESCE(c.last_message_at, c.opened_at), c.id
+        LIMIT ${candidateLimit}`.execute(ctx.trx);
+      if (candidates.rows.length === 0) {
+        exhausted = true;
+        break;
+      }
+      const last = candidates.rows[candidates.rows.length - 1]!;
+      cursorTs = last.sort_ts_iso;
+      cursorId = last.id;
+      if (candidates.rows.length < candidateLimit) exhausted = true;
+      const candidateConnIds = [...new Set(candidates.rows.map((r) => r.channel_connection_id))];
+      const lockedYt = await sql<{ id: string }>`
+        SELECT cc.id
+        FROM ludy_kernel.channel_connection cc
+        WHERE cc.org_id = ${ctx.orgId}::uuid
+          AND cc.provider = 'youtube'
+          AND cc.id = ANY (${candidateConnIds}::uuid[])
+          ${maxLockedYtId !== null ? sql`AND cc.id > ${maxLockedYtId}::uuid` : sql``}
+        ORDER BY cc.id
+        FOR NO KEY UPDATE SKIP LOCKED`.execute(ctx.trx);
+      for (const r of lockedYt.rows) {
+        allLockedYtIds.push(r.id);
+        if (maxLockedYtId === null || r.id > maxLockedYtId) maxLockedYtId = r.id;
+      }
+      const candidateIds = candidates.rows.map((r) => r.id);
+      const lockedRes = await sql<{ id: string }>`
+        SELECT c.id FROM ludy_kernel.conversation c
+        WHERE c.org_id = ${ctx.orgId}::uuid
+          AND c.id = ANY (${candidateIds}::uuid[])
+          AND COALESCE(c.last_message_at, c.opened_at) < ${cutoffSql}
+          AND (
+            ${allLockedYtIds.length > 0 ? sql`c.channel_connection_id = ANY (${allLockedYtIds}::uuid[]) OR ` : sql``}NOT EXISTS (
+              SELECT 1 FROM ludy_kernel.channel_connection cc
+              WHERE cc.org_id = c.org_id
+                AND cc.id = c.channel_connection_id
+                AND cc.provider = 'youtube'
+            )
           )
-        )
-      ORDER BY COALESCE(c.last_message_at, c.opened_at), c.id
-      LIMIT ${input.limit}
-      FOR UPDATE SKIP LOCKED`.execute(ctx.trx);
+        ORDER BY COALESCE(c.last_message_at, c.opened_at), c.id
+        LIMIT ${input.limit}
+        FOR UPDATE SKIP LOCKED`.execute(ctx.trx);
+      rows = lockedRes.rows;
+    }
     if (rows.length === 0) {
       const left = await deleteOrphanIdentities(ctx);
       if (left > 0) ctx.audit({ threads: 0, messages: 0, identities: left, retention_months: retention.retentionMonths });
@@ -4782,7 +4810,7 @@ export const conversationPurgeExpired = defineCommand({
     const erased = await deleteThreads(ctx, sql`c.id = ANY (${rows.map((r) => r.id)}::uuid[])`);
     const identities = await deleteOrphanIdentities(ctx);
     ctx.audit({ threads: erased.threads, messages: erased.messages, identities, retention_months: retention.retentionMonths });
-    return { ...erased, identities, more: rows.length >= input.limit || candidates.rows.length >= candidateLimit };
+    return { ...erased, identities, more: rows.length >= input.limit || !exhausted };
   },
 });
 
@@ -5036,6 +5064,7 @@ async function pruneUncertainPages(
       WHERE m.org_id = ${ctx.orgId}::uuid
         AND m.channel_connection_id = ${connectionId}::uuid
         AND m.hide_uncertain = true
+        AND NOT m.hide_uncheckable
         AND m.kind = 'comment_thread'
         AND m.direction = 'in'
         AND m.external_message_id IS NOT NULL
@@ -5193,6 +5222,7 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
             .where('m.kind', '=', 'comment_thread')
             .where('m.direction', '=', 'in')
             .where('m.hide_uncertain', '=', true)
+            .where('m.hide_uncheckable', '=', false)
             .where('m.external_message_id', 'is not', null);
           if (afterId !== null) q = q.where('m.id', '>', afterId);
           if (uptoId !== null) q = q.where('m.id', '<=', uptoId);
@@ -5319,6 +5349,29 @@ export function conversationHistoryRecordCommand(options: ConversationQuotaOptio
         versionMatches =
           input.uncertain.expectedPagesVersion === undefined ||
           hashUncertainPages(storedPages) === input.uncertain.expectedPagesVersion;
+      }
+      if (input.uncertain?.uncheckableTargets && input.uncertain.uncheckableTargets.length > 0) {
+        const uncheckableThreads = input.uncertain.uncheckableTargets.filter((k) => k.startsWith('thread:')).map((k) => k.slice('thread:'.length));
+        const uncheckableVideos = input.uncertain.uncheckableTargets.filter((k) => k.startsWith('video:')).map((k) => k.slice('video:'.length));
+        if (uncheckableThreads.length > 0 || uncheckableVideos.length > 0) {
+          await sql`
+            UPDATE ludy_kernel.conversation_message AS m
+            SET hide_uncheckable = true
+            FROM ludy_kernel.conversation AS c
+            WHERE m.org_id = ${ctx.orgId}::uuid
+              AND m.channel_connection_id = ${input.connectionId}::uuid
+              AND m.hide_uncertain = true
+              AND NOT m.hide_uncheckable
+              AND m.kind = 'comment_thread'
+              AND m.direction = 'in'
+              AND m.external_message_id IS NOT NULL
+              AND c.org_id = m.org_id
+              AND c.id = m.conversation_id
+              AND (
+                (${uncheckableThreads.length > 0}::boolean AND m.external_message_id <> c.external_thread_id AND c.external_thread_id = ANY (${uncheckableThreads}::text[]))
+                OR (${uncheckableVideos.length > 0}::boolean AND m.external_message_id = c.external_thread_id AND c.external_post_id = ANY (${uncheckableVideos}::text[]))
+              )`.execute(ctx.trx);
+        }
       }
       if (versionMatches && typeof input.uncertain?.lastMessageId === 'string') {
         const anchor = await ctx.trx

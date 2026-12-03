@@ -600,6 +600,7 @@ export const zConversationHistoryRecord = z.strictObject({
       lastMessageId: z.string().min(1).max(300).nullable().optional(),
       pages: zConversationUncertainPageState.optional(),
       expectedPagesVersion: z.string().min(1).max(64).optional(),
+      uncheckableTargets: z.array(z.string().regex(/^(thread:[A-Za-z0-9_.-]{10,160}|video:[A-Za-z0-9_-]{11})$/)).max(50).optional(),
     })
     .optional(),
 });

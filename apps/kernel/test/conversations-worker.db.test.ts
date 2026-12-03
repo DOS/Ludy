@@ -1245,5 +1245,17 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     await rt.execute('kernel.conversation.hide', { messageId: m7, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
     expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m7, connectionId: o.connectionId, action: 'hide', hideAttempt: 3 })).toBe('done');
     expect((await detail(o, t7)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideUncertain: true });
+
+    // hide (unknown) -> retry (rejected) -> reverse unhide (done): preserves hide_uncertain across rejected retry.
+    await park(sandboxNoticeBody({ accountId: o.accountId, events: [event('c-stale-hide-8', 'Spam 8', { messageId: 'm-stale-8' })] }));
+    await intake();
+    const t8 = await threadOf(o, 'c-stale-hide-8');
+    const m8 = (await detail(o, t8)).messages[0]?.id as string;
+    await rt.execute('kernel.conversation.hide', { messageId: m8, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    await expect(runConversationJob(jobDeps(unknownHide), { orgId: o.orgId, messageId: m8, connectionId: o.connectionId, action: 'hide', hideAttempt: 1 })).rejects.toThrow('hide outcome unknown');
+    expect(await runConversationJob(jobDeps(rejectedHide), { orgId: o.orgId, messageId: m8, connectionId: o.connectionId, action: 'hide', hideAttempt: 1 })).toBe('rejected');
+    await rt.execute('kernel.conversation.hide', { messageId: m8, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
+    expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m8, connectionId: o.connectionId, action: 'hide', hideAttempt: 2 })).toBe('done');
+    expect((await detail(o, t8)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideUncertain: true });
   });
 });

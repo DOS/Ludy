@@ -17,8 +17,9 @@ ALTER TABLE ludy_kernel.conversation_message
   ADD COLUMN IF NOT EXISTS hide_call_seq integer NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS hide_contradicted boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS hide_call_started_at timestamptz,
-  ADD COLUMN IF NOT EXISTS hide_settled_call_started_at timestamptz;
-GRANT UPDATE (hide_uncertain, hide_uncertain_at, hide_observed_at, hide_settled_at, hide_requested_at, hide_event_id, hide_active_calls, hide_overlap_attempt, hide_rejected, hide_call_seq, hide_contradicted, hide_call_started_at, hide_settled_call_started_at)
+  ADD COLUMN IF NOT EXISTS hide_settled_call_started_at timestamptz,
+  ADD COLUMN IF NOT EXISTS hide_uncheckable boolean NOT NULL DEFAULT false;
+GRANT UPDATE (hide_uncertain, hide_uncertain_at, hide_observed_at, hide_settled_at, hide_requested_at, hide_event_id, hide_active_calls, hide_overlap_attempt, hide_rejected, hide_call_seq, hide_contradicted, hide_call_started_at, hide_settled_call_started_at, hide_uncheckable)
   ON ludy_kernel.conversation_message TO ludy_tenant;
 
 ALTER TABLE ludy_kernel.channel_connection

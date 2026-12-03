@@ -174,6 +174,7 @@ export type ConversationHistoryResult =
       quotaUntil?: Date;
       uncertainCheckedUntil?: string | null;
       uncertainPages?: ConversationUncertainPageState;
+      uncheckableTargets?: string[];
     }
   // `quotaUntil`: the platform refused for its quota, which resets at that time; nothing is asked before it.
   | {
@@ -184,6 +185,7 @@ export type ConversationHistoryResult =
       quotaUntil?: Date;
       uncertainCheckedUntil?: string | null;
       uncertainPages?: ConversationUncertainPageState;
+      uncheckableTargets?: string[];
     };
 
 // Turning a provider's chats on or off at the platform (Telegram bot chats, #3132): the webhook is pointed at the deployment or taken away. The

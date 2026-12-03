@@ -232,6 +232,7 @@ export class YouTubeConversations implements ConversationAdapter {
       }
     }
     const nextDeferred = new Map(deferredById);
+    const uncheckableTargets = new Set<string>();
     let lastCheckedMessageId: string | null = null;
     const targetOf = (u: { messageId: string; threadId: string; postId: string | null }): string | null => {
       if (u.threadId !== u.messageId && COMMENT_ID.test(u.threadId)) return `thread:${u.threadId}`;
@@ -272,6 +273,7 @@ export class YouTubeConversations implements ConversationAdapter {
         // Keep the current 25-comment batch pinned until heldForReview drains all pages so no held comments are skipped across batches.
         ...(uncertain.length > 0 ? { uncertainCheckedUntil: nextHeldPageToken !== undefined ? null : lastCheckedMessageId } : {}),
         ...(emitPages ? { uncertainPages: pages } : {}),
+        ...(uncheckableTargets.size > 0 ? { uncheckableTargets: [...uncheckableTargets].slice(0, MAX_UNCERTAIN_PAGE_TARGETS) } : {}),
       };
     };
     const buildFailed = (retry: boolean, code: string, quotaUntil?: Date): ConversationHistoryResult => ({
@@ -572,7 +574,21 @@ export class YouTubeConversations implements ConversationAdapter {
         if (c.quota) return { quotaUntil: quotaUntilOf(c) };
         if (c.result.code === 'YOUTUBE_TOKEN' || c.result.code === 'YOUTUBE_RECONNECT') return { authErrorCode: c.result.code };
         if (c.result.kind === 'rejected' && c.result.error === 'rate_limited') return { rateLimitCode: c.result.code };
-        if (!isRetryablePageError(c)) nextTargets.delete(key);
+        if (!isRetryablePageError(c)) {
+          nextTargets.delete(key);
+          const isPermanentTargetLoss =
+            c.result.kind === 'rejected' &&
+            (c.result.code === 'YOUTUBE_COMMENT_GONE' ||
+              c.result.code === 'YOUTUBE_COMMENTS_OFF' ||
+              c.result.code === 'YOUTUBE_FORBIDDEN' ||
+              (tok === null && c.result.code === 'YOUTUBE_BAD_REQUEST'));
+          if (isPermanentTargetLoss) {
+            uncheckableTargets.add(key);
+            for (const u of uncertain) {
+              if (targetOf(u) === key) confirmedUncertainIds.add(u.messageId);
+            }
+          }
+        }
         return { retryError: isRetryablePageError(c) };
       }
       return {};

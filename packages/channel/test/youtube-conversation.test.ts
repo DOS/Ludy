@@ -1073,6 +1073,38 @@ describe('YouTubeConversations.history (#3134)', () => {
       units: 3,
       uncertainPages: { deferredThreads: [dZero2] },
     });
+
+    // 6) 404 on a video target marks it uncheckableTargets without marking comments hidden/visible, whereas 400 with a saved pageToken clears only the token.
+    const tGoneTop = 'UgxGONETOPPPPPPPPPPPPPPPPPPP';
+    const tStaleTokTop = 'UgxSTALETOKTOPPPPPPPPPPPPPPP';
+    const OTHER_VIDEO = 'oHg5SJYRHA0';
+    const gGone = google({
+      [LIST]: [
+        { body: { items: [] } },
+        { body: { items: [] } },
+        refusal(404, 'commentNotFound'),
+        refusal(400, 'invalidPageToken'),
+      ],
+    });
+    const goneRes = await fixedAdapter(gGone.fetchImpl).history({
+      externalAccountId: CHANNEL,
+      secret: SECRET,
+      since: SINCE,
+      maxChats: 25,
+      uncertainComments: [
+        { messageId: tGoneTop, threadId: tGoneTop, postId: VIDEO },
+        { messageId: tStaleTokTop, threadId: tStaleTokTop, postId: OTHER_VIDEO },
+      ],
+      uncertainPages: { targets: { [`video:${OTHER_VIDEO}`]: 'EXPIRED_TOK' } },
+    });
+    expect(goneRes).toMatchObject({
+      kind: 'ok',
+      complete: true,
+      uncheckableTargets: [`video:${VIDEO}`],
+    });
+    if (goneRes.kind !== 'ok') return;
+    expect(goneRes.events).toHaveLength(0);
+    expect(goneRes.uncertainPages?.targets).toBeUndefined();
   });
 });
 

@@ -1168,5 +1168,54 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
       ),
     );
     expect(mergedPages.rows[0]?.hide_uncertain_pages?.deferredThreads?.map((d) => d.id)).toEqual([tLiveVideoThread]);
+
+    // uncheckableTargets keeps hide_uncertain = true and hidden_at unchanged while excluding the dead target from future history_begin polls.
+    const tDeadVidThread = 'UgxDEADVIDEOTHREADDDDDDDDDDD';
+    const DEAD_VIDEO = 'dEaDvIdEo01';
+    await worker.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId,
+        events: [
+          {
+            kind: 'comment_thread',
+            threadId: tDeadVidThread,
+            postId: DEAD_VIDEO,
+            messageId: tDeadVidThread,
+            direction: 'in',
+            contact: { id: 'UCdeadvideo1234567890123' },
+            text: 'Video sắp xóa',
+            at: new Date().toISOString(),
+          },
+        ],
+      },
+      { actor: SYSTEM, orgId },
+    );
+    await admin((c) =>
+      c.query(
+        'UPDATE ludy_kernel.conversation_message SET hide_uncertain = true, hide_uncertain_at = now() WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = $3',
+        [orgId, connectionId, tDeadVidThread],
+      ),
+    );
+    await worker.execute(
+      'kernel.conversation.history_record',
+      {
+        connectionId,
+        complete: true,
+        gapFrom: null,
+        gapTo: null,
+        uncertain: { uncheckableTargets: [`video:${DEAD_VIDEO}`] },
+      },
+      { actor: SYSTEM, orgId },
+    );
+    const deadRow = await admin((c) =>
+      c.query<{ hide_uncertain: boolean; hide_uncheckable: boolean; hidden_at: Date | null }>(
+        'SELECT hide_uncertain, hide_uncheckable, hidden_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = $3',
+        [orgId, connectionId, tDeadVidThread],
+      ),
+    );
+    expect(deadRow.rows[0]).toMatchObject({ hide_uncertain: true, hide_uncheckable: true, hidden_at: null });
+    const afterUncheckableBegin = await worker.execute<{ uncertainComments?: Array<{ messageId: string }> }>('kernel.conversation.history_begin', { connectionId }, { actor: SYSTEM, orgId });
+    expect((afterUncheckableBegin.uncertainComments ?? []).map((u) => u.messageId)).not.toContain(tDeadVidThread);
   });
 });

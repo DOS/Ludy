@@ -995,12 +995,13 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
     answer = { kind: 'failed', retry: true, code: 'ADAPTER_ERROR' };
   }
   const uncertainRecord =
-    answer.uncertainCheckedUntil !== undefined || answer.uncertainPages !== undefined
+    answer.uncertainCheckedUntil !== undefined || answer.uncertainPages !== undefined || answer.uncheckableTargets !== undefined
       ? {
           uncertain: {
             ...(answer.uncertainCheckedUntil !== undefined ? { lastMessageId: answer.uncertainCheckedUntil } : {}),
             ...(answer.uncertainPages !== undefined ? { pages: answer.uncertainPages } : {}),
             ...(work.uncertainPagesVersion ? { expectedPagesVersion: work.uncertainPagesVersion } : {}),
+            ...(answer.uncheckableTargets !== undefined ? { uncheckableTargets: answer.uncheckableTargets } : {}),
           },
         }
       : {};
