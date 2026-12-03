@@ -290,7 +290,7 @@ import {
 } from './finance-quarter-summary.ts';
 import { zCashVoucherPage, zOpenForeignInvoice, zVoucherCursor } from './cash-voucher.ts';
 import { zFixedAsset, zFixedAssetCreate, zFixedAssetEnd } from './fixed-asset.ts';
-import { zStatementsHtkkCheck, zStatementsHtkkYear } from './statements-htkk.ts';
+import { zCashFlowMethod, zStatementsHtkkCheck, zStatementsHtkkExport, zStatementsHtkkYear } from './statements-htkk.ts';
 import { zBookEntity } from './legal-entity.ts';
 import {
   zEInvoiceDraftFromOrder,
@@ -987,6 +987,8 @@ export const financeContractParts = {
     // Issue #920: what the HTKK XML of a year's statements (GET /api/export/statements-htkk.xml?year=<year>) would get
     // wrong or leave out, for the screen to say before the download.
     statementsHtkkCheck: oc.input(z.object({ year: zStatementsHtkkYear, legalEntityId: zId.optional() })).output(zStatementsHtkkCheck),
+    // Issue #967: HTKK XML export with optional B03-DNN (PL_LCTTTT) cash flow appendix (records finance.statements.export).
+    statementsHtkkExport: oc.input(z.object({ year: zStatementsHtkkYear, legalEntityId: zId.optional(), cashFlowMethod: zCashFlowMethod.optional() })).output(zStatementsHtkkExport),
   },
   // Period lock (#329): every member reads it; owners and admins lock the next month once it has ended; only owners
   // unlock the last locked month (R3: fresh MFA), with a reason. A retry with the same idempotencyKey returns the first

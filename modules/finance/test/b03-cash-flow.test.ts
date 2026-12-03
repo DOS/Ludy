@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// DRAFT TT133 B03-DNN (Direct method) unit tests (issue #967).
+import { describe, expect, it } from 'vitest';
+import { B03_DIRECT_CODES, buildB03Direct, type CashFlowEntry } from '../src/domain/b03-cash-flow.ts';
+
+const byCode = (lines: ReadonlyArray<{ code: string; amount: string }>) => Object.fromEntries(lines.map((l) => [l.code, l.amount]));
+
+describe('buildB03Direct (TT133 B03-DNN draft)', () => {
+  it('classifies operating, investing, financing, and FX revaluation cash flows and reconciles ct70 with closing cash', () => {
+    const entries: CashFlowEntry[] = [
+      // Operating receipt from customer (131) and direct cash sale with VAT (511 + 3331)
+      { entryId: 'e1', reversal: false, lines: [{ accountCode: '1121', debit: '110000000', credit: '0' }, { accountCode: '131', debit: '0', credit: '110000000' }] },
+      { entryId: 'e2', reversal: false, lines: [{ accountCode: '1111', debit: '55000000', credit: '0' }, { accountCode: '5111', debit: '0', credit: '50000000' }, { accountCode: '33311', debit: '0', credit: '5000000' }] },
+      // Operating payments: vendor 331, payroll 334, loan interest 6351, CIT 3334, other operating 3383
+      { entryId: 'e3', reversal: false, lines: [{ accountCode: '331', debit: '40000000', credit: '0' }, { accountCode: '1121', debit: '0', credit: '40000000' }] },
+      { entryId: 'e4', reversal: false, lines: [{ accountCode: '334', debit: '25000000', credit: '0' }, { accountCode: '1121', debit: '0', credit: '25000000' }] },
+      { entryId: 'e5', reversal: false, lines: [{ accountCode: '6351', debit: '2000000', credit: '0' }, { accountCode: '1121', debit: '0', credit: '2000000' }] },
+      { entryId: 'e6', reversal: false, lines: [{ accountCode: '3334', debit: '3000000', credit: '0' }, { accountCode: '1121', debit: '0', credit: '3000000' }] },
+      { entryId: 'e7', reversal: false, lines: [{ accountCode: '3383', debit: '4000000', credit: '0' }, { accountCode: '1121', debit: '0', credit: '4000000' }] },
+      // Other operating receipt (tax refund / 1388)
+      { entryId: 'e8', reversal: false, lines: [{ accountCode: '1121', debit: '1000000', credit: '0' }, { accountCode: '1388', debit: '0', credit: '1000000' }] },
+      // Investing: buy fixed asset + VAT (211 + 1332 -> ct21), sell fixed asset (711 + 211 -> ct22), bank interest (515 -> ct25)
+      { entryId: 'e9', reversal: false, lines: [{ accountCode: '2111', debit: '30000000', credit: '0' }, { accountCode: '1332', debit: '3000000', credit: '0' }, { accountCode: '1121', debit: '0', credit: '33000000' }] },
+      { entryId: 'e10', reversal: false, lines: [{ accountCode: '1121', debit: '5000000', credit: '0' }, { accountCode: '711', debit: '0', credit: '4500000' }, { accountCode: '2113', debit: '0', credit: '500000' }] },
+      { entryId: 'e11', reversal: false, lines: [{ accountCode: '1121', debit: '1200000', credit: '0' }, { accountCode: '515', debit: '0', credit: '1200000' }] },
+      // Financing: capital contribution (4111), loan proceeds (3411), loan repayment (3411), dividend paid (4211)
+      { entryId: 'e12', reversal: false, lines: [{ accountCode: '1121', debit: '50000000', credit: '0' }, { accountCode: '4111', debit: '0', credit: '50000000' }] },
+      { entryId: 'e13', reversal: false, lines: [{ accountCode: '1121', debit: '20000000', credit: '0' }, { accountCode: '3411', debit: '0', credit: '20000000' }] },
+      { entryId: 'e14', reversal: false, lines: [{ accountCode: '3411', debit: '10000000', credit: '0' }, { accountCode: '1121', debit: '0', credit: '10000000' }] },
+      { entryId: 'e15', reversal: false, lines: [{ accountCode: '4211', debit: '8000000', credit: '0' }, { accountCode: '1121', debit: '0', credit: '8000000' }] },
+      // FX revaluation of cash balance (413 -> ct61)
+      { entryId: 'e16', reversal: false, lines: [{ accountCode: '1122', debit: '500000', credit: '0' }, { accountCode: '413', debit: '0', credit: '500000' }] },
+      // Internal transfer between 111 and 112 cancels to zero
+      { entryId: 'e17', reversal: false, lines: [{ accountCode: '1121', debit: '15000000', credit: '0' }, { accountCode: '1111', debit: '0', credit: '15000000' }] },
+    ];
+
+    const report = buildB03Direct('100000000', entries);
+    expect(report.method).toBe('direct');
+    expect(report.lines.map((l) => l.code)).toEqual([...B03_DIRECT_CODES]);
+
+    const m = byCode(report.lines);
+    expect(m['01']).toBe('165000000');
+    expect(m['02']).toBe('-40000000');
+    expect(m['03']).toBe('-25000000');
+    expect(m['04']).toBe('-2000000');
+    expect(m['05']).toBe('-3000000');
+    expect(m['06']).toBe('1000000');
+    expect(m['07']).toBe('-4000000');
+    expect(m['20']).toBe('92000000');
+
+    expect(m['21']).toBe('-33000000');
+    expect(m['22']).toBe('5000000');
+    expect(m['25']).toBe('1200000');
+    expect(m['30']).toBe('-26800000');
+
+    expect(m['31']).toBe('50000000');
+    expect(m['33']).toBe('20000000');
+    expect(m['34']).toBe('-10000000');
+    expect(m['35']).toBe('-8000000');
+    expect(m['40']).toBe('52000000');
+
+    expect(m['50']).toBe('117200000');
+    expect(m['60']).toBe('100000000');
+    expect(m['61']).toBe('500000');
+    expect(m['70']).toBe('217700000');
+    expect(report.closingCash).toBe('217700000');
+  });
+
+  it('handles reversals in the opposite direction and FX settlement diffs on 131/331 without misclassifying 515/635', () => {
+    const entries: CashFlowEntry[] = [
+      // Customer receipt with FX gain (515) on 131 settlement -> all 10100000 stays on ct01
+      {
+        entryId: 'e1',
+        reversal: false,
+        lines: [
+          { accountCode: '1121', debit: '10100000', credit: '0' },
+          { accountCode: '131', debit: '0', credit: '10000000' },
+          { accountCode: '515', debit: '0', credit: '100000' },
+        ],
+      },
+      // Reversal of an earlier 131 receipt (swapped debit/credit in DB, reversal: true) -> reduces ct01, NOT ct07
+      {
+        entryId: 'e2',
+        reversal: true,
+        lines: [
+          { accountCode: '131', debit: '2000000', credit: '0' },
+          { accountCode: '1121', debit: '0', credit: '2000000' },
+        ],
+      },
+      // Vendor payment with FX gain (515 on credit side) -> cash outflow 9900000 on ct02
+      {
+        entryId: 'e3',
+        reversal: false,
+        lines: [
+          { accountCode: '331', debit: '10000000', credit: '0' },
+          { accountCode: '1121', debit: '0', credit: '9900000' },
+          { accountCode: '515', debit: '0', credit: '100000' },
+        ],
+      },
+    ];
+    const m = byCode(buildB03Direct('50000000', entries).lines);
+    expect(m['01']).toBe('8100000');
+    expect(m['02']).toBe('-9900000');
+    expect(m['07']).toBe('0');
+    expect(m['25']).toBe('0');
+    expect(m['50']).toBe('-1800000');
+    expect(m['70']).toBe('48200000');
+  });
+});

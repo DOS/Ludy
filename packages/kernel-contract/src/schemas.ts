@@ -1709,12 +1709,47 @@ const zColumnAmounts = z.record(z.string(), zMoney);
 const zComparedPeriod = z.object({ period: zLedgerPeriod, from: zLocalDate, to: zLocalDate, amounts: zColumnAmounts, unmapped: z.number().int().nonnegative() });
 // `regime` is the chart the income statement (B02) is read under, the entity's books on the period's last day (#5187; TT133 when left out), and `mixedCharts` says a part of the period or of a comparison column was booked under the other chart.
 // B01 keeps the TT133 layout under both until the TT99 B01-DN map exists (#5204).
+const zB03Statement = z.object({
+  method: z.enum(['direct']),
+  from: zLocalDate,
+  to: zLocalDate,
+  lines: z.array(zStatementLine),
+  lastYear: z.object({ period: zLedgerPeriod, from: zLocalDate, to: zLocalDate, amounts: zColumnAmounts }).nullable(),
+});
+const zB09AccountLine = z.object({ accountCode: z.string(), label: z.string(), opening: zMoney, increase: zMoney, decrease: zMoney, closing: zMoney });
+const zB09MovementTotal = z.object({ opening: zMoney, increase: zMoney, decrease: zMoney, closing: zMoney });
+const zB09PartyLine = z.object({
+  partyId: zId.nullable(),
+  partyName: z.string().nullable(),
+  partyTaxCode: z.string().nullable(),
+  openingDebit: zMoney,
+  openingCredit: zMoney,
+  debit: zMoney,
+  credit: zMoney,
+  closingDebit: zMoney,
+  closingCredit: zMoney,
+});
+const zB09PartyTotal = z.object({ openingDebit: zMoney, openingCredit: zMoney, debit: zMoney, credit: zMoney, closingDebit: zMoney, closingCredit: zMoney });
+const zB09Notes = z.object({
+  cash: z.object({ rows: z.array(zB09AccountLine), total: zB09MovementTotal }),
+  receivables: z.object({ rows: z.array(zB09PartyLine), total: zB09PartyTotal }),
+  inventories: z.object({ rows: z.array(zB09AccountLine), total: zB09MovementTotal }),
+  fixedAssets: z.object({
+    cost: zB09AccountLine,
+    accumulatedDepreciation: zB09AccountLine,
+    netBookValue: z.object({ opening: zMoney, closing: zMoney }),
+  }),
+  payables: z.object({ rows: z.array(zB09PartyLine), total: zB09PartyTotal }),
+  equity: z.object({ rows: z.array(zB09AccountLine), total: zB09MovementTotal }),
+});
 export const zFinancialStatements = z.object({
   period: zLedgerPeriodRange,
   regime: z.enum(['tt133', 'tt99']).optional(),
   mixedCharts: z.boolean().optional(),
   b01: z.object({ asOf: zLocalDate, lines: z.array(zStatementLine), unmapped: z.array(zUnmappedRow), balanced: z.boolean() }),
   b02: z.object({ from: zLocalDate, to: zLocalDate, lines: z.array(zStatementLine), unmapped: z.array(zUnmappedRow) }),
+  b03: zB03Statement.optional(),
+  b09: zB09Notes.optional(),
   comparison: z.object({
     startOfYear: z.object({ asOf: zLocalDate, amounts: zColumnAmounts, balanced: z.boolean(), unmapped: z.number().int().nonnegative() }).nullable(),
     lastYear: zComparedPeriod.nullable(),

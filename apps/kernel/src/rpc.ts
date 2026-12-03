@@ -202,7 +202,7 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, type EInvoiceSuggestSource, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type SuggestSource } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, buildStatementsHtkkXml, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, type EInvoiceSuggestSource, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource } from '@ludy/mod-finance';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { askBooks, askBooksAi, askBooksFiscalYearEndMonth, type AskBooksQuery } from './finance-ask-books.ts';
 import { explainOverview, overviewAi } from './finance-overview-ai.ts';
@@ -5828,6 +5828,23 @@ export function createRpcHandler(
       ),
       statementsHtkkCheck: os.ledger.statementsHtkkCheck.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.statements.htkk_check', input, { actor, orgId })),
+      ),
+      statementsHtkkExport: os.ledger.statementsHtkkExport.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const filing = await runtime.query<StatementsFiling>('finance.statements.htkk', input, { actor, orgId });
+          const xml = buildStatementsHtkkXml(filing);
+          await runtime.execute(
+            'finance.statements.export',
+            {
+              period: String(filing.input.year),
+              ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+              format: filing.input.cashFlowMethod ? 'htkk_bctc_xml_b03' : 'htkk_bctc_xml',
+              ...(filing.warnings.length > 0 ? { warnings: filing.warnings } : {}),
+            },
+            { actor, orgId },
+          );
+          return { xml, year: filing.input.year, warnings: filing.warnings, uncovered: filing.uncovered };
+        }),
       ),
     },
     yearArchive: {

@@ -5,7 +5,7 @@
 import ExcelJS from 'exceljs';
 import { describe, expect, it } from 'vitest';
 import { buildStatementsWorkbook, ledgerPeriod, type FinancialStatements } from '../src/index.ts';
-import { B01_TT99_DRAFT, DRAFT_NOTICE, MIXED_CHARTS_NOTICE, TT99_NOTICE } from '../src/statements-export.ts';
+import { B01_TT99_DRAFT, B03_DRAFT_NOTICE, B09_DRAFT_NOTICE, DRAFT_NOTICE, MIXED_CHARTS_NOTICE, TT99_NOTICE } from '../src/statements-export.ts';
 import { expectExcelSheetNames } from './sheet-names.ts';
 
 const NO_COMPARISON: FinancialStatements['comparison'] = { startOfYear: null, lastYear: null, previous: null };
@@ -201,5 +201,49 @@ describe('buildStatementsWorkbook', () => {
       ['Phải trả khác, Công ty TNHH ABC', '3388', -500000],
       ['Cảnh báo: tổng tài sản (mã 200) và tổng nguồn vốn (mã 500) không bằng nhau'],
     ]);
+  });
+
+  it('writes DRAFT B03-DNN and B09-DNN sheets when b03 and b09 are present (#967)', async () => {
+    const base = statements({ period: '2026' });
+    const withNotes: FinancialStatements = {
+      ...base,
+      b03: {
+        method: 'direct',
+        from: '2026-01-01',
+        to: '2026-12-31',
+        closingCash: '150000000',
+        lines: [
+          { code: '01', label: '1. Tiền thu từ bán hàng', amount: '200000000', total: false },
+          { code: '20', label: 'Lưu chuyển tiền thuần từ hoạt động kinh doanh', amount: '50000000', total: true },
+          { code: '70', label: 'Tiền và tương đương tiền cuối kỳ', amount: '150000000', total: true },
+        ],
+        lastYear: { period: '2025', from: '2025-01-01', to: '2025-12-31', amounts: { '01': '100000000', '20': '40000000', '70': '100000000' } },
+      },
+      b09: {
+        cash: { rows: [{ accountCode: '111', label: 'Tiền mặt', opening: '100000000', increase: '50000000', decrease: '0', closing: '150000000' }], total: { opening: '100000000', increase: '50000000', decrease: '0', closing: '150000000' } },
+        receivables: { rows: [{ partyId: 'p1', partyName: '=HYPERLINK("x")', partyTaxCode: '0101234564', openingDebit: '0', openingCredit: '0', debit: '1000000', credit: '0', closingDebit: '1000000', closingCredit: '0' }], total: { openingDebit: '0', openingCredit: '0', debit: '1000000', credit: '0', closingDebit: '1000000', closingCredit: '0' } },
+        inventories: { rows: [{ accountCode: '156', label: 'Hàng hóa', opening: '0', increase: '0', decrease: '0', closing: '0' }], total: { opening: '0', increase: '0', decrease: '0', closing: '0' } },
+        fixedAssets: {
+          cost: { accountCode: '211', label: 'Nguyên giá', opening: '0', increase: '0', decrease: '0', closing: '0' },
+          accumulatedDepreciation: { accountCode: '214', label: 'Hao mòn', opening: '0', increase: '0', decrease: '0', closing: '0' },
+          netBookValue: { opening: '0', closing: '0' },
+        },
+        payables: { rows: [], total: { openingDebit: '0', openingCredit: '0', debit: '0', credit: '0', closingDebit: '0', closingCredit: '0' } },
+        equity: { rows: [{ accountCode: '4111', label: 'Vốn góp', opening: '100000000', increase: '0', decrease: '0', closing: '100000000' }], total: { opening: '100000000', increase: '0', decrease: '0', closing: '100000000' } },
+      },
+    };
+    const workbook = await readBack(withNotes);
+    expect(workbook.worksheets.map((s) => s.name)).toEqual(['B01-DNN', 'B02-DNN', 'B03-DNN', 'B09-DNN']);
+    expectExcelSheetNames(workbook);
+    const b03Rows = rowsOf(workbook.getWorksheet('B03-DNN'));
+    expect(b03Rows[0]).toEqual([DRAFT_NOTICE]);
+    expect(b03Rows[1]).toEqual([B03_DRAFT_NOTICE]);
+    expect(b03Rows[3]).toEqual(['Chỉ tiêu', 'Mã số', 'Kỳ này', 'Năm trước (2025)']);
+    expect(b03Rows[5]).toEqual(['Lưu chuyển tiền thuần từ hoạt động kinh doanh', '20', 50000000, 40000000]);
+    const b09Rows = rowsOf(workbook.getWorksheet('B09-DNN'));
+    expect(b09Rows[0]).toEqual([DRAFT_NOTICE]);
+    expect(b09Rows[1]).toEqual([B09_DRAFT_NOTICE]);
+    const formulaSafeParty = b09Rows.find((r) => r[0] === '0101234564');
+    expect(formulaSafeParty?.[1]).toBe('=HYPERLINK("x")');
   });
 });

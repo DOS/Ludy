@@ -304,6 +304,8 @@ export { CHIEF_ACCOUNTANT_TEMPLATE, chiefAccountantReview, financeAgentPrograms,
 export * from './domain/money.ts';
 export * from './domain/ledger.ts';
 export { postJournalEntry, postNewEntry, sourceRevisionError } from './ledger.ts';
+export * from './domain/b03-cash-flow.ts';
+export * from './domain/b09-notes.ts';
 export * from './domain/tt133-reports.ts';
 export * from './domain/tt99-reports.ts';
 export * from './domain/vat-return.ts';

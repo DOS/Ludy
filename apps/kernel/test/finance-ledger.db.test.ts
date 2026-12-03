@@ -736,6 +736,8 @@ suite('ledger reports per month, quarter or year (#321)', () => {
     expect(stmt2026.b01.asOf).toBe('2026-03-31');
     expect(stmt2026.b02).toMatchObject({ from: '2025-04-01', to: '2026-03-31' });
     expect(byCode(stmt2026.b02.lines)['24']).toBe('3600000');
+    expect(stmt2026.b03).toMatchObject({ method: 'direct', from: '2025-04-01', to: '2026-03-31' });
+    expect(stmt2026.b09.payables.total.closingCredit).toBe('5940000');
     expect(stmt2026.comparison.startOfYear.asOf).toBe('2025-03-31');
     expect(stmt2026.comparison.startOfYear.amounts['311']).toBe('1980000');
     expect(stmt2026.comparison.lastYear).toMatchObject({ period: '2025', from: '2024-04-01', to: '2025-03-31' });
@@ -756,6 +758,20 @@ suite('ledger reports per month, quarter or year (#321)', () => {
     expect(xmlValue(xml, 'SoDauNam/ct311')).toBe('1980000');
     expect(xmlValue(xml, 'NamNay/ct24')).toBe('3600000');
     expect(xmlValue(xml, 'NamTruoc/ct24')).toBe('1800000');
+    expect(xml).not.toContain('<PL_LCTTTT>');
+
+    // Optional B03-DNN appendix via RPC (#967): emits PL_LCTTTT between PL_KQHDSXKD and PL_CDTK and records audit row.
+    const b03Export = await rpc('ledger/statementsHtkkExport', await tokenFor(viewer), { year: 2026, cashFlowMethod: 'direct' });
+    expect(b03Export.status).toBe(200);
+    expect(b03Export.body.xml).toContain('<PL_LCTTTT>');
+    expect(b03Export.body.xml.indexOf('<PL_LCTTTT>')).toBeGreaterThan(b03Export.body.xml.indexOf('<PL_KQHDSXKD>'));
+    expect(b03Export.body.xml.indexOf('<PL_CDTK>')).toBeGreaterThan(b03Export.body.xml.indexOf('<PL_LCTTTT>'));
+
+    const fyB03Export = await rpc('ledger/statementsHtkkExport', await tokenFor(owner), { year: 2026, cashFlowMethod: 'direct' }, fyOrg.slug);
+    expect(fyB03Export.status).toBe(200);
+    expect(xmlValue(fyB03Export.body.xml, 'kyKKhaiTuNgay')).toBe('01/04/2025');
+    expect(xmlValue(fyB03Export.body.xml, 'kyKKhaiDenNgay')).toBe('31/03/2026');
+    expect(fyB03Export.body.xml).toContain('<PL_LCTTTT>');
 
     await expect(
       runtime.query('finance.statements.period', { period: '2026', fiscalYearEndMonth: 12 }, { actor: asUser(owner), orgId: fyOrg.orgId }),
