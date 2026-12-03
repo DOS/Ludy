@@ -62,7 +62,7 @@ function DocumentPeekContent({
     requestedByAgent: { name: string } | null;
     requestedByMcp?: { client: string; host: string } | null;
     extraction: { version: number; status: string } | null;
-    payload: { lines: Array<{ debitAccount: string; accountRule?: { source: string } | null | undefined }> } | null;
+    payload: { lines: Array<{ account?: string; debitAccount?: string; accountRule?: { source: string } | null | undefined }> } | null;
   } | null;
   journal: { id: string; entryDate: string; description: string; lines: Array<{ lineNo: number; accountCode: string; accountName: string; debit: string; credit: string }> } | null;
   exportsList: ReadonlyArray<{ id: string; format: string; at: string; actorName: string | null }>;

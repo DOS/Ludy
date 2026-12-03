@@ -12,7 +12,9 @@ import { ROLES, lockMeeting, openMeeting, userOf } from './transcript.ts';
 
 const WORD_CHAR = /[\p{L}\p{N}\p{M}]/u;
 // What a replacement word may not hold: a control, format or invisible character (the combining grapheme joiner and the variation selectors, which are marks, included), a line or paragraph separator, a private-use or filler code point, or an angle bracket (markup).
-const NOT_ALLOWED_IN_WORD = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800\u034f\ufe00-\ufe0f\u{e0100}-\u{e01ef}<>]/u;
+const NOT_ALLOWED_IN_WORD = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800<>]/u;
+// Marks that hide: the combining grapheme joiner and the variation selectors.
+const HIDDEN_MARKS = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|\u034f/u;
 
 const nfc = (text: string): string => text.normalize('NFC');
 
@@ -125,7 +127,7 @@ export const transcriptReplaceWord = defineCommand({
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
     await recorderOf(ctx.trx, ctx.orgId, input.meetingId, userId);
-    if (NOT_ALLOWED_IN_WORD.test(input.to)) throw new DomainError('TRANSCRIPT_WORD_INVALID', 422, 'The new word holds a character a transcript line may not');
+    if (NOT_ALLOWED_IN_WORD.test(input.to) || HIDDEN_MARKS.test(input.to)) throw new DomainError('TRANSCRIPT_WORD_INVALID', 422, 'The new word holds a character a transcript line may not');
     if (nfc(input.from) === nfc(input.to)) throw new DomainError('TRANSCRIPT_WORD_UNCHANGED', 422, 'The new word is the old word');
     const ids = input.segments.map((s) => s.segmentId);
     if (new Set(ids).size !== ids.length) throw new DomainError('INVALID', 422, 'A line is named twice');

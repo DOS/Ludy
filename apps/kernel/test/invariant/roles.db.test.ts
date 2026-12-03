@@ -182,7 +182,7 @@ suite('role assignments on PostgreSQL (#1279)', () => {
     expect(roles.filter((r) => r.scope === 'legal_entity').map((r) => r.key)).toEqual(['external_accountant', 'finance.entity_chief_accountant']);
     expect(roles.find((r) => r.key === 'social.marketer')).toEqual({ key: 'social.marketer', module: 'social', scope: 'org' });
     // Both chief accountants mark the VAT return filed too (finance.vat.file, #1508), for their entities.
-    // The Service inbox (CV3, #2306) seeds one permission for desk.agent, kernel.conversation.direct.read (reading private messages), and no other.
+    // The Service inbox (CV3, #2306) seeds kernel.conversation.direct.read and #2331 item 7 adds kernel.conversation.direct.write for desk.agent.
     // vy.use (ADR-0049 decision 10, #2612) is the one permission a viewer may hold and the one every preset role of the
     // catalog but finance.viewer grants; every other row is pinned below.
     const VY_ROLES = ['crm.sales', 'desk.agent', 'external_accountant', 'finance.accountant', 'finance.chief_accountant', 'hr.manager', 'social.marketer'];
@@ -190,6 +190,7 @@ suite('role assignments on PostgreSQL (#1279)', () => {
     expect(vyRows).toEqual(VY_ROLES);
     expect(permissions.filter((p) => p.permission !== 'vy.use')).toEqual([
       { role_key: 'desk.agent', permission: 'kernel.conversation.direct.read' },
+      { role_key: 'desk.agent', permission: 'kernel.conversation.direct.write' },
       { role_key: 'finance.chief_accountant', permission: 'finance.period.unlock' },
       { role_key: 'finance.chief_accountant', permission: 'finance.proposal.approve' },
       { role_key: 'finance.chief_accountant', permission: 'finance.vat.file' },

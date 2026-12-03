@@ -3,7 +3,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
-import { CONVERSATION_DIRECT_READ_PERMISSION, type ConversationDetail, type ConversationMessage } from '@ludy/kernel-contract';
+import { CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, type ConversationDetail, type ConversationMessage } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
 
 vi.mock('../src/lib/api.ts', () => ({
@@ -30,11 +30,11 @@ const {
   canWriteDirectConversations,
 } = await import('../src/components/conversation-inbox.tsx');
 
-const detailOf = (provider: string = 'facebook_page'): ConversationDetail =>
+const detailOf = (provider: string = 'facebook_page', kind: 'comment_thread' | 'direct' | 'email' = 'comment_thread'): ConversationDetail =>
   ({
     conversation: {
       id: 'c1',
-      kind: 'comment_thread',
+      kind,
       status: 'new',
       lastSeq: 1,
       intent: null,
@@ -70,12 +70,12 @@ const comment = (over: Partial<ConversationMessage> = {}): ConversationMessage =
   ...over,
 });
 
-const renderRow = (over: { canWrite?: boolean; canWriteDirect?: boolean; message?: Partial<ConversationMessage>; provider?: string } = {}) =>
+const renderRow = (over: { canWrite?: boolean; canWriteDirect?: boolean; message?: Partial<ConversationMessage>; provider?: string; kind?: 'comment_thread' | 'direct' | 'email' } = {}) =>
   renderToStaticMarkup(
     <IntlProvider locale="vi" messages={catalog('vi')}>
       <MessageRow
         message={comment(over.message)}
-        detail={detailOf(over.provider)}
+        detail={detailOf(over.provider, over.kind)}
         members={[]}
         userId="u1"
         canWrite={over.canWrite ?? true}
@@ -89,10 +89,12 @@ describe('Private reply permission gate and visible label (#2658)', () => {
   it('matches server-side direct-message write permission across roles', () => {
     expect(canWriteDirectConversations('owner', [])).toBe(true);
     expect(canWriteDirectConversations('admin', [])).toBe(true);
-    expect(canWriteDirectConversations('member', [CONVERSATION_DIRECT_READ_PERMISSION])).toBe(true);
+    expect(canWriteDirectConversations('member', [CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION])).toBe(true);
+    expect(canWriteDirectConversations('member', [CONVERSATION_DIRECT_READ_PERMISSION])).toBe(false);
+    expect(canWriteDirectConversations('member', [CONVERSATION_DIRECT_WRITE_PERMISSION])).toBe(false);
     expect(canWriteDirectConversations('member', [])).toBe(false);
-    expect(canWriteDirectConversations('viewer', [CONVERSATION_DIRECT_READ_PERMISSION])).toBe(false);
-    expect(canWriteDirectConversations(undefined, [CONVERSATION_DIRECT_READ_PERMISSION])).toBe(false);
+    expect(canWriteDirectConversations('viewer', [CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION])).toBe(false);
+    expect(canWriteDirectConversations(undefined, [CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION])).toBe(false);
   });
 
   it('hides the private-reply button from members who lack direct-message permission', () => {
@@ -120,5 +122,21 @@ describe('Private reply permission gate and visible label (#2658)', () => {
       expect(html).toContain('data-testid="conversation-private-reply-text"');
       expect(html).not.toContain(`aria-label="${expectedLabel}"`);
     }
+  });
+
+  it('hides reply-settle controls on direct and email threads when direct-message write permission is absent (#2331)', () => {
+    const unknownOut: Partial<ConversationMessage> = { direction: 'out', authorKind: 'member', authorUserId: 'u1', sendState: 'unknown' };
+    for (const [kind, provider] of [
+      ['direct', 'facebook_page'],
+      ['email', 'email'],
+    ] as const) {
+      const readOnly = renderRow({ kind, provider, canWrite: true, canWriteDirect: false, message: unknownOut });
+      expect(readOnly).not.toContain(catalog('vi').conversations.wasSent);
+      expect(readOnly).not.toContain(catalog('vi').conversations.sendAgainUnknown);
+      const writable = renderRow({ kind, provider, canWrite: true, canWriteDirect: true, message: unknownOut });
+      expect(writable).toContain(catalog('vi').conversations.wasSent);
+    }
+    // Comment threads stay settleable without direct-message write permission.
+    expect(renderRow({ kind: 'comment_thread', provider: 'facebook_page', canWrite: true, canWriteDirect: false, message: unknownOut })).toContain(catalog('vi').conversations.wasSent);
   });
 });

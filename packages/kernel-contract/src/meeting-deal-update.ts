@@ -36,6 +36,8 @@ export const zDealUpdateStatus = z.strictObject({
   deal: z.strictObject({ id: zId, title: z.string(), stage: z.string() }).nullable(),
   // The published minutes as they stand now (a hash), for a recorder who writes the update by hand: confirm refuses it when the minutes changed since.
   minutesKey: z.string().max(80).nullable(),
+  // Whether the meeting is open to the whole organization. False (an attendees-only meeting): the task and its comment a save makes can be read by every member, so the card asks for a tick first and confirm refuses without it (#6109).
+  orgVisible: z.boolean(),
 });
 export type DealUpdateStatus = z.infer<typeof zDealUpdateStatus>;
 
@@ -66,6 +68,8 @@ export const zDealUpdateConfirm = zMeetingRef.extend({
   minutesKey: z.string().min(1).max(80),
   nextStep: zDealUpdateNextStep.nullable(),
   note: z.string().max(DEAL_UPDATE_NOTE_MAX * 4).nullable(),
+  // The recorder's tick that the next step and the note will be read by the whole organization although the meeting is for attendees only. Needed only then (#6109); the server decides, not the card.
+  orgVisibleAck: z.boolean().optional(),
 });
 export type DealUpdateConfirm = z.infer<typeof zDealUpdateConfirm>;
 // The route's input: one idempotency key per confirm click, so a double click or a retry gets the first answer and never a second task.
@@ -79,6 +83,8 @@ export const zDealMeetingUpdateApply = z.strictObject({
   note: z.string().nullable(),
   // The offset-bearing instant the task is due, from the day above (set by the meetings command).
   due: z.iso.datetime({ offset: true }).nullable(),
+  // The recorder's tick that the whole organization may read the step and the note, carried from the meetings command; the CRM command checks it against the meeting's audience too (#6109).
+  orgVisibleAck: z.boolean(),
 });
 export type DealMeetingUpdateApply = z.infer<typeof zDealMeetingUpdateApply>;
 

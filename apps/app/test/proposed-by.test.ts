@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { proposalSource } from '../src/lib/proposed-by.ts';
 
 const U = 'UNCLASSIFIED';
-const line = (debitAccount: string, source?: string) => ({ debitAccount, accountRule: source ? { source } : null });
+const line = (account: string, source?: string) => ({ account, accountRule: source ? { source } : null });
 
 describe('proposalSource', () => {
   it('names the source when every line with an account has the same one', () => {
@@ -24,5 +24,7 @@ describe('proposalSource', () => {
     // An account with no rule behind it has an unknown source: it is not left out, so it keeps the others' source from being named.
     expect(proposalSource([line('6422', 'builtin'), line('6421')], U)).toBeNull();
     expect(proposalSource([], U)).toBeNull();
+    // Legacy stored payloads with debitAccount remain readable.
+    expect(proposalSource([{ debitAccount: '6422', accountRule: { source: 'builtin' } }, { debitAccount: U, accountRule: { source: 'unclassified' } }], U)).toBe('builtin');
   });
 });

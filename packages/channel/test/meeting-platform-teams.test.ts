@@ -600,6 +600,26 @@ describe('parseTeamsVtt', () => {
     expect(parseTeamsVtt('99:00:00.000 --> 99:00:05.000\nlate\n').entries[0]?.startSeconds).toBe(86_400);
     for (const garbage of ['', 'WEBVTT', '-->', '<<<<>>>>', '\u0000\u0000 --> \u0000', 'a\n--> \n\n']) expect(() => parseTeamsVtt(garbage)).not.toThrow();
   });
+
+  it('strips variation selectors (U+FE00-FE0F, U+E0100-E01EF) from speaker labels and text while keeping emoji presentation (#6188)', () => {
+    const vtt = [
+      'WEBVTT',
+      '',
+      '00:00:01.000 --> 00:00:02.000',
+      '<v Lan\u{E0101}\uFE0F>Xin\u{E0101} ch\u00E0o\uFE0F \u2600\uFE0F\u{E0102}</v>',
+      '',
+      '00:00:03.000 --> 00:00:04.000',
+      '<v \u{E0101}>\u{E0101}\uFE0F</v>',
+      '',
+      '00:00:05.000 --> 00:00:06.000',
+      '<v \u{E0101}\uFE0F>C\u00F2n l\u1EA1i</v>',
+      '',
+    ].join('\n');
+    expect(parseTeamsVtt(vtt).entries).toEqual([
+      { startSeconds: 1, endSeconds: 2, speaker: 'Lan', text: 'Xin ch\u00E0o \u2600\uFE0F' },
+      { startSeconds: 5, endSeconds: 6, speaker: null, text: 'C\u00F2n l\u1EA1i' },
+    ]);
+  });
 });
 
 describe('teamsConnectProblem', () => {

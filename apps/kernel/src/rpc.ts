@@ -82,7 +82,7 @@ import { getPartyTaxLookupAdapter } from './tax-lookup-casso.ts';
 import { runContactImportTaxLookup } from './tax-lookup-import.ts';
 import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
-import type { FollowupSource, MeetingBriefSource, QuoteSuggestSource, SuggestedSlots } from '@ludy/mod-crm';
+import type { FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, Notes, Transcript } from '@ludy/kernel-contract';
 import type { ProjectCycleSummarySource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource } from '@ludy/mod-projects';
@@ -177,7 +177,7 @@ import { prepareRoadmapChangelogDraft, prepareRoadmapDedupe, prepareRoadmapSigna
 import { prepareProjectTriageAssist, projectTriageAi } from './project-triage-ai.ts';
 import { prepareProjectGithubIssueMatch, prepareProjectGithubPrSummary, projectGithubAi } from './project-github-ai.ts';
 import { prepareProjectWorkloadRebalanceAssist, projectWorkloadAi } from './project-workload-ai.ts';
-import { quoteAi, suggestQuoteLines } from './quote-ai.ts';
+import { quoteAi, suggestQuoteForDeal } from './quote-ai.ts';
 import {
   analyzeSignAuditReadiness,
   analyzeSignPacketConsistency,
@@ -197,7 +197,7 @@ import {
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
-import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, runMeetingOpenPoints, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest } from './member-vy-ports.ts';
+import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
@@ -625,6 +625,30 @@ function caldavFailure(error: unknown): DomainError {
   if (code === 'blocked' || code === 'invalid_url' || code === 'dns') return new DomainError('CALDAV_UNREACHABLE', 422, 'Không kết nối được tới địa chỉ này (chỉ nhận máy chủ công khai trên internet)');
   if (code === 'NO_CREDENTIAL') return new DomainError('CALDAV_NO_CREDENTIAL', 422, 'Cần nhập tên đăng nhập và mật khẩu ứng dụng');
   return new DomainError('CALDAV_PROVIDER_FAILED', 503, 'Máy chủ lịch không phản hồi đúng, hãy thử lại sau');
+}
+
+const SANDBOX_COMMENT_WINDOW_MS = 60_000;
+const SANDBOX_COMMENT_PER_MINUTE = 30;
+const SANDBOX_COMMENT_MAX_ORGS = 10_000;
+
+// Sliding 60-second per-org rate limit for offline sandbox comments, pruning expired org buckets on the oldest-first Map (#2331 item 3).
+export function takeSandboxStamp(stamps: Map<string, number[]>, orgId: string, now: number, maxOrgs: number = SANDBOX_COMMENT_MAX_ORGS): boolean {
+  for (const [key, list] of stamps) {
+    const newest = list[list.length - 1];
+    if (newest !== undefined && now - newest < SANDBOX_COMMENT_WINDOW_MS) break;
+    stamps.delete(key);
+  }
+  const existing = stamps.get(orgId);
+  const recent = existing ? existing.filter((t) => now - t < SANDBOX_COMMENT_WINDOW_MS) : [];
+  if (!existing && stamps.size >= maxOrgs) return false;
+  if (recent.length >= SANDBOX_COMMENT_PER_MINUTE) {
+    if (recent.length === 0) stamps.delete(orgId);
+    else stamps.set(orgId, recent);
+    return false;
+  }
+  stamps.delete(orgId);
+  stamps.set(orgId, [...recent, now]);
+  return true;
 }
 
 // sendInviteMail unset: invite mail is off (tests, or an embedder without mail). channels unset: no channel can be
@@ -1635,6 +1659,10 @@ export function createRpcHandler(
         }),
       ),
       export: os.org.export.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.org.export.get', {}, { actor, orgId }))),
+      hrMinutesAttach: {
+        get: os.org.hrMinutesAttach.get.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.org.hr_minutes_attach.get', {}, { actor, orgId }))),
+        set: os.org.hrMinutesAttach.set.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.org.set_hr_minutes_attach', input, { actor, orgId }))),
+      },
     },
     hr: {
       departments: {
@@ -2272,6 +2300,11 @@ export function createRpcHandler(
           }),
         ),
       },
+      minutesCopy: {
+        list: os.hr.minutesCopy.list.handler(hrQuery('hr.minutes_copy.list')),
+        get: os.hr.minutesCopy.get.handler(hrQuery('hr.minutes_copy.get')),
+        delete: os.hr.minutesCopy.delete.handler(hrCommand('hr.minutes_copy.delete')),
+      },
     },
     notes: {
       list: os.notes.list.handler(notesQuery('notes.note.list')),
@@ -2396,6 +2429,8 @@ export function createRpcHandler(
       ),
       followup: {
         draft: os.meetings.followup.draft.handler(meetingsQuery('meetings.followup.draft')),
+        // Which recipients answered the sent follow-up (#6102): the recorder's, a verified reply and its Inbox thread, no text of the reply.
+        replies: os.meetings.followup.replies.handler(meetingsQuery('meetings.followup.replies')),
         // The wording is asked of the model outside any transaction, from the language and sender the draft read in the recorder's own one (recorder only).
         wording: os.meetings.followup.wording.handler(({ context, input }) =>
           inMeetings(context, async (orgId, actor) => {
@@ -2461,6 +2496,9 @@ export function createRpcHandler(
         projectCard: os.meetings.links.projectCard.handler(meetingsQuery('meetings.link.project_card')),
         suggest: os.meetings.links.suggest.handler(meetingsQuery('meetings.link.suggest')),
       },
+      reminder: {
+        overdueItems: os.meetings.reminder.overdueItems.handler(meetingsQuery('meetings.reminder.overdue_items')),
+      },
       template: {
         list: os.meetings.template.list.handler(meetingsQuery('meetings.template.list')),
         create: os.meetings.template.create.handler(meetingsCommand('meetings.template.create')),
@@ -2497,6 +2535,11 @@ export function createRpcHandler(
         revoke: os.meetings.minutesLink.revoke.handler(meetingsCommand('meetings.minutes_link.revoke')),
         list: os.meetings.minutesLink.list.handler(meetingsQuery('meetings.minutes_link.list')),
         orgList: os.meetings.minutesLink.orgList.handler(meetingsQuery('meetings.minutes_link.org_list')),
+      },
+      minutesHr: {
+        list: os.meetings.minutesHr.list.handler(meetingsQuery('meetings.minutes.hr_links')),
+        attach: os.meetings.minutesHr.attach.handler(meetingsCommand('meetings.minutes.attach_hr')),
+        detach: os.meetings.minutesHr.detach.handler(meetingsCommand('meetings.minutes.detach_hr')),
       },
       search: os.meetings.search.handler(meetingsQuery('meetings.search')),
       speakingStyle: { get: os.meetings.speakingStyle.get.handler(meetingsQuery('meetings.speaking_style.get')) },
@@ -2671,6 +2714,14 @@ export function createRpcHandler(
           inMeetings(context, (orgId, actor) => runMeetingOpenPoints({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input.meetingId)),
         ),
       },
+      // A decision of the draft that contradicts an earlier one of the same series (#6097): `status` feeds the card, `check` runs the recorder's own Vy once over the draft's decisions and the series' published
+      // ones the recorder reads, and returns the checked conflicts (both lines as written, one line of why) to the browser; nothing is stored, sent or published, and it never blocks the publish. See member-vy-ports.ts.
+      decisionConflict: {
+        status: os.meetings.decisionConflict.status.handler(meetingsQuery('meetings.decision_conflict.status')),
+        check: os.meetings.decisionConflict.check.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => runMeetingDecisionConflict({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input.meetingId)),
+        ),
+      },
       // "Viết thành quy trình" (#5888): `status` feeds the button, `propose` runs the recorder's own Vy once, stores the checked proposal in the run's private result and returns it, with the run's id, to the browser.
       // `save` is the recorder's second click and takes the run only: the stored proposal is read, refused if the transcript changed since, and one private note linked to the meeting is written. See member-vy-ports.ts.
       procedure: {
@@ -2772,6 +2823,11 @@ export function createRpcHandler(
         get: os.meetings.weekly.get.handler(meetingsQuery('meetings.weekly.get')),
         set: os.meetings.weekly.set.handler(meetingsCommand('meetings.weekly.set')),
       },
+      // Read-only sample meeting shown on first use (#6178): per-member permanent dismissal state.
+      sample: {
+        status: os.meetings.sample.status.handler(meetingsQuery('meetings.sample.status')),
+        dismiss: os.meetings.sample.dismiss.handler(meetingsCommand('meetings.sample.dismiss')),
+      },
       // Agenda adherence (#3959): `agenda` is the open-item list the recorder sees before clicking (no model), `status` the button, `check` the click that has the recorder's own Vy compare the agenda with the transcript
       // and answer, per agenda line, covered with the transcript lines it cites, or not heard. Nothing is stored; see member-vy-ports.ts.
       adherence: {
@@ -2861,8 +2917,8 @@ export function createRpcHandler(
         report: os.crm.quotes.report.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote.report', input, { actor, orgId }))),
         suggest: os.crm.quotes.suggest.handler(({ context, input }) =>
           inCrm(context, async (orgId, actor) => {
-            const source = await runtime.query<QuoteSuggestSource>('crm.quote.suggest_source', input, { actor, orgId });
-            return suggestQuoteLines(quoteCoworker, orgId, actor.userId, source);
+            // The published minutes of the deal's meetings the member reads join the source (#5889), asked for inside the suggestion once the model, the org's switch and the budget say yes.
+            return suggestQuoteForDeal(runtime, quoteCoworker, orgId, actor, input);
           }),
         ),
         save: os.crm.quotes.save.handler(crmCommand('crm.quote.save')),
@@ -4613,11 +4669,12 @@ export function createRpcHandler(
       deleteSavedReply: os.conversations.deleteSavedReply.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.saved_reply_delete', input, { actor, orgId }))),
       sandboxComment: os.conversations.sandboxComment.handler(({ context, input }) =>
         inOrg(context, async (orgId, actor) => {
+          if (!channels?.sandbox) throw new DomainError('CHANNEL_PROVIDER_DISABLED', 404, 'Kênh thử nghiệm (sandbox) chưa được bật');
           // The intake is shared by every org, so a demo comment is limited per org: thirty a minute.
-          const stamp = Date.now();
-          const recent = (sandboxStamps.get(orgId) ?? []).filter((t) => stamp - t < 60_000);
-          if (recent.length >= 30) throw new ORPCError('TOO_MANY_REQUESTS', { status: 429, message: 'Tạo bình luận thử quá nhanh, hãy thử lại sau một phút' });
-          sandboxStamps.set(orgId, [...recent, stamp]);
+          const stamp = (channels.connectClock ?? Date.now)();
+          if (!takeSandboxStamp(sandboxStamps, orgId, stamp)) {
+            throw new ORPCError('TOO_MANY_REQUESTS', { status: 429, message: 'Tạo bình luận thử quá nhanh, hãy thử lại sau một phút' });
+          }
           const made = await runtime.execute<{ accountId: string; events: ConversationEvent[] }>('kernel.conversation.sandbox_comment', input, { actor, orgId });
           const body = sandboxNoticeBody({ ...made, connectionId: input.connectionId });
           await runtime.orgless(async (db) => {

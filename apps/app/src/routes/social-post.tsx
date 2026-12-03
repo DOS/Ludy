@@ -4635,6 +4635,7 @@ function PostScreen({ slug, postId }: { slug: string; postId: string }) {
               {t('commentsTitle')}
             </h2>
             {canDecide &&
+              getConfig().channels?.sandbox === true &&
               p.variants
                 .filter((v) => v.provider === 'sandbox' && v.status === 'published' && v.externalPostId)
                 .map((v) => <SandboxCommentButton key={v.id} connectionId={v.connectionId} postId={v.externalPostId as string} />)}

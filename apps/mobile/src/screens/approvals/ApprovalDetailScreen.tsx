@@ -416,13 +416,15 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
     }
   }
 
+  const lineAccountOf = (line: { account?: string; debitAccount?: string }) => line.account ?? line.debitAccount ?? '';
+
   async function onSaveInboxEdit() {
     if (!inboxDetail || !purchasePayload) return;
     const changedLines = purchasePayload.lines
-      .filter((line) => lineEdits[line.lineNo] && lineEdits[line.lineNo] !== line.debitAccount)
+      .filter((line) => Boolean(lineEdits[line.lineNo]) && lineEdits[line.lineNo] !== lineAccountOf(line))
       .map((line) => ({
         lineNo: line.lineNo,
-        debitAccount: lineEdits[line.lineNo] as string,
+        account: lineEdits[line.lineNo] as string,
       }));
     if (changedLines.length === 0) {
       setEditingAccounts(false);
@@ -430,7 +432,7 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
     }
     setFeedback(null);
     setBusyAction('edit');
-    const linesKey = changedLines.map((l) => `${l.lineNo}=${l.debitAccount}`).join(',');
+    const linesKey = changedLines.map((l) => `${l.lineNo}=${l.account}`).join(',');
     const slot = `edit:${inboxDetail.id}:${inboxDetail.revision}:${linesKey}`;
     try {
       const outcome = await editInboxProposal(
@@ -809,7 +811,7 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
               ? purchasePayload.lines
               : purchasePayload.lines.slice(0, INITIAL_LINES_PREVIEW)
             ).map((line) => {
-              const currentAcct = lineEdits[line.lineNo] ?? line.debitAccount;
+              const currentAcct = lineEdits[line.lineNo] ?? lineAccountOf(line);
               const accountKey =
                 invoiceDirection === 'sale'
                   ? 'approvals.detail.lineCreditAccount'

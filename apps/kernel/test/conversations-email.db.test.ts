@@ -17,6 +17,7 @@ import { DEFAULT_USAGE_LIMITS, createOrg, kernelCommands, kernelQueries, upsertI
 import type { ConversationDetail, ConversationListed } from '@ludy/kernel-contract';
 import { Runtime, defineQuery, inboundKey, newInboundBlobId, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { processInboundEmail } from '../src/inbound.ts';
+import { contextToken } from './context-token.ts';
 import { inProcessExtract } from './extract-service.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -506,6 +507,46 @@ suite('customer email in the Inbox on PostgreSQL (#2439)', () => {
     const two = await send(2);
     expect((await messagesOf(thread?.id as string)).slice(-1)[0]).toMatchObject({ send_state: 'failed', send_error_code: 'SUPPRESSED' });
     expect(two.mailId).toBeTruthy();
+
+    // Suppressed / failed email replies cannot be marked sent, while unknown and post-send bounced replies can (#2331 item 5).
+    await expect(exec(o, o.owner, 'kernel.conversation.reply_settle', { messageId: two.reply.messageId, action: 'mark_sent' })).rejects.toMatchObject({
+      code: 'MESSAGE_NOT_SETTLEABLE',
+      status: 409,
+    });
+    await expect(exec(o, o.owner, 'kernel.conversation.reply_settle', { messageId: one.reply.messageId, action: 'mark_sent' })).resolves.toMatchObject({ state: 'sent' });
+
+    // A rejected send (mail_message = failed) also refuses mark_sent; a sent email that later bounces hard allows it.
+    await deliver(o.address, raw({ to: o.address, messageId: '<s2@mau.test>', from: 'other@mau.test' }));
+    const thread2 = (await threads(o))[1];
+    const rFailed = await exec<{ messageId: string }>(o, o.owner, 'kernel.conversation.reply', { conversationId: thread2?.id, lastSeenSeq: 1, body: 'Fail test' });
+    const [mFailed] = await rows<{ id: string }>('SELECT id FROM ludy_kernel.mail_message WHERE org_id = $1 AND source_id = $2', [o.orgId, rFailed.messageId]);
+    const bFailed = await sys<{ attempt: number }>(o, 'kernel.mail.queue.begin', { messageId: mFailed?.id, provider: 'smtp', safety: 'never' });
+    await sys(o, 'kernel.mail.queue.record', { messageId: mFailed?.id, attempt: bFailed.attempt, outcome: 'failed', errorCode: 'INVALID_RECIPIENT' });
+    await expect(exec(o, o.owner, 'kernel.conversation.reply_settle', { messageId: rFailed.messageId, action: 'mark_sent' })).rejects.toMatchObject({
+      code: 'MESSAGE_NOT_SETTLEABLE',
+      status: 409,
+    });
+
+    const rBounced = await exec<{ messageId: string }>(o, o.owner, 'kernel.conversation.reply', { conversationId: thread2?.id, lastSeenSeq: 2, body: 'Bounce test' });
+    const [mBounced] = await rows<{ id: string }>('SELECT id FROM ludy_kernel.mail_message WHERE org_id = $1 AND source_id = $2', [o.orgId, rBounced.messageId]);
+    const bBounced = await sys<{ attempt: number }>(o, 'kernel.mail.queue.begin', { messageId: mBounced?.id, provider: 'smtp', safety: 'never' });
+    await sys(o, 'kernel.mail.queue.record', { messageId: mBounced?.id, attempt: bBounced.attempt, outcome: 'sent', providerMessageId: `msg-${randomUUID()}` });
+    await sys(o, 'kernel.mail.event.record', { messageId: mBounced?.id, provider: 'smtp', providerEventId: `dsn:${randomUUID()}`, kind: 'bounce_hard', occurredAt: new Date().toISOString(), detail: {} });
+    expect((await messagesOf(thread2?.id as string)).slice(-1)[0]).toMatchObject({ send_state: 'failed' });
+    await expect(exec(o, o.owner, 'kernel.conversation.reply_settle', { messageId: rBounced.messageId, action: 'mark_sent' })).resolves.toMatchObject({ state: 'sent' });
+
+    // An ambiguous send that receives bounce_hard and is then retried by queue.begin (moving mail_message.status to
+    // 'failed' via suppression) still has its mail_event proof, so mark_sent succeeds.
+    await deliver(o.address, raw({ to: o.address, messageId: '<s3@mau.test>', from: 'other2@mau.test' }));
+    const thread3 = (await threads(o)).find((t) => t.id !== thread?.id && t.id !== thread2?.id);
+    const rAmbig = await exec<{ messageId: string }>(o, o.owner, 'kernel.conversation.reply', { conversationId: thread3?.id, lastSeenSeq: 1, body: 'Ambig bounce retry' });
+    const [mAmbig] = await rows<{ id: string }>('SELECT id FROM ludy_kernel.mail_message WHERE org_id = $1 AND source_id = $2', [o.orgId, rAmbig.messageId]);
+    const bAmbig = await sys<{ attempt: number }>(o, 'kernel.mail.queue.begin', { messageId: mAmbig?.id, provider: 'smtp', safety: 'idempotent' });
+    await sys(o, 'kernel.mail.queue.record', { messageId: mAmbig?.id, attempt: bAmbig.attempt, outcome: 'ambiguous', errorCode: 'SEND_TIMEOUT' });
+    await sys(o, 'kernel.mail.event.record', { messageId: mAmbig?.id, provider: 'smtp', providerEventId: `dsn:${randomUUID()}`, kind: 'bounce_hard', occurredAt: new Date().toISOString(), detail: {} });
+    await sys(o, 'kernel.mail.queue.begin', { messageId: mAmbig?.id, provider: 'smtp', safety: 'idempotent' });
+    expect(await rows<{ status: string }>('SELECT status FROM ludy_kernel.mail_message WHERE org_id = $1 AND id = $2', [o.orgId, mAmbig?.id])).toEqual([{ status: 'failed' }]);
+    await expect(exec(o, o.owner, 'kernel.conversation.reply_settle', { messageId: rAmbig.messageId, action: 'mark_sent' })).resolves.toMatchObject({ state: 'sent' });
   });
 
   it('is deleted like any conversation: when the customer is erased (the reply mail loses its address), by the retention purge, and with the org', async () => {
@@ -568,6 +609,63 @@ suite('customer email in the Inbox on PostgreSQL (#2439)', () => {
     const [thread] = await threads(o);
     await expect(exec(o, o.owner, 'kernel.conversation.assign', { conversationId: thread?.id, assigneeUserId: o.member })).rejects.toMatchObject({ code: 'ASSIGNEE_NOT_ALLOWED' });
     await exec(o, o.owner, 'kernel.conversation.assign', { conversationId: thread?.id, assigneeUserId: o.owner });
+  });
+
+  it('requires both kernel.conversation.direct.read and kernel.conversation.direct.write to write or be assigned an email thread (#2331)', async () => {
+    const o = await org();
+    await admin((c) => c.query("INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, granted_by) VALUES ($1, $2, 'desk.agent', $3)", [o.orgId, o.member, o.owner]));
+    await deliver(o.address, raw({ to: o.address, messageId: '<split-email@mau.test>' }));
+    const [thread] = await threads(o);
+    const threadId = thread?.id as string;
+    const ownerReply = await exec<{ messageId: string }>(o, o.owner, 'kernel.conversation.reply', { conversationId: threadId, lastSeenSeq: 1, body: 'Dạ chào anh chị.' });
+    const [replyMail] = await rows<{ id: string }>("SELECT id FROM ludy_kernel.mail_message WHERE org_id = $1 AND source = 'kernel.conversation.reply' AND source_id = $2", [
+      o.orgId,
+      ownerReply.messageId,
+    ]);
+    const asMember = async <T>(user: string, fn: (c: pg.Client) => Promise<T>): Promise<T> => {
+      const appUrl = new URL(adminUrl);
+      appUrl.username = 'ludy_app';
+      appUrl.password = 'test-app-pw';
+      const c = new pg.Client({ connectionString: appUrl.toString() });
+      await c.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, contextToken(user, o.orgId)]);
+        return await fn(c);
+      } finally {
+        await c.query('ROLLBACK').catch(() => {});
+        await c.end();
+      }
+    };
+
+    await admin((c) => c.query("DELETE FROM ludy_kernel.role_permission WHERE role_key = 'desk.agent' AND permission = 'kernel.conversation.direct.write'"));
+    try {
+      await expect(detail(o, o.member, threadId)).resolves.toMatchObject({ conversation: { id: threadId } });
+      await expect(exec(o, o.member, 'kernel.conversation.mark_read', { conversationId: threadId, seq: 2 })).resolves.toBeDefined();
+      await expect(exec(o, o.member, 'kernel.conversation.reply', { conversationId: threadId, lastSeenSeq: 2, body: 'Dạ.' })).rejects.toMatchObject({ status: 403 });
+      await expect(exec(o, o.member, 'kernel.conversation.note', { conversationId: threadId, body: 'Ghi chú' })).rejects.toMatchObject({ status: 403 });
+      await expect(exec(o, o.member, 'kernel.conversation.follow_up', { conversationId: threadId, title: 'Việc', assigneePositionId: null })).rejects.toMatchObject({ status: 403 });
+      await expect(exec(o, o.owner, 'kernel.conversation.assign', { conversationId: threadId, assigneeUserId: o.member })).rejects.toMatchObject({ code: 'ASSIGNEE_NOT_ALLOWED' });
+
+      // Raw-SQL RLS on mail_message allows SELECT for direct.read but rejects INSERT and UPDATE without direct.write (42501).
+      const visible = await asMember(o.member, async (c) => (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.mail_message WHERE id = $1', [replyMail?.id])).rows);
+      expect(visible).toEqual([{ id: replyMail?.id }]);
+      await expect(
+        asMember(o.member, (c) =>
+          c.query(
+            "INSERT INTO ludy_kernel.mail_message (org_id, stream, source, source_id, template_key, to_hash, message_id_header) VALUES ($1, 'transactional', 'kernel.conversation.reply', $2, 'kernel.conversation_reply', $3, $4)",
+            [o.orgId, ownerReply.messageId, 'b'.repeat(64), `<forged-${randomUUID()}@mau.test>`],
+          ),
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(asMember(o.member, (c) => c.query('UPDATE ludy_kernel.mail_message SET subject = NULL WHERE id = $1', [replyMail?.id]))).rejects.toMatchObject({ code: '42501' });
+    } finally {
+      await admin((c) => c.query("INSERT INTO ludy_kernel.role_permission (role_key, permission) VALUES ('desk.agent', 'kernel.conversation.direct.write') ON CONFLICT DO NOTHING"));
+    }
+
+    await expect(exec(o, o.owner, 'kernel.conversation.assign', { conversationId: threadId, assigneeUserId: o.member })).resolves.toBeDefined();
+    await expect(exec(o, o.member, 'kernel.conversation.note', { conversationId: threadId, body: 'Ghi chú sau khi đủ quyền' })).resolves.toBeDefined();
+    await expect(exec(o, o.member, 'kernel.conversation.reply', { conversationId: threadId, lastSeenSeq: 2, body: 'Dạ em đã nhận thông tin ạ.' })).resolves.toBeDefined();
   });
 
   it("dates a thread by the mail's arrival when its Date header is years off, and keeps the customer name against an unverified sender", async () => {
