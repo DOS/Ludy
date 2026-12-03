@@ -338,7 +338,7 @@ suite('eSign Slice 8a bulk send security invariants (#6296)', () => {
       workerClient.release();
     }
 
-    // Worker-only definers deny PUBLIC and ludy_app, allow ludy_worker.
+    // Worker-only definers deny PUBLIC and ludy_app, allow worker role only.
     const aclCheck = await adminPool!.query<{ fn: string; app_can: boolean; pub_can: boolean; worker_can: boolean }>(
       `SELECT p.proname AS fn,
               pg_catalog.has_function_privilege('${ids.role('app')}', p.oid, 'EXECUTE') AS app_can,

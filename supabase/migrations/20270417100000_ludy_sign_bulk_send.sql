@@ -52,6 +52,9 @@ CREATE INDEX IF NOT EXISTS bulk_send_org_created_idx
 CREATE INDEX IF NOT EXISTS bulk_send_active_idx
   ON ludy_sign.bulk_send (org_id, status, updated_at)
   WHERE status IN ('queued', 'processing');
+CREATE INDEX IF NOT EXISTS bulk_send_recovery_idx
+  ON ludy_sign.bulk_send (updated_at, org_id, id)
+  WHERE status IN ('queued', 'processing', 'cancelled');
 CREATE INDEX IF NOT EXISTS bulk_send_template_idx
   ON ludy_sign.bulk_send (org_id, template_id);
 CREATE INDEX IF NOT EXISTS bulk_send_created_by_idx
@@ -95,6 +98,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS bulk_send_recipient_envelope_uidx
   WHERE envelope_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS bulk_send_recipient_status_idx
   ON ludy_sign.bulk_send_recipient (org_id, bulk_send_id, status, row_index);
+CREATE INDEX IF NOT EXISTS bulk_send_recipient_cleanup_idx
+  ON ludy_sign.bulk_send_recipient (updated_at, org_id)
+  WHERE merge_values_json IS NOT NULL;
 
 -- ---------------------------------------------------------------------------
 -- 3. ludy_sign.envelope.bulk_send_id + restated ludy_sign.envelope_guard()

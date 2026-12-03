@@ -1170,6 +1170,11 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'not_personal',
     reason: 'Integer count of recipients in a bulk send batch, not personal data',
   },
+  'ludy_sign.bulk_send.require_email_otp': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Boolean flag configuring whether recipients of a bulk send batch require email OTP verification',
+  },
   'ludy_sign.bulk_send_recipient.recipient_name': {
     kind: 'name',
     handling: 'erase',

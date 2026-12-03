@@ -24,9 +24,11 @@ import {
   zSignBulkListInput,
   zSignBulkMintLinkInput,
   zSignBulkRetryFailedInput,
+  zSignFieldType,
   type SignBulkSummary,
-  type SignFieldType,
 } from '@ludy/kernel-contract';
+
+type SignFieldType = z.infer<typeof zSignFieldType>;
 import {
   DomainError,
   defineCommand,
@@ -201,15 +203,6 @@ interface EligibleTemplateBundle {
     fixed_user_id: string;
     name: string;
     email: string | null;
-  }>;
-  ccRoles: Array<{
-    id: string;
-    role_key: string;
-    signer_role: 'cc';
-    role_label: string;
-    routing_order: number;
-    delivery_mode: 'link' | 'email';
-    require_email_otp: boolean;
   }>;
   docs: EligibleDocSpec[];
   fields: Array<{
@@ -546,10 +539,6 @@ async function resolveBulkTemplateEligibility(
 
   const fixedRoles = await resolveFixedRoleProfiles(ctx, otherActiveRoles);
 
-  const ccRoles = roles
-    .filter((r): r is typeof r & { signer_role: 'cc' } => r.signer_role === 'cc')
-    .filter((r) => r.fixed_user_id !== null);
-
   const fields = await ctx.trx
     .selectFrom('ludy_sign.template_field')
     .select([
@@ -620,7 +609,6 @@ async function resolveBulkTemplateEligibility(
     template: tpl,
     targetRole,
     fixedRoles,
-    ccRoles,
     docs,
     fields,
     mergeVariables,
@@ -642,7 +630,6 @@ function buildBulkTemplateSnapshot(bundle: EligibleTemplateBundle): Record<strin
       require_email_otp: r.require_email_otp,
       fixed_user_id: r.fixed_user_id,
     })),
-    ccRoles: bundle.ccRoles,
     docs: bundle.docs,
     fields: bundle.fields,
     mergeVariables: bundle.mergeVariables,
@@ -698,7 +685,6 @@ async function resolveBatchTemplateBundle(
             require_email_otp: boolean;
             fixed_user_id: string | null;
           }>;
-          ccRoles?: EligibleTemplateBundle['ccRoles'];
           docs?: EligibleDocSpec[];
           fields?: EligibleTemplateBundle['fields'];
           mergeVariables?: string[];
@@ -711,7 +697,6 @@ async function resolveBatchTemplateBundle(
     !snap.template ||
     !snap.targetRole ||
     !Array.isArray(snap.fixedRoles) ||
-    !Array.isArray(snap.ccRoles) ||
     !Array.isArray(snap.docs) ||
     !Array.isArray(snap.fields) ||
     !Array.isArray(snap.mergeVariables) ||
@@ -721,14 +706,30 @@ async function resolveBatchTemplateBundle(
   }
 
   for (const d of snap.docs) {
-    await assertSignSourceFileConfidentiality(ctx, d.fileId);
+    await assertSignSourceFileConfidentiality(ctx, {
+      fileId: d.fileId,
+      storageKey: d.storageKey,
+      sourceKind: 'standalone',
+      sourceId: null,
+      envelopeCreatedAt: ctx.now,
+      allowTemplate: true,
+    });
+    if (d.sourceDocxFileId) {
+      await assertSignSourceFileConfidentiality(ctx, {
+        fileId: d.sourceDocxFileId,
+        ...(d.sourceDocxStorageKey ? { storageKey: d.sourceDocxStorageKey } : {}),
+        sourceKind: 'standalone',
+        sourceId: null,
+        envelopeCreatedAt: ctx.now,
+        allowTemplate: true,
+      });
+    }
   }
   const fixedRoles = await resolveFixedRoleProfiles(ctx, snap.fixedRoles);
   return {
     template: snap.template,
     targetRole: snap.targetRole,
     fixedRoles,
-    ccRoles: snap.ccRoles,
     docs: snap.docs,
     fields: snap.fields,
     mergeVariables: snap.mergeVariables,
@@ -2340,6 +2341,39 @@ export const bulkSendSendMergedRecipient = defineCommand({
       env.inspect_status !== 'passed' ||
       envDocs.some((d) => d.inspect_status !== 'passed')
     ) {
+      if (env.status === 'draft') {
+        await ctx.trx
+          .updateTable('ludy_sign.envelope')
+          .set({
+            status: 'voided',
+            voided_at: ctx.now,
+            voided_by: null,
+            void_reason: 'docx_merge_failed',
+            pending_merge_values_json: null,
+            version: env.version + 1,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', env.id)
+          .execute();
+        await ctx.trx
+          .updateTable('ludy_sign.signer')
+          .set({ status: 'voided', updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('envelope_id', '=', env.id)
+          .where('status', 'in', ['waiting', 'pending', 'viewed'])
+          .execute();
+        await appendSigningEvent(ctx.trx, {
+          orgId: ctx.orgId,
+          envelopeId: env.id,
+          eventType: 'envelope_voided',
+          actorType: 'system',
+          actorLabel: actorLabelOfCtx(ctx),
+          documentSha256: env.source_sha256,
+          payloadJson: { bulkSendId: batch.id, reason: 'docx_merge_failed' },
+          occurredAt: ctx.now,
+        });
+      }
       await ctx.trx
         .updateTable('ludy_sign.bulk_send_recipient')
         .set({
