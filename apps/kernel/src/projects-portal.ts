@@ -188,15 +188,6 @@ export function verifyPortalSessionForBody(
   return verifyPortalSessionCookie(cookieHeader, key, expectedTokenHash, nowMs);
 }
 
-export function verifyPortalCookieForBody(
-  body: unknown,
-  cookieHeader: string | undefined,
-  key: Buffer,
-  nowMs = Date.now(),
-): { orgId?: string; portalLinkId: string; emailHash: string } | null {
-  return verifyPortalSessionForBody(body, undefined, cookieHeader, key, nowMs);
-}
-
 export function formatPortalSessionSetCookie(
   value: string,
   maxAgeSeconds: number,

@@ -132,12 +132,18 @@ BEGIN
   END IF;
 
   -- Serialize concurrent OTP issuance per link only after allowlist membership passes so unlisted
-  -- probes cannot take the row lock, and re-check link state/allowlist under the lock.
+  -- probes cannot take the row lock, and re-check token_hash, link state, and allowlist under the lock.
   SELECT l.* INTO v_link
   FROM ludy_projects.portal_link l
   WHERE l.org_id = v_link.org_id
     AND l.id = v_link.id
+    AND l.token_hash = p_token_hash
   FOR UPDATE;
+
+  -- Re-sample wall-clock time after acquiring FOR UPDATE so concurrent bursts record monotonic
+  -- created_at timestamps matching lock acquisition order.
+  v_now := pg_catalog.clock_timestamp();
+  v_exp := v_now + interval '10 minutes';
 
   IF v_link.id IS NULL OR v_link.revoked_at IS NOT NULL OR v_link.expires_at <= v_now THEN
     RETURN NULL;

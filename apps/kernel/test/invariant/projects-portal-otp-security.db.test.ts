@@ -3,7 +3,7 @@
 // rate limiting, split-origin x-ludy-portal-session + CORS preflight, concurrent portal_otp_request burst
 // serialization, and strict ludy_app-only definer execute matrix on PostgreSQL 17.
 // Part of the invariant suite: keep self-contained (import only workspace packages/app code under test and ./fixtures/*).
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,7 +15,7 @@ import { migrate } from '@ludy/db/migrate';
 import { createOrg, DEFAULT_MESSAGE_ID_DOMAIN, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   PORTAL_SESSION_HEADER,
-  type ProjectPortalLinkCreateResult,
+  type ProjectPortalLinkMutateResult,
 } from '@ludy/kernel-contract';
 import { contentGeneration, Runtime, sha256Hex, type BlobStore, type UserActor } from '@ludy/kernel-runtime';
 import type { MailProvider, OutboundMail } from '@ludy/mail';
@@ -75,6 +75,26 @@ suite('invariant (#6305): portal OTP anti-enumeration, split-origin session head
   let portalTaskId = '';
 
   const asUser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
+
+  async function createPortalLink(input: {
+    label: string;
+    allowedEmails?: string[];
+    allowClientFeedback?: boolean;
+  }) {
+    const token = randomBytes(32).toString('base64url');
+    const res = await runtime.execute<ProjectPortalLinkMutateResult>(
+      'projects.portal.link.create',
+      {
+        projectId,
+        label: input.label,
+        ...(input.allowedEmails ? { allowedEmails: input.allowedEmails } : {}),
+        ...(input.allowClientFeedback !== undefined ? { allowClientFeedback: input.allowClientFeedback } : {}),
+        tokenHash: sha256Hex(token),
+      },
+      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+    return { link: res.link, token };
+  }
 
   async function adminQuery<R extends pg.QueryResultRow = pg.QueryResultRow>(
     text: string,
@@ -138,20 +158,15 @@ suite('invariant (#6305): portal OTP anti-enumeration, split-origin session head
 
     const task = await runtime.execute<{ taskId: string }>(
       'projects.task.create',
-      { projectId, title: 'Deliverable One' },
+      { projectId, title: 'Deliverable One', assigneePositionId: null },
       { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
     );
 
-    const linkForSetup = await runtime.execute<ProjectPortalLinkCreateResult>(
-      'projects.portal.link.create',
-      {
-        projectId,
-        label: 'Setup Portal',
-        allowedEmails: ['allowed@client.test'],
-        allowClientFeedback: true,
-      },
-      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
-    );
+    const linkForSetup = await createPortalLink({
+      label: 'Setup Portal',
+      allowedEmails: ['allowed@client.test'],
+      allowClientFeedback: true,
+    });
     const added = await runtime.execute<{ portalTask: { id: string } }>(
       'projects.portal.task.add',
       { portalLinkId: linkForSetup.link.id, taskId: task.taskId, clientTitle: 'Deliverable One' },
@@ -242,16 +257,11 @@ suite('invariant (#6305): portal OTP anti-enumeration, split-origin session head
   it('returns byte-identical 401 {verified:false,reason:invalid} across all failure states and uniform pre-allowlist 429', async () => {
     const edgeApp = makeEdgeApp();
     const allowedEmail = 'allowed@client.test';
-    const link = await runtime.execute<ProjectPortalLinkCreateResult>(
-      'projects.portal.link.create',
-      {
-        projectId,
-        label: 'Oracle Check Portal',
-        allowedEmails: [allowedEmail],
-        allowClientFeedback: true,
-      },
-      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
-    );
+    const link = await createPortalLink({
+      label: 'Oracle Check Portal',
+      allowedEmails: [allowedEmail],
+      allowClientFeedback: true,
+    });
 
     const sentMails: OutboundMail[] = [];
     const mailer: MailProvider = {
@@ -377,30 +387,20 @@ suite('invariant (#6305): portal OTP anti-enumeration, split-origin session head
   it('authenticates split-origin /view and /feedback via x-ludy-portal-session without Cookie and permits header in CORS preflight', async () => {
     const edgeApp = makeEdgeApp();
     const allowedEmail = 'split@client.test';
-    const linkA = await runtime.execute<ProjectPortalLinkCreateResult>(
-      'projects.portal.link.create',
-      {
-        projectId,
-        label: 'Split Origin Portal A',
-        allowedEmails: [allowedEmail],
-        allowClientFeedback: true,
-      },
-      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
-    );
-    const linkB = await runtime.execute<ProjectPortalLinkCreateResult>(
-      'projects.portal.link.create',
-      {
-        projectId,
-        label: 'Split Origin Portal B',
-        allowedEmails: [allowedEmail],
-        allowClientFeedback: true,
-      },
-      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
-    );
+    const linkA = await createPortalLink({
+      label: 'Split Origin Portal A',
+      allowedEmails: [allowedEmail],
+      allowClientFeedback: true,
+    });
+    const linkB = await createPortalLink({
+      label: 'Split Origin Portal B',
+      allowedEmails: [allowedEmail],
+      allowClientFeedback: true,
+    });
 
     const taskRes = await runtime.execute<{ taskId: string }>(
       'projects.task.create',
-      { projectId, title: 'Split Origin Task' },
+      { projectId, title: 'Split Origin Task', assigneePositionId: null },
       { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
     );
     const addedTaskA = await runtime.execute<{ portalTask: { id: string } }>(
@@ -535,15 +535,10 @@ suite('invariant (#6305): portal OTP anti-enumeration, split-origin session head
 
   it('serializes concurrent portal_otp_request bursts at <= 5/hr and prevents unlisted emails from consuming allowlisted budget', async () => {
     const allowedEmail = 'burst@client.test';
-    const link = await runtime.execute<ProjectPortalLinkCreateResult>(
-      'projects.portal.link.create',
-      {
-        projectId,
-        label: 'Burst Lock Portal',
-        allowedEmails: [allowedEmail],
-      },
-      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
-    );
+    const link = await createPortalLink({
+      label: 'Burst Lock Portal',
+      allowedEmails: [allowedEmail],
+    });
 
     const tokenHash = sha256Hex(link.token);
     const allowedHash = sha256Hex(allowedEmail);
