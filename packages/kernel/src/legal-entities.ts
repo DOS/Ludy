@@ -109,6 +109,9 @@ export function onWrite(taxCode: string | null) {
     if (pg.code === '23514' && pg.message === 'LEGAL_ENTITY_CYCLE') {
       throw new DomainError('LEGAL_ENTITY_CYCLE', 422, 'Pháp nhân cấp trên không được là chính nó hay một đơn vị trực thuộc nó');
     }
+    if (pg.code === 'P0001' && pg.message === 'LEGAL_ENTITY_KIND_BOOKS_LOCKED') {
+      throw new DomainError('LEGAL_ENTITY_KIND_BOOKS_LOCKED', 409, 'Pháp nhân đã có sổ với ngày bắt đầu theo năm tài chính hiện tại nên chưa đổi qua lại với hộ kinh doanh được');
+    }
     throw error;
   };
 }
@@ -139,6 +142,8 @@ export async function assertOrgTaxCodeFree(ctx: Trx, taxCode: string | null): Pr
  */
 export async function defaultKindForTaxCode(ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'> & { userId: string | null }, taxCode: string | null): Promise<'household' | null> {
   if (!taxCode || !/^[0-9]{12}$/.test(taxCode)) return null;
+  // Serialize with set_books_regime and tax_profile.save before locking the entity row (#5309).
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(${`ludy_kernel.tax_profile:${ctx.orgId}`}))`.execute(ctx.trx);
   const entity = await ctx.trx
     .selectFrom('ludy_kernel.legal_entity')
     .select(['id', 'kind'])
@@ -157,12 +162,23 @@ export async function defaultKindForTaxCode(ctx: Pick<CommandContext, 'trx' | 'o
     .limit(1)
     .executeTakeFirst();
   if (chosen) return null;
-  await ctx.trx
-    .updateTable('ludy_kernel.legal_entity')
-    .set({ kind: 'household', updated_by: ctx.userId, updated_at: ctx.now })
-    .where('org_id', '=', ctx.orgId)
-    .where('id', '=', entity.id)
-    .execute();
+  // Do not auto-flip a company to household when it already holds books rows starting outside January 1.
+  try {
+    await sql`SAVEPOINT default_kind_for_tax_code`.execute(ctx.trx);
+    await ctx.trx
+      .updateTable('ludy_kernel.legal_entity')
+      .set({ kind: 'household', updated_by: ctx.userId, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', entity.id)
+      .execute();
+    await sql`RELEASE SAVEPOINT default_kind_for_tax_code`.execute(ctx.trx);
+  } catch (error) {
+    await sql`ROLLBACK TO SAVEPOINT default_kind_for_tax_code`.execute(ctx.trx);
+    await sql`RELEASE SAVEPOINT default_kind_for_tax_code`.execute(ctx.trx);
+    const pg = error as { code?: string; message?: string } | null;
+    if (pg?.code === 'P0001' && pg.message === 'LEGAL_ENTITY_KIND_BOOKS_LOCKED') return null;
+    throw error;
+  }
   return 'household';
 }
 
@@ -255,6 +271,8 @@ export const legalEntityUpdate = defineCommand({
       .where('id', '=', input.legalEntityId)
       .executeTakeFirst();
     if (isDefault?.is_default) await ctx.trx.selectFrom('ludy_kernel.tenant').select('org_id').where('org_id', '=', ctx.orgId).forNoKeyUpdate().execute();
+    // Serialize with set_books_regime and tax_profile.save before locking the entity row (#5309).
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(${`ludy_kernel.tax_profile:${ctx.orgId}`}))`.execute(ctx.trx);
     const before = await ctx.trx
       .selectFrom('ludy_kernel.legal_entity')
       .select(COLUMNS)

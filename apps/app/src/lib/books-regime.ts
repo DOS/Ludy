@@ -33,6 +33,8 @@ export function blockerWording(blocker: BooksBlocker): BlockerWording {
       return { key: blocker.code, date: blocker.entryDate ?? null, count: 0 };
     case 'PENDING_PROPOSALS':
       return { key: blocker.code, date: null, count: blocker.proposalIds?.length ?? 0 };
+    case 'FISCAL_YEAR_UNSUPPORTED':
+      return { key: blocker.code, date: null, count: 0 };
   }
 }
 

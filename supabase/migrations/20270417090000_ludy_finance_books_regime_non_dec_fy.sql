@@ -1,8 +1,10 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Ludy finance (issue #5309, follow-up of #1403 and #1404): lift BOOKS_FISCAL_YEAR_UNSUPPORTED so entities whose
 -- fiscal year does not end in December can switch to Circular 99 books from the first day of a fiscal year starting
--- on or after 2026-01-01, while household legal entities keep month 12 and tax_profile.fiscal_year_end_month stays
--- locked (FISCAL_YEAR_END_LOCKED) once Circular 99 books are chosen. Idempotent; applied files stay untouched.
+-- on or after 2026-01-01, while household legal entities keep month 12, tax_profile.fiscal_year_end_month stays
+-- locked (FISCAL_YEAR_END_LOCKED) across INSERT/UPDATE/DELETE once Circular 99 books are chosen, and
+-- legal_entity.kind cannot switch between household and company/branch if existing books rows would lose alignment.
+-- Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
 
 CREATE OR REPLACE FUNCTION ludy_finance.tax_profile_fiscal_year_guard()
@@ -11,29 +13,68 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
+  v_org uuid := CASE WHEN TG_OP = 'DELETE' THEN OLD.org_id ELSE NEW.org_id END;
   v_has_tt99 boolean;
+  v_prev_month smallint;
+  v_after_month smallint;
   v_mismatched boolean;
   v_new_aligned boolean;
 BEGIN
+  IF TG_OP = 'DELETE' THEN
+    -- Allow whole-tenant teardown (org_purge or ON DELETE CASCADE from ludy_kernel.tenant).
+    IF (
+      (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = CURRENT_USER) = (SELECT p.proowner FROM pg_catalog.pg_proc p WHERE p.oid = 'ludy_kernel.org_purge(integer)'::pg_catalog.regprocedure)
+      AND pg_catalog.current_setting('ludy.org_purge', true) = OLD.org_id::text
+    ) OR NOT EXISTS (SELECT 1 FROM ludy_kernel.tenant t WHERE t.org_id = OLD.org_id) THEN
+      RETURN OLD;
+    END IF;
+  END IF;
   IF TG_OP = 'UPDATE' AND NEW.fiscal_year_end_month IS NOT DISTINCT FROM OLD.fiscal_year_end_month THEN
     RETURN NEW;
   END IF;
   -- Same key as kernel.tax_profile.save and set_books_regime(): whoever comes second sees what the first committed.
-  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('ludy_kernel.tax_profile:' || NEW.org_id::text));
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('ludy_kernel.tax_profile:' || v_org::text));
   SELECT EXISTS (
     SELECT 1 FROM ludy_finance.legal_entity_books b
-    WHERE b.org_id = NEW.org_id AND (b.regime, b.chart_version) <> ('tt133', '2026.1')
+    WHERE b.org_id = v_org AND (b.regime, b.chart_version) <> ('tt133', '2026.1')
   ) INTO v_has_tt99;
   IF NOT v_has_tt99 THEN
-    RETURN NEW;
+    RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
   END IF;
-  -- First profile save (INSERT): the implicit default before a row exists is 12, so saving 12 is allowed; any other month is refused.
+  IF TG_OP = 'DELETE' THEN
+    SELECT t.fiscal_year_end_month INTO v_after_month
+    FROM ludy_kernel.tax_profile t
+    WHERE t.org_id = OLD.org_id AND t.id <> OLD.id
+    ORDER BY t.created_at, t.id
+    LIMIT 1;
+    v_after_month := coalesce(v_after_month, 12);
+    IF v_after_month IS DISTINCT FROM OLD.fiscal_year_end_month
+       OR EXISTS (
+         SELECT 1 FROM ludy_finance.legal_entity_books b
+         JOIN ludy_kernel.legal_entity le ON le.org_id = b.org_id AND le.id = b.legal_entity_id
+         WHERE b.org_id = OLD.org_id AND (b.regime, b.chart_version) <> ('tt133', '2026.1')
+           AND le.kind <> 'household'
+           AND pg_catalog.date_part('month', b.effective_from) <> (v_after_month % 12) + 1
+       ) THEN
+      RAISE EXCEPTION 'FISCAL_YEAR_END_LOCKED' USING ERRCODE = 'P0001',
+        DETAIL = pg_catalog.format('the org keeps Circular 99 books: the month its fiscal year ends stays %s', OLD.fiscal_year_end_month::text);
+    END IF;
+    RETURN OLD;
+  END IF;
+  -- INSERT: if no profile row exists yet, the implicit default is 12, so saving 12 is allowed; if a row already exists,
+  -- only a row matching the effective month (and not altering the first-ordered row's month) is allowed.
   IF TG_OP = 'INSERT' THEN
-    IF NEW.fiscal_year_end_month = 12 THEN
+    SELECT t.fiscal_year_end_month INTO v_prev_month
+    FROM ludy_kernel.tax_profile t
+    WHERE t.org_id = NEW.org_id
+    ORDER BY t.created_at, t.id
+    LIMIT 1;
+    v_prev_month := coalesce(v_prev_month, 12);
+    IF NEW.fiscal_year_end_month = v_prev_month THEN
       RETURN NEW;
     END IF;
     RAISE EXCEPTION 'FISCAL_YEAR_END_LOCKED' USING ERRCODE = 'P0001',
-      DETAIL = 'the org keeps Circular 99 books: the month its fiscal year ends stays 12';
+      DETAIL = pg_catalog.format('the org keeps Circular 99 books: the month its fiscal year ends stays %s', v_prev_month::text);
   END IF;
   -- UPDATE changing fiscal_year_end_month: allow only when repairing a mismatched non-household row so every
   -- non-household non-default books row aligns with the new fiscal-year start month.
@@ -60,6 +101,54 @@ BEGIN
     DETAIL = pg_catalog.format('the org keeps Circular 99 books: the month its fiscal year ends stays %s', OLD.fiscal_year_end_month::text);
 END $$;
 REVOKE ALL ON FUNCTION ludy_finance.tax_profile_fiscal_year_guard() FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
+CREATE OR REPLACE FUNCTION ludy_finance.legal_entity_books_kind_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_end_month smallint;
+  v_old_month smallint;
+  v_new_month smallint;
+BEGIN
+  IF NEW.kind IS NOT DISTINCT FROM OLD.kind THEN
+    RETURN NEW;
+  END IF;
+  IF (OLD.kind = 'household') = (NEW.kind = 'household') THEN
+    RETURN NEW;
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('ludy_kernel.tax_profile:' || NEW.org_id::text));
+  SELECT t.fiscal_year_end_month INTO v_end_month
+  FROM ludy_kernel.tax_profile t
+  WHERE t.org_id = NEW.org_id
+  ORDER BY t.created_at, t.id
+  LIMIT 1;
+  v_end_month := coalesce(v_end_month, 12);
+  v_old_month := CASE WHEN OLD.kind = 'household' THEN 12 ELSE v_end_month END;
+  v_new_month := CASE WHEN NEW.kind = 'household' THEN 12 ELSE v_end_month END;
+  IF v_new_month = v_old_month THEN
+    RETURN NEW;
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM ludy_finance.legal_entity_books b
+    WHERE b.org_id = NEW.org_id AND b.legal_entity_id = NEW.id
+      AND pg_catalog.date_part('month', b.effective_from) <> (v_new_month % 12) + 1
+  ) THEN
+    RAISE EXCEPTION 'LEGAL_ENTITY_KIND_BOOKS_LOCKED' USING ERRCODE = 'P0001',
+      DETAIL = pg_catalog.json_build_object('legalEntityId', NEW.id, 'oldKind', OLD.kind, 'newKind', NEW.kind, 'fiscalYearEndMonth', v_end_month)::text;
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION ludy_finance.legal_entity_books_kind_guard() FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
+-- migration-lint: cross-module #5309 prevents changing legal_entity.kind when an entity has books rows whose fiscal-year start month would become misaligned
+DROP TRIGGER IF EXISTS legal_entity_books_kind_guard ON ludy_kernel.legal_entity;
+-- migration-lint: cross-module #5309 prevents changing legal_entity.kind when an entity has books rows whose fiscal-year start month would become misaligned
+CREATE TRIGGER legal_entity_books_kind_guard BEFORE UPDATE OF kind ON ludy_kernel.legal_entity
+  FOR EACH ROW EXECUTE FUNCTION ludy_finance.legal_entity_books_kind_guard();
+-- migration-lint: cross-module #5309 prevents changing legal_entity.kind when an entity has books rows whose fiscal-year start month would become misaligned
+ALTER TABLE ludy_kernel.legal_entity ENABLE ALWAYS TRIGGER legal_entity_books_kind_guard;
 
 CREATE OR REPLACE FUNCTION ludy_finance.legal_entity_books_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
@@ -165,9 +254,9 @@ BEGIN
   PERFORM 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = v_org AND m.user_id = ludy_kernel.ctx_user_id() FOR SHARE;
   PERFORM ludy_finance.assert_period_lock_role(ARRAY['owner']);
   v_entity := ludy_finance.period_lock_entity(v_org, p_legal_entity_id);
-  -- Serialize with kernel.tax_profile.save before reading the fiscal year end month (#5311).
+  -- Serialize with kernel.tax_profile.save and legal_entity.kind changes before reading kind and fiscal year end month (#5311, #5309).
   PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('ludy_kernel.tax_profile:' || v_org::text));
-  SELECT le.kind INTO v_entity_kind FROM ludy_kernel.legal_entity le WHERE le.org_id = v_org AND le.id = v_entity;
+  SELECT le.kind INTO v_entity_kind FROM ludy_kernel.legal_entity le WHERE le.org_id = v_org AND le.id = v_entity FOR SHARE;
   IF v_entity_kind = 'household' THEN
     v_end_month := 12;
   ELSE

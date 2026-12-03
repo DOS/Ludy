@@ -165,6 +165,7 @@ describe('BooksRegimeCard', () => {
         entity({
           nextSwitchDate: null,
           blockers: [
+            { code: 'FISCAL_YEAR_UNSUPPORTED', fiscalYearEndMonth: 3 },
             { code: 'ALREADY_TT99', effectiveFrom: '2027-04-01' },
             { code: 'ENTRIES_ON_OR_AFTER', lastEntryDate: '2026-11-20' },
             { code: 'OPENING_ENTRY_BLOCKS', entryDate: '2026-03-31', entryId: idA, reversed: false },
@@ -175,7 +176,10 @@ describe('BooksRegimeCard', () => {
       'owner',
     );
     expect(html).toContain(b.notOffered);
-    for (const code of ['ALREADY_TT99', 'ENTRIES_ON_OR_AFTER', 'OPENING_ENTRY_BLOCKS', 'PENDING_PROPOSALS']) expect(html, code).toContain(`data-testid="books-blocker-${code}"`);
+    for (const code of ['FISCAL_YEAR_UNSUPPORTED', 'ALREADY_TT99', 'ENTRIES_ON_OR_AFTER', 'OPENING_ENTRY_BLOCKS', 'PENDING_PROPOSALS']) {
+      expect(html, code).toContain(`data-testid="books-blocker-${code}"`);
+    }
+    expect(html).toContain(b.blockers.FISCAL_YEAR_UNSUPPORTED);
     expect(html).toContain('2 posting proposals are not finished');
     expect(html).toContain('Open proposal 1');
     expect(html).toContain('Open proposal 2');

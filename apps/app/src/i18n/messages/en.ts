@@ -12769,6 +12769,7 @@ export const en = {
     notOffered: 'A switch is not possible now.',
     blockersTitle: 'Why not earlier',
     blockers: {
+      FISCAL_YEAR_UNSUPPORTED: 'The fiscal year of this organization does not end in December, which Ludy cannot switch yet.',
       ALREADY_TT99: 'This entity already chose Circular 99 from {date}.',
       ENTRIES_ON_OR_AFTER: 'Entries exist up to {date}, so a switch can only start at the beginning of a fiscal year after that date.',
       OPENING_ENTRY_BLOCKS: 'An opening entry dated {date} keeps the next year on the old chart of accounts, so a switch cannot start in that year.',
@@ -21655,6 +21656,7 @@ export const en = {
       BOOKS_OPENING_ENTRY_BLOCKS: 'The entity has an opening-balance entry on the day before the fiscal year starts (reversed or not), so the year starting the next day cannot be chosen; choose the year after.',
       BOOKS_PENDING_PROPOSALS: 'The entity still has posting proposals waiting for approval dated from this date on; approve or reject them before choosing or cancelling the accounting regime.',
       BOOKS_REGIME_IN_USE: 'The entity already has entries in that year; the regime can only be chosen for a year starting after the last entry, or a choice for a year with no entries can be cancelled.',
+      LEGAL_ENTITY_KIND_BOOKS_LOCKED: 'This legal entity already has accounting-regime rows aligned with its current fiscal year, so it cannot switch between household and company/branch yet.',
       STOCK_SURPLUS_STALE: 'The surplus figures changed since the proposal was made; reject this proposal and ask again.',
       STOCK_COUNT_ENTRY: 'This entry posted the difference of a stock count, so it cannot be reversed; count again.',
       STOCK_COUNT_ITEM_INACTIVE: 'This item is no longer in use; switch it back on before counting it.',

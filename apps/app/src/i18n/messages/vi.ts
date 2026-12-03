@@ -12769,6 +12769,7 @@ export const vi = {
     notOffered: 'Hiện chưa chuyển được.',
     blockersTitle: 'Vì sao chưa chuyển được sớm hơn',
     blockers: {
+      FISCAL_YEAR_UNSUPPORTED: 'Năm tài chính của tổ chức không kết thúc vào tháng 12, nên Ludy chưa chuyển được sang Thông tư 99.',
       ALREADY_TT99: 'Pháp nhân này đã chọn Thông tư 99 từ ngày {date}.',
       ENTRIES_ON_OR_AFTER: 'Đã có bút toán đến ngày {date}, nên chỉ chuyển được từ đầu năm tài chính sau ngày đó.',
       OPENING_ENTRY_BLOCKS: 'Có bút toán số dư đầu kỳ ngày {date}, nên năm kế tiếp vẫn ghi theo hệ thống tài khoản cũ và chưa chuyển được từ năm đó.',
@@ -21673,6 +21674,7 @@ export const vi = {
       BOOKS_OPENING_ENTRY_BLOCKS: 'Pháp nhân có bút toán số dư đầu kỳ vào ngày cuối năm tài chính trước (đã đảo hay chưa đều vậy), nên năm bắt đầu từ ngày hôm sau chưa chọn được; hãy chọn năm sau đó.',
       BOOKS_PENDING_PROPOSALS: 'Pháp nhân còn đề xuất ghi sổ đang chờ duyệt từ ngày này trở đi; hãy duyệt hoặc từ chối các đề xuất đó trước khi chọn hay hủy chế độ kế toán.',
       BOOKS_REGIME_IN_USE: 'Pháp nhân đã có bút toán trong năm đó; chỉ chọn được chế độ cho năm bắt đầu sau bút toán cuối cùng, hoặc hủy lựa chọn của một năm chưa ghi sổ.',
+      LEGAL_ENTITY_KIND_BOOKS_LOCKED: 'Pháp nhân đã có sổ với ngày bắt đầu theo năm tài chính hiện tại nên chưa đổi qua lại với hộ kinh doanh được.',
       STOCK_SURPLUS_STALE: 'Số liệu hàng thừa đã thay đổi từ khi lập đề xuất; hãy từ chối đề xuất này và lập lại.',
       STOCK_COUNT_ENTRY: 'Bút toán này ghi chênh lệch của một lần kiểm kê kho nên không đảo được; hãy kiểm kê lại.',
       STOCK_COUNT_ITEM_INACTIVE: 'Mặt hàng này đã ngừng dùng; hãy bật lại trước khi kiểm kê.',

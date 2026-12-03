@@ -216,6 +216,21 @@ suite('the fiscal-year month is locked while an org keeps Circular 99 books (#53
     expect(await savedCount(o)).toBe(before);
     expect(await save(o, 3, ['financial_statements', 'cit_finalization'])).toMatchObject({ fiscalYearEndMonth: 3 });
     expect(await savedCount(o)).toBe(before + 1);
+    // Deleting tax_profile or inserting a second row with month 12 while TT99 books are kept is refused.
+    expect(await refusal(admin((a) => a.query(`DELETE FROM ludy_kernel.tax_profile WHERE org_id = $1`, [o.orgId])))).toMatchObject({
+      code: 'P0001',
+      message: 'FISCAL_YEAR_END_LOCKED',
+    });
+    expect(
+      await refusal(
+        admin((a) =>
+          a.query(`INSERT INTO ludy_kernel.tax_profile (org_id, fiscal_year_end_month, updated_by, created_at) VALUES ($1, 12, $2, '2020-01-01T00:00:00Z')`, [
+            o.orgId,
+            o.owner,
+          ]),
+        ),
+      ),
+    ).toMatchObject({ code: 'P0001', message: 'FISCAL_YEAR_END_LOCKED' });
     await rt.execute('finance.books.cancel_regime', { legalEntityId: main, effectiveFrom: '2040-04-01' }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
     expect(await save(o, 12)).toMatchObject({ fiscalYearEndMonth: 12 });
     expect(await monthOf(o)).toBe(12);

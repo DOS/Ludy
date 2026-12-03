@@ -39,6 +39,7 @@ describe('booksRegimeActions', () => {
 
 describe('blockerWording', () => {
   it('names the date each blocker is about, and how many proposals wait', () => {
+    expect(blockerWording({ code: 'FISCAL_YEAR_UNSUPPORTED', fiscalYearEndMonth: 3 })).toEqual({ key: 'FISCAL_YEAR_UNSUPPORTED', date: null, count: 0 });
     expect(blockerWording({ code: 'ALREADY_TT99', effectiveFrom: '2027-01-01' })).toEqual({ key: 'ALREADY_TT99', date: '2027-01-01', count: 0 });
     expect(blockerWording({ code: 'ENTRIES_ON_OR_AFTER', lastEntryDate: '2026-11-20' })).toEqual({ key: 'ENTRIES_ON_OR_AFTER', date: '2026-11-20', count: 0 });
     expect(blockerWording({ code: 'OPENING_ENTRY_BLOCKS', entryDate: '2026-12-31', entryId: '00000000-0000-7000-8000-000000000001', reversed: true })).toEqual({

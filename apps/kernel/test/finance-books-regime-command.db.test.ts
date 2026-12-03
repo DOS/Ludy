@@ -165,7 +165,17 @@ suite('an owner chooses Circular 99 for an entity (#1403 slice B1)', () => {
         effectiveFrom: '2027-07-01',
       });
       expect(await rowsOf(entity)).toEqual([{ regime: 'tt99', effective_from: '2027-07-01', created_by: who.owner }]);
-      await cancel(entity, '2027-07-01');
+      // Changing legal_entity.kind to household is blocked while non-January-1 books rows exist.
+      expect(
+        await refusal(
+          rt.execute(
+            'kernel.legal_entity.update',
+            { legalEntityId: entity, name: 'Ngày không hợp lệ', kind: 'household', taxCode: null, parentId: null },
+            { actor: asUser(who.owner), orgId, idempotencyKey: randomUUID() },
+          ),
+        ),
+      ).toMatchObject({ code: 'LEGAL_ENTITY_KIND_BOOKS_LOCKED', status: 409 });
+      await cancel(entity, '2027-07-01', asMfa(who.owner));
       expect(await rowsOf(entity)).toEqual([]);
 
       // Household entities always follow calendar month 12 even when the org's tax_profile ends in month 6.
@@ -182,7 +192,8 @@ suite('an owner chooses Circular 99 for an entity (#1403 slice B1)', () => {
         chartVersion: '2026.1',
         effectiveFrom: '2027-01-01',
       });
-      await cancel(household, '2027-01-01');
+      await cancel(household, '2027-01-01', asMfa(who.owner));
+      expect(await rowsOf(household)).toEqual([]);
     } finally {
       orgId = shared;
     }
