@@ -82,7 +82,8 @@ function sizeFormat(locale: Locale, digits: number): Intl.NumberFormat {
 }
 export function formatFileSize(bytes: number, locale: Locale): string {
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${sizeFormat(locale, bytes < 10 * 1024 ? 1 : 0).format(bytes / 1024)} KB`;
+  // Below 1023.5 KB, so the rounded KB never reads "1024 KB".
+  if (bytes < 1023.5 * 1024) return `${sizeFormat(locale, bytes < 10 * 1024 ? 1 : 0).format(bytes / 1024)} KB`;
   return `${sizeFormat(locale, 1).format(bytes / (1024 * 1024))} MB`;
 }
 

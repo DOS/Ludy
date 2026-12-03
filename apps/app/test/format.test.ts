@@ -129,6 +129,17 @@ describe('formatFileSize and formatMegabytes (#6253)', () => {
     expect(formatFileSize(20 * 1024, 'en')).toBe('20 KB');
   });
 
+  it('keeps the unit boundaries', () => {
+    expect(formatFileSize(0, 'en')).toBe('0 B');
+    expect(formatFileSize(1023, 'en')).toBe('1023 B');
+    expect(formatFileSize(1024, 'en')).toBe('1.0 KB');
+    expect(formatFileSize(10 * 1024, 'en')).toBe('10 KB');
+    expect(formatFileSize(1024 * 1024, 'en')).toBe('1.0 MB');
+    expect(formatMegabytes(10 * 1024 * 1024, 'vi')).toBe('10,0');
+    // Just under 1 MB rounds up into MB, never "1024 KB".
+    expect(formatFileSize(1024 * 1024 - 1, 'en')).toBe('1.0 MB');
+  });
+
   it('formats megabytes without a unit, two decimals under 10 MB', () => {
     expect(formatMegabytes(1.5 * 1024 * 1024, 'vi')).toBe('1,50');
     expect(formatMegabytes(1.5 * 1024 * 1024, 'en')).toBe('1.50');

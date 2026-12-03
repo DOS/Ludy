@@ -274,7 +274,7 @@ function Library({ slug, canWrite }: { slug: string; canWrite: boolean }) {
                     {item.filename}
                   </span>
                   <span className="block text-xs text-subtle-foreground tabular-nums">
-                    {f.fileSize(item.sizeBytes)} ·{item.usedIn > 0 ? t('libraryUsedIn', { count: String(item.usedIn) }) : t('libraryUnused')}
+                    {f.fileSize(item.sizeBytes)} · {item.usedIn > 0 ? t('libraryUsedIn', { count: String(item.usedIn) }) : t('libraryUnused')}
                   </span>
                   {item.tags.length > 0 && (
                     <span className="block truncate text-xs text-muted-foreground" title={item.tags.join(', ')}>
