@@ -7877,6 +7877,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               snapshot: JSON.stringify({}),
             },
           });
+          const refusedTargets = ['approved', 'scheduled', 'sending'] as const;
           const cases: Array<{
             label: string;
             initial: { revision: number; contentHash: string };
@@ -7885,11 +7886,11 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             targets: ReadonlyArray<'approved' | 'scheduled' | 'sending'>;
             allow: boolean;
           }> = [
-            { label: 'without any campaign_approval row', initial: { revision: 1, contentHash: hashA }, approval: null, targets: ['approved', 'scheduled', 'sending'], allow: false },
-            { label: 'when approval belongs to a sibling campaign with matching revision and content_hash', initial: { revision: 1, contentHash: hashA }, approval: { decision: 'approved', onSibling: true }, targets: ['approved'], allow: false },
-            { label: 'when the matching decision rejected it', initial: { revision: 1, contentHash: hashA }, approval: { decision: 'rejected' }, targets: ['approved'], allow: false },
-            { label: 'after content_hash changed beyond the prior approval', initial: { revision: 1, contentHash: hashB }, approval: { decision: 'approved' }, edited: { revision: 1, contentHash: hashA }, targets: ['approved'], allow: false },
-            { label: 'after revision advanced beyond the prior approval even with the same content_hash', initial: { revision: 1, contentHash: hashA }, approval: { decision: 'approved' }, edited: { revision: 2, contentHash: hashA }, targets: ['approved'], allow: false },
+            { label: 'without any campaign_approval row', initial: { revision: 1, contentHash: hashA }, approval: null, targets: refusedTargets, allow: false },
+            { label: 'when approval belongs to a sibling campaign with matching revision and content_hash', initial: { revision: 1, contentHash: hashA }, approval: { decision: 'approved', onSibling: true }, targets: refusedTargets, allow: false },
+            { label: 'when the matching decision rejected it', initial: { revision: 1, contentHash: hashA }, approval: { decision: 'rejected' }, targets: refusedTargets, allow: false },
+            { label: 'after content_hash changed beyond the prior approval', initial: { revision: 1, contentHash: hashB }, approval: { decision: 'approved' }, edited: { revision: 1, contentHash: hashA }, targets: refusedTargets, allow: false },
+            { label: 'after revision advanced beyond the prior approval even with the same content_hash', initial: { revision: 1, contentHash: hashA }, approval: { decision: 'approved' }, edited: { revision: 2, contentHash: hashA }, targets: refusedTargets, allow: false },
             { label: 'when an approved decision matches the same campaign, revision, and content_hash', initial: { revision: 1, contentHash: hashA }, approval: { decision: 'approved' }, targets: ['approved'], allow: true },
           ];
           for (const tc of cases) {
@@ -8007,7 +8008,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
       }
 
       if (table === 'ludy_email.campaign_recipient') {
-        it('lets ludy_worker in the org system context insert campaign recipients when approved and sending, while refusing viewers and org-chart agents', async () => {
+        it('lets ludy_worker in the org system context insert campaign recipients when approved and sending, while refusing all ludy_app user roles and org-chart agents', async () => {
           const factory = factoryFor(table);
           const built = factory.make(orgs.A);
           const setupRows = built.setup ?? [];
@@ -8021,7 +8022,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               return c.query(q.text, q.values);
             });
             expect(expectRows(outcome, `system inserting into ${table}`).rowCount).toBe(1);
-            for (const [who, actor] of [['viewer', viewerPerson], ['org-chart agent', orgAgentActor]] as const) {
+            for (const [who, actor] of [['owner', member], ['admin', adminPerson], ['member', plainMember], ['viewer', viewerPerson], ['org-chart agent', orgAgentActor]] as const) {
               expect(
                 await probe(actor, (c) => {
                   const q = insertSql({ table, values: { ...built.row, id: randomUUID() } });
