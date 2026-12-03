@@ -164,6 +164,10 @@ import {
   zTranscript,
   zTranscriptCorrect,
   zTranscriptCorrected,
+  zTranscriptReplaceWordCall,
+  zTranscriptWordMatches,
+  zTranscriptWordMatchesInput,
+  zTranscriptWordReplaced,
   zTranscriptDraftStore,
   zTranscriptDraftStored,
   zTranscriptRedact,
@@ -762,6 +766,8 @@ export const meetingsContract = {
     download: oc.input(zTranscriptExportInput).output(zTranscriptExport),
     draftStore: oc.input(zTranscriptDraftStore).output(zTranscriptDraftStored),
     correct: oc.input(zTranscriptCorrect).output(zTranscriptCorrected),
+    wordMatches: oc.input(zTranscriptWordMatchesInput).output(zTranscriptWordMatches),
+    replaceWord: oc.input(zTranscriptReplaceWordCall).output(zTranscriptWordReplaced),
     // The recorder's own Vy transcribes in the background; the recorder starts it, sees its state and copies the finished result into the draft (#2578, M4b).
     start: oc.input(zTranscribeStart).output(zTranscribeStarted),
     // The recorder stops their own run (#3033), so a lost job does not hold their slot until it expires.

@@ -544,6 +544,35 @@ export const zTranscriptCorrect = z
   .refine((v) => v.text !== undefined || v.speakerLabel !== undefined, { message: 'name a text or a speaker label to correct' });
 export const zTranscriptCorrected = z.strictObject({ segmentId: zId, corrected: z.literal(true) });
 
+// "Sửa ở mọi dòng" (#6190, slice 1): after the recorder fixes a misheard word on one draft line, the other lines of the same draft that hold the same word can be fixed in one go. The word is a plain
+// string (no pattern language), matched whole-word and exactly as typed (case, tone marks and all) by code in the module; the recorder ticks the lines and the command rewrites exactly those.
+export const TRANSCRIPT_WORD_MAX = 80;
+// The most lines one call rewrites, and the most the offer lists.
+export const TRANSCRIPT_REPLACE_MAX = 500;
+const zTranscriptWord = z.string().trim().min(1).max(TRANSCRIPT_WORD_MAX);
+export const zTranscriptWordMatchesInput = z.strictObject({ meetingId: zId, from: zTranscriptWord });
+export const zTranscriptWordMatch = z.strictObject({
+  segmentId: zId,
+  // The version of the line the offer was made on (an opaque token, the line's updated_at): the rewrite is refused for a line that changed since.
+  version: z.string().max(40),
+  occurrences: z.number().int().min(1),
+});
+export const zTranscriptWordMatches = z.strictObject({
+  matches: z.array(zTranscriptWordMatch).max(TRANSCRIPT_REPLACE_MAX),
+  // More lines hold the word than the offer lists.
+  capped: z.boolean(),
+});
+export type TranscriptWordMatches = z.infer<typeof zTranscriptWordMatches>;
+export const zTranscriptReplaceWord = z.strictObject({
+  meetingId: zId,
+  from: zTranscriptWord,
+  to: zTranscriptWord,
+  segments: z.array(z.strictObject({ segmentId: zId, version: z.string().max(40) })).min(1).max(TRANSCRIPT_REPLACE_MAX),
+});
+// A repeat of the call (the answer was lost) sends the same key: the runtime, not the command, keeps it.
+export const zTranscriptReplaceWordCall = zTranscriptReplaceWord.extend({ idempotencyKey: zId.optional() });
+export const zTranscriptWordReplaced = z.strictObject({ meetingId: zId, segments: z.number().int().min(1), occurrences: z.number().int().min(1) });
+
 export const zTranscriptSegment = z.strictObject({
   id: zId,
   startSeconds: z.number(),
