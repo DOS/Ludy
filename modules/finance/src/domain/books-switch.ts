@@ -3,8 +3,8 @@
 // from. Pure, so it is tested without a database; books-regime.ts reads the facts and ludy_finance.set_books_regime() enforces the same rules, and is the one that cannot be skipped.
 import { addCalendarDays, type BooksBlocker, type BooksRegimeEntity } from '@ludy/kernel-contract';
 
-// Circular 99 applies to fiscal years starting on or after this date (Art. 31(1)).
-export const TT99_FIRST_YEAR_START = '2026-01-01';
+// Circular 99 applies to fiscal years starting on or after 2026-01-01 (Art. 31(1)).
+const TT99_FIRST_YEAR = 2026;
 
 export interface BooksRow {
   regime: string;
@@ -38,7 +38,7 @@ function assertFiscalYearEndMonth(fiscalYearEndMonth: number): void {
   }
 }
 
-export function fiscalYearStartMonth(fiscalYearEndMonth: number): number {
+function fiscalYearStartMonth(fiscalYearEndMonth: number): number {
   assertFiscalYearEndMonth(fiscalYearEndMonth);
   return (fiscalYearEndMonth % 12) + 1;
 }
@@ -49,19 +49,19 @@ const isFiscalYearStart = (date: string, fiscalYearEndMonth: number) => date.sli
 export const openingChartDate = (entry: OpeningEntry) => addCalendarDays(entry.entryDate, 1);
 
 // Earliest fiscal-year start on or after 2026-01-01 for `fiscalYearEndMonth`.
-export function earliestTt99Start(fiscalYearEndMonth: number): string {
-  return `2026-${pad(fiscalYearStartMonth(fiscalYearEndMonth))}-01`;
+function earliestTt99Start(fiscalYearEndMonth: number): string {
+  return `${TT99_FIRST_YEAR}-${pad(fiscalYearStartMonth(fiscalYearEndMonth))}-01`;
 }
 
-// The first fiscal-year start, not before TT99_FIRST_YEAR_START (2026-01-01), strictly after a date (the guard refuses an entry on or after the start of a row).
+// The first fiscal-year start, not before 2026-01-01, strictly after a date (the guard refuses an entry on or after the start of a row).
 export function firstFiscalYearStartAfter(date: string | null, fiscalYearEndMonth: number): string {
   const startMonth = fiscalYearStartMonth(fiscalYearEndMonth);
   const startMonthText = pad(startMonth);
-  if (date === null) return `2026-${startMonthText}-01`;
+  if (date === null) return `${TT99_FIRST_YEAR}-${startMonthText}-01`;
   const year = Number(date.slice(0, 4));
   const month = Number(date.slice(5, 7));
   const candidateYear = month < startMonth ? year : year + 1;
-  return `${Math.max(2026, candidateYear)}-${startMonthText}-01`;
+  return `${Math.max(TT99_FIRST_YEAR, candidateYear)}-${startMonthText}-01`;
 }
 
 export function switchState(facts: SwitchFacts): SwitchState {
