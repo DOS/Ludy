@@ -105,6 +105,8 @@ function createStubRuntime() {
         text = JSON.stringify({ template: 'customer', reason: 'Gui bao gia cho khach.', second: 0 });
       } else if (feature === 'meetings.label_suggest') {
         text = JSON.stringify({ labels: ['Ke hoach ban hang'] });
+      } else if (feature === 'meetings.word_lookalikes') {
+        text = JSON.stringify({ tokens: ['Cơ rốp'] });
       } else if (feature === 'meetings.open_points') {
         text = JSON.stringify({ points: [{ kind: 'question', text: 'Ai se gui bao cao truoc thu Sau?', second: 0 }] });
       } else if (feature === 'meetings.decision_conflict') {
