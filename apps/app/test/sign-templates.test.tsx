@@ -1116,5 +1116,26 @@ describe('eSign templates UI components (#3526)', () => {
       expect(instHtml).toContain('Minh Owner (minh@example.com)');
       expect(instHtml).not.toContain('sign-tpl-inst-name-r2');
     }
+
+    const missingCtor = validateDirectStartForm({
+      name: 'Khach Hang',
+      email: 'khach@example.com',
+      emailRequired: false,
+      mergeVariables: ['constructor'],
+      mergeValues: {},
+    });
+    expect(missingCtor).toEqual({ ok: false, errorKey: 'mergeValuesRequiredError' });
+
+    const validCtor = validateDirectStartForm({
+      name: 'Khach Hang',
+      email: 'khach@example.com',
+      emailRequired: false,
+      mergeVariables: ['constructor'],
+      mergeValues: { constructor: 'ACME Corp' },
+    });
+    expect(validCtor.ok).toBe(true);
+    if (validCtor.ok) {
+      expect(validCtor.mergeValues?.constructor).toBe('ACME Corp');
+    }
   });
 });

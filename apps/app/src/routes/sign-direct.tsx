@@ -84,13 +84,20 @@ export function validateDirectStartForm(input: {
     return { ok: false, errorKey: 'emailInvalidError' };
   }
   if (input.mergeVariables && input.mergeVariables.length > 0) {
-    const normalizedMergeValues: Record<string, string> = {};
+    const rawMergeValues = input.mergeValues;
+    const normalizedMergeValues = Object.create(null) as Record<string, string>;
     for (const key of input.mergeVariables) {
-      const val = (input.mergeValues?.[key] ?? '').trim();
+      const rawVal = rawMergeValues && Object.hasOwn(rawMergeValues, key) ? rawMergeValues[key] : '';
+      const val = (typeof rawVal === 'string' ? rawVal : '').trim();
       if (!val || val.length > 500) {
         return { ok: false, errorKey: 'mergeValuesRequiredError' };
       }
-      normalizedMergeValues[key] = val;
+      Object.defineProperty(normalizedMergeValues, key, {
+        value: val,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     return { ok: true, name: cleanName, email: cleanEmail || null, mergeValues: normalizedMergeValues };
   }
@@ -394,7 +401,7 @@ export function SignDirectReadyView({
                         <Input
                           id={inputId}
                           maxLength={500}
-                          value={mergeValues?.[varKey] ?? ''}
+                          value={mergeValues && Object.hasOwn(mergeValues, varKey) ? (mergeValues[varKey] ?? '') : ''}
                           onChange={(e) => onMergeValueChange?.(varKey, e.target.value)}
                           className="min-h-11"
                           data-testid={`direct-merge-var-${varKey}`}
@@ -475,7 +482,7 @@ export function SignDirectPage() {
 
   const [recipientName, setRecipientName] = useState('');
   const [recipientEmail, setRecipientEmail] = useState('');
-  const [mergeValues, setMergeValues] = useState<Record<string, string>>({});
+  const [mergeValues, setMergeValues] = useState<Record<string, string>>(() => Object.create(null) as Record<string, string>);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
 
@@ -503,7 +510,7 @@ export function SignDirectPage() {
     setOtpError(null);
     setRecipientName('');
     setRecipientEmail('');
-    setMergeValues({});
+    setMergeValues(() => Object.create(null) as Record<string, string>);
     setStarting(false);
     setStartError(null);
   }, []);
@@ -808,7 +815,16 @@ export function SignDirectPage() {
               setStartError(null);
             }}
             onMergeValueChange={(key, value) => {
-              setMergeValues((prev) => ({ ...prev, [key]: value }));
+              setMergeValues((prev) => {
+                const next = Object.assign(Object.create(null), prev) as Record<string, string>;
+                Object.defineProperty(next, key, {
+                  value,
+                  enumerable: true,
+                  writable: true,
+                  configurable: true,
+                });
+                return next;
+              });
               setStartError(null);
             }}
             onPageChange={setPageNumber}

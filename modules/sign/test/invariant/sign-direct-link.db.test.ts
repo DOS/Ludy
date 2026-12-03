@@ -1532,6 +1532,43 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
       return rows[0]?.v ?? null;
     });
     expect(readyView?.state).toBe('ready');
+
+    // If internal countersigner loses writer access before r1 submits, both template_direct_link_enabled
+    // and public_submit fail closed without consuming r1's token or emailing the ex-member.
+    await adminPool!.query(
+      `UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2`,
+      [orgA, memberUser],
+    );
+    const { rows: linkEnabledDemoted } = await adminPool!.query<{ enabled: boolean }>(
+      `SELECT ludy_sign.template_direct_link_enabled($1::uuid) AS enabled`,
+      [tpl.templateId],
+    );
+    expect(linkEnabledDemoted[0]?.enabled).toBe(false);
+    const countersignerGoneSubmit = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ v: { status: string; code?: string; httpStatus?: number } }>`
+        SELECT ludy_sign.public_submit(
+          ${r1TokenHash},
+          true,
+          'draw',
+          'Khach Moi',
+          ${JSON.stringify([{ fieldId: readyView!.fields[0]!.id, signaturePngBase64: VALID_PNG_BASE64 }])}::jsonb,
+          ${ipHash},
+          'TestUA',
+          ${DEFAULT_MESSAGE_ID_DOMAIN}
+        ) AS v
+      `.execute(db);
+      return rows[0]?.v ?? null;
+    });
+    expect(countersignerGoneSubmit).toMatchObject({
+      status: 'error',
+      code: 'SIGN_COUNTERSIGNER_UNAVAILABLE',
+      httpStatus: 409,
+    });
+    await adminPool!.query(
+      `UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`,
+      [orgA, memberUser],
+    );
+
     const r1Submit = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ v: { status: string } }>`
         SELECT ludy_sign.public_submit(
@@ -1705,6 +1742,44 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
       `SELECT ludy_sign.mint_in_person_signing_token($1::uuid, $2::uuid, $3, now() + interval '1 hour')`,
       [envId, r2Id, sha256Hex(randomUUID())],
       /SIGN_IN_PERSON_NOT_SUPPORTED/,
+    );
+
+    // Direct SQL definer guard on public_mail_token_issue when a queued countersigner loses writer access.
+    await adminPool!.query(
+      `UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2`,
+      [orgA, memberUser],
+    );
+    await adminPool!.query(
+      `UPDATE ludy_sign.signer SET delivery_mode = 'email', email = 'member-countersign@direct.test' WHERE org_id = $1 AND id = $2`,
+      [orgA, r2Id],
+    );
+    const { rows: fakeMailRows } = await adminPool!.query<{ id: string }>(
+      `INSERT INTO ludy_kernel.mail_message (
+         org_id, stream, source, source_id, template_key, to_address, to_hash,
+         subject, payload, message_id_header, status, created_by
+       ) VALUES (
+         $1, 'transactional', 'sign.envelope.send', $2, 'sign.invite',
+         'member-countersign@direct.test', $3, 'Test', '{}'::jsonb, '<test@crove.invalid>', 'queued', NULL
+       )
+       RETURNING id`,
+      [orgA, r2Id, sha256Hex('member-countersign@direct.test')],
+    );
+    const workerClient = await workerPool!.connect();
+    try {
+      await workerClient.query('BEGIN');
+      await workerClient.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgA]);
+      const mailRes = await workerClient.query<{ res: unknown }>(
+        `SELECT ludy_sign.public_mail_token_issue($1::uuid, $2::uuid, $3::uuid, now() + interval '1 hour', now()) AS res`,
+        [envId, r2Id, fakeMailRows[0]!.id],
+      );
+      expect(mailRes.rows[0]?.res).toBeNull();
+      await workerClient.query('ROLLBACK');
+    } finally {
+      workerClient.release();
+    }
+    await adminPool!.query(
+      `UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`,
+      [orgA, memberUser],
     );
   });
 });

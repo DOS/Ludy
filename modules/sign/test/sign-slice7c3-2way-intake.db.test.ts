@@ -511,6 +511,53 @@ suite('eSign Slice 7c-3 2-way public .docx intake & internal countersign product
     expect(envRows[0]).toMatchObject({ status: 'draft', inspect_status: 'failed' });
   });
 
+  it('aborts auto-send in docxMergeComplete if internal countersigner account becomes disabled while draft', async () => {
+    const { docxSha, directTokenHash } = await setupTwoWayDocxDirectLink('disabled-merge');
+    const r1TokenHash = hashSigningToken(generateRawSigningToken());
+
+    const started = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ v: { status: string; envelopeId: string } }>`
+        SELECT ludy_sign.public_direct_start(${directTokenHash}, 'Khach Disabled', 'disabled-check@example.com', NULL, ${r1TokenHash}, '{"company_name":"Disabled Co"}'::jsonb, ${ipHash}, 'TestUA') AS v
+      `.execute(db);
+      return rows[0]?.v ?? null;
+    });
+    expect(started?.status).toBe('ok');
+    const envId = started!.envelopeId;
+
+    await adminPool!.query(`UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1`, [memberId]);
+    try {
+      const { fileId: mergedPdfId, sha256: mergedPdfSha } = await ingestPdf(ownerId, orgId, `disabled-merged-${randomUUID()}`);
+      const mergeRes = await workerRuntime.execute<{ inspectStatus: string; pageCount: number | null }>(
+        'sign.docx_merge.complete',
+        {
+          envelopeId: envId,
+          sourceDocxSha256: docxSha,
+          outcome: 'passed',
+          fileId: mergedPdfId,
+          storageKey: fileKey(orgId, mergedPdfSha),
+          generation: contentGeneration(mergedPdfSha),
+          sha256: mergedPdfSha,
+          pageCount: 1,
+          pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
+          detectedTags: [
+            { roleOrder: 1, roleKey: 'r1', fieldType: 'signature', pageNumber: 1, xNorm: 0.1, yNorm: 0.7, wNorm: 0.25, hNorm: 0.08, label: null, required: true },
+            { roleOrder: 2, roleKey: 'r2', fieldType: 'signature', pageNumber: 1, xNorm: 0.6, yNorm: 0.7, wNorm: 0.25, hNorm: 0.08, label: null, required: true },
+          ],
+        },
+        { actor: asSystem('sign-worker'), orgId },
+      );
+      expect(mergeRes).toMatchObject({ inspectStatus: 'failed', pageCount: null });
+
+      const { rows: envRows } = await adminPool!.query<{ status: string; inspect_status: string }>(
+        `SELECT status, inspect_status FROM ludy_sign.envelope WHERE org_id = $1 AND id = $2`,
+        [orgId, envId],
+      );
+      expect(envRows[0]).toMatchObject({ status: 'draft', inspect_status: 'failed' });
+    } finally {
+      await adminPool!.query(`UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1`, [memberId]);
+    }
+  });
+
   it('allows owner to send member-created hr_contract draft when creator holds link-delivery countersigner role', async () => {
     const { fileId } = await ingestPdf(memberId, orgId, 'hr-member-draft');
     const created = await runtime.execute<{ envelopeId: string }>(

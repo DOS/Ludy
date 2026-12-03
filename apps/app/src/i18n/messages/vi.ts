@@ -20980,6 +20980,7 @@ export const vi = {
       SIGN_NO_SIGNERS: 'Hãy thêm ít nhất một người ký hoặc người duyệt trước khi gửi hồ sơ',
       SIGN_REMIND_RATE_LIMITED: 'Vừa gửi nhắc ký gần đây; hãy chờ 5 phút trước khi gửi lại',
       SIGN_SIGNATURE_FIELD_REQUIRED: 'Mỗi người ký cần có ít nhất một ô chữ ký trước khi gửi',
+      SIGN_COUNTERSIGNER_UNAVAILABLE: 'Người ký đối ứng nội bộ của hồ sơ này không còn quyền hoạt động trong tổ chức',
       SIGN_SIGNER_LIMIT: 'Một hồ sơ ký có tối đa 20 người nhận',
       SIGN_SIGNER_NOT_DUE: 'Chưa tới lượt người ký này thực hiện ký',
       SIGN_SIGNER_NOT_FOUND: 'Không tìm thấy người nhận này trong hồ sơ ký',

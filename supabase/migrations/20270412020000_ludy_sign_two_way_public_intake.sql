@@ -40,6 +40,29 @@ CREATE INDEX IF NOT EXISTS signer_org_user_pending_idx
   ON ludy_sign.signer (org_id, user_id, status)
   WHERE user_id IS NOT NULL AND status IN ('pending', 'viewed');
 
+-- Shared internal helper checking whether a signer/template role with non-null user_id
+-- remains an active non-disabled writer in the org (SECURITY DEFINER for worker & public definer callers only).
+CREATE OR REPLACE FUNCTION ludy_sign.signer_token_writer_allowed(
+  p_org_id uuid,
+  p_signer_user_id uuid
+) RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT p_signer_user_id IS NULL OR EXISTS (
+    SELECT 1
+    FROM ludy_kernel.tenant_member m
+    JOIN ludy_kernel.user_account u
+      ON u.id = m.user_id
+    WHERE m.org_id = p_org_id
+      AND m.user_id = p_signer_user_id
+      AND m.role IN ('owner', 'admin', 'member')
+      AND u.disabled_at IS NULL
+  );
+$$;
+
 -- ---------------------------------------------------------------------------
 -- 2. Direct link auto-revoke triggers on template & template_role
 -- ---------------------------------------------------------------------------
@@ -723,6 +746,7 @@ BEGIN
       AND (
         SELECT
           pg_catalog.count(*) FILTER (WHERE tr.fixed_user_id IS NULL) = 1
+          AND COALESCE(pg_catalog.bool_and(ludy_sign.signer_token_writer_allowed(tpl.org_id, tr.fixed_user_id)), false)
           AND (
             pg_catalog.count(*) FILTER (WHERE tr.fixed_user_id IS NOT NULL) = 0
             OR (
@@ -3916,6 +3940,46 @@ BEGIN
     RETURN pg_catalog.jsonb_build_object('status', 'not_found');
   END IF;
 
+  IF v_env.routing_mode = 'sequential'
+     AND NOT EXISTS (
+       SELECT 1
+       FROM ludy_sign.signer s_rem
+       WHERE s_rem.org_id = v_lookup.org_id
+         AND s_rem.envelope_id = v_env.id
+         AND s_rem.id <> v_signer.id
+         AND s_rem.signer_role <> 'cc'
+         AND s_rem.status <> 'signed'
+         AND s_rem.routing_order <= v_signer.routing_order
+     ) THEN
+    SELECT pg_catalog.min(s_nxt.routing_order)
+    INTO v_next_order
+    FROM ludy_sign.signer s_nxt
+    WHERE s_nxt.org_id = v_lookup.org_id
+      AND s_nxt.envelope_id = v_env.id
+      AND s_nxt.signer_role <> 'cc'
+      AND s_nxt.status = 'waiting';
+
+    IF v_next_order IS NOT NULL AND EXISTS (
+      SELECT 1
+      FROM ludy_sign.signer s_bad
+      WHERE s_bad.org_id = v_lookup.org_id
+        AND s_bad.envelope_id = v_env.id
+        AND s_bad.signer_role <> 'cc'
+        AND s_bad.status = 'waiting'
+        AND s_bad.routing_order = v_next_order
+        AND s_bad.user_id IS NOT NULL
+        AND NOT ludy_sign.signer_token_writer_allowed(v_lookup.org_id, s_bad.user_id)
+    ) THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'SIGN_COUNTERSIGNER_UNAVAILABLE',
+        'httpStatus', 409,
+        'message', 'Next internal countersigner is no longer an active organization writer'
+      );
+    END IF;
+    v_next_order := NULL;
+  END IF;
+
   IF NOT COALESCE(p_consent_accepted, false) THEN
     RETURN pg_catalog.jsonb_build_object(
       'status', 'error',
@@ -4698,6 +4762,7 @@ BEGIN
             AND s.signer_role <> 'cc'
             AND s.status = 'waiting'
             AND s.routing_order = v_next_order
+            AND ludy_sign.signer_token_writer_allowed(v_lookup.org_id, s.user_id)
           RETURNING s.id, s.delivery_mode, s.email, s.role_label
         LOOP
           IF v_next_signer.delivery_mode = 'email' AND v_next_signer.email IS NOT NULL THEN
@@ -6976,28 +7041,232 @@ CREATE TRIGGER template_role_active_writer_guard
   EXECUTE FUNCTION ludy_sign.template_role_active_writer_guard();
 
 -- ---------------------------------------------------------------------------
--- 12b. Shared active-writer check across remaining token-based public_* definers
+-- 12b. Guard public_mail_token_issue & remaining token-based public_* definers
 -- ---------------------------------------------------------------------------
 
-CREATE OR REPLACE FUNCTION ludy_sign.signer_token_writer_allowed(
-  p_org_id uuid,
-  p_signer_user_id uuid
-) RETURNS boolean
-LANGUAGE sql
-STABLE
+CREATE OR REPLACE FUNCTION ludy_sign.public_mail_token_issue(
+  p_envelope_id uuid,
+  p_signer_id uuid,
+  p_message_id uuid,
+  p_expires_at timestamptz,
+  p_now timestamptz
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
-  SELECT p_signer_user_id IS NULL OR EXISTS (
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+  v_actor text := ludy_kernel.ctx_actor_type();
+  v_ipad bytea;
+  v_opad bytea;
+  v_env record;
+  v_signer record;
+  v_mail record;
+  v_existing record;
+  v_active record;
+  v_prev_mail record;
+  v_prev_msg text;
+  v_prev_mac bytea;
+  v_prev_raw text;
+  v_prev_hash text;
+  v_msg text;
+  v_mac bytea;
+  v_raw_token text;
+  v_token_hash text;
+  v_final_exp timestamptz;
+  v_token_id uuid;
+BEGIN
+  IF v_org IS NULL
+     OR v_actor IS DISTINCT FROM 'system'
+     OR NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER')
+     OR p_envelope_id IS NULL
+     OR p_signer_id IS NULL
+     OR p_message_id IS NULL
+     OR p_now IS NULL
+     OR p_expires_at IS NULL THEN
+    RAISE EXCEPTION 'SIGN_SYSTEM_CONTEXT_REQUIRED' USING ERRCODE = '42501';
+  END IF;
+  IF p_expires_at <= p_now THEN
+    RAISE EXCEPTION 'SIGN_INVALID_EXPIRY' USING ERRCODE = '22023';
+  END IF;
+
+  -- Canonical lock order: envelope -> signer -> signing_token -> signing_otp.
+  SELECT e.id, e.status, e.message, e.expires_at, e.created_by
+  INTO v_env
+  FROM ludy_sign.envelope e
+  WHERE e.org_id = v_org
+    AND e.id = p_envelope_id
+  FOR SHARE;
+
+  IF NOT FOUND
+     OR v_env.status NOT IN ('sent', 'in_progress')
+     OR (v_env.expires_at IS NOT NULL AND v_env.expires_at <= p_now) THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT s.id, s.name, s.signer_role, s.status, s.delivery_mode, s.email, s.user_id
+  INTO v_signer
+  FROM ludy_sign.signer s
+  WHERE s.org_id = v_org
+    AND s.envelope_id = v_env.id
+    AND s.id = p_signer_id
+  FOR UPDATE;
+
+  IF NOT FOUND
+     OR v_signer.signer_role = 'cc'
+     OR NOT ludy_sign.signer_token_writer_allowed(v_org, v_signer.user_id)
+     OR v_signer.status NOT IN ('pending', 'viewed')
+     OR v_signer.delivery_mode IS DISTINCT FROM 'email'
+     OR v_signer.email IS NULL THEN
+    RETURN NULL;
+  END IF;
+
+  IF EXISTS (
     SELECT 1
-    FROM ludy_kernel.tenant_member m
-    JOIN ludy_kernel.user_account u
-      ON u.id = m.user_id
-    WHERE m.org_id = p_org_id
-      AND m.user_id = p_signer_user_id
-      AND m.role IN ('owner', 'admin', 'member')
-      AND u.disabled_at IS NULL
+    FROM ludy_sign.signing_token st
+    WHERE st.org_id = v_org
+      AND st.signer_id = v_signer.id
+      AND st.in_person_host_user_id IS NOT NULL
+      AND st.revoked_at IS NULL
+      AND st.used_at IS NULL
+      AND st.expires_at > p_now
+  ) THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT m.id, m.source, m.to_address, m.created_at
+  INTO v_mail
+  FROM ludy_kernel.mail_message m
+  WHERE m.org_id = v_org
+    AND m.id = p_message_id;
+
+  IF NOT FOUND
+     OR v_mail.to_address IS NULL
+     OR pg_catalog.lower(pg_catalog.btrim(v_mail.to_address)) <> pg_catalog.lower(pg_catalog.btrim(v_signer.email))
+     OR EXISTS (
+       SELECT 1
+       FROM ludy_kernel.mail_message m2
+       WHERE m2.org_id = v_org
+         AND m2.source_id = v_signer.id
+         AND m2.template_key = 'sign.invite'
+         AND m2.source IN ('sign.signer.correct_recipient', 'sign.public.delegate')
+         AND (m2.created_at, m2.id) > (v_mail.created_at, v_mail.id)
+     ) THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT k.k_ipad, k.k_opad
+  INTO v_ipad, v_opad
+  FROM ludy_kernel.mail_hash_key k
+  WHERE k.id = 1;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'MAIL_HASH_KEY_MISSING' USING ERRCODE = '55000';
+  END IF;
+
+  IF v_mail.source = 'sign.envelope.pre_expiry_remind_sweep' THEN
+    SELECT t.id, t.token_sha256, t.expires_at, t.last_viewed_at
+    INTO v_active
+    FROM ludy_sign.signing_token t
+    WHERE t.org_id = v_org
+      AND t.signer_id = v_signer.id
+      AND t.revoked_at IS NULL
+      AND t.used_at IS NULL
+    FOR UPDATE;
+
+    IF FOUND AND v_active.expires_at > p_now THEN
+      FOR v_prev_mail IN
+        SELECT m.id
+        FROM ludy_kernel.mail_message m
+        WHERE m.org_id = v_org
+          AND m.source_id = v_signer.id
+          AND m.template_key IN ('sign.invite', 'sign.remind')
+          AND m.id <> p_message_id
+        ORDER BY m.created_at DESC, m.id DESC
+        LIMIT 10
+      LOOP
+        v_prev_msg := 'crove:sign:mail-token:v1:' || v_org::text || ':' || v_env.id::text || ':' || v_signer.id::text || ':' || v_prev_mail.id::text;
+        v_prev_mac := pg_catalog.sha256(v_opad OPERATOR(pg_catalog.||) pg_catalog.sha256(v_ipad OPERATOR(pg_catalog.||) pg_catalog.convert_to(v_prev_msg, 'UTF8')));
+        v_prev_raw := pg_catalog.rtrim(pg_catalog.translate(pg_catalog.encode(v_prev_mac, 'base64'), '+/', '-_'), '=');
+        v_prev_hash := pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(v_prev_raw, 'UTF8')), 'hex');
+        IF v_prev_hash = v_active.token_sha256 THEN
+          RETURN pg_catalog.jsonb_build_object(
+            'tokenId', v_active.id,
+            'token', v_prev_raw,
+            'signerName', v_signer.name,
+            'message', v_env.message,
+            'expiresAt', pg_catalog.to_char(v_active.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+            'minted', false
+          );
+        END IF;
+      END LOOP;
+
+      IF v_active.last_viewed_at IS NOT NULL AND v_active.last_viewed_at > p_now - interval '15 minutes' THEN
+        RETURN NULL;
+      END IF;
+    END IF;
+  END IF;
+
+  v_msg := 'crove:sign:mail-token:v1:' || v_org::text || ':' || v_env.id::text || ':' || v_signer.id::text || ':' || p_message_id::text;
+  v_mac := pg_catalog.sha256(v_opad OPERATOR(pg_catalog.||) pg_catalog.sha256(v_ipad OPERATOR(pg_catalog.||) pg_catalog.convert_to(v_msg, 'UTF8')));
+  v_raw_token := pg_catalog.rtrim(pg_catalog.translate(pg_catalog.encode(v_mac, 'base64'), '+/', '-_'), '=');
+  v_token_hash := pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(v_raw_token, 'UTF8')), 'hex');
+
+  SELECT t.id, t.expires_at, t.revoked_at, t.used_at
+  INTO v_existing
+  FROM ludy_sign.signing_token t
+  WHERE t.org_id = v_org
+    AND t.signer_id = v_signer.id
+    AND t.token_sha256 = v_token_hash
+  FOR UPDATE;
+
+  IF FOUND THEN
+    IF v_existing.revoked_at IS NOT NULL OR v_existing.used_at IS NOT NULL OR v_existing.expires_at <= p_now THEN
+      RETURN NULL;
+    END IF;
+    RETURN pg_catalog.jsonb_build_object(
+      'tokenId', v_existing.id,
+      'token', v_raw_token,
+      'signerName', v_signer.name,
+      'message', v_env.message,
+      'expiresAt', pg_catalog.to_char(v_existing.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+      'minted', false
+    );
+  END IF;
+
+  UPDATE ludy_sign.signing_token t
+  SET revoked_at = p_now,
+      revoked_by = v_env.created_by
+  WHERE t.org_id = v_org
+    AND t.signer_id = v_signer.id
+    AND t.revoked_at IS NULL
+    AND t.used_at IS NULL;
+
+  UPDATE ludy_sign.signing_otp o
+  SET invalidated_at = p_now
+  WHERE o.org_id = v_org
+    AND o.signer_id = v_signer.id
+    AND o.invalidated_at IS NULL
+    AND o.verified_at IS NULL;
+
+  v_final_exp := CASE
+    WHEN v_env.expires_at IS NOT NULL AND v_env.expires_at > p_now THEN v_env.expires_at
+    ELSE p_expires_at
+  END;
+
+  INSERT INTO ludy_sign.signing_token (org_id, envelope_id, signer_id, token_sha256, expires_at, created_by)
+  VALUES (v_org, v_env.id, v_signer.id, v_token_hash, v_final_exp, v_env.created_by)
+  RETURNING id INTO v_token_id;
+
+  RETURN pg_catalog.jsonb_build_object(
+    'tokenId', v_token_id,
+    'token', v_raw_token,
+    'signerName', v_signer.name,
+    'message', v_env.message,
+    'expiresAt', pg_catalog.to_char(v_final_exp AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+    'minted', true
   );
-$$;
+END $$;
 
 CREATE OR REPLACE FUNCTION ludy_sign.public_attachment_preflight(
   p_token_sha256 text,
@@ -8492,6 +8761,7 @@ REVOKE ALL ON FUNCTION
   ludy_sign.signer_active_writer_guard(),
   ludy_sign.template_role_active_writer_guard(),
   ludy_sign.signer_token_writer_allowed(uuid, uuid),
+  ludy_sign.public_mail_token_issue(uuid, uuid, uuid, timestamp with time zone, timestamp with time zone),
   ludy_sign.public_attachment_preflight(text, uuid),
   ludy_sign.public_record_attachment(text, uuid, text, text, integer, text, text, text, text, text),
   ludy_sign.public_deposit_qr_source(text),
@@ -8543,6 +8813,7 @@ BEGIN
       || 'ludy_sign.signer_active_writer_guard(), '
       || 'ludy_sign.template_role_active_writer_guard(), '
       || 'ludy_sign.signer_token_writer_allowed(uuid, uuid), '
+      || 'ludy_sign.public_mail_token_issue(uuid, uuid, uuid, timestamp with time zone, timestamp with time zone), '
       || 'ludy_sign.public_attachment_preflight(text, uuid), '
       || 'ludy_sign.public_record_attachment(text, uuid, text, text, integer, text, text, text, text, text), '
       || 'ludy_sign.public_deposit_qr_source(text), '
@@ -8562,8 +8833,13 @@ GRANT EXECUTE ON FUNCTION
   ludy_sign.template_direct_link_enabled(uuid),
   ludy_sign.correct_signer_recipient(uuid, uuid, text, text, text, text, boolean, timestamptz),
   ludy_sign.mint_signing_token(uuid, uuid, text, timestamptz),
-  ludy_sign.mint_in_person_signing_token(uuid, uuid, text, timestamptz)
+  ludy_sign.mint_in_person_signing_token(uuid, uuid, text, timestamptz),
+  ludy_sign.public_mail_token_issue(uuid, uuid, uuid, timestamp with time zone, timestamp with time zone)
 TO ludy_tenant;
+
+GRANT EXECUTE ON FUNCTION
+  ludy_sign.signer_token_writer_allowed(uuid, uuid)
+TO ludy_worker;
 
 GRANT EXECUTE ON FUNCTION
   ludy_sign.public_hub_list(text),

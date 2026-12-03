@@ -1830,6 +1830,7 @@ export const zSignTemplateRoleInput = z.strictObject({
 export const zSignTemplateRolesSetInput = z.strictObject({
   templateId: zId,
   roles: z.array(zSignTemplateRoleInput).max(SIGN_MAX_SIGNERS),
+  routingMode: zSignRoutingMode.optional(),
   idempotencyKey: zId.optional(),
 });
 

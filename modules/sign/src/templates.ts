@@ -2033,7 +2033,7 @@ export const templateRolesSet = defineCommand({
       'updated_at',
     ]),
     tableWrite(signManifest.tables, 'ludy_sign', 'template_field', ['id']),
-    tableWrite(signManifest.tables, 'ludy_sign', 'template', ['version', 'updated_at']),
+    tableWrite(signManifest.tables, 'ludy_sign', 'template', ['routing_mode', 'version', 'updated_at']),
     TEMPLATE_DIRECT_LINK_WRITE,
     SIGNING_OTP_INVALIDATE_WRITE,
   ],
@@ -2247,8 +2247,9 @@ export const templateRolesSet = defineCommand({
       }
     }
 
+    const effectiveRoutingMode = input.routingMode ?? row.routing_mode;
     const savedRoles = await loadTemplateRoles(ctx, row.id);
-    const shape = validateDirectLinkRoleShape(row.routing_mode, savedRoles);
+    const shape = validateDirectLinkRoleShape(effectiveRoutingMode, savedRoles);
     if (!shape.valid) {
       await sql`SELECT ludy_sign.template_direct_link_revoke_for_template(${row.id}::uuid)`.execute(ctx.trx);
     }
@@ -2256,12 +2257,21 @@ export const templateRolesSet = defineCommand({
     const nextVersion = row.version + 1;
     await ctx.trx
       .updateTable('ludy_sign.template')
-      .set({ version: nextVersion, updated_at: ctx.now })
+      .set({
+        ...(input.routingMode !== undefined ? { routing_mode: input.routingMode } : {}),
+        version: nextVersion,
+        updated_at: ctx.now,
+      })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', row.id)
       .execute();
 
-    ctx.audit({ templateId: row.id, roleCount: savedRoles.length, version: nextVersion });
+    ctx.audit({
+      templateId: row.id,
+      roleCount: savedRoles.length,
+      routingMode: effectiveRoutingMode,
+      version: nextVersion,
+    });
     return {
       templateId: row.id,
       version: nextVersion,
@@ -4378,21 +4388,16 @@ export const docxMergeComplete = defineCommand({
         missingRequiredSigner =
           waitingSigners.length === 0 || requiredSignerIds.some((id) => !waitingIds.has(id));
         if (!missingRequiredSigner) {
-          const fixedUserIds = waitingSigners.map((s) => s.user_id).filter((uid): uid is string => uid !== null);
-          if (fixedUserIds.length > 0) {
-            const writerRows = await ctx.trx
-              .selectFrom('ludy_kernel.tenant_member')
-              .select(['user_id', 'role'])
-              .where('org_id', '=', ctx.orgId)
-              .where('user_id', 'in', fixedUserIds)
-              .execute();
-            const roleByUid = new Map(writerRows.map((m) => [m.user_id, m.role]));
-            for (const uid of fixedUserIds) {
-              const role = roleByUid.get(uid);
-              if (role !== 'owner' && role !== 'admin' && role !== 'member') {
-                missingRequiredSigner = true;
-                break;
-              }
+          const fixedUserIds = Array.from(
+            new Set(waitingSigners.map((s) => s.user_id).filter((uid): uid is string => uid !== null)),
+          );
+          for (const uid of fixedUserIds) {
+            const { rows: writerOkRows } = await sql<{ ok: boolean }>`
+              SELECT ludy_sign.signer_token_writer_allowed(${ctx.orgId}::uuid, ${uid}::uuid) AS ok
+            `.execute(ctx.trx);
+            if (!writerOkRows[0]?.ok) {
+              missingRequiredSigner = true;
+              break;
             }
           }
         }

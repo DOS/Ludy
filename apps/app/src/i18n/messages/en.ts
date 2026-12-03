@@ -20976,6 +20976,7 @@ export const en = {
       SIGN_NO_SIGNERS: 'Add at least one signer or approver before sending this envelope.',
       SIGN_REMIND_RATE_LIMITED: 'A reminder was sent recently; wait 5 minutes before reminding again.',
       SIGN_SIGNATURE_FIELD_REQUIRED: 'Every signer must have at least one signature field before sending.',
+      SIGN_COUNTERSIGNER_UNAVAILABLE: 'The internal countersigner for this document is no longer active in the organization.',
       SIGN_SIGNER_LIMIT: 'An envelope can hold at most 20 recipients.',
       SIGN_SIGNER_NOT_DUE: 'This signer is not currently next in the signing order.',
       SIGN_SIGNER_NOT_FOUND: 'Recipient not found on this signing envelope.',

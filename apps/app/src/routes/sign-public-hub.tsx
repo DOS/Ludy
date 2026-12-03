@@ -126,7 +126,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
 
   const [recipientName, setRecipientName] = useState('');
   const [recipientEmail, setRecipientEmail] = useState('');
-  const [mergeValues, setMergeValues] = useState<Record<string, string>>({});
+  const [mergeValues, setMergeValues] = useState<Record<string, string>>(() => Object.create(null) as Record<string, string>);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
 
@@ -156,7 +156,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
     setOtpError(null);
     setRecipientName('');
     setRecipientEmail('');
-    setMergeValues({});
+    setMergeValues(() => Object.create(null) as Record<string, string>);
     setStarting(false);
     setStartError(null);
   }, []);
@@ -514,7 +514,16 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
                   setStartError(null);
                 }}
                 onMergeValueChange={(key, value) => {
-                  setMergeValues((prev) => ({ ...prev, [key]: value }));
+                  setMergeValues((prev) => {
+                    const next = Object.assign(Object.create(null), prev) as Record<string, string>;
+                    Object.defineProperty(next, key, {
+                      value,
+                      enumerable: true,
+                      writable: true,
+                      configurable: true,
+                    });
+                    return next;
+                  });
                   setStartError(null);
                 }}
                 onPageChange={setPageNumber}

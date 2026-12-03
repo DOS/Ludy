@@ -1135,7 +1135,14 @@ export const signApi = {
       requireEmailOtp: boolean;
       fixedUserId?: string | null;
     }>,
-  ) => client.sign.template.roles_set({ templateId, roles, idempotencyKey: crypto.randomUUID() }),
+    routingMode?: SignRoutingMode,
+  ) =>
+    client.sign.template.roles_set({
+      templateId,
+      roles,
+      ...(routingMode !== undefined ? { routingMode } : {}),
+      idempotencyKey: crypto.randomUUID(),
+    }),
   setTemplateFields: (
     templateId: string,
     fields: Array<{

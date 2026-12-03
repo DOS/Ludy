@@ -1738,6 +1738,7 @@ export function SignTemplatesPage() {
     mutationFn: (vars: {
       templateId: string;
       rolesRev: number;
+      routingMode?: SignRoutingMode;
       roles: Array<{
         id?: string;
         roleKey: string;
@@ -1748,7 +1749,7 @@ export function SignTemplatesPage() {
         requireEmailOtp: boolean;
         fixedUserId?: string | null;
       }>;
-    }) => signApi.setTemplateRoles(vars.templateId, vars.roles),
+    }) => signApi.setTemplateRoles(vars.templateId, vars.roles, vars.routingMode),
     onSuccess: async (res, vars) => {
       if (draftTracker.getLoadedTemplateId() === res.templateId) {
         if (draftTracker.acceptSavedRoles(res.templateId, vars.rolesRev, res.version)) {
@@ -1765,7 +1766,7 @@ export function SignTemplatesPage() {
           return prev;
         });
         setActiveRoleId((prev) => (prev && nonCcIds.has(prev) ? prev : nonCcRoles[0]?.id ?? ''));
-        if (!hasDirectLinkEligibleRoles(res.roles, detail?.template.routingMode ?? metaRouting)) {
+        if (!hasDirectLinkEligibleRoles(res.roles, vars.routingMode ?? detail?.template.routingMode ?? metaRouting)) {
           setFreshDirectUrl(null);
         }
       }
@@ -2555,9 +2556,8 @@ export function SignTemplatesPage() {
                       },
                     ];
                     updateRolesDraft(nextRoles);
-                    if (detail.template.routingMode !== 'sequential') {
+                    if (metaRouting !== 'sequential') {
                       setMetaRouting('sequential');
-                      updateMutation.mutate({ templateId: detail.template.id, routingMode: 'sequential' });
                     }
                   }}
                   onChangeRoles={updateRolesDraft}
@@ -2565,6 +2565,7 @@ export function SignTemplatesPage() {
                     rolesMutation.mutate({
                       templateId: detail.template.id,
                       rolesRev: draftTracker.getRolesRevision(detail.template.id),
+                      ...(metaRouting !== detail.template.routingMode ? { routingMode: metaRouting } : {}),
                       roles: rolesDraft.map((r) => ({
                         ...(r.id ? { id: r.id } : {}),
                         roleKey: r.roleKey,
