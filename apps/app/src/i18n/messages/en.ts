@@ -7519,6 +7519,18 @@ export const en = {
       line: 'We would like to remind you about "{title}", due on {date}, which is still open.',
       closing: 'Please let us know when it will be done. Thank you.',
     },
+    // Promise-to-pay reminder pause proposal (#6098 step 1): deterministic pause suggestion from published decisions or items, applied only on click.
+    payPromise: {
+      title: 'Payment promise in the minutes',
+      desc: 'The published minutes mention a payment date for a linked customer with overdue invoices. Click below to pause payment reminders until that day; nothing changes before your click.',
+      citedLabel: 'Cited from the published minutes',
+      customerSingle: 'Customer with overdue invoices: {name}',
+      customerLabel: 'Customer to pause reminders for',
+      pickCustomer: 'Pick a customer',
+      alreadyPaused: 'Payment reminders for {name} are already paused until {date}.',
+      saved: 'Paused payment reminders for {name} until {date}.',
+      apply: 'Pause reminders until {date}',
+    },
     // A series of meetings (#3542): the open items of the previous meeting, and the recorder's click that says a meeting follows an earlier one.
     series: {
       title: 'Still open from the last meeting',
@@ -23922,6 +23934,9 @@ export const en = {
       },
       reminder: {
         overdue_items: 'See the published action items of a meeting that are past due and still open',
+      },
+      pay_promise: {
+        check: 'Check published minutes for a customer payment promise to pause payment reminders',
       },
       search: 'Search the transcripts of meetings',
       transcript: {
