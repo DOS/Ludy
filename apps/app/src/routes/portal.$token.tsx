@@ -94,7 +94,7 @@ export function PublicPortalView({
       {view && view.requiresEmailOtp && (
         <Card data-testid="client-portal-otp-required">
           <CardHeader>
-            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+            <p className="text-xs font-medium text-muted-foreground">
               {t('sharedBy', { org: view.brand?.name ?? view.org })}
             </p>
             <CardTitle className="text-lg">{t('otpRequiredTitle')}</CardTitle>
@@ -110,7 +110,7 @@ export function PublicPortalView({
         <article className="space-y-6" aria-labelledby="client-portal-title">
           <header className="space-y-3 rounded-xl border border-border bg-card p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground" data-testid="client-portal-org">
+              <p className="text-xs font-medium text-muted-foreground" data-testid="client-portal-org">
                 {t('sharedBy', { org: openView.brand?.name ?? openView.org })}
               </p>
               <Badge variant="outline" data-testid="client-portal-expiry">

@@ -145,6 +145,7 @@ export function QuoteDocumentPage() {
               )}
             </div>
             <div className="space-y-0.5 sm:text-right print:text-right">
+              {/* Capitals kept: the title of a printed quote, two words, as Vietnamese practice sets a formal document title (#6147). */}
               <h2 className="text-xl font-semibold uppercase tracking-wide text-foreground">{t('heading')}</h2>
               <p className="tabular-nums text-muted-foreground">{t('number', { number: doc.revision > 1 ? `${doc.number}-R${doc.revision}` : doc.number })}</p>
               <p className="text-muted-foreground">{t('sentOn', { date: f.date(vietnamToday(new Date(doc.sentAt))) })}</p>

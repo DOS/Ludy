@@ -95,7 +95,7 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
     <div className="space-y-3 text-sm">
       {decisions.length > 0 && (
         <section className="space-y-1" data-testid="brief-decisions">
-          <h3 className="text-xs font-medium uppercase text-muted-foreground">{t('decisions')}</h3>
+          <h3 className="text-xs font-medium text-muted-foreground">{t('decisions')}</h3>
           <ol className="space-y-1">
             {decisions.map((line, index) => (
               <li key={line.n} className="flex gap-2" data-testid="brief-fact">
@@ -108,7 +108,7 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
       )}
       {items.length > 0 && (
         <section className="space-y-1" data-testid="brief-items">
-          <h3 className="text-xs font-medium uppercase text-muted-foreground">{t('items')}</h3>
+          <h3 className="text-xs font-medium text-muted-foreground">{t('items')}</h3>
           <ol className="space-y-1">
             {items.map((line, index) => {
               const item = facts.items[index];
@@ -119,7 +119,7 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
       )}
       {deals.length > 0 && (
         <section className="space-y-1" data-testid="brief-deals">
-          <h3 className="text-xs font-medium uppercase text-muted-foreground">{facts.customer ? t('deals', { name: facts.customer.name }) : t('dealsNoName')}</h3>
+          <h3 className="text-xs font-medium text-muted-foreground">{facts.customer ? t('deals', { name: facts.customer.name }) : t('dealsNoName')}</h3>
           <ol className="space-y-1">
             {deals.map((line, index) => {
               const deal = facts.deals[index];

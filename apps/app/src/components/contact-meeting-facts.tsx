@@ -386,7 +386,7 @@ function ContactFactItem({
       </div>
 
       <section className="space-y-1 text-sm" data-testid="contact-facts-deals">
-        <h4 className="text-xs font-medium uppercase text-muted-foreground">{t('dealsTitle')}</h4>
+        <h4 className="text-xs font-medium text-muted-foreground">{t('dealsTitle')}</h4>
         {contact.deals.length === 0 ? (
           <p className="text-xs text-muted-foreground">{t('noDeals')}</p>
         ) : (
@@ -406,7 +406,7 @@ function ContactFactItem({
       </section>
 
       <section className="space-y-1 text-sm" data-testid="contact-facts-quote">
-        <h4 className="text-xs font-medium uppercase text-muted-foreground">{t('quoteTitle')}</h4>
+        <h4 className="text-xs font-medium text-muted-foreground">{t('quoteTitle')}</h4>
         {contact.latestQuote === null ? (
           <p className="text-xs text-muted-foreground">{t('noQuote')}</p>
         ) : (
@@ -426,7 +426,7 @@ function ContactFactItem({
 
       {contact.invoices && (
         <section className="space-y-1 text-sm" data-testid="contact-facts-invoices">
-          <h4 className="text-xs font-medium uppercase text-muted-foreground">{t('invoicesTitle')}</h4>
+          <h4 className="text-xs font-medium text-muted-foreground">{t('invoicesTitle')}</h4>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
             <span className="tabular-nums text-foreground">{t('invoicesOpen', { count: String(contact.invoices.openCount) })}</span>
             {overdueNonZero ? (
@@ -447,7 +447,7 @@ function ContactFactItem({
       )}
 
       <section className="space-y-1 text-sm" data-testid="contact-facts-messages">
-        <h4 className="text-xs font-medium uppercase text-muted-foreground">{t('messagesTitle')}</h4>
+        <h4 className="text-xs font-medium text-muted-foreground">{t('messagesTitle')}</h4>
         {contact.messages.length === 0 ? (
           <p className="text-xs text-muted-foreground">{t('noMessages')}</p>
         ) : (
