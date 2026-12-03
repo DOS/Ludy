@@ -2624,10 +2624,12 @@ export const personalDataErase = defineCommand({
     // lets only those two columns be dropped, and the tenant role holds UPDATE on exactly them.
     let minutesEnvelopes = { voided: 0, kept: 0, erased: 0, mails: 0, delivered: 0 };
     if (changedMeetings.length > 0) {
-      const r = (
-        await sql<{ voided: number; kept: number; envelope_ids: string[]; signer_ids: string[] }>`SELECT voided, kept, envelope_ids, signer_ids FROM ludy_meetings.erase_void_minutes_envelopes(${sql.val(changedMeetings)}::uuid[])`.execute(ctx.trx)
-      ).rows[0];
-      const ids = [...(r?.envelope_ids ?? []), ...(r?.signer_ids ?? [])];
+      // Rows of ids and counts (the meetings definer-return rule allows no array): one row per erased envelope and per signer, then one last row of kind 'total' with the two counts.
+      const rows = (await sql<{ kind: string; id: string | null; voided: number | null; kept: number | null }>`SELECT kind, id, voided, kept FROM ludy_meetings.erase_void_minutes_envelopes(${sql.val(changedMeetings)}::uuid[])`.execute(ctx.trx)).rows;
+      const r = rows.find((row) => row.kind === 'total');
+      const envelopeIds = rows.filter((row) => row.kind === 'envelope' && row.id !== null).map((row) => row.id as string);
+      const signerIds = rows.filter((row) => row.kind === 'signer' && row.id !== null).map((row) => row.id as string);
+      const ids = [...envelopeIds, ...signerIds];
       const dropped =
         ids.length === 0
           ? []
@@ -2640,7 +2642,7 @@ export const personalDataErase = defineCommand({
               .where((eb) => eb.or([eb('payload', 'is not', null), eb('subject', 'is not', null)]))
               .returning('status')
               .execute();
-      minutesEnvelopes = { voided: Number(r?.voided ?? 0), kept: Number(r?.kept ?? 0), erased: (r?.envelope_ids ?? []).length, mails: dropped.length, delivered: dropped.filter((m) => DELIVERED_MAIL_STATUSES.includes(m.status)).length };
+      minutesEnvelopes = { voided: Number(r?.voided ?? 0), kept: Number(r?.kept ?? 0), erased: envelopeIds.length, mails: dropped.length, delivered: dropped.filter((m) => DELIVERED_MAIL_STATUSES.includes(m.status)).length };
     }
     // The rows the owner cannot read, counted for the answer (the finder below lists the ones they read): read only, by the same matcher, under the same timeout.
     const shortMeetingCounts = shortNumber
