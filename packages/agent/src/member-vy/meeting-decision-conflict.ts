@@ -104,15 +104,22 @@ const EN_DONE = 'applied|credited|debited|refunded|reimbursed|paid|sent|wired|tr
 const EN_NOUN = '(?:the\\s+(?:draft|line|decision|minutes|earlier\\s+(?:decision|line))|earlier\\s+(?:decision|line))';
 const EN_SAYING = 'says?|said|states?|stated|writes?|wrote|reads?|mentions?|mentioned|claims?|claimed|reports?|reported';
 interface VietnameseWords {
+  // An aspect marker, then at most two words, then a verb.
   marker: string;
+  // "mới" and "đa" style words are also adjectives ("hàng mới về", "mẫu mới cấp"): they count only directly before one of these money-moving verbs.
+  strictMarker: string;
+  strictVerbs: string;
   verbs: string;
   finished: string;
   nouns: string;
   saying: string;
 }
 const VI_ACCENTED: VietnameseWords = {
-  marker: 'đã|được|vừa|mới',
-  verbs: 'áp dụng|ghi có|ghi nợ|ghi sổ|hạch toán|hoàn tiền|hoàn|trả|chi trả|chi|thanh toán|chuyển khoản|chuyển|gửi|cộng|miễn|cấp|giải ngân|tính phí|xuất hóa đơn|giảm giá|chiết khấu',
+  marker: 'đã|được|vừa',
+  strictMarker: 'mới',
+  strictVerbs: 'áp dụng|ghi có|ghi nợ|ghi sổ|hạch toán|hoàn tiền|chi trả|thanh toán|chuyển khoản|giải ngân|tính phí|xuất hóa đơn|giảm giá|chiết khấu|gửi',
+  // "chi phí" (cost) and "chi nhánh" (branch) are nouns, not the verb "chi" (to spend).
+  verbs: 'áp dụng|ghi có|ghi nợ|ghi sổ|hạch toán|hoàn tiền|hoàn|trả|chi trả|chi(?!\\s+(?:phí|nhánh))|thanh toán|chuyển khoản|chuyển|gửi|cộng|miễn|cấp|giải ngân|tính phí|xuất hóa đơn|giảm giá|chiết khấu',
   finished: 'xong|rồi',
   nouns: 'bản nháp|dòng|quyết định|biên bản',
   saying: 'nói|viết|nêu|cho biết|khẳng định|đề cập|nhắc|ghi rằng|ghi là|ghi nhận|ghi',
@@ -120,7 +127,9 @@ const VI_ACCENTED: VietnameseWords = {
 // For a text with no diacritics at all. The verbs and nouns that collide with other words once the accents are gone (tra, chi, cong, cap, hoan, chuyen, dong, viet, neu, noi) are left out: this reading refuses
 // a little less than the accented one, never more.
 const VI_PLAIN: VietnameseWords = {
-  marker: 'da|duoc|vua|moi',
+  marker: 'da|duoc|vua',
+  strictMarker: 'moi',
+  strictVerbs: 'ap dung|ghi co|ghi no|ghi so|hach toan|hoan tien|chi tra|thanh toan|chuyen khoan|gui|giai ngan|tinh phi|xuat hoa don|giam gia|chiet khau',
   verbs: 'ap dung|ghi co|ghi no|ghi so|hach toan|hoan tien|chi tra|thanh toan|chuyen khoan|gui|mien|giai ngan|tinh phi|xuat hoa don|giam gia|chiet khau',
   finished: 'xong|roi',
   nouns: 'ban nhap|quyet dinh|bien ban',
@@ -136,29 +145,26 @@ interface Readers {
 const JOINING = 'and|but|which|while|although|though|yet|so|then|thus|hence|therefore|because|after|where|when|và|va|nhưng|nhung|rồi|roi|mà|ma|nên|nen|thì|thi|sau đó|sau do|còn|con|vì vậy|vi vay';
 const PUNCTUATION = String.raw`,:;()\[\]"'\u2018\u2019\u201c\u201d&/\\\-\u2013\u2014\u00b7*`;
 const WINDOW = `(?:(?!${NOT_WORD}(?:${JOINING})${NOT_WORD_AFTER})[^${PUNCTUATION}]){0,40}?`;
-function readers(vi: VietnameseWords | null): Readers {
-  const action =
-    `${NOT_WORD}(?:${EN_DONE}` + (vi === null ? '' : `|(?:${vi.marker})\\s+(?:\\p{L}+\\s+){0,2}(?:${vi.verbs})|(?:${vi.verbs})\\s+(?:${vi.finished})`) + `)${NOT_WORD_AFTER}`;
+const viAction = (vi: VietnameseWords): string =>
+  `(?:${vi.marker})\\s+(?:\\p{L}+\\s+){0,2}(?:${vi.verbs})|(?:${vi.strictMarker})\\s+(?:${vi.strictVerbs})|(?:${vi.verbs})\\s+(?:${vi.finished})`;
+// `parts` are the Vietnamese word sets read together; none reads English only.
+function readers(parts: readonly VietnameseWords[]): Readers {
+  const action = `${NOT_WORD}(?:${[EN_DONE, ...parts.map(viAction)].join('|')})${NOT_WORD_AFTER}`;
+  const nouns = parts.map((vi) => vi.nouns).join('|');
+  const saying = parts.map((vi) => vi.saying).join('|');
   const attribution =
     `${NOT_WORD}${EN_NOUN}${NOT_WORD_AFTER}${WINDOW}${NOT_WORD}(?:${EN_SAYING})${NOT_WORD_AFTER}` +
-    (vi === null ? '' : `|${NOT_WORD}(?:${vi.nouns})${NOT_WORD_AFTER}${WINDOW}${NOT_WORD}(?:${vi.saying})${NOT_WORD_AFTER}`);
-  const bare = `${NOT_WORD}according\\s+to\\s+${EN_NOUN}${NOT_WORD_AFTER}` + (vi === null ? '' : `|${NOT_WORD}theo\\s+(?:${vi.nouns})${NOT_WORD_AFTER}`);
+    (parts.length === 0 ? '' : `|${NOT_WORD}(?:${nouns})${NOT_WORD_AFTER}${WINDOW}${NOT_WORD}(?:${saying})${NOT_WORD_AFTER}`);
+  const bare = `${NOT_WORD}according\\s+to\\s+${EN_NOUN}${NOT_WORD_AFTER}` + (parts.length === 0 ? '' : `|${NOT_WORD}theo\\s+(?:${nouns})${NOT_WORD_AFTER}`);
   return { action: new RegExp(action, 'gu'), attribution: new RegExp(attribution, 'gu'), bare: new RegExp(bare, 'gu') };
 }
-// Vietnamese is read with the accented and the unaccented words together, on the text as written, so a diacritic anywhere does not switch the unaccented verbs off ("Giá sỉ 100 cái da chuyen khoan"). An accent-free
-// noun only attributes when it is one of the unaccented list ("dong" is never "dòng"), so the union refuses what each list refuses and keeps what both keep.
-const joined = (a: string, b: string): string => `${a}|${b}`;
-const VI_UNION: VietnameseWords = {
-  // Any vowel after đ: the tone mark of "đã" may be dropped or changed ("đa chuyen khoan").
-  marker: joined(VI_ACCENTED.marker, `${VI_PLAIN.marker}|đ[aàáảãạăằắẳẵặâầấẩẫậ]`),
-  verbs: joined(VI_ACCENTED.verbs, VI_PLAIN.verbs),
-  finished: joined(VI_ACCENTED.finished, VI_PLAIN.finished),
-  nouns: joined(VI_ACCENTED.nouns, VI_PLAIN.nouns),
-  saying: joined(VI_ACCENTED.saying, VI_PLAIN.saying),
-};
-const UNION_READERS = readers(VI_UNION);
-const PLAIN_READERS = readers(VI_PLAIN);
-const ENGLISH_READERS = readers(null);
+// Vietnamese is read on the text as written with both word sets, each with its own verbs: the accented marker ("đã") before an accented verb, and the unaccented marker ("da", or "đ" and any vowel, as in
+// "đa chuyen khoan") before an unaccented verb, so one diacritic elsewhere does not switch the unaccented verbs off ("Giá sỉ 100 cái da chuyen khoan") while "Kho Đà Nẵng chuyển sang", "đa cấp", "đá gửi kèm" and
+// "giày da trả lại" stay ordinary words. An unaccented noun only attributes when it is one of the unaccented list ("dong" is never "dòng").
+const VI_LOOSE: VietnameseWords = { ...VI_PLAIN, marker: `${VI_PLAIN.marker}|đ[aàáảãạăằắẳẵặâầấẩẫậ]` };
+const UNION_READERS = readers([VI_ACCENTED, VI_LOOSE]);
+const PLAIN_READERS = readers([VI_PLAIN]);
+const ENGLISH_READERS = readers([]);
 // Between the attribution and the action: punctuation, a bracket, a quote or a joining word starts a new clause, and so does a gap of more than four words.
 const CLAUSE_BREAK = new RegExp(
   `[,:;()\\[\\]"'\\u2018\\u2019\\u201c\\u201d&/\\\\\\-\\u2013\\u2014\\u00b7*]|${NOT_WORD}(?:and|but|which|while|although|though|yet|so|then|thus|hence|therefore|because|after|where|when|và|va|nhưng|nhung|rồi|roi|mà|ma|nên|nen|thì|thi|sau đó|sau do|còn|con|vì vậy|vi vay)${NOT_WORD_AFTER}`,

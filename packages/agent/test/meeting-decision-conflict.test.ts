@@ -202,6 +202,18 @@ describe('checkDecisionConflicts', () => {
       'Toi ngay 20 thay vi ngay 25',
       'Giai đoạn I',
       'Giai đoạn I và II',
+      // Ordinary Vietnamese words that only look like a marker plus a verb: Đà Nẵng, đa (multi), đá (ice), da (leather), chi phí, chi nhánh, and "mới" as an adjective (fourth pass).
+      'Kho Đà Nẵng chuyển sang 100 cái, trước 50 cái.',
+      'Chi nhánh Đà Lạt gửi 100 cái thay vì 50 cái.',
+      'Đa số khách chuyển sang giá sỉ 100 cái, trước 50 cái.',
+      'Kinh doanh đa cấp từ 100 cái, trước 50 cái.',
+      'Hệ thống đa chi nhánh từ 100 cái, trước 50 cái.',
+      'Đa dạng hóa chi phí từ 100 cái, trước 50 cái.',
+      'Nước đá gửi kèm 100 cái, trước 50 cái.',
+      'Giày da trả lại 100 cái, trước 50 cái.',
+      'Bản nháp đã giảm chi phí 100 cái, trước 50 cái.',
+      'Hàng mới về chuyển sang kho 100 cái, trước 50 cái.',
+      'Mẫu mới cấp cho 100 đại lý, trước 50 đại lý.',
     ]) {
       expect(statesDoneAction(ordinary), ordinary).toBe(false);
     }
