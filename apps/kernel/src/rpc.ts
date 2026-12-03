@@ -6267,6 +6267,101 @@ export function createRpcHandler(
         }),
       ),
       messages: os.email.messages.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.message.list', input, { actor, orgId }))),
+      audiences: os.email.audiences.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.audience.list', input, { actor, orgId }))),
+      audience: os.email.audience.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.audience.get', input, { actor, orgId }))),
+      createAudience: os.email.createAudience.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.audience.create', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      updateAudience: os.email.updateAudience.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.audience.update', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      addAudienceMembers: os.email.addAudienceMembers.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.audience.members.add', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      removeAudienceMembers: os.email.removeAudienceMembers.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.audience.members.remove', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      campaigns: os.email.campaigns.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.campaign.list', input, { actor, orgId }))),
+      campaign: os.email.campaign.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.campaign.get', input, { actor, orgId }))),
+      createCampaign: os.email.createCampaign.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.campaign.create', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      updateCampaign: os.email.updateCampaign.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.campaign.update', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      submitCampaign: os.email.submitCampaign.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.campaign.submit', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      decideCampaign: os.email.decideCampaign.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.campaign.decide', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      scheduleCampaign: os.email.scheduleCampaign.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.campaign.schedule', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      pauseCampaign: os.email.pauseCampaign.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.campaign.pause', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      resumeCampaign: os.email.resumeCampaign.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.campaign.resume', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      cancelCampaign: os.email.cancelCampaign.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.campaign.cancel', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      testSendCampaign: os.email.testSendCampaign.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.campaign.test_send', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      marketingStatus: os.email.marketingStatus.handler(({ context }) => inEmail(context, (orgId, actor) => runtime.query('email.marketing.status', {}, { actor, orgId }))),
+      updateMarketingSetting: os.email.updateMarketingSetting.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.marketing_setting.update', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      resumeMarketingGuard: os.email.resumeMarketingGuard.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.guard.resume', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
     },
     // Ads (ADR-0040, #2217). The sandbox's secret is made and sealed here, and the account linked at once; the API never
     // opens a credential, and the first sync (the worker's) reads the platform. The commands check the role again.

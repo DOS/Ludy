@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Pure domain helpers for Email E7 campaigns: [QC] subject normalization, deterministic content hashing,
+// warm-up daily cap progression, and 7-day rolling bounce/complaint guard evaluation (#544, email plan 3.3 / 3.7).
+import { createHash } from 'node:crypto';
+import {
+  EMAIL_GUARD_MAX_COMPLAINT_RATE,
+  EMAIL_GUARD_MAX_HARD_BOUNCE_RATE,
+  type EmailBlock,
+  type EmailGuardPauseReason,
+  type EmailTemplateLintIssue,
+  type EmailTemplateLocale,
+} from '@ludy/kernel-contract';
+import { lintEmailTemplate } from './blocks.ts';
+
+const QC_PREFIX_RE = /^(?:\s*\[qc\]\s*)+/i;
+
+export function stripQcPrefix(subject: string): string {
+  return subject.replace(QC_PREFIX_RE, '').trim();
+}
+
+export function normalizeCampaignSubject(subject: string, qcLabelEnabled: boolean): string {
+  const base = stripQcPrefix(subject);
+  if (!qcLabelEnabled) return subject.trim();
+  return base ? `[QC] ${base}` : '[QC]';
+}
+
+export function campaignContentHash(input: {
+  topicId: string;
+  audienceId: string;
+  locale: EmailTemplateLocale;
+  fromLocalPart: string;
+  replyTo: string | null;
+  subject: string;
+  preheader: string;
+  blocks: readonly EmailBlock[];
+}): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        topicId: input.topicId,
+        audienceId: input.audienceId,
+        locale: input.locale,
+        fromLocalPart: input.fromLocalPart,
+        replyTo: input.replyTo,
+        subject: input.subject,
+        preheader: input.preheader,
+        blocks: input.blocks,
+      }),
+    )
+    .digest('hex');
+}
+
+export function lintEmailCampaign(input: {
+  subject: string;
+  preheader: string;
+  blocks: readonly EmailBlock[];
+}): EmailTemplateLintIssue[] {
+  return lintEmailTemplate({
+    kind: 'campaign',
+    slot: null,
+    subject: input.subject,
+    preheader: input.preheader,
+    blocks: input.blocks,
+  });
+}
+
+export function nextWarmupCap(currentWarmupCap: number, maxDailyCap: number): number {
+  const safeCurrent = Math.max(50, Math.floor(currentWarmupCap));
+  const safeMax = Math.max(safeCurrent, Math.floor(maxDailyCap));
+  return Math.min(safeMax, safeCurrent * 2);
+}
+
+export interface GuardEvaluation {
+  complaintRate: number;
+  hardBounceRate: number;
+  breached: boolean;
+  reason: EmailGuardPauseReason | null;
+}
+
+export function evaluateMarketingGuardRates(input: {
+  sentCount: number;
+  complaintCount: number;
+  hardBounceCount: number;
+}): GuardEvaluation {
+  const sent = Math.max(0, input.sentCount);
+  if (sent === 0) {
+    return { complaintRate: 0, hardBounceRate: 0, breached: false, reason: null };
+  }
+  const complaintRate = Math.max(0, input.complaintCount) / sent;
+  const hardBounceRate = Math.max(0, input.hardBounceCount) / sent;
+  const complaintBreached = complaintRate > EMAIL_GUARD_MAX_COMPLAINT_RATE;
+  const bounceBreached = hardBounceRate > EMAIL_GUARD_MAX_HARD_BOUNCE_RATE;
+  let reason: EmailGuardPauseReason | null = null;
+  if (complaintBreached && bounceBreached) reason = 'both';
+  else if (complaintBreached) reason = 'complaint_rate';
+  else if (bounceBreached) reason = 'hard_bounce_rate';
+  return {
+    complaintRate,
+    hardBounceRate,
+    breached: reason !== null,
+    reason,
+  };
+}
+
+export function extractEmailDomain(address: string): string {
+  const at = address.lastIndexOf('@');
+  if (at === -1 || at === address.length - 1) return 'unknown';
+  return address.slice(at + 1).trim().toLowerCase() || 'unknown';
+}

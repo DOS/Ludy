@@ -29,6 +29,8 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
+import { EmailAudiencesPanel } from '../components/email-audiences-panel.tsx';
+import { EmailCampaignsPanel } from '../components/email-campaigns-panel.tsx';
 import { EmailMessagesPanel } from '../components/email-messages-panel.tsx';
 import { EmailTemplatesPanel } from '../components/email-templates-panel.tsx';
 import { CardSkeleton, Empty, ErrorText, Field, PageHeader, focusFirstInvalid, useFieldErrors } from '../components/ui.tsx';
@@ -42,7 +44,7 @@ export function hostedSignupFormUrl(slug: string, origin: string = serverOrigin(
   return `${origin}/-/f/${slug}`;
 }
 
-type EmailTab = 'contacts' | 'topics' | 'import' | 'templates' | 'messages' | 'domains';
+type EmailTab = 'contacts' | 'audiences' | 'campaigns' | 'topics' | 'import' | 'templates' | 'messages' | 'domains';
 
 const refreshDomains = () => queryClient.invalidateQueries({ queryKey: orpc.email.domains.key() });
 const refreshTopics = () => queryClient.invalidateQueries({ queryKey: orpc.email.topics.key() });
@@ -1008,7 +1010,7 @@ export function CsvImportTab({
   );
 }
 
-const EMAIL_TAB_KEYS: readonly EmailTab[] = ['contacts', 'topics', 'import', 'templates', 'messages', 'domains'];
+const EMAIL_TAB_KEYS: readonly EmailTab[] = ['contacts', 'audiences', 'campaigns', 'topics', 'import', 'templates', 'messages', 'domains'];
 
 export function EmailPage() {
   const t = useTranslations('email');
@@ -1091,6 +1093,8 @@ export function EmailPage() {
 
       <div role="tabpanel" id={`email-panel-${tab}`} aria-labelledby={`email-tab-${tab}`} tabIndex={0}>
         {tab === 'contacts' && <ContactsTab topics={topics} />}
+        {tab === 'audiences' && <EmailAudiencesPanel topics={topics} />}
+        {tab === 'campaigns' && <EmailCampaignsPanel topics={topics} role={role === 'owner' || role === 'admin' ? role : 'member'} />}
         {tab === 'topics' && <TopicsFormsTab canManage={canManage} topics={topics} forms={forms} />}
         {tab === 'import' && <CsvImportTab topics={topics} />}
         {tab === 'templates' &&

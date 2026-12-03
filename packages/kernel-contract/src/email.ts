@@ -629,6 +629,10 @@ export const zEmailPreviewTicketInput = z.discriminatedUnion('source', [
     slot: z.enum(EMAIL_TEMPLATE_SLOTS),
     locale: z.enum(EMAIL_TEMPLATE_LOCALES),
   }),
+  z.strictObject({
+    source: z.literal('campaign'),
+    campaignId: zId,
+  }),
 ]);
 export type EmailPreviewTicketInput = z.infer<typeof zEmailPreviewTicketInput>;
 
@@ -688,3 +692,353 @@ export const zEmailUnsubscribeTokenRevokeResult = z.strictObject({
   revoked: z.literal(true),
 });
 export type EmailUnsubscribeTokenRevokeResult = z.infer<typeof zEmailUnsubscribeTokenRevokeResult>;
+
+// Email E7 (#544, email plan sections 3.3, 3.6, 3.7, 3.11, 3.12):
+// Audiences (lists and segments), campaigns, append-only R2 approvals, throttled recipient dispatch,
+// 3-in-24h cap, [QC] label, and 7-day rolling bounce/complaint guard.
+export const EMAIL_AUDIENCE_KINDS = ['list', 'segment'] as const;
+export type EmailAudienceKind = (typeof EMAIL_AUDIENCE_KINDS)[number];
+export const EMAIL_CAMPAIGN_STATUSES = [
+  'draft',
+  'in_review',
+  'approved',
+  'scheduled',
+  'sending',
+  'sent',
+  'paused',
+  'cancelled',
+] as const;
+export type EmailCampaignStatus = (typeof EMAIL_CAMPAIGN_STATUSES)[number];
+export const EMAIL_CAMPAIGN_PAUSE_REASONS = ['manual', 'guard', 'domain_failing', 'daily_cap'] as const;
+export type EmailCampaignPauseReason = (typeof EMAIL_CAMPAIGN_PAUSE_REASONS)[number];
+export const EMAIL_CAMPAIGN_APPROVAL_DECISIONS = ['approved', 'rejected'] as const;
+export type EmailCampaignApprovalDecision = (typeof EMAIL_CAMPAIGN_APPROVAL_DECISIONS)[number];
+export const EMAIL_CAMPAIGN_RECIPIENT_STATUSES = [
+  'pending',
+  'queued',
+  'skipped',
+  'sent',
+  'delivered',
+  'bounced',
+  'complained',
+  'suppressed',
+  'failed',
+  'ambiguous',
+] as const;
+export type EmailCampaignRecipientStatus = (typeof EMAIL_CAMPAIGN_RECIPIENT_STATUSES)[number];
+export const EMAIL_CAMPAIGN_SKIP_REASONS = [
+  'suppressed',
+  'unsubscribed',
+  'freq_cap_24h',
+  'erased',
+  'daily_cap',
+  'cancelled',
+] as const;
+export type EmailCampaignSkipReason = (typeof EMAIL_CAMPAIGN_SKIP_REASONS)[number];
+export const EMAIL_GUARD_PAUSE_REASONS = ['complaint_rate', 'hard_bounce_rate', 'both'] as const;
+export type EmailGuardPauseReason = (typeof EMAIL_GUARD_PAUSE_REASONS)[number];
+
+export const EMAIL_MAX_24H_MARKETING_PER_ADDRESS = 3;
+export const EMAIL_DEFAULT_FOUR_EYES_ABOVE = 500;
+export const EMAIL_GUARD_MAX_COMPLAINT_RATE = 0.003;
+export const EMAIL_GUARD_MAX_HARD_BOUNCE_RATE = 0.05;
+
+export const zEmailSegmentFilter = z.strictObject({
+  topicId: zId.optional(),
+  sourceTrust: z.enum(['external', 'user', 'system']).optional(),
+  verifiedOnly: z.boolean().optional(),
+  partyKind: z.enum(['person', 'company']).optional(),
+  query: z.string().trim().max(120).optional(),
+});
+export type EmailSegmentFilter = z.infer<typeof zEmailSegmentFilter>;
+
+export const zEmailAudience = z.strictObject({
+  id: zId,
+  kind: z.enum(EMAIL_AUDIENCE_KINDS),
+  name: z.string(),
+  description: z.string().nullable(),
+  filter: zEmailSegmentFilter,
+  memberCount: z.number().int().min(0),
+  archivedAt: z.iso.datetime({ offset: true }).nullable(),
+  createdAt: z.iso.datetime({ offset: true }),
+  updatedAt: z.iso.datetime({ offset: true }),
+});
+export type EmailAudience = z.infer<typeof zEmailAudience>;
+
+export const zEmailAudienceListInput = z.strictObject({
+  includeArchived: z.boolean().optional(),
+});
+export const zEmailAudienceList = z.strictObject({
+  audiences: z.array(zEmailAudience),
+});
+export type EmailAudienceList = z.infer<typeof zEmailAudienceList>;
+
+export const zEmailAudienceGetInput = z.strictObject({
+  id: zId,
+  topicId: zId.optional(),
+  limit: z.number().int().min(1).max(200).optional(),
+});
+export const zEmailAudienceContactPreview = z.strictObject({
+  contactPointId: zId,
+  partyId: zId,
+  partyName: z.string(),
+  email: z.string().nullable(),
+  subscribedToTopic: z.boolean().nullable(),
+  suppressed: z.boolean(),
+});
+export type EmailAudienceContactPreview = z.infer<typeof zEmailAudienceContactPreview>;
+
+export const zEmailAudienceDetail = z.strictObject({
+  audience: zEmailAudience,
+  contacts: z.array(zEmailAudienceContactPreview),
+  eligibleCount: z.number().int().min(0),
+});
+export type EmailAudienceDetail = z.infer<typeof zEmailAudienceDetail>;
+
+export const zEmailAudienceCreateCall = z.strictObject({
+  kind: z.enum(EMAIL_AUDIENCE_KINDS),
+  name: z.string().trim().min(1).max(120),
+  description: z.string().trim().max(500).nullable().optional(),
+  filter: zEmailSegmentFilter.optional(),
+  idempotencyKey: zId,
+});
+export type EmailAudienceCreateCall = z.infer<typeof zEmailAudienceCreateCall>;
+
+export const zEmailAudienceUpdateCall = z.strictObject({
+  id: zId,
+  name: z.string().trim().min(1).max(120).optional(),
+  description: z.string().trim().max(500).nullable().optional(),
+  filter: zEmailSegmentFilter.optional(),
+  archived: z.boolean().optional(),
+  idempotencyKey: zId,
+});
+export type EmailAudienceUpdateCall = z.infer<typeof zEmailAudienceUpdateCall>;
+
+export const zEmailAudienceMembersMutateCall = z.strictObject({
+  audienceId: zId,
+  contactPointIds: z.array(zId).min(1).max(500),
+  idempotencyKey: zId,
+});
+export type EmailAudienceMembersMutateCall = z.infer<typeof zEmailAudienceMembersMutateCall>;
+
+export const zEmailAudienceMembersAddResult = z.strictObject({
+  added: z.number().int().min(0),
+  alreadyPresent: z.number().int().min(0),
+});
+export const zEmailAudienceMembersRemoveResult = z.strictObject({
+  removed: z.number().int().min(0),
+});
+
+export const zEmailCampaignApprovalView = z.strictObject({
+  id: zId,
+  campaignId: zId,
+  revision: z.number().int().min(1),
+  contentHash: z.string().regex(/^[0-9a-f]{64}$/),
+  decision: z.enum(EMAIL_CAMPAIGN_APPROVAL_DECISIONS),
+  decidedBy: zId,
+  decidedByName: z.string().nullable(),
+  reason: z.string().nullable(),
+  createdAt: z.iso.datetime({ offset: true }),
+});
+export type EmailCampaignApprovalView = z.infer<typeof zEmailCampaignApprovalView>;
+
+export const zEmailCampaignCounts = z.strictObject({
+  total: z.number().int().min(0),
+  pending: z.number().int().min(0),
+  queued: z.number().int().min(0),
+  skipped: z.number().int().min(0),
+  sent: z.number().int().min(0),
+  delivered: z.number().int().min(0),
+  bounced: z.number().int().min(0),
+  complained: z.number().int().min(0),
+  suppressed: z.number().int().min(0),
+  failed: z.number().int().min(0),
+  ambiguous: z.number().int().min(0),
+});
+export type EmailCampaignCounts = z.infer<typeof zEmailCampaignCounts>;
+
+export const zEmailCampaign = z.strictObject({
+  id: zId,
+  name: z.string(),
+  topicId: zId,
+  topicName: z.string(),
+  audienceId: zId,
+  audienceName: z.string(),
+  locale: z.enum(EMAIL_TEMPLATE_LOCALES),
+  fromLocalPart: z.string(),
+  replyTo: z.string().nullable(),
+  subject: z.string(),
+  preheader: z.string(),
+  blocks: zEmailBlocks,
+  revision: z.number().int().min(1),
+  contentHash: z.string().regex(/^[0-9a-f]{64}$/),
+  status: z.enum(EMAIL_CAMPAIGN_STATUSES),
+  aiDrafted: z.boolean(),
+  scheduledAt: z.iso.datetime({ offset: true }).nullable(),
+  startedAt: z.iso.datetime({ offset: true }).nullable(),
+  sentAt: z.iso.datetime({ offset: true }).nullable(),
+  pausedAt: z.iso.datetime({ offset: true }).nullable(),
+  pauseReason: z.enum(EMAIL_CAMPAIGN_PAUSE_REASONS).nullable(),
+  cancelledAt: z.iso.datetime({ offset: true }).nullable(),
+  totalRecipients: z.number().int().min(0),
+  queuedCount: z.number().int().min(0),
+  skippedCount: z.number().int().min(0),
+  createdBy: zId,
+  createdAt: z.iso.datetime({ offset: true }),
+  updatedAt: z.iso.datetime({ offset: true }),
+  lintIssues: z.array(zEmailTemplateLintIssue),
+});
+export type EmailCampaign = z.infer<typeof zEmailCampaign>;
+
+export const zEmailCampaignListInput = z.strictObject({
+  status: z.enum(EMAIL_CAMPAIGN_STATUSES).optional(),
+});
+export const zEmailCampaignList = z.strictObject({
+  campaigns: z.array(zEmailCampaign),
+});
+export type EmailCampaignList = z.infer<typeof zEmailCampaignList>;
+
+export const zEmailCampaignGetInput = z.strictObject({ id: zId });
+export const zEmailCampaignRecipientView = z.strictObject({
+  id: zId,
+  contactPointId: zId,
+  email: z.string().nullable(),
+  status: z.enum(EMAIL_CAMPAIGN_RECIPIENT_STATUSES),
+  skipReason: z.enum(EMAIL_CAMPAIGN_SKIP_REASONS).nullable(),
+  mailMessageId: zId.nullable(),
+  queuedAt: z.iso.datetime({ offset: true }).nullable(),
+  sentAt: z.iso.datetime({ offset: true }).nullable(),
+});
+export type EmailCampaignRecipientView = z.infer<typeof zEmailCampaignRecipientView>;
+
+export const zEmailCampaignDetail = z.strictObject({
+  campaign: zEmailCampaign,
+  estimatedEligibleCount: z.number().int().min(0),
+  fourEyesRequired: z.boolean(),
+  approvals: z.array(zEmailCampaignApprovalView),
+  counts: zEmailCampaignCounts,
+  recipients: z.array(zEmailCampaignRecipientView),
+});
+export type EmailCampaignDetail = z.infer<typeof zEmailCampaignDetail>;
+
+export const zEmailCampaignLocalPart = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(/^[a-z0-9]([a-z0-9._-]{0,62}[a-z0-9])?$/)
+  .refine((v) => !v.includes('..'), 'invalid local part');
+
+export const zEmailCampaignCreateCall = z.strictObject({
+  name: z.string().trim().min(1).max(120),
+  topicId: zId,
+  audienceId: zId,
+  locale: z.enum(EMAIL_TEMPLATE_LOCALES).default('vi'),
+  fromLocalPart: zEmailCampaignLocalPart.default('no-reply'),
+  replyTo: z.email().max(254).nullable().optional(),
+  subject: z.string().trim().min(1).max(240),
+  preheader: z.string().trim().max(240).default(''),
+  blocks: zEmailBlocks,
+  aiDrafted: z.boolean().optional(),
+  idempotencyKey: zId,
+});
+export type EmailCampaignCreateCall = z.infer<typeof zEmailCampaignCreateCall>;
+
+export const zEmailCampaignUpdateCall = z.strictObject({
+  id: zId,
+  name: z.string().trim().min(1).max(120),
+  topicId: zId,
+  audienceId: zId,
+  locale: z.enum(EMAIL_TEMPLATE_LOCALES).default('vi'),
+  fromLocalPart: zEmailCampaignLocalPart.default('no-reply'),
+  replyTo: z.email().max(254).nullable().optional(),
+  subject: z.string().trim().min(1).max(240),
+  preheader: z.string().trim().max(240).default(''),
+  blocks: zEmailBlocks,
+  aiDrafted: z.boolean().optional(),
+  idempotencyKey: zId,
+});
+export type EmailCampaignUpdateCall = z.infer<typeof zEmailCampaignUpdateCall>;
+
+export const zEmailCampaignRefCall = z.strictObject({
+  id: zId,
+  idempotencyKey: zId,
+});
+export type EmailCampaignRefCall = z.infer<typeof zEmailCampaignRefCall>;
+
+export const zEmailCampaignDecideCall = z.strictObject({
+  id: zId,
+  decision: z.enum(EMAIL_CAMPAIGN_APPROVAL_DECISIONS),
+  reason: z.string().trim().max(500).nullable().optional(),
+  revision: z.number().int().min(1).optional(),
+  contentHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  idempotencyKey: zId,
+});
+export type EmailCampaignDecideCall = z.infer<typeof zEmailCampaignDecideCall>;
+
+export const zEmailCampaignScheduleCall = z.strictObject({
+  id: zId,
+  sendAt: z.iso.datetime({ offset: true }).optional(),
+  idempotencyKey: zId,
+});
+export type EmailCampaignScheduleCall = z.infer<typeof zEmailCampaignScheduleCall>;
+
+export const zEmailCampaignTestSendCall = z.strictObject({
+  id: zId,
+  memberUserIds: z.array(zId).min(1).max(10),
+  idempotencyKey: zId,
+});
+export type EmailCampaignTestSendCall = z.infer<typeof zEmailCampaignTestSendCall>;
+
+export const zEmailCampaignTestSendResult = z.strictObject({
+  queuedCount: z.number().int().min(0),
+  skippedCount: z.number().int().min(0),
+  mailedUserIds: z.array(zId),
+});
+export type EmailCampaignTestSendResult = z.infer<typeof zEmailCampaignTestSendResult>;
+
+export const zEmailMarketingSetting = z.strictObject({
+  qcLabelEnabled: z.boolean(),
+  fourEyesEnabled: z.boolean(),
+  fourEyesAbove: z.number().int().min(0).max(1_000_000),
+  warmupDailyCap: z.number().int().min(1).max(1_000_000),
+  maxDailyCap: z.number().int().min(1).max(1_000_000),
+  guardPausedAt: z.iso.datetime({ offset: true }).nullable(),
+  guardPauseReason: z.enum(EMAIL_GUARD_PAUSE_REASONS).nullable(),
+  guardResumedAt: z.iso.datetime({ offset: true }).nullable(),
+  guardResumeReason: z.string().nullable(),
+});
+export type EmailMarketingSetting = z.infer<typeof zEmailMarketingSetting>;
+
+export const zEmailMarketingGuardMetrics = z.strictObject({
+  windowDays: z.literal(7),
+  sentCount: z.number().int().min(0),
+  complaintCount: z.number().int().min(0),
+  hardBounceCount: z.number().int().min(0),
+  complaintRate: z.number().min(0),
+  hardBounceRate: z.number().min(0),
+  sentToday: z.number().int().min(0),
+  effectiveDailyCap: z.number().int().min(1),
+  complaintsSupported: z.boolean(),
+});
+export type EmailMarketingGuardMetrics = z.infer<typeof zEmailMarketingGuardMetrics>;
+
+export const zEmailMarketingStatus = z.strictObject({
+  setting: zEmailMarketingSetting,
+  metrics: zEmailMarketingGuardMetrics,
+});
+export type EmailMarketingStatus = z.infer<typeof zEmailMarketingStatus>;
+
+export const zEmailMarketingSettingUpdateCall = z.strictObject({
+  qcLabelEnabled: z.boolean().optional(),
+  fourEyesEnabled: z.boolean().optional(),
+  fourEyesAbove: z.number().int().min(0).max(1_000_000).optional(),
+  idempotencyKey: zId,
+});
+export type EmailMarketingSettingUpdateCall = z.infer<typeof zEmailMarketingSettingUpdateCall>;
+
+export const zEmailGuardResumeCall = z.strictObject({
+  reason: z.string().trim().min(3).max(500),
+  idempotencyKey: zId,
+});
+export type EmailGuardResumeCall = z.infer<typeof zEmailGuardResumeCall>;
+

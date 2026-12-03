@@ -33,3 +33,25 @@ export function buildUnsubscribeHeaders(mail: Pick<OutboundMail, 'listUnsubscrib
     ...(mail.listUnsubscribePost && hasHttpUrl ? { 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' } : {}),
   };
 }
+
+export function isSafeSenderAddress(value: string): boolean {
+  return /^[^<>\r\n\0\s@]+@[^<>\r\n\0\s@]+\.[^<>\r\n\0\s@]+$/.test(value) && value.length <= 254;
+}
+
+export function buildOutboundHeaders(
+  mail: Pick<OutboundMail, 'listUnsubscribe' | 'listUnsubscribePost' | 'listId' | 'feedbackId'>,
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    ...buildUnsubscribeHeaders(mail),
+  };
+  if (mail.listId && !/[\r\n\0]/.test(mail.listId)) {
+    const trimmed = mail.listId.trim();
+    if (/^<[^<>\s]+>$/.test(trimmed) && trimmed.length <= 255) {
+      headers['List-Id'] = trimmed;
+    }
+  }
+  if (mail.feedbackId && /^[A-Za-z0-9_.:-]{1,255}$/.test(mail.feedbackId)) {
+    headers['Feedback-ID'] = mail.feedbackId;
+  }
+  return headers;
+}

@@ -561,6 +561,17 @@ async function processBounceReport(deps: InboundProcessDeps, raw: Uint8Array, ra
     },
     { actor: { type: 'system', component: 'inbound.bounce' }, orgId: mail.org_id },
   );
+  if (deps.runtime.installed('email')) {
+    await deps.runtime
+      .execute(
+        'email.campaign.event_settled',
+        { mailMessageId: mail.message_id, kind },
+        { actor: { type: 'system', component: 'inbound.bounce' }, orgId: mail.org_id },
+      )
+      .catch((error: unknown) =>
+        console.error(`[email.campaign] dsn event_settled ${mail.message_id.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}`),
+      );
+  }
   return { duplicate: false, fileIds: [], bounce: kind };
 }
 

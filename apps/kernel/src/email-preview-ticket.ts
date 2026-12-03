@@ -38,11 +38,13 @@ function canonicalJson(p: EmailPreviewTicketPayload): string {
   const target =
     p.target.source === 'builtin'
       ? { source: 'builtin' as const, slot: p.target.slot, locale: p.target.locale }
-      : {
-          source: 'template' as const,
-          templateId: p.target.templateId.toLowerCase(),
-          ...(p.target.version !== undefined ? { version: p.target.version } : {}),
-        };
+      : p.target.source === 'campaign'
+        ? { source: 'campaign' as const, campaignId: p.target.campaignId.toLowerCase() }
+        : {
+            source: 'template' as const,
+            templateId: p.target.templateId.toLowerCase(),
+            ...(p.target.version !== undefined ? { version: p.target.version } : {}),
+          };
   return JSON.stringify({
     orgId: p.orgId.toLowerCase(),
     userId: p.userId.toLowerCase(),

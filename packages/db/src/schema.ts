@@ -1267,6 +1267,46 @@ export type EmailTemplateTable = Refine<
   }
 >;
 export type EmailTemplateVersionTable = G.EmailTemplateVersionTable;
+// The email module (#544, email plan 3.3, 3.6, 3.7): audiences, campaigns, approvals, recipients, and marketing settings.
+export const EMAIL_AUDIENCE_KINDS = ['list', 'segment'] as const;
+export type EmailAudienceKind = (typeof EMAIL_AUDIENCE_KINDS)[number];
+export const EMAIL_CAMPAIGN_STATUSES = ['draft', 'in_review', 'approved', 'scheduled', 'sending', 'sent', 'paused', 'cancelled'] as const;
+export type EmailCampaignStatus = (typeof EMAIL_CAMPAIGN_STATUSES)[number];
+export const EMAIL_CAMPAIGN_PAUSE_REASONS = ['manual', 'guard', 'domain_failing', 'daily_cap'] as const;
+export type EmailCampaignPauseReason = (typeof EMAIL_CAMPAIGN_PAUSE_REASONS)[number];
+export const EMAIL_CAMPAIGN_APPROVAL_DECISIONS = ['approved', 'rejected'] as const;
+export type EmailCampaignApprovalDecision = (typeof EMAIL_CAMPAIGN_APPROVAL_DECISIONS)[number];
+export const EMAIL_CAMPAIGN_RECIPIENT_STATUSES = ['pending', 'queued', 'skipped', 'sent', 'delivered', 'bounced', 'complained', 'suppressed', 'failed', 'ambiguous'] as const;
+export type EmailCampaignRecipientStatus = (typeof EMAIL_CAMPAIGN_RECIPIENT_STATUSES)[number];
+export const EMAIL_CAMPAIGN_SKIP_REASONS = ['suppressed', 'unsubscribed', 'freq_cap_24h', 'erased', 'daily_cap', 'cancelled'] as const;
+export type EmailCampaignSkipReason = (typeof EMAIL_CAMPAIGN_SKIP_REASONS)[number];
+export const EMAIL_GUARD_PAUSE_REASONS = ['complaint_rate', 'hard_bounce_rate', 'both'] as const;
+export type EmailGuardPauseReason = (typeof EMAIL_GUARD_PAUSE_REASONS)[number];
+export type EmailAudienceTable = Refine<G.EmailAudienceTable, { kind: ColumnType<EmailAudienceKind, EmailAudienceKind, G.NotGranted> }>;
+export type EmailAudienceMemberTable = G.EmailAudienceMemberTable;
+export type EmailCampaignTable = Refine<
+  G.EmailCampaignTable,
+  {
+    locale: Generated<EmailTemplateLocale>;
+    status: Generated<EmailCampaignStatus>;
+    pause_reason: EmailCampaignPauseReason | null;
+  }
+>;
+export type EmailCampaignApprovalTable = Refine<
+  G.EmailCampaignApprovalTable,
+  { decision: ColumnType<EmailCampaignApprovalDecision, EmailCampaignApprovalDecision, G.NotGranted> }
+>;
+export type EmailCampaignRecipientTable = Refine<
+  G.EmailCampaignRecipientTable,
+  {
+    status: Generated<EmailCampaignRecipientStatus>;
+    skip_reason: EmailCampaignSkipReason | null;
+  }
+>;
+export type EmailMarketingSettingTable = Refine<
+  G.EmailMarketingSettingTable,
+  { guard_pause_reason: EmailGuardPauseReason | null }
+>;
 export type AdsAdSpendDayTable = Refine<G.AdsAdSpendDayTable, { level: ColumnType<(typeof AD_LEVELS)[number], (typeof AD_LEVELS)[number], never> }>;
 export type AdsAdSyncRunTable = Refine<
   G.AdsAdSyncRunTable,
@@ -2380,7 +2420,13 @@ export type SignPlaybookRuleTable = Refine<
   }
 >;
 type Refined = Tables<{
+  'ludy_email.audience': EmailAudienceTable;
+  'ludy_email.audience_member': EmailAudienceMemberTable;
+  'ludy_email.campaign': EmailCampaignTable;
+  'ludy_email.campaign_approval': EmailCampaignApprovalTable;
+  'ludy_email.campaign_recipient': EmailCampaignRecipientTable;
   'ludy_email.consent_event': EmailConsentEventTable;
+  'ludy_email.marketing_setting': EmailMarketingSettingTable;
   'ludy_email.sender_domain': EmailSenderDomainTable;
   'ludy_email.signup_form': EmailSignupFormTable;
   'ludy_email.subscription': EmailSubscriptionTable;

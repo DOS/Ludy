@@ -9,6 +9,7 @@ import type { Db } from '@ludy/db';
 import type { QueuedMailBegin } from '@ludy/kernel';
 import { memberBriefingRuntime, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import type { DnsTxtReader, MailAttachment, MailErrorKind, MailProvider, OutboundMail, SendResult } from '@ludy/mail';
+import { EMAIL_DKIM_PROVIDER } from '@ludy/mod-email';
 import { bounceAddress } from './invite-mail.ts';
 import { DEFAULT_BRAND_NAME } from './config.ts';
 import {
@@ -48,6 +49,7 @@ export interface MailTemplateInput {
   orgId?: string;
   broker?: CredentialBroker;
   messageId: string;
+  sourceId?: string | null;
   subject: string | null;
   payload: Readonly<Record<string, unknown>>;
   publicUrl: string;
@@ -74,6 +76,11 @@ export interface MailTemplate {
     inReplyTo?: string;
     references?: readonly string[];
     fromName?: string;
+    fromAddress?: string;
+    listId?: string;
+    feedbackId?: string;
+    senderDomainId?: string | null;
+    dkimSelector?: string | null;
     attachments?: readonly MailAttachment[];
   } | null>;
 }
@@ -127,6 +134,11 @@ export async function sweepMail(boss: Sender, workerDb: Db, runtime: Runtime, ma
       await runtime
         .execute('kernel.mail.queue.record', { messageId: row.message_id, attempt: row.attempts, outcome: 'ambiguous', errorCode: 'WORKER_LOST' }, { actor: ACTOR, orgId: row.org_id })
         .catch((error: unknown) => console.error(`[mail] lost send of ${row.message_id.slice(0, 8)} not recorded: ${mailErrorCode(error)}`));
+      if (runtime.installed('email')) {
+        await runtime
+          .execute('email.campaign.mail_settled', { mailMessageId: row.message_id, outcome: 'ambiguous' }, { actor: ACTOR, orgId: row.org_id })
+          .catch((error: unknown) => console.error(`[mail] campaign ambiguous ${row.message_id.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
+      }
       continue;
     }
     const queue = row.stream === 'marketing' ? MAIL_BULK_QUEUE : MAIL_SEND_QUEUE;
@@ -151,7 +163,20 @@ export async function runMailJob(deps: MailQueueDeps, job: MailJob): Promise<Mai
   // A job queued before the switch went on leaves its mail queued, untouched; the sweep queues it again once released.
   if (deps.workerDb && (await mailHeld(deps.workerDb))) return { action: 'none', reason: 'held' };
   const begun = await deps.runtime.execute<QueuedMailBegin>('kernel.mail.queue.begin', { messageId: job.messageId, provider: deps.mailer.name, safety: deps.mailer.sendRetrySafety }, ctx);
-  if (begun.action !== 'send') return begun;
+  if (begun.action !== 'send') {
+    if (deps.runtime.installed('email')) {
+      if (begun.action === 'suppressed') {
+        await deps.runtime
+          .execute('email.campaign.mail_settled', { mailMessageId: job.messageId, outcome: 'suppressed' }, ctx)
+          .catch((error: unknown) => console.error(`[mail] campaign suppressed ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
+      } else if (begun.reason === 'NO_ADDRESS') {
+        await deps.runtime
+          .execute('email.campaign.mail_settled', { mailMessageId: job.messageId, outcome: 'failed' }, ctx)
+          .catch((error: unknown) => console.error(`[mail] campaign no_address ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
+      }
+    }
+    return begun;
+  }
   const result = await sendOne(deps, job, begun);
   await deps.runtime.execute(
     'kernel.mail.queue.record',
@@ -168,6 +193,11 @@ export async function runMailJob(deps: MailQueueDeps, job: MailJob): Promise<Mai
     await deps.runtime
       .execute('finance.einvoice.notice_mail_settle', { mailId: job.messageId }, ctx)
       .catch((error: unknown) => console.error(`[mail] einvoice notice ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
+  }
+  if (begun.source === 'email.campaign' && deps.runtime.installed('email')) {
+    await deps.runtime
+      .execute('email.campaign.mail_settled', { mailMessageId: job.messageId, outcome: result.outcome }, ctx)
+      .catch((error: unknown) => console.error(`[mail] campaign ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
   }
   return { action: 'recorded', outcome: result.outcome, code: result.outcome === 'sent' ? null : result.code };
 }
@@ -210,6 +240,7 @@ async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMa
       orgId: job.orgId,
       ...(deps.broker ? { broker: deps.broker } : {}),
       messageId: job.messageId,
+      sourceId: mail.sourceId,
       subject: mail.subject,
       payload: mail.payload,
       publicUrl: deps.publicUrl,
@@ -236,7 +267,41 @@ async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMa
   if (!content) return { outcome: 'failed', code: 'TEMPLATE_DATA' };
   const listUnsubscribe = payloadUnsub.list;
   const returnPath = mail.bounceToken ? bounceAddress(mail.bounceToken, deps.bounceDomain) : undefined;
-  const outbound: OutboundMail = { to: mail.to, subject: content.subject, text: content.text, html: content.html, messageId: mail.messageIdHeader, ...(returnPath ? { returnPath } : {}), ...(content.replyTo ? { replyTo: content.replyTo } : {}), ...(content.inReplyTo ? { inReplyTo: content.inReplyTo } : {}), ...(content.references?.length ? { references: content.references } : {}), ...(content.fromName ? { fromName: content.fromName } : {}), ...(content.attachments?.length ? { attachments: content.attachments } : {}), ...(listUnsubscribe ? { listUnsubscribe, listUnsubscribePost: true } : {}) };
+  let dkim: OutboundMail['dkim'];
+  if (deps.mailer.name === 'smtp' && content.senderDomainId && content.dkimSelector && deps.workerDb && deps.broker) {
+    try {
+      const { rows } = await sql<{ domain: string; key_id: string; envelope: Buffer }>`
+        SELECT domain, key_id, envelope FROM ludy_email.dkim_key_get(${job.orgId}::uuid, ${content.senderDomainId}::uuid)`.execute(deps.workerDb);
+      const sealed = rows[0];
+      if (sealed) {
+        const privateKey = deps.broker.open(
+          { keyId: sealed.key_id, envelope: Buffer.from(sealed.envelope) },
+          { orgId: job.orgId, provider: EMAIL_DKIM_PROVIDER, externalAccountId: sealed.domain },
+        );
+        dkim = { domainName: sealed.domain, keySelector: content.dkimSelector, privateKey };
+      }
+    } catch {
+      // Omit DKIM when key cannot be opened (for example broker disabled in tests).
+    }
+  }
+  const outbound: OutboundMail = {
+    to: mail.to,
+    subject: content.subject,
+    text: content.text,
+    html: content.html,
+    messageId: mail.messageIdHeader,
+    ...(returnPath ? { returnPath } : {}),
+    ...(content.replyTo ? { replyTo: content.replyTo } : {}),
+    ...(content.inReplyTo ? { inReplyTo: content.inReplyTo } : {}),
+    ...(content.references?.length ? { references: content.references } : {}),
+    ...(content.fromName ? { fromName: content.fromName } : {}),
+    ...(content.fromAddress ? { fromAddress: content.fromAddress } : {}),
+    ...(content.listId ? { listId: content.listId } : {}),
+    ...(content.feedbackId ? { feedbackId: content.feedbackId } : {}),
+    ...(dkim ? { dkim } : {}),
+    ...(content.attachments?.length ? { attachments: content.attachments } : {}),
+    ...(listUnsubscribe ? { listUnsubscribe, listUnsubscribePost: true } : {}),
+  };
   const isSensitiveBriefingMail = mail.templateKey === 'meetings.morning' && !('count' in mail.payload);
   if (!deps.mailer.enabled) {
     // The log provider shows the mail in the logs; nothing leaves the deployment. A reply to a customer or a full morning briefing is not shown: its contents are sensitive.

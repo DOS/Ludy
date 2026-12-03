@@ -36,7 +36,12 @@ export const kindKey = (kind: KnownNotificationKind) => kind.replace('.', '_') a
 // Kinds shown but never turned off, so not in the settings: a notice an action waits on (#1678: a personal-data erasure
 // deletes the private items it names once their authors were told; #4069: an AI app connected before its Engage reads existed can now read the Hộp thư, bookings and ads, and its owner is
 // told once whatever they muted, because it is about their own consent).
-export const REQUIRED_NOTIFICATION_KINDS = ['kernel.personal_data_notice', 'kernel.mcp_engage_reads', 'kernel.telegram_chat_displaced'] as const;
+export const REQUIRED_NOTIFICATION_KINDS = [
+  'kernel.personal_data_notice',
+  'kernel.mcp_engage_reads',
+  'kernel.telegram_chat_displaced',
+  'email.guard_paused',
+] as const;
 type ShownNotificationKind = KnownNotificationKind | (typeof REQUIRED_NOTIFICATION_KINDS)[number];
 
 export const isKnownKind = (kind: string): kind is ShownNotificationKind =>
@@ -59,6 +64,7 @@ export type NotificationTarget =
   | { to: 'meetings' }
   | { to: 'ads' }
   | { to: 'channels' }
+  | { to: 'email' }
   | { to: 'agents' }
   | { to: 'aiConnections' };
 
@@ -124,6 +130,8 @@ export function notificationTarget(item: {
     // The Engage reads notice (#4069) opens the AI connections screen, where each connected app is listed and can be disconnected.
     case 'kernel.mcp_engage_reads':
       return { to: 'aiConnections' };
+    case 'email.guard_paused':
+      return { to: 'email' };
     default:
       return null;
   }
@@ -204,7 +212,7 @@ export function parseNotificationsSearch(search: Record<string, unknown>): Notif
 
 const FINANCE_KERNEL_KINDS = new Set(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.original_flagged']);
 const TEAMWORK_KERNEL_KINDS = new Set(['kernel.task_assigned', 'kernel.task_rerouted']);
-const ENGAGE_KERNEL_KINDS = new Set(['kernel.conversation_new', 'kernel.channel_expired', 'kernel.telegram_chat_displaced']);
+const ENGAGE_KERNEL_KINDS = new Set(['kernel.conversation_new', 'kernel.channel_expired', 'kernel.telegram_chat_displaced', 'email.guard_paused']);
 const AI_KERNEL_KINDS = new Set(['kernel.ai_budget', 'kernel.mcp_engage_reads']);
 
 /** Map a notification kind to its primary Ludy App (or 'kernel' for org-wide core notices). */

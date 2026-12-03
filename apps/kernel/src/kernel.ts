@@ -355,7 +355,11 @@ export function moduleDefinitions(
   setTranscribeBroker(Boolean(config.CREDENTIAL_KEY ?? config.CREDENTIAL_KEY_FILE));
   setSummaryEnabled(summaryEnabled(config));
   // The sending provider's SPF include and the default sender, for the Email module's sender domains (email plan 3.4, #540).
-  configureEmail({ spfInclude: config.MAIL_SPF_INCLUDE, deploymentFrom: config.SMTP_FROM });
+  configureEmail({
+    spfInclude: config.MAIL_SPF_INCLUDE,
+    deploymentFrom: config.SMTP_FROM,
+    complaintsSupported: config.MAIL_PROVIDER === 'resend' || config.MAIL_PROVIDER === 'ses',
+  });
   // The translation languages besides vi and en this deployment offers (#3186): none unless MEETINGS_TRANSLATION_LANGUAGES names them.
   setTranslationTargets(config.MEETINGS_TRANSLATION_LANGUAGES);
   // A platform's video-only recording can be imported only where crove-media can take its audio out (C2a, #3306): MEDIA_URL.

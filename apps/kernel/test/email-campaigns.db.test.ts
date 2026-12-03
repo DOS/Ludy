@@ -1,0 +1,704 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Email E7 integration tests on PostgreSQL 17 (issue #544, Email plan sections 3.3, 3.6, 3.7, 3.11, 3.12, Exit criteria 2, 4, 5, 6):
+// Audiences (lists & segments narrowed to subscribed minus suppressions), unverified domain blocking marketing,
+// [QC] label enforcement, R2 human approval, agent/AI draft restrictions, four-eyes >500 default, revision/hash
+// invalidation on edit, org-member-only test sends, 3-in-24h marketing cap (Decree 91/2020), pause/resume/cancel,
+// crash-safe ambiguous non-retry, 7-day rolling complaint (>0.3%) & hard bounce (>5%) guard + owner R2 resume,
+// List-Id / Feedback-ID / List-Unsubscribe headers, and org_purge cleanup.
+import { mkdtempSync, rmSync } from 'node:fs';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb, createPool, type Db } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type {
+  EmailAudience,
+  EmailAudienceDetail,
+  EmailCampaign,
+  EmailCampaignDetail,
+  EmailCampaignTestSendResult,
+  EmailContact,
+  EmailMarketingStatus,
+  EmailSenderDomain,
+  EmailTopic,
+} from '@ludy/kernel-contract';
+import {
+  CredentialVault,
+  Runtime,
+  generateVaultKey,
+  parseVaultKey,
+  sha256Hex,
+  type BlobStore,
+} from '@ludy/kernel-runtime';
+import type { MailProvider, OutboundMail, SendResult } from '@ludy/mail';
+import {
+  EMAIL_DKIM_PROVIDER,
+  configureEmail,
+  emailCommands,
+  emailQueries,
+  newDomainMaterial,
+} from '@ludy/mod-email';
+import { loadConfig } from '../src/config.ts';
+import { sweepEmailCampaigns } from '../src/email-campaigns.ts';
+import { parseUnsubscribeKeyRing } from '../src/email-unsubscribe-tokens.ts';
+import { processMailEvent } from '../src/mail-events.ts';
+import { runMailJob, sweepMail, type MailJob } from '../src/mail-queue.ts';
+import { MAIL_TEMPLATES } from '../src/mail-templates.ts';
+import { orgPurgeCommand, runOrgPurge } from '../src/org-purge.ts';
+import { createSessionStatusSource } from '../src/sessions.ts';
+import { inProcessExtract } from './extract-service.ts';
+import { TEST_MANIFESTS } from './manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const INBOUND_DOMAIN = 'in.ludy-test.example';
+const SUITE = ADMIN ? describe : describe.skip;
+const SYSTEM = { type: 'system' as const, component: 'email.campaign' };
+
+class MemoryStore implements BlobStore {
+  readonly blobs = new Map<string, Uint8Array>();
+  async put(key: string, bytes: Uint8Array) {
+    this.blobs.set(key, bytes);
+    return `content:${sha256Hex(bytes)}`;
+  }
+  async get(key: string) {
+    const bytes = this.blobs.get(key);
+    if (!bytes) throw new Error(`missing ${key}`);
+    return bytes;
+  }
+  async delete(key: string) {
+    this.blobs.delete(key);
+  }
+}
+
+SUITE('email campaigns E7 end-to-end (#544)', () => {
+  const dbName = `ludy_test_e7_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let pool: pg.Pool;
+  let workerPool: pg.Pool;
+  let workerDb: Db;
+  let api: Runtime;
+  let worker: Runtime;
+  let vault: CredentialVault;
+  let tmpDir = '';
+  const store = new MemoryStore();
+  const unsubKey = randomBytes(32).toString('base64');
+
+  const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const, sessionId: randomUUID(), mfaAt: null });
+  const admin = async <T extends pg.QueryResultRow>(text: string, params: unknown[] = []): Promise<T[]> => {
+    const client = new pg.Client({ connectionString: adminUrl });
+    await client.connect();
+    try {
+      return (await client.query<T>(text, params)).rows;
+    } finally {
+      await client.end();
+    }
+  };
+
+  async function seedOrg(label: string) {
+    const tag = `${label}-${randomUUID().slice(0, 8)}`.toLowerCase();
+    const userId = await upsertIdentity(createDb(pool), {
+      issuer: 'test',
+      subject: tag,
+      email: `${tag}@example.com`,
+      name: `Owner ${label}`,
+    });
+    const org = await createOrg(api, asUser(userId), `Công ty ${label}`, randomUUID());
+    return { userId, orgId: org.orgId, slug: org.slug, email: `${tag}@example.com` };
+  }
+
+  async function addMember(orgId: string, role: 'admin' | 'member', label: string) {
+    const tag = `${label}-${randomUUID().slice(0, 8)}`.toLowerCase();
+    const userId = await upsertIdentity(createDb(pool), {
+      issuer: 'test',
+      subject: tag,
+      email: `${tag}@example.com`,
+      name: `User ${label}`,
+    });
+    await admin(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)`,
+      [orgId, userId, role],
+    );
+    return { userId, email: `${tag}@example.com` };
+  }
+
+  async function verifyDomain(orgId: string, ownerId: string, domain: string): Promise<EmailSenderDomain> {
+    const material = await newDomainMaterial();
+    const sealed = vault.seal(material.privateKeyPem, { orgId, provider: EMAIL_DKIM_PROVIDER, externalAccountId: domain });
+    const created = await api.execute<EmailSenderDomain>(
+      'email.sender_domain.add',
+      {
+        domain,
+        dkimSelector: material.dkimSelector,
+        dkimPublicKey: material.dkimPublicKey,
+        credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+      },
+      { actor: asUser(ownerId), orgId },
+    );
+    await worker.execute(
+      'email.sender_domain.record_check',
+      { id: created.id, txtOk: true, spfOk: true, dkimOk: true, dmarcPresent: true, unavailable: false },
+      { actor: SYSTEM, orgId },
+    );
+    return created;
+  }
+
+  async function drainQueuedMail(
+    mailer: MailProvider,
+    expectedOrgId?: string,
+  ): Promise<number> {
+    const cfg = loadConfig({
+      DATABASE_URL: 'postgres://localhost/x',
+      AUTH_JWT_SECRET: 'e7-unit-test-jwt-secret-0123456789abcdef',
+      AUTH_ISSUER: 'ludy-auth',
+      AUTH_SESSION_CHECK: 'jwt',
+      PUBLIC_URL: 'https://ludy-test.example',
+      PUBLIC_AUTH_URL: 'https://auth.ludy-test.example/auth/v1',
+      EXPORT_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
+      EMAIL_UNSUBSCRIBE_KEY: unsubKey,
+    });
+    const keyRing = parseUnsubscribeKeyRing(cfg);
+    const jobs: MailJob[] = [];
+    const fakeBoss = {
+      async send(_queue: string, data: MailJob) {
+        if (!expectedOrgId || data.orgId === expectedOrgId) {
+          jobs.push(data);
+        }
+      },
+    };
+    await sweepMail(fakeBoss, workerDb, worker, mailer);
+    for (const job of jobs) {
+      await runMailJob(
+        {
+          runtime: worker,
+          mailer,
+          unsubscribeKeyRing: keyRing,
+          templates: MAIL_TEMPLATES,
+          publicUrl: 'https://ludy-test.example',
+          bounceDomain: INBOUND_DOMAIN,
+          workerDb,
+        },
+        job,
+      );
+    }
+    return jobs.length;
+  }
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+    const appUrl = new URL(adminUrl);
+    appUrl.username = 'ludy_app';
+    appUrl.password = 'test-app-pw';
+    pool = createPool({ connectionString: appUrl.toString(), max: 6 });
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    workerPool = createPool({ connectionString: workerUrl.toString(), max: 4 });
+    workerDb = createDb(workerPool);
+
+    configureEmail({ spfInclude: null, deploymentFrom: 'noreply@ludy-test.example', complaintsSupported: true });
+    vault = new CredentialVault([parseVaultKey(generateVaultKey())]);
+
+    const registered = {
+      commands: [...kernelCommands, ...emailCommands],
+      queries: [...kernelQueries({ inboundDomain: INBOUND_DOMAIN }), ...emailQueries],
+    };
+    api = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off') }).register(registered);
+    worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off') }).register({
+      commands: [...registered.commands, orgPurgeCommand({ store })],
+      queries: registered.queries,
+    });
+    await inProcessExtract();
+    tmpDir = mkdtempSync(joinTmp());
+  });
+
+  function joinTmp() {
+    return `${tmpdir()}/ludy-e7-${randomUUID().slice(0, 8)}`;
+  }
+
+  afterAll(async () => {
+    if (tmpDir) rmSync(tmpDir, { recursive: true, force: true });
+    await pool?.end();
+    await workerPool?.end();
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('enforces verified sender domain, [QC] label, R2 human approval, four-eyes >500 default, revision reset, member-only test sends, and List-Id/Feedback-ID/List-Unsubscribe headers', async () => {
+    const owner = await seedOrg('E7Auth');
+    const adminUser = await addMember(owner.orgId, 'admin', 'admin1');
+    const outsider = await seedOrg('Outsider');
+
+    const topic = await api.execute<EmailTopic>(
+      'email.topic.create',
+      { name: 'Bản tin tháng', preferenceText: 'Cập nhật mỗi tháng', isDefault: true },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+
+    const subContact = await api.execute<EmailContact>(
+      'email.contact.create',
+      { email: 'khach-sub@example.test', name: 'Khách Đăng Ký', topicIds: [topic.id], consentBasis: 'in_person' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const unsubContact = await api.execute<EmailContact>(
+      'email.contact.create',
+      { email: 'khach-unsub@example.test', name: 'Khách Chưa Đăng Ký', topicIds: [], consentBasis: 'in_person' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+
+    const list = await api.execute<EmailAudience>(
+      'email.audience.create',
+      { kind: 'list', name: 'Tệp Tháng 11' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    await api.execute(
+      'email.audience.members.add',
+      { audienceId: list.id, contactPointIds: [subContact.id, unsubContact.id] },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+
+    // Segment checks dynamic filtering + subscribed narrowing.
+    const segment = await api.execute<EmailAudience>(
+      'email.audience.create',
+      { kind: 'segment', name: 'Phân khúc Người dùng', filter: { partyKind: 'person', topicId: topic.id } },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const segDetail = await api.query<EmailAudienceDetail>(
+      'email.audience.get',
+      { id: segment.id, topicId: topic.id },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    expect(segDetail.eligibleCount).toBe(1);
+
+    // [QC] auto-prepended without doubling.
+    const camp = await api.execute<EmailCampaign>(
+      'email.campaign.create',
+      {
+        name: 'Chiến dịch đầu tiên',
+        topicId: topic.id,
+        audienceId: list.id,
+        locale: 'vi',
+        fromLocalPart: 'news',
+        subject: '[QC] Ưu đãi tháng 11 cho {{recipient_name}}',
+        preheader: 'Tóm tắt ưu đãi',
+        blocks: [{ type: 'text', text: 'Xin chào {{recipient_name}}' }],
+      },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    expect(camp.subject).toBe('[QC] Ưu đãi tháng 11 cho {{recipient_name}}');
+
+    // Submit & approve R2.
+    await api.execute('email.campaign.submit', { id: camp.id }, { actor: asUser(owner.userId), orgId: owner.orgId });
+
+    // Agent actor cannot approve R2.
+    await expect(
+      worker.execute(
+        'email.campaign.decide',
+        { id: camp.id, decision: 'approved' },
+        { actor: { type: 'agent', agentId: randomUUID(), runId: randomUUID() }, orgId: owner.orgId },
+      ),
+    ).rejects.toThrow();
+
+    await api.execute(
+      'email.campaign.decide',
+      { id: camp.id, decision: 'approved', reason: 'Nội dung đạt chuẩn' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+
+    // Unverified sender domain refuses schedule with MARKETING_DOMAIN_REQUIRED.
+    await expect(
+      api.execute('email.campaign.schedule', { id: camp.id }, { actor: asUser(owner.userId), orgId: owner.orgId }),
+    ).rejects.toThrow(/tên miền|MARKETING_DOMAIN_REQUIRED/);
+
+    // Verify sender domain.
+    await verifyDomain(owner.orgId, owner.userId, 'congty-e7.example.com');
+
+    // Test send refuses non-member recipients and sends only to org's own members.
+    await expect(
+      api.execute(
+        'email.campaign.test_send',
+        { id: camp.id, memberUserIds: [outsider.userId] },
+        { actor: asUser(owner.userId), orgId: owner.orgId },
+      ),
+    ).rejects.toThrow(/thành viên/);
+
+    const testRes = await api.execute<EmailCampaignTestSendResult>(
+      'email.campaign.test_send',
+      { id: camp.id, memberUserIds: [adminUser.userId, outsider.userId] },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    expect(testRes.queuedCount).toBe(1);
+    expect(testRes.mailedUserIds).toEqual([adminUser.userId]);
+
+    // Edit after approval bumps revision and returns to draft, clearing prior approval.
+    const edited = await api.execute<EmailCampaign>(
+      'email.campaign.update',
+      {
+        id: camp.id,
+        name: 'Chiến dịch đầu tiên (sửa)',
+        topicId: topic.id,
+        audienceId: list.id,
+        locale: 'vi',
+        fromLocalPart: 'news',
+        subject: 'Ưu đãi mới nhất',
+        preheader: 'Mới cập nhật',
+        blocks: [{ type: 'text', text: 'Chào {{recipient_name}}, ưu đãi mới!' }],
+      },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    expect(edited.status).toBe('draft');
+    expect(edited.revision).toBe(2);
+    expect(edited.subject).toBe('[QC] Ưu đãi mới nhất');
+
+    // Re-submit and approve revision 2.
+    await api.execute('email.campaign.submit', { id: camp.id }, { actor: asUser(owner.userId), orgId: owner.orgId });
+
+    // Verify four-eyes rule using threshold = 0 (since eligibleCount = 1 > 0).
+    await api.execute(
+      'email.marketing_setting.update',
+      { fourEyesEnabled: true, fourEyesAbove: 0 },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    await expect(
+      api.execute(
+        'email.campaign.decide',
+        { id: camp.id, decision: 'approved' },
+        { actor: asUser(owner.userId), orgId: owner.orgId },
+      ),
+    ).rejects.toThrow(/bốn mắt|FOUR_EYES_REQUIRED/);
+
+    // Second owner/admin approves cleanly.
+    await api.execute(
+      'email.campaign.decide',
+      { id: camp.id, decision: 'approved', reason: 'Người thứ hai duyệt' },
+      { actor: asUser(adminUser.userId), orgId: owner.orgId },
+    );
+
+    // Schedule & sweep dispatch.
+    await api.execute('email.campaign.schedule', { id: camp.id }, { actor: asUser(owner.userId), orgId: owner.orgId });
+    await sweepEmailCampaigns(workerDb, worker);
+
+    const sentOut: OutboundMail[] = [];
+    const mockMailer: MailProvider = {
+      name: 'resend',
+      enabled: true,
+      sendRetrySafety: 'idempotent',
+      async send(mail) {
+        sentOut.push(mail);
+        return { status: 'accepted', providerMessageId: `prov-${sentOut.length}` };
+      },
+    };
+    await drainQueuedMail(mockMailer, owner.orgId);
+
+    // Should deliver campaign mail ONLY to subscribed contact + test mail to adminUser.
+    const marketingSent = sentOut.filter((m) => m.to === 'khach-sub@example.test');
+    expect(marketingSent).toHaveLength(1);
+    const mail = marketingSent[0]!;
+    expect(mail.subject).toBe('[QC] Ưu đãi mới nhất');
+    expect(mail.fromAddress).toBe('news@congty-e7.example.com');
+    expect(mail.listId).toBe(`<${topic.id}.congty-e7.example.com>`);
+    expect(mail.feedbackId).toBe(`${camp.id}:${owner.orgId}:marketing:ludy`);
+    expect(mail.listUnsubscribe?.some((u) => u.includes('/-/u/'))).toBe(true);
+    expect(mail.listUnsubscribePost).toBe(true);
+    expect(sentOut.some((m) => m.to === 'khach-unsub@example.test')).toBe(false);
+
+    const detailAfter = await api.query<EmailCampaignDetail>(
+      'email.campaign.get',
+      { id: camp.id },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    expect(detailAfter.campaign.status).toBe('sent');
+    expect(detailAfter.counts.sent).toBe(1);
+  });
+
+  it('enforces 3-in-24h marketing cap per address, pause/resume, cancel, and never retries ambiguous sends', async () => {
+    const owner = await seedOrg('E7Throttle');
+    await verifyDomain(owner.orgId, owner.userId, 'throttle-e7.example.com');
+    const topic = await api.execute<EmailTopic>(
+      'email.topic.create',
+      { name: 'Khuyến mãi tuần', preferenceText: 'Tin khuyến mãi', isDefault: true },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const c1 = await api.execute<EmailContact>(
+      'email.contact.create',
+      { email: 'c1@example.test', name: 'C1', topicIds: [topic.id], consentBasis: 'in_person' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const c2 = await api.execute<EmailContact>(
+      'email.contact.create',
+      { email: 'c2@example.test', name: 'C2', topicIds: [topic.id], consentBasis: 'in_person' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const list = await api.execute<EmailAudience>(
+      'email.audience.create',
+      { kind: 'list', name: 'Tệp Throttle' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    await api.execute(
+      'email.audience.members.add',
+      { audienceId: list.id, contactPointIds: [c1.id, c2.id] },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+
+    const sent: OutboundMail[] = [];
+    let forceAmbiguousForC2 = false;
+    const mockMailer: MailProvider = {
+      name: 'resend',
+      enabled: true,
+      sendRetrySafety: 'idempotent',
+      async send(mail): Promise<SendResult> {
+        if (forceAmbiguousForC2 && mail.to === 'c2@example.test') {
+          return { status: 'unknown', code: 'SEND_TIMEOUT' };
+        }
+        sent.push(mail);
+        return { status: 'accepted', providerMessageId: `msg-${randomUUID()}` };
+      },
+    };
+
+    // Send 3 campaigns cleanly within 24h; on campaign 2 test ambiguous send on c2 (never retried),
+    // and on campaign 4 verify 3-in-24h cap skips c1!
+    for (let round = 1; round <= 4; round += 1) {
+      const cp = await api.execute<EmailCampaign>(
+        'email.campaign.create',
+        {
+          name: `Chiến dịch #${round}`,
+          topicId: topic.id,
+          audienceId: list.id,
+          locale: 'vi',
+          fromLocalPart: 'promo',
+          subject: `Đợt ${round}`,
+          preheader: '',
+          blocks: [{ type: 'text', text: `Lần ${round}` }],
+        },
+        { actor: asUser(owner.userId), orgId: owner.orgId },
+      );
+      await api.execute('email.campaign.submit', { id: cp.id }, { actor: asUser(owner.userId), orgId: owner.orgId });
+      await api.execute('email.campaign.decide', { id: cp.id, decision: 'approved' }, { actor: asUser(owner.userId), orgId: owner.orgId });
+      if (round === 4) {
+        const c3 = await api.execute<EmailContact>(
+          'email.contact.create',
+          { email: 'c3@example.test', name: 'C3', topicIds: [topic.id], consentBasis: 'in_person' },
+          { actor: asUser(owner.userId), orgId: owner.orgId },
+        );
+        await api.execute(
+          'email.audience.members.add',
+          { audienceId: list.id, contactPointIds: [c3.id] },
+          { actor: asUser(owner.userId), orgId: owner.orgId },
+        );
+      }
+      await api.execute('email.campaign.schedule', { id: cp.id }, { actor: asUser(owner.userId), orgId: owner.orgId });
+
+      if (round === 2) {
+        // Test pause -> resume mid-schedule.
+        await api.execute('email.campaign.pause', { id: cp.id }, { actor: asUser(owner.userId), orgId: owner.orgId });
+        const pausedDetail = await api.query<EmailCampaignDetail>('email.campaign.get', { id: cp.id }, { actor: asUser(owner.userId), orgId: owner.orgId });
+        expect(pausedDetail.campaign.status).toBe('paused');
+        expect(pausedDetail.campaign.pauseReason).toBe('manual');
+        await api.execute('email.campaign.resume', { id: cp.id }, { actor: asUser(owner.userId), orgId: owner.orgId });
+        forceAmbiguousForC2 = true;
+      } else {
+        forceAmbiguousForC2 = false;
+      }
+
+      await worker.execute('email.campaign.dispatch', { campaignId: cp.id }, { actor: SYSTEM, orgId: owner.orgId });
+      await drainQueuedMail(mockMailer, owner.orgId);
+
+      // Re-running dispatch after ambiguous settle must never re-send c2!
+      await worker.execute('email.campaign.dispatch', { campaignId: cp.id }, { actor: SYSTEM, orgId: owner.orgId });
+
+      if (round === 2) {
+        const d2 = await api.query<EmailCampaignDetail>('email.campaign.get', { id: cp.id }, { actor: asUser(owner.userId), orgId: owner.orgId });
+        expect(d2.counts.ambiguous).toBe(1);
+        expect(d2.counts.sent).toBe(1);
+      }
+      if (round === 4) {
+        const d4 = await api.query<EmailCampaignDetail>('email.campaign.get', { id: cp.id }, { actor: asUser(owner.userId), orgId: owner.orgId });
+        expect(d4.counts.skipped).toBe(2);
+        expect(d4.counts.sent).toBe(1);
+        const skippedC1 = d4.recipients.find((r) => r.email === 'c1@example.test');
+        expect(skippedC1?.skipReason).toBe('freq_cap_24h');
+        const skippedC2 = d4.recipients.find((r) => r.email === 'c2@example.test');
+        expect(skippedC2?.skipReason).toBe('freq_cap_24h');
+        const sentC3 = d4.recipients.find((r) => r.email === 'c3@example.test');
+        expect(sentC3?.status).toBe('sent');
+      }
+    }
+
+    // c1 received at most 3 marketing mails across 4 campaigns in 24h!
+    expect(sent.filter((m) => m.to === 'c1@example.test')).toHaveLength(3);
+  });
+
+  it('auto-pauses org on 7-day complaint (>0.3%) or hard bounce (>5%) thresholds without affecting other orgs, requires owner R2 resume, and cleans up on org_purge', async () => {
+    const orgA = await seedOrg('E7GuardA');
+    const orgB = await seedOrg('E7GuardB');
+    const adminA = await addMember(orgA.orgId, 'admin', 'guardadmin');
+    await verifyDomain(orgA.orgId, orgA.userId, 'guard-a.example.com');
+    await verifyDomain(orgB.orgId, orgB.userId, 'guard-b.example.com');
+
+    const topicA = await api.execute<EmailTopic>(
+      'email.topic.create',
+      { name: 'Tin A', preferenceText: 'Tin A', isDefault: true },
+      { actor: asUser(orgA.userId), orgId: orgA.orgId },
+    );
+    const contactA = await api.execute<EmailContact>(
+      'email.contact.create',
+      { email: 'victim-a@example.test', name: 'A', topicIds: [topicA.id], consentBasis: 'in_person' },
+      { actor: asUser(orgA.userId), orgId: orgA.orgId },
+    );
+    const listA = await api.execute<EmailAudience>(
+      'email.audience.create',
+      { kind: 'list', name: 'List A' },
+      { actor: asUser(orgA.userId), orgId: orgA.orgId },
+    );
+    await api.execute('email.audience.members.add', { audienceId: listA.id, contactPointIds: [contactA.id] }, { actor: asUser(orgA.userId), orgId: orgA.orgId });
+
+    const campA = await api.execute<EmailCampaign>(
+      'email.campaign.create',
+      {
+        name: 'Camp A',
+        topicId: topicA.id,
+        audienceId: listA.id,
+        locale: 'vi',
+        fromLocalPart: 'news',
+        subject: 'Gửi A',
+        preheader: '',
+        blocks: [{ type: 'text', text: 'Hello A' }],
+      },
+      { actor: asUser(orgA.userId), orgId: orgA.orgId },
+    );
+    await api.execute('email.campaign.submit', { id: campA.id }, { actor: asUser(orgA.userId), orgId: orgA.orgId });
+    await api.execute('email.campaign.decide', { id: campA.id, decision: 'approved' }, { actor: asUser(orgA.userId), orgId: orgA.orgId });
+    await api.execute('email.campaign.schedule', { id: campA.id }, { actor: asUser(orgA.userId), orgId: orgA.orgId });
+
+    const providerMsgIds: string[] = [];
+    const mailer: MailProvider = {
+      name: 'resend',
+      enabled: true,
+      sendRetrySafety: 'idempotent',
+      async send() {
+        const pid = `resend-${randomUUID()}`;
+        providerMsgIds.push(pid);
+        return { status: 'accepted', providerMessageId: pid };
+      },
+    };
+    await worker.execute('email.campaign.dispatch', { campaignId: campA.id }, { actor: SYSTEM, orgId: orgA.orgId });
+    await drainQueuedMail(mailer, orgA.orgId);
+    expect(providerMsgIds).toHaveLength(1);
+
+    // Record synthetic complaint webhook event -> rate = 1/1 = 100% > 0.3% -> orgA paused automatically.
+    await processMailEvent(
+      { runtime: worker, workerDb },
+      {
+        provider: 'resend',
+        providerEventId: `ev-${randomUUID()}`,
+        providerMessageId: providerMsgIds[0]!,
+        kind: 'complaint',
+        occurredAt: new Date().toISOString(),
+        detail: { reason: 'feedback_loop' },
+      },
+    );
+
+    const statusA = await api.query<EmailMarketingStatus>('email.marketing.status', {}, { actor: asUser(orgA.userId), orgId: orgA.orgId });
+    expect(statusA.setting.guardPausedAt).not.toBeNull();
+    expect(statusA.setting.guardPauseReason).toBe('complaint_rate');
+    expect(statusA.metrics.complaintsSupported).toBe(true);
+
+    // Org B stays completely unaffected.
+    const statusB = await api.query<EmailMarketingStatus>('email.marketing.status', {}, { actor: asUser(orgB.userId), orgId: orgB.orgId });
+    expect(statusB.setting.guardPausedAt).toBeNull();
+
+    // Subsequent campaign schedule on org A is blocked while guard paused.
+    const campA2 = await api.execute<EmailCampaign>(
+      'email.campaign.create',
+      {
+        name: 'Camp A2',
+        topicId: topicA.id,
+        audienceId: listA.id,
+        locale: 'vi',
+        fromLocalPart: 'news',
+        subject: 'Gửi A2',
+        preheader: '',
+        blocks: [{ type: 'text', text: 'Hello A2' }],
+      },
+      { actor: asUser(orgA.userId), orgId: orgA.orgId },
+    );
+    await api.execute('email.campaign.submit', { id: campA2.id }, { actor: asUser(orgA.userId), orgId: orgA.orgId });
+    await api.execute('email.campaign.decide', { id: campA2.id, decision: 'approved' }, { actor: asUser(orgA.userId), orgId: orgA.orgId });
+    await expect(
+      api.execute('email.campaign.schedule', { id: campA2.id }, { actor: asUser(orgA.userId), orgId: orgA.orgId }),
+    ).rejects.toThrow(/bảo vệ|MARKETING_GUARD_PAUSED/);
+
+    // Admin (non-owner) cannot resume marketing guard.
+    await expect(
+      api.execute('email.guard.resume', { reason: 'Admin trying' }, { actor: asUser(adminA.userId), orgId: orgA.orgId }),
+    ).rejects.toThrow();
+
+    // Owner resumes with reason -> guard lifted and window restarts cleanly.
+    const resumed = await api.execute<EmailMarketingStatus>(
+      'email.guard.resume',
+      { reason: 'Đã làm sạch danh sách và kiểm tra DMARC' },
+      { actor: asUser(orgA.userId), orgId: orgA.orgId },
+    );
+    expect(resumed.setting.guardPausedAt).toBeNull();
+    expect(resumed.setting.guardResumeReason).toContain('làm sạch');
+    expect(resumed.metrics.sentCount).toBe(0);
+
+    // Org purge cleans up all E7 tables cleanly when org is offboarding with aged export.
+    const dayMs = 86_400_000;
+    const cAdmin = new pg.Client({ connectionString: adminUrl });
+    await cAdmin.connect();
+    try {
+      await cAdmin.query('BEGIN');
+      await cAdmin.query('SET LOCAL session_replication_role = replica');
+      await cAdmin.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [orgA.orgId]);
+      await cAdmin.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, $2, 'user', $3, 'kernel.org.offboard', $4, 'ok', $5, '{}'::jsonb),
+                ($1, $6, 'system', NULL, 'kernel.org.export.record', $7, 'ok', $5, '{"format":"crove.org-export.v2"}'::jsonb)`,
+        [
+          orgA.orgId,
+          new Date(Date.now() - 36 * dayMs),
+          orgA.userId,
+          randomUUID(),
+          '0'.repeat(64),
+          new Date(Date.now() - 31 * dayMs),
+          randomUUID(),
+        ],
+      );
+      await cAdmin.query('COMMIT');
+    } finally {
+      await cAdmin.end();
+    }
+    const purgeLogs: string[] = [];
+    const purgeCode = await runOrgPurge(
+      { runtime: worker, minDays: 30, log: (l) => purgeLogs.push(l), error: (l) => purgeLogs.push(l) },
+      [orgA.orgId, '--reason', 'E7 campaigns org_purge check'],
+    );
+    expect(purgeCode, purgeLogs.join('\n')).toBe(0);
+    const remaining = await admin<{ cnt: string }>(
+      `SELECT (
+        (SELECT count(*) FROM ludy_email.audience WHERE org_id = $1) +
+        (SELECT count(*) FROM ludy_email.campaign WHERE org_id = $1) +
+        (SELECT count(*) FROM ludy_email.campaign_approval WHERE org_id = $1) +
+        (SELECT count(*) FROM ludy_email.campaign_recipient WHERE org_id = $1) +
+        (SELECT count(*) FROM ludy_email.marketing_setting WHERE org_id = $1)
+      )::text AS cnt`,
+      [orgA.orgId],
+    );
+    expect(Number(remaining[0]?.cnt ?? '-1')).toBe(0);
+  });
+});
