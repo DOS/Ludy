@@ -338,7 +338,7 @@ suite('year-end closing (#889)', () => {
     );
     const checkBefore = await rt.query<{ warnings: string[] }>('finance.statements.htkk_check', { year: 2025 }, { actor: asUser(o.owner), orgId });
     expect(checkBefore.warnings).toContain('YEAR_NOT_CLOSED');
-    await expect(runAsk('finance.closing.record', { year: 2025 })).rejects.toMatchObject({ code: 'LATER_YEAR_CLOSED', status: 409, detail: { blockingDate: '2025-12-31' } });
+    await expect(runAsk('finance.closing.record', { year: 2025 })).rejects.toMatchObject({ code: 'LATER_YEAR_CLOSED', status: 409, details: { blockingDate: '2025-12-31' } });
 
     // Reverse the 2025-12-31 closing, then close FY 2025 on 2025-03-31 cleanly with a single 4212 credit of 3,000,000.
     await runApprove((await runAsk('finance.journal.reverse', { entryId: calendarClose.journalEntryId, entryDate: '2025-12-31', reason: 'Đảo để kết chuyển theo niên độ tháng 3' })).proposalId);

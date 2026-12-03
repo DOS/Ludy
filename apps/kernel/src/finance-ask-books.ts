@@ -75,9 +75,11 @@ function lineAmount(lines: ReadonlyArray<{ code: string; amount: string }>, code
 
 const figure = (key: AskBooksFigureKey, amount: string): { key: AskBooksFigureKey; amount: string } => ({ key, amount });
 
-const alignedPeriod = (period: AskBooksResolvedPeriod, actual: { from?: string; to?: string } | undefined, today?: string): AskBooksResolvedPeriod => {
-  if (!actual?.from || !actual?.to || (actual.from === period.from && actual.to === period.to)) return period;
-  return { ...period, from: actual.from, to: actual.to, partial: today ? actual.from <= today && today < actual.to : period.partial };
+const alignedPeriod = (period: AskBooksResolvedPeriod, actual: { period?: string; from?: string; to?: string } | undefined, today?: string): AskBooksResolvedPeriod => {
+  if (!actual?.from || !actual?.to || (actual.period !== undefined && actual.period !== period.value) || (actual.from === period.from && actual.to === period.to)) {
+    return period;
+  }
+  return { ...period, from: actual.from, to: actual.to, partial: today ? actual.to > today : period.partial };
 };
 
 // One catalogue entry's read, run as the asking member for a resolved period, and the card from what it returned.

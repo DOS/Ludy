@@ -661,4 +661,29 @@ describe('askBooksFiscalYearEndMonth', () => {
     const soleHousehold = queryOf([{ id: 'ent-hh-only', kind: 'household', isDefault: false }], 3);
     expect(await askBooksFiscalYearEndMonth(soleHousehold, undefined)).toBe(12);
   });
+
+  it('aligns card period bounds only when the backend response matches the requested period code', async () => {
+    const matching = fakeQuery([], {
+      ...READS,
+      'finance.party_ranking': { ...(READS['finance.party_ranking'] as Record<string, unknown>), period: '2026', from: '2026-01-01', to: '2026-12-31' },
+    });
+    const aligned = await runAskBooksEntry(
+      matching,
+      'customers_top_sales',
+      { kind: 'year', value: '2026', from: '2025-04-01', to: '2026-03-31', partial: false },
+      undefined,
+      '2026-05-15',
+    );
+    expect(aligned.period).toEqual({ kind: 'year', value: '2026', from: '2026-01-01', to: '2026-12-31', partial: true });
+
+    const mismatched = fakeQuery([], READS);
+    const preserved = await runAskBooksEntry(
+      mismatched,
+      'customers_top_sales',
+      { kind: 'quarter', value: '2026-Q4', from: '2026-10-01', to: '2026-12-31', partial: true },
+      undefined,
+      '2026-11-27',
+    );
+    expect(preserved.period).toEqual({ kind: 'quarter', value: '2026-Q4', from: '2026-10-01', to: '2026-12-31', partial: true });
+  });
 });
