@@ -4,7 +4,9 @@
 import { Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler, type CompiledQuery, type DatabaseConnection, type Driver, type QueryResult } from 'kysely';
 import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
-import type { BlobStore, Runtime } from '@ludy/kernel-runtime';
+import { DomainError, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
+import { BOT_PIECES_IN_FLIGHT_PER_SESSION, isBotRefusal } from '../src/auth-bot.ts';
+import { ConcurrencyLimiter } from '../src/concurrency.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
 
@@ -74,6 +76,31 @@ function build(botOn: boolean) {
   const chunk = (headers: Record<string, string> = {}) => app.request('/api/bot/chunk?seq=0&lengthSeconds=15', { method: 'POST', headers: { 'content-type': 'audio/webm', 'content-length': '3', ...headers }, body: 'abc' });
   return { calls, exchange, chunk };
 }
+
+describe('what the bot route answers inside the transaction (#6081)', () => {
+  it('maps a 401 and a 403 (a session that ended, a recorder who left, a disabled one, the facet itself) to the one refusal, and nothing else', () => {
+    expect(isBotRefusal(new DomainError('UNAUTHENTICATED', 401, 'x'))).toBe(true);
+    expect(isBotRefusal(new DomainError('FORBIDDEN', 403, 'Vai trò', { rule: 'bot_facet' }))).toBe(true);
+    expect(isBotRefusal(new DomainError('USER_DISABLED', 403, 'x'))).toBe(true);
+    expect(isBotRefusal(new DomainError('LIVE_CLOSED', 409, 'x'))).toBe(false);
+    expect(isBotRefusal(new DomainError('BOT_NOTICE_PENDING', 409, 'x'))).toBe(false);
+    expect(isBotRefusal(new DomainError('UPLOAD_BUSY', 503, 'x'))).toBe(false);
+    expect(isBotRefusal(new Error('boom'))).toBe(false);
+  });
+
+  it('lets one piece of a session in flight and answers busy to a second, while another session is not held up', () => {
+    expect(BOT_PIECES_IN_FLIGHT_PER_SESSION).toBe(1);
+    const limiter = new ConcurrencyLimiter({ total: 8, perKey: BOT_PIECES_IN_FLIGHT_PER_SESSION });
+    const first = limiter.tryAcquire('session-a');
+    expect(first).not.toBeNull();
+    expect(limiter.tryAcquire('session-a')).toBeNull();
+    const other = limiter.tryAcquire('session-b');
+    expect(other).not.toBeNull();
+    first?.();
+    expect(limiter.tryAcquire('session-a')).not.toBeNull();
+    other?.();
+  });
+});
 
 describe('the meeting bot routes at the edge (#6081)', () => {
   it('answer 404 while MEETINGS_BOT is off, and never ask for a session or the database', async () => {

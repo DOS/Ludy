@@ -12,7 +12,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
 import type { UserActor } from '@ludy/kernel-runtime';
-import { toDomainError } from '@ludy/kernel-runtime';
+import { DomainError, toDomainError } from '@ludy/kernel-runtime';
 
 // 32 random bytes, base64url: 43 characters, the same shape as the grant of meetings.bot.start.
 export const BOT_SECRET_FORMAT = /^[A-Za-z0-9_-]{43}$/;
@@ -80,6 +80,15 @@ export async function verifyBotToken(db: Db, token: string): Promise<BotSessionF
     throw toDomainError(error);
   }
 }
+
+// A refusal the bot's command raised inside its transaction, because the recorder left or was disabled, the session ended or the facet was refused between the edge's check and the org context, is answered as the edge
+// answers: the one 401 body, counted as a refusal. A 401 or 403 says nothing more (which check failed is never told); every other error (a closed meeting, a full capture, a busy upload) keeps its own answer.
+export function isBotRefusal(error: unknown): boolean {
+  return error instanceof DomainError && (error.status === 401 || error.status === 403);
+}
+
+// One piece in flight per session: a second one is a retry racing its own first, and is answered busy.
+export const BOT_PIECES_IN_FLIGHT_PER_SESSION = 1;
 
 // The actor of a verified bot session: the recorder's own user actor with the bot facet and nothing else (no Supabase session, no extension token, no MCP grant).
 export function botActorOf(facts: BotSessionFacts): UserActor {

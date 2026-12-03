@@ -6,11 +6,13 @@ import { createHash, randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { sql } from 'kysely';
+import { z } from 'zod';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { BotStarted } from '@ludy/kernel-contract';
-import { Runtime, fileKey, type UserActor } from '@ludy/kernel-runtime';
+import { Runtime, defineCommand, fileKey, type UserActor } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries, setBotEnabled } from '@ludy/mod-meetings';
 import { botActorOf, exchangeBotGrant, hashBotSecret, verifyBotToken } from '../src/auth-bot.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
@@ -19,6 +21,21 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
 const CREATE = { title: 'Họp khách', consentMethod: 'told_at_start' as const, visibility: 'org' as const, language: 'vi' as const, keepVideo: false, liveNotes: true };
+
+// A command that declares bot access and only calls the session definer, for a role the context accepts but the definer must refuse (a viewer): the re-check under the session's row lock, apart from the runtime's own checks.
+const useProbe = defineCommand({
+  name: 'probe.bot.use',
+  input: z.strictObject({ meetingId: z.string() }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ['owner', 'admin', 'member', 'viewer'],
+  bot: { meetingField: 'meetingId' },
+  handler: async (ctx, input) => {
+    const actor = ctx.actor as UserActor;
+    const { rows } = await sql<{ notice_confirmed: boolean }>`SELECT notice_confirmed FROM ludy_meetings.bot_session_use(${actor.bot?.sessionId}::uuid, ${input.meetingId}::uuid)`.execute(ctx.trx);
+    return { rows: rows.length };
+  },
+});
 
 suite('the meeting bot sends audio pieces (L4b-3, #6081)', () => {
   const dbName = `ludy_test_botchunk_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -88,7 +105,7 @@ suite('the meeting bot sends audio pieces (L4b-3, #6081)', () => {
     const appPool = createPool({ connectionString: appUrl, max: 4 });
     pools.push(appPool);
     appDb = createDb(appPool);
-    runtime = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] });
+    runtime = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...meetingsCommands, useProbe], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] });
     for (const key of ['owner', 'recorder', 'other', 'leaver', 'disabled']) users[key] = await upsertIdentity(appDb, { issuer: 'botchunk', subject: key, email: `${key}@botchunk.test`, name: key });
     orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Bot Chunk')).orgId;
     await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member')`, [orgId, users.recorder, users.other, users.leaver, users.disabled]);
@@ -198,7 +215,7 @@ suite('the meeting bot sends audio pieces (L4b-3, #6081)', () => {
     expect(await send(bot.actor, piece(bot.meetingId))).toMatchObject({ duplicate: false });
   });
 
-  it('refuses with one 401 an expired token, an ended capture, a revoked session and a recorder who left, and stores nothing', async () => {
+  it('refuses with one 401 an expired token, an ended capture and a revoked session, and stores nothing', async () => {
     const expired = await liveBot();
     await sqlAdmin("UPDATE ludy_meetings.bot_session SET token_expires_at = now() - interval '1 second' WHERE id = $1", [expired.started.sessionId]);
     const ended = await liveBot('other');
@@ -208,6 +225,23 @@ suite('the meeting bot sends audio pieces (L4b-3, #6081)', () => {
     const results = await Promise.all([expired, ended, revoked].map((b) => refusal(send(b.actor, piece(b.meetingId)))));
     for (const r of results) expect(r).toMatchObject({ code: 'UNAUTHENTICATED', status: 401 });
     for (const b of [expired, ended, revoked]) expect(await chunks(b.meetingId)).toBe(0);
+  });
+
+  it('re-checks the recorder under the session lock: a recorder demoted to viewer meanwhile gets no session from bot_session_use', async () => {
+    const bot = await liveBot();
+    const probe = (actor: UserActor) => runtime.execute<{ rows: number }>('probe.bot.use', { meetingId: bot.meetingId }, { actor, orgId });
+    expect(await probe(bot.actor)).toEqual({ rows: 1 });
+    // A viewer enters the context and passes the probe's role list, but is no owner, admin or member for the definer: no row, so the command would answer its one 401.
+    await sqlAdmin("UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2", [orgId, users.recorder]);
+    try {
+      expect(await probe(bot.actor)).toEqual({ rows: 0 });
+      // The edge refuses the same token too: the recorder is no longer an owner, admin or member.
+      expect(await verifyBotToken(appDb, bot.done.token)).toBeNull();
+    } finally {
+      await sqlAdmin("UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2", [orgId, users.recorder]);
+    }
+    // And with the real command, a viewer is refused by its role list before any session is used.
+    expect(await verifyBotToken(appDb, bot.done.token)).not.toBeNull();
   });
 
   it('refuses the facet every other command and query, another meeting, and a facet beside an extension token, before the input is read', async () => {

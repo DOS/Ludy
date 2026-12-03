@@ -160,7 +160,7 @@ import {
   type SignupRules,
 } from './auth-signup-policy.ts';
 import { actorOf, bearerIssuedToOAuthClient, oauthClientRefused, type Authenticate, type AuthUser } from './auth.ts';
-import { botActorOf, botTokenOf, exchangeBotGrant, verifyBotToken } from './auth-bot.ts';
+import { BOT_PIECES_IN_FLIGHT_PER_SESSION, botActorOf, botTokenOf, exchangeBotGrant, isBotRefusal, verifyBotToken } from './auth-bot.ts';
 import { authorizeExtensionRoute, exchangeClientId, exchangeExtensionCode, newExtensionCode, voidUndeliveredExtensionToken, wellFormedExtensionCode, wellFormedVerifier } from './auth-extension.ts';
 import { ConcurrencyLimiter, type Semaphore } from './concurrency.ts';
 import { onepiece, sealMedia, sizeText, streamPieces } from './media-seal.ts';
@@ -4108,8 +4108,8 @@ export function createHttpApp(deps: HttpDeps) {
         command: 'meetings.bot.chunk',
         key: facts.sessionId,
         limiter: botLiveChunks,
-        // A refusal the command raised inside its transaction (the session ended meanwhile) is the same one 401, counted like any other refusal.
-        refusal: (error) => (error instanceof DomainError && error.status === 401 ? botRefused(c) : null),
+        // A refusal the command or the org context raised inside the transaction (a session that ended, a recorder who left or was disabled meanwhile: 401 or 403) is the same one 401, counted like any other refusal.
+        refusal: (error) => (isBotRefusal(error) ? botRefused(c) : null),
       });
     } catch (error) {
       return problem(c, error);
@@ -5749,7 +5749,7 @@ export function createHttpApp(deps: HttpDeps) {
   // after the gate has said the meeting takes live pieces, so a meeting that did not opt in costs no bytes.
   const liveChunks = new ConcurrencyLimiter({ total: 8, perKey: 2 });
   // The meeting bot sends one piece at a time per session (a second in flight is a retry racing its own first, answered busy).
-  const botLiveChunks = new ConcurrencyLimiter({ total: 8, perKey: 1 });
+  const botLiveChunks = new ConcurrencyLimiter({ total: 8, perKey: BOT_PIECES_IN_FLIGHT_PER_SESSION });
   // Reads, seals and records one piece for `command` (meetings.live.chunk for the recorder's own extension or app, meetings.bot.chunk for the meeting bot) as `actor`: the same body, size and stall limits and the same sealing for both.
   // `key` limits the pieces in flight per sender. The caller has already said who may send a piece for this meeting.
   async function takeLivePiece(
