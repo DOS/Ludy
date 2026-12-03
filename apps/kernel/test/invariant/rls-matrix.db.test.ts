@@ -158,6 +158,9 @@ const PENDING_TABLES = new Set<string>([
   'ludy_meetings.bot_session',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
+  // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
+  'ludy_sign.bulk_send',
+  'ludy_sign.bulk_send_recipient',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -326,6 +329,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.portal_link', () => 'false'], // Projects Client Portals (#5892 / #5893, ADR-0062); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.portal_task', () => 'false'], // Projects Client Portals (#5892 / #5893, ADR-0062); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.portal_update', () => 'false'], // Projects Client Portals (#5892 / #5894, ADR-0062); read in user and system contexts only, agent contexts read none.
+  ['ludy_sign.bulk_send', () => 'false'], // Bulk send batch header from one template (#6296 Slice 8a); user or system context only, agent reads none.
+  ['ludy_sign.bulk_send_recipient', () => 'false'], // Bulk send per-recipient fan-out rows (#6296 Slice 8a); user or system context only, agent reads none.
   ['ludy_sign.deposit_profile', () => 'false'], // Org deposit VietQR bank settings (#4723); user or system context only, agent reads none.
   ['ludy_sign.envelope_comment', () => 'false'], // Signer-side clause Q&A thread comments (#6022 Slice 7c-2); user or system context only, agent reads none.
   ['ludy_sign.envelope_deposit', () => 'false'], // Envelope deposit bank snapshot (#4723); user or system context only, agent reads none.
@@ -1107,6 +1112,56 @@ const signWebhookRow = (o: { id: string; owner: string }) => ({
   secret_hint: 'whk_00000000',
   created_by: o.owner,
 });
+// eSign Slice 8a (#6296, step 1 of 2): one active, inspected PDF template with one dynamic external role is seeded once per org
+// during beforeAll adminTx so login-role insert controls for bulk_send* do not trip template_guard()'s SIGN_TEMPLATE_SYSTEM_ONLY check.
+const signBulkTemplateOf = new Map<string, { templateId: string; roleKey: string }>();
+const signBulkSendSetup = (o: { id: string; owner: string; file: string }) => {
+  const setup: Row[] = [];
+  let cached = signBulkTemplateOf.get(o.id);
+  if (!cached) {
+    const sha256 = hex64();
+    const storageKey = `org/${o.id}/${sha256}`;
+    const pdfFile = {
+      org_id: o.id,
+      id: randomUUID(),
+      sha256,
+      storage_key: storageKey,
+      filename: 'bulk-template.pdf',
+      content_type: 'application/pdf',
+      size_bytes: 1,
+      source: 'upload',
+    };
+    const template = {
+      ...signTemplateRow(o),
+      source_file_id: pdfFile.id,
+      source_storage_key: storageKey,
+      source_generation: '1',
+      source_sha256: sha256,
+      status: 'active',
+      inspect_status: 'passed',
+      page_count: 1,
+    };
+    const role = { ...signTemplateRoleRow(o.id, template.id), role_key: 'signer' };
+    cached = { templateId: template.id, roleKey: role.role_key };
+    signBulkTemplateOf.set(o.id, cached);
+    setup.push(
+      { table: 'ludy_kernel.file', values: pdfFile },
+      { table: 'ludy_sign.template', values: template },
+      { table: 'ludy_sign.template_role', values: role },
+    );
+  }
+  const bulkSend = {
+    org_id: o.id,
+    id: randomUUID(),
+    template_id: cached.templateId,
+    title: 'RLS matrix bulk send',
+    target_role_key: cached.roleKey,
+    delivery_mode: 'email',
+    recipient_count: 1,
+    created_by: o.owner,
+  };
+  return { setup, bulkSend };
+};
 const journalEntry = (org: string, id: string): Row => ({
   table: 'ludy_finance.journal_entry',
   values: { org_id: org, id, entry_date: '2026-10-01', description: 'rls matrix', source_type: 'rls.matrix', source_id: randomUUID() },
@@ -5419,6 +5474,30 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         created_by: o.owner,
       },
     }),
+  },
+  // eSign Slice 8a (#6296, step 1 of 2): bulk send batch header bound to an active, inspected template with one dynamic external role; agent reads none.
+  'ludy_sign.bulk_send': {
+    make: (o) => {
+      const { setup, bulkSend } = signBulkSendSetup(o);
+      return { setup, row: bulkSend };
+    },
+  },
+  // eSign Slice 8a (#6296, step 1 of 2): per-recipient fan-out row bound to one bulk send batch; agent reads none.
+  'ludy_sign.bulk_send_recipient': {
+    make: (o) => {
+      const { setup, bulkSend } = signBulkSendSetup(o);
+      return {
+        setup: [...setup, { table: 'ludy_sign.bulk_send', values: bulkSend }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          bulk_send_id: bulkSend.id,
+          row_index: 1,
+          recipient_name: 'RLS matrix recipient',
+          recipient_email: 'recipient@rls.test',
+        },
+      };
+    },
   },
   // Definer-only machinery (eSign Slice 2c, #3510): org-level remote CA credentials with encrypted secret_envelope.
   'ludy_sign.ca_connection': {
