@@ -196,6 +196,7 @@ export const KERNEL_ERROR_CODES = [
   'DEAL_NEIGHBOUR_INVALID',
   // Vy proposing the update of the deal a meeting is linked to (#4766).
   'DEAL_CLOSED',
+  'DEAL_UPDATE_AUDIENCE_UNCONFIRMED',
   'DEAL_UPDATE_DATE_INVALID',
   'DEAL_UPDATE_EMPTY',
   'DEAL_UPDATE_TEXT_INVALID',
@@ -743,6 +744,8 @@ export const KERNEL_ERROR_CODES = [
   'TEMPLATE_SUGGEST_NOT_NEEDED',
   // Vy listing what a meeting left open (#4768).
   'OPEN_POINTS_BUSY',
+  // Vy comparing a draft's decisions with the series' earlier ones (#6097).
+  'DECISION_CONFLICT_BUSY',
   // Vy writing a procedure from a meeting and the recorder's save of it (#5888).
   'PROCEDURE_BUSY',
   'PROCEDURE_STEP_REFUSED',
@@ -923,6 +926,7 @@ export const KERNEL_ERROR_CODES = [
   'PORTAL_LINK_LIMIT_REACHED',
   'PORTAL_LINK_NOT_FOUND',
   'PORTAL_LINK_REVOKED',
+  'PORTAL_CLIENT_TITLE_REQUIRED',
   'PORTAL_TASK_ALREADY_EXISTS',
   'PORTAL_TASK_LIMIT_REACHED',
   'PORTAL_TASK_NOT_FOUND',

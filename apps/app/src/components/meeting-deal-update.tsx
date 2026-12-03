@@ -45,6 +45,8 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
   const minutesKey = proposalKey ?? (status.minutesKey as string);
   const [fromVy, setFromVy] = useState(false);
   const [reviewed, setReviewed] = useState(false);
+  // A meeting for its attendees only: the saved task and its comment are read by every member, so the recorder says so first (the server refuses a save without it, #6109).
+  const [audienceOk, setAudienceOk] = useState(false);
   const [state, setState] = useState<DealUpdateAnswer['ai'] | null>(null);
   const [done, setDone] = useState<DealUpdateConfirmed | null>(null);
   // One key per version of the form: a double click or a retry of the same save is the same request, and any edit is a new one.
@@ -77,11 +79,15 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
         minutesKey,
         nextStep: step.trim() === '' ? null : { text: step.trim(), dueOn },
         note: note.trim() === '' ? null : note.trim(),
+        ...(status.orgVisible ? {} : { orgVisibleAck: audienceOk }),
         idempotencyKey: key.current,
       }),
     onError: (error: Error) => {
       // The minutes changed since the text on screen was made: read the status again and drop the proposal's key, so a typed update can be saved against the new minutes.
-      if ((error as { code?: string } | null)?.code === 'STALE_DEAL_UPDATE') {
+      const code = (error as { code?: string } | null)?.code;
+      // The audience changed since the card read it: read the status again so the tick box shows (#6109).
+      if (code === 'DEAL_UPDATE_AUDIENCE_UNCONFIRMED') onStale();
+      if (code === 'STALE_DEAL_UPDATE') {
         setProposalKey(null);
         setFromVy(false);
         setReviewed(false);
@@ -96,6 +102,7 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
       setDueOn(null);
       setFromVy(false);
       setReviewed(false);
+      setAudienceOk(false);
       setProposalKey(null);
       setState(null);
       key.current = crypto.randomUUID();
@@ -103,7 +110,8 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
   });
 
   const empty = step.trim() === '' && note.trim() === '';
-  const blocked = empty || (fromVy && !reviewed);
+  const needAudience = !status.orgVisible && !audienceOk;
+  const blocked = empty || (fromVy && !reviewed) || needAudience;
   const reasonKey = status.reason === null ? null : (REASON as Record<string, string>)[status.reason];
   return (
     <section className="space-y-3 rounded-lg border p-3" data-testid="meeting-deal-update" aria-label={t('title')}>
@@ -165,10 +173,22 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
           <span>{t('read')}</span>
         </label>
       )}
+      {!status.orgVisible && (
+        <label className="flex cursor-pointer items-center gap-2 text-xs max-md:min-h-11" data-testid="deal-update-audience">
+          <Checkbox
+            checked={audienceOk}
+            onCheckedChange={(on) => {
+              setAudienceOk(on === true);
+              touch();
+            }}
+          />
+          <span>{t('audience')}</span>
+        </label>
+      )}
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
       {blocked && (
         <p id={`deal-update-why-${meetingId}`} className="text-xs text-muted-foreground" data-testid="deal-update-why">
-          {empty ? t('needText') : t('needRead')}
+          {empty ? t('needText') : fromVy && !reviewed ? t('needRead') : t('needAudience')}
         </p>
       )}
       <Button size="sm" loading={save.isPending} disabled={blocked} aria-describedby={blocked ? `deal-update-why-${meetingId}` : undefined} onClick={() => save.mutate()} data-testid="deal-update-save">
