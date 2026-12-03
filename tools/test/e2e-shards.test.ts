@@ -101,27 +101,37 @@ describe('Playwright shards', () => {
     expect(joined).toEqual(['- model']);
   });
 
-  it('caches the browser and its apt packages by Playwright version before the install, in the shards and in the AI job (#3756)', () => {
+  it('caches the apt packages of the browser by Playwright version, restored before the install and saved only by a push, in the shards and in the AI job (#3756)', () => {
     const workflow = readFileSync(`${ROOT}.github/workflows/e2e.yml`, 'utf8');
-    const steps = workflow.split('\n').filter((line) => !line.trim().startsWith('#'));
-    const text = steps.join('\n');
-    // The cache action is pinned by commit like every other action, once per job that installs the browser.
-    expect(text.match(/uses: actions\/cache@[0-9a-f]{40} # v\d+\.\d+\.\d+/g)).toHaveLength(2);
+    const text = workflow
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('#'))
+      .join('\n');
+    const key = /key: playwright-chromium-\$\{\{ runner\.os \}\}-\$\{\{ steps\.playwright\.outputs\.image \}\}-\$\{\{ steps\.playwright\.outputs\.version \}\}/g;
+    // The cache actions are pinned by commit like every other action: a restore and a save in each job that installs the browser, and no
+    // `actions/cache` that both restores and saves (a pull request would then write the cache).
+    expect(text.match(/uses: actions\/cache\/restore@[0-9a-f]{40} # v\d+\.\d+\.\d+/g)).toHaveLength(2);
+    expect(text.match(/uses: actions\/cache\/save@[0-9a-f]{40} # v\d+\.\d+\.\d+/g)).toHaveLength(2);
+    expect(text).not.toMatch(/uses: actions\/cache@/);
     expect(text.match(/--with-deps chromium/g)).toHaveLength(2);
-    expect(text.match(/key: playwright-chromium-\$\{\{ runner\.os \}\}-\$\{\{ steps\.playwright\.outputs\.image \}\}-\$\{\{ steps\.playwright\.outputs\.version \}\}/g)).toHaveLength(2);
-    expect(text.match(/\/var\/cache\/apt\/archives\/\*\.deb/g)).toHaveLength(2);
-    // apt trusts the size of a file it finds in its archive, so on a hit every cached package is checked against the signed index before the install; the key has no restore-keys.
+    expect(text.match(key)).toHaveLength(4);
+    // Only the verified .deb files are cached, never the browser; only a push saves, and a hit saves nothing.
+    expect(text.match(/path: \/var\/cache\/apt\/archives\/\*\.deb/g)).toHaveLength(4);
+    expect(text).not.toContain('ms-playwright');
+    expect(text.match(/if: github\.event_name == 'push' && steps\.browser-cache\.outputs\.cache-hit != 'true'/g)).toHaveLength(2);
+    // apt trusts the size of a file it finds in its archive, so on a hit every cached package is checked (name and hash) against the signed index before the install.
     expect(text.match(/if: steps\.browser-cache\.outputs\.cache-hit == 'true'/g)).toHaveLength(2);
     expect(text.match(/sha256sum "\$deb"/g)).toHaveLength(2);
+    expect(text.match(/"\$\(basename "\$deb"\)" = "\$\{p\}_\$\{v\/\/:\/%3a\}_\$\{a\}\.deb"/g)).toHaveLength(2);
     expect(text).not.toContain('restore-keys');
     expect(text).not.toMatch(/allow-unauthenticated|AllowUnauthenticated|--force-yes/);
-    // In each job: the version (the key), the chown of only the apt archives, the cache, the check, then the install.
+    // In each job: the version (the key), the chown of only the apt archives, the restore, the check, the install, then the save.
     let from = 0;
     for (let n = 0; n < 2; n += 1) {
-      const order = ['id: playwright', 'sudo chown "$(id -un)" /var/cache/apt/archives\n', 'uses: actions/cache@', 'sha256sum "$deb"', '--with-deps chromium'].map((needle) => text.indexOf(needle, from));
+      const order = ['id: playwright', 'sudo chown "$(id -un)" /var/cache/apt/archives\n', 'uses: actions/cache/restore@', 'sha256sum "$deb"', '--with-deps chromium', 'uses: actions/cache/save@'].map((needle) => text.indexOf(needle, from));
       expect(order.every((at) => at > -1), `job ${n}`).toBe(true);
       expect(order, `job ${n}`).toEqual([...order].sort((a, b) => a - b));
-      from = (order[4] ?? 0) + 1;
+      from = (order[5] ?? 0) + 1;
     }
     expect(text.match(/sudo chown /g)).toHaveLength(2);
   });
