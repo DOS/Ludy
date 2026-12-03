@@ -172,7 +172,7 @@ export const zCategorizationRule = z.object({
 });
 export type CategorizationRule = z.infer<typeof zCategorizationRule>;
 
-export const zProposedLine = z.object({
+const zProposedLineFields = z.object({
   lineNo: z.number().int().positive(),
   description: z.string().max(2000),
   unit: z.string().max(100).nullable(),
@@ -180,15 +180,70 @@ export const zProposedLine = z.object({
   unitPrice: zMoney.nullable(),
   amount: zMoney,
   vatRate: z.string().max(20).nullable(),
-  // The account the line is posted to: the debit (cost or asset) account of a purchase line, the credit (revenue)
-  // account of a sale line (direction 'sale', issue #313). The name predates sales.
-  debitAccount: zAccountCode,
   reason: z.string().max(500),
-  // What chose debitAccount (#1399): a learned rule (ludy_finance.categorization_rule, with its id and whether it is
+  // What chose account (#1399): a learned rule (ludy_finance.categorization_rule, with its id and whether it is
   // the vendor's/customer's own or every vendor's/customer's), the vendor's default account, the built-in keyword list,
   // or a user who picked it on a revision. Absent on proposals made before #1399.
   accountRule: zAccountRule.optional(),
 });
+type ProposedLineOutput = z.infer<typeof zProposedLineFields> & { account: string; debitAccount?: string };
+
+export const zProposedLine = zProposedLineFields
+  .extend({
+    // The account the line is posted to (#430): the debit (cost or asset) account of a purchase line, or the credit
+    // (revenue) account of a sale line. Stored payloads written before #430 carry `debitAccount`, which is read
+    // compatibly and normalized to `account`.
+    account: zAccountCode.optional(),
+    // Legacy name on stored proposals written before #430; temporarily mirrored in output during step 1 while
+    // base-branch invariant tests still read `debitAccount`.
+    debitAccount: zAccountCode.optional(),
+  })
+  .superRefine((line, ctx) => {
+    if (line.account === undefined && line.debitAccount === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'account is required',
+        path: ['account'],
+      });
+    } else if (line.account !== undefined && line.debitAccount !== undefined && line.account !== line.debitAccount) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'account and debitAccount must match when both are present',
+        path: ['account'],
+      });
+    }
+  })
+  .transform(({ debitAccount, account, ...rest }): ProposedLineOutput => {
+    const resolved = (account ?? debitAccount) as string;
+    return {
+      ...rest,
+      account: resolved,
+      debitAccount: resolved,
+    };
+  });
+
+// One line's account override in kernel.proposal.edit and kernel.proposal.approve (#430): prefers direction-neutral
+// `account` and accepts legacy `debitAccount` for backward compatibility, refusing mismatched values.
+export const zLineAccount = z
+  .union([
+    z.object({ lineNo: z.number().int().positive(), account: zAccountCode, debitAccount: zAccountCode.optional() }),
+    z.object({ lineNo: z.number().int().positive(), account: z.undefined().optional(), debitAccount: zAccountCode }),
+  ])
+  .superRefine((line, ctx) => {
+    if (line.account !== undefined && line.debitAccount !== undefined && line.account !== line.debitAccount) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'account and debitAccount must match when both are present',
+        path: ['account'],
+      });
+    }
+  })
+  .transform((line) => ({
+    lineNo: line.lineNo,
+    account: (line.account ?? line.debitAccount) as string,
+  }));
+export type LineAccountInput = z.input<typeof zLineAccount>;
+export type LineAccount = z.infer<typeof zLineAccount>;
 
 export const zJournalLineDraft = z.object({
   lineNo: z.number().int().positive(),

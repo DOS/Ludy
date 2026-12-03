@@ -151,7 +151,7 @@ function countChecks(checks: ReadonlyArray<{ status: string }>, status: 'fail' |
 // The lines of an invoice proposal still waiting for an account because no rule matched them (#2091): marked by the
 // suggestion, or carrying the placeholder account.
 function countUnclassified(payload: PurchaseProposal | null): number {
-  return payload?.lines.filter((l) => l.accountRule?.source === 'unclassified' || l.debitAccount === UNCLASSIFIED_ACCOUNT_CODE).length ?? 0;
+  return payload?.lines.filter((l) => l.accountRule?.source === 'unclassified' || l.account === UNCLASSIFIED_ACCOUNT_CODE).length ?? 0;
 }
 
 // Payloads are parsed by the proposal's kind: a purchase read from a file, or a reversal a user asked for (#138).
@@ -351,7 +351,7 @@ export const inboxList = defineQuery({
         // The anomaly flags among them (#2380).
         sql<string>`(SELECT count(*) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(payload -> 'checks') = 'array' THEN payload -> 'checks' ELSE '[]'::jsonb END) c WHERE c ->> 'id' LIKE ${ANOMALY_CHECK_PREFIX + '%'})`.as('anomaly_checks'),
         // The lines of an invoice proposal no rule matched (#2091), counted as countUnclassified counts them.
-        sql<string>`(SELECT count(*) FROM jsonb_array_elements(CASE WHEN kind = ${PURCHASE_KIND} AND jsonb_typeof(payload -> 'lines') = 'array' THEN payload -> 'lines' ELSE '[]'::jsonb END) l WHERE l #>> '{accountRule,source}' = 'unclassified' OR l ->> 'debitAccount' = ${UNCLASSIFIED_ACCOUNT_CODE})`.as('unclassified_lines'),
+        sql<string>`(SELECT count(*) FROM jsonb_array_elements(CASE WHEN kind = ${PURCHASE_KIND} AND jsonb_typeof(payload -> 'lines') = 'array' THEN payload -> 'lines' ELSE '[]'::jsonb END) l WHERE l #>> '{accountRule,source}' = 'unclassified' OR COALESCE(l ->> 'account', l ->> 'debitAccount') = ${UNCLASSIFIED_ACCOUNT_CODE})`.as('unclassified_lines'),
         // The learned rules behind the lines' accounts and the lines no learned rule set (#2379), as ruleFields reads them.
         sql<string[]>`(SELECT coalesce(array_agg(DISTINCT l #>> '{accountRule,ruleId}'), '{}') FROM jsonb_array_elements(CASE WHEN kind = ${PURCHASE_KIND} AND jsonb_typeof(payload -> 'lines') = 'array' THEN payload -> 'lines' ELSE '[]'::jsonb END) l WHERE l #>> '{accountRule,source}' = 'learned' AND l #>> '{accountRule,ruleId}' IS NOT NULL)`.as('learned_rule_ids'),
         sql<string>`(SELECT count(*) FROM jsonb_array_elements(CASE WHEN kind = ${PURCHASE_KIND} AND jsonb_typeof(payload -> 'lines') = 'array' THEN payload -> 'lines' ELSE '[]'::jsonb END) l WHERE l #>> '{accountRule,source}' IS DISTINCT FROM 'learned')`.as('other_rule_lines'),
