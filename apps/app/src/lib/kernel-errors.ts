@@ -781,6 +781,13 @@ export const KERNEL_ERROR_CODES = [
   'DIGEST_BUSY',
   // The published minutes as a Word file (#4774).
   'MINUTES_NOT_PUBLISHED',
+  // Attaching published interview or 1:1 meeting minutes to HR records (#5914).
+  'HR_MINUTES_ALREADY_ATTACHED',
+  'HR_MINUTES_COPY_NOT_FOUND',
+  'HR_MINUTES_LEGAL_SIGNOFF_MISSING',
+  'HR_MINUTES_LINK_NOT_FOUND',
+  'HR_MINUTES_MEETING_VISIBILITY',
+  'HR_MINUTES_OFF',
   // Vy naming who an action item belongs to (#3921).
   'ASSIGNEE_OFF',
   'ASSIGNEE_BUSY',
