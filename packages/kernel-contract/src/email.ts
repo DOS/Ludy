@@ -670,3 +670,21 @@ export const zEmailMessageListResult = z.strictObject({
   total: z.number().int().min(0),
 });
 export type EmailMessageListResult = z.infer<typeof zEmailMessageListResult>;
+
+export const zEmailUnsubscribeTokenRevokeInput = z.strictObject({
+  tokenSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  contactPointId: zId.optional(),
+  mailId: zId.optional(),
+  reason: z.string().trim().min(1).max(200).optional(),
+});
+export type EmailUnsubscribeTokenRevokeInput = z.infer<typeof zEmailUnsubscribeTokenRevokeInput>;
+
+export const zEmailUnsubscribeTokenRevokeCall = zEmailUnsubscribeTokenRevokeInput.extend({
+  idempotencyKey: zId,
+});
+export type EmailUnsubscribeTokenRevokeCall = z.infer<typeof zEmailUnsubscribeTokenRevokeCall>;
+
+export const zEmailUnsubscribeTokenRevokeResult = z.strictObject({
+  revoked: z.literal(true),
+});
+export type EmailUnsubscribeTokenRevokeResult = z.infer<typeof zEmailUnsubscribeTokenRevokeResult>;

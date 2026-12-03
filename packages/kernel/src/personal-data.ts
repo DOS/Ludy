@@ -2526,6 +2526,7 @@ export const personalDataErase = defineCommand({
     if (contactPoints.length > 0) {
       const cpIds = contactPoints.map((cp) => cp.id);
       await sql`SELECT ludy_email.personal_data_erase_opt_in_tokens(${cpIds}::uuid[])`.execute(ctx.trx);
+      await sql`SELECT ludy_email.personal_data_erase_unsubscribe_revocations(${cpIds}::uuid[])`.execute(ctx.trx);
       const liveSubs = await ctx.trx
         .selectFrom('ludy_email.subscription')
         .select(['id', 'contact_point_id', 'topic_id'])

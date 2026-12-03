@@ -41,6 +41,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_ads.ad_token_seal': 'sealed ad platform tokens: a credential',
   'ludy_email.dkim_key': 'sealed DKIM private keys: a credential, definer-only',
   'ludy_email.opt_in_token': 'single-use hashed double opt-in confirmation tokens (token_sha256 only): definer-only machinery',
+  'ludy_email.unsubscribe_revocation': 'hashed unsubscribe token revocation markers (token_sha256 only): definer-only machinery (#543)',
   'ludy_social.calendar_feed': "a calendar feed's token (hash): a credential, the row says nothing without it",
   'ludy_social.chat_alert_target': 'the sealed address of a chat alert: a credential',
   'ludy_meetings.chat_channel_target': 'the sealed address of a meeting chat channel: a credential',

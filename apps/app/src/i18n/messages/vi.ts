@@ -21399,6 +21399,7 @@ export const vi = {
       TOPIC_NOT_FOUND: 'Không tìm thấy chủ đề gửi thư này',
       TOPIC_ARCHIVED: 'Chủ đề gửi thư này đã được lưu trữ',
       CONTACT_POINT_NOT_FOUND: 'Không tìm thấy địa chỉ liên hệ email này',
+      MAIL_NOT_FOUND: 'Không tìm thấy thư tiếp thị hợp lệ cho địa chỉ liên hệ này',
       SIGNUP_FORM_NOT_FOUND: 'Không tìm thấy biểu mẫu đăng ký này',
       SIGNUP_FORM_SLUG_TAKEN: 'Đường dẫn biểu mẫu đăng ký này đã được dùng',
       CONTACT_ERASED_SUPPRESSED: 'Địa chỉ này đã được xóa theo yêu cầu và bị chặn gửi tiếp',
@@ -22305,6 +22306,7 @@ export const vi = {
       },
       subscription: {
         change: 'Thay đổi trạng thái đăng ký nhận email của một liên hệ',
+        opt_out: 'Hủy đăng ký nhận chủ đề email tiếp thị cho liên hệ',
       },
       template: {
         archive: 'Lưu trữ một mẫu email',
@@ -22321,6 +22323,9 @@ export const vi = {
         create: 'Tạo chủ đề email tiếp thị mới',
         list: 'Xem các chủ đề email và số người đăng ký',
         update: 'Cập nhật chủ đề email',
+      },
+      unsubscribe_token: {
+        revoke: 'Thu hồi liên kết hủy đăng ký email đã ký',
       },
     },
     ads: {

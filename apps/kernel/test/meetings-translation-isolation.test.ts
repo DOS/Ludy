@@ -218,6 +218,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_email_consent.sql',
       // #5309 (non-December fiscal year TT99 switch): org_purge restates the full table list with ludy_kernel.tax_profile deleted inside the ludy.org_purge window.
       'ludy_kernel_tax_profile_fiscal_year_guard_regime.sql',
+      // #543 (Email E6): org_purge restates the full table list with ludy_email.unsubscribe_revocation deleted inside the ludy.org_purge window.
+      'ludy_kernel_org_purge_email_unsubscribe.sql',
     ]);
   });
 });

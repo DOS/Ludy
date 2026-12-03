@@ -21395,6 +21395,7 @@ export const en = {
       TOPIC_NOT_FOUND: 'This email topic was not found.',
       TOPIC_ARCHIVED: 'This email topic is archived.',
       CONTACT_POINT_NOT_FOUND: 'This email contact point was not found.',
+      MAIL_NOT_FOUND: 'A valid marketing email for this contact point was not found.',
       SIGNUP_FORM_NOT_FOUND: 'This signup form was not found.',
       SIGNUP_FORM_SLUG_TAKEN: 'This signup form slug is already taken.',
       CONTACT_ERASED_SUPPRESSED: 'This address was erased on request and cannot be mailed again.',
@@ -22301,6 +22302,7 @@ export const en = {
       },
       subscription: {
         change: 'Change a contact topic subscription status',
+        opt_out: 'Unsubscribe a contact from a marketing email topic',
       },
       template: {
         archive: 'Archive an email template',
@@ -22317,6 +22319,9 @@ export const en = {
         create: 'Create an email topic',
         list: 'List email topics and subscriber counts',
         update: 'Update an email topic',
+      },
+      unsubscribe_token: {
+        revoke: 'Revoke a signed email unsubscribe link',
       },
     },
     ads: {

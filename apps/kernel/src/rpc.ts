@@ -6197,6 +6197,12 @@ export function createRpcHandler(
           return runtime.execute('email.subscription.change', rest, { actor, orgId, idempotencyKey });
         }),
       ),
+      revokeUnsubscribeToken: os.email.revokeUnsubscribeToken.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.unsubscribe_token.revoke', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
       signupForms: os.email.signupForms.handler(({ context }) => inEmail(context, (orgId, actor) => runtime.query('email.signup_form.list', {}, { actor, orgId }))),
       createSignupForm: os.email.createSignupForm.handler(({ context, input }) =>
         inEmail(context, (orgId, actor) => {
