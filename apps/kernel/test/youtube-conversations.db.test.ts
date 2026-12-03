@@ -709,7 +709,8 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
               items: [{ id: idOf(24), snippet: { videoId, channelId: CHANNEL, totalReplyCount: 0, topLevelComment: { ...comment(idOf(24), 'Live 24', new Date().toISOString()), snippet: { ...comment(idOf(24), 'Live 24', new Date().toISOString()).snippet, moderationStatus: 'published' } } } }],
             }), { status: 200 });
           }
-          return new Response(JSON.stringify({ error: { code: 404, errors: [{ reason: 'commentNotFound' }] } }), { status: 404 });
+          // Missing from page 1 of published comments (buried on an older page) without returning 404 commentNotFound so cursor rotation is tested across all 25 rows.
+          return new Response(JSON.stringify({ items: [] }), { status: 200 });
         }
         if (mod === 'heldForReview') {
           return new Response(JSON.stringify({ items: [] }), { status: 200 });
@@ -736,7 +737,7 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
 
     // Multi-page videoId token persistence + mid-pass quota preservation across 2 polls on the remaining buried comment (0).
     await admin((c) =>
-      c.query("UPDATE ludy_kernel.conversation_message SET hide_uncertain = false WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id <> $3", [orgId, connectionId, idOf(0)]),
+      c.query("UPDATE ludy_kernel.conversation_message SET hide_uncertain = (external_message_id = $3), hide_uncheckable = false, hide_recheck_after = NULL WHERE org_id = $1 AND channel_connection_id = $2", [orgId, connectionId, idOf(0)]),
     );
     await admin((c) => c.query('UPDATE ludy_kernel.channel_connection SET hide_uncertain_cursor = NULL, hide_uncertain_pages = \'{}\'::jsonb, quota_poll_units = 0, quota_blocked_until = NULL WHERE org_id = $1 AND id = $2', [orgId, connectionId]));
 
