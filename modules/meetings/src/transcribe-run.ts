@@ -85,6 +85,14 @@ export const transcriptStart = defineCommand({
     if (live.status !== 'ok' || live.value.live) throw new DomainError('TRANSCRIBE_RUNNING', 409, 'This meeting is already being transcribed');
     const other = await ctx.query<{ live: boolean }>('kernel.member_vy.run.live', { feature: FEATURE });
     if (other.status !== 'ok' || other.value.live) throw new DomainError('TRANSCRIBE_OTHER_RUNNING', 409, 'Another meeting of yours is still being transcribed; wait for it to finish');
+    // A meeting whose transcription is finished is not transcribed again by one click (#6032): the provider bills the whole audio again, and the recorder already has the result (in their
+    // private result for 30 days, or in the draft they copied it into). A redo names itself (`confirmRedo`, the recorder's own confirmation on the screen). A first transcription, and a retry
+    // after a failed or stopped run (the latest run is then failed, which costs nothing it already had), need nothing. The result a redaction dropped is no finished run: the redo it needs is allowed.
+    const finished = await ctx.query<{ state: 'running' | 'ready' | 'failed' } | null>('kernel.member_vy.run.latest', { feature: FEATURE, subjectType: 'meeting', subjectId: input.meetingId });
+    const redo = finished.status === 'ok' && finished.value !== null && finished.value.state === 'ready';
+    if (redo && input.confirmRedo !== true) {
+      throw new DomainError('TRANSCRIBE_DONE', 409, 'This meeting was already transcribed; start again only to redo it, which uses the AI budget again');
+    }
     // The kernel's start checks vy.use, the org, module and agent kill switches, the global ai switch and the budget (AI_BUDGET_EXHAUSTED), and makes the
     // member's Vy and this run (a result row in status running, the subject this meeting).
     const started = await ctx.run<{ runId: string; resultId: string }>('kernel.member_vy.run.start', { feature: FEATURE, subjectType: 'meeting', subjectId: input.meetingId });
@@ -98,7 +106,7 @@ export const transcriptStart = defineCommand({
       .where('member_user_id', '=', userId)
       .executeTakeFirstOrThrow();
     await ctx.emit('meetings.transcript.requested', { meetingId: input.meetingId, runId: started.runId, agentId: agent.id });
-    ctx.audit({ meetingId: input.meetingId, runId: started.runId });
+    ctx.audit({ meetingId: input.meetingId, runId: started.runId, redo });
     return { meetingId: input.meetingId, runId: started.runId };
   },
 });
