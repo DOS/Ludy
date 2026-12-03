@@ -859,6 +859,10 @@ export const en = {
     opening: 'Cash in the books on {date}: {amount}',
     low: 'Lowest expected balance: {amount} on {date}',
     lowNegative: 'The balance is expected to go below zero.',
+    chart: {
+      caption: 'Expected balance each day for the next {days} days',
+      lowLabel: 'Lowest: {amount}',
+    },
     table: {
       caption: 'Expected balance after 30, 60 and 90 days, with what comes in and goes out',
       after: 'After',
@@ -10600,6 +10604,7 @@ export const en = {
     marketingReady: 'Ready for marketing',
     heldElsewhere: 'Another organization on this server has already verified this domain. It can be verified here only after that organization removes it.',
     dnsUnavailable: 'The last check could not reach the DNS service, so nothing changed. It will try again soon.',
+    dnsUnavailableFailing: 'The last check could not reach the DNS service (domains unreachable for 24 hours move to failing). It will verify again once DNS answers.',
     failingBody: 'The records have been missing since {since}.',
     checkedAt: 'Last checked {at}',
     notCheckedYet: 'Not checked yet',

@@ -1033,6 +1033,7 @@ export interface EmailSenderDomainTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  unavailable_since: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_email.signup_form */
