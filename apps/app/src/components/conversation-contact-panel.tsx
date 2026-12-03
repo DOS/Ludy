@@ -239,7 +239,7 @@ export function ContactPanel({
   const tc = useTranslations('conversations');
   const tRoadmap = useTranslations('projects.roadmap.admin');
   const contactName = useContactName();
-  const { canWrite, isAdmin } = useMe();
+  const { canWrite, canWriteDirect, isAdmin } = useMe();
   const [roadmapSignalOpen, setRoadmapSignalOpen] = useState(false);
   const detailOptions = orpc.conversations.get.queryOptions({ input: { conversationId } });
   const [denied, setDenied] = useState<{ id: string; error: Error } | null>(null);
@@ -299,6 +299,7 @@ export function ContactPanel({
     );
   }
   const { conversation: c, others } = detail.data;
+  const canWriteThread = canWrite && (c.kind === 'comment_thread' || canWriteDirect);
   const showPrivatePanel = !effectiveError;
   return (
     <>
@@ -328,8 +329,8 @@ export function ContactPanel({
           </p>
         </div>
       )}
-      {showPrivatePanel && canWrite && c.contact.partyId === null && <ContactSuggestions conversationId={conversationId} lastSeq={c.lastSeq} enabled={!paused && !hidePanelContent} />}
-      {canWrite && <LinkContact key={`${conversationId}:${c.contact.partyId ?? ''}`} conversationId={conversationId} defaultName={c.contact.displayName ?? ''} hasParty={c.contact.partyId !== null} paused={hidePanelContent} masked={Boolean(effectiveError)} />}
+      {showPrivatePanel && canWriteThread && c.contact.partyId === null && <ContactSuggestions conversationId={conversationId} lastSeq={c.lastSeq} enabled={!paused && !hidePanelContent} />}
+      {canWriteThread && <LinkContact key={`${conversationId}:${c.contact.partyId ?? ''}`} conversationId={conversationId} defaultName={c.contact.displayName ?? ''} hasParty={c.contact.partyId !== null} paused={hidePanelContent} masked={Boolean(effectiveError)} />}
       {/* The customer's open deals and "Thêm cơ hội" (#3648): where the chat turns into a sale. Everyone who can read the thread reads the deals; only those who may write add one. */}
       {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && installedModules().includes('crm') && (
         <ContactDeals key={`deals:${c.contact.partyId}`} contact={{ id: c.contact.partyId, name: c.contact.partyName ?? contactName(c.contact), kind: 'person', taxCode: null }} canEdit={canWrite} openOnly />
@@ -338,9 +339,9 @@ export function ContactPanel({
       {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && meetingsInstalled() && (c.kind !== 'email' || c.senderUnverified === false) && (
         <MeetingAskThread key={`ask:${conversationId}:${c.contact.partyId}`} conversationId={conversationId} partyId={c.contact.partyId} />
       )}
-      {canWrite && c.contact.partyId !== null && canInsertQuoteLink(c.kind) && <QuoteReplyInsert conversationId={conversationId} partyId={c.contact.partyId} canReply={detail.data.reply.allowed} paused={hidePanelContent} />}
-      {canWrite && c.contact.partyId !== null && canInsertQuoteLink(c.kind) && <FollowupReplyInsert conversationId={conversationId} partyId={c.contact.partyId} canReply={detail.data.reply.allowed} paused={hidePanelContent} />}
-      <ConversationTasks key={`tasks:${conversationId}`} conversationId={conversationId} channelName={c.channel.displayName} canWrite={canWrite} paused={paused || hidePanelContent} />
+      {canWriteThread && c.contact.partyId !== null && canInsertQuoteLink(c.kind) && <QuoteReplyInsert conversationId={conversationId} partyId={c.contact.partyId} canReply={detail.data.reply.allowed} paused={hidePanelContent} />}
+      {canWriteThread && c.contact.partyId !== null && canInsertQuoteLink(c.kind) && <FollowupReplyInsert conversationId={conversationId} partyId={c.contact.partyId} canReply={detail.data.reply.allowed} paused={hidePanelContent} />}
+      <ConversationTasks key={`tasks:${conversationId}`} conversationId={conversationId} channelName={c.channel.displayName} canWrite={canWriteThread} paused={paused || hidePanelContent} />
       {showPrivatePanel && canWrite && installedModules().includes('projects') && (
         <div>
           <Button

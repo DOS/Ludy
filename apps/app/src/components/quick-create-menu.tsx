@@ -92,6 +92,7 @@ export function QuickCreateMenu({
                     to={item.to}
                     params={{ slug }}
                     {...(item.search ? { search: item.search as never } : {})}
+                    {...(item.hash ? { hash: item.hash } : {})}
                     onClick={onNavigate}
                   />
                 }

@@ -3,7 +3,7 @@
 // - `tainted` is set only by an insert; no update sets it, a superuser included; the tenant context (every user request) cannot change it at all, and only
 //   ludy_meetings.draft_review clears it, for the meeting's recorder alone, in a user context;
 // - a draft that is still tainted is never published, whoever asks;
-// - a meeting's removal cancels the live meetings.summary runs for it and deletes their result rows, a finished result that was never copied included.
+// - a meeting's removal cancels the live Vy runs and deletes every private result row bound to ('meeting', meeting.id) across any feature, finished results included (#2580, #6040).
 // Part of the invariant suite; it imports package code under test, never helpers from outside test/invariant/.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -259,6 +259,112 @@ suite('meeting taint and summary discard on PostgreSQL (#2580, ADR-0047)', () =>
     await runtime.execute('kernel.member_vy.result.store', { runId: done.runId, outcome: { status: 'ready', body: '{"summary":"x","decisions":[],"items":[],"dropped":0}' } }, { actor, orgId });
     await admin((c) => c.query(`DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2`, [orgId, second]));
     expect((await stateOf(done.runId)).rows[0]?.results).toBe('0');
+  });
+
+  it('cancels and deletes private Vy runs and results by subject (meeting, id) for any feature without a feature allowlist (#6040)', async () => {
+    const removed = randomUUID();
+    const sibling = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+         VALUES ($1, $2, 'Họp xóa mọi feature', 'vi', now(), now(), 60, $4, 'attendees', 'ready', 'told_at_start', $4, now(), '1.0', current_date + 30, current_date + 365),
+                ($1, $3, 'Họp còn lại', 'vi', now(), now(), 60, $4, 'attendees', 'ready', 'told_at_start', $4, now(), '1.0', current_date + 30, current_date + 365)`,
+        [orgId, removed, sibling, users.recorder],
+      ),
+    );
+    const actor = { type: 'user' as const, userId: users.recorder, aal: 'aal1' as const };
+    const adherence = await runtime.execute<{ runId: string }>('kernel.member_vy.run.start', { feature: 'meetings.adherence', subjectType: 'meeting', subjectId: removed }, { actor, orgId });
+    const siblingRun = await runtime.execute<{ runId: string }>('kernel.member_vy.run.start', { feature: 'meetings.summary', subjectType: 'meeting', subjectId: sibling }, { actor, orgId });
+    await runtime.execute('kernel.member_vy.result.store', { runId: siblingRun.runId, outcome: { status: 'ready', body: '{"summary":"keep","decisions":[],"items":[],"dropped":0}' } }, { actor, orgId });
+
+    const agentId = (
+      await admin((c) => c.query<{ agent_id: string }>(`SELECT agent_id FROM ludy_kernel.ai_run WHERE org_id = $1 AND id = $2`, [orgId, siblingRun.runId]))
+    ).rows[0]!.agent_id;
+
+    const unlistedLiveRunId = randomUUID();
+    const unlistedDoneRunId = randomUUID();
+    const dealRunId = randomUUID();
+    await withRecorder(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, feature, status, tainted, started_at, expires_at)
+         VALUES ($1, $2, $3, 'meetings', 'meetings.future_unlisted', 'running', true, now(), now() + interval '30 minutes')`,
+        [orgId, unlistedLiveRunId, agentId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.member_vy_result (org_id, member_user_id, run_id, feature, subject_type, subject_id, status, expires_at)
+         VALUES ($1, $2, $3, 'meetings.future_unlisted', 'meeting', $4, 'running', now() + interval '30 days')`,
+        [orgId, users.recorder, unlistedLiveRunId, removed],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, feature, status, tainted, started_at, finished_at, expires_at)
+         VALUES ($1, $2, $3, 'meetings', 'meetings.future_unlisted', 'succeeded', true, now(), now(), now() + interval '30 minutes')`,
+        [orgId, unlistedDoneRunId, agentId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.member_vy_result (org_id, member_user_id, run_id, feature, subject_type, subject_id, status, body, expires_at)
+         VALUES ($1, $2, $3, 'meetings.future_unlisted', 'meeting', $4, 'ready', '{"canary":"CANARY_UNLISTED_6040"}', now() + interval '30 days')`,
+        [orgId, users.recorder, unlistedDoneRunId, removed],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, feature, status, tainted, started_at, finished_at, expires_at)
+         VALUES ($1, $2, $3, 'crm', 'meetings.future_unlisted', 'succeeded', true, now(), now(), now() + interval '30 minutes')`,
+        [orgId, dealRunId, agentId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.member_vy_result (org_id, member_user_id, run_id, feature, subject_type, subject_id, status, body, expires_at)
+         VALUES ($1, $2, $3, 'meetings.future_unlisted', 'deal', $4, 'ready', '{"keep":"deal"}', now() + interval '30 days')`,
+        [orgId, users.recorder, dealRunId, removed],
+      );
+    });
+
+    const otherOrg = (await createOrg(runtime, { type: 'user', userId: users.owner, aal: 'aal1' }, 'Tổ chức khác')).orgId;
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+         VALUES ($1, $2, 'Họp tổ chức khác', 'vi', now(), now(), 60, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 30, current_date + 365)`,
+        [otherOrg, removed, users.owner],
+      ),
+    );
+    const otherOrgRun = await runtime.execute<{ runId: string }>(
+      'kernel.member_vy.run.start',
+      { feature: 'meetings.adherence', subjectType: 'meeting', subjectId: removed },
+      { actor: { type: 'user', userId: users.owner, aal: 'aal1' }, orgId: otherOrg },
+    );
+
+    const stateOf = (targetOrg: string, runId: string) => admin((c) => c.query<{ run: string | null; error: string | null; results: string }>(
+      `SELECT (SELECT status FROM ludy_kernel.ai_run WHERE org_id = $1 AND id = $2) AS run, (SELECT error FROM ludy_kernel.ai_run WHERE org_id = $1 AND id = $2) AS error,
+              (SELECT count(*) FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND run_id = $2)::text AS results`,
+      [targetOrg, runId],
+    ));
+
+    await admin((c) => c.query(`DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2`, [orgId, removed]));
+
+    expect((await stateOf(orgId, adherence.runId)).rows[0]).toEqual({ run: 'cancelled', error: 'MEETING_REMOVED', results: '0' });
+    expect((await stateOf(orgId, unlistedLiveRunId)).rows[0]).toEqual({ run: 'cancelled', error: 'MEETING_REMOVED', results: '0' });
+    expect((await stateOf(orgId, unlistedDoneRunId)).rows[0]).toEqual({ run: 'succeeded', error: null, results: '0' });
+
+    const audits = await admin((c) => c.query<{ detail: { runId: string; meetingId: string; feature: string; reason: string } }>(
+      `SELECT detail FROM ludy_kernel.audit_event
+       WHERE org_id = $1 AND command = 'meetings.vy.run_cancelled' AND detail->>'meetingId' = $2`,
+      [orgId, removed],
+    ));
+    expect(audits.rows.map((r) => r.detail)).toEqual(
+      expect.arrayContaining([
+        { runId: adherence.runId, meetingId: removed, feature: 'meetings.adherence', reason: 'MEETING_REMOVED' },
+        { runId: unlistedLiveRunId, meetingId: removed, feature: 'meetings.future_unlisted', reason: 'MEETING_REMOVED' },
+      ]),
+    );
+    expect(audits.rows).toHaveLength(2);
+
+    const canaryLeft = await admin((c) => c.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND body LIKE '%CANARY_UNLISTED_6040%'`,
+      [orgId],
+    ));
+    expect(canaryLeft.rows[0]?.n).toBe(0);
+
+    expect((await stateOf(orgId, siblingRun.runId)).rows[0]).toEqual({ run: 'succeeded', error: null, results: '1' });
+    expect((await stateOf(orgId, dealRunId)).rows[0]).toEqual({ run: 'succeeded', error: null, results: '1' });
+    expect((await stateOf(otherOrg, otherOrgRun.runId)).rows[0]).toEqual({ run: 'running', error: null, results: '1' });
   });
 
   // #2951: a row that names a Vy run is the model's text, so it is born tainted. An insert with a source_run_id and no taint is refused, whoever writes it; the copy commands write

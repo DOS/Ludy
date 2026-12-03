@@ -263,5 +263,8 @@ describe('kernel error codes', () => {
       expect(msg).toBe(vi.kernelErrors.codes[code]);
       expect(msg).not.toContain('Raw English error');
     }
+    expect(kernelErrorMessage('TRANSCRIPT_CORRECTION_HAS_PERSONAL_DATA', null, tVi, { server: 'Corrected text cannot add new personal data' })).toBe(
+      vi.kernelErrors.codes.TRANSCRIPT_CORRECTION_HAS_PERSONAL_DATA,
+    );
   });
 });

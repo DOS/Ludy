@@ -7,7 +7,7 @@ import { sql } from 'kysely';
 import { TRANSCRIPT_SPEAKER_MAX, zSpeakerName, zSpeakerNamed } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { plainName } from './plain-name.ts';
-import { ROLES, openMeeting, userOf } from './transcript.ts';
+import { ROLES, lockMeeting, openMeeting, userOf } from './transcript.ts';
 
 // The people of a meeting a speaker may be named after (#3502): the recorder first, then the readers they added, by the display name the org knows them by (member_profiles answers for
 // members only). A member with no display name has no name to offer, and an email address is never one.
@@ -56,6 +56,9 @@ export const speakerName = defineCommand({
     const userId = userOf(ctx.actor);
     const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
     if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can name its speakers');
+    // Lock order matches meetings.transcript.redact (#6200):
+    // hold the meeting row FOR NO KEY UPDATE before reading draft labels and locking segments in id order.
+    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
     const people = await attendeeNames(ctx, input.meetingId, userId);
     if (!people.some((p) => p.name === input.name)) throw new DomainError('SPEAKER_NOT_ATTENDEE', 409, 'This name is not one of the people in the meeting');
     // Another speaker already has this name: the click would merge two speakers' lines under one label, which cannot be undone. A person who means it renames the lines by hand.
@@ -64,13 +67,25 @@ export const speakerName = defineCommand({
     if ([...labels].some((l) => l !== input.label && plainName(l) === plainName(input.name)) || plainName(input.label) === plainName(input.name)) {
       throw new DomainError('SPEAKER_NAME_TAKEN', 409, 'Another speaker of this meeting already has this name');
     }
+    const targets = await ctx.trx
+      .selectFrom('ludy_meetings.transcript_segment')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', '=', input.meetingId)
+      .where('stage', '=', 'draft')
+      .where('speaker_label', '=', input.label)
+      .orderBy('id')
+      .forUpdate()
+      .execute();
+    if (targets.length === 0) throw new DomainError('SPEAKER_LABEL_GONE', 409, 'No draft line has this speaker any more');
+    const targetIds = targets.map((row) => row.id);
     const renamed = await ctx.trx
       .updateTable('ludy_meetings.transcript_segment')
       .set({ speaker_label: input.name, corrected: true, updated_at: sql<Date>`pg_catalog.now()` })
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', input.meetingId)
       .where('stage', '=', 'draft')
-      .where('speaker_label', '=', input.label)
+      .where(sql<boolean>`id = ANY(${sql.val(targetIds)}::uuid[])`)
       .returning('id')
       .execute();
     if (renamed.length === 0) throw new DomainError('SPEAKER_LABEL_GONE', 409, 'No draft line has this speaker any more');

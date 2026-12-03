@@ -286,6 +286,14 @@ import {
   zAdsLaunchStopCall,
 } from './ads-campaign.ts';
 import {
+  zEmailFrom,
+  zEmailFromInput,
+  zEmailSenderDomain,
+  zEmailSenderDomainAddCall,
+  zEmailSenderDomainList,
+  zEmailSenderDomainRefCall,
+} from './email.ts';
+import {
   zSignAcceptanceDraftInput,
   zSignAcceptanceDraftResult,
   zSignAuditReadinessAiInput,
@@ -305,6 +313,14 @@ import {
   zSignCaRequestListResult,
   zSignCaSettingsResult,
   zSignCaSigningRequestRecord,
+  zSignCommentDraftReplyInput,
+  zSignCommentDraftReplyResult,
+  zSignCommentListInput,
+  zSignCommentListResult,
+  zSignCommentReplyInput,
+  zSignCommentReplyResult,
+  zSignCommentResolveInput,
+  zSignCommentResolveResult,
   zSignDepositProfile,
   zSignDepositProfileClearInput,
   zSignDepositProfileClearResult,
@@ -332,6 +348,8 @@ import {
   zSignEnvelopeCreateInput,
   zSignEnvelopeCreateFollowupInput,
   zSignEnvelopeCreateResult,
+  zSignEnvelopeCreateRevisionInput,
+  zSignEnvelopeCreateRevisionResult,
   zSignEnvelopeDetail,
   zSignEnvelopeEventsResult,
   zSignEnvelopeLineageResult,
@@ -464,6 +482,16 @@ import {
   zSignTemplateDocumentReorderInput,
   zSignTemplateDocumentReorderResult,
 } from './sign.ts';
+
+  // Email (#540, email plan section 3.4): the sender domains an org sends from. Owners and admins read, add, recheck and remove them; every member
+  // reads the From a mail of a stream may carry.
+export const emailContract = {
+  domains: oc.output(zEmailSenderDomainList),
+  addDomain: oc.input(zEmailSenderDomainAddCall).output(zEmailSenderDomain),
+  checkDomain: oc.input(zEmailSenderDomainRefCall).output(z.strictObject({ queued: z.literal(true) })),
+  removeDomain: oc.input(zEmailSenderDomainRefCall).output(z.strictObject({ removed: z.literal(true) })),
+  from: oc.input(zEmailFromInput).output(zEmailFrom),
+};
 
   // Ads (ADR-0040, #2217): the org's ad accounts and the daily spend and results their platforms report, read only. Every
   // member lists the accounts of the entities they read; owners and admins connect and configure. The sandbox ad platform
@@ -805,6 +833,7 @@ export const signContract = {
     verify: oc.input(z.strictObject({ envelopeId: zId })).output(zSignEnvelopeVerifyResult),
     create: oc.input(zSignEnvelopeCreateInput).output(zSignEnvelopeCreateResult),
     create_followup: oc.input(zSignEnvelopeCreateFollowupInput).output(zSignEnvelopeCreateResult),
+    create_revision: oc.input(zSignEnvelopeCreateRevisionInput).output(zSignEnvelopeCreateRevisionResult),
     update: oc.input(zSignEnvelopeUpdateInput).output(zSignEnvelopeUpdateResult),
     shared_summary_set: oc.input(zSignEnvelopeSharedSummarySetInput).output(zSignEnvelopeSharedSummarySetResult),
     send: oc.input(zSignEnvelopeSendInput).output(zSignEnvelopeSendResult),
@@ -940,5 +969,11 @@ export const signContract = {
   dossier: {
     readiness: oc.input(zSignDossierFilterInput).output(zSignDossierReadinessResult),
     ai_readiness: oc.input(zSignAuditReadinessAiInput).output(zSignAuditReadinessAiResult),
+  },
+  comment: {
+    list: oc.input(zSignCommentListInput).output(zSignCommentListResult),
+    reply: oc.input(zSignCommentReplyInput).output(zSignCommentReplyResult),
+    resolve: oc.input(zSignCommentResolveInput).output(zSignCommentResolveResult),
+    draft_reply: oc.input(zSignCommentDraftReplyInput).output(zSignCommentDraftReplyResult),
   },
 };

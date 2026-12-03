@@ -109,6 +109,21 @@ describe('stageTranscript', () => {
     expect(zMeetingTranscriptImport.safeParse({ meetingId: '00000000-0000-4000-8000-000000000009', segments }).success).toBe(true);
   });
 
+  it('strips variation selectors (U+FE00-FE0F, U+E0100-E01EF) from speaker labels and text while preserving emoji presentation (#6188)', () => {
+    const bytes = stageTranscript(
+      transcript([
+        entry({ speaker: 'Lan\u{E0101}\uFE0F', text: 'Ch\u00E0o\u{E0101} anh\uFE0F \u2600\uFE0F\u{E0102}' }),
+        entry({ speaker: '\u{E0101}\uFE0F', text: 'Kh\u00F4ng c\u00F3 t\u00EAn' }),
+        entry({ speaker: 'H\u00F9ng', text: '\u{E0101}\uFE0F' }),
+      ]),
+    );
+    const { segments } = JSON.parse(new TextDecoder().decode(bytes)) as { segments: Array<{ speakerLabel: string; text: string }> };
+    expect(segments.map(({ speakerLabel, text }) => ({ speakerLabel, text }))).toEqual([
+      { speakerLabel: 'Lan', text: 'Ch\u00E0o anh \u2600\uFE0F' },
+      { speakerLabel: UNKNOWN_SPEAKER, text: 'Kh\u00F4ng c\u00F3 t\u00EAn' },
+    ]);
+  });
+
   it('reads at most as many lines as a draft holds, and refuses a transcript with no usable line or one too big to stage', () => {
     const many = Array.from({ length: TRANSCRIPT_SEGMENTS_MAX + 10 }, (_, i) => entry({ startSeconds: i, endSeconds: i + 1, text: `dòng ${i}` }));
     expect((JSON.parse(new TextDecoder().decode(stageTranscript(transcript(many)))) as { segments: unknown[] }).segments).toHaveLength(TRANSCRIPT_SEGMENTS_MAX);

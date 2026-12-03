@@ -3,7 +3,7 @@
 // state. The one that matters most is the signing oracle: a challenge whose plainToken has the shape of a signed message gets no HMAC back, because that HMAC would be a valid signature for it.
 import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { ZOOM_MAX_NOTICE_BYTES, ZOOM_TIMESTAMP_WINDOW_MS, ZoomNoticeError, parseZoomNotice, zoomSignatureOk, zoomValidationAnswer } from '../src/index.ts';
+import { ZOOM_MAX_NOTICE_BYTES, ZOOM_RTMS_EVENTS, ZOOM_TIMESTAMP_WINDOW_MS, ZoomNoticeError, parseZoomNotice, zoomSignatureOk, zoomValidationAnswer } from '../src/index.ts';
 
 const SECRET = 'zoom-secret-token-not-real-0001';
 const PREVIOUS = 'zoom-secret-token-old-not-real-0002';
@@ -90,5 +90,38 @@ describe('parseZoomNotice', () => {
     expect(parseZoomNotice(body({ event: 'meeting.ended', payload: {} }))).toEqual({ kind: 'ignored' });
     for (const host of [undefined, '', 5, 'a b', 'a/b', 'x'.repeat(201), 'üser']) expect(parseZoomNotice(body({ ...RECORDING, payload: { object: { host_id: host } } })), String(host)).toEqual({ kind: 'ignored' });
     for (const bad of [new Uint8Array(), new TextEncoder().encode('not json'), new TextEncoder().encode('[]'), new TextEncoder().encode('{"event":5}'), new TextEncoder().encode('null'), new Uint8Array(ZOOM_MAX_NOTICE_BYTES + 1)]) expect(() => parseZoomNotice(bad)).toThrow(ZoomNoticeError);
+  });
+});
+
+describe('parseZoomNotice: Realtime Media Streams events (L4b, #6079)', () => {
+  const rtms = (over: Record<string, unknown> = {}, payload: Record<string, unknown> = {}) => ({
+    event: 'meeting.rtms_started',
+    event_ts: 1731931200000,
+    payload: { meeting_uuid: '4444AAAiAAAAAiAiAiiAii==', rtms_stream_id: 'stream-1', operator_id: 'op', account_id: 'acc', server_urls: 'wss://rtms.example.invalid/never-read,srt://rtms.example.invalid:9/never-read', ...payload },
+    ...over,
+  });
+
+  it('reads the event, the meeting instance, the stream and the event time, and never the stream addresses', () => {
+    const notice = parseZoomNotice(body(rtms()));
+    expect(notice).toEqual({ kind: 'rtms', event: 'meeting.rtms_started', uuid: '4444AAAiAAAAAiAiAiiAii==', streamId: 'stream-1', eventTs: '1731931200000' });
+    expect(JSON.stringify(notice)).not.toMatch(/never-read|wss|srt|operator|acc/);
+    // Every event of a session, for a meeting and for a webinar, is read the same way; the ids may sit under `object` too.
+    for (const event of ZOOM_RTMS_EVENTS) expect(parseZoomNotice(body(rtms({ event })))).toMatchObject({ kind: 'rtms', event });
+    expect(parseZoomNotice(body({ event: 'meeting.rtms_stopped', event_ts: 5, payload: { object: { meeting_uuid: 'u/1+2=', rtms_stream_id: 's' } } }))).toEqual({ kind: 'rtms', event: 'meeting.rtms_stopped', uuid: 'u/1+2=', streamId: 's', eventTs: '5' });
+  });
+
+  it('reads the meeting of a concurrency limit from id_field, where Zoom puts it, and has no stream id for it', () => {
+    const limited = { event: 'rtms.concurrency_limited', event_ts: 7, payload: { operator_id: 'op', concurrency_number: 5, id_field: { meeting_uuid: 'uuid-limited' } } };
+    expect(parseZoomNotice(body(limited))).toEqual({ kind: 'rtms', event: 'rtms.concurrency_limited', uuid: 'uuid-limited', streamId: '', eventTs: '7' });
+    // With no meeting anywhere in it, it is ignored.
+    expect(parseZoomNotice(body({ ...limited, payload: { operator_id: 'op', concurrency_number: 5 } }))).toEqual({ kind: 'ignored' });
+  });
+
+  it('ignores a notice with no usable meeting id or event time, and takes no stream id of a bad shape', () => {
+    for (const uuid of [undefined, '', 5, 'has space', 'x'.repeat(201)]) expect(parseZoomNotice(body(rtms({}, { meeting_uuid: uuid }))), String(uuid)).toEqual({ kind: 'ignored' });
+    for (const ts of [undefined, 'soon', null]) expect(parseZoomNotice(body(rtms({ event_ts: ts }))), String(ts)).toEqual({ kind: 'ignored' });
+    expect(parseZoomNotice(body(rtms({}, { rtms_stream_id: 'bad id!' })))).toMatchObject({ kind: 'rtms', streamId: '' });
+    // An event that merely looks like one is not one.
+    expect(parseZoomNotice(body(rtms({ event: 'meeting.rtms_started.extra' })))).toEqual({ kind: 'ignored' });
   });
 });

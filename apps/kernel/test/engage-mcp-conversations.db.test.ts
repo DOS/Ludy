@@ -262,6 +262,10 @@ suite('the Hộp thư MCP reads (#3860)', () => {
     expect(json).not.toContain('u-a1c-12345678');
     expect(detail.earlierBefore).toBeNull();
     expect(detail.conversation.id).toBe(conv.a1c);
+    await sqlAdmin('UPDATE ludy_kernel.conversation_message SET hide_uncertain = true WHERE org_id = $1 AND id = $2', [orgA, customer.id]);
+    const uncertainDetail = await get('owner', 'company', { conversationId: conv.a1c });
+    expect(uncertainDetail.messages[0]).toMatchObject({ id: customer.id, hidden: false, hideUncertain: true });
+    await sqlAdmin('UPDATE ludy_kernel.conversation_message SET hide_uncertain = false WHERE org_id = $1 AND id = $2', [orgA, customer.id]);
   });
 
   it('pages a thread\'s messages backwards, bounded', async () => {

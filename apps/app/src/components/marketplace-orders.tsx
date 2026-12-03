@@ -43,12 +43,12 @@ function UnassignedRow({ line, items, canWrite, suggestion, asked }: { line: Mar
           {line.orderedAt ? ` · ${f.date(line.orderedAt)}` : ''} · {t(`marketplace.stages.${line.stage}`)}
         </div>
       </TableCell>
-      <TableCell>
+      <TableCell data-label={t('marketplace.sku')}>
         {line.sku ?? line.itemName ?? t('marketplace.noSku')}
         {/* The coworker's proposal (#2686): only fills the picker below; the person's assign is the write. */}
         {canWrite && <div className="mt-2"><SuggestionChip suggestion={suggestion} asked={asked} items={choices} onUse={() => setItemId(suggestion?.itemId ?? '')} testId="marketplace-suggestion" /></div>}
       </TableCell>
-      <TableCell className={NUM}>{line.quantity}</TableCell>
+      <TableCell data-label={t('quantity')} className={NUM}>{line.quantity}</TableCell>
       <TableCell>
         {canWrite ? (
           <div className="flex flex-wrap items-end gap-2">
@@ -100,7 +100,7 @@ export function MarketplaceUnassigned({ legalEntityId, ready, items, canWrite }:
       <p className="mb-3 text-sm text-subtle-foreground">{t('marketplace.unassignedHint')}</p>
       {canWrite && items.filter((i) => i.active).length === 0 && <p className="mb-3 text-sm text-foreground">{t('noItemsToAssign')}</p>}
       {canWrite && items.filter((i) => i.active).length > 0 && <SuggestBar suggestions={suggestions} testId="marketplace-suggest" />}
-      <DataTable head={[t('marketplace.order'), t('marketplace.sku'), t('quantity'), '']} numeric={[2]}>
+      <DataTable head={[t('marketplace.order'), t('marketplace.sku'), t('quantity'), '']} numeric={[2]} stacked>
         {lines.map((line) => (
           <UnassignedRow key={line.lineId} line={line} items={items} canWrite={canWrite} suggestion={suggestions.suggestionOf(line.lineId)} asked={suggestions.isAsked(line.lineId)} />
         ))}
@@ -206,18 +206,18 @@ export function MarketplaceOrders({ legalEntityId, ready, canWrite }: { legalEnt
       ) : list.length === 0 ? (
         <p className="text-sm text-subtle-foreground">{t('marketplace.ordersNone')}</p>
       ) : (
-        <DataTable head={[t('marketplace.order'), t('marketplace.platform'), t('marketplace.stage'), t('marketplace.lines')]}>
+        <DataTable head={[t('marketplace.order'), t('marketplace.platform'), t('marketplace.stage'), t('marketplace.lines')]} stacked>
           {list.map((o) => (
             <TableRow key={o.id} data-testid="marketplace-order">
               <TableCell>
                 <div>{o.orderNo}</div>
                 {o.orderedAt && <div className="text-xs text-subtle-foreground">{f.date(o.orderedAt)}</div>}
               </TableCell>
-              <TableCell>{t(`marketplace.platforms.${o.platform}`)}</TableCell>
-              <TableCell>
+              <TableCell data-label={t('marketplace.platform')}>{t(`marketplace.platforms.${o.platform}`)}</TableCell>
+              <TableCell data-label={t('marketplace.stage')}>
                 <Badge variant={o.stage === 'cancelled' || o.stage === 'returned' ? 'secondary' : 'default'}>{t(`marketplace.stages.${o.stage}`)}</Badge>
               </TableCell>
-              <TableCell>
+              <TableCell data-label={t('marketplace.lines')}>
                 <ul className="space-y-0.5 text-sm">
                   {o.lines.map((l) => (
                     <li key={l.id}>

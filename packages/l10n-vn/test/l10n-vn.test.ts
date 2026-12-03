@@ -120,7 +120,7 @@ describe('TT133 accounting', () => {
   it('builds a balanced purchase entry with discount, VAT and payable', () => {
     const source = invoice();
     const lines = bookableLines(source, null);
-    expect(lines.map((l) => [l.debitAccount, l.amount])).toEqual([
+    expect(lines.map((l) => [l.account, l.amount])).toEqual([
       ['6422', '1000000'],
       ['6421', '1000000'],
       ['6422', '-200000'],
@@ -136,7 +136,7 @@ describe('TT133 accounting', () => {
   });
 
   it('credits expense and input VAT for an adjustment invoice with negative amounts', () => {
-    const lines = [{ lineNo: 1, debitAccount: '6422', amount: '-1000000' }];
+    const lines = [{ lineNo: 1, account: '6422', amount: '-1000000' }];
     const journal = buildPurchaseJournal(lines as Parameters<typeof buildPurchaseJournal>[0], '-100000', 'HĐ điều chỉnh');
     expect(journal.map((j) => [j.accountCode, j.debit, j.credit])).toEqual([
       ['6422', '0', '1000000'],
@@ -148,8 +148,8 @@ describe('TT133 accounting', () => {
 
   it('posts on sub-accounts as given, and books input VAT of a fixed asset sub-account to 1332 (#319)', () => {
     const lines = [
-      { lineNo: 1, debitAccount: '211.XE', amount: '50000000', vatRate: '10%' },
-      { lineNo: 2, debitAccount: '6422.HCM', amount: '1000000', vatRate: '10%' },
+      { lineNo: 1, account: '211.XE', amount: '50000000', vatRate: '10%' },
+      { lineNo: 2, account: '6422.HCM', amount: '1000000', vatRate: '10%' },
     ];
     const journal = buildPurchaseJournal(lines as Parameters<typeof buildPurchaseJournal>[0], '5100000', 'HĐ xe');
     expect(journal.map((j) => [j.accountCode, j.debit, j.credit])).toEqual([
@@ -168,7 +168,7 @@ describe('TT133 sales entries (#313)', () => {
   it('proposes every line of a sale to 511 and posts Dr 131, Cr 511, Cr 3331', () => {
     const source = invoice();
     const lines = bookableSaleLines(source);
-    expect(lines.map((l) => [l.debitAccount, l.amount])).toEqual([
+    expect(lines.map((l) => [l.account, l.amount])).toEqual([
       ['511', '1000000'],
       ['511', '1000000'],
       ['511', '-200000'],
@@ -186,9 +186,9 @@ describe('TT133 sales entries (#313)', () => {
 
   it('credits each revenue account, and debits one whose lines net below zero', () => {
     const lines = [
-      { lineNo: 1, debitAccount: '5113', amount: '3000000' },
-      { lineNo: 2, debitAccount: '5111', amount: '1000000' },
-      { lineNo: 3, debitAccount: '5211', amount: '-500000' },
+      { lineNo: 1, account: '5113', amount: '3000000' },
+      { lineNo: 2, account: '5111', amount: '1000000' },
+      { lineNo: 3, account: '5211', amount: '-500000' },
     ];
     const journal = buildSalesJournal(lines as Parameters<typeof buildSalesJournal>[0], '350000', 'HĐ bán');
     expect(journal.map((j) => [j.accountCode, j.debit, j.credit])).toEqual([
@@ -202,7 +202,7 @@ describe('TT133 sales entries (#313)', () => {
   });
 
   it('reverses the sides for an adjustment invoice that lowers a sale', () => {
-    const lines = [{ lineNo: 1, debitAccount: '511', amount: '-1000000' }];
+    const lines = [{ lineNo: 1, account: '511', amount: '-1000000' }];
     const journal = buildSalesJournal(lines as Parameters<typeof buildSalesJournal>[0], '-100000', 'HĐ điều chỉnh giảm');
     expect(journal.map((j) => [j.accountCode, j.debit, j.credit])).toEqual([
       ['131', '0', '1100000'],
@@ -213,7 +213,7 @@ describe('TT133 sales entries (#313)', () => {
   });
 
   it('posts nothing on 3331 for a sale without VAT', () => {
-    const lines = [{ lineNo: 1, debitAccount: '511', amount: '500000' }];
+    const lines = [{ lineNo: 1, account: '511', amount: '500000' }];
     const journal = buildSalesJournal(lines as Parameters<typeof buildSalesJournal>[0], '0', 'HĐ bán KCT');
     expect(journal.map((j) => [j.accountCode, j.debit, j.credit])).toEqual([
       ['131', '500000', '0'],
@@ -283,7 +283,7 @@ describe('vatPercent', () => {
 
 describe('a sale that lowers revenue under Circular 99 (#3712 slice 4)', () => {
   type Lines = Parameters<typeof buildSalesJournal>[0];
-  const credit = [{ lineNo: 1, debitAccount: '5111', amount: '-1000000' }] as Lines;
+  const credit = [{ lineNo: 1, account: '5111', amount: '-1000000' }] as Lines;
   const shape = (journal: ReturnType<typeof buildSalesJournal>) => journal.map((j) => [j.accountCode, j.debit, j.credit]);
 
   it('debits the reduction to 521 and keeps the output VAT on 3331', () => {
@@ -309,10 +309,10 @@ describe('a sale that lowers revenue under Circular 99 (#3712 slice 4)', () => {
 
   it('moves only the account whose net is below zero, as one 521 line, and leaves a net credit alone', () => {
     const mixed = [
-      { lineNo: 1, debitAccount: '5113', amount: '3000000' },
-      { lineNo: 2, debitAccount: '5111', amount: '-400000' },
-      { lineNo: 3, debitAccount: '5112', amount: '-100000' },
-      { lineNo: 4, debitAccount: '5113', amount: '-500000' },
+      { lineNo: 1, account: '5113', amount: '3000000' },
+      { lineNo: 2, account: '5111', amount: '-400000' },
+      { lineNo: 3, account: '5112', amount: '-100000' },
+      { lineNo: 4, account: '5113', amount: '-500000' },
     ] as Lines;
     const journal = buildSalesJournal(mixed, '200000', 'HĐ', 'tt99');
     expect(journal.filter((j) => j.accountCode === '521')).toHaveLength(1);
@@ -324,9 +324,9 @@ describe('a sale that lowers revenue under Circular 99 (#3712 slice 4)', () => {
   });
 
   it('does not touch an ordinary sale, nor a reduction of an account that is not sales revenue', () => {
-    const sale = [{ lineNo: 1, debitAccount: '5111', amount: '1000000' }] as Lines;
+    const sale = [{ lineNo: 1, account: '5111', amount: '1000000' }] as Lines;
     expect(buildSalesJournal(sale, '100000', 'HĐ', 'tt99')).toEqual(buildSalesJournal(sale, '100000', 'HĐ'));
-    const other = [{ lineNo: 1, debitAccount: '515', amount: '-50000' }] as Lines;
+    const other = [{ lineNo: 1, account: '515', amount: '-50000' }] as Lines;
     expect(buildSalesJournal(other, '0', 'HĐ', 'tt99').some((j) => j.accountCode === '521')).toBe(false);
   });
 });

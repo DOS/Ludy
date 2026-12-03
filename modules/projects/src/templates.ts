@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Project templates (#2607, #4908): 5 built-in starter templates plus custom org templates.
+import { sql } from 'kysely';
 import { z } from 'zod';
 import {
   DEFAULT_TIME_ZONE,
@@ -512,6 +513,11 @@ export const projectTemplateCreate = defineCommand({
         .where('pt.org_id', '=', ctx.orgId)
         .where('pt.project_id', '=', input.sourceProjectId)
         .where('t.status', '<>', 'cancelled')
+        // A task made from a meeting (a meetings.* source_ref, or `via` for an occurrence of a recurring series of one) is not a step of a reusable plan: its title is what was said in a meeting whose
+        // audience is not the template's. It is left out of the snapshot, because a task made from the template carries no such marker and could reach a Client Portal under that title (#6107).
+        .where(
+          sql<boolean>`NOT COALESCE(pg_catalog.jsonb_typeof(t.source_ref) = 'object' AND (pg_catalog.left(t.source_ref ->> 'type', 9) = 'meetings.' OR pg_catalog.left(t.source_ref ->> 'via', 9) = 'meetings.'), false)`,
+        )
         .orderBy('pt.sort_key', 'asc')
         .orderBy('t.due', 'asc')
         .orderBy('t.created_at', 'asc')

@@ -12,7 +12,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
-import { DataTable, Empty, ErrorText, PageHeader, PeekSheet, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, LoadError, PageHeader, PeekSheet, TableSkeleton } from '../components/ui.tsx';
 import { errorMessage, fetchFile, orpc } from '../lib/api.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
 import { useFormat } from '../i18n/provider.tsx';
@@ -62,7 +62,7 @@ function DocumentPeekContent({
     requestedByAgent: { name: string } | null;
     requestedByMcp?: { client: string; host: string } | null;
     extraction: { version: number; status: string } | null;
-    payload: { lines: Array<{ debitAccount: string; accountRule?: { source: string } | null | undefined }> } | null;
+    payload: { lines: Array<{ account?: string; debitAccount?: string; accountRule?: { source: string } | null | undefined }> } | null;
   } | null;
   journal: { id: string; entryDate: string; description: string; lines: Array<{ lineNo: number; accountCode: string; accountName: string; debit: string; credit: string }> } | null;
   exportsList: ReadonlyArray<{ id: string; format: string; at: string; actorName: string | null }>;
@@ -457,7 +457,7 @@ export function DocumentsPage() {
       {docs.isPending ? (
         <TableSkeleton columns={6} />
       ) : docs.error ? (
-        <ErrorText>{errorMessage(docs.error)}</ErrorText>
+        <LoadError error={docs.error} refetch={docs.refetch} isFetching={docs.isFetching} />
       ) : (docs.data?.length ?? 0) === 0 ? (
         <Empty title={t('empty')} hint={t('emptyHint')} />
       ) : (shown?.length ?? 0) === 0 ? (

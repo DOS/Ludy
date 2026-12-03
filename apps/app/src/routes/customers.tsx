@@ -13,9 +13,9 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { EditParty, MergeParty, PartyDuplicates } from '../components/party-edit.tsx';
-import { DataTable, Empty, ErrorText, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorMessage, orpc } from '../lib/api.ts';
+import { orpc } from '../lib/api.ts';
 import { nextCustomerCursor } from '../lib/parties.ts';
 
 const NUM = 'text-right tabular-nums';
@@ -49,10 +49,10 @@ function CustomerRow({
           {contact && <p className="text-xs text-subtle-foreground">{contact}</p>}
           <PartyDuplicates party={customer} canManage={canManage} ns="customers" />
         </TableCell>
-        <TableCell className="font-mono text-xs text-muted-foreground">{customer.taxCode ?? ''}</TableCell>
-        <TableCell className={`${NUM} text-muted-foreground`}>{f.number(customer.invoiceCount)}</TableCell>
-        <TableCell className="text-muted-foreground tabular-nums">{customer.lastInvoiceDate ? f.date(customer.lastInvoiceDate) : t('noInvoice')}</TableCell>
-        <TableCell className={`${NUM} font-medium text-foreground`}>{f.money(customer.receivable)}</TableCell>
+        <TableCell data-label={t('columns.taxCode')} className="font-mono text-xs text-muted-foreground">{customer.taxCode ?? ''}</TableCell>
+        <TableCell data-label={t('columns.invoices')} className={`${NUM} text-muted-foreground`}>{f.number(customer.invoiceCount)}</TableCell>
+        <TableCell data-label={t('columns.lastInvoice')} className="text-muted-foreground tabular-nums">{customer.lastInvoiceDate ? f.date(customer.lastInvoiceDate) : t('noInvoice')}</TableCell>
+        <TableCell data-label={t('columns.receivable')} className={`${NUM} font-medium text-foreground`}>{f.money(customer.receivable)}</TableCell>
         {canEdit && (
           <TableCell className="text-right">
             {!editing && (
@@ -129,19 +129,19 @@ export function CustomersPage() {
       {customers.isPending ? (
         <TableSkeleton columns={4} />
       ) : customers.error && rows.length === 0 ? (
-        <ErrorText>{errorMessage(customers.error)}</ErrorText>
+        <LoadError error={customers.error} refetch={customers.refetch} isFetching={customers.isFetching} />
       ) : rows.length === 0 ? (
         <Empty title={term ? t('noMatch') : t('empty')} hint={term ? undefined : t('emptyHint')} />
       ) : (
         <>
-          <DataTable head={head} numeric={[2, 4]}>
+          <DataTable head={head} numeric={[2, 4]} stacked>
             {rows.map((c) => (
               <CustomerRow key={c.id} customer={c} others={rows} columns={head.length} canManage={canManage} canEdit={canEdit} />
             ))}
           </DataTable>
           {customers.error && (
             <div className="mt-3">
-              <ErrorText>{errorMessage(customers.error)}</ErrorText>
+              <LoadError error={customers.error} refetch={customers.refetch} isFetching={customers.isFetching} />
             </div>
           )}
           {customers.hasNextPage && (
