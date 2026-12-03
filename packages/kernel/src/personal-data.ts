@@ -1273,10 +1273,6 @@ const LEGACY_CONSENT_EVENT_REASON =
   'Append-only email consent event recorded before structured source/evidence rules took effect: preserved for auditability and cannot be rewritten in place';
 const LEGACY_CONSENT_EVENT_SOURCE_RE =
   '^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form_id:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|unsubscribe:(?:one_click|all|preferences|preference|mailto|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$';
-const LEGACY_CONSENT_VERSION_RE =
-  '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|pos-v[1-9][0-9]{0,3}|legacy-[0-9a-f]{16})$';
-const LEGACY_CONSENT_CHANNEL_RE =
-  '^(?:web_form|csv_import|import_double_opt_in|manual|api|erasure|unsubscribe)$';
 
 function liveContactPointExistsSql(
   probe: Probe,
@@ -1305,7 +1301,18 @@ function liveContactPointExistsSql(
 function legacyConsentEventMatch(probe: Probe, cpIds: readonly string[] | null): RawBuilder<boolean> {
   // Partial index predicate matching consent_event_legacy_unstructured_idx verbatim so PostgreSQL prunes clean orgs in O(1).
   const indexPredicate = sql<boolean>`(
-    ce.source !~ ${LEGACY_CONSENT_EVENT_SOURCE_RE}
+    (
+      ce.source NOT IN (
+        'backfill:party', 'erasure:pdpl', 'double_opt_in', 'api', 'in_person', 'manual', 'member', 'import:system',
+        'unsubscribe:one_click', 'unsubscribe:all', 'unsubscribe:preferences', 'unsubscribe:preference',
+        'unsubscribe:mailto', 'unsubscribe:list_header',
+        'origin:front_desk', 'origin:trade_show', 'origin:paper_form', 'origin:phone_call', 'origin:checkout',
+        'origin:web_form', 'origin:api', 'origin:crm_sync', 'origin:other'
+      )
+      AND NOT (ce.source ~ '^member:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' AND pg_catalog.length(ce.source) = 43)
+      AND NOT (ce.source ~ '^import:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' AND pg_catalog.length(ce.source) = 43)
+      AND NOT (ce.source ~ '^form_id:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' AND pg_catalog.length(ce.source) = 44)
+    )
     OR pg_catalog.jsonb_typeof(ce.evidence) <> 'object'
     OR (
       ce.evidence - 'channel' - 'origin' - 'attestedOrigin' - 'attestedBasis' - 'declaredBasis'
@@ -1314,11 +1321,18 @@ function legacyConsentEventMatch(probe: Probe, cpIds: readonly string[] | null):
     ) <> '{}'::jsonb
     OR (
       ce.evidence ? 'consentTextVersion'
-      AND pg_catalog.coalesce(ce.evidence ->> 'consentTextVersion', '') !~ ${LEGACY_CONSENT_VERSION_RE}
+      AND NOT (
+        (COALESCE(ce.evidence ->> 'consentTextVersion', '') ~ '^v[1-9][0-9]{0,5}' AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(ce.evidence ->> 'consentTextVersion', ''), 2), '0123456789') = '')
+        OR (COALESCE(ce.evidence ->> 'consentTextVersion', '') ~ '^import-attestation-v[1-9][0-9]{0,3}' AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(ce.evidence ->> 'consentTextVersion', ''), 21), '0123456789') = '')
+        OR (COALESCE(ce.evidence ->> 'consentTextVersion', '') ~ '^pos-v[1-9][0-9]{0,3}' AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(ce.evidence ->> 'consentTextVersion', ''), 6), '0123456789') = '')
+        OR (COALESCE(ce.evidence ->> 'consentTextVersion', '') ~ '^legacy-[0-9a-f]{16}' AND pg_catalog.length(COALESCE(ce.evidence ->> 'consentTextVersion', '')) = 23)
+      )
     )
     OR (
       ce.evidence ? 'channel'
-      AND pg_catalog.coalesce(ce.evidence ->> 'channel', '') !~ ${LEGACY_CONSENT_CHANNEL_RE}
+      AND COALESCE(ce.evidence ->> 'channel', '') NOT IN (
+        'web_form', 'csv_import', 'import_double_opt_in', 'manual', 'api', 'erasure', 'unsubscribe'
+      )
     )
   )`;
   const cpMatch =
