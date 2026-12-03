@@ -31,7 +31,7 @@ import {
   zMeetingsHrLinksResult,
 } from './hr-minutes-copy.ts';
 import { z } from 'zod';
-import { zFollowupReplies } from './meeting-followup-replies.ts';
+import { zFollowupReplies, zFollowupReplyCheckAnswer, zFollowupReplyStatus } from './meeting-followup-replies.ts';
 import { zSpeakingStyle, zSpeakingStyleInput } from './meeting-speaking-style.ts';
 import { zNextMeetingConfirm, zNextMeetingConfirmed, zNextMeetingStatus, zNextMeetingStatusInput } from './meeting-next.ts';
 import { zTranscriptExport, zTranscriptExportInput } from './meeting-transcript-export.ts';
@@ -539,6 +539,9 @@ export const meetingsContract = {
     draft: oc.input(zFollowupDraftAsk).output(zFollowupDraft),
     // Which recipients of the sent follow-up answered it (#6102): the recorder's, a verified reply and its Inbox thread, no text of the reply.
     replies: oc.input(zMeetingRef).output(zFollowupReplies),
+    // Recorder-only status and Vy check for verified customer replies per action item (#6299, #6102 step 2).
+    replyStatus: oc.input(zMeetingRef).output(zFollowupReplyStatus),
+    replyCheck: oc.input(zMeetingRef).output(zFollowupReplyCheckAnswer),
     wording: oc.input(zFollowupWordingAsk).output(zFollowupWording),
     noteStatus: oc.input(zMeetingRef).output(zFollowupNoteStatus),
     note: oc.input(zFollowupNoteAsk).output(zFollowupNoteAnswer),

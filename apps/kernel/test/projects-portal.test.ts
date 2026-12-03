@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import type pg from 'pg';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  PORTAL_SESSION_HEADER,
   PROJECT_PORTAL_EXPIRY_DAYS_DEFAULT,
   PROJECT_PORTAL_PAGE_PREFIX,
   PROJECT_PORTAL_TOKEN_PATTERN,
@@ -13,6 +14,7 @@ import {
   zProjectPortalLinkCreateInput,
   zProjectPortalOtpRequestInput,
   zProjectPortalOtpVerifyInput,
+  zProjectPortalOtpVerifyResult,
   zProjectPortalPublicView,
   zProjectPortalTaskAddInput,
   zProjectPortalUpdateSaveDraftInput,
@@ -26,6 +28,7 @@ import {
   PORTAL_SESSION_COOKIE_NAME,
   portalView,
   verifyPortalSessionCookie,
+  verifyPortalSessionForBody,
 } from '../src/projects-portal.ts';
 import { RateLimiter } from '../src/rate-limit.ts';
 
@@ -239,6 +242,7 @@ describe('Projects Client Portals Slice 1 contracts & edge guard (#5893)', () =>
     const tokenHashB = sha256Hex('B'.repeat(43));
     const emailHash = sha256Hex('client@acme.test');
     const minted = mintPortalSessionCookie(key, {
+      orgId: VALID_UUID,
       portalLinkId: VALID_UUID,
       tokenHash: tokenHashA,
       emailHash,
@@ -246,11 +250,23 @@ describe('Projects Client Portals Slice 1 contracts & edge guard (#5893)', () =>
     });
     expect(
       verifyPortalSessionCookie(`${PORTAL_SESSION_COOKIE_NAME}=${minted.value}`, key, tokenHashA),
-    ).toEqual({ portalLinkId: VALID_UUID, emailHash });
+    ).toEqual({ orgId: VALID_UUID, portalLinkId: VALID_UUID, emailHash });
     // Cookie minted for link token A must fail verification for link token B (cross-link & post-rotate binding).
     expect(
       verifyPortalSessionCookie(`${PORTAL_SESSION_COOKIE_NAME}=${minted.value}`, key, tokenHashB),
     ).toBeNull();
+    expect(
+      verifyPortalSessionForBody({ token: VALID_TOKEN }, minted.value, undefined, key),
+    ).toEqual({ orgId: VALID_UUID, portalLinkId: VALID_UUID, emailHash });
+    expect(
+      verifyPortalSessionForBody({ token: VALID_TOKEN }, 'invalid-token', `${PORTAL_SESSION_COOKIE_NAME}=${minted.value}`, key),
+    ).toEqual({ orgId: VALID_UUID, portalLinkId: VALID_UUID, emailHash });
+    expect(
+      verifyPortalSessionForBody({ token: 'B'.repeat(43) }, minted.value, undefined, key),
+    ).toBeNull();
+    expect(
+      zProjectPortalOtpVerifyResult.safeParse({ verified: true, sessionToken: minted.value }).success,
+    ).toBe(true);
 
     const webDist = mkdtempSync(join(tmpdir(), 'ludy-portal-edge-'));
     try {
@@ -261,13 +277,15 @@ describe('Projects Client Portals Slice 1 contracts & edge guard (#5893)', () =>
         AUTH_ISSUER: 'ludy-auth',
         AUTH_SESSION_CHECK: 'off',
         PUBLIC_URL: 'http://localhost:8080/',
+        CORS_ALLOWED_ORIGINS: 'https://app.ludy.vn',
         STATUS_FILE: join(webDist, 'status.json').replace(/^[A-Za-z]:[\\/]/, '/').replace(/\\/g, '/'),
         WEB_DIST: webDist,
       });
+      const orgless = vi.fn(async () => [{ allowed: true }]);
       const fakeRuntime = {
         installed: () => true,
         modules: () => ['kernel', 'projects'],
-        orgless: async () => null,
+        orgless,
         appEntitled: async () => true,
       } as unknown as Runtime;
       const app = createHttpApp({
@@ -281,8 +299,61 @@ describe('Projects Client Portals Slice 1 contracts & edge guard (#5893)', () =>
         aiEnabled: false,
         portalLimits: {
           otpRequest: new RateLimiter({ perMinute: 3 }),
+          otpVerify: new RateLimiter({ perMinute: 100 }),
+          emailOtpVerify: new RateLimiter({ perMinute: 2 }),
         },
       });
+
+      // CORS preflight permits PORTAL_SESSION_HEADER for split-origin portal requests (#6305).
+      const preflightRes = await app.request('/api/projects/portal/view', {
+        method: 'OPTIONS',
+        headers: {
+          origin: 'https://app.ludy.vn',
+          'access-control-request-method': 'POST',
+          'access-control-request-headers': `content-type, ${PORTAL_SESSION_HEADER}`,
+        },
+      });
+      expect(preflightRes.status).toBe(204);
+      expect(preflightRes.headers.get('access-control-allow-origin')).toBe('https://app.ludy.vn');
+      expect(preflightRes.headers.get('access-control-allow-headers')).toContain(PORTAL_SESSION_HEADER);
+
+      // Pre-allowlist per-(tokenHash, emailHash) verify rate limiter returns 429 before DB OTP lookup.
+      let verifyDbCalls = 0;
+      let orglessCalls = 0;
+      const verifyApp = createHttpApp({
+        config,
+        runtime: {
+          installed: () => true,
+          modules: () => ['kernel', 'projects'],
+          orgless: async () => {
+            orglessCalls += 1;
+            if (orglessCalls % 2 === 1) return VALID_UUID;
+            verifyDbCalls += 1;
+            return { orgId: VALID_UUID, verified: false, reason: 'invalid' };
+          },
+          appEntitled: async () => true,
+        } as unknown as Runtime,
+        store: {} as BlobStore,
+        authenticate: async () => {
+          throw new Error('unused');
+        },
+        pool: {} as pg.Pool,
+        aiEnabled: false,
+        portalLimits: {
+          otpVerify: new RateLimiter({ perMinute: 100 }),
+          emailOtpVerify: new RateLimiter({ perMinute: 2 }),
+        },
+      });
+      // First 2 hits pass limiter (401 from stubbed DB), 3rd hits 429 before DB OTP lookup.
+      for (const expectedStatus of [401, 401, 429]) {
+        const res = await verifyApp.request('/api/projects/portal/otp/verify', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ token: VALID_TOKEN, email: 'probe@acme.test', code: '123456' }),
+        });
+        expect(res.status).toBe(expectedStatus);
+      }
+      expect(verifyDbCalls).toBe(2);
 
       const queryTokenRes = await app.request('/api/projects/portal/otp/request?token=secret', {
         method: 'POST',

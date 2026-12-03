@@ -105,6 +105,11 @@ import {
   type SignDocxMergeJob,
 } from './sign-docx-worker.ts';
 import {
+  SIGN_BULK_JOB_RETRY_LIMIT,
+  runSignBulkDispatchJob,
+  type SignBulkDispatchJob,
+} from './sign-bulk-worker.ts';
+import {
   SIGN_CLEANUP_CRON,
   SIGN_EXPIRE_SWEEP_CRON,
   SIGN_JOB_RETRY_LIMIT,
@@ -670,6 +675,38 @@ async function enqueueSignCaReconcile(boss: JobSender, orgId: string, requestId:
       singletonKey: jobKey(orgId, QUEUES.signCaReconcile, requestId),
       retryLimit: SIGN_JOB_RETRY_LIMIT,
       retryDelay: 20,
+      retryBackoff: true,
+    },
+  );
+}
+
+async function enqueueSignBulkBatch(boss: JobSender, orgId: string, bulkSendId: string): Promise<void> {
+  await boss.send(
+    QUEUES.signBulkDispatch,
+    { orgId, kind: 'batch', bulkSendId } satisfies SignBulkDispatchJob,
+    {
+      singletonKey: jobKey(orgId, QUEUES.signBulkDispatch, `batch-${bulkSendId}`),
+      retryLimit: SIGN_BULK_JOB_RETRY_LIMIT,
+      retryDelay: 15,
+      retryBackoff: true,
+    },
+  );
+}
+
+async function enqueueSignBulkRecipientReady(
+  boss: JobSender,
+  orgId: string,
+  bulkSendId: string,
+  envelopeId: string,
+  outcome: 'passed' | 'failed',
+): Promise<void> {
+  await boss.send(
+    QUEUES.signBulkDispatch,
+    { orgId, kind: 'recipient_ready', bulkSendId, envelopeId, outcome } satisfies SignBulkDispatchJob,
+    {
+      singletonKey: jobKey(orgId, QUEUES.signBulkDispatch, `ready-${bulkSendId}-${envelopeId}`),
+      retryLimit: SIGN_BULK_JOB_RETRY_LIMIT,
+      retryDelay: 10,
       retryBackoff: true,
     },
   );
@@ -1382,7 +1419,9 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         console.log(`[inbound] message ${label}: over the org's daily limit, deferred to ${result.deferred}`);
         return;
       }
-      console.log(`[inbound] message ${label}: ${'bounce' in result ? `bounce report, ${result.bounce}` : 'conversation' in result ? `conversation mail, ${result.conversation}${result.reason ? ` (${result.reason})` : ''}` : result.duplicate ? 'duplicate' : `${result.fileIds.length} file(s)`}`);
+      console.log(
+        `[inbound] message ${label}: ${'bounce' in result ? `bounce report, ${result.bounce}` : 'unsubscribe' in result ? `unsubscribe, ${result.unsubscribe}` : 'conversation' in result ? `conversation mail, ${result.conversation}${result.reason ? ` (${result.reason})` : ''}` : result.duplicate ? 'duplicate' : `${result.fileIds.length} file(s)`}`,
+      );
     } catch (error) {
       // A message no org can receive (unknown or closed recipient, invalid content) is dropped, not retried.
       if (!(error instanceof DomainError && error.status !== 409 && error.status < 500)) {
@@ -1411,7 +1450,15 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   // time with a gap. Without a mailer (tests, an embedder) queued mail stays queued.
   const mail = deps.mail;
   if (mail) {
-    const mailDeps: MailQueueDeps = { runtime: deps.runtime, ...mail, store: deps.store, ...(deps.channels?.broker ? { broker: deps.channels.broker } : {}), publicUrl: deps.appUrl ?? deps.publicUrl ?? '', workerDb: deps.workerDb };
+    const mailDeps: MailQueueDeps = {
+      runtime: deps.runtime,
+      ...mail,
+      store: deps.store,
+      ...(deps.channels?.broker ? { broker: deps.channels.broker } : {}),
+      publicUrl: deps.appUrl ?? deps.publicUrl ?? '',
+      apiPublicUrl: deps.publicUrl ?? deps.appUrl ?? '',
+      workerDb: deps.workerDb,
+    };
     const sendMail = async (job: { data: MailJob; retryCount: number } | undefined, gap: number) => {
       if (!job) return;
       const label = job.data.messageId.slice(0, 8);
@@ -1927,10 +1974,11 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           enqueueSeal: (orgId, envelopeId) => enqueueSignSeal(boss, orgId, envelopeId),
           enqueueTemplateInspect: (orgId, templateId) => enqueueSignTemplateInspect(boss, orgId, templateId),
           enqueueCaReconcile: (orgId, requestId) => enqueueSignCaReconcile(boss, orgId, requestId),
+          enqueueBulkDispatch: (orgId, bulkSendId) => enqueueSignBulkBatch(boss, orgId, bulkSendId),
         });
-        if (recovered.inspect > 0 || recovered.seal > 0 || recovered.caReconcile > 0) {
+        if (recovered.inspect > 0 || recovered.seal > 0 || recovered.caReconcile > 0 || recovered.bulk > 0) {
           console.log(
-            `[sign-work-recovery] re-queued inspect=${recovered.inspect} seal=${recovered.seal} ca=${recovered.caReconcile}`,
+            `[sign-work-recovery] re-queued inspect=${recovered.inspect} seal=${recovered.seal} ca=${recovered.caReconcile} bulk=${recovered.bulk}`,
           );
         }
       } catch (error) {
@@ -1962,6 +2010,19 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       }
     });
     await boss.schedule(QUEUES.signCleanup, SIGN_CLEANUP_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
+    await boss.work<SignBulkDispatchJob>(
+      QUEUES.signBulkDispatch,
+      { batchSize: 1, localConcurrency: 2 },
+      async ([job]) => {
+        if (!job) return;
+        const done = await runSignBulkDispatchJob({ runtime: deps.runtime }, job.data);
+        if (done.status !== 'skipped_app_off') {
+          console.log(
+            `[sign-bulk] ${job.data.bulkSendId.slice(0, 8)} (${job.data.kind}): processed=${done.processed} failed=${done.failed}`,
+          );
+        }
+      },
+    );
   } else {
     await dropCron(QUEUES.signExpireSweep);
     await dropCron(QUEUES.signCleanup);
@@ -3951,6 +4012,18 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   docIndex: typeof row.payload.docIndex === 'number' ? row.payload.docIndex : 1,
                 });
               }
+              if (sign && row.type === 'sign.bulk.queued') {
+                await enqueueSignBulkBatch(boss, row.org_id, String(row.payload.bulkSendId));
+              }
+              if (sign && row.type === 'sign.bulk.recipient_ready') {
+                await enqueueSignBulkRecipientReady(
+                  boss,
+                  row.org_id,
+                  String(row.payload.bulkSendId),
+                  String(row.payload.envelopeId),
+                  row.payload.outcome === 'passed' ? 'passed' : 'failed',
+                );
+              }
               let signDocxRecoveryError: unknown;
               let signKycRecoveryError: unknown;
               if (sign && row.type === 'kernel.org.apps_changed' && row.payload.module === 'sign' && row.payload.enabled === true) {
@@ -3963,6 +4036,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   enqueueSeal: (orgId, envelopeId) => enqueueSignSeal(boss, orgId, envelopeId),
                   enqueueTemplateInspect: (orgId, templateId) => enqueueSignTemplateInspect(boss, orgId, templateId),
                   enqueueCaReconcile: (orgId, requestId) => enqueueSignCaReconcile(boss, orgId, requestId),
+                  enqueueBulkDispatch: (orgId, bulkSendId) => enqueueSignBulkBatch(boss, orgId, bulkSendId),
                 }).catch((error: unknown) => console.error('[relay] sign pending work on apps_changed', error));
                 await sweepSignPendingKycWork({
                   workerDb: deps.workerDb,

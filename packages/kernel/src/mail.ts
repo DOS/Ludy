@@ -587,16 +587,60 @@ export const beginQueuedMail = defineCommand({
       if (mail.attempts >= MAIL_MAX_ATTEMPTS) return { action: 'none', reason: 'ATTEMPTS' };
     }
     if (!mail.to_address) return stop(ctx, mail.id, again, 'NO_ADDRESS');
-    if (await isSuppressed(ctx, mail.to_hash, mail.stream, ctx.now)) {
+    const rawPayload = mail.payload && typeof mail.payload === 'object' && !Array.isArray(mail.payload) ? (mail.payload as Record<string, unknown>) : {};
+    const cpParse = zId.safeParse(rawPayload.contactPointId);
+    const payloadCpId = cpParse.success ? cpParse.data : null;
+    const topicParse = zId.safeParse(rawPayload.topicId);
+    const payloadTopicId = topicParse.success ? topicParse.data : null;
+    let appDisabled = false;
+    let topicNotSubscribed = false;
+    if (mail.stream === 'marketing' && payloadCpId && payloadTopicId) {
+      const emailOn = ctx.appEnabled ? await ctx.appEnabled('email') : ctx.installed('email');
+      if (!emailOn) {
+        appDisabled = true;
+      } else {
+        const subRow = await ctx.trx
+          .selectFrom('ludy_email.subscription as s')
+          .innerJoin('ludy_kernel.contact_point as cp', (join) =>
+            join.onRef('cp.org_id', '=', 's.org_id').onRef('cp.id', '=', 's.contact_point_id'),
+          )
+          .select(['s.status', 'cp.value_norm'])
+          .where('s.org_id', '=', ctx.orgId)
+          .where('s.contact_point_id', '=', payloadCpId)
+          .where('s.topic_id', '=', payloadTopicId)
+          .where('cp.kind', '=', 'email')
+          .where('cp.erased_at', 'is', null)
+          .where('cp.value_norm', 'is not', null)
+          .executeTakeFirst();
+        if (
+          subRow?.status !== 'subscribed' ||
+          !subRow.value_norm ||
+          (await mailAddressHash(ctx, subRow.value_norm)) !== mail.to_hash
+        ) {
+          topicNotSubscribed = true;
+        }
+      }
+    }
+    if (appDisabled || topicNotSubscribed || (await isSuppressed(ctx, mail.to_hash, mail.stream, ctx.now))) {
       // A queued mail is stopped before any call; one whose last send is unknown is not tried again.
+      const suppressCode = appDisabled ? 'MODULE_OFF' : topicNotSubscribed ? 'UNSUBSCRIBED_TOPIC' : 'SUPPRESSED';
+      const suppressionCode = appDisabled ? 'email_app_disabled' : topicNotSubscribed ? 'topic_unsubscribed' : null;
       await ctx.trx
         .updateTable('ludy_kernel.mail_message')
-        .set(again ? { status: 'failed', error_code: 'SUPPRESSED', updated_at: ctx.now } : { status: 'suppressed', updated_at: ctx.now })
+        .set(
+          again
+            ? { status: 'failed', error_code: suppressCode, updated_at: ctx.now }
+            : { status: 'suppressed', ...(appDisabled || topicNotSubscribed ? { error_code: suppressCode } : {}), updated_at: ctx.now },
+        )
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', mail.id)
         .execute();
-      await settleConversationReply(ctx, mail.id, 'failed', 'SUPPRESSED');
-      ctx.audit({ message_id: mail.id, outcome: 'suppressed' });
+      await settleConversationReply(ctx, mail.id, 'failed', suppressCode);
+      ctx.audit({
+        message_id: mail.id,
+        outcome: 'suppressed',
+        ...(suppressionCode ? { suppression_code: suppressionCode } : {}),
+      });
       return { action: 'suppressed' };
     }
     const attempt = mail.attempts + 1;

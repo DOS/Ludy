@@ -5,6 +5,9 @@
 // CSV import preview + commit (double opt-in and legally attested modes), and PDPL erasure keeping suppression hashes.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL.
 import { randomUUID } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -127,17 +130,18 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
 
     const contact = await api.execute<EmailContact>(
       'email.contact.create',
-      { email: 'hoa@example.com', name: 'Hoa', topicIds: [topic.id], consentBasis: 'in_person', consentSource: 'event:hcmc' },
+      { email: 'hoa@example.com', name: 'Hoa', topicIds: [topic.id], consentBasis: 'in_person', consentSource: 'trade_show' },
       { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
     );
     expect(contact.subscriptions[0]?.status).toBe('subscribed');
 
-    const history = await api.query<{ events: Array<{ id: string; action: string; basis: string }> }>(
+    const history = await api.query<{ events: Array<{ id: string; action: string; basis: string; source: string }> }>(
       'email.consent.history',
       { contactPointId: contact.id },
       { actor: asUser(a.userId), orgId: a.orgId },
     );
     expect(history.events).toHaveLength(1);
+    expect(history.events[0]?.source).toBe('origin:trade_show');
     const eventId = history.events[0]!.id;
 
     // Append-only ledger rejects direct UPDATE and DELETE even from superuser/admin.
@@ -455,7 +459,7 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
         topicId: topic.id,
         consentMode: 'import_attested',
         attestation: {
-          source: 'pos-checkout',
+          source: 'checkout',
           basis: 'in_person',
           consentedAt: '2026-12-01T00:00:00.000Z',
           consentTextVersion: 'pos-v2',
@@ -475,7 +479,8 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       { contactPointId: attestedList.contacts[0]!.id },
       { actor: asUser(a.userId), orgId: a.orgId },
     );
-    expect(attestedHistory.events[0]?.evidence).toMatchObject({ consentTextVersion: 'pos-v2', attestedBasis: 'in_person' });
+    expect(attestedHistory.events[0]?.evidence).toMatchObject({ consentTextVersion: 'pos-v2', attestedBasis: 'in_person', attestedOrigin: 'checkout' });
+    expect(attestedHistory.events[0]?.evidence).not.toHaveProperty('attestedSource');
 
     // 5. PDPL erasure via secondary contact_point also anonymizes undocumented party.name when no PII remains.
     const cpOnlyPartyId = randomUUID();
@@ -503,7 +508,7 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
           topicId: topic.id,
           consentMode: 'import_attested',
           attestation: {
-            source: 'clock-test',
+            source: 'front_desk',
             basis: 'in_person',
             consentedAt: frozenNow.toISOString(),
             legalConfirmed: true,
@@ -535,4 +540,447 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       vi.useRealTimers();
     }
   });
+
+  it('rejects free-text PII in consent_event, erases subscription.operator_note under PDPL, and maps signup 54000/22023 to 429/422 (#6306)', async () => {
+    const topic = await api.execute<EmailTopic>(
+      'email.topic.create',
+      { name: `PDPL ${randomUUID().slice(0, 6)}`, preferenceText: 'Kiểm thử PDPL', isDefault: false },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // 1. Contract rejects arbitrary free-text / PII in consentSource, source, attestation.source, and consentTextVersion,
+    // and email.contact.create refuses note without topicIds.
+    await expect(
+      api.execute(
+        'email.contact.create',
+        { email: 'guard@example.com', topicIds: [topic.id], consentSource: 'lan@example.com' as never },
+        { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ status: 422 });
+    await expect(
+      api.execute(
+        'email.contact.create',
+        { email: 'no-topic-note@example.com', topicIds: [], note: 'Ghi chú bị mồ côi' },
+        { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+    await expect(
+      api.execute(
+        'email.import.commit',
+        {
+          topicId: topic.id,
+          consentMode: 'import_attested',
+          attestation: {
+            source: 'Nguyễn Văn A - 0901234567' as never,
+            basis: 'in_person',
+            consentedAt: '2026-12-01T00:00:00.000Z',
+            consentTextVersion: '0901234567',
+            legalConfirmed: true,
+          },
+          rows: [{ email: 'blocked@example.com' }],
+        },
+        { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ status: 422 });
+    await expect(
+      api.execute(
+        'email.import.commit',
+        {
+          topicId: topic.id,
+          consentMode: 'import_attested',
+          attestation: {
+            source: 'checkout',
+            basis: 'in_person',
+            consentedAt: '2026-12-01T00:00:00.000Z',
+            consentTextVersion: 'nguyen-van-a-v1',
+            legalConfirmed: true,
+          },
+          rows: [{ email: 'blocked-prefix@example.com' }],
+        },
+        { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ status: 422 });
+
+    // 2. Operator notes live on mutable ludy_email.subscription.operator_note, never in append-only consent_event or idempotency_key.response, and are erased by PDPL.
+    const primary = await api.execute<EmailContact>(
+      'email.contact.create',
+      { email: 'primary-note@example.com', name: 'Primary', topicIds: [topic.id], consentBasis: 'in_person', consentSource: 'front_desk', note: 'Đăng ký tại quầy' },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(primary.subscriptions[0]?.operatorNote).toBeUndefined();
+    const primaryListed = await api.query<EmailContactList>(
+      'email.contact.list',
+      { query: 'primary-note@example.com' },
+      { actor: asUser(a.userId), orgId: a.orgId },
+    );
+    expect(primaryListed.contacts[0]?.subscriptions[0]?.operatorNote).toBe('Đăng ký tại quầy');
+
+    const secondary = await api.execute<EmailContact>(
+      'email.contact.create',
+      { email: 'secondary-note@example.com', name: 'Secondary', topicIds: [topic.id], consentBasis: 'in_person', consentSource: 'trade_show' },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    const changeIdemKey = randomUUID();
+    const changed = await api.execute<Record<string, unknown>>(
+      'email.subscription.change',
+      {
+        contactPointId: secondary.id,
+        topicId: topic.id,
+        action: 'opt_in',
+        basis: 'in_person',
+        source: 'phone_call',
+        note: 'Giới thiệu bởi primary-note@example.com',
+      },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: changeIdemKey },
+    );
+    expect(changed).not.toHaveProperty('operatorNote');
+
+    const secondaryListed = await api.query<EmailContactList>(
+      'email.contact.list',
+      { query: 'secondary-note@example.com' },
+      { actor: asUser(a.userId), orgId: a.orgId },
+    );
+    expect(secondaryListed.contacts[0]?.subscriptions[0]?.operatorNote).toBe('Giới thiệu bởi primary-note@example.com');
+
+    const secHistory = await api.query<{ events: Array<{ source: string; evidence: Record<string, unknown> }> }>(
+      'email.consent.history',
+      { contactPointId: secondary.id },
+      { actor: asUser(a.userId), orgId: a.orgId },
+    );
+    expect(secHistory.events[0]?.source).toBe('origin:phone_call');
+    expect(secHistory.events[0]?.evidence).not.toHaveProperty('note');
+
+    // Erasing primary-note@example.com clears BOTH primary's own subscription note AND secondary's note mentioning primary-note@example.com.
+    const erasePrimary = await api.execute<PersonalDataErasure>(
+      'kernel.personal_data.erase',
+      { value: 'primary-note@example.com' },
+      { actor: asMfa(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(erasePrimary.erased).toContainEqual({ column: 'ludy_email.subscription.operator_note', rows: 2 });
+
+    // Replaying original idempotencyKey after erasure never leaks the erased note.
+    const replayed = await api.execute<Record<string, unknown>>(
+      'email.subscription.change',
+      {
+        contactPointId: secondary.id,
+        topicId: topic.id,
+        action: 'opt_in',
+        basis: 'in_person',
+        source: 'phone_call',
+        note: 'Giới thiệu bởi primary-note@example.com',
+      },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: changeIdemKey },
+    );
+    expect(replayed).not.toHaveProperty('operatorNote');
+
+    const secondaryAfter = await api.query<EmailContactList>(
+      'email.contact.list',
+      { query: 'secondary-note@example.com' },
+      { actor: asUser(a.userId), orgId: a.orgId },
+    );
+    expect(secondaryAfter.contacts[0]?.subscriptions[0]?.operatorNote).toBeNull();
+
+    // 3. Hosted signup form submission records system form_id:<id> (UUID), and maps SQL 22023 -> HTTP 422 and SQL 54000 -> HTTP 429 through Runtime.orgless.
+    //    (SQL-level CHECK constraint invariants live in apps/kernel/test/invariant/email-consent-pii-guard.db.test.ts.)
+    const slug = `limit-${randomUUID().slice(0, 8)}`;
+    const limitForm = await api.execute<EmailSignupForm>(
+      'email.signup_form.create',
+      { slug, title: 'Rate limit form', topicId: topic.id, consentText: 'Đồng ý nhận tin', doubleOptIn: true, enabled: true },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+
+    await expect(
+      emailSignupFormSubmit(api, {
+        slug,
+        email: 'valid-check@example.com',
+        name: 'Test',
+        metaSha256: 'not-a-sha256',
+        publicUrl: 'https://ludy.test',
+      }),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+
+    for (let i = 0; i < 5; i += 1) {
+      await emailSignupFormSubmit(api, {
+        slug,
+        email: 'burst@example.com',
+        name: 'Burst',
+        metaSha256: 'e'.repeat(64),
+        publicUrl: 'https://ludy.test',
+      });
+    }
+    const burstContacts = await api.query<EmailContactList>(
+      'email.contact.list',
+      { query: 'burst@example.com' },
+      { actor: asUser(a.userId), orgId: a.orgId },
+    );
+    const burstHistory = await api.query<{ events: Array<{ source: string }> }>(
+      'email.consent.history',
+      { contactPointId: burstContacts.contacts[0]!.id },
+      { actor: asUser(a.userId), orgId: a.orgId },
+    );
+    expect(burstHistory.events[0]?.source).toBe(`form_id:${limitForm.id}`);
+
+    await expect(
+      emailSignupFormSubmit(api, {
+        slug,
+        email: 'burst@example.com',
+        name: 'Burst',
+        metaSha256: 'e'.repeat(64),
+        publicUrl: 'https://ludy.test',
+      }),
+    ).rejects.toMatchObject({ code: 'RATE_LIMITED', status: 429 });
+
+    // 5. When form B's slug equals form A's UUID, 120 events from form A (form_id:<A.id>) do not trip form B's rate limit.
+    const formA = await api.execute<EmailSignupForm>(
+      'email.signup_form.create',
+      { slug: `form-a-${randomUUID().slice(0, 8)}`, title: 'Form A', topicId: topic.id, consentText: 'Đồng ý nhận tin', doubleOptIn: true, enabled: true },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    const formB = await api.execute<EmailSignupForm>(
+      'email.signup_form.create',
+      { slug: formA.id, title: 'Form B (UUID slug of A)', topicId: topic.id, consentText: 'Đồng ý nhận tin', doubleOptIn: true, enabled: true },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    const seedContact = await api.execute<EmailContact>(
+      'email.contact.create',
+      { email: 'rate-seed@example.com', name: 'Seed', topicIds: [topic.id] },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    await admin(
+      `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
+       SELECT $1, $2, $3, 'opt_in', 'form', $4, '{"channel":"web_form","consentTextVersion":"v1"}'::jsonb
+         FROM generate_series(1, 120)`,
+      [a.orgId, seedContact.id, topic.id, `form_id:${formA.id}`],
+    );
+    await expect(
+      emailSignupFormSubmit(api, {
+        slug: formB.slug,
+        email: 'form-b-ok@example.com',
+        name: 'Form B User',
+        metaSha256: 'f'.repeat(64),
+        publicUrl: 'https://ludy.test',
+      }),
+    ).resolves.toEqual({ status: 'pending_confirmation', doubleOptIn: true });
+    const formBEvents = await admin<{ source: string }>(
+      `SELECT ce.source
+         FROM ludy_email.consent_event ce
+         JOIN ludy_kernel.contact_point cp ON cp.org_id = ce.org_id AND cp.id = ce.contact_point_id
+        WHERE ce.org_id = $1 AND cp.value_norm = 'form-b-ok@example.com'
+        ORDER BY ce.created_at DESC
+        LIMIT 1`,
+      [a.orgId],
+    );
+    expect(formBEvents[0]?.source).toBe(`form_id:${formB.id}`);
+  });
+
+  it('migrates pre-upgrade form:<uuid-slug> opt_in_token and consent_event rows to form_id:<id> without colliding with form A (#6306)', async () => {
+    const upgDbName = `ludy_test_e5_upg_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${upgDbName}`);
+    await root.end();
+
+    const preRoot = mkdtempSync(join(tmpdir(), 'ludy-email-6306-before-'));
+    const beforeDir = join(preRoot, 'migrations');
+    const beforeVariantsDir = join(preRoot, 'shared-variants');
+    mkdirSync(beforeDir, { recursive: true });
+    mkdirSync(beforeVariantsDir, { recursive: true });
+    let upgAppPool: pg.Pool | undefined;
+    let upgWorkerPool: pg.Pool | undefined;
+    try {
+      const sqlNames = readdirSync(MIGRATIONS).filter((n) => n.endsWith('.sql'));
+      const guardFile = sqlNames.find((n) => n.endsWith('_ludy_email_consent_pii_guard.sql'));
+      if (!guardFile) throw new Error('Missing _ludy_email_consent_pii_guard.sql migration');
+      const cutoverVer = guardFile.slice(0, 14);
+      const keptMigrations = new Set(sqlNames.filter((n) => n.slice(0, 14) < cutoverVer));
+      for (const name of keptMigrations) {
+        copyFileSync(join(MIGRATIONS, name), join(beforeDir, name));
+      }
+      const variantsSource = fileURLToPath(new URL('../../../supabase/shared-variants', import.meta.url));
+      if (existsSync(variantsSource)) {
+        for (const name of readdirSync(variantsSource)) {
+          if (keptMigrations.has(name)) symlinkSync(join(variantsSource, name), join(beforeVariantsDir, name));
+        }
+      }
+      const upgBase = new URL(ADMIN as string);
+      upgBase.pathname = `/${upgDbName}`;
+      const upgAdminUrl = upgBase.toString();
+
+      await migrate({ adminUrl: upgAdminUrl, dir: beforeDir, sharedVariantsDir: beforeVariantsDir });
+      await setRolePasswords(upgAdminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+
+      const appU = new URL(upgAdminUrl);
+      appU.username = 'ludy_app';
+      appU.password = 'test-app-pw';
+      const workerU = new URL(upgAdminUrl);
+      workerU.username = 'ludy_worker';
+      workerU.password = 'test-worker-pw';
+      upgAppPool = createPool({ connectionString: appU.toString(), max: 2 });
+      upgWorkerPool = createPool({ connectionString: workerU.toString(), max: 2 });
+      const registered = { commands: [...kernelCommands, ...emailCommands], queries: [...kernelQueries({ inboundDomain: null }), ...emailQueries] };
+      const upgApi = new Runtime(createDb(upgAppPool), { manifests: TEST_MANIFESTS }).register(registered);
+      const upgWorker = new Runtime(createDb(upgWorkerPool), { manifests: TEST_MANIFESTS }).register(registered);
+
+      const tag = `upg-${randomUUID().slice(0, 8)}`;
+      const uid = await upsertIdentity(createDb(upgAppPool), { issuer: 'test', subject: tag, email: `${tag}@example.com`, name: null });
+      const { orgId } = await createOrg(upgApi, asUser(uid), 'Công ty Nâng cấp', randomUUID());
+      const topic = await upgApi.execute<EmailTopic>(
+        'email.topic.create',
+        { name: 'Bản tin', preferenceText: 'Tin tức', isDefault: true },
+        { actor: asUser(uid), orgId, idempotencyKey: randomUUID() },
+      );
+      const formA = await upgApi.execute<EmailSignupForm>(
+        'email.signup_form.create',
+        { slug: `form-a-${randomUUID().slice(0, 8)}`, title: 'Form A', topicId: topic.id, consentText: 'Đồng ý', doubleOptIn: true, enabled: true },
+        { actor: asUser(uid), orgId, idempotencyKey: randomUUID() },
+      );
+      const formB = await upgApi.execute<EmailSignupForm>(
+        'email.signup_form.create',
+        { slug: formA.id, title: 'Form B', topicId: topic.id, consentText: 'Đồng ý', doubleOptIn: true, enabled: true },
+        { actor: asUser(uid), orgId, idempotencyKey: randomUUID() },
+      );
+      const formC = await upgApi.execute<EmailSignupForm>(
+        'email.signup_form.create',
+        { slug: `form-c-${randomUUID().slice(0, 8)}`, title: 'Form C', topicId: topic.id, consentText: 'Đồng ý', doubleOptIn: true, enabled: true },
+        { actor: asUser(uid), orgId, idempotencyKey: randomUUID() },
+      );
+
+      const upgAdmin = async <T extends pg.QueryResultRow>(text: string, params: unknown[] = []): Promise<T[]> => {
+        const client = new pg.Client({ connectionString: upgAdminUrl });
+        await client.connect();
+        try {
+          return (await client.query<T>(text, params)).rows;
+        } finally {
+          await client.end();
+        }
+      };
+
+      await upgAdmin(
+        `UPDATE ludy_email.signup_form SET consent_text_version = 'summer-2026' WHERE org_id = $1 AND id = $2`,
+        [orgId, formB.id],
+      );
+      // Submit twice under 'summer-2026' (legacy form:<formA.id>, i.e. form B's slug) before the form is updated to 'v2'.
+      const tokenHash = 'b'.repeat(64);
+      const tokenHash2 = 'd'.repeat(64);
+      const metaHash = 'c'.repeat(64);
+      await upgAdmin(
+        `SELECT ludy_email.signup_form_submit($1, 'legacy-b@example.com', 'Legacy B', $2, $3)`,
+        [formB.slug, tokenHash, metaHash],
+      );
+      await upgAdmin(
+        `SELECT ludy_email.signup_form_submit($1, 'legacy-b2@example.com', 'Legacy B2', $2, $3)`,
+        [formB.slug, tokenHash2, metaHash],
+      );
+      // Even if form B's version is updated to 'v2' (and forms A & C stay on legacy non-conforming versions) before upgrade,
+      // existing tokens/events must map consistently per org+original version and never be rewritten to the newer 'v2' text version.
+      await upgAdmin(
+        `UPDATE ludy_email.signup_form SET consent_text_version = 'v2' WHERE org_id = $1 AND id = $2`,
+        [orgId, formB.id],
+      );
+      await upgAdmin(
+        `UPDATE ludy_email.signup_form SET consent_text_version = '2026-12' WHERE org_id = $1 AND id = $2`,
+        [orgId, formA.id],
+      );
+      await upgAdmin(
+        `UPDATE ludy_email.signup_form SET consent_text_version = 'fall-2026' WHERE org_id = $1 AND id = $2`,
+        [orgId, formC.id],
+      );
+
+      await upgAppPool.end();
+      upgAppPool = undefined;
+
+      // Step 1 (guard DDL migration only, before backfill/validate migration runs):
+      // submitting or disabling an un-backfilled form ('2026-12') and confirming a pre-upgrade token ('form:<slug>', 'summer-2026') succeed.
+      copyFileSync(join(MIGRATIONS, guardFile), join(beforeDir, guardFile));
+      await migrate({ adminUrl: upgAdminUrl, dir: beforeDir, sharedVariantsDir: beforeVariantsDir });
+
+      await expect(
+        upgAdmin(`SELECT ludy_email.signup_form_submit($1, 'mid-a@example.com', 'Mid A', $2, $3)`, [formA.slug, 'e'.repeat(64), metaHash]),
+      ).resolves.toHaveLength(1);
+      await expect(
+        upgAdmin(`UPDATE ludy_email.signup_form SET enabled = false WHERE org_id = $1 AND id = $2`, [orgId, formA.id]),
+      ).resolves.toBeDefined();
+      await expect(upgAdmin(`SELECT ludy_email.signup_form_confirm($1)`, [tokenHash])).resolves.toHaveLength(1);
+      const [midConfirmEvent] = await upgAdmin<{ source: string; version: string }>(
+        `SELECT ce.source, ce.evidence ->> 'consentTextVersion' AS version
+           FROM ludy_email.consent_event ce
+          WHERE ce.org_id = $1 AND ce.action = 'confirm'
+          ORDER BY ce.created_at DESC
+          LIMIT 1`,
+        [orgId],
+      );
+      expect(midConfirmEvent?.source).toBe(`form_id:${formB.id}`);
+      expect(midConfirmEvent?.version).toMatch(/^legacy-[0-9a-f]{16}$/);
+
+      // Step 2 (backfill + validate migration): finishes normalizing remaining un-consumed tokens and untouched forms, and drops temp trigger.
+      await migrate({ adminUrl: upgAdminUrl, dir: MIGRATIONS });
+
+      const [migratedFormA] = await upgAdmin<{ consent_text_version: string }>(
+        `SELECT consent_text_version FROM ludy_email.signup_form WHERE org_id = $1 AND id = $2`,
+        [orgId, formA.id],
+      );
+      expect(migratedFormA?.consent_text_version).toMatch(/^legacy-[0-9a-f]{16}$/);
+
+      const [migratedFormC] = await upgAdmin<{ consent_text_version: string }>(
+        `SELECT consent_text_version FROM ludy_email.signup_form WHERE org_id = $1 AND id = $2`,
+        [orgId, formC.id],
+      );
+      expect(migratedFormC?.consent_text_version).toMatch(/^legacy-[0-9a-f]{16}$/);
+
+      const tempTriggers = await upgAdmin(
+        `SELECT 1 FROM pg_catalog.pg_trigger WHERE tgname = 'a_signup_form_legacy_version_norm' AND NOT tgisinternal`,
+      );
+      expect(tempTriggers).toHaveLength(0);
+
+      const [migratedFormB] = await upgAdmin<{ consent_text_version: string }>(
+        `SELECT consent_text_version FROM ludy_email.signup_form WHERE org_id = $1 AND id = $2`,
+        [orgId, formB.id],
+      );
+      expect(migratedFormB?.consent_text_version).toBe('v2');
+
+      const [migratedToken] = await upgAdmin<{ source: string; consent_text_version: string; contact_point_id: string }>(
+        `SELECT source, consent_text_version, contact_point_id
+           FROM ludy_email.opt_in_token
+          WHERE org_id = $1 AND token_sha256 = $2`,
+        [orgId, tokenHash],
+      );
+      const [migratedToken2] = await upgAdmin<{ source: string; consent_text_version: string; contact_point_id: string }>(
+        `SELECT source, consent_text_version, contact_point_id
+           FROM ludy_email.opt_in_token
+          WHERE org_id = $1 AND token_sha256 = $2`,
+        [orgId, tokenHash2],
+      );
+      expect(migratedToken?.source).toBe(`form_id:${formB.id}`);
+      expect(migratedToken?.consent_text_version).toBe(midConfirmEvent?.version);
+      expect(migratedToken2?.source).toBe(`form_id:${formB.id}`);
+      expect(migratedToken2?.consent_text_version).toBe(midConfirmEvent?.version);
+      expect(migratedToken2?.consent_text_version).not.toBe('v2');
+
+      // Re-issuing an opt-in token post-upgrade from the pre-upgrade consent_event resolves form:<formA.id> (formB's slug)
+      // to form_id:<formB.id> and produces the exact same org-scoped keyed surrogate as midConfirmEvent and migratedToken2.
+      await upgWorker.execute(
+        'email.opt_in_token.issue',
+        { contactPointId: migratedToken2!.contact_point_id, topicId: topic.id, wrapKey: 'a'.repeat(64) },
+        { actor: SYSTEM, orgId, idempotencyKey: randomUUID() },
+      );
+      const [reissued] = await upgAdmin<{ source: string; consent_text_version: string }>(
+        `SELECT source, consent_text_version
+           FROM ludy_email.opt_in_token
+          WHERE org_id = $1 AND contact_point_id = $2 AND topic_id = $3
+          ORDER BY created_at DESC
+          LIMIT 1`,
+        [orgId, migratedToken2!.contact_point_id, topic.id],
+      );
+      expect(reissued?.source).toBe(`form_id:${formB.id}`);
+      expect(reissued?.consent_text_version).toBe(migratedToken2?.consent_text_version);
+    } finally {
+      await upgAppPool?.end();
+      await upgWorkerPool?.end();
+      rmSync(preRoot, { recursive: true, force: true });
+      const dropRoot = new pg.Client({ connectionString: ADMIN });
+      await dropRoot.connect();
+      await dropRoot.query(`DROP DATABASE IF EXISTS ${upgDbName} WITH (FORCE)`);
+      await dropRoot.end();
+    }
+  }, 120_000);
 });

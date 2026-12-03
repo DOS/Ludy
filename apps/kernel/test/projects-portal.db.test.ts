@@ -11,6 +11,7 @@ import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, DEFAULT_MESSAGE_ID_DOMAIN, kernelCommands, kernelQueries, upsertIdentity, type ExportBatch } from '@ludy/kernel';
 import {
+  PORTAL_SESSION_HEADER,
   PROJECT_PORTAL_PAGE_PREFIX,
   type ProjectPortalFeedbackListResult,
   type ProjectPortalFeedbackReplyResult,
@@ -904,6 +905,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
         otpRequest: new RateLimiter({ perMinute: 20 }),
         emailOtpRequest: new RateLimiter({ perMinute: 20 }),
         otpVerify: new RateLimiter({ perMinute: 100 }),
+        emailOtpVerify: new RateLimiter({ perMinute: 100 }),
         feedback: new RateLimiter({ perMinute: 50 }),
       },
     });
@@ -911,10 +913,11 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     const postPortal = async (
       path: string,
       body: unknown,
-      opts: { cookie?: string; https?: boolean } = {},
+      opts: { cookie?: string; sessionHeader?: string; https?: boolean } = {},
     ) => {
       const headers: Record<string, string> = { 'content-type': 'application/json' };
       if (opts.cookie) headers.cookie = opts.cookie;
+      if (opts.sessionHeader) headers[PORTAL_SESSION_HEADER] = opts.sessionHeader;
       if (opts.https) headers['x-forwarded-proto'] = 'https';
       return edgeApp.request(`/api/projects/portal${path}`, {
         method: 'POST',
@@ -1016,37 +1019,40 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     );
     expect(hashChecks.rows[0]).toEqual({ eq: true, xor_diff: false, single_diff: false });
 
-    // 5 failed verify attempts lock the OTP cleanly.
+    // Anti-enumeration (#6305): unlisted email returns identical 401 { verified: false, reason: 'invalid' } without Set-Cookie.
+    const unlistedVerify = await postPortal('/otp/verify', {
+      token: otpLink.token,
+      email: 'unlisted@evil.test',
+      code: '000000',
+    });
+    expect(unlistedVerify.status).toBe(401);
+    expect(unlistedVerify.headers.get('set-cookie')).toBeNull();
+    const unlistedVerifyText = await unlistedVerify.text();
+    expect(JSON.parse(unlistedVerifyText)).toEqual({ verified: false, reason: 'invalid' });
+
+    // 5 failed verify attempts lock the OTP cleanly while returning byte-identical 401 { verified: false, reason: 'invalid' }.
     const wrongCode = code1 === '000000' ? '111111' : '000000';
-    for (const expectedRemaining of [4, 3, 2, 1]) {
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
       const bad = await postPortal('/otp/verify', {
         token: otpLink.token,
         email: allowedEmail,
         code: wrongCode,
       });
       expect(bad.status).toBe(401);
-      expect(await bad.json()).toEqual({
-        verified: false,
-        reason: 'invalid',
-        attemptsRemaining: expectedRemaining,
-      });
+      expect(bad.headers.get('set-cookie')).toBeNull();
+      expect(await bad.text()).toBe(unlistedVerifyText);
     }
-    const lockRes = await postPortal('/otp/verify', {
-      token: otpLink.token,
-      email: allowedEmail,
-      code: wrongCode,
-    });
-    expect(lockRes.status).toBe(423);
-    expect(await lockRes.json()).toEqual({ verified: false, reason: 'locked', attemptsRemaining: 0 });
-    // Even real code fails once locked.
+    // Even real code fails with identical opaque 401 once locked.
     const postLockReal = await postPortal('/otp/verify', {
       token: otpLink.token,
       email: allowedEmail,
       code: code1,
     });
-    expect(postLockReal.status).toBe(423);
+    expect(postLockReal.status).toBe(401);
+    expect(postLockReal.headers.get('set-cookie')).toBeNull();
+    expect(await postLockReal.text()).toBe(unlistedVerifyText);
 
-    // Issue fresh OTP, verify over HTTPS, receive HttpOnly Secure SameSite=Lax cookie scoped to /api/projects/portal.
+    // Issue fresh OTP, verify over HTTPS, receive HttpOnly Secure SameSite=Lax cookie AND split-origin sessionToken.
     expect((await postPortal('/otp/request', { token: otpLink.token, email: allowedEmail })).status).toBe(200);
     await drainMails();
     expect(sentMails).toHaveLength(2);
@@ -1059,7 +1065,11 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
       { https: true },
     );
     expect(okVerify.status).toBe(200);
-    expect(await okVerify.json()).toEqual({ verified: true });
+    const okVerifyJson = (await okVerify.json()) as { verified: boolean; sessionToken?: string };
+    expect(okVerifyJson.verified).toBe(true);
+    expect(typeof okVerifyJson.sessionToken).toBe('string');
+    expect(okVerifyJson.sessionToken?.startsWith('pp1.')).toBe(true);
+    const sessionToken = okVerifyJson.sessionToken!;
     const setCookieHeader = okVerify.headers.get('set-cookie') ?? '';
     expect(setCookieHeader).toContain('ludy_portal_session=');
     expect(setCookieHeader).toContain('Path=/api/projects/portal');
@@ -1067,6 +1077,15 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     expect(setCookieHeader).toContain('SameSite=Lax');
     expect(setCookieHeader).toContain('Secure');
     const cookiePair = setCookieHeader.split(';')[0]!;
+
+    // Split-origin x-ludy-portal-session header (with zero Cookie) unlocks view + feedback too (#6305).
+    const headerUnlockedView = await postPortal('/view', { token: otpLink.token }, { sessionHeader: sessionToken });
+    expect(headerUnlockedView.status).toBe(200);
+    expect(await headerUnlockedView.json()).toMatchObject({
+      requiresEmailOtp: false,
+      portalLabel: 'Cổng OTP Acme',
+      allowClientFeedback: true,
+    });
 
     // Cookie unlocks view + feedback, and never mutates ludy_kernel.task.status or task_comment.
     const unlockedView = await postPortal('/view', { token: otpLink.token }, { cookie: cookiePair });
@@ -1345,6 +1364,17 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     );
     expect(revokedCookieFb.status).toBe(401);
     expect(revokedCookieFb.headers.get('set-cookie')).toContain('Max-Age=0');
+
+    const revokedHeaderView = await postPortal('/view', { token: otpLink.token }, { sessionHeader: sessionToken });
+    expect(revokedHeaderView.status).toBe(200);
+    expect(await revokedHeaderView.json()).toMatchObject({ requiresEmailOtp: true });
+
+    const revokedHeaderFb = await postPortal(
+      '/feedback',
+      { token: otpLink.token, verdict: 'approved', authorName: 'Old Header' },
+      { sessionHeader: sessionToken },
+    );
+    expect(revokedHeaderFb.status).toBe(401);
 
     // Anti-spam feedback cap <= 200 per link -> 429 PORTAL_FEEDBACK_LIMIT.
     const capLink = await createLink('member', {

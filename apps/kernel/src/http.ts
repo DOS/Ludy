@@ -25,6 +25,7 @@ import {
   MAX_SOCIAL_VIDEO_MS,
   MAX_UPLOAD_BYTES,
   ORG_HEADER,
+  PORTAL_SESSION_HEADER,
   PROJECT_PORTAL_PAGE_PREFIX,
   ROADMAP_VOTER_HEADER,
   SIGN_DEPOSIT_PROOF_MAX_BYTES,
@@ -304,6 +305,7 @@ import {
 import {
   PORTAL_PUBLIC_FEEDBACK_PER_MINUTE,
   PORTAL_PUBLIC_OTP_EMAIL_REQUESTS_PER_MINUTE,
+  PORTAL_PUBLIC_OTP_EMAIL_VERIFIES_PER_MINUTE,
   PORTAL_PUBLIC_OTP_REQUESTS_PER_MINUTE,
   PORTAL_PUBLIC_OTP_VERIFIES_PER_MINUTE,
   PORTAL_PUBLIC_VIEWS_PER_MINUTE,
@@ -314,7 +316,7 @@ import {
   portalOtpRequest,
   portalOtpVerify,
   portalView,
-  verifyPortalCookieForBody,
+  verifyPortalSessionForBody,
 } from './projects-portal.ts';
 import {
   SIGN_ATTACHMENT_MAX_BYTES,
@@ -375,6 +377,18 @@ import {
   renderSignupFormPage,
   requestMetaSha256,
 } from './email-signup.ts';
+import { parseUnsubscribeKeyRing, type UnsubscribeKeyRing } from './email-unsubscribe-tokens.ts';
+import {
+  computePreferencesVersion,
+  EMAIL_UNSUBSCRIBE_HEADERS,
+  EMAIL_UNSUBSCRIBE_POSTS_PER_MINUTE,
+  EMAIL_UNSUBSCRIBE_VIEWS_PER_MINUTE,
+  emailUnsubscribeApply,
+  emailUnsubscribeView,
+  renderGenericUnsubscribePage,
+  renderUnsubscribePage,
+  type UnsubscribeAction,
+} from './email-unsubscribe.ts';
 import { createTurnstileVerifier, type TurnstileVerifier } from './turnstile.ts';
 import {
   BOOKING_POLLS_PER_MINUTE,
@@ -456,6 +470,8 @@ export interface HttpDeps {
   aiEnabled: boolean;
   // Outbound mail for invites (issue #129). Unset: off, and the inviter passes the one-time link on.
   mailer?: MailProvider;
+  // Dedicated HMAC key ring for Email E6 one-click unsubscribe and preference links (#543).
+  unsubscribeKeyRing?: UnsubscribeKeyRing;
   // Refused requests per minute per client address on POST /webhooks/mail/:provider (counted on 400/401, peeked before bodyLimit).
   mailWebhookLimit?: RateLimiter;
   // The bank feed adapters that take signed notices, by provider id (ADR-0039): POST /api/bank-feed/<id>/webhook exists
@@ -618,12 +634,13 @@ export interface HttpDeps {
     ideas: RateLimiter;
     votes: RateLimiter;
   }>;
-  // Per-client rate limiters for Projects Client Portal public routes (#5893, #5894).
+  // Per-client rate limiters for Projects Client Portal public routes (#5893, #5894, #6305).
   portalLimits?: Partial<{
     views: RateLimiter;
     otpRequest: RateLimiter;
     emailOtpRequest: RateLimiter;
     otpVerify: RateLimiter;
+    emailOtpVerify: RateLimiter;
     feedback: RateLimiter;
   }>;
   // Per-client, per-opening, and CV upload concurrency limiters for HR Stage 7F public careers routes (#5383).
@@ -3424,6 +3441,8 @@ export function createHttpApp(deps: HttpDeps) {
     const portalOtpReqLimit = deps.portalLimits?.otpRequest ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_OTP_REQUESTS_PER_MINUTE });
     const portalOtpEmailLimit = deps.portalLimits?.emailOtpRequest ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_OTP_EMAIL_REQUESTS_PER_MINUTE });
     const portalOtpVerifyLimit = deps.portalLimits?.otpVerify ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_OTP_VERIFIES_PER_MINUTE });
+    const portalOtpVerifyEmailLimit =
+      deps.portalLimits?.emailOtpVerify ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_OTP_EMAIL_VERIFIES_PER_MINUTE });
     const portalFeedbackLimit = deps.portalLimits?.feedback ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_FEEDBACK_PER_MINUTE });
 
     const setPortalSecurityHeaders = (c: Context) => {
@@ -3485,9 +3504,14 @@ export function createHttpApp(deps: HttpDeps) {
     app.post('/api/projects/portal/view', portalEdgeGuard(portalViewLimit), portalBodyLimit(2048), async (c) => {
       try {
         const rawBody = await c.req.json().catch(() => null);
-        const verifiedCookie = verifyPortalCookieForBody(rawBody, c.req.header('cookie'), portalSessionKey);
-        const view = await portalView(runtime, rawBody, verifiedCookie?.emailHash ?? null);
-        if (verifiedCookie && (!view || view.requiresEmailOtp)) {
+        const verifiedSession = verifyPortalSessionForBody(
+          rawBody,
+          c.req.header(PORTAL_SESSION_HEADER),
+          c.req.header('cookie'),
+          portalSessionKey,
+        );
+        const view = await portalView(runtime, rawBody, verifiedSession?.emailHash ?? null);
+        if (verifiedSession && (!view || view.requiresEmailOtp)) {
           c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
         }
         return view ? c.json(view) : portalOpaqueInvalid(c);
@@ -3522,8 +3546,10 @@ export function createHttpApp(deps: HttpDeps) {
           rawBody,
           clientIp(c, config.TRUSTED_PROXY_HOPS),
           portalSessionKey,
+          (bucket) => portalOtpVerifyEmailLimit.take(bucket),
         );
         if (res.status === 'not_found') return portalOpaqueInvalid(c);
+        if (res.status === 'rate_limited') return roadmapRateLimited(c, res.retryAfterSeconds);
         if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
         if (res.status === 'ok') {
           c.header(
@@ -3532,11 +3558,7 @@ export function createHttpApp(deps: HttpDeps) {
           );
           return c.json(res.result, 200);
         }
-        if (res.status === 'locked') {
-          c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
-          return c.json({ verified: false, reason: res.reason, attemptsRemaining: res.attemptsRemaining }, 423);
-        }
-        return c.json({ verified: false, reason: res.reason, attemptsRemaining: res.attemptsRemaining }, 401);
+        return c.json({ verified: false, reason: 'invalid' }, 401);
       } catch (error) {
         return problem(c, error);
       }
@@ -3550,6 +3572,7 @@ export function createHttpApp(deps: HttpDeps) {
           rawBody,
           c.req.header('cookie'),
           portalSessionKey,
+          c.req.header(PORTAL_SESSION_HEADER),
         );
         if (res.status === 'not_found') return portalOpaqueInvalid(c);
         if (res.status === 'otp_required') {
@@ -3970,6 +3993,107 @@ export function createHttpApp(deps: HttpDeps) {
             emailPageHeaders(Boolean(emailTurnstileSiteKey)),
           );
         }
+        return problem(c, error);
+      }
+    });
+
+    const unsubscribeKeyRing = deps.unsubscribeKeyRing ?? parseUnsubscribeKeyRing(config);
+    const emailUnsubscribeViews = new RateLimiter({ perMinute: EMAIL_UNSUBSCRIBE_VIEWS_PER_MINUTE });
+    const emailUnsubscribePosts = new RateLimiter({ perMinute: EMAIL_UNSUBSCRIBE_POSTS_PER_MINUTE });
+    const genericUnsubscribeResponse = () =>
+      new Response(renderGenericUnsubscribePage(config.BRAND_NAME), {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=UTF-8', ...EMAIL_UNSUBSCRIBE_HEADERS },
+      });
+
+    app.get('/-/u/:token', async (c) => {
+      const limited = emailBudget(c, emailUnsubscribeViews);
+      if (limited) return limited;
+      try {
+        const token = c.req.param('token');
+        const view = await emailUnsubscribeView(runtime, token, unsubscribeKeyRing);
+        if (!view) return genericUnsubscribeResponse();
+        return c.html(renderUnsubscribePage({ token, state: view.state, brand: config.BRAND_NAME }), 200, EMAIL_UNSUBSCRIBE_HEADERS);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/-/u/:token', bodyLimit({ maxSize: 16_384 }), async (c) => {
+      const limited = emailBudget(c, emailUnsubscribePosts);
+      if (limited) return limited;
+      c.header('cache-control', 'no-store');
+      try {
+        const token = c.req.param('token');
+        const rawBody = await c.req.parseBody({ all: true }).catch(() => ({} as Record<string, unknown>));
+        const pickSingle = (value: unknown): string | null => {
+          if (typeof value === 'string') return value;
+          if (Array.isArray(value)) {
+            const first = value.find((item): item is string => typeof item === 'string');
+            return first ?? null;
+          }
+          return null;
+        };
+        const listUnsubscribe = pickSingle(rawBody['List-Unsubscribe']);
+        const requestedAction = pickSingle(rawBody.action);
+        let action: UnsubscribeAction | null = null;
+        if (listUnsubscribe === 'One-Click' || requestedAction === 'one_click') {
+          action = 'one_click';
+        } else if (requestedAction === 'unsubscribe_all') {
+          action = 'unsubscribe_all';
+        } else if (requestedAction === 'preferences') {
+          action = 'preferences';
+        }
+        if (!action) return genericUnsubscribeResponse();
+
+        let optInTopicIds: string[] = [];
+        let optOutTopicIds: string[] = [];
+        if (action === 'preferences') {
+          const current = await emailUnsubscribeView(runtime, token, unsubscribeKeyRing);
+          if (!current) return genericUnsubscribeResponse();
+          const submittedVersion = pickSingle(rawBody.prefsVersion);
+          if (submittedVersion === null || submittedVersion !== computePreferencesVersion(current.state.topics)) {
+            return c.html(
+              renderUnsubscribePage({ token, state: current.state, stalePreferences: true, brand: config.BRAND_NAME }),
+              200,
+              EMAIL_UNSUBSCRIBE_HEADERS,
+            );
+          }
+          const currentShownIds = new Set(current.state.topics.map((t) => t.id));
+          const rawShown = pickSingle(rawBody.shownTopics);
+          const allowedIds =
+            rawShown !== null
+              ? new Set(
+                  rawShown
+                    .split(',')
+                    .map((s) => s.trim())
+                    .filter((id) => currentShownIds.has(id)),
+                )
+              : currentShownIds;
+          const rawTopics = rawBody.topics;
+          const selected = new Set(
+            (Array.isArray(rawTopics) ? rawTopics : rawTopics !== undefined ? [rawTopics] : []).filter(
+              (item): item is string => typeof item === 'string' && allowedIds.has(item),
+            ),
+          );
+          optInTopicIds = [...selected];
+          optOutTopicIds = [...allowedIds].filter((id) => !selected.has(id));
+        }
+
+        const applied = await emailUnsubscribeApply(runtime, {
+          rawToken: token,
+          keyRing: unsubscribeKeyRing,
+          action,
+          optInTopicIds,
+          optOutTopicIds,
+        });
+        if (!applied) return genericUnsubscribeResponse();
+        return c.html(
+          renderUnsubscribePage({ token, state: applied, updatedAction: applied.action, brand: config.BRAND_NAME }),
+          200,
+          EMAIL_UNSUBSCRIBE_HEADERS,
+        );
+      } catch (error) {
         return problem(c, error);
       }
     });

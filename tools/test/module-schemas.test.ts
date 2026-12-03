@@ -79,6 +79,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['ads', 'crm', 'social'],
     why: "the Inbox card of an Engage proposal (E4 #3863) says what the proposal is about, read as the approver: a booking and its event type (crm), a quote and its customer (crm), a post and its variants (social) and a live ad launch with its draft and account (ads). The kernel cannot import a module and the card shows the thing to be changed, so it reads those rows by plain SQL, only for the commands of the twin list, in the approver's own context (RLS applies) and only for an owner or an admin",
   },
+  'packages/kernel/src/mail.ts': {
+    modules: ['email'],
+    why: 'kernel.mail.queue.begin checks ludy_email.subscription when ctx.installed(\'email\') is true and the queued marketing mail carries contactPointId and topicId, suppressing pre-queued Batch 2 messages immediately after one-click or preference topic opt-out (#543)',
+  },
   'packages/kernel/src/mcp-wake.ts': {
     modules: ['meetings'],
     why: "kernel.mcp.wake.minutes_targets asks the worker-only definer ludy_meetings.minutes_wake_open one boolean (#4536) when the wake job for a published minutes event runs: the meeting still exists, is still org-visible and its text period is open, so a meeting narrowed, deleted or shredded after the publish sends no id to the grants (the job runs only after meetings checked it is installed and on, apps_off)",
@@ -156,6 +160,8 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/missing-invoice-mail.ts': { modules: ['finance'], why: 'the missing invoice reminders, timed only when finance is installed (worker.ts)' },
   'apps/kernel/src/email-domain-check.ts': { modules: ['email'], why: 'the sender domain check sweep (email plan 3.4, #540): claims the due domains through ludy_email.domain_checks_claim and records each result, worked and scheduled only when email is installed (worker.ts)' },
   'apps/kernel/src/email-signup.ts': { modules: ['email'], why: 'public email hosted signup and double opt-in confirmation routes (ludy_email.signup_form_* definers, #542), registered only when email is installed (http.ts)' },
+  'apps/kernel/src/email-unsubscribe.ts': { modules: ['email'], why: 'public email one-click unsubscribe (RFC 8058) and topic preference routes (ludy_email.unsubscribe_view and unsubscribe_apply definers, #543), registered only when email is installed (http.ts)' },
+  'apps/kernel/src/inbound.ts': { modules: ['email'], why: 'worker-side mailto:unsubscribe+<token>@INBOUND_DOMAIN handler calls worker-only ludy_email.unsubscribe_token_resolve_mail only when runtime.installed(\'email\') is true (#543)' },
   'apps/kernel/src/notes-worker.ts': { modules: ['notes'], why: 'the notes jobs, worked and scheduled only when notes is installed (worker.ts)' },
   'apps/kernel/src/projects-portal.ts': { modules: ['projects'], why: 'the orgless client portal view, OTP request/verify, and tainted feedback submission routes (ludy_projects.portal_link_view, portal_link_open, portal_otp_request, portal_otp_verify, portal_feedback_submit definers, #5893, #5894, ADR-0062), registered only when projects is installed (http.ts)' },
   'apps/kernel/src/projects-portal-worker.ts': { modules: ['projects'], why: 'the nightly client portal OTP retention sweep (ludy_projects.cleanup_portal_otp_due_orgs, #5894, ADR-0062), worked and scheduled only when projects is installed (worker.ts)' },
@@ -165,11 +171,12 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/projects-recurring-worker.ts': { modules: ['projects'], why: 'the recurring project task sweep (crove_projects.recurring_tasks_due), worked and scheduled only when projects is installed (worker.ts)' },
   'apps/kernel/src/projects-roadmap-worker.ts': { modules: ['projects'], why: 'the nightly public roadmap OTP retention sweep (crove_projects.cleanup_roadmap_otp_due_orgs, #4399), worked and scheduled only when projects is installed (worker.ts)' },
   'apps/kernel/src/sign-hook.ts': { modules: ['sign'], why: 'the minute sweep of queued eSign outbound webhooks (#4440): the worker-only ludy_sign.webhook_open definer lists queued deliveries, worked and scheduled only when sign is installed (worker.ts)' },
+  'apps/kernel/src/sign-bulk-worker.ts': { modules: ['sign'], why: 'eSign bulk-send fan-out worker and stale batch cleanup sweep, worked and scheduled only when sign is installed (worker.ts)' },
   'apps/kernel/src/sign-worker.ts': { modules: ['sign'], why: 'the eSign PDF inspect/seal workers and sweeps, worked and scheduled only when sign is installed (worker.ts)' },
   'apps/kernel/src/period-balance.ts': { modules: ['finance'], why: 'the period balance reconciliation, worked and scheduled only when finance is installed (worker.ts)' },
   'apps/kernel/src/public-page-gate.ts': {
     modules: ['crm', 'email', 'meetings', 'projects', 'social'],
-    why: 'orgless public-page entitlement gate (#3393, #4903, #5893, #542, ADR-0053): calls ludy_social.public_page_org only from social public routes (mounted only when social is installed), ludy_crm.public_page_org only from crm public routes (mounted only when crm is installed), ludy_email.public_page_org only from email signup routes (mounted only when email is installed), ludy_projects.public_page_org only from projects portal routes behind POST /api/projects/portal/view (mounted only when projects is installed), and ludy_meetings.public_page_org only from apps/kernel/src/minutes-link.ts behind POST /api/minutes/view (mounted only when meetings is installed)',
+    why: 'orgless public-page entitlement gate (#3393, #4903, #5893, #542, #543, ADR-0053): calls ludy_social.public_page_org only from social public routes (mounted only when social is installed), ludy_crm.public_page_org only from crm public routes (mounted only when crm is installed), ludy_email.public_page_org only from email signup and unsubscribe routes (mounted only when email is installed), ludy_projects.public_page_org only from projects portal routes behind POST /api/projects/portal/view (mounted only when projects is installed), and ludy_meetings.public_page_org only from apps/kernel/src/minutes-link.ts behind POST /api/minutes/view (mounted only when meetings is installed)',
   },
   'apps/kernel/src/quote-link.ts': { modules: ['crm'], why: 'the public quote page route (the definer crove_crm.quote_link_view), registered only when crm is installed (http.ts)' },
   'apps/kernel/src/report-link.ts': { modules: ['social'], why: 'public report link routes, registered only when social is installed (http.ts)' },

@@ -147,6 +147,10 @@ function createStubRuntime() {
         text = JSON.stringify({
           body: 'Cam on ban da tham gia buoi trao doi ke hoach ban hang.\n\nLan se gui tai lieu ke hoach trong tuan sau.',
         });
+      } else if (feature === 'meetings.followup_reply') {
+        text = JSON.stringify({
+          items: [{ n: 1, status: 'confirmed', r: 1, quote: 'Ben anh dong y voi bao gia nay.' }],
+        });
       } else if (feature === 'meetings.deal_update') {
         text = JSON.stringify({ nextStep: { text: 'Gui tai lieu ke hoach cho Lan.', item: 1 }, note: 'Hai ben thong nhat chot ke hoach ban hang.' });
       } else if (feature === 'notes.summary') {
@@ -788,6 +792,14 @@ function createStubRuntime() {
         output: {
           draftText:
             'Theo Dieu 3, thoi han thanh toan la trong vong 15 ngay ke tu ngay hai ben ky bien ban nghiem thu.',
+        },
+        usage: zeroUsage,
+      }),
+      bulkListCheck: async () => ({
+        output: {
+          summaryText: 'Danh sach co 2 dong hop le, san sang gui.',
+          headerMappings: [{ header: 'Ghi chu khac', targetField: 'company_name', confidence: 'low' }],
+          warnings: [],
         },
         usage: zeroUsage,
       }),

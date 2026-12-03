@@ -139,14 +139,8 @@ export function PublicPortalView({
       const res = await verifyProjectPortalOtp(token, otpEmail, otpCode);
       if (res.kind === 'verified') {
         onOtpVerified?.();
-      } else if (res.kind === 'locked') {
-        setOtpError(t('otpLocked'));
-      } else if (res.kind === 'wrongCode') {
-        if (res.reason === 'not_ready') {
-          setOtpError(t('otpNotReady'));
-        } else {
-          setOtpError(t('otpInvalidCode', { remaining: res.attemptsRemaining }));
-        }
+      } else if (res.kind === 'invalidCode') {
+        setOtpError(t('otpInvalidCode'));
       } else if (res.kind === 'rateLimited') {
         setOtpError(t('rateLimited'));
       } else if (res.kind === 'invalidLink') {

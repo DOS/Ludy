@@ -63,6 +63,8 @@ export const MEMBER_VY_FEATURES = {
   'meetings.commitments': { module: 'meetings', expiryMinutes: 30 },
   // The recorder's Vy drafting a personal-note follow-up email from the meeting's summary, decisions and action items (#4292): one model call, the member waiting for it, the text edited before send and never stored in vy_result (counts only).
   'meetings.followup_note': { module: 'meetings', expiryMinutes: 30 },
+  // The recorder's Vy reading verified inbound email replies to the follow-up mail per published action item (#6299, #6102 step 2): one foreground call, checked quotes only from verified replies, never stored.
+  'meetings.followup_reply': { module: 'meetings', expiryMinutes: 30 },
   // The recorder's Vy suggesting the minutes template of one meeting from its transcript when code could not tell, in the foreground (#4772): one model call, the member waiting for it, the answer shown and never stored (counts only). Its own key, so it never cuts off a transcription, a summary, a translation, a question, a brief, chapters, commitments or a title (#3029).
   'meetings.template_suggest': { module: 'meetings', expiryMinutes: 30 },
   'meetings.deal_update': { module: 'meetings', expiryMinutes: 30 },

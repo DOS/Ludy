@@ -2128,6 +2128,12 @@ export const SIGN_SIGNER_ROLES = ['signer', 'approver', 'cc'] as const;
 export type SignSignerRole = (typeof SIGN_SIGNER_ROLES)[number];
 export const SIGN_DELIVERY_MODES = ['link', 'email'] as const;
 export type SignDeliveryMode = (typeof SIGN_DELIVERY_MODES)[number];
+export const SIGN_BULK_SEND_SOURCE_KINDS = ['csv', 'xlsx', 'crm', 'manual'] as const;
+export type SignBulkSendSourceKind = (typeof SIGN_BULK_SEND_SOURCE_KINDS)[number];
+export const SIGN_BULK_SEND_STATUSES = ['queued', 'processing', 'completed', 'partial_failure', 'failed', 'cancelled'] as const;
+export type SignBulkSendStatus = (typeof SIGN_BULK_SEND_STATUSES)[number];
+export const SIGN_BULK_SEND_RECIPIENT_STATUSES = ['queued', 'merging', 'sent', 'failed', 'cancelled'] as const;
+export type SignBulkSendRecipientStatus = (typeof SIGN_BULK_SEND_RECIPIENT_STATUSES)[number];
 export const SIGN_SIGNER_STATUSES = ['waiting', 'pending', 'viewed', 'signed', 'declined', 'voided', 'expired'] as const;
 export type SignSignerStatus = (typeof SIGN_SIGNER_STATUSES)[number];
 export const SIGN_SIGNATURE_KINDS = ['draw', 'type'] as const;
@@ -2250,6 +2256,22 @@ export type SignEnvelopeTable = Refine<
     inspect_status: Generated<SignInspectStatus>;
     seal_status: SignSealStatus | null;
     relationship_kind: SignRelationshipKind | null;
+  }
+>;
+
+export type SignBulkSendTable = Refine<
+  G.SignBulkSendTable,
+  {
+    delivery_mode: SignDeliveryMode;
+    source_kind: Generated<SignBulkSendSourceKind>;
+    status: Generated<SignBulkSendStatus>;
+  }
+>;
+
+export type SignBulkSendRecipientTable = Refine<
+  G.SignBulkSendRecipientTable,
+  {
+    status: Generated<SignBulkSendRecipientStatus>;
   }
 >;
 
@@ -2464,6 +2486,8 @@ type Refined = Tables<{
   'ludy_projects.roadmap_item': ProjectsRoadmapItemTable;
   'ludy_projects.roadmap_signal': ProjectsRoadmapSignalTable;
   'ludy_sign.ai_analysis': SignAiAnalysisTable;
+  'ludy_sign.bulk_send': SignBulkSendTable;
+  'ludy_sign.bulk_send_recipient': SignBulkSendRecipientTable;
   'ludy_sign.ca_signing_request': SignCaSigningRequestTable;
   'ludy_sign.deposit_profile': G.SignDepositProfileTable;
   'ludy_sign.envelope': SignEnvelopeTable;

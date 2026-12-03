@@ -211,9 +211,10 @@ async function appendConsentAndSyncSubscription(
     basis: EmailConsentBasis;
     source: string;
     evidence: Record<string, unknown>;
+    operatorNote?: string | null | undefined;
     occurredAt?: Date;
   },
-): Promise<{ eventId: string; subscriptionId: string; status: EmailSubscriptionStatus }> {
+): Promise<{ eventId: string; subscriptionId: string; status: EmailSubscriptionStatus; operatorNote: string | null }> {
   // Lock contact_point before inserting consent_event so concurrent writes or PDPL erasure serialize cleanly.
   const lockedCp = await ctx.trx
     .selectFrom('ludy_kernel.contact_point')
@@ -251,6 +252,7 @@ async function appendConsentAndSyncSubscription(
       topic_id: params.topicId,
       status,
       latest_event_id: ev.id,
+      operator_note: params.operatorNote ?? null,
       created_at: ctx.now,
       updated_at: ctx.now,
     })
@@ -258,12 +260,13 @@ async function appendConsentAndSyncSubscription(
       oc.columns(['org_id', 'contact_point_id', 'topic_id']).doUpdateSet({
         status,
         latest_event_id: ev.id,
+        ...(params.operatorNote !== undefined ? { operator_note: params.operatorNote } : {}),
         updated_at: ctx.now,
       }),
     )
-    .returning('id')
+    .returning(['id', 'operator_note'])
     .executeTakeFirstOrThrow();
-  return { eventId: ev.id, subscriptionId: sub.id, status };
+  return { eventId: ev.id, subscriptionId: sub.id, status, operatorNote: sub.operator_note };
 }
 
 async function liveSuppressionForHash(
@@ -475,13 +478,15 @@ async function hydrateContacts(
     created_at: Date;
     updated_at: Date;
   }>,
+  options: { includeOperatorNotes?: boolean } = { includeOperatorNotes: true },
 ): Promise<EmailContact[]> {
   if (rows.length === 0) return [];
+  const includeOperatorNotes = options.includeOperatorNotes !== false;
   const cpIds = rows.map((r) => r.id);
   const subs = await ctx.trx
     .selectFrom('ludy_email.subscription as s')
     .innerJoin('ludy_email.topic as tp', (j) => j.onRef('tp.org_id', '=', 's.org_id').onRef('tp.id', '=', 's.topic_id'))
-    .select(['s.id', 's.contact_point_id', 's.topic_id', 'tp.name as topic_name', 's.status', 's.latest_event_id', 's.updated_at'])
+    .select(['s.id', 's.contact_point_id', 's.topic_id', 'tp.name as topic_name', 's.status', 's.latest_event_id', 's.operator_note', 's.updated_at'])
     .where('s.org_id', '=', ctx.orgId)
     .where('s.contact_point_id', 'in', cpIds)
     .orderBy('tp.name', 'asc')
@@ -496,6 +501,7 @@ async function hydrateContacts(
       topicName: s.topic_name,
       status: s.status,
       latestEventId: s.latest_event_id,
+      ...(includeOperatorNotes ? { operatorNote: s.operator_note } : {}),
       updatedAt: s.updated_at.toISOString(),
     });
     subByCp.set(s.contact_point_id, arr);
@@ -603,7 +609,7 @@ export const emailContactCreate = defineCommand({
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'party', ['org_id', 'id', 'kind', 'name', 'email', 'source_trust', 'created_at', 'updated_at']),
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'contact_point', ['org_id', 'party_id', 'kind', 'value_norm', 'source_trust', 'created_by', 'created_at', 'updated_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at']),
-    tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'operator_note', 'created_at', 'updated_at']),
   ],
   handler: async (ctx, input): Promise<EmailContact> => {
     const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
@@ -612,6 +618,10 @@ export const emailContactCreate = defineCommand({
 
     const toHash = await mailAddressHash(ctx, emailNorm);
     const topicIds = [...new Set(input.topicIds ?? [])];
+    const operatorNote = typeof input.note === 'string' ? sanitizeContactText(input.note, 300) : input.note;
+    if (operatorNote !== undefined && operatorNote !== null && topicIds.length === 0) {
+      throw new DomainError('VALIDATION', 422, 'Hãy chọn ít nhất một chủ đề email khi nhập ghi chú đăng ký');
+    }
     if (topicIds.length > 0) {
       assertNotSuppressedForOptIn(await liveSuppressionForHash(ctx, toHash));
       const foundTopics = await ctx.trx
@@ -694,7 +704,8 @@ export const emailContactCreate = defineCommand({
     }
 
     const basis = input.consentBasis ?? 'in_person';
-    const source = sanitizeContactText(input.consentSource, 200) || (actorUserId ? `member:${actorUserId}` : 'member');
+    const origin = input.consentSource;
+    const source = origin ? `origin:${origin}` : actorUserId ? `member:${actorUserId}` : 'member';
     for (const topicId of topicIds) {
       await appendConsentAndSyncSubscription(ctx, {
         contactPointId: cp.id,
@@ -702,12 +713,18 @@ export const emailContactCreate = defineCommand({
         action: 'opt_in',
         basis,
         source,
-        evidence: { recordedBy: actorUserId, channel: 'manual' },
+        evidence: {
+          recordedBy: actorUserId,
+          channel: 'manual',
+          ...(origin ? { origin } : {}),
+        },
+        ...(operatorNote !== undefined ? { operatorNote } : {}),
       });
     }
 
     ctx.audit({ contactPointId: cp.id, partyId: party.id, topicCount: topicIds.length });
-    const hydrated = await hydrateContacts(ctx, [{ ...cp, party_name: party.name }]);
+    // Omit mutable operator_note from command return so idempotency_key.response never caches PDPL-erasable notes.
+    const hydrated = await hydrateContacts(ctx, [{ ...cp, party_name: party.name }], { includeOperatorNotes: false });
     return hydrated[0]!;
   },
 });
@@ -765,7 +782,7 @@ export const emailSubscriptionChange = defineCommand({
   access: MEMBERS,
   writes: [
     tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at']),
-    tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'operator_note', 'created_at', 'updated_at']),
   ],
   handler: async (ctx, input): Promise<EmailSubscriptionSummary> => {
     const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
@@ -798,15 +815,21 @@ export const emailSubscriptionChange = defineCommand({
     }
 
     const basis = input.basis ?? 'in_person';
-    const source = sanitizeContactText(input.source, 200) || (actorUserId ? `member:${actorUserId}` : 'member');
-    const noteClean = sanitizeContactText(input.note, 500);
+    const origin = input.source;
+    const source = origin ? `origin:${origin}` : actorUserId ? `member:${actorUserId}` : 'member';
+    const noteClean = typeof input.note === 'string' ? sanitizeContactText(input.note, 300) : input.note;
     const res = await appendConsentAndSyncSubscription(ctx, {
       contactPointId: cp.id,
       topicId: topic.id,
       action: input.action,
       basis,
       source,
-      evidence: { recordedBy: actorUserId, ...(noteClean ? { note: noteClean } : {}) },
+      evidence: {
+        recordedBy: actorUserId,
+        channel: 'manual',
+        ...(origin ? { origin } : {}),
+      },
+      ...(noteClean !== undefined ? { operatorNote: noteClean } : {}),
     });
 
     ctx.audit({ contactPointId: cp.id, topicId: topic.id, action: input.action, status: res.status });
@@ -1380,7 +1403,6 @@ export const emailImportCommit = defineCommand({
 
     const sourceTag = actorUserId ? `import:${actorUserId}` : 'import:system';
     const att = input.consentMode === 'import_attested' ? input.attestation! : undefined;
-    const attSource = att ? sanitizeContactText(att.source, 200) || sourceTag : undefined;
     const attConsentVersion = att?.consentTextVersion ?? 'import-attestation-v1';
 
     for (let offset = 0; offset < workItems.length; offset += IMPORT_CHUNK_SIZE) {
@@ -1470,9 +1492,10 @@ export const emailImportCommit = defineCommand({
             basis: 'import_attested',
             source: sourceTag,
             evidence: JSON.stringify({
+              channel: 'csv_import',
               attestedBasis: item.rowBasis ?? att.basis,
-              attestedSource: attSource,
-              consentedAt: att.consentedAt,
+              attestedOrigin: att.source,
+              consentedAt: new Date(att.consentedAt).toISOString(),
               consentTextVersion: attConsentVersion,
               legalConfirmed: true,
               importedBy: actorUserId,
@@ -1666,11 +1689,180 @@ export const emailSignupRecordConfirmMail = defineCommand({
   },
 });
 
+export const emailSubscriptionOptOut = defineCommand({
+  name: 'email.subscription.opt_out',
+  input: z.strictObject({
+    contactPointId: zId,
+    topicId: zId,
+    mailId: zId,
+    source: z.enum(['unsubscribe:mailto', 'unsubscribe:one_click', 'unsubscribe:all', 'unsubscribe:preferences']).default('unsubscribe:mailto'),
+    unsubscribeAll: z.boolean().optional(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  writes: [
+    tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at']),
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'mail_suppression', ['org_id', 'to_hash', 'scope', 'reason', 'source_message_id']),
+  ],
+  handler: async (ctx, input): Promise<{ topicId: string; status: EmailSubscriptionStatus; changed: boolean }> => {
+    const cp = await ctx.trx
+      .selectFrom('ludy_kernel.contact_point')
+      .select(['id', 'kind', 'value_norm', 'erased_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.contactPointId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!cp || cp.erased_at !== null || cp.kind !== 'email' || !cp.value_norm) {
+      throw new DomainError('CONTACT_POINT_NOT_FOUND', 404, 'Không tìm thấy điểm liên hệ hoặc đã bị xóa theo PDPL');
+    }
+    const topic = await ctx.trx
+      .selectFrom('ludy_email.topic')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.topicId)
+      .executeTakeFirst();
+    if (!topic) throw new DomainError('TOPIC_NOT_FOUND', 404, 'Không tìm thấy chủ đề email');
+
+    const toHash = await mailAddressHash(ctx, cp.value_norm);
+    const mailMsg = await ctx.trx
+      .selectFrom('ludy_kernel.mail_message')
+      .select(['id', 'stream', 'to_hash', 'payload'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.mailId)
+      .executeTakeFirst();
+    const mailPayload =
+      mailMsg?.payload && typeof mailMsg.payload === 'object' && !Array.isArray(mailMsg.payload)
+        ? (mailMsg.payload as Record<string, unknown>)
+        : null;
+    if (
+      !mailMsg ||
+      mailMsg.stream !== 'marketing' ||
+      mailMsg.to_hash !== toHash ||
+      typeof mailPayload?.contactPointId !== 'string' ||
+      mailPayload.contactPointId !== cp.id ||
+      typeof mailPayload?.topicId !== 'string' ||
+      mailPayload.topicId !== topic.id
+    ) {
+      throw new DomainError('MAIL_NOT_FOUND', 404, 'Không tìm thấy thư tiếp thị hợp lệ cho điểm liên hệ này');
+    }
+
+    const basis: EmailConsentBasis = input.source === 'unsubscribe:all' || input.source === 'unsubscribe:preferences' ? 'form' : 'api';
+    let changed = false;
+    const currentSub = await ctx.trx
+      .selectFrom('ludy_email.subscription')
+      .select(['id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('contact_point_id', '=', cp.id)
+      .where('topic_id', '=', topic.id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!currentSub || currentSub.status !== 'unsubscribed') {
+      await appendConsentAndSyncSubscription(ctx, {
+        contactPointId: cp.id,
+        topicId: topic.id,
+        action: 'opt_out',
+        basis,
+        source: input.source,
+        evidence: { mailId: input.mailId },
+      });
+      changed = true;
+    }
+
+    if (input.unsubscribeAll) {
+      const otherSubs = await ctx.trx
+        .selectFrom('ludy_email.subscription')
+        .select(['topic_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('contact_point_id', '=', cp.id)
+        .where('topic_id', '!=', topic.id)
+        .where('status', '!=', 'unsubscribed')
+        .orderBy('topic_id')
+        .forUpdate()
+        .execute();
+      for (const other of otherSubs) {
+        await appendConsentAndSyncSubscription(ctx, {
+          contactPointId: cp.id,
+          topicId: other.topic_id,
+          action: 'opt_out',
+          basis,
+          source: input.source,
+          evidence: { mailId: input.mailId },
+        });
+        changed = true;
+      }
+      await ctx.trx
+        .insertInto('ludy_kernel.mail_suppression')
+        .values({
+          org_id: ctx.orgId,
+          to_hash: toHash,
+          scope: 'marketing',
+          reason: 'unsubscribe_all',
+          source_message_id: input.mailId,
+        })
+        .onConflict((oc) => oc.columns(['org_id', 'to_hash', 'scope']).where('lifted_at', 'is', null).doNothing())
+        .execute();
+    }
+
+    const unsubscribeAll = Boolean(input.unsubscribeAll);
+    ctx.audit({ contactPointId: cp.id, topicId: topic.id, source: input.source, changed, unsubscribeAll });
+    return { topicId: topic.id, status: 'unsubscribed', changed };
+  },
+});
+
+export const emailUnsubscribeTokenRevoke = defineCommand({
+  name: 'email.unsubscribe_token.revoke',
+  input: z.strictObject({
+    tokenSha256: z.string().regex(/^[0-9a-f]{64}$/),
+    contactPointId: zId.optional(),
+    mailId: zId.optional(),
+    reason: z.string().trim().min(1).max(200).optional(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  writes: [
+    tableWrite(emailManifest.tables, 'ludy_email', 'unsubscribe_revocation', [
+      'org_id',
+      'token_sha256',
+      'contact_point_id',
+      'mail_id',
+      'reason',
+      'revoked_by',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<{ revoked: true }> => {
+    const reason = sanitizeContactText(input.reason, 200) || 'manual';
+    try {
+      await sql`
+        SELECT ludy_email.unsubscribe_token_revoke(
+          ${input.tokenSha256},
+          ${input.contactPointId ?? null}::uuid,
+          ${input.mailId ?? null}::uuid,
+          ${reason}
+        )
+      `.execute(ctx.trx);
+    } catch (error) {
+      const code = (error as { code?: string; message?: string })?.message;
+      if (code === 'CONTACT_POINT_NOT_FOUND') throw new DomainError('CONTACT_POINT_NOT_FOUND', 404, 'Không tìm thấy điểm liên hệ');
+      if (code === 'MAIL_NOT_FOUND') throw new DomainError('MAIL_NOT_FOUND', 404, 'Không tìm thấy thư');
+      throw error;
+    }
+    const contactPointId = input.contactPointId ?? null;
+    const mailId = input.mailId ?? null;
+    ctx.audit({ contactPointId, mailId });
+    return { revoked: true };
+  },
+});
+
 export const consentCommands = [
   emailTopicCreate,
   emailTopicUpdate,
   emailContactCreate,
   emailSubscriptionChange,
+  emailSubscriptionOptOut,
+  emailUnsubscribeTokenRevoke,
   emailSignupFormCreate,
   emailSignupFormUpdate,
   emailImportCommit,

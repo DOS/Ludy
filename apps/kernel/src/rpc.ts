@@ -183,6 +183,7 @@ import {
   analyzeSignAuditReadiness,
   analyzeSignPacketConsistency,
   askSignVault,
+  checkSignBulkList,
   compareSignPdfVersions,
   draftSignCommentReply,
   draftEnvelopePostSealSummary,
@@ -198,7 +199,7 @@ import {
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
-import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest } from './member-vy-ports.ts';
+import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
@@ -2507,6 +2508,12 @@ export function createRpcHandler(
         draft: os.meetings.followup.draft.handler(meetingsQuery('meetings.followup.draft')),
         // Which recipients answered the sent follow-up (#6102): the recorder's, a verified reply and its Inbox thread, no text of the reply.
         replies: os.meetings.followup.replies.handler(meetingsQuery('meetings.followup.replies')),
+        replyStatus: os.meetings.followup.replyStatus.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => followupReplyStatusOf({ runtime, model: summaryModel, meter: aiMeter ?? (() => null) }, orgId, actor, input.meetingId)),
+        ),
+        replyCheck: os.meetings.followup.replyCheck.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => runMeetingFollowupReply({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input.meetingId)),
+        ),
         // The wording is asked of the model outside any transaction, from the language and sender the draft read in the recorder's own one (recorder only).
         wording: os.meetings.followup.wording.handler(({ context, input }) =>
           inMeetings(context, async (orgId, actor) => {
@@ -6197,6 +6204,12 @@ export function createRpcHandler(
           return runtime.execute('email.subscription.change', rest, { actor, orgId, idempotencyKey });
         }),
       ),
+      revokeUnsubscribeToken: os.email.revokeUnsubscribeToken.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.unsubscribe_token.revoke', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
       signupForms: os.email.signupForms.handler(({ context }) => inEmail(context, (orgId, actor) => runtime.query('email.signup_form.list', {}, { actor, orgId }))),
       createSignupForm: os.email.createSignupForm.handler(({ context, input }) =>
         inEmail(context, (orgId, actor) => {
@@ -8004,6 +8017,27 @@ export function createRpcHandler(
         draft_reply: os.sign.comment.draft_reply.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             draftSignCommentReply({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
+      },
+      bulk: {
+        create: os.sign.bulk.create.handler(signCommand('sign.bulk.create')),
+        cancel: os.sign.bulk.cancel.handler(signCommand('sign.bulk.cancel')),
+        retry_failed: os.sign.bulk.retry_failed.handler(signCommand('sign.bulk.retry_failed')),
+        mint_link: os.sign.bulk.mint_link.handler(signNoIdempotencyCommand('sign.bulk.mint_link')),
+        list: os.sign.bulk.list.handler(signQuery('sign.bulk.list')),
+        get: os.sign.bulk.get.handler(signQuery('sign.bulk.get')),
+        check_list: os.sign.bulk.check_list.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            checkSignBulkList({
               ai: signCoworker,
               runtime,
               orgId,

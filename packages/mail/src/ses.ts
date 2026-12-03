@@ -4,6 +4,7 @@
 // via nodemailer's MailComposer. SES v2 SendEmail has no idempotency key, so sendRetrySafety is 'never'.
 import { createHash, createHmac, createVerify, X509Certificate } from 'node:crypto';
 import MailComposer from 'nodemailer/lib/mail-composer';
+import { buildUnsubscribeHeaders } from './headers.ts';
 import { withDisplayName } from './smtp.ts';
 import {
   type MailErrorKind,
@@ -206,6 +207,7 @@ async function buildRawMime(
   const bareFrom = extractAddress(options.from);
   const defaultFrom = options.from.includes('<') ? cleanHeader(options.from) : { name: options.senderName ?? 'Ludy', address: bareFrom };
   const from = mail.fromName ? withDisplayName(options.from, mail.fromName) : defaultFrom;
+  const unsubscribeHeaders = buildUnsubscribeHeaders(mail);
   const composer = new MailComposer({
     from,
     to: cleanHeader(mail.to),
@@ -216,6 +218,7 @@ async function buildRawMime(
     ...(mail.replyTo ? { replyTo: cleanHeader(mail.replyTo) } : {}),
     ...(mail.inReplyTo ? { inReplyTo: stripControl(mail.inReplyTo) } : {}),
     ...(mail.references?.length ? { references: mail.references.map(stripControl) } : {}),
+    ...(Object.keys(unsubscribeHeaders).length > 0 ? { headers: unsubscribeHeaders } : {}),
     ...(mail.attachments?.length
       ? {
           attachments: mail.attachments.map((a) => ({
