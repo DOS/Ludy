@@ -132,6 +132,8 @@ export const meetingsManifest = defineModule({
       ]),
       // A member's own webhook for the minutes they publish (A6, #3164): definer-only. The address can carry a token in its path and the sealed secret is the broker's envelope, so both are sensitive.
       member_hook: columns(['org_id', 'id', 'user_id', 'fields', 'enabled', 'paused_reason', 'secret_hint', 'previous_until', 'failing_since', 'consecutive_failures', 'last_delivery_at', 'last_status', 'created_at', 'updated_at'], { url: 'sensitive', secret_sealed: 'sensitive', previous_sealed: 'sensitive' }),
+      // Id-only marker on an attendees-only meeting that published minutes were attached to HR (#5914, ADR-0063): visible strictly to the recorder, owners and admins.
+      minutes_hr_link: columns(['org_id', 'id', 'meeting_id', 'copy_id', 'created_by', 'created_at']),
       // The links to the published minutes for people outside the org (#4822): ids, times and a count; the token is kept only as a hash.
       minutes_link: columns(['org_id', 'id', 'meeting_id', 'token_sha256', 'expires_at', 'created_by', 'created_at', 'revoked_at', 'revoked_by', 'first_viewed_at', 'views']),
       // The minutes templates an org's owner or admin writes (#3578): a name and 1 to 8 sections (title, hint for Vy). Layout the org wrote, not personal data; the settings screen asks for no
