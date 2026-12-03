@@ -1243,9 +1243,13 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
               )}
             </>
           )}
-          {m.hidden && <Badge variant="outline">{t('hidden')}</Badge>}
+          {m.hideUncertain ? (
+            <Badge variant="outline" data-testid="conversation-hide-uncertain">{t('hideUncertain')}</Badge>
+          ) : (
+            m.hidden && <Badge variant="outline">{t('hidden')}</Badge>
+          )}
           {m.hideRequest && <Badge variant="outline">{t(m.hideRequest === 'hide' ? 'hiding' : 'unhiding')}</Badge>}
-          {m.hideErrorCode && !m.hideRequest && <span className="text-destructive">{t('hideFailed')}</span>}
+          {m.hideErrorCode && !m.hideRequest && (!m.hideUncertain || m.hideRejected) && <span className="text-destructive">{t('hideFailed')}</span>}
           {canHide && m.hideRequest && m.hideErrorCode && (
             <Button type="button" size="sm" className={TOUCH_BUTTON} variant="outline" loading={hide.isPending} onClick={() => hide.mutate(m.hideRequest === 'hide')}>
               {t('hideAgain')}
@@ -1259,6 +1263,11 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
           {canHide && !m.hideRequest && (
             <Button type="button" size="sm" className={TOUCH_BUTTON} variant="ghost" loading={hide.isPending} data-testid="conversation-hide" onClick={() => hide.mutate(!m.hidden)}>
               {m.hidden ? t('unhide') : t('hide')}
+            </Button>
+          )}
+          {canHide && !m.hideRequest && m.hideUncertain && (
+            <Button type="button" size="sm" className={TOUCH_BUTTON} variant="ghost" loading={hide.isPending} data-testid="conversation-hide-reverse" onClick={() => hide.mutate(m.hidden)}>
+              {m.hidden ? t('hide') : t('unhide')}
             </Button>
           )}
           {supportsPrivateReply && m.privateReplyConversationId && (
