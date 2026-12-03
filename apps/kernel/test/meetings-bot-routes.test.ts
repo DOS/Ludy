@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The meeting bot's two HTTP routes (L4b-3, #6081, ADR-0052) at the edge, with no database: both answer 404 while MEETINGS_BOT is off; with it on, every refusal is the same one 401 body (no bearer, a malformed
+// bearer, a well-formed token nobody holds, a malformed or unknown grant, a body with the wrong keys), refusals are counted per client address and end in a 429, and a request whose credential has the wrong shape never reaches the database. The routes take no browser session: authenticate() is never called for them.
+import { Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler, type CompiledQuery, type DatabaseConnection, type Driver, type QueryResult } from 'kysely';
+import type pg from 'pg';
+import { describe, expect, it } from 'vitest';
+import type { BlobStore, Runtime } from '@ludy/kernel-runtime';
+import { loadConfig } from '../src/config.ts';
+import { createHttpApp } from '../src/http.ts';
+
+const GRANT = 'g'.repeat(43);
+const MEETING = '01900000-0000-7000-8000-0000000000c1';
+
+// A database that answers every statement with no rows: a grant or token nobody holds.
+function emptyDb(): Kysely<unknown> {
+  const connection: DatabaseConnection = {
+    async executeQuery<R>(_query: CompiledQuery): Promise<QueryResult<R>> {
+      return { rows: [] as R[] };
+    },
+    // oxlint-disable-next-line require-yield
+    async *streamQuery() {
+      throw new Error('not supported');
+    },
+  };
+  const driver: Driver = {
+    init: async () => {},
+    acquireConnection: async () => connection,
+    beginTransaction: async () => {},
+    commitTransaction: async () => {},
+    rollbackTransaction: async () => {},
+    releaseConnection: async () => {},
+    destroy: async () => {},
+  };
+  return new Kysely<unknown>({
+    dialect: {
+      createAdapter: () => new PostgresAdapter(),
+      createDriver: () => driver,
+      createIntrospector: (k) => new PostgresIntrospector(k),
+      createQueryCompiler: () => new PostgresQueryCompiler(),
+    },
+  });
+}
+
+function build(botOn: boolean) {
+  const calls = { authenticate: 0, orgless: 0 };
+  const config = loadConfig({
+    DATABASE_URL: 'postgres://localhost/x',
+    AUTH_JWT_SECRET: 'unit-test-jwt-secret-0123456789abcdef',
+    AUTH_ISSUER: 'crove-auth',
+    ...(botOn ? { MEETINGS_BOT: 'on', MEETINGS_BOT_ZOOM_RTMS: 'on' } : {}),
+  });
+  // A runtime whose org-less database answers "no such grant or token" for every call and counts the calls.
+  const runtime = {
+    installed: () => true,
+    modules: () => ['kernel', 'meetings'],
+    orgless: async (fn: (db: unknown) => Promise<unknown>) => {
+      calls.orgless += 1;
+      return fn(emptyDb());
+    },
+  } as unknown as Runtime;
+  const app = createHttpApp({
+    config,
+    runtime,
+    store: {} as BlobStore,
+    authenticate: async () => {
+      calls.authenticate += 1;
+      throw new Error('the bot routes take no session');
+    },
+    pool: {} as pg.Pool,
+    aiEnabled: false,
+  });
+  const exchange = (body: unknown, headers: Record<string, string> = {}) =>
+    app.request('/api/bot/exchange', { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) });
+  const chunk = (headers: Record<string, string> = {}) => app.request('/api/bot/chunk?seq=0&lengthSeconds=15', { method: 'POST', headers: { 'content-type': 'audio/webm', 'content-length': '3', ...headers }, body: 'abc' });
+  return { calls, exchange, chunk };
+}
+
+describe('the meeting bot routes at the edge (#6081)', () => {
+  it('answer 404 while MEETINGS_BOT is off, and never ask for a session or the database', async () => {
+    const { calls, exchange, chunk } = build(false);
+    expect((await exchange({ grant: GRANT, meetingId: MEETING })).status).toBe(404);
+    expect((await chunk({ authorization: `Bearer ${GRANT}` })).status).toBe(404);
+    expect(calls).toEqual({ authenticate: 0, orgless: 0 });
+  });
+
+  it('answer the same 401 body for every refusal, and ask the database only for a well-formed credential', async () => {
+    const { calls, exchange, chunk } = build(true);
+    const answers = await Promise.all([
+      chunk(),
+      chunk({ authorization: 'Bearer short' }),
+      chunk({ authorization: 'Basic abc' }),
+      chunk({ authorization: `Bearer ${GRANT}` }),
+      exchange('not json'),
+      exchange({ grant: GRANT }),
+      exchange({ grant: GRANT, meetingId: MEETING, extra: 1 }),
+      exchange({ grant: 'short', meetingId: MEETING }),
+      exchange({ grant: GRANT, meetingId: MEETING }),
+    ]);
+    const bodies = await Promise.all(answers.map(async (r) => [r.status, await r.text()] as const));
+    for (const [status] of bodies) expect(status).toBe(401);
+    expect(new Set(bodies.map(([, body]) => body)).size).toBe(1);
+    expect(JSON.parse(bodies[0]?.[1] ?? '{}')).toEqual({ code: 'UNAUTHENTICATED', message: 'Không hợp lệ' });
+    // Only a bearer of 43 characters and the two exchange bodies with the right two keys reached the database (the helper then refuses a short grant itself); the rest were refused on their shape.
+    expect(calls.orgless).toBe(3);
+    expect(calls.authenticate).toBe(0);
+  });
+
+  it('count refusals per client address and answer 429 with a retry time once the budget is spent', async () => {
+    const { chunk } = build(true);
+    let limited: Response | null = null;
+    for (let i = 0; i < 40 && limited === null; i += 1) {
+      const answer = await chunk();
+      if (answer.status === 429) limited = answer;
+      else expect(answer.status).toBe(401);
+    }
+    expect(limited).not.toBeNull();
+    expect(Number(limited?.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+    expect(await limited?.json()).toMatchObject({ code: 'RATE_LIMITED' });
+  });
+});

@@ -150,6 +150,12 @@ BEGIN
    WHERE s.org_id = v_org AND s.id = p_session AND s.meeting_id = p_meeting AND s.recorder_user_id = v_user
      AND s.status = 'claimed' AND s.token_expires_at > pg_catalog.clock_timestamp()
      AND EXISTS (
+       SELECT 1
+         FROM ludy_kernel.tenant_member tm
+         JOIN ludy_kernel.tenant t ON t.org_id = tm.org_id AND t.status = 'active'
+         JOIN ludy_kernel.user_account u ON u.id = tm.user_id AND u.disabled_at IS NULL
+        WHERE tm.org_id = s.org_id AND tm.user_id = s.recorder_user_id AND tm.role IN ('owner', 'admin', 'member'))
+     AND EXISTS (
        SELECT 1 FROM ludy_meetings.capture_session c
         WHERE c.org_id = s.org_id AND c.meeting_id = s.meeting_id AND c.kind = 'bot' AND c.ended_at IS NULL)
      FOR UPDATE OF s;

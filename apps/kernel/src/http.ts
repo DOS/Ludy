@@ -4101,7 +4101,16 @@ export function createHttpApp(deps: HttpDeps) {
       const decision = botChunks.take(facts.sessionId);
       if (!decision.allowed) return botTooMany(c, decision.retryAfterSeconds);
       c.header('cache-control', 'no-store');
-      return await takeLivePiece(c, { actor: botActorOf(facts), orgId: facts.orgId, meetingId: facts.meetingId, command: 'meetings.bot.chunk', key: facts.sessionId });
+      return await takeLivePiece(c, {
+        actor: botActorOf(facts),
+        orgId: facts.orgId,
+        meetingId: facts.meetingId,
+        command: 'meetings.bot.chunk',
+        key: facts.sessionId,
+        limiter: botLiveChunks,
+        // A refusal the command raised inside its transaction (the session ended meanwhile) is the same one 401, counted like any other refusal.
+        refusal: (error) => (error instanceof DomainError && error.status === 401 ? botRefused(c) : null),
+      });
     } catch (error) {
       return problem(c, error);
     }
@@ -5739,11 +5748,22 @@ export function createHttpApp(deps: HttpDeps) {
   // recording is the authoritative audio: a piece that fails (here or in the command) is dropped and never touches it. The whole body (at most one MiB) is read
   // after the gate has said the meeting takes live pieces, so a meeting that did not opt in costs no bytes.
   const liveChunks = new ConcurrencyLimiter({ total: 8, perKey: 2 });
+  // The meeting bot sends one piece at a time per session (a second in flight is a retry racing its own first, answered busy).
+  const botLiveChunks = new ConcurrencyLimiter({ total: 8, perKey: 1 });
   // Reads, seals and records one piece for `command` (meetings.live.chunk for the recorder's own extension or app, meetings.bot.chunk for the meeting bot) as `actor`: the same body, size and stall limits and the same sealing for both.
   // `key` limits the pieces in flight per sender. The caller has already said who may send a piece for this meeting.
   async function takeLivePiece(
     c: Context,
-    { actor, orgId, meetingId, command, key }: { actor: UserActor; orgId: string; meetingId: string; command: 'meetings.live.chunk' | 'meetings.bot.chunk'; key: string },
+    { actor, orgId, meetingId, command, key, limiter, refusal }: {
+      actor: UserActor;
+      orgId: string;
+      meetingId: string;
+      command: 'meetings.live.chunk' | 'meetings.bot.chunk';
+      key: string;
+      limiter: ConcurrencyLimiter;
+      // The caller's own answer to a refusal the command raised (the bot answers one body for every 401), or null to answer as every route does.
+      refusal?: (error: unknown) => Response | null;
+    },
   ): Promise<Response> {
     let release: (() => void) | null = null;
     try {
@@ -5761,7 +5781,7 @@ export function createHttpApp(deps: HttpDeps) {
       if (c.req.header('transfer-encoding') !== undefined || !/^\d+$/.test(declared)) throw new DomainError('BAD_REQUEST', 400, 'Tệp phải được gửi kèm Content-Length hợp lệ');
       if (Number(declared) < 1) throw new DomainError('NO_FILE', 400, 'Tệp rỗng');
       if (Number(declared) > LIVE_CHUNK_MAX_BYTES) throw new DomainError('FILE_TOO_LARGE', 413, 'Tệp vượt quá giới hạn tối đa');
-      release = liveChunks.tryAcquire(key);
+      release = limiter.tryAcquire(key);
       if (!release) throw busy(c);
       // Read with a count and a stall timeout, so a body that is longer than it said, or stops arriving, is refused and never held.
       const rawBody = c.req.raw.body;
@@ -5821,7 +5841,7 @@ export function createHttpApp(deps: HttpDeps) {
         wrapSubkey.fill(0);
       }
     } catch (error) {
-      return problem(c, error);
+      return refusal?.(error) ?? problem(c, error);
     } finally {
       release?.();
     }
@@ -5835,7 +5855,7 @@ export function createHttpApp(deps: HttpDeps) {
       const meeting = await meetingFacts(user, orgId, meetingId);
       if (!meeting.isRecorder) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder may send live notes audio');
       if (!meeting.liveNotes) throw new DomainError('LIVE_NOTES_NOT_ENABLED', 409, 'Live notes were not turned on for this meeting');
-      return await takeLivePiece(c, { actor: actorOf(user), orgId, meetingId, command: 'meetings.live.chunk', key: user.userId });
+      return await takeLivePiece(c, { actor: actorOf(user), orgId, meetingId, command: 'meetings.live.chunk', key: user.userId, limiter: liveChunks });
     } catch (error) {
       return problem(c, error);
     }

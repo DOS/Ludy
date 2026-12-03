@@ -2432,6 +2432,7 @@ export class Runtime {
     allowedBriefingReads?: ReadonlySet<string>,
   ): Promise<Lookup<O>> {
     const def = this.#queries.get(name);
+    guardBot(actor, undefined);
     if (!def) {
       const module = moduleOf(name);
       const absent = this.#absentModules ? this.#absentModules.has(module) : true;
@@ -3261,12 +3262,15 @@ export class Runtime {
     // ctx.run and ctx.tryRun call these only while the handler runs, after both are defined.
     const resolveNested = (name: string, nestedInput: unknown, proposalIdOption: string | undefined): NestedRun => {
       const nested = this.#commands.get(name);
+      // A meeting bot's actor runs a nested command only if it declares bot access too, and only for the bot's own meeting.
+      guardBot(base.actor, nested?.bot);
       if (!nested || nested.bootstrap) throw new DomainError('COMMAND_NOT_FOUND', 404, `Không có lệnh ${name}`);
       // A one-time secret answer must never flow back into an unflagged caller whose idempotency row or proposal result could persist it (#3428).
       if (nested.noIdempotency && !def.noIdempotency) {
         throw new Error(`command ${def.name}: cannot run ${nested.name} (noIdempotency) unless ${def.name} also declares noIdempotency: true`);
       }
       const parsed = parseInput(nested.input, nestedInput);
+      guardBotMeeting(base.actor, nested.bot, parsed);
       // A sealed value passed down: the nested command declares it too (its own path), so its audit row and hash are masked as well.
       if (sealed.size > 0 && leaksSealed(maskSealed(parsed, nested.sealedInput), sealed)) {
         throw new Error(`command ${def.name}: its input of ${name} carries a sealed value of this command that ${name} does not declare in sealedInput`);
@@ -4089,6 +4093,7 @@ export class Runtime {
    */
   async stream<O = unknown>(name: string, rawInput: unknown, options: { actor: Actor; orgId: string }, sink: QuerySink): Promise<O> {
     const def = this.#queries.get(name);
+    guardBot(options.actor, undefined);
     if (!def) throw new DomainError('QUERY_NOT_FOUND', 404, `Không có truy vấn ${name}`);
     if (!def.stream) throw new DomainError('NOT_STREAMED', 400, `Truy vấn ${name} không đọc theo luồng`);
     const input = parseInput(def.input, rawInput);

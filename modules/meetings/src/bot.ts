@@ -14,6 +14,7 @@ import { BOT_GRANT_TTL_SECONDS, captureCallOf, zBotStart, zBotStarted, zMeetingL
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { openCapture } from './capture.ts';
 import { recordLivePiece } from './live.ts';
+import { lockMeetingMedia } from './media-record.ts';
 import { vnDay } from './retention.ts';
 import { ROLES, lockMeeting, userOf } from './transcript.ts';
 
@@ -112,7 +113,9 @@ export const meetingBotChunk = defineCommand({
     if (actor.type !== 'user' || !actor.bot || actor.bot.meetingId !== input.meetingId) throw new DomainError('FORBIDDEN', 403, 'Phiên bot không được thực hiện việc này', { rule: 'bot_facet' });
     const bot = actor.bot;
     if (!botEnabled) throw new DomainError('BOT_OFF', 422, 'The meeting bot is not turned on here');
-    // The same order as meetings.bot.start: the meeting row first, then the session row, so the two never wait on each other.
+    // The lock order of every command that touches a meeting's media (the live advisory lock first, as media.record, live.assemble and import take it), then the meeting row as meetings.bot.start does, then the session
+    // row: no two of them wait on each other in a circle. recordLivePiece takes the advisory lock again, which the same transaction holds already.
+    await lockMeetingMedia(ctx, input.meetingId);
     await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
     const { rows } = await sql<{ notice_confirmed: boolean }>`
       SELECT notice_confirmed FROM ludy_meetings.bot_session_use(${bot.sessionId}::uuid, ${input.meetingId}::uuid)`.execute(ctx.trx);

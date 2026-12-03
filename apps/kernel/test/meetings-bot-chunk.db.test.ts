@@ -89,9 +89,9 @@ suite('the meeting bot sends audio pieces (L4b-3, #6081)', () => {
     pools.push(appPool);
     appDb = createDb(appPool);
     runtime = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] });
-    for (const key of ['owner', 'recorder', 'other']) users[key] = await upsertIdentity(appDb, { issuer: 'botchunk', subject: key, email: `${key}@botchunk.test`, name: key });
+    for (const key of ['owner', 'recorder', 'other', 'leaver', 'disabled']) users[key] = await upsertIdentity(appDb, { issuer: 'botchunk', subject: key, email: `${key}@botchunk.test`, name: key });
     orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Bot Chunk')).orgId;
-    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member')`, [orgId, users.recorder, users.other]);
+    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member')`, [orgId, users.recorder, users.other, users.leaver, users.disabled]);
     setBotEnabled(true);
   }, 300_000);
 
@@ -157,6 +157,14 @@ suite('the meeting bot sends audio pieces (L4b-3, #6081)', () => {
     expect(await verifyBotToken(appDb, token)).not.toBeNull();
     await sqlAdmin("UPDATE ludy_meetings.capture_session SET ended_at = now(), ended_reason = 'stopped' WHERE meeting_id = $1", [bot.meetingId]);
     expect(await verifyBotToken(appDb, token)).toBeNull();
+    // A recorder who left the org, and one who was disabled, no longer have a bot: the token is dead at once.
+    const leaver = await liveBot('leaver');
+    expect(await verifyBotToken(appDb, leaver.done.token)).not.toBeNull();
+    await sqlAdmin('DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgId, users.leaver]);
+    expect(await verifyBotToken(appDb, leaver.done.token)).toBeNull();
+    const disabled = await liveBot('disabled');
+    await sqlAdmin('UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1', [users.disabled]);
+    expect(await verifyBotToken(appDb, disabled.done.token)).toBeNull();
   });
 
   it('stores a piece as the recorder with the bot facet, renews the heartbeat, and audits the session and never audio', async () => {
