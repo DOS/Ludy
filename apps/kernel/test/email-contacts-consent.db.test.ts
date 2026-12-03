@@ -766,7 +766,7 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
        VALUES ($1, $2, $3, 'opt_in', 'form', $4, '{"channel":"web_form","consentTextVersion":"v1"}'::jsonb)`,
       [a.orgId, uuidSlugContact.id, topic.id, `form:${uuidSlug}`],
     );
-    await api.execute(
+    await worker.execute(
       'email.opt_in_token.issue',
       { contactPointId: uuidSlugContact.id, topicId: topic.id, wrapKey: 'a'.repeat(64) },
       { actor: SYSTEM, orgId: a.orgId, idempotencyKey: randomUUID() },
@@ -780,5 +780,32 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       [a.orgId, uuidSlugContact.id, topic.id],
     );
     expect(issuedTokens[0]).toEqual({ source: `form:${uuidSlugForm.id}`, consent_text_version: 'v1' });
+
+    // 6. When form B's slug equals form A's UUID, 120 events from form A do not trip form B's per-form rate limit.
+    const formA = await api.execute<EmailSignupForm>(
+      'email.signup_form.create',
+      { slug: `form-a-${randomUUID().slice(0, 8)}`, title: 'Form A', topicId: topic.id, consentText: 'Đồng ý nhận tin', doubleOptIn: true, enabled: true },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    const formB = await api.execute<EmailSignupForm>(
+      'email.signup_form.create',
+      { slug: formA.id, title: 'Form B (UUID slug of A)', topicId: topic.id, consentText: 'Đồng ý nhận tin', doubleOptIn: true, enabled: true },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    await admin(
+      `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
+       SELECT $1, $2, $3, 'opt_in', 'form', $4, '{"channel":"web_form","consentTextVersion":"v1"}'::jsonb
+         FROM generate_series(1, 120)`,
+      [a.orgId, uuidSlugContact.id, topic.id, `form:${formA.id}`],
+    );
+    await expect(
+      emailSignupFormSubmit(api, {
+        slug: formB.slug,
+        email: 'form-b-ok@example.com',
+        name: 'Form B User',
+        metaSha256: 'f'.repeat(64),
+        publicUrl: 'https://ludy.test',
+      }),
+    ).resolves.toMatchObject({ formId: formB.id, orgId: a.orgId });
   });
 });

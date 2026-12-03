@@ -20,6 +20,7 @@ import {
   zEmailSignupFormCreateCall,
   zEmailSubscriptionChangeCall,
   type EmailContact,
+  type EmailContactList,
   type EmailTopic,
   type PersonalDataErasure,
 } from '@ludy/kernel-contract';
@@ -183,6 +184,32 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
       { actor: asUser(userId), orgId, idempotencyKey: randomUUID() },
     );
 
+    const bystander = await api.execute<EmailContact>(
+      'email.contact.create',
+      {
+        email: 'bystander@example.com',
+        name: 'Bystander',
+        topicIds: [topic.id],
+        consentBasis: 'in_person',
+        consentSource: 'trade_show',
+      },
+      { actor: asUser(userId), orgId, idempotencyKey: randomUUID() },
+    );
+    const changeIdemKey = randomUUID();
+    const changed = await api.execute<Record<string, unknown>>(
+      'email.subscription.change',
+      {
+        contactPointId: bystander.id,
+        topicId: topic.id,
+        action: 'opt_in',
+        basis: 'in_person',
+        source: 'phone_call',
+        note: 'Giới thiệu bởi subject@example.com',
+      },
+      { actor: asUser(userId), orgId, idempotencyKey: changeIdemKey },
+    );
+    expect(changed).not.toHaveProperty('operatorNote');
+
     const admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     try {
@@ -262,7 +289,28 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
       { value: 'subject@example.com' },
       { actor: asMfa(userId), orgId, idempotencyKey: randomUUID() },
     );
-    expect(erasure.erased).toContainEqual({ column: 'ludy_email.subscription.operator_note', rows: 1 });
+    expect(erasure.erased).toContainEqual({ column: 'ludy_email.subscription.operator_note', rows: 2 });
+
+    const replayed = await api.execute<Record<string, unknown>>(
+      'email.subscription.change',
+      {
+        contactPointId: bystander.id,
+        topicId: topic.id,
+        action: 'opt_in',
+        basis: 'in_person',
+        source: 'phone_call',
+        note: 'Giới thiệu bởi subject@example.com',
+      },
+      { actor: asUser(userId), orgId, idempotencyKey: changeIdemKey },
+    );
+    expect(replayed).not.toHaveProperty('operatorNote');
+
+    const bystanderAfter = await api.query<EmailContactList>(
+      'email.contact.list',
+      { query: 'bystander@example.com' },
+      { actor: asUser(userId), orgId },
+    );
+    expect(bystanderAfter.contacts[0]?.subscriptions[0]?.operatorNote).toBeNull();
 
     const slug = `inv-${randomUUID().slice(0, 8)}`;
     await api.execute(
