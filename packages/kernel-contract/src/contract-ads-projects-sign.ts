@@ -286,6 +286,14 @@ import {
   zAdsLaunchStopCall,
 } from './ads-campaign.ts';
 import {
+  zEmailFrom,
+  zEmailFromInput,
+  zEmailSenderDomain,
+  zEmailSenderDomainAddCall,
+  zEmailSenderDomainList,
+  zEmailSenderDomainRefCall,
+} from './email.ts';
+import {
   zSignAcceptanceDraftInput,
   zSignAcceptanceDraftResult,
   zSignAuditReadinessAiInput,
@@ -474,6 +482,16 @@ import {
   zSignTemplateDocumentReorderInput,
   zSignTemplateDocumentReorderResult,
 } from './sign.ts';
+
+  // Email (#540, email plan section 3.4): the sender domains an org sends from. Owners and admins read, add, recheck and remove them; every member
+  // reads the From a mail of a stream may carry.
+export const emailContract = {
+  domains: oc.output(zEmailSenderDomainList),
+  addDomain: oc.input(zEmailSenderDomainAddCall).output(zEmailSenderDomain),
+  checkDomain: oc.input(zEmailSenderDomainRefCall).output(z.strictObject({ queued: z.literal(true) })),
+  removeDomain: oc.input(zEmailSenderDomainRefCall).output(z.strictObject({ removed: z.literal(true) })),
+  from: oc.input(zEmailFromInput).output(zEmailFrom),
+};
 
   // Ads (ADR-0040, #2217): the org's ad accounts and the daily spend and results their platforms report, read only. Every
   // member lists the accounts of the entities they read; owners and admins connect and configure. The sandbox ad platform
