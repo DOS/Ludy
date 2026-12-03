@@ -246,6 +246,7 @@ suite('sales e-invoices (#313)', () => {
     const detail = await rpc('inbox/get', await tokenFor(owner), { id: saleProposal });
     expect(detail.body.payload).toMatchObject({ direction: 'sale', buyer: { taxCode: BUYER_TAX_CODE } });
     expect(detail.body.payload.lines.map((l: { account: string }) => l.account)).toEqual(['511', '511', '511']);
+    expect(detail.body.payload.lines.every((l: Record<string, unknown>) => !Object.hasOwn(l, 'debitAccount'))).toBe(true);
     expect(detail.body.payload.journal.map((j: { accountCode: string; debit: string; credit: string }) => [j.accountCode, j.debit, j.credit])).toEqual([
       ['131', '1980000', '0'],
       ['511', '0', '1800000'],
@@ -501,6 +502,7 @@ suite('sales e-invoices (#313)', () => {
     );
     const legacyView = await rpc('inbox/get', await tokenFor(owner), { id: purchase });
     expect(legacyView.body.payload.lines[0]).toMatchObject({ account: '511' });
+    expect(Object.hasOwn(legacyView.body.payload.lines[0], 'debitAccount')).toBe(false);
     await expect(approve(purchase)).rejects.toMatchObject({ code: 'REVENUE_ACCOUNT_ON_PURCHASE', status: 422 });
     // And a valid stored legacy `debitAccount`-only sale payload can be read and edited with `account`.
     await admin((c) =>
@@ -518,6 +520,7 @@ suite('sales e-invoices (#313)', () => {
     );
     const legacySale = await rpc('inbox/get', await tokenFor(owner), { id: sale });
     expect(legacySale.body.payload.lines[0]).toMatchObject({ account: '511' });
+    expect(Object.hasOwn(legacySale.body.payload.lines[0], 'debitAccount')).toBe(false);
     expect(await edit(sale, '5113', legacySale.body.revision)).toMatchObject({ status: 200, body: { revision: legacySale.body.revision + 1, changed: true } });
     for (const id of [sale, purchase]) await runtime.execute('kernel.proposal.reject', { id }, { actor: asUser(owner.userId), orgId: org.orgId });
   });
