@@ -8,6 +8,7 @@ import { useLocale, useTranslations } from 'use-intl';
 import { TAX_OBLIGATIONS, type CashForecast, type TaxObligation } from '@ludy/kernel-contract';
 import { Card } from '@ludy/ui/components/card';
 import { CashForecastItems } from './cash-forecast-items.tsx';
+import { CashForecastLine } from './cash-forecast-line.tsx';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
@@ -56,6 +57,7 @@ export function CashForecastView({ data, version }: { data: CashForecast; versio
             {t('lowNegative')}
           </p>
         )}
+        <CashForecastLine data={data} />
         <div className="mt-4 overflow-x-auto">
           <table className="w-full text-sm">
             <caption className="sr-only">{t('table.caption')}</caption>

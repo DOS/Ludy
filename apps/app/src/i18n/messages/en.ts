@@ -858,6 +858,10 @@ export const en = {
     opening: 'Cash in the books on {date}: {amount}',
     low: 'Lowest expected balance: {amount} on {date}',
     lowNegative: 'The balance is expected to go below zero.',
+    chart: {
+      caption: 'Expected balance each day for the next {days} days',
+      lowLabel: 'Lowest: {amount}',
+    },
     table: {
       caption: 'Expected balance after 30, 60 and 90 days, with what comes in and goes out',
       after: 'After',
