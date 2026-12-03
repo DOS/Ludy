@@ -115,6 +115,23 @@ describe('parseZoomNotice: Realtime Media Streams events (L4b, #6079)', () => {
     for (const event of ZOOM_RTMS_EVENTS.filter((e) => e.endsWith('.rtms_started'))) expect(parseZoomNotice(body(rtms({ event }))), event).toMatchObject({ kind: 'rtms', serverUrls: ['wss://rtms.example.invalid/never-read', 'srt://rtms.example.invalid:9/never-read'] });
   });
 
+  it('drops an address longer than 2048 characters and keeps the rest, in a list and in a comma separated string', () => {
+    const urls = (payload: Record<string, unknown>) => (parseZoomNotice(body(rtms({}, payload))) as { serverUrls: string[] }).serverUrls;
+    const long = `wss://${'a'.repeat(2048)}`;
+    const edge = `wss://${'b'.repeat(2048 - 6)}`;
+    expect(edge).toHaveLength(2048);
+    expect(urls({ server_urls: [long, 'wss://ok.example.invalid', edge] })).toEqual(['wss://ok.example.invalid', edge]);
+    expect(urls({ server_urls: `${long},wss://ok.example.invalid` })).toEqual(['wss://ok.example.invalid']);
+  });
+
+  it('hands hostile strings on exactly as sent (the host check is not the parser\'s job), only trimmed', () => {
+    const urls = (payload: Record<string, unknown>) => (parseZoomNotice(body(rtms({}, payload))) as { serverUrls: string[] }).serverUrls;
+    const hostile = ['wss://u:p@127.0.0.1:8443/x', 'http://localhost', 'wss://rtms.zoom.us.evil.example.invalid/x', 'file:///etc/passwd', 'wss://[::1]/x', 'srt://rtms.example.invalid:9/x'];
+    expect(urls({ server_urls: hostile })).toEqual(hostile);
+    expect(urls({ server_urls: hostile.join(',') })).toEqual(hostile);
+    expect(urls({ server_urls: hostile.map((h) => `  ${h}\t`) })).toEqual(hostile);
+  });
+
   it('takes the addresses as one comma separated string or as a list, from the payload or its object, as strings only and at most sixteen', () => {
     const urls = (payload: Record<string, unknown>) => (parseZoomNotice(body(rtms({}, payload))) as { serverUrls: string[] }).serverUrls;
     expect(urls({ server_urls: ' wss://a.example.invalid , ,wss://b.example.invalid ' })).toEqual(['wss://a.example.invalid', 'wss://b.example.invalid']);
