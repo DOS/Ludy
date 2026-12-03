@@ -89,21 +89,22 @@ function PartyTable({ ledger, partyLabel, customers = false }: { ledger: PartyLe
   return (
     <DataTable
       stickyFirstCol
+      stacked
       numeric={[2, 3, 4, 5]}
       head={[t('columns.taxCode'), partyLabel, t('columns.opening'), t('columns.increase'), t('columns.decrease'), t('columns.closing')]}
       foot={
         <TableRow>
           <TableCell />
           <TableCell className="text-foreground">{t('total')}</TableCell>
-          <TableCell className={NUM}>{f.money(ledger.totals.opening)}</TableCell>
-          <TableCell className={NUM}>{f.money(ledger.totals.increase)}</TableCell>
-          <TableCell className={NUM}>{f.money(ledger.totals.decrease)}</TableCell>
-          <TableCell className={NUM}>{f.money(ledger.totals.closing)}</TableCell>
+          <TableCell data-label={t('columns.opening')} className={NUM}>{f.money(ledger.totals.opening)}</TableCell>
+          <TableCell data-label={t('columns.increase')} className={NUM}>{f.money(ledger.totals.increase)}</TableCell>
+          <TableCell data-label={t('columns.decrease')} className={NUM}>{f.money(ledger.totals.decrease)}</TableCell>
+          <TableCell data-label={t('columns.closing')} className={NUM}>{f.money(ledger.totals.closing)}</TableCell>
         </TableRow>
       }>
       {ledger.rows.map((row) => (
         <TableRow key={row.partyId ?? 'none'}>
-          <TableCell className="font-mono text-xs text-muted-foreground">{row.partyTaxCode ?? ''}</TableCell>
+          <TableCell data-label={t('columns.taxCode')} className="font-mono text-xs text-muted-foreground">{row.partyTaxCode ?? ''}</TableCell>
           <TableCell className="text-foreground">
             {row.partyId === null ? (
               t('noParty')
@@ -115,10 +116,10 @@ function PartyTable({ ledger, partyLabel, customers = false }: { ledger: PartyLe
               (row.partyName ?? '')
             )}
           </TableCell>
-          <TableCell className={NUM}>{f.money(row.opening)}</TableCell>
-          <TableCell className={NUM}>{f.money(row.increase)}</TableCell>
-          <TableCell className={NUM}>{f.money(row.decrease)}</TableCell>
-          <TableCell className={`${NUM} font-medium text-foreground`}>{f.money(row.closing)}</TableCell>
+          <TableCell data-label={t('columns.opening')} className={NUM}>{f.money(row.opening)}</TableCell>
+          <TableCell data-label={t('columns.increase')} className={NUM}>{f.money(row.increase)}</TableCell>
+          <TableCell data-label={t('columns.decrease')} className={NUM}>{f.money(row.decrease)}</TableCell>
+          <TableCell data-label={t('columns.closing')} className={`${NUM} font-medium text-foreground`}>{f.money(row.closing)}</TableCell>
         </TableRow>
       ))}
     </DataTable>
