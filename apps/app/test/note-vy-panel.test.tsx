@@ -94,12 +94,12 @@ function renderPanel(
 describe('NoteVyPanel helpers (#1677)', () => {
   it('computes blocked states cleanly', () => {
     expect(noteVyBlocked(undefined, undefined)).toBeNull();
-    expect(noteVyBlocked({ available: false, reason: 'off', resetOn: null }, { aiOn: true })).toBe('off');
-    expect(noteVyBlocked({ available: false, reason: 'paused', resetOn: null }, { aiOn: true })).toBe('paused');
-    expect(noteVyBlocked({ available: false, reason: 'budget', resetOn: '2026-12-01' }, { aiOn: true })).toBe('budget');
-    expect(noteVyBlocked({ available: false, reason: 'forbidden', resetOn: null }, { aiOn: true })).toBe('forbidden');
-    expect(noteVyBlocked({ available: true, reason: null, resetOn: null }, { aiOn: false })).toBe('noModel');
-    expect(noteVyBlocked({ available: true, reason: null, resetOn: null }, { aiOn: true })).toBeNull();
+    expect(noteVyBlocked({ available: false, reason: 'off', resetOn: null }, 'ready')).toBe('off');
+    expect(noteVyBlocked({ available: false, reason: 'paused', resetOn: null }, 'ready')).toBe('paused');
+    expect(noteVyBlocked({ available: false, reason: 'budget', resetOn: '2026-12-01' }, 'ready')).toBe('budget');
+    expect(noteVyBlocked({ available: false, reason: 'forbidden', resetOn: null }, 'ready')).toBe('forbidden');
+    expect(noteVyBlocked({ available: true, reason: null, resetOn: null }, 'off')).toBe('noModel');
+    expect(noteVyBlocked({ available: true, reason: null, resetOn: null }, 'ready')).toBeNull();
   });
 
   it('maps error codes, extracts error codes, and parses/formats bullets and editable todo suggestions', () => {
@@ -164,7 +164,7 @@ describe('NoteVyPanel SSR rendering (#1677)', () => {
       meter: { aiOn: false, state: 'ok' },
     });
     expect(noModelHtml).toContain('AI is not configured on this server');
-    expect(noModelHtml).toMatch(/disabled=""[^>]*data-testid="note-vy-summarize-btn"/);
+    expect(noModelHtml).toMatch(/<button(?=[^>]*aria-disabled="true")(?=[^>]*data-testid="note-vy-summarize-btn")/);
 
     const pausedHtml = renderPanel('vi', {
       status: { available: false, reason: 'paused', resetOn: null },

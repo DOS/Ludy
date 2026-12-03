@@ -95,6 +95,8 @@ export function ProjectPortalPanelView({
   const [editClientSummary, setEditClientSummary] = useState('');
 
   const links = data?.links ?? [];
+  // Tasks that came from a meeting: shown to the client only under a title written for the client, so the forms say so instead of showing the task's own title (#6123).
+  const clientTitleRequired = new Set(data?.clientTitleRequiredTaskIds ?? []);
   const activeLink = useMemo(
     () => links.find((l) => l.id === selectedLinkId) ?? links[0] ?? null,
     [links, selectedLinkId],
@@ -443,6 +445,7 @@ export function ProjectPortalPanelView({
                             value={addClientTitle}
                             maxLength={PROJECT_PORTAL_TASK_TITLE_MAX}
                             placeholder={t('clientTitlePlaceholder')}
+                            aria-describedby="portal-add-client-sees"
                             onChange={(e) => setAddClientTitle(e.target.value)}
                             className="min-h-11"
                           />
@@ -460,6 +463,16 @@ export function ProjectPortalPanelView({
                           />
                         </div>
                       </div>
+                      {/* What the client will read, word for word: the title typed for the client, else the task's own (a title copied from elsewhere cannot be told by its provenance, so the person sees it, #6123). */}
+                      <p id="portal-add-client-sees" className="text-xs text-foreground/80 empty:hidden" data-testid="portal-add-client-sees">
+                        {addClientTitle.trim()
+                          ? t('clientSeesTitle', { title: addClientTitle.trim() })
+                          : addTaskId && clientTitleRequired.has(addTaskId)
+                            ? t('clientTitleRequiredNote')
+                            : availableTasks.find((task) => task.id === addTaskId)?.title
+                              ? t('clientSeesTitle', { title: availableTasks.find((task) => task.id === addTaskId)?.title ?? '' })
+                              : ''}
+                      </p>
                       <Button
                         type="submit"
                         className="min-h-11"
@@ -699,9 +712,19 @@ export function ProjectPortalPanelView({
                 value={editClientTitle}
                 maxLength={PROJECT_PORTAL_TASK_TITLE_MAX}
                 placeholder={editingPortalTask?.taskTitle ?? t('clientTitlePlaceholder')}
+                aria-describedby="portal-edit-client-sees"
                 onChange={(e) => setEditClientTitle(e.target.value)}
                 className="min-h-11"
               />
+              <p id="portal-edit-client-sees" className="text-xs text-foreground/80 empty:hidden" data-testid="portal-edit-client-sees">
+                {editClientTitle.trim()
+                  ? t('clientSeesTitle', { title: editClientTitle.trim() })
+                  : editingPortalTask && clientTitleRequired.has(editingPortalTask.taskId)
+                    ? t('clientTitleRequiredNote')
+                    : editingPortalTask?.taskTitle
+                      ? t('clientSeesTitle', { title: editingPortalTask.taskTitle })
+                      : ''}
+              </p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="portal-edit-client-summary">{t('clientSummaryLabel')}</Label>

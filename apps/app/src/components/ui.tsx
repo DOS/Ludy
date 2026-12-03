@@ -234,9 +234,9 @@ export function OrgLeftNotice() {
 }
 
 // Something that worked and the user should read (an email link confirmed, a setting saved); a status, not an alert.
-export function Notice({ children }: { children: ReactNode }) {
+export function Notice({ children, id }: { children: ReactNode; id?: string | undefined }) {
   return (
-    <Alert role="status" className="border-success/30 bg-success/10 text-success">
+    <Alert id={id} role="status" className="border-success/30 bg-success/10 text-success">
       {children}
     </Alert>
   );
