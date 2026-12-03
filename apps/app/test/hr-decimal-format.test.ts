@@ -23,7 +23,8 @@ describe('decimal strings of the HR screens (#6262)', () => {
       const source = readSrc(file);
       expect(source).not.toMatch(/\$\{[\w.]*(progressPct|ProgressPct|conversionPct|dropOffPct|hireRatePct)\}%/);
       expect(source).not.toMatch(/\{[\w.]*(progressPct|ProgressPct)\}%/);
-      expect(source).not.toMatch(/\{\s*(pct|avg):[\w.]*(progressPct|averageScore)\s*[,}]/);
+      // An object argument, one line or several: `avg: x.averageScore,` or `pct: x.progressPct }` is raw (f.decimal( has a bracket).
+      expect(source).not.toMatch(/\b(avg|pct):\s*[\w.?]*(Pct|Score)\s*[,}\n]/i);
       expect(source).not.toMatch(/\$\{[\w.?]*(averageScore|enpsScore)( \?\? '0')?\}/);
       expect(source).not.toMatch(/\{(agg|resultsQ\.data)\.enpsScore \?\? '0'\}/);
     });

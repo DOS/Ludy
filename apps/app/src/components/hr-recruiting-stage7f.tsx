@@ -547,7 +547,7 @@ export function InterviewScorecardsPanel({
                   {lySummary.overallAverageScore && (
                     <span className="font-medium tabular-nums text-foreground">
                       {t('overallScore', {
-                        avg: lySummary.overallAverageScore,
+                        avg: f.decimal(lySummary.overallAverageScore, 2),
                         count: String(lySummary.scorecardCount),
                       })}
                     </span>
