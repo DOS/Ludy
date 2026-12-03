@@ -29,6 +29,7 @@ import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import {
   generateCertificateCode,
   hashSigningToken,
+  signAiCommands,
   signCommands,
   signQueries,
   verifyEventChain,
@@ -436,7 +437,7 @@ suite('eSign meeting_minutes hardening & offboarding export follow-ups (#4641)',
     workerRuntime = new Runtime(workerDb, { manifests: TEST_MANIFESTS })
       .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
       .register({ commands: meetingsCommands, queries: meetingsQueries })
-      .register({ commands: signCommands, queries: signQueries });
+      .register({ commands: [...signCommands, ...signAiCommands], queries: signQueries });
 
     ownerId = await upsertIdentity(appDb, { issuer: 'mtg-hard', subject: 'owner', email: 'owner@mtg-hard.test', name: 'Owner' });
     recorderId = await upsertIdentity(appDb, {
@@ -1054,5 +1055,63 @@ suite('eSign meeting_minutes hardening & offboarding export follow-ups (#4641)',
       await client.query('ROLLBACK').catch(() => {});
       client.release();
     }
+  });
+  it('refuses the files of a minutes envelope erased with its meeting: unreadable by any member, not reusable for a new envelope, and no AI analysis saved for it; a completed envelope stays readable (#6129)', async () => {
+    const canReadAs = async (userId: string, fileId: string): Promise<boolean> => {
+      const client = await appPool!.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, makeContextToken(userId)]);
+        const res = await client.query<{ ok: boolean }>('SELECT ludy_sign.can_read_sign_file($1::uuid) AS ok', [fileId]);
+        await client.query('ROLLBACK');
+        return res.rows[0]?.ok ?? false;
+      } finally {
+        client.release();
+      }
+    };
+    const meetingId = await createSharedMeeting({ visibility: 'org', tag: 'erased-files' });
+    const unsigned = await createUnsignedMinutesEnvelope(meetingId, 'erased-files', { send: true });
+    const completed = await createCompletedMinutesEnvelope(meetingId, 'erased-files-completed');
+    // Before the erasure the recorder, who uploaded the file, and the owner both read the unsigned envelope's source file.
+    expect(await canReadAs(recorderId, unsigned.sourceFileId)).toBe(true);
+    expect(await canReadAs(ownerId, completed.sourceFileId)).toBe(true);
+
+    // A minutes envelope made on a file that a template also uses: erasing it must leave the template's file readable.
+    const templateMeetingId = await createSharedMeeting({ visibility: 'org', tag: 'erased-files-template' });
+    const templateFileId = (await ingestSignFile(asUser(recorderId), `tpl-shared-${randomUUID()}`)).fileId;
+    await runtime.execute('sign.template.create', { title: 'Mẫu dùng chung tệp', sourceFileId: templateFileId }, { actor: asUser(recorderId), orgId });
+    await runtime.execute(
+      'sign.envelope.create',
+      { title: 'Minutes on a template file', sourceKind: 'meeting_minutes', sourceId: templateMeetingId, sourceFileId: templateFileId },
+      { actor: asUser(recorderId), orgId },
+    );
+
+    await runtime.execute('meetings.meeting.delete', { meetingId }, { actor: asUser(recorderId), orgId });
+    await runtime.execute('meetings.meeting.delete', { meetingId: templateMeetingId }, { actor: asUser(recorderId), orgId });
+    const erased = await adminPool!.query<{ title: string; status: string }>('SELECT title, status FROM ludy_sign.envelope WHERE org_id = $1::uuid AND id = $2::uuid', [orgId, unsigned.envelopeId]);
+    expect(erased.rows[0]).toMatchObject({ title: '[Erased meeting minutes]', status: 'voided' });
+
+    // The erased envelope's file: no member reads it, the uploader included; the signed (completed) envelope of the same meeting is unchanged.
+    expect(await canReadAs(recorderId, unsigned.sourceFileId)).toBe(false);
+    expect(await canReadAs(ownerId, unsigned.sourceFileId)).toBe(false);
+    expect(await canReadAs(ownerId, completed.sourceFileId)).toBe(true);
+    // The file a template also uses stays readable (the template still has it).
+    expect(await canReadAs(recorderId, templateFileId)).toBe(true);
+    // It cannot be taken for a new envelope either.
+    await expect(
+      runtime.execute('sign.envelope.create', { title: 'Reuse of an erased file', sourceFileId: unsigned.sourceFileId }, { actor: asUser(recorderId), orgId }),
+    ).rejects.toMatchObject({ code: 'SIGN_FILE_NOT_FOUND', status: 404 });
+
+    // A job that was already running cannot save an analysis for the erased envelope, nor for one that is only voided.
+    const analysis = (envelopeId: string) =>
+      workerRuntime.execute('sign.ai_analysis.record', { envelopeId, sourceSha256: 'a'.repeat(64), status: 'failed', errorMessage: 'late result' }, { actor: asSystem('sign-ai-analysis'), orgId });
+    await expect(analysis(unsigned.envelopeId)).rejects.toMatchObject({ code: 'SIGN_ENVELOPE_NOT_FOUND', status: 404 });
+    const standalone = await runtime.execute<{ envelopeId: string }>(
+      'sign.envelope.create',
+      { title: 'Standalone to void', sourceFileId: (await ingestSignFile(asUser(recorderId), `voided-${randomUUID()}`)).fileId },
+      { actor: asUser(recorderId), orgId },
+    );
+    await runtime.execute('sign.envelope.void', { envelopeId: standalone.envelopeId, reason: 'no longer needed' }, { actor: asUser(recorderId), orgId });
+    await expect(analysis(standalone.envelopeId)).rejects.toMatchObject({ code: 'SIGN_ENVELOPE_NOT_ACTIVE', status: 409 });
   });
 });

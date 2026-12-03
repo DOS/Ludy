@@ -22,7 +22,7 @@ import { z } from 'zod';
 import { assertCanAccessEnvelopeRow } from './hr-visibility.ts';
 import { assertCanAccessMeetingMinutesEnvelopeRow, assertCanActOnMeetingMinutesEnvelope } from './meeting-visibility.ts';
 import { signManifest } from './manifest.ts';
-import { parseFieldCondition, parseFieldFormula, resolvePrimaryEnvelopeDocMeta } from './shared.ts';
+import { ERASED_MINUTES_TITLE, parseFieldCondition, parseFieldFormula, resolvePrimaryEnvelopeDocMeta } from './shared.ts';
 
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -1333,6 +1333,7 @@ async function recordAiAnalysisRow(
       'inspect_status',
       'source_sha256',
       'page_count',
+      'title',
     ])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', input.envelopeId)
@@ -1341,8 +1342,16 @@ async function recordAiAnalysisRow(
   if (!env) {
     throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Signing envelope not found');
   }
+  // An erased minutes envelope is gone as far as AI is concerned, and a voided one takes no analysis: a job that was already running when the envelope was voided or erased cannot write a new summary from the
+  // retained PDF afterwards (#6129).
+  if (env.source_kind === 'meeting_minutes' && env.title === ERASED_MINUTES_TITLE) {
+    throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Signing envelope not found');
+  }
   assertCanAccessEnvelopeRow(ctx, env, 'Signing envelope not found');
   await assertCanAccessMeetingMinutesEnvelopeRow(ctx, env, 'Signing envelope not found');
+  if (env.status === 'voided') {
+    throw new DomainError('SIGN_ENVELOPE_NOT_ACTIVE', 409, 'AI analysis cannot be saved for a voided envelope');
+  }
   // A reader of the meeting reads a minutes envelope but does not run AI analysis on a document it does not own (#4558): that path is the member's own (`requireDraft`), never the system's.
   if (options.requireDraft && ctx.actor.type === 'user') assertCanActOnMeetingMinutesEnvelope(ctx, env, ctx.actor.userId);
   if (options.requireDraft && env.status !== 'draft') {

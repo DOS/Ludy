@@ -268,6 +268,44 @@ export interface SignSourceFileRow {
   filename: string;
 }
 
+// The title the envelope guard accepts for a minutes envelope that was erased (its meeting was deleted, or an erasure voided it): ludy_sign.envelope_guard knows only this value for the erased state.
+export const ERASED_MINUTES_TITLE = '[Erased meeting minutes]';
+
+// Whether a file belongs only to minutes envelopes that were erased (#6129): the erase cannot remove their files yet, so such a file is refused wherever a file is taken for a new use. A file that a live
+// envelope (or a document of one) or a template (or a document of one) still uses is not refused. Runs as the caller: a member's row security may hide the erased envelope, so for a member the definer ludy_sign.can_read_sign_file decides (it
+// refuses the same files); for the system actor, which sees every row, this check is the one that applies.
+export async function signFileOfErasedMinutesOnly(ctx: CommandContext, fileId: string): Promise<boolean> {
+  const { rows } = await sql<{ blocked: boolean }>`
+    SELECT (
+      EXISTS (
+        SELECT 1 FROM ludy_sign.envelope x
+        WHERE x.org_id = ${ctx.orgId}::uuid AND x.source_kind = 'meeting_minutes' AND x.title = ${ERASED_MINUTES_TITLE}
+          AND (x.source_file_id = ${fileId}::uuid OR x.sealed_file_id = ${fileId}::uuid OR x.certificate_file_id = ${fileId}::uuid)
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM ludy_sign.envelope l
+        WHERE l.org_id = ${ctx.orgId}::uuid AND NOT (l.source_kind = 'meeting_minutes' AND l.title = ${ERASED_MINUTES_TITLE})
+          AND (l.source_file_id = ${fileId}::uuid OR l.sealed_file_id = ${fileId}::uuid OR l.certificate_file_id = ${fileId}::uuid)
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM ludy_sign.envelope_document ld
+        JOIN ludy_sign.envelope le ON le.org_id = ld.org_id AND le.id = ld.envelope_id
+        WHERE ld.org_id = ${ctx.orgId}::uuid AND ld.file_id = ${fileId}::uuid
+          AND NOT (le.source_kind = 'meeting_minutes' AND le.title = ${ERASED_MINUTES_TITLE})
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM ludy_sign.template tp
+        WHERE tp.org_id = ${ctx.orgId}::uuid AND (tp.source_file_id = ${fileId}::uuid OR tp.source_docx_file_id = ${fileId}::uuid)
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM ludy_sign.template_document td
+        WHERE td.org_id = ${ctx.orgId}::uuid AND (td.file_id = ${fileId}::uuid OR td.source_docx_file_id = ${fileId}::uuid)
+      )
+    ) AS blocked
+  `.execute(ctx.trx);
+  return rows[0]?.blocked === true;
+}
+
 export async function requireSignSourceFile(ctx: CommandContext, sourceFileId: string): Promise<SignSourceFileRow> {
   const file = await ctx.trx
     .selectFrom('ludy_kernel.file')
@@ -276,6 +314,7 @@ export async function requireSignSourceFile(ctx: CommandContext, sourceFileId: s
     .where('id', '=', sourceFileId)
     .executeTakeFirst();
   if (!file) throw new DomainError('SIGN_FILE_NOT_FOUND', 404, 'Source file not found');
+  if (await signFileOfErasedMinutesOnly(ctx, file.id)) throw new DomainError('SIGN_FILE_NOT_FOUND', 404, 'Source file not found');
   if (
     (file.source === 'sign_document' ||
       file.source === 'sign_sealed' ||
