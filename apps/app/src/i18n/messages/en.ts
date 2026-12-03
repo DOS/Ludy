@@ -6760,6 +6760,15 @@ export const en = {
       dealsNoName: 'Open deals',
       closeOn: 'expected to close {date}',
       openDeals: 'Open the deals list',
+      supplier: 'Payables and last 3 bills of {name}',
+      supplierNoName: 'Payables and last 3 bills',
+      openVendors: 'Open vendors list',
+      supplierPayable: 'Payable: {totals} ({count, plural, one {# unpaid bill} other {# unpaid bills}})',
+      supplierPayableSince: 'since {date}',
+      supplierNoPayable: 'No unpaid purchase bills right now.',
+      supplierBillNoNumber: 'Bill without number',
+      billPaid: 'Paid',
+      billUnpaid: 'Unpaid',
       openContacts: 'Open the contacts',
       nothing: 'Nothing to prepare for this meeting yet.',
       show: 'Show the preparation',
@@ -22600,6 +22609,9 @@ export const en = {
     finance: {
       party: {
         invoice_summary: 'Read a customer\'s open invoice count, overdue amount, and latest invoice and payment dates',
+      },
+      supplier: {
+        brief_summary: "Read a supplier's unpaid payables and last 3 purchase bills",
       },
       expense_variance: 'View the expense lines that moved in a month against last month and the 3-month average',
       unusual_entries: {

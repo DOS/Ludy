@@ -6760,6 +6760,15 @@ export const vi = {
       dealsNoName: 'Cơ hội đang mở',
       closeOn: 'dự kiến chốt {date}',
       openDeals: 'Mở danh sách cơ hội',
+      supplier: 'Công nợ và 3 hóa đơn gần nhất của {name}',
+      supplierNoName: 'Công nợ và 3 hóa đơn gần nhất',
+      openVendors: 'Mở danh sách nhà cung cấp',
+      supplierPayable: 'Cần trả: {totals} ({count, plural, other {# hóa đơn chưa trả}})',
+      supplierPayableSince: 'từ {date}',
+      supplierNoPayable: 'Hiện không còn hóa đơn mua vào chưa trả.',
+      supplierBillNoNumber: 'Hóa đơn không số',
+      billPaid: 'Đã trả',
+      billUnpaid: 'Chưa trả',
       openContacts: 'Mở danh bạ',
       nothing: 'Chưa có gì để chuẩn bị cho buổi họp này.',
       show: 'Xem phần chuẩn bị',
@@ -22604,6 +22613,9 @@ export const vi = {
     finance: {
       party: {
         invoice_summary: 'Đọc số hóa đơn mở, số tiền quá hạn và ngày hóa đơn, thanh toán gần nhất của khách hàng',
+      },
+      supplier: {
+        brief_summary: 'Đọc công nợ phải trả và 3 hóa đơn mua vào gần nhất của nhà cung cấp',
       },
       expense_variance: 'Xem các dòng chi phí biến động của một tháng so với tháng trước và trung bình 3 tháng',
       unusual_entries: {
