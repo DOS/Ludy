@@ -18,6 +18,8 @@ const { WordFixList } = await import('../src/components/meeting-transcript-word-
 const segment = (id: string, startSeconds: number, text: string): TranscriptSegment => ({ id, startSeconds, endSeconds: startSeconds + 9, speakerLabel: 'Người nói 1', text, stage: 'draft', corrected: false, source: 'ludy' });
 const SEGMENTS = [segment('s1', 5, 'Crôp ra mắt hôm nay'), segment('s2', 3725, 'Anh Thanh nói về Crôp, Crôp tốt'), segment('s3', 60, 'Không có gì')];
 const NOOP = () => undefined;
+// Whether the opening tag carries the disabled attribute (the class list of the button holds "disabled:" variants, so a plain substring would always match).
+const isDisabled = (tag: string): boolean => /\sdisabled(?:[=\s>])/.test(tag);
 // The opening tag of the button that holds this text.
 const buttonWith = (html: string, text: string): string => (html.match(/<button[^>]*>(?:(?!<\/button>)[\s\S])*<\/button>/g) ?? []).find((b) => b.includes(text))?.match(/^<button[^>]*>/)?.[0] ?? '';
 
@@ -43,7 +45,7 @@ describe('WordFixList', () => {
     expect(html.match(/role="checkbox"/g)).toHaveLength(2);
     expect(html.match(/aria-checked="true"/g)).toHaveLength(2);
     expect(html).toContain('Fix 2 chosen lines');
-    expect(buttonWith(html, 'Fix 2 chosen lines')).not.toContain('disabled');
+    expect(isDisabled(buttonWith(html, 'Fix 2 chosen lines'))).toBe(false);
     expect(html).toContain('Not now');
     expect(html).toContain('Nothing changes until you press the button.');
   });
@@ -59,14 +61,14 @@ describe('WordFixList', () => {
 
   it('cannot be applied with no line ticked, and says when the list is cut', () => {
     const html = offer({ matches: [{ segmentId: 's1', occurrences: 1 }], unticked: ['s1'], capped: true });
-    expect(buttonWith(html, 'Fix 0 chosen lines')).toContain('disabled');
+    expect(isDisabled(buttonWith(html, 'Fix 0 chosen lines'))).toBe(true);
     expect(html).toContain('Only the first 500 lines are listed.');
   });
 
   it('shows a refusal and locks the boxes while it works', () => {
     const html = offer({ matches: [{ segmentId: 's1', occurrences: 1 }], error: 'A line changed since it was offered.', busy: true });
     expect(html).toContain('A line changed since it was offered.');
-    expect(buttonWith(html, 'Not now')).toContain('disabled');
+    expect(isDisabled(buttonWith(html, 'Not now'))).toBe(true);
   });
 
   it('is written in Vietnamese with the same facts, and neither language has a dash', () => {
