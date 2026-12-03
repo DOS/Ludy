@@ -106,4 +106,37 @@ describe('buildB03Direct (TT133 B03-DNN draft)', () => {
     expect(m['50']).toBe('-1800000');
     expect(m['70']).toBe('48200000');
   });
+
+  it('keeps vendor FX loss (635) on ct02 and preserves equal inflows and outflows in a mixed entry', () => {
+    const entries: CashFlowEntry[] = [
+      // Vendor payment with realized FX loss (Dr 331 10M, Dr 635 500k / Cr 1121 10.5M) -> entire 10.5M is ct02
+      {
+        entryId: 'e-fx-loss',
+        reversal: false,
+        lines: [
+          { accountCode: '331', debit: '10000000', credit: '0' },
+          { accountCode: '635', debit: '500000', credit: '0' },
+          { accountCode: '1121', debit: '0', credit: '10500000' },
+        ],
+      },
+      // Mixed voucher with equal cash receipt (Dr 1121 / Cr 131) and payroll disbursement (Dr 334 / Cr 1111)
+      {
+        entryId: 'e-mixed',
+        reversal: false,
+        lines: [
+          { accountCode: '1121', debit: '8000000', credit: '0' },
+          { accountCode: '131', debit: '0', credit: '8000000' },
+          { accountCode: '334', debit: '8000000', credit: '0' },
+          { accountCode: '1111', debit: '0', credit: '8000000' },
+        ],
+      },
+    ];
+    const m = byCode(buildB03Direct('20000000', entries).lines);
+    expect(m['01']).toBe('8000000');
+    expect(m['02']).toBe('-10500000');
+    expect(m['03']).toBe('-8000000');
+    expect(m['07']).toBe('0');
+    expect(m['50']).toBe('-10500000');
+    expect(m['70']).toBe('9500000');
+  });
 });

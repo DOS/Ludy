@@ -99,4 +99,30 @@ describe('buildB09Notes (TT133 B09-DNN draft)', () => {
       closing: '253000000',
     });
   });
+
+  it('includes direct 214 depreciation (excluding 2147) and avoids double-counting 911 closing transfers in equity', () => {
+    const b09 = buildB09Notes({
+      opening: [{ accountCode: '4111', partyId: null, debit: '0', credit: '50000000' }],
+      activity: [
+        { accountCode: '211', partyId: null, debit: '30000000', credit: '0' },
+        { accountCode: '214', partyId: null, debit: '0', credit: '3000000' },
+        { accountCode: '2147', partyId: null, debit: '0', credit: '1000000' },
+        // Revenue 100M closed via 911 to 4212
+        { accountCode: '5111', partyId: null, debit: '100000000', credit: '100000000' },
+        { accountCode: '911', partyId: null, debit: '100000000', credit: '100000000' },
+        { accountCode: '4212', partyId: null, debit: '0', credit: '100000000' },
+      ],
+      parties: new Map(),
+    });
+
+    expect(b09.fixedAssets.accumulatedDepreciation.closing).toBe('3000000');
+    expect(b09.fixedAssets.netBookValue.closing).toBe('27000000');
+    expect(b09.equity.rows.find((r) => r.accountCode === '5-9')).toBeUndefined();
+    expect(b09.equity.total).toEqual({
+      opening: '50000000',
+      increase: '100000000',
+      decrease: '0',
+      closing: '150000000',
+    });
+  });
 });

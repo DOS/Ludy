@@ -124,6 +124,8 @@ function classifyCashFlowCode(accountCode: string, isInflow: boolean, entryAccou
   if (INVESTING_PREFIXES.some((p) => accountCode.startsWith(p))) return '23';
   if (accountCode.startsWith('334')) return '03';
   if (accountCode.startsWith('6351')) return '04';
+  // Realized FX loss (635, excluding interest 6351) on a 331 vendor settlement is part of cash paid to suppliers.
+  if (accountCode.startsWith('635') && hasPrefix(entryAccounts, '331')) return '02';
   if (accountCode.startsWith('3334') || accountCode.startsWith('821')) return '05';
   if (SUPPLIER_PREFIXES.some((p) => accountCode.startsWith(p))) return '02';
   return '07';
@@ -133,8 +135,49 @@ function addToBucket(buckets: Map<B03DirectCode, DecimalValue>, code: B03DirectC
   buckets.set(code, (buckets.get(code) ?? money(0)).plus(delta));
 }
 
+function allocateSide(
+  buckets: Map<B03DirectCode, DecimalValue>,
+  weights: ReadonlyMap<B03DirectCode, DecimalValue>,
+  totalWeight: DecimalValue,
+  signedCashAmount: DecimalValue,
+  fallbackCode: B03DirectCode,
+): void {
+  if (signedCashAmount.isZero()) return;
+  if (weights.size === 0) {
+    addToBucket(buckets, fallbackCode, signedCashAmount);
+    return;
+  }
+  if (weights.size === 1) {
+    const singleCode = weights.keys().next().value as B03DirectCode;
+    addToBucket(buckets, singleCode, signedCashAmount);
+    return;
+  }
+  if (totalWeight.equals(signedCashAmount.abs())) {
+    const sign = signedCashAmount.greaterThan(0) ? 1 : -1;
+    for (const [code, weight] of weights) {
+      addToBucket(buckets, code, weight.times(sign));
+    }
+    return;
+  }
+  const entries = [...weights.entries()].sort((a, b) => b[1].comparedTo(a[1]));
+  let allocated = money(0);
+  for (let i = 0; i < entries.length; i++) {
+    const pair = entries[i];
+    if (!pair) continue;
+    const [code, weight] = pair;
+    if (i === entries.length - 1) {
+      addToBucket(buckets, code, signedCashAmount.minus(allocated));
+    } else {
+      const share = signedCashAmount.times(weight).dividedBy(totalWeight).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+      allocated = allocated.plus(share);
+      addToBucket(buckets, code, share);
+    }
+  }
+}
+
 function accumulateEntry(entry: CashFlowEntry, buckets: Map<B03DirectCode, DecimalValue>): void {
-  let origCashDelta = money(0);
+  let origCashInflow = money(0);
+  let origCashOutflow = money(0);
   const nonCash: Array<{ accountCode: string; origDebit: DecimalValue; origCredit: DecimalValue }> = [];
   const entryAccounts = new Set<string>();
 
@@ -144,64 +187,43 @@ function accumulateEntry(entry: CashFlowEntry, buckets: Map<B03DirectCode, Decim
     const origDebit = entry.reversal ? credit : debit;
     const origCredit = entry.reversal ? debit : credit;
     if (isCashAccount(line.accountCode)) {
-      origCashDelta = origCashDelta.plus(origDebit).minus(origCredit);
+      origCashInflow = origCashInflow.plus(origDebit);
+      origCashOutflow = origCashOutflow.plus(origCredit);
     } else {
       entryAccounts.add(line.accountCode);
       nonCash.push({ accountCode: line.accountCode, origDebit, origCredit });
     }
   }
 
-  if (origCashDelta.isZero()) return;
+  if (entryAccounts.size === 0) return;
 
-  const isInflow = origCashDelta.greaterThan(0);
-  const actualCashDelta = entry.reversal ? origCashDelta.negated() : origCashDelta;
-  const weights = new Map<B03DirectCode, DecimalValue>();
-  let totalWeight = money(0);
+  const creditWeights = new Map<B03DirectCode, DecimalValue>();
+  const debitWeights = new Map<B03DirectCode, DecimalValue>();
+  let totalNonCashCredit = money(0);
+  let totalNonCashDebit = money(0);
 
   for (const line of nonCash) {
-    const flow = isInflow ? line.origCredit.minus(line.origDebit) : line.origDebit.minus(line.origCredit);
-    if (!flow.greaterThan(0)) continue;
-    const code = classifyCashFlowCode(line.accountCode, isInflow, entryAccounts);
-    weights.set(code, (weights.get(code) ?? money(0)).plus(flow));
-    totalWeight = totalWeight.plus(flow);
-  }
-
-  if (weights.size === 0) {
-    addToBucket(buckets, isInflow ? '06' : '07', actualCashDelta);
-    return;
-  }
-
-  if (weights.size === 1) {
-    const singleCode = weights.keys().next().value as B03DirectCode;
-    addToBucket(buckets, singleCode, actualCashDelta);
-    return;
-  }
-
-  const origMagnitude = origCashDelta.abs();
-  const sign = (isInflow ? 1 : -1) * (entry.reversal ? -1 : 1);
-  if (totalWeight.equals(origMagnitude)) {
-    for (const [code, weight] of weights) {
-      addToBucket(buckets, code, weight.times(sign));
-    }
-    return;
-  }
-
-  // Rare compound entry with both multi-bucket opposite-side lines and same-side non-cash offsets:
-  // allocate proportionally with exact remainder on the largest bucket so total equals actualCashDelta.
-  const entries = [...weights.entries()].sort((a, b) => b[1].comparedTo(a[1]));
-  let allocated = money(0);
-  for (let i = 0; i < entries.length; i++) {
-    const pair = entries[i];
-    if (!pair) continue;
-    const [code, weight] = pair;
-    if (i === entries.length - 1) {
-      addToBucket(buckets, code, actualCashDelta.minus(allocated));
-    } else {
-      const share = actualCashDelta.times(weight).dividedBy(totalWeight).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
-      allocated = allocated.plus(share);
-      addToBucket(buckets, code, share);
+    const netCredit = line.origCredit.minus(line.origDebit);
+    if (netCredit.greaterThan(0)) {
+      const code = classifyCashFlowCode(line.accountCode, true, entryAccounts);
+      creditWeights.set(code, (creditWeights.get(code) ?? money(0)).plus(netCredit));
+      totalNonCashCredit = totalNonCashCredit.plus(netCredit);
+    } else if (netCredit.lessThan(0)) {
+      const netDebit = netCredit.negated();
+      const code = classifyCashFlowCode(line.accountCode, false, entryAccounts);
+      debitWeights.set(code, (debitWeights.get(code) ?? money(0)).plus(netDebit));
+      totalNonCashDebit = totalNonCashDebit.plus(netDebit);
     }
   }
+
+  // Separating inflows and outflows cleanly cancels internal 111/112 transfers inside a mixed voucher while
+  // preserving distinct gross receipts and payments (inflowAmount - outflowAmount === origCashDelta always holds).
+  const inflowAmount = Decimal.min(origCashInflow, totalNonCashCredit);
+  const outflowAmount = Decimal.min(origCashOutflow, totalNonCashDebit);
+  const revSign = entry.reversal ? -1 : 1;
+
+  allocateSide(buckets, creditWeights, totalNonCashCredit, inflowAmount.times(revSign), '06');
+  allocateSide(buckets, debitWeights, totalNonCashDebit, outflowAmount.times(-revSign), '07');
 }
 
 /**

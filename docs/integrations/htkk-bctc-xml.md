@@ -101,10 +101,12 @@ Values:
 
 - **B03-DNN (Direct method `PL_LCTTTT`, DRAFT):** computed from posted journal entries touching cash and bank accounts
   (`111`, `112`) and their counter-accounts (`modules/finance/src/domain/b03-cash-flow.ts`), excluding internal
-  `111`/`112` transfers and reversing entries in the opposite direction so `ct50 + ct60 + ct61 = ct70` equals closing
-  cash. Emitted in HTKK XML inside `PLuc/PL_LCTTTT` (between `PL_KQHDSXKD` and `PL_CDTK` per `133_B01A_DNN_BCTC_232.xsd`)
-  ONLY when selected (`cashFlowMethod: 'direct'`); default exports stay `B01a` + `B02` + `F01`. Indirect method
-  (`PL_LCTTGT`) stays deferred pending accountant confirmation (#61) on `515`/`711`/`811`/working-capital splits.
+  `111`/`112` transfers and `finance.opening_balance` entries (which feed `ct60` opening cash) while separating gross
+  inflows and outflows in mixed vouchers and reversing entries in the opposite direction so `ct50 + ct60 + ct61 = ct70`
+  equals closing cash. Emitted in HTKK XML inside `PLuc/PL_LCTTTT` (between `PL_KQHDSXKD` and `PL_CDTK` per
+  `133_B01A_DNN_BCTC_232.xsd`) ONLY when selected (`cashFlowMethod: 'direct'`); default exports stay `B01a` + `B02` +
+  `F01`. Open points for `#61`: `6351` vs `635` for loan interest (`ct04`), credit purchases of fixed assets settled
+  later on `331` (`ct21` vs `ct02`), and `PL_LCTTGT` (Indirect method, deferred pending `#61` on `515`/`711`/`811`/working-capital splits).
 - **B09-DNN (Notes worksheet, DRAFT):** computed from the ledger (`modules/finance/src/domain/b09-notes.ts`) and shown
   on the Statements screen and in the `B09-DNN` sheet of `statements.xlsx` for cash (`111`, `112`), receivables (`131`)
   and payables (`331`) by party, inventories (`151`-`157`), fixed assets (`211`, `214`), and equity (`411`, `421`).

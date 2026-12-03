@@ -279,7 +279,8 @@ export function buildB09Notes(input: {
   }
 
   const faCost = summarizeDebitAccount('211', 'Nguyên giá tài sản cố định', collectByPrefix(opening, activity, ['211']));
-  const faAccum = summarizeCreditAccount('214', 'Giá trị hao mòn lũy kế TSCĐ', collectByPrefix(opening, activity, ['2141', '2142', '2143']));
+  // Include top-level 214 (some assets post depreciation directly to 214) as well as 2141..2143, excluding 2147 (investment property).
+  const faAccum = summarizeCreditAccount('214', 'Giá trị hao mòn lũy kế TSCĐ', collectByPrefix(opening, activity, ['214'], ['2147']));
   const faOpenNbv = parseDecimal(faCost.opening).minus(parseDecimal(faAccum.opening));
   const faCloseNbv = parseDecimal(faCost.closing).minus(parseDecimal(faAccum.closing));
 
@@ -290,9 +291,22 @@ export function buildB09Notes(input: {
       eqRows.push(summarizeCreditAccount(code, label, m));
     }
   }
-  const unclosedResult = collectByPrefix(opening, activity, ['5', '6', '7', '8', '911']);
-  if (hasAnyMovement(unclosedResult)) {
-    eqRows.push(summarizeCreditAccount('5-9', 'Kết quả hoạt động kinh doanh chưa kết chuyển (TK 5 đến 9)', unclosedResult));
+  // Net unclosed P&L (5..9): compute net opening/closing balances rather than raw turnover so year-end closing
+  // transfers through 911 into 4212 never double-count equity increase/decrease.
+  const unclosedOpen = collectByPrefix(opening, [], ['5', '6', '7', '8', '911']);
+  const unclosedAct = collectByPrefix([], activity, ['5', '6', '7', '8', '911']);
+  const unclosedOpenNet = unclosedOpen.openingCredit.minus(unclosedOpen.openingDebit);
+  const unclosedCloseNet = unclosedOpenNet.plus(unclosedAct.credit).minus(unclosedAct.debit);
+  if (!unclosedOpenNet.isZero() || !unclosedCloseNet.isZero()) {
+    const delta = unclosedCloseNet.minus(unclosedOpenNet);
+    eqRows.push({
+      accountCode: '5-9',
+      label: 'Kết quả hoạt động kinh doanh chưa kết chuyển (TK 5 đến 9)',
+      opening: canonical(unclosedOpenNet),
+      increase: delta.greaterThan(0) ? canonical(delta) : '0',
+      decrease: delta.lessThan(0) ? canonical(delta.negated()) : '0',
+      closing: canonical(unclosedCloseNet),
+    });
   }
 
   return {

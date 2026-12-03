@@ -160,7 +160,7 @@ export async function buildStatementsWorkbook(statements: FinancialStatements, o
     extraSheets.push(buildB09Sheet(workbook, statements.b09, statements.period.period, statements.period.from, statements.period.to));
   }
   for (const sheet of [b01, b02, ...extraSheets]) {
-    if (statements.mixedCharts === true) setText(sheet.addRow([]).getCell('label'), MIXED_CHARTS_NOTICE);
+    if (statements.mixedCharts === true) setText(sheet.addRow([]).getCell(1), MIXED_CHARTS_NOTICE);
   }
   return new Uint8Array(await workbook.xlsx.writeBuffer());
 }

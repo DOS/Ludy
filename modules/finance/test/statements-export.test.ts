@@ -245,5 +245,10 @@ describe('buildStatementsWorkbook', () => {
     expect(b09Rows[1]).toEqual([B09_DRAFT_NOTICE]);
     const formulaSafeParty = b09Rows.find((r) => r[0] === '0101234564');
     expect(formulaSafeParty?.[1]).toBe('=HYPERLINK("x")');
+
+    const mixedWorkbook = await readBack({ ...withNotes, mixedCharts: true });
+    for (const sheetName of ['B01-DNN', 'B02-DNN', 'B03-DNN', 'B09-DNN']) {
+      expect(rowsOf(mixedWorkbook.getWorksheet(sheetName)).map((row) => row[0])).toContain(MIXED_CHARTS_NOTICE);
+    }
   });
 });

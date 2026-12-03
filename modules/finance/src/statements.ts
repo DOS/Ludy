@@ -200,13 +200,24 @@ const b09RowsQuery = (ctx: QueryContext, legalEntityId: string, from: string | n
   return q.groupBy(['l.account_code', partyExpr]);
 };
 
-const cashOpeningSql = (ctx: QueryContext, legalEntityId: string, beforeDate: string) => sql<string>`(
+const isOpeningEntrySql = sql<boolean>`(
+  j.source_type = 'finance.opening_balance'
+  OR EXISTS (
+    SELECT 1 FROM ludy_finance.journal_entry og
+    WHERE og.org_id = j.org_id AND og.id = j.reverses_entry_id AND og.source_type = 'finance.opening_balance'
+  )
+)`;
+
+const cashOpeningSql = (ctx: QueryContext, legalEntityId: string, from: string, to: string) => sql<string>`(
   SELECT COALESCE(pg_catalog.sum(l.debit - l.credit), 0)::text
   FROM ludy_finance.journal_line l
   JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
   WHERE l.org_id = ${ctx.orgId}
     AND l.legal_entity_id = ${legalEntityId}
-    AND j.entry_date < ${beforeDate}::date
+    AND (
+      j.entry_date < ${from}::date
+      OR (j.entry_date >= ${from}::date AND j.entry_date <= ${to}::date AND ${isOpeningEntrySql})
+    )
     AND (l.account_code LIKE '111%' OR l.account_code LIKE '112%')
 )`;
 
@@ -220,17 +231,16 @@ const cashEntriesSql = (ctx: QueryContext, legalEntityId: string, from: string, 
       AND j.legal_entity_id = ${legalEntityId}
       AND j.entry_date >= ${from}::date
       AND j.entry_date <= ${to}::date
-      AND j.id IN (
-        SELECT l2.entry_id
-        FROM ludy_finance.journal_line l2
-        JOIN ludy_finance.journal_entry j2 ON j2.org_id = l2.org_id AND j2.id = l2.entry_id
-        WHERE j2.org_id = ${ctx.orgId}
-          AND j2.legal_entity_id = ${legalEntityId}
-          AND j2.entry_date >= ${from}::date
-          AND j2.entry_date <= ${to}::date
+      AND NOT ${isOpeningEntrySql}
+      AND EXISTS (
+        SELECT 1 FROM ludy_finance.journal_line l2
+        WHERE l2.org_id = j.org_id AND l2.entry_id = j.id
           AND (l2.account_code LIKE '111%' OR l2.account_code LIKE '112%')
-        GROUP BY l2.entry_id
-        HAVING pg_catalog.sum(l2.debit) <> pg_catalog.sum(l2.credit)
+      )
+      AND EXISTS (
+        SELECT 1 FROM ludy_finance.journal_line l3
+        WHERE l3.org_id = j.org_id AND l3.entry_id = j.id
+          AND l3.account_code NOT LIKE '111%' AND l3.account_code NOT LIKE '112%'
       )
   ) AS r
 )`;
@@ -260,9 +270,9 @@ async function statementSnapshot(
 
   const b09OpenSql = options.includeB09 ? b09RowsQuery(ctx, legalEntityId, null, period.from, false) : sql`SELECT NULL::text AS account_code, NULL::uuid AS party_id, '0'::numeric AS debit, '0'::numeric AS credit WHERE false`;
   const b09ActSql = options.includeB09 ? b09RowsQuery(ctx, legalEntityId, period.from, period.to, true) : sql`SELECT NULL::text AS account_code, NULL::uuid AS party_id, '0'::numeric AS debit, '0'::numeric AS credit WHERE false`;
-  const cashOpen = options.includeB03 ? cashOpeningSql(ctx, legalEntityId, period.from) : sql<string>`'0'::text`;
+  const cashOpen = options.includeB03 ? cashOpeningSql(ctx, legalEntityId, period.from, period.to) : sql<string>`'0'::text`;
   const cashLines = options.includeB03 ? cashEntriesSql(ctx, legalEntityId, period.from, period.to) : sql<RawCashLine[]>`'[]'::json`;
-  const lastCashOpen = options.includeB03 && plan?.lastYear ? cashOpeningSql(ctx, legalEntityId, plan.lastYear.from) : sql<string>`'0'::text`;
+  const lastCashOpen = options.includeB03 && plan?.lastYear ? cashOpeningSql(ctx, legalEntityId, plan.lastYear.from, plan.lastYear.to) : sql<string>`'0'::text`;
   const lastCashLines = options.includeB03 && plan?.lastYear ? cashEntriesSql(ctx, legalEntityId, plan.lastYear.from, plan.lastYear.to) : sql<RawCashLine[]>`'[]'::json`;
 
   interface SnapshotRow {
