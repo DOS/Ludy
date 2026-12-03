@@ -3319,7 +3319,21 @@ export const templateInstantiate = defineCommand({
       }
     }
 
-    const resolvedRoles = roles.flatMap((role) => {
+    interface ResolvedTemplateRole {
+      templateRoleId: string;
+      roleKey: string;
+      routingOrder: number;
+      signerRole: (typeof roles)[number]['signer_role'];
+      roleLabel: string;
+      name: string;
+      email: string | null;
+      phone: string | null;
+      deliveryMode: (typeof roles)[number]['delivery_mode'];
+      requireEmailOtp: boolean;
+      userId: string | null;
+    }
+
+    const resolvedRoles: ResolvedTemplateRole[] = roles.flatMap((role): ResolvedTemplateRole[] => {
       const fixedProfile = role.signer_role !== 'cc' && role.fixed_user_id
         ? fixedProfilesByUserId.get(role.fixed_user_id)
         : undefined;
