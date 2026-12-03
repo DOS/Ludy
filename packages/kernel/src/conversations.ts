@@ -3892,7 +3892,7 @@ export const conversationEraseContact = defineCommand({
               .where('org_id', '=', ctx.orgId)
               .where('id', '=', k1Row.id)
               .executeTakeFirst();
-            if (Number(upd.numUpdatedRows) !== 1) throw new DomainError('CONVERSATION_ERASE_FAILED', 409, 'Không ghi được dấu xóa khách hàng');
+            if (Number(upd.numUpdatedRows) !== 1) throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
             await ctx.trx.deleteFrom('ludy_kernel.conversation_identity').where('org_id', '=', ctx.orgId).where('id', '=', plainRow.id).execute();
           } else {
             await ctx.trx.deleteFrom('ludy_kernel.conversation_identity').where('org_id', '=', ctx.orgId).where('id', '=', k1Row.id).execute();
@@ -3902,7 +3902,7 @@ export const conversationEraseContact = defineCommand({
               .where('org_id', '=', ctx.orgId)
               .where('id', '=', plainRow.id)
               .executeTakeFirst();
-            if (Number(upd.numUpdatedRows) !== 1) throw new DomainError('CONVERSATION_ERASE_FAILED', 409, 'Không ghi được dấu xóa khách hàng');
+            if (Number(upd.numUpdatedRows) !== 1) throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
           }
         } else if (k1Row) {
           const upd = await ctx.trx
@@ -3911,7 +3911,7 @@ export const conversationEraseContact = defineCommand({
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', k1Row.id)
             .executeTakeFirst();
-          if (Number(upd.numUpdatedRows) !== 1) throw new DomainError('CONVERSATION_ERASE_FAILED', 409, 'Không ghi được dấu xóa khách hàng');
+          if (Number(upd.numUpdatedRows) !== 1) throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
         } else if (plainRow) {
           const upd = await ctx.trx
             .updateTable('ludy_kernel.conversation_identity')
@@ -3919,7 +3919,7 @@ export const conversationEraseContact = defineCommand({
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', plainRow.id)
             .executeTakeFirst();
-          if (Number(upd.numUpdatedRows) !== 1) throw new DomainError('CONVERSATION_ERASE_FAILED', 409, 'Không ghi được dấu xóa khách hàng');
+          if (Number(upd.numUpdatedRows) !== 1) throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
         }
       }
     }
