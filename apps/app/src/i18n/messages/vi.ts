@@ -27216,6 +27216,8 @@ export const vi = {
       orderAlreadyInvoicedToast: 'Các dòng đơn bán đều đã có hóa đơn nháp hoặc hóa đơn đã phát hành.',
       orderNothingToInvoiceToast: 'Không còn dòng hàng hợp lệ để lập hóa đơn (đã chiết khấu hoặc đã lập trước đó).',
       orderInvoiceUnavailable: 'Đơn bán liên kết đã bị hủy nên không thể lập hóa đơn.',
+      crmDisabledInvoiceUnavailable:
+        'Ứng dụng CRM đang tắt nên không đọc được báo giá hoặc đơn bán liên kết. Hãy bật lại CRM để lập hóa đơn từ đó.',
       skippedLinesNote: 'Đã bỏ qua dòng chiết khấu: {lines}.',
       openSalesInvoicesLink: 'Mở danh sách Hóa đơn bán',
       crmSectionTitle: 'Đồng bộ CRM',
