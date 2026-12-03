@@ -123,14 +123,14 @@ const PUBLIC: Record<string, string> = {
     'public careers portal application submit (#5383, Stage 7F, opt-in): zero CAPTCHA, checks org_app_on + entitlement with identical opaque 404, per-IP rate limit, mandatory Vietnam PDPL (91/2025/QH15) consent, body and mime caps on the CV upload, and zero cross-org or internal leakage',
   '/api/projects/portal/view':
     'public Projects client portal view (#2603 / #5893 Slice 1, ADR-0062): 43-char 256-bit capability token in POST JSON body (stored only as SHA-256 token_hash), enforces org_app_on + entitlement opaque 404, rate limit, no-store/no-referrer headers, and strict allowlisted portal_task projection',
+  '/api/email/preview':
+    'sandboxed email template preview (#541, Email E4, email plan section 3.5): ticket-authenticated HTML preview served only for sandboxed iframe embedding (no allow-scripts, no allow-same-origin, strict CSP, nosniff, private no-store, no-referrer); ticket minted behind authenticate() for org managers with email app on, re-checks session standing on every GET',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/api/email/preview':
-    'sandboxed email template preview (#541, Email E4, email plan section 3.5): ticket-authenticated HTML preview served only for sandboxed iframe embedding (no allow-scripts, no allow-same-origin, strict CSP, nosniff, private no-store, no-referrer); ticket minted behind authenticate() for org managers with email app on, re-checks session standing on every GET',
   '/api/projects/portal/otp/request':
     'public Projects client portal email OTP request (#2603 / #5892 Step 0 / #5894 Slice 2, ADR-0062): zero CAPTCHA per #203; checks org_app_on + entitlement opaque 404, mail_suppression, edge IP/token/email rate limits, 2 KB body cap, DB hourly caps in MACHINERY portal_otp, and uniform opaque response to prevent allowed_emails enumeration',
   '/api/projects/portal/otp/verify':

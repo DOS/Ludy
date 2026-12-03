@@ -18,11 +18,22 @@ export const emailManifest = defineModule({
         'org_id', 'id', 'domain', 'status', 'verify_token', 'dkim_selector', 'dkim_public_key', 'txt_ok', 'spf_ok', 'dkim_ok', 'dmarc_present', 'check_error',
         'held_elsewhere', 'verified_at', 'failing_since', 'checked_at', 'check_requested_at', 'next_check_at', 'created_by', 'created_at', 'updated_at',
       ]),
+      template: columns([
+        'org_id', 'id', 'kind', 'slot', 'locale', 'name', 'subject', 'preheader', 'blocks',
+        'published_version', 'archived_at', 'created_by', 'created_at', 'updated_at',
+      ]),
+      template_version: columns([
+        'org_id', 'id', 'template_id', 'version', 'subject', 'preheader', 'blocks',
+        'text_body', 'content_sha256', 'published_by', 'published_at',
+      ]),
     },
   },
   // It owns no permission: owners and admins add, check and remove domains by their base role.
   permissions: [],
-  entities: [{ type: 'email.sender_domain', table: 'sender_domain', legalEntityScoped: false, audit: 'command' }],
+  entities: [
+    { type: 'email.sender_domain', table: 'sender_domain', legalEntityScoped: false, audit: 'command' },
+    { type: 'email.template', table: 'template', legalEntityScoped: false, audit: 'command' },
+  ],
   // Its screens in the app and its menu items, kept with the other modules' in @ludy/kernel-contract.
   ...MODULE_SCREENS.email,
 });

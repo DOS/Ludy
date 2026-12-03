@@ -288,10 +288,20 @@ import {
 import {
   zEmailFrom,
   zEmailFromInput,
+  zEmailMessageListInput,
+  zEmailMessageListResult,
   zEmailSenderDomain,
   zEmailSenderDomainAddCall,
   zEmailSenderDomainList,
   zEmailSenderDomainRefCall,
+  zEmailTemplateCreateCall,
+  zEmailTemplateDetail,
+  zEmailTemplateGetInput,
+  zEmailTemplateList,
+  zEmailTemplatePublishResult,
+  zEmailTemplateRefCall,
+  zEmailTemplateSummary,
+  zEmailTemplateUpdateCall,
 } from './email.ts';
 import {
   zSignAcceptanceDraftInput,
@@ -491,6 +501,14 @@ export const emailContract = {
   checkDomain: oc.input(zEmailSenderDomainRefCall).output(z.strictObject({ queued: z.literal(true) })),
   removeDomain: oc.input(zEmailSenderDomainRefCall).output(z.strictObject({ removed: z.literal(true) })),
   from: oc.input(zEmailFromInput).output(zEmailFrom),
+  templates: oc.output(zEmailTemplateList),
+  template: oc.input(zEmailTemplateGetInput).output(zEmailTemplateDetail),
+  createTemplate: oc.input(zEmailTemplateCreateCall).output(zEmailTemplateSummary),
+  updateTemplate: oc.input(zEmailTemplateUpdateCall).output(zEmailTemplateSummary),
+  publishTemplate: oc.input(zEmailTemplateRefCall).output(zEmailTemplatePublishResult),
+  archiveTemplate: oc.input(zEmailTemplateRefCall).output(zEmailTemplateSummary),
+  deleteTemplate: oc.input(zEmailTemplateRefCall).output(z.strictObject({ deleted: z.literal(true) })),
+  messages: oc.input(zEmailMessageListInput).output(zEmailMessageListResult),
 };
 
   // Ads (ADR-0040, #2217): the org's ad accounts and the daily spend and results their platforms report, read only. Every

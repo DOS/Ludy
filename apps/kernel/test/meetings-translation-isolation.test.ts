@@ -202,6 +202,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_meetings_personal_erase_keep_brief_lines.sql',
       // #540 (Email E3): org_purge restates the full table list with ludy_email.dkim_key and ludy_email.sender_domain added.
       'ludy_kernel_org_purge_email.sql',
+      // #541 (Email E4): org_purge restates the full table list with ludy_email.template_version and ludy_email.template added.
+      'ludy_kernel_org_purge_email_templates.sql',
     ]);
   });
 });
