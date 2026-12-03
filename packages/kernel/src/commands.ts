@@ -92,6 +92,7 @@ import { aiBudgetCommands } from './ai-budget.ts';
 import { usageCommands } from './usage-limits.ts';
 import { userStatusCommands } from './user-status.ts';
 import { subjectKeyCommands } from './subject-key-reseal.ts';
+import { hrMinutesAttachCommands } from './hr-minutes-attach.ts';
 import { taxCalendarCommands } from './tax-calendar.ts';
 import { lockChartChanges, positionsHeldBy, rerouteStrandedTasks } from './task-reroute.ts';
 import { coworkerChatCommands } from './coworker-chat.ts';
@@ -1343,6 +1344,7 @@ const otherKernelCommands = [
   ...userStatusCommands,
   ...personalDataCommands,
   ...subjectKeyCommands,
+  ...hrMinutesAttachCommands,
   ...coworkerChatCommands,
 ];
 
