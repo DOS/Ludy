@@ -158,6 +158,7 @@ export const zConversationEvent = z.strictObject({
   edited: z.boolean().optional(),
   hidden: z.boolean().optional(),
   hiddenOnly: z.boolean().optional(),
+  existingOnly: z.boolean().optional(),
   // The images the customer's message carries (CV5c, #2357); each is fetched later by the worker and shown beside the message's text.
   attachments: z.array(zConversationEventImage).max(CONVERSATION_ATTACHMENTS_MAX).optional(),
   // The platform says a message the org sent did not reach the customer (WhatsApp's status `failed`, #3131): the stored outbound message with this platform id
@@ -188,6 +189,9 @@ export const zConversationIngest = z.strictObject({
   businessConnectionId: z.string().min(1).max(100).refine(noNul, 'NUL character').optional(),
   // Database timestamp when the pending inbound notice was parked (`ludy_kernel.conversation_inbound_pending.received_at`, #5047).
   receivedAt: z.iso.datetime({ offset: true }).optional(),
+  // Worker timestamp captured right before polling current state from the platform (history sync), used to
+  // reconcile uncertain hide states only from observations strictly newer than the last settled hide call.
+  observedAt: z.iso.datetime({ offset: true }).optional(),
 });
 export type ConversationIngestInput = z.infer<typeof zConversationIngest>;
 // What the mail worker hands the core for one customer mail (#2439): the org is the worker's (found from the stored address), the events are
@@ -271,6 +275,8 @@ export const zConversationMessage = z.strictObject({
   hidden: z.boolean(),
   hideRequest: z.enum(HIDE_REQUESTS).nullable(),
   hideErrorCode: z.string().nullable(),
+  hideUncertain: z.boolean().optional(),
+  hideRejected: z.boolean().optional(),
   removed: z.boolean(),
   // The private-reply conversation started from this comment (CV4, #2308), when the reader may see it.
   privateReplyConversationId: zId.nullable().optional(),
@@ -553,6 +559,24 @@ export const zConversationSyncRequest = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('profile'), connectionId: zId, identityId: zId }),
 ]);
 export const zConversationHistoryBegin = z.strictObject({ connectionId: zId });
+export const zConversationUncertainPageState = z.strictObject({
+  heldPageToken: z.string().min(1).max(200).optional(),
+  targets: z
+    .record(z.string().regex(/^(thread:[A-Za-z0-9_.-]{10,160}|video:[A-Za-z0-9_-]{11})$/), z.string().min(1).max(200))
+    .refine((r) => Object.keys(r).length <= 50, 'too many uncertain page targets')
+    .optional(),
+  preferTargets: z.boolean().optional(),
+  deferredThreads: z
+    .array(
+      z.strictObject({
+        id: z.string().regex(/^[A-Za-z0-9_.-]{10,160}$/),
+        videoId: z.string().regex(/^[A-Za-z0-9_-]{11}$/),
+        since: z.iso.datetime({ offset: true }),
+      }),
+    )
+    .max(20)
+    .optional(),
+});
 export const zConversationHistoryRecord = z.strictObject({
   connectionId: zId,
   // Every chat reached back to `since`: no gap is left. Else the period that may be missing.
@@ -568,6 +592,25 @@ export const zConversationHistoryRecord = z.strictObject({
       outcome: z.enum(['ok', 'retry', 'final']),
       newMessages: z.number().int().min(0).max(100_000),
       blockedUntil: z.iso.datetime({ offset: true }).nullable(),
+    })
+    .optional(),
+  // Rotation cursor and pagination tokens persisted from the adapter's actually-checked uncertain slice (#2331).
+  uncertain: z
+    .strictObject({
+      lastMessageId: z.string().min(1).max(300).nullable().optional(),
+      pages: zConversationUncertainPageState.optional(),
+      expectedPagesVersion: z.string().min(1).max(64).optional(),
+      checkedAt: z.iso.datetime({ offset: true }).optional(),
+      uncheckableTargets: z
+        .array(
+          z.strictObject({
+            target: z.string().regex(/^(thread:[A-Za-z0-9_.-]{10,160}|video:[A-Za-z0-9_-]{11})$/),
+            messageIds: z.array(zThreadId).min(1).max(50),
+            permanent: z.boolean(),
+          }),
+        )
+        .max(50)
+        .optional(),
     })
     .optional(),
 });
