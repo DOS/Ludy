@@ -745,13 +745,19 @@ function TopicsFormsTab({ canManage, topics, forms }: { canManage: boolean; topi
   );
 }
 
-function CsvImportTab({ topics }: { topics: EmailTopic[] }) {
+export function CsvImportTab({
+  topics,
+  initialConsentMode = 'double_opt_in',
+}: {
+  topics: EmailTopic[];
+  initialConsentMode?: EmailImportConsentMode;
+}) {
   const t = useTranslations('email.importTab');
   const tc = useTranslations('email.contacts');
   const activeTopics = topics.filter((tp) => tp.archivedAt === null);
   const [topicId, setTopicId] = useState(activeTopics[0]?.id ?? '');
   const [csvText, setCsvText] = useState('');
-  const [consentMode, setConsentMode] = useState<EmailImportConsentMode>('double_opt_in');
+  const [consentMode, setConsentMode] = useState<EmailImportConsentMode>(initialConsentMode);
   const [attestedSource, setAttestedSource] = useState<'' | EmailConsentOrigin>('');
   const [attestedBasis, setAttestedBasis] = useState<'form' | 'in_person' | 'api'>('form');
   const [attestedDate, setAttestedDate] = useState(() => new Date().toISOString().slice(0, 10));

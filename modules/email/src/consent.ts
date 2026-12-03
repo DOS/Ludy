@@ -618,7 +618,7 @@ export const emailContactCreate = defineCommand({
 
     const toHash = await mailAddressHash(ctx, emailNorm);
     const topicIds = [...new Set(input.topicIds ?? [])];
-    const operatorNote = input.note === undefined ? undefined : sanitizeContactText(input.note, 300);
+    const operatorNote = typeof input.note === 'string' ? sanitizeContactText(input.note, 300) : input.note;
     if (operatorNote !== undefined && operatorNote !== null && topicIds.length === 0) {
       throw new DomainError('VALIDATION', 422, 'Hãy chọn ít nhất một chủ đề email khi nhập ghi chú đăng ký');
     }
@@ -817,7 +817,7 @@ export const emailSubscriptionChange = defineCommand({
     const basis = input.basis ?? 'in_person';
     const origin = input.source;
     const source = origin ? `origin:${origin}` : actorUserId ? `member:${actorUserId}` : 'member';
-    const noteClean = input.note === undefined ? undefined : sanitizeContactText(input.note, 300);
+    const noteClean = typeof input.note === 'string' ? sanitizeContactText(input.note, 300) : input.note;
     const res = await appendConsentAndSyncSubscription(ctx, {
       contactPointId: cp.id,
       topicId: topic.id,

@@ -398,7 +398,7 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
     );
 
     // A 9-digit 84-prefixed code (e.g. bank account) never matches or erases an unrelated 0-prefixed phone contact_point.
-    const adminAcctCheck = createDbClient({ connectionString: adminUrl }, ids);
+    const adminAcctCheck = createDbClient({ connectionString: adminUrl }, dbIds);
     await adminAcctCheck.connect();
     try {
       const acctParty = await adminAcctCheck.query<{ id: string }>(

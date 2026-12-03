@@ -40,7 +40,7 @@ vi.mock('../src/lib/api.ts', async () => {
 
 const { EmailTemplatesPanel } = await import('../src/components/email-templates-panel.tsx');
 const { EmailMessagesPanel } = await import('../src/components/email-messages-panel.tsx');
-const { hostedSignupFormUrl } = await import('../src/routes/email.tsx');
+const { CsvImportTab, hostedSignupFormUrl } = await import('../src/routes/email.tsx');
 
 function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
   setActiveLocale(locale);
@@ -190,5 +190,15 @@ describe('Email E4 UI panels (#541)', () => {
     const routeSource = readFileSync(new URL('../src/routes/email.tsx', import.meta.url), 'utf8');
     expect(routeSource).not.toContain('window.location.origin');
     expect(routeSource).toContain('serverOrigin()');
+  });
+
+  it('renders attested CSV import consent origin options using email.contacts translator tc (#6306)', () => {
+    const viHtml = renderWithIntl('vi', <CsvImportTab topics={[]} initialConsentMode="import_attested" />);
+    expect(viHtml).toContain('Quầy lễ tân');
+    expect(viHtml).toContain('Hội thảo / sự kiện');
+
+    const enHtml = renderWithIntl('en', <CsvImportTab topics={[]} initialConsentMode="import_attested" />);
+    expect(enHtml).toContain('Front desk');
+    expect(enHtml).toContain('Trade show / event');
   });
 });
