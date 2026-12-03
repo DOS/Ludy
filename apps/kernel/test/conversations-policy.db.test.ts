@@ -351,4 +351,134 @@ suite('the conversation core: who reads what, the channel limit, the intake age 
     expect(second).toEqual([{ seq: fresh, body: null, dropped: true, reason: 'expired', received_at: expect.any(Date) }]);
     expect(await rows('SELECT 1 FROM ludy_kernel.conversation_inbound_pending')).toHaveLength(0);
   });
+
+  it('splits kernel.conversation.direct.read from kernel.conversation.direct.write on direct and email threads (#2331)', async () => {
+    const DIRECT_WRITE = 'kernel.conversation.direct.write';
+    expect(await rows('SELECT role_key FROM ludy_kernel.role_permission WHERE permission = $1', [DIRECT_WRITE])).toEqual([{ role_key: 'desk.agent' }]);
+
+    const o = await org();
+    const ch = await connection(o);
+    await rows("INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, granted_by) VALUES ($1, $2, 'desk.agent', $3)", [o.orgId, o.desk, o.owner]);
+    await ingest(o, ch, [event('direct', 'split-direct', 'Tin nhắn riêng'), event('comment_thread', 'split-comment', 'Bình luận')]);
+    const [directRow] = await rows<{ id: string }>("SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND kind = 'direct' AND external_thread_id = 'split-direct'", [o.orgId]);
+    const [commentRow] = await rows<{ id: string }>("SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND kind = 'comment_thread' AND external_thread_id = 'split-comment'", [o.orgId]);
+    const directId = directRow?.id as string;
+    const commentId = commentRow?.id as string;
+
+    // 1. Read-only: kernel.conversation.direct.read without kernel.conversation.direct.write.
+    await rows("DELETE FROM ludy_kernel.role_permission WHERE role_key = 'desk.agent' AND permission = $1", [DIRECT_WRITE]);
+    try {
+      const access = await asMember(o.orgId, o.desk, async (c) =>
+        (
+          await c.query<{ direct_r: boolean; direct_w: boolean; email_r: boolean; email_w: boolean; comment_w: boolean }>(
+            "SELECT ludy_kernel.conversation_access('direct', $1, false) AS direct_r, ludy_kernel.conversation_access('direct', $1, true) AS direct_w, ludy_kernel.conversation_access('email', $1, false) AS email_r, ludy_kernel.conversation_access('email', $1, true) AS email_w, ludy_kernel.conversation_access('comment_thread', $1, true) AS comment_w",
+            [ch],
+          )
+        ).rows[0],
+      );
+      expect(access).toEqual({ direct_r: true, direct_w: false, email_r: true, email_w: false, comment_w: true });
+
+      const visible = await asMember(o.orgId, o.desk, async (c) => (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE id = $1', [directId])).rows);
+      expect(visible).toEqual([{ id: directId }]);
+      await expect(rt.query('kernel.conversation.get', { conversationId: directId }, { actor: asUser(o.desk), orgId: o.orgId })).resolves.toMatchObject({ conversation: { id: directId } });
+      await expect(rt.execute('kernel.conversation.mark_read', { conversationId: directId, seq: 1 }, { actor: asUser(o.desk), orgId: o.orgId })).resolves.toBeDefined();
+
+      // Database RLS blocks every write to the direct thread while leaving SELECT open.
+      await expect(asMember(o.orgId, o.desk, (c) => c.query("UPDATE ludy_kernel.conversation SET status = 'resolved' WHERE id = $1", [directId]))).rejects.toMatchObject({ code: '42501' });
+      await expect(
+        asMember(o.orgId, o.desk, (c) =>
+          c.query('INSERT INTO ludy_kernel.conversation_note (org_id, conversation_id, author_user_id, body) VALUES ($1, $2, $3, $4)', [o.orgId, directId, o.desk, 'Ghi chú bị chặn']),
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(
+        asMember(o.orgId, o.desk, (c) =>
+          c.query(
+            "INSERT INTO ludy_kernel.conversation_draft (org_id, conversation_id, channel_connection_id, kind, basis_seq, source, body) VALUES ($1, $2, $3, 'direct', 1, 'asked', $4)",
+            [o.orgId, directId, ch, 'Nháp bị chặn'],
+          ),
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(
+        asMember(o.orgId, o.desk, (c) =>
+          c.query(
+            "INSERT INTO ludy_kernel.conversation_composing (org_id, conversation_id, channel_connection_id, kind, user_id, expires_at) VALUES ($1, $2, $3, 'direct', $4, now() + interval '1 minute')",
+            [o.orgId, directId, ch, o.desk],
+          ),
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(
+        asMember(o.orgId, o.desk, (c) =>
+          c.query(
+            "INSERT INTO ludy_kernel.conversation_message (org_id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, author_kind, author_user_id, body) VALUES ($1, $2, $3, 'direct', 99, 'out', now(), 'member', $4, $5)",
+            [o.orgId, directId, ch, o.desk, 'Tin nhắn bị chặn'],
+          ),
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+
+      // Kernel commands refuse direct writes and direct assignment for a read-only holder (including no-op branches and pre-write checks).
+      const [directMsg] = await rows<{ id: string }>('SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 ORDER BY seq LIMIT 1', [o.orgId, directId]);
+      const [decidedDraft] = await rows<{ id: string }>(
+        "INSERT INTO ludy_kernel.conversation_draft (org_id, conversation_id, channel_connection_id, kind, basis_seq, source, state, decided_at) VALUES ($1, $2, $3, 'direct', 1, 'asked', 'discarded', now()) RETURNING id",
+        [o.orgId, directId, ch],
+      );
+      await expect(rt.execute('kernel.conversation.reply', { conversationId: directId, lastSeenSeq: 1, body: 'Trả lời' }, { actor: asUser(o.desk), orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
+      await expect(rt.execute('kernel.conversation.reply_settle', { messageId: directMsg?.id, action: 'retry' }, { actor: asUser(o.desk), orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
+      await expect(rt.execute('kernel.conversation.resolve', { conversationId: directId }, { actor: asUser(o.desk), orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
+      await expect(rt.execute('kernel.conversation.reopen', { conversationId: directId }, { actor: asUser(o.desk), orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
+      await expect(rt.execute('kernel.conversation.note', { conversationId: directId, body: 'Ghi chú' }, { actor: asUser(o.desk), orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
+      await expect(rt.execute('kernel.conversation.assign', { conversationId: directId, assigneeUserId: o.owner }, { actor: asUser(o.desk), orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
+      await expect(rt.execute('kernel.conversation.link_contact', { conversationId: directId, partyId: null }, { actor: asUser(o.desk), orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
+      await expect(rt.execute('kernel.conversation.set_intent', { conversationId: directId, intent: 'question' }, { actor: asUser(o.desk), orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
+      await expect(rt.execute('kernel.conversation.set_intent', { conversationId: directId, intent: null }, { actor: asUser(o.desk), orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
+      await expect(rt.execute('kernel.conversation.composing', { conversationId: directId }, { actor: asUser(o.desk), orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
+      await expect(rt.execute('kernel.conversation.draft_request', { conversationId: directId }, { actor: asUser(o.desk), orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
+      await expect(rt.execute('kernel.conversation.draft_discard', { draftId: decidedDraft?.id }, { actor: asUser(o.desk), orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
+      await expect(
+        rt.execute('kernel.conversation.follow_up', { conversationId: directId, title: 'Nhắc việc', assigneePositionId: null }, { actor: asUser(o.desk), orgId: o.orgId }),
+      ).rejects.toMatchObject({ status: 403 });
+      // Even resolve on an already-resolved thread rejects with 403 (never auditing a no-op).
+      await rt.execute('kernel.conversation.resolve', { conversationId: directId }, { actor: asUser(o.owner), orgId: o.orgId });
+      await expect(rt.execute('kernel.conversation.resolve', { conversationId: directId }, { actor: asUser(o.desk), orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
+      await rt.execute('kernel.conversation.reopen', { conversationId: directId }, { actor: asUser(o.owner), orgId: o.orgId });
+      await expect(rt.execute('kernel.conversation.assign', { conversationId: directId, assigneeUserId: o.desk }, { actor: asUser(o.owner), orgId: o.orgId })).rejects.toMatchObject({
+        code: 'ASSIGNEE_NOT_ALLOWED',
+      });
+
+      // Comment threads remain writable by any member with channel access.
+      await expect(rt.execute('kernel.conversation.note', { conversationId: commentId, body: 'Ghi chú bình luận' }, { actor: asUser(o.desk), orgId: o.orgId })).resolves.toBeDefined();
+    } finally {
+      await rows("INSERT INTO ludy_kernel.role_permission (role_key, permission) VALUES ('desk.agent', $1) ON CONFLICT DO NOTHING", [DIRECT_WRITE]);
+    }
+
+    // 2. Write-only: kernel.conversation.direct.write without kernel.conversation.direct.read cannot read, write, or be assigned direct threads.
+    await rows("DELETE FROM ludy_kernel.role_permission WHERE role_key = 'desk.agent' AND permission = $1", [DESK_AGENT_PERMISSION]);
+    try {
+      const access = await asMember(o.orgId, o.desk, async (c) =>
+        (
+          await c.query<{ direct_r: boolean; direct_w: boolean; email_r: boolean; email_w: boolean }>(
+            "SELECT ludy_kernel.conversation_access('direct', $1, false) AS direct_r, ludy_kernel.conversation_access('direct', $1, true) AS direct_w, ludy_kernel.conversation_access('email', $1, false) AS email_r, ludy_kernel.conversation_access('email', $1, true) AS email_w",
+            [ch],
+          )
+        ).rows[0],
+      );
+      expect(access).toEqual({ direct_r: false, direct_w: false, email_r: false, email_w: false });
+      await expect(rt.query('kernel.conversation.get', { conversationId: directId }, { actor: asUser(o.desk), orgId: o.orgId })).rejects.toMatchObject({ code: 'CONVERSATION_NOT_FOUND' });
+      await expect(
+        rt.execute('kernel.conversation.follow_up', { conversationId: directId, title: 'Nhắc việc', assigneePositionId: null }, { actor: asUser(o.desk), orgId: o.orgId }),
+      ).rejects.toMatchObject({ code: 'CONVERSATION_NOT_FOUND' });
+      await expect(rt.execute('kernel.conversation.assign', { conversationId: directId, assigneeUserId: o.desk }, { actor: asUser(o.owner), orgId: o.orgId })).rejects.toMatchObject({
+        code: 'ASSIGNEE_NOT_ALLOWED',
+      });
+    } finally {
+      await rows("INSERT INTO ludy_kernel.role_permission (role_key, permission) VALUES ('desk.agent', $1) ON CONFLICT DO NOTHING", [DESK_AGENT_PERMISSION]);
+    }
+
+    // 3. Full desk.agent (direct.read + direct.write): reads, writes, and accepts assignment on direct threads.
+    await expect(rt.execute('kernel.conversation.assign', { conversationId: directId, assigneeUserId: o.desk }, { actor: asUser(o.owner), orgId: o.orgId })).resolves.toBeDefined();
+    await expect(rt.execute('kernel.conversation.note', { conversationId: directId, body: 'Ghi chú đầy đủ quyền' }, { actor: asUser(o.desk), orgId: o.orgId })).resolves.toBeDefined();
+    await expect(rt.execute('kernel.conversation.follow_up', { conversationId: directId, title: 'Theo dõi khách', assigneePositionId: null }, { actor: asUser(o.desk), orgId: o.orgId })).resolves.toMatchObject({
+      taskId: expect.any(String),
+    });
+    await expect(rt.execute('kernel.conversation.reply', { conversationId: directId, lastSeenSeq: 1, body: 'Dạ chào anh chị.' }, { actor: asUser(o.desk), orgId: o.orgId })).resolves.toBeDefined();
+  });
 });

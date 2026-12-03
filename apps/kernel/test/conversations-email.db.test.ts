@@ -17,6 +17,7 @@ import { DEFAULT_USAGE_LIMITS, createOrg, kernelCommands, kernelQueries, upsertI
 import type { ConversationDetail, ConversationListed } from '@ludy/kernel-contract';
 import { Runtime, defineQuery, inboundKey, newInboundBlobId, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { processInboundEmail } from '../src/inbound.ts';
+import { contextToken } from './context-token.ts';
 import { inProcessExtract } from './extract-service.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -608,6 +609,63 @@ suite('customer email in the Inbox on PostgreSQL (#2439)', () => {
     const [thread] = await threads(o);
     await expect(exec(o, o.owner, 'kernel.conversation.assign', { conversationId: thread?.id, assigneeUserId: o.member })).rejects.toMatchObject({ code: 'ASSIGNEE_NOT_ALLOWED' });
     await exec(o, o.owner, 'kernel.conversation.assign', { conversationId: thread?.id, assigneeUserId: o.owner });
+  });
+
+  it('requires both kernel.conversation.direct.read and kernel.conversation.direct.write to write or be assigned an email thread (#2331)', async () => {
+    const o = await org();
+    await admin((c) => c.query("INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, granted_by) VALUES ($1, $2, 'desk.agent', $3)", [o.orgId, o.member, o.owner]));
+    await deliver(o.address, raw({ to: o.address, messageId: '<split-email@mau.test>' }));
+    const [thread] = await threads(o);
+    const threadId = thread?.id as string;
+    const ownerReply = await exec<{ messageId: string }>(o, o.owner, 'kernel.conversation.reply', { conversationId: threadId, lastSeenSeq: 1, body: 'Dạ chào anh chị.' });
+    const [replyMail] = await rows<{ id: string }>("SELECT id FROM ludy_kernel.mail_message WHERE org_id = $1 AND source = 'kernel.conversation.reply' AND source_id = $2", [
+      o.orgId,
+      ownerReply.messageId,
+    ]);
+    const asMember = async <T>(user: string, fn: (c: pg.Client) => Promise<T>): Promise<T> => {
+      const appUrl = new URL(adminUrl);
+      appUrl.username = 'ludy_app';
+      appUrl.password = 'test-app-pw';
+      const c = new pg.Client({ connectionString: appUrl.toString() });
+      await c.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, contextToken(user, o.orgId)]);
+        return await fn(c);
+      } finally {
+        await c.query('ROLLBACK').catch(() => {});
+        await c.end();
+      }
+    };
+
+    await admin((c) => c.query("DELETE FROM ludy_kernel.role_permission WHERE role_key = 'desk.agent' AND permission = 'kernel.conversation.direct.write'"));
+    try {
+      await expect(detail(o, o.member, threadId)).resolves.toMatchObject({ conversation: { id: threadId } });
+      await expect(exec(o, o.member, 'kernel.conversation.mark_read', { conversationId: threadId, seq: 2 })).resolves.toBeDefined();
+      await expect(exec(o, o.member, 'kernel.conversation.reply', { conversationId: threadId, lastSeenSeq: 2, body: 'Dạ.' })).rejects.toMatchObject({ status: 403 });
+      await expect(exec(o, o.member, 'kernel.conversation.note', { conversationId: threadId, body: 'Ghi chú' })).rejects.toMatchObject({ status: 403 });
+      await expect(exec(o, o.member, 'kernel.conversation.follow_up', { conversationId: threadId, title: 'Việc', assigneePositionId: null })).rejects.toMatchObject({ status: 403 });
+      await expect(exec(o, o.owner, 'kernel.conversation.assign', { conversationId: threadId, assigneeUserId: o.member })).rejects.toMatchObject({ code: 'ASSIGNEE_NOT_ALLOWED' });
+
+      // Raw-SQL RLS on mail_message allows SELECT for direct.read but rejects INSERT and UPDATE without direct.write (42501).
+      const visible = await asMember(o.member, async (c) => (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.mail_message WHERE id = $1', [replyMail?.id])).rows);
+      expect(visible).toEqual([{ id: replyMail?.id }]);
+      await expect(
+        asMember(o.member, (c) =>
+          c.query(
+            "INSERT INTO ludy_kernel.mail_message (org_id, stream, source, source_id, template_key, to_hash, message_id_header) VALUES ($1, 'transactional', 'kernel.conversation.reply', $2, 'kernel.conversation_reply', $3, $4)",
+            [o.orgId, ownerReply.messageId, 'b'.repeat(64), `<forged-${randomUUID()}@mau.test>`],
+          ),
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(asMember(o.member, (c) => c.query('UPDATE ludy_kernel.mail_message SET subject = NULL WHERE id = $1', [replyMail?.id]))).rejects.toMatchObject({ code: '42501' });
+    } finally {
+      await admin((c) => c.query("INSERT INTO ludy_kernel.role_permission (role_key, permission) VALUES ('desk.agent', 'kernel.conversation.direct.write') ON CONFLICT DO NOTHING"));
+    }
+
+    await expect(exec(o, o.owner, 'kernel.conversation.assign', { conversationId: threadId, assigneeUserId: o.member })).resolves.toBeDefined();
+    await expect(exec(o, o.member, 'kernel.conversation.note', { conversationId: threadId, body: 'Ghi chú sau khi đủ quyền' })).resolves.toBeDefined();
+    await expect(exec(o, o.member, 'kernel.conversation.reply', { conversationId: threadId, lastSeenSeq: 2, body: 'Dạ em đã nhận thông tin ạ.' })).resolves.toBeDefined();
   });
 
   it("dates a thread by the mail's arrival when its Date header is years off, and keeps the customer name against an unverified sender", async () => {
