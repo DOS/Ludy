@@ -26,7 +26,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { CardSkeleton, Empty, ErrorText, Field } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorMessage, fetchEmailPreviewTicket, orpc, queryClient } from '../lib/api.ts';
+import { errorMessage, fetchEmailPreviewTicket, isTrustedEmailPreviewUrl, orpc, queryClient } from '../lib/api.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 
@@ -350,6 +350,11 @@ export function EmailTemplatesPanel() {
     setPreviewError(null);
     try {
       const res = await fetchEmailPreviewTicket(target);
+      if (!isTrustedEmailPreviewUrl(res.previewUrl)) {
+        setPreviewUrl(null);
+        setPreviewError(t('previewError'));
+        return;
+      }
       setPreviewUrl(res.previewUrl);
     } catch (error) {
       setPreviewError(errorMessage(error));
@@ -357,6 +362,8 @@ export function EmailTemplatesPanel() {
       setPreviewLoading(false);
     }
   };
+
+  const trustedPreviewUrl = previewUrl && isTrustedEmailPreviewUrl(previewUrl) ? previewUrl : null;
 
   const createMut = useMutation(
     orpc.email.createTemplate.mutationOptions({
@@ -656,7 +663,7 @@ export function EmailTemplatesPanel() {
         )}
       </Card>
 
-      {(previewLoading || previewError || previewUrl) && (
+      {(previewLoading || previewError || trustedPreviewUrl) && (
         <Card className="space-y-3 p-4" data-testid="email-preview-card">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-base font-medium text-foreground">{t('previewTitle')}</h3>
@@ -666,11 +673,11 @@ export function EmailTemplatesPanel() {
           </div>
           {previewLoading && <p className="text-sm text-muted-foreground">{t('previewLoading')}</p>}
           {previewError && <ErrorText>{previewError}</ErrorText>}
-          {previewUrl && (
+          {trustedPreviewUrl && (
             <iframe
               title={t('previewFrameTitle')}
               sandbox=""
-              src={previewUrl}
+              src={trustedPreviewUrl}
               referrerPolicy="no-referrer"
               className="h-[480px] w-full rounded-md border border-border bg-background"
             />

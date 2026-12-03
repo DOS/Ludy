@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { EmailMessageListResult, EmailTemplateList } from '@ludy/kernel-contract';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
+import { isAllowedEmailPreviewOriginUrl } from '../src/lib/email-preview-url.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 
@@ -32,6 +33,7 @@ vi.mock('../src/lib/api.ts', async () => {
     queryClient: client.current,
     errorMessage: (e: unknown) => String(e),
     fetchEmailPreviewTicket: vi.fn(),
+    isTrustedEmailPreviewUrl: (url: string) => url.startsWith('https://usercontent.example.com/api/email/preview'),
   };
 });
 
@@ -145,5 +147,39 @@ describe('Email E4 UI panels (#541)', () => {
     const enHtml = renderWithIntl('en', <EmailMessagesPanel />);
     expect(enHtml).toContain('Delivered');
     expect(enHtml).toContain('Bounced');
+  });
+
+  it('validates preview iframe URLs against configured userContentUrl or expected server/page origin', () => {
+    expect(
+      isAllowedEmailPreviewOriginUrl('https://usercontent.example.com/api/email/preview?ticket=t1', {
+        userContentUrl: 'https://usercontent.example.com',
+        serverOrigin: 'https://api.example.com',
+        pageOrigin: 'https://app.example.com',
+      }),
+    ).toBe(true);
+
+    expect(
+      isAllowedEmailPreviewOriginUrl('https://evil.example/api/email/preview?ticket=t1', {
+        userContentUrl: 'https://usercontent.example.com',
+        serverOrigin: 'https://api.example.com',
+        pageOrigin: 'https://app.example.com',
+      }),
+    ).toBe(false);
+
+    expect(
+      isAllowedEmailPreviewOriginUrl('https://api.example.com/other?ticket=t1', {
+        userContentUrl: null,
+        serverOrigin: 'https://api.example.com',
+        pageOrigin: 'https://app.example.com',
+      }),
+    ).toBe(false);
+
+    expect(
+      isAllowedEmailPreviewOriginUrl('https://api.example.com/api/email/preview?ticket=t1', {
+        userContentUrl: null,
+        serverOrigin: 'https://api.example.com',
+        pageOrigin: 'https://app.example.com',
+      }),
+    ).toBe(true);
   });
 });

@@ -34,11 +34,11 @@ function cleanBodyText(value: string): string {
   return value.replace(/\p{Cf}+/gu, '');
 }
 
-export function safeRenderedUrl(rawUrl: string): string {
+export function safeRenderedUrl(rawUrl: string, protocols: readonly string[] = ['https:', 'http:']): string {
   const trimmed = rawUrl.trim();
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.toString();
+    if (protocols.includes(parsed.protocol)) return parsed.toString();
     return '#';
   } catch {
     return '#';
@@ -97,7 +97,7 @@ function renderBlockHtml(block: EmailBlock, fields: Readonly<Record<string, stri
       };
     }
     case 'image': {
-      const url = safeRenderedUrl(substituteFields(block.url, fields));
+      const url = safeRenderedUrl(substituteFields(block.url, fields), ['https:']);
       const alt = substituteFields(block.alt, fields).trim();
       const width = block.width ?? 560;
       if (url === '#') return { html: '', text: '' };

@@ -209,4 +209,29 @@ describe('email block templates and renderer (#541)', () => {
     expect(enMail.html).toContain('Hủy đăng ký / Unsubscribe');
     expect(enMail.html).toContain('Tùy chọn nhận thư / Email preferences');
   });
+
+  it('requires https:// for image block URLs in both lint and render', () => {
+    const issues = lintEmailTemplate({
+      kind: 'campaign',
+      locale: 'en',
+      subject: 'Newsletter',
+      preheader: '',
+      blocks: [{ type: 'image', url: 'http://cdn.ludy.vn/banner.png', alt: 'Banner' }],
+    });
+    expect(issues).toEqual([
+      expect.objectContaining({ code: 'UNSAFE_URL', path: 'blocks[0].url' }),
+    ]);
+
+    const rendered = renderEmailTemplate(
+      {
+        kind: 'campaign',
+        locale: 'en',
+        subject: 'Newsletter',
+        preheader: '',
+        blocks: [{ type: 'image', url: 'http://cdn.ludy.vn/banner.png', alt: 'Banner' }],
+      },
+      { org_name: 'ACME' },
+    );
+    expect(rendered.html).not.toContain('<img');
+  });
 });

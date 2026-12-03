@@ -14,6 +14,7 @@ import { DEFAULT_BRAND_NAME } from './config.ts';
 export type InviteRole = 'admin' | 'member' | 'viewer';
 
 const ROLE_LABEL: Record<InviteRole, string> = { admin: 'quản trị', member: 'thành viên', viewer: 'chỉ xem' };
+const ROLE_LABEL_EN: Record<InviteRole, string> = { admin: 'admin', member: 'member', viewer: 'viewer' };
 
 export interface InviteTemplateOverride {
   locale: EmailTemplateLocale;
@@ -67,8 +68,11 @@ const EXPIRY_PARTS = new Intl.DateTimeFormat('en-GB', {
 });
 
 // "10:00 ngày 23/10/2026 (giờ Việt Nam)", the same on every ICU build.
-export function formatExpiry(iso: string): string {
+export function formatExpiry(iso: string, locale: EmailTemplateLocale = 'vi'): string {
   const parts = Object.fromEntries(EXPIRY_PARTS.formatToParts(new Date(iso)).map((p) => [p.type, p.value]));
+  if (locale === 'en') {
+    return `${parts.hour}:${parts.minute} on ${parts.day}/${parts.month}/${parts.year} (Vietnam time)`;
+  }
   return `${parts.hour}:${parts.minute} ngày ${parts.day}/${parts.month}/${parts.year} (giờ Việt Nam)`;
 }
 
@@ -78,9 +82,9 @@ export function inviteMail(input: InviteMailInput, publicUrl: string, brand = DE
   const org = oneLine(input.orgName);
   const inviterEmail = oneLine(input.inviterEmail, 320);
   const inviter = input.inviterName ? `${oneLine(input.inviterName)} (${inviterEmail})` : inviterEmail;
-  const role = ROLE_LABEL[input.role];
-  const expires = formatExpiry(input.expiresAt);
   const tpl = input.template ?? builtinTemplateFor('kernel.member.invite', 'vi');
+  const role = tpl.locale === 'en' ? ROLE_LABEL_EN[input.role] : ROLE_LABEL[input.role];
+  const expires = formatExpiry(input.expiresAt, tpl.locale);
   const rendered = renderEmailTemplate(
     {
       kind: 'transactional',

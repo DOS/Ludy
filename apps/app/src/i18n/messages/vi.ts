@@ -10637,9 +10637,9 @@ export const vi = {
     },
     messages: {
       title: 'Nhật ký gửi thư',
-      subtitle: 'Theo dõi trạng thái từng thư đã xếp hàng hoặc đã gửi và tìm kiếm theo địa chỉ người nhận.',
+      subtitle: 'Theo dõi trạng thái từng thư đã gửi và tìm kiếm theo địa chỉ (email đầy đủ khớp cả thư đã xóa địa chỉ).',
       searchLabel: 'Tìm người nhận',
-      searchPlaceholder: 'Nhập email hoặc một phần địa chỉ…',
+      searchPlaceholder: 'Nhập email đầy đủ (kể cả đã xóa) hoặc một phần…',
       statusLabel: 'Trạng thái',
       allStatuses: 'Mọi trạng thái',
       streamLabel: 'Luồng thư',

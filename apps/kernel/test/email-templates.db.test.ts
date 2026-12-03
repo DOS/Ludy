@@ -11,7 +11,7 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { kernelCommands, kernelQueries } from '@ludy/kernel';
 import type { EmailMessageListResult, EmailTemplateDetail, EmailTemplateList, EmailTemplatePublishResult, EmailTemplateSummary } from '@ludy/kernel-contract';
-import { Runtime, type BlobStore } from '@ludy/kernel-runtime';
+import { CredentialVault, Runtime, generateVaultKey, parseVaultKey, type BlobStore } from '@ludy/kernel-runtime';
 import type { MailProvider, OutboundMail } from '@ludy/mail';
 import { emailCommands, emailQueries } from '@ludy/mod-email';
 import { createAuthenticator } from '../src/auth.ts';
@@ -63,7 +63,14 @@ suite('email block templates, sandboxed preview, and message log on PostgreSQL (
     },
   };
 
-  const asUser = (o: Owner) => ({ type: 'user' as const, userId: o.userId, sessionId: o.session, aal: 'aal1' as const });
+  const asUser = (o: Account) => ({ type: 'user' as const, userId: o.userId, sessionId: o.session, aal: 'aal1' as const });
+  const asFreshUser = (o: Account) => ({
+    type: 'user' as const,
+    userId: o.userId,
+    sessionId: o.session,
+    aal: 'aal2' as const,
+    mfaAt: Math.floor(Date.now() / 1000),
+  });
 
   const admin = async <T extends pg.QueryResultRow>(text: string, params: unknown[] = []): Promise<T[]> => {
     const client = new pg.Client({ connectionString: adminUrl });
@@ -166,6 +173,7 @@ suite('email block templates, sandboxed preview, and message log on PostgreSQL (
       pool,
       aiEnabled: false,
       mailer: fakeMailer,
+      broker: new CredentialVault([parseVaultKey(generateVaultKey())]),
     });
     ownerA = await seedOwner('a');
     ownerB = await seedOwner('b');
@@ -252,10 +260,29 @@ suite('email block templates, sandboxed preview, and message log on PostgreSQL (
       admin('DELETE FROM ludy_email.template_version WHERE id = $1', [published.version.id]),
     ).rejects.toThrow(/TEMPLATE_VERSION_IMMUTABLE/);
 
-    // Cannot delete a published template (must archive); cross-org reads return empty/404.
+    // Cannot delete a published template (must archive); archiving puts it after active templates and frees slot for replacement draft.
     await expect(
       api.execute('email.template.delete', { id: draft.id }, { actor: asUser(ownerA), orgId: ownerA.orgId }),
     ).rejects.toMatchObject({ code: 'TEMPLATE_PUBLISHED_DELETE_FORBIDDEN', status: 409 });
+
+    const activeDraft = await api.execute<EmailTemplateSummary>(
+      'email.template.create',
+      {
+        kind: 'campaign',
+        locale: 'vi',
+        name: 'Campaign Draft',
+        subject: 'Tin mới {{org_name}}',
+        preheader: '',
+        blocks: [{ type: 'text', text: 'Nội dung {{org_name}}' }],
+      },
+      { actor: asUser(ownerA), orgId: ownerA.orgId },
+    );
+    await api.execute<EmailTemplateSummary>('email.template.publish', { id: activeDraft.id }, { actor: asUser(ownerA), orgId: ownerA.orgId });
+    await api.execute<EmailTemplateSummary>('email.template.archive', { id: activeDraft.id }, { actor: asUser(ownerA), orgId: ownerA.orgId });
+    const afterArchive = await api.query<EmailTemplateList>('email.template.list', {}, { actor: asUser(ownerA), orgId: ownerA.orgId });
+    expect(afterArchive.templates[0]?.id).toBe(draft.id);
+    expect(afterArchive.templates[1]?.id).toBe(activeDraft.id);
+    expect(afterArchive.templates[1]?.archivedAt).not.toBeNull();
 
     const listB = await api.query<EmailTemplateList>('email.template.list', {}, { actor: asUser(ownerB), orgId: ownerB.orgId });
     expect(listB.templates).toEqual([]);
@@ -363,5 +390,78 @@ suite('email block templates, sandboxed preview, and message log on PostgreSQL (
       { actor: asUser(ownerA), orgId: ownerA.orgId },
     );
     expect(logByPartial.messages.some((m) => m.toAddress === 'on-invite@example.test')).toBe(true);
+
+    // 5. Repeated ticket mint + verify succeeds under CredentialVault broker.derive (key zeroing does not corrupt shared key),
+    //    and demoting or removing the ticket holder revokes access immediately with 401 EMAIL_PREVIEW_TICKET_INVALID.
+    const ticketRes2 = await app.request('/api/email/preview/ticket', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${tokenA}`,
+        'x-ludy-org': ownerA.orgSlug,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ source: 'builtin', slot: 'kernel.member.invite', locale: 'en' }),
+    });
+    expect(ticketRes2.status).toBe(200);
+    const ticketBody2 = (await ticketRes2.json()) as { previewUrl: string };
+    const previewPath2 = new URL(ticketBody2.previewUrl).pathname + new URL(ticketBody2.previewUrl).search;
+    const previewRes2 = await app.request(previewPath2);
+    expect(previewRes2.status).toBe(200);
+
+    const adminUser: Account = {
+      subject: randomUUID(),
+      email: `admin-${randomUUID().slice(0, 8)}@mail.test`,
+      session: randomUUID(),
+      userId: '',
+      name: 'Temp Admin',
+    };
+    const adminToken = await tokenFor(adminUser);
+    const adminMe = await rpc('me/get', adminToken, undefined, null);
+    expect(adminMe.status).toBe(200);
+    adminUser.userId = String(adminMe.body?.userId);
+    const adminInvite = await api.execute<{ acceptPath: string }>(
+      'kernel.member.invite.create',
+      { email: adminUser.email, role: 'admin' },
+      { actor: asFreshUser(ownerA), orgId: ownerA.orgId },
+    );
+    await api.executeOrgless(
+      'kernel.member.invite.accept',
+      { token: adminInvite.acceptPath.slice(adminInvite.acceptPath.indexOf('#') + 1) },
+      { actor: asUser(adminUser) },
+    );
+
+    const adminTicketRes = await app.request('/api/email/preview/ticket', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${adminToken}`,
+        'x-ludy-org': ownerA.orgSlug,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ source: 'builtin', slot: 'kernel.member.invite', locale: 'vi' }),
+    });
+    expect(adminTicketRes.status).toBe(200);
+    const adminPreviewUrl = new URL(((await adminTicketRes.json()) as { previewUrl: string }).previewUrl);
+    const adminPreviewPath = adminPreviewUrl.pathname + adminPreviewUrl.search;
+    expect((await app.request(adminPreviewPath)).status).toBe(200);
+
+    // Demote admin -> member: pre-minted ticket must be rejected with 401 EMAIL_PREVIEW_TICKET_INVALID.
+    await api.execute(
+      'kernel.member.change_role',
+      { userId: adminUser.userId, role: 'member' },
+      { actor: asFreshUser(ownerA), orgId: ownerA.orgId },
+    );
+    const demotedPreview = await app.request(adminPreviewPath);
+    expect(demotedPreview.status).toBe(401);
+    expect(await demotedPreview.json()).toEqual({ code: 'EMAIL_PREVIEW_TICKET_INVALID' });
+
+    // Remove member: pre-minted ticket remains rejected with 401 EMAIL_PREVIEW_TICKET_INVALID.
+    await api.execute(
+      'kernel.member.remove',
+      { userId: adminUser.userId },
+      { actor: asFreshUser(ownerA), orgId: ownerA.orgId },
+    );
+    const removedPreview = await app.request(adminPreviewPath);
+    expect(removedPreview.status).toBe(401);
+    expect(await removedPreview.json()).toEqual({ code: 'EMAIL_PREVIEW_TICKET_INVALID' });
   });
 });

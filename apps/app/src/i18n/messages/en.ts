@@ -10636,9 +10636,9 @@ export const en = {
     },
     messages: {
       title: 'Message log',
-      subtitle: 'Inspect delivery status per message and search by recipient address.',
+      subtitle: 'Inspect delivery status per message and search by address (full email matches purged rows; partial matches retained addresses).',
       searchLabel: 'Search recipient',
-      searchPlaceholder: 'Enter an email or partial address…',
+      searchPlaceholder: 'Full email (including purged) or partial address…',
       statusLabel: 'Status',
       allStatuses: 'All statuses',
       streamLabel: 'Stream',

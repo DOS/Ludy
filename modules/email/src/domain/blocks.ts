@@ -82,14 +82,14 @@ function scanMergeFields(
   }
 }
 
-export function isSafeTemplateUrlPattern(raw: string): boolean {
+export function isSafeTemplateUrlPattern(raw: string, protocols: readonly string[] = ['https:', 'http:']): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return false;
   if (/^\{\{[a-z0-9_]+\}\}$/.test(trimmed)) return true;
   const substituted = trimmed.replace(/\{\{[a-z0-9_]+\}\}/g, 'https://example.test');
   try {
     const parsed = new URL(substituted);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    if (!protocols.includes(parsed.protocol)) return false;
     if (!parsed.hostname || parsed.username || parsed.password) return false;
     return true;
   } catch {
@@ -148,11 +148,11 @@ export function lintEmailTemplate(input: {
       case 'image':
         scanMergeFields(block.url, `${prefix}.url`, allowed, issues);
         scanMergeFields(block.alt, `${prefix}.alt`, allowed, issues);
-        if (!isSafeTemplateUrlPattern(block.url)) {
+        if (!isSafeTemplateUrlPattern(block.url, ['https:'])) {
           issues.push({
             code: 'UNSAFE_URL',
             path: `${prefix}.url`,
-            detail: 'Image URL must use https://, http://, or a single URL merge field',
+            detail: 'Image URL must use https:// or a single URL merge field',
           });
         }
         break;

@@ -38,7 +38,8 @@ import { emailManifest } from './manifest.ts';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
-const MAX_TEMPLATES_PER_ORG = 100;
+const MAX_ACTIVE_TEMPLATES_PER_ORG = 100;
+const MAX_TOTAL_TEMPLATES_PER_ORG = 500;
 
 const templateNotFound = () => new DomainError('EMAIL_TEMPLATE_NOT_FOUND', 404, 'Không tìm thấy mẫu email này');
 
@@ -197,11 +198,15 @@ export const emailTemplateCreate = defineCommand({
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_email.template:${ctx.orgId}`}, 0))`.execute(ctx.trx);
     const existing = await ctx.trx
       .selectFrom('ludy_email.template')
-      .select('id')
+      .select(['id', 'archived_at'])
       .where('org_id', '=', ctx.orgId)
       .execute();
-    if (existing.length >= MAX_TEMPLATES_PER_ORG) {
-      throw new DomainError('TEMPLATE_LIMIT', 409, `Mỗi tổ chức có tối đa ${MAX_TEMPLATES_PER_ORG} mẫu email`);
+    const activeCount = existing.filter((row) => row.archived_at === null).length;
+    if (activeCount >= MAX_ACTIVE_TEMPLATES_PER_ORG) {
+      throw new DomainError('TEMPLATE_LIMIT', 409, `Mỗi tổ chức có tối đa ${MAX_ACTIVE_TEMPLATES_PER_ORG} mẫu email đang hoạt động`);
+    }
+    if (existing.length >= MAX_TOTAL_TEMPLATES_PER_ORG) {
+      throw new DomainError('TEMPLATE_LIMIT', 409, `Mỗi tổ chức có tối đa ${MAX_TOTAL_TEMPLATES_PER_ORG} mẫu email kể cả mẫu lưu trữ`);
     }
 
     let inserted: TemplateRow;
@@ -329,6 +334,8 @@ export const emailTemplatePublish = defineCommand({
     }
 
     const tenant = await ctx.trx.selectFrom('ludy_kernel.tenant').select(['name']).where('org_id', '=', ctx.orgId).executeTakeFirst();
+    // Publish persists a deterministic archival plain-text snapshot using canonical brand/URL defaults; runtime senders
+    // resolve blocks via email.template.resolve and re-render with live org, deployment BRAND_NAME/PUBLIC_URL, and recipient fields.
     const previewFields = sampleMergeFields(tenant?.name ?? 'Ludy', 'Ludy', 'https://ludy.vn');
     const rendered = renderEmailTemplate(
       {
@@ -451,8 +458,9 @@ export const emailTemplateList = defineQuery({
       .selectFrom('ludy_email.template')
       .select(TEMPLATE_COLS)
       .where('org_id', '=', ctx.orgId)
+      .orderBy(sql`archived_at IS NOT NULL`, 'asc')
       .orderBy('updated_at', 'desc')
-      .limit(MAX_TEMPLATES_PER_ORG)
+      .limit(MAX_TOTAL_TEMPLATES_PER_ORG)
       .execute()) as TemplateRow[];
 
     const activePublished = new Set(
