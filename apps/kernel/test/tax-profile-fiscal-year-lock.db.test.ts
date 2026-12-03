@@ -204,6 +204,73 @@ suite('the fiscal-year month is locked while an org keeps Circular 99 books (#53
     }
   });
 
+  it('keeps the month locked for a non-December fiscal year org with Circular 99 books, including refusing a change back to December, and frees it on cancel (#5309)', async () => {
+    const o = await makeOrg('Công ty niên độ tháng 3 chuyển TT99');
+    const main = await defaultEntity(o);
+    await save(o, 3, ['financial_statements']);
+    await rt.execute('finance.books.set_regime', { legalEntityId: main, effectiveFrom: '2040-04-01', taxAuthorityNotified: true }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
+    const before = await savedCount(o);
+    expect(await refusal(save(o, 6))).toMatchObject({ code: 'FISCAL_YEAR_END_LOCKED', status: 409 });
+    expect(await refusal(save(o, 12))).toMatchObject({ code: 'FISCAL_YEAR_END_LOCKED', status: 409 });
+    expect(await monthOf(o)).toBe(3);
+    expect(await savedCount(o)).toBe(before);
+    expect(await save(o, 3, ['financial_statements', 'cit_finalization'])).toMatchObject({ fiscalYearEndMonth: 3 });
+    expect(await savedCount(o)).toBe(before + 1);
+    // Deleting tax_profile or inserting a second row with month 12 while TT99 books are kept is refused.
+    expect(await refusal(admin((a) => a.query(`DELETE FROM ludy_kernel.tax_profile WHERE org_id = $1`, [o.orgId])))).toMatchObject({
+      code: 'P0001',
+      message: 'FISCAL_YEAR_END_LOCKED',
+    });
+    expect(
+      await refusal(
+        admin((a) =>
+          a.query(`INSERT INTO ludy_kernel.tax_profile (org_id, fiscal_year_end_month, updated_by, created_at) VALUES ($1, 12, $2, '2020-01-01T00:00:00Z')`, [
+            o.orgId,
+            o.owner,
+          ]),
+        ),
+      ),
+    ).toMatchObject({ code: 'P0001', message: 'FISCAL_YEAR_END_LOCKED' });
+    // A redundant duplicate profile row with the same effective month can still be deleted, while reordering rows
+    // to surface a different effective month is refused.
+    const dupId = (
+      await admin(async (a) =>
+        (
+          await a.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.tax_profile (org_id, fiscal_year_end_month, updated_by, created_at) VALUES ($1, 3, $2, '2099-01-01T00:00:00Z') RETURNING id`,
+            [o.orgId, o.owner],
+          )
+        ).rows[0]?.id,
+      )
+    ) as string;
+    await admin((a) => a.query(`DELETE FROM ludy_kernel.tax_profile WHERE org_id = $1 AND id = $2`, [o.orgId, dupId]));
+    await rt.execute('finance.books.cancel_regime', { legalEntityId: main, effectiveFrom: '2040-04-01' }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
+
+    // With two pre-existing rows of different months (month 3 first, month 6 second) and TT99 active on 04-01,
+    // reordering created_at so month 6 becomes first is refused, while deleting the redundant second row succeeds.
+    const firstRowId = (await admin(async (a) => (await a.query<{ id: string }>(`SELECT id FROM ludy_kernel.tax_profile WHERE org_id = $1 ORDER BY created_at, id LIMIT 1`, [o.orgId])).rows[0]?.id)) as string;
+    const secondRowId = (
+      await admin(async (a) =>
+        (
+          await a.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.tax_profile (org_id, fiscal_year_end_month, updated_by, created_at) VALUES ($1, 6, $2, '2090-01-01T00:00:00Z') RETURNING id`,
+            [o.orgId, o.owner],
+          )
+        ).rows[0]?.id,
+      )
+    ) as string;
+    await rt.execute('finance.books.set_regime', { legalEntityId: main, effectiveFrom: '2040-04-01', taxAuthorityNotified: true }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
+    expect(
+      await refusal(admin((a) => a.query(`UPDATE ludy_kernel.tax_profile SET created_at = '2099-01-01T00:00:00Z' WHERE org_id = $1 AND id = $2`, [o.orgId, firstRowId]))),
+    ).toMatchObject({ code: 'P0001', message: 'FISCAL_YEAR_END_LOCKED' });
+    await admin((a) => a.query(`DELETE FROM ludy_kernel.tax_profile WHERE org_id = $1 AND id = $2`, [o.orgId, secondRowId]));
+    expect(await monthOf(o)).toBe(3);
+
+    await rt.execute('finance.books.cancel_regime', { legalEntityId: main, effectiveFrom: '2040-04-01' }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
+    expect(await save(o, 12)).toMatchObject({ fiscalYearEndMonth: 12 });
+    expect(await monthOf(o)).toBe(12);
+  });
+
   it('keeps the guard function definer-owned with a pinned search_path and out of every role reach', async () => {
     const fn = await admin(async (a) => {
       const meta = (

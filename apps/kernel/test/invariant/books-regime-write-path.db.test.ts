@@ -5,6 +5,7 @@
 // before anything is read.
 // Part of the invariant suite; it imports package code under test, never helpers from outside test/invariant/.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -27,6 +28,7 @@ suite('the books regime has one write path, and only an owner opens it (#1403 sl
   let appUrl = '';
   let workerUrl = '';
   const pools: pg.Pool[] = [];
+  let runtime: Runtime;
   let orgId = '';
   const who = { owner: '', admin: '', member: '', viewer: '' };
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
@@ -88,7 +90,7 @@ suite('the books regime has one write path, and only an owner opens it (#1403 sl
     const pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     pools.push(pool);
     const db = createDb(pool);
-    const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands], queries: [...kernelQueries({ inboundDomain: 'in.test' })] });
+    runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands], queries: [...kernelQueries({ inboundDomain: 'in.test' })] });
     for (const key of Object.keys(who) as Array<keyof typeof who>) {
       who[key] = await upsertIdentity(db, { issuer: 'books-write-path', subject: key, email: `${key}@books-write-path.test`, name: null });
     }
@@ -192,5 +194,101 @@ suite('the books regime has one write path, and only an owner opens it (#1403 sl
     // An owner passes the role check of set and writes (rolled back here).
     expect(await asMember(who.owner, (c) => outcome(set(c)))).toBe('ok');
     expect((await admin(async (c) => (await c.query('SELECT 1 FROM ludy_finance.legal_entity_books WHERE org_id = $1', [orgId])).rowCount)) ?? 0).toBe(0);
+  });
+
+  it('keeps ludy_worker from bypassing the tax_profile delete lock via ludy.org_purge while allowing org_purge on an offboarding non-December TT99 org (#5309)', async () => {
+    const { orgId: purgeOrgId } = await createOrg(runtime, asUser(who.owner), 'Tổ chức NĐ tháng 3 đóng sổ');
+    const dayMs = 86_400_000;
+    await admin(async (c) => {
+      const entityId = (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default`, [purgeOrgId])).rows[0]?.id as string;
+      await c.query(`INSERT INTO ludy_kernel.tax_profile (org_id, fiscal_year_end_month, updated_by) VALUES ($1, 3, $2)`, [purgeOrgId, who.owner]);
+      await c.query(`INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from) VALUES ($1, $2, 'tt99', '2026.1', '2040-04-01')`, [
+        purgeOrgId,
+        entityId,
+      ]);
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [purgeOrgId]);
+      await c.query('COMMIT');
+      for (const [command, actorType, actorId, daysAgo, detail] of [
+        ['kernel.org.offboard', 'user', who.owner, 36, {}],
+        ['kernel.org.export.record', 'system', null, 31, { format: 'crove.org-export.v2' }],
+      ] as const) {
+        await c.query(
+          `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+           VALUES ($1, $2, $3, $4, $5, $6, 'ok', $7, $8)`,
+          [purgeOrgId, new Date(Date.now() - daysAgo * dayMs), actorType, actorId, command, randomUUID(), '0'.repeat(64), JSON.stringify(detail)],
+        );
+      }
+    });
+
+    // Direct worker delete without the purge mark is refused by the fiscal-year guard.
+    await inContext(
+      workerUrl,
+      (c) => c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [purgeOrgId]),
+      async (c) => {
+        expect(await outcome(c.query(`DELETE FROM ludy_kernel.tax_profile WHERE org_id = $1`, [purgeOrgId]))).toBe('P0001 FISCAL_YEAR_END_LOCKED');
+      },
+    );
+
+    // Spoofing ludy.org_purge as ludy_worker in an offboarding system context is refused by the SECURITY INVOKER gate.
+    await inContext(
+      workerUrl,
+      (c) => c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [purgeOrgId]),
+      async (c) => {
+        await c.query(`SELECT pg_catalog.set_config('ludy.org_purge', $1, true)`, [purgeOrgId]);
+        expect(await outcome(c.query(`DELETE FROM ludy_kernel.tax_profile WHERE org_id = $1`, [purgeOrgId]))).toBe('42501 ORG_PURGE_FORBIDDEN');
+      },
+    );
+
+    // Even when CURRENT_USER matches org_purge's owner (a separate SECURITY DEFINER owned by v_purger) in an offboarding
+    // ludy_worker system context with ludy.org_purge set, both static SQL and dynamic EXECUTE newline spoofing are refused
+    // by the PG_CONTEXT caller-frame check outside ludy_kernel.org_purge(integer).
+    await admin(async (c) => {
+      const workerRole = dbIds ? dbIds.role('worker') : 'ludy_worker';
+      await c.query('BEGIN');
+      try {
+        const purgerOwner = (
+          await c.query<{ owner: string }>(
+            `SELECT proowner::regrole::text AS owner FROM pg_catalog.pg_proc WHERE oid = 'ludy_kernel.org_purge(integer)'::pg_catalog.regprocedure`,
+          )
+        ).rows[0]?.owner as string;
+        await c.query(`
+          CREATE FUNCTION ludy_kernel.tax_profile_purge_probe(p_org uuid, p_dynamic boolean) RETURNS void
+          LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+          BEGIN
+            PERFORM pg_catalog.set_config('ludy.org_purge', p_org::text, true);
+            IF p_dynamic THEN
+              EXECUTE E'DELETE FROM ludy_kernel.tax_profile tp WHERE tp.org_id = $1 /*\\nPL/pgSQL function ludy_kernel.org_purge(integer) line 1 at SQL statement\\n*/' USING p_org;
+            ELSE
+              DELETE FROM ludy_kernel.tax_profile WHERE org_id = p_org;
+            END IF;
+          END $$`);
+        await c.query(`ALTER FUNCTION ludy_kernel.tax_profile_purge_probe(uuid, boolean) OWNER TO ${purgerOwner}`);
+        await c.query(`GRANT EXECUTE ON FUNCTION ludy_kernel.tax_profile_purge_probe(uuid, boolean) TO ${workerRole}`);
+        await c.query(`SET LOCAL SESSION AUTHORIZATION ${workerRole}`);
+        await c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [purgeOrgId]);
+        await c.query('SAVEPOINT before_static_probe');
+        expect(await outcome(c.query('SELECT ludy_kernel.tax_profile_purge_probe($1::uuid, false)', [purgeOrgId]))).toBe('42501 ORG_PURGE_FORBIDDEN');
+        await c.query('ROLLBACK TO SAVEPOINT before_static_probe');
+        await c.query('SAVEPOINT before_dynamic_probe');
+        expect(await outcome(c.query('SELECT ludy_kernel.tax_profile_purge_probe($1::uuid, true)', [purgeOrgId]))).toBe('42501 ORG_PURGE_FORBIDDEN');
+        await c.query('ROLLBACK TO SAVEPOINT before_dynamic_probe');
+      } finally {
+        await c.query('ROLLBACK').catch(() => {});
+      }
+    });
+
+    // Real org_purge deletes ludy_kernel.tax_profile inside its verified ludy.org_purge window cleanly.
+    await inContext(
+      workerUrl,
+      (c) => c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [purgeOrgId]),
+      async (c) => {
+        const { rows } = await c.query<{ outcome: string }>('SELECT outcome FROM ludy_kernel.org_purge(30)');
+        expect(rows).toEqual([{ outcome: 'ok' }]);
+        const left = (await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.tax_profile WHERE org_id = $1', [purgeOrgId])).rows[0]?.n;
+        expect(left).toBe('0');
+      },
+    );
   });
 });
