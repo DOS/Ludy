@@ -1465,6 +1465,7 @@ export const en = {
         meetings: 'Open meetings',
         ads: 'Open Ads',
         channels: 'Open Channels',
+        email: 'Open Email',
         agents: 'Open AI team',
         aiConnections: 'Open AI connections',
         openItem: 'Open',

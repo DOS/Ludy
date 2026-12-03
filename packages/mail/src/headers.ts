@@ -35,7 +35,16 @@ export function buildUnsubscribeHeaders(mail: Pick<OutboundMail, 'listUnsubscrib
 }
 
 export function isSafeSenderAddress(value: string): boolean {
-  return /^[^<>\r\n\0\s@]+@[^<>\r\n\0\s@]+\.[^<>\r\n\0\s@]+$/.test(value) && value.length <= 254;
+  if (value.length === 0 || value.length > 254 || /\s/.test(value)) return false;
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value.charCodeAt(i);
+    if (ch <= 0x20 || ch === 0x7f || value[i] === '<' || value[i] === '>') return false;
+  }
+  const at = value.indexOf('@');
+  if (at <= 0 || at !== value.lastIndexOf('@') || at === value.length - 1) return false;
+  const domain = value.slice(at + 1);
+  const dot = domain.indexOf('.');
+  return dot > 0 && dot < domain.length - 1;
 }
 
 export function buildOutboundHeaders(

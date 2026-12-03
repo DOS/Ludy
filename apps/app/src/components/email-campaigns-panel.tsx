@@ -36,7 +36,11 @@ const refreshCampaigns = () => {
 };
 
 function stripQcPrefixUi(raw: string): string {
-  return raw.replace(/^(?:\s*\[qc\]\s*)+/i, '').trimStart();
+  let s = raw.trimStart();
+  while (s.slice(0, 4).toLowerCase() === '[qc]') {
+    s = s.slice(4).trimStart();
+  }
+  return s;
 }
 
 export function EmailCampaignsPanel({
@@ -112,7 +116,7 @@ export function EmailCampaignsPanel({
         setSelectedId(created.id);
         setEditingId(created.id);
         refreshCampaigns();
-        toast.success(t('savedToast'));
+        toast(t('savedToast'));
       },
     }),
   );
@@ -122,7 +126,7 @@ export function EmailCampaignsPanel({
       onSuccess: (updated) => {
         setSelectedId(updated.id);
         refreshCampaigns();
-        toast.success(t('savedToast'));
+        toast(t('savedToast'));
       },
     }),
   );
@@ -131,7 +135,7 @@ export function EmailCampaignsPanel({
     orpc.email.submitCampaign.mutationOptions({
       onSuccess: () => {
         refreshCampaigns();
-        toast.success(t('submittedToast'));
+        toast(t('submittedToast'));
       },
     }),
   );
@@ -141,7 +145,7 @@ export function EmailCampaignsPanel({
       onSuccess: (_res, vars) => {
         setDecisionReason('');
         refreshCampaigns();
-        toast.success(vars.decision === 'approved' ? t('approvedToast') : t('rejectedToast'));
+        toast(vars.decision === 'approved' ? t('approvedToast') : t('rejectedToast'));
       },
     }),
   );
@@ -151,7 +155,7 @@ export function EmailCampaignsPanel({
       onSuccess: () => {
         setScheduleAt('');
         refreshCampaigns();
-        toast.success(t('scheduledToast'));
+        toast(t('scheduledToast'));
       },
     }),
   );
@@ -160,7 +164,7 @@ export function EmailCampaignsPanel({
     orpc.email.pauseCampaign.mutationOptions({
       onSuccess: () => {
         refreshCampaigns();
-        toast.success(t('pausedToast'));
+        toast(t('pausedToast'));
       },
     }),
   );
@@ -169,7 +173,7 @@ export function EmailCampaignsPanel({
     orpc.email.resumeCampaign.mutationOptions({
       onSuccess: () => {
         refreshCampaigns();
-        toast.success(t('resumedToast'));
+        toast(t('resumedToast'));
       },
     }),
   );
@@ -178,7 +182,7 @@ export function EmailCampaignsPanel({
     orpc.email.cancelCampaign.mutationOptions({
       onSuccess: () => {
         refreshCampaigns();
-        toast.success(t('cancelledToast'));
+        toast(t('cancelledToast'));
       },
     }),
   );
@@ -186,7 +190,7 @@ export function EmailCampaignsPanel({
   const testSendMutation = useMutation(
     orpc.email.testSendCampaign.mutationOptions({
       onSuccess: (res) => {
-        toast.success(t('testSentToast', { count: String(res.queuedCount) }));
+        toast(t('testSentToast', { count: String(res.queuedCount) }));
       },
     }),
   );
@@ -195,7 +199,7 @@ export function EmailCampaignsPanel({
     orpc.email.updateMarketingSetting.mutationOptions({
       onSuccess: () => {
         refreshCampaigns();
-        toast.success(t('settingsSavedToast'));
+        toast(t('settingsSavedToast'));
       },
     }),
   );
@@ -205,7 +209,7 @@ export function EmailCampaignsPanel({
       onSuccess: () => {
         setGuardResumeReason('');
         refreshCampaigns();
-        toast.success(t('guardResumedToast'));
+        toast(t('guardResumedToast'));
       },
     }),
   );
@@ -274,7 +278,7 @@ export function EmailCampaignsPanel({
   const activeAudiences = audiencesQuery.data?.audiences.filter((au) => !au.archivedAt) ?? [];
   const campaigns = campaignsQuery.data?.campaigns ?? [];
   const detail = detailQuery.data;
-  const verifiedDomain = domainsQuery.data?.domains.find((d) => d.status === 'verified' && d.dmarcPresent === true);
+  const verifiedDomain = domainsQuery.data?.domains.find((d) => d.marketingReady);
 
   const buildBlocks = (): EmailBlock[] => {
     const list: EmailBlock[] = [];

@@ -12,10 +12,12 @@ import {
 } from '@ludy/kernel-contract';
 import { lintEmailTemplate } from './blocks.ts';
 
-const QC_PREFIX_RE = /^(?:\s*\[qc\]\s*)+/i;
-
 export function stripQcPrefix(subject: string): string {
-  return subject.replace(QC_PREFIX_RE, '').trim();
+  let s = subject.trimStart();
+  while (s.slice(0, 4).toLowerCase() === '[qc]') {
+    s = s.slice(4).trimStart();
+  }
+  return s.trim();
 }
 
 export function normalizeCampaignSubject(subject: string, qcLabelEnabled: boolean): string {

@@ -75,7 +75,7 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
         setLocalError(null);
         selectAudience(created.id);
         refreshAudiences();
-        toast.success(t('createdToast'));
+        toast(t('createdToast'));
       },
     }),
   );
@@ -85,7 +85,7 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
       onSuccess: (_res, vars) => {
         if (vars.archived && vars.id === selectedId) selectAudience(null);
         refreshAudiences();
-        toast.success(t('archivedToast'));
+        toast(t('archivedToast'));
       },
     }),
   );
@@ -95,7 +95,7 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
       onSuccess: () => {
         setSelectedContactIds([]);
         refreshAudiences();
-        toast.success(t('membersUpdatedToast'));
+        toast(t('membersUpdatedToast'));
       },
     }),
   );
@@ -104,7 +104,7 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
     orpc.email.removeAudienceMembers.mutationOptions({
       onSuccess: () => {
         refreshAudiences();
-        toast.success(t('membersUpdatedToast'));
+        toast(t('membersUpdatedToast'));
       },
     }),
   );

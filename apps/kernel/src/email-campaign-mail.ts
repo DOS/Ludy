@@ -62,6 +62,8 @@ export const emailCampaignTestMailTemplate: MailTemplate = {
       fromName: rendered.fromName,
       fromAddress: rendered.fromAddress,
       ...(rendered.replyTo ? { replyTo: rendered.replyTo } : {}),
+      ...(rendered.senderDomainId ? { senderDomainId: rendered.senderDomainId } : {}),
+      ...(rendered.dkimSelector ? { dkimSelector: rendered.dkimSelector } : {}),
     };
   },
 };

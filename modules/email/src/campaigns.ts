@@ -77,7 +77,7 @@ function isHumanUser<T extends Pick<QueryContext, 'actor' | 'agent' | 'memberVy'
 ): ctx is T & {
   actor: { type: 'user'; userId: string };
 } {
-  return ctx.actor.type === 'user' && !ctx.agent && !ctx.memberVy;
+  return ctx.actor.type === 'user' && !ctx.actor.mcp && !ctx.actor.extension && !ctx.agent && !ctx.memberVy;
 }
 
 function actorIdentifier(ctx: Pick<CommandContext, 'actor' | 'memberVy'>): string {
@@ -397,7 +397,7 @@ async function computeGuardMetrics(
 ): Promise<{
   metrics: EmailMarketingGuardMetrics;
   breached: boolean;
-  reason: EmailGuardPauseReason | null;
+  pauseReason: EmailGuardPauseReason | null;
 }> {
   const sevenDaysAgo = new Date(now.getTime() - 7 * 86_400_000);
   const resumedAt = setting.guardResumedAt ? new Date(setting.guardResumedAt) : null;
@@ -454,7 +454,7 @@ async function computeGuardMetrics(
       complaintsSupported: complaintsSupported(),
     },
     breached: evalResult.breached,
-    reason: evalResult.reason,
+    pauseReason: evalResult.reason,
   };
 }
 
@@ -466,14 +466,14 @@ async function enforceMarketingGuardInTx(
   let current = settingView(row);
   let evaluated = await computeGuardMetrics(ctx, current, now);
 
-  if (row.guard_paused_at === null && evaluated.breached && evaluated.reason) {
+  if (row.guard_paused_at === null && evaluated.breached && evaluated.pauseReason) {
     const complaintRateFixed = Number(evaluated.metrics.complaintRate.toFixed(5));
     const bounceRateFixed = Number(evaluated.metrics.hardBounceRate.toFixed(5));
     const updatedRow = (await ctx.trx
       .updateTable('ludy_email.marketing_setting')
       .set({
         guard_paused_at: now,
-        guard_pause_reason: evaluated.reason,
+        guard_pause_reason: evaluated.pauseReason,
         guard_complaint_rate: String(complaintRateFixed),
         guard_bounce_rate: String(bounceRateFixed),
         updated_at: now,
@@ -507,7 +507,7 @@ async function enforceMarketingGuardInTx(
         key: `email_guard_paused:${ctx.orgId}:${now.toISOString().slice(0, 13)}`,
         required: true,
         detail: {
-          reason: evaluated.reason,
+          reason: evaluated.pauseReason,
           complaintRate: String(complaintRateFixed),
           hardBounceRate: String(bounceRateFixed),
         },
@@ -518,7 +518,7 @@ async function enforceMarketingGuardInTx(
     evaluated = await computeGuardMetrics(ctx, current, now);
     ctx.audit({
       event: 'marketing_guard_paused',
-      guardReason: evaluated.reason,
+      pauseReason: evaluated.pauseReason,
       complaintRate: complaintRateFixed,
       hardBounceRate: bounceRateFixed,
     });
@@ -839,7 +839,11 @@ export const emailCampaignUpdate = defineCommand({
       preheader: input.preheader,
       blocks: input.blocks,
     });
-    const nextRevision = existing.status === 'draft' && existing.content_hash === hash ? existing.revision : existing.revision + 1;
+    const editor = actorIdentifier(ctx);
+    const nextRevision =
+      existing.status === 'draft' && existing.content_hash === hash && existing.updated_by === editor
+        ? existing.revision
+        : existing.revision + 1;
     const aiDrafted = ctx.actor.type === 'agent' || (input.aiDrafted ?? existing.ai_drafted);
 
     await ctx.trx
@@ -859,7 +863,7 @@ export const emailCampaignUpdate = defineCommand({
         status: 'draft',
         ai_drafted: aiDrafted,
         scheduled_at: null,
-        updated_by: actorIdentifier(ctx),
+        updated_by: editor,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -878,7 +882,7 @@ export const emailCampaignSubmit = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: MEMBERS,
-  writes: [tableWrite(emailManifest.tables, 'ludy_email', 'campaign', ['status', 'updated_by', 'updated_at'])],
+  writes: [tableWrite(emailManifest.tables, 'ludy_email', 'campaign', ['status', 'updated_at'])],
   handler: async (ctx, input): Promise<EmailCampaign> => {
     const existing = await loadCampaignWithNames(ctx, input.id, true);
     if (!existing) throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch email này');
@@ -896,7 +900,6 @@ export const emailCampaignSubmit = defineCommand({
       .updateTable('ludy_email.campaign')
       .set({
         status: 'in_review',
-        updated_by: actorIdentifier(ctx),
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -925,7 +928,7 @@ export const emailCampaignDecide = defineCommand({
       'reason',
       'snapshot',
     ]),
-    tableWrite(emailManifest.tables, 'ludy_email', 'campaign', ['status', 'revision', 'updated_by', 'updated_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'campaign', ['status', 'revision', 'updated_at']),
   ],
   handler: async (ctx, input): Promise<EmailCampaignDetail> => {
     if (!isHumanUser(ctx)) {
@@ -988,13 +991,11 @@ export const emailCampaignDecide = defineCommand({
         input.decision === 'approved'
           ? {
               status: 'approved',
-              updated_by: ctx.actor.userId,
               updated_at: ctx.now,
             }
           : {
               status: 'draft',
               revision: existing.revision + 1,
-              updated_by: ctx.actor.userId,
               updated_at: ctx.now,
             },
       )
@@ -1019,7 +1020,7 @@ export const emailCampaignSchedule = defineCommand({
   risk: 'R2',
   sideEffect: 'external',
   access: MANAGERS,
-  writes: [tableWrite(emailManifest.tables, 'ludy_email', 'campaign', ['status', 'scheduled_at', 'updated_by', 'updated_at'])],
+  writes: [tableWrite(emailManifest.tables, 'ludy_email', 'campaign', ['status', 'scheduled_at', 'updated_at'])],
   handler: async (ctx, input): Promise<EmailCampaign> => {
     if (!isHumanUser(ctx)) {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên là con người mới lên lịch gửi được');
@@ -1082,7 +1083,6 @@ export const emailCampaignSchedule = defineCommand({
       .set({
         status: 'scheduled',
         scheduled_at: sendAt,
-        updated_by: ctx.actor.userId,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -1101,7 +1101,7 @@ export const emailCampaignPause = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: MANAGERS,
-  writes: [tableWrite(emailManifest.tables, 'ludy_email', 'campaign', ['status', 'paused_at', 'pause_reason', 'updated_by', 'updated_at'])],
+  writes: [tableWrite(emailManifest.tables, 'ludy_email', 'campaign', ['status', 'paused_at', 'pause_reason', 'updated_at'])],
   handler: async (ctx, input): Promise<EmailCampaign> => {
     const existing = await loadCampaignWithNames(ctx, input.id, true);
     if (!existing) throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch email này');
@@ -1115,7 +1115,6 @@ export const emailCampaignPause = defineCommand({
         status: 'paused',
         paused_at: ctx.now,
         pause_reason: 'manual',
-        updated_by: actorIdentifier(ctx),
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -1134,7 +1133,7 @@ export const emailCampaignResume = defineCommand({
   risk: 'R2',
   sideEffect: 'external',
   access: MANAGERS,
-  writes: [tableWrite(emailManifest.tables, 'ludy_email', 'campaign', ['status', 'paused_at', 'pause_reason', 'updated_by', 'updated_at'])],
+  writes: [tableWrite(emailManifest.tables, 'ludy_email', 'campaign', ['status', 'paused_at', 'pause_reason', 'updated_at'])],
   handler: async (ctx, input): Promise<EmailCampaign> => {
     if (!isHumanUser(ctx)) {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên là con người mới tiếp tục gửi chiến dịch được');
@@ -1148,6 +1147,17 @@ export const emailCampaignResume = defineCommand({
     const settingRow = await readMarketingSettingRow(ctx);
     if (settingRow?.guard_paused_at) {
       throw new DomainError('MARKETING_GUARD_PAUSED', 409, 'Hãy khôi phục bảo vệ tiếp thị của tổ chức trước khi tiếp tục chiến dịch');
+    }
+    const setting = settingView(settingRow);
+    if (setting.fourEyesEnabled) {
+      const eligibleCount = await computeEstimatedEligibleCount(ctx, existing.audience_id, existing.topic_id);
+      if (eligibleCount > setting.fourEyesAbove && !(await hasIndependentSecondApprover(ctx, existing))) {
+        throw new DomainError(
+          'FOUR_EYES_REQUIRED',
+          409,
+          `Số người nhận hiện tại (${eligibleCount}) vượt ngưỡng ${setting.fourEyesAbove}; cần một chủ sở hữu hoặc quản trị viên khác duyệt (bốn mắt).`,
+        );
+      }
     }
     const from = await resolveOrgMarketingFrom(ctx, existing.from_local_part, existing.reply_to);
     if (!from.ok) {
@@ -1164,7 +1174,6 @@ export const emailCampaignResume = defineCommand({
         status: 'sending',
         paused_at: null,
         pause_reason: null,
-        updated_by: ctx.actor.userId,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -1184,7 +1193,7 @@ export const emailCampaignCancel = defineCommand({
   sideEffect: 'internal',
   access: MANAGERS,
   writes: [
-    tableWrite(emailManifest.tables, 'ludy_email', 'campaign', ['status', 'cancelled_at', 'updated_by', 'updated_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'campaign', ['status', 'cancelled_at', 'updated_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'campaign_recipient', ['status', 'skip_reason', 'updated_at']),
   ],
   handler: async (ctx, input): Promise<EmailCampaign> => {
@@ -1199,7 +1208,6 @@ export const emailCampaignCancel = defineCommand({
       .set({
         status: 'cancelled',
         cancelled_at: ctx.now,
-        updated_by: actorIdentifier(ctx),
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -1421,7 +1429,7 @@ export const emailGuardResume = defineCommand({
 
     const setting = settingView(updated);
     const { metrics } = await computeGuardMetrics(ctx, setting, ctx.now);
-    ctx.audit({ resumedBy: ctx.actor.userId, resumeNoteLength: input.reason.trim().length });
+    ctx.audit({ resumedBy: ctx.actor.userId, resumed: true });
     return { setting, metrics };
   },
 });

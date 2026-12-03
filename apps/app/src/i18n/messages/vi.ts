@@ -1467,6 +1467,7 @@ export const vi = {
         meetings: 'Mở danh sách cuộc họp',
         ads: 'Mở Quảng cáo',
         channels: 'Mở Kênh kết nối',
+        email: 'Mở Email',
         agents: 'Mở Đội ngũ AI',
         aiConnections: 'Mở Kết nối AI',
         openItem: 'Mở',

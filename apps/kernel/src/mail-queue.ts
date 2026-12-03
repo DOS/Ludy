@@ -268,20 +268,29 @@ async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMa
   const listUnsubscribe = payloadUnsub.list;
   const returnPath = mail.bounceToken ? bounceAddress(mail.bounceToken, deps.bounceDomain) : undefined;
   let dkim: OutboundMail['dkim'];
-  if (deps.mailer.name === 'smtp' && content.senderDomainId && content.dkimSelector && deps.workerDb && deps.broker) {
+  if (deps.mailer.name === 'smtp' && content.senderDomainId && content.dkimSelector && deps.workerDb && deps.broker && deps.broker.id !== 'none') {
+    let sealed: { domain: string; key_id: string; envelope: Buffer } | undefined;
     try {
       const { rows } = await sql<{ domain: string; key_id: string; envelope: Buffer }>`
         SELECT domain, key_id, envelope FROM ludy_email.dkim_key_get(${job.orgId}::uuid, ${content.senderDomainId}::uuid)`.execute(deps.workerDb);
-      const sealed = rows[0];
-      if (sealed) {
-        const privateKey = deps.broker.open(
-          { keyId: sealed.key_id, envelope: Buffer.from(sealed.envelope) },
+      sealed = rows[0];
+    } catch {
+      return { outcome: 'failed', code: 'DKIM_KEY_OPEN_FAILED' };
+    }
+    if (sealed) {
+      const envelopeCopy = Buffer.from(sealed.envelope);
+      let privateKey: string;
+      try {
+        privateKey = deps.broker.open(
+          { keyId: sealed.key_id, envelope: envelopeCopy },
           { orgId: job.orgId, provider: EMAIL_DKIM_PROVIDER, externalAccountId: sealed.domain },
         );
-        dkim = { domainName: sealed.domain, keySelector: content.dkimSelector, privateKey };
+      } catch {
+        return { outcome: 'failed', code: 'DKIM_KEY_OPEN_FAILED' };
+      } finally {
+        envelopeCopy.fill(0);
       }
-    } catch {
-      // Omit DKIM when key cannot be opened (for example broker disabled in tests).
+      dkim = { domainName: sealed.domain, keySelector: content.dkimSelector, privateKey };
     }
   }
   const outbound: OutboundMail = {
@@ -302,33 +311,40 @@ async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMa
     ...(content.attachments?.length ? { attachments: content.attachments } : {}),
     ...(listUnsubscribe ? { listUnsubscribe, listUnsubscribePost: true } : {}),
   };
-  const isSensitiveBriefingMail = mail.templateKey === 'meetings.morning' && !('count' in mail.payload);
-  if (!deps.mailer.enabled) {
-    // The log provider shows the mail in the logs; nothing leaves the deployment. A reply to a customer or a full morning briefing is not shown: its contents are sensitive.
-    if (mail.templateKey !== 'kernel.conversation_reply' && !isSensitiveBriefingMail) {
-      await Promise.resolve()
-        .then(() => deps.mailer.send(outbound))
-        .catch(() => undefined);
+  try {
+    const isSensitiveBriefingMail = mail.templateKey === 'meetings.morning' && !('count' in mail.payload);
+    if (!deps.mailer.enabled) {
+      // The log provider shows the mail in the logs; nothing leaves the deployment. A reply to a customer or a full morning briefing is not shown: its contents are sensitive.
+      if (mail.templateKey !== 'kernel.conversation_reply' && !isSensitiveBriefingMail) {
+        await Promise.resolve()
+          .then(() => deps.mailer.send(outbound))
+          .catch(() => undefined);
+      }
+      return { outcome: 'failed', code: 'MAIL_OFF' };
     }
-    return { outcome: 'failed', code: 'MAIL_OFF' };
-  }
-  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  for (let attempt = 0; ; attempt++) {
-    let result: SendResult;
-    try {
-      result = await withTimeout(deps.mailer, outbound, deps.sendTimeoutMs ?? SEND_TIMEOUT_MS);
-    } catch {
-      // A timeout, or a provider that threw: it may have taken the mail.
-      return { outcome: 'ambiguous', code: 'SEND_TIMEOUT' };
+    const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    for (let attempt = 0; ; attempt++) {
+      let result: SendResult;
+      try {
+        result = await withTimeout(deps.mailer, outbound, deps.sendTimeoutMs ?? SEND_TIMEOUT_MS);
+      } catch {
+        // A timeout, or a provider that threw: it may have taken the mail.
+        return { outcome: 'ambiguous', code: 'SEND_TIMEOUT' };
+      }
+      if (result.status === 'accepted') return { outcome: 'sent', ...(result.providerMessageId ? { providerMessageId: result.providerMessageId } : {}) };
+      if (result.status === 'unknown') return { outcome: 'ambiguous', code: codeOf(result.code) };
+      const delay = RETRY_DELAYS_MS[attempt];
+      if ((result.error === 'transient' || result.error === 'rate_limited') && delay !== undefined) {
+        await sleep(Math.max(delay, Math.min(result.retryAfterMs ?? 0, 30_000)));
+        continue;
+      }
+      return { outcome: 'failed', code: codeOf(result.code), kind: result.error };
     }
-    if (result.status === 'accepted') return { outcome: 'sent', ...(result.providerMessageId ? { providerMessageId: result.providerMessageId } : {}) };
-    if (result.status === 'unknown') return { outcome: 'ambiguous', code: codeOf(result.code) };
-    const delay = RETRY_DELAYS_MS[attempt];
-    if ((result.error === 'transient' || result.error === 'rate_limited') && delay !== undefined) {
-      await sleep(Math.max(delay, Math.min(result.retryAfterMs ?? 0, 30_000)));
-      continue;
+  } finally {
+    if (dkim) {
+      dkim.privateKey = '';
     }
-    return { outcome: 'failed', code: codeOf(result.code), kind: result.error };
+    delete outbound.dkim;
   }
 }
 

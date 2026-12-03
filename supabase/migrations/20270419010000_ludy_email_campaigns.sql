@@ -702,10 +702,17 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
      AND (
        (c.status = 'scheduled' AND c.scheduled_at <= pg_catalog.now())
        OR c.status = 'sending'
+       OR (
+         c.status = 'paused'
+         AND c.pause_reason = 'daily_cap'
+         AND c.paused_at IS NOT NULL
+         AND (c.paused_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date < (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+       )
      )
    ORDER BY
      CASE
        WHEN c.status = 'scheduled'
+            OR c.status = 'paused'
             OR NOT c.recipient_snapshot_done
             OR EXISTS (
               SELECT 1 FROM ludy_email.campaign_recipient r
