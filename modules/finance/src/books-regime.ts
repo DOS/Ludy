@@ -129,10 +129,6 @@ export const booksRegimeSet = defineCommand({
     const chosenRegime = targetRegime === 'tt133' ? TT133.regime : TT99.regime;
     const chosenChart = targetRegime === 'tt133' ? TT133.chartVersion : TT99.chartVersion;
     const dbFn = targetRegime === 'tt133' ? 'revert_books_regime' : 'set_books_regime';
-    const activityText =
-      targetRegime === 'tt133'
-        ? `Chuyển lại Thông tư 133 từ ${dateLabel(input.effectiveFrom)}`
-        : `Chọn Thông tư 99 từ ${dateLabel(input.effectiveFrom)}`;
     ctx.audit({
       legalEntityId: entity,
       regime: chosenRegime,
@@ -142,7 +138,11 @@ export const booksRegimeSet = defineCommand({
     });
     await call(ctx, dbFn, entity, input.effectiveFrom);
     // The record is the entity itself: the trigger on activity maps kernel.legal_entity to its own id, so the row is scoped to it.
-    await ctx.activity('kernel.legal_entity', entity, 'books.regime_set', activityText);
+    if (targetRegime === 'tt133') {
+      await ctx.activity('kernel.legal_entity', entity, 'books.regime_set', `Chuyển lại Thông tư 133 từ ${dateLabel(input.effectiveFrom)}`);
+    } else {
+      await ctx.activity('kernel.legal_entity', entity, 'books.regime_set', `Chọn Thông tư 99 từ ${dateLabel(input.effectiveFrom)}`);
+    }
     await ctx.emit('finance.books.regime_set', { legalEntityId: entity, regime: chosenRegime, effectiveFrom: input.effectiveFrom });
     return { legalEntityId: entity, regime: chosenRegime, chartVersion: chosenChart, effectiveFrom: input.effectiveFrom };
   },
@@ -164,12 +164,12 @@ export const booksRegimeCancel = defineCommand({
     const [rawRegime, rawChart] = (cancelledSetting.rows[0]?.val ?? '').split(':');
     const cancelledRegime = rawRegime === 'tt133' ? TT133.regime : TT99.regime;
     const cancelledChart = rawChart || (cancelledRegime === 'tt133' ? TT133.chartVersion : TT99.chartVersion);
-    const cancelText =
-      cancelledRegime === 'tt133'
-        ? `Hủy lựa chọn chuyển lại Thông tư 133 từ ${dateLabel(input.effectiveFrom)}`
-        : `Hủy lựa chọn Thông tư 99 từ ${dateLabel(input.effectiveFrom)}`;
     ctx.audit({ legalEntityId: entity, regime: cancelledRegime, chartVersion: cancelledChart, effectiveFrom: input.effectiveFrom });
-    await ctx.activity('kernel.legal_entity', entity, 'books.regime_cancelled', cancelText);
+    if (cancelledRegime === 'tt133') {
+      await ctx.activity('kernel.legal_entity', entity, 'books.regime_cancelled', `Hủy lựa chọn chuyển lại Thông tư 133 từ ${dateLabel(input.effectiveFrom)}`);
+    } else {
+      await ctx.activity('kernel.legal_entity', entity, 'books.regime_cancelled', `Hủy lựa chọn Thông tư 99 từ ${dateLabel(input.effectiveFrom)}`);
+    }
     await ctx.emit('finance.books.regime_cancelled', { legalEntityId: entity, regime: cancelledRegime, effectiveFrom: input.effectiveFrom });
     return { legalEntityId: entity, regime: cancelledRegime, chartVersion: cancelledChart, effectiveFrom: input.effectiveFrom };
   },
