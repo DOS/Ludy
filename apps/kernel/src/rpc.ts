@@ -2263,6 +2263,14 @@ export function createRpcHandler(
               };
             }),
           ),
+          returningHistory: os.hr.recruiting.candidates.returningHistory.handler(
+            hrQuery('hr.recruiting.candidate.returning_history'),
+          ),
+        },
+        interviewBookings: {
+          list: os.hr.recruiting.interviewBookings.list.handler(hrQuery('hr.recruiting.interview_booking.list')),
+          create: os.hr.recruiting.interviewBookings.create.handler(hrCommand('hr.recruiting.interview_booking.create')),
+          cancel: os.hr.recruiting.interviewBookings.cancel.handler(hrCommand('hr.recruiting.interview_booking.cancel')),
         },
         scorecards: {
           list: os.hr.recruiting.scorecards.list.handler(hrQuery('hr.recruiting.scorecard.list')),
@@ -2830,6 +2838,11 @@ export function createRpcHandler(
       weekly: {
         get: os.meetings.weekly.get.handler(meetingsQuery('meetings.weekly.get')),
         set: os.meetings.weekly.set.handler(meetingsCommand('meetings.weekly.set')),
+      },
+      // Read-only sample meeting shown on first use (#6178): per-member permanent dismissal state.
+      sample: {
+        status: os.meetings.sample.status.handler(meetingsQuery('meetings.sample.status')),
+        dismiss: os.meetings.sample.dismiss.handler(meetingsCommand('meetings.sample.dismiss')),
       },
       // Agenda adherence (#3959): `agenda` is the open-item list the recorder sees before clicking (no model), `status` the button, `check` the click that has the recorder's own Vy compare the agenda with the transcript
       // and answer, per agenda line, covered with the transcript lines it cites, or not heard. Nothing is stored; see member-vy-ports.ts.

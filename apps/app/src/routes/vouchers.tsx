@@ -27,7 +27,7 @@ import { DateInput } from '../components/date-input.tsx';
 import { MisaCheckPanel } from '../components/misa-check-panel.tsx';
 import { DuplicateHint, FormPanel } from '../components/form-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
-import { DataTable, Empty, ErrorText, FieldError, fieldControl, fieldErrorId, fieldHintId, focusFirstInvalid, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, fieldControl, FieldError, fieldErrorId, fieldHintId, focusFirstInvalid, LoadError, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
@@ -604,7 +604,7 @@ export function VouchersPage() {
       {vouchers.isPending ? (
         <TableSkeleton columns={5} />
       ) : vouchers.error && rows.length === 0 ? (
-        <ErrorText>{errorMessage(vouchers.error)}</ErrorText>
+        <LoadError error={vouchers.error} refetch={vouchers.refetch} isFetching={vouchers.isFetching} />
       ) : rows.length === 0 ? (
         <Empty title={t('empty')} hint={t('emptyHint')} />
       ) : (
@@ -646,7 +646,7 @@ export function VouchersPage() {
           {/* A failed page or background refetch keeps the vouchers already shown; its error shows here, by Load more. */}
           {vouchers.error && (
             <div className="mt-3">
-              <ErrorText>{errorMessage(vouchers.error)}</ErrorText>
+              <LoadError error={vouchers.error} refetch={vouchers.refetch} isFetching={vouchers.isFetching} />
             </div>
           )}
           {vouchers.hasNextPage && (

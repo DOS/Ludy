@@ -151,8 +151,19 @@ function countChecks(checks: ReadonlyArray<{ status: string }>, status: 'fail' |
 
 // The lines of an invoice proposal still waiting for an account because no rule matched them (#2091): marked by the
 // suggestion, or carrying the placeholder account.
-function countUnclassified(payload: PurchaseProposal | null): number {
-  return payload?.lines.filter((l) => l.accountRule?.source === 'unclassified' || l.debitAccount === UNCLASSIFIED_ACCOUNT_CODE).length ?? 0;
+function countUnclassified(payload: PurchaseProposal | null, raw?: unknown): number {
+  if (payload) {
+    return payload.lines.filter((l) => {
+      const acct = (l as { account?: string; debitAccount?: string }).account ?? (l as { debitAccount?: string }).debitAccount;
+      return l.accountRule?.source === 'unclassified' || acct === UNCLASSIFIED_ACCOUNT_CODE;
+    }).length;
+  }
+  const lines = (raw as { lines?: unknown } | null)?.lines;
+  if (!Array.isArray(lines)) return 0;
+  return lines.filter((item) => {
+    const l = item as { account?: unknown; debitAccount?: unknown; accountRule?: { source?: unknown } } | null;
+    return l?.accountRule?.source === 'unclassified' || (l?.account ?? l?.debitAccount) === UNCLASSIFIED_ACCOUNT_CODE;
+  }).length;
 }
 
 // Payloads are parsed by the proposal's kind: a purchase read from a file, or a reversal a user asked for (#138).
@@ -272,7 +283,7 @@ function toInboxItem(row: {
     failedChecks: countChecks(checks, 'fail'),
     warnChecks: countChecks(checks, 'warn'),
     anomalyChecks: checks.filter((c) => c.id.startsWith(ANOMALY_CHECK_PREFIX)).length,
-    unclassifiedLines: countUnclassified(payload),
+    unclassifiedLines: countUnclassified(payload, row.kind === PURCHASE_KIND ? row.payload : null),
     ...ruleFields(payload),
     // As the approval decides: an invoice read from XML whose signature is not verified is unverified (#674).
     signatureStatus: payload
@@ -352,7 +363,7 @@ export const inboxList = defineQuery({
         // The anomaly flags among them (#2380).
         sql<string>`(SELECT count(*) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(payload -> 'checks') = 'array' THEN payload -> 'checks' ELSE '[]'::jsonb END) c WHERE c ->> 'id' LIKE ${ANOMALY_CHECK_PREFIX + '%'})`.as('anomaly_checks'),
         // The lines of an invoice proposal no rule matched (#2091), counted as countUnclassified counts them.
-        sql<string>`(SELECT count(*) FROM jsonb_array_elements(CASE WHEN kind = ${PURCHASE_KIND} AND jsonb_typeof(payload -> 'lines') = 'array' THEN payload -> 'lines' ELSE '[]'::jsonb END) l WHERE l #>> '{accountRule,source}' = 'unclassified' OR l ->> 'debitAccount' = ${UNCLASSIFIED_ACCOUNT_CODE})`.as('unclassified_lines'),
+        sql<string>`(SELECT count(*) FROM jsonb_array_elements(CASE WHEN kind = ${PURCHASE_KIND} AND jsonb_typeof(payload -> 'lines') = 'array' THEN payload -> 'lines' ELSE '[]'::jsonb END) l WHERE l #>> '{accountRule,source}' = 'unclassified' OR COALESCE(l ->> 'account', l ->> 'debitAccount') = ${UNCLASSIFIED_ACCOUNT_CODE})`.as('unclassified_lines'),
         // The learned rules behind the lines' accounts and the lines no learned rule set (#2379), as ruleFields reads them.
         sql<string[]>`(SELECT coalesce(array_agg(DISTINCT l #>> '{accountRule,ruleId}'), '{}') FROM jsonb_array_elements(CASE WHEN kind = ${PURCHASE_KIND} AND jsonb_typeof(payload -> 'lines') = 'array' THEN payload -> 'lines' ELSE '[]'::jsonb END) l WHERE l #>> '{accountRule,source}' = 'learned' AND l #>> '{accountRule,ruleId}' IS NOT NULL)`.as('learned_rule_ids'),
         sql<string>`(SELECT count(*) FROM jsonb_array_elements(CASE WHEN kind = ${PURCHASE_KIND} AND jsonb_typeof(payload -> 'lines') = 'array' THEN payload -> 'lines' ELSE '[]'::jsonb END) l WHERE l #>> '{accountRule,source}' IS DISTINCT FROM 'learned')`.as('other_rule_lines'),

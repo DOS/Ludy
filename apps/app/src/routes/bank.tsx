@@ -21,7 +21,7 @@ import { BankSupplierLine } from '../components/bank-supplier-line.tsx';
 import { SkippedStatementRowsAlert } from '../components/skipped-statement-rows-alert.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DateInput } from '../components/date-input.tsx';
-import { CardSkeleton, DataTable, Empty, ErrorText, Notice, PageHeader, Spinner, TableSkeleton } from '../components/ui.tsx';
+import { CardSkeleton, DataTable, Empty, ErrorText, LoadError, Notice, PageHeader, Spinner, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
@@ -104,18 +104,19 @@ export function StatementImportPreview({
         </Alert>
       )}
       <SkippedStatementRowsAlert rows={skippedRows} count={skippedRowCount} testId="bank-skipped-rows" />
+      {/* Left as a table on a phone: the preview lists up to PREVIEW_ROWS rows, which as cards would be a very long scroll before the Import button (#6192). */}
       <DataTable numeric={[4, 5, 6]} head={[t('columns.row'), t('columns.date'), t('columns.reference'), t('columns.description'), t('columns.moneyIn'), t('columns.moneyOut'), t('columns.balance'), t('columns.status')]}>
         {shownRows.map((row) => {
           const out = row.amount?.startsWith('-') ?? false;
           return (
             <TableRow key={row.rowNo}>
-              <TableCell className="text-muted-foreground tabular-nums">{row.rowNo}</TableCell>
-              <TableCell className="tabular-nums">{row.date ? f.date(row.date) : ''}</TableCell>
-              <TableCell className="font-mono text-xs">{row.reference ?? ''}</TableCell>
+              <TableCell data-label={t('columns.row')} className="text-muted-foreground tabular-nums">{row.rowNo}</TableCell>
+              <TableCell data-label={t('columns.date')} className="tabular-nums">{row.date ? f.date(row.date) : ''}</TableCell>
+              <TableCell data-label={t('columns.reference')} className="font-mono text-xs">{row.reference ?? ''}</TableCell>
               <TableCell className="text-foreground">{row.description}</TableCell>
-              <TableCell className={NUM}>{row.amount && !out ? f.money(row.amount) : ''}</TableCell>
-              <TableCell className={NUM}>{row.amount && out ? f.money(row.amount.slice(1)) : ''}</TableCell>
-              <TableCell className={NUM}>{row.balance ? f.money(row.balance) : ''}</TableCell>
+              <TableCell data-label={t('columns.moneyIn')} className={NUM}>{row.amount && !out ? f.money(row.amount) : ''}</TableCell>
+              <TableCell data-label={t('columns.moneyOut')} className={NUM}>{row.amount && out ? f.money(row.amount.slice(1)) : ''}</TableCell>
+              <TableCell data-label={t('columns.balance')} className={NUM}>{row.balance ? f.money(row.balance) : ''}</TableCell>
               <TableCell>
                 {row.status ? (
                   <>
@@ -448,7 +449,7 @@ export function BankPage() {
       {accounts.isLoading ? (
         <TableSkeleton columns={5} />
       ) : accounts.error ? (
-        <ErrorText>{errorMessage(accounts.error)}</ErrorText>
+        <LoadError error={accounts.error} refetch={accounts.refetch} isFetching={accounts.isFetching} />
       ) : account === null ? (
         <Empty
           title={t('noAccounts')}
@@ -490,11 +491,12 @@ export function BankPage() {
           {lines.isLoading ? (
             <TableSkeleton columns={5} />
           ) : lines.error ? (
-            <ErrorText>{errorMessage(lines.error)}</ErrorText>
+            <LoadError error={lines.error} refetch={lines.refetch} isFetching={lines.isFetching} />
           ) : lines.data && lines.data.lines.length === 0 ? (
             <Empty title={t('empty')} hint={canImport ? t('emptyHint') : undefined} />
           ) : lines.data ? (
             <DataTable
+              stacked
               numeric={[3, 4, 5]}
               head={[t('columns.date'), t('columns.reference'), t('columns.description'), t('columns.moneyIn'), t('columns.moneyOut'), t('columns.balance'), t('voucherColumn')]}
               foot={
@@ -502,8 +504,8 @@ export function BankPage() {
                   <TableCell className="text-foreground" colSpan={3}>
                     {t('total')}
                   </TableCell>
-                  <TableCell className={NUM}>{f.money(lines.data.moneyIn)}</TableCell>
-                  <TableCell className={NUM}>{f.money(lines.data.moneyOut)}</TableCell>
+                  <TableCell data-label={t('columns.moneyIn')} className={NUM}>{f.money(lines.data.moneyIn)}</TableCell>
+                  <TableCell data-label={t('columns.moneyOut')} className={NUM}>{f.money(lines.data.moneyOut)}</TableCell>
                   <TableCell />
                   <TableCell />
                 </TableRow>
@@ -511,8 +513,8 @@ export function BankPage() {
             >
               {lines.data.lines.map((line) => (
                 <TableRow key={line.id}>
-                  <TableCell className="text-muted-foreground tabular-nums">{f.date(line.date)}</TableCell>
-                  <TableCell className="font-mono text-xs">{line.reference ?? ''}</TableCell>
+                  <TableCell data-label={t('columns.date')} className="text-muted-foreground tabular-nums">{f.date(line.date)}</TableCell>
+                  <TableCell data-label={t('columns.reference')} className="font-mono text-xs">{line.reference ?? ''}</TableCell>
                   <TableCell className="text-foreground">
                     {line.description}
                     {line.ambiguous && (
@@ -545,9 +547,9 @@ export function BankPage() {
                       />
                     )}
                   </TableCell>
-                  <TableCell className={NUM}>{line.amount.startsWith('-') ? '' : f.money(line.amount)}</TableCell>
-                  <TableCell className={NUM}>{line.amount.startsWith('-') ? f.money(line.amount.slice(1)) : ''}</TableCell>
-                  <TableCell className={NUM}>{line.balance === null ? '' : f.money(line.balance)}</TableCell>
+                  <TableCell data-label={t('columns.moneyIn')} className={NUM}>{line.amount.startsWith('-') ? '' : f.money(line.amount)}</TableCell>
+                  <TableCell data-label={t('columns.moneyOut')} className={NUM}>{line.amount.startsWith('-') ? f.money(line.amount.slice(1)) : ''}</TableCell>
+                  <TableCell data-label={t('columns.balance')} className={NUM}>{line.balance === null ? '' : f.money(line.balance)}</TableCell>
                   <TableCell className="text-xs">
                     <LineState
                       slug={slug}

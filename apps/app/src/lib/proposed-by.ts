@@ -5,9 +5,13 @@ export type ProposalSource = 'learned' | 'vendor_default' | 'builtin' | 'user';
 
 const SOURCES: readonly string[] = ['learned', 'vendor_default', 'builtin', 'user'];
 
-export function proposalSource(lines: ReadonlyArray<{ debitAccount: string; accountRule?: { source: string } | null | undefined }>, unclassifiedAccount: string): ProposalSource | null {
+export function proposalSource(lines: ReadonlyArray<{ account?: string; debitAccount?: string; accountRule?: { source: string } | null | undefined }>, unclassifiedAccount: string): ProposalSource | null {
   // A line with an account and no rule has no known source: the result is then none, never the source of the others.
-  const sources = new Set(lines.filter((l) => l.debitAccount !== unclassifiedAccount).map((l) => (l.accountRule?.source === 'unclassified' ? 'user' : (l.accountRule?.source ?? 'unknown'))));
+  const sources = new Set(
+    lines
+      .filter((l) => (l.account ?? l.debitAccount) !== unclassifiedAccount)
+      .map((l) => (l.accountRule?.source === 'unclassified' ? 'user' : (l.accountRule?.source ?? 'unknown'))),
+  );
   const only = sources.size === 1 ? [...sources][0] : undefined;
   return only !== undefined && SOURCES.includes(only) ? (only as ProposalSource) : null;
 }

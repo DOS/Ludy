@@ -81,14 +81,14 @@ suite('ledger proposals executed only with their effect (#1842)', () => {
   }
 
   // An approved proposal of the given command, written by the database owner (staff are not checked).
-  const approved = (command: string) =>
+  const approved = (command: string, payload = '{"n": 1}') =>
     admin(
       async (c) =>
         (
           await c.query<{ id: string }>(
             `INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors, decided_by, decided_at, executed_command_id)
-             VALUES ($1, 'test.ledger', $2, 'approved', 'T1842', '{"n": 1}', ARRAY[$3::uuid], '[]', $3, now(), gen_random_uuid()) RETURNING id`,
-            [orgId, command, owner],
+             VALUES ($1, 'test.ledger', $2, 'approved', 'T1842', $4::jsonb, ARRAY[$3::uuid], '[]', $3, now(), gen_random_uuid()) RETURNING id`,
+            [orgId, command, owner, payload],
           )
         ).rows[0]?.id as string,
     );
@@ -338,5 +338,69 @@ suite('ledger proposals executed only with their effect (#1842)', () => {
     });
     expect(untaggedVoucherRecorded).toBe(false);
     expect(payrollRefused).toMatchObject({ ok: false, ...REFUSED });
+  });
+
+  it("accepts an ADR-0021 s5 ('reversal', original) reversal matching the proposal's entry and date, including replay, and refuses mismatches (#1339)", async () => {
+    const asked = async (c: pg.Client, org: string, proposalId: string) =>
+      (await c.query<{ v: boolean }>('SELECT ludy_finance.ledger_effect_recorded($1::uuid, $2::uuid, $3) AS v', [org, proposalId, 'finance.journal.reverse'])).rows[0]?.v;
+
+    const orig = await asOwner(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT ludy_finance.post_journal_entry('2026-10-15'::date, 'gốc', 'test.original', $1::uuid, $2::jsonb) AS id`,
+            [randomUUID(), LINES],
+          )
+        ).rows[0]?.id as string,
+      true,
+    );
+    expect(orig.ok).toBe(true);
+    const entryId = orig.ok ? orig.value : '';
+
+    // Nothing reversed yet: refused even when payload names the original entry.
+    const noReversal = await approved('finance.journal.reverse', JSON.stringify({ entryId, entryDate: '2026-10-15', reason: 'sai' }));
+    expect(
+      await asOwner(async (c) => {
+        await ran('finance.journal.reverse', noReversal)(c);
+        return execute(noReversal)(c);
+      }),
+    ).toMatchObject({ ok: false, ...REFUSED });
+
+    // Commit the ADR-0021 s5 reversal ('reversal', entryId, 1) on 2026-10-15.
+    const revCommitted = await asOwner(
+      (c) =>
+        c.query(`SELECT ludy_finance.post_journal_entry('2026-10-15'::date, 'đảo', 'reversal', $1::uuid, $2::jsonb, $1::uuid, 1)`, [
+          entryId,
+          MIRRORED,
+        ]),
+      true,
+    );
+    expect(revCommitted.ok).toBe(true);
+
+    // A proposal with a mismatched date or entryId is refused.
+    const wrongDate = await approved('finance.journal.reverse', JSON.stringify({ entryId, entryDate: '2026-10-16', reason: 'sai' }));
+    const wrongEntry = await approved('finance.journal.reverse', JSON.stringify({ entryId: randomUUID(), entryDate: '2026-10-15', reason: 'sai' }));
+    for (const bad of [wrongDate, wrongEntry]) {
+      expect(
+        await asOwner(async (c) => {
+          await ran('finance.journal.reverse', bad)(c);
+          return execute(bad)(c);
+        }),
+      ).toMatchObject({ ok: false, ...REFUSED });
+    }
+
+    // A matching proposal for the same entry and date passes (supporting ADR-0021 s5 replay), and otherOrg stays false.
+    const matching = await approved('finance.journal.reverse', JSON.stringify({ entryId: entryId.toUpperCase(), entryDate: '2026-10-15', reason: 'sai' }));
+    let ownAnswer: boolean | undefined;
+    let otherOrgAnswer: boolean | undefined;
+    const ok = await asOwner(async (c) => {
+      await ran('finance.journal.reverse', matching)(c);
+      ownAnswer = await asked(c, orgId, matching);
+      otherOrgAnswer = await asked(c, otherOrg, matching);
+      return execute(matching)(c);
+    }, true);
+    expect(ownAnswer).toBe(true);
+    expect(otherOrgAnswer).toBe(false);
+    expect(ok).toMatchObject({ ok: true, value: { rowCount: 1 } });
   });
 });
