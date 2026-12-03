@@ -21,11 +21,19 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorCode, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import { toast } from '../lib/toast.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { ErrorText } from './ui.tsx';
+
+function errorCode(error: unknown): string | null {
+  if (!error || typeof error !== 'object') return null;
+  const direct = (error as { code?: unknown }).code;
+  if (typeof direct === 'string' && direct) return direct;
+  const nested = (error as { data?: { code?: unknown } }).data?.code;
+  return typeof nested === 'string' && nested ? nested : null;
+}
 
 export function MeetingHrAttachPanel({
   meetingId,

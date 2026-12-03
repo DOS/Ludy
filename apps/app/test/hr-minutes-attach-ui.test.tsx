@@ -55,7 +55,6 @@ vi.mock('../src/lib/api.ts', () => {
         return Promise.resolve();
       }
     })(),
-    errorCode: () => null,
     errorMessage: String,
   };
 });
