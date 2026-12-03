@@ -592,11 +592,12 @@ export const beginQueuedMail = defineCommand({
     const payloadCpId = cpParse.success ? cpParse.data : null;
     const topicParse = zId.safeParse(rawPayload.topicId);
     const payloadTopicId = topicParse.success ? topicParse.data : null;
+    let appDisabled = false;
     let topicNotSubscribed = false;
     if (mail.stream === 'marketing' && payloadCpId && payloadTopicId) {
       const emailOn = ctx.appEnabled ? await ctx.appEnabled('email') : ctx.installed('email');
       if (!emailOn) {
-        topicNotSubscribed = true;
+        appDisabled = true;
       } else {
         const subRow = await ctx.trx
           .selectFrom('ludy_email.subscription as s')
@@ -620,20 +621,26 @@ export const beginQueuedMail = defineCommand({
         }
       }
     }
-    if (topicNotSubscribed || (await isSuppressed(ctx, mail.to_hash, mail.stream, ctx.now))) {
+    if (appDisabled || topicNotSubscribed || (await isSuppressed(ctx, mail.to_hash, mail.stream, ctx.now))) {
       // A queued mail is stopped before any call; one whose last send is unknown is not tried again.
+      const suppressCode = appDisabled ? 'MODULE_OFF' : topicNotSubscribed ? 'UNSUBSCRIBED_TOPIC' : 'SUPPRESSED';
+      const suppressionCode = appDisabled ? 'email_app_disabled' : topicNotSubscribed ? 'topic_unsubscribed' : null;
       await ctx.trx
         .updateTable('ludy_kernel.mail_message')
         .set(
           again
-            ? { status: 'failed', error_code: topicNotSubscribed ? 'UNSUBSCRIBED_TOPIC' : 'SUPPRESSED', updated_at: ctx.now }
-            : { status: 'suppressed', ...(topicNotSubscribed ? { error_code: 'UNSUBSCRIBED_TOPIC' } : {}), updated_at: ctx.now },
+            ? { status: 'failed', error_code: suppressCode, updated_at: ctx.now }
+            : { status: 'suppressed', ...(appDisabled || topicNotSubscribed ? { error_code: suppressCode } : {}), updated_at: ctx.now },
         )
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', mail.id)
         .execute();
-      await settleConversationReply(ctx, mail.id, 'failed', topicNotSubscribed ? 'UNSUBSCRIBED_TOPIC' : 'SUPPRESSED');
-      ctx.audit({ message_id: mail.id, outcome: 'suppressed', ...(topicNotSubscribed ? { suppression_code: 'topic_unsubscribed' } : {}) });
+      await settleConversationReply(ctx, mail.id, 'failed', suppressCode);
+      ctx.audit({
+        message_id: mail.id,
+        outcome: 'suppressed',
+        ...(suppressionCode ? { suppression_code: suppressionCode } : {}),
+      });
       return { action: 'suppressed' };
     }
     const attempt = mail.attempts + 1;

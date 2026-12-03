@@ -1717,8 +1717,10 @@ export const emailSubscriptionOptOut = defineCommand({
       !mailMsg ||
       mailMsg.stream !== 'marketing' ||
       mailMsg.to_hash !== toHash ||
-      (typeof mailPayload?.contactPointId === 'string' && mailPayload.contactPointId !== cp.id) ||
-      (typeof mailPayload?.topicId === 'string' && mailPayload.topicId !== topic.id)
+      typeof mailPayload?.contactPointId !== 'string' ||
+      mailPayload.contactPointId !== cp.id ||
+      typeof mailPayload?.topicId !== 'string' ||
+      mailPayload.topicId !== topic.id
     ) {
       throw new DomainError('MAIL_NOT_FOUND', 404, 'Không tìm thấy thư tiếp thị hợp lệ cho điểm liên hệ này');
     }

@@ -142,10 +142,9 @@ BEGIN
     RETURN NULL;
   END IF;
 
-  IF v_mail_payload IS NOT NULL AND (
-       (v_mail_payload ? 'contactPointId' AND (v_mail_payload->>'contactPointId') IS DISTINCT FROM p_contact_point_id::text)
-    OR (v_mail_payload ? 'topicId' AND (v_mail_payload->>'topicId') IS DISTINCT FROM p_topic_id::text)
-  ) THEN
+  IF v_mail_payload IS NULL
+     OR (v_mail_payload->>'contactPointId') IS DISTINCT FROM p_contact_point_id::text
+     OR (v_mail_payload->>'topicId') IS DISTINCT FROM p_topic_id::text THEN
     RETURN NULL;
   END IF;
 
@@ -270,10 +269,9 @@ BEGIN
     RETURN NULL;
   END IF;
 
-  IF v_mail_payload IS NOT NULL AND (
-       (v_mail_payload ? 'contactPointId' AND (v_mail_payload->>'contactPointId') IS DISTINCT FROM p_contact_point_id::text)
-    OR (v_mail_payload ? 'topicId' AND (v_mail_payload->>'topicId') IS DISTINCT FROM p_topic_id::text)
-  ) THEN
+  IF v_mail_payload IS NULL
+     OR (v_mail_payload->>'contactPointId') IS DISTINCT FROM p_contact_point_id::text
+     OR (v_mail_payload->>'topicId') IS DISTINCT FROM p_topic_id::text THEN
     RETURN NULL;
   END IF;
 

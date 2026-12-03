@@ -62,8 +62,8 @@ const enqueueMarketingMail = defineCommand({
   name: 'email.inv_marketing.enqueue',
   input: z.object({
     to: z.string().email(),
-    contactPointId: z.string().uuid(),
-    topicId: z.string().uuid(),
+    contactPointId: z.string().uuid().optional(),
+    topicId: z.string().uuid().optional(),
     subject: z.string(),
   }),
   risk: 'R1',
@@ -76,7 +76,10 @@ const enqueueMarketingMail = defineCommand({
       to: input.to,
       subject: input.subject,
       status: 'queued',
-      payload: { contactPointId: input.contactPointId, topicId: input.topicId },
+      payload:
+        input.contactPointId && input.topicId
+          ? { contactPointId: input.contactPointId, topicId: input.topicId }
+          : {},
     });
   },
 });
@@ -323,6 +326,11 @@ SUITE('email unsubscribe security invariants (#543)', () => {
       { to: 'other-sec@example.com', contactPointId: otherContact.id, topicId: topic.id, subject: 'Khác' },
       { actor: asUser(owner.userId), orgId: owner.orgId },
     );
+    const payloadlessMarketingMail = await api.execute<{ id: string }>(
+      'email.inv_marketing.enqueue',
+      { to: 'sec@example.com', subject: 'Khong payload' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
 
     const { app, ring } = buildApp();
     const validToken = signUnsubscribeToken(
@@ -344,12 +352,16 @@ SUITE('email unsubscribe security invariants (#543)', () => {
       { orgId: owner.orgId, contactPointId: contact.id, topicId: topic.id, mailId: txMail.id },
       ring,
     )!;
+    const payloadlessToken = signUnsubscribeToken(
+      { orgId: owner.orgId, contactPointId: contact.id, topicId: topic.id, mailId: payloadlessMarketingMail.id },
+      ring,
+    )!;
 
     const baselineRes = await app.request('http://api.ludy-test.example/-/u/completely-forged-token');
     expect(baselineRes.status).toBe(200);
     const baselineBody = await baselineRes.text();
 
-    for (const candidate of [tamperedToken, expiredToken, wrongPersonToken, txStreamToken]) {
+    for (const candidate of [tamperedToken, expiredToken, wrongPersonToken, txStreamToken, payloadlessToken]) {
       const g = await app.request(`http://api.ludy-test.example/-/u/${candidate}`);
       expect(g.status).toBe(200);
       expect(await g.text()).toBe(baselineBody);
@@ -459,8 +471,15 @@ SUITE('email unsubscribe security invariants (#543)', () => {
         { actor: { type: 'system', component: 'test' }, orgId: owner.orgId },
       ),
     ).rejects.toThrow();
+    await expect(
+      worker.execute(
+        'email.subscription.opt_out',
+        { contactPointId: contact.id, topicId: topic.id, mailId: payloadlessMarketingMail.id, source: 'unsubscribe:mailto' },
+        { actor: { type: 'system', component: 'test' }, orgId: owner.orgId },
+      ),
+    ).rejects.toThrow();
 
-    // Mismatched contactPointId/to_address or disabled Email app suppresses marketing mail at send decision.
+    // Mismatched contactPointId/to_address or disabled Email app suppresses marketing mail at send decision with distinct error_code & suppression_code.
     const mismatchMail = await api.execute<{ id: string }>(
       'email.inv_marketing.enqueue',
       { to: 'other-sec@example.com', contactPointId: contact.id, topicId: topic.id, subject: 'Sai nguoi nhan' },
@@ -472,6 +491,16 @@ SUITE('email unsubscribe security invariants (#543)', () => {
       { actor: { type: 'system', component: 'test' }, orgId: owner.orgId },
     );
     expect(mismatchBegin.action).toBe('suppressed');
+    const mismatchRow = await admin<{ error_code: string | null }>(
+      `SELECT error_code FROM ludy_kernel.mail_message WHERE org_id = $1 AND id = $2`,
+      [owner.orgId, mismatchMail.id],
+    );
+    expect(mismatchRow[0]?.error_code).toBe('UNSUBSCRIBED_TOPIC');
+    const mismatchAudit = await admin<{ suppression_code: string | null }>(
+      `SELECT detail->>'suppression_code' AS suppression_code FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.mail.queue.begin' AND detail->>'message_id' = $2 ORDER BY occurred_at DESC LIMIT 1`,
+      [owner.orgId, mismatchMail.id],
+    );
+    expect(mismatchAudit[0]?.suppression_code).toBe('topic_unsubscribed');
 
     await admin(`UPDATE ludy_kernel.tenant SET apps_off = ARRAY['email'], apps_version = apps_version + 1 WHERE org_id = $1`, [owner.orgId]);
     const offAppBegin = await worker.execute<{ action: string }>(
@@ -480,6 +509,16 @@ SUITE('email unsubscribe security invariants (#543)', () => {
       { actor: { type: 'system', component: 'test' }, orgId: owner.orgId },
     );
     expect(offAppBegin.action).toBe('suppressed');
+    const offAppRow = await admin<{ error_code: string | null }>(
+      `SELECT error_code FROM ludy_kernel.mail_message WHERE org_id = $1 AND id = $2`,
+      [owner.orgId, mail.id],
+    );
+    expect(offAppRow[0]?.error_code).toBe('MODULE_OFF');
+    const offAppAudit = await admin<{ suppression_code: string | null }>(
+      `SELECT detail->>'suppression_code' AS suppression_code FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.mail.queue.begin' AND detail->>'message_id' = $2 ORDER BY occurred_at DESC LIMIT 1`,
+      [owner.orgId, mail.id],
+    );
+    expect(offAppAudit[0]?.suppression_code).toBe('email_app_disabled');
     await admin(`UPDATE ludy_kernel.tenant SET apps_off = ARRAY[]::text[], apps_version = apps_version + 1 WHERE org_id = $1`, [owner.orgId]);
 
     // Subscription remained 'subscribed' across every rejected/invalid/revoked attempt.
