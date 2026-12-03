@@ -610,6 +610,30 @@ suite('customer email in the Inbox on PostgreSQL (#2439)', () => {
     await exec(o, o.owner, 'kernel.conversation.assign', { conversationId: thread?.id, assigneeUserId: o.owner });
   });
 
+  it('requires both kernel.conversation.direct.read and kernel.conversation.direct.write to write or be assigned an email thread (#2331)', async () => {
+    const o = await org();
+    await admin((c) => c.query("INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, granted_by) VALUES ($1, $2, 'desk.agent', $3)", [o.orgId, o.member, o.owner]));
+    await deliver(o.address, raw({ to: o.address, messageId: '<split-email@mau.test>' }));
+    const [thread] = await threads(o);
+    const threadId = thread?.id as string;
+
+    await admin((c) => c.query("DELETE FROM ludy_kernel.role_permission WHERE role_key = 'desk.agent' AND permission = 'kernel.conversation.direct.write'"));
+    try {
+      await expect(detail(o, o.member, threadId)).resolves.toMatchObject({ conversation: { id: threadId } });
+      await expect(exec(o, o.member, 'kernel.conversation.mark_read', { conversationId: threadId, seq: 1 })).resolves.toBeDefined();
+      await expect(exec(o, o.member, 'kernel.conversation.reply', { conversationId: threadId, lastSeenSeq: 1, body: 'Dạ.' })).rejects.toMatchObject({ status: 403 });
+      await expect(exec(o, o.member, 'kernel.conversation.note', { conversationId: threadId, body: 'Ghi chú' })).rejects.toMatchObject({ status: 403 });
+      await expect(exec(o, o.member, 'kernel.conversation.follow_up', { conversationId: threadId, title: 'Việc', assigneePositionId: null })).rejects.toMatchObject({ status: 403 });
+      await expect(exec(o, o.owner, 'kernel.conversation.assign', { conversationId: threadId, assigneeUserId: o.member })).rejects.toMatchObject({ code: 'ASSIGNEE_NOT_ALLOWED' });
+    } finally {
+      await admin((c) => c.query("INSERT INTO ludy_kernel.role_permission (role_key, permission) VALUES ('desk.agent', 'kernel.conversation.direct.write') ON CONFLICT DO NOTHING"));
+    }
+
+    await expect(exec(o, o.owner, 'kernel.conversation.assign', { conversationId: threadId, assigneeUserId: o.member })).resolves.toBeDefined();
+    await expect(exec(o, o.member, 'kernel.conversation.note', { conversationId: threadId, body: 'Ghi chú sau khi đủ quyền' })).resolves.toBeDefined();
+    await expect(exec(o, o.member, 'kernel.conversation.reply', { conversationId: threadId, lastSeenSeq: 1, body: 'Dạ em đã nhận thông tin ạ.' })).resolves.toBeDefined();
+  });
+
   it("dates a thread by the mail's arrival when its Date header is years off, and keeps the customer name against an unverified sender", async () => {
     const o = await org();
     await deliver(o.address, raw({ to: o.address, messageId: '<old1@mau.test>', from: 'Chị Thật <that@khach.test>', date: new Date('2019-01-01T00:00:00Z').toUTCString() }));
