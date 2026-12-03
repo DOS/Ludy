@@ -381,7 +381,7 @@ export function EmailTemplatesPanel() {
   const publishMut = useMutation(
     orpc.email.publishTemplate.mutationOptions({
       onSuccess: async (res) => {
-        toast(t('publishedToast', { version: res.version.version }));
+        toast(t('publishedToast', { version: String(res.version.version) }));
         await refreshTemplates();
         await queryClient.invalidateQueries({ queryKey: orpc.email.template.key({ input: { id: res.template.id } }) });
       },
@@ -640,7 +640,7 @@ export function EmailTemplatesPanel() {
             <ul className="space-y-1 text-sm text-muted-foreground">
               {detail.data.versions.map((v) => (
                 <li key={v.id} className="flex flex-wrap items-center justify-between gap-2">
-                  <span>{t('versionItem', { version: v.version, at: dateTime(v.publishedAt) })}</span>
+                  <span>{t('versionItem', { version: String(v.version), at: dateTime(v.publishedAt) })}</span>
                   <Button
                     type="button"
                     variant="outline"
@@ -701,7 +701,7 @@ export function EmailTemplatesPanel() {
                         {tpl.archivedAt ? (
                           <Badge variant="destructive">{t('archivedBadge')}</Badge>
                         ) : tpl.publishedVersion ? (
-                          <Badge variant="secondary">{t('publishedBadge', { version: tpl.publishedVersion })}</Badge>
+                          <Badge variant="secondary">{t('publishedBadge', { version: String(tpl.publishedVersion) })}</Badge>
                         ) : (
                           <Badge variant="outline">{t('draftBadge')}</Badge>
                         )}
