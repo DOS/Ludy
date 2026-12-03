@@ -34,6 +34,7 @@ suite('the next meeting proposed from the minutes (#6186)', () => {
   let worker: Runtime;
   const users: Record<string, string> = {};
   const asUser = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal1' as const });
+  const asMfa = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
   const exec = <O = unknown>(who: string, name: string, input: unknown, targetOrg = orgId) => runtime.execute<O>(name, input, { actor: asUser(who), orgId: targetOrg });
   const query = <O = unknown>(who: string, name: string, input: unknown = {}, targetOrg = orgId) => runtime.query<O>(name, input, { actor: asUser(who), orgId: targetOrg });
   const refuses = (promise: Promise<unknown>) => promise.then(() => null, (error: unknown) => (error as { code?: string }).code ?? 'ERR');
@@ -351,7 +352,7 @@ suite('the next meeting proposed from the minutes (#6186)', () => {
     const mErase = await meeting('org', [], `Họp với ${eraseEmail}`);
     await item(mErase, 'Họp lại', day);
     const eraseBlock = await confirm('rec', mErase, day, { startMinute: 12 * 60 });
-    await exec('owner', 'kernel.personal_data.erase', { value: eraseEmail });
+    await runtime.execute('kernel.personal_data.erase', { value: eraseEmail }, { actor: asMfa('owner'), orgId, idempotencyKey: randomUUID() });
     expect((await blocks('rec')).find((b) => b.id === eraseBlock.eventId)?.title).toBe('Họp tiếp');
 
     // (d) Text retention shred resets the block title cleanly.
@@ -389,7 +390,7 @@ suite('the next meeting proposed from the minutes (#6186)', () => {
     expect((await sqlAdmin<{ count: string }>('SELECT count(*)::text AS count FROM ludy_kernel.calendar_event WHERE org_id = $1', [orgBId])).rows[0]?.count).toBe('0');
 
     // Real personal_data.erase removes the PII from the meeting title and published item before confirm runs.
-    await exec('owner', 'kernel.personal_data.erase', { value: l4Email });
+    await runtime.execute('kernel.personal_data.erase', { value: l4Email }, { actor: asMfa('owner'), orgId, idempotencyKey: randomUUID() });
     const afterErase = await status('rec', id);
     expect(afterErase.title).not.toContain(l4Email);
     expect(afterErase.candidates[0]?.itemTitle).not.toContain(l4Email);
