@@ -1068,19 +1068,6 @@ export interface EmailSubscriptionTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
-/** ludy_email.topic */
-export interface EmailTopicTable {
-  org_id: ColumnType<string, string, NotGranted>;
-  id: ColumnType<string, string | undefined, NotGranted>;
-  name: string;
-  preference_text: string;
-  is_default: Generated<boolean>;
-  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  created_by: ColumnType<string | null, string | null, NotGranted>;
-  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
 /** ludy_email.template */
 export interface EmailTemplateTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -1113,6 +1100,20 @@ export interface EmailTemplateVersionTable {
   published_by: ColumnType<string, string, NotGranted>;
   published_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
+
+/** ludy_email.topic */
+export interface EmailTopicTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  name: string;
+  preference_text: string;
+  is_default: Generated<boolean>;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_finance.account */
 export interface FinanceAccountTable {
   code: ColumnType<string, NotGranted, NotGranted>;
