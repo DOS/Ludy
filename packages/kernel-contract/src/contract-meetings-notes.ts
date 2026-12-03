@@ -33,6 +33,7 @@ import {
 import { z } from 'zod';
 import { zFollowupReplies } from './meeting-followup-replies.ts';
 import { zSpeakingStyle, zSpeakingStyleInput } from './meeting-speaking-style.ts';
+import { zNextMeetingConfirm, zNextMeetingConfirmed, zNextMeetingStatus, zNextMeetingStatusInput } from './meeting-next.ts';
 import { zTranscriptExport, zTranscriptExportInput } from './meeting-transcript-export.ts';
 import { zSalesInsightAnswer, zSalesInsightStatus } from './meeting-sales-insight.ts';
 import { zCatchUpAnswer, zCatchUpStatus } from './meeting-catch-up.ts';
@@ -549,6 +550,12 @@ export const meetingsContract = {
     status: oc.input(zMeetingRef).output(zDealUpdateStatus),
     propose: oc.input(zDealUpdateAsk).output(zDealUpdateAnswer),
     confirm: oc.input(zDealUpdateConfirmCall).output(zDealUpdateConfirmed),
+  },
+  // The next meeting proposed from the published minutes (#6186): `status` is code's answer for the recorder (the days an item of the minutes gives for a meeting, the default time and length, the agenda; no model),
+  // `confirm` the recorder's click that adds one block to their own calendar (R1, the existing kernel.calendar.event.add); nothing is written before it.
+  next: {
+    status: oc.input(zNextMeetingStatusInput).output(zNextMeetingStatus),
+    confirm: oc.input(zNextMeetingConfirm).output(zNextMeetingConfirmed),
   },
   // Approved minutes posted to a Slack or Microsoft Teams channel (B4, #3168): an owner or admin pastes a webhook address (sealed, never shown again); the recorder of a meeting with a published result reads the
   // exact message (`preview`), picks a channel and presses "Gửi" (`post`, R2: queues the post, which the worker's job sends through the egress guard; no model).

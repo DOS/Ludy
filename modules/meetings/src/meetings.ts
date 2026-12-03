@@ -74,6 +74,7 @@ import { minutesLinkCommands, minutesLinkQueries } from './minutes-link.ts';
 import { meetingsHrAttachCommands, meetingsHrAttachQueries } from './hr-attach.ts';
 import { dropFollowupPayloads } from './followup-erase.ts';
 import { dealUpdateCommands, dealUpdateQueries } from './deal-update.ts';
+import { nextMeetingCommands, nextMeetingQueries } from './next-meeting.ts';
 import { followupCommands, followupQueries } from './followup.ts';
 import { followupReplyQueries } from './followup-replies.ts';
 import {
@@ -1280,6 +1281,7 @@ export const meetingsCommands = [
   ...linkCommands,
   ...followupCommands,
   ...dealUpdateCommands,
+  ...nextMeetingCommands,
   ...liveCommands,
   ...captureCommands,
   ...liveAssembleCommands,
@@ -1355,6 +1357,7 @@ export const meetingsQueries = [
   ...followupQueries,
   ...followupReplyQueries,
   ...dealUpdateQueries,
+  ...nextMeetingQueries,
   ...liveRunQueries,
   ...liveAssembleQueries,
   ...hookQueries,
