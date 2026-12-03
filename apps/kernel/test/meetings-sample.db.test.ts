@@ -157,7 +157,7 @@ suite('Sample meeting on first use (#6178)', () => {
 
   it('enforces append-only privileges, viewer refusal, and system refusal', async () => {
     await expect(runtime.execute('meetings.sample.dismiss', {}, asUser('viewer'))).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    await expect(worker.execute('test.sample_dismissal_system_insert_probe', { userId: users.memberB }, system())).rejects.toThrow(/row-level security policy|42501/i);
+    await expect(worker.execute('test.sample_dismissal_system_insert_probe', { userId: users.memberB }, system())).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
     const appClient = new pg.Client({
       connectionString: (() => {
