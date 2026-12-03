@@ -3108,6 +3108,227 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
       });
     });
 
+    // #4713: the OAuth App sign-in (AUTH_OAUTH_CLIENT_ID, AUTH_SIGN_IN, AUTH_OAUTH_NAME). The client id below is a placeholder.
+    describe('OAuth App settings (#4713)', () => {
+      const CLIENT = '00000000-0000-4000-8000-000000000001';
+      const OAUTH: Record<string, string> = { AUTH_OAUTH_CLIENT_ID: CLIENT, AUTH_SIGN_IN: 'oauth', AUTH_OAUTH_NAME: 'Example ID' };
+      const OLD_CLIENT = '00000000-0000-4000-8000-0000000000aa';
+      // The pilot's env file as it was set by hand: the three lines are already there, with the button's words quoted.
+      const BY_HAND = [
+        'POSTGRES_PASSWORD=x',
+        'LUDY_CONTEXT_TOKEN_KEY=already-here',
+        'AUTH_JWT_SECRET=keep-this-secret',
+        'AUTH_ISSUER=https://old.example.com/auth/v1',
+        `AUTH_OAUTH_CLIENT_ID=${OLD_CLIENT}`,
+        'AUTH_SIGN_IN=oauth',
+        "AUTH_OAUTH_NAME='Old Name'",
+        'AUTH_SIGNUP_POLICY=invite_only',
+        'PUBLIC_URL=https://api.example.com',
+        '',
+      ].join('\n');
+      const IDP_LINES = [...Object.entries(IDP).map(([k, v]) => `${k}=${v}`), 'AUTH_SESSION_CHECK=jwt', 'AUTH_UPSTREAM_URL='];
+
+      it('writes the three lines (the words quoted), replaces an older assignment of each, and names them in the log without a value', () => {
+        writeFileSync(`${dir}/.env`, BY_HAND);
+        const res = deployIdp('v1.0.0', 'a', { ...IDP, ...OAUTH });
+        expect(res.status, res.out).toBe(0);
+        const env = lines(envFile());
+        expect(env).toContain(`AUTH_OAUTH_CLIENT_ID=${CLIENT}`);
+        expect(env).toContain('AUTH_SIGN_IN=oauth');
+        expect(env).toContain("AUTH_OAUTH_NAME='Example ID'");
+        for (const name of ['AUTH_OAUTH_CLIENT_ID', 'AUTH_SIGN_IN', 'AUTH_OAUTH_NAME']) expect(env.filter((l) => l.startsWith(`${name}=`)), name).toHaveLength(1);
+        expect(env.some((l) => l.includes(OLD_CLIENT) || l.includes('Old Name'))).toBe(false);
+        expect(env).toContain('AUTH_JWT_SECRET=keep-this-secret');
+        expect(res.out).toContain('set: AUTH_ISSUER AUTH_JWKS_URL PUBLIC_AUTH_URL PUBLIC_AUTH_ANON_KEY AUTH_ALLOWED_EMAILS AUTH_OAUTH_CLIENT_ID AUTH_SIGN_IN AUTH_OAUTH_NAME AUTH_SESSION_CHECK AUTH_UPSTREAM_URL');
+        expect(res.out).not.toContain('kept as they were');
+        expect(res.out.includes(CLIENT)).toBe(false);
+        expect(res.out.includes('Example ID')).toBe(false);
+        expect(readFileSync(log, 'utf8').includes(CLIENT)).toBe(false);
+        // The same settings again: nothing to write, no second copy.
+        const done = envFile();
+        const again = deployIdp('v1.1.0', 'b', { ...IDP, ...OAUTH });
+        expect(again.status, again.out).toBe(0);
+        expect(again.out).toContain('already in');
+        expect(envFile()).toBe(done);
+        expect(copies()).toHaveLength(1);
+      });
+
+      it('carries the three lines that are already in the env file when the settings file does not give them', () => {
+        writeFileSync(`${dir}/.env`, BY_HAND);
+        const res = deployIdp('v1.0.0', 'a', IDP);
+        expect(res.status, res.out).toBe(0);
+        const env = lines(envFile());
+        // Untouched and in place, the quoted words included; the managed lines moved to the end as before.
+        expect(env).toEqual([
+          'POSTGRES_PASSWORD=x',
+          'LUDY_CONTEXT_TOKEN_KEY=already-here',
+          'AUTH_JWT_SECRET=keep-this-secret',
+          `AUTH_OAUTH_CLIENT_ID=${OLD_CLIENT}`,
+          'AUTH_SIGN_IN=oauth',
+          "AUTH_OAUTH_NAME='Old Name'",
+          'PUBLIC_URL=https://api.example.com',
+          ...IDP_LINES,
+        ]);
+        expect(res.out).toContain('removed: AUTH_SIGNUP_POLICY; kept as they were: AUTH_OAUTH_CLIENT_ID AUTH_SIGN_IN AUTH_OAUTH_NAME');
+        // A second deploy of the same settings changes nothing.
+        const done = envFile();
+        const again = deployIdp('v1.1.0', 'b', IDP);
+        expect(again.status, again.out).toBe(0);
+        expect(again.out).toContain('already in');
+        expect(envFile()).toBe(done);
+        expect(copies()).toHaveLength(1);
+      });
+
+      it('replaces only the names the settings file gives and carries the rest', () => {
+        writeFileSync(`${dir}/.env`, BY_HAND);
+        const res = deployIdp('v1.0.0', 'a', { ...IDP, AUTH_SIGN_IN: 'form' });
+        expect(res.status, res.out).toBe(0);
+        const env = lines(envFile());
+        expect(env).toContain('AUTH_SIGN_IN=form');
+        expect(env).not.toContain('AUTH_SIGN_IN=oauth');
+        expect(env).toContain(`AUTH_OAUTH_CLIENT_ID=${OLD_CLIENT}`);
+        expect(env).toContain("AUTH_OAUTH_NAME='Old Name'");
+        expect(res.out).toContain('kept as they were: AUTH_OAUTH_CLIENT_ID AUTH_OAUTH_NAME');
+      });
+
+      it('carries nothing into a file that never had them: a deploy without them adds none', () => {
+        writeFileSync(`${dir}/.env`, BEFORE);
+        const res = deployIdp('v1.0.0', 'a', IDP);
+        expect(res.status, res.out).toBe(0);
+        expect(lines(envFile()).some((l) => /^AUTH_(OAUTH_CLIENT_ID|SIGN_IN|OAUTH_NAME)=/.test(l))).toBe(false);
+        expect(res.out).not.toContain('kept as they were');
+      });
+
+      it('leaves the env file alone without --auth-settings, the three lines included', () => {
+        writeFileSync(`${dir}/.env`, BY_HAND);
+        const res = deploy('v1.0.0', 'a');
+        expect(res.status, res.out).toBe(0);
+        expect(envFile()).toBe(BY_HAND);
+        expect(copies()).toEqual([]);
+      });
+
+      it('puts the dated copy back on a rollback, the three lines as they were', () => {
+        writeFileSync(`${dir}/.env`, BY_HAND);
+        expect(deploy('v1.0.0', 'a').status).toBe(0);
+        expect(deployIdp('v1.1.0', 'b', { ...IDP, ...OAUTH }).status).toBe(0);
+        expect(envFile()).not.toBe(BY_HAND);
+        const back = run(['rollback']);
+        expect(back.status, back.out).toBe(0);
+        expect(envFile()).toBe(BY_HAND);
+      });
+
+      it('accepts a client id in upper case, form, and 40 characters of words', () => {
+        writeFileSync(`${dir}/.env`, BEFORE);
+        const res = deployIdp('v1.0.0', 'a', { ...IDP, AUTH_OAUTH_CLIENT_ID: CLIENT.replace('4000-8000', '4ABC-8DEF').toUpperCase(), AUTH_SIGN_IN: 'form', AUTH_OAUTH_NAME: 'Đ'.repeat(40) });
+        expect(res.status, res.out).toBe(0);
+        expect(lines(envFile())).toContain('AUTH_SIGN_IN=form');
+      });
+
+      it('accepts 20 emoji as button words (40 UTF-16 units)', () => {
+        writeFileSync(`${dir}/.env`, BEFORE);
+        const res = deployIdp('v1.0.0', 'a', { ...IDP, ...OAUTH, AUTH_OAUTH_NAME: '😀'.repeat(20) });
+        expect(res.status, res.out).toBe(0);
+        expect(envFile()).toContain(`AUTH_OAUTH_NAME='${'😀'.repeat(20)}'`);
+      });
+
+      it('check-auth-settings names the three, without a value', () => {
+        writeSettings({ ...IDP, ...OAUTH });
+        const ok = run(['check-auth-settings', settingsPath()]);
+        expect(ok.status, ok.out).toBe(0);
+        expect(ok.out).toContain('AUTH_ALLOWED_EMAILS AUTH_OAUTH_CLIENT_ID AUTH_SIGN_IN AUTH_OAUTH_NAME AUTH_SESSION_CHECK AUTH_UPSTREAM_URL');
+        expect(ok.out.includes(CLIENT)).toBe(false);
+        expect(ok.out.includes('Example ID')).toBe(false);
+        // The sign-in mode alone passes here: the client id may already be in the env file (the host checks that).
+        writeSettings({ ...IDP, AUTH_SIGN_IN: 'oauth' });
+        expect(run(['check-auth-settings', settingsPath()]).status).toBe(0);
+      });
+
+      const bad: Array<[string, Record<string, string>, string]> = [
+        ['a client id that is not a UUID', { ...IDP, AUTH_OAUTH_CLIENT_ID: 'not-a-uuid' }, 'AUTH_OAUTH_CLIENT_ID must be a UUID'],
+        ['a client id with a trailing character', { ...IDP, AUTH_OAUTH_CLIENT_ID: `${CLIENT}x` }, 'AUTH_OAUTH_CLIENT_ID must be a UUID'],
+        ['a client id with a command substitution', { ...IDP, AUTH_OAUTH_CLIENT_ID: '$(touch pwned)' }, 'AUTH_OAUTH_CLIENT_ID must be a UUID'],
+        ['a client id with a quote', { ...IDP, AUTH_OAUTH_CLIENT_ID: `${CLIENT}'` }, 'AUTH_OAUTH_CLIENT_ID must be a UUID'],
+        ['a sign-in mode that is neither form nor oauth', { ...IDP, AUTH_SIGN_IN: 'saml' }, 'AUTH_SIGN_IN must be form or oauth'],
+        ['a sign-in mode in upper case', { ...IDP, AUTH_SIGN_IN: 'OAUTH' }, 'AUTH_SIGN_IN must be form or oauth'],
+        ['a sign-in mode with a trailing space', { ...IDP, AUTH_SIGN_IN: 'oauth ' }, 'AUTH_SIGN_IN must be form or oauth'],
+        ...['a$HOME', 'a`id`', "it's", 'say "hi"', 'a\\b', 'a#b', 'a=b', 'a;b', 'a<b', ' lead', 'trail ', 'x'.repeat(41)].map((name): [string, Record<string, string>, string] => [
+          `button words ${JSON.stringify(name)}`,
+          { ...IDP, ...OAUTH, AUTH_OAUTH_NAME: name },
+          'AUTH_OAUTH_NAME must be at most 40 characters',
+        ]),
+        ['21 emoji as button words (42 UTF-16 units: the kernel counts them so and refuses the boot)', { ...IDP, ...OAUTH, AUTH_OAUTH_NAME: '😀'.repeat(21) }, 'AUTH_OAUTH_NAME must be at most 40 characters'],
+        ['a line break smuggling a second assignment into the words', { ...IDP, ...OAUTH, AUTH_OAUTH_NAME: 'Example ID\nAUTH_JWT_SECRET=evil' }, 'unknown identity provider setting AUTH_JWT_SECRET'],
+        ['a carriage return in the client id', { ...IDP, AUTH_OAUTH_CLIENT_ID: `${CLIENT}\r` }, 'AUTH_OAUTH_CLIENT_ID must be a UUID'],
+        ['the OAuth App sign-in with sign-in buttons (the kernel refuses it at boot)', { ...IDP, ...OAUTH, AUTH_OAUTH_PROVIDERS: 'google' }, 'AUTH_SIGN_IN=oauth cannot be combined with AUTH_OAUTH_PROVIDERS'],
+        [
+          'the OAuth App sign-in with the hosted login page (the kernel refuses it at boot)',
+          { ...IDP, ...OAUTH, AUTH_HOSTED_LOGIN_URL: 'https://login.example.com/authorize', AUTH_HOSTED_LOGIN_TOKEN_URL: 'https://login.example.com/token' },
+          'AUTH_SIGN_IN=oauth cannot be combined with AUTH_HOSTED_LOGIN_URL',
+        ],
+      ];
+
+      it.each(bad)('refuses %s: exit 2, nothing pulled or changed, the value is named nowhere', (_name, values, message) => {
+        writeFileSync(`${dir}/.env`, BY_HAND);
+        const res = deployIdp('v1.0.0', 'a', values);
+        expect(res.status, res.out).toBe(2);
+        expect(res.out).toContain(message);
+        expect(res.out).toContain('nothing was changed');
+        expect(calls()).toEqual([]);
+        expect(envFile()).toBe(BY_HAND);
+        expect(copies()).toEqual([]);
+        expect(existsSync(settingsPath())).toBe(false);
+        for (const k of ['AUTH_OAUTH_CLIENT_ID', 'AUTH_SIGN_IN', 'AUTH_OAUTH_NAME']) {
+          const v = values[k];
+          if (v !== undefined && v.length >= 6) expect(res.out.includes(v), `${k}'s value is in the output`).toBe(false);
+        }
+      });
+
+      describe('against the env file the settings land in', () => {
+        const refused = (res: { status: number | null; out: string }, message: string, before: string) => {
+          expect(res.status, res.out).toBe(2);
+          expect(res.out).toContain(message);
+          expect(res.out).toContain('nothing was changed');
+          expect(calls()).toEqual([]);
+          expect(envFile()).toBe(before);
+          expect(copies()).toEqual([]);
+        };
+
+        it('refuses AUTH_SIGN_IN=oauth when neither the settings nor the env file hold a client id', () => {
+          writeFileSync(`${dir}/.env`, BEFORE);
+          refused(deployIdp('v1.0.0', 'a', { ...IDP, AUTH_SIGN_IN: 'oauth' }), 'AUTH_SIGN_IN=oauth needs AUTH_OAUTH_CLIENT_ID', BEFORE);
+        });
+
+        it('takes AUTH_SIGN_IN=oauth with the client id the env file already holds', () => {
+          writeFileSync(`${dir}/.env`, `${BEFORE}AUTH_OAUTH_CLIENT_ID=${OLD_CLIENT}\n`);
+          const res = deployIdp('v1.0.0', 'a', { ...IDP, AUTH_SIGN_IN: 'oauth' });
+          expect(res.status, res.out).toBe(0);
+          expect(lines(envFile())).toEqual(expect.arrayContaining([`AUTH_OAUTH_CLIENT_ID=${OLD_CLIENT}`, 'AUTH_SIGN_IN=oauth']));
+        });
+
+        it('refuses sign-in buttons while the env file carries AUTH_SIGN_IN=oauth', () => {
+          writeFileSync(`${dir}/.env`, BY_HAND);
+          refused(deployIdp('v1.0.0', 'a', { ...IDP, AUTH_OAUTH_PROVIDERS: 'google' }), 'AUTH_SIGN_IN=oauth cannot be combined with AUTH_OAUTH_PROVIDERS', BY_HAND);
+        });
+
+        it.each([
+          ['a carried client id that is not a UUID', 'AUTH_OAUTH_CLIENT_ID=${CLIENT_FROM_ELSEWHERE}\nAUTH_SIGN_IN=oauth\n', 'AUTH_OAUTH_CLIENT_ID in the env file must be a UUID'],
+          ['a carried mode that is a compose expression (what compose resolves is not judged here)', `AUTH_OAUTH_CLIENT_ID=${OLD_CLIENT}\nAUTH_SIGN_IN=\${LOGIN_MODE:-oauth}\n`, 'AUTH_SIGN_IN in the env file must be form or oauth'],
+          ['carried button words with a dollar', `AUTH_OAUTH_CLIENT_ID=${OLD_CLIENT}\nAUTH_OAUTH_NAME=a$b\n`, 'AUTH_OAUTH_NAME in the env file must be at most 40 characters'],
+        ])('refuses %s', (_name, extra, message) => {
+          const before = `${BEFORE}${extra}`;
+          writeFileSync(`${dir}/.env`, before);
+          refused(deployIdp('v1.0.0', 'a', { ...IDP, AUTH_OAUTH_PROVIDERS: 'google' }), message, before);
+        });
+
+        it('takes sign-in buttons once the settings turn the carried mode back to form', () => {
+          writeFileSync(`${dir}/.env`, BY_HAND);
+          const res = deployIdp('v1.0.0', 'a', { ...IDP, AUTH_SIGN_IN: 'form', AUTH_OAUTH_PROVIDERS: 'google' });
+          expect(res.status, res.out).toBe(0);
+          expect(lines(envFile())).toEqual(expect.arrayContaining(['AUTH_SIGN_IN=form', 'AUTH_OAUTH_PROVIDERS=google']));
+        });
+      });
+    });
+
     describe('puts the dated copy back', () => {
       it('when the release does not become ready: the env file is as it was, and the release before runs again', () => {
         writeFileSync(`${dir}/.env`, BEFORE);
@@ -3606,7 +3827,7 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
 
     it('check-modules accepts valid comma-separated module lists and rejects invalid, duplicate, whitespace, or shell inputs', () => {
       expect(run(['check-modules', AVAILABLE_MODULES.join(',')]).status).toBe(0);
-      for (const valid of ['finance', 'kernel', 'finance,crm,social,sign', 'kernel,finance,social,ads,crm,notes,hr,meetings,projects,sign']) {
+      for (const valid of ['finance', 'kernel', 'finance,crm,social,sign', 'kernel,finance,social,ads,crm,notes,hr,meetings,projects,sign,email']) {
         const res = run(['check-modules', valid]);
         expect(res.status, `${valid}: ${res.out}`).toBe(0);
         expect(res.out).toContain(`LUDY_MODULES=${valid}`);
@@ -3636,7 +3857,7 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
         'finance`id`',
         'finance&crm',
         'finance|crm',
-        'kernel,finance,social,ads,crm,notes,hr,meetings,projects,sign,extra',
+        'kernel,finance,social,ads,crm,notes,hr,meetings,projects,sign,email,extra',
       ]) {
         const res = run(['check-modules', bad]);
         expect(res.status, `${JSON.stringify(bad)}: ${res.out}`).toBe(2);

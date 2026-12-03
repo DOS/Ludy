@@ -64,7 +64,7 @@ suite('A note saved from a meeting summary goes with the meeting (#6036)', () =>
   }
   const sqlAdmin = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) => admin((c) => c.query<R>(text, params));
 
-  async function seedMeeting(recorder: UserKey, readers: readonly UserKey[], opts: { title?: string; textRetentionDaysOffset?: number } = {}): Promise<string> {
+  async function seedMeeting(recorder: UserKey, readers: readonly UserKey[], opts: { title?: string; textRetentionDaysOffset?: number; visibility?: 'attendees' | 'org' } = {}): Promise<string> {
     const meetingId = randomUUID();
     await sqlAdmin(
       `INSERT INTO ludy_meetings.meeting (
@@ -74,10 +74,10 @@ suite('A note saved from a meeting summary goes with the meeting (#6036)', () =>
        )
        VALUES (
          $1, $2, $4, 'vi', now(), now() + interval '30 minutes', 1800,
-         $3, 'attendees', 'ready', 'told_at_start', $3,
+         $3, $6, 'ready', 'told_at_start', $3,
          now(), '1.0', current_date + 30, current_date + $5::int
        )`,
-      [orgId, meetingId, users[recorder], opts.title ?? 'Họp quy trình', opts.textRetentionDaysOffset ?? 365],
+      [orgId, meetingId, users[recorder], opts.title ?? 'Họp quy trình', opts.textRetentionDaysOffset ?? 365, opts.visibility ?? 'attendees'],
     );
     for (const reader of readers) {
       await sqlAdmin(`INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)`, [orgId, randomUUID(), meetingId, users[reader]]);
@@ -146,11 +146,17 @@ suite('A note saved from a meeting summary goes with the meeting (#6036)', () =>
     await root.end();
   });
 
-  it('saves the summary as an org-visible, tainted note linked to the meeting, with its source and kind recorded, and no member context can change them', async () => {
+  it('saves the summary as a tainted note linked to the meeting, private to its author when the meeting is for attendees only and org-visible when the meeting is, with its source and kind recorded, and no member context can change them (#6108)', async () => {
     const meetingId = await seedMeeting('recorder', ['attendee']);
     const { noteId } = await saveSummary('attendee', meetingId);
-    expect(await noteRows(noteId)).toEqual([{ visibility: 'org', tainted: true, source_meeting_id: meetingId, source_kind: 'summary', author_user_id: users.attendee }]);
+    // The note's audience is the meeting's (#6108): this meeting is for attendees only, so the note is its author's private note.
+    expect(await noteRows(noteId)).toEqual([{ visibility: 'private', tainted: true, source_meeting_id: meetingId, source_kind: 'summary', author_user_id: users.attendee }]);
     expect(await linkCount(noteId)).toBe(1);
+    // An org-visible meeting keeps the shared note.
+    const orgMeetingId = await seedMeeting('recorder', ['attendee'], { visibility: 'org' });
+    const orgNote = await saveSummary('attendee', orgMeetingId);
+    expect(await noteRows(orgNote.noteId)).toEqual([{ visibility: 'org', tainted: true, source_meeting_id: orgMeetingId, source_kind: 'summary', author_user_id: users.attendee }]);
+    expect(await linkCount(orgNote.noteId)).toBe(1);
     const tenantRole = dbIds ? dbIds.roleName('ludy_tenant') : 'ludy_tenant';
     for (const column of ['source_meeting_id', 'source_kind']) {
       const grant = await sqlAdmin<{ ok: boolean }>(`SELECT has_column_privilege($1, 'ludy_notes.note', $2, 'UPDATE') AS ok`, [tenantRole, column]);

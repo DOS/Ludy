@@ -176,6 +176,11 @@ suite('module enablement on PostgreSQL (plan Decision 12, ADR-0031)', () => {
     const adsOnly = moduleDefinitions(configFor('ads'));
     expect([...new Set([...adsOnly.commands, ...adsOnly.queries].map((d) => d.name.split('.')[0]))].sort()).toEqual(['ads', 'kernel']);
     expect(names.filter((name) => name.startsWith('ads.'))).toEqual([]);
+    // And the email module (#540): nothing of it without it, and it alone brings only the kernel along.
+    expect(all.commands.map((c) => c.name)).toContain('email.sender_domain.add');
+    const emailOnly = moduleDefinitions(configFor('email'));
+    expect([...new Set([...emailOnly.commands, ...emailOnly.queries].map((d) => d.name.split('.')[0]))].sort()).toEqual(['email', 'kernel']);
+    expect(names.filter((name) => name.startsWith('email.'))).toEqual([]);
   });
 
   it('answers COMMAND_NOT_FOUND for a disabled module and not_installed for a lookup into it', async () => {
@@ -258,7 +263,7 @@ suite('module enablement on PostgreSQL (plan Decision 12, ADR-0031)', () => {
     const kernel = createKernel(config, { ...defaultAdapters(config), identity, ai: null, storage });
     expect(kernel.modules).toEqual(['kernel']);
     // As an earlier run with finance and notes left them (#1471): their cron schedules, and a tick each queued.
-    const crons = [QUEUES.periodBalanceVerify, QUEUES.crmImportExpire, QUEUES.crmDealStale, QUEUES.notesTrash, QUEUES.notesRemind, QUEUES.adsSync];
+    const crons = [QUEUES.periodBalanceVerify, QUEUES.crmImportExpire, QUEUES.crmDealStale, QUEUES.notesTrash, QUEUES.notesRemind, QUEUES.adsSync, QUEUES.emailDomainCheck];
     for (const queue of crons) {
       await adminQuery("INSERT INTO ludy_jobs.schedule (name, cron) VALUES ($1, '0 3 * * *') ON CONFLICT DO NOTHING", [queue]);
       await adminQuery('INSERT INTO ludy_jobs.job (name) VALUES ($1)', [queue]);
@@ -301,6 +306,16 @@ suite('module enablement on PostgreSQL (plan Decision 12, ADR-0031)', () => {
 
       // Nor are the ads module's (#2217): no screen data, no sandbox link.
       for (const [path, input] of [['ads/accounts', {}], ['ads/summary', { adAccountId: randomUUID(), from: '2026-09-01', to: '2026-09-30' }], ['ads/syncRuns', { adAccountId: randomUUID() }], ['ads/connectSandbox', { displayName: 'Quảng cáo', idempotencyKey: randomUUID() }]] as const) {
+        expect((await rpc(path, input)).status, path).toBe(404);
+      }
+      // Nor are the email module's (#540): no sender domains, no checks.
+      for (const [path, input] of [
+        ['email/domains', {}],
+        ['email/addDomain', { domain: 'example.com' }],
+        ['email/checkDomain', { id: randomUUID(), idempotencyKey: randomUUID() }],
+        ['email/removeDomain', { id: randomUUID(), idempotencyKey: randomUUID() }],
+        ['email/from', { stream: 'transactional' }],
+      ] as const) {
         expect((await rpc(path, input)).status, path).toBe(404);
       }
 

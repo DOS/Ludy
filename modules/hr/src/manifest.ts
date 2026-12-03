@@ -95,6 +95,30 @@ export const hrManifest = defineModule({
         { serial_number: 'pii', notes: 'pii' },
       ),
       // Standardized 3-to-5-criterion interview scorecards (#5383 Stage 7F): owners/admins only; notes cleared on candidate PDPL erase.
+      interview_booking_link: columns(
+        [
+          'org_id',
+          'id',
+          'legal_entity_id',
+          'candidate_id',
+          'job_opening_id',
+          'interviewer_user_id',
+          'slot_options',
+          'time_zone',
+          'expires_at',
+          'status',
+          'chosen_starts_at',
+          'chosen_ends_at',
+          'booked_event_id',
+          'booked_at',
+          'cancelled_at',
+          'cancelled_by',
+          'created_by',
+          'created_at',
+          'updated_at',
+        ],
+        { token_hash: 'sensitive' },
+      ),
       interview_scorecard: columns(
         ['org_id', 'id', 'legal_entity_id', 'candidate_id', 'interviewer_user_id', 'criteria', 'recommendation', 'created_by', 'created_at', 'updated_at'],
         { notes: 'pii' },
@@ -288,6 +312,35 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'survey_id'],
         { hmac_key: 'sensitive' },
       ),
+      // Frozen HR copy of published meeting minutes on a candidate or employee record with its own consent metadata (#5914, ADR-0063): owners and admins only.
+      record_minutes: columns(
+        [
+          'org_id',
+          'id',
+          'legal_entity_id',
+          'kind',
+          'candidate_id',
+          'employee_id',
+          'meeting_id',
+          'language',
+          'minutes_key',
+          'feature',
+          'consent_method',
+          'consent_confirmed_by',
+          'consent_confirmed_at',
+          'consent_notice_version',
+          'erased_at',
+          'created_by',
+          'created_at',
+          'updated_at',
+        ],
+        {
+          summary: 'pii',
+          decisions: 'pii',
+          action_items: 'pii',
+          consent_subject_name: 'pii',
+        },
+      ),
       // Recurring monthly contract allowances split between PIT-exempt and taxable parts (#5424 Stage 8C).
       // `amount` and `tax_exempt_amount` stay out of `ctx.audit` so monetary figures never enter WORM `audit_event`; custom `label` and `note` are redacted on PDPL employee erase.
       recurring_allowance: columns(
@@ -339,6 +392,7 @@ export const hrManifest = defineModule({
     // Departments per legal entity (#3412): edited and archived by commands, so it is their audit target.
     { type: 'hr.department', table: 'department', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_asset_handover', table: 'employee_asset_handover', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.interview_booking_link', table: 'interview_booking_link', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.interview_scorecard', table: 'interview_scorecard', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.job_offer', table: 'job_offer', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.job_opening', table: 'job_opening', legalEntityScoped: true, audit: 'command' },
@@ -363,6 +417,7 @@ export const hrManifest = defineModule({
     { type: 'hr.policy_acknowledgement', table: 'policy_acknowledgement', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.probation_review', table: 'probation_review', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.pulse_survey', table: 'pulse_survey', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.record_minutes', table: 'record_minutes', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.recurring_allowance', table: 'recurring_allowance', legalEntityScoped: true, audit: 'command' },
     // Employee salary advance requests (#4527 Stage 6B).
     { type: 'hr.salary_advance_request', table: 'salary_advance_request', legalEntityScoped: true, audit: 'command' },

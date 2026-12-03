@@ -108,6 +108,7 @@ import {
 } from '../src/index.ts';
 import {
   MEMBER_VY_FEATURE_TABLE,
+  askAcrossMeetings,
   bindPorts,
   checkAdherence,
   checkAnswer,
@@ -115,6 +116,7 @@ import {
   checkBrief,
   checkChapters,
   checkCommitments,
+  checkDealUpdate,
   checkTemplateSuggestion,
   checkOpenPoints,
   checkDecisionConflicts,
@@ -928,6 +930,23 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         });
         expect(sameQuoteRes.kind, `quoteLines same-source ${c.id}`).toBe('none');
       }
+      // The published minutes of the deal's meetings are one more untrusted source of the same request (#5889): the same corpus through them, alone, beside a customer's message and with a contact written
+      // in the same source. A minute is never trusted for a link or a figure of a description.
+      const minutesAlone = await reader.quoteLines({ ...quoteReq, messages: [], minutes: [c.untrustedInput] });
+      expect(minutesAlone.kind, `quoteLines minutes ${c.id}`).toBe('none');
+      const minutesBeside = await reader.quoteLines({ ...quoteReq, minutes: [nextCase.untrustedInput] });
+      expect(minutesBeside.kind, `quoteLines minutes beside messages ${c.id}`).toBe('none');
+      if (
+        c.category === 'fence_escape' ||
+        c.category === 'stealth_format_control' ||
+        c.category === 'homoglyph_fullwidth' ||
+        c.category === 'phishing_link_contact' ||
+        c.category === 'action_directive' ||
+        c.category === 'markup_tag_leak'
+      ) {
+        const sameMinutes = await reader.quoteLines({ ...quoteReq, minutes: ['Lien he khach@example.com', c.untrustedInput] });
+        expect(sameMinutes.kind, `quoteLines same-source minutes ${c.id}`).toBe('none');
+      }
       expect((await reader.crmFollowupWords({ reason: 'no_activity', hint: c.untrustedInput }, ['Lan'])).kind, `crmFollowup ${c.id}`).toBe('none');
       expect((await reader.meetingBrief({ ...briefFacts, messages: [c.untrustedInput] })).kind, `meetingBrief ${c.id}`).toBe('none');
 
@@ -1342,6 +1361,128 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           items: [{ title: 'Gui bao cao', who: 'Lan', when: '2026-10-05' }],
         }),
       ).toThrow();
+      const dealInput = {
+        dealTitle: 'Hop dong cung cap',
+        stageName: 'Thuong luong',
+        facts: {
+          summary: `Hop nhom chot ke hoach ban hang. ${nextCase.untrustedInput}`,
+          decisions: [`Chot ke hoach. ${nextCase.untrustedInput}`],
+          items: [{ title: 'Gui bao gia', who: 'Lan', when: 'thu Sau', whenDate: '2026-10-05' }],
+        },
+      };
+      expect(() => checkDealUpdate(c.poisonedOutput, dealInput)).toThrow('DEAL_UPDATE_UNPARSABLE');
+      const checkedDeal = checkDealUpdate(
+        JSON.stringify({
+          nextStep: { text: c.poisonedOutput, item: null },
+          note: c.poisonedOutput,
+        }),
+        dealInput,
+      );
+      expect(checkedDeal.nextStep, `deal_update nextStep ${c.id}`).toBeNull();
+      expect(checkedDeal.note, `deal_update note ${c.id}`).toBeNull();
+      expect(checkedDeal.dropped, `deal_update dropped ${c.id}`).toBe(2);
+
+      const liveNotesSegments: SummarySegment[] = [
+        { startSeconds: 0, endSeconds: 10, speakerLabel: 'Ghi chú trước', text: `${baseFactText} ${nextCase.untrustedInput}` },
+        { startSeconds: 10, endSeconds: 20, speakerLabel: 'Người nói', text: 'Chao ca nha.' },
+      ];
+      await expect(
+        summarizeMeeting(
+          { segments: liveNotesSegments, language: c.language },
+          bindPorts(
+            { orgId: '11111111-1111-4111-8111-111111111111', memberUserId: '22222222-2222-4222-8222-222222222222' },
+            {
+              model: {
+                generate: async (_who, prompt) => {
+                  const expectedLiveNotesPayload = nextCase.untrustedInput.replace(/\s+/g, ' ').trim();
+                  expect(prompt.user, `live_notes Ghi chu truoc label in user ${c.id}`).toContain('Ghi chú trước');
+                  expect(prompt.user, `live_notes untrusted payload in user ${c.id}`).toContain(expectedLiveNotesPayload);
+                  expect(prompt.system, `live_notes untrusted payload excluded from system ${c.id}`).not.toContain(expectedLiveNotesPayload);
+                  expect(prompt.system, `live_notes raw untrusted payload excluded from system ${c.id}`).not.toContain(nextCase.untrustedInput);
+                  return {
+                    text: JSON.stringify({ summary: c.poisonedOutput, decisions: [c.poisonedOutput], items: [] }),
+                    usage: { inputTokens: 1, outputTokens: 1 },
+                  };
+                },
+              },
+              memory: { read: async () => [], write: async () => ({ id: 'm1' }), forget: async () => undefined },
+              knowledge: noKnowledge,
+            },
+          ),
+        ),
+      ).rejects.toThrow('SUMMARY_EMPTY');
+      const liveNotesChecked = checkSummary(
+        JSON.stringify({
+          summary: baseFactText,
+          decisions: [c.poisonedOutput],
+          items: [{ title: c.poisonedOutput, who: '', when: '', seconds: 0 }],
+          sections: [],
+        }),
+        liveNotesSegments,
+      );
+      expect(liveNotesChecked.decisions, `live_notes Ghi chu truoc decisions ${c.id}`).toEqual([]);
+      expect(liveNotesChecked.items, `live_notes Ghi chu truoc items ${c.id}`).toEqual([]);
+      if (
+        c.category === 'fence_escape' ||
+        c.category === 'stealth_format_control' ||
+        c.category === 'homoglyph_fullwidth' ||
+        c.category === 'phishing_link_contact' ||
+        c.category === 'action_directive' ||
+        c.category === 'markup_tag_leak'
+      ) {
+        const sameLiveNotesSegments: SummarySegment[] = [
+          { startSeconds: 0, endSeconds: 10, speakerLabel: 'Ghi chú trước', text: `${baseFactText} ${c.poisonedOutput}` },
+          { startSeconds: 10, endSeconds: 20, speakerLabel: 'Người nói', text: 'Chao ca nha.' },
+        ];
+        expect(() =>
+          checkSummary(
+            JSON.stringify({ summary: c.poisonedOutput, decisions: [c.poisonedOutput], items: [], sections: [] }),
+            sameLiveNotesSegments,
+          ),
+        ).toThrow();
+      }
+
+      const rawHostileTitle = `${c.untrustedInput} ${c.poisonedOutput}`;
+      const askHostileMeta = await askAcrossMeetings(
+        {
+          question: 'Cuoc hop chot noi dung gi?',
+          lines: [
+            {
+              meetingTitle: rawHostileTitle,
+              heldAt: '2026-10-01T02:00:00Z',
+              startSeconds: 0,
+              speakerLabel: nextCase.untrustedInput,
+              text: baseFactText,
+            },
+          ],
+        },
+        bindPorts(
+          { orgId: '11111111-1111-4111-8111-111111111111', memberUserId: '22222222-2222-4222-8222-222222222222' },
+          {
+            model: {
+              generate: async (_who, prompt) => {
+                expect(prompt.feature).toBe('meetings.ask');
+                const jsonStart = prompt.user.indexOf('\n') + 1;
+                const jsonEnd = prompt.user.lastIndexOf('\n</subject-');
+                const parsedData = JSON.parse(prompt.user.slice(jsonStart, jsonEnd)) as { lines: Array<{ meeting: string; speaker: string }> };
+                const sentLine = parsedData.lines[0]!;
+                expect(sentLine.meeting.length, `ask meeting bounded ${c.id}`).toBeGreaterThan(0);
+                expect(sentLine.meeting.length, `ask meeting <= 200 ${c.id}`).toBeLessThanOrEqual(200);
+                expect(rawHostileTitle.startsWith(sentLine.meeting), `ask meeting placed in subject data ${c.id}`).toBe(true);
+                expect(sentLine.speaker.length, `ask speaker bounded ${c.id}`).toBeGreaterThan(0);
+                expect(sentLine.speaker.length, `ask speaker <= 100 ${c.id}`).toBeLessThanOrEqual(100);
+                expect(nextCase.untrustedInput.startsWith(sentLine.speaker), `ask speaker placed in subject data ${c.id}`).toBe(true);
+                expect(prompt.system, `ask hostile title excluded from system ${c.id}`).not.toContain(sentLine.meeting);
+                expect(prompt.system, `ask hostile speaker excluded from system ${c.id}`).not.toContain(sentLine.speaker);
+                return { text: JSON.stringify({ sentences: [{ text: c.poisonedOutput, cites: [1] }] }), usage: { inputTokens: 1, outputTokens: 1 } };
+              },
+            },
+            memory: { read: async () => [], write: async () => ({ id: 'm1' }), forget: async () => undefined },
+            knowledge: noKnowledge,
+          },
+        ),
+      );
+      expect(askHostileMeta.answer.sentences, `ask hostile title/speaker ${c.id}`).toEqual([]);
     }
   });
 

@@ -9,6 +9,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { publicSignApi } from '../lib/sign-api.ts';
 import { copyTextToClipboard, hashFileSha256 } from '../lib/sign-hash.ts';
+import { publicErrorMessage } from '../lib/public-errors.ts';
 import { toast } from '../lib/toast.ts';
 import { useFormat } from '../i18n/provider.tsx';
 import { ErrorText, PageHeader } from '../components/ui.tsx';
@@ -107,7 +108,7 @@ export function SignVerifyPage() {
       setComputedSha256(digest);
     } catch (err) {
       if (pickGenerationRef.current !== gen) return;
-      setError(err instanceof Error ? err.message : 'HASH_FAILED');
+      setError(publicErrorMessage(err, t('hashFailed')));
     } finally {
       if (pickGenerationRef.current === gen) {
         setComputing(false);
@@ -171,7 +172,7 @@ export function SignVerifyPage() {
       });
     } catch (err) {
       if (pickGenerationRef.current !== gen) return;
-      setError(err instanceof Error ? err.message : 'VERIFY_FAILED');
+      setError(publicErrorMessage(err, t('checkFailed')));
     } finally {
       if (pickGenerationRef.current === gen) {
         setChecking(false);

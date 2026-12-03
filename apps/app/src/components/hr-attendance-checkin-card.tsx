@@ -260,7 +260,14 @@ export function HrAttendanceCheckinCard({ enabled = true }: { enabled?: boolean 
 
   const renderGeofenceRowBadges = (row: HrAttendanceLogView) => {
     const status = row.geofenceStatus;
-    if (!status || status === 'not_configured') return null;
+    const checkoutStatus = row.checkoutGeofenceStatus;
+    const hasCheckinGeo = Boolean(status && status !== 'not_configured');
+    const hasCheckoutGeo = Boolean(checkoutStatus && checkoutStatus !== 'not_configured');
+    if (!hasCheckinGeo && !hasCheckoutGeo && !row.exceptionStatus) return null;
+    const reopenedOnCheckout =
+      row.exceptionStatus === 'pending' &&
+      Boolean(row.exceptionDecidedAt) &&
+      (checkoutStatus === 'out_of_zone' || checkoutStatus === 'unverified');
     return (
       <>
         {status === 'verified' && (
@@ -279,7 +286,26 @@ export function HrAttendanceCheckinCard({ enabled = true }: { enabled?: boolean 
         )}
         {status === 'unverified' && <Badge variant="outline">{t('geofenceBadges.unverified')}</Badge>}
         {row.wifiVerified === true && <Badge variant="secondary">{t('geofenceBadges.wifiOk')}</Badge>}
-        {row.exceptionStatus === 'pending' && <Badge variant="outline">{t('geofenceBadges.exceptionPending')}</Badge>}
+        {checkoutStatus === 'verified' && (
+          <Badge variant="secondary">
+            {typeof row.checkoutDistanceMeters === 'number'
+              ? t('geofenceBadges.checkoutVerifiedDistance', { meters: String(row.checkoutDistanceMeters) })
+              : t('geofenceBadges.checkoutVerified')}
+          </Badge>
+        )}
+        {checkoutStatus === 'out_of_zone' && (
+          <Badge variant="warning">
+            {typeof row.checkoutDistanceMeters === 'number'
+              ? t('geofenceBadges.checkoutOutOfZoneDistance', { meters: String(row.checkoutDistanceMeters) })
+              : t('geofenceBadges.checkoutOutOfZone')}
+          </Badge>
+        )}
+        {checkoutStatus === 'unverified' && <Badge variant="outline">{t('geofenceBadges.checkoutUnverified')}</Badge>}
+        {row.exceptionStatus === 'pending' && (
+          <Badge variant="outline">
+            {reopenedOnCheckout ? t('geofenceBadges.exceptionReopenedCheckout') : t('geofenceBadges.exceptionPending')}
+          </Badge>
+        )}
         {row.exceptionStatus === 'approved' && <Badge variant="brand">{t('geofenceBadges.exceptionApproved')}</Badge>}
         {row.exceptionStatus === 'rejected' && (
           <Badge variant="destructive">{t('geofenceBadges.exceptionRejected')}</Badge>

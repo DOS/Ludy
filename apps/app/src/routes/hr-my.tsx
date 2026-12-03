@@ -839,7 +839,7 @@ export function HrSelfServicePage() {
           ) : payslips.length === 0 ? (
             <Empty title={t('payslips.empty')} />
           ) : (
-            <DataTable head={[t('payslips.month'), t('payslips.gross'), t('payslips.net'), '']} numeric={[1, 2]}>
+            <DataTable head={[t('payslips.month'), t('payslips.gross'), t('payslips.net'), '']} numeric={[1, 2]} stacked>
               {payslips.map((p) => {
                 const receipt = receiptsByRunId.get(p.runId) ?? null;
                 return (
@@ -855,8 +855,8 @@ export function HrSelfServicePage() {
                       </Badge>
                     )}
                   </TableCell>
-                  <TableCell className={NUM}>{f.money(p.gross, 'VND')}</TableCell>
-                  <TableCell className={NUM}>{f.money(p.net, 'VND')}</TableCell>
+                  <TableCell data-label={t('payslips.gross')} className={NUM}>{f.money(p.gross, 'VND')}</TableCell>
+                  <TableCell data-label={t('payslips.net')} className={NUM}>{f.money(p.net, 'VND')}</TableCell>
                   <TableCell className="text-right">
                     <Button
                       type="button"

@@ -23,6 +23,35 @@ import { projectsManifest } from './manifest.ts';
 import { allocateProjectTaskNumber } from './github.ts';
 import { READERS, WRITERS, assertNotArchived, loadProject, taskNotFound, userOf } from './shared.ts';
 
+// The meetings.* type a task's source_ref names, directly or through an earlier occurrence of a recurring series (`via`), else null.
+function meetingTypeOf(sourceRef: unknown): string | null {
+  if (typeof sourceRef !== 'object' || sourceRef === null) return null;
+  const { type, via } = sourceRef as { type?: unknown; via?: unknown };
+  if (typeof type === 'string' && type.startsWith('meetings.')) return type;
+  if (typeof via === 'string' && via.startsWith('meetings.')) return via;
+  return null;
+}
+
+const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+// The same, and for a task made from a roadmap item that a meeting signal supports (an org-scoped roadmap_signal row of source type meetings.meeting): the occurrences of such a task carry `via`
+// 'meetings.meeting', so the Client Portal shows them only under a client title even if the signals change later (#6123).
+async function meetingOriginOf(trx: CommandContext['trx'], orgId: string, sourceRef: unknown): Promise<string | null> {
+  const direct = meetingTypeOf(sourceRef);
+  if (direct !== null) return direct;
+  if (typeof sourceRef !== 'object' || sourceRef === null) return null;
+  const { type, id } = sourceRef as { type?: unknown; id?: unknown };
+  if (type !== 'projects.roadmap_item' || typeof id !== 'string' || !UUID_TEXT.test(id)) return null;
+  const signal = await trx
+    .selectFrom('ludy_projects.roadmap_signal')
+    .select('id')
+    .where('org_id', '=', orgId)
+    .where('roadmap_item_id', '=', id)
+    .where('source_type', '=', 'meetings.meeting')
+    .limit(1)
+    .executeTakeFirst();
+  return signal === undefined ? null : 'meetings.meeting';
+}
+
 const DAY_MS = 86_400_000;
 const MAX_WAKE_REASONS = 50;
 const TABLES = projectsManifest.tables;
@@ -456,7 +485,7 @@ export const projectRecurringAdvance = defineCommand({
 
     const srcTask = await ctx.trx
       .selectFrom('ludy_kernel.task')
-      .select(['id', 'title', 'description', 'status', 'assignee_position_id', 'legal_entity_id', 'tainted'])
+      .select(['id', 'title', 'description', 'status', 'assignee_position_id', 'legal_entity_id', 'tainted', 'source_ref'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.taskId)
       .executeTakeFirst();
@@ -529,6 +558,7 @@ export const projectRecurringAdvance = defineCommand({
     }
 
     const dueInstant = new Date(todoDueInstant(dueDate, '23:59', rule.timeZone));
+    const origin = await meetingOriginOf(ctx.trx, ctx.orgId, srcTask.source_ref);
     const insertedTask = await ctx.trx
       .insertInto('ludy_kernel.task')
       .values({
@@ -540,7 +570,8 @@ export const projectRecurringAdvance = defineCommand({
         status: 'todo',
         due: dueInstant,
         source: 'schedule',
-        source_ref: JSON.stringify({ type: 'projects.recurring', id: input.taskId }),
+        // An occurrence copies the title of a task made from a meeting, so it keeps the meeting type of its origin in `via`: the Client Portal reads it to show such a task only under a client title (#6107).
+        source_ref: JSON.stringify({ type: 'projects.recurring', id: input.taskId, ...(origin === null ? {} : { via: origin }) }),
         created_by_type: 'system',
         tainted: srcTask.tainted,
         created_at: ctx.now,
