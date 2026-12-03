@@ -83,6 +83,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'sealed-context definer (requires ctx_org_id; takes a meeting id only and writes only rows of the context org whose source is that meeting); reachable only from the meeting delete trigger path, the recorder-only redaction command and the text and draft retention shred',
     { reason: 'Step 1 of 2 pre-registration for #6037 (clears the roadmap signal quote and the triage item text copied from a meeting, on its delete, redaction and text shred)', expires: '2026-12-31' },
   ],
+  [
+    'ludy_finance.revert_books_regime(uuid,date)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
+    { reason: 'Step 1 of 2 pre-registration for #5310 (owner switchback from Circular 99 to Circular 133)', expires: '2026-12-31' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
