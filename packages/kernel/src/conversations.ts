@@ -646,11 +646,12 @@ async function ingestEvents(
   };
   // Pre-filter unchanged duplicate redeliveries in PostgreSQL (without transferring message bodies to Node) before hashing or
   // acquiring customer/thread locks so history syncs of already-stored messages take zero advisory locks and zero row locks.
-  const eligibleEvents = events.filter(
-    ({ event, eventNanos }) => !isEventBlocked(event, eventNanos) && !event.deliveryFailed && !TOMBSTONE_KEY_RE.test(event.contact.id) && !event.hiddenOnly,
-  );
-  const needLockIdx = new Set<number>();
-  const newMsgIdx = new Set<number>();
+  const eligibleEvents = events
+    .map((entry, eventIdx) => ({ ...entry, eventIdx }))
+    .filter(({ event, eventNanos }) => !isEventBlocked(event, eventNanos) && !event.deliveryFailed && !TOMBSTONE_KEY_RE.test(event.contact.id) && !event.hiddenOnly);
+  const eligibleEventIdxSet = new Set<number>(eligibleEvents.map((e) => e.eventIdx));
+  const needLockSet = new Set<number>();
+  const newMsgSet = new Set<number>();
   const priorExistingMsgIds = new Set<string>();
   const extraAuthorExtIds: string[] = [];
   if (eligibleEvents.length > 0) {
@@ -662,9 +663,8 @@ async function ingestEvents(
     const qHiddenMode: number[] = [];
     const qHasAttach: boolean[] = [];
     const qHasMailImages: boolean[] = [];
-    for (let idx = 0; idx < eligibleEvents.length; idx++) {
-      const event = eligibleEvents[idx]!.event;
-      qIdx.push(idx);
+    for (const { event, eventIdx } of eligibleEvents) {
+      qIdx.push(eventIdx);
       qIds.push(event.messageId);
       qRemoved.push(Boolean(event.removed));
       qEdited.push(Boolean(event.edited));
@@ -705,16 +705,16 @@ async function ingestEvents(
            )
          )`.execute(ctx.trx);
     for (const r of needRows.rows) {
-      needLockIdx.add(r.idx);
+      needLockSet.add(r.idx);
       if (r.already_exists) {
         priorExistingMsgIds.add(r.msg_id);
         if (r.author_ext_id) extraAuthorExtIds.push(r.author_ext_id);
       } else {
-        newMsgIdx.add(r.idx);
+        newMsgSet.add(r.idx);
       }
     }
   }
-  const lockEntries = eligibleEvents.map((entry, idx) => ({ ...entry, idx })).filter(({ idx }) => needLockIdx.has(idx));
+  const lockEntries = eligibleEvents.filter(({ eventIdx }) => needLockSet.has(eventIdx));
   // Acquire all customer advisory locks (including stored authors on edits whose webhook omitted from.id) upfront in deterministic sorted
   // order before locking any conversation or identity row, preventing intra-batch lock inversion with concurrent erase_contact transactions.
   const hashTargets = new Set<string>(lockEntries.map(({ event }) => event.contact.id));
@@ -751,8 +751,8 @@ async function ingestEvents(
       directKinds.push(kind);
       directThreads.push(extId);
     };
-    for (const { event, idx } of lockEntries) {
-      if (!newMsgIdx.has(idx)) continue;
+    for (const { event, eventIdx } of lockEntries) {
+      if (!newMsgSet.has(eventIdx)) continue;
       if (event.kind === 'email') {
         addDirectPair('email', event.messageId);
         if (event.verified === true && event.refs && event.refs.length > 0) {
@@ -837,11 +837,20 @@ async function ingestEvents(
         FOR UPDATE OF c`.execute(ctx.trx);
     }
   }
-  for (const { event, eventNanos } of events) {
+  const mutatingMsgIdsSeen = new Set<string>();
+  for (let eventIdx = 0; eventIdx < events.length; eventIdx++) {
+    const { event, eventNanos } = events[eventIdx]!;
     if (isEventBlocked(event, eventNanos)) {
       out.ignored++;
       continue;
     }
+    // Unchanged duplicate redelivery confirmed by the batch SQL check (and not touched by an earlier event in this same batch):
+    // count directly as duplicate without per-row body reads, advisory locks, or resurrection risk if erased mid-batch.
+    if (eligibleEventIdxSet.has(eventIdx) && !needLockSet.has(eventIdx) && !mutatingMsgIdsSeen.has(event.messageId)) {
+      out.duplicates++;
+      continue;
+    }
+    if (needLockSet.has(eventIdx)) mutatingMsgIdsSeen.add(event.messageId);
     const result = await ingestEvent(ctx, connectionId, connection.provider, event.replyWindowHours ?? rules.windowHours, event, reserved, tombstoneKeyByContact, priorExistingMsgIds);
     if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
     else out[result]++;
@@ -1170,6 +1179,7 @@ async function ingestEvent(
     .where('m.org_id', '=', ctx.orgId)
     .where('m.channel_connection_id', '=', connectionId)
     .where('m.external_message_id', '=', event.messageId)
+    .forUpdate('m')
     .executeTakeFirst();
   if (existing) {
     // The platform says it was removed: the body goes (plan section 10), once, even if the author or k1 tombstone carries erased_at.
