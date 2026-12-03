@@ -681,6 +681,10 @@ export async function sendDraftEnvelope(
       formula_json?: unknown;
     }>;
     userId: string;
+    actorType?: 'user' | 'system';
+    actorId?: string | null;
+    skipLinkTokenMint?: boolean;
+    extraEventPayload?: Record<string, unknown>;
   },
 ): Promise<{
   envelopeId: string;
@@ -909,6 +913,9 @@ export async function sendDraftEnvelope(
     if (signer.user_id && signer.user_id !== userId) {
       continue;
     }
+    if (input.skipLinkTokenMint) {
+      continue;
+    }
     const rawToken = generateRawSigningToken();
     const tokenHash = hashSigningToken(rawToken);
     const { rows: minted } = await sql<{ id: string }>`
@@ -929,15 +936,22 @@ export async function sendDraftEnvelope(
     });
   }
 
+  const eventActorType = input.actorType ?? (ctx.actor.type === 'system' ? 'system' : 'user');
+  const eventActorId =
+    input.actorId !== undefined ? input.actorId : eventActorType === 'system' ? null : userId;
   await appendSigningEvent(ctx.trx, {
     orgId: ctx.orgId,
     envelopeId: row.id,
     eventType: 'envelope_sent',
-    actorType: 'user',
-    actorId: userId,
+    actorType: eventActorType,
+    actorId: eventActorId,
     actorLabel: actorLabelOfCtx(ctx),
     documentSha256: row.source_sha256,
-    payloadJson: { routingMode: row.routing_mode, activeSignerIds: dueIds },
+    payloadJson: {
+      routingMode: row.routing_mode,
+      activeSignerIds: dueIds,
+      ...input.extraEventPayload,
+    },
     occurredAt: ctx.now,
   });
   await enqueueSignWebhookEvent(ctx, {

@@ -1181,6 +1181,7 @@ export const envelopeSealJobData = defineQuery({
 });
 
 import { signAcceptanceQueries } from './acceptance.ts';
+import { signBulkQueries } from './bulk-send.ts';
 import { signCaQueries } from './ca.ts';
 import { signKycQueries } from './kyc.ts';
 import { signObligationQueries } from './obligations.ts';
@@ -1612,4 +1613,5 @@ export const signQueries = [
   ...signSignalQueries,
   ...signDossierQueries,
   ...signCommentQueries,
+  ...signBulkQueries,
 ];

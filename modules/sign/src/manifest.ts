@@ -53,6 +53,7 @@ export const SIGN_ENVELOPE_TABLE = columns([
   'pending_merge_values_json',
   'parent_envelope_id',
   'relationship_kind',
+  'bulk_send_id',
   'version',
   'created_by',
   'created_at',
@@ -330,6 +331,58 @@ export const SIGN_TEMPLATE_DOCUMENT_TABLE = columns([
   'updated_at',
 ]);
 
+export const SIGN_BULK_SEND_TABLE = columns([
+  'org_id',
+  'id',
+  'template_id',
+  'title',
+  'subject',
+  'message',
+  'target_role_key',
+  'delivery_mode',
+  'require_email_otp',
+  'allow_delegation',
+  'expires_at',
+  'source_kind',
+  'status',
+  'recipient_count',
+  'sent_count',
+  'failed_count',
+  'cancelled_count',
+  'ai_checked',
+  'created_by',
+  'started_at',
+  'finished_at',
+  'cancelled_at',
+  'cancelled_by',
+  'version',
+  'created_at',
+  'updated_at',
+]);
+
+export const SIGN_BULK_SEND_RECIPIENT_TABLE = columns(
+  [
+    'org_id',
+    'id',
+    'bulk_send_id',
+    'row_index',
+    'crm_party_id',
+    'envelope_id',
+    'status',
+    'error_code',
+    'attempts',
+    'processed_at',
+    'created_at',
+    'updated_at',
+  ],
+  {
+    recipient_name: 'pii',
+    recipient_email: 'contact',
+    recipient_phone: 'contact',
+    merge_values_json: 'pii',
+  },
+);
+
 export const signManifest = defineModule({
   id: 'sign',
   dependsOn: ['kernel'],
@@ -365,6 +418,8 @@ export const signManifest = defineModule({
         ],
         { key_sha256: 'sensitive' },
       ),
+      bulk_send: SIGN_BULK_SEND_TABLE,
+      bulk_send_recipient: SIGN_BULK_SEND_RECIPIENT_TABLE,
       ca_connection: columns(
         [
           'org_id',
@@ -658,6 +713,7 @@ export const signManifest = defineModule({
   permissions: [],
   entities: [
     { type: 'sign.api_key', table: 'api_key', legalEntityScoped: false, audit: 'command' },
+    { type: 'sign.bulk_send', table: 'bulk_send', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.ca_connection', table: 'ca_connection', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.ca_signing_request', table: 'ca_signing_request', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.deposit_profile', table: 'deposit_profile', legalEntityScoped: false, audit: 'command' },

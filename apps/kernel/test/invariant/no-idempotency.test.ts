@@ -124,6 +124,7 @@ describe('commands that declare noIdempotency (#3428)', () => {
     'hr.attendance.qr.rotate',
     'hr.recruiting.interview_booking.create',
     'meetings.minutes_link.create',
+    'sign.bulk.mint_link',
     'sign.direct.otp_mail_data',
     'sign.envelope.send',
     'sign.public.otp_mail_data',

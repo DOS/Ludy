@@ -1165,6 +1165,31 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'keep_record',
     reason: 'Device user-agent string recorded on clause Q&A submission; purged on org deletion',
   },
+  'ludy_sign.bulk_send.recipient_count': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Integer count of recipients in a bulk send batch, not personal data',
+  },
+  'ludy_sign.bulk_send_recipient.recipient_name': {
+    kind: 'name',
+    handling: 'erase',
+    reason: 'Recipient display name staged on a bulk send dispatch row; redacted to [erased] on personal data erasure while executed envelope signer evidence follows statutory retention',
+  },
+  'ludy_sign.bulk_send_recipient.recipient_email': {
+    kind: 'email',
+    handling: 'erase',
+    reason: 'Recipient email address staged on a bulk send dispatch row; cleared to NULL on personal data erasure',
+  },
+  'ludy_sign.bulk_send_recipient.recipient_phone': {
+    kind: 'phone',
+    handling: 'erase',
+    reason: 'Recipient phone number staged on a bulk send dispatch row; cleared to NULL on personal data erasure',
+  },
+  'ludy_sign.bulk_send_recipient.merge_values_json': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Per-recipient template merge values staged for bulk .docx rendering; cleared to NULL on personal data erasure and after 30 days on abandoned or failed rows',
+  },
 } as const satisfies Record<string, PersonalDataColumn>;
 
 export type PersonalDataColumnKey = keyof typeof PERSONAL_DATA_COLUMNS;
@@ -2871,6 +2896,10 @@ export const personalDataErase = defineCommand({
         delegationReasons?: number;
         comments?: number;
         fixedRoles?: number;
+        bulkRecipientNames?: number;
+        bulkRecipientEmails?: number;
+        bulkRecipientPhones?: number;
+        bulkRecipientMergeValues?: number;
       };
     }>`
       SELECT ludy_sign.personal_erase_unsealed_signers(${probe.kind}, ${probeValue(probe)}) AS counts
@@ -2889,6 +2918,10 @@ export const personalDataErase = defineCommand({
       add('ludy_sign.signer.delegation_reason', erasedSign.delegationReasons ?? 0);
       add('ludy_sign.envelope_comment.body', erasedSign.comments ?? 0);
       add('ludy_sign.template_role.fixed_user_id', erasedSign.fixedRoles ?? 0);
+      add('ludy_sign.bulk_send_recipient.recipient_name', erasedSign.bulkRecipientNames ?? 0);
+      add('ludy_sign.bulk_send_recipient.recipient_email', erasedSign.bulkRecipientEmails ?? 0);
+      add('ludy_sign.bulk_send_recipient.recipient_phone', erasedSign.bulkRecipientPhones ?? 0);
+      add('ludy_sign.bulk_send_recipient.merge_values_json', erasedSign.bulkRecipientMergeValues ?? 0);
     }
     if (probe.kind === 'email') {
       const { rows: signOtp } = await sql<{ count: number }>`
