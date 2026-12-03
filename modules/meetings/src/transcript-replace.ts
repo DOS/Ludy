@@ -6,15 +6,27 @@
 // as a single correction does, refuses a rewrite whose new text holds personal data that the old text did not (the redaction detector, so a rewrite cannot bring a redacted value back), and audits ids and counts, never a word.
 // Only the recorder, only a draft, at most TRANSCRIPT_REPLACE_MAX lines a call. The summary, chapters and translations read the lines through their source key, which changes with the text, so they show as out of date as after a single correction.
 import { sql } from 'kysely';
-import { TRANSCRIPT_REPLACE_MAX, TRANSCRIPT_TEXT_MAX, zTranscriptReplaceWord, zTranscriptWordMatchesInput, type TranscriptWordMatches } from '@ludy/kernel-contract';
+import {
+  TRANSCRIPT_REPLACE_MAX,
+  TRANSCRIPT_TEXT_MAX,
+  hasDisallowedTranscriptWordChars,
+  zSummaryStart,
+  zSummaryStarted,
+  zTranscriptReplaceWord,
+  zTranscriptWordLookalikesStatus,
+  zTranscriptWordLookalikesStatusInput,
+  zTranscriptWordMatchesInput,
+  type TranscriptWordMatches,
+} from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { vyReason } from './ask.ts';
+import { lockMeetingMedia, markAudioUsed } from './media-record.ts';
+import { isSummaryEnabled } from './summary-run.ts';
 import { ROLES, lockMeeting, openMeeting, userOf } from './transcript.ts';
 
+export const WORD_LOOKALIKES_FEATURE = 'meetings.word_lookalikes';
+
 const WORD_CHAR = /[\p{L}\p{N}\p{M}]/u;
-// What a replacement word may not hold: a control, format or invisible character (the combining grapheme joiner and the variation selectors, which are marks, included), a line or paragraph separator, a private-use or filler code point, or an angle bracket (markup).
-const NOT_ALLOWED_IN_WORD = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800<>]/u;
-// Marks that hide: the combining grapheme joiner and the variation selectors.
-const HIDDEN_MARKS = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|\u034f/u;
 
 const nfc = (text: string): string => text.normalize('NFC');
 
@@ -127,7 +139,7 @@ export const transcriptReplaceWord = defineCommand({
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
     await recorderOf(ctx.trx, ctx.orgId, input.meetingId, userId);
-    if (NOT_ALLOWED_IN_WORD.test(input.to) || HIDDEN_MARKS.test(input.to)) throw new DomainError('TRANSCRIPT_WORD_INVALID', 422, 'The new word holds a character a transcript line may not');
+    if (hasDisallowedTranscriptWordChars(input.to)) throw new DomainError('TRANSCRIPT_WORD_INVALID', 422, 'The new word holds a character a transcript line may not');
     if (nfc(input.from) === nfc(input.to)) throw new DomainError('TRANSCRIPT_WORD_UNCHANGED', 422, 'The new word is the old word');
     const ids = input.segments.map((s) => s.segmentId);
     if (new Set(ids).size !== ids.length) throw new DomainError('INVALID', 422, 'A line is named twice');
@@ -195,5 +207,68 @@ export const transcriptReplaceWord = defineCommand({
 
     ctx.audit({ meetingId: input.meetingId, segmentIds: [...ids].sort(), segments: ids.length, occurrences });
     return { meetingId: input.meetingId, segments: ids.length, occurrences };
+  },
+});
+
+// Status of the on-click Vy look-alike mishearing suggestion (#6190, slice 2): recorder only, draft transcript, Vy enabled/unblocked.
+export const transcriptWordLookalikesStatus = defineQuery({
+  name: 'meetings.transcript.word_lookalikes_status',
+  input: zTranscriptWordLookalikesStatusInput,
+  access: ROLES,
+  handler: async (ctx, input) => {
+    const userId = userOf(ctx.actor);
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    if (meeting.recorder_user_id !== userId) {
+      return zTranscriptWordLookalikesStatus.parse({ meetingId: input.meetingId, available: false, reason: 'not_recorder', estimate: null });
+    }
+    const anyDraft = await ctx.trx
+      .selectFrom('ludy_meetings.transcript_segment')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', '=', input.meetingId)
+      .where('stage', '=', 'draft')
+      .limit(1)
+      .executeTakeFirst();
+    if (!anyDraft) {
+      return zTranscriptWordLookalikesStatus.parse({ meetingId: input.meetingId, available: false, reason: 'not_draft', estimate: null });
+    }
+    const blocked = await vyReason(ctx);
+    if (blocked !== null) {
+      return zTranscriptWordLookalikesStatus.parse({ meetingId: input.meetingId, available: false, reason: blocked, estimate: null });
+    }
+    return zTranscriptWordLookalikesStatus.parse({ meetingId: input.meetingId, available: true, reason: null, estimate: null });
+  },
+});
+
+// Starts the recorder's own Vy run to spot look-alike mishearing tokens in the draft transcript (#6190, slice 2): recorder only, draft transcript, not transcribing.
+export const transcriptWordLookalikesStart = defineCommand({
+  name: 'meetings.transcript.word_lookalikes_start',
+  input: zSummaryStart,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ROLES,
+  target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
+  handler: async (ctx, input) => {
+    const userId = userOf(ctx.actor);
+    if (!isSummaryEnabled()) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy for look-alike suggestions');
+    await lockMeetingMedia(ctx, input.meetingId);
+    await ctx.trx.selectFrom('ludy_meetings.meeting').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.meetingId).forShare().execute();
+    const live = await ctx.query<{ live: boolean }>('kernel.member_vy.run.live', { feature: 'meetings.transcribe', subjectId: input.meetingId });
+    if (live.status !== 'ok' || live.value.live) throw new DomainError('TRANSCRIBE_RUNNING', 409, 'This meeting is still being transcribed; wait for it to finish');
+    const anyDraft = await ctx.trx
+      .selectFrom('ludy_meetings.transcript_segment')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', '=', input.meetingId)
+      .where('stage', '=', 'draft')
+      .limit(1)
+      .executeTakeFirst();
+    if (!anyDraft) throw new DomainError('TRANSCRIPT_NOT_DRAFT', 409, 'Only a draft transcript can ask Vy for look-alike suggestions');
+    const started = await ctx.run<{ runId: string }>('kernel.member_vy.run.start', { feature: WORD_LOOKALIKES_FEATURE, subjectType: 'meeting', subjectId: input.meetingId });
+    await markAudioUsed(ctx, input.meetingId);
+    ctx.audit({ meetingId: input.meetingId, runId: started.runId });
+    return zSummaryStarted.parse({ meetingId: input.meetingId, runId: started.runId });
   },
 });

@@ -59,6 +59,7 @@ export type ModelFeature =
   | 'meetings.notes_minutes'
   | 'meetings.sales_insight'
   | 'meetings.label_suggest'
+  | 'meetings.word_lookalikes'
   | 'meetings.followup_note'
   | 'meetings.followup_reply'
   | 'meetings.deal_update'
