@@ -50,6 +50,8 @@ const TS_TENANT_LOCKS: Readonly<Record<string, string>> = {
     "kernel.member_vy.run.start_daily runs non-locking tenant status and module checks before locking, then locks tenant_member FOR SHARE FIRST and tenant FOR SHARE SECOND (zero member, assignment or position rows locked after tenant, matching the canonical member-then-tenant order of #1943), then locks the member's agent FOR SHARE before inserting ai_run (#5073)",
   'packages/kernel/src/tax-lookup.ts':
     "the org's enterprise tax-code lookup switch (#4988, TC1): an UPDATE of the tenant row only; touches no member, assignment or position row",
+  'packages/kernel/src/hr-minutes-attach.ts':
+    "the org's HR minutes-attachment switch (ADR-0063, #5914): locks and updates the tenant row only; touches no member, assignment or position row",
 };
 
 const DEFINITION = /CREATE (?:OR REPLACE )?FUNCTION\s+([a-z_]+\.[a-z_0-9]+)\s*\(([^)]*)\)[\s\S]*?\$\$([\s\S]*?)\$\$/gi;

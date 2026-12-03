@@ -263,6 +263,30 @@ describe('GoogleMeetAdapter transcript', () => {
     ]);
   });
 
+  it('strips variation selectors (U+FE00-FE0F, U+E0100-E01EF) from participant labels and entry text (#6188)', async () => {
+    const { adapter } = adapterOver({
+      'conferenceRecords/aaa111': { body: { name: 'conferenceRecords/aaa111', startTime: T(0), endTime: T(30) } },
+      'conferenceRecords/aaa111/participants': {
+        body: { participants: [{ name: 'conferenceRecords/aaa111/participants/p1', signedinUser: { displayName: 'Ng\u00E2n\u{E0101}\uFE0F' } }] },
+      },
+      [`${NAME}/entries`]: {
+        body: {
+          transcriptEntries: [
+            {
+              name: `${NAME}/entries/e1`,
+              participant: 'conferenceRecords/aaa111/participants/p1',
+              text: 'H\u1ECDp\u{E0101} l\u00FAc\uFE0F 9h \u2600\uFE0F\u{E0102}',
+              startTime: T(1),
+              endTime: T(1.1),
+            },
+          ],
+        },
+      },
+    });
+    const transcript = await adapter.transcript(CREDENTIAL, NAME);
+    expect(transcript.entries).toEqual([{ startSeconds: 60, endSeconds: 66, speaker: 'Ng\u00E2n', text: 'H\u1ECDp l\u00FAc 9h \u2600\uFE0F' }]);
+  });
+
   it('reads every page of entries and cuts a transcript longer than the cap, saying so', async () => {
     let pages = 0;
     const { adapter } = adapterOver(

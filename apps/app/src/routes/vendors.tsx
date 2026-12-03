@@ -108,10 +108,10 @@ function VendorRow({
           {(vendor.email || vendor.phone) && <p className="text-xs text-subtle-foreground">{[vendor.phone, vendor.email].filter(Boolean).join(' · ')}</p>}
           <PartyDuplicates party={vendor} canManage={canManage} ns="vendors" />
         </TableCell>
-        <TableCell className="font-mono text-xs text-muted-foreground">{vendor.taxCode}</TableCell>
-        <TableCell className="text-subtle-foreground">{vendor.address}</TableCell>
-        <TableCell className="text-muted-foreground tabular-nums">{f.number(vendor.documentCount)}</TableCell>
-        <TableCell className="text-muted-foreground">
+        <TableCell data-label={t('columns.taxCode')} className="font-mono text-xs text-muted-foreground">{vendor.taxCode}</TableCell>
+        <TableCell data-label={t('columns.address')} className="text-subtle-foreground">{vendor.address}</TableCell>
+        <TableCell data-label={t('columns.documents')} className="text-muted-foreground tabular-nums">{f.number(vendor.documentCount)}</TableCell>
+        <TableCell data-label={t('columns.defaultAccount')} className="text-muted-foreground">
           <DefaultAccount vendor={vendor} accounts={accounts} canManage={canManage} />
         </TableCell>
         {canEdit && (
@@ -212,6 +212,7 @@ export function VendorsPage() {
       ) : (
         <DataTable
           head={[t('columns.name'), t('columns.taxCode'), t('columns.address'), t('columns.documents'), t('columns.defaultAccount'), ...(canEdit ? [''] : [])]}
+          stacked
         >
           {vendors.data?.map((v) => (
             <VendorRow key={v.id} vendor={v} others={vendors.data ?? []} accounts={accounts.data ?? []} canManage={canManage} canEdit={canEdit} isOwner={isOwner} />

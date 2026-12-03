@@ -705,7 +705,7 @@ describe('queue filtering, localized Today notices, directional accounts and det
         total: '110000',
       },
       lines: [
-        { lineNo: 1, description: 'Bút bi', unit: null, quantity: '1', unitPrice: '100000', amount: '100000', vatRate: '10', debitAccount: '6422', reason: 'rule' },
+        { lineNo: 1, description: 'Bút bi', unit: null, quantity: '1', unitPrice: '100000', amount: '100000', vatRate: '10', account: '6422', reason: 'rule' },
       ],
       journal: [],
       checks: [{ id: 'date_gap', status: 'fail' as const, message: 'Ngày hóa đơn cũ' }],

@@ -28,6 +28,7 @@ import {
   zTaskDetail,
   zTaskStatus,
   zAccountCode,
+  zLineAccount,
   MAX_BATCH_FILES,
   zBatchFile,
   zFileStatus,
@@ -153,7 +154,7 @@ export const inboxContractParts = {
         z.object({
           id: zId,
           revision: z.number().int().positive(),
-          lineAccounts: z.array(z.object({ lineNo: z.number().int().positive(), debitAccount: zAccountCode })).optional(),
+          lineAccounts: z.array(zLineAccount).optional(),
           note: z.string().max(500).optional(),
           acceptFailedChecks: z.boolean().optional(),
           // The approver confirmed this revision of an invoice whose digital signature is unverified (#674); required for one.
@@ -215,7 +216,7 @@ export const inboxContractParts = {
         z.object({
           id: zId,
           revision: z.number().int().positive(),
-          lineAccounts: z.array(z.object({ lineNo: z.number().int().positive(), debitAccount: zAccountCode })).min(1).max(1000).optional(),
+          lineAccounts: z.array(zLineAccount).min(1).max(1000).optional(),
           exchangeRate: zExchangeRate.optional(),
           // The legal entity whose books a purchase or sale invoice is recorded in (#1280); approval then posts it there.
           legalEntityId: zId.optional(),
