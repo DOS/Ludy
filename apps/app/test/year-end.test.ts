@@ -10,6 +10,7 @@ describe('closeYears', () => {
   it('offers the year of today and the 3 before it, newest first', () => {
     expect(closeYears(new Date(2026, 10, 22))).toEqual([2026, 2025, 2024, 2023]);
     expect(closeYears(new Date(2027, 0, 5))).toEqual([2027, 2026, 2025, 2024]);
+    expect(closeYears(new Date(2026, 4, 15), 3)).toEqual([2027, 2026, 2025, 2024]);
   });
 });
 
@@ -20,6 +21,10 @@ describe('defaultCloseYear', () => {
     expect(defaultCloseYear(new Date(2026, 11, 31))).toBe(2026);
     expect(defaultCloseYear(new Date(2027, 0, 5))).toBe(2026);
     expect(defaultCloseYear(new Date(2026, 8, 30))).toBe(2025);
+    // Fiscal year ending in March: January-March is the last quarter of FY 2026; May 2026 has already moved to FY 2027, so it defaults to 2026.
+    expect(defaultCloseYear(new Date(2026, 0, 15), 3)).toBe(2026);
+    expect(defaultCloseYear(new Date(2026, 4, 15), 3)).toBe(2026);
+    expect(defaultCloseYear(new Date(2026, 11, 15), 3)).toBe(2026);
   });
 });
 

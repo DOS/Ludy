@@ -53,8 +53,8 @@ Root `HSoThueDTu` in GDT's namespace, `HSoKhaiThue id="ID_1"`, then:
   the address as one line in `dchiNNT` when the org has one. The tax office, signer, address parts and contacts are
   empty; no `DLyThue` block.
 - **`CTieuTKhaiChinh`** (B01a-DNN): `bctcDaKiemToan` `0` (not audited: the schema types it `xs:boolean`, so it cannot
-  be empty), the audit opinion empty, `ThuyetMinh` (the note reference of each line) empty, then `SoCuoiNam` (B01 at 31
-  December of the year) and `SoDauNam` (B01 at 31 December of the previous year), codes 110 to 500. The preparer, chief
+  be empty), the audit opinion empty, `ThuyetMinh` (the note reference of each line) empty, then `SoCuoiNam` (B01 at the
+  last day of the fiscal year) and `SoDauNam` (B01 at the last day of the previous fiscal year), codes 110 to 500. The preparer, chief
   accountant and legal representative are empty; `ngayLap` (an `xs:date`) is the day of the download.
 - **`PLuc/PL_KQHDSXKD`** (B02-DNN): empty `ThuyetMinh`, `NamNay` (the year) and `NamTruoc` (the previous year), codes
   01 to 60.
@@ -100,7 +100,7 @@ Values:
 
 - The notes, B09-DNN: written by the accountant in HTKK (follow-up #967, with the cash flow statement).
 - The cash flow statement, B03-DNN (optional appendices `PL_LCTTTT`, `PL_LCTTGT`; #967).
-- B01b-DNN, B01-DNNKLT and B01-DNSN, a fiscal year that is not the calendar year, and a supplementary filing.
+- B01b-DNN, B01-DNNKLT and B01-DNSN, and a supplementary filing.
 
 ## Questions for the partner's accountant
 

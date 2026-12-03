@@ -4,7 +4,7 @@
 // year that is not the calendar year and a household. The reads themselves are checked in apps/kernel/test/finance-year-end.db.test.ts.
 import { describe, expect, it } from 'vitest';
 import { YEAR_END_ITEMS, type YearEndItem, type YearEndKey } from '@ludy/kernel-contract';
-import { buildYearEnd, householdFourthQuarterDue, openAssetMonths, readyKeys, returnDue, yearOver, type YearEndReads } from '../src/domain/year-end.ts';
+import { buildYearEnd, householdFourthQuarterDue, openAssetMonths, readyKeys, returnDue, yearLast, yearOver, yearStart, type YearEndReads } from '../src/domain/year-end.ts';
 
 const ENTITY = 'le-1';
 const ALL_RETURNS = ['financial_statements', 'cit_finalization', 'pit_finalization'] as const;
@@ -26,10 +26,14 @@ const base = (over: Partial<YearEndReads> = {}): YearEndReads => ({
 const stateOf = (items: readonly YearEndItem[], key: YearEndKey) => items.find((i) => i.key === key);
 
 describe('yearOver', () => {
-  it('is true from the first day of the next year on', () => {
+  it('is true from the first day of the next year on, following fiscalYearEndMonth', () => {
     expect(yearOver(2026, '2026-12-31')).toBe(false);
     expect(yearOver(2026, '2027-01-01')).toBe(true);
     expect(yearOver(2026, '2026-11-28')).toBe(false);
+    expect(yearStart(2026, 3)).toBe('2025-04-01');
+    expect(yearLast(2026, 3)).toBe('2026-03-31');
+    expect(yearOver(2026, '2026-03-31', 3)).toBe(false);
+    expect(yearOver(2026, '2026-04-01', 3)).toBe(true);
   });
 });
 
@@ -85,6 +89,14 @@ describe('openAssetMonths', () => {
 
   it('sums over assets, each with its own lines', () => {
     expect(openAssetMonths([asset(), asset({ id: 'a2' })], posted('a2', [1, 2]), 2026, '2026-11-28')).toBe(18);
+  });
+
+  it('counts the twelve months of a non-calendar fiscal year', () => {
+    const fyAsset = asset({ startMonth: '2025-04-01' });
+    // On 2026-02-15 in FY 2026 (ending March 2026): April 2025 through January 2026 have ended (10 months).
+    expect(openAssetMonths([fyAsset], new Set(), 2026, '2026-02-15', 3)).toBe(10);
+    // Once April starts, all 12 months of FY 2026 have ended.
+    expect(openAssetMonths([fyAsset], new Set(['a1|2025-04-01', 'a1|2026-03-01']), 2026, '2026-04-01', 3)).toBe(10);
   });
 });
 
@@ -164,7 +176,10 @@ describe('buildYearEnd: the open items that can be done now', () => {
 
 describe('buildYearEnd: a fiscal year that is not the calendar year', () => {
   it('opens a return whose fiscal year has ended while the calendar year still runs, with its own due date', () => {
-    const checklist = buildYearEnd(ENTITY, 2026, '2026-11-28', base({ tax: { obligations: ALL_RETURNS, fiscalYearEndMonth: 3, marked: new Set() } }));
+    const checklist = buildYearEnd(ENTITY, 2026, '2026-11-28', base({ lockedThrough: '2026-03-31', tax: { obligations: ALL_RETURNS, fiscalYearEndMonth: 3, marked: new Set() } }));
+    expect(checklist.over).toBe(true);
+    expect(stateOf(checklist.items, 'months_locked')).toEqual({ key: 'months_locked', state: 'done', waiting: false, count: 0, due: null });
+    expect(stateOf(checklist.items, 'closing_entry')).toEqual({ key: 'closing_entry', state: 'open', waiting: false, count: 1, due: null });
     expect(stateOf(checklist.items, 'statements')).toEqual({ key: 'statements', state: 'open', waiting: false, count: 1, due: '2026-06-29' });
     expect(stateOf(checklist.items, 'cit')).toEqual({ key: 'cit', state: 'open', waiting: false, count: 1, due: '2026-06-30' });
     // The employer's PIT finalization is by calendar year, which has not ended.

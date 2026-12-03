@@ -699,4 +699,96 @@ suite('ledger reports per month, quarter or year (#321)', () => {
     expect(nonZero(after.b02.lines)[0]).toEqual(['24', '3600000', false]);
     expect(nonZero(after.b01.lines).find(([code]) => code === '417')).toEqual(['417', '-3600000', false]);
   });
+
+  it('reads ledger reports, statements, comparison columns, and HTKK XML by fiscal year end month (#1404)', async () => {
+    const created = await rpc('org/create', await tokenFor(owner), { name: 'Công ty Năm tài chính 3', idempotencyKey: randomUUID() }, null);
+    expect(created.status).toBe(200);
+    const fyOrg = { slug: String(created.body?.slug), orgId: String(created.body?.orgId) };
+    expect((await rpc('org/setTaxCode', await tokenFor(owner), { taxCode: '0312345670' }, fyOrg.slug)).status).toBe(200);
+    expect(
+      (
+        await rpc(
+          'org/setTaxProfile',
+          await tokenFor(owner),
+          { obligations: ['financial_statements'], pitFilingPeriod: null, fiscalYearEndMonth: 3 },
+          fyOrg.slug,
+        )
+      ).status,
+    ).toBe(200);
+
+    // One invoice in FY 2025 (2025-02-15), two in FY 2026 (2025-06-10 and 2026-01-20), one in FY 2027 (2026-04-10).
+    for (const [num, date] of [
+      ['7101', '2025-02-15'],
+      ['7102', '2025-06-10'],
+      ['7103', '2026-01-20'],
+      ['7104', '2026-04-10'],
+    ] as const) {
+      await record(fyOrg, owner, num, date);
+    }
+
+    const report2026 = await rpc('ledger/period', await tokenFor(owner), { period: '2026' }, fyOrg.slug);
+    expect(report2026.status).toBe(200);
+    expect(report2026.body.period).toEqual({ period: '2026', kind: 'year', from: '2025-04-01', to: '2026-03-31' });
+    // Opening credit on 331 is the FY 2025 invoice (1,980,000); FY 2026 adds two invoices (3,960,000) -> 5,940,000 closing.
+    expect(amounts(rowOf(report2026.body.trialBalance.rows, '331'))).toEqual(['0', '1980000', '0', '3960000', '0', '5940000']);
+
+    const stmt2026 = await statementsOf('2026', fyOrg.slug);
+    expect(stmt2026.b01.asOf).toBe('2026-03-31');
+    expect(stmt2026.b02).toMatchObject({ from: '2025-04-01', to: '2026-03-31' });
+    expect(byCode(stmt2026.b02.lines)['24']).toBe('3600000');
+    expect(stmt2026.comparison.startOfYear.asOf).toBe('2025-03-31');
+    expect(stmt2026.comparison.startOfYear.amounts['311']).toBe('1980000');
+    expect(stmt2026.comparison.lastYear).toMatchObject({ period: '2025', from: '2024-04-01', to: '2025-03-31' });
+    expect(stmt2026.comparison.lastYear.amounts['24']).toBe('1800000');
+
+    // April 2026 starts FY 2027, so its startOfYear is 2026-03-31 (not 2025-12-31).
+    const apr2026 = await statementsOf('2026-04', fyOrg.slug);
+    expect(apr2026.comparison.startOfYear.asOf).toBe('2026-03-31');
+    expect(apr2026.comparison.startOfYear.amounts['311']).toBe('5940000');
+
+    const htkkRes = await htkkFile(await tokenFor(owner), '2026', fyOrg.slug);
+    expect(htkkRes.status).toBe(200);
+    const xml = await htkkRes.text();
+    expect(xmlValue(xml, 'kyKKhai')).toBe('2026');
+    expect(xmlValue(xml, 'kyKKhaiTuNgay')).toBe('01/04/2025');
+    expect(xmlValue(xml, 'kyKKhaiDenNgay')).toBe('31/03/2026');
+    expect(xmlValue(xml, 'SoCuoiNam/ct311')).toBe('5940000');
+    expect(xmlValue(xml, 'SoDauNam/ct311')).toBe('1980000');
+    expect(xmlValue(xml, 'NamNay/ct24')).toBe('3600000');
+    expect(xmlValue(xml, 'NamTruoc/ct24')).toBe('1800000');
+
+    await expect(
+      runtime.query('finance.statements.period', { period: '2026', fiscalYearEndMonth: 12 }, { actor: asUser(owner), orgId: fyOrg.orgId }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    await expect(
+      runtime.query('finance.ledger.book', { period: '2026', fiscalYearEndMonth: 12 }, { actor: asUser(owner), orgId: fyOrg.orgId }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // Household legal entities keep calendar year (12) even when org fiscalYearEndMonth is 3, and HTKK XML rejects non-quarter-end months.
+    const { rows: hhRows } = await admin((c) =>
+      c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Hộ KD', 'household', $2) RETURNING id`,
+        [fyOrg.orgId, owner.userId],
+      ),
+    );
+    const hhId = String(hhRows[0]?.id);
+    const hhReport = await rpc('ledger/period', await tokenFor(owner), { period: '2026', legalEntityId: hhId }, fyOrg.slug);
+    expect(hhReport.status).toBe(200);
+    expect(hhReport.body.period).toEqual({ period: '2026', kind: 'year', from: '2026-01-01', to: '2026-12-31' });
+
+    expect(
+      (
+        await rpc(
+          'org/setTaxProfile',
+          await tokenFor(owner),
+          { obligations: ['financial_statements'], pitFilingPeriod: null, fiscalYearEndMonth: 2 },
+          fyOrg.slug,
+        )
+      ).status,
+    ).toBe(200);
+    expect(await rpc('ledger/statementsHtkkCheck', await tokenFor(owner), { year: 2026 }, fyOrg.slug)).toMatchObject({
+      status: 422,
+      body: { code: 'STATEMENTS_HTKK_FISCAL_YEAR' },
+    });
+  });
 });

@@ -12,6 +12,7 @@
 // F01 rows of HTKK's fixed account list from the year's trial balance. What Ludy does not hold stays empty for the
 // accountant: the note references (Thuyết minh), the audit opinion, the signers. The cash flow statement (B03-DNN) is
 // optional in the schema and not written; the notes (B09-DNN) are not part of this file.
+import { fiscalYearBounds } from '@ludy/kernel-contract';
 import { Decimal, money, type DecimalValue, type Money } from '@ludy/l10n-vn';
 import { el, serializeXml, type XmlElement } from './xml.ts';
 import { HTKK_AMOUNT_LIMIT, HtkkAmountError } from './vat-01gtgt-xml.ts';
@@ -59,6 +60,8 @@ export interface StatementsYear {
 
 export interface BctcInput {
   year: number;
+  // The last month of the org's fiscal year (1..12, default 12: calendar year).
+  fiscalYearEndMonth?: number;
   current: StatementsYear;
   // The previous year: its B01 is the "start of year" column, its B02 the "previous year" one.
   previous: StatementsYear;
@@ -142,6 +145,12 @@ export function buildStatementsXml(input: BctcInput, taxpayer: BctcTaxpayer, opt
   // tenNNT and dchiNNT are xs:token: no line breaks or runs of spaces.
   const token = (text: string) => text.replace(/\s+/g, ' ').trim();
   const year = String(input.year);
+  const fyEndMonth = input.fiscalYearEndMonth ?? 12;
+  if (!Number.isInteger(fyEndMonth) || fyEndMonth < 1 || fyEndMonth > 12 || fyEndMonth % 3 !== 0) {
+    throw new Error(`HTKK BCTC fiscal year must end on a quarter boundary (3, 6, 9, or 12), got ${fyEndMonth}`);
+  }
+  const bounds = fiscalYearBounds(input.year, fyEndMonth);
+  const ddmmyyyy = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
 
   const b01End = statementValues(input.current.b01, B01_LINES);
   const b01Start = statementValues(input.previous.b01, B01_LINES);
@@ -162,13 +171,13 @@ export function buildStatementsXml(input: BctcInput, taxpayer: BctcTaxpayer, opt
         // C: the first set for the year (B would be a supplementary one).
         el('loaiTKhai', 'C'),
         el('soLan', '0'),
-        // A calendar fiscal year: kieuKy Y and kyKKhai YYYY, as TKhaiThue.xsd documents a year (unconfirmed for this
-        // form, see the doc).
+        // Fiscal year: kieuKy Y and kyKKhai YYYY with the fiscal year's actual first and last day, as TKhaiThue.xsd
+        // documents a year (unconfirmed for this form, see the doc).
         el('KyKKhaiThue', [
           el('kieuKy', 'Y'),
           el('kyKKhai', year),
-          el('kyKKhaiTuNgay', `01/01/${year}`),
-          el('kyKKhaiDenNgay', `31/12/${year}`),
+          el('kyKKhaiTuNgay', ddmmyyyy(bounds.from)),
+          el('kyKKhaiDenNgay', ddmmyyyy(bounds.to)),
           ...empty('kyKKhaiTuThang', 'kyKKhaiDenThang'),
         ]),
         ...empty('maCQTNoiNop', 'tenCQTNoiNop'),

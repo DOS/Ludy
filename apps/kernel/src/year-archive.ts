@@ -28,7 +28,7 @@ import {
   type VatDeclaration,
   type VatReport,
 } from '@ludy/mod-finance';
-import type { YearArchiveVerification } from '@ludy/kernel-contract';
+import { archiveLockEnd, fiscalYearBounds, fiscalYearMonths, type YearArchiveVerification } from '@ludy/kernel-contract';
 import {
   BlobIntegrityError,
   BlobNotFoundError,
@@ -70,6 +70,9 @@ export interface YearArchiveManifest {
   orgId: string;
   orgSlug: string;
   year: number;
+  fiscalYearEndMonth?: number;
+  periodFrom?: string;
+  periodTo?: string;
   // Every date up to this one was locked when the package was built.
   lockedThrough: string;
   builtAt: string;
@@ -81,11 +84,17 @@ export interface YearArchiveManifest {
   notes: string[];
 }
 
-const pad = (n: number) => String(n).padStart(2, '0');
-
-// The VAT periods of a year by the org's filing period: four quarters when it files quarterly, else twelve months.
-export function vatPeriods(year: number, filing: ArchiveSource['vatFilingPeriod']): string[] {
-  return filing === 'quarter' ? [1, 2, 3, 4].map((q) => `${year}-Q${q}`) : Array.from({ length: 12 }, (_, i) => `${year}-${pad(i + 1)}`);
+// The VAT periods of a fiscal year by the org's filing period: calendar quarters covering the fiscal months when it
+// files quarterly, else the twelve months of the fiscal year.
+export function vatPeriods(year: number, filing: ArchiveSource['vatFilingPeriod'], fiscalYearEndMonth = 12): string[] {
+  const months = fiscalYearMonths(year, fiscalYearEndMonth);
+  if (filing !== 'quarter') return months;
+  const quarters: string[] = [];
+  for (const ym of months) {
+    const q = `${ym.slice(0, 4)}-Q${Math.ceil(Number(ym.slice(5, 7)) / 3)}`;
+    if (quarters.at(-1) !== q) quarters.push(q);
+  }
+  return quarters;
 }
 
 export async function runYearArchive(
@@ -98,13 +107,23 @@ export async function runYearArchive(
   const { runtime, store } = deps;
   const brand = deps.brand ?? DEFAULT_BRAND_NAME;
   const scope = { actor: YEAR_ARCHIVE_ACTOR, orgId };
-  const source = await runtime.query<ArchiveSource>('finance.archive.source', { year }, scope);
-  // A job retried after its record (the worker stopped before finishing the job) builds nothing: a second manifest
-  // would only be an orphan, locked as long as the package.
+  const source = await runtime.query<ArchiveSource>(
+    'finance.archive.source',
+    { year, ...(options.requestCommandId ? { requestCommandId: options.requestCommandId } : {}) },
+    scope,
+  );
+  // A job retried after its record, or superseded by a newer request, builds nothing.
   if (source.recorded) return { manifestKey: source.recorded.manifestKey, recorded: false };
-  // The lock may have been lifted since the request: build only a year that is still locked through December.
-  if (!source.lockedThrough || source.lockedThrough < `${year}-12-31`) {
-    throw new DomainError('ARCHIVE_YEAR_OPEN', 422, `Năm ${year} không còn khóa sổ đủ 12 tháng; gói lưu trữ chưa được tạo`);
+  if (source.superseded) return { manifestKey: '', recorded: false };
+  const fyEndMonth = source.fiscalYearEndMonth ?? 12;
+  const { from: yearStart, to: yearEnd } = fiscalYearBounds(year, fyEndMonth);
+  if ((source.periodFrom && source.periodFrom !== yearStart) || (source.periodTo && source.periodTo !== yearEnd)) {
+    throw new DomainError('ARCHIVE_PERIOD_MISMATCH', 409, `Kỳ đóng gói lưu trữ năm ${year} không nhất quán; hãy yêu cầu lại`);
+  }
+  const requiredLock = archiveLockEnd(year, fyEndMonth, source.vatFilingPeriod);
+  // The lock may have been lifted since the request: build only a year still locked through its fiscal year and final VAT period.
+  if (!source.lockedThrough || source.lockedThrough < requiredLock) {
+    throw new DomainError('ARCHIVE_YEAR_OPEN', 422, `Năm ${year} không còn khóa sổ đủ kỳ báo cáo; gói lưu trữ chưa được tạo`);
   }
 
   const parts: ArchivePart[] = [];
@@ -123,21 +142,21 @@ export async function runYearArchive(
       parts.push({ name, kind, key, generation, sha256, bytes: bytes.byteLength, ...own });
     };
 
-    const entries = await runtime.query<JournalEntryView[]>('finance.journal.list', { from: `${year}-01-01`, to: `${year}-12-31`, limit: JOURNAL_EXPORT_LIMIT, ...of }, scope);
+    const entries = await runtime.query<JournalEntryView[]>('finance.journal.list', { from: yearStart, to: yearEnd, limit: JOURNAL_EXPORT_LIMIT, ...of }, scope);
     if (entries.length >= JOURNAL_EXPORT_LIMIT) {
       throw new DomainError('EXPORT_TOO_LARGE', 422, `Năm ${year} có quá nhiều bút toán để đóng gói một lần`);
     }
     await store1(`so-nhat-ky-${year}${suffix}.xlsx`, 'journal', await buildJournalWorkbook([...entries].reverse(), source.orgSlug, brand), XLSX);
-    const book = await runtime.query<LedgerBook>('finance.ledger.book', { period: String(year), ...of }, scope);
+    const book = await runtime.query<LedgerBook>('finance.ledger.book', { period: String(year), fiscalYearEndMonth: fyEndMonth, ...of }, scope);
     await store1(`so-sach-${year}${suffix}.xlsx`, 'ledger', await buildLedgerWorkbook(book, source.orgSlug, brand), XLSX);
-    const statements = await runtime.query<FinancialStatements>('finance.statements.period', { period: String(year), ...of }, scope);
+    const statements = await runtime.query<FinancialStatements>('finance.statements.period', { period: String(year), fiscalYearEndMonth: fyEndMonth, ...of }, scope);
     await store1(`bao-cao-tai-chinh-${year}${suffix}.xlsx`, 'statements', await buildStatementsWorkbook(statements, source.orgSlug, brand), XLSX);
 
-    for (const period of vatPeriods(year, source.vatFilingPeriod)) {
+    for (const period of vatPeriods(year, source.vatFilingPeriod, fyEndMonth)) {
       const report = await runtime.query<VatReport>('finance.vat.period', { period, ...of }, scope);
       await store1(`gtgt-${period}${suffix}.xlsx`, 'vat_working', await buildVatWorkbook(report, source.orgSlug, brand), XLSX);
       if (!source.hasTaxCode) continue;
-      const declaration = await runtime.query<VatDeclaration>('finance.vat.declaration', { period, ...of }, scope);
+      const declaration = await runtime.query<VatDeclaration>('finance.vat.declaration', { period, vatFilingPeriod: source.vatFilingPeriod, ...of }, scope);
       // The filing date is the day in Vietnam, not in UTC.
       const xml = buildVat01Xml(declaration, (options.now?.() ?? new Date()).toLocaleDateString('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' }));
       await store1(`01gtgt-${period}${suffix}.xml`, 'vat_xml', new TextEncoder().encode(xml), 'application/xml');
@@ -150,6 +169,9 @@ export async function runYearArchive(
     orgId,
     orgSlug: source.orgSlug,
     year,
+    fiscalYearEndMonth: fyEndMonth,
+    periodFrom: yearStart,
+    periodTo: yearEnd,
     lockedThrough: source.lockedThrough,
     builtAt: (options.now?.() ?? new Date()).toISOString(),
     requestCommandId: options.requestCommandId ?? null,
@@ -163,7 +185,18 @@ export async function runYearArchive(
   const manifestGeneration = await store.put(manifestKey, bytes, 'application/json');
   const { recorded } = await runtime.execute<{ recorded: boolean }>(
     'finance.archive.record',
-    { year, manifestKey, manifestSha256: sha256, manifestGeneration, parts: parts.length, documents: manifest.documents.length },
+    {
+      year,
+      manifestKey,
+      manifestSha256: sha256,
+      manifestGeneration,
+      parts: parts.length,
+      documents: manifest.documents.length,
+      fiscalYearEndMonth: fyEndMonth,
+      periodFrom: yearStart,
+      periodTo: yearEnd,
+      ...(options.requestCommandId ? { requestCommandId: options.requestCommandId } : {}),
+    },
     scope,
   );
   return { manifestKey, recorded };

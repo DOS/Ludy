@@ -17,7 +17,7 @@
 // credit balances of the vendors still owed, not a smaller credit balance. Other accounts show their net balance.
 //
 // Amounts are decimal strings; arithmetic goes through decimal.js, never JS numbers.
-import { LEDGER_PERIOD_PATTERN } from '@ludy/kernel-contract';
+import { LEDGER_PERIOD_PATTERN, fiscalYearBounds } from '@ludy/kernel-contract';
 import { money, type DecimalValue, type Money } from '@ludy/l10n-vn';
 import { canonical, parseDecimal } from './money.ts';
 import { vatPeriod } from './vat-return.ts';
@@ -37,10 +37,14 @@ export interface LedgerPeriod {
 }
 
 // A month ("2026-09"), a quarter ("2026-Q3") or a year ("2026"), both dates included.
-export function ledgerPeriod(period: string): LedgerPeriod {
+// A year follows the org's fiscalYearEndMonth (1..12, default 12: calendar year).
+export function ledgerPeriod(period: string, fiscalYearEndMonth = 12): LedgerPeriod {
   const match = LEDGER_PERIOD_PATTERN.exec(period);
   if (!match || !match[1]) throw new Error(`not a ledger period: ${JSON.stringify(period)}`);
-  if (match[2] === undefined) return { period, kind: 'year', from: `${match[1]}-01-01`, to: `${match[1]}-12-31` };
+  if (match[2] === undefined) {
+    const { from, to } = fiscalYearBounds(Number(match[1]), fiscalYearEndMonth);
+    return { period, kind: 'year', from, to };
+  }
   return vatPeriod(period);
 }
 

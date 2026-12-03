@@ -41,6 +41,7 @@ import { chartAccounts } from './accounts.ts';
 import { bankLineStates } from './bank-match.ts';
 import { checkLines, checkStatement, readFeedLines, readStatement, skipFedLines, type StatementCheck, type StoredChainLine, type StoredDateAmount, type StoredFacts } from './domain/bank-statement.ts';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
+import { fiscalYearEndMonthForPeriod } from './fiscal-year.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 // Importing statements is data entry, like uploading invoices.
@@ -372,9 +373,9 @@ export const bankLines = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<BankLines> => {
     await bankAccount(ctx, input.bankAccount, false);
-    const period = ledgerPeriod(input.period);
     // The lines of one legal entity (#1280).
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const period = ledgerPeriod(input.period, await fiscalYearEndMonthForPeriod(ctx, input.period, legalEntityId));
     const rows = await ctx.trx
       .selectFrom('ludy_finance.bank_line')
       .select(['id', 'value_date', 'description', 'amount', 'running_balance', 'bank_ref', 'ambiguous', 'import_id'])
