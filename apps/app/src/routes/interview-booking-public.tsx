@@ -20,6 +20,7 @@ import type { Locale } from '../i18n/locale.ts';
 import { translatorFor } from '../i18n/runtime.ts';
 import { apiUrl } from '../lib/api-base.ts';
 import { kernelErrorMessage } from '../lib/kernel-errors.ts';
+import { useScreenTitle } from '../lib/screen-title.ts';
 
 function formatInTimeZone(iso: string, locale: Locale, timeZone: string): string {
   const ms = Date.parse(iso);
@@ -97,6 +98,9 @@ export function InterviewBookingPublicPage({ initialToken }: { initialToken?: st
       meta.remove();
     };
   }, []);
+
+  // The page's name in the tab and for a screen reader (WCAG 2.4.2, DESIGN.md 7, #6230): the heading's words, in the invalid-link state.
+  useScreenTitle(token === null ? t('title') : null);
 
   if (token === null) {
     return (
@@ -179,6 +183,9 @@ function InterviewBookingSession({ token, locale }: { token: string; locale: Loc
   const slots = view?.slots ?? [];
   const activeSlot = slots.find((s) => `${s.startIso}:${s.endIso}` === selectedKey) ?? slots[0] ?? null;
   const activeKey = activeSlot ? `${activeSlot.startIso}:${activeSlot.endIso}` : '';
+  // The page's name in the tab and for a screen reader (#6230): the same words as the heading, in each state.
+  const heading = confirmed ? confirmed.openingTitle : view ? view.orgName : t('title');
+  useScreenTitle(heading);
 
   return (
     <main className="min-h-screen bg-background px-4 py-8 text-foreground sm:px-6 lg:px-8" data-testid="public-interview-page">
@@ -188,9 +195,7 @@ function InterviewBookingSession({ token, locale }: { token: string; locale: Loc
             <Logo />
             <div>
               <Badge variant="secondary">{t('badge')}</Badge>
-              <h1 className="mt-1 text-xl font-semibold text-foreground sm:text-2xl">
-                {confirmed ? confirmed.openingTitle : view ? view.orgName : t('title')}
-              </h1>
+              <h1 className="mt-1 text-xl font-semibold text-foreground sm:text-2xl">{heading}</h1>
             </div>
           </div>
           {(confirmed || view) && (

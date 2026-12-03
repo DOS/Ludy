@@ -26,6 +26,14 @@ describe('every route that renders a heading names its screen in the tab (#6230)
     expect(missing).toEqual([]);
   });
 
+  it('names the public interview booking page by the words of its heading, in each state', () => {
+    const source = code('interview-booking-public.tsx');
+    expect(source).toMatch(/const heading = confirmed \? confirmed\.openingTitle : view \? view\.orgName : t\('title'\);/);
+    expect(source).toContain('useScreenTitle(heading);');
+    expect(source).toContain("useScreenTitle(token === null ? t('title') : null);");
+    expect(source.match(/\{heading\}/g)).toHaveLength(1);
+  });
+
   it('names the public careers page by the words of its heading, in each state', () => {
     const source = code('careers-public.tsx');
     expect(source).toMatch(/const heading = [^;]*view\.orgName[^;]*notFoundTitle[^;]*badge[^;]*;/);
