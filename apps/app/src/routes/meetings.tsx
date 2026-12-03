@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   MEETING_AUDIO_RETENTION_CHOICES,
   MEETING_PLATFORMS,
   MEETING_STATUSES,
   MEETING_TEXT_RETENTION_CHOICES,
   MEETING_VIDEO_RETENTION_CHOICES,
+  getSampleMeetingData,
   type LiveConsentMethod,
   type MeetingLanguage,
   type MeetingPlatform,
@@ -43,6 +44,7 @@ import { PlatformRecordings } from '../components/meeting-recordings.tsx';
 import { ConsentPolicyCard, useConsentPolicy } from '../components/consent-policy.tsx';
 import { MinutesEsignCard } from '../components/minutes-esign.tsx';
 import { MinutesLinkSwitchCard } from '../components/minutes-link.tsx';
+import { HrMinutesAttachSwitchCard } from '../components/hr-minutes-attach-switch.tsx';
 import { MeetingHookCard } from '../components/meeting-hook.tsx';
 import { MinutesChannelsCard } from '../components/meeting-chat.tsx';
 import { RecordingNotice } from '../components/recording-notice.tsx';
@@ -543,7 +545,23 @@ export function MeetingsPage() {
   // The week's meeting load (#4770) is for an owner or an admin: no button, no panel and no read for anyone else.
   const orgRole = useQuery(orpc.org.get.queryOptions()).data?.role;
   const canSeeLoad = orgRole === 'owner' || orgRole === 'admin';
+  const locale = useLocale() === 'en' ? 'en' : 'vi';
   const meetingsQuery = useQuery(orpc.meetings.list.queryOptions({ input: { limit: 200 } }));
+  const sampleStatusQuery = useQuery({
+    ...orpc.meetings.sample.status.queryOptions({ input: {} }),
+    enabled: meetingsQuery.data !== undefined && meetingsQuery.data.length === 0,
+  });
+  const dismissSampleMutation = useMutation({
+    mutationFn: () => orpc.meetings.sample.dismiss.call({}),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: orpc.meetings.sample.status.key() });
+      toast(t('sample.removedToast'), 'success');
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
+    },
+  });
+  const sampleMeeting = useMemo(() => getSampleMeetingData(locale), [locale]);
   const todayAgendaQuery = useQuery({
     ...orpc.meetings.today.facts.queryOptions({ input: {} }),
     enabled: meetingsOn,
@@ -1005,15 +1023,61 @@ export function MeetingsPage() {
           ) : meetingsQuery.error ? (
             <ErrorText>{errorMessage(meetingsQuery.error)}</ErrorText>
           ) : allMeetings.length === 0 ? (
-            <Empty
-              title={t('empty')}
-              hint={t('emptyHint')}
-              action={
-                <Button type="button" onClick={() => setModalOpen(true)} className="max-md:min-h-11">
-                  {t('new')}
-                </Button>
-              }
-            />
+            <div className="space-y-4">
+              {sampleStatusQuery.data && !sampleStatusQuery.data.dismissed && (
+                <Card data-testid="sample-meeting-card">
+                  <CardHeader>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant="secondary" data-testid="sample-meeting-badge">
+                        {t('sample.badge')}
+                      </Badge>
+                      <CardTitle role="heading" aria-level={2}>
+                        <Link
+                          to="/o/$slug/meetings/sample"
+                          params={{ slug }}
+                          className="underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 rounded-sm"
+                        >
+                          {sampleMeeting.title}
+                        </Link>
+                      </CardTitle>
+                    </div>
+                    <CardDescription>{t('sample.cardHint')}</CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-3">
+                    <p className="text-sm text-foreground">{sampleMeeting.summary}</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Link
+                        to="/o/$slug/meetings/sample"
+                        params={{ slug }}
+                        className={buttonVariants({ variant: 'default', className: 'max-md:min-h-11' })}
+                        data-testid="sample-meeting-open"
+                      >
+                        {t('sample.open')}
+                      </Link>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => dismissSampleMutation.mutate()}
+                        disabled={dismissSampleMutation.isPending}
+                        className="max-md:min-h-11"
+                        data-testid="sample-meeting-dismiss"
+                      >
+                        {dismissSampleMutation.isPending ? t('sample.removing') : t('sample.remove')}
+                      </Button>
+                    </div>
+                  </CardContent>
+                </Card>
+              )}
+              <Empty
+                title={t('empty')}
+                hint={t('emptyHint')}
+                action={
+                  <Button type="button" onClick={() => setModalOpen(true)} className="max-md:min-h-11">
+                    {t('new')}
+                  </Button>
+                }
+              />
+            </div>
           ) : filteredMeetings.length === 0 ? (
             <Empty
               title={t('filters.emptyTitle')}
@@ -1110,6 +1174,7 @@ export function MeetingsPage() {
                 <ConsentPolicyCard />
                 <MinutesEsignCard />
                 <MinutesLinkSwitchCard slug={slug} />
+                <HrMinutesAttachSwitchCard />
                 <MeetingHookCard />
                 <MinutesChannelsCard />
               </>
