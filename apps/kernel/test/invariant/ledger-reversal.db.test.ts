@@ -130,33 +130,18 @@ suite('journal reversal on PostgreSQL (#138)', () => {
         .then((r) => r.rows[0]?.n ?? -1),
     );
 
-  // Accepts either current rejection (ALREADY_REVERSED 409) or ADR-0021 s5 idempotent replay of the first reversal.
-  async function expectReplayOrAlreadyReversed(
-    orgId: string,
-    actor: ReturnType<typeof asUser> | ReturnType<typeof asMfa>,
-    proposalId: string,
-    originalEntryId: string,
-    expectedReversalId: string,
-  ): Promise<'replayed' | 'refused'> {
-    const outcome = await settle(approve(orgId, actor, proposalId));
-    if (outcome.ok) {
-      expect(outcome.value).toMatchObject({ journalEntryId: expectedReversalId, reversedEntryId: originalEntryId });
-      return 'replayed';
-    }
-    expect(outcome.error).toMatchObject({ code: 'ALREADY_REVERSED', status: 409 });
-    return 'refused';
-  }
-
   // A second open proposal for an entry that already has one, copied as the database owner (authorId sets who asked).
   // A user's second request for the same entry is refused while the first is pending (#254), but a proposal raised
   // before that rule, or by any other writer, must still meet the checks at approval tested here.
-  const copyProposal = (orgId: string, id: string, authorId?: string) =>
+  const copyProposal = (orgId: string, id: string, authorId?: string, entryDateOverride?: string) =>
     withAdmin(async (a) => {
       const { rows } = await a.query<{ id: string }>(
         `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors)
-         SELECT org_id, kind, command, title, payload, eligible_approvers, coalesce($3::jsonb, authors)
+         SELECT org_id, kind, command, title,
+                CASE WHEN $4::text IS NULL THEN payload ELSE jsonb_set(payload, '{entryDate}', to_jsonb($4::text)) END,
+                eligible_approvers, coalesce($3::jsonb, authors)
          FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2 RETURNING id`,
-        [orgId, id, authorId ? JSON.stringify([{ type: 'user', id: authorId }]) : null],
+        [orgId, id, authorId ? JSON.stringify([{ type: 'user', id: authorId }]) : null, entryDateOverride ?? null],
       );
       return { proposalId: rows[0]?.id ?? '' };
     });
@@ -265,18 +250,15 @@ suite('journal reversal on PostgreSQL (#138)', () => {
       { line_no: 2, account_code: '1331', debit: '0.0000', credit: '10050.0000', party_id: null, memo: null },
       { line_no: 3, account_code: '331', debit: '110550.0000', credit: '0.0000', party_id: SALE[2]?.party_id, memo: 'Phải trả' },
     ]);
-    // Two-step invariant transition (#1339): current behavior posts ('kernel.proposal', proposalId); ADR-0021 s5 posts
-    // ('reversal', soloEntry), revision 1. Step 2 tightens this to require ('reversal', soloEntry) alone.
-    expect(entry).toMatchObject({
+    // ADR-0021 s5 (#1339): reversals post with source ('reversal', soloEntry), revision 1.
+    expect(entry).toEqual({
       reverses_entry_id: soloEntry,
+      source_type: 'reversal',
+      source_id: soloEntry,
       source_revision: 1,
       created_by: users.solo,
       entry_date: '2026-10-15',
     });
-    expect([
-      { source_type: 'kernel.proposal', source_id: proposalId },
-      { source_type: 'reversal', source_id: soloEntry },
-    ]).toContainEqual({ source_type: entry?.source_type, source_id: entry?.source_id });
     expect(proposal).toMatchObject({
       kind: 'finance.journal_reversal',
       command: 'finance.journal.reverse',
@@ -300,12 +282,7 @@ suite('journal reversal on PostgreSQL (#138)', () => {
   });
 
   it('reverses an entry at most once, never reverses a reversal, and never dates one before the original', async () => {
-    const sameDateRetry = await settle(request(solo, users.solo, { entryId: soloEntry }));
-    if (sameDateRetry.ok) {
-      await expectReplayOrAlreadyReversed(solo, asMfa(users.solo), sameDateRetry.value.proposalId, soloEntry, soloReversal);
-    } else {
-      expect(sameDateRetry.error).toMatchObject({ code: 'ALREADY_REVERSED', status: 409 });
-    }
+    await expect(request(solo, users.solo, { entryId: soloEntry })).rejects.toMatchObject({ code: 'ALREADY_REVERSED', status: 409 });
     expect(await reversalCount(solo, soloEntry)).toBe(1);
     await expect(request(solo, users.solo, { entryId: soloReversal })).rejects.toMatchObject({ code: 'ENTRY_IS_REVERSAL', status: 422 });
     const fresh = await original(users.solo, solo, SALE, '2026-10-10');
@@ -317,34 +294,35 @@ suite('journal reversal on PostgreSQL (#138)', () => {
     // Another org's entry does not exist here.
     await expect(request(team, users.owner, { entryId: fresh })).rejects.toMatchObject({ code: 'ENTRY_NOT_FOUND', status: 404 });
 
-    // Two proposals for one entry: the second approval, after the first, is either refused (leaving its proposal
-    // pending) or replays the existing reversal (ADR-0021 s5), never creating a second reversal row.
+    // Two proposals for one entry: the second approval, after the first with the same date, replays the existing
+    // reversal (ADR-0021 s5) and marks its proposal executed without creating a second reversal row.
     const first = await request(solo, users.solo, { entryId: fresh, entryDate: '2026-10-10' });
     const second = await copyProposal(solo, first.proposalId);
     const firstDone = await approve(solo, asMfa(users.solo), first.proposalId);
-    const secondOutcome = await expectReplayOrAlreadyReversed(solo, asMfa(users.solo), second.proposalId, fresh, firstDone.journalEntryId);
+    await expect(approve(solo, asMfa(users.solo), second.proposalId)).resolves.toMatchObject({
+      journalEntryId: firstDone.journalEntryId,
+      reversedEntryId: fresh,
+    });
     const status = await withAdmin((a) =>
       a.query<{ status: string }>(`SELECT status FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`, [solo, second.proposalId]),
     );
-    expect(status.rows[0]?.status).toBe(secondOutcome === 'replayed' ? 'executed' : 'pending');
+    expect(status.rows[0]?.status).toBe('executed');
     expect(await reversalCount(solo, fresh)).toBe(1);
 
-    // A second reversal with a different date is always rejected (409 ALREADY_REVERSED or IDEMPOTENCY_CONFLICT).
+    // A second reversal with a different date is always rejected (409 ALREADY_REVERSED on request, and 409
+    // IDEMPOTENCY_CONFLICT when approving a pre-existing proposal with another date).
     const reversedOnce = await original(users.solo, solo, SALE, '2026-10-10');
     const initialRev = await request(solo, users.solo, { entryId: reversedOnce, entryDate: '2026-10-12' });
     await approve(solo, asMfa(users.solo), initialRev.proposalId);
-    const diffDate = await settle(request(solo, users.solo, { entryId: reversedOnce, entryDate: '2026-10-13' }));
-    if (diffDate.ok) {
-      await expect(approve(solo, asMfa(users.solo), diffDate.value.proposalId)).rejects.toMatchObject({
-        code: expect.stringMatching(/^(ALREADY_REVERSED|IDEMPOTENCY_CONFLICT)$/),
-        status: 409,
-      });
-    } else {
-      expect(diffDate.error).toMatchObject({
-        code: expect.stringMatching(/^(ALREADY_REVERSED|IDEMPOTENCY_CONFLICT)$/),
-        status: 409,
-      });
-    }
+    await expect(request(solo, users.solo, { entryId: reversedOnce, entryDate: '2026-10-13' })).rejects.toMatchObject({
+      code: 'ALREADY_REVERSED',
+      status: 409,
+    });
+    const diffDateProposal = await copyProposal(solo, initialRev.proposalId, undefined, '2026-10-13');
+    await expect(approve(solo, asMfa(users.solo), diffDateProposal.proposalId)).rejects.toMatchObject({
+      code: 'IDEMPOTENCY_CONFLICT',
+      status: 409,
+    });
     expect(await reversalCount(solo, reversedOnce)).toBe(1);
   });
 
@@ -354,12 +332,9 @@ suite('journal reversal on PostgreSQL (#138)', () => {
     const b = await copyProposal(solo, a.proposalId);
     const results = await Promise.allSettled([approve(solo, asMfa(users.solo), a.proposalId), approve(solo, asMfa(users.solo), b.proposalId)]);
     const fulfilled = results.filter((r): r is PromiseFulfilledResult<{ journalEntryId: string; reversedEntryId: string }> => r.status === 'fulfilled');
-    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
-    expect(fulfilled.length).toBeGreaterThanOrEqual(1);
-    expect(fulfilled.length + rejected.length).toBe(2);
+    expect(fulfilled).toHaveLength(2);
     expect(new Set(fulfilled.map((r) => r.value.journalEntryId)).size).toBe(1);
     for (const f of fulfilled) expect(f.value.reversedEntryId).toBe(entry);
-    for (const r of rejected) expect(r.reason).toMatchObject({ code: 'ALREADY_REVERSED', status: 409 });
     expect(await reversalCount(solo, entry)).toBe(1);
 
     // The same race in SQL, made deterministic: the second insert waits on the unique index, then fails when the
@@ -458,8 +433,11 @@ suite('journal reversal on PostgreSQL (#138)', () => {
     await expect(approve(team, asUser(users.owner), byAdmin.proposalId)).rejects.toMatchObject({ code: 'STEP_UP_REQUIRED', status: 403 });
     const done = await approve(team, asMfa(users.owner), byAdmin.proposalId);
     expect(done.reversedEntryId).toBe(entry);
-    // The member's earlier request is now either refused on approval or replays the existing reversal.
-    await expectReplayOrAlreadyReversed(team, asMfa(users.admin), byMember.proposalId, entry, done.journalEntryId);
+    // The member's earlier request replays the existing reversal under ADR-0021 s5.
+    await expect(approve(team, asMfa(users.admin), byMember.proposalId)).resolves.toMatchObject({
+      journalEntryId: done.journalEntryId,
+      reversedEntryId: entry,
+    });
     expect(await reversalCount(team, entry)).toBe(1);
   });
 
@@ -480,14 +458,9 @@ suite('journal reversal on PostgreSQL (#138)', () => {
     await runtime.execute('kernel.proposal.reject', { id: first.proposalId }, { actor: asUser(users.admin), orgId: team });
     const again = await request(team, users.member, { entryId: entry.toUpperCase() });
     await expect(request(team, users.owner, { entryId: entry })).rejects.toMatchObject({ code: 'REVERSAL_PENDING', details: { proposalId: again.proposalId } });
-    // Once it is approved and posted, a request either is refused as already reversed or replays on approval.
-    const againDone = await approve(team, asMfa(users.owner), again.proposalId);
-    const afterPosted = await settle(request(team, users.member, { entryId: entry }));
-    if (afterPosted.ok) {
-      await expectReplayOrAlreadyReversed(team, asMfa(users.owner), afterPosted.value.proposalId, entry, againDone.journalEntryId);
-    } else {
-      expect(afterPosted.error).toMatchObject({ code: 'ALREADY_REVERSED', status: 409 });
-    }
+    // Once it is approved and posted, a new request is refused as already reversed.
+    await approve(team, asMfa(users.owner), again.proposalId);
+    await expect(request(team, users.member, { entryId: entry })).rejects.toMatchObject({ code: 'ALREADY_REVERSED', status: 409 });
     expect(await reversalCount(team, entry)).toBe(1);
 
     // Requests for one entry at once: exactly one proposal; every other request is refused as pending.
@@ -604,8 +577,7 @@ suite('journal reversal on PostgreSQL (#138)', () => {
       code: '23505',
       constraint: 'journal_entry_reverses_uq',
     });
-    // ADR-0021 s5 reversal source ('reversal', soloEntry, rev 1): replays in Step 2 (or hits
-    // journal_entry_reverses_uq in Step 1 while soloReversal has source 'kernel.proposal'), while a mismatched date,
+    // ADR-0021 s5 reversal source ('reversal', soloEntry, rev 1): replays cleanly, while a mismatched date,
     // mismatched lines, or revision <> 1 stays refused.
     const postReversalDirect = (date: string, lines: Line[], revision = 1) =>
       asApp(users.solo, solo, (c) =>
@@ -616,12 +588,7 @@ suite('journal reversal on PostgreSQL (#138)', () => {
           )
           .then((r) => r.rows[0]?.id ?? ''),
       );
-    const sameReversalDirect = await settle(postReversalDirect('2026-10-15', mirror(SALE)));
-    if (sameReversalDirect.ok) {
-      expect(sameReversalDirect.value).toBe(soloReversal);
-    } else {
-      expect(sameReversalDirect.error).toMatchObject({ code: '23505', constraint: 'journal_entry_reverses_uq' });
-    }
+    await expect(postReversalDirect('2026-10-15', mirror(SALE))).resolves.toBe(soloReversal);
     await expect(postReversalDirect('2026-10-16', mirror(SALE))).rejects.toMatchObject({ code: '23505' });
     await expect(postReversalDirect('2026-10-15', changed)).rejects.toMatchObject({
       code: expect.stringMatching(/^(23505|23514)$/),
