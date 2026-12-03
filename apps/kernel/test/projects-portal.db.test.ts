@@ -559,19 +559,12 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
       [orgId, loopA, JSON.stringify(occurrenceOf(loopB)), loopB, users.member, JSON.stringify(occurrenceOf(loopA))],
     );
 
-    // Another organization's occurrence that names this organization's meeting task as its predecessor is never stamped, and a source_ref that is not an object is never read.
+    // Another organization's occurrence that names this organization's meeting task as its predecessor is never stamped. (A source_ref that is not an object cannot be stored: the column's CHECK refuses it, so the jsonb_typeof guards in the SQL are defensive and have no case to test.)
     const otherOrg = (await createOrg(runtime, asUser('owner'), 'Công ty khác')).orgId;
     const crossOrgId = randomUUID();
     await sqlAdmin(
       `INSERT INTO ludy_kernel.task (org_id, id, title, source, source_ref, created_by_type) VALUES ($1, $2, 'Lần lặp ở tổ chức khác', 'human', $3::jsonb, 'system')`,
       [otherOrg, crossOrgId, JSON.stringify(occurrenceOf(origin))],
-    );
-    const scalarId = randomUUID();
-    const arrayId = randomUUID();
-    await sqlAdmin(
-      `INSERT INTO ludy_kernel.task (org_id, id, title, source, source_ref, created_by_type, created_by_id)
-       VALUES ($1, $2, 'Nguồn là chuỗi', 'human', $4::jsonb, 'user', $6), ($1, $3, 'Nguồn là mảng', 'human', $5::jsonb, 'user', $6)`,
-      [orgId, scalarId, arrayId, JSON.stringify('projects.recurring'), JSON.stringify([occurrenceOf(origin)]), users.member],
     );
 
     // The backfill is the first statement of the migration (before the function it restates); running it is what the deployment does once.
@@ -586,8 +579,6 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     for (const id of [plainOrigin, p1, p2, orphan, loopA, loopB]) expect(await sourceRefOf(id)).not.toHaveProperty('via');
     const otherOrgRef = await sqlAdmin<{ source_ref: Record<string, string> }>('SELECT source_ref FROM ludy_kernel.task WHERE org_id = $1 AND id = $2', [otherOrg, crossOrgId]);
     expect(otherOrgRef.rows[0]?.source_ref).toEqual({ type: 'projects.recurring', id: origin });
-    const odd = await sqlAdmin<{ id: string; source_ref: unknown }>('SELECT id, source_ref FROM ludy_kernel.task WHERE org_id = $1 AND id = ANY ($2::uuid[])', [orgId, [scalarId, arrayId]]);
-    expect(Object.fromEntries(odd.rows.map((r) => [r.id, r.source_ref]))).toEqual({ [scalarId]: 'projects.recurring', [arrayId]: [occurrenceOf(origin)] });
     expect(await sourceRefOf(origin)).not.toHaveProperty('via');
     // Run again: nothing changes (no row is written, so no updated_at moves).
     const stamp = async () => (await sqlAdmin<{ updated_at: Date }>('SELECT updated_at FROM ludy_kernel.task WHERE org_id = $1 AND id = $2', [orgId, o3])).rows[0]!.updated_at.toISOString();
