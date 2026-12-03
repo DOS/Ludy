@@ -11,13 +11,17 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { AiMeter } from '@ludy/agent';
+import type { ModelPort } from '@ludy/agent/member-vy';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { zonedDate, type PayPromiseCheckOutput } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { addDays, financeCommands, financeQueries } from '@ludy/mod-finance';
-import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
+import { DraftBudget } from '../src/ai-draft-limit.ts';
+import { runMeetingPayPromise } from '../src/member-vy-ports.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -209,6 +213,7 @@ suite('promise-to-pay pause proposal (#6098 step 1)', () => {
   }, 300_000);
 
   afterAll(async () => {
+    setSummaryEnabled(false);
     for (const pool of pools) await pool.end();
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
@@ -380,5 +385,120 @@ suite('promise-to-pay pause proposal (#6098 step 1)', () => {
       { partyId: pD, name: 'Khách D Quá Hạn', pausedUntil: null },
     ]);
     expect(res4.proposal?.promisedOn).toBe(promiseDay);
+  });
+
+  it('runs meetings.pay_promise via Vy for relative dates with counts-only storage and zero amounts in prompt', async () => {
+    const today = zonedDate(VN, Date.now());
+    const dow = new Date(`${today}T12:00:00Z`).getUTCDay();
+    const monOffset = (dow + 6) % 7;
+    const weekMonday = addDays(today, -monOffset);
+    // "thứ Sáu tuần sau" -> Monday of next week + 4 days.
+    const nextFriday = addDays(weekMonday, 11);
+
+    const customer = await createParty('Công ty Minh Tâm');
+    await overdueSale(customer, 'HD-201', '4500000');
+    const relativeLine = 'Khách hẹn thứ Sáu tuần sau em chuyển khoản.';
+
+    const m = await seedMeeting('rec', ['reader']);
+    await linkParty(m, customer);
+    await addResult(m, { stage: 'draft', decisions: ['NHAP-KHONG-DUOC-LO'] });
+    await addResult(m, { stage: 'published', summary: 'TOM-TAT-KHONG-DUOC-LO', decisions: [relativeLine] });
+
+    // Deterministic Step 1 returns proposal: null alongside the linked overdue party so UI offers Vy trigger.
+    const step1 = await queryCheck('rec', m);
+    expect(step1).toEqual({
+      meetingId: m,
+      parties: [{ partyId: customer, name: 'Công ty Minh Tâm', pausedUntil: null }],
+      proposal: null,
+    });
+
+    const prompts: string[] = [];
+    const features: Array<string | undefined> = [];
+    const meter: AiMeter = { admit: async () => undefined, record: async () => undefined };
+    const goodModel: ModelPort = {
+      generate: async (_who, prompt) => {
+        prompts.push(prompt.user);
+        features.push(prompt.feature);
+        return { text: JSON.stringify({ proposal: { n: 1, date: nextFriday } }), usage: { inputTokens: 15, outputTokens: 8 } };
+      },
+    };
+    const deps = {
+      runtime,
+      model: goodModel,
+      meter: () => meter,
+      budget: new DraftBudget({ perUserPerMinute: 30, perOrgPerMinute: 60 }),
+    };
+
+    setSummaryEnabled(true);
+    try {
+      const answer = await runMeetingPayPromise(deps, orgId, asUser('rec'), m);
+      expect(answer).toEqual({
+        state: 'found',
+        errorCode: null,
+        proposal: {
+          promisedOn: nextFriday,
+          citedLine: relativeLine,
+          sourceKind: 'decision',
+          sourceIndex: 0,
+          itemId: null,
+        },
+        parties: [{ partyId: customer, name: 'Công ty Minh Tâm', pausedUntil: null }],
+        dropped: 0,
+      });
+
+      expect(features).toEqual(['meetings.pay_promise']);
+      expect(prompts[0]).toContain('"overdueInvoiceCount":1');
+      expect(prompts[0]).toContain(relativeLine);
+      expect(prompts[0]).not.toContain('4500000');
+      expect(prompts[0]).not.toContain('NHAP-KHONG-DUOC-LO');
+      expect(prompts[0]).not.toContain('TOM-TAT-KHONG-DUOC-LO');
+
+      // Counts-only storage in member_vy_result (zero line text, dates, party names, or amounts).
+      const { rows: vyRows } = await sqlAdmin<{ status: string; body: string | null }>(
+        `SELECT status, body FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND feature = 'meetings.pay_promise' ORDER BY created_at DESC LIMIT 1`,
+        [orgId],
+      );
+      expect(vyRows[0]).toEqual({ status: 'ready', body: JSON.stringify({ v: 1, found: 1, dropped: 0 }) });
+
+      const { rows: vyAudits } = await sqlAdmin<{ text: string }>(
+        `SELECT audit_event::text AS text FROM ludy_kernel.audit_event
+         WHERE org_id = $1 AND command IN ('meetings.pay_promise.start', 'meetings.pay_promise.facts') AND audit_event::text LIKE $2`,
+        [orgId, `%${m}%`],
+      );
+      expect(vyAudits.length).toBeGreaterThanOrEqual(2);
+      for (const row of vyAudits) {
+        expect(row.text).not.toContain('thứ Sáu');
+        expect(row.text).not.toContain('Minh Tâm');
+        expect(row.text).not.toContain('4500000');
+      }
+
+      // Hallucinated date not matching cited line -> state: 'none', dropped: 1, counts-only row {v:1,found:0,dropped:1}.
+      const badModel: ModelPort = {
+        generate: async () => ({
+          text: JSON.stringify({ proposal: { n: 1, date: addDays(nextFriday, 2) } }),
+          usage: { inputTokens: 10, outputTokens: 5 },
+        }),
+      };
+      const droppedRes = await runMeetingPayPromise({ ...deps, model: badModel }, orgId, asUser('rec'), m);
+      expect(droppedRes).toEqual({
+        state: 'none',
+        errorCode: null,
+        proposal: null,
+        parties: [{ partyId: customer, name: 'Công ty Minh Tâm', pausedUntil: null }],
+        dropped: 1,
+      });
+      const { rows: dropRows } = await sqlAdmin<{ body: string | null }>(
+        `SELECT body FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND feature = 'meetings.pay_promise' ORDER BY created_at DESC LIMIT 1`,
+        [orgId],
+      );
+      expect(dropRows[0]?.body).toBe(JSON.stringify({ v: 1, found: 0, dropped: 1 }));
+
+      // Recorder-only enforcement and AI-off gate.
+      expect(await refuses(runMeetingPayPromise(deps, orgId, asUser('reader'), m))).toBe('FORBIDDEN');
+      expect(await refuses(runMeetingPayPromise(deps, orgId, asUser('outsider'), m))).toBe('MEETING_NOT_FOUND');
+      expect(await refuses(runMeetingPayPromise({ ...deps, model: null }, orgId, asUser('rec'), m))).toBe('SUMMARY_OFF');
+    } finally {
+      setSummaryEnabled(false);
+    }
   });
 });

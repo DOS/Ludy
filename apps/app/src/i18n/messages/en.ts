@@ -7530,6 +7530,23 @@ export const en = {
       alreadyPaused: 'Payment reminders for {name} are already paused until {date}.',
       saved: 'Paused payment reminders for {name} until {date}.',
       apply: 'Pause reminders until {date}',
+      askVy: 'Ask Vy to check payment promise',
+      askVyDesc: 'The published minutes have no explicit date yet, though they may contain a relative promise such as "next Friday". Ask Vy to check for you; nothing changes until you confirm.',
+      askVyRetry: 'Ask Vy again',
+      vyRunning: 'Vy is checking the published lines…',
+      vyNone: 'No specific customer payment promise date found in the published lines.',
+      vyUnchecked: 'Vy could not check: its suggestion did not pass the date verification checks.',
+      vyFailed: 'Vy could not check for a payment promise.',
+      codes: {
+        default: 'Try again in a few minutes or pause manually from Payment reminders.',
+        AI_BUDGET_EXHAUSTED: 'The AI budget for this period is used up.',
+        AI_STOPPED: 'AI is switched off for now.',
+        PAY_PROMISE_TIMEOUT: 'It took too long.',
+        PAY_PROMISE_FAILED: 'The AI service did not answer.',
+        PAY_PROMISE_TOO_LONG: 'There are too many published lines for Vy to check in one go.',
+        PAY_PROMISE_BUSY: 'A run is already going. Wait a moment.',
+        PAY_PROMISE_UNPARSABLE: 'Vy could not check because its answer could not be read.',
+      },
     },
     // A series of meetings (#3542): the open items of the previous meeting, and the recorder's click that says a meeting follows an earlier one.
     series: {
@@ -14876,6 +14893,7 @@ export const en = {
       meetings_template_suggest: 'Suggesting the minutes template of a meeting from its transcript when nothing else settles it, on the recorder\'s click',
       meetings_open_points: 'Listing the questions a meeting left unanswered and the decisions it left open, from its transcript, on the recorder\'s click',
       meetings_decision_conflict: 'Warning the recorder when a decision of a draft contradicts an earlier one of the same series',
+      meetings_pay_promise: 'Checking published decisions and action items for a relative payment promise date on the recorder\'s click',
       meetings_procedure: 'Writing a numbered procedure from a meeting\'s transcript, on the recorder\'s click',
       meetings_catch_up: 'Writing a quick catch-up over shared meeting minutes for an attendee who missed the meeting, on their click',
       meetings_notes_minutes: 'Drafting a suggested summary, decisions, and action items from typed notes for an unrecorded meeting, on the recorder\'s click',
@@ -23937,6 +23955,9 @@ export const en = {
       },
       pay_promise: {
         check: 'Check published minutes for a customer payment promise to pause payment reminders',
+        status: 'Check whether Vy can scan this meeting for a payment promise',
+        facts: 'Read published decisions, action items, and overdue invoice count for a payment-promise check',
+        start: 'Start a Vy run to check the published minutes for a customer payment promise',
       },
       search: 'Search the transcripts of meetings',
       transcript: {

@@ -7531,6 +7531,23 @@ export const vi = {
       alreadyPaused: 'Nhắc thu nợ cho {name} đã được tạm dừng đến ngày {date}.',
       saved: 'Đã tạm dừng nhắc thu nợ cho {name} đến ngày {date}.',
       apply: 'Tạm dừng nhắc đến ngày {date}',
+      askVy: 'Nhờ Vy kiểm tra hẹn thanh toán',
+      askVyDesc: 'Biên bản đã công bố chưa có ngày cụ thể, nhưng có thể có lời hẹn theo thứ hoặc tuần tương đối (như "thứ Sáu tuần sau"). Nhờ Vy kiểm tra riêng cho bạn; chưa có gì thay đổi trước khi bạn bấm xác nhận.',
+      askVyRetry: 'Kiểm tra lại với Vy',
+      vyRunning: 'Vy đang kiểm tra các dòng đã công bố…',
+      vyNone: 'Không thấy lời hẹn ngày thanh toán cụ thể trong các dòng đã công bố.',
+      vyUnchecked: 'Vy chưa kiểm tra được: đề xuất không qua được bước xác minh ngày, nên chưa thể dùng.',
+      vyFailed: 'Vy chưa kiểm tra được lời hẹn thanh toán.',
+      codes: {
+        default: 'Hãy thử lại sau vài phút hoặc tự tạm dừng trong phần Nhắc thu nợ.',
+        AI_BUDGET_EXHAUSTED: 'Hạn mức AI của kỳ này đã hết.',
+        AI_STOPPED: 'AI đang tạm tắt.',
+        PAY_PROMISE_TIMEOUT: 'Mất quá nhiều thời gian.',
+        PAY_PROMISE_FAILED: 'Dịch vụ AI không trả lời.',
+        PAY_PROMISE_TOO_LONG: 'Biên bản có quá nhiều dòng để Vy kiểm tra trong một lần.',
+        PAY_PROMISE_BUSY: 'Đang có một lượt chạy. Hãy đợi một chút.',
+        PAY_PROMISE_UNPARSABLE: 'Vy chưa kiểm tra được vì câu trả lời không đọc được.',
+      },
     },
     // A series of meetings (#3542): the open items of the previous meeting, and the recorder's click that says a meeting follows an earlier one.
     series: {
@@ -14879,6 +14896,7 @@ export const vi = {
       meetings_template_suggest: 'Gợi ý mẫu biên bản của cuộc họp từ bản ghi khi không còn gì khác cho biết, khi người ghi bấm',
       meetings_open_points: 'Liệt kê câu hỏi chưa thấy trả lời và việc chưa quyết trong cuộc họp, từ bản ghi, khi người ghi bấm',
       meetings_decision_conflict: 'Cảnh báo người ghi biên bản khi một quyết định trong bản nháp mâu thuẫn với quyết định đã đăng trước đó của cùng chuỗi cuộc họp',
+      meetings_pay_promise: 'Kiểm tra quyết định và việc đã công bố để tìm lời hẹn trả tương đối khi người ghi bấm',
       meetings_procedure: 'Viết quy trình có đánh số bước từ bản ghi của cuộc họp, khi người ghi bấm',
       meetings_catch_up: 'Tóm tắt nhanh biên bản đã chia sẻ cho người dự họp vắng mặt, từ kết quả đã công bố, khi người đọc bấm',
       meetings_notes_minutes: 'Soạn đề xuất tóm tắt, quyết định và việc cần làm từ ghi chú đã gõ cho cuộc họp không ghi âm, khi người ghi bấm',
@@ -23941,6 +23959,9 @@ export const vi = {
       },
       pay_promise: {
         check: 'Kiểm tra biên bản đã công bố tìm lời hẹn trả của khách để đề xuất tạm dừng nhắc nợ',
+        status: 'Kiểm tra xem Vy có thể đọc lời hẹn thanh toán cho cuộc họp này không',
+        facts: 'Đọc các quyết định, việc đã công bố và số hóa đơn quá hạn để kiểm tra lời hẹn thanh toán',
+        start: 'Bắt đầu lượt Vy kiểm tra lời hẹn thanh toán trong biên bản đã công bố',
       },
       search: 'Tìm trong bản ghi các cuộc họp',
       transcript: {

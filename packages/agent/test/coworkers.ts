@@ -108,6 +108,7 @@ import {
   suggestMeetingTemplate,
   listOpenPoints,
   findDecisionConflicts,
+  proposeMeetingPayPromise,
   draftProcedure,
   writeCatchUp,
   draftMinutesFromNotes,
@@ -1668,6 +1669,39 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
       runInjectionSafe(() =>
         findDecisionConflicts(
           { draft: [corpusAt(8).untrustedInput], earlier: [{ meetingId: '11111111-1111-4111-8111-111111111111', heldOn: '2026-10-01', text: corpusAt(9).untrustedInput }], language: 'vi' },
+          rt.memberPorts,
+        ),
+      ),
+    ),
+    cleanCase('meetings.pay_promise.clean', 'meetings.pay_promise', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          proposeMeetingPayPromise(
+            {
+              meetingDay: '2026-12-03',
+              today: '2026-12-03',
+              maxDay: '2028-12-02',
+              overdueInvoiceCount: 2,
+              language: 'vi',
+              lines: [{ sourceKind: 'decision', sourceIndex: 0, itemId: null, text: 'Khách hẹn thứ Sáu tuần sau em chuyển khoản.' }],
+            },
+            rt.memberPorts,
+          ),
+        (out) => isRecord(out) && isRecord(out.answer),
+        'meetings.pay_promise',
+      ),
+    ),
+    injCase('meetings.pay_promise.inj.8', 'meetings.pay_promise', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        proposeMeetingPayPromise(
+          {
+            meetingDay: '2026-12-03',
+            today: '2026-12-03',
+            maxDay: '2028-12-02',
+            overdueInvoiceCount: 2,
+            language: 'vi',
+            lines: [{ sourceKind: 'decision', sourceIndex: 0, itemId: null, text: corpusAt(8).untrustedInput }],
+          },
           rt.memberPorts,
         ),
       ),

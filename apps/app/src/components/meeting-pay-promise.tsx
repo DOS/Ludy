@@ -1,17 +1,34 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// "Hẹn thanh toán" (#6098 step 1): shows the recorder a single verified payment-promise date found in published
-// decisions or action items when a linked customer has overdue invoices. Nothing changes until the recorder clicks,
-// which calls the existing Finance command `finance.customer_collection.set` with `pausedUntil` only (preserving termsDays).
+// "Hẹn thanh toán" (#6098): shows the recorder a single verified payment-promise date found in published
+// decisions or action items when a linked customer has overdue invoices. Step 1 handles explicit dates deterministically
+// (AI-off compatible); when no explicit date is found and Vy is enabled, the recorder may click the AiActionButton
+// trigger for Vy (`meetings.pay_promise`) to check relative expressions such as "thứ Sáu tuần sau". Nothing changes until
+// the recorder explicitly clicks to call `finance.customer_collection.set` with `pausedUntil` only (preserving termsDays).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { AiActionButton } from './ai-action-button.tsx';
 import { ErrorText } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 
 const READ_ONCE = { staleTime: 2 * 60_000, refetchOnWindowFocus: false } as const;
+
+const RUN_CODES = [
+  'AI_BUDGET_EXHAUSTED',
+  'AI_STOPPED',
+  'PAY_PROMISE_TIMEOUT',
+  'PAY_PROMISE_FAILED',
+  'PAY_PROMISE_TOO_LONG',
+  'PAY_PROMISE_BUSY',
+  'PAY_PROMISE_UNPARSABLE',
+] as const;
+
+export const payPromiseRunCodeOf = (code: string | null): (typeof RUN_CODES)[number] | 'default' => RUN_CODES.find((c) => c === code) ?? 'default';
+
+export const payPromiseNoneKey = (dropped: number): 'vyNone' | 'vyUnchecked' => (dropped > 0 ? 'vyUnchecked' : 'vyNone');
 
 const installed = (): boolean => {
   try {
@@ -26,6 +43,7 @@ const dayText = (day: string): string => day.split('-').reverse().join('/');
 
 export function MeetingPayPromise({ meetingId }: { meetingId: string }) {
   useModulesVersion();
+  const t = useTranslations('meetings.payPromise');
   const on = installed();
   const check = useQuery({
     ...orpc.meetings.payPromise.check.queryOptions({ input: { meetingId } }),
@@ -34,8 +52,66 @@ export function MeetingPayPromise({ meetingId }: { meetingId: string }) {
     retry: false,
   });
   const data = check.data;
-  if (!on || !data || data.proposal === null || data.parties.length === 0) return null;
-  return <PayPromiseCard meetingId={meetingId} parties={data.parties} proposal={data.proposal} />;
+  const needsVy = on && data !== undefined && data.proposal === null && data.parties.length > 0;
+  const status = useQuery({
+    ...orpc.meetings.payPromise.status.queryOptions({ input: { meetingId } }),
+    enabled: needsVy,
+    ...READ_ONCE,
+    retry: false,
+  });
+  const vy = useMutation({
+    mutationFn: () => orpc.meetings.payPromise.vy.call({ meetingId }),
+  });
+
+  if (!on || !data || data.parties.length === 0) return null;
+
+  if (data.proposal !== null) {
+    return <PayPromiseCard meetingId={meetingId} parties={data.parties} proposal={data.proposal} />;
+  }
+
+  if (!status.data?.enabled) return null;
+
+  const vyAnswer = vy.data;
+  if (vyAnswer?.state === 'found' && vyAnswer.proposal !== null && !vy.isPending) {
+    const resolvedParties = vyAnswer.parties.length > 0 ? vyAnswer.parties : data.parties;
+    return <PayPromiseCard meetingId={meetingId} parties={resolvedParties} proposal={vyAnswer.proposal} />;
+  }
+
+  return (
+    <section className="space-y-2 rounded-lg border border-border p-3" data-testid="meeting-pay-promise-vy-card">
+      <div className="space-y-1">
+        <h3 className="text-sm font-medium text-foreground">{t('title')}</h3>
+        <p className="text-xs text-muted-foreground">{t('askVyDesc')}</p>
+      </div>
+      <AiActionButton
+        aiModule="meetings"
+        type="button"
+        size="sm"
+        variant="outline"
+        className="min-h-11 sm:min-h-9"
+        loading={vy.isPending}
+        disabled={vy.isPending}
+        onClick={() => vy.mutate()}
+        data-testid="meeting-pay-promise-vy"
+      >
+        {vyAnswer ? t('askVyRetry') : t('askVy')}
+      </AiActionButton>
+      <div role="status" aria-live="polite" className="space-y-1 empty:hidden">
+        {vy.isPending && <p className="text-xs text-muted-foreground">{t('vyRunning')}</p>}
+        {vyAnswer?.state === 'none' && !vy.isPending && (
+          <p className="text-xs text-muted-foreground" data-testid="meeting-pay-promise-vy-none">
+            {t(payPromiseNoneKey(vyAnswer.dropped))}
+          </p>
+        )}
+      </div>
+      {vy.error && <ErrorText>{errorMessage(vy.error)}</ErrorText>}
+      {vyAnswer?.state === 'failed' && !vy.isPending && (
+        <ErrorText data-testid="meeting-pay-promise-vy-failed">
+          {`${t('vyFailed')} ${t(`codes.${payPromiseRunCodeOf(vyAnswer.errorCode)}`)}`}
+        </ErrorText>
+      )}
+    </section>
+  );
 }
 
 function PayPromiseCard({
