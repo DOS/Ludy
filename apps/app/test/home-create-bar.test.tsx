@@ -47,7 +47,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   };
 });
 
-const { HomeCreateBar } = await import('../src/components/home-create-bar.tsx');
+const { HomeCreateBar, HomeCreateRow } = await import('../src/components/home-create-bar.tsx');
 const { PhoneActionBar } = await import('../src/components/ui.tsx');
 
 function render(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
@@ -174,6 +174,29 @@ describe('HomeCreateBar', () => {
     expect(html).toContain('aria-label="' + enMessages.nav.quickCreate.homeRow + '"');
     expect(html).toContain('<span>' + enMessages.nav.quickCreate.uploadDocument + '</span>');
     expect(html).toContain('<span>' + enMessages.nav.quickCreate.paySupplier + '</span>');
+  });
+});
+
+describe('HomeCreateRow', () => {
+  it('shows the first five jobs that apply on a desktop, in the order of the audit, with the payable panel anchor', () => {
+    const html = render(<HomeCreateRow slug="acme" items={items(['finance', 'hr', 'sign', 'crm'])} />);
+    expect(html).toContain('data-testid="home-create-row"');
+    // Hidden on a phone, where the thumb row carries the first four.
+    expect(html).toMatch(/class="[^"]*\bhidden\b[^"]*\bsm:flex\b/);
+    const q = viMessages.nav.quickCreate;
+    expect([...html.matchAll(/<span>([^<]*)<\/span>/g)].map((m) => m[1])).toEqual([q.uploadDocument, q.createSalesInvoice, q.importBankStatement, q.paySupplier, q.fileVat]);
+    expect(html).toContain('href="/o/acme/vendors#supplier-payable"');
+    expect(html).toContain('href="/o/acme/vat"');
+    expect(html).not.toContain('href="/o/acme/hr/payroll"');
+    expect(html.match(/<a /g)).toHaveLength(5);
+  });
+
+  it('shows a member and an org without finance only what applies, and nothing to a viewer', () => {
+    const member = render(<HomeCreateRow slug="acme" items={items(['finance', 'hr'], 'member')} />);
+    expect(member).not.toContain('supplier-payable');
+    expect(member).not.toContain('/hr/payroll');
+    expect(render(<HomeCreateRow slug="acme" items={items(['hr', 'sign'])} />).match(/<a /g)).toHaveLength(2);
+    expect(render(<HomeCreateRow slug="acme" items={items(['finance'], 'viewer')} />)).toBe('');
   });
 });
 

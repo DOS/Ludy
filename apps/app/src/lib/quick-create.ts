@@ -117,7 +117,9 @@ export const HOME_CREATE_ORDER: readonly Exclude<QuickCreateItemId, 'quickCaptur
   'newContact',
 ];
 
+// The phone row shows the first four jobs that apply, the desktop row the first five (lean nav F10, #4800).
 export const HOME_CREATE_MAX = 4;
+export const HOME_CREATE_DESKTOP_MAX = 5;
 
 export type QuickCreateLink = Extract<QuickCreateItem, { kind: 'link' }>;
 

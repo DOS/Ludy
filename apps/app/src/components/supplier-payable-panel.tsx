@@ -7,7 +7,7 @@
 // oldest invoice date); the coworker only words those facts, through the AI budget meter, and the line is left out when there is no model or the text was refused.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type { SupplierPayable } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -112,7 +112,15 @@ export function SupplierPayablePanel({ slug }: { slug: string }) {
   const facts = answer?.facts ?? null;
   const suggestedId = facts?.suggestedPurchaseDocumentId ?? null;
   const requests = Object.values(asked);
-  if (rows.length === 0 && requests.length === 0) return null;
+  const visible = rows.length > 0 || requests.length > 0;
+  // The Home action "Trả nhà cung cấp" links here (#supplier-payable): the invoices to pay arrive after the page opens, so the panel brings itself into view and takes the focus when it shows for that link (lean nav F10, #4800).
+  useEffect(() => {
+    if (!visible || window.location.hash !== '#supplier-payable') return;
+    const section = document.getElementById('supplier-payable');
+    section?.scrollIntoView({ block: 'start' });
+    section?.focus({ preventScroll: true });
+  }, [visible]);
+  if (!visible) return null;
   return (
     // The anchor of the Home action "Trả nhà cung cấp" (lean nav F10, #4800): the link lands here, focused, with the invoices to pay.
     <section id="supplier-payable" tabIndex={-1} className="mb-6 scroll-mt-20 rounded-md border border-border p-4 outline-none print:hidden" aria-label={t('title')} data-testid="supplier-payable">
