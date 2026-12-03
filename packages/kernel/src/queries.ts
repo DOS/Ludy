@@ -555,17 +555,10 @@ export const inboxGet = defineQuery({
           .where('id', '=', parsedSupplierPayment.partyId.toLowerCase())
           .executeTakeFirst()
       : undefined;
-    const parsedPayload = parsePayload(row.kind, row.payload);
     return {
       ...toInboxItem(row, agent?.display_name ?? null, journalVoucher),
       revision: row.revision,
-      payload: parsedPayload
-        ? {
-            ...parsedPayload,
-            // Transitional Step 1 mirror for origin/dev Invariant suite (from base); drop in #430 Step 2.
-            lines: parsedPayload.lines.map((l) => ({ ...l, debitAccount: l.account })),
-          }
-        : null,
+      payload: parsePayload(row.kind, row.payload),
       reversal: parseReversal(row.kind, row.payload),
       voucher: parseVoucher(row.kind, row.payload),
       journalVoucher,

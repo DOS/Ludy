@@ -73,7 +73,7 @@ class MemoryStore implements BlobStore {
   }
 }
 
-type Line = { lineNo: number; account?: string; debitAccount?: string };
+type Line = { lineNo: number; account: string };
 
 suite('audit rows naming a proposal on PostgreSQL (#1695)', () => {
   const dbName = `ludy_test_audit_proposal_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -395,7 +395,7 @@ suite('audit rows naming a proposal on PostgreSQL (#1695)', () => {
     const line = detail.payload.lines[0] as Line;
     const { revision } = await runtime.execute<{ revision: number }>(
       'kernel.proposal.edit',
-      { id: proposalId, revision: detail.revision, lineAccounts: [{ lineNo: line.lineNo, account: (line.account ?? line.debitAccount) === '6421' ? '6422' : '6421' }] },
+      { id: proposalId, revision: detail.revision, lineAccounts: [{ lineNo: line.lineNo, account: line.account === '6421' ? '6422' : '6421' }] },
       { actor: asUser(o.admin), orgId: o.orgId },
     );
     // The approval runs the record with the approved proposal's id.
