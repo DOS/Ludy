@@ -1077,18 +1077,14 @@ suite('eSign meeting_minutes hardening & offboarding export follow-ups (#4641)',
     expect(await canReadAs(recorderId, unsigned.sourceFileId)).toBe(true);
     expect(await canReadAs(ownerId, completed.sourceFileId)).toBe(true);
 
-    // A minutes envelope made on a file that a template also uses: erasing it must leave the template's file readable.
-    const templateMeetingId = await createSharedMeeting({ visibility: 'org', tag: 'erased-files-template' });
-    const templateFileId = (await ingestSignFile(asUser(recorderId), `tpl-shared-${randomUUID()}`)).fileId;
-    await runtime.execute('sign.template.create', { title: 'Mẫu dùng chung tệp', sourceFileId: templateFileId }, { actor: asUser(recorderId), orgId });
-    await runtime.execute(
-      'sign.envelope.create',
-      { title: 'Minutes on a template file', sourceKind: 'meeting_minutes', sourceId: templateMeetingId, sourceFileId: templateFileId },
-      { actor: asUser(recorderId), orgId },
-    );
+    // An unsigned envelope and a signed one of the same meeting on one file (the same-meeting case): erasing the unsigned one must leave the file readable through the signed one.
+    const sharedMeetingId = await createSharedMeeting({ visibility: 'org', tag: 'erased-files-shared' });
+    const sharedFileId = (await ingestSignFile(asUser(recorderId), `shared-${randomUUID()}`)).fileId;
+    await createUnsignedMinutesEnvelope(sharedMeetingId, 'erased-files-shared', { send: true, sourceFileId: sharedFileId });
+    await createCompletedMinutesEnvelope(sharedMeetingId, 'erased-files-shared-comp', { sourceFileId: sharedFileId });
 
     await runtime.execute('meetings.meeting.delete', { meetingId }, { actor: asUser(recorderId), orgId });
-    await runtime.execute('meetings.meeting.delete', { meetingId: templateMeetingId }, { actor: asUser(recorderId), orgId });
+    await runtime.execute('meetings.meeting.delete', { meetingId: sharedMeetingId }, { actor: asUser(recorderId), orgId });
     const erased = await adminPool!.query<{ title: string; status: string }>('SELECT title, status FROM ludy_sign.envelope WHERE org_id = $1::uuid AND id = $2::uuid', [orgId, unsigned.envelopeId]);
     expect(erased.rows[0]).toMatchObject({ title: '[Erased meeting minutes]', status: 'voided' });
 
@@ -1096,9 +1092,9 @@ suite('eSign meeting_minutes hardening & offboarding export follow-ups (#4641)',
     expect(await canReadAs(recorderId, unsigned.sourceFileId)).toBe(false);
     expect(await canReadAs(ownerId, unsigned.sourceFileId)).toBe(false);
     expect(await canReadAs(ownerId, completed.sourceFileId)).toBe(true);
-    // The file a template also uses stays readable (the template still has it).
-    expect(await canReadAs(recorderId, templateFileId)).toBe(true);
-    expect(await canReadAs(ownerId, templateFileId)).toBe(true);
+    // The file the signed envelope of the same meeting also uses stays readable, to the member who uploaded it and to the owner.
+    expect(await canReadAs(recorderId, sharedFileId)).toBe(true);
+    expect(await canReadAs(ownerId, sharedFileId)).toBe(true);
     // It cannot be taken for a new envelope either.
     await expect(
       runtime.execute('sign.envelope.create', { title: 'Reuse of an erased file', sourceFileId: unsigned.sourceFileId }, { actor: asUser(recorderId), orgId }),
@@ -1138,10 +1134,11 @@ suite('eSign meeting_minutes hardening & offboarding export follow-ups (#4641)',
     const draft = await runtime.execute<{ envelopeId: string }>('sign.envelope.create', { title: 'A draft', sourceFileId: reservedFile }, as);
     await expect(runtime.execute('sign.envelope.update', { envelopeId: draft.envelopeId, expectedVersion: 1, title: '[Erased meeting minutes]' }, as)).rejects.toThrow();
 
-    // A file shared by an erased minutes envelope and a live envelope stays readable through the live one.
+    // A file shared by an erased minutes envelope and a live one of the same meeting (a confidential file cannot be shared with any other kind of envelope or a template) stays readable through the live one.
     const sharedMeetingId = await createSharedMeeting({ visibility: 'org', tag: 'erased-shared-live' });
-    const sharedMinutes = await createUnsignedMinutesEnvelope(sharedMeetingId, 'erased-shared-live', { send: true });
-    await runtime.execute('sign.envelope.create', { title: 'Live envelope on the same file', sourceFileId: sharedMinutes.sourceFileId }, as);
+    const sharedFileId = (await ingestSignFile(asUser(recorderId), `shared-live-${randomUUID()}`)).fileId;
+    await createUnsignedMinutesEnvelope(sharedMeetingId, 'erased-shared-live', { send: true, sourceFileId: sharedFileId });
+    await createCompletedMinutesEnvelope(sharedMeetingId, 'erased-shared-live-comp', { sourceFileId: sharedFileId });
 
     // An erased envelope, then the file refused for a template and for a draft's extra document.
     const meetingId = await createSharedMeeting({ visibility: 'org', tag: 'erased-reuse' });
@@ -1156,8 +1153,8 @@ suite('eSign meeting_minutes hardening & offboarding export follow-ups (#4641)',
     await runtime.execute('meetings.meeting.delete', { meetingId: sharedMeetingId }, as);
     await runtime.execute('meetings.meeting.delete', { meetingId }, as);
 
-    expect(await canReadAs(recorderId, sharedMinutes.sourceFileId)).toBe(true);
-    expect(await canReadAs(ownerId, sharedMinutes.sourceFileId)).toBe(true);
+    expect(await canReadAs(recorderId, sharedFileId)).toBe(true);
+    expect(await canReadAs(ownerId, sharedFileId)).toBe(true);
     expect(await canReadAs(recorderId, minutes.sourceFileId)).toBe(false);
 
     await expect(runtime.execute('sign.template.create', { title: 'Template on an erased file', sourceFileId: minutes.sourceFileId }, as)).rejects.toMatchObject({
