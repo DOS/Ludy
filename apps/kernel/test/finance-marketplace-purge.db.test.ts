@@ -760,7 +760,7 @@ suite('purge of the never-booked files of a gone marketplace connection (#4284)'
       const bytes = new TextEncoder().encode(`order report crash l3b ${randomUUID()}`);
       const sha256 = sha256Hex(bytes);
       const storageKey = fileKey(o.orgId, sha256);
-      const generation = await diskStore.put(storageKey, bytes, 'text/csv');
+      const generation = await diskStore.put(storageKey, bytes);
       const { fileId: file } = await rt.execute<{ fileId: string }>(
         'kernel.file.ingest',
         { filename: 'don-hang-crash.csv', contentType: 'text/csv', sizeBytes: bytes.byteLength, sha256, storageKey, generation, source: 'upload' },
@@ -777,13 +777,13 @@ suite('purge of the never-booked files of a gone marketplace connection (#4284)'
 
       let deleteCalls = 0;
       const crashingStore: BlobStore = {
-        put: (k, b, ct) => diskStore.put(k, b, ct),
+        put: (k, b) => diskStore.put(k, b),
         get: (k, g, m) => diskStore.get(k, g, m),
         delete: async (k) => {
           deleteCalls += 1;
           if (deleteCalls === 1) {
             await diskStore.delete(k);
-            const gen = await diskStore.put(storageKey, bytes, 'text/csv');
+            const gen = await diskStore.put(storageKey, bytes);
             const deduped = await rt.execute<{ fileId: string; duplicate: boolean }>(
               'kernel.file.ingest',
               { filename: 'don-hang-reupload.csv', contentType: 'text/csv', sizeBytes: bytes.byteLength, sha256, storageKey, generation: gen, source: 'upload' },
