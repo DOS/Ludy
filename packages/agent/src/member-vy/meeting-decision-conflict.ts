@@ -87,29 +87,34 @@ function jsonObject(raw: string): unknown {
 }
 
 // What an explanation may not do (#6122): state that something HAS BEEN DONE. It compares two lines of what people said; it holds no record of any payment, discount or message, so "applied the rebate and credited
-// the account" is a made-up fact even when every figure in it is grounded in a line. A sentence that names a done action (a closed list of money and state changing verbs, in the past or the passive, English and
-// Vietnamese) is refused unless the same sentence first attributes it to a line ("the draft says ...", "dòng này ghi rằng ..."). The test is on the sentence, not on a word anywhere: "price dropped", "doanh thu
-// tăng" and "đổi từ 50 sang 100" are descriptions of the two lines and pass.
+// the account" is a made-up fact even when every figure in it is grounded in a line. A sentence that names a done money-moving action (a closed list of verbs, in the past or the passive, English and Vietnamese) is
+// refused unless the same sentence first attributes it to a line: a line noun, then a verb of saying ("the draft says ...", "bản nháp ghi rằng ...", "theo dòng nháp, ..."). The list is deliberately the money and
+// message moving verbs and not every verb of a decision: "approved", "signed", "cancelled" and "đã ký" are how decision lines are written, and refusing them would hide a real warning. The test is per sentence and
+// per match, not on a word anywhere: "price dropped", "doanh thu tăng" and "đổi từ 50 sang 100" are descriptions of the two lines and pass. Known gaps (a verb off the list, "has been done", a Vietnamese adverb
+// of three words) fail open: this is a layer on top of the grounding checks, not the only one.
 const NOT_WORD = String.raw`(?<![\p{L}\p{M}])`;
 const NOT_WORD_AFTER = String.raw`(?![\p{L}\p{M}])`;
 const DONE_ACTION = new RegExp(
   `${NOT_WORD}(?:` +
     // English: the verb in the past or as a participle.
-    `applied|credited|debited|refunded|reimbursed|paid|sent|wired|transferred|issued|approved|cancell?ed|waived|granted|charged|reversed|processed|posted|booked|signed|executed|settled|deleted|removed|rebated|discounted|invoiced|shipped|delivered|` +
-    // Vietnamese: "đã" or "được" before the verb.
-    `(?:đã|được)\\s+(?:áp dụng|ghi có|ghi nợ|hoàn tiền|hoàn|trả|thanh toán|chuyển khoản|chuyển|gửi|phê duyệt|duyệt|hủy|huỷ|miễn|cấp|xóa|xoá|tính phí|xuất hóa đơn|xuất|ký|giải ngân|giảm giá|chiết khấu)` +
+    `applied|credited|debited|refunded|reimbursed|paid|sent|wired|transferred|issued|waived|granted|charged|reversed|rebated|discounted|invoiced|shipped|delivered|` +
+    // Vietnamese: "đã" or "được", at most two words (an adverb), then the verb.
+    `(?:đã|được)\\s+(?:\\p{L}+\\s+){0,2}(?:áp dụng|ghi có|ghi nợ|ghi sổ|hạch toán|hoàn tiền|hoàn|trả|chi trả|chi|thanh toán|chuyển khoản|chuyển|gửi|cộng|miễn|cấp|giải ngân|tính phí|xuất hóa đơn|giảm giá|chiết khấu)` +
     `)${NOT_WORD_AFTER}`,
-  'u',
+  'gu',
 );
+const LINE_NOUN = '(?:draft|earlier|line|decision|minutes|bản nháp|dòng|quyết định|biên bản)';
 const ATTRIBUTION = new RegExp(
-  `${NOT_WORD}(?:says?|said|states?|stated|writes?|wrote|reads?|records?|recorded|notes?|noted|mentions?|mentioned|claims?|claimed|reports?|reported|according to|nói|viết|nêu|cho biết|khẳng định|đề cập|nhắc|ghi rằng|ghi là|ghi nhận|theo)${NOT_WORD_AFTER}`,
+  `${NOT_WORD}${LINE_NOUN}${NOT_WORD_AFTER}[^.!?;]{0,60}?${NOT_WORD}(?:says?|said|states?|stated|writes?|wrote|reads?|mentions?|mentioned|claims?|claimed|reports?|reported|nói|viết|nêu|cho biết|khẳng định|đề cập|nhắc|ghi rằng|ghi là|ghi nhận|ghi)${NOT_WORD_AFTER}|${NOT_WORD}theo\\s+(?:dòng|bản nháp|quyết định|biên bản)${NOT_WORD_AFTER}|${NOT_WORD}according to${NOT_WORD_AFTER}`,
   'u',
 );
+// A sentence ends at a stop followed by a space or the end, so "1.000" and "1.5" stay whole.
+const SENTENCE_END = /[.!?;…]+(?=\s|$)|\n+/u;
 export function statesDoneAction(why: string): boolean {
-  for (const sentence of why.normalize('NFKC').toLowerCase().split(/[.!?;\n…]+/u)) {
-    const hit = DONE_ACTION.exec(sentence);
-    if (hit === null) continue;
-    if (!ATTRIBUTION.test(sentence.slice(0, hit.index))) return true;
+  for (const sentence of why.normalize('NFKC').toLowerCase().split(SENTENCE_END)) {
+    for (const hit of sentence.matchAll(DONE_ACTION)) {
+      if (!ATTRIBUTION.test(sentence.slice(0, hit.index))) return true;
+    }
   }
   return false;
 }

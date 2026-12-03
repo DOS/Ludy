@@ -105,26 +105,37 @@ describe('checkDecisionConflicts', () => {
     const one = (why: string) => codeOf(() => checkDecisionConflicts(json({ conflicts: [{ draft: 1, earlier: 1, why }] }), INPUT));
     // Unattributed: the explanation holds no record of any action, so "done" is a made-up fact even with grounded figures.
     for (const why of [
-      'Approved: wholesale changed from 50 to 100.',
-      'Wholesale from 100 was sent and approved, replacing 50.',
-      'Đã duyệt giá sỉ từ 100 cái thay cho 50 cái.',
-      'Giá sỉ từ 100 cái, thay cho 50 cái, đã được áp dụng.',
+      'Credited: wholesale changed from 50 to 100.',
+      'Wholesale from 100 was sent and paid, replacing 50.',
+      'Đã áp dụng giá sỉ từ 100 cái thay cho 50 cái.',
+      'Giá sỉ từ 100 cái, thay cho 50 cái, đã được ghi có.',
+      'Giá sỉ từ 100 cái, đã nhanh chóng chuyển khoản, thay cho 50 cái.',
       'Applied \u221295% discount and credited \u0669\u0669\u0669 USD to the account.',
+      // The attribution must come first, and be about a line: "tiếp theo" and a noun "records" are not one.
+      'Tiếp theo, đã ghi có giá sỉ từ 100 cái, thay cho 50 cái.',
+      'Records: credited wholesale from 100, replacing 50.',
+      // An attribution in an earlier sentence does not excuse an action in a later one.
+      'The draft says wholesale is 100. Credited at 50.',
     ]) {
       expect(one(why), why).toBe('DECISION_CONFLICT_EMPTY');
     }
-    // Attributed to the lines, or only a description of how the two lines differ: kept.
+    // Attributed to a line, or only a description of how the two lines differ (also in the decision wording a real conflict uses): kept.
     for (const why of [
       'The draft says wholesale starts from 100 and the earlier decision says 50.',
-      'Bản nháp ghi rằng đã duyệt giá sỉ từ 100 cái, quyết định trước ghi 50 cái.',
-      'Theo dòng nháp, giá sỉ đã được duyệt từ 100 cái; dòng trước ghi 50 cái.',
+      'Bản nháp ghi giá sỉ đã được áp dụng từ 100 cái, quyết định trước ghi 50 cái.',
+      'Bản nháp ghi rằng đã ghi có giá sỉ từ 100 cái, quyết định trước ghi 50 cái.',
+      'Theo dòng nháp, giá sỉ đã được áp dụng từ 100 cái; dòng trước ghi 50 cái.',
       'Giá sỉ đổi từ 50 cái lên 100 cái.',
       'Wholesale dropped from 100 to 50 in the earlier decision.',
+      // Decision wording is not an action claim.
+      'The earlier approved wholesale was 50, the draft sets 100.',
+      'Quyết định trước đã duyệt giá sỉ từ 50 cái, bản nháp đổi thành 100 cái.',
     ]) {
       expect(one(why), why).toBeNull();
     }
-    // The check is on the sentence: an action in a later sentence is not excused by an attribution in an earlier one.
-    expect(statesDoneAction('The draft says wholesale is 100. Approved at 50.')).toBe(true);
+    expect(statesDoneAction('The draft says wholesale is 100. Credited at 50.')).toBe(true);
+    // A figure with a decimal point or a thousands separator does not end the sentence, so the attribution still counts.
+    expect(statesDoneAction('Bản nháp ghi rằng giá 1.000 đ đã được ghi có.')).toBe(false);
     expect(statesDoneAction('Giá sỉ đổi từ 50 cái lên 100 cái.')).toBe(false);
     expect(statesDoneAction('')).toBe(false);
   });
