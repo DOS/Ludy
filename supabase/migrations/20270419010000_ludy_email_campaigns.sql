@@ -727,3 +727,35 @@ $$;
 REVOKE ALL ON FUNCTION ludy_email.campaigns_due_claim(integer)
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 GRANT EXECUTE ON FUNCTION ludy_email.campaigns_due_claim(integer) TO ludy_worker;
+
+CREATE OR REPLACE FUNCTION ludy_email.campaign_has_independent_approver(p_campaign_id uuid)
+RETURNS boolean
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+  v_actor text := ludy_kernel.ctx_actor_type();
+BEGIN
+  IF v_org IS NULL OR v_actor IS DISTINCT FROM 'system' OR ludy_kernel.ctx_agent_id() IS NOT NULL THEN
+    RAISE EXCEPTION 'NO_CONTEXT' USING ERRCODE = '42501';
+  END IF;
+  IF p_campaign_id IS NULL THEN
+    RETURN false;
+  END IF;
+  RETURN EXISTS (
+    SELECT 1
+      FROM ludy_email.campaign c
+      JOIN ludy_email.campaign_approval ca
+        ON ca.org_id = c.org_id
+       AND ca.campaign_id = c.id
+       AND ca.revision = c.revision
+       AND ca.content_hash = c.content_hash
+       AND ca.decision = 'approved'
+     WHERE c.org_id = v_org
+       AND c.id = p_campaign_id
+       AND ca.decided_by IS DISTINCT FROM c.created_by
+       AND ca.decided_by IS DISTINCT FROM c.updated_by
+  );
+END $$;
+REVOKE ALL ON FUNCTION ludy_email.campaign_has_independent_approver(uuid)
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+GRANT EXECUTE ON FUNCTION ludy_email.campaign_has_independent_approver(uuid) TO ludy_worker;

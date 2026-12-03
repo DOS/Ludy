@@ -702,4 +702,84 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
     );
     expect(Number(remaining[0]?.cnt ?? '-1')).toBe(0);
   });
+
+  it('pauses self-approved campaigns during worker dispatch when fourEyesAbove drops below recipient count and seals campaign_has_independent_approver', async () => {
+    const owner = await seedOrg('E7FourEyesNeg');
+    await verifyDomain(owner.orgId, owner.userId, 'foureyes-neg.example.com');
+    const topic = await api.execute<EmailTopic>(
+      'email.topic.create',
+      { name: 'Tin nội bộ', preferenceText: 'Tin nội bộ', isDefault: true },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const contact = await api.execute<EmailContact>(
+      'email.contact.create',
+      { email: 'neg-sub@example.test', name: 'Sub', topicIds: [topic.id], consentBasis: 'in_person' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const list = await api.execute<EmailAudience>(
+      'email.audience.create',
+      { kind: 'list', name: 'List Neg' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    await api.execute(
+      'email.audience.members.add',
+      { audienceId: list.id, contactPointIds: [contact.id] },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+
+    const camp = await api.execute<EmailCampaign>(
+      'email.campaign.create',
+      {
+        name: 'Self Approved Camp',
+        topicId: topic.id,
+        audienceId: list.id,
+        locale: 'vi',
+        fromLocalPart: 'news',
+        subject: 'Kiểm tra bốn mắt',
+        preheader: '',
+        blocks: [{ type: 'text', text: 'Xin chào {{recipient_name}}' }],
+      },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    await api.execute('email.campaign.submit', { id: camp.id }, { actor: asUser(owner.userId), orgId: owner.orgId });
+    await api.execute('email.campaign.decide', { id: camp.id, decision: 'approved' }, { actor: asUser(owner.userId), orgId: owner.orgId });
+    await api.execute('email.campaign.schedule', { id: camp.id }, { actor: asUser(owner.userId), orgId: owner.orgId });
+
+    // Lower fourEyesAbove below recipient count (1 > 0) after scheduling, before worker dispatch.
+    await api.execute(
+      'email.marketing_setting.update',
+      { fourEyesEnabled: true, fourEyesAbove: 0 },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+
+    const swept = await sweepEmailCampaigns(workerDb, worker);
+    expect(swept).toBe(1);
+
+    const sentOut: OutboundMail[] = [];
+    const mockMailer: MailProvider = {
+      name: 'resend',
+      enabled: true,
+      sendRetrySafety: 'idempotent',
+      async send(mail) {
+        sentOut.push(mail);
+        return { status: 'accepted', providerMessageId: 'neg-1' };
+      },
+    };
+    const queuedCount = await drainQueuedMail(mockMailer, owner.orgId);
+    expect(queuedCount).toBe(0);
+    expect(sentOut).toHaveLength(0);
+
+    const pausedDetail = await api.query<EmailCampaignDetail>(
+      'email.campaign.get',
+      { id: camp.id },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    expect(pausedDetail.campaign.status).toBe('paused');
+    expect(pausedDetail.campaign.pauseReason).toBe('manual');
+    expect(pausedDetail.campaign.queuedCount).toBe(0);
+
+    // Non-worker role (ludy_app) and unsealed ludy_worker without system context cannot call predicate.
+    await expect(pool.query('SELECT ludy_email.campaign_has_independent_approver($1)', [camp.id])).rejects.toThrow();
+    await expect(workerPool.query('SELECT ludy_email.campaign_has_independent_approver($1)', [camp.id])).rejects.toThrow(/NO_CONTEXT/);
+  });
 });

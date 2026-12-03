@@ -345,9 +345,14 @@ async function resolveOrgMarketingFrom(
 }
 
 async function hasIndependentSecondApprover(
-  ctx: Pick<QueryContext, 'orgId' | 'trx'>,
+  ctx: Pick<QueryContext, 'orgId' | 'trx' | 'actor'>,
   campaign: Pick<CampaignRow, 'id' | 'revision' | 'content_hash' | 'created_by' | 'updated_by'>,
 ): Promise<boolean> {
+  if (ctx.actor.type === 'system') {
+    const { rows } = await sql<{ ok: boolean }>`
+      SELECT ludy_email.campaign_has_independent_approver(${campaign.id}::uuid) AS ok`.execute(ctx.trx);
+    return rows[0]?.ok === true;
+  }
   const approvals = await ctx.trx
     .selectFrom('ludy_email.campaign_approval')
     .select('decided_by')
