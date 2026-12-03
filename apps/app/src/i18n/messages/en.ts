@@ -7225,6 +7225,31 @@ export const en = {
       draftItems: 'Action items:',
       draftDue: '(due {date})',
     },
+    // A reminder for an overdue action item (#6055): the person picks an overdue item and the customer's thread; the text is code from one item's title and due day, and the Inbox's Send is the approval.
+    reminder: {
+      title: 'Chase an overdue item',
+      desc: 'These published action items are past their due day and still open. Pick one, check who it is for, and Ludy puts a short reminder in the reply box of that customer\'s Zalo thread in the Inbox; you read, edit and press Send there.',
+      write: 'Write a reminder',
+      due: 'due {date}',
+      thread: 'Zalo conversation',
+      pickThread: 'Pick the conversation',
+      cannotWrite: 'This item\'s title cannot be turned into a message. Write the reminder by hand.',
+      threadOption: '{name} ({channel})',
+      noName: 'Zalo customer',
+      forWhom: 'Only pick an item the customer owes. Ludy cannot tell who owns an item.',
+      preview: 'The message that will be put in the reply box',
+      count: '{count} / {max} characters',
+      tooLong: 'The message is over Zalo\'s limit. Shorten the item in the minutes; Ludy never cuts your words.',
+      open: 'Open in the Inbox',
+      sendNote: 'The customer gets the message only when you press Send in the Inbox. It holds this one item and its due day: no other item, no summary, no recording and no name of the person in charge.',
+      closed: 'Cannot write it yet: {reason}',
+      storageFailed: 'The browser could not keep the message to carry it to the Inbox. Allow its temporary storage and try again.',
+      loading: 'Checking the reply window...',
+      cancel: 'Close',
+      greeting: 'Hello,',
+      line: 'We would like to remind you about "{title}", due on {date}, which is still open.',
+      closing: 'Please let us know when it will be done. Thank you.',
+    },
     // A series of meetings (#3542): the open items of the previous meeting, and the recorder's click that says a meeting follows an earlier one.
     series: {
       title: 'Still open from the last meeting',
@@ -23530,6 +23555,9 @@ export const en = {
       reader: {
         add: 'Add meeting reader',
         remove: 'Remove meeting reader',
+      },
+      reminder: {
+        overdue_items: 'See the published action items of a meeting that are past due and still open',
       },
       search: 'Search the transcripts of meetings',
       transcript: {
