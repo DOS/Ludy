@@ -1748,6 +1748,11 @@ export function createRpcHandler(
             );
           }),
         },
+        dependents: {
+          get: os.hr.self.dependents.get.handler(hrQuery('hr.self.dependents.get')),
+          submit: os.hr.self.dependents.submit.handler(hrCommand('hr.self.dependents.submit')),
+          cancel: os.hr.self.dependents.cancel.handler(hrCommand('hr.self.dependents.cancel')),
+        },
         overtime: {
           list: os.hr.self.overtime.list.handler(hrQuery('hr.self.overtime.list')),
           submit: os.hr.self.overtime.submit.handler(hrCommand('hr.self.overtime.submit')),
@@ -2025,6 +2030,11 @@ export function createRpcHandler(
         approveL1: os.hr.leaveRequests.approveL1.handler(hrCommand('hr.leave_request.approve_l1')),
         approveFinal: os.hr.leaveRequests.approveFinal.handler(hrCommand('hr.leave_request.approve_final')),
         reject: os.hr.leaveRequests.reject.handler(hrCommand('hr.leave_request.reject')),
+      },
+      dependentRequests: {
+        list: os.hr.dependentRequests.list.handler(hrQuery('hr.dependent_request.list')),
+        approve: os.hr.dependentRequests.approve.handler(hrCommand('hr.dependent_request.approve')),
+        reject: os.hr.dependentRequests.reject.handler(hrCommand('hr.dependent_request.reject')),
       },
       payroll: {
         employees: {
