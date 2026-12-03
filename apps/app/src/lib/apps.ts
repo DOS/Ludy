@@ -107,24 +107,18 @@ type SettingsPath =
   | 'settings'
   | 'settings/members'
   | 'settings/apps'
-  | 'settings/bookings'
   | 'settings/sales'
-  | 'settings/quotes'
   | 'settings/accounting'
   | 'settings/connections'
-  | 'settings/notifications'
   | 'settings/security'
   | 'settings/data';
 export type SettingsLabel =
   | 'org'
   | 'settingsMembers'
   | 'settingsApps'
-  | 'settingsBookings'
   | 'settingsSales'
-  | 'settingsQuotes'
   | 'settingsAccounting'
   | 'settingsConnections'
-  | 'settingsNotifications'
   | 'settingsSecurity'
   | 'settingsData';
 export interface SettingsNavItem {
@@ -138,12 +132,9 @@ const SETTINGS_SUB_PAGES: ReadonlyArray<{ path: SettingsPath; label: SettingsLab
   { path: 'settings', label: 'org' },
   { path: 'settings/members', label: 'settingsMembers' },
   { path: 'settings/apps', label: 'settingsApps' },
-  { path: 'settings/bookings', label: 'settingsBookings' },
   { path: 'settings/sales', label: 'settingsSales' },
-  { path: 'settings/quotes', label: 'settingsQuotes' },
   { path: 'settings/accounting', label: 'settingsAccounting' },
   { path: 'settings/connections', label: 'settingsConnections' },
-  { path: 'settings/notifications', label: 'settingsNotifications' },
   { path: 'settings/security', label: 'settingsSecurity' },
   { path: 'settings/data', label: 'settingsData' },
 ];
@@ -271,6 +262,8 @@ export const NAV_KEYWORDS: Partial<Record<NavMessage, string>> = {
   vendors: 'mua hang buy purchases chi tra tien nha cung cap supplier pay',
   bank: 'ngan hang sao ke ngan hang bank statement statements',
   journal: 'so sach but toan books journal ledger',
+  // Settings (lean nav F9, #4799): the account page took in the notification preferences and was named "Bảo mật tài khoản".
+  settingsSecurity: 'bao mat tai khoan thong bao tai khoan cua toi account security notifications',
   // Việc (lean nav F4, #4794): the two tab names, Cả nhóm and Của tôi, find their screens as well as the old names.
   tasks: 'ca nhom team tasks',
   myWork: 'cua toi mine my work',

@@ -9,7 +9,7 @@ import { assignShards } from '../ci/db-shards.mjs';
 import { loadTimes, plan, specFiles } from '../ci/e2e-shards.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
-const COUNT = 4;
+const COUNT = 5;
 
 describe('Playwright shards', () => {
   const all: string[] = specFiles(ROOT);
@@ -41,14 +41,14 @@ describe('Playwright shards', () => {
     expect(placed.flatMap((s) => s.files)).toHaveLength(files.length);
   });
 
-  it('keeps the required check name on the gate job and four shard jobs', () => {
+  it('keeps the required check name on the gate job and five shard jobs', () => {
     const workflow = readFileSync(`${ROOT}.github/workflows/e2e.yml`, 'utf8');
     expect(workflow).toContain('name: Playwright on docker compose');
-    // The gate waits for the four shards and for the AI stack (#3805): the specs that need a fake model run in their own job, and a red one fails the required check.
+    // The gate waits for the five shards and for the AI stack (#3805): the specs that need a fake model run in their own job, and a red one fails the required check.
     expect(workflow).toContain('needs: [shard, ai]');
     expect(workflow).toContain('test "$SHARDS" = success && test "$AI" = success');
-    expect(workflow).toContain("shard: ['1', '2', '3', '4']");
-    expect(workflow).toContain('e2e-shards.mjs "$SHARD" 4');
+    expect(workflow).toContain("shard: ['1', '2', '3', '4', '5']");
+    expect(workflow).toContain('e2e-shards.mjs "$SHARD" 5');
   });
 
   it('runs the specs of tests-ai only in the AI job, on a stack with the fake model, and never in a shard', () => {

@@ -135,6 +135,10 @@ const PENDING: Record<string, string> = {
     'public Projects client portal email OTP verify (#2603 / #5892 Step 0 / #5894 Slice 2, ADR-0062): checks org_app_on + entitlement opaque 404, rate limit, 2 KB body cap, constant-time SHA-256 match locked after 5 failed attempts, and mints HttpOnly HMAC-signed session cookie scoped to /api/projects/portal',
   '/api/projects/portal/feedback':
     'public Projects client portal deliverable feedback submit (#2603 / #5892 Step 0 / #5894 Slice 2, ADR-0062): checks org_app_on + entitlement opaque 404, allow_client_feedback = true, optional OTP cookie when allowed_emails is set, rate limit, 8 KB body cap, max 200 entries per link, forces tainted = true (ADR-0018), and never mutates ludy_kernel.task.status',
+  '/api/hr/interview-booking/view':
+    'public 1-time candidate interview slot-picker view (#6012, Stage 9D S9-4): zero CAPTCHA (#203), SHA-256-hashed 43-char fragment token in POST JSON body (never URL query strings), checks org_app_on + entitlement + active non-erased link with opaque 404, no-store/no-referrer headers, and zero candidate/interviewer PII',
+  '/api/hr/interview-booking/book':
+    'public 1-time candidate interview slot-picker confirmation (#6012, Stage 9D S9-4): zero CAPTCHA (#203), SHA-256-hashed 43-char fragment token in POST JSON body, checks org_app_on + entitlement with opaque 404, atomic single-use consume under candidate/host/link locks sharing host calendar lock with CRM, writes role-only calendar_event + audit_event, and cancels remaining active links',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
