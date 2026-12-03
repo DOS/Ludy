@@ -159,7 +159,7 @@ suite('chart of accounts: TT133 plus the org sub-accounts (#319)', () => {
     return String(proposal.proposalId);
   }
 
-  const detail = async (id: string) => (await rpc('inbox/get', owner, { id })).body as { revision: number; payload: { lines: Array<{ lineNo: number; debitAccount: string }> } };
+  const detail = async (id: string) => (await rpc('inbox/get', owner, { id })).body as { revision: number; payload: { lines: Array<{ lineNo: number; account: string }> } };
 
   const approve = (id: string, revision: number) =>
     runtime.execute<{ documentId?: string; journalEntryId: string }>('kernel.proposal.approve', { acceptUnverifiedSignature: true, id, revision }, { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() });
@@ -170,7 +170,7 @@ suite('chart of accounts: TT133 plus the org sub-accounts (#319)', () => {
     const edited = await rpc('inbox/edit', owner, {
       id,
       revision: before.revision,
-      lineAccounts: before.payload.lines.map((l) => ({ lineNo: l.lineNo, debitAccount: account })),
+      lineAccounts: before.payload.lines.map((l) => ({ lineNo: l.lineNo, account })),
       idempotencyKey: randomUUID(),
     });
     expect(edited).toMatchObject({ status: 200, body: { changed: true } });
@@ -293,7 +293,7 @@ suite('chart of accounts: TT133 plus the org sub-accounts (#319)', () => {
     // The next invoice of the vendor is proposed on its default, and approving it as proposed posts there.
     const second = await propose('9002');
     const proposed = await detail(second);
-    expect(proposed.payload.lines.every((l) => l.debitAccount === '6422.MKT')).toBe(true);
+    expect(proposed.payload.lines.every((l) => l.account === '6422.MKT')).toBe(true);
     const posted = await approve(second, proposed.revision);
     const lines = await admin(async (c) =>
       (await c.query<{ account_code: string }>('SELECT DISTINCT account_code FROM ludy_finance.journal_line WHERE entry_id = $1 ORDER BY 1', [posted.journalEntryId])).rows,
@@ -457,7 +457,7 @@ suite('chart of accounts: TT133 plus the org sub-accounts (#319)', () => {
     }
     // A proposal edited onto the sub-account while it was in use.
     const pending = await propose('9003');
-    const edited = await rpc('inbox/edit', owner, { id: pending, revision: 1, lineAccounts: [{ lineNo: 1, debitAccount: '6422.MKT' }], idempotencyKey: randomUUID() });
+    const edited = await rpc('inbox/edit', owner, { id: pending, revision: 1, lineAccounts: [{ lineNo: 1, account: '6422.MKT' }], idempotencyKey: randomUUID() });
     expect(edited).toMatchObject({ status: 200, body: { revision: 2, changed: true } });
     expect(await rpc('accounts/update', owner, { code: '6422.MKT', name: 'Quảng cáo', active: false })).toEqual({
       status: 200,
@@ -470,7 +470,7 @@ suite('chart of accounts: TT133 plus the org sub-accounts (#319)', () => {
     const list = (await rpc('accounts/list', owner, undefined)).body as Array<{ code: string; active: boolean }>;
     expect(list.find((a) => a.code === '6422.MKT')).toMatchObject({ active: false });
     await expect(approve(pending, 2)).rejects.toMatchObject({ code: 'ACCOUNT_INACTIVE', status: 422 });
-    const edit = await rpc('inbox/edit', owner, { id: pending, revision: 2, lineAccounts: [{ lineNo: 2, debitAccount: '6422.MKT' }], idempotencyKey: randomUUID() });
+    const edit = await rpc('inbox/edit', owner, { id: pending, revision: 2, lineAccounts: [{ lineNo: 2, account: '6422.MKT' }], idempotencyKey: randomUUID() });
     expect(edit).toMatchObject({ status: 422, body: { code: 'ACCOUNT_INACTIVE' } });
     expect(await rpc('parties/setDefaultAccount', owner, { partyId: vendor?.id, accountCode: '6422.MKT' })).toMatchObject({ status: 422, body: { code: 'ACCOUNT_INACTIVE' } });
     await expect(

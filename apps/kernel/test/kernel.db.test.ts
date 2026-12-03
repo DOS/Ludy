@@ -400,12 +400,12 @@ suite('kernel on PostgreSQL', () => {
     const approvalRequest = randomUUID();
     const first = await runtime.execute<{ documentId: string; journalEntryId: string }>(
       'kernel.proposal.approve',
-      { acceptUnverifiedSignature: true, id: proposalId, revision: detail.revision, lineAccounts: [{ lineNo: 1, debitAccount: '6422' }] },
+      { acceptUnverifiedSignature: true, id: proposalId, revision: detail.revision, lineAccounts: [{ lineNo: 1, account: '6422' }] },
       { actor: asMfa(users.owner), orgId: orgA, idempotencyKey: approvalRequest },
     );
     const replay = await runtime.execute(
       'kernel.proposal.approve',
-      { acceptUnverifiedSignature: true, id: proposalId, revision: detail.revision, lineAccounts: [{ lineNo: 1, debitAccount: '6422' }] },
+      { acceptUnverifiedSignature: true, id: proposalId, revision: detail.revision, lineAccounts: [{ lineNo: 1, account: '6422' }] },
       { actor: asMfa(users.owner), orgId: orgA, idempotencyKey: approvalRequest },
     );
     expect(replay).toEqual(first);

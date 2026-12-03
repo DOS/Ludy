@@ -22,6 +22,14 @@ import {
   zOrgMinutesLinkList,
   zOrgMinutesLinkListInput,
 } from './meeting-minutes-link.ts';
+import {
+  zMeetingsAttachHrInput,
+  zMeetingsAttachHrResult,
+  zMeetingsDetachHrInput,
+  zMeetingsDetachHrResult,
+  zMeetingsHrLinksInput,
+  zMeetingsHrLinksResult,
+} from './hr-minutes-copy.ts';
 import { z } from 'zod';
 import { zFollowupReplies } from './meeting-followup-replies.ts';
 import { zSpeakingStyle, zSpeakingStyleInput } from './meeting-speaking-style.ts';
@@ -591,6 +599,12 @@ export const meetingsContract = {
     revoke: oc.input(zMinutesLinkRevoke).output(zMinutesLinkRevoked),
     list: oc.input(zMinutesLinkList).output(zMinutesLinkItems),
     orgList: oc.input(zOrgMinutesLinkListInput).output(zOrgMinutesLinkList),
+  },
+  // ADR-0063 (#5914): attach or detach published interview/1:1 minutes to an HR record (recorder + owner/admin, id-only markers).
+  minutesHr: {
+    list: oc.input(zMeetingsHrLinksInput).output(zMeetingsHrLinksResult),
+    attach: oc.input(zMeetingsAttachHrInput).output(zMeetingsAttachHrResult),
+    detach: oc.input(zMeetingsDetachHrInput).output(zMeetingsDetachHrResult),
   },
   // A member's own webhook for the minutes they publish (A6, #3164): the card reads `get`, `set` makes or changes it (the secret comes back once, when it is made), `rotateSecret`, `clear` and
   // `test` (a `ping` with no meeting data). The owner's `switch` (off by default) gates all of it; nothing is sent while it is off.
