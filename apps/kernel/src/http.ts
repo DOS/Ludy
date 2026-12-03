@@ -24,6 +24,7 @@ import {
   MAX_SOCIAL_VIDEO_MS,
   MAX_UPLOAD_BYTES,
   ORG_HEADER,
+  PROJECT_PORTAL_PAGE_PREFIX,
   ROADMAP_VOTER_HEADER,
   SIGN_DEPOSIT_PROOF_MAX_BYTES,
   SIGN_DIRECT_PAGE_PATH,
@@ -282,11 +283,13 @@ import {
   runPublicRoadmapVote,
   verifyRoadmapVoterClaim,
 } from './projects-public-roadmap.ts';
+import { PORTAL_PUBLIC_VIEWS_PER_MINUTE, portalView } from './projects-portal.ts';
 import {
   SIGN_ATTACHMENT_MAX_BYTES,
   SIGN_ATTACHMENT_UPLOADS_MAX,
   SIGN_ATTACHMENTS_PER_MINUTE,
   SIGN_DELEGATES_PER_MINUTE,
+  SIGN_COMMENTS_PER_MINUTE,
   SIGN_DEPOSIT_NOTICE_PER_MINUTE,
   SIGN_DEPOSIT_NOTICE_UPLOADS_MAX,
   SIGN_DEPOSIT_QR_PER_MINUTE,
@@ -296,6 +299,7 @@ import {
   SIGN_PDFS_PER_MINUTE,
   SIGN_SUBMITS_PER_MINUTE,
   SIGN_TOKEN_ATTACHMENTS_PER_MINUTE,
+  SIGN_TOKEN_COMMENTS_PER_MINUTE,
   SIGN_TOKEN_DELEGATES_PER_MINUTE,
   SIGN_TOKEN_DEPOSIT_NOTICE_PER_MINUTE,
   SIGN_TOKEN_DEPOSIT_QR_PER_MINUTE,
@@ -311,6 +315,7 @@ import {
   resolvePublicDepositQr,
   resolvePublicPdf,
   runSignAttachmentUpload,
+  runSignComment,
   runSignDecline,
   runSignDelegate,
   runSignDepositNotice,
@@ -518,6 +523,8 @@ export interface HttpDeps {
     tokenSubmit: RateLimiter;
     delegate: RateLimiter;
     tokenDelegate: RateLimiter;
+    comment: RateLimiter;
+    tokenComment: RateLimiter;
     attachment: RateLimiter;
     tokenAttachment: RateLimiter;
     attachmentUploads: ConcurrencyLimiter;
@@ -564,6 +571,10 @@ export interface HttpDeps {
     otpVerify: RateLimiter;
     ideas: RateLimiter;
     votes: RateLimiter;
+  }>;
+  // Per-client rate limiter for Projects Client Portal public routes (#5893).
+  portalLimits?: Partial<{
+    views: RateLimiter;
   }>;
   // Per-client, per-opening, and CV upload concurrency limiters for HR Stage 7F public careers routes (#5383).
   careersLimits?: Partial<{
@@ -1105,8 +1116,8 @@ export function createHttpApp(deps: HttpDeps) {
   const { config, runtime, store, authenticate } = deps;
   const app = new Hono<{ Variables: { user: AuthUser } }>();
   // One drafts budget (#386) for the API: a person's own drafts and the MCP draft tool of an AI app take their turns from the same counters and the same one-at-a-time rule.
-  const drafts = new DraftBudget();
-  const rpc = createRpcHandler(runtime, deps.mailer ? createInviteMailSender(deps.mailer, appUrl(config), {}, config.INBOUND_DOMAIN && config.INBOUND_SECRET ? config.INBOUND_DOMAIN : null, config.BRAND_NAME) : undefined, deps.channels, deps.socialWriter, deps.taxLookup, drafts, undefined, deps.portalSync, deps.bookingReader, deps.aiMeter, deps.aiEnabled, deps.conversationReader, deps.summaryModel ?? null, deps.aiPrice, deps.signAi ?? null, store);
+  const drafts = new DraftBudget({ replicas: config.LUDY_API_REPLICAS });
+  const rpc = createRpcHandler(runtime, deps.mailer ? createInviteMailSender(deps.mailer, appUrl(config), {}, config.INBOUND_DOMAIN && config.INBOUND_SECRET ? config.INBOUND_DOMAIN : null, config.BRAND_NAME) : undefined, deps.channels, deps.socialWriter, deps.taxLookup, drafts, undefined, deps.portalSync, deps.bookingReader, deps.aiMeter, deps.aiEnabled, deps.conversationReader, deps.summaryModel ?? null, deps.aiPrice, deps.signAi ?? null, store, undefined, drafts.replicas);
   const perMinute = config.API_RATE_LIMIT_PER_MINUTE;
   const limiter = deps.rateLimiter !== undefined ? deps.rateLimiter : perMinute > 0 ? new RateLimiter({ perMinute }) : null;
 
@@ -1422,11 +1433,15 @@ export function createHttpApp(deps: HttpDeps) {
     app.post(
       '/webhooks/mail/:provider',
       async (c, next) => {
-        if (c.req.param('provider') !== mailer.name) return c.json({ code: 'NOT_FOUND' }, 404);
+        if (c.req.param('provider') !== mailer.name) {
+          c.header('connection', 'close');
+          return c.json({ code: 'NOT_FOUND' }, 404);
+        }
         const decision = mailLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
         if (!decision.allowed) {
           warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
           c.header('retry-after', String(decision.retryAfterSeconds));
+          c.header('connection', 'close');
           return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
         }
         await next();
@@ -1470,11 +1485,15 @@ export function createHttpApp(deps: HttpDeps) {
     app.post(
       '/api/bank-feed/:provider/webhook',
       async (c, next) => {
-        if (!Object.hasOwn(bankFeedWebhooks, c.req.param('provider'))) return c.json({ code: 'NOT_FOUND' }, 404);
+        if (!Object.hasOwn(bankFeedWebhooks, c.req.param('provider'))) {
+          c.header('connection', 'close');
+          return c.json({ code: 'NOT_FOUND' }, 404);
+        }
         const decision = noticeLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
         if (!decision.allowed) {
           warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
           c.header('retry-after', String(decision.retryAfterSeconds));
+          c.header('connection', 'close');
           return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
         }
         await next();
@@ -1509,11 +1528,15 @@ export function createHttpApp(deps: HttpDeps) {
     app.post(
       '/api/bank-feed/:provider/webhook/:hookKey',
       async (c, next) => {
-        if (!Object.hasOwn(bankFeedHooks, c.req.param('provider'))) return c.json({ code: 'NOT_FOUND' }, 404);
+        if (!Object.hasOwn(bankFeedHooks, c.req.param('provider'))) {
+          c.header('connection', 'close');
+          return c.json({ code: 'NOT_FOUND' }, 404);
+        }
         const decision = hookAddressLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
         if (!decision.allowed) {
           warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
           c.header('retry-after', String(decision.retryAfterSeconds));
+          c.header('connection', 'close');
           return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
         }
         await next();
@@ -1731,6 +1754,7 @@ export function createHttpApp(deps: HttpDeps) {
         if (!decision.allowed) {
           warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
           c.header('retry-after', String(decision.retryAfterSeconds));
+          c.header('connection', 'close');
           return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
         }
         if (!getUnsignedLimit().take('global').allowed) {
@@ -1739,6 +1763,7 @@ export function createHttpApp(deps: HttpDeps) {
             lastUnsignedShedLogAt = now;
             console.warn('[misa-amis-callback] unsigned budget exhausted: CALLBACK_UNAVAILABLE');
           }
+          c.header('connection', 'close');
           return c.json({ code: 'CALLBACK_UNAVAILABLE' }, 503);
         }
         await next();
@@ -1785,6 +1810,7 @@ export function createHttpApp(deps: HttpDeps) {
           if (!decision.allowed) {
             warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
             c.header('retry-after', String(decision.retryAfterSeconds));
+            c.header('connection', 'close');
             return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
           }
         }
@@ -1817,6 +1843,7 @@ export function createHttpApp(deps: HttpDeps) {
           if (!decision.allowed) {
             warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
             c.header('retry-after', String(decision.retryAfterSeconds));
+            c.header('connection', 'close');
             return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
           }
         }
@@ -1884,6 +1911,7 @@ export function createHttpApp(deps: HttpDeps) {
       if (decision.allowed) return null;
       warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
       c.header('retry-after', String(decision.retryAfterSeconds));
+      c.header('connection', 'close');
       return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
     };
     app.get(FACEBOOK_WEBHOOK_PATH, (c) => {
@@ -1929,6 +1957,7 @@ export function createHttpApp(deps: HttpDeps) {
       if (decision.allowed) return null;
       warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
       c.header('retry-after', String(decision.retryAfterSeconds));
+      c.header('connection', 'close');
       return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
     };
     app.get(WHATSAPP_WEBHOOK_PATH, (c) => {
@@ -1976,40 +2005,49 @@ export function createHttpApp(deps: HttpDeps) {
       if (decision.allowed) return null;
       warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
       c.header('retry-after', String(decision.retryAfterSeconds));
+      c.header('connection', 'close');
       return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
     };
-    app.post(ADS_DELETION_PATH, bodyLimit({ maxSize: MAX_ADS_DELETION_BYTES }), async (c) => {
-      const limited = take(c);
-      if (limited) return limited;
-      try {
-        const outcome = await acceptMetaDeletion(
-          runtime,
-          {
-            ads: adsDeletion?.appSecret,
-            adsPrevious: adsDeletion?.appSecretPrevious,
-            adsVerifyPrevious: metaPreviousSignatures && adsDeletion?.verifyPreviousSignatures !== false,
-            adsWrite: adsWriteDeletion?.appSecret,
-            adsWritePrevious: adsWriteDeletion?.appSecretPrevious,
-            adsWriteVerifyPrevious: metaPreviousSignatures && adsWriteDeletion?.verifyPreviousSignatures !== false,
-            conversations: conversationsDeletion?.appSecret,
-            conversationsPrevious: conversationsDeletion?.appSecretPrevious,
-            conversationsVerifyPrevious: metaPreviousSignatures && conversationsDeletion?.verifyPreviousSignatures !== false,
-            instagram: conversationsDeletion?.instagramAppSecret,
-            instagramPrevious: conversationsDeletion?.instagramAppSecretPrevious,
-            instagramVerifyPrevious: metaPreviousSignatures && conversationsDeletion?.verifyPreviousSignatures !== false,
-            threads: conversationsDeletion?.threadsAppSecret,
-            threadsPrevious: conversationsDeletion?.threadsAppSecretPrevious,
-            threadsVerifyPrevious: metaPreviousSignatures && conversationsDeletion?.verifyPreviousSignatures !== false,
-          },
-          await c.req.text(),
-        );
-        if (outcome.status !== 200) return c.json({ code: outcome.code }, outcome.status);
-        // What Meta asks for: where the person can see the request's status, and the code that names it.
-        return c.json({ url: `${config.PUBLIC_URL}${ADS_DELETION_PATH}?code=${outcome.code}`, confirmation_code: outcome.code });
-      } catch (error) {
-        return problem(c, error);
-      }
-    });
+    // Rate limit before bodyLimit so a throttled chunked POST is refused before reading any body (#4092).
+    app.post(
+      ADS_DELETION_PATH,
+      async (c, next) => {
+        const limited = take(c);
+        if (limited) return limited;
+        await next();
+      },
+      bodyLimit({ maxSize: MAX_ADS_DELETION_BYTES }),
+      async (c) => {
+        try {
+          const outcome = await acceptMetaDeletion(
+            runtime,
+            {
+              ads: adsDeletion?.appSecret,
+              adsPrevious: adsDeletion?.appSecretPrevious,
+              adsVerifyPrevious: metaPreviousSignatures && adsDeletion?.verifyPreviousSignatures !== false,
+              adsWrite: adsWriteDeletion?.appSecret,
+              adsWritePrevious: adsWriteDeletion?.appSecretPrevious,
+              adsWriteVerifyPrevious: metaPreviousSignatures && adsWriteDeletion?.verifyPreviousSignatures !== false,
+              conversations: conversationsDeletion?.appSecret,
+              conversationsPrevious: conversationsDeletion?.appSecretPrevious,
+              conversationsVerifyPrevious: metaPreviousSignatures && conversationsDeletion?.verifyPreviousSignatures !== false,
+              instagram: conversationsDeletion?.instagramAppSecret,
+              instagramPrevious: conversationsDeletion?.instagramAppSecretPrevious,
+              instagramVerifyPrevious: metaPreviousSignatures && conversationsDeletion?.verifyPreviousSignatures !== false,
+              threads: conversationsDeletion?.threadsAppSecret,
+              threadsPrevious: conversationsDeletion?.threadsAppSecretPrevious,
+              threadsVerifyPrevious: metaPreviousSignatures && conversationsDeletion?.verifyPreviousSignatures !== false,
+            },
+            await c.req.text(),
+          );
+          if (outcome.status !== 200) return c.json({ code: outcome.code }, outcome.status);
+          // What Meta asks for: where the person can see the request's status, and the code that names it.
+          return c.json({ url: `${config.PUBLIC_URL}${ADS_DELETION_PATH}?code=${outcome.code}`, confirmation_code: outcome.code });
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
     app.get(ADS_DELETION_PATH, async (c) => {
       const limited = take(c);
       if (limited) return limited;
@@ -2028,17 +2066,28 @@ export function createHttpApp(deps: HttpDeps) {
     const domain = config.INBOUND_DOMAIN;
     // The previous value too while a rotation is under way (#1214): the mail worker and the kernel switch apart.
     const secrets = config.INBOUND_SECRET_PREVIOUS ? [config.INBOUND_SECRET, config.INBOUND_SECRET_PREVIOUS] : [config.INBOUND_SECRET];
-    app.post('/api/inbound/email', bodyLimit({ maxSize: MAX_EMAIL_BYTES }), async (c) => {
-      if (!secretMatches(c.req.header('authorization'), secrets)) return c.json({ code: 'UNAUTHENTICATED' }, 401);
-      try {
-        const raw = new Uint8Array(await c.req.arrayBuffer());
-        // Stored and queued only; the worker parses it and files the attachments (External-tenant gate T5).
-        const result = await acceptInboundEmail({ runtime, store, domain }, raw, readRecipientHeader(c));
-        return c.json(result, 202);
-      } catch (error) {
-        return problem(c, error);
-      }
-    });
+    // Check shared secret before bodyLimit so an unauthenticated chunked POST is refused before reading any body (#4092).
+    app.post(
+      '/api/inbound/email',
+      async (c, next) => {
+        if (!secretMatches(c.req.header('authorization'), secrets)) {
+          c.header('connection', 'close');
+          return c.json({ code: 'UNAUTHENTICATED' }, 401);
+        }
+        await next();
+      },
+      bodyLimit({ maxSize: MAX_EMAIL_BYTES }),
+      async (c) => {
+        try {
+          const raw = new Uint8Array(await c.req.arrayBuffer());
+          // Stored and queued only; the worker parses it and files the attachments (External-tenant gate T5).
+          const result = await acceptInboundEmail({ runtime, store, domain }, raw, readRecipientHeader(c));
+          return c.json(result, 202);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
   }
 
   // The public booking page (#1318), with the crm module: no account. GET reads an event type's free slots; POST either
@@ -2325,6 +2374,8 @@ export function createHttpApp(deps: HttpDeps) {
     const signTokenSubmitLimit = deps.signLimits?.tokenSubmit ?? new RateLimiter({ perMinute: SIGN_TOKEN_SUBMITS_PER_MINUTE });
     const signDelegateLimit = deps.signLimits?.delegate ?? new RateLimiter({ perMinute: SIGN_DELEGATES_PER_MINUTE });
     const signTokenDelegateLimit = deps.signLimits?.tokenDelegate ?? new RateLimiter({ perMinute: SIGN_TOKEN_DELEGATES_PER_MINUTE });
+    const signCommentLimit = deps.signLimits?.comment ?? new RateLimiter({ perMinute: SIGN_COMMENTS_PER_MINUTE });
+    const signTokenCommentLimit = deps.signLimits?.tokenComment ?? new RateLimiter({ perMinute: SIGN_TOKEN_COMMENTS_PER_MINUTE });
     const signAttachmentLimit = deps.signLimits?.attachment ?? new RateLimiter({ perMinute: SIGN_ATTACHMENTS_PER_MINUTE });
     const signTokenAttachmentLimit = deps.signLimits?.tokenAttachment ?? new RateLimiter({ perMinute: SIGN_TOKEN_ATTACHMENTS_PER_MINUTE });
     const signAttachmentUploads = deps.signLimits?.attachmentUploads ?? new ConcurrencyLimiter({ total: SIGN_ATTACHMENT_UPLOADS_MAX, perKey: SIGN_ATTACHMENT_UPLOADS_MAX });
@@ -2474,6 +2525,19 @@ export function createHttpApp(deps: HttpDeps) {
     app.post('/api/sign/delegate', signEdgeGuard(signDelegateLimit), signBodyLimit(4096), async (c) => {
       try {
         const res = await runSignDelegate(runtime, signBilling, await c.req.json().catch(() => null), signMeta(c), (hash) => signTokenDelegateLimit.take(hash));
+        if (res.status === 'not_found') return signOpaqueNotFound(c);
+        if (res.status === 'already_used') return c.json({ code: 'SIGN_ALREADY_SUBMITTED', message: 'This signing link has already been used' }, 409);
+        if (res.status === 'rate_limited') return signRateLimited(c, res.retryAfterSeconds);
+        if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+        return c.json(res.result);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/sign/comment', signEdgeGuard(signCommentLimit), signBodyLimit(16 * 1024), async (c) => {
+      try {
+        const res = await runSignComment(runtime, signBilling, await c.req.json().catch(() => null), signMeta(c), (hash) => signTokenCommentLimit.take(hash));
         if (res.status === 'not_found') return signOpaqueNotFound(c);
         if (res.status === 'already_used') return c.json({ code: 'SIGN_ALREADY_SUBMITTED', message: 'This signing link has already been used' }, 409);
         if (res.status === 'rate_limited') return signRateLimited(c, res.retryAfterSeconds);
@@ -3264,6 +3328,42 @@ export function createHttpApp(deps: HttpDeps) {
         if (res.status === 'not_found') return roadmapOpaqueNotFound(c);
         if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
         return c.json(res.result);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    // Orgless public Projects Client Portal view (#5893, ADR-0062, ADR-0053):
+    // 43-char capability token in POST JSON body only, SHA-256 lookup, uniform 404, 60/min IP rate limit,
+    // 2 KB body cap, and no-store/no-referrer/noindex headers.
+    const portalViewLimit = deps.portalLimits?.views ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_VIEWS_PER_MINUTE });
+    app.post('/api/projects/portal/view', roadmapBodyLimit(2048), async (c) => {
+      setRoadmapSecurityHeaders(c);
+      c.header('x-robots-tag', 'noindex, nofollow');
+      const decision = portalViewLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json(
+          {
+            code: 'RATE_LIMITED',
+            message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau',
+            retryAfterSeconds: decision.retryAfterSeconds,
+          },
+          429,
+        );
+      }
+      try {
+        const view = await portalView(runtime, await c.req.json().catch(() => null));
+        return view
+          ? c.json(view)
+          : c.json(
+              {
+                code: 'PORTAL_LINK_INVALID',
+                message: 'Liên kết cổng khách hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn',
+              },
+              404,
+            );
       } catch (error) {
         return problem(c, error);
       }
@@ -6778,8 +6878,11 @@ export function createHttpApp(deps: HttpDeps) {
       const isCareersPage =
         c.req.path === CAREERS_PAGE_PREFIX ||
         c.req.path.startsWith(`${CAREERS_PAGE_PREFIX}/`);
+      const isPortalPage =
+        c.req.path === PROJECT_PORTAL_PAGE_PREFIX ||
+        c.req.path.startsWith(`${PROJECT_PORTAL_PAGE_PREFIX}/`);
       const roadmapRoute = matchPublicRoadmapPagePath(c.req.path);
-      let pageCsp = isSignPage || isCareersPage ? signCsp : csp;
+      let pageCsp = isSignPage || isCareersPage || isPortalPage ? signCsp : csp;
       if (roadmapRoute) {
         const frameAncestors =
           c.req.query('embed') === '1'
@@ -6788,10 +6891,13 @@ export function createHttpApp(deps: HttpDeps) {
         pageCsp = contentSecurityPolicy(authOriginUrl, directOrigin, false, null, hostedOrigin, frameAncestors);
       }
       c.header('content-security-policy', pageCsp);
-      if (isSignPage || isCareersPage || roadmapRoute) {
+      if (isSignPage || isCareersPage || roadmapRoute || isPortalPage) {
         c.header('referrer-policy', 'no-referrer');
         c.header('cache-control', 'no-store');
         c.header('x-content-type-options', 'nosniff');
+      }
+      if (isPortalPage) {
+        c.header('x-robots-tag', 'noindex, nofollow');
       }
       indexHtml ??= await readFile(indexPath, 'utf8');
       return c.html(indexHtml);

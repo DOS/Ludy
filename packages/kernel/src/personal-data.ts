@@ -30,6 +30,9 @@ import {
   PROJECT_CYCLE_NAME_MAX,
   PROJECT_DESCRIPTION_MAX,
   PROJECT_NAME_MAX,
+  PROJECT_PORTAL_LABEL_MAX,
+  PROJECT_PORTAL_TASK_SUMMARY_MAX,
+  PROJECT_PORTAL_TASK_TITLE_MAX,
   PROJECT_TASK_TITLE_MAX,
   PROJECT_TEMPLATE_TASK_DESCRIPTION_MAX,
   PROJECT_TIME_NOTE_MAX,
@@ -51,7 +54,7 @@ import {
   type PersonalDataResult,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type QueryContext } from '@ludy/kernel-runtime';
-import { MAIL_SOURCES_LEFT_OUT } from './offboarding.ts';
+import { EXPORT_FORMAT, EXPORT_RETENTION_MAX_DAYS, MAIL_SOURCES_LEFT_OUT } from './offboarding.ts';
 
 export { personalDataProbe, type Probe };
 
@@ -508,12 +511,16 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: "What was said in a meeting, which may name or describe a person: found where the actor reads the meeting; counted per recorder where the owner cannot; deleted with the meeting (its recorder, an owner, or the retention job)",
   },
-  // The live preview of a meeting being recorded (ADR-0052 L4a-2, issue #3110): the recorder's own Vy's transcription of the pieces sent so far. Only the recorder reads it (no
-  // finder, owner or admin can), the batch transcript replaces it, and it goes with the meeting, so a request is answered the way it is for the transcript: by deleting the meeting.
+  // The live preview of a meeting being recorded or not yet replaced by a batch transcript (ADR-0052 L4a-2, #3110, #6004):
+  // persisted up to 30 days via meeting_draft_purge and readable only by the recorder. The finder lists matching lines for
+  // the recorder (personal_row_ids kind 8) and counts unreadable matches per recorder (personal_matches); personal_erase
+  // redacts live_line.text in-place (preserving seq and created_at so active capture windows stay monotonic), either
+  // immediately for the recorder or after a 24h notice for other owners.
   'ludy_meetings.live_line.text': {
     kind: 'free_text',
     handling: 'erase',
-    reason: "A draft of what was said in a meeting being recorded, which may name or describe a person: read by its recorder alone, replaced by the transcript after the meeting, deleted with the meeting (its recorder, an owner, or the retention job), 30 days after it was made, and 30 days after its recorder was removed (the former-member purge of their Vy data)",
+    reason:
+      'What was said in a live recording preview before batch transcription replaced it, which may name or describe a person: found for its recorder, counted per recorder where the owner cannot read, redacted in place on request, and auto-purged after 30 days, on meeting deletion, or 30 days after the recorder is removed',
   },
   // Short-lived Vy daily briefing prep lines (#5080, ADR-0049): held privately for the opted-in member for at most 36 hours.
   // No finder reads them; counts per org are reported via morning_brief_lines_counts(), matching rows are erased via
@@ -742,6 +749,26 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: "A project cycle's goal, which may mention a person: mentions are replaced with a redaction marker",
   },
+  'ludy_projects.portal_link.label': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Client portal link label, which may name a person or carry an email or number; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.portal_link.allowed_emails': {
+    kind: 'email_list',
+    handling: 'erase',
+    reason: 'Optional client email allowlist on a project client portal link; erased on matching email (and revokes the link if empty)',
+  },
+  'ludy_projects.portal_task.client_title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional client-facing deliverable title override on a portal task; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.portal_task.client_summary': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional client-facing deliverable summary on a portal task; mentions are replaced with a redaction marker',
+  },
   'ludy_projects.roadmap_board.title': {
     kind: 'free_text',
     handling: 'erase',
@@ -950,6 +977,11 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'keep_record',
     reason: 'Counterparty name on post-signature contract obligation record preserved alongside executed agreement terms; purged on org deletion',
   },
+  'ludy_sign.envelope_page_text.page_text': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Extracted per-page contract PDF/DOCX text indexed for Contract Vault search; retained with the agreement record and purged on org deletion',
+  },
   'ludy_sign.kyc_check.findings_json': {
     kind: 'free_text',
     handling: 'erase',
@@ -1013,6 +1045,41 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'other',
     handling: 'hashed',
     reason: 'Keyed SHA-256 hash of signer IP address recorded on post-sign deposit transfer notice without storing raw IP',
+  },
+  'ludy_sign.envelope_comment.quote_excerpt': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Contract clause excerpt quoted in signer Q&A negotiation thread; purged on org deletion',
+  },
+  'ludy_sign.envelope_comment.author_label': {
+    kind: 'name',
+    handling: 'keep_record',
+    reason: 'Comment author display label on signer Q&A negotiation thread; purged on org deletion',
+  },
+  'ludy_sign.envelope_comment.body': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Clause Q&A negotiation message body retained with envelope history; purged on org deletion',
+  },
+  'ludy_sign.envelope_comment.ip_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Keyed SHA-256 hash of signer IP address recorded on clause Q&A submission without storing raw IP',
+  },
+  'ludy_sign.envelope_comment.signer_identity_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Keyed SHA-256 identity epoch digest binding signer Q&A threads to a single recipient identity',
+  },
+  'ludy_sign.envelope_comment.author_email_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Org-scoped SHA-256 hash of signer email enabling PDPL erasure across multi-hop delegation',
+  },
+  'ludy_sign.envelope_comment.user_agent': {
+    kind: 'other',
+    handling: 'keep_record',
+    reason: 'Device user-agent string recorded on clause Q&A submission; purged on org deletion',
   },
 } as const satisfies Record<string, PersonalDataColumn>;
 
@@ -1227,7 +1294,16 @@ async function meetingScan<T>(trx: QueryContext['trx'], run: () => Promise<T>): 
 }
 
 // The tables of ludy_meetings.personal_row_ids's kind codes.
-const MEETING_ROW_TABLES: Record<number, string> = { 1: 'transcript_segment', 2: 'meeting_result', 3: 'action_item', 4: 'meeting', 5: 'meeting_note', 6: 'meeting_chapter', 7: 'meeting_label' };
+const MEETING_ROW_TABLES: Record<number, string> = {
+  1: 'transcript_segment',
+  2: 'meeting_result',
+  3: 'action_item',
+  4: 'meeting',
+  5: 'meeting_note',
+  6: 'meeting_chapter',
+  7: 'meeting_label',
+  8: 'live_line',
+};
 
 // Caller-RLS meeting visibility and active text retention check for meetings.meeting roadmap signals (#4600, ADR-0047).
 function meetingSignalReadable(alias: 't' | 's'): RawBuilder<boolean> {
@@ -1637,13 +1713,11 @@ export const PROJECT_WEEKLY_MAIL_SHORT_NUMBER_REASON =
 export const PROJECT_WEEKLY_MAIL_DELIVERED_REASON =
   'Project weekly status mails that were already handed to their recipients (delivered, or possibly delivered) cannot be recalled: the erasure dropped the copy of the text that Ludy holds, not the copies in the recipients\' mailboxes';
 export const MEMBER_VY_RESULT_REASON =
-  "Answers of each member's Vy (the row count is all of the organization's, not this person's) are held privately for that member and cannot be read here; they expire on their own (at most 31 days) and are never sent anywhere";
-// What the owner is told when a member's private meeting rows are counted, not read (#3584): a member's machine translations of meetings and the live preview lines of the meetings they recorded
+  "Answers of each member's Vy (the row count is all of the organization's, not this person's) are held privately for that member and cannot be read here; they expire on their own (at most 31 days) and are never sent anywhere. Those of a meeting this erasure rewrote were dropped with it";
+// What the owner is told when a member's private meeting translations are counted, not read (#3584): a member's machine translations of meetings
 // are sealed to that member, so an erasure cannot read them; they go with their meeting and, once the member is removed, in the 30-day former-member purge of their Vy data.
 export const MEMBER_TRANSLATION_REASON =
   "Machine translations of meetings (the row count is all of the organization's, not this person's) are held privately for the member who asked and cannot be read here; they go with their meeting, and 30 days after that member is removed";
-export const MEMBER_LIVE_LINE_REASON =
-  "Live preview lines of meetings being recorded or not yet transcribed (the row count is all of the organization's, not this person's) are held privately for the recorder and cannot be read here; they are replaced by the transcript, expire 30 days after they were made, go with their meeting, and go 30 days after their recorder is removed";
 export const MEMBER_BRIEF_LINES_REASON =
   "Short-lived Vy daily briefing prep lines (the row count is all of the organization's, not this person's) are held privately for the opted-in member and cannot be read here; matching lines were erased, and remaining lines auto-expire within 36 hours, go with their meeting, and go when that member is removed";
 export const MEMBER_BRIEF_DRAFT_REASON =
@@ -1679,6 +1753,9 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_column.name',
   'ludy_projects.project_cycle.name',
   'ludy_projects.project_cycle.goal',
+  'ludy_projects.portal_link.label',
+  'ludy_projects.portal_task.client_title',
+  'ludy_projects.portal_task.client_summary',
   'ludy_finance.cash_forecast_item.label',
   'ludy_projects.roadmap_board.title',
   'ludy_projects.roadmap_board.description',
@@ -1706,6 +1783,7 @@ const SHORT_NUMBER_MEETING_COLUMNS = new Set([
   'ludy_meetings.meeting.place',
   'ludy_meetings.transcript_segment.text',
   'ludy_meetings.transcript_segment.speaker_label',
+  'ludy_meetings.live_line.text',
   'ludy_meetings.meeting_result.summary',
   'ludy_meetings.meeting_result.decisions',
   'ludy_meetings.action_item.title',
@@ -2138,6 +2216,34 @@ export const personalDataErase = defineCommand({
            SET recipients = ARRAY(SELECT r.v FROM pg_catalog.unnest(t.recipients) AS r(v) WHERE pg_catalog.lower(r.v) <> ${probe.email})
          WHERE t.org_id = ${ctx.orgId}::uuid AND ${match('email_list', 't.recipients') ?? never}`.execute(ctx.trx);
       add('ludy_social.report_schedule.recipients', Number(schedules.numAffectedRows ?? 0) + Number(dropped.numAffectedRows ?? 0));
+
+      // Client portal allowed_emails (#5893, ADR-0062): compute remaining emails and revoke in one atomic UPDATE
+      // so concurrent erasures never strip the last email without setting revoked_at.
+      const portalErased = await sql`
+        UPDATE ludy_projects.portal_link t
+           SET allowed_emails = CASE
+                 WHEN COALESCE(
+                   pg_catalog.cardinality(
+                     ARRAY(SELECT r.v FROM pg_catalog.unnest(t.allowed_emails) AS r(v) WHERE pg_catalog.lower(r.v) <> ${probe.email})
+                   ),
+                   0
+                 ) = 0 THEN NULL
+                 ELSE ARRAY(SELECT r.v FROM pg_catalog.unnest(t.allowed_emails) AS r(v) WHERE pg_catalog.lower(r.v) <> ${probe.email})
+               END,
+               revoked_at = CASE
+                 WHEN COALESCE(
+                   pg_catalog.cardinality(
+                     ARRAY(SELECT r.v FROM pg_catalog.unnest(t.allowed_emails) AS r(v) WHERE pg_catalog.lower(r.v) <> ${probe.email})
+                   ),
+                   0
+                 ) = 0 THEN COALESCE(t.revoked_at, ${ctx.now})
+                 ELSE t.revoked_at
+               END,
+               updated_at = ${ctx.now}
+         WHERE t.org_id = ${ctx.orgId}::uuid
+           AND t.allowed_emails IS NOT NULL
+           AND ${match('email_list', 't.allowed_emails') ?? never}`.execute(ctx.trx);
+      add('ludy_projects.portal_link.allowed_emails', Number(portalErased.numAffectedRows ?? 0));
     }
 
     // Unsealed eSign recipients (#3323, #3427): erase unsealed signers (locking envelope -> signer -> signing_token ->
@@ -2154,6 +2260,7 @@ export const personalDataErase = defineCommand({
         delegatedNames?: number;
         delegatedEmails?: number;
         delegationReasons?: number;
+        comments?: number;
       };
     }>`
       SELECT ludy_sign.personal_erase_unsealed_signers(${probe.kind}, ${probeValue(probe)}) AS counts
@@ -2170,6 +2277,7 @@ export const personalDataErase = defineCommand({
       add('ludy_sign.signer.delegated_from_name', erasedSign.delegatedNames ?? 0);
       add('ludy_sign.signer.delegated_from_email', erasedSign.delegatedEmails ?? 0);
       add('ludy_sign.signer.delegation_reason', erasedSign.delegationReasons ?? 0);
+      add('ludy_sign.envelope_comment.body', erasedSign.comments ?? 0);
     }
     if (probe.kind === 'email') {
       const { rows: signOtp } = await sql<{ count: number }>`
@@ -2361,7 +2469,7 @@ export const personalDataErase = defineCommand({
     // Meeting text (#2594, ADR-0047 points 2 and 7, ADR-0037 section 5): every whole mention of the value is redacted in place. In a row the owner reads (their own meeting, a
     // published row of a meeting they are a reader of) at once: the owner's own erasure is the authority, as for a shared note. In a row the owner cannot read, only when an earlier
     // notice named its meeting at the text it has now and its recorder was told at least 24 hours ago (ludy_meetings.personal_erase): the rest stays, counted. Nothing but the text
-    // changes: the taint of a draft, the audio, the video, the files and the Vy results stay as they are. A scan the statement timeout stopped redacts nothing and is said so.
+    // changes: the taint of a draft, the audio, the video and the files stay as they are; the private Vy results of a meeting it rewrote are dropped (#5950), those of the others stay. A scan the statement timeout stopped redacts nothing and is said so.
     // A number of fewer than 10 digits may as well be a date or a figure in the text (#3064), and a redaction cannot be undone: the definer is not called, nothing of the meeting text (nor its
     // follow-up mails, nor the retention dates it would have reported) changes, and the rows are counted below, as the activity lines and tasks are (ACTIVITY_REDACT_MIN_DIGITS).
     const shortNumber = probe.kind === 'digits' && probe.digits.length < ACTIVITY_REDACT_MIN_DIGITS;
@@ -2430,6 +2538,15 @@ export const personalDataErase = defineCommand({
           })),
         );
     add('ludy_meetings.meeting_note.body', (noteErase ?? []).reduce((n, r) => n + r.notes, 0));
+    // The private Vy results of the meetings this erasure rewrote (#5950): a result held under the subject (meeting, id) can hold the words the rows no longer do (a summary, chapters, a transcription, the minutes of
+    // a note, a procedure), and lives 30 days; they are dropped here, whatever the feature and whichever member asked, and so are the results of the meetings recorded by a member whose rough notes were rewritten.
+    // The definer is the owner's (the results are sealed to their member, so no member-scoped command reaches them all); a failure here rolls the whole erasure back.
+    const changedMeetings = [...new Set((redaction ?? []).filter((r) => Number(r.lines) + Number(r.results) + Number(r.items) + Number(r.titles) > 0).map((r) => r.meeting_id))];
+    const changedRecorders = [...new Set((noteErase ?? []).filter((r) => r.notes > 0).map((r) => r.recorderUserId))];
+    const privateResultsDropped =
+      changedMeetings.length + changedRecorders.length === 0
+        ? 0
+        : Number((await sql<{ n: number }>`SELECT ludy_meetings.erase_drop_private_results(${sql.val(changedMeetings)}::uuid[], ${sql.val(changedRecorders)}::uuid[]) AS n`.execute(ctx.trx)).rows[0]?.n ?? 0);
     // The rows the owner cannot read, counted for the answer (the finder below lists the ones they read): read only, by the same matcher, under the same timeout.
     const shortMeetingCounts = shortNumber
       ? await meetingScan(ctx.trx, async () =>
@@ -2761,6 +2878,48 @@ export const personalDataErase = defineCommand({
          RETURNING ${freeTextMatch(probe, sql.ref('o.title'))} AS title, coalesce(${freeTextMatch(probe, sql.ref('o.description'))}, false) AS description`.execute(ctx.trx);
       add('ludy_projects.roadmap_board.title', roadmapBoards.filter((r) => r.title).length);
       add('ludy_projects.roadmap_board.description', roadmapBoards.filter((r) => r.description).length);
+
+      // Client portal tasks and links (#5893, ADR-0062) BEFORE projects: preserves child-before-parent lock order.
+      const portalTaskTitleMatch = freeTextMatch(probe, sql.ref('pt.client_title'));
+      const portalTaskSummaryMatch = freeTextMatch(probe, sql.ref('pt.client_summary'));
+      const { rows: portalTasks } = await sql<{ client_title: boolean; client_summary: boolean }>`
+        UPDATE ludy_projects.portal_task pt
+           SET client_title = CASE
+                                WHEN pt.client_title IS NOT NULL AND ${portalTaskTitleMatch}
+                                  THEN COALESCE(
+                                    NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pt.client_title'), REDACTED_MARK)}, ${PROJECT_PORTAL_TASK_TITLE_MAX}::int)), ''),
+                                    ${REDACTED_MARK}
+                                  )
+                                ELSE pt.client_title
+                              END,
+               client_summary = CASE
+                                  WHEN pt.client_summary IS NOT NULL AND ${portalTaskSummaryMatch}
+                                    THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pt.client_summary'), REDACTED_MARK)}, ${PROJECT_PORTAL_TASK_SUMMARY_MAX}::int)
+                                  ELSE pt.client_summary
+                                END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.portal_task o
+         WHERE o.org_id = pt.org_id AND o.id = pt.id AND pt.org_id = ${ctx.orgId}::uuid
+           AND ((pt.client_title IS NOT NULL AND coalesce(${portalTaskTitleMatch}, false))
+             OR (pt.client_summary IS NOT NULL AND coalesce(${portalTaskSummaryMatch}, false)))
+         RETURNING (o.client_title IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.client_title'))}, false)) AS client_title,
+                   (o.client_summary IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.client_summary'))}, false)) AS client_summary`.execute(ctx.trx);
+      add('ludy_projects.portal_task.client_title', portalTasks.filter((r) => r.client_title).length);
+      add('ludy_projects.portal_task.client_summary', portalTasks.filter((r) => r.client_summary).length);
+
+      const portalLinkLabelMatch = freeTextMatch(probe, sql.ref('pl.label'));
+      const { rows: portalLinks } = await sql<{ label: boolean }>`
+        UPDATE ludy_projects.portal_link pl
+           SET label = COALESCE(
+                         NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pl.label'), REDACTED_MARK)}, ${PROJECT_PORTAL_LABEL_MAX}::int)), ''),
+                         ${REDACTED_MARK}
+                       ),
+               updated_at = ${ctx.now}
+          FROM ludy_projects.portal_link o
+         WHERE o.org_id = pl.org_id AND o.id = pl.id AND pl.org_id = ${ctx.orgId}::uuid
+           AND ${portalLinkLabelMatch}
+         RETURNING ${freeTextMatch(probe, sql.ref('o.label'))} AS label`.execute(ctx.trx);
+      add('ludy_projects.portal_link.label', portalLinks.filter((r) => r.label).length);
 
       // Projects and project templates that quote the person (#2591, #2607): replace mentions in name, description, and template_tasks, bounded to column limits.
       const projectName = freeTextMatch(probe, sql.ref('p.name'));
@@ -3096,14 +3255,13 @@ export const personalDataErase = defineCommand({
       (await sql<{ n: string }>`SELECT COALESCE(pg_catalog.sum(results), 0)::text AS n FROM ludy_kernel.member_vy_private_counts()`.execute(ctx.trx)).rows[0]?.n ?? 0,
     );
     const meetingCounts = (
-      await sql<{ translations: string; live_lines: string }>`SELECT COALESCE(pg_catalog.sum(translations), 0)::text AS translations, COALESCE(pg_catalog.sum(live_lines), 0)::text AS live_lines FROM ludy_meetings.member_private_counts()`.execute(ctx.trx)
+      await sql<{ translations: string }>`SELECT COALESCE(pg_catalog.sum(translations), 0)::text AS translations FROM ludy_meetings.member_private_counts()`.execute(ctx.trx)
     ).rows[0];
     if (vyResults > 0) kept.set('ludy_kernel.member_vy_result.body', { column: 'ludy_kernel.member_vy_result.body', rows: vyResults, reason: MEMBER_VY_RESULT_REASON });
-    // A member's translations of meetings and the preview lines of the meetings they recorded (#3584): private to that member, counted per org as the results are, never read.
+    // A member's translations of meetings (#3584): private to that member, counted per org as the results are, never read.
+    // Matching live_line rows are now scanned and redacted in-place via personal_erase (and un-notified ones reported in ludy_meetings.text).
     const vyTranslations = Number(meetingCounts?.translations ?? 0);
     if (vyTranslations > 0) kept.set('ludy_meetings.translation.body', { column: 'ludy_meetings.translation.body', rows: vyTranslations, reason: MEMBER_TRANSLATION_REASON });
-    const vyLiveLines = Number(meetingCounts?.live_lines ?? 0);
-    if (vyLiveLines > 0) kept.set('ludy_meetings.live_line.text', { column: 'ludy_meetings.live_line.text', rows: vyLiveLines, reason: MEMBER_LIVE_LINE_REASON });
     const vyBriefLines = Number(
       (await sql<{ n: string }>`SELECT COALESCE(pg_catalog.sum(brief_lines), 0)::text AS n FROM ludy_meetings.morning_brief_lines_counts()`.execute(ctx.trx)).rows[0]?.n ?? 0,
     );
@@ -3151,13 +3309,56 @@ export const personalDataErase = defineCommand({
       if (k.column === 'ludy_notes.attachment') continue;
       keptRows.set(k.column, (keptRows.get(k.column) ?? 0) + k.rows);
     }
+    // Unexpired sealed org exports (#6048): kept intact until expires_at (+1 day retention) so archive verification
+    // and audit trail integrity hold; report count and latest expiry to the owner without exposing manifest keys or PII.
+    const { rows: sealedExportRows } = await sql<{ count: number; latest_expires_at: Date | null }>`
+      WITH export_records AS MATERIALIZED (
+        SELECT a.detail ->> 'manifest_key' AS manifest_key,
+               a.detail ->> 'expires_at' AS expires_at_text
+          FROM ludy_kernel.audit_event a
+         WHERE a.org_id = ${ctx.orgId}::uuid
+           AND a.occurred_at >= pg_catalog.now() - pg_catalog.make_interval(days => ${EXPORT_RETENTION_MAX_DAYS + 1}::int)
+           AND a.command = 'kernel.org.export.record'
+           AND a.outcome = 'ok'
+           AND a.actor_type = 'system'
+           AND a.detail ->> 'format' = ${EXPORT_FORMAT}
+           AND NULLIF(a.detail ->> 'manifest_key', '') IS NOT NULL
+           AND a.detail ->> 'expires_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$'
+      ), live_exports AS (
+        SELECT manifest_key,
+               pg_catalog.max(expires_at_text::timestamptz) AS expires_at
+          FROM export_records
+         WHERE expires_at_text::timestamptz > pg_catalog.now()
+         GROUP BY manifest_key
+      )
+      SELECT pg_catalog.count(*)::int AS count,
+             pg_catalog.max(expires_at) AS latest_expires_at
+        FROM live_exports`.execute(ctx.trx);
+    const sealedExportCount = Number(sealedExportRows[0]?.count ?? 0);
+    const sealedExportLatest = sealedExportRows[0]?.latest_expires_at ?? null;
+    const sealedExports =
+      sealedExportCount > 0 && sealedExportLatest
+        ? { count: sealedExportCount, latestExpiresAt: new Date(sealedExportLatest).toISOString() }
+        : undefined;
     const result: PersonalDataErasure = {
       erased: [...erased].map(([column, rows]) => ({ column, rows })),
       ...((noteErase ?? []).length > 0 ? { meetingNotes: noteErase ?? [] } : {}),
       kept: [...kept.values()].map((k) => ({ column: k.column, rows: k.rows, reason: k.reason })),
+      ...(sealedExports ? { sealedExports } : {}),
     };
     // Counts and ids only: the value and the text never reach the audit log.
-    ctx.audit({ kind: probe.kind, erased: Object.fromEntries(erased), kept: Object.fromEntries(keptRows), kept_parties: keptParties, follow_up_mails: followupMails, tracker_alert_mails: trackerAlertMails, project_weekly_mails: projectWeeklyMails, private_deleted: { notes: privateRows.flatMap((r) => r.note_ids), todos: privateRows.flatMap((r) => r.todo_ids) } });
+    ctx.audit({
+      kind: probe.kind,
+      erased: Object.fromEntries(erased),
+      kept: Object.fromEntries(keptRows),
+      kept_parties: keptParties,
+      follow_up_mails: followupMails,
+      private_vy_results_dropped: privateResultsDropped,
+      tracker_alert_mails: trackerAlertMails,
+      project_weekly_mails: projectWeeklyMails,
+      private_deleted: { notes: privateRows.flatMap((r) => r.note_ids), todos: privateRows.flatMap((r) => r.todo_ids) },
+      ...(sealedExports ? { sealed_exports: sealedExports.count } : {}),
+    });
     return result;
   },
 });

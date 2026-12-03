@@ -180,8 +180,8 @@ suite('the recorder\'s Vy summary copied into the draft (#2580, M6 part B1)', ()
   const asMfa = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
   const eraseValue = (value: string) => runtime.execute('kernel.personal_data.erase', { value }, { actor: asMfa('owner'), orgId, idempotencyKey: randomUUID() });
 
-  it('a real erasure of a value the run was made from refuses the copy of its summary and chapters, and the preview of an expansion of the notes (#5922)', async () => {
-    const value = 'nguoi.xoa@summary.test';
+  // The three runs of one meeting (a summary, chapters, and the expansion of the notes), made from its lines and its notes, for the two tests below.
+  async function threeRunsOf(value: string): Promise<{ meetingId: string; summary: string; chapters: string; expansion: string }> {
     // Recorded by the owner, so the erasure reaches it.
     const meetingId = await seedMeeting('owner', []);
     await lineWith(meetingId, `Liên hệ ${value} để gửi báo giá`);
@@ -189,13 +189,31 @@ suite('the recorder\'s Vy summary copied into the draft (#2580, M6 part B1)', ()
     const summary = await finishedRun('owner', meetingId, BODY);
     const chapters = await finishedRun('owner', meetingId, { chapters: [{ title: 'Báo giá', startSeconds: 5 }], dropped: 0 }, 'meetings.chapters');
     const expansion = await finishedRun('owner', meetingId, { enhanced: { sections: [{ key: null, lines: [{ own: true, text: `Hẹn ${value}`, seconds: null }] }] }, summary: '', decisions: [], items: [], dropped: 0 });
-    // Before the erasure the preview reads.
+    // Before anything changes the preview reads.
     expect(await query('owner', 'meetings.notes.preview', { meetingId, runId: expansion })).toMatchObject({ runId: expansion });
-    await eraseValue(value);
-    // The lines and the notes of the meeting are rewritten, the results of the runs are still stored (the erasure never reads them): their keys are of words that are gone.
+    return { meetingId, summary, chapters, expansion };
+  }
+
+  it('a change of the lines or of the notes after the run refuses the copy of its summary and chapters, and the preview of an expansion of the notes (#5922)', async () => {
+    const { meetingId, summary, chapters, expansion } = await threeRunsOf('nguoi.sua@summary.test');
+    // A correction that leaves the results stored (the erasure drops them, see the next test): the lines and the notes are other words now, and the keys of the runs are of the words that were.
+    await sqlAdmin(`UPDATE ludy_meetings.transcript_segment SET text = $3 WHERE org_id = $1 AND meeting_id = $2`, [orgId, meetingId, 'Liên hệ lại để gửi báo giá']);
+    // The notes as another words: a raw update, since the save command asks for the version the notes were opened at (#5926) and this test is about the keys, not that guard.
+    await sqlAdmin(`UPDATE ludy_meetings.meeting_note SET body = $3 WHERE org_id = $1 AND meeting_id = $2`, [orgId, meetingId, 'Hẹn lại']);
     expect(await refuses(exec('owner', 'meetings.summary.copy_result', { meetingId, runId: summary }))).toBe('SUMMARY_SOURCE_CHANGED');
     expect(await refuses(exec('owner', 'meetings.chapters.copy_result', { meetingId, runId: chapters }))).toBe('CHAPTERS_STALE');
     expect(await refuses(query('owner', 'meetings.notes.preview', { meetingId, runId: expansion }))).toBe('SUMMARY_SOURCE_CHANGED');
+    expect((await results('owner', meetingId)).draft).toBeNull();
+  });
+
+  it('a real erasure of a value the run was made from drops the results, so the copy of its summary and chapters and the preview of the notes find nothing (#5922, #5950)', async () => {
+    const value = 'nguoi.xoa@summary.test';
+    const { meetingId, summary, chapters, expansion } = await threeRunsOf(value);
+    await eraseValue(value);
+    // The erasure rewrote the lines and the notes and dropped every private result of the meeting: the runs are gone, whatever their keys were.
+    expect(await refuses(exec('owner', 'meetings.summary.copy_result', { meetingId, runId: summary }))).toBe('SUMMARY_RESULT_NOT_FOUND');
+    expect(await refuses(exec('owner', 'meetings.chapters.copy_result', { meetingId, runId: chapters }))).toBe('SUMMARY_RESULT_NOT_FOUND');
+    expect(await refuses(query('owner', 'meetings.notes.preview', { meetingId, runId: expansion }))).toBe('SUMMARY_RESULT_NOT_FOUND');
     expect((await results('owner', meetingId)).draft).toBeNull();
   });
 

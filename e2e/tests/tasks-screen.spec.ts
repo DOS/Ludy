@@ -26,7 +26,8 @@ test('Team tasks: one name, one filter popover, the keys, and the first row on a
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`/o/${slug}/tasks`);
     await expect(page.getByRole('heading', { name: 'Việc nhóm', level: 1 })).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Việc nhóm', exact: true }).first()).toBeVisible();
+    // The menu item is "Việc" (lean nav F4, #4794); the screen's own name, its H1 and tab title, stays "Việc nhóm".
+    await expect(page.getByRole('navigation').getByRole('link', { name: 'Việc', exact: true })).toBeVisible();
     await expect(page).toHaveTitle(/Việc nhóm/);
     await expect(page.getByRole('main')).not.toContainText('sơ đồ');
   });
@@ -81,7 +82,7 @@ test('Team tasks: one name, one filter popover, the keys, and the first row on a
     await expect(panel()).toHaveCount(0);
   });
 
-  await test.step('TK-3: My work has no second tab strip beside the menu, and keeps its hint', async () => {
+  await test.step('TK-3: My work has no other menu items in its page, and keeps its hint', async () => {
     await page.goto(`/o/${slug}/my-work`);
     await expect(page.getByRole('heading', { name: 'Việc của tôi', level: 1 })).toBeVisible();
     for (const name of ['Ghi chú', 'Việc nhóm', 'Dự án', 'Cuộc họp']) {

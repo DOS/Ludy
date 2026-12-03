@@ -157,7 +157,8 @@ describe('apps of the shell (#1528, #3225)', () => {
     expect(currentMenuItem('/o/acme/social/inbox/')).toBe('/o/$slug/social/inbox');
     expect(currentMenuItem('/o/acme/social')).toBe('/o/$slug/social');
     expect(currentMenuItem('/o/acme/social/new')).toBe('/o/$slug/social');
-    expect(currentMenuItem('/o/acme/social/notifications')).toBe('/o/$slug/social/notifications');
+    // The post updates are the second tab of Bài đăng (lean nav F5, #4795): the item stays current on it.
+    expect(currentMenuItem('/o/acme/social/notifications')).toBe('/o/$slug/social');
     expect(currentMenuItem('/o/acme/documents')).toBe('/o/$slug/inbox');
     expect(currentMenuItem('/o/acme/sign/templates')).toBe('/o/$slug/sign/envelopes');
     expect(currentMenuItem('/o/acme/sign/verify')).toBe('/o/$slug/sign/verify');
@@ -197,9 +198,9 @@ describe('apps of the shell (#1528, #3225)', () => {
       ]);
     const none = buildApps(flagged([]));
     expect(none.flatMap((a) => a.groups.map((g) => g.id))).not.toContain('more');
-    // Tài chính and eSign flag items for real (lean nav F2 and F7); the apps no manifest flags are the same with or without the flags.
-    expect(none.filter((a) => a.id !== 'sign' && a.id !== 'finance').map((a) => [a.id, a.groups.map((g) => [g.id, g.items.map((i) => i.to)])])).toEqual(
-      APPS.filter((a) => a.id !== 'sign' && a.id !== 'finance').map((a) => [a.id, a.groups.map((g) => [g.id, g.items.map((i) => i.to)])]),
+    // Tài chính, Engage, Nhân sự and eSign flag items for real (lean nav F2, F5, F6 and F7); the apps no manifest flags are the same with or without the flags.
+    expect(none.filter((a) => a.id !== 'sign' && a.id !== 'finance' && a.id !== 'engage' && a.id !== 'hr').map((a) => [a.id, a.groups.map((g) => [g.id, g.items.map((i) => i.to)])])).toEqual(
+      APPS.filter((a) => a.id !== 'sign' && a.id !== 'finance' && a.id !== 'engage' && a.id !== 'hr').map((a) => [a.id, a.groups.map((g) => [g.id, g.items.map((i) => i.to)])]),
     );
     // Two items of Tài chính flagged: they leave the group for the last one, in the order ITEM_ORDER gives (the VAT screen before the journal).
     const finance = buildApps(flagged(['vat', 'journal'])).find((a) => a.id === 'finance');

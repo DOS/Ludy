@@ -9,6 +9,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { ErrorText } from './ui.tsx';
+import { MeetingAskCustomer } from './meeting-ask-customer.tsx';
 import { installedModules } from '../lib/org-modules.ts';
 
 export const meetingsInstalled = (): boolean => installedModules().includes('meetings');
@@ -41,6 +42,12 @@ export function LinkedMeetings({ kind, targetId }: { kind: Exclude<MeetingLinkKi
             </li>
           ))}
         </ul>
+      )}
+      {/* The question box (#5980): only for a party or a deal that has a meeting the member reads, since there is nothing to ask about otherwise. */}
+      {(kind === 'party' || kind === 'deal') && (meetings.data?.length ?? 0) > 0 && (
+        <div className="mt-3">
+          <MeetingAskCustomer kind={kind} targetId={targetId} />
+        </div>
       )}
     </div>
   );

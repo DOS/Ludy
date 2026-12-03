@@ -325,12 +325,13 @@ suite('the recorder\'s Vy procedure route and save (#5888)', () => {
     expect(await notesOf(meetingId)).toEqual([]);
   });
 
-  it('refuses a proposal after personal data in a transcript line was erased: the save is refused and writes no note', async () => {
+  it('refuses a proposal after personal data in a transcript line was erased: the erasure dropped the result, so the save finds nothing and writes no note (#5950)', async () => {
     // The owner records this meeting, so the erase (an owner's act) reads the line it holds the value in.
     const meetingId = await seedMeeting('owner', [[0, 10, SECRET_LINE, 'Hà'], [10, 20, STEP_LINE_1, 'Nam'], [20, 30, STEP_LINE_2, 'Hà'], [40, 50, 'Số liên hệ của khách là 0912345678', 'Hà']]);
     const runId = await propose('owner', meetingId);
     await runtime.execute('kernel.personal_data.erase', { value: '0912345678' }, { actor: asMfa('owner'), orgId, idempotencyKey: randomUUID() });
-    expect(await refuses(save('owner', meetingId, runId))).toBe('PROCEDURE_STALE');
+    // The erasure rewrote the line and dropped every private result of the meeting (#5950): the run is gone, whatever its key was. A changed source that keeps the result is PROCEDURE_STALE (the correction test above).
+    expect(await refuses(save('owner', meetingId, runId))).toBe('PROCEDURE_RESULT_GONE');
     expect(await notesOf(meetingId)).toEqual([]);
   });
 });

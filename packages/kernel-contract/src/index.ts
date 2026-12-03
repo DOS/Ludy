@@ -71,6 +71,7 @@ export * from './home-layout.ts';
 export * from './coworkers.ts';
 export * from './sign-field-logic.ts';
 export * from './sign.ts';
+export * from './projects-portal.ts';
 export * from './projects-roadmap.ts';
 export * from './projects-triage.ts';
 export * from './projects-github.ts';

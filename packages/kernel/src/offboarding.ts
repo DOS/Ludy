@@ -318,6 +318,8 @@ export const EXPORT_TABLES = {
   // worker's system context). Never a body: the results and the memory are sealed to their member, and a person who leaves is purged, so an export carries only that they existed.
   'kernel.member_vy_private_count': { from: 'ludy_kernel.member_vy_private_counts()', omit: [] },
   'projects.member_capacity': { from: 'ludy_projects.member_capacity', omit: [] },
+  'projects.portal_link': { from: 'ludy_projects.portal_link', omit: ['token_hash'] },
+  'projects.portal_task': { from: 'ludy_projects.portal_task', omit: [] },
   'projects.project': { from: 'ludy_projects.project', omit: [] },
   'projects.project_column': { from: 'ludy_projects.project_column', omit: [] },
   'projects.project_cycle': { from: 'ludy_projects.project_cycle', omit: [] },
@@ -346,6 +348,10 @@ export const EXPORT_TABLES = {
     from: '(SELECT e.* FROM ludy_sign.envelope e WHERE ludy_sign.is_exportable_envelope_id(e.org_id, e.id))',
     omit: [],
   },
+  'sign.envelope_comment': {
+    from: '(SELECT ec.* FROM ludy_sign.envelope_comment ec WHERE ludy_sign.is_exportable_envelope_id(ec.org_id, ec.envelope_id))',
+    omit: ['ip_hash', 'signer_identity_hash', 'author_email_hash'],
+  },
   'sign.envelope_deposit': {
     from: '(SELECT d.* FROM ludy_sign.envelope_deposit d WHERE ludy_sign.is_exportable_envelope_id(d.org_id, d.envelope_id))',
     omit: ['signer_ip_hash'],
@@ -357,6 +363,10 @@ export const EXPORT_TABLES = {
   'sign.envelope_obligation': {
     from: '(SELECT o.* FROM ludy_sign.envelope_obligation o WHERE ludy_sign.is_exportable_envelope_id(o.org_id, o.envelope_id))',
     omit: [],
+  },
+  'sign.envelope_page_text': {
+    from: '(SELECT pt.* FROM ludy_sign.envelope_page_text pt WHERE ludy_sign.is_exportable_envelope_id(pt.org_id, pt.envelope_id))',
+    omit: ['search'],
   },
   'sign.signer': {
     from: '(SELECT s.* FROM ludy_sign.signer s WHERE ludy_sign.is_exportable_envelope_id(s.org_id, s.envelope_id))',

@@ -1699,5 +1699,106 @@ export const aiLogicSource = defineQuery({
   },
 });
 
+export interface SignPostSealSource {
+  envelopeId: string;
+  title: string;
+  status: string;
+  sealStatus: string | null;
+  sourceKind: string;
+  sourceId: string | null;
+  certificateCode: string | null;
+  completedAt: string | null;
+  counterpartyName: string | null;
+  contractValue: string | null;
+  currency: string;
+  depositAmount: string | null;
+  depositMemoToken: string | null;
+  aiStopped: boolean;
+  parties: Array<{ name: string; roleLabel: string | null }>;
+}
+
+export const aiPostSealSource = defineQuery({
+  name: 'sign.ai.post_seal_source',
+  input: z.strictObject({ envelopeId: zId }),
+  access: WRITERS,
+  handler: async (ctx, input): Promise<SignPostSealSource> => {
+    const env = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select([
+        'id',
+        'title',
+        'status',
+        'seal_status',
+        'source_kind',
+        'source_id',
+        'certificate_code',
+        'completed_at',
+        'created_by',
+        'retained_org_visible',
+        'retained_reader_ids',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId)
+      .executeTakeFirst();
+    if (!env) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Signing envelope not found');
+    }
+    assertCanAccessEnvelopeRow(ctx, env, 'Signing envelope not found');
+    await assertCanAccessMeetingMinutesEnvelopeRow(ctx, env, 'Signing envelope not found');
+    if (env.source_kind === 'hr_contract' || env.source_kind === 'meeting_minutes') {
+      throw new DomainError(
+        'SIGN_CONFIDENTIAL_POST_SEAL_FORBIDDEN',
+        403,
+        'Post-seal cash bridge drafts are not permitted on HR contract or meeting minutes envelopes',
+      );
+    }
+
+    const [signers, obligation, deposit, aiStopped] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_sign.signer')
+        .select(['name', 'role_label'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', env.id)
+        .where('signer_role', '<>', 'cc')
+        .orderBy('routing_order', 'asc')
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .limit(20)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_sign.envelope_obligation')
+        .select(['counterparty_name', 'contract_value', 'currency'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', env.id)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_sign.envelope_deposit')
+        .select(['amount', 'memo_token'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', env.id)
+        .executeTakeFirst(),
+      isSignAiStoppedOnTrx(ctx.trx, ctx.orgId),
+    ]);
+
+    return {
+      envelopeId: env.id,
+      title: cleanLine(env.title, 300),
+      status: env.status,
+      sealStatus: env.seal_status,
+      sourceKind: env.source_kind,
+      sourceId: env.source_id,
+      certificateCode: env.certificate_code,
+      completedAt: env.completed_at ? new Date(env.completed_at).toISOString() : null,
+      counterpartyName: obligation?.counterparty_name ?? null,
+      contractValue: obligation?.contract_value ? String(obligation.contract_value) : null,
+      currency: obligation?.currency ?? 'VND',
+      depositAmount: deposit?.amount ? String(deposit.amount) : null,
+      depositMemoToken: deposit?.memo_token ?? null,
+      aiStopped,
+      parties: signers.map((s) => ({ name: s.name, roleLabel: s.role_label })),
+    };
+  },
+});
+
 export const signAiCommands = [envelopeProposeFields, aiAnalysisRecord];
-export const signAiQueries = [aiAnalysisSource, aiAnalysisGet, aiLogicSource];
+export const signAiQueries = [aiAnalysisSource, aiAnalysisGet, aiLogicSource, aiPostSealSource];

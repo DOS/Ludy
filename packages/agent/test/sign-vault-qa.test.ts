@@ -111,6 +111,150 @@ describe('sign.vault_qa prompt fencing and control-character stripping (#4439)',
     expect(prompt.match(/<<</g)).toHaveLength(2);
     expect(prompt.match(/>>>/g)).toHaveLength(2);
   });
+
+  it('includes deterministic portfolio summary numbers and multi-doc page metadata in prompt and grounding (#6023)', () => {
+    const requestWithPortfolio: SignVaultQaRequest = {
+      question: 'Tong gia tri hop dong VND va rui ro playbook hien tai la bao nhieu?',
+      portfolioSummary: {
+        asOfDate: '2026-12-01',
+        totalEnvelopes: 14,
+        statusCounts: { activeCount: 4, completedCount: 8, draftCount: 1, closedCount: 1 },
+        currencyTotals: [
+          {
+            currency: 'VND',
+            totalValue: '150000000.00',
+            activeValue: '50000000.00',
+            completedValue: '100000000.00',
+            totalCount: 10,
+            activeCount: 4,
+            completedCount: 6,
+          },
+        ],
+        expiring: {
+          overdueExpired: { count: 0, valuesByCurrency: [] },
+          within30Days: { count: 2, valuesByCurrency: [{ currency: 'VND', amount: '25000000.00', contractCount: 2 }] },
+          within60Days: { count: 2, valuesByCurrency: [{ currency: 'VND', amount: '25000000.00', contractCount: 2 }] },
+          within90Days: { count: 3, valuesByCurrency: [{ currency: 'VND', amount: '40000000.00', contractCount: 3 }] },
+        },
+        risks: {
+          playbookOpenRiskEnvelopes: 2,
+          playbookFailFindings: 1,
+          playbookWarnFindings: 3,
+          kycPendingCount: 1,
+          kycMismatchCount: 1,
+          kycNeedsReviewCount: 0,
+        },
+      },
+      candidates: [
+        {
+          envelopeId: ENV_A,
+          title: 'Hop dong van chuyen 2027',
+          status: 'completed',
+          pageCount: 6,
+          snippets: [
+            {
+              pageNumber: 5,
+              docIndex: 2,
+              docPageNumber: 1,
+              kind: 'page_text',
+              text: 'Phu luc 2 quy dinh gia tri don hang 50000000 VND va han thanh toan 15 ngay.',
+            },
+          ],
+        },
+      ],
+    };
+
+    const prompt = signVaultQaPrompt(requestWithPortfolio);
+    expect(prompt).toContain('Portfolio Rollup (deterministic DB aggregate as of 2026-12-01)');
+    expect(prompt).toContain('150000000.00 VND');
+    expect(prompt).toContain('[page 5 | doc 2 p.1 | page_text]');
+
+    // Grounded answer using formatted portfolio rollup total + citation passes number check!
+    const okRes = checkSignVaultAnswer(requestWithPortfolio, {
+      answer:
+        'Danh muc hien co 14 hop dong voi tong gia tri 150.000.000 VND (2 hop dong sap het han trong 30 ngay, 2 hop dong co canh bao playbook) va phu luc 2 doc 2 page 1 ghi gia tri 50.000.000 VND.',
+      citations: [
+        {
+          envelopeId: ENV_A,
+          pageNumber: 5,
+          quoteExcerpt: 'gia tri don hang 50000000 VND',
+        },
+      ],
+    });
+    expect(okRes.kind).toBe('answer');
+
+    // Invented portfolio amount not in summary or snippet is still rejected!
+    const badRes = checkSignVaultAnswer(requestWithPortfolio, {
+      answer: 'Tong gia tri danh muc la 999.000.000 VND theo hop dong da ky.',
+      citations: [
+        {
+          envelopeId: ENV_A,
+          pageNumber: 5,
+          quoteExcerpt: 'gia tri don hang 50000000 VND',
+        },
+      ],
+    });
+    expect(badRes).toEqual({
+      kind: 'none',
+      code: 'REFUSED',
+      summary: null,
+      droppedCitationCount: 0,
+    });
+
+    // Attributing portfolio total (150M VND) to a single cited contract ("Hop dong van chuyen 2027") is rejected!
+    const misattributedRes = checkSignVaultAnswer(requestWithPortfolio, {
+      answer: 'Hop dong van chuyen 2027 co tong gia tri 150.000.000 VND.',
+      citations: [
+        {
+          envelopeId: ENV_A,
+          pageNumber: 5,
+          quoteExcerpt: 'gia tri don hang 50000000 VND',
+        },
+      ],
+    });
+    expect(misattributedRes).toEqual({
+      kind: 'none',
+      code: 'REFUSED',
+      summary: null,
+      droppedCitationCount: 0,
+    });
+
+    // Attributing portfolio total via singular pronoun ("Hop dong nay...") without portfolio scope is also rejected!
+    const singularMisattributedRes = checkSignVaultAnswer(requestWithPortfolio, {
+      answer: 'Hop dong nay co tong gia tri 150.000.000 VND.',
+      citations: [
+        {
+          envelopeId: ENV_A,
+          pageNumber: 5,
+          quoteExcerpt: 'gia tri don hang 50000000 VND',
+        },
+      ],
+    });
+    expect(singularMisattributedRes).toEqual({
+      kind: 'none',
+      code: 'REFUSED',
+      summary: null,
+      droppedCitationCount: 0,
+    });
+
+    // Swapping completedValue (100M) for totalValue (150M) under a "total portfolio value" claim is rejected!
+    const swappedMetricRes = checkSignVaultAnswer(requestWithPortfolio, {
+      answer: 'Danh muc co tong gia tri la 100.000.000 VND.',
+      citations: [
+        {
+          envelopeId: ENV_A,
+          pageNumber: 5,
+          quoteExcerpt: 'gia tri don hang 50000000 VND',
+        },
+      ],
+    });
+    expect(swappedMetricRes).toEqual({
+      kind: 'none',
+      code: 'REFUSED',
+      summary: null,
+      droppedCitationCount: 0,
+    });
+  });
 });
 
 describe('checkSignVaultAnswer deterministic citation & red-team checks (#4439)', () => {
