@@ -6,11 +6,14 @@
 -- ludy_meetings.meeting_copies_clear(meeting) clears them: quote_excerpt becomes NULL (the signal stays, with its votes, its party and its counts), a triage item's title becomes the mark '[đã xóa]' and its description NULL
 -- for every status (the status, priority, accepted task and a decline reason a person typed stay; an accepted item's task is the team's own work and has its own rules). It writes only rows of the context org whose
 -- source is that meeting, takes a meeting id and nothing else, and returns how many rows it changed (never text). Who may call it is checked here, not trusted from the caller: a signed-in member who is the meeting's recorder or an
--- owner or admin of the org (the recorder's redaction and delete, an owner's compliance delete), or the system context of the retention job (the text and draft shreds); any other context is refused.
--- Called by: the delete trigger of ludy_meetings.meeting (restated below from 20270412020000 with the call added, only when the context is the org of the row and a member or the system, so a delete outside such a context
--- (the org purge, a database operator) runs as before), meetings.transcript.redact and meetings.retention.shred kinds text and draft.
+-- owner or admin of the org who is not a viewer now (the recorder's redaction and delete, an owner's compliance delete), or the system context of the worker login (the retention job's draft shred and the
+-- replay of a shred); any other context is refused.
+-- Called by: the delete trigger of ludy_meetings.meeting (restated below from 20270412020000 with the call added, only when the context is the org of the row and a member or the system, and not the org purge, which
+-- deletes the signals and the triage items itself; a delete by a database operator has no such context and runs as before), so the recorder's and an owner's delete, the retention text shred (it deletes the meeting) and the
+-- replay of a shred reach it through the trigger; meetings.transcript.redact and meetings.retention.shred kind draft call it themselves, as those two keep the meeting.
 -- A backfill clears the same copies of meetings that no longer exist, org by org through the join, which is safe to run again.
--- EXECUTE goes to the tenant login (the recorder's commands), the app login and the worker (the retention job); nobody else.
+-- EXECUTE goes to the tenant login (the recorder's commands), the worker (the retention job) and the app login, which #6131 registered this definer for; nobody else (the app grant is not needed by any caller and goes
+-- once the registry entry of #6131 is removed, as the invariant suite of the base still lists it).
 SET LOCAL lock_timeout = '2s';
 
 CREATE OR REPLACE FUNCTION ludy_meetings.meeting_copies_clear(p_meeting uuid)
@@ -28,17 +31,21 @@ BEGIN
     RAISE EXCEPTION 'MEETINGS_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
   IF v_actor = 'user' THEN
-    -- The recorder of THIS meeting, or an owner or admin of the org; a meeting that is not there or is another's is refused the same way.
+    -- The recorder of THIS meeting (while still a member who is not a viewer), or an owner or admin of the org; a meeting that is not there or is another's is refused the same way.
     IF v_user IS NULL OR NOT EXISTS (
       SELECT 1 FROM ludy_meetings.meeting m
+        JOIN ludy_kernel.tenant_member tm ON tm.org_id = m.org_id AND tm.user_id = v_user
        WHERE m.org_id = v_org AND m.id = p_meeting
          AND (
-           m.recorder_user_id = v_user
-           OR EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = v_org AND tm.user_id = v_user AND tm.role IN ('owner', 'admin'))
+           (m.recorder_user_id = v_user AND tm.role <> 'viewer')
+           OR tm.role IN ('owner', 'admin')
          )
     ) THEN
       RAISE EXCEPTION 'MEETINGS_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
+  ELSIF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    -- The system context is the worker's: the retention job and the replay of a shred run on that login only.
+    RAISE EXCEPTION 'MEETINGS_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
 
   -- migration-lint: cross-module the quote copied from a meeting into a roadmap signal goes with the meeting (#6037); the Projects schema has no hook of its own for a meeting
@@ -77,8 +84,10 @@ BEGIN
   -- migration-lint: cross-module the meeting's delete removes the notes made from its transcript (#5888); the notes schema has no hook of its own for a meeting
   DELETE FROM ludy_notes.note n WHERE n.org_id = OLD.org_id AND n.source_meeting_id = OLD.id;
 
-  -- The quote and the text copied into roadmap signals and triage items (#6037). Only in the org's own member or system context: the org purge and a database operator delete a meeting with no such context.
-  IF ludy_kernel.ctx_org_id() IS NOT DISTINCT FROM OLD.org_id AND ludy_kernel.ctx_actor_type() IN ('user', 'system') THEN
+  -- The quote and the text copied into roadmap signals and triage items (#6037). Only in the org's own member or system context, and not in the org purge (it runs in the system context of the org it closes and
+  -- deletes the signals and the triage items itself, so a call per meeting would be two scans of a triage table with no index on its source for rows about to go); a database operator has no such context.
+  IF ludy_kernel.ctx_org_id() IS NOT DISTINCT FROM OLD.org_id AND ludy_kernel.ctx_actor_type() IN ('user', 'system')
+     AND pg_catalog.current_setting('ludy.org_purge', true) IS DISTINCT FROM OLD.org_id::text THEN
     PERFORM ludy_meetings.meeting_copies_clear(OLD.id);
   END IF;
 

@@ -12,8 +12,9 @@ import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { TranscriptRedactCandidates } from '@ludy/kernel-contract';
-import { Runtime, mintContextToken } from '@ludy/kernel-runtime';
+import { Runtime, mintContextToken, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { orgPurgeCommand, runOrgPurge } from '../src/org-purge.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -23,6 +24,17 @@ const SYSTEM = { type: 'system' as const, component: 'test.copies-clear' };
 const MARK = '[đã xóa]';
 // Text no audit row may hold.
 const CANARY = 'CANARY_QUOTE_CHOT_GIA_RIENG';
+
+// A blob store that holds nothing: the purge asks it to delete the org's files, and this org has none.
+class EmptyStore implements BlobStore {
+  async put(_key: string, bytes: Uint8Array) {
+    return `content:${sha256Hex(bytes)}`;
+  }
+  async get(key: string): Promise<Uint8Array> {
+    throw new Error(`missing blob: ${key}`);
+  }
+  async delete(): Promise<void> {}
+}
 
 interface Seeded {
   // The number in the canary text of its rows.
@@ -39,6 +51,7 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
   let runtime: Runtime;
   let worker: Runtime;
   let appPool: pg.Pool;
+  let workerPool: pg.Pool;
   let orgId = '';
   let otherOrgId = '';
   let boardId = '';
@@ -136,7 +149,7 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
       return url.toString();
     };
     appPool = createPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 });
-    const workerPool = createPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 4 });
+    workerPool = createPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 4 });
     pools.push(appPool, workerPool);
     const registry = { commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] };
     runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(registry);
@@ -229,8 +242,10 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
     expect(await worker.execute('meetings.retention.shred', { meetingId: due, kind: 'text' }, { actor: SYSTEM, orgId })).toMatchObject({ applied: true });
     await expectCopiesGone(dueCopies);
     expect((await signal(earlyCopies.signalId))?.quote_excerpt).toContain(CANARY);
-    expect((await audit('meetings.retention.shred', due))[0]?.detail).toMatchObject({ applied: true, clearedCopies: 3 });
-    expect((await audit('meetings.retention.shred', early))[0]?.detail).toMatchObject({ applied: false, clearedCopies: 0 });
+    // The purge deletes the meeting, so the delete trigger cleared the copies: the audit row says nothing of a count the command cannot know.
+    expect((await audit('meetings.retention.shred', due))[0]?.detail).toMatchObject({ applied: true });
+    expect((await audit('meetings.retention.shred', due))[0]?.detail).not.toHaveProperty('clearedCopies');
+    expect((await audit('meetings.retention.shred', early))[0]?.detail).toMatchObject({ applied: false });
     await noCanaryInAudit();
   });
 
@@ -305,6 +320,14 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
     expect(await call('admin', meeting)).toBeNull();
     expect(await call('recorder', meeting)).toBeNull();
     expect(await call('recorder', randomUUID())).toBe('42501');
+    // A recorder who has since become a viewer may not any more; an owner is not tested as a viewer, and the role goes back.
+    await sqlAdmin("UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2", [orgId, users.recorder]);
+    try {
+      expect(await call('recorder', meeting)).toBe('42501');
+    } finally {
+      await sqlAdmin("UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2", [orgId, users.recorder]);
+    }
+    expect(await call('recorder', meeting)).toBeNull();
   });
 
   it('the backfill of the migration clears the copies of a meeting deleted before and keeps those of a live one and of another org', async () => {
@@ -317,7 +340,7 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
     // The two statements of the migration, as they are in the file.
     const { readFileSync } = await import('node:fs');
     const file = readFileSync(fileURLToPath(new URL('../../../supabase/migrations/20270413160000_ludy_meetings_copies_clear.sql', import.meta.url)), 'utf8');
-    const backfill = file.slice(file.indexOf('UPDATE ludy_projects.roadmap_signal s'));
+    const backfill = file.slice(file.indexOf('-- The backfill:'));
     await admin((c) => c.query(backfill));
     await expectCopiesGone(goneCopies);
     // The other org has no such meeting either: its copies of a missing source are cleared by the same join, each org through its own rows.
@@ -326,5 +349,57 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
     // A second run changes nothing.
     await admin((c) => c.query(backfill));
     expect((await signal(liveCopies.signalId))?.quote_excerpt).toContain(CANARY);
+  });
+
+  it('the org purge does not call the definer per meeting (it deletes the signals and the triage items itself), while a recorder\'s delete does', async () => {
+    // A probe on the two tables counts the UPDATEs the definer would make, per org.
+    await sqlAdmin('CREATE TABLE public.copies_clear_probe (org_id uuid NOT NULL)');
+    await sqlAdmin(`CREATE FUNCTION public.copies_clear_probe_fn() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+      BEGIN INSERT INTO public.copies_clear_probe (org_id) VALUES (NEW.org_id); RETURN NEW; END $$`);
+    for (const table of ['roadmap_signal', 'project_triage_item']) {
+      await sqlAdmin(`CREATE TRIGGER copies_clear_probe BEFORE UPDATE ON ludy_projects.${table} FOR EACH ROW EXECUTE FUNCTION public.copies_clear_probe_fn()`);
+    }
+    const probed = async (org: string) => Number((await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM public.copies_clear_probe WHERE org_id = $1', [org]))[0]?.n);
+    try {
+      // Control: a recorder's delete reaches the definer through the trigger, so the probe sees its UPDATEs.
+      const mine = await seedMeeting();
+      await seedCopies(mine);
+      await exec('recorder', 'meetings.meeting.delete', { meetingId: mine });
+      expect(await probed(orgId)).toBeGreaterThan(0);
+
+      // The other org is closed by the purge with a meeting and its copies in it.
+      const meeting = await seedMeeting('owner2', otherOrgId);
+      await seedCopies(meeting, otherOrgId);
+      const dayMs = 24 * 60 * 60 * 1000;
+      await admin(async (c) => {
+        await c.query('BEGIN');
+        await c.query('SET LOCAL session_replication_role = replica');
+        await c.query(`UPDATE ludy_kernel.tenant SET apps_off = '{}', status = 'offboarding' WHERE org_id = $1::uuid`, [otherOrgId]);
+        await c.query(
+          `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+           VALUES ($1, $2, 'user', $3, 'kernel.org.offboard', $4, 'ok', $5, '{}'::jsonb),
+                  ($1, $6, 'system', NULL, 'kernel.org.export.record', $7, 'ok', $5, '{"format":"crove.org-export.v2","file_count":1}'::jsonb)`,
+          [otherOrgId, new Date(Date.now() - 40 * dayMs), users.owner2, randomUUID(), '0'.repeat(64), new Date(Date.now() - 31 * dayMs), randomUUID()],
+        );
+        await c.query('COMMIT');
+      });
+      const purger = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({ commands: [orgPurgeCommand({ store: new EmptyStore() })], queries: [] });
+      const logs: string[] = [];
+      const code = await runOrgPurge({ runtime: purger, minDays: 30, log: (l) => logs.push(l), error: (l) => logs.push(l) }, [otherOrgId, '--reason', 'Owner closed the copies test org']);
+      expect(code, logs.join('\n')).toBe(0);
+      const left = await sqlAdmin<{ signals: number; items: number; meetings: number }>(
+        `SELECT (SELECT count(*)::int FROM ludy_projects.roadmap_signal WHERE org_id = $1) AS signals,
+                (SELECT count(*)::int FROM ludy_projects.project_triage_item WHERE org_id = $1) AS items,
+                (SELECT count(*)::int FROM ludy_meetings.meeting WHERE org_id = $1) AS meetings`,
+        [otherOrgId],
+      );
+      expect(left[0]).toEqual({ signals: 0, items: 0, meetings: 0 });
+      // The purge deleted the rows without one UPDATE of them.
+      expect(await probed(otherOrgId)).toBe(0);
+    } finally {
+      for (const table of ['roadmap_signal', 'project_triage_item']) await sqlAdmin(`DROP TRIGGER IF EXISTS copies_clear_probe ON ludy_projects.${table}`);
+      await sqlAdmin('DROP FUNCTION IF EXISTS public.copies_clear_probe_fn()');
+      await sqlAdmin('DROP TABLE IF EXISTS public.copies_clear_probe');
+    }
   });
 });

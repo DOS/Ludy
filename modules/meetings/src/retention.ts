@@ -196,7 +196,6 @@ export const meetingRetentionShred = defineCommand({
     requireSystem(ctx);
     let applied: boolean;
     let mailPayloads = 0;
-    let clearedCopies = 0;
     if (input.kind === 'draft') {
       // Drafts the recorder never published, 30 days after they were made (one statement per table tests stage and age, so a row published meanwhile stays).
       // The follow-up lock first, as the text purge below takes it (the order of a send, a redaction and a delete), so a send waiting on the draft cannot wait on this lock (#5923).
@@ -219,14 +218,14 @@ export const meetingRetentionShred = defineCommand({
       applied = rows[0]?.done === true;
       // The follow-up mails hold a copy of the text the purge just deleted: it goes with it (#3016). Only when the purge ran (a meeting not yet due keeps its text).
       if (applied) mailPayloads = await dropFollowupPayloads(ctx, input.meetingId);
-      // The same for the quote and the text copied into roadmap signals and triage items (#6037).
-      if (applied) clearedCopies = await clearCopies(ctx, input.meetingId);
+      // The quote and the text copied into roadmap signals and triage items (#6037) go in the same statement: the purge deleted the meeting row, and the delete trigger clears them. The audit row holds no count of
+      // them (the draft shred, which keeps the meeting, calls the definer itself and records its count).
     } else {
       const { rows } = await sql<{ n: number }>`
         SELECT ludy_meetings.meeting_shred(${ctx.orgId}::uuid, ${input.meetingId}::uuid, ${input.kind}::text) AS n`.execute(ctx.trx);
       applied = (rows[0]?.n ?? 0) > 0;
     }
-    ctx.audit({ meetingId: input.meetingId, kind: input.kind, applied, mailPayloads, clearedCopies });
+    ctx.audit({ meetingId: input.meetingId, kind: input.kind, applied, mailPayloads });
     return { applied, kind: input.kind };
   },
 });
