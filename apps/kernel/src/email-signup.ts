@@ -106,8 +106,8 @@ export async function emailSignupFormSubmit(
   const tokenHash = sha256Hex(rawToken);
   const cleanName = sanitizeContactText(opts.name, 200);
 
-  const result = await runtime
-    .orgless(async (db) => {
+  const result = await runtime.orgless(async (db) => {
+    try {
       const { rows } = await sql<{ result: SqlSubmitResult | null }>`
         SELECT ludy_email.signup_form_submit(
           ${opts.slug},
@@ -118,13 +118,14 @@ export async function emailSignupFormSubmit(
         ) AS result
       `.execute(db);
       return rows[0]?.result ?? null;
-    })
-    .catch((error: unknown) => {
+    } catch (error: unknown) {
+      // Catch inside orgless before Runtime.orgless wraps SQLSTATE 54000/22023 into an INTERNAL DomainError.
       const code = (error as { code?: string }).code;
       if (code === '54000') throw new DomainError('RATE_LIMITED', 429, 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau');
       if (code === '22023') throw new DomainError('VALIDATION', 422, 'Thông tin đăng ký không hợp lệ');
       throw error;
-    });
+    }
+  });
   if (!result) return null;
 
   if (result.sendConfirmation && result.messageId && result.orgName && result.topicName) {

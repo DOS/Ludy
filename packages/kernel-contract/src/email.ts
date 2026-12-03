@@ -189,6 +189,25 @@ export const EMAIL_IMPORT_MAX_ROWS = 2000;
 export const EMAIL_IMPORT_CONSENT_MODES = ['none', 'double_opt_in', 'import_attested'] as const;
 export type EmailImportConsentMode = (typeof EMAIL_IMPORT_CONSENT_MODES)[number];
 export const EMAIL_OPT_IN_TOKEN_TTL_DAYS = 7;
+export const EMAIL_CONSENT_ORIGINS = [
+  'front_desk',
+  'trade_show',
+  'paper_form',
+  'phone_call',
+  'checkout',
+  'web_form',
+  'api',
+  'crm_sync',
+  'other',
+] as const;
+export type EmailConsentOrigin = (typeof EMAIL_CONSENT_ORIGINS)[number];
+export const EMAIL_CONSENT_VERSION_PATTERN = /^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|pos-v[1-9][0-9]{0,3})$/;
+export const EMAIL_CONSENT_STORED_VERSION_PATTERN =
+  /^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|pos-v[1-9][0-9]{0,3}|legacy-[0-9a-f]{16})$/;
+export const EMAIL_CONSENT_SOURCE_PATTERN =
+  /^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form_id:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|unsubscribe:(?:one_click|all|preferences|preference|mailto|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$/;
+export const zEmailConsentOrigin = z.enum(EMAIL_CONSENT_ORIGINS);
+export const zEmailConsentSource = z.string().regex(EMAIL_CONSENT_SOURCE_PATTERN);
 
 export const zEmailTopic = z.strictObject({
   id: zId,
@@ -229,6 +248,7 @@ export const zEmailSubscriptionSummary = z.strictObject({
   topicName: z.string(),
   status: z.enum(EMAIL_SUBSCRIPTION_STATUSES),
   latestEventId: zId,
+  operatorNote: z.string().nullable().optional(),
   updatedAt: z.iso.datetime({ offset: true }),
 });
 export type EmailSubscriptionSummary = z.infer<typeof zEmailSubscriptionSummary>;
@@ -268,7 +288,8 @@ export const zEmailContactCreateCall = z.strictObject({
   email: z.string().trim().min(1).max(254),
   topicIds: z.array(zId).max(50).optional(),
   consentBasis: z.enum(['form', 'in_person', 'api']).optional(),
-  consentSource: z.string().trim().min(1).max(200).optional(),
+  consentSource: zEmailConsentOrigin.optional(),
+  note: z.string().trim().max(300).nullable().optional(),
   idempotencyKey: zId,
 });
 export type EmailContactCreateCall = z.infer<typeof zEmailContactCreateCall>;
@@ -298,8 +319,8 @@ export const zEmailSubscriptionChangeCall = z.strictObject({
   topicId: zId,
   action: z.enum(['opt_in', 'opt_out']),
   basis: z.enum(['form', 'in_person', 'api']).optional(),
-  source: z.string().trim().min(1).max(200).optional(),
-  note: z.string().trim().max(300).optional(),
+  source: zEmailConsentOrigin.optional(),
+  note: z.string().trim().max(300).nullable().optional(),
   idempotencyKey: zId,
 });
 export type EmailSubscriptionChangeCall = z.infer<typeof zEmailSubscriptionChangeCall>;
@@ -327,7 +348,7 @@ export const zEmailSignupFormCreateCall = z.strictObject({
   description: z.string().trim().max(500).nullable().optional(),
   topicId: zId,
   consentText: z.string().trim().min(1).max(1000),
-  consentTextVersion: z.string().trim().min(1).max(40).optional(),
+  consentTextVersion: z.string().trim().regex(EMAIL_CONSENT_VERSION_PATTERN).optional(),
   doubleOptIn: z.boolean().optional(),
   enabled: z.boolean().optional(),
   idempotencyKey: zId,
@@ -340,7 +361,7 @@ export const zEmailSignupFormUpdateCall = z.strictObject({
   description: z.string().trim().max(500).nullable().optional(),
   topicId: zId.optional(),
   consentText: z.string().trim().min(1).max(1000).optional(),
-  consentTextVersion: z.string().trim().min(1).max(40).optional(),
+  consentTextVersion: z.string().trim().regex(EMAIL_CONSENT_VERSION_PATTERN).optional(),
   doubleOptIn: z.boolean().optional(),
   enabled: z.boolean().optional(),
   idempotencyKey: zId,
@@ -386,10 +407,10 @@ export const zEmailImportPreviewResult = z.strictObject({
 export type EmailImportPreviewResult = z.infer<typeof zEmailImportPreviewResult>;
 
 export const zEmailImportAttestation = z.strictObject({
-  source: z.string().trim().min(1).max(200),
+  source: zEmailConsentOrigin,
   basis: z.enum(['form', 'in_person', 'api']),
   consentedAt: z.iso.datetime({ offset: true }),
-  consentTextVersion: z.string().trim().min(1).max(40).optional(),
+  consentTextVersion: z.string().trim().regex(EMAIL_CONSENT_VERSION_PATTERN).optional(),
   legalConfirmed: z.literal(true),
 });
 export type EmailImportAttestation = z.infer<typeof zEmailImportAttestation>;
@@ -425,8 +446,8 @@ export const zEmailSignupConfirmMailPayload = z.strictObject({
   topicName: z.string().max(120),
   preferenceText: z.string().max(500),
   formTitle: z.string().max(120).optional(),
-  source: z.string().max(200),
-  consentTextVersion: z.string().max(40),
+  source: zEmailConsentSource,
+  consentTextVersion: z.string().trim().regex(EMAIL_CONSENT_STORED_VERSION_PATTERN),
 });
 export type EmailSignupConfirmMailPayload = z.infer<typeof zEmailSignupConfirmMailPayload>;
 

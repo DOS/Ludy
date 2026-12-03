@@ -122,6 +122,11 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Contact point address; cleared on PDPL erasure while keeping the keyed suppression hash in mail_suppression',
   },
+  'ludy_email.subscription.operator_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional operator note on an email subscription; cleared on PDPL erasure of the contact or any person mentioned in the note',
+  },
   // A visitor's booking on a public booking page (#1318).
   'ludy_crm.booking.visitor_name': { kind: 'name', handling: 'erase', reason: 'The name a visitor gave when booking a meeting' },
   'ludy_crm.booking.email': { kind: 'email', handling: 'erase', reason: 'The address a visitor gave when booking a meeting' },
@@ -1264,6 +1269,222 @@ export function freeTextRedact(probe: Probe, column: RawBuilder<unknown>, mark: 
   return sql<string>`ludy_kernel.text_redact(${column}::text, ${probe.kind}, ${probeValue(probe)}, ${mark})`;
 }
 
+const LEGACY_CONSENT_EVENT_REASON =
+  'Append-only email consent event recorded before structured source/evidence rules took effect: preserved for auditability and cannot be rewritten in place';
+const LEGACY_CONSENT_EVENT_SOURCE_RE =
+  '^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form_id:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|unsubscribe:(?:one_click|all|preferences|preference|mailto|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$';
+
+function liveContactPointExistsSql(
+  probe: Probe,
+  orgScope: RawBuilder<unknown>,
+  cpRef: RawBuilder<unknown>,
+): RawBuilder<boolean> {
+  const never = sql<boolean>`false`;
+  const cpPartyMatch = sql<boolean>`(${columnMatch('email', probe, sql.ref('p.email')) ?? never} OR ${columnMatch('phone', probe, sql.ref('p.phone')) ?? never} OR ${columnMatch('tax_code', probe, sql.ref('p.tax_code')) ?? never})`;
+  const cpDirectMatch =
+    probe.kind === 'email'
+      ? sql<boolean>`(cp.kind = 'email' AND pg_catalog.lower(cp.value_norm) = ${probe.email})`
+      : probe.kind === 'digits'
+        ? sql<boolean>`(cp.kind = 'phone' AND ${columnMatch('phone', probe, sql.ref('cp.value_norm')) ?? never})`
+        : never;
+  return sql<boolean>`EXISTS (
+    SELECT 1
+      FROM ludy_kernel.contact_point cp
+      LEFT JOIN ludy_kernel.party p ON p.org_id = cp.org_id AND p.id = cp.party_id
+     WHERE cp.org_id = ${orgScope}
+       AND cp.id = ${cpRef}
+       AND ((cp.erased_at IS NULL AND ${cpDirectMatch}) OR (p.id IS NOT NULL AND ${cpPartyMatch}))
+  )`;
+}
+
+function legacyConsentEventMatch(probe: Probe, cpIds: readonly string[] | null): RawBuilder<boolean> {
+  // Partial index superset predicate matching consent_event_legacy_unstructured_idx verbatim so every invalid row matches and clean orgs prune in O(1).
+  const indexPredicate = sql<boolean>`(
+    (
+      ce.source NOT IN (
+        'backfill:party', 'erasure:pdpl', 'double_opt_in', 'api', 'in_person', 'manual', 'member', 'import:system',
+        'unsubscribe:one_click', 'unsubscribe:all', 'unsubscribe:preferences', 'unsubscribe:preference',
+        'unsubscribe:mailto', 'unsubscribe:list_header',
+        'origin:front_desk', 'origin:trade_show', 'origin:paper_form', 'origin:phone_call', 'origin:checkout',
+        'origin:web_form', 'origin:api', 'origin:crm_sync', 'origin:other'
+      )
+      AND NOT (ce.source ~ '^member:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' AND pg_catalog.length(ce.source) = 43)
+      AND NOT (ce.source ~ '^import:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' AND pg_catalog.length(ce.source) = 43)
+      AND NOT (ce.source ~ '^form_id:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' AND pg_catalog.length(ce.source) = 44)
+    )
+    OR pg_catalog.jsonb_typeof(ce.evidence) <> 'object'
+    OR (
+      ce.evidence - 'channel' - 'origin' - 'attestedOrigin' - 'attestedBasis' - 'declaredBasis'
+                  - 'consentTextVersion' - 'metaHash' - 'preferenceTextSha256' - 'tokenId' - 'mailId'
+                  - 'recordedBy' - 'importedBy' - 'consentedAt' - 'erasedAt' - 'legalConfirmed'
+    ) <> '{}'::jsonb
+    OR (
+      ce.evidence ? 'channel'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'channel') <> 'string'
+        OR COALESCE(ce.evidence ->> 'channel', '') NOT IN (
+          'web_form', 'csv_import', 'import_double_opt_in', 'manual', 'api', 'erasure', 'unsubscribe'
+        )
+      )
+    )
+    OR (
+      ce.evidence ? 'origin'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'origin') <> 'string'
+        OR COALESCE(ce.evidence ->> 'origin', '') NOT IN (
+          'front_desk', 'trade_show', 'paper_form', 'phone_call', 'checkout', 'web_form', 'api', 'crm_sync', 'other'
+        )
+      )
+    )
+    OR (
+      ce.evidence ? 'attestedOrigin'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'attestedOrigin') <> 'string'
+        OR COALESCE(ce.evidence ->> 'attestedOrigin', '') NOT IN (
+          'front_desk', 'trade_show', 'paper_form', 'phone_call', 'checkout', 'web_form', 'api', 'crm_sync', 'other'
+        )
+      )
+    )
+    OR (
+      ce.evidence ? 'attestedBasis'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'attestedBasis') <> 'string'
+        OR COALESCE(ce.evidence ->> 'attestedBasis', '') NOT IN ('form', 'in_person', 'api')
+      )
+    )
+    OR (
+      ce.evidence ? 'declaredBasis'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'declaredBasis') <> 'string'
+        OR COALESCE(ce.evidence ->> 'declaredBasis', '') NOT IN ('form', 'in_person', 'api')
+      )
+    )
+    OR (
+      ce.evidence ? 'consentTextVersion'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'consentTextVersion') <> 'string'
+        OR NOT (
+          (COALESCE(ce.evidence ->> 'consentTextVersion', '') ~ '^v[1-9][0-9]{0,5}' AND pg_catalog.length(COALESCE(ce.evidence ->> 'consentTextVersion', '')) BETWEEN 2 AND 7 AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(ce.evidence ->> 'consentTextVersion', ''), 2), '0123456789') = '')
+          OR (COALESCE(ce.evidence ->> 'consentTextVersion', '') ~ '^import-attestation-v[1-9][0-9]{0,3}' AND pg_catalog.length(COALESCE(ce.evidence ->> 'consentTextVersion', '')) BETWEEN 21 AND 24 AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(ce.evidence ->> 'consentTextVersion', ''), 21), '0123456789') = '')
+          OR (COALESCE(ce.evidence ->> 'consentTextVersion', '') ~ '^pos-v[1-9][0-9]{0,3}' AND pg_catalog.length(COALESCE(ce.evidence ->> 'consentTextVersion', '')) BETWEEN 6 AND 9 AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(ce.evidence ->> 'consentTextVersion', ''), 6), '0123456789') = '')
+          OR (COALESCE(ce.evidence ->> 'consentTextVersion', '') ~ '^legacy-[0-9a-f]{16}' AND pg_catalog.length(COALESCE(ce.evidence ->> 'consentTextVersion', '')) = 23)
+        )
+      )
+    )
+    OR (
+      ce.evidence ? 'metaHash'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'metaHash') <> 'string'
+        OR NOT (COALESCE(ce.evidence ->> 'metaHash', '') ~ '^[0-9a-f]{64}' AND pg_catalog.length(COALESCE(ce.evidence ->> 'metaHash', '')) = 64)
+      )
+    )
+    OR (
+      ce.evidence ? 'preferenceTextSha256'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'preferenceTextSha256') <> 'string'
+        OR NOT (COALESCE(ce.evidence ->> 'preferenceTextSha256', '') ~ '^[0-9a-f]{64}' AND pg_catalog.length(COALESCE(ce.evidence ->> 'preferenceTextSha256', '')) = 64)
+      )
+    )
+    OR (
+      ce.evidence ? 'tokenId'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'tokenId') <> 'string'
+        OR NOT (COALESCE(ce.evidence ->> 'tokenId', '') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' AND pg_catalog.length(COALESCE(ce.evidence ->> 'tokenId', '')) = 36)
+      )
+    )
+    OR (
+      ce.evidence ? 'mailId'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'mailId') <> 'string'
+        OR NOT (COALESCE(ce.evidence ->> 'mailId', '') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' AND pg_catalog.length(COALESCE(ce.evidence ->> 'mailId', '')) = 36)
+      )
+    )
+    OR (
+      ce.evidence ? 'recordedBy'
+      AND pg_catalog.jsonb_typeof(ce.evidence -> 'recordedBy') <> 'null'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'recordedBy') <> 'string'
+        OR NOT (COALESCE(ce.evidence ->> 'recordedBy', '') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' AND pg_catalog.length(COALESCE(ce.evidence ->> 'recordedBy', '')) = 36)
+      )
+    )
+    OR (
+      ce.evidence ? 'importedBy'
+      AND pg_catalog.jsonb_typeof(ce.evidence -> 'importedBy') <> 'null'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'importedBy') <> 'string'
+        OR NOT (COALESCE(ce.evidence ->> 'importedBy', '') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' AND pg_catalog.length(COALESCE(ce.evidence ->> 'importedBy', '')) = 36)
+      )
+    )
+    OR (
+      ce.evidence ? 'consentedAt'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'consentedAt') <> 'string'
+        OR COALESCE(ce.evidence ->> 'consentedAt', '') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})'
+        OR COALESCE(ce.evidence ->> 'consentedAt', '') ~ '[^0-9TZ:.+-]'
+        OR pg_catalog.regexp_replace(pg_catalog.substr(COALESCE(ce.evidence ->> 'consentedAt', ''), 20), '[^Z+-]', '', 'g') NOT IN ('Z', '+', '-')
+        OR (
+          pg_catalog.right(COALESCE(ce.evidence ->> 'consentedAt', ''), 1) <> 'Z'
+          AND pg_catalog.right(COALESCE(ce.evidence ->> 'consentedAt', ''), 6) !~ '^[+-][0-9]{2}:[0-9]{2}'
+        )
+      )
+    )
+    OR (
+      ce.evidence ? 'erasedAt'
+      AND (
+        pg_catalog.jsonb_typeof(ce.evidence -> 'erasedAt') <> 'string'
+        OR COALESCE(ce.evidence ->> 'erasedAt', '') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})'
+        OR COALESCE(ce.evidence ->> 'erasedAt', '') ~ '[^0-9TZ:.+-]'
+        OR pg_catalog.regexp_replace(pg_catalog.substr(COALESCE(ce.evidence ->> 'erasedAt', ''), 20), '[^Z+-]', '', 'g') NOT IN ('Z', '+', '-')
+        OR (
+          pg_catalog.right(COALESCE(ce.evidence ->> 'erasedAt', ''), 1) <> 'Z'
+          AND pg_catalog.right(COALESCE(ce.evidence ->> 'erasedAt', ''), 6) !~ '^[+-][0-9]{2}:[0-9]{2}'
+        )
+      )
+    )
+    OR (
+      ce.evidence ? 'legalConfirmed'
+      AND (ce.evidence -> 'legalConfirmed') <> 'true'::jsonb
+    )
+  )`;
+  const cpMatch =
+    cpIds === null
+      ? liveContactPointExistsSql(probe, sql.ref('ce.org_id'), sql.ref('ce.contact_point_id'))
+      : cpIds.length > 0
+        ? sql<boolean>`ce.contact_point_id = ANY(${cpIds}::uuid[])`
+        : sql<boolean>`false`;
+  const textMatch = sql<boolean>`(
+    (ce.source !~ ${LEGACY_CONSENT_EVENT_SOURCE_RE} AND coalesce(${freeTextMatch(probe, sql.ref('ce.source'))}, false))
+    OR (
+      ludy_email.consent_event_evidence_ok(ce.evidence) IS NOT TRUE
+      AND (
+        EXISTS (
+          SELECT 1
+            FROM pg_catalog.jsonb_path_query(ce.evidence, '$.** ? (@.type() == "string")') AS s(val)
+           WHERE coalesce(${freeTextMatch(probe, sql`(s.val #>> '{}')`)}, false)
+        )
+        OR coalesce(${freeTextMatch(probe, sql`ce.evidence::text`)}, false)
+      )
+    )
+  )`;
+  return sql<boolean>`(
+    ${indexPredicate}
+    AND (ce.source !~ ${LEGACY_CONSENT_EVENT_SOURCE_RE} OR ludy_email.consent_event_evidence_ok(ce.evidence) IS NOT TRUE)
+    AND (${cpMatch} OR ${textMatch})
+  )`;
+}
+
+// Once both structured CHECK constraints on ludy_email.consent_event are VALID, pre-#6306 legacy rows cannot exist,
+// so findPersonalData and personalDataErase skip scanning ludy_email.consent_event completely.
+async function hasUnvalidatedLegacyConsentEvents(trx: QueryContext['trx']): Promise<boolean> {
+  const { rows } = await sql<{ validated_count: string }>`
+    SELECT pg_catalog.count(*)::text AS validated_count
+      FROM pg_catalog.pg_constraint
+     WHERE conrelid = 'ludy_email.consent_event'::pg_catalog.regclass
+       AND conname IN ('consent_event_source_structured_ck', 'consent_event_evidence_structured_ck')
+       AND convalidated`.execute(trx);
+  return Number(rows[0]?.validated_count ?? 0) < 2;
+}
+
 const templateTasksMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
   EXISTS (
     SELECT 1
@@ -1364,8 +1585,8 @@ function columnMatch(kind: PersonalDataKind, probe: Probe, column: RawBuilder<un
   if (kind === 'tax_code' || kind === 'account_number') return sql<boolean>`${digits} = ${probe.digits}`;
   if (kind === 'national_id') return sql<boolean>`pg_catalog.regexp_replace(${column}, '[^0-9A-Za-z]', '', 'g') = ${probe.digits}`;
   if (kind === 'phone') {
-    const local = probe.digits.startsWith('84') ? `0${probe.digits.slice(2)}` : probe.digits;
-    const international = local.startsWith('0') ? `84${local.slice(1)}` : local;
+    const local = /^84[0-9]{9,10}$/.test(probe.digits) ? `0${probe.digits.slice(2)}` : probe.digits;
+    const international = /^0[0-9]{9,10}$/.test(local) ? `84${local.slice(1)}` : local;
     return sql<boolean>`${digits} IN (${local}, ${international})`;
   }
   return null;
@@ -1470,9 +1691,10 @@ async function findPersonalData(
   probe: Probe,
   privateCounts: boolean,
   documentedPartyIds: readonly string[] = [],
-  options: { includePendingNoteAttachments?: boolean } = {},
+  options: { includePendingNoteAttachments?: boolean; includeLegacyConsentEvents?: boolean } = {},
 ): Promise<PersonalDataResult> {
   const includePendingNoteAttachments = options.includePendingNoteAttachments ?? true;
+  const includeLegacyConsentEvents = options.includeLegacyConsentEvents ?? true;
   const matches: PersonalDataResult['matches'] = [];
   let truncated = false;
   let pendingSharedAttachments = 0;
@@ -1595,14 +1817,30 @@ async function findPersonalData(
       : entry.jsonbSteps
         ? sql`(SELECT coalesce(pg_catalog.string_agg(s.step ->> 'text', ' | '), '') FROM pg_catalog.jsonb_array_elements(${ref}) AS s(step))`
         : ref;
+    const cpMatchExpr =
+      key === 'ludy_kernel.contact_point.value_norm'
+        ? probe.kind === 'email'
+          ? (() => {
+              const em = columnMatch('email', probe, expr);
+              return em ? sql<boolean>`(t.kind = 'email' AND ${em})` : null;
+            })()
+          : probe.kind === 'digits'
+            ? (() => {
+                const pm = columnMatch('phone', probe, expr);
+                return pm ? sql<boolean>`(t.kind = 'phone' AND ${pm})` : null;
+              })()
+            : null
+        : null;
     const match =
-      key === 'ludy_projects.project.template_tasks'
-        ? templateTasksMatch(probe, ref)
-        : key === 'ludy_hr.record_minutes.decisions'
-          ? recordMinutesDecisionsMatch(probe, ref)
-          : key === 'ludy_hr.record_minutes.action_items'
-            ? recordMinutesActionItemsMatch(probe, ref)
-            : columnMatch(entry.kind, probe, expr);
+      key === 'ludy_kernel.contact_point.value_norm'
+        ? cpMatchExpr
+        : key === 'ludy_projects.project.template_tasks'
+          ? templateTasksMatch(probe, ref)
+          : key === 'ludy_hr.record_minutes.decisions'
+            ? recordMinutesDecisionsMatch(probe, ref)
+            : key === 'ludy_hr.record_minutes.action_items'
+              ? recordMinutesActionItemsMatch(probe, ref)
+              : columnMatch(entry.kind, probe, expr);
     if (!match) continue;
     // Row security already hides other members' private notes; the finder's own private ones are counted below too,
     // not listed, so every author's are reported alike.
@@ -1631,7 +1869,9 @@ async function findPersonalData(
           ? sql`CASE WHEN t.source IN (${sql.join(MAIL_SOURCES_LEFT_OUT)}) THEN pg_catalog.jsonb_build_object('id', t.id, 'to_address', t.to_address, 'status', t.status, 'created_at', t.created_at) ELSE pg_catalog.to_jsonb(t) - 'search' END`
           : schema === 'ludy_kernel' && table === 'calendar_connection'
             ? sql`pg_catalog.to_jsonb(t) - 'search' - 'url_hash'`
-            : sql`pg_catalog.to_jsonb(t) - 'search'`;
+            : schema === 'ludy_email' && table === 'subscription'
+              ? sql`pg_catalog.to_jsonb(t) - 'search' - 'operator_note'`
+              : sql`pg_catalog.to_jsonb(t) - 'search'`;
     const isUnsealedExpr =
       schema === 'ludy_sign' && table === 'signer'
         ? sql<boolean>`EXISTS (
@@ -1685,6 +1925,59 @@ async function findPersonalData(
       rowId: row.id,
       row,
     });
+  }
+  // Email subscription operator notes belonging to the searched person's contact_point (deduplicated against
+  // freeTextMatch matches from PERSONAL_DATA_COLUMNS above, and stripped of operator_note in the returned row).
+  const seenSubNoteIds = new Set(
+    matches.filter((m) => m.column === 'ludy_email.subscription.operator_note' && m.rowId !== null).map((m) => m.rowId!),
+  );
+  let subNoteMatchCount = matches.filter((m) => m.column === 'ludy_email.subscription.operator_note').length;
+  const ownedSubNoteRows = await sql<{ id: string; row: Record<string, unknown> }>`
+    SELECT s.id, (pg_catalog.to_jsonb(s) - 'operator_note') AS row
+      FROM ludy_email.subscription s
+     WHERE s.org_id = ${orgId}::uuid
+       AND s.operator_note IS NOT NULL
+       AND ${liveContactPointExistsSql(probe, sql.ref('s.org_id'), sql.ref('s.contact_point_id'))}
+     ORDER BY s.updated_at DESC, s.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  const subNoteEntry = PERSONAL_DATA_COLUMNS['ludy_email.subscription.operator_note'];
+  for (const r of ownedSubNoteRows.rows) {
+    if (seenSubNoteIds.has(r.id)) continue;
+    if (subNoteMatchCount >= PERSONAL_DATA_ROW_LIMIT) {
+      truncated = true;
+      break;
+    }
+    seenSubNoteIds.add(r.id);
+    subNoteMatchCount += 1;
+    matches.push({
+      column: 'ludy_email.subscription.operator_note',
+      handling: subNoteEntry.handling,
+      reason: subNoteEntry.reason,
+      rowId: r.id,
+      row: r.row,
+    });
+  }
+  // Pre-#6306 append-only consent_event rows could hold free-text PII in source or legacy evidence fields.
+  // Surface matching legacy rows (by SQL EXISTS on contact_point/party or free-text mention) as keep_record
+  // without copying free-text fields into find results or idempotency_key.response.
+  if (includeLegacyConsentEvents && (await hasUnvalidatedLegacyConsentEvents(trx))) {
+    const legacyConsentEvents = await sql<{ id: string; contact_point_id: string; topic_id: string; occurred_at: Date }>`
+      SELECT ce.id, ce.contact_point_id, ce.topic_id, ce.occurred_at
+        FROM ludy_email.consent_event ce
+       WHERE ce.org_id = ${orgId}::uuid
+         AND ${legacyConsentEventMatch(probe, null)}
+       ORDER BY ce.occurred_at DESC, ce.id
+       LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+    if (legacyConsentEvents.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+    for (const row of legacyConsentEvents.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+      matches.push({
+        column: 'ludy_email.consent_event',
+        handling: 'keep_record',
+        reason: LEGACY_CONSENT_EVENT_REASON,
+        rowId: row.id,
+        row,
+      });
+    }
   }
   const seenDealSignalIds = new Set(
     matches.filter((m) => m.column === 'ludy_projects.roadmap_signal.account_label' && m.rowId !== null).map((m) => m.rowId!),
@@ -1919,6 +2212,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_hr.record_minutes.summary',
   'ludy_hr.record_minutes.decisions',
   'ludy_hr.record_minutes.action_items',
+  'ludy_email.subscription.operator_note',
 ]);
 // The meeting text columns the redaction of ludy_meetings.personal_erase would change, left as they are for a short number (#3064).
 const SHORT_NUMBER_MEETING_COLUMNS = new Set([
@@ -2177,8 +2471,9 @@ export const personalDataErase = defineCommand({
     // revoke pending opt-in tokens, append an erasure opt-out event to unsubscribe live subscriptions, and record a non-liftable
     // 'erasure' hash in mail_suppression so the address stays suppressed after the value is cleared.
     const partyIdList = parties.map((p) => p.id);
+    const phoneCpMatch = probe.kind === 'digits' ? match('phone', 'value_norm') : null;
     const contactPoints =
-      probe.kind === 'email' || partyIdList.length > 0
+      probe.kind === 'email' || phoneCpMatch !== null || partyIdList.length > 0
         ? await ctx.trx
             .selectFrom('ludy_kernel.contact_point')
             .select(['id', 'party_id', 'kind', 'value_norm'])
@@ -2188,6 +2483,9 @@ export const personalDataErase = defineCommand({
               const ors = [];
               if (probe.kind === 'email') {
                 ors.push(eb.and([eb('kind', '=', 'email'), eb(sql<string>`pg_catalog.lower(value_norm)`, '=', probe.email)]));
+              }
+              if (phoneCpMatch) {
+                ors.push(eb.and([eb('kind', '=', 'phone'), phoneCpMatch]));
               }
               if (partyIdList.length > 0) {
                 ors.push(eb('party_id', 'in', partyIdList));
@@ -2224,6 +2522,7 @@ export const personalDataErase = defineCommand({
         .onConflict((oc) => oc.columns(['org_id', 'to_hash', 'scope']).where('lifted_at', 'is', null).doNothing())
         .execute();
     }
+    let clearedEmailSubNotes = 0;
     if (contactPoints.length > 0) {
       const cpIds = contactPoints.map((cp) => cp.id);
       await sql`SELECT ludy_email.personal_data_erase_opt_in_tokens(${cpIds}::uuid[])`.execute(ctx.trx);
@@ -2259,6 +2558,13 @@ export const personalDataErase = defineCommand({
           .where('id', '=', sub.id)
           .execute();
       }
+      const clearedCpResult = await sql`
+        UPDATE ludy_email.subscription
+           SET operator_note = NULL, updated_at = ${ctx.now}
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND contact_point_id = ANY(${cpIds}::uuid[])
+           AND operator_note IS NOT NULL`.execute(ctx.trx);
+      clearedEmailSubNotes += Number(clearedCpResult.numAffectedRows ?? 0);
       await ctx.trx
         .updateTable('ludy_kernel.contact_point')
         .set({ value_norm: null, verified_at: null, erased_at: ctx.now, updated_at: ctx.now })
@@ -2290,6 +2596,20 @@ export const personalDataErase = defineCommand({
         add('ludy_kernel.party.name', erasedCpParties.length);
       }
     }
+    const shortNumber = probe.kind === 'digits' && probe.digits.length < ACTIVITY_REDACT_MIN_DIGITS;
+    const clearedMentionCount = shortNumber
+      ? 0
+      : Number(
+          (
+            await sql`
+              UPDATE ludy_email.subscription
+                 SET operator_note = NULL, updated_at = ${ctx.now}
+               WHERE org_id = ${ctx.orgId}::uuid
+                 AND operator_note IS NOT NULL
+                 AND ${freeTextMatch(probe, sql.ref('operator_note'))}`.execute(ctx.trx)
+          ).numAffectedRows ?? 0,
+        );
+    add('ludy_email.subscription.operator_note', clearedEmailSubNotes + clearedMentionCount);
     if (forgottenPartyIds.length > 0) {
       const { rows: clearedDealSignals } = await sql<{ id: string; had_label: boolean }>`
         UPDATE ludy_projects.roadmap_signal s
@@ -2767,7 +3087,6 @@ export const personalDataErase = defineCommand({
     // changes: the taint of a draft, the audio, the video and the files stay as they are; the private Vy results of a meeting it rewrote are dropped (#5950), those of the others stay. A scan the statement timeout stopped redacts nothing and is said so.
     // A number of fewer than 10 digits may as well be a date or a figure in the text (#3064), and a redaction cannot be undone: the definer is not called, nothing of the meeting text (nor its
     // follow-up mails, nor the retention dates it would have reported) changes, and the rows are counted below, as the activity lines and tasks are (ACTIVITY_REDACT_MIN_DIGITS).
-    const shortNumber = probe.kind === 'digits' && probe.digits.length < ACTIVITY_REDACT_MIN_DIGITS;
     const matchedPartyIds = parties.map((p) => p.id);
     const matchedPartySql = matchedPartyIds.length > 0 ? sql`${matchedPartyIds}::uuid[]` : sql`ARRAY[]::uuid[]`;
     const briefLinesErased =
@@ -3627,6 +3946,7 @@ export const personalDataErase = defineCommand({
     // skip recounting pending note attachments here since erase already queried both pending and failed attachment queues.
     const after = await findPersonalData(ctx.trx, ctx.orgId, probe, false, documentedPartyIds, {
       includePendingNoteAttachments: false,
+      includeLegacyConsentEvents: false,
     });
     // Count all unredacted quote_excerpt rows skipped by shortNumber in one org-scoped aggregate (both readable rows
     // beyond PERSONAL_DATA_ROW_LIMIT and unreadable, expired, or deleted meeting rows omitted by findPersonalData),
@@ -3643,11 +3963,48 @@ export const personalDataErase = defineCommand({
           ).rows[0]?.rows ?? 0,
         )
       : 0;
+    const shortOperatorNoteCount = shortNumber
+      ? Number(
+          (
+            await sql<{ rows: string }>`
+              SELECT pg_catalog.count(*)::text AS rows
+                FROM ludy_email.subscription s
+               WHERE s.org_id = ${ctx.orgId}::uuid
+                 AND s.operator_note IS NOT NULL
+                 AND ${freeTextMatch(probe, sql.ref('s.operator_note'))}`.execute(ctx.trx)
+          ).rows[0]?.rows ?? 0,
+        )
+      : 0;
+    const hasLegacyCe = await hasUnvalidatedLegacyConsentEvents(ctx.trx);
+    const partyCpIds =
+      hasLegacyCe && partyIdList.length > 0
+        ? (
+            await ctx.trx
+              .selectFrom('ludy_kernel.contact_point')
+              .select('id')
+              .where('org_id', '=', ctx.orgId)
+              .where('party_id', 'in', partyIdList)
+              .execute()
+          ).map((c) => c.id)
+        : [];
+    const consentCpIds = [...new Set([...contactPoints.map((c) => c.id), ...partyCpIds])];
+    const legacyConsentEventCount = hasLegacyCe
+      ? Number(
+          (
+            await sql<{ rows: string }>`
+              SELECT pg_catalog.count(*)::text AS rows
+                FROM ludy_email.consent_event ce
+               WHERE ce.org_id = ${ctx.orgId}::uuid
+                 AND ${legacyConsentEventMatch(probe, consentCpIds)}`.execute(ctx.trx)
+          ).rows[0]?.rows ?? 0,
+        )
+      : 0;
     // Grouped by column and reason: rows of one column may be kept for different reasons (the default legal entity and
     // the others).
     const kept = new Map<string, { column: string; rows: number; reason: string }>();
     for (const m of after.matches) {
-      if (shortNumber && m.column === 'ludy_projects.roadmap_signal.quote_excerpt') continue;
+      if (m.column === 'ludy_email.consent_event') continue;
+      if (shortNumber && (m.column === 'ludy_projects.roadmap_signal.quote_excerpt' || m.column === 'ludy_email.subscription.operator_note')) continue;
       const reason = !shortNumber
         ? m.reason
         : m.column === 'ludy_finance.misa_amis_push.reason'
@@ -3670,6 +4027,22 @@ export const personalDataErase = defineCommand({
         column,
         rows: shortQuoteExcerptCount,
         reason: ACTIVITY_SHORT_NUMBER_REASON,
+      });
+    }
+    if (shortOperatorNoteCount > 0) {
+      const column = 'ludy_email.subscription.operator_note';
+      kept.set(`${column}\n${ACTIVITY_SHORT_NUMBER_REASON}`, {
+        column,
+        rows: shortOperatorNoteCount,
+        reason: ACTIVITY_SHORT_NUMBER_REASON,
+      });
+    }
+    if (legacyConsentEventCount > 0) {
+      const column = 'ludy_email.consent_event';
+      kept.set(`${column}\n${LEGACY_CONSENT_EVENT_REASON}`, {
+        column,
+        rows: legacyConsentEventCount,
+        reason: LEGACY_CONSENT_EVENT_REASON,
       });
     }
     // The original files behind posted entries that name these parties (issue #1009, #2334): accounting evidence the
