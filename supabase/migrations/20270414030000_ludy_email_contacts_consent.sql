@@ -58,10 +58,20 @@ CREATE INDEX IF NOT EXISTS consent_event_source_created_idx
 
 SELECT ludy_kernel.apply_tenant_rls('ludy_email.consent_event', true);
 SELECT ludy_kernel.make_append_only('ludy_email.consent_event');
+CREATE OR REPLACE FUNCTION ludy_email.consent_event_append_only()
+RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF TG_OP = 'DELETE'
+     AND NULLIF(pg_catalog.current_setting('ludy.org_purge', true), '') = OLD.org_id::text THEN
+    RETURN OLD;
+  END IF;
+  RAISE EXCEPTION 'APPEND_ONLY: table ludy_email.consent_event is append-only' USING ERRCODE = '42501';
+END $$;
+REVOKE ALL ON FUNCTION ludy_email.consent_event_append_only() FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 DROP TRIGGER IF EXISTS append_only_row ON ludy_email.consent_event;
--- migration-lint: cross-module #542 uses kernel purge-aware append-only guard on ludy_email.consent_event so org_purge can delete closing orgs
 CREATE TRIGGER append_only_row BEFORE UPDATE OR DELETE ON ludy_email.consent_event
-  FOR EACH ROW EXECUTE FUNCTION ludy_kernel.purge_append_only_guard();
+  FOR EACH ROW EXECUTE FUNCTION ludy_email.consent_event_append_only();
+ALTER TABLE ludy_email.consent_event ENABLE ALWAYS TRIGGER append_only_row;
 
 -- ---------------------------------------------------------------------------
 -- 3. ludy_email.subscription (derived from latest consent_event)
@@ -295,8 +305,8 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   v_form record;
-  v_email text := pg_catalog.lower(pg_catalog.btrim(pg_catalog.coalesce(p_email, '')));
-  v_name text := NULLIF(pg_catalog.btrim(pg_catalog.coalesce(p_name, '')), '');
+  v_email text := pg_catalog.lower(pg_catalog.btrim(COALESCE(p_email, '')));
+  v_name text := NULLIF(pg_catalog.btrim(COALESCE(p_name, '')), '');
   v_hash text;
   v_suppressed boolean := false;
   v_party_id uuid;

@@ -32,8 +32,10 @@ export const emailManifest = defineModule({
   },
   // It owns no permission: owners and admins manage domains, topics, and forms; members manage contacts and imports.
   permissions: [],
+  // consent_event is append-only under a purge-aware row trigger (org_purge deletes closing orgs), not reject_mutation,
+  // which is what audit: append_only stands for in manifest.db.test.ts.
   entities: [
-    { type: 'email.consent_event', table: 'consent_event', legalEntityScoped: false, audit: 'append_only' },
+    { type: 'email.consent_event', table: 'consent_event', legalEntityScoped: false, audit: 'command' },
     { type: 'email.sender_domain', table: 'sender_domain', legalEntityScoped: false, audit: 'command' },
     { type: 'email.signup_form', table: 'signup_form', legalEntityScoped: false, audit: 'command' },
     { type: 'email.subscription', table: 'subscription', legalEntityScoped: false, audit: 'command' },

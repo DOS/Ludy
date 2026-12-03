@@ -49,7 +49,7 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
   let b: Owner;
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
-  const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const });
+  const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
   const admin = async <T extends pg.QueryResultRow>(text: string, params: unknown[] = []): Promise<T[]> => {
     const client = new pg.Client({ connectionString: adminUrl });
     await client.connect();
