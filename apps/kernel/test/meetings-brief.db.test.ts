@@ -3,7 +3,7 @@
 // items, the linked customer's open deals with their stage) are read as the member, so a member who did not read the previous meeting gets none of it; they work with AI off; Vy's sentences go through
 // the member's own run and meter, cite numbered facts, and a sentence whose figure no cited fact writes is dropped; with nothing to say there is no brief, no run and no call; and nothing of a fact
 // or a sentence is stored (the run's result row holds counts only) or logged.
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -13,8 +13,9 @@ import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { briefLines, type BriefFacts, type BriefStatus, type Deal, type PipelineStage } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
+import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, parseVaultKey } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
+import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { briefStatusOf, runMeetingBrief, type MeetingBriefDeps } from '../src/member-vy-ports.ts';
@@ -29,11 +30,18 @@ suite("Vy's brief before a meeting (#3543)", () => {
   let adminUrl = '';
   const pools: pg.Pool[] = [];
   let orgId = '';
+  let entityId = '';
+  let branchId = '';
   let runtime: Runtime;
   let noCrm: Runtime;
+  const vaultRoot = parseVaultKey(randomBytes(32).toString('base64'));
+  const hashRoot = { id: 'k-brief-1', key: randomBytes(32) };
   const users: Record<string, string> = {};
   const asUser = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal1' as const });
+  const asMfa = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal2' as const, mfaAt: Math.floor(Date.now() / 1000) });
   const exec = <O = unknown>(who: string, name: string, input: unknown) => runtime.execute<O>(name, input, { actor: asUser(who), orgId });
+  const execMfa = <O = unknown>(who: string, name: string, input: unknown) =>
+    runtime.execute<O>(name, input, { actor: asMfa(who), orgId, idempotencyKey: randomUUID() });
   const facts = (who: string, target: { meetingId?: string; agendaId?: string }, rt: Runtime = runtime) =>
     rt.query<BriefFacts>('meetings.brief.facts', { meetingId: target.meetingId ?? null, agendaId: target.agendaId ?? null }, { actor: asUser(who), orgId });
   const refuses = (promise: Promise<unknown>) => promise.then(() => null, (error: unknown) => (error as { code?: string }).code ?? 'ERR');
@@ -46,7 +54,20 @@ suite("Vy's brief before a meeting (#3543)", () => {
       await c.end();
     }
   }
-  const sqlAdmin = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) => admin((c) => c.query<R>(text, params));
+  const sqlAdmin = <R extends pg.QueryResultRow = Record<string, unknown>>(text: string, params: unknown[] = []) => admin((c) => c.query<R>(text, params));
+  const unguarded = <T>(fn: (c: pg.Client) => Promise<T>) =>
+    admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query('SET LOCAL session_replication_role = replica');
+        const result = await fn(c);
+        await c.query('COMMIT');
+        return result;
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
   const iso = (offsetMinutes: number) => new Date(Date.now() + offsetMinutes * 60_000).toISOString();
 
   // What the model was given and what it said, and everything a handler wrote to the console.
@@ -105,9 +126,65 @@ suite("Vy's brief before a meeting (#3543)", () => {
       [orgId, randomUUID(), meetingId, title, users.lan, taskId === null ? 'suggested' : 'accepted', taskId],
     );
   }
-  const party = (name: string) => sqlAdmin<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, $2, 'organization') RETURNING id", [orgId, name]).then((r) => r.rows[0]!.id);
+  const party = (name: string, duplicateOf: string | null = null) =>
+    sqlAdmin<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind, duplicate_of) VALUES ($1, $2, 'organization', $3) RETURNING id", [orgId, name, duplicateOf]).then((r) => r.rows[0]!.id);
   const linkParty = (meetingId: string, partyId: string) =>
     sqlAdmin("INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, party_id, created_by) VALUES ($1, $2, $3, $4)", [orgId, meetingId, partyId, users.rec]);
+  async function purchaseBill(
+    partyId: string,
+    invoiceNumber: string,
+    invoiceDate: string,
+    total: string,
+    opts: { direction?: 'purchase' | 'sale'; voided?: boolean; currency?: string; foreignTotal?: string | null } = {},
+  ): Promise<string> {
+    const doc = randomUUID();
+    const currency = opts.currency ?? 'VND';
+    const foreignTotal = opts.foreignTotal ?? null;
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id, foreign_total)
+           VALUES ($1, $2, $3, 'K26T', $4, $5::date, $6, $7::numeric, 0, $7::numeric, $8, $9, $10::numeric)`,
+          [orgId, doc, partyId, invoiceNumber, invoiceDate, currency, total, opts.direction ?? 'purchase', entityId, foreignTotal],
+        );
+        const entry = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, $3::date, $4, 'finance.purchase_document', $5, $6)`,
+          [orgId, entry, invoiceDate, `Bill ${invoiceNumber}`, doc, entityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           VALUES ($1, $2, 1, '6422', $3::numeric, 0, NULL, $4), ($1, $2, 2, '331', 0, $3::numeric, $5, $4)`,
+          [orgId, entry, total, entityId, partyId],
+        );
+        if (opts.voided) {
+          const rev = randomUUID();
+          await c.query(
+            `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, reverses_entry_id, legal_entity_id)
+             VALUES ($1, $2, $3::date, $4, 'finance.reversal', $5, $6, $7)`,
+            [orgId, rev, invoiceDate, `Void ${invoiceNumber}`, rev, entry, entityId],
+          );
+          await c.query(
+            `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+             VALUES ($1, $2, 1, '331', $3::numeric, 0, $4, $5), ($1, $2, 2, '6422', 0, $3::numeric, NULL, $5)`,
+            [orgId, rev, total, partyId, entityId],
+          );
+          await c.query(
+            `INSERT INTO ludy_finance.purchase_document_void (org_id, document_id, reversal_entry_id, reason, voided_by, legal_entity_id)
+             VALUES ($1, $2, $3, 'test void', $4, $5)`,
+            [orgId, doc, rev, users.owner, entityId],
+          );
+        }
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+    return doc;
+  }
   async function deal(partyId: string, title: string, amount: string, won = false): Promise<Deal> {
     const created = await exec<Deal>('rec', 'crm.deal.create', { partyId, title, amount, expectedClose: '2026-12-31' });
     if (!won) return created;
@@ -132,13 +209,30 @@ suite("Vy's brief before a meeting (#3543)", () => {
     const appPool = createPool({ connectionString: url.toString(), max: 4 });
     pools.push(appPool);
     const db = createDb(appPool);
-    runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...crmCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...meetingsQueries] });
-    // A deployment without the CRM module: its queries answer "not installed", and a customer is shown with no deals.
-    noCrm = new Runtime(db, { manifests: TEST_MANIFESTS, absentModules: ['crm'] }).register({ commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] });
+    const subjectVault = new SubjectVault(new CredentialVault([vaultRoot]).deriveKeys(SUBJECT_WRAP_INFO));
+    runtime = new Runtime(db, { manifests: TEST_MANIFESTS, subjectVault, keyedHashRoots: [hashRoot] }).register({
+      commands: [...kernelCommands, ...crmCommands, ...financeCommands, ...meetingsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...financeQueries, ...meetingsQueries],
+    });
+    // A deployment without the CRM or Finance module: their queries answer "not installed", and a party is shown with no deals or supplier bills.
+    noCrm = new Runtime(db, { manifests: TEST_MANIFESTS, absentModules: ['crm', 'finance'] }).register({
+      commands: [...kernelCommands, ...meetingsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries],
+    });
     setSummaryEnabled(true);
-    for (const key of ['owner', 'rec', 'lan', 'nam', 'other']) users[key] = await upsertIdentity(db, { issuer: 'brief', subject: key, email: `${key}@brief.test`, name: key });
+    for (const key of ['owner', 'admin', 'rec', 'lan', 'nam', 'other', 'viewer', 'branch']) users[key] = await upsertIdentity(db, { issuer: 'brief', subject: key, email: `${key}@brief.test`, name: key });
     orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Chuẩn bị')).orgId;
-    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member')`, [orgId, users.rec, users.lan, users.nam, users.other]);
+    entityId = (await sqlAdmin<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at LIMIT 1', [orgId])).rows[0]!.id;
+    branchId = (await sqlAdmin<{ id: string }>("INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh 2', 'branch', $2) RETURNING id", [orgId, users.owner])).rows[0]!.id;
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member'), ($1, $6, 'member'), ($1, $7, 'viewer'), ($1, $8, 'member')`,
+      [orgId, users.admin, users.rec, users.lan, users.nam, users.other, users.viewer, users.branch],
+    );
+    await sqlAdmin(
+      "INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)",
+      [orgId, users.branch, branchId, users.owner],
+    );
     await exec('rec', 'crm.pipeline.setup', {});
   }, 300_000);
 
@@ -192,7 +286,7 @@ suite("Vy's brief before a meeting (#3543)", () => {
   it('shows a member who did not read the previous meeting none of it: no decision, no item, no customer and no deal, so no brief', async () => {
     const s = await seeded(['lan']);
     const seen = await facts('nam', { meetingId: s.current });
-    expect(seen).toEqual({ previous: null, decisions: [], items: [], customer: null, deals: [], empty: true });
+    expect(seen).toEqual({ previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, empty: true });
     expect(JSON.stringify(seen)).not.toMatch(/Chốt giá|hợp đồng|báo giá|Á Châu|Gói/);
     // Nor does Vy get anything to write from: no run, no call.
     const runs = (await resultRows()).length;
@@ -236,13 +330,13 @@ suite("Vy's brief before a meeting (#3543)", () => {
 
   it('has no brief for a meeting in no series with no linked customer, or whose series has nothing open: no run and no call', async () => {
     const alone = await meeting('rec', 'Họp một mình', -10, ['lan'], null);
-    expect(await facts('lan', { meetingId: alone })).toEqual({ previous: null, decisions: [], items: [], customer: null, deals: [], empty: true });
+    expect(await facts('lan', { meetingId: alone })).toEqual({ previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, empty: true });
     const series = randomUUID();
     const first = await meeting('rec', 'Buổi trước trống', -3 * 24 * 60, ['lan'], series);
     const second = await meeting('rec', 'Buổi sau', -10, ['lan'], series);
     await item(first, 'Việc đã xong rồi', 'done');
     const out = await facts('lan', { meetingId: second });
-    expect(out).toMatchObject({ decisions: [], items: [], customer: null, deals: [], empty: true });
+    expect(out).toMatchObject({ decisions: [], items: [], customer: null, deals: [], supplier: null, empty: true });
     expect(await brief('lan', { meetingId: second })).toMatchObject({ state: 'none' });
     expect(modelCalls).toBe(0);
   });
@@ -310,5 +404,87 @@ suite("Vy's brief before a meeting (#3543)", () => {
     release();
     // The kernel kept one live run per feature: the older run was ended, so its words are not shown.
     expect(await first).toEqual({ state: 'failed', errorCode: 'AI_STOPPED', sentences: [], dropped: 0 });
+  });
+
+  it('includes unpaid supplier payables, oldest unpaid date, and last 3 non-voided bills, fails closed for viewer/partial-scope/Finance-off, and lets Vy cite supplier facts (#6298)', async () => {
+    const sup = await party('NCC Phú Thịnh');
+    const dup = await party('NCC Phú Thịnh (trùng)', sup);
+    await execMfa('owner', 'finance.supplier_bank_account.add', {
+      partyId: sup,
+      bankName: 'Vietcombank',
+      accountHolder: 'CONG TY PHU THINH',
+      accountNumber: ['9999', '0000', '1111'].join(''),
+    });
+
+    // Older unpaid bill (4th oldest -> included in payables and oldestPayableDate, excluded from top-3 recentBills),
+    // two newer unpaid bills (one via duplicate party), one paid bill, one voided bill, and one sale bill on a separate customer party.
+    await purchaseBill(sup, 'HD-01', '2026-09-01', '5000000');
+    const paidDoc = await purchaseBill(sup, 'HD-02', '2026-11-22', '7000000');
+    const { proposalId } = await execMfa<{ proposalId: string }>('owner', 'kernel.proposal.request', {
+      command: 'finance.supplier_payment.record',
+      input: { purchaseDocumentId: paidDoc },
+    });
+    await execMfa('admin', 'kernel.proposal.approve', { id: proposalId, revision: 1 });
+    await purchaseBill(dup, 'HD-03', '2026-11-05', '12000000');
+    await purchaseBill(sup, 'HD-04', '2026-11-20', '18000000');
+    await purchaseBill(sup, 'HD-FX', '2026-11-21', '25000000', { currency: 'USD', foreignTotal: '1000.5' });
+    await purchaseBill(sup, 'HD-VOID', '2026-11-25', '99000000', { voided: true });
+    await unguarded((c) =>
+      c.query("UPDATE ludy_finance.supplier_payment SET status = 'paid', paid_at = now() WHERE org_id = $1 AND purchase_document_id = $2", [orgId, paidDoc]),
+    );
+
+    // Supplier-linked meeting with NO previous meeting and NO deals still produces a non-empty brief (both via kept party and duplicate party).
+    const supMeeting = await meeting('rec', 'Họp nhà cung cấp', -15, ['lan', 'viewer', 'branch'], null);
+    await linkParty(supMeeting, sup);
+    const dupMeeting = await meeting('rec', 'Họp NCC trùng', -14, ['lan'], null);
+    await linkParty(dupMeeting, dup);
+
+    const out = await facts('lan', { meetingId: supMeeting });
+    expect(out.empty).toBe(false);
+    expect(out.customer).toEqual({ partyId: sup, name: 'NCC Phú Thịnh' });
+    expect(out.supplier).not.toBeNull();
+    expect(out.supplier?.payableCount).toBe(4);
+    expect(out.supplier?.payableTotals).toEqual([
+      { currency: 'VND', amount: '35000000' },
+      { currency: 'USD', amount: '1000.5' },
+    ]);
+    expect(out.supplier?.oldestPayableDate).toBe('2026-09-01');
+    expect(out.supplier?.recentBills.map((b) => [b.number, b.date, b.total, b.currency, b.paid])).toEqual([
+      ['HD-02', '2026-11-22', '7000000', 'VND', true],
+      ['HD-FX', '2026-11-21', '1000.5', 'USD', false],
+      ['HD-04', '2026-11-20', '18000000', 'VND', false],
+    ]);
+
+    const dupOut = await facts('lan', { meetingId: dupMeeting });
+    expect(dupOut.supplier?.payableCount).toBe(4);
+    expect(dupOut.supplier?.payableTotals).toEqual(out.supplier?.payableTotals);
+
+    // Customer-only party (sales invoices only) gets supplier: null.
+    const cust = await party('Khách mua hàng');
+    await purchaseBill(cust, 'BH-01', '2026-11-01', '4000000', { direction: 'sale' });
+    const custMeeting = await meeting('rec', 'Họp khách hàng', -12, ['lan'], null);
+    await linkParty(custMeeting, cust);
+    expect((await facts('lan', { meetingId: custMeeting })).supplier).toBeNull();
+
+    // Viewer role and entity-scoped member fail closed on supplier summary (supplier: null, no error), and Finance-off runtime returns supplier: null.
+    expect((await facts('viewer', { meetingId: supMeeting })).supplier).toBeNull();
+    expect((await facts('branch', { meetingId: supMeeting })).supplier).toBeNull();
+    expect((await facts('lan', { meetingId: supMeeting }, noCrm)).supplier).toBeNull();
+
+    // Vy cites supplier payable/bill figures and drops fabricated figures without logging or persisting them.
+    const vyOut = await brief('lan', { meetingId: supMeeting }, {
+      model: answering((f) => [
+        { text: 'Hiện còn nợ 35.000.000 VND và 1.000,5 USD từ ngày 01/09/2026.', cites: [f[0]?.n] },
+        { text: 'Hóa đơn gần nhất HD-FX ngày 21/11 là 1.000,5 USD.', cites: [f[2]?.n] },
+        { text: 'Bịa số 999.000.000 VND.', cites: [f[0]?.n] },
+      ]),
+    });
+    expect(vyOut.state).toBe('written');
+    expect(vyOut.sentences.map((s) => s.text)).toEqual([
+      'Hiện còn nợ 35.000.000 VND và 1.000,5 USD từ ngày 01/09/2026.',
+      'Hóa đơn gần nhất HD-FX ngày 21/11 là 1.000,5 USD.',
+    ]);
+    expect(vyOut.dropped).toBe(1);
+    expect(logged.join('\n')).not.toMatch(/35\.000\.000|18\.000\.000|Phú Thịnh/);
   });
 });

@@ -17,6 +17,7 @@ import {
   BRIEF_DECISIONS_MAX,
   BRIEF_ITEMS_MAX,
   DAILY_BRIEF_MEETINGS_MAX,
+  SIGNAL_PARTIAL_VIEW_CODE,
   zAskStarted,
   zBriefEmpty,
   zBriefFacts,
@@ -28,6 +29,8 @@ import {
   type BriefDeal,
   type BriefFacts,
   type BriefStatus,
+  type BriefSupplier,
+  type BriefSupplierSummaryOutput,
   type DailyBriefFacts,
   type DailyBriefItem,
 } from '@ludy/kernel-contract';
@@ -83,10 +86,23 @@ export async function briefFactsOf(ctx: { trx: Trx; orgId: string; query: QueryC
   return brief;
 }
 
+async function supplierSummaryOf(ctx: { query: QueryContext['query'] }, partyId: string): Promise<BriefSupplier | null> {
+  try {
+    const res = await ctx.query<BriefSupplierSummaryOutput>('finance.supplier.brief_summary', { partyId });
+    return res.status === 'ok' ? res.value.supplier : null;
+  } catch (error) {
+    if (error instanceof DomainError && (error.code === 'FORBIDDEN' || error.code === 'MODULE_OFF' || error.code === SIGNAL_PARTIAL_VIEW_CODE)) {
+      return null;
+    }
+    throw error;
+  }
+}
+
 async function briefFactsWithPartyVersion(
   ctx: { trx: Trx; orgId: string; query: QueryContext['query'] },
   input: { meetingId: string | null; agendaId: string | null },
   stageNames: StageNames,
+  includeSupplier = true,
 ): Promise<{ brief: BriefFacts; partyVersion: number | null }> {
   const target = await targetOf(ctx.trx, ctx.orgId, input);
   const previous = target.seriesId === null ? undefined : await previousMeetingOf(ctx.trx, ctx.orgId, target.seriesId, target.at, target.meetingId);
@@ -108,13 +124,15 @@ async function briefFactsWithPartyVersion(
     items = (await openItemsOf(ctx.trx, ctx.orgId, previous.id)).slice(0, BRIEF_ITEMS_MAX);
   }
   const { customer, partyVersion, deals } = await customerOfWithVersion(ctx, target.meetingId, previous?.id ?? null, stageNames);
+  const supplier = includeSupplier && customer !== null ? await supplierSummaryOf(ctx, customer.partyId) : null;
   const brief = zBriefFacts.parse({
     previous: previous ? { meetingId: previous.id, title: previous.title, startedAt: previous.at.toISOString() } : null,
     decisions,
     items,
     customer,
     deals,
-    empty: decisions.length === 0 && items.length === 0 && deals.length === 0,
+    supplier,
+    empty: decisions.length === 0 && items.length === 0 && deals.length === 0 && supplier === null,
   });
   return { brief, partyVersion };
 }
@@ -305,6 +323,7 @@ export const briefDailyFacts = defineQuery({
           ctx,
           row.meeting_id !== null ? { meetingId: row.meeting_id, agendaId: null } : { meetingId: null, agendaId: row.id },
           stageNames,
+          false,
         );
         brief = res.brief;
         partyVersion = res.partyVersion;
