@@ -235,9 +235,9 @@ suite('the meeting bot session and its capture grant (L4b-2, #6080)', () => {
     await expect(client(appUrl, (c) => c.query('SELECT * FROM ludy_meetings.bot_grant_claim($1, $2)', [sha256(started.grant), meetingId]))).rejects.toThrow(/permission denied/);
     // The session is untouched by those tries.
     expect((await session(meetingId))?.status).toBe('waiting');
-    // The table holds a grant's hash and nothing that could be the grant.
+    // The table holds a grant's hash and the hash of a session token (#6081), and nothing that could be the grant or the token.
     const columns = await sqlAdmin<{ column_name: string }>(`SELECT column_name FROM information_schema.columns WHERE table_schema = 'ludy_meetings' AND table_name = 'bot_session' ORDER BY ordinal_position`);
-    expect(columns.rows.map((r) => r.column_name)).toEqual(['org_id', 'id', 'meeting_id', 'recorder_user_id', 'platform', 'grant_hash', 'status', 'created_at', 'expires_at', 'claimed_at', 'ended_at']);
+    expect(columns.rows.map((r) => r.column_name)).toEqual(['org_id', 'id', 'meeting_id', 'recorder_user_id', 'platform', 'grant_hash', 'status', 'created_at', 'expires_at', 'claimed_at', 'ended_at', 'token_hash', 'token_expires_at', 'notice_confirmed_at', 'last_chunk_at']);
   });
 
   it('is gone with its meeting, and takes no idempotency key, so no replay can store the grant', async () => {
