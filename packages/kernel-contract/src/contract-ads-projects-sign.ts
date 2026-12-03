@@ -333,6 +333,8 @@ import {
   zEmailTopicCreateCall,
   zEmailTopicList,
   zEmailTopicUpdateCall,
+  zEmailUnsubscribeTokenRevokeCall,
+  zEmailUnsubscribeTokenRevokeResult,
 } from './email.ts';
 import {
   zSignAcceptanceDraftInput,
@@ -554,6 +556,7 @@ export const emailContract = {
   archiveTemplate: oc.input(zEmailTemplateRefCall).output(zEmailTemplateSummary),
   deleteTemplate: oc.input(zEmailTemplateRefCall).output(z.strictObject({ deleted: z.literal(true) })),
   messages: oc.input(zEmailMessageListInput).output(zEmailMessageListResult),
+  revokeUnsubscribeToken: oc.input(zEmailUnsubscribeTokenRevokeCall).output(zEmailUnsubscribeTokenRevokeResult),
 };
 
   // Ads (ADR-0040, #2217): the org's ad accounts and the daily spend and results their platforms report, read only. Every

@@ -1666,11 +1666,180 @@ export const emailSignupRecordConfirmMail = defineCommand({
   },
 });
 
+export const emailSubscriptionOptOut = defineCommand({
+  name: 'email.subscription.opt_out',
+  input: z.strictObject({
+    contactPointId: zId,
+    topicId: zId,
+    mailId: zId,
+    source: z.enum(['unsubscribe:mailto', 'unsubscribe:one_click', 'unsubscribe:all', 'unsubscribe:preferences']).default('unsubscribe:mailto'),
+    unsubscribeAll: z.boolean().optional(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  writes: [
+    tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at']),
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'mail_suppression', ['org_id', 'to_hash', 'scope', 'reason', 'source_message_id']),
+  ],
+  handler: async (ctx, input): Promise<{ topicId: string; status: EmailSubscriptionStatus; changed: boolean }> => {
+    const cp = await ctx.trx
+      .selectFrom('ludy_kernel.contact_point')
+      .select(['id', 'kind', 'value_norm', 'erased_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.contactPointId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!cp || cp.erased_at !== null || cp.kind !== 'email' || !cp.value_norm) {
+      throw new DomainError('CONTACT_POINT_NOT_FOUND', 404, 'Không tìm thấy điểm liên hệ hoặc đã bị xóa theo PDPL');
+    }
+    const topic = await ctx.trx
+      .selectFrom('ludy_email.topic')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.topicId)
+      .executeTakeFirst();
+    if (!topic) throw new DomainError('TOPIC_NOT_FOUND', 404, 'Không tìm thấy chủ đề email');
+
+    const toHash = await mailAddressHash(ctx, cp.value_norm);
+    const mailMsg = await ctx.trx
+      .selectFrom('ludy_kernel.mail_message')
+      .select(['id', 'stream', 'to_hash', 'payload'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.mailId)
+      .executeTakeFirst();
+    const mailPayload =
+      mailMsg?.payload && typeof mailMsg.payload === 'object' && !Array.isArray(mailMsg.payload)
+        ? (mailMsg.payload as Record<string, unknown>)
+        : null;
+    if (
+      !mailMsg ||
+      mailMsg.stream !== 'marketing' ||
+      mailMsg.to_hash !== toHash ||
+      typeof mailPayload?.contactPointId !== 'string' ||
+      mailPayload.contactPointId !== cp.id ||
+      typeof mailPayload?.topicId !== 'string' ||
+      mailPayload.topicId !== topic.id
+    ) {
+      throw new DomainError('MAIL_NOT_FOUND', 404, 'Không tìm thấy thư tiếp thị hợp lệ cho điểm liên hệ này');
+    }
+
+    const basis: EmailConsentBasis = input.source === 'unsubscribe:all' || input.source === 'unsubscribe:preferences' ? 'form' : 'api';
+    let changed = false;
+    const currentSub = await ctx.trx
+      .selectFrom('ludy_email.subscription')
+      .select(['id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('contact_point_id', '=', cp.id)
+      .where('topic_id', '=', topic.id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!currentSub || currentSub.status !== 'unsubscribed') {
+      await appendConsentAndSyncSubscription(ctx, {
+        contactPointId: cp.id,
+        topicId: topic.id,
+        action: 'opt_out',
+        basis,
+        source: input.source,
+        evidence: { mailId: input.mailId },
+      });
+      changed = true;
+    }
+
+    if (input.unsubscribeAll) {
+      const otherSubs = await ctx.trx
+        .selectFrom('ludy_email.subscription')
+        .select(['topic_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('contact_point_id', '=', cp.id)
+        .where('topic_id', '!=', topic.id)
+        .where('status', '!=', 'unsubscribed')
+        .orderBy('topic_id')
+        .forUpdate()
+        .execute();
+      for (const other of otherSubs) {
+        await appendConsentAndSyncSubscription(ctx, {
+          contactPointId: cp.id,
+          topicId: other.topic_id,
+          action: 'opt_out',
+          basis,
+          source: input.source,
+          evidence: { mailId: input.mailId },
+        });
+        changed = true;
+      }
+      await ctx.trx
+        .insertInto('ludy_kernel.mail_suppression')
+        .values({
+          org_id: ctx.orgId,
+          to_hash: toHash,
+          scope: 'marketing',
+          reason: 'unsubscribe_all',
+          source_message_id: input.mailId,
+        })
+        .onConflict((oc) => oc.columns(['org_id', 'to_hash', 'scope']).where('lifted_at', 'is', null).doNothing())
+        .execute();
+    }
+
+    const unsubscribeAll = Boolean(input.unsubscribeAll);
+    ctx.audit({ contactPointId: cp.id, topicId: topic.id, source: input.source, changed, unsubscribeAll });
+    return { topicId: topic.id, status: 'unsubscribed', changed };
+  },
+});
+
+export const emailUnsubscribeTokenRevoke = defineCommand({
+  name: 'email.unsubscribe_token.revoke',
+  input: z.strictObject({
+    tokenSha256: z.string().regex(/^[0-9a-f]{64}$/),
+    contactPointId: zId.optional(),
+    mailId: zId.optional(),
+    reason: z.string().trim().min(1).max(200).optional(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  writes: [
+    tableWrite(emailManifest.tables, 'ludy_email', 'unsubscribe_revocation', [
+      'org_id',
+      'token_sha256',
+      'contact_point_id',
+      'mail_id',
+      'reason',
+      'revoked_by',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<{ revoked: true }> => {
+    const reason = sanitizeContactText(input.reason, 200) || 'manual';
+    try {
+      await sql`
+        SELECT ludy_email.unsubscribe_token_revoke(
+          ${input.tokenSha256},
+          ${input.contactPointId ?? null}::uuid,
+          ${input.mailId ?? null}::uuid,
+          ${reason}
+        )
+      `.execute(ctx.trx);
+    } catch (error) {
+      const code = (error as { code?: string; message?: string })?.message;
+      if (code === 'CONTACT_POINT_NOT_FOUND') throw new DomainError('CONTACT_POINT_NOT_FOUND', 404, 'Không tìm thấy điểm liên hệ');
+      if (code === 'MAIL_NOT_FOUND') throw new DomainError('MAIL_NOT_FOUND', 404, 'Không tìm thấy thư');
+      throw error;
+    }
+    const contactPointId = input.contactPointId ?? null;
+    const mailId = input.mailId ?? null;
+    ctx.audit({ contactPointId, mailId });
+    return { revoked: true };
+  },
+});
+
 export const consentCommands = [
   emailTopicCreate,
   emailTopicUpdate,
   emailContactCreate,
   emailSubscriptionChange,
+  emailSubscriptionOptOut,
+  emailUnsubscribeTokenRevoke,
   emailSignupFormCreate,
   emailSignupFormUpdate,
   emailImportCommit,

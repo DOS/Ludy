@@ -133,6 +133,8 @@ const PUBLIC: Record<string, string> = {
     'public Email hosted signup form (#542, Email E5, ADR-0034): GET renders server-side HTML with strict CSP, no-store/no-referrer, and opaque 404 when Email is off/unentitled; POST enforces 4 KB body cap, per-IP and per-form rate limits, optional Turnstile check when configured, and double opt-in by default',
   '/-/f/confirm/:token':
     'public Email double opt-in confirmation (#542, Email E5, ADR-0034): single-use 256-bit token hashed via SHA-256 (stored only as hash in MACHINERY opt_in_token), checks org_app_on + entitlement opaque 404, per-IP rate limit, writes append-only consent_event confirm row and activates subscription',
+  '/-/u/:token':
+    'public Email one-click unsubscribe (RFC 8058) and topic preference page (#543, Email E6, ADR-0034): GET and POST verify the HMAC-SHA256 token against the dedicated unsubscribe key ring (12 months of rotation overlap) with zero PII in the token, gate on publicPageAllowed (org_app_on + billing entitlement) and non-revoked standing, enforce per-IP rate limits, body size cap, strict CSP, no-store/no-referrer/noindex headers, and no app session, and return the identical generic page without mutating state for any forged, tampered, expired, revoked, or disabled-org token',
   '/api/hr/interview-booking/view':
     'public 1-time candidate interview slot-picker view (#6012, Stage 9D S9-4): zero CAPTCHA (#203), SHA-256-hashed 43-char fragment token in POST JSON body (never URL query strings), checks org_app_on + entitlement + active non-erased link with opaque 404, no-store/no-referrer headers, and zero candidate/interviewer PII',
   '/api/hr/interview-booking/book':
@@ -149,8 +151,6 @@ const PENDING: Record<string, string> = {
     'meeting bot grant exchange (#6081, L4b-3, ADR-0052): not behind a browser session; the bot proves itself with the single-use capture grant of #6089 (stored only as a hash, spent once under a row lock, one meeting, short expiry) and gets a short-lived session token stored only as a hash; behind the MEETINGS_BOT flag, a per-IP rate limit and a small body cap, one refusal for every reason with no hint',
   '/api/bot/chunk':
     'meeting bot audio piece (#6081, L4b-3, ADR-0052): not behind a browser session; authenticated by the session token the exchange issued (checked against its stored hash in the same transaction: claimed, unexpired, capture open, recorder still an active member), the actor is the recorder with the bot facet and reaches only meetings.bot.chunk; 401 with no hint for every reason, piece size, count and rate caps, behind the MEETINGS_BOT flag',
-  '/-/u/:token':
-    'public Email one-click unsubscribe (RFC 8058) and topic preference page (#543, Email E6, ADR-0034): GET and POST verify the HMAC-SHA256 token against the dedicated unsubscribe key ring (12 months of rotation overlap) with zero PII in the token, gate on publicPageAllowed (org_app_on + billing entitlement) and non-revoked standing, enforce per-IP rate limits, body size cap, strict CSP, no-store/no-referrer/noindex headers, and no app session, and return the identical generic page without mutating state for any forged, tampered, expired, revoked, or disabled-org token',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

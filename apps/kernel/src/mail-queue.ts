@@ -11,6 +11,14 @@ import { memberBriefingRuntime, type BlobStore, type CredentialBroker, type Runt
 import type { DnsTxtReader, MailAttachment, MailErrorKind, MailProvider, OutboundMail, SendResult } from '@ludy/mail';
 import { bounceAddress } from './invite-mail.ts';
 import { DEFAULT_BRAND_NAME } from './config.ts';
+import {
+  getConfiguredUnsubscribeKeyRing,
+  signUnsubscribeMailtoToken,
+  signUnsubscribeToken,
+  unsubscribeMailtoAddress,
+  unsubscribeUrl,
+  type UnsubscribeKeyRing,
+} from './email-unsubscribe-tokens.ts';
 import { jobKey } from './job-keys.ts';
 import { opsAlert } from './ops-alert.ts';
 
@@ -50,22 +58,38 @@ export interface MailTemplateInput {
   conversationAddress?: string | null;
   // The product name users see (BRAND_NAME, #1040), for the template's own texts.
   brand: string;
+  // Signed E6 one-click unsubscribe URL (/-/u/<token>) when sending marketing mail for a contact point and topic (#543).
+  unsubscribeUrl?: string | null;
   store?: BlobStore;
   execute<T>(command: string, input: unknown): Promise<T>;
   query?<T>(name: string, input: unknown): Promise<T>;
   queryBriefing?<T>(name: string, input: unknown): Promise<T>;
 }
 export interface MailTemplate {
-  render(input: MailTemplateInput): Promise<{ subject: string; text: string; html: string; replyTo?: string; inReplyTo?: string; references?: readonly string[]; fromName?: string; attachments?: readonly MailAttachment[] } | null>;
+  render(input: MailTemplateInput): Promise<{
+    subject: string;
+    text: string;
+    html: string;
+    replyTo?: string;
+    inReplyTo?: string;
+    references?: readonly string[];
+    fromName?: string;
+    attachments?: readonly MailAttachment[];
+  } | null>;
 }
 export type MailTemplates = Readonly<Record<string, MailTemplate>>;
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface MailQueueDeps {
   runtime: Runtime;
   mailer: MailProvider;
+  unsubscribeKeyRing?: UnsubscribeKeyRing;
   templates: MailTemplates;
   broker?: CredentialBroker;
   publicUrl: string;
+  // API origin serving /-/u/:token when APP_URL is separate from PUBLIC_URL (#543).
+  apiPublicUrl?: string;
   // INBOUND_DOMAIN when mail reaches this deployment (INBOUND_SECRET set): the Return-Path of each mail, and the domain
   // of the org's inbound address a template may name as the Reply-To.
   bounceDomain: string | null;
@@ -155,6 +179,31 @@ async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMa
     mail.templateKey === 'meetings.morning' && mail.source === 'meetings.morning' && typeof mail.sourceId === 'string' && mail.sourceId !== ''
       ? mail.sourceId
       : null;
+  // Email E6 RFC 8058 headers apply to ludy_email marketing messages carrying (contactPointId, topicId);
+  // projects.roadmap_shipped (#4400) uses its own board-subscriber fragment unsubscribe (public_roadmap_unsubscribe).
+  const keyRing = deps.unsubscribeKeyRing ?? getConfiguredUnsubscribeKeyRing();
+  const payloadContactPointId =
+    mail.stream === 'marketing' && typeof mail.payload.contactPointId === 'string' && UUID_RE.test(mail.payload.contactPointId)
+      ? mail.payload.contactPointId
+      : null;
+  const payloadTopicId =
+    mail.stream === 'marketing' && typeof mail.payload.topicId === 'string' && UUID_RE.test(mail.payload.topicId)
+      ? mail.payload.topicId
+      : null;
+  const unsubBaseUrl = deps.apiPublicUrl || deps.publicUrl;
+  const mintUnsubscribeTargets = (contactPointId: string, topicId: string) => {
+    if (!keyRing?.current) return { url: null, list: undefined };
+    const urlTok = signUnsubscribeToken({ orgId: job.orgId, contactPointId, topicId, mailId: job.messageId }, keyRing);
+    if (!urlTok) return { url: null, list: undefined };
+    const url = unsubscribeUrl(urlTok, unsubBaseUrl);
+    const mailtoTok = deps.bounceDomain ? signUnsubscribeMailtoToken(job.messageId, keyRing) : null;
+    const mailto = mailtoTok && deps.bounceDomain ? unsubscribeMailtoAddress(mailtoTok, deps.bounceDomain) : null;
+    return { url, list: mailto ? [url, mailto] : [url] };
+  };
+  if (mail.stream === 'marketing' && payloadContactPointId && payloadTopicId && !keyRing?.current) {
+    return { outcome: 'failed', code: 'UNSUBSCRIBE_KEY_MISSING' };
+  }
+  const payloadUnsub = payloadContactPointId && payloadTopicId ? mintUnsubscribeTargets(payloadContactPointId, payloadTopicId) : { url: null, list: undefined };
   let content: Awaited<ReturnType<MailTemplate['render']>>;
   try {
     content = await template.render({
@@ -167,6 +216,7 @@ async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMa
       brand: deps.brand ?? DEFAULT_BRAND_NAME,
       inboundAddress: deps.bounceDomain ? `${mail.inboundToken}@${deps.bounceDomain.toLowerCase()}` : null,
       conversationAddress: deps.bounceDomain && mail.conversationToken ? `${mail.conversationToken}@${deps.bounceDomain.toLowerCase()}` : null,
+      unsubscribeUrl: payloadUnsub.url,
       ...(deps.store ? { store: deps.store } : {}),
       execute: <T>(command: string, input: unknown) => deps.runtime.execute<T>(command, input, { actor: ACTOR, orgId: job.orgId }),
       query: <T>(name: string, input: unknown) => deps.runtime.query<T>(name, input, { actor: ACTOR, orgId: job.orgId }),
@@ -184,8 +234,9 @@ async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMa
     content = null;
   }
   if (!content) return { outcome: 'failed', code: 'TEMPLATE_DATA' };
+  const listUnsubscribe = payloadUnsub.list;
   const returnPath = mail.bounceToken ? bounceAddress(mail.bounceToken, deps.bounceDomain) : undefined;
-  const outbound: OutboundMail = { to: mail.to, subject: content.subject, text: content.text, html: content.html, messageId: mail.messageIdHeader, ...(returnPath ? { returnPath } : {}), ...(content.replyTo ? { replyTo: content.replyTo } : {}), ...(content.inReplyTo ? { inReplyTo: content.inReplyTo } : {}), ...(content.references?.length ? { references: content.references } : {}), ...(content.fromName ? { fromName: content.fromName } : {}), ...(content.attachments?.length ? { attachments: content.attachments } : {}) };
+  const outbound: OutboundMail = { to: mail.to, subject: content.subject, text: content.text, html: content.html, messageId: mail.messageIdHeader, ...(returnPath ? { returnPath } : {}), ...(content.replyTo ? { replyTo: content.replyTo } : {}), ...(content.inReplyTo ? { inReplyTo: content.inReplyTo } : {}), ...(content.references?.length ? { references: content.references } : {}), ...(content.fromName ? { fromName: content.fromName } : {}), ...(content.attachments?.length ? { attachments: content.attachments } : {}), ...(listUnsubscribe ? { listUnsubscribe, listUnsubscribePost: true } : {}) };
   const isSensitiveBriefingMail = mail.templateKey === 'meetings.morning' && !('count' in mail.payload);
   if (!deps.mailer.enabled) {
     // The log provider shows the mail in the logs; nothing leaves the deployment. A reply to a customer or a full morning briefing is not shown: its contents are sensitive.

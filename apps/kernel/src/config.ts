@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
+import { contextTokenKeyBytes } from '@ludy/kernel-runtime';
 import { parseExternalAgentEnv, type ExternalAgentHttpConfig } from '@ludy/agent';
 import { EXTRACT_TIMING } from '@ludy/extract-contract';
 import { misaBlockers } from '@ludy/einvoice';
@@ -21,6 +22,7 @@ import { MAX_OAUTH_PROVIDERS, parseOauthProviders } from './auth-oauth-providers
 import { SIGNUP_POLICIES, parseAllowedDomains } from './auth-signup-policy.ts';
 import { WEBHOOK_ENV } from './alert.ts';
 import { parseAllowedOrigins } from './cors.ts';
+import { parseUnsubscribeKey } from './email-unsubscribe-tokens.ts';
 import { exportSealer } from './export-seal.ts';
 import { STAGING_MAX_AGE_MS } from './retention.ts';
 
@@ -408,6 +410,13 @@ const schema = z.object({
   CREDENTIAL_KEY: optional,
   CREDENTIAL_KEY_FILE: optional,
   CREDENTIAL_KEY_PREVIOUS: optional,
+  // Dedicated HMAC-SHA256 key ring for signed Email E6 unsubscribe and preference links (/-/u/<token> and
+  // mailto:unsubscribe+<token>@INBOUND_DOMAIN; #543, Email plan 3.8 & 3.11): 32 random bytes as base64 or 64 hex
+  // characters, kept separate from every other deployment key. EMAIL_UNSUBSCRIBE_KEY_PREVIOUS holds comma-separated
+  // previous keys accepted during rotation (at least 12 months of overlap).
+  EMAIL_UNSUBSCRIBE_KEY: optional,
+  EMAIL_UNSUBSCRIBE_KEY_FILE: optional.pipe(z.string().startsWith('/', 'EMAIL_UNSUBSCRIBE_KEY_FILE is an absolute path').optional()),
+  EMAIL_UNSUBSCRIBE_KEY_PREVIOUS: optional,
   // The MCP endpoint and its embedded OAuth 2.1 authorization server (ADR-0051 decision 2, ADR-0032, #2975). Off by default. On: OAUTH_JWKS is the
   // private key set (a JSON Web Key Set with at least one ES256 key that has a `kid`) the access tokens are signed with, OAUTH_COOKIE_KEYS signs the
   // authorization server's short-lived cookies (one or more secrets of 32 characters or more, comma separated, the first signs), and APP_URL, when set,
@@ -1144,6 +1153,56 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (config.ARCHIVE_STORE === 's3' && !config.ARCHIVE_S3_BUCKET) throw new Error('ARCHIVE_STORE=s3 needs ARCHIVE_S3_BUCKET');
   // Fails the boot on a malformed key rather than at the first export or download.
   exportSealer(config);
+  const tryDecodeKey = (raw: string | undefined): Buffer | null => {
+    if (!raw) return null;
+    const trimmed = raw.trim();
+    if (/^[0-9a-fA-F]{64}$/.test(trimmed)) return Buffer.from(trimmed, 'hex');
+    const decoded = Buffer.from(trimmed, 'base64');
+    return decoded.byteLength === 32 && decoded.toString('base64') === trimmed ? decoded : null;
+  };
+  const tryDecodeContextKey = (raw: string | undefined): Buffer | null => {
+    if (!raw) return null;
+    try {
+      return contextTokenKeyBytes(raw);
+    } catch {
+      return null;
+    }
+  };
+  const assertSeparateUnsubKey = (candidateRaw: string, candidateBytes: Buffer, label: string) => {
+    for (const [otherName, otherVal] of [
+      ['EXPORT_ENCRYPTION_KEY', config.EXPORT_ENCRYPTION_KEY],
+      ['CREDENTIAL_KEY', config.CREDENTIAL_KEY],
+      ['LUDY_CONTEXT_TOKEN_KEY', config.LUDY_CONTEXT_TOKEN_KEY],
+      ['AUTH_JWT_SECRET', config.AUTH_JWT_SECRET],
+      ['INBOUND_SECRET', config.INBOUND_SECRET],
+    ] as const) {
+      if (!otherVal) continue;
+      const otherBytes = otherName === 'LUDY_CONTEXT_TOKEN_KEY' ? tryDecodeContextKey(otherVal) : tryDecodeKey(otherVal);
+      if (candidateRaw.trim() === otherVal.trim() || (otherBytes !== null && candidateBytes.equals(otherBytes))) {
+        throw new Error(`${label} must be separate from ${otherName}`);
+      }
+    }
+  };
+  const currentUnsubKey = config.EMAIL_UNSUBSCRIBE_KEY ? parseUnsubscribeKey(config.EMAIL_UNSUBSCRIBE_KEY) : null;
+  if (config.EMAIL_UNSUBSCRIBE_KEY !== undefined && currentUnsubKey !== null) {
+    if (/change-?me/i.test(config.EMAIL_UNSUBSCRIBE_KEY)) throw new Error('EMAIL_UNSUBSCRIBE_KEY still has a sample value');
+    assertSeparateUnsubKey(config.EMAIL_UNSUBSCRIBE_KEY, currentUnsubKey, 'EMAIL_UNSUBSCRIBE_KEY');
+  }
+  if (config.EMAIL_UNSUBSCRIBE_KEY_PREVIOUS !== undefined) {
+    if (config.EMAIL_UNSUBSCRIBE_KEY === undefined && config.EMAIL_UNSUBSCRIBE_KEY_FILE === undefined) {
+      throw new Error('EMAIL_UNSUBSCRIBE_KEY_PREVIOUS is set without EMAIL_UNSUBSCRIBE_KEY or EMAIL_UNSUBSCRIBE_KEY_FILE');
+    }
+    const prevParts = config.EMAIL_UNSUBSCRIBE_KEY_PREVIOUS.split(',').map((part) => part.trim()).filter((part) => part !== '');
+    if (prevParts.length === 0) throw new Error('EMAIL_UNSUBSCRIBE_KEY_PREVIOUS is empty');
+    for (const part of prevParts) {
+      if (/change-?me/i.test(part)) throw new Error('EMAIL_UNSUBSCRIBE_KEY_PREVIOUS still has a sample value');
+      const parsed = parseUnsubscribeKey(part);
+      assertSeparateUnsubKey(part, parsed, 'EMAIL_UNSUBSCRIBE_KEY_PREVIOUS');
+      if (currentUnsubKey && parsed.equals(currentUnsubKey)) {
+        throw new Error('EMAIL_UNSUBSCRIBE_KEY_PREVIOUS contains EMAIL_UNSUBSCRIBE_KEY: remove it once rotation overlap ends');
+      }
+    }
+  }
   if (config.REFUSAL_AUDIT_RESERVE_PER_ACTOR > config.REFUSAL_AUDIT_LIMIT_PER_ACTOR) {
     throw new Error('REFUSAL_AUDIT_RESERVE_PER_ACTOR must not exceed REFUSAL_AUDIT_LIMIT_PER_ACTOR');
   }

@@ -150,8 +150,6 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // #543 (Email E6, step 1): hashed unsubscribe token revocation markers (MACHINERY, definer-only).
-  'ludy_email.unsubscribe_revocation',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #6080 (L4b-2, ADR-0052): the session of a meeting bot (recorder, one meeting, expiry, status) and the hash of its single-use capture grant (org_id, apply_tenant_rls; definer-only machinery).

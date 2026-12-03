@@ -5,6 +5,7 @@
 //   (SES signs through SNS, whose certificate must be fetched; Postmark offers only basic auth).
 // Requests go to api.resend.com only (the FQDN allowlist, until the egress policy of ADR-0016 exists).
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { buildUnsubscribeHeaders } from './headers.ts';
 import { type MailEvent, type MailEventKind, type MailProvider, type SendResult, WebhookRejected, type WebhookRequest } from './types.ts';
 
 const API = 'https://api.resend.com/emails';
@@ -135,6 +136,13 @@ export function createResendProvider(options: ResendOptions): MailProvider {
     enabled: true,
     sendRetrySafety: 'idempotent',
     async send(mail) {
+      const unsubscribeHeaders = buildUnsubscribeHeaders(mail);
+      const customHeaders = {
+        ...(mail.messageId ? { 'Message-ID': mail.messageId } : {}),
+        ...(mail.inReplyTo ? { 'In-Reply-To': mail.inReplyTo } : {}),
+        ...(mail.references?.length ? { References: mail.references.join(' ') } : {}),
+        ...unsubscribeHeaders,
+      };
       let response: Response;
       try {
         response = await fetchImpl(url, {
@@ -156,15 +164,7 @@ export function createResendProvider(options: ResendOptions): MailProvider {
             ...(mail.attachments?.length
               ? { attachments: mail.attachments.map((a) => ({ filename: a.filename, content_type: a.contentType, content: (typeof a.content === 'string' ? Buffer.from(a.content, 'utf8') : Buffer.from(a.content)).toString('base64') })) }
               : {}),
-            ...(mail.messageId || mail.inReplyTo || mail.references?.length
-              ? {
-                  headers: {
-                    ...(mail.messageId ? { 'Message-ID': mail.messageId } : {}),
-                    ...(mail.inReplyTo ? { 'In-Reply-To': mail.inReplyTo } : {}),
-                    ...(mail.references?.length ? { References: mail.references.join(' ') } : {}),
-                  },
-                }
-              : {}),
+            ...(Object.keys(customHeaders).length > 0 ? { headers: customHeaders } : {}),
           }),
         });
       } catch (error) {

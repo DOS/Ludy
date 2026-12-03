@@ -36,6 +36,11 @@ export const emailManifest = defineModule({
       ]),
       // Marketing consent topics shown in forms and preference center.
       topic: columns(['org_id', 'id', 'name', 'preference_text', 'is_default', 'archived_at', 'created_by', 'created_at', 'updated_at']),
+      // Revocation tombstones for signed Email E6 unsubscribe tokens: definer-only machinery, SHA-256 hash only.
+      unsubscribe_revocation: columns(
+        ['org_id', 'id', 'contact_point_id', 'mail_id', 'reason', 'revoked_by', 'revoked_at', 'created_at'],
+        { token_sha256: 'sensitive' },
+      ),
     },
   },
   // It owns no permission: owners and admins manage domains, templates, topics, and forms; members manage contacts and imports.

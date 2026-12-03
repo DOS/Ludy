@@ -375,6 +375,18 @@ import {
   renderSignupFormPage,
   requestMetaSha256,
 } from './email-signup.ts';
+import { parseUnsubscribeKeyRing, type UnsubscribeKeyRing } from './email-unsubscribe-tokens.ts';
+import {
+  computePreferencesVersion,
+  EMAIL_UNSUBSCRIBE_HEADERS,
+  EMAIL_UNSUBSCRIBE_POSTS_PER_MINUTE,
+  EMAIL_UNSUBSCRIBE_VIEWS_PER_MINUTE,
+  emailUnsubscribeApply,
+  emailUnsubscribeView,
+  renderGenericUnsubscribePage,
+  renderUnsubscribePage,
+  type UnsubscribeAction,
+} from './email-unsubscribe.ts';
 import { createTurnstileVerifier, type TurnstileVerifier } from './turnstile.ts';
 import {
   BOOKING_POLLS_PER_MINUTE,
@@ -456,6 +468,8 @@ export interface HttpDeps {
   aiEnabled: boolean;
   // Outbound mail for invites (issue #129). Unset: off, and the inviter passes the one-time link on.
   mailer?: MailProvider;
+  // Dedicated HMAC key ring for Email E6 one-click unsubscribe and preference links (#543).
+  unsubscribeKeyRing?: UnsubscribeKeyRing;
   // Refused requests per minute per client address on POST /webhooks/mail/:provider (counted on 400/401, peeked before bodyLimit).
   mailWebhookLimit?: RateLimiter;
   // The bank feed adapters that take signed notices, by provider id (ADR-0039): POST /api/bank-feed/<id>/webhook exists
@@ -3970,6 +3984,107 @@ export function createHttpApp(deps: HttpDeps) {
             emailPageHeaders(Boolean(emailTurnstileSiteKey)),
           );
         }
+        return problem(c, error);
+      }
+    });
+
+    const unsubscribeKeyRing = deps.unsubscribeKeyRing ?? parseUnsubscribeKeyRing(config);
+    const emailUnsubscribeViews = new RateLimiter({ perMinute: EMAIL_UNSUBSCRIBE_VIEWS_PER_MINUTE });
+    const emailUnsubscribePosts = new RateLimiter({ perMinute: EMAIL_UNSUBSCRIBE_POSTS_PER_MINUTE });
+    const genericUnsubscribeResponse = () =>
+      new Response(renderGenericUnsubscribePage(config.BRAND_NAME), {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=UTF-8', ...EMAIL_UNSUBSCRIBE_HEADERS },
+      });
+
+    app.get('/-/u/:token', async (c) => {
+      const limited = emailBudget(c, emailUnsubscribeViews);
+      if (limited) return limited;
+      try {
+        const token = c.req.param('token');
+        const view = await emailUnsubscribeView(runtime, token, unsubscribeKeyRing);
+        if (!view) return genericUnsubscribeResponse();
+        return c.html(renderUnsubscribePage({ token, state: view.state, brand: config.BRAND_NAME }), 200, EMAIL_UNSUBSCRIBE_HEADERS);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/-/u/:token', bodyLimit({ maxSize: 16_384 }), async (c) => {
+      const limited = emailBudget(c, emailUnsubscribePosts);
+      if (limited) return limited;
+      c.header('cache-control', 'no-store');
+      try {
+        const token = c.req.param('token');
+        const rawBody = await c.req.parseBody({ all: true }).catch(() => ({} as Record<string, unknown>));
+        const pickSingle = (value: unknown): string | null => {
+          if (typeof value === 'string') return value;
+          if (Array.isArray(value)) {
+            const first = value.find((item): item is string => typeof item === 'string');
+            return first ?? null;
+          }
+          return null;
+        };
+        const listUnsubscribe = pickSingle(rawBody['List-Unsubscribe']);
+        const requestedAction = pickSingle(rawBody.action);
+        let action: UnsubscribeAction | null = null;
+        if (listUnsubscribe === 'One-Click' || requestedAction === 'one_click') {
+          action = 'one_click';
+        } else if (requestedAction === 'unsubscribe_all') {
+          action = 'unsubscribe_all';
+        } else if (requestedAction === 'preferences') {
+          action = 'preferences';
+        }
+        if (!action) return genericUnsubscribeResponse();
+
+        let optInTopicIds: string[] = [];
+        let optOutTopicIds: string[] = [];
+        if (action === 'preferences') {
+          const current = await emailUnsubscribeView(runtime, token, unsubscribeKeyRing);
+          if (!current) return genericUnsubscribeResponse();
+          const submittedVersion = pickSingle(rawBody.prefsVersion);
+          if (submittedVersion === null || submittedVersion !== computePreferencesVersion(current.state.topics)) {
+            return c.html(
+              renderUnsubscribePage({ token, state: current.state, stalePreferences: true, brand: config.BRAND_NAME }),
+              200,
+              EMAIL_UNSUBSCRIBE_HEADERS,
+            );
+          }
+          const currentShownIds = new Set(current.state.topics.map((t) => t.id));
+          const rawShown = pickSingle(rawBody.shownTopics);
+          const allowedIds =
+            rawShown !== null
+              ? new Set(
+                  rawShown
+                    .split(',')
+                    .map((s) => s.trim())
+                    .filter((id) => currentShownIds.has(id)),
+                )
+              : currentShownIds;
+          const rawTopics = rawBody.topics;
+          const selected = new Set(
+            (Array.isArray(rawTopics) ? rawTopics : rawTopics !== undefined ? [rawTopics] : []).filter(
+              (item): item is string => typeof item === 'string' && allowedIds.has(item),
+            ),
+          );
+          optInTopicIds = [...selected];
+          optOutTopicIds = [...allowedIds].filter((id) => !selected.has(id));
+        }
+
+        const applied = await emailUnsubscribeApply(runtime, {
+          rawToken: token,
+          keyRing: unsubscribeKeyRing,
+          action,
+          optInTopicIds,
+          optOutTopicIds,
+        });
+        if (!applied) return genericUnsubscribeResponse();
+        return c.html(
+          renderUnsubscribePage({ token, state: applied, updatedAction: applied.action, brand: config.BRAND_NAME }),
+          200,
+          EMAIL_UNSUBSCRIBE_HEADERS,
+        );
+      } catch (error) {
         return problem(c, error);
       }
     });
