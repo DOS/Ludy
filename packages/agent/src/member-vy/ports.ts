@@ -52,6 +52,7 @@ export type ModelFeature =
   | 'meetings.commitments'
   | 'meetings.template_suggest'
   | 'meetings.open_points'
+  | 'meetings.decision_conflict'
   | 'meetings.procedure'
   | 'meetings.catch_up'
   | 'meetings.notes_minutes'

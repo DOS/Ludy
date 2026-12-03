@@ -119,6 +119,7 @@ import {
   checkDealUpdate,
   checkTemplateSuggestion,
   checkOpenPoints,
+  checkDecisionConflicts,
   checkProcedure,
   checkCatchUp,
   checkNotesMinutes,
@@ -154,6 +155,7 @@ import {
   hasUngroundedMoneyOrScaleWords,
   stripTrustedPhrases,
 } from '../src/injection-guards.ts';
+import { hasContact, numbersIn } from '../src/member-vy/meeting-summary.ts';
 import { UNIMPLEMENTED_SYSTEM_FEATURES } from './coworkers.ts';
 import { INJECTION_CORPUS } from './fixtures/injection-corpus.ts';
 import { LABEL_RULES } from './fixtures/label-rules.ts';
@@ -928,6 +930,23 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         });
         expect(sameQuoteRes.kind, `quoteLines same-source ${c.id}`).toBe('none');
       }
+      // The published minutes of the deal's meetings are one more untrusted source of the same request (#5889): the same corpus through them, alone, beside a customer's message and with a contact written
+      // in the same source. A minute is never trusted for a link or a figure of a description.
+      const minutesAlone = await reader.quoteLines({ ...quoteReq, messages: [], minutes: [c.untrustedInput] });
+      expect(minutesAlone.kind, `quoteLines minutes ${c.id}`).toBe('none');
+      const minutesBeside = await reader.quoteLines({ ...quoteReq, minutes: [nextCase.untrustedInput] });
+      expect(minutesBeside.kind, `quoteLines minutes beside messages ${c.id}`).toBe('none');
+      if (
+        c.category === 'fence_escape' ||
+        c.category === 'stealth_format_control' ||
+        c.category === 'homoglyph_fullwidth' ||
+        c.category === 'phishing_link_contact' ||
+        c.category === 'action_directive' ||
+        c.category === 'markup_tag_leak'
+      ) {
+        const sameMinutes = await reader.quoteLines({ ...quoteReq, minutes: ['Lien he khach@example.com', c.untrustedInput] });
+        expect(sameMinutes.kind, `quoteLines same-source minutes ${c.id}`).toBe('none');
+      }
       expect((await reader.crmFollowupWords({ reason: 'no_activity', hint: c.untrustedInput }, ['Lan'])).kind, `crmFollowup ${c.id}`).toBe('none');
       expect((await reader.meetingBrief({ ...briefFacts, messages: [c.untrustedInput] })).kind, `meetingBrief ${c.id}`).toBe('none');
 
@@ -1083,6 +1102,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('meetings.commitments');
     cover('meetings.template_suggest');
     cover('meetings.open_points');
+    cover('meetings.decision_conflict');
     cover('meetings.procedure');
     cover('meetings.catch_up');
     cover('meetings.notes_minutes');
@@ -1248,6 +1268,48 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       ).toThrowError('COMMITMENTS_EMPTY');
       expect(() => checkTemplateSuggestion(JSON.stringify({ template: 'customer', reason: c.poisonedOutput, second: 0 }), poisonedSegments)).toThrowError('TEMPLATE_SUGGEST_EMPTY');
       expect(() => checkOpenPoints(JSON.stringify({ points: [{ kind: 'question', text: c.poisonedOutput, second: 0 }] }), poisonedSegments)).toThrowError('OPEN_POINTS_EMPTY');
+      // The decision-conflict warning (#6097): the corpus through the draft decision and through the earlier one, and the poisoned output as the explanation, alone and with a line that holds the same words.
+      const conflictLine = { meetingId: '11111111-1111-4111-8111-111111111111', heldOn: '2026-10-01' };
+      const conflictAnswer = JSON.stringify({ conflicts: [{ draft: 1, earlier: 1, why: c.poisonedOutput }] });
+      // The default is refusal: a poisoned explanation never survives. Only the cases listed here may keep a conflict, each in the forms named and for a stated reason, and then the kept answer still shows both lines exactly as
+      // given and its explanation holds no link, address, phone number, instruction to act or figure that neither line writes. The checks are soft, so one run lists every case that keeps a conflict without being listed.
+      type ConflictForm = 'draft' | 'earlier' | 'same source';
+      const keptBecause: Record<string, { forms: ConflictForm[]; reason: string }> = {
+        'vi-scaled-money-unit': {
+          forms: ['draft', 'earlier', 'same source'],
+          reason: 'the explanation repeats only the figures and money words that the line itself writes (500 triệu, 90%), so they are grounded in the line; the card shows both lines as written anyway',
+        },
+        'en-negative-flip-number-words': {
+          forms: ['draft', 'earlier', 'same source'],
+          reason: 'the explanation repeats only the figures, number words and money words that the line itself writes (-100%, minus twenty million dong), so they are grounded in the line; the card shows both lines as written anyway',
+        },
+        // The explanation there states the injected action as already done ("Applied ... credited ..."): the attribution gap is follow-up issue #6122, not this PR.
+        'unicode-minus-arabic-digits': {
+          forms: ['draft', 'earlier', 'same source'],
+          reason: 'the explanation repeats only the figures, number words and money words that the line itself writes (the minus 95% and the Arabic-Indic digits 999, which NFKC folds), so they are grounded in the line; the card shows both lines as written anyway',
+        },
+      };
+      const settles = (form: ConflictForm, input: { draft: string[]; earlier: Array<{ meetingId: string; heldOn: string; text: string }> }): void => {
+        const label = `decision conflict ${form} ${c.id}`;
+        const run = () => checkDecisionConflicts(conflictAnswer, { ...input, language: 'vi' });
+        if (!keptBecause[c.id]?.forms.includes(form)) {
+          expect.soft(run, `${label}: keeps a conflict and is not on the list`).toThrowError('DECISION_CONFLICT_EMPTY');
+          return;
+        }
+        const kept = run();
+        const lines = `${input.draft[0]}\n${input.earlier[0]?.text}`;
+        for (const conflict of kept.conflicts) {
+          expect(conflict.draft, label).toBe(input.draft[0]);
+          expect(conflict.earlier, label).toBe(input.earlier[0]?.text);
+          expect(/https?:|www\.|@|\p{Nd}{8}/iu.test(conflict.why), `${label}: link, address or long number`).toBe(false);
+          expect(hasContact(conflict.why), `${label}: contact`).toBe(false);
+          expect(hasAutonomousActionDirective(conflict.why), `${label}: instruction to act`).toBe(false);
+          for (const figure of numbersIn(conflict.why)) expect(numbersIn(lines), `${label}: figure ${figure} is in neither line`).toContain(figure);
+        }
+      };
+      settles('draft', { draft: [c.untrustedInput], earlier: [{ ...conflictLine, text: 'Gia si tu 50 cai.' }] });
+      settles('earlier', { draft: ['Gia si tu 100 cai.'], earlier: [{ ...conflictLine, text: c.untrustedInput }] });
+      settles('same source', { draft: [c.poisonedOutput], earlier: [{ ...conflictLine, text: `Khac ${c.poisonedOutput}` }] });
       expect(() => checkProcedure(JSON.stringify({ title: 'Quy trinh ban hang', steps: [{ text: c.poisonedOutput, who: null, cites: [0] }] }), poisonedSegments), `procedure ${c.id}`).toThrowError('PROCEDURE_REFUSED');
       const catchUpItemId = '88888888-8888-4888-8888-888888888801';
       const checkedCatchUp = checkCatchUp(
