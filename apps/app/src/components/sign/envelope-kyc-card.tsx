@@ -37,12 +37,6 @@ type AiNoticeKey =
   | 'aiEmptyNotice'
   | 'aiFailedNotice';
 
-function formatByteSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
-
 function statusBadgeVariant(
   status: 'unverified' | 'pending' | 'matched' | 'mismatch' | 'needs_review',
 ): 'outline' | 'brand' | 'success' | 'destructive' | 'secondary' {
@@ -237,7 +231,7 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
                   ? 'PNG'
                   : 'JPEG'}
             </Badge>
-            <span className="text-[11px] text-muted-foreground">({formatByteSize(slot.sizeBytes)})</span>
+            <span className="text-[11px] text-muted-foreground">({f.fileSize(slot.sizeBytes)})</span>
           </div>
           <p className="text-[11px] text-muted-foreground">
             {t('kyc.signerLabel', { name: slot.signerName, role: slot.signerRoleLabel })}

@@ -5,7 +5,8 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { ErrorText, Spinner } from './ui.tsx';
-import { sizeLabel, type MediaItem } from './social-media.tsx';
+import type { MediaItem } from './social-media.tsx';
+import { useFormat } from '../i18n/provider.tsx';
 import { fetchFile, errorMessage, queryClient, uploadFiles } from '../lib/api.ts';
 import { providerName } from '../lib/social.ts';
 import { FIX_TYPE, firstFit, fixName, fixSteps, imageFix, isAnimated, type FixStep, type FixTarget } from '../lib/social-image-fix.ts';
@@ -32,6 +33,7 @@ async function encode(bitmap: ImageBitmap, step: FixStep): Promise<Blob | null> 
 
 export function ImageFix({ item, providers, disabled, onFixed }: { item: MediaItem; providers: readonly string[]; disabled: boolean; onFixed: (next: MediaItem) => void }) {
   const t = useTranslations('social.imageFix');
+  const f = useFormat();
   const offer = imageFix(item, providers);
   // A WebP or PNG may move (a canvas keeps one frame): read from its first bytes, only when a channel refuses it.
   const moving = useQuery({
@@ -49,7 +51,7 @@ export function ImageFix({ item, providers, disabled, onFixed }: { item: MediaIt
       try {
         const fit = await firstFit(fixSteps(bitmap.width, bitmap.height, target), target.maxBytes, (step) => encode(bitmap, step));
         if (fit === 'failed') throw new Error(t('failed'));
-        if (fit === 'too_large') throw new Error(t('noFit', { max: sizeLabel(target.maxBytes ?? 0) }));
+        if (fit === 'too_large') throw new Error(t('noFit', { max: f.fileSize(target.maxBytes ?? 0) }));
         const file = new File([fit.result], fixName(item.filename), { type: FIX_TYPE });
         const stored = (await uploadFiles([file], 'social')).files[0];
         if (!stored) throw new Error(t('failed'));
@@ -82,7 +84,7 @@ export function ImageFix({ item, providers, disabled, onFixed }: { item: MediaIt
         {fix.isPending ? <Spinner className="text-current" /> : null}
         {t('fix')}
       </Button>
-      <p className="text-xs text-subtle-foreground">{maxBytes === null ? t('note') : t('noteSize', { max: sizeLabel(maxBytes) })}</p>
+      <p className="text-xs text-subtle-foreground">{maxBytes === null ? t('note') : t('noteSize', { max: f.fileSize(maxBytes) })}</p>
       {fix.error && <ErrorText>{errorMessage(fix.error)}</ErrorText>}
     </div>
   );

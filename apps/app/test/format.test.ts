@@ -1,7 +1,7 @@
 // Locale-aware money, number and date formatting (issue #47).
 import { describe, expect, it, vi } from 'vitest';
 import { previewPurchaseJournal, toUnits } from '../src/lib/decimal.ts';
-import { formatDate, formatDateTime, formatDecimal, formatMoney, formatNumber } from '../src/lib/format.ts';
+import { formatDate, formatDateTime, formatDecimal, formatFileSize, formatMegabytes, formatMoney, formatNumber } from '../src/lib/format.ts';
 
 // Intl separates the amount and the currency symbol with a no-break space.
 const plain = (s: string) => s.replace(/[  ]/g, ' ');
@@ -112,5 +112,26 @@ describe('formatDecimal', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe('formatFileSize and formatMegabytes (#6253)', () => {
+  it('prints bytes, KB and MB with the locale decimal separator', () => {
+    expect(formatFileSize(512, 'vi')).toBe('512 B');
+    expect(formatFileSize(1536, 'vi')).toBe('1,5 KB');
+    expect(formatFileSize(1536, 'en')).toBe('1.5 KB');
+    expect(formatFileSize(1024 * 1024 * 1.5, 'vi')).toBe('1,5 MB');
+    expect(formatFileSize(1024 * 1024 * 1.5, 'en')).toBe('1.5 MB');
+  });
+
+  it('drops the decimal from 10 KB up', () => {
+    expect(formatFileSize(2048, 'en')).toBe('2.0 KB');
+    expect(formatFileSize(20 * 1024, 'en')).toBe('20 KB');
+  });
+
+  it('formats megabytes without a unit, two decimals under 10 MB', () => {
+    expect(formatMegabytes(1.5 * 1024 * 1024, 'vi')).toBe('1,50');
+    expect(formatMegabytes(1.5 * 1024 * 1024, 'en')).toBe('1.50');
+    expect(formatMegabytes(12.34 * 1024 * 1024, 'vi')).toBe('12,3');
   });
 });

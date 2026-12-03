@@ -14,7 +14,7 @@ import { SOCIAL_IMAGE_TYPES, SOCIAL_VIDEO_TYPES } from '@ludy/kernel-contract';
 import { AGENDA_STATUSES } from '@ludy/mod-social/contract';
 import { cn } from '@ludy/ui/lib/utils';
 import { DateInput } from '../components/date-input.tsx';
-import { MediaTagEditor, TagFilter, Thumb, sizeLabel, useLibrary, type LibraryItem } from '../components/social-media.tsx';
+import { MediaTagEditor, TagFilter, Thumb, useLibrary, type LibraryItem } from '../components/social-media.tsx';
 import { PEXELS_URL, StockCredit, StockPhotoSearch, pexelsHref, useStockPhotosEnabled } from '../components/social-stock-photos.tsx';
 import { SocialBoard } from '../components/social-board.tsx';
 import { OpenComments } from '../components/social-activity.tsx';
@@ -274,7 +274,7 @@ function Library({ slug, canWrite }: { slug: string; canWrite: boolean }) {
                     {item.filename}
                   </span>
                   <span className="block text-xs text-subtle-foreground tabular-nums">
-                    {sizeLabel(item.sizeBytes)} · {item.usedIn > 0 ? t('libraryUsedIn', { count: String(item.usedIn) }) : t('libraryUnused')}
+                    {f.fileSize(item.sizeBytes)} ·{item.usedIn > 0 ? t('libraryUsedIn', { count: String(item.usedIn) }) : t('libraryUnused')}
                   </span>
                   {item.tags.length > 0 && (
                     <span className="block truncate text-xs text-muted-foreground" title={item.tags.join(', ')}>
