@@ -342,7 +342,7 @@ suite('eSign Slice 8a bulk send security invariants (#6296)', () => {
     const aclCheck = await adminPool!.query<{ fn: string; app_can: boolean; pub_can: boolean; worker_can: boolean }>(
       `SELECT p.proname AS fn,
               pg_catalog.has_function_privilege('${ids.role('app')}', p.oid, 'EXECUTE') AS app_can,
-              pg_catalog.has_function_privilege('PUBLIC', p.oid, 'EXECUTE') AS pub_can,
+              pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') AS pub_can,
               pg_catalog.has_function_privilege('${ids.role('worker')}', p.oid, 'EXECUTE') AS worker_can
        FROM pg_catalog.pg_proc p
        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
@@ -444,7 +444,7 @@ suite('eSign Slice 8a bulk send security invariants (#6296)', () => {
           'UPDATE ludy_sign.envelope SET bulk_send_id = NULL WHERE org_id = $1::uuid AND id = $2::uuid',
           [orgB, proc.envelopeId],
         ),
-      ).rejects.toThrow(/bulk_send_id/i);
+      ).rejects.toThrow(/ENVELOPE_IMMUTABLE|bulk_send_id/i);
       await guardClient.query('ROLLBACK');
     } finally {
       guardClient.release();

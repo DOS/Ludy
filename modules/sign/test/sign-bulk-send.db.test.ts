@@ -618,6 +618,9 @@ suite('eSign Slice 8a bulk send from one template on PostgreSQL 17 (#6296)', () 
         sha256: mergedPdf.sha256,
         pageCount: 1,
         pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
+        detectedTags: [
+          { roleOrder: 1, roleKey: 'r1', fieldType: 'signature', pageNumber: 1, xNorm: 0.2, yNorm: 0.7, wNorm: 0.25, hNorm: 0.08, label: null, required: true },
+        ],
       },
       { actor: asSystem('sign-worker'), orgId: orgA },
     );
@@ -745,7 +748,17 @@ suite('eSign Slice 8a bulk send from one template on PostgreSQL 17 (#6296)', () 
     expect(minted2.token).toMatch(SIGN_TOKEN_PATTERN);
     expect(minted2.token).not.toBe(minted1.token);
 
-    // Enforce <= 5 active batches per org.
+    // Enforce <= 5 active batches per org (cancel any leftover active batches from prior tests first).
+    const existingBatches = await runtime.query<{ items: Array<{ id: string; status: string }> }>(
+      'sign.bulk.list',
+      { limit: 50 },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    for (const b of existingBatches.items) {
+      if (b.status === 'queued' || b.status === 'processing') {
+        await runtime.execute('sign.bulk.cancel', { bulkSendId: b.id }, { actor: asUser(ownerA), orgId: orgA });
+      }
+    }
     const createdIds: string[] = [];
     for (let i = 0; i < 5; i += 1) {
       const b = await runtime.execute<{ bulkSendId: string }>(

@@ -7315,6 +7315,7 @@ export function evaluateDeterministicBulkList(
     }
 
     const cleanMergeValues: Record<string, string> = {};
+    const seenProvidedVarKeys = new Set<string>();
     if (row.mergeValues) {
       for (const [rawKey, rawVal] of Object.entries(row.mergeValues)) {
         const key = rawKey.trim();
@@ -7343,6 +7344,9 @@ export function evaluateDeterministicBulkList(
             detail: 'Da loai bo ky tu {{ hoac }} trong gia tri bien tron',
           });
         }
+        if (stripped.length > 0) {
+          seenProvidedVarKeys.add(key);
+        }
         if (stripped.length > SIGN_BULK_AGENT_VAR_VALUE_MAX_CHARS) {
           rowHasError = true;
           pushIssue({
@@ -7358,7 +7362,7 @@ export function evaluateDeterministicBulkList(
     }
 
     for (const varKey of mergeVariables) {
-      if (!cleanMergeValues[varKey]) {
+      if (!cleanMergeValues[varKey] && !seenProvidedVarKeys.has(varKey)) {
         missingMergeVarCount += 1;
         rowHasError = true;
         pushIssue({

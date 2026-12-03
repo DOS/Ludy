@@ -15407,6 +15407,7 @@ export const en = {
       sign_post_seal_draft: 'Drafting a concise sales invoice description from a sealed contract with Vy',
       sign_audit_readiness: 'Reviewing audit dossier readiness across permitted contracts before ZIP export with Vy',
       sign_negotiation_assist: 'Drafting a reply to a signer clause question using document text and playbook rules with Vy',
+      sign_bulk_list_check: 'Checking bulk send recipient lists and suggesting column mappings with Vy',
       kernel_unattributed: 'Not attributed to a feature (before the meter)',
     },
   },
