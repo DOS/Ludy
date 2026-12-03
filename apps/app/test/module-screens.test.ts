@@ -506,9 +506,9 @@ describe('the menu budget of the apps and of Settings (lean nav F11, #4801)', ()
     });
   const settingsProblems = (items: readonly unknown[]): string[] =>
     items.length > SETTINGS_BUDGET ? [`Settings lists ${items.length} pages, over the budget of ${SETTINGS_BUDGET}. Fold the new page into one of the others as a collapsible section (see SettingsSection in apps/app/src/routes/settings/frame.tsx).`] : [];
-  // The real manifests with an extra entry or flag, so the guard is shown to fail.
-  const withNav = (change: (nav: ModuleScreens['nav']) => ModuleScreens['nav']): Array<[ModuleId, ModuleScreens]> =>
-    (Object.entries(MODULE_SCREENS) as Array<[ModuleId, ModuleScreens]>).map(([id, screens]) => [id, { ...screens, nav: change(screens.nav) }]);
+  // The real manifests with an extra entry or flag in one module, so the guard is shown to fail.
+  const withNav = (module: ModuleId, change: (nav: ModuleScreens['nav']) => ModuleScreens['nav']): Array<[ModuleId, ModuleScreens]> =>
+    (Object.entries(MODULE_SCREENS) as Array<[ModuleId, ModuleScreens]>).map(([id, screens]) => [id, id === module ? { ...screens, nav: change(screens.nav) } : screens]);
 
   it('keeps every app menu to six visible entries for an owner with every module on, and every core entry out of "Thêm"', () => {
     expect(menuProblems(APPS)).toEqual([]);
@@ -519,7 +519,7 @@ describe('the menu budget of the apps and of Settings (lean nav F11, #4801)', ()
 
   it('fails on a fixture with a seventh visible entry, and says to add a tab or use "Thêm"', () => {
     const extra = { app: 'finance', group: 'books', path: 'extra-screen', label: 'household' } as const;
-    const seven = menuProblems(buildApps(withNav((nav) => [...nav, extra] as unknown as ModuleScreens['nav'])));
+    const seven = menuProblems(buildApps(withNav('finance', (nav) => [...nav, extra] as unknown as ModuleScreens['nav'])));
     expect(seven).toHaveLength(1);
     expect(seven[0]).toContain('finance menu shows 7 entries');
     expect(seven[0]).toContain('TAB_GROUPS');
@@ -528,7 +528,7 @@ describe('the menu budget of the apps and of Settings (lean nav F11, #4801)', ()
   });
 
   it('fails on a fixture that folds a core entry under "Thêm"', () => {
-    const hidden = menuProblems(buildApps(withNav((nav) => nav.map((n) => (n.path === 'bank' ? { ...n, more: true } : n)) as unknown as ModuleScreens['nav'])));
+    const hidden = menuProblems(buildApps(withNav('finance', (nav) => nav.map((n) => (n.path === 'bank' ? { ...n, more: true } : n)) as unknown as ModuleScreens['nav'])));
     expect(hidden).toHaveLength(1);
     expect(hidden[0]).toContain('bank is a core entry of the finance menu');
   });
