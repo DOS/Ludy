@@ -146,11 +146,10 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // Stage 9 (#6009, #6010, #6012, step 0): self-service attendance corrections, OT comp-off ledger, dependent registration drafts, and 1-time candidate interview booking links (org_id, le_scope, apply_tenant_rls).
+  // Stage 9 (#6009, #6010, step 0): self-service attendance corrections, OT comp-off ledger, and dependent registration drafts (org_id, le_scope, apply_tenant_rls).
   'ludy_hr.attendance_correction_request',
   'ludy_hr.comp_off_entry',
   'ludy_hr.dependent_request',
-  'ludy_hr.interview_booking_link',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
@@ -2891,7 +2890,6 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // #6012 (Stage 9D): 1-time time-limited candidate interview slot-picker capability link storing only SHA-256 token_hash
   // (owners and admins in a user context for creation, listing and cancellation; public candidate slot lookup and atomic single-use consume run through narrow SECURITY DEFINER RPCs; system and agent contexts read and write none).
-  // Lands in PENDING_TABLES before its Stage 9D migration.
   'ludy_hr.interview_booking_link': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
