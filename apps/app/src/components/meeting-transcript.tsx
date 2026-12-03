@@ -180,6 +180,8 @@ function codeText(t: ReturnType<typeof useTranslations>, code: unknown): string 
       return t('vy.codes.TRANSCRIBE_NO_BROKER');
     case 'TRANSCRIBE_RUNNING':
       return t('vy.codes.TRANSCRIBE_RUNNING');
+    case 'TRANSCRIBE_DONE':
+      return t('vy.codes.TRANSCRIBE_DONE');
     case 'TRANSCRIBE_OTHER_RUNNING':
       return t('vy.codes.TRANSCRIBE_OTHER_RUNNING');
     case 'MEETING_NO_AUDIO':
@@ -214,7 +216,15 @@ function VyTranscribe({ meetingId, hasDraft }: { meetingId: string; hasDraft: bo
     void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.key() });
     void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
   };
-  const start = useMutation({ mutationFn: () => orpc.meetings.transcript.start.call({ meetingId }), onSuccess: refresh });
+  // Transcribing a meeting again after a finished run names itself (#6032): the recorder confirms on the screen, and only then is `confirmRedo` sent.
+  const [askRedo, setAskRedo] = useState(false);
+  const start = useMutation({
+    mutationFn: (confirmRedo: boolean) => orpc.meetings.transcript.start.call({ meetingId, ...(confirmRedo ? { confirmRedo: true as const } : {}) }),
+    onSuccess: () => {
+      setAskRedo(false);
+      refresh();
+    },
+  });
   // Stops the recorder's own run (#3033), so a lost job does not hold their slot until it expires.
   const stop = useMutation({ mutationFn: () => orpc.meetings.transcript.cancel.call({ meetingId }), onSuccess: refresh });
   const copy = useMutation({
@@ -260,11 +270,27 @@ function VyTranscribe({ meetingId, hasDraft }: { meetingId: string; hasDraft: bo
         )}
         {data.state === 'failed' && <ErrorText>{`${t('vy.failed')} ${codeText(t, data.errorCode) ?? t('vy.codes.default')}`}</ErrorText>}
         {(start.error || copy.error || stop.error) && <ErrorText>{refusalText(t, start.error ?? copy.error ?? stop.error)}</ErrorText>}
-        {!running && (
+        {!running && askRedo && data.state === 'ready' && (
+          <div className="space-y-2" role="group" aria-label={t('vy.restart')} data-testid="vy-redo-confirm">
+            <p role="status">{t('vy.redoAsk')}</p>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" loading={start.isPending} onClick={() => start.mutate(true)}>
+                {t('vy.redoYes')}
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => setAskRedo(false)}>
+                {t('vy.redoNo')}
+              </Button>
+            </div>
+          </div>
+        )}
+        {!running && !(askRedo && data.state === 'ready') && (
           <Button size="sm" variant={data.state === 'none' ? 'default' : 'outline'} loading={start.isPending} onClick={() => {
               copy.reset();
               stop.reset();
-              start.mutate();
+              start.reset();
+              // After a finished run the click only asks; a first transcription and a retry after a failed or stopped run start at once.
+              if (data.state === 'ready') setAskRedo(true);
+              else start.mutate(false);
             }}>
             {data.state === 'none' ? t('vy.start') : t('vy.restart')}
           </Button>

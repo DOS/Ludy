@@ -8,6 +8,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 import { sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { openMoreItem } from '../lib/finance-nav.ts';
 
 const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 
@@ -41,11 +42,9 @@ test('an owner starts a campaign from a post, sees the most it can spend, and wh
     postId = page.url().split('/').pop() ?? '';
   });
 
-  await test.step('Campaigns is a tab of Quảng cáo, an item of the Marketing group, and with no ad account it says to connect one first', async () => {
+  await test.step('Campaigns is a tab of Quảng cáo, an item of the "Thêm" group, and with no ad account it says to connect one first', async () => {
     await nav.getByRole('link', { name: 'Engage' }).click();
-    const group = nav.getByRole('region', { name: 'Marketing' });
-    await expect(group).toBeVisible();
-    await group.getByRole('link', { name: 'Quảng cáo', exact: true }).click();
+    await openMoreItem(page, 'Quảng cáo');
     await page.getByRole('link', { name: 'Chiến dịch', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/ads/campaigns$`));
     await expect(page.getByRole('heading', { name: 'Chiến dịch', level: 1 })).toBeVisible();

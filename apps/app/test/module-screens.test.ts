@@ -217,7 +217,8 @@ describe('module screens against the router (#1652)', () => {
   // (path `inbox`); the other tabs (Tất cả chứng từ, Nhắc thu nợ, Sàn, Tờ khai hộ, Mẫu ngân hàng, Cập nhật bài đăng, Chiến dịch) are no menu item.
   it('keeps the menus users know, in their order', () => {
     expect(APPS.map((a) => [a.id, a.groups.map((g) => [g.id, g.items.map((i) => i.to.slice('/o/$slug/'.length))])])).toEqual([
-      ['teamwork', [['work', ['my-work', 'tasks', 'projects', 'notes', 'meetings']]]],
+      // Lean nav F4 (#4794): Việc (the tasks screen, with Cả nhóm and Của tôi as tabs), Dự án, Ghi chú, Cuộc họp.
+      ['teamwork', [['work', ['tasks', 'projects', 'notes', 'meetings']]]],
       [
         'finance',
         // Lean nav F2 (#4792): one group of the money jobs (Bán hàng opens the sales invoices, with the customers and the payment reminders as tabs; Mua hàng is the vendors), and Hàng hóa and Sổ sách
@@ -233,24 +234,23 @@ describe('module screens against the router (#1652)', () => {
       [
         'engage',
         [
-          ['inbox', ['social/inbox']],
-          ['crm', ['contacts', 'companies', 'deals', 'bookings']],
-          ['marketing', ['social', 'social/notifications', 'ads']],
-          ['reports', ['reports']],
+          ['engage', ['social/inbox', 'contacts', 'deals', 'social']],
+          ['more', ['bookings', 'ads', 'reports']],
         ],
       ],
       // The HR app (#2530, #4300, #4447): the staff list and attendance for owners and admins, plus self-service My HR portal for members.
-      ['hr', [['people', ['hr/employees', 'hr/attendance', 'hr/recruiting', 'hr/payroll', 'hr/declarations', 'hr/my']]]],
+      // Lean nav F6 (#4796): the declarations are a tab of Bảng lương, and Tuyển dụng is in "Thêm".
+      ['hr', [['people', ['hr/employees', 'hr/attendance', 'hr/payroll', 'hr/my']], ['more', ['hr/recruiting']]]],
       // The eSign app (#3325, #3526, #3554, #4797): envelopes primary entry (with Templates tab), and Verify PDF in "Thêm".
       ['sign', [['sign', ['sign/envelopes']], ['more', ['sign/verify']]]],
-      // Ludy AI (#3225): the team's settings, the AI use and budgets (moved from the AI team screen) and the AI connections (moved from Settings).
-      ['ai', [['ai', ['agents', 'ai-usage', 'ai-connections']]]],
+      // Ludy AI (#3225, lean nav F8 #4798): the team of coworkers; the AI budget is its second tab (managers only) and the AI connections are a card of Settings > Kết nối.
+      ['ai', [['ai', ['agents']]]],
     ]);
     expect(TOP_ITEMS.map((i) => [i.to, i.label])).toEqual([['/o/$slug/overview', 'overview']]);
     expect(BELL_ITEM && [BELL_ITEM.to, BELL_ITEM.label]).toEqual(['/o/$slug/notifications', 'alerts']);
     expect(ADMIN_ITEMS.map((i) => [i.to, i.label])).toEqual([['/o/$slug/settings', 'settings']]);
     expect(ALL_NAV.map((i) => i.label)).toEqual([
-      'overview', 'myWork', 'tasks', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'companies', 'deals', 'bookings', 'social', 'socialNotifications', 'ads', 'reports', 'employees', 'hrAttendance', 'recruiting', 'payroll', 'declarations', 'hrMy', 'signEnvelopes', 'signVerify', 'agents', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'documentsAll', 'vouchers', 'household', 'marketplace', 'fixedAssets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'bankTemplates', 'adsCampaigns', 'signTemplates', 'signSettings',
+      'overview', 'tasks', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'deals', 'social', 'bookings', 'ads', 'reports', 'employees', 'hrAttendance', 'payroll', 'hrMy', 'recruiting', 'signEnvelopes', 'signVerify', 'agents', 'alerts', 'settings', 'inbox', 'aiUsage', 'aiConnections', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'documentsAll', 'vouchers', 'household', 'marketplace', 'fixedAssets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialNotifications', 'adsCampaigns', 'companies', 'myWork', 'signTemplates', 'signSettings',
     ]);
   });
 
@@ -259,14 +259,9 @@ describe('module screens against the router (#1652)', () => {
     const forManager = visibleApps(base, { manager: true, hrMember: true, showAiConnections: true });
     const hrManager = forManager.find((a) => a.id === 'hr');
     expect(hrManager?.home).toBe('/o/$slug/hr/employees');
-    expect(hrManager?.groups[0]?.items.map((i) => i.to)).toEqual([
-      '/o/$slug/hr/employees',
-      '/o/$slug/hr/attendance',
-      '/o/$slug/hr/recruiting',
-      '/o/$slug/hr/payroll',
-      '/o/$slug/hr/declarations',
-      '/o/$slug/hr/my',
-    ]);
+    // Lean nav F6 (#4796): four items; Bảng kê khai báo is a tab of Bảng lương, and Tuyển dụng is the one item of "Thêm".
+    expect(hrManager?.groups[0]?.items.map((i) => i.to)).toEqual(['/o/$slug/hr/employees', '/o/$slug/hr/attendance', '/o/$slug/hr/payroll', '/o/$slug/hr/my']);
+    expect(hrManager?.groups.at(-1)).toMatchObject({ id: 'more', items: [{ to: '/o/$slug/hr/recruiting' }] });
 
     const forMember = visibleApps(base, { manager: false, hrMember: true, showAiConnections: false });
     const hrMember = forMember.find((a) => a.id === 'hr');
@@ -308,11 +303,11 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
     expect(appOfPath('/o/acme/guide')).toBe('finance');
   });
 
-  it('shows Ads as an item of the Marketing group of the Engage app, alone in it where Social is off, and not at all where Ads is off', () => {
+  it('shows Ads as an item of the "Thêm" group of the Engage app, alone with Báo cáo where Social is off, and not at all where Ads is off', () => {
     const groupsOf = (modules: string[]) => installedApps(modules).find((a) => a.id === 'engage')?.groups.map((g) => g.id);
-    expect(groupsOf(['kernel', 'social', 'ads'])).toEqual(['inbox', 'marketing', 'reports']);
-    expect(groupsOf(['kernel', 'ads'])).toEqual(['marketing', 'reports']);
-    expect(groupsOf(['kernel', 'social'])).toEqual(['inbox', 'marketing', 'reports']);
+    expect(groupsOf(['kernel', 'social', 'ads'])).toEqual(['engage', 'more']);
+    expect(groupsOf(['kernel', 'ads'])).toEqual(['more']);
+    expect(groupsOf(['kernel', 'social'])).toEqual(['engage', 'more']);
     expect(groupsOf(['kernel'])).toBeUndefined();
     expect(appOfPath('/o/acme/ads')).toBe('engage');
   });
@@ -320,19 +315,17 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
   // The Engage app (#2435): each group and item shows only where its module runs, the reports item where any of the three modules does.
   it('shows the groups and items of the modules that run in the Engage app, and the reports item where any of its modules does', () => {
     const menu = (modules: string[]) => installedApps(modules).find((a) => a.id === 'engage')?.groups.map((g) => [g.id, g.items.map((i) => i.label)]);
-    const SALES = ['contacts', 'companies', 'deals', 'bookings'];
+    // One list since lean nav F5 (#4795): Hội thoại, Liên hệ, Cơ hội, Bài đăng, then "Thêm": Lịch hẹn, Quảng cáo, Báo cáo.
     expect(menu(['kernel', 'social', 'crm', 'ads'])).toEqual([
-      ['inbox', ['socialInbox']],
-      ['crm', SALES],
-      ['marketing', ['social', 'socialNotifications', 'ads']],
-      ['reports', ['reports']],
+      ['engage', ['socialInbox', 'contacts', 'deals', 'social']],
+      ['more', ['bookings', 'ads', 'reports']],
     ]);
-    // Only crm: the CRM group and the reports item (its sales tab alone, tabs.test in reports.test.ts).
-    expect(menu(['kernel', 'crm'])).toEqual([['crm', SALES], ['reports', ['reports']]]);
-    // Only social: the inbox, the posts and the reports item.
-    expect(menu(['kernel', 'social'])).toEqual([['inbox', ['socialInbox']], ['marketing', ['social', 'socialNotifications']], ['reports', ['reports']]]);
-    // Only ads: Ads alone under Marketing.
-    expect(menu(['kernel', 'ads'])).toEqual([['marketing', ['ads']], ['reports', ['reports']]]);
+    // Only crm: the contacts and the deals, and in "Thêm" the bookings and the reports item (its sales tab alone, tabs.test in reports.test.ts).
+    expect(menu(['kernel', 'crm'])).toEqual([['engage', ['contacts', 'deals']], ['more', ['bookings', 'reports']]]);
+    // Only social: the inbox and the posts, and the reports item.
+    expect(menu(['kernel', 'social'])).toEqual([['engage', ['socialInbox', 'social']], ['more', ['reports']]]);
+    // Only ads: Ads and the reports item, both in "Thêm".
+    expect(menu(['kernel', 'ads'])).toEqual([['more', ['ads', 'reports']]]);
     // None of the three: no Engage app at all, whatever else runs, and the reports screen is not opened.
     expect(menu(['kernel', 'finance', 'notes'])).toBeUndefined();
     expect(installedApps(['kernel', 'finance', 'social', 'crm', 'notes', 'ads']).map((a) => a.id)).toEqual(['teamwork', 'finance', 'engage', 'ai']);

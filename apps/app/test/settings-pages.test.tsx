@@ -9,6 +9,8 @@ import { catalog } from '../src/i18n/runtime.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 const modules = vi.hoisted(() => ({ current: ['kernel', 'finance', 'social', 'crm', 'meetings'] as string[] }));
+// Whether the deployment runs the MCP endpoint: the connections of other AI tools show in Kết nối only then (lean nav F8, #4798).
+const mcp = vi.hoisted(() => ({ enabled: false }));
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
@@ -24,6 +26,7 @@ vi.mock('../src/lib/api.ts', async () => {
     });
   return { orpc: node([]), client: {}, queryClient: client.current, errorMessage: (e: unknown) => String(e), isStepUpRequired: () => false, apiFetch: () => undefined };
 });
+vi.mock('../src/lib/auth.ts', async (importOriginal) => ({ ...(await importOriginal<object>()), getConfig: () => ({ mcpEnabled: mcp.enabled }) }));
 vi.mock('../src/lib/org-modules.ts', () => ({ installedModules: () => modules.current, useModulesVersion: () => 0 }));
 vi.mock('@tanstack/react-router', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -134,6 +137,20 @@ describe('which cards each tab of Settings holds', () => {
 
   it('Kế toán và thuế: the master data of the books', () => {
     expect(cardsOf(render('SettingsAccountingPage'))).toEqual(['chart-of-accounts', 'misa-goods-codes', 'account-rules', 'bank-party-rules', 'bank-account-rules']);
+  });
+
+  it('Kết nối: a card to the connections of other AI tools only where the deployment runs MCP, with the route unchanged (lean nav F8, #4798)', () => {
+    expect(render('SettingsConnectionsPage')).not.toContain('settings-ai-connections-card');
+    mcp.enabled = true;
+    try {
+      const html = render('SettingsConnectionsPage');
+      expect(html).toContain('data-testid="settings-ai-connections-card"');
+      expect(html).toContain('href="/o/$slug/ai-connections"');
+      expect(html).toContain('Kết nối AI');
+      expect(render('SettingsConnectionsPage', 'owner', 'en')).toContain('AI connections');
+    } finally {
+      mcp.enabled = false;
+    }
   });
 
   it('Kết nối: the integrations, the bank account numbers, and the eSign link when sign runs', () => {

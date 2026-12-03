@@ -252,6 +252,38 @@ function createSignTestApp(options: { signInstalled: boolean; signAi?: SignAiRea
           ],
         };
       }
+      if (name === 'sign.vault.portfolio_summary') {
+        return {
+          asOfDate: '2026-12-01',
+          totalEnvelopes: 1,
+          statusCounts: { activeCount: 0, completedCount: 1, draftCount: 0, closedCount: 0 },
+          currencyTotals: [
+            {
+              currency: 'VND',
+              totalValue: '24000000.00',
+              activeValue: '0.00',
+              completedValue: '24000000.00',
+              totalCount: 1,
+              activeCount: 0,
+              completedCount: 1,
+            },
+          ],
+          expiring: {
+            overdueExpired: { count: 0, valuesByCurrency: [] },
+            within30Days: { count: 0, valuesByCurrency: [] },
+            within60Days: { count: 0, valuesByCurrency: [] },
+            within90Days: { count: 0, valuesByCurrency: [] },
+          },
+          risks: {
+            playbookOpenRiskEnvelopes: 0,
+            playbookFailFindings: 0,
+            playbookWarnFindings: 0,
+            kycPendingCount: 0,
+            kycMismatchCount: 0,
+            kycNeedsReviewCount: 0,
+          },
+        };
+      }
       if (name === 'sign.ai_analysis.get') {
         if (!options.existingAnalysis) return null;
         return {
@@ -1326,6 +1358,25 @@ describe('os.sign RPC handlers (#3325)', () => {
         },
       ],
     });
+
+    const summaryRes = await callRpc(appOff, '/sign/vault/portfolio_summary', {});
+    expect(summaryRes.status).toBe(200);
+    const summaryJson = (await summaryRes.json()) as {
+      json: { totalEnvelopes: number; currencyTotals: Array<{ currency: string; totalValue: string }> };
+    };
+    expect(summaryJson.json.totalEnvelopes).toBe(1);
+    expect(summaryJson.json.currencyTotals).toEqual([
+      {
+        currency: 'VND',
+        totalValue: '24000000.00',
+        activeValue: '0.00',
+        completedValue: '24000000.00',
+        totalCount: 1,
+        activeCount: 0,
+        completedCount: 1,
+      },
+    ]);
+    expect(queriedOff.some((q) => q.name === 'sign.vault.portfolio_summary')).toBe(true);
   });
 
   describe('releaseOnResponseClose PDF slot lifecycle (#4682)', () => {
