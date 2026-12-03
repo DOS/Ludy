@@ -6,8 +6,9 @@
 // - the worker, as the system, takes platform events in (kernel.conversation.ingest) and settles the calls a reply or a hide
 //   makes (reply_begin, reply_record, hide_begin, hide_record); the org of an event comes from the stored connection;
 // - owners, admins and members read and answer a comment thread of a channel they may use; a viewer only reads; a private
-//   message is read and answered only by owners, admins and holders of kernel.conversation.direct.read, and the channel limit
-//   (ludy_kernel.channel_access) applies to every member; an agent reads and writes none.
+//   message or email is read only by owners, admins and holders of kernel.conversation.direct.read, and written/answered only
+//   with kernel.conversation.direct.write as well, and the channel limit (ludy_kernel.channel_access) applies to every member;
+//   an agent reads and writes none.
 //
 // A reply is a message (queued) and, before the platform is called, an external_call row written by reply_begin in its own
 // transaction and committed first, so a worker that dies mid-call leaves a row that says the call may have gone through. No
@@ -256,6 +257,15 @@ async function lockMessage(ctx: CommandContext, messageId: string): Promise<Mess
     .executeTakeFirst();
   if (!row) throw messageNotFound();
   return row as MessageRow;
+}
+
+// A member with kernel.conversation.direct.read passes WRITERS and lockConversation/lockMessage SELECT policies on direct and email
+// threads, so write commands verify conversation_access(..., true) (or the engage-write MCP company context, matching write RLS) up front.
+async function requireConversationWriteAccess(ctx: CommandContext, kind: string, channelConnectionId: string): Promise<void> {
+  const access = await sql<{ ok: boolean }>`SELECT (ludy_kernel.conversation_access(${kind}, ${channelConnectionId}::uuid, true) OR ludy_kernel.ctx_mcp_engage_write()) AS ok`.execute(ctx.trx);
+  if (!access.rows[0]?.ok) {
+    throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền thao tác trên hội thoại này');
+  }
 }
 
 interface ConnectionRow {
@@ -2241,6 +2251,7 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
       refuseUnfilledPlaceholder(input.body);
       if (await isYoutubeConversation(ctx, input.conversationId)) await lockYoutubeOrgQuota(ctx);
       const conversation = await lockConversation(ctx, input.conversationId);
+      await requireConversationWriteAccess(ctx, conversation.kind, conversation.channel_connection_id);
       const connection = await connectionOf(ctx, conversation.channel_connection_id);
       if (!connection || connection.status !== 'active') throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kênh này không còn hoạt động, hãy kết nối lại');
       const rules = conversationRules(connection.provider);
@@ -2887,6 +2898,7 @@ export function conversationReplySettleCommand(options: ConversationQuotaOptions
       requireUser(ctx);
       if (input.action === 'retry' && (await isYoutubeMessage(ctx, input.messageId))) await lockYoutubeOrgQuota(ctx);
       const message = await lockMessage(ctx, input.messageId);
+      await requireConversationWriteAccess(ctx, message.kind, message.channel_connection_id);
     if (message.direction !== 'out' || (message.send_state !== 'failed' && message.send_state !== 'unknown')) {
       throw new DomainError('MESSAGE_NOT_SETTLEABLE', 409, 'Tin nhắn này không cần xử lý thêm');
     }
@@ -3647,17 +3659,18 @@ async function mayAssign(ctx: CommandContext, conversation: ConversationRow, use
   if (!member || member.role === 'viewer') return false;
   if (member.role === 'owner' || member.role === 'admin') return true;
   if (conversation.kind === 'direct' || conversation.kind === 'email') {
-    // A private message or an email is handled by a member who holds the permission to read it (the desk.agent role, CV3), through an org-wide assignment.
+    // A private message or an email is handled by a member who holds both direct-read and direct-write permissions (the desk.agent role, CV3/#2331), through an org-wide assignment.
     const held = await ctx.trx
       .selectFrom('ludy_kernel.role_assignment as a')
       .innerJoin('ludy_kernel.role_permission as p', 'p.role_key', 'a.role_key')
-      .select('a.id')
+      .select('p.permission')
       .where('a.org_id', '=', ctx.orgId)
       .where('a.user_id', '=', userId)
       .where('a.legal_entity_id', 'is', null)
-      .where('p.permission', '=', 'kernel.conversation.direct.read')
-      .executeTakeFirst();
-    if (!held) return false;
+      .where('p.permission', 'in', ['kernel.conversation.direct.read', 'kernel.conversation.direct.write'])
+      .execute();
+    const perms = new Set(held.map((r) => r.permission));
+    if (!perms.has('kernel.conversation.direct.read') || !perms.has('kernel.conversation.direct.write')) return false;
   }
   const rows = await ctx.trx.selectFrom('ludy_kernel.channel_access').select('channel_connection_id').where('org_id', '=', ctx.orgId).where('user_id', '=', userId).execute();
   return rows.length === 0 || rows.some((r) => r.channel_connection_id === conversation.channel_connection_id);
@@ -3673,6 +3686,7 @@ export const conversationAssign = defineCommand({
   handler: async (ctx, input): Promise<{ conversationId: string }> => {
     requireUser(ctx);
     const conversation = await lockConversation(ctx, input.conversationId);
+    await requireConversationWriteAccess(ctx, conversation.kind, conversation.channel_connection_id);
     if (input.assigneeUserId && !(await mayAssign(ctx, conversation, input.assigneeUserId))) {
       throw new DomainError('ASSIGNEE_NOT_ALLOWED', 422, 'Người này không xử lý được hội thoại này');
     }
@@ -3692,6 +3706,7 @@ export const conversationResolve = defineCommand({
   handler: async (ctx, input): Promise<{ conversationId: string }> => {
     const me = requireUser(ctx);
     const conversation = await lockConversation(ctx, input.conversationId);
+    await requireConversationWriteAccess(ctx, conversation.kind, conversation.channel_connection_id);
     if (conversation.status !== 'resolved') {
       await ctx.trx.updateTable('ludy_kernel.conversation').set({ status: 'resolved', resolved_at: ctx.now, resolved_by: me, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', conversation.id).execute();
     }
@@ -3710,6 +3725,7 @@ export const conversationReopen = defineCommand({
   handler: async (ctx, input): Promise<{ conversationId: string }> => {
     requireUser(ctx);
     const conversation = await lockConversation(ctx, input.conversationId);
+    await requireConversationWriteAccess(ctx, conversation.kind, conversation.channel_connection_id);
     if (conversation.status === 'resolved') {
       // New when the customer wrote last, pending when the org did.
       const last = await ctx.trx
@@ -3742,6 +3758,7 @@ export const conversationNoteAdd = defineCommand({
   handler: async (ctx, input): Promise<{ noteId: string }> => {
     const me = requireUser(ctx);
     const conversation = await lockConversation(ctx, input.conversationId);
+    await requireConversationWriteAccess(ctx, conversation.kind, conversation.channel_connection_id);
     const note = await ctx.trx
       .insertInto('ludy_kernel.conversation_note')
       .values({ org_id: ctx.orgId, conversation_id: conversation.id, author_user_id: me, body: input.body, created_at: ctx.now })
@@ -3767,6 +3784,7 @@ export const conversationFollowUp = defineCommand({
   handler: async (ctx, input): Promise<ConversationFollowedUp> => {
     requireUser(ctx);
     const conversation = await lockConversation(ctx, input.conversationId);
+    await requireConversationWriteAccess(ctx, conversation.kind, conversation.channel_connection_id);
     const created = await ctx.run<{ taskId: string }>('kernel.task.create_from_conversation', {
       conversationId: conversation.id,
       title: input.title,
@@ -3821,6 +3839,7 @@ export const conversationLinkContact = defineCommand({
   handler: async (ctx, input): Promise<{ conversationId: string }> => {
     requireUser(ctx);
     const conversation = await lockConversation(ctx, input.conversationId);
+    await requireConversationWriteAccess(ctx, conversation.kind, conversation.channel_connection_id);
     if (input.partyId) {
       const party = await ctx.trx.selectFrom('ludy_kernel.party').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.partyId).executeTakeFirst();
       if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ này');
@@ -3856,6 +3875,7 @@ export const conversationSetIntent = defineCommand({
   handler: async (ctx, input): Promise<{ conversationId: string; intent: ConversationIntent | null }> => {
     const me = requireUser(ctx);
     const conversation = await lockConversation(ctx, input.conversationId);
+    await requireConversationWriteAccess(ctx, conversation.kind, conversation.channel_connection_id);
     const row = await ctx.trx.selectFrom('ludy_kernel.conversation').select('intent').where('org_id', '=', ctx.orgId).where('id', '=', conversation.id).executeTakeFirstOrThrow();
     const before = (row.intent as ConversationIntent | null) ?? null;
     if (before !== input.intent) {
@@ -4058,6 +4078,7 @@ export const conversationComposing = defineCommand({
       .where('id', '=', input.conversationId)
       .executeTakeFirst();
     if (!thread) throw notFound();
+    await requireConversationWriteAccess(ctx, thread.kind, thread.channel_connection_id);
     const current = await ctx.trx
       .selectFrom('ludy_kernel.conversation_composing')
       .select('updated_at')
@@ -5979,6 +6000,7 @@ export const conversationDraftRequest = defineCommand({
   handler: async (ctx, input): Promise<{ draftId: string; queued: boolean }> => {
     const me = requireUser(ctx);
     const conversation = await lockConversation(ctx, input.conversationId);
+    await requireConversationWriteAccess(ctx, conversation.kind, conversation.channel_connection_id);
     return openDraft(ctx, conversation, 'asked', me);
   },
 });
@@ -6121,8 +6143,9 @@ export const conversationDraftDiscard = defineCommand({
   target: (input) => ({ type: 'kernel.conversation_draft', id: input.draftId }),
   handler: async (ctx, input): Promise<{ discarded: boolean }> => {
     requireUser(ctx);
-    const draft = await ctx.trx.selectFrom('ludy_kernel.conversation_draft').select('state').where('org_id', '=', ctx.orgId).where('id', '=', input.draftId).forUpdate().executeTakeFirst();
+    const draft = await ctx.trx.selectFrom('ludy_kernel.conversation_draft').select(['state', 'kind', 'channel_connection_id']).where('org_id', '=', ctx.orgId).where('id', '=', input.draftId).forUpdate().executeTakeFirst();
     if (!draft) throw new DomainError('DRAFT_NOT_FOUND', 404, 'Không tìm thấy bản nháp này');
+    await requireConversationWriteAccess(ctx, draft.kind, draft.channel_connection_id);
     if (draft.state !== 'live' && draft.state !== 'requested') return { discarded: false };
     await ctx.trx.updateTable('ludy_kernel.conversation_draft').set({ state: 'discarded', body: null, decided_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', input.draftId).execute();
     ctx.audit({ draft_id: input.draftId });
