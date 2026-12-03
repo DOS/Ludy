@@ -2153,6 +2153,48 @@ export const bulkSendProcessRecipient = defineCommand({
   },
 });
 
+async function voidBulkDraftEnvelopeInTrx(
+  ctx: CommandContext,
+  opts: {
+    envelope: { id: string; status: string; source_sha256: string; version: number };
+    batchId: string;
+    reason: string;
+  },
+): Promise<void> {
+  if (opts.envelope.status !== 'draft') return;
+  await ctx.trx
+    .updateTable('ludy_sign.envelope')
+    .set({
+      status: 'voided',
+      voided_at: ctx.now,
+      voided_by: null,
+      void_reason: opts.reason,
+      pending_merge_values_json: null,
+      version: opts.envelope.version + 1,
+      updated_at: ctx.now,
+    })
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', opts.envelope.id)
+    .execute();
+  await ctx.trx
+    .updateTable('ludy_sign.signer')
+    .set({ status: 'voided', updated_at: ctx.now })
+    .where('org_id', '=', ctx.orgId)
+    .where('envelope_id', '=', opts.envelope.id)
+    .where('status', 'in', ['waiting', 'pending', 'viewed'])
+    .execute();
+  await appendSigningEvent(ctx.trx, {
+    orgId: ctx.orgId,
+    envelopeId: opts.envelope.id,
+    eventType: 'envelope_voided',
+    actorType: 'system',
+    actorLabel: actorLabelOfCtx(ctx),
+    documentSha256: opts.envelope.source_sha256,
+    payloadJson: { bulkSendId: opts.batchId, reason: opts.reason },
+    occurredAt: ctx.now,
+  });
+}
+
 export const bulkSendSendMergedRecipient = defineCommand({
   name: 'sign.bulk.send_merged_recipient',
   input: z.strictObject({
@@ -2341,39 +2383,11 @@ export const bulkSendSendMergedRecipient = defineCommand({
       env.inspect_status !== 'passed' ||
       envDocs.some((d) => d.inspect_status !== 'passed')
     ) {
-      if (env.status === 'draft') {
-        await ctx.trx
-          .updateTable('ludy_sign.envelope')
-          .set({
-            status: 'voided',
-            voided_at: ctx.now,
-            voided_by: null,
-            void_reason: 'docx_merge_failed',
-            pending_merge_values_json: null,
-            version: env.version + 1,
-            updated_at: ctx.now,
-          })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', env.id)
-          .execute();
-        await ctx.trx
-          .updateTable('ludy_sign.signer')
-          .set({ status: 'voided', updated_at: ctx.now })
-          .where('org_id', '=', ctx.orgId)
-          .where('envelope_id', '=', env.id)
-          .where('status', 'in', ['waiting', 'pending', 'viewed'])
-          .execute();
-        await appendSigningEvent(ctx.trx, {
-          orgId: ctx.orgId,
-          envelopeId: env.id,
-          eventType: 'envelope_voided',
-          actorType: 'system',
-          actorLabel: actorLabelOfCtx(ctx),
-          documentSha256: env.source_sha256,
-          payloadJson: { bulkSendId: batch.id, reason: 'docx_merge_failed' },
-          occurredAt: ctx.now,
-        });
-      }
+      await voidBulkDraftEnvelopeInTrx(ctx, {
+        envelope: env,
+        batchId: batch.id,
+        reason: 'docx_merge_failed',
+      });
       await ctx.trx
         .updateTable('ludy_sign.bulk_send_recipient')
         .set({
@@ -2406,20 +2420,11 @@ export const bulkSendSendMergedRecipient = defineCommand({
       recipient.recipient_name === '[erased]' ||
       (batch.delivery_mode === 'email' && !recipient.recipient_email)
     ) {
-      await ctx.trx
-        .updateTable('ludy_sign.envelope')
-        .set({
-          status: 'voided',
-          voided_at: ctx.now,
-          voided_by: null,
-          void_reason: 'recipient_erased',
-          pending_merge_values_json: null,
-          version: env.version + 1,
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', env.id)
-        .execute();
+      await voidBulkDraftEnvelopeInTrx(ctx, {
+        envelope: env,
+        batchId: batch.id,
+        reason: 'recipient_erased',
+      });
       await ctx.trx
         .updateTable('ludy_sign.bulk_send_recipient')
         .set({
@@ -2490,89 +2495,20 @@ export const bulkSendSendMergedRecipient = defineCommand({
       .orderBy('id', 'asc')
       .execute();
 
-    const sendSavepoint = 'ludy_bulk_send_attempt';
-    await sql.raw(`SAVEPOINT ${sendSavepoint}`).execute(ctx.trx);
-    try {
-      await sendDraftEnvelope(ctx, {
-        envelope: env,
-        signers,
-        fields,
-        userId: batch.created_by,
-        actorType: 'system',
-        actorId: null,
-        skipLinkTokenMint: batch.delivery_mode === 'link',
-        extraEventPayload: {
-          bulkSendId: batch.id,
-          bulkRowIndex: recipient.row_index,
-          templateId: batch.template_id,
-        },
-      });
-      await sql.raw(`RELEASE SAVEPOINT ${sendSavepoint}`).execute(ctx.trx);
-    } catch (error: unknown) {
-      await sql.raw(`ROLLBACK TO SAVEPOINT ${sendSavepoint}`).execute(ctx.trx);
-      await sql.raw(`RELEASE SAVEPOINT ${sendSavepoint}`).execute(ctx.trx);
-      if (error instanceof DomainError) {
-        await ctx.trx
-          .updateTable('ludy_sign.envelope')
-          .set({
-            status: 'voided',
-            voided_at: ctx.now,
-            voided_by: null,
-            void_reason: 'bulk_send_failed',
-            pending_merge_values_json: null,
-            version: env.version + 1,
-            updated_at: ctx.now,
-          })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', env.id)
-          .execute();
-        await ctx.trx
-          .updateTable('ludy_sign.signer')
-          .set({ status: 'voided', updated_at: ctx.now })
-          .where('org_id', '=', ctx.orgId)
-          .where('envelope_id', '=', env.id)
-          .where('status', 'in', ['waiting', 'pending', 'viewed'])
-          .execute();
-        await appendSigningEvent(ctx.trx, {
-          orgId: ctx.orgId,
-          envelopeId: env.id,
-          eventType: 'envelope_voided',
-          actorType: 'system',
-          actorLabel: actorLabelOfCtx(ctx),
-          documentSha256: env.source_sha256,
-          payloadJson: { bulkSendId: batch.id, reason: 'bulk_send_failed' },
-          occurredAt: ctx.now,
-        });
-        const closedCode = mapClosedBulkErrorCode(error.code);
-        await ctx.trx
-          .updateTable('ludy_sign.bulk_send_recipient')
-          .set({
-            status: 'failed',
-            error_code: closedCode,
-            processed_at: ctx.now,
-            updated_at: ctx.now,
-          })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', recipient.id)
-          .execute();
-        await recomputeBulkBatchState(ctx, batch);
-        ctx.audit({
-          bulkSendId: batch.id,
-          recipientId: recipient.id,
-          envelopeId: env.id,
-          status: 'failed',
-          errorCode: closedCode,
-        });
-        return {
-          bulkSendId: batch.id,
-          recipientId: recipient.id,
-          envelopeId: env.id,
-          status: 'failed' as const,
-          errorCode: closedCode,
-        };
-      }
-      throw error;
-    }
+    await sendDraftEnvelope(ctx, {
+      envelope: env,
+      signers,
+      fields,
+      userId: batch.created_by,
+      actorType: 'system',
+      actorId: null,
+      skipLinkTokenMint: batch.delivery_mode === 'link',
+      extraEventPayload: {
+        bulkSendId: batch.id,
+        bulkRowIndex: recipient.row_index,
+        templateId: batch.template_id,
+      },
+    });
 
     await ctx.trx
       .updateTable('ludy_sign.bulk_send_recipient')
@@ -2632,6 +2568,17 @@ export const bulkSendMarkRecipientFailed = defineCommand({
       'processed_at',
       'updated_at',
     ]),
+    tableWrite(signManifest.tables, 'ludy_sign', 'envelope', [
+      'status',
+      'voided_at',
+      'voided_by',
+      'void_reason',
+      'pending_merge_values_json',
+      'version',
+      'updated_at',
+    ]),
+    tableWrite(signManifest.tables, 'ludy_sign', 'signer', ['status', 'updated_at']),
+    SIGNING_EVENT_WRITE,
   ],
   handler: async (ctx, input) => {
     assertSystemCommand(ctx);
@@ -2648,7 +2595,7 @@ export const bulkSendMarkRecipientFailed = defineCommand({
 
     const recipient = await ctx.trx
       .selectFrom('ludy_sign.bulk_send_recipient')
-      .select(['id', 'status', 'attempts'])
+      .select(['id', 'status', 'attempts', 'envelope_id'])
       .where('org_id', '=', ctx.orgId)
       .where('bulk_send_id', '=', batch.id)
       .where('id', '=', input.recipientId)
@@ -2660,6 +2607,23 @@ export const bulkSendMarkRecipientFailed = defineCommand({
 
     if (recipient.status === 'sent' || recipient.status === 'cancelled') {
       return { bulkSendId: batch.id, recipientId: recipient.id, status: recipient.status, alreadyHandled: true };
+    }
+
+    if (recipient.envelope_id !== null) {
+      const draftEnv = await ctx.trx
+        .selectFrom('ludy_sign.envelope')
+        .select(['id', 'status', 'source_sha256', 'version'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', recipient.envelope_id)
+        .forUpdate()
+        .executeTakeFirst();
+      if (draftEnv) {
+        await voidBulkDraftEnvelopeInTrx(ctx, {
+          envelope: draftEnv,
+          batchId: batch.id,
+          reason: 'bulk_send_failed',
+        });
+      }
     }
 
     if (batch.started_at === null) {

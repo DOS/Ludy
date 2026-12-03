@@ -63,10 +63,33 @@ export async function runSignBulkDispatchJob(
       );
       return { status: 'completed', processed: 1, failed: 0 };
     } catch (error: unknown) {
-      if (error instanceof DomainError && error.code === 'MODULE_OFF') {
-        return { status: 'skipped_app_off', processed: 0, failed: 0 };
-      }
-      if (error instanceof DomainError && (error.code === 'FORBIDDEN' || error.status === 404)) {
+      if (error instanceof DomainError) {
+        if (error.code === 'MODULE_OFF') {
+          return { status: 'skipped_app_off', processed: 0, failed: 0 };
+        }
+        if (error.code === 'FORBIDDEN' || error.status === 404) {
+          return { status: 'completed', processed: 0, failed: 0 };
+        }
+        const pendingRows = await deps.runtime
+          .query<{ recipients: PendingRecipientRow[] }>(
+            'sign.bulk.pending_recipients',
+            { bulkSendId: job.bulkSendId },
+            { actor: SIGN_BULK_ACTOR, orgId: job.orgId },
+          )
+          .catch(() => null);
+        const matched = pendingRows?.recipients.find((row) => row.envelopeId === job.envelopeId);
+        if (matched) {
+          await deps.runtime.execute(
+            'sign.bulk.mark_recipient_failed',
+            {
+              bulkSendId: job.bulkSendId,
+              recipientId: matched.recipientId,
+              errorCode: mapClosedBulkErrorCode(error.code),
+            },
+            { actor: SIGN_BULK_ACTOR, orgId: job.orgId },
+          );
+          return { status: 'completed', processed: 0, failed: 1 };
+        }
         return { status: 'completed', processed: 0, failed: 0 };
       }
       throw error;
@@ -115,12 +138,26 @@ export async function runSignBulkDispatchJob(
           );
           processed += 1;
         } catch (error: unknown) {
-          if (error instanceof DomainError && error.code === 'MODULE_OFF') {
-            return { status: 'skipped_app_off', processed, failed };
+          if (error instanceof DomainError) {
+            if (error.code === 'MODULE_OFF') {
+              return { status: 'skipped_app_off', processed, failed };
+            }
+            if (error.code === 'FORBIDDEN' || error.status === 404) {
+              continue;
+            }
+            await deps.runtime.execute(
+              'sign.bulk.mark_recipient_failed',
+              {
+                bulkSendId: job.bulkSendId,
+                recipientId: r.recipientId,
+                errorCode: mapClosedBulkErrorCode(error.code),
+              },
+              { actor: SIGN_BULK_ACTOR, orgId: job.orgId },
+            );
+            failed += 1;
+            continue;
           }
-          if (!(error instanceof DomainError && (error.code === 'FORBIDDEN' || error.status === 404))) {
-            throw error;
-          }
+          throw error;
         }
       } else if (!r.envelopeId) {
         await deps.runtime
