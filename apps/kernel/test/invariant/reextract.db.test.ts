@@ -48,7 +48,7 @@ class MemoryStore implements BlobStore {
 interface Detail {
   revision: number;
   status: string;
-  payload: { lines: Array<{ lineNo: number; description: string; account?: string; debitAccount?: string }>; checks: Array<{ id: string }> } | null;
+  payload: { lines: Array<{ lineNo: number; description: string; account: string }>; checks: Array<{ id: string }> } | null;
   canApprove: boolean;
   canEdit: boolean;
   canReject: boolean;
@@ -279,7 +279,7 @@ suite('re-extraction invariants on PostgreSQL (issue #40)', () => {
     const line1 = first.payload?.lines[0];
     if (!line1) throw new Error('no line');
     // An edit (revision 2) picks another account; the re-read (revision 3) replaces the content again.
-    const initialAccount = line1.account ?? line1.debitAccount ?? '';
+    const initialAccount = line1.account;
     const other = initialAccount === '6422' ? '6421' : '6422';
     await runtime.execute('kernel.proposal.edit', { id: proposalId, revision: 1, lineAccounts: [{ lineNo: 1, account: other }] }, { actor: asUser(users.member), orgId: orgA });
     const { version } = await reextract(fileId, users.member);
@@ -300,7 +300,7 @@ suite('re-extraction invariants on PostgreSQL (issue #40)', () => {
     expect(revised).toMatchObject({ revision: 3, status: 'pending', extraction: { version: 2, status: 'done', proposalVersion: 2, inFlight: false } });
     expect(revised.payload?.lines[0]?.description).toBe(shown('Bản đọc 2'));
     // The re-read is its own reading: the line accounts are the module's defaults again, not the edit's.
-    expect(revised.payload?.lines[0]?.account ?? revised.payload?.lines[0]?.debitAccount).toBe(initialAccount);
+    expect(revised.payload?.lines[0]?.account).toBe(initialAccount);
     // Its own earlier revision is not a duplicate of it.
     expect(revised.payload?.checks.some((c) => c.id === 'duplicate')).toBe(false);
 
@@ -480,7 +480,7 @@ suite('re-extraction invariants on PostgreSQL (issue #40)', () => {
     });
     const line1 = (await get(proposalId)).payload?.lines[0];
     if (!line1) throw new Error('no line');
-    const other = (line1.account ?? line1.debitAccount) === '6422' ? '6421' : '6422';
+    const other = line1.account === '6422' ? '6421' : '6422';
     // The run is stale, so the edit goes through.
     await expect(
       runtime.execute('kernel.proposal.edit', { id: proposalId, revision: 1, lineAccounts: [{ lineNo: 1, account: other }] }, { actor: asUser(users.member), orgId: orgA }),
@@ -496,6 +496,6 @@ suite('re-extraction invariants on PostgreSQL (issue #40)', () => {
     const detail = await get(proposalId);
     expect(detail).toMatchObject({ revision: 2, extraction: { version: 2, status: 'done', proposalVersion: 1 } });
     expect(detail.payload?.lines[0]).toMatchObject({ description: shown('Trước khi sửa') });
-    expect(detail.payload?.lines[0]?.account ?? detail.payload?.lines[0]?.debitAccount).toBe(other);
+    expect(detail.payload?.lines[0]?.account).toBe(other);
   });
 });
