@@ -109,6 +109,8 @@ function createStubRuntime() {
         text = JSON.stringify({ points: [{ kind: 'question', text: 'Ai se gui bao cao truoc thu Sau?', second: 0 }] });
       } else if (feature === 'meetings.decision_conflict') {
         text = JSON.stringify({ conflicts: [{ draft: 1, earlier: 1, why: 'Gia si doi tu 50 cai len 100 cai.' }] });
+      } else if (feature === 'meetings.pay_promise') {
+        text = JSON.stringify({ proposal: { n: 1, date: '2026-12-11' } });
       } else if (feature === 'meetings.procedure') {
         text = JSON.stringify({ title: 'Quy trinh gui bao cao', steps: [{ text: 'Gui bao cao truoc thu Sau.', who: null, cites: [0] }] });
       } else if (feature === 'meetings.catch_up') {
@@ -144,6 +146,10 @@ function createStubRuntime() {
       } else if (feature === 'meetings.followup_note') {
         text = JSON.stringify({
           body: 'Cam on ban da tham gia buoi trao doi ke hoach ban hang.\n\nLan se gui tai lieu ke hoach trong tuan sau.',
+        });
+      } else if (feature === 'meetings.followup_reply') {
+        text = JSON.stringify({
+          items: [{ n: 1, status: 'confirmed', r: 1, quote: 'Ben anh dong y voi bao gia nay.' }],
         });
       } else if (feature === 'meetings.deal_update') {
         text = JSON.stringify({ nextStep: { text: 'Gui tai lieu ke hoach cho Lan.', item: 1 }, note: 'Hai ben thong nhat chot ke hoach ban hang.' });
@@ -367,6 +373,17 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    portalStatusDraft: async () => ({
+      output: {
+        title: 'Cap nhat tien do Cong khach hang Acme 2026-09-23',
+        bodyMd: [
+          'Du an Web Ban Hang da hoan thanh 1 hang muc trong cong khach hang:',
+          '- Hoan thanh: Trang chu Web Ban Hang (2026-09-30).',
+          '- Da ghi nhan 1 phan hoi tu khach hang de nhom theo doi.',
+        ].join('\n'),
+      },
+      usage: zeroUsage,
+    }),
     recruitingBrief: async () => ({
       output: {
         summary: 'Ung vien C1 co 3 nam kinh nghiem ke toan va khop 1 trong 2 ky nang yeu cau.',
@@ -418,6 +435,11 @@ function createStubRuntime() {
         hours: null,
         dayType: null,
         isNight: null,
+        creditToCompOff: null,
+        correctionKind: null,
+        attendanceDate: null,
+        requestedCheckInTime: null,
+        requestedCheckOutTime: null,
         destination: null,
         reason: 'Nghi phep chieu thu 6.',
       },
@@ -770,6 +792,14 @@ function createStubRuntime() {
         output: {
           draftText:
             'Theo Dieu 3, thoi han thanh toan la trong vong 15 ngay ke tu ngay hai ben ky bien ban nghiem thu.',
+        },
+        usage: zeroUsage,
+      }),
+      bulkListCheck: async () => ({
+        output: {
+          summaryText: 'Danh sach co 2 dong hop le, san sang gui.',
+          headerMappings: [{ header: 'Ghi chu khac', targetField: 'company_name', confidence: 'low' }],
+          warnings: [],
         },
         usage: zeroUsage,
       }),

@@ -140,6 +140,10 @@ import {
   zProjectWeeklyStatusShareNoteInput,
 } from './projects.ts';
 import {
+  zProjectPortalFeedbackListInput,
+  zProjectPortalFeedbackListResult,
+  zProjectPortalFeedbackReplyInput,
+  zProjectPortalFeedbackReplyResult,
   zProjectPortalLinkCreateInput,
   zProjectPortalLinkCreateResult,
   zProjectPortalLinkListInput,
@@ -155,6 +159,13 @@ import {
   zProjectPortalTaskReorderInput,
   zProjectPortalTaskReorderResult,
   zProjectPortalTaskUpdateInput,
+  zProjectPortalUpdateDeleteInput,
+  zProjectPortalUpdateDeleteResult,
+  zProjectPortalUpdateDraftWithVyInput,
+  zProjectPortalUpdateDraftWithVyResult,
+  zProjectPortalUpdateMutateResult,
+  zProjectPortalUpdatePublishInput,
+  zProjectPortalUpdateSaveDraftInput,
 } from './projects-portal.ts';
 import {
   zRoadmapAdminItem,
@@ -286,12 +297,44 @@ import {
   zAdsLaunchStopCall,
 } from './ads-campaign.ts';
 import {
+  zEmailConsentHistory,
+  zEmailConsentHistoryQuery,
+  zEmailContact,
+  zEmailContactCreateCall,
+  zEmailContactList,
+  zEmailContactListQuery,
   zEmailFrom,
   zEmailFromInput,
+  zEmailImportCommitCall,
+  zEmailImportCommitResult,
+  zEmailImportPreviewCall,
+  zEmailImportPreviewResult,
+  zEmailMessageListInput,
+  zEmailMessageListResult,
   zEmailSenderDomain,
   zEmailSenderDomainAddCall,
   zEmailSenderDomainList,
   zEmailSenderDomainRefCall,
+  zEmailSignupForm,
+  zEmailSignupFormCreateCall,
+  zEmailSignupFormList,
+  zEmailSignupFormUpdateCall,
+  zEmailSubscriptionChangeCall,
+  zEmailSubscriptionSummary,
+  zEmailTemplateCreateCall,
+  zEmailTemplateDetail,
+  zEmailTemplateGetInput,
+  zEmailTemplateList,
+  zEmailTemplatePublishResult,
+  zEmailTemplateRefCall,
+  zEmailTemplateSummary,
+  zEmailTemplateUpdateCall,
+  zEmailTopic,
+  zEmailTopicCreateCall,
+  zEmailTopicList,
+  zEmailTopicUpdateCall,
+  zEmailUnsubscribeTokenRevokeCall,
+  zEmailUnsubscribeTokenRevokeResult,
 } from './email.ts';
 import {
   zSignAcceptanceDraftInput,
@@ -413,6 +456,8 @@ import {
   zSignSignerCreateLinkResult,
   zSignSignerStartInPersonInput,
   zSignSignerStartInPersonResult,
+  zSignSignerStartSelfSignInput,
+  zSignSignerStartSelfSignResult,
   zSignSignerRemoveInput,
   zSignSignerRemoveResult,
   zSignSignerReorderInput,
@@ -482,6 +527,22 @@ import {
   zSignTemplateDocumentReorderInput,
   zSignTemplateDocumentReorderResult,
 } from './sign.ts';
+import {
+  zSignBulkCancelInput,
+  zSignBulkCancelResult,
+  zSignBulkCheckListInput,
+  zSignBulkCheckListResult,
+  zSignBulkCreateInput,
+  zSignBulkCreateResult,
+  zSignBulkGetInput,
+  zSignBulkGetResult,
+  zSignBulkListInput,
+  zSignBulkListResult,
+  zSignBulkMintLinkInput,
+  zSignBulkMintLinkResult,
+  zSignBulkRetryFailedInput,
+  zSignBulkRetryFailedResult,
+} from './sign-bulk-send.ts';
 
   // Email (#540, email plan section 3.4): the sender domains an org sends from. Owners and admins read, add, recheck and remove them; every member
   // reads the From a mail of a stream may carry.
@@ -491,6 +552,27 @@ export const emailContract = {
   checkDomain: oc.input(zEmailSenderDomainRefCall).output(z.strictObject({ queued: z.literal(true) })),
   removeDomain: oc.input(zEmailSenderDomainRefCall).output(z.strictObject({ removed: z.literal(true) })),
   from: oc.input(zEmailFromInput).output(zEmailFrom),
+  topics: oc.output(zEmailTopicList),
+  createTopic: oc.input(zEmailTopicCreateCall).output(zEmailTopic),
+  updateTopic: oc.input(zEmailTopicUpdateCall).output(zEmailTopic),
+  contacts: oc.input(zEmailContactListQuery).output(zEmailContactList),
+  createContact: oc.input(zEmailContactCreateCall).output(zEmailContact),
+  consentHistory: oc.input(zEmailConsentHistoryQuery).output(zEmailConsentHistory),
+  changeSubscription: oc.input(zEmailSubscriptionChangeCall).output(zEmailSubscriptionSummary),
+  signupForms: oc.output(zEmailSignupFormList),
+  createSignupForm: oc.input(zEmailSignupFormCreateCall).output(zEmailSignupForm),
+  updateSignupForm: oc.input(zEmailSignupFormUpdateCall).output(zEmailSignupForm),
+  previewImport: oc.input(zEmailImportPreviewCall).output(zEmailImportPreviewResult),
+  commitImport: oc.input(zEmailImportCommitCall).output(zEmailImportCommitResult),
+  templates: oc.output(zEmailTemplateList),
+  template: oc.input(zEmailTemplateGetInput).output(zEmailTemplateDetail),
+  createTemplate: oc.input(zEmailTemplateCreateCall).output(zEmailTemplateSummary),
+  updateTemplate: oc.input(zEmailTemplateUpdateCall).output(zEmailTemplateSummary),
+  publishTemplate: oc.input(zEmailTemplateRefCall).output(zEmailTemplatePublishResult),
+  archiveTemplate: oc.input(zEmailTemplateRefCall).output(zEmailTemplateSummary),
+  deleteTemplate: oc.input(zEmailTemplateRefCall).output(z.strictObject({ deleted: z.literal(true) })),
+  messages: oc.input(zEmailMessageListInput).output(zEmailMessageListResult),
+  revokeUnsubscribeToken: oc.input(zEmailUnsubscribeTokenRevokeCall).output(zEmailUnsubscribeTokenRevokeResult),
 };
 
   // Ads (ADR-0040, #2217): the org's ad accounts and the daily spend and results their platforms report, read only. Every
@@ -819,6 +901,24 @@ export const projectsContract = {
     taskReorder: oc
       .input(zProjectPortalTaskReorderInput.extend({ idempotencyKey: zId }))
       .output(zProjectPortalTaskReorderResult),
+    feedbackList: oc
+      .input(zProjectPortalFeedbackListInput)
+      .output(zProjectPortalFeedbackListResult),
+    feedbackReply: oc
+      .input(zProjectPortalFeedbackReplyInput.extend({ idempotencyKey: zId }))
+      .output(zProjectPortalFeedbackReplyResult),
+    updateSaveDraft: oc
+      .input(zProjectPortalUpdateSaveDraftInput.extend({ idempotencyKey: zId }))
+      .output(zProjectPortalUpdateMutateResult),
+    updatePublish: oc
+      .input(zProjectPortalUpdatePublishInput.extend({ idempotencyKey: zId }))
+      .output(zProjectPortalUpdateMutateResult),
+    updateDelete: oc
+      .input(zProjectPortalUpdateDeleteInput.extend({ idempotencyKey: zId }))
+      .output(zProjectPortalUpdateDeleteResult),
+    updateDraftWithVy: oc
+      .input(zProjectPortalUpdateDraftWithVyInput)
+      .output(zProjectPortalUpdateDraftWithVyResult),
   },
 };
 
@@ -856,6 +956,7 @@ export const signContract = {
     create_link: oc.input(zSignSignerCreateLinkInput).output(zSignSignerCreateLinkResult),
     correct_recipient: oc.input(zSignSignerCorrectRecipientInput).output(zSignSignerCorrectRecipientResult),
     start_in_person: oc.input(zSignSignerStartInPersonInput).output(zSignSignerStartInPersonResult),
+    start_self_sign: oc.input(zSignSignerStartSelfSignInput).output(zSignSignerStartSelfSignResult),
   },
   field: {
     set: oc.input(zSignFieldSetInput).output(zSignFieldSetResult),
@@ -975,5 +1076,14 @@ export const signContract = {
     reply: oc.input(zSignCommentReplyInput).output(zSignCommentReplyResult),
     resolve: oc.input(zSignCommentResolveInput).output(zSignCommentResolveResult),
     draft_reply: oc.input(zSignCommentDraftReplyInput).output(zSignCommentDraftReplyResult),
+  },
+  bulk: {
+    create: oc.input(zSignBulkCreateInput).output(zSignBulkCreateResult),
+    cancel: oc.input(zSignBulkCancelInput).output(zSignBulkCancelResult),
+    retry_failed: oc.input(zSignBulkRetryFailedInput).output(zSignBulkRetryFailedResult),
+    mint_link: oc.input(zSignBulkMintLinkInput).output(zSignBulkMintLinkResult),
+    list: oc.input(zSignBulkListInput).output(zSignBulkListResult),
+    get: oc.input(zSignBulkGetInput).output(zSignBulkGetResult),
+    check_list: oc.input(zSignBulkCheckListInput).output(zSignBulkCheckListResult),
   },
 };

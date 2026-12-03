@@ -146,6 +146,13 @@ export const leaveSet = defineCommand({
   ],
   handler: async (ctx, input): Promise<HrLeaveWritten> => {
     const userId = userOf(ctx.actor);
+    if (input.kind === 'comp_off') {
+      throw new DomainError(
+        'HR_COMP_OFF_LEDGER_MANAGED',
+        409,
+        'Dòng nghỉ bù được quản lý qua đơn xin nghỉ bù và sổ quỹ nghỉ bù, không chỉnh sửa trực tiếp tại đây',
+      );
+    }
     const employee = await loadEmployeeForLeave(ctx.trx, ctx.orgId, input.employeeId, true);
     const firstTerm = await ctx.trx
       .selectFrom('ludy_hr.payroll_employment')
@@ -235,11 +242,18 @@ export const leaveDelete = defineCommand({
     userOf(ctx.actor);
     const found = await ctx.trx
       .selectFrom('ludy_hr.payroll_leave_entry')
-      .select(['id', 'employee_id'])
+      .select(['id', 'employee_id', 'kind'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.entryId)
       .executeTakeFirst();
     if (!found) throw entryNotFound();
+    if (found.kind === 'comp_off') {
+      throw new DomainError(
+        'HR_COMP_OFF_LEDGER_MANAGED',
+        409,
+        'Dòng nghỉ bù được quản lý qua đơn xin nghỉ bù và sổ quỹ nghỉ bù, không xóa trực tiếp tại đây',
+      );
+    }
     // Acquire employee lock before leave_entry mutation to stay consistent with leaveSet lock order.
     await loadEmployeeForLeave(ctx.trx, ctx.orgId, found.employee_id, true);
     const deleted = await ctx.trx

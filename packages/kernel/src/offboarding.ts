@@ -50,6 +50,7 @@ export const EXPORT_TABLES = {
   'kernel.legal_entity': { from: 'ludy_kernel.legal_entity', omit: [] },
   'kernel.member_invite': { from: 'ludy_kernel.member_invite', omit: ['token_sha256'] },
   'kernel.party': { from: 'ludy_kernel.party', omit: ['search'] },
+  'kernel.contact_point': { from: 'ludy_kernel.contact_point', omit: [] },
   // The file rows of meeting audio and video are left out (ADR-0047 point 7, #2579): no export carries a recording, and the rows name the meeting.
   // Files of attendees-only meeting_minutes eSign envelopes and unattached member sign_document uploads stay out too (#3811).
   'kernel.file': {
@@ -221,8 +222,14 @@ export const EXPORT_TABLES = {
   'ads.ad_account': { from: 'ludy_ads.ad_account', omit: ['granted_by_hash', 'write_granted_by_hash'] },
   'ads.ad_spend_day': { from: 'ludy_ads.ad_spend_day', omit: [] },
   'ads.ad_sync_run': { from: 'ludy_ads.ad_sync_run', omit: [] },
-  // Email (#540, email plan 3.4): the sender domains and what their last DNS check found. The DKIM private keys (ludy_email.dkim_key) are sealed credentials and stay out; the public key is in the row.
+  // Email (#540, #541, #542, email plan 3.4-3.6, 3.12): sender domains, templates/versions, topics, signup forms, subscriptions, and append-only consent events. The DKIM private keys (ludy_email.dkim_key) and opt-in token hashes (ludy_email.opt_in_token) are sealed/definer machinery and stay out.
   'email.sender_domain': { from: 'ludy_email.sender_domain', omit: [] },
+  'email.template': { from: 'ludy_email.template', omit: [] },
+  'email.template_version': { from: 'ludy_email.template_version', omit: [] },
+  'email.topic': { from: 'ludy_email.topic', omit: [] },
+  'email.signup_form': { from: 'ludy_email.signup_form', omit: [] },
+  'email.subscription': { from: 'ludy_email.subscription', omit: [] },
+  'email.consent_event': { from: 'ludy_email.consent_event', omit: [] },
   // Notes (#1671, #3559, #3561, #3562, ADR-0037 §6): the shared notes, attachments, shared notebooks, shared templates and links, which the system context's row
   // policies let the snapshot read, without their folded search words; private items stay out,
   // and private_count / private_notebook_count / private_template_count record how many each author had (counts only).
@@ -322,6 +329,8 @@ export const EXPORT_TABLES = {
   'projects.member_capacity': { from: 'ludy_projects.member_capacity', omit: [] },
   'projects.portal_link': { from: 'ludy_projects.portal_link', omit: ['token_hash'] },
   'projects.portal_task': { from: 'ludy_projects.portal_task', omit: [] },
+  'projects.portal_feedback': { from: 'ludy_projects.portal_feedback', omit: ['submitter_email_hash'] },
+  'projects.portal_update': { from: 'ludy_projects.portal_update', omit: [] },
   'projects.project': { from: 'ludy_projects.project', omit: [] },
   'projects.project_column': { from: 'ludy_projects.project_column', omit: [] },
   'projects.project_cycle': { from: 'ludy_projects.project_cycle', omit: [] },
@@ -394,6 +403,8 @@ export const EXPORT_TABLES = {
   'sign.template_document': { from: 'ludy_sign.template_document', omit: [] },
   'sign.template_role': { from: 'ludy_sign.template_role', omit: [] },
   'sign.template_field': { from: 'ludy_sign.template_field', omit: [] },
+  'sign.bulk_send': { from: 'ludy_sign.bulk_send', omit: [] },
+  'sign.bulk_send_recipient': { from: 'ludy_sign.bulk_send_recipient', omit: [] },
   'sign.ca_signing_request': {
     from: '(SELECT r.* FROM ludy_sign.ca_signing_request r WHERE ludy_sign.is_exportable_envelope_id(r.org_id, r.envelope_id))',
     omit: ['idempotency_key'],
@@ -620,6 +631,8 @@ export const OWNER_RUN_EXPORT_TABLES = {
   // Employee leave requests with L1 -> final approval trail (#4300).
   'hr.leave_request': { from: 'ludy_hr.leave_request', omit: [] },
   'hr.attendance_log': { from: 'ludy_hr.attendance_log', omit: [] },
+  'hr.attendance_correction_request': { from: 'ludy_hr.attendance_correction_request', omit: [] },
+  'hr.comp_off_entry': { from: 'ludy_hr.comp_off_entry', omit: [] },
   'hr.onboarding_submission': {
     from: 'ludy_hr.onboarding_submission',
     omit: ['national_id_sealed', 'bank_account_sealed', 'tax_code_sealed', 'insurance_number_sealed'],

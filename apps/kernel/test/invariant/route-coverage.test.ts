@@ -123,34 +123,34 @@ const PUBLIC: Record<string, string> = {
     'public careers portal application submit (#5383, Stage 7F, opt-in): zero CAPTCHA, checks org_app_on + entitlement with identical opaque 404, per-IP rate limit, mandatory Vietnam PDPL (91/2025/QH15) consent, body and mime caps on the CV upload, and zero cross-org or internal leakage',
   '/api/projects/portal/view':
     'public Projects client portal view (#2603 / #5893 Slice 1, ADR-0062): 43-char 256-bit capability token in POST JSON body (stored only as SHA-256 token_hash), enforces org_app_on + entitlement opaque 404, rate limit, no-store/no-referrer headers, and strict allowlisted portal_task projection',
-  '/api/hr/interview-booking/view':
-    'public 1-time candidate interview slot-picker view (#6012, Stage 9D S9-4): zero CAPTCHA (#203), SHA-256-hashed 43-char fragment token in POST JSON body (never URL query strings), checks org_app_on + entitlement + active non-erased link with opaque 404, no-store/no-referrer headers, and zero candidate/interviewer PII',
-  '/api/hr/interview-booking/book':
-    'public 1-time candidate interview slot-picker confirmation (#6012, Stage 9D S9-4): zero CAPTCHA (#203), SHA-256-hashed 43-char fragment token in POST JSON body, checks org_app_on + entitlement with opaque 404, atomic single-use consume under candidate/host/link locks sharing host calendar lock with CRM, writes role-only calendar_event + audit_event, and cancels remaining active links',
-};
-
-// Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
-// here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
-// not exist yet; the stale-list check below skips it, and nothing else does.
-const PENDING: Record<string, string> = {
-  '/api/email/preview':
-    'sandboxed email template preview (#541, Email E4, email plan section 3.5): ticket-authenticated HTML preview served only for sandboxed iframe embedding (no allow-scripts, no allow-same-origin, strict CSP, nosniff, private no-store, no-referrer); ticket minted behind authenticate() for org managers with email app on, re-checks session standing on every GET',
   '/api/projects/portal/otp/request':
-    'public Projects client portal email OTP request (#2603 / #5892 Step 0 / #5894 Slice 2, ADR-0062): zero CAPTCHA per #203; checks org_app_on + entitlement opaque 404, mail_suppression, edge IP/token/email rate limits, 2 KB body cap, DB hourly caps in MACHINERY portal_otp, and uniform opaque response to prevent allowed_emails enumeration',
+    'public Projects client portal email OTP request (#2603 / #5894 Slice 2, ADR-0062): zero CAPTCHA per #203; checks org_app_on + entitlement opaque 404, mail_suppression, edge IP/email rate limits, 2 KB body cap, DB hourly caps in MACHINERY portal_otp, queues ADR-0034 transactional mail, and returns uniform opaque { sent: true } to prevent allowed_emails enumeration',
   '/api/projects/portal/otp/verify':
-    'public Projects client portal email OTP verify (#2603 / #5892 Step 0 / #5894 Slice 2, ADR-0062): checks org_app_on + entitlement opaque 404, rate limit, 2 KB body cap, constant-time SHA-256 match locked after 5 failed attempts, and mints HttpOnly HMAC-signed session cookie scoped to /api/projects/portal',
+    'public Projects client portal email OTP verify (#2603 / #5894 Slice 2, ADR-0062): checks org_app_on + entitlement opaque 404, rate limit, 2 KB body cap, constant-time SHA-256 match locked after 5 failed attempts, and mints HttpOnly HMAC-signed session cookie scoped to /api/projects/portal',
   '/api/projects/portal/feedback':
-    'public Projects client portal deliverable feedback submit (#2603 / #5892 Step 0 / #5894 Slice 2, ADR-0062): checks org_app_on + entitlement opaque 404, allow_client_feedback = true, optional OTP cookie when allowed_emails is set, rate limit, 8 KB body cap, max 200 entries per link, forces tainted = true (ADR-0018), and never mutates ludy_kernel.task.status',
-  '/api/bot/exchange':
-    'meeting bot grant exchange (#6081, L4b-3, ADR-0052): not behind a browser session; the bot proves itself with the single-use capture grant of #6089 (stored only as a hash, spent once under a row lock, one meeting, short expiry) and gets a short-lived session token stored only as a hash; behind the MEETINGS_BOT flag, a per-IP rate limit and a small body cap, one refusal for every reason with no hint',
-  '/api/bot/chunk':
-    'meeting bot audio piece (#6081, L4b-3, ADR-0052): not behind a browser session; authenticated by the session token the exchange issued (checked against its stored hash in the same transaction: claimed, unexpired, capture open, recorder still an active member), the actor is the recorder with the bot facet and reaches only meetings.bot.chunk; 401 with no hint for every reason, piece size, count and rate caps, behind the MEETINGS_BOT flag',
+    'public Projects client portal deliverable feedback submit (#2603 / #5894 Slice 2, ADR-0062): checks org_app_on + entitlement opaque 404, allow_client_feedback = true, optional OTP cookie when allowed_emails is set, rate limit, 8 KB body cap, max 200 entries per link, forces tainted = true (ADR-0018), and never mutates ludy_kernel.task.status',
   '/-/f/:form':
     'public Email hosted signup form (#542, Email E5, ADR-0034): GET renders server-side HTML with strict CSP, no-store/no-referrer, and opaque 404 when Email is off/unentitled; POST enforces 4 KB body cap, per-IP and per-form rate limits, optional Turnstile check when configured, and double opt-in by default',
   '/-/f/confirm/:token':
     'public Email double opt-in confirmation (#542, Email E5, ADR-0034): single-use 256-bit token hashed via SHA-256 (stored only as hash in MACHINERY opt_in_token), checks org_app_on + entitlement opaque 404, per-IP rate limit, writes append-only consent_event confirm row and activates subscription',
   '/-/u/:token':
     'public Email one-click unsubscribe (RFC 8058) and topic preference page (#543, Email E6, ADR-0034): GET and POST verify the HMAC-SHA256 token against the dedicated unsubscribe key ring (12 months of rotation overlap) with zero PII in the token, gate on publicPageAllowed (org_app_on + billing entitlement) and non-revoked standing, enforce per-IP rate limits, body size cap, strict CSP, no-store/no-referrer/noindex headers, and no app session, and return the identical generic page without mutating state for any forged, tampered, expired, revoked, or disabled-org token',
+  '/api/hr/interview-booking/view':
+    'public 1-time candidate interview slot-picker view (#6012, Stage 9D S9-4): zero CAPTCHA (#203), SHA-256-hashed 43-char fragment token in POST JSON body (never URL query strings), checks org_app_on + entitlement + active non-erased link with opaque 404, no-store/no-referrer headers, and zero candidate/interviewer PII',
+  '/api/hr/interview-booking/book':
+    'public 1-time candidate interview slot-picker confirmation (#6012, Stage 9D S9-4): zero CAPTCHA (#203), SHA-256-hashed 43-char fragment token in POST JSON body, checks org_app_on + entitlement with opaque 404, atomic single-use consume under candidate/host/link locks sharing host calendar lock with CRM, writes role-only calendar_event + audit_event, and cancels remaining active links',
+  '/api/email/preview':
+    'sandboxed email template preview (#541, Email E4, email plan section 3.5): ticket-authenticated HTML preview served only for sandboxed iframe embedding (no allow-scripts, no allow-same-origin, strict CSP, nosniff, private no-store, no-referrer); ticket minted behind authenticate() for org managers with email app on, re-checks session standing on every GET',
+};
+
+// Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
+// here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
+// not exist yet; the stale-list check below skips it, and nothing else does.
+const PENDING: Record<string, string> = {
+  '/api/bot/exchange':
+    'meeting bot grant exchange (#6081, L4b-3, ADR-0052): not behind a browser session; the bot proves itself with the single-use capture grant of #6089 (stored only as a hash, spent once under a row lock, one meeting, short expiry) and gets a short-lived session token stored only as a hash; behind the MEETINGS_BOT flag, a per-IP rate limit and a small body cap, one refusal for every reason with no hint',
+  '/api/bot/chunk':
+    'meeting bot audio piece (#6081, L4b-3, ADR-0052): not behind a browser session; authenticated by the session token the exchange issued (checked against its stored hash in the same transaction: claimed, unexpired, capture open, recorder still an active member), the actor is the recorder with the bot facet and reaches only meetings.bot.chunk; 401 with no hint for every reason, piece size, count and rate caps, behind the MEETINGS_BOT flag',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

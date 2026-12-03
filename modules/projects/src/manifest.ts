@@ -127,6 +127,22 @@ export const projectsManifest = defineModule({
         'created_at',
         'updated_at',
       ]),
+      portal_feedback: columns(
+        [
+          'org_id',
+          'id',
+          'portal_link_id',
+          'project_id',
+          'portal_task_id',
+          'verdict',
+          'submitter_email_hash',
+          'tainted',
+          'replied_by',
+          'replied_at',
+          'created_at',
+        ],
+        { author_name: 'pii', body: 'pii', reply_body: 'pii' },
+      ),
       portal_link: columns(
         [
           'org_id',
@@ -142,6 +158,10 @@ export const projectsManifest = defineModule({
         ],
         { label: 'pii', token_hash: 'sensitive', allowed_emails: 'contact' },
       ),
+      portal_otp: columns(
+        ['org_id', 'id', 'portal_link_id', 'email_hash', 'ip_hash', 'expires_at', 'attempts', 'verified_at', 'invalidated_at', 'created_at'],
+        { email: 'contact', otp_sha256: 'sensitive' },
+      ),
       portal_task: columns(
         [
           'org_id',
@@ -155,6 +175,22 @@ export const projectsManifest = defineModule({
           'updated_at',
         ],
         { client_title: 'pii', client_summary: 'pii' },
+      ),
+      portal_update: columns(
+        [
+          'org_id',
+          'id',
+          'portal_link_id',
+          'project_id',
+          'status',
+          'ai_assisted',
+          'published_at',
+          'published_by',
+          'created_by',
+          'created_at',
+          'updated_at',
+        ],
+        { title: 'pii', body_md: 'pii' },
       ),
       project: columns(
         [
@@ -347,8 +383,10 @@ export const projectsManifest = defineModule({
   permissions: [],
   entities: [
     { type: 'projects.github_task_link', table: 'github_task_link', legalEntityScoped: false, audit: 'command' },
+    { type: 'projects.portal_feedback', table: 'portal_feedback', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.portal_link', table: 'portal_link', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.portal_task', table: 'portal_task', legalEntityScoped: false, audit: 'command' },
+    { type: 'projects.portal_update', table: 'portal_update', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.project', table: 'project', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.project_triage_item', table: 'project_triage_item', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.roadmap_announcement', table: 'roadmap_announcement', legalEntityScoped: false, audit: 'command' },

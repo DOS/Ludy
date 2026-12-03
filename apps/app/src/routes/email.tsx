@@ -1,32 +1,123 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The Email screen (email plan docs/plan/email.md section 3.4, issue #540), an item of the Marketing group of the Engage app, with the email module: the
-// domains the org sends from. An owner or admin adds a domain, publishes the four DNS records the screen shows (proof of control, SPF, the DKIM key Ludy made,
-// DMARC), and the worker's check turns it verified. A verified domain whose records go away turns failing and stops marketing from it. Owners and admins read
-// and change the list; a member is told so. The server and the row policies decide who writes, the screen only offers what can succeed and shows the server's reason otherwise.
+// The Email screen (email plan docs/plan/email.md sections 3.4, 3.6 & 3.12, issues #540, #542), in the Marketing group of Engage:
+// - Contacts & Consent: search contacts, add contact + explicit consent, change topic subscriptions, inspect append-only consent history.
+// - Topics & Hosted Forms: create/manage consent topics and hosted signup forms (/-/f/<slug>).
+// - CSV Import: parse CSV, preview classification/suppressions, and import with double opt-in (default) or attested Decree 91/2020 + PDPL consent.
+// - Sender domains: verify SPF, DKIM and DMARC for org sending domains.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
-import { useRef, useState, type FormEvent } from 'react';
+import { useId, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import type { EmailSenderDomain } from '@ludy/kernel-contract';
+import {
+  EMAIL_CONSENT_ORIGINS,
+  EMAIL_IMPORT_MAX_ROWS,
+  type EmailConsentOrigin,
+  type EmailContact,
+  type EmailImportCommitResult,
+  type EmailImportConsentMode,
+  type EmailImportPreviewResult,
+  type EmailImportRowInput,
+  type EmailSenderDomain,
+  type EmailSignupForm,
+  type EmailSubscriptionStatus,
+  type EmailTopic,
+} from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
+import { EmailMessagesPanel } from '../components/email-messages-panel.tsx';
+import { EmailTemplatesPanel } from '../components/email-templates-panel.tsx';
 import { CardSkeleton, Empty, ErrorText, Field, PageHeader, focusFirstInvalid, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
+import { serverOrigin } from '../lib/api-base.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 
-const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.email.domains.key() });
+export function hostedSignupFormUrl(slug: string, origin: string = serverOrigin()): string {
+  return `${origin}/-/f/${slug}`;
+}
+
+type EmailTab = 'contacts' | 'topics' | 'import' | 'templates' | 'messages' | 'domains';
+
+const refreshDomains = () => queryClient.invalidateQueries({ queryKey: orpc.email.domains.key() });
+const refreshTopics = () => queryClient.invalidateQueries({ queryKey: orpc.email.topics.key() });
+const refreshContacts = () => queryClient.invalidateQueries({ queryKey: orpc.email.contacts.key() });
+const refreshForms = () => queryClient.invalidateQueries({ queryKey: orpc.email.signupForms.key() });
 
 const STATUS_VARIANT = { pending: 'outline', verified: 'secondary', failing: 'destructive' } as const;
+const SUB_VARIANT: Record<EmailSubscriptionStatus, 'outline' | 'secondary' | 'destructive'> = {
+  pending: 'outline',
+  subscribed: 'secondary',
+  unsubscribed: 'destructive',
+};
 
-// A domain waiting for its first check, or for the check the person asked for, is read again soon; one that is settled is not polled.
 const POLL_MS = 15_000;
-// How long the list is read again after a person asks for a check (the worker's sweep runs every minute).
 const WATCH_MS = 90_000;
+
+function parseCsvLine(line: string): string[] {
+  const fields: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]!;
+    if (inQuotes) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') {
+          cur += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cur += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      fields.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  fields.push(cur.trim());
+  return fields;
+}
+
+const CSV_BASES = new Set(['none', 'form', 'in_person', 'api']);
+
+function parseEmailCsv(raw: string): EmailImportRowInput[] {
+  const clean = raw.replace(/^\uFEFF/, '');
+  const lines = clean
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return [];
+  const first = parseCsvLine(lines[0]!).map((c) => c.toLowerCase());
+  const emailCol = first.findIndex((h) => h === 'email' || h === 'e-mail' || h === 'mail');
+  const nameCol = first.findIndex((h) => h === 'name' || h === 'full_name' || h === 'fullname' || h === 'ten' || h === 'họ tên' || h === 'ho ten');
+  const basisCol = first.findIndex((h) => h === 'basis' || h === 'consent_basis' || h === 'can_cu' || h === 'căn cứ');
+  const hasHeader = emailCol !== -1 || first.includes('name') || basisCol !== -1;
+  const startIdx = hasHeader ? 1 : 0;
+  const eIdx = emailCol !== -1 ? emailCol : 0;
+  const nIdx = nameCol !== -1 ? nameCol : hasHeader ? -1 : 1;
+  const bIdx = basisCol;
+  const rows: EmailImportRowInput[] = [];
+  for (let i = startIdx; i < lines.length && rows.length < EMAIL_IMPORT_MAX_ROWS; i += 1) {
+    const cells = parseCsvLine(lines[i]!);
+    const email = cells[eIdx] ?? '';
+    const name = nIdx >= 0 ? (cells[nIdx] || null) : null;
+    const rawBasis = bIdx >= 0 ? (cells[bIdx]?.toLowerCase() ?? '') : '';
+    const basis = bIdx >= 0 ? (CSV_BASES.has(rawBasis) ? (rawBasis as EmailImportRowInput['basis']) : ('none' as const)) : undefined;
+    if (email) rows.push({ email, ...(name ? { name } : {}), ...(basis ? { basis } : {}) });
+  }
+  return rows;
+}
 
 function DomainCard({ domain, onChecked }: { domain: EmailSenderDomain; onChecked: () => void }) {
   const t = useTranslations('email');
@@ -36,7 +127,7 @@ function DomainCard({ domain, onChecked }: { domain: EmailSenderDomain; onChecke
       onSuccess: async () => {
         toast(t('checkQueued'));
         onChecked();
-        await refresh();
+        await refreshDomains();
       },
     }),
   );
@@ -44,7 +135,7 @@ function DomainCard({ domain, onChecked }: { domain: EmailSenderDomain; onChecke
     orpc.email.removeDomain.mutationOptions({
       onSuccess: async () => {
         toast(t('removedToast'));
-        await refresh();
+        await refreshDomains();
       },
     }),
   );
@@ -57,7 +148,14 @@ function DomainCard({ domain, onChecked }: { domain: EmailSenderDomain; onChecke
           {domain.marketingReady && <Badge variant="outline">{t('marketingReady')}</Badge>}
         </div>
         <div className="flex gap-2">
-          <Button type="button" variant="outline" className={TOUCH_BUTTON} aria-label={t('checkNowFor', { domain: domain.domain })} disabled={check.isPending} onClick={() => check.mutate({ id: domain.id, idempotencyKey: crypto.randomUUID() })}>
+          <Button
+            type="button"
+            variant="outline"
+            className={TOUCH_BUTTON}
+            aria-label={t('checkNowFor', { domain: domain.domain })}
+            disabled={check.isPending}
+            onClick={() => check.mutate({ id: domain.id, idempotencyKey: crypto.randomUUID() })}
+          >
             {t('checkNow')}
           </Button>
           <ConfirmDialog
@@ -121,7 +219,7 @@ function AddDomain() {
         setDomain('');
         fields.reset();
         toast(t('addedToast'));
-        await refresh();
+        await refreshDomains();
       },
     }),
   );
@@ -164,48 +262,879 @@ function AddDomain() {
   );
 }
 
+function ConsentHistoryPanel({ contact, onClose }: { contact: EmailContact; onClose: () => void }) {
+  const t = useTranslations('email.contacts');
+  const { dateTime } = useFormat();
+  const history = useQuery(orpc.email.consentHistory.queryOptions({ input: { contactPointId: contact.id, limit: 100 } }));
+  return (
+    <Card className="space-y-3 p-4" data-testid="email-consent-history">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-sm font-medium text-foreground">{t('historyTitle', { email: contact.valueNorm ?? contact.partyName })}</h2>
+        <Button type="button" variant="outline" className={TOUCH_BUTTON} onClick={onClose}>
+          {t('historyClose')}
+        </Button>
+      </div>
+      {history.isError ? (
+        <ErrorText>{errorMessage(history.error)}</ErrorText>
+      ) : !history.data ? (
+        <CardSkeleton />
+      ) : history.data.events.length === 0 ? (
+        <p className="text-sm text-muted-foreground">{t('historyEmpty')}</p>
+      ) : (
+        <ul className="divide-y divide-border text-sm">
+          {history.data.events.map((ev) => (
+            <li key={ev.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+              <div className="space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant={ev.action === 'opt_out' ? 'destructive' : ev.action === 'confirm' ? 'secondary' : 'outline'}>{t(`action.${ev.action}`)}</Badge>
+                  <span className="font-medium text-foreground">{ev.topicName}</span>
+                  <span className="text-xs text-muted-foreground">{t(`basis.${ev.basis}`)}</span>
+                </div>
+                <p className="text-xs text-muted-foreground font-mono">{ev.source}</p>
+              </div>
+              <span className="text-xs text-subtle-foreground">{dateTime(ev.occurredAt)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
+function ContactsTab({ topics }: { topics: EmailTopic[] }) {
+  const t = useTranslations('email.contacts');
+  const [search, setSearch] = useState('');
+  const [topicFilter, setTopicFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'' | EmailSubscriptionStatus>('');
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [basis, setBasis] = useState<'in_person' | 'form' | 'api'>('in_person');
+  const [source, setSource] = useState<'' | EmailConsentOrigin>('');
+  const [selectedTopics, setSelectedTopics] = useState<string[]>([]);
+  const [historyContact, setHistoryContact] = useState<EmailContact | null>(null);
+  const searchId = useId();
+  const topicFilterId = useId();
+  const statusFilterId = useId();
+  const basisId = useId();
+  const sourceSelectId = useId();
+
+  const contactsQuery = useQuery(
+    orpc.email.contacts.queryOptions({
+      input: {
+        ...(search.trim() ? { query: search.trim() } : {}),
+        ...(topicFilter ? { topicId: topicFilter } : {}),
+        ...(statusFilter ? { status: statusFilter } : {}),
+        limit: 100,
+      },
+    }),
+  );
+
+  const createContact = useMutation(
+    orpc.email.createContact.mutationOptions({
+      onSuccess: async () => {
+        setName('');
+        setEmail('');
+        setSource('');
+        setSelectedTopics([]);
+        toast(t('addedToast'));
+        await refreshContacts();
+        await refreshTopics();
+      },
+    }),
+  );
+
+  const changeSub = useMutation(
+    orpc.email.changeSubscription.mutationOptions({
+      onSuccess: async () => {
+        toast(t('updatedToast'));
+        await refreshContacts();
+        await refreshTopics();
+      },
+    }),
+  );
+
+  const activeTopics = topics.filter((tp) => tp.archivedAt === null);
+
+  const submitAdd = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!email.trim()) return;
+    createContact.mutate({
+      email: email.trim(),
+      ...(name.trim() ? { name: name.trim() } : {}),
+      topicIds: selectedTopics,
+      consentBasis: basis,
+      ...(source ? { consentSource: source } : {}),
+      idempotencyKey: crypto.randomUUID(),
+    });
+  };
+
+  return (
+    <div className="space-y-4">
+      <Card className="p-4">
+        <form className="space-y-3" onSubmit={submitAdd}>
+          <h2 className="text-sm font-medium text-muted-foreground">{t('addTitle')}</h2>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <Field label={t('emailLabel')}>
+              {(control) => (
+                <Input {...control} type="email" required maxLength={254} placeholder="lan@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
+              )}
+            </Field>
+            <Field label={t('nameLabel')}>
+              {(control) => <Input {...control} maxLength={200} value={name} onChange={(e) => setName(e.target.value)} />}
+            </Field>
+            <div className="space-y-1.5">
+              <label htmlFor={basisId} className="block text-sm font-medium text-foreground">
+                {t('basisLabel')}
+              </label>
+              <NativeSelect id={basisId} className="w-full" value={basis} onChange={(e) => setBasis(e.target.value as 'in_person' | 'form' | 'api')}>
+                <NativeSelectOption value="in_person">{t('basis.in_person')}</NativeSelectOption>
+                <NativeSelectOption value="form">{t('basis.form')}</NativeSelectOption>
+                <NativeSelectOption value="api">{t('basis.api')}</NativeSelectOption>
+              </NativeSelect>
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor={sourceSelectId} className="block text-sm font-medium text-foreground">
+                {t('sourceLabel')}
+              </label>
+              <NativeSelect id={sourceSelectId} className="w-full" value={source} onChange={(e) => setSource(e.target.value as '' | EmailConsentOrigin)}>
+                <NativeSelectOption value="">{t('originDefault')}</NativeSelectOption>
+                {EMAIL_CONSENT_ORIGINS.map((origin) => (
+                  <NativeSelectOption key={origin} value={origin}>
+                    {t(`origins.${origin}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          </div>
+          {activeTopics.length > 0 && (
+            <fieldset className="space-y-1.5">
+              <legend className="text-sm font-medium text-foreground">{t('topicsSelectLabel')}</legend>
+              <div className="flex flex-wrap gap-3">
+                {activeTopics.map((tp) => {
+                  const checked = selectedTopics.includes(tp.id);
+                  return (
+                    <label key={tp.id} className="inline-flex min-h-[44px] items-center gap-2 text-sm text-foreground cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) =>
+                          setSelectedTopics((prev) => (e.target.checked ? [...prev, tp.id] : prev.filter((id) => id !== tp.id)))
+                        }
+                      />
+                      <span>{tp.name}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </fieldset>
+          )}
+          <div className="flex flex-wrap items-center gap-3">
+            <Button type="submit" className={TOUCH_BUTTON} disabled={createContact.isPending || !email.trim()}>
+              {t('addButton')}
+            </Button>
+            {createContact.error && <ErrorText>{errorMessage(createContact.error)}</ErrorText>}
+          </div>
+        </form>
+      </Card>
+
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="min-w-48 flex-1 space-y-1.5">
+          <label htmlFor={searchId} className="block text-sm font-medium text-foreground">
+            {t('searchLabel')}
+          </label>
+          <Input id={searchId} value={search} placeholder={t('searchPlaceholder')} onChange={(e) => setSearch(e.target.value)} />
+        </div>
+        <div className="space-y-1.5">
+          <label htmlFor={topicFilterId} className="block text-sm font-medium text-foreground">
+            {t('topicFilter')}
+          </label>
+          <NativeSelect id={topicFilterId} value={topicFilter} onChange={(e) => setTopicFilter(e.target.value)}>
+            <NativeSelectOption value="">{t('allTopics')}</NativeSelectOption>
+            {topics.map((tp) => (
+              <NativeSelectOption key={tp.id} value={tp.id}>
+                {tp.name}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+        <div className="space-y-1.5">
+          <label htmlFor={statusFilterId} className="block text-sm font-medium text-foreground">
+            {t('statusFilter')}
+          </label>
+          <NativeSelect id={statusFilterId} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as '' | EmailSubscriptionStatus)}>
+            <NativeSelectOption value="">{t('allStatuses')}</NativeSelectOption>
+            <NativeSelectOption value="subscribed">{t('subStatus.subscribed')}</NativeSelectOption>
+            <NativeSelectOption value="pending">{t('subStatus.pending')}</NativeSelectOption>
+            <NativeSelectOption value="unsubscribed">{t('subStatus.unsubscribed')}</NativeSelectOption>
+          </NativeSelect>
+        </div>
+      </div>
+
+      {historyContact && <ConsentHistoryPanel contact={historyContact} onClose={() => setHistoryContact(null)} />}
+
+      {contactsQuery.isError ? (
+        <ErrorText>{t('loadError')}</ErrorText>
+      ) : !contactsQuery.data ? (
+        <CardSkeleton />
+      ) : contactsQuery.data.contacts.length === 0 ? (
+        <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
+      ) : (
+        <div className="space-y-3">
+          {contactsQuery.data.contacts.map((contact) => (
+            <Card key={contact.id} className="space-y-2 p-4" data-testid="email-contact-row">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium text-foreground">{contact.partyName}</span>
+                  <span className="text-sm text-muted-foreground font-mono">{contact.valueNorm ?? '-'}</span>
+                  {contact.suppressed && <Badge variant="destructive">{t('suppressedBadge', { reason: contact.suppressionReason ?? '' })}</Badge>}
+                  {contact.erasedAt && <Badge variant="outline">{t('erasedBadge')}</Badge>}
+                </div>
+                <Button type="button" variant="outline" className={TOUCH_BUTTON} onClick={() => setHistoryContact(contact)}>
+                  {t('historyButton')}
+                </Button>
+              </div>
+              {contact.subscriptions.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {contact.subscriptions.map((sub) => (
+                    <div key={sub.id} className="inline-flex items-center gap-2 rounded-md border border-border px-2.5 py-1 text-xs">
+                      <span className="font-medium text-foreground">{sub.topicName}</span>
+                      <Badge variant={SUB_VARIANT[sub.status]}>{t(`subStatus.${sub.status}`)}</Badge>
+                      {!contact.erasedAt && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          className={`${TOUCH_BUTTON} px-2 text-xs`}
+                          disabled={changeSub.isPending}
+                          onClick={() =>
+                            changeSub.mutate({
+                              contactPointId: contact.id,
+                              topicId: sub.topicId,
+                              action: sub.status === 'subscribed' ? 'opt_out' : 'opt_in',
+                              basis: 'in_person',
+                              idempotencyKey: crypto.randomUUID(),
+                            })
+                          }
+                        >
+                          {sub.status === 'subscribed' ? t('optOutAction') : t('optInAction')}
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+          ))}
+        </div>
+      )}
+      {changeSub.error && <ErrorText>{errorMessage(changeSub.error)}</ErrorText>}
+    </div>
+  );
+}
+
+function TopicsFormsTab({ canManage, topics, forms }: { canManage: boolean; topics: EmailTopic[]; forms: EmailSignupForm[] }) {
+  const t = useTranslations('email.topicsTab');
+  const [topicName, setTopicName] = useState('');
+  const [preferenceText, setPreferenceText] = useState('');
+  const [isDefault, setIsDefault] = useState(false);
+
+  const [slug, setSlug] = useState('');
+  const [formTitle, setFormTitle] = useState('');
+  const [formTopicId, setFormTopicId] = useState(topics.find((tp) => tp.archivedAt === null)?.id ?? '');
+  const [consentText, setConsentText] = useState('');
+  const [doubleOptIn, setDoubleOptIn] = useState(true);
+  const formTopicSelectId = useId();
+
+  const createTopic = useMutation(
+    orpc.email.createTopic.mutationOptions({
+      onSuccess: async (created) => {
+        setTopicName('');
+        setPreferenceText('');
+        setIsDefault(false);
+        if (!formTopicId) setFormTopicId(created.id);
+        toast(t('topicAddedToast'));
+        await refreshTopics();
+      },
+    }),
+  );
+
+  const createForm = useMutation(
+    orpc.email.createSignupForm.mutationOptions({
+      onSuccess: async () => {
+        setSlug('');
+        setFormTitle('');
+        setConsentText('');
+        setDoubleOptIn(true);
+        toast(t('formAddedToast'));
+        await refreshForms();
+      },
+    }),
+  );
+
+  const updateForm = useMutation(
+    orpc.email.updateSignupForm.mutationOptions({
+      onSuccess: async () => {
+        await refreshForms();
+      },
+    }),
+  );
+
+  const activeTopics = topics.filter((tp) => tp.archivedAt === null);
+
+  return (
+    <div className="space-y-6">
+      {canManage && (
+        <Card className="p-4">
+          <form
+            className="space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!topicName.trim() || !preferenceText.trim()) return;
+              createTopic.mutate({
+                name: topicName.trim(),
+                preferenceText: preferenceText.trim(),
+                isDefault,
+                idempotencyKey: crypto.randomUUID(),
+              });
+            }}
+          >
+            <h2 className="text-sm font-medium text-muted-foreground">{t('topicAddTitle')}</h2>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label={t('topicName')}>
+                {(control) => <Input {...control} maxLength={120} required value={topicName} onChange={(e) => setTopicName(e.target.value)} />}
+              </Field>
+              <Field label={t('topicPreference')}>
+                {(control) => <Input {...control} maxLength={500} required value={preferenceText} onChange={(e) => setPreferenceText(e.target.value)} />}
+              </Field>
+            </div>
+            <label className="inline-flex min-h-[44px] items-center gap-2 text-sm text-foreground cursor-pointer">
+              <input type="checkbox" checked={isDefault} onChange={(e) => setIsDefault(e.target.checked)} />
+              <span>{t('topicDefault')}</span>
+            </label>
+            <div className="flex flex-wrap items-center gap-3">
+              <Button type="submit" className={TOUCH_BUTTON} disabled={createTopic.isPending || !topicName.trim() || !preferenceText.trim()}>
+                {t('topicAdd')}
+              </Button>
+              {createTopic.error && <ErrorText>{errorMessage(createTopic.error)}</ErrorText>}
+            </div>
+          </form>
+        </Card>
+      )}
+
+      {topics.length === 0 ? (
+        <p className="text-sm text-muted-foreground">{t('topicsEmpty')}</p>
+      ) : (
+        <div className="grid gap-3 sm:grid-cols-2">
+          {topics.map((tp) => (
+            <Card key={tp.id} className="space-y-1 p-4" data-testid="email-topic-card">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="font-medium text-foreground">{tp.name}</h3>
+                {tp.isDefault && <Badge variant="secondary">{t('topicDefault')}</Badge>}
+              </div>
+              <p className="text-sm text-muted-foreground">{tp.preferenceText}</p>
+              <p className="text-xs text-subtle-foreground">{t('topicStats', { subscribed: String(tp.subscribedCount), pending: String(tp.pendingCount) })}</p>
+            </Card>
+          ))}
+        </div>
+      )}
+
+      {canManage && activeTopics.length > 0 && (
+        <Card className="p-4">
+          <form
+            className="space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const topicId = formTopicId || activeTopics[0]!.id;
+              if (!slug.trim() || !formTitle.trim() || !consentText.trim()) return;
+              createForm.mutate({
+                slug: slug.trim(),
+                title: formTitle.trim(),
+                topicId,
+                consentText: consentText.trim(),
+                doubleOptIn,
+                enabled: true,
+                idempotencyKey: crypto.randomUUID(),
+              });
+            }}
+          >
+            <h2 className="text-sm font-medium text-muted-foreground">{t('formAddTitle')}</h2>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Field label={t('formSlug')}>
+                {(control) => <Input {...control} maxLength={60} required placeholder="ban-tin-thang" value={slug} onChange={(e) => setSlug(e.target.value)} />}
+              </Field>
+              <Field label={t('formTitle')}>
+                {(control) => <Input {...control} maxLength={120} required value={formTitle} onChange={(e) => setFormTitle(e.target.value)} />}
+              </Field>
+              <div className="space-y-1.5">
+                <label htmlFor={formTopicSelectId} className="block text-sm font-medium text-foreground">
+                  {t('formTopic')}
+                </label>
+                <NativeSelect id={formTopicSelectId} className="w-full" value={formTopicId || activeTopics[0]?.id || ''} onChange={(e) => setFormTopicId(e.target.value)}>
+                  {activeTopics.map((tp) => (
+                    <NativeSelectOption key={tp.id} value={tp.id}>
+                      {tp.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            </div>
+            <Field label={t('formConsentText')}>
+              {(control) => <Textarea {...control} maxLength={1000} required rows={2} value={consentText} onChange={(e) => setConsentText(e.target.value)} />}
+            </Field>
+            <label className="inline-flex min-h-[44px] items-center gap-2 text-sm text-foreground cursor-pointer">
+              <input type="checkbox" checked={doubleOptIn} onChange={(e) => setDoubleOptIn(e.target.checked)} />
+              <span>{t('formDoi')}</span>
+            </label>
+            <div className="flex flex-wrap items-center gap-3">
+              <Button type="submit" className={TOUCH_BUTTON} disabled={createForm.isPending || !slug.trim() || !formTitle.trim() || !consentText.trim()}>
+                {t('formAdd')}
+              </Button>
+              {createForm.error && <ErrorText>{errorMessage(createForm.error)}</ErrorText>}
+            </div>
+          </form>
+        </Card>
+      )}
+
+      {forms.length === 0 ? (
+        <p className="text-sm text-muted-foreground">{t('formsEmpty')}</p>
+      ) : (
+        <div className="space-y-3">
+          {forms.map((form) => {
+            const path = `/-/f/${form.slug}`;
+            return (
+              <Card key={form.id} className="space-y-2 p-4" data-testid="email-signup-form-card">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="font-medium text-foreground">{form.title}</h3>
+                    <Badge variant={form.enabled ? 'secondary' : 'outline'}>{form.enabled ? t('formEnabledBadge') : t('formDisabledBadge')}</Badge>
+                    <Badge variant="outline">{form.doubleOptIn ? t('formDoiBadge') : t('formSingleBadge')}</Badge>
+                    <span className="text-xs text-muted-foreground">{form.topicName}</span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className={TOUCH_BUTTON}
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(hostedSignupFormUrl(form.slug));
+                        toast(t('formCopiedToast'));
+                      }}
+                    >
+                      {t('formCopyUrl')}
+                    </Button>
+                    {canManage && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className={TOUCH_BUTTON}
+                        disabled={updateForm.isPending}
+                        onClick={() => updateForm.mutate({ id: form.id, enabled: !form.enabled, idempotencyKey: crypto.randomUUID() })}
+                      >
+                        {form.enabled ? t('formToggleDisable') : t('formToggleEnable')}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+                <p className="text-xs font-mono text-muted-foreground">{t('formPublicUrl', { path })}</p>
+                <p className="text-sm text-muted-foreground">{form.consentText}</p>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function CsvImportTab({
+  topics,
+  initialConsentMode = 'double_opt_in',
+}: {
+  topics: EmailTopic[];
+  initialConsentMode?: EmailImportConsentMode;
+}) {
+  const t = useTranslations('email.importTab');
+  const tc = useTranslations('email.contacts');
+  const activeTopics = topics.filter((tp) => tp.archivedAt === null);
+  const [topicId, setTopicId] = useState(activeTopics[0]?.id ?? '');
+  const [csvText, setCsvText] = useState('');
+  const [consentMode, setConsentMode] = useState<EmailImportConsentMode>(initialConsentMode);
+  const [attestedSource, setAttestedSource] = useState<'' | EmailConsentOrigin>('');
+  const [attestedBasis, setAttestedBasis] = useState<'form' | 'in_person' | 'api'>('form');
+  const [attestedDate, setAttestedDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [legalConfirmed, setLegalConfirmed] = useState(false);
+  const [reviewExistingChanges, setReviewExistingChanges] = useState(false);
+  const [preview, setPreview] = useState<EmailImportPreviewResult | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
+
+  const fileInputId = useId();
+  const topicSelectId = useId();
+  const modeSelectId = useId();
+  const basisSelectId = useId();
+  const attestedSourceSelectId = useId();
+
+  const targetTopicId = topicId || activeTopics[0]?.id || '';
+
+  const previewMutation = useMutation(
+    orpc.email.previewImport.mutationOptions({
+      onSuccess: (data) => {
+        setPreview(data);
+        setLocalError(null);
+      },
+    }),
+  );
+
+  const commitMutation = useMutation(
+    orpc.email.commitImport.mutationOptions({
+      onSuccess: async (res: EmailImportCommitResult) => {
+        toast(
+          t('commitToast', {
+            createdContacts: String(res.createdContacts),
+            contactOnlyCount: String(res.contactOnlyCount),
+            subscribedCount: String(res.subscribedCount),
+            pendingConfirmCount: String(res.pendingConfirmCount),
+            skippedSuppressed: String(res.skippedSuppressed),
+          }),
+        );
+        setCsvText('');
+        setPreview(null);
+        await refreshContacts();
+        await refreshTopics();
+      },
+    }),
+  );
+
+  const onFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setCsvText(await file.text());
+    setPreview(null);
+    setLocalError(null);
+  };
+
+  const requiresTopic = consentMode !== 'none';
+
+  const runPreview = () => {
+    const rows = parseEmailCsv(csvText);
+    if (rows.length === 0 || (requiresTopic && !targetTopicId)) {
+      setLocalError(t('emptyRowsError'));
+      return;
+    }
+    setLocalError(null);
+    previewMutation.mutate({ ...(targetTopicId ? { topicId: targetTopicId } : {}), rows });
+  };
+
+  const runCommit = () => {
+    const rows = parseEmailCsv(csvText);
+    if (rows.length === 0 || (requiresTopic && !targetTopicId)) {
+      setLocalError(t('emptyRowsError'));
+      return;
+    }
+    if (consentMode === 'import_attested' && (!attestedSource || !attestedDate || !legalConfirmed)) {
+      setLocalError(t('needAttestationError'));
+      return;
+    }
+    setLocalError(null);
+    commitMutation.mutate({
+      ...(targetTopicId ? { topicId: targetTopicId } : {}),
+      consentMode,
+      rows,
+      ...(consentMode === 'import_attested' && attestedSource
+        ? {
+            attestation: {
+              source: attestedSource,
+              basis: attestedBasis,
+              consentedAt: new Date(`${attestedDate}T00:00:00.000Z`).toISOString(),
+              legalConfirmed: true as const,
+            },
+          }
+        : {}),
+      reviewExistingChanges,
+      idempotencyKey: crypto.randomUUID(),
+    });
+  };
+
+  return (
+    <Card className="space-y-4 p-4">
+      <div>
+        <h2 className="text-sm font-medium text-foreground">{t('title')}</h2>
+        <p className="text-sm text-muted-foreground">{t('hint')}</p>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div className="space-y-1.5">
+          <label htmlFor={topicSelectId} className="block text-sm font-medium text-foreground">
+            {t('topicLabel')}
+          </label>
+          <NativeSelect id={topicSelectId} className="w-full" disabled={!requiresTopic} value={targetTopicId} onChange={(e) => setTopicId(e.target.value)}>
+            {activeTopics.map((tp) => (
+              <NativeSelectOption key={tp.id} value={tp.id}>
+                {tp.name}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+        <div className="space-y-1.5">
+          <label htmlFor={modeSelectId} className="block text-sm font-medium text-foreground">
+            {t('modeLabel')}
+          </label>
+          <NativeSelect
+            id={modeSelectId}
+            className="w-full"
+            value={consentMode}
+            onChange={(e) => setConsentMode(e.target.value as EmailImportConsentMode)}
+          >
+            <NativeSelectOption value="double_opt_in">{t('modeDoi')}</NativeSelectOption>
+            <NativeSelectOption value="import_attested">{t('modeAttested')}</NativeSelectOption>
+            <NativeSelectOption value="none">{t('modeNone')}</NativeSelectOption>
+          </NativeSelect>
+        </div>
+      </div>
+
+      <div className="space-y-1.5">
+        <label htmlFor={fileInputId} className="block text-sm font-medium text-foreground">
+          {t('fileLabel')}
+        </label>
+        <input id={fileInputId} type="file" accept=".csv,text/csv" className="block min-h-[44px] w-full py-2 text-sm text-muted-foreground" onChange={(e) => void onFile(e)} />
+      </div>
+
+      <Field label={t('pasteLabel')}>
+        {(control) => (
+          <Textarea
+            {...control}
+            rows={5}
+            placeholder={t('pastePlaceholder')}
+            value={csvText}
+            onChange={(e) => {
+              setCsvText(e.target.value);
+              setPreview(null);
+            }}
+          />
+        )}
+      </Field>
+
+      {consentMode === 'import_attested' && (
+        <div className="space-y-3 rounded-lg border border-border bg-muted/40 p-3">
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div className="space-y-1.5">
+              <label htmlFor={attestedSourceSelectId} className="block text-sm font-medium text-foreground">
+                {t('attestedSource')}
+              </label>
+              <NativeSelect id={attestedSourceSelectId} className="w-full" value={attestedSource} onChange={(e) => setAttestedSource(e.target.value as '' | EmailConsentOrigin)}>
+                <NativeSelectOption value="">{t('attestedOriginPlaceholder')}</NativeSelectOption>
+                {EMAIL_CONSENT_ORIGINS.map((origin) => (
+                  <NativeSelectOption key={origin} value={origin}>
+                    {tc(`origins.${origin}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor={basisSelectId} className="block text-sm font-medium text-foreground">
+                {t('attestedBasis')}
+              </label>
+              <NativeSelect id={basisSelectId} className="w-full" value={attestedBasis} onChange={(e) => setAttestedBasis(e.target.value as 'form' | 'in_person' | 'api')}>
+                <NativeSelectOption value="form">{tc('basis.form')}</NativeSelectOption>
+                <NativeSelectOption value="in_person">{tc('basis.in_person')}</NativeSelectOption>
+                <NativeSelectOption value="api">{tc('basis.api')}</NativeSelectOption>
+              </NativeSelect>
+            </div>
+            <Field label={t('attestedDate')}>
+              {(control) => <Input {...control} type="date" value={attestedDate} onChange={(e) => setAttestedDate(e.target.value)} />}
+            </Field>
+          </div>
+          <label className="flex min-h-[44px] items-start gap-2 text-sm text-foreground cursor-pointer">
+            <input type="checkbox" className="mt-1" checked={legalConfirmed} onChange={(e) => setLegalConfirmed(e.target.checked)} />
+            <span>{t('attestedLegal')}</span>
+          </label>
+        </div>
+      )}
+
+      <label className="flex min-h-[44px] items-center gap-2 text-sm text-foreground cursor-pointer">
+        <input type="checkbox" checked={reviewExistingChanges} onChange={(e) => setReviewExistingChanges(e.target.checked)} />
+        <span>{t('reviewExisting')}</span>
+      </label>
+
+      <div className="flex flex-wrap gap-3">
+        <Button type="button" variant="outline" className={TOUCH_BUTTON} disabled={previewMutation.isPending || (requiresTopic && !targetTopicId)} onClick={runPreview}>
+          {t('previewButton')}
+        </Button>
+        <Button type="button" className={TOUCH_BUTTON} disabled={commitMutation.isPending || (requiresTopic && !targetTopicId)} onClick={runCommit}>
+          {t('commitButton')}
+        </Button>
+      </div>
+
+      {localError && <ErrorText>{localError}</ErrorText>}
+      {previewMutation.error && <ErrorText>{errorMessage(previewMutation.error)}</ErrorText>}
+      {commitMutation.error && <ErrorText>{errorMessage(commitMutation.error)}</ErrorText>}
+
+      {preview && (
+        <div className="space-y-2 border-t border-border pt-3">
+          <p className="text-sm font-medium text-foreground">
+            {t('previewSummary', {
+              total: String(preview.total),
+              newCount: String(preview.newCount),
+              existingContactCount: String(preview.existingContactCount),
+              existingPartyCount: String(preview.existingPartyCount),
+              duplicateInFileCount: String(preview.duplicateInFileCount),
+              suppressedCount: String(preview.suppressedCount),
+              invalidCount: String(preview.invalidCount),
+            })}
+          </p>
+          <div className="max-h-64 overflow-y-auto">
+            <table className="w-full text-left text-xs">
+              <caption className="sr-only">{t('previewCaption')}</caption>
+              <thead>
+                <tr className="border-b border-border text-muted-foreground">
+                  <th scope="col" className="py-1.5 pe-2 font-medium">{t('colRow')}</th>
+                  <th scope="col" className="py-1.5 pe-2 font-medium">{t('colEmail')}</th>
+                  <th scope="col" className="py-1.5 pe-2 font-medium">{t('colName')}</th>
+                  <th scope="col" className="py-1.5 font-medium">{t('colStatus')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {preview.rows.slice(0, 50).map((row) => (
+                  <tr key={row.rowNumber} className="border-t border-border">
+                    <td className="py-1.5 pe-2 text-muted-foreground">#{row.rowNumber}</td>
+                    <td className="py-1.5 pe-2 font-mono">{row.email}</td>
+                    <td className="py-1.5 pe-2">{row.name ?? '-'}</td>
+                    <td className="py-1.5">{t(`rowStatus.${row.status}`)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+const EMAIL_TAB_KEYS: readonly EmailTab[] = ['contacts', 'topics', 'import', 'templates', 'messages', 'domains'];
+
 export function EmailPage() {
   const t = useTranslations('email');
   const { slug } = useParams({ strict: false });
   const me = useQuery(orpc.me.get.queryOptions());
   const role = me.data?.orgs.find((o) => o.slug === slug)?.role;
   const canManage = role === 'owner' || role === 'admin';
+  const canUseEmail = role === 'owner' || role === 'admin' || role === 'member';
+  const [tab, setTab] = useState<EmailTab>('contacts');
   const [watchUntil, setWatchUntil] = useState(0);
+  const tabRefs = useRef<Partial<Record<EmailTab, HTMLButtonElement | null>>>({});
+
+  const onTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex: number | null = null;
+    if (e.key === 'ArrowRight') nextIndex = (index + 1) % EMAIL_TAB_KEYS.length;
+    else if (e.key === 'ArrowLeft') nextIndex = (index - 1 + EMAIL_TAB_KEYS.length) % EMAIL_TAB_KEYS.length;
+    else if (e.key === 'Home') nextIndex = 0;
+    else if (e.key === 'End') nextIndex = EMAIL_TAB_KEYS.length - 1;
+    if (nextIndex === null) return;
+    e.preventDefault();
+    const nextTab = EMAIL_TAB_KEYS[nextIndex]!;
+    setTab(nextTab);
+    tabRefs.current[nextTab]?.focus();
+  };
+
+  const topicsQuery = useQuery({
+    ...orpc.email.topics.queryOptions(),
+    enabled: canUseEmail,
+  });
+  const formsQuery = useQuery({
+    ...orpc.email.signupForms.queryOptions(),
+    enabled: canUseEmail,
+  });
   const domains = useQuery({
     ...orpc.email.domains.queryOptions(),
-    enabled: canManage,
+    enabled: canManage && tab === 'domains',
     refetchInterval: (query) => (query.state.data?.domains.some((d) => d.checkedAt === null) || Date.now() < watchUntil ? POLL_MS : false),
   });
+
   if (!me.data) return <CardSkeleton />;
-  if (!canManage) {
+  if (!canUseEmail) {
     return (
       <div className="mx-auto max-w-4xl space-y-6">
         <PageHeader title={t('title')} subtitle={t('subtitle')} />
         <p className="text-sm text-muted-foreground" role="status">
-          {t('managersOnly')}
+          {t('membersOnly')}
         </p>
       </div>
     );
   }
+
+  const topics = topicsQuery.data?.topics ?? [];
+  const forms = formsQuery.data?.forms ?? [];
+
   return (
     <div className="mx-auto max-w-4xl space-y-6">
       <PageHeader title={t('title')} subtitle={t('subtitle')} />
-      <Card className="p-4">
-        <AddDomain />
-      </Card>
-      {domains.isError ? (
-        <ErrorText>{t('loadError')}</ErrorText>
-      ) : !domains.data ? (
-        <CardSkeleton />
-      ) : domains.data.domains.length === 0 ? (
-        <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
-      ) : (
-        <div className="space-y-4">
-          {domains.data.domains.map((domain) => (
-            <DomainCard key={domain.id} domain={domain} onChecked={() => setWatchUntil(Date.now() + WATCH_MS)} />
+      <div role="tablist" aria-label={t('title')} className="flex flex-wrap gap-2 border-b border-border pb-2">
+        {EMAIL_TAB_KEYS.map((key, index) => (
+          <Button
+            key={key}
+            ref={(el) => {
+              tabRefs.current[key] = el;
+            }}
+            id={`email-tab-${key}`}
+            type="button"
+            role="tab"
+            aria-selected={tab === key}
+            aria-controls={`email-panel-${key}`}
+            tabIndex={tab === key ? 0 : -1}
+            variant={tab === key ? 'default' : 'outline'}
+            className={TOUCH_BUTTON}
+            onClick={() => setTab(key)}
+            onKeyDown={(e) => onTabKeyDown(e, index)}
+          >
+            {t(`tabs.${key}`)}
+          </Button>
+        ))}
+      </div>
+
+      <div role="tabpanel" id={`email-panel-${tab}`} aria-labelledby={`email-tab-${tab}`} tabIndex={0}>
+        {tab === 'contacts' && <ContactsTab topics={topics} />}
+        {tab === 'topics' && <TopicsFormsTab canManage={canManage} topics={topics} forms={forms} />}
+        {tab === 'import' && <CsvImportTab topics={topics} />}
+        {tab === 'templates' &&
+          (!canManage ? (
+            <p className="text-sm text-muted-foreground" role="status">
+              {t('managersOnly')}
+            </p>
+          ) : (
+            <EmailTemplatesPanel />
           ))}
-        </div>
-      )}
+        {tab === 'messages' &&
+          (!canManage ? (
+            <p className="text-sm text-muted-foreground" role="status">
+              {t('managersOnly')}
+            </p>
+          ) : (
+            <EmailMessagesPanel />
+          ))}
+        {tab === 'domains' &&
+          (!canManage ? (
+            <p className="text-sm text-muted-foreground" role="status">
+              {t('managersOnly')}
+            </p>
+          ) : (
+            <>
+              <Card className="p-4">
+                <AddDomain />
+              </Card>
+              {domains.isError ? (
+                <ErrorText>{t('loadError')}</ErrorText>
+              ) : !domains.data ? (
+                <CardSkeleton />
+              ) : domains.data.domains.length === 0 ? (
+                <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
+              ) : (
+                <div className="space-y-4">
+                  {domains.data.domains.map((domain) => (
+                    <DomainCard key={domain.id} domain={domain} onChecked={() => setWatchUntil(Date.now() + WATCH_MS)} />
+                  ))}
+                </div>
+              )}
+            </>
+          ))}
+      </div>
     </div>
   );
 }

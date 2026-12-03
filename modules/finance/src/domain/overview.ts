@@ -4,7 +4,7 @@
 // entity and dates. The comparison is like with like (see overviewPeriods), and the balance cards the same balance at that period's last day.
 // Money is decimal strings and decimal.js throughout.
 import { money, type DecimalValue } from '@ludy/l10n-vn';
-import { OVERVIEW_EXPENSE_GROUPS, OVERVIEW_MONTHS, type FinanceOverview, type OverviewComparison, type OverviewExpense, type OverviewFigure, type OverviewMonth, type OverviewRange } from '@ludy/kernel-contract';
+import { OVERVIEW_EXPENSE_GROUPS, OVERVIEW_MONTHS, fiscalYearBounds, fiscalYearOfDate, type FinanceOverview, type OverviewComparison, type OverviewExpense, type OverviewFigure, type OverviewMonth, type OverviewRange } from '@ludy/kernel-contract';
 import { canonical } from './money.ts';
 import { buildB01, buildB02, type Report, type ReportEntry } from './tt133-reports.ts';
 import { B01_ROLES, B02_ROLES, b01For, b02LinesFor, type StatementsRegime } from './tt99-reports.ts';
@@ -45,7 +45,7 @@ function monthsBack(date: string, delta: number): { first: string; sameDay: stri
 // day. The last 30 days are compared with the 30 days before; this month so far with last month up to the same day number (kept inside its last day); last
 // month with the month before it; this quarter so far with the previous quarter for the same number of days (kept inside it); this year so far with the same
 // dates of last year (29 February is 28 February there).
-export function overviewPeriods(range: OverviewRange, today: string): OverviewPeriods {
+export function overviewPeriods(range: OverviewRange, today: string, fiscalYearEndMonth = 12): OverviewPeriods {
   const [year, month, day] = today.split('-').map(Number) as [number, number, number];
   if (range === 'last_30_days') {
     const from = addDays(today, -29);
@@ -70,8 +70,11 @@ export function overviewPeriods(range: OverviewRange, today: string): OverviewPe
     const sameDays = addDays(before.first, daysBetween(from, today) - 1);
     return { from, to: today, previousFrom: before.first, previousTo: sameDays > quarterEnd ? quarterEnd : sameDays, comparison: 'quarter' };
   }
+  const fy = fiscalYearOfDate(today, fiscalYearEndMonth);
+  const { from } = fiscalYearBounds(fy, fiscalYearEndMonth);
+  const { from: previousFrom } = fiscalYearBounds(fy - 1, fiscalYearEndMonth);
   const sameDate = `${year - 1}-${pad(month)}-${pad(Math.min(day, Number(lastDayOf(year - 1, month).slice(8))))}`;
-  return { from: `${year}-01-01`, to: today, previousFrom: `${year - 1}-01-01`, previousTo: sameDate, comparison: 'year' };
+  return { from, to: today, previousFrom, previousTo: sameDate, comparison: 'year' };
 }
 
 // The months the results chart shows: the OVERVIEW_MONTHS ending with the month of `to`, oldest first, each with its first and last day.

@@ -7,7 +7,7 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FollowupReplies } from '@ludy/kernel-contract';
+import type { FollowupReplies, FollowupReplyCheckAnswer, FollowupReplyStatus } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
@@ -18,8 +18,27 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   return {
     ...(await importOriginal<object>()),
     useParams: () => ({ slug: 'acme' }),
-    Link: ({ children, to, params, search }: { children?: ReactNode; to: string; params?: Record<string, string>; search?: Record<string, string> }) =>
-      createElement('a', { href: `${to.replace(/\$(\w+)/g, (_match, name: string) => params?.[name] ?? '')}${search ? `?c=${search.c}` : ''}` }, children),
+    Link: ({
+      children,
+      to,
+      params,
+      search,
+      'data-testid': testId,
+    }: {
+      children?: ReactNode;
+      to: string;
+      params?: Record<string, string>;
+      search?: Record<string, string>;
+      'data-testid'?: string | undefined;
+    }) =>
+      createElement(
+        'a',
+        {
+          href: `${to.replace(/\$(\w+)/g, (_match, name: string) => params?.[name] ?? '')}${search ? `?c=${search.c}` : ''}`,
+          ...(testId ? { 'data-testid': testId } : {}),
+        },
+        children,
+      ),
   };
 });
 
@@ -58,11 +77,15 @@ const ONE_REPLY: FollowupReplies = {
   inboxAccess: true,
 };
 
-function panel(replies: FollowupReplies, locale: 'en' | 'vi' = 'en') {
+function panel(
+  replies: FollowupReplies,
+  locale: 'en' | 'vi' = 'en',
+  extra?: { replyStatus?: FollowupReplyStatus; vyAnswer?: FollowupReplyCheckAnswer },
+) {
   return renderToStaticMarkup(
     <QueryClientProvider client={client.current}>
       <IntlProvider locale={locale} messages={catalog(locale)}>
-        <FollowupRepliesPanel replies={replies} />
+        <FollowupRepliesPanel replies={replies} initialReplyStatus={extra?.replyStatus} initialVyAnswer={extra?.vyAnswer} />
       </IntlProvider>
     </QueryClientProvider>,
   );
@@ -141,5 +164,89 @@ describe('MeetingFollowupReplies', () => {
       const html = panel({ ...ONE_REPLY, unverified: 1 }, locale);
       expect(html).not.toMatch(/[–—]/);
     }
+  });
+
+  it('shows Vy trigger when replies exist and enabled, autoDraftOff hint when disabled by org setting, and hides when AI off or no replies (#6299)', () => {
+    const enabledHtml = panel(ONE_REPLY, 'en', { replyStatus: { meetingId: MEETING, enabled: true, reason: null } });
+    expect(enabledHtml).toContain('followup-replies-vy-button');
+    expect(enabledHtml).toContain('Ask Vy to check replies per action item');
+
+    const autoDraftOffHtml = panel(ONE_REPLY, 'vi', { replyStatus: { meetingId: MEETING, enabled: false, reason: 'auto_draft_off' } });
+    expect(autoDraftOffHtml).toContain('followup-replies-vy-auto-draft-off');
+    expect(autoDraftOffHtml).not.toContain('followup-replies-vy-button');
+
+    const aiOffHtml = panel(ONE_REPLY, 'en', { replyStatus: { meetingId: MEETING, enabled: false, reason: 'off' } });
+    expect(aiOffHtml).not.toContain('followup-replies-vy-button');
+    expect(aiOffHtml).not.toContain('followup-replies-vy-auto-draft-off');
+
+    const noRepliesHtml = panel(
+      { meetingId: MEETING, recipients: [{ address: 'lan@example.test', repliedAt: null, conversationId: null }], unverified: 0, inboxAccess: true },
+      'en',
+      { replyStatus: { meetingId: MEETING, enabled: true, reason: null } },
+    );
+    expect(noRepliesHtml).not.toContain('followup-replies-vy-button');
+  });
+
+  it('renders checked confirmed, disputed, and no_word items with verbatim quote and Inbox link in en and vi (#6299)', () => {
+    const vyAnswer: FollowupReplyCheckAnswer = {
+      state: 'checked',
+      errorCode: null,
+      dropped: 1,
+      items: [
+        {
+          itemId: '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a01',
+          title: 'Send final contract',
+          status: 'confirmed',
+          quote: 'Contract looks good, send it over.',
+          address: 'lan@example.test',
+          conversationId: THREAD,
+          repliedAt: '2026-12-01T09:30:00.000Z',
+        },
+        {
+          itemId: '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a02',
+          title: 'Schedule delivery next Tuesday',
+          status: 'disputed',
+          quote: 'Please push delivery to Friday instead.',
+          address: 'lan@example.test',
+          conversationId: THREAD,
+          repliedAt: '2026-12-01T09:30:00.000Z',
+        },
+        {
+          itemId: '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a03',
+          title: 'Confirm price appendix',
+          status: 'no_word',
+          quote: null,
+          address: null,
+          conversationId: null,
+          repliedAt: null,
+        },
+      ],
+    };
+    const enHtml = panel(ONE_REPLY, 'en', { replyStatus: { meetingId: MEETING, enabled: true, reason: null }, vyAnswer });
+    expect(enHtml).toContain('followup-replies-vy-results');
+    expect(enHtml).toContain('Confirmed');
+    expect(enHtml).toContain('Needs review');
+    expect(enHtml).toContain('No word yet');
+    expect(enHtml).toContain('Contract looks good, send it over.');
+    expect(enHtml).toContain('Please push delivery to Friday instead.');
+    expect(enHtml).toContain('Dropped 1 quote that did not match');
+    expect(enHtml).toContain('followup-replies-vy-open');
+    expect(enHtml).not.toMatch(/[–—]/);
+
+    const viHtml = panel(ONE_REPLY, 'vi', { replyStatus: { meetingId: MEETING, enabled: true, reason: null }, vyAnswer });
+    expect(viHtml).toContain('Khách xác nhận');
+    expect(viHtml).toContain('Cần xem lại');
+    expect(viHtml).toContain('Chưa nhắc tới');
+    expect(viHtml).toContain('Đã bỏ qua 1 trích dẫn');
+    expect(viHtml).not.toMatch(/[–—]/);
+  });
+
+  it('keeps vi and en i18n keys matched for followupReplies and commands.meetings.followup', () => {
+    const enCatalog = catalog('en') as { meetings: { followupReplies: Record<string, unknown> }; commands: { meetings: { followup: Record<string, unknown> } } };
+    const viCatalog = catalog('vi') as { meetings: { followupReplies: Record<string, unknown> }; commands: { meetings: { followup: Record<string, unknown> } } };
+    const flat = (obj: Record<string, unknown>, prefix = ''): string[] =>
+      Object.entries(obj).flatMap(([k, v]) => (typeof v === 'object' && v !== null ? flat(v as Record<string, unknown>, `${prefix}${k}.`) : [`${prefix}${k}`])).sort();
+    expect(flat(viCatalog.meetings.followupReplies)).toEqual(flat(enCatalog.meetings.followupReplies));
+    expect(flat(viCatalog.commands.meetings.followup)).toEqual(flat(enCatalog.commands.meetings.followup));
   });
 });

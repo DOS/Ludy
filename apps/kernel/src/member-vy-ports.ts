@@ -5,9 +5,9 @@
 // restrictive policy shows a member their own rows only). Knowledge has no declared queries yet: a feature that asks gets no passages.
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { DecisionConflictModelError, DECISION_CONFLICT_TIMEOUT_MS, generateMeetingDecisionConflictText, generateMeetingLabelSuggestText, LABEL_SUGGEST_TIMEOUT_MS, LabelSuggestModelError, generateMeetingDealUpdateText, DEAL_UPDATE_TIMEOUT_MS, DealUpdateModelError, ADHERENCE_TIMEOUT_MS, AdherenceModelError, generateMeetingAdherenceText, ASK_TIMEOUT_MS, DIGEST_TIMEOUT_MS, DigestModelError, generateMeetingDigestText, ASSIGNEE_TIMEOUT_MS, AssigneeModelError, generateMeetingAssigneeText, AiBudgetExhaustedError, AiMeterMissingError, AskModelError, BRIEF_TIMEOUT_MS, BriefModelError, CHAPTERS_TIMEOUT_MS, ChaptersModelError, generateMeetingBriefText, generateMeetingChaptersText, SUMMARY_TIMEOUT_MS, SummaryModelError, TASKS_FROM_NOTE_TIMEOUT_MS, TasksFromNoteModelError, TranslationModelError, aiCost, generateMeetingAskText, generateMeetingSummaryText, generateMeetingTranslationText, generateNoteOrganizeText, generateNoteSummaryText, generateTasksFromNoteText, generateTasksFromSourceText, generateTodoPlanText, generateTodoSuggestText, withAiScope, type AiConfig, type AiMeter, generateMeetingTitleText, TITLE_TIMEOUT_MS, TitleModelError, generateMeetingCommitmentsText, COMMITMENTS_TIMEOUT_MS, CommitmentsModelError, generateMeetingFollowupNoteText, FOLLOWUP_NOTE_TIMEOUT_MS, FollowupNoteModelError, OPEN_POINTS_TIMEOUT_MS, PROCEDURE_TIMEOUT_MS, ProcedureModelError, generateMeetingProcedureText, OpenPointsModelError, generateMeetingOpenPointsText, CATCH_UP_TIMEOUT_MS, CatchUpModelError, generateMeetingCatchUpText, NOTES_MINUTES_TIMEOUT_MS, NotesMinutesModelError, generateMeetingNotesMinutesText, SALES_INSIGHT_TIMEOUT_MS, SalesInsightModelError, generateMeetingSalesInsightText, TEMPLATE_SUGGEST_TIMEOUT_MS, TemplateSuggestModelError, generateMeetingTemplateSuggestText } from '@ludy/agent';
-import { DecisionConflictError, findDecisionConflicts, LABEL_SUGGEST_LIMITS, LabelSuggestError, suggestMeetingLabels, type LabelRules, DealUpdateError, proposeDealUpdate, AdherenceError, checkAgenda, NOTE_AI_LIMITS, NOTE_AI_TIMEOUT_MS, TASKS_FROM_NOTE_LIMITS, AskError, DigestError, writeDigest, AssigneeError, pickAssignee, BriefError, writeBrief, ChaptersError, chapterMeeting, NoteAiError, NoteAiModelError, NoteOrganizeError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError, TranslationError, askAcrossMeetings, bindPorts, noKnowledge, organizeUnfiledNotes, planTodosForToday, privateText, proposeTasksFromNote, proposeTasksFromSource, revealPrivateText, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote, translateSummary, translateTranscriptChunk, planTranscriptChunks, chunkExpectedUsage, lineHash, type MemberRef, type MemoryEntry, type MemoryPort, type ModelPort, type NoteOrganizeInputNote, type NoteOrganizeInputNotebook, type Ports, type TaskSourceKind, type TodoPlanInputItem, TitleError, suggestMeetingTitles, CommitmentsError, listCommitments, FollowupNoteError, draftFollowupPersonalNote, OpenPointsError, ProcedureError, draftProcedure, type MeetingProcedureAnswer, listOpenPoints, CatchUpError, writeCatchUp, NotesMinutesError, draftMinutesFromNotes, SalesInsightError, analyzeSalesInsight, computeCustomerTalkShare, TemplateSuggestError, suggestMeetingTemplate } from '@ludy/agent/member-vy';
-import { MEETING_LABELS_MAX, type DecisionConflictAnswer, type DecisionConflictFacts, transcriptSourceText, withLiveSource, withSourceKey, cleanLabelText, labelKey, labelProblem, type LabelSuggestAnswer, type MeetingLabels, type MeetingLabelsInUse, type DealUpdateAnswer, type DealUpdateAsk, type DealUpdateStatus, ADHERENCE_ESTIMATE, type AdherenceAnswer, type AdherenceAsk, type AdherenceFacts, type AdherenceStatus, ASK_ESTIMATE, ASK_HITS_MAX, DIGEST_ESTIMATE, digestLines, type DigestAnswer, type DigestAsk, type DigestFacts, type DigestStatus, type AssigneeAnswer, type AssigneeAsk, type AssigneeFacts, type AssigneeStatus, BRIEF_ESTIMATE, briefLines, type BriefAnswer, type BriefFacts, type BriefStatus, type BriefTarget, DEFAULT_TIME_ZONE, zNoteTodoSuggestion, zTranscriptTranslationResult, zonedDate, templateSections, type AskAnswer, type AskInput, type AskLines, type AskTarget, type AskStatus, type FollowupDraft, type FollowupNoteAnswer, type FollowupNoteAsk, type FollowupNoteStatus, type LiveNotesDone, type LiveNotesInput, type MeetingSummaryTemplate, type MinutesTemplateCopy, type Note, type NoteOrganizeInput, type NoteOrganizeResult, type NoteOrganizeSuggestion, type NoteSuggestTodosInput, type NoteSuggestTodosResult, type NoteSummarizeInput, type NoteSummarizeResult, type NoteVyResults, type NoteVyStatus, type ProjectSeat, type ProjectTaskSourceType, type ProjectTasksFromNoteInput, type ProjectTasksFromNoteResult, type ProjectTasksFromNoteStatus, type ProjectTasksFromSourceInput, type ProjectTasksFromSourceResult, type ProjectTasksFromSourceStatus, type Summarized, type TodoPlanFocusItem, type TodoPlanInput, type TodoPlanRescheduleItem, type TodoPlanResult, type Transcript, type TranscriptSource, type TranscriptStarted, type TranscriptTranslated, type TranscriptTranslationStatus, type Translated, type TranslationSource, type TranslationTarget, type TranslationStatus, type TitleAnswer, type CommitmentsAnswer, type OpenPointsAnswer, type ProcedureAnswer, type ProcedureFacts, CATCH_UP_ESTIMATE, type CatchUpAnswer, type CatchUpFacts, type CatchUpStatus, NOTES_MINUTES_ESTIMATE, type NotesMinutesAnswer, type NotesMinutesFacts, type NotesMinutesStatus, type SalesInsightAnswer, type SalesInsightStatus, type TemplateVyAnswer } from '@ludy/kernel-contract';
+import { DecisionConflictModelError, DECISION_CONFLICT_TIMEOUT_MS, generateMeetingDecisionConflictText, PayPromiseModelError, PAY_PROMISE_TIMEOUT_MS, generateMeetingPayPromiseText, generateMeetingLabelSuggestText, LABEL_SUGGEST_TIMEOUT_MS, LabelSuggestModelError, generateMeetingDealUpdateText, DEAL_UPDATE_TIMEOUT_MS, DealUpdateModelError, ADHERENCE_TIMEOUT_MS, AdherenceModelError, generateMeetingAdherenceText, ASK_TIMEOUT_MS, DIGEST_TIMEOUT_MS, DigestModelError, generateMeetingDigestText, ASSIGNEE_TIMEOUT_MS, AssigneeModelError, generateMeetingAssigneeText, AiBudgetExhaustedError, AiMeterMissingError, AskModelError, BRIEF_TIMEOUT_MS, BriefModelError, CHAPTERS_TIMEOUT_MS, ChaptersModelError, generateMeetingBriefText, generateMeetingChaptersText, SUMMARY_TIMEOUT_MS, SummaryModelError, TASKS_FROM_NOTE_TIMEOUT_MS, TasksFromNoteModelError, TranslationModelError, aiCost, generateMeetingAskText, generateMeetingSummaryText, generateMeetingTranslationText, generateNoteOrganizeText, generateNoteSummaryText, generateTasksFromNoteText, generateTasksFromSourceText, generateTodoPlanText, generateTodoSuggestText, withAiScope, type AiConfig, type AiMeter, generateMeetingTitleText, TITLE_TIMEOUT_MS, TitleModelError, generateMeetingCommitmentsText, COMMITMENTS_TIMEOUT_MS, CommitmentsModelError, generateMeetingFollowupNoteText, FOLLOWUP_NOTE_TIMEOUT_MS, FollowupNoteModelError, generateMeetingFollowupReplyText, FOLLOWUP_REPLY_TIMEOUT_MS, FollowupReplyModelError, OPEN_POINTS_TIMEOUT_MS, PROCEDURE_TIMEOUT_MS, ProcedureModelError, generateMeetingProcedureText, OpenPointsModelError, generateMeetingOpenPointsText, CATCH_UP_TIMEOUT_MS, CatchUpModelError, generateMeetingCatchUpText, NOTES_MINUTES_TIMEOUT_MS, NotesMinutesModelError, generateMeetingNotesMinutesText, SALES_INSIGHT_TIMEOUT_MS, SalesInsightModelError, generateMeetingSalesInsightText, TEMPLATE_SUGGEST_TIMEOUT_MS, TemplateSuggestModelError, generateMeetingTemplateSuggestText } from '@ludy/agent';
+import { DecisionConflictError, findDecisionConflicts, PayPromiseError, proposeMeetingPayPromise, serializePayPromiseSubject, LABEL_SUGGEST_LIMITS, LabelSuggestError, suggestMeetingLabels, type LabelRules, DealUpdateError, proposeDealUpdate, AdherenceError, checkAgenda, NOTE_AI_LIMITS, NOTE_AI_TIMEOUT_MS, TASKS_FROM_NOTE_LIMITS, AskError, DigestError, writeDigest, AssigneeError, pickAssignee, BriefError, writeBrief, ChaptersError, chapterMeeting, NoteAiError, NoteAiModelError, NoteOrganizeError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError, TranslationError, askAcrossMeetings, bindPorts, noKnowledge, organizeUnfiledNotes, planTodosForToday, privateText, proposeTasksFromNote, proposeTasksFromSource, revealPrivateText, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote, translateSummary, translateTranscriptChunk, planTranscriptChunks, chunkExpectedUsage, lineHash, type MemberRef, type MemoryEntry, type MemoryPort, type ModelPort, type NoteOrganizeInputNote, type NoteOrganizeInputNotebook, type Ports, type TaskSourceKind, type TodoPlanInputItem, TitleError, suggestMeetingTitles, CommitmentsError, listCommitments, FollowupNoteError, draftFollowupPersonalNote, FollowupReplyError, checkMeetingFollowupReplies, serializeFollowupReplySubject, OpenPointsError, ProcedureError, draftProcedure, type MeetingProcedureAnswer, listOpenPoints, CatchUpError, writeCatchUp, NotesMinutesError, draftMinutesFromNotes, SalesInsightError, analyzeSalesInsight, computeCustomerTalkShare, TemplateSuggestError, suggestMeetingTemplate } from '@ludy/agent/member-vy';
+import { MEETING_LABELS_MAX, type DecisionConflictAnswer, type DecisionConflictFacts, type PayPromiseFacts, type PayPromiseVyAnswer, transcriptSourceText, withLiveSource, withSourceKey, cleanLabelText, labelKey, labelProblem, type LabelSuggestAnswer, type MeetingLabels, type MeetingLabelsInUse, type DealUpdateAnswer, type DealUpdateAsk, type DealUpdateStatus, ADHERENCE_ESTIMATE, type AdherenceAnswer, type AdherenceAsk, type AdherenceFacts, type AdherenceStatus, ASK_ESTIMATE, ASK_HITS_MAX, DIGEST_ESTIMATE, digestLines, type DigestAnswer, type DigestAsk, type DigestFacts, type DigestStatus, type AssigneeAnswer, type AssigneeAsk, type AssigneeFacts, type AssigneeStatus, BRIEF_ESTIMATE, briefLines, type BriefAnswer, type BriefFacts, type BriefStatus, type BriefTarget, DEFAULT_TIME_ZONE, zNoteTodoSuggestion, zTranscriptTranslationResult, zonedDate, templateSections, type AskAnswer, type AskInput, type AskLines, type AskTarget, type AskStatus, type FollowupDraft, type FollowupNoteAnswer, type FollowupNoteAsk, type FollowupNoteStatus, type FollowupReplyCheckAnswer, type FollowupReplyFacts, type FollowupReplyStatus, type LiveNotesDone, type LiveNotesInput, type MeetingSummaryTemplate, type MinutesTemplateCopy, type Note, type NoteOrganizeInput, type NoteOrganizeResult, type NoteOrganizeSuggestion, type NoteSuggestTodosInput, type NoteSuggestTodosResult, type NoteSummarizeInput, type NoteSummarizeResult, type NoteVyResults, type NoteVyStatus, type ProjectSeat, type ProjectTaskSourceType, type ProjectTasksFromNoteInput, type ProjectTasksFromNoteResult, type ProjectTasksFromNoteStatus, type ProjectTasksFromSourceInput, type ProjectTasksFromSourceResult, type ProjectTasksFromSourceStatus, type Summarized, type TodoPlanFocusItem, type TodoPlanInput, type TodoPlanRescheduleItem, type TodoPlanResult, type Transcript, type TranscriptSource, type TranscriptStarted, type TranscriptTranslated, type TranscriptTranslationStatus, type Translated, type TranslationSource, type TranslationTarget, type TranslationStatus, type TitleAnswer, type CommitmentsAnswer, type OpenPointsAnswer, type ProcedureAnswer, type ProcedureFacts, CATCH_UP_ESTIMATE, type CatchUpAnswer, type CatchUpFacts, type CatchUpStatus, NOTES_MINUTES_ESTIMATE, type NotesMinutesAnswer, type NotesMinutesFacts, type NotesMinutesStatus, type SalesInsightAnswer, type SalesInsightStatus, type TemplateVyAnswer } from '@ludy/kernel-contract';
 import { readTasksFromSourceData, type SourceQueryFn } from '@ludy/mod-projects';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import type { DraftBudget } from './ai-draft-limit.ts';
@@ -160,6 +160,8 @@ export function summaryModelPort(config: AiConfig, timeoutMs: number = SUMMARY_T
           return generateMeetingTemplateSuggestText(config, prompt, Math.min(timeoutMs, TEMPLATE_SUGGEST_TIMEOUT_MS));
         case 'meetings.decision_conflict':
           return generateMeetingDecisionConflictText(config, prompt, Math.min(timeoutMs, DECISION_CONFLICT_TIMEOUT_MS));
+        case 'meetings.pay_promise':
+          return generateMeetingPayPromiseText(config, prompt, Math.min(timeoutMs, PAY_PROMISE_TIMEOUT_MS));
         case 'meetings.open_points':
           return generateMeetingOpenPointsText(config, prompt, Math.min(timeoutMs, OPEN_POINTS_TIMEOUT_MS));
         case 'meetings.procedure':
@@ -174,6 +176,8 @@ export function summaryModelPort(config: AiConfig, timeoutMs: number = SUMMARY_T
           return generateMeetingLabelSuggestText(config, prompt, Math.min(timeoutMs, LABEL_SUGGEST_TIMEOUT_MS));
         case 'meetings.followup_note':
           return generateMeetingFollowupNoteText(config, prompt, Math.min(timeoutMs, FOLLOWUP_NOTE_TIMEOUT_MS));
+        case 'meetings.followup_reply':
+          return generateMeetingFollowupReplyText(config, prompt, Math.min(timeoutMs, FOLLOWUP_REPLY_TIMEOUT_MS));
         case 'meetings.deal_update':
           return generateMeetingDealUpdateText(config, prompt, Math.min(timeoutMs, DEAL_UPDATE_TIMEOUT_MS));
         case 'meetings.translate':
@@ -219,6 +223,8 @@ function codeOf(error: unknown): string {
   if (error instanceof TemplateSuggestModelError) return error.kind === 'timeout' ? 'TEMPLATE_SUGGEST_TIMEOUT' : 'TEMPLATE_SUGGEST_FAILED';
   if (error instanceof DecisionConflictError) return error.code;
   if (error instanceof DecisionConflictModelError) return error.kind === 'timeout' ? 'DECISION_CONFLICT_TIMEOUT' : 'DECISION_CONFLICT_FAILED';
+  if (error instanceof PayPromiseError) return error.code;
+  if (error instanceof PayPromiseModelError) return error.kind === 'timeout' ? 'PAY_PROMISE_TIMEOUT' : 'PAY_PROMISE_FAILED';
   if (error instanceof OpenPointsError) return error.code;
   if (error instanceof OpenPointsModelError) return error.kind === 'timeout' ? 'OPEN_POINTS_TIMEOUT' : 'OPEN_POINTS_FAILED';
   if (error instanceof ProcedureError) return error.code;
@@ -233,6 +239,8 @@ function codeOf(error: unknown): string {
   if (error instanceof LabelSuggestModelError) return error.kind === 'timeout' ? 'LABEL_SUGGEST_TIMEOUT' : 'LABEL_SUGGEST_FAILED';
   if (error instanceof FollowupNoteError) return error.code;
   if (error instanceof FollowupNoteModelError) return error.kind === 'timeout' ? 'FOLLOWUP_NOTE_TIMEOUT' : 'FOLLOWUP_NOTE_FAILED';
+  if (error instanceof FollowupReplyError) return error.code;
+  if (error instanceof FollowupReplyModelError) return error.kind === 'timeout' ? 'FOLLOWUP_REPLY_TIMEOUT' : 'FOLLOWUP_REPLY_FAILED';
   if (error instanceof DealUpdateError) return error.code;
   if (error instanceof DealUpdateModelError) return error.kind === 'timeout' ? 'DEAL_UPDATE_TIMEOUT' : 'DEAL_UPDATE_FAILED';
   if (error instanceof TasksFromNoteError) return error.code;
@@ -296,6 +304,22 @@ function decisionConflictCodeOf(error: unknown): string {
   if (error instanceof SummaryModelError && error.kind === 'timeout') return 'DECISION_CONFLICT_TIMEOUT';
   const code = codeOf(error);
   return code === 'SUMMARY_FAILED' || code === 'SUMMARY_TIMEOUT' ? 'DECISION_CONFLICT_FAILED' : code;
+}
+
+// A pay-promise run's failure: its own checks and model errors, the meter's codes, and "failed" or "timeout" (never the summary's words) for anything else, the deadline's included.
+function payPromiseCodeOf(error: unknown): string {
+  if (error instanceof PayPromiseError || error instanceof PayPromiseModelError) return codeOf(error);
+  if (error instanceof SummaryModelError && error.kind === 'timeout') return 'PAY_PROMISE_TIMEOUT';
+  const code = codeOf(error);
+  return code === 'SUMMARY_FAILED' || code === 'SUMMARY_TIMEOUT' ? 'PAY_PROMISE_FAILED' : code;
+}
+
+// A follow-up reply inspection run's failure: its own checks and model errors, the meter's codes, and "failed" or "timeout" (never the summary's words) for anything else.
+function followupReplyCodeOf(error: unknown): string {
+  if (error instanceof FollowupReplyError || error instanceof FollowupReplyModelError) return codeOf(error);
+  if (error instanceof SummaryModelError && error.kind === 'timeout') return 'FOLLOWUP_REPLY_TIMEOUT';
+  const code = codeOf(error);
+  return code === 'SUMMARY_FAILED' || code === 'SUMMARY_TIMEOUT' ? 'FOLLOWUP_REPLY_FAILED' : code;
 }
 
 // An open-points run's failure: its own checks and model errors, the meter's codes, and "failed" or "timeout" (never the summary's words) for anything else, the deadline's included.
@@ -1263,6 +1287,121 @@ export async function runMeetingDecisionConflict(deps: MeetingSummaryDeps, orgId
   }
 }
 
+// The recorder's Vy checking published decisions and action items of a meeting linked to overdue invoices for a
+// promise-to-pay date (#6098 step 2, ADR-0049 stage A): counts only stored in result/audit, zero amounts to the model.
+export async function runMeetingPayPromise(
+  deps: MeetingSummaryDeps,
+  orgId: string,
+  actor: UserActor,
+  meetingId: string,
+): Promise<PayPromiseVyAnswer> {
+  const as = { actor, orgId };
+  const timeoutMs = deps.timeoutMs ?? SUMMARY_TIMEOUT_MS;
+  const model = deps.model;
+  const meter = deps.meter(actor);
+  if (!model || !meter) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+  const none = (parties: PayPromiseVyAnswer['parties'], dropped = 0): PayPromiseVyAnswer => ({
+    state: 'none',
+    errorCode: null,
+    proposal: null,
+    parties,
+    dropped,
+  });
+  const failed = (errorCode: string, parties: PayPromiseVyAnswer['parties']): PayPromiseVyAnswer => ({
+    state: 'failed',
+    errorCode,
+    proposal: null,
+    parties,
+    dropped: 0,
+  });
+  const allowed = await deps.runtime.query<{ enabled: boolean; reason: 'off' | 'not_recorder' | null }>('meetings.pay_promise.status', { meetingId }, as);
+  if (!allowed.enabled) {
+    if (allowed.reason === 'not_recorder') throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can check payment promises for this meeting');
+    throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+  }
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) throw new DomainError('PAY_PROMISE_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
+  try {
+    const facts = await deps.runtime.query<PayPromiseFacts>('meetings.pay_promise.facts', { meetingId }, as);
+    if (facts.lines.length === 0 || facts.overdueInvoiceCount <= 0 || facts.parties.length === 0) {
+      ticket.refund?.();
+      return none(facts.parties);
+    }
+    const payPromiseInput = {
+      lines: facts.lines,
+      overdueInvoiceCount: facts.overdueInvoiceCount,
+      meetingDay: facts.meetingDay,
+      today: facts.today,
+      maxDay: facts.maxDay,
+      language: facts.language,
+    };
+    if (serializePayPromiseSubject(payPromiseInput).tooLong) {
+      ticket.refund?.();
+      return failed('PAY_PROMISE_TOO_LONG', facts.parties);
+    }
+    let started: { meetingId: string; runId: string };
+    try {
+      started = await deps.runtime.execute<{ meetingId: string; runId: string }>('meetings.pay_promise.start', { meetingId }, as);
+    } catch (error: unknown) {
+      if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
+        const errorCode = error.code === 'VY_RUN_BUSY' ? 'PAY_PROMISE_BUSY' : error.code;
+        console.error(`[meetings-pay-promise] run not started: ${errorCode}`);
+        ticket.refund?.();
+        return failed(errorCode, facts.parties);
+      }
+      throw error;
+    }
+    const runId = started.runId;
+    const fail = async (errorCode: string): Promise<PayPromiseVyAnswer> => {
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        console.error(`[meetings-pay-promise] failed result not stored: ${payPromiseCodeOf(storeError)}`);
+      }
+      console.error(`[meetings-pay-promise] run failed: ${errorCode}`);
+      return failed(errorCode, facts.parties);
+    };
+    let answer: { proposal: NonNullable<PayPromiseVyAnswer['proposal']>; dropped: number };
+    try {
+      const bound = bindPorts({ orgId, memberUserId: actor.userId }, { model, memory: nothingToRemember, knowledge: noKnowledge });
+      answer = (
+        await withDeadline(
+          withAiScope({ orgId, memberRunId: runId, meter }, () => proposeMeetingPayPromise(payPromiseInput, bound)),
+          timeoutMs,
+        )
+      ).answer;
+    } catch (error: unknown) {
+      if (error instanceof PayPromiseError && error.code === 'PAY_PROMISE_EMPTY') {
+        try {
+          await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, found: 0, dropped: error.dropped }) } }, as);
+        } catch (storeError: unknown) {
+          console.error(`[meetings-pay-promise] result not stored: ${payPromiseCodeOf(storeError)}`);
+        }
+        return none(facts.parties, error.dropped);
+      }
+      return await fail(payPromiseCodeOf(error));
+    }
+    let stored: { stored: boolean; status: 'ready' | 'failed' };
+    try {
+      stored = await deps.runtime.execute<{ stored: boolean; status: 'ready' | 'failed' }>(
+        'kernel.member_vy.result.store',
+        { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, found: 1, dropped: 0 }) } },
+        as,
+      );
+    } catch (error: unknown) {
+      if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return failed('AI_STOPPED', facts.parties);
+      return await fail(payPromiseCodeOf(error));
+    }
+    if (stored.status === 'failed') {
+      console.error('[meetings-pay-promise] run failed: AI_STOPPED');
+      return failed('AI_STOPPED', facts.parties);
+    }
+    return { state: 'found', errorCode: null, proposal: answer.proposal, parties: facts.parties, dropped: answer.dropped };
+  } finally {
+    ticket.release();
+  }
+}
+
 // The recorder's Vy drafting a written procedure from one meeting, a title and numbered steps that each cite the transcript lines they rest on (#5888, ADR-0049 stage A), the notes-minutes run's pattern (#5884):
 //   1. meetings.procedure.status, as the recorder: the deployment's switch and the recorder; a refusal here has made no run and spent nothing;
 //   2. a draft-budget ticket, then meetings.procedure.start (subject: the meeting), whose run.start checks vy.use, the kill switches and the budget before any call (a spent budget is refused here, with no call made);
@@ -1518,6 +1657,163 @@ export async function runMeetingFollowupNote(
       return out('failed', 'AI_STOPPED');
     }
     return out('used', null, answer.body, answer.dropped);
+  } finally {
+    ticket.release();
+  }
+}
+
+// Whether the recorder's Vy can inspect verified customer email replies to the sent follow-up (#6299, #6102 step 2):
+// module status (recorder, summary switch, email inbox access, org auto_draft) plus model & meter availability.
+export async function followupReplyStatusOf(
+  deps: Pick<MeetingSummaryDeps, 'runtime' | 'model' | 'meter'>,
+  orgId: string,
+  actor: UserActor,
+  meetingId: string,
+): Promise<FollowupReplyStatus> {
+  const status = await deps.runtime.query<FollowupReplyStatus>('meetings.followup.reply_status', { meetingId }, { actor, orgId });
+  if (status.enabled && (!deps.model || !deps.meter(actor))) {
+    return { meetingId, enabled: false, reason: 'off' };
+  }
+  return status;
+}
+
+// The recorder's Vy reading verified inbound replies to the sent follow-up mail per published action item (#6299, ADR-0049 stage A):
+//   1. meetings.followup.reply_status as the recorder: enforces recorder, AI switch, Inbox access, and conversation_setting.auto_draft;
+//   2. draft budget ticket + meetings.followup.reply_facts under caller RLS (stripped quoted history, bounded items/replies, verified senders only);
+//   3. meetings.followup.reply_start (vy.use, kill switches, AI budget meter);
+//   4. one foreground model call under meetings.followup_reply with exact substring quote verification against the single cited verified reply;
+//   5. counts-only result stored in member_vy_result ({ v: 1, items, matched, dropped }), never quotes or reply text.
+export async function runMeetingFollowupReply(
+  deps: MeetingSummaryDeps,
+  orgId: string,
+  actor: UserActor,
+  meetingId: string,
+): Promise<FollowupReplyCheckAnswer> {
+  const as = { actor, orgId };
+  const timeoutMs = deps.timeoutMs ?? FOLLOWUP_REPLY_TIMEOUT_MS;
+  const model = deps.model;
+  const meter = deps.meter(actor);
+  const none = (dropped = 0): FollowupReplyCheckAnswer => ({ state: 'none', errorCode: null, items: [], dropped });
+  const failed = (errorCode: string): FollowupReplyCheckAnswer => ({ state: 'failed', errorCode, items: [], dropped: 0 });
+
+  const allowed = await deps.runtime.query<FollowupReplyStatus>('meetings.followup.reply_status', { meetingId }, as);
+  if (!allowed.enabled) {
+    if (allowed.reason === 'not_recorder') {
+      throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can check follow-up replies for this meeting');
+    }
+    if (allowed.reason === 'no_inbox_access') {
+      throw new DomainError('FOLLOWUP_REPLY_NO_INBOX', 403, 'You do not have permission to read customer email threads');
+    }
+    if (allowed.reason === 'auto_draft_off') {
+      throw new DomainError('FOLLOWUP_REPLY_AUTO_DRAFT_OFF', 422, 'AI reading customer messages is turned off for this organization');
+    }
+    throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+  }
+  if (!model || !meter) {
+    throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+  }
+
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) {
+    throw new DomainError('FOLLOWUP_REPLY_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
+  }
+  try {
+    const facts = await deps.runtime.query<FollowupReplyFacts>('meetings.followup.reply_facts', { meetingId }, as);
+    if (!facts.inboxAccess || facts.items.length === 0 || facts.replies.length === 0) {
+      ticket.refund?.();
+      return none();
+    }
+    const modelInput = {
+      language: facts.language,
+      items: facts.items.map((item) => ({ title: item.title, who: item.who, when: item.when })),
+      replies: facts.replies.map((reply) => ({ address: reply.address, receivedAt: reply.receivedAt, text: reply.text })),
+    };
+    if (serializeFollowupReplySubject(modelInput).tooLong) {
+      ticket.refund?.();
+      return failed('FOLLOWUP_REPLY_TOO_LONG');
+    }
+
+    let started: { meetingId: string; runId: string };
+    try {
+      started = await deps.runtime.execute<{ meetingId: string; runId: string }>('meetings.followup.reply_start', { meetingId }, as);
+    } catch (error: unknown) {
+      if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
+        const errorCode = error.code === 'VY_RUN_BUSY' ? 'FOLLOWUP_REPLY_BUSY' : error.code;
+        console.error(`[meetings-followup-reply] run not started: ${errorCode}`);
+        ticket.refund?.();
+        return failed(errorCode);
+      }
+      throw error;
+    }
+    const runId = started.runId;
+    const fail = async (errorCode: string): Promise<FollowupReplyCheckAnswer> => {
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        console.error(`[meetings-followup-reply] failed result not stored: ${followupReplyCodeOf(storeError)}`);
+      }
+      console.error(`[meetings-followup-reply] run failed: ${errorCode}`);
+      return failed(errorCode);
+    };
+
+    let answer: { items: Array<{ n: number; status: 'confirmed' | 'disputed' | 'no_word'; r: number | null; quote: string | null }>; dropped: number };
+    try {
+      const bound = bindPorts({ orgId, memberUserId: actor.userId }, { model, memory: nothingToRemember, knowledge: noKnowledge });
+      answer = (
+        await withDeadline(
+          withAiScope({ orgId, memberRunId: runId, meter }, () => checkMeetingFollowupReplies(modelInput, bound)),
+          timeoutMs,
+        )
+      ).answer;
+    } catch (error: unknown) {
+      if (error instanceof FollowupReplyError && error.code === 'FOLLOWUP_REPLY_NOTHING') {
+        try {
+          await deps.runtime.execute(
+            'kernel.member_vy.result.store',
+            { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, items: 0, matched: 0, dropped: 0 }) } },
+            as,
+          );
+        } catch (storeError: unknown) {
+          console.error(`[meetings-followup-reply] result not stored: ${followupReplyCodeOf(storeError)}`);
+        }
+        return none();
+      }
+      return await fail(followupReplyCodeOf(error));
+    }
+
+    const mapped = answer.items.map((entry) => {
+      const item = facts.items[entry.n - 1]!;
+      const reply = entry.r === null ? null : (facts.replies[entry.r - 1] ?? null);
+      const hasMatch = reply !== null && (entry.status === 'confirmed' || entry.status === 'disputed') && entry.quote !== null;
+      return {
+        itemId: item.id,
+        title: item.title,
+        status: hasMatch ? entry.status : ('no_word' as const),
+        quote: hasMatch ? entry.quote : null,
+        address: hasMatch ? reply.address : null,
+        conversationId: hasMatch ? reply.conversationId : null,
+        repliedAt: hasMatch ? reply.receivedAt : null,
+      };
+    });
+    const matchedCount = mapped.filter((m) => m.status !== 'no_word').length;
+
+    // Counts only: never the reply text, quotes, or email addresses.
+    let stored: { stored: boolean; status: 'ready' | 'failed' };
+    try {
+      stored = await deps.runtime.execute<{ stored: boolean; status: 'ready' | 'failed' }>(
+        'kernel.member_vy.result.store',
+        { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, items: mapped.length, matched: matchedCount, dropped: answer.dropped }) } },
+        as,
+      );
+    } catch (error: unknown) {
+      if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return failed('AI_STOPPED');
+      return await fail(followupReplyCodeOf(error));
+    }
+    if (stored.status === 'failed') {
+      console.error('[meetings-followup-reply] run failed: AI_STOPPED');
+      return failed('AI_STOPPED');
+    }
+    return { state: 'checked', errorCode: null, items: mapped, dropped: answer.dropped };
   } finally {
     ticket.release();
   }

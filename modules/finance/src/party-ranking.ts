@@ -17,6 +17,7 @@ import { defineQuery } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
 import { canonical } from './domain/money.ts';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
+import { fiscalYearEndMonthForPeriod } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -48,7 +49,7 @@ export const financePartyRankingQuery = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<FinancePartyRanking> => {
     const entity = await resolveLegalEntity(ctx, input.legalEntityId);
-    const { from, to } = ledgerPeriod(input.period);
+    const { from, to } = ledgerPeriod(input.period, await fiscalYearEndMonthForPeriod(ctx, input.period, entity));
     const direction = input.side === 'sales' ? 'sale' : 'purchase';
     const { rows } = await sql<{ name: string; net: string; total: string; parties: string }>`
       WITH ranked AS (

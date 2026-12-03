@@ -156,6 +156,8 @@ export const AI_FEATURES = {
   // The recorder's Vy listing what a meeting left open (#4768): one call over the transcript, the recorder waiting for it, through their own meter.
   'meetings.open_points': 'meetings',
   'meetings.decision_conflict': 'meetings',
+  // The recorder's Vy reading published decisions and action items of a meeting linked to overdue invoices to propose pausing payment reminders (#6098): one foreground call, counts only stored, through their own meter.
+  'meetings.pay_promise': 'meetings',
   // The recorder's Vy drafting a written procedure (a title and cited steps) from a meeting's transcript (#5888): one call over the transcript, the recorder waiting for it, through their own meter.
   'meetings.procedure': 'meetings',
   // A member's Vy catching them up in a few cited lines on published minutes they missed (#5130): one call over published minutes only, through their own meter.
@@ -164,6 +166,8 @@ export const AI_FEATURES = {
   'meetings.notes_minutes': 'meetings',
   // The recorder's Vy drafting a personal-note follow-up email from the meeting's facts (#4292): one call, the member waiting for it, through their own meter.
   'meetings.followup_note': 'meetings',
+  // The recorder's Vy checking verified customer replies to the follow-up mail per published action item (#6299): one call, counts only stored, through their own meter.
+  'meetings.followup_reply': 'meetings',
   // The recorder's Vy proposing the update of a deal after a meeting linked to it (#4766): one call over the published minutes, the recorder waiting for it, through their own meter.
   'meetings.deal_update': 'meetings',
   // The recorder's Vy extracting sales call insights (concerns, buying signals, agreed next steps) from the transcript of a meeting linked to an open deal (#4920): one call, the recorder waiting for it, through their own meter.
@@ -178,6 +182,8 @@ export const AI_FEATURES = {
   'projects.roadmap_dedupe': 'projects',
   // Vy's release-note draft for shipped roadmap items (#4400): reads shipped item titles/summaries only, checked by summaryNumbersOutside, human edits & publishes.
   'projects.roadmap_changelog_draft': 'projects',
+  // Vy's client portal status update draft (#5894, parent #2603, ADR-0062): reads curated portal tasks and bounded tainted=true feedback inside <<< >>> fences; human edits & publishes.
+  'projects.portal_status_draft': 'projects',
   // Vy's omnichannel roadmap signal match suggestions (#4492): suggests up to 3 existing items or 1 tainted new-idea draft, never writes signals.
   'projects.roadmap_signal_match': 'projects',
   // Vy's triage proposal for one triage inbox item (#4493, ADR-0058): proposes priority, seat, cycle, or duplicate from allowlisted candidate IDs only; human accepts/merges/declines.
@@ -258,6 +264,8 @@ export const AI_FEATURES = {
   'sign.audit_readiness': 'sign',
   // Vy (the general manager) drafting a polite, grounded reply to an external signer's clause question (#6022, Slice 7c-2): zero tools, <<< >>> fenced signer comment, PDF text, and playbook rules; human edits and approves before sending.
   'sign.negotiation_assist': 'sign',
+  // Vy (the general manager) checking a bulk-send recipient list and suggesting header mappings to template {{var_key}} placeholders (#6296, Slice 8a): zero tools, PII-masked <= 5 sample rows fenced in <<< >>>, deterministic validator authoritative, all AI suggestions tainted.
+  'sign.bulk_list_check': 'sign',
   // Member-scoped Vy summarizing one readable note (notes N8, #1677, ADR-0049): stores a private member_vy_result until the author explicitly accepts it.
   'notes.summary': 'notes',
   // Member-scoped Vy suggesting personal to-dos from one readable note (notes N8, #1677, ADR-0049): stores private suggestions until the reader explicitly confirms them.

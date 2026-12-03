@@ -31,13 +31,14 @@ import {
   zMeetingsHrLinksResult,
 } from './hr-minutes-copy.ts';
 import { z } from 'zod';
-import { zFollowupReplies } from './meeting-followup-replies.ts';
+import { zFollowupReplies, zFollowupReplyCheckAnswer, zFollowupReplyStatus } from './meeting-followup-replies.ts';
 import { zSpeakingStyle, zSpeakingStyleInput } from './meeting-speaking-style.ts';
+import { zNextMeetingConfirm, zNextMeetingConfirmed, zNextMeetingStatus, zNextMeetingStatusInput } from './meeting-next.ts';
 import { zTranscriptExport, zTranscriptExportInput } from './meeting-transcript-export.ts';
 import { zSalesInsightAnswer, zSalesInsightStatus } from './meeting-sales-insight.ts';
 import { zCatchUpAnswer, zCatchUpStatus } from './meeting-catch-up.ts';
 import { zReminderOverdueItems } from './meeting-reminder.ts';
-import { zPayPromiseCheckOutput } from './meeting-pay-promise.ts';
+import { zPayPromiseCheckOutput, zPayPromiseVyAnswer } from './meeting-pay-promise.ts';
 import { zNotesMinutesAnswer, zNotesMinutesApplied, zNotesMinutesApply, zNotesMinutesStatus } from './meeting-notes-minutes.ts';
 import {
   zChapters,
@@ -175,6 +176,10 @@ import {
   zTranscript,
   zTranscriptCorrect,
   zTranscriptCorrected,
+  zTranscriptReplaceWordCall,
+  zTranscriptWordMatches,
+  zTranscriptWordMatchesInput,
+  zTranscriptWordReplaced,
   zTranscriptDraftStore,
   zTranscriptDraftStored,
   zTranscriptRedact,
@@ -525,10 +530,12 @@ export const meetingsContract = {
   reminder: {
     overdueItems: oc.input(zMeetingRef).output(zReminderOverdueItems),
   },
-  // Deterministic payment-promise pause proposal (#6098 step 1): reads published decisions/action items and
-  // proposes pausing payment reminders until the cited date when linked customers have overdue invoices.
+  // Promise-to-pay pause proposal (#6098): `check` runs the deterministic pass (AI-off compatible),
+  // `status` checks whether Vy is available for relative phrases, and `vy` runs meetings.pay_promise once.
   payPromise: {
     check: oc.input(zMeetingRef).output(zPayPromiseCheckOutput),
+    status: oc.input(zSummaryRef).output(zSummaryStatus),
+    vy: oc.input(zSummaryRef).output(zPayPromiseVyAnswer),
   },
   // The follow-up email after a meeting (L3, #2590, #4292): the recorder drafts it from the published summary (or, for the recorder alone, an unpublished draft), picks either structured
   // minutes or a personal note (optionally drafted by their own member-scoped Vy), edits it and sends it, one mail per address, checked recipients. Nothing is sent without `send`.
@@ -536,6 +543,9 @@ export const meetingsContract = {
     draft: oc.input(zFollowupDraftAsk).output(zFollowupDraft),
     // Which recipients of the sent follow-up answered it (#6102): the recorder's, a verified reply and its Inbox thread, no text of the reply.
     replies: oc.input(zMeetingRef).output(zFollowupReplies),
+    // Recorder-only status and Vy check for verified customer replies per action item (#6299, #6102 step 2).
+    replyStatus: oc.input(zMeetingRef).output(zFollowupReplyStatus),
+    replyCheck: oc.input(zMeetingRef).output(zFollowupReplyCheckAnswer),
     wording: oc.input(zFollowupWordingAsk).output(zFollowupWording),
     noteStatus: oc.input(zMeetingRef).output(zFollowupNoteStatus),
     note: oc.input(zFollowupNoteAsk).output(zFollowupNoteAnswer),
@@ -547,6 +557,12 @@ export const meetingsContract = {
     status: oc.input(zMeetingRef).output(zDealUpdateStatus),
     propose: oc.input(zDealUpdateAsk).output(zDealUpdateAnswer),
     confirm: oc.input(zDealUpdateConfirmCall).output(zDealUpdateConfirmed),
+  },
+  // The next meeting proposed from the published minutes (#6186): `status` is code's answer for the recorder (the days an item of the minutes gives for a meeting, the default time and length, the agenda; no model),
+  // `confirm` the recorder's click that adds one block to their own calendar (R1, the existing kernel.calendar.event.add); nothing is written before it.
+  next: {
+    status: oc.input(zNextMeetingStatusInput).output(zNextMeetingStatus),
+    confirm: oc.input(zNextMeetingConfirm).output(zNextMeetingConfirmed),
   },
   // Approved minutes posted to a Slack or Microsoft Teams channel (B4, #3168): an owner or admin pastes a webhook address (sealed, never shown again); the recorder of a meeting with a published result reads the
   // exact message (`preview`), picks a channel and presses "Gửi" (`post`, R2: queues the post, which the worker's job sends through the egress guard; no model).
@@ -809,6 +825,8 @@ export const meetingsContract = {
     download: oc.input(zTranscriptExportInput).output(zTranscriptExport),
     draftStore: oc.input(zTranscriptDraftStore).output(zTranscriptDraftStored),
     correct: oc.input(zTranscriptCorrect).output(zTranscriptCorrected),
+    wordMatches: oc.input(zTranscriptWordMatchesInput).output(zTranscriptWordMatches),
+    replaceWord: oc.input(zTranscriptReplaceWordCall).output(zTranscriptWordReplaced),
     // The recorder's own Vy transcribes in the background; the recorder starts it, sees its state and copies the finished result into the draft (#2578, M4b).
     start: oc.input(zTranscribeStart).output(zTranscribeStarted),
     // The recorder stops their own run (#3033), so a lost job does not hold their slot until it expires.

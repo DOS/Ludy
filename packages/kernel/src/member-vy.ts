@@ -63,12 +63,16 @@ export const MEMBER_VY_FEATURES = {
   'meetings.commitments': { module: 'meetings', expiryMinutes: 30 },
   // The recorder's Vy drafting a personal-note follow-up email from the meeting's summary, decisions and action items (#4292): one model call, the member waiting for it, the text edited before send and never stored in vy_result (counts only).
   'meetings.followup_note': { module: 'meetings', expiryMinutes: 30 },
+  // The recorder's Vy reading verified inbound email replies to the follow-up mail per published action item (#6299, #6102 step 2): one foreground call, checked quotes only from verified replies, never stored.
+  'meetings.followup_reply': { module: 'meetings', expiryMinutes: 30 },
   // The recorder's Vy suggesting the minutes template of one meeting from its transcript when code could not tell, in the foreground (#4772): one model call, the member waiting for it, the answer shown and never stored (counts only). Its own key, so it never cuts off a transcription, a summary, a translation, a question, a brief, chapters, commitments or a title (#3029).
   'meetings.template_suggest': { module: 'meetings', expiryMinutes: 30 },
   'meetings.deal_update': { module: 'meetings', expiryMinutes: 30 },
   // The recorder's Vy listing what a meeting left open, questions asked and not answered and decisions raised and not taken, from the transcript in the foreground (#4768): one model call, the member waiting for it, the lines shown and never stored (counts only). Its own key, so it never cuts off a transcription, a summary, a translation, a question, a brief, chapters, commitments or a title (#3029).
   'meetings.open_points': { module: 'meetings', expiryMinutes: 30 },
   'meetings.decision_conflict': { module: 'meetings', expiryMinutes: 30 },
+  // The recorder's Vy checking published decisions and action items for a payment-promise date when code could not extract one (#6098): one foreground call, counts only stored.
+  'meetings.pay_promise': { module: 'meetings', expiryMinutes: 30 },
   // The recorder's Vy drafting a written procedure, a title and numbered steps that each cite the transcript lines they rest on, from the transcript in the foreground (#5888): one model call, the recorder waiting for it, the run's subject the meeting; the run's private result (sealed to the recorder) holds the checked proposal and a fingerprint of the transcript lines, which the recorder's explicit save copies into a private note and refuses when the transcript changed since. Its own key, so it never cuts off a transcription, a summary, a translation, a question, a brief, chapters, commitments, a title or the open points (#3029).
   'meetings.procedure': { module: 'meetings', expiryMinutes: 30 },
   // A member's Vy catching them up in a few cited lines on published minutes they missed (#5130, L33): one foreground model call over published minutes only, shown and never stored (counts only).
