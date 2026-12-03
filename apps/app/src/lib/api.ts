@@ -163,7 +163,7 @@ export async function fetchEmailPreviewTicket(target: EmailPreviewTicketInput): 
   });
   const data = (await response.json()) as { previewUrl: string; expiresInSeconds: number };
   if (typeof data?.previewUrl !== 'string' || !isTrustedEmailPreviewUrl(data.previewUrl)) {
-    throw new ClientError('EMAIL_PREVIEW_UNAVAILABLE', 502, 'Invalid email preview URL');
+    throw new ClientError('email.templates.previewError', (t) => t('email.templates.previewError'));
   }
   return data;
 }

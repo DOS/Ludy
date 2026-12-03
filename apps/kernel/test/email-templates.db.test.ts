@@ -277,7 +277,7 @@ suite('email block templates, sandboxed preview, and message log on PostgreSQL (
       },
       { actor: asUser(ownerA), orgId: ownerA.orgId },
     );
-    await api.execute<EmailTemplateSummary>('email.template.publish', { id: activeDraft.id }, { actor: asUser(ownerA), orgId: ownerA.orgId });
+    await api.execute<EmailTemplatePublishResult>('email.template.publish', { id: activeDraft.id }, { actor: asUser(ownerA), orgId: ownerA.orgId });
     await api.execute<EmailTemplateSummary>('email.template.archive', { id: activeDraft.id }, { actor: asUser(ownerA), orgId: ownerA.orgId });
     const afterArchive = await api.query<EmailTemplateList>('email.template.list', {}, { actor: asUser(ownerA), orgId: ownerA.orgId });
     expect(afterArchive.templates[0]?.id).toBe(draft.id);

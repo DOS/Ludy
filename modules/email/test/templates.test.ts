@@ -213,7 +213,7 @@ describe('email block templates and renderer (#541)', () => {
   it('requires https:// for image block URLs in both lint and render', () => {
     const issues = lintEmailTemplate({
       kind: 'campaign',
-      locale: 'en',
+      slot: null,
       subject: 'Newsletter',
       preheader: '',
       blocks: [{ type: 'image', url: 'http://cdn.ludy.vn/banner.png', alt: 'Banner' }],
