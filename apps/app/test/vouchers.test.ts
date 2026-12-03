@@ -333,18 +333,18 @@ describe('foreign-currency voucher preview (#963)', () => {
       }),
     });
 
-    if (loss.ok) {
-      expect(
-        previewVoucherJournal({
-          type: 'bank_debit',
-          cashAccount: '1121',
-          lines: [{ account: '331', amount: loss.settlement.paidVnd, fxSettlement: loss.settlement }],
-        }),
-      ).toEqual([
-        { accountCode: '331', debit: '2500000', credit: '0' },
-        { accountCode: '635', debit: '50000', credit: '0', memo: expect.stringContaining('Lỗ chênh lệch tỷ giá') },
-        { accountCode: '1121', debit: '0', credit: '2550000' },
-      ]);
-    }
+    expect(loss.ok).toBe(true);
+    const settled = (loss as Extract<typeof loss, { ok: true }>).settlement;
+    expect(
+      previewVoucherJournal({
+        type: 'bank_debit',
+        cashAccount: '1121',
+        lines: [{ account: '331', amount: settled.paidVnd, fxSettlement: settled }],
+      }),
+    ).toEqual([
+      { accountCode: '331', debit: '2500000', credit: '0' },
+      { accountCode: '635', debit: '50000', credit: '0', memo: expect.stringContaining('Lỗ chênh lệch tỷ giá') },
+      { accountCode: '1121', debit: '0', credit: '2550000' },
+    ]);
   });
 });

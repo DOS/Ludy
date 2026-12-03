@@ -551,7 +551,11 @@ export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; on
                               return;
                             }
                             const inv = fxInvoiceMap.get(docId);
-                            if (inv && !partyId) setPartyId(inv.partyId);
+                            if (inv && !partyId) {
+                              const partyList = parties.data;
+                              const nextPartyId = !partyList || partyList.some((p) => p.id === inv.partyId) ? inv.partyId : (fromLine?.suggested?.party.id ?? '');
+                              if (nextPartyId) setPartyId(nextPartyId);
+                            }
                             setLine(l.key, {
                               fxDocumentId: docId,
                               fxForeignAmount: inv ? inv.remainingForeign : '',

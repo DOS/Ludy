@@ -1293,7 +1293,7 @@ suite('tax portal purchase list (#465)', () => {
 
   it('reconciles foreign-currency documents and pending proposals against foreign portal amounts and catches currency mismatch (#963)', async () => {
     const token = await tokenFor(owner);
-    const fxTax = '0108887771';
+    const fxTax = '0108887772';
     const fxEntityRes = await rpc('legalEntities/create', token, { name: 'Chi nhánh Ngoại tệ', kind: 'company', taxCode: fxTax, parentId: null });
     expect(fxEntityRes.status, JSON.stringify(fxEntityRes.body)).toBe(200);
     const fxEntityId = fxEntityRes.body.id as string;

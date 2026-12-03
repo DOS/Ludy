@@ -141,9 +141,8 @@ export async function loadOpenForeignInvoices(
            d.invoice_series,
            d.invoice_number,
            d.invoice_date::text AS invoice_date,
-           d.party_id,
-           p.name AS party_name,
            coalesce(p.duplicate_of, p.id) AS party_group_id,
+           kp.name AS party_name,
            d.currency,
            d.exchange_rate::text AS exchange_rate,
            d.foreign_total::text AS foreign_total,
@@ -152,6 +151,7 @@ export async function loadOpenForeignInvoices(
            coalesce(fx.settled_book, 0)::text AS settled_book
       FROM ludy_finance.purchase_document d
       JOIN ludy_kernel.party p ON p.org_id = d.org_id AND p.id = d.party_id
+      JOIN ludy_kernel.party kp ON kp.org_id = d.org_id AND kp.id = coalesce(p.duplicate_of, p.id)
       LEFT JOIN ludy_finance.purchase_document_void v ON v.org_id = d.org_id AND v.document_id = d.id
       LEFT JOIN fx_settled fx ON fx.document_id = d.id
      WHERE d.org_id = ${ctx.orgId}::uuid
@@ -225,7 +225,7 @@ export async function loadOpenForeignInvoices(
       series: r.invoice_series,
       number: r.invoice_number,
       issueDate: r.invoice_date,
-      partyId: r.party_id,
+      partyId: r.party_group_id,
       partyName: r.party_name,
       currency: r.currency.trim().toUpperCase(),
       bookRate: canonical(money(r.exchange_rate)),

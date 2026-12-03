@@ -20,6 +20,7 @@ import { cashAmisVouchers } from '../src/misa-amis-vouchers.ts';
 
 const PARTY = '0192f0c0-0000-7000-8000-000000000001';
 const voucher = (type: VoucherType, cashAccount: string, lines: VoucherLine[], partyId: string | null = PARTY) => ({ type, cashAccount, partyId, lines });
+const lines = (journal: ReturnType<typeof buildVoucherJournal>) => journal.map((j) => [j.lineNo, j.accountCode, j.debit, j.credit, j.memo]);
 
 describe('voucher numbers', () => {
   it('writes the prefix of each type and five digits', () => {
@@ -98,8 +99,6 @@ describe('voucher problems', () => {
 });
 
 describe('voucher journal', () => {
-  const lines = (journal: ReturnType<typeof buildVoucherJournal>) => journal.map((j) => [j.lineNo, j.accountCode, j.debit, j.credit, j.memo]);
-
   it('posts a cash receipt as Dr 111x, Cr the lines', () => {
     const journal = buildVoucherJournal({ type: 'cash_receipt', cashAccount: '1111', description: 'Thu tiền hàng', lines: [{ account: '131', amount: '11000000' }] });
     expect(lines(journal)).toEqual([
@@ -230,28 +229,8 @@ describe('foreign-currency voucher settlements (#963)', () => {
     ).toBe(true);
   });
 
-  it('exports opposite-side 515 gain on payments directly between 331 and 515 without inflating 112 turnover', () => {
-    const voucherWithGain = {
-      sourceId: '0192f0c0-0000-7000-8000-000000000088',
-      type: 'bank_debit' as const,
-      code: 'BN00001',
-      numberPeriod: '2026',
-      date: '2026-10-20',
-      cashAccount: '1121',
-      party: { id: PARTY, name: 'Vendor', taxCode: '0101234564', address: 'HN' },
-      personName: null,
-      description: 'Tra tien NCC lai ty gia',
-      lines: [
-        { lineNo: 1, account: '331', amount: '2401000', memo: null },
-        { lineNo: 2, account: '515', amount: '49000', memo: 'Lai ty gia', debitAccount: '331', creditAccount: '515' },
-      ],
-    };
-    const rows = cashRows(voucherWithGain);
-    expect(rows.map((r) => [cashLineDebitAccount(r.voucher, r.line), cashLineCreditAccount(r.voucher, r.line), r.line.amount])).toEqual([
-      ['331', '1121', '2401000'],
-      ['331', '515', '49000'],
-    ]);
-    const amis = cashAmisVouchers(voucherWithGain, {
+  it('exports all four FX gain/loss combinations accurately via cashRows and cashAmisVouchers without inflating 111/112 turnover', () => {
+    const amisCtx = {
       branchId: '0192f0c0-0000-7000-8000-000000000002',
       purchasePurpose: '1',
       serviceItemCode: null,
@@ -259,14 +238,103 @@ describe('foreign-currency voucher settlements (#963)', () => {
       defaultUnitName: 'Lần',
       partyCodes: null,
       itemCodes: null,
-    });
-    expect(amis.blockers).toEqual([]);
-    expect(amis.vouchers[0]).toMatchObject({
-      total_amount: expect.objectContaining({ text: '2401000' }),
-      detail: [
-        expect.objectContaining({ debit_account: '331', credit_account: '1121' }),
-        expect.objectContaining({ debit_account: '331', credit_account: '515' }),
-      ],
-    });
+    };
+    const cases: Array<{
+      name: string;
+      type: 'bank_debit' | 'bank_credit' | 'cash_payment' | 'cash_receipt';
+      code: string;
+      cashAccount: string;
+      lines: Array<{ lineNo: number; account: string; amount: string; memo: string | null; debitAccount?: string; creditAccount?: string }>;
+      expectedRows: Array<[string, string, string]>;
+      expectedTotal: string;
+    }> = [
+      {
+        name: 'outflow + 515 gain (opposite-side direct 331 -> 515)',
+        type: 'bank_debit',
+        code: 'BN00001',
+        cashAccount: '1121',
+        lines: [
+          { lineNo: 1, account: '331', amount: '2401000', memo: null },
+          { lineNo: 2, account: '515', amount: '49000', memo: 'Lai ty gia', debitAccount: '331', creditAccount: '515' },
+        ],
+        expectedRows: [
+          ['331', '1121', '2401000'],
+          ['331', '515', '49000'],
+        ],
+        expectedTotal: '2401000',
+      },
+      {
+        name: 'outflow + 635 loss (same-side Dr 331/635, Cr 1121)',
+        type: 'bank_debit',
+        code: 'BN00002',
+        cashAccount: '1121',
+        lines: [
+          { lineNo: 1, account: '331', amount: '2450000', memo: null },
+          { lineNo: 2, account: '635', amount: '50000', memo: 'Lo ty gia' },
+        ],
+        expectedRows: [
+          ['331', '1121', '2450000'],
+          ['635', '1121', '50000'],
+        ],
+        expectedTotal: '2500000',
+      },
+      {
+        name: 'inflow + 515 gain (same-side Dr 1121, Cr 131/515)',
+        type: 'bank_credit',
+        code: 'BC00001',
+        cashAccount: '1121',
+        lines: [
+          { lineNo: 1, account: '131', amount: '2450000', memo: null },
+          { lineNo: 2, account: '515', amount: '50000', memo: 'Lai ty gia' },
+        ],
+        expectedRows: [
+          ['1121', '131', '2450000'],
+          ['1121', '515', '50000'],
+        ],
+        expectedTotal: '2500000',
+      },
+      {
+        name: 'inflow + 635 loss (opposite-side direct 635 -> 131)',
+        type: 'cash_receipt',
+        code: 'PT00001',
+        cashAccount: '1111',
+        lines: [
+          { lineNo: 1, account: '131', amount: '2401000', memo: null },
+          { lineNo: 2, account: '635', amount: '49000', memo: 'Lo ty gia', debitAccount: '635', creditAccount: '131' },
+        ],
+        expectedRows: [
+          ['1111', '131', '2401000'],
+          ['635', '131', '49000'],
+        ],
+        expectedTotal: '2401000',
+      },
+    ];
+
+    for (const c of cases) {
+      const voucher = {
+        sourceId: '0192f0c0-0000-7000-8000-000000000088',
+        type: c.type,
+        code: c.code,
+        numberPeriod: '2026',
+        date: '2026-10-20',
+        cashAccount: c.cashAccount,
+        party: { id: PARTY, name: 'Party', taxCode: '0101234564', address: 'HN' },
+        personName: null,
+        description: c.name,
+        lines: c.lines,
+      };
+      const rows = cashRows(voucher);
+      expect(
+        rows.map((r) => [cashLineDebitAccount(r.voucher, r.line), cashLineCreditAccount(r.voucher, r.line), r.line.amount]),
+        c.name,
+      ).toEqual(c.expectedRows);
+
+      const amis = cashAmisVouchers(voucher, amisCtx);
+      expect(amis.blockers, c.name).toEqual([]);
+      expect(amis.vouchers[0], c.name).toMatchObject({
+        total_amount: expect.objectContaining({ text: c.expectedTotal }),
+        detail: c.expectedRows.map(([debit_account, credit_account]) => expect.objectContaining({ debit_account, credit_account })),
+      });
+    }
   });
 });

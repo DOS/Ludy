@@ -964,8 +964,8 @@ suite('cash and bank vouchers (#327)', () => {
     );
     const part2MisaRows = exportedDebits.filter((v) => v.sourceId === part2Done.body.voucherId).flatMap(cashRows);
     expect(part2MisaRows).toHaveLength(2);
-    expect(part2MisaRows[0]!.line).toMatchObject({ account: '331', amount: '2401000.0000' });
-    expect(part2MisaRows[1]!.line).toMatchObject({ account: '515', amount: '49000.0000', debitAccount: '331', creditAccount: '515' });
+    expect(part2MisaRows[0]!.line).toMatchObject({ account: '331', amount: '2401000' });
+    expect(part2MisaRows[1]!.line).toMatchObject({ account: '515', amount: '49000', debitAccount: '331', creditAccount: '515' });
 
     // Fully settled: supplierPayment/payable excludes fxDocId so it cannot be double-paid.
     const payableAfterFull = await rpc('supplierPayment/payable', await tokenFor(owner), {});

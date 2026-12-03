@@ -166,13 +166,17 @@ BEGIN
   FOR v_batch_rec IN
     SELECT
       pg_catalog.lower(elem ->> 'documentId')::uuid AS doc_id,
-      pg_catalog.min(elem ->> 'currency') AS currency,
+      pg_catalog.min(pg_catalog.upper(pg_catalog.btrim(elem ->> 'currency'))) AS currency,
+      pg_catalog.max(pg_catalog.upper(pg_catalog.btrim(elem ->> 'currency'))) AS max_currency,
       pg_catalog.sum((elem ->> 'foreignAmount')::numeric(20, 4)) AS batch_foreign,
       pg_catalog.sum((elem ->> 'bookVnd')::numeric(20, 4)) AS batch_book
     FROM pg_catalog.jsonb_array_elements(NEW.fx_settlements) AS elem
     GROUP BY pg_catalog.lower(elem ->> 'documentId')::uuid
     ORDER BY 1
   LOOP
+    IF v_batch_rec.currency IS DISTINCT FROM v_batch_rec.max_currency THEN
+      RAISE EXCEPTION 'conflicting currency values in fx_settlements for document % (% vs %)', v_batch_rec.doc_id, v_batch_rec.currency, v_batch_rec.max_currency;
+    END IF;
     v_doc_id := v_batch_rec.doc_id;
     PERFORM pg_catalog.pg_advisory_xact_lock(
       pg_catalog.hashtextextended('ludy_finance.fx_settlement:' || NEW.org_id::text || ':' || v_doc_id::text, 0)

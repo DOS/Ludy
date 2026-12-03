@@ -679,7 +679,7 @@ export const zVoucherAmount = z
 // A whole number of VND, at most 15 digits; 0 allowed.
 export const zJournalAmount = z.string().regex(/^\d{1,15}$/, 'whole VND amount');
 
-// ISO 4217 minor units shared by finance domain and web UI (#963). VND, JPY and KRW have none.
+// ISO 4217 minor units matching ludy_kernel.currency (#963). VND, JPY and KRW have none.
 export const CURRENCY_MINOR_UNITS: Readonly<Record<string, number>> = {
   VND: 0,
   JPY: 0,
@@ -690,7 +690,6 @@ export const CURRENCY_MINOR_UNITS: Readonly<Record<string, number>> = {
   CNY: 2,
   SGD: 2,
   THB: 2,
-  AUD: 2,
   KWD: 3,
   BHD: 3,
   CLF: 4,
