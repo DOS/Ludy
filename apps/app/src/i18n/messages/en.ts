@@ -22,6 +22,7 @@ export const en = {
     date: 'Date',
     time: 'Time',
     error: 'Something went wrong',
+    retry: 'Try again',
     networkError: 'Could not reach the server. Try again in a few minutes.',
     passwordShow: 'Show',
     passwordHide: 'Hide',

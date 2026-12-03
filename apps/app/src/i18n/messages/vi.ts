@@ -20,6 +20,7 @@ export const vi = {
     date: 'Ngày',
     time: 'Giờ',
     error: 'Đã có lỗi xảy ra',
+    retry: 'Thử lại',
     networkError: 'Không kết nối được máy chủ. Thử lại sau ít phút.',
     passwordShow: 'Hiện',
     passwordHide: 'Ẩn',
