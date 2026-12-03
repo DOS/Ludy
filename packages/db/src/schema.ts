@@ -1743,6 +1743,7 @@ export type MeetingsMeetingTable = Refine<
 
 // A member's own opt-in to the alert when a tracked word comes up in a new meeting (#4873): the language of their mail is one of the two the CHECK allows.
 export type MeetingsTrackerAlertTable = Refine<G.MeetingsTrackerAlertTable, { language: Generated<MeetingLanguage> }>;
+export type MeetingsSampleDismissalTable = G.MeetingsSampleDismissalTable;
 
 // The morning briefing delivery setting of a member (#5080): content mode is 'count' (titles omitted in mail body) or 'full'.
 export const MORNING_NOTICE_CONTENTS = ['count', 'full'] as const;
@@ -2291,6 +2292,7 @@ type Refined = Tables<{
   'ludy_meetings.meeting_result': MeetingsMeetingResultTable;
   'ludy_meetings.minutes_version': MeetingsMinutesVersionTable;
   'ludy_meetings.morning_notice': MeetingsMorningNoticeTable;
+  'ludy_meetings.sample_dismissal': MeetingsSampleDismissalTable;
   'ludy_meetings.tracker_alert': MeetingsTrackerAlertTable;
   'ludy_meetings.transcript_segment': MeetingsTranscriptSegmentTable;
   'ludy_meetings.translation': MeetingsTranslationTable;
