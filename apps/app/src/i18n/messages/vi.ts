@@ -23348,6 +23348,7 @@ export const vi = {
         get: 'Xem cách nói của từng người trong cuộc họp: tốc độ, từ đệm và đoạn nói liền dài nhất',
       },
       bot: {
+        chunk: 'Nhận một đoạn âm thanh từ bot đang ghi một cuộc họp của chính người ghi biên bản (ghi chú trực tiếp)',
         start: 'Cho bot vào một cuộc họp Zoom của bạn để ghi âm (người ghi biên bản xác nhận, mỗi lần một cuộc họp)',
       },
       deal_update: {

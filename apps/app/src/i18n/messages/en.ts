@@ -23344,6 +23344,7 @@ export const en = {
         get: 'See how each speaker spoke in a meeting: pace, filler words and longest stretch',
       },
       bot: {
+        chunk: "Take a piece of audio from the meeting bot that is recording one of the recorder's own meetings (live notes)",
         start: 'Send the bot into one of your Zoom meetings to record it (the recorder confirms, one meeting at a time)',
       },
       deal_update: {
