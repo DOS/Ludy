@@ -118,7 +118,7 @@ const EN_MODAL_NEGATION_RE =
   /\b(?:never|not|no|cannot|can t|won t|will not|do not|don t|did not|didn t|unable|refuse|refused|decline|declined)\s+(?:to\s+)?(?:[a-z0-9]+\s+){0,2}(?:pay|paying|settle|settling|remit|wire|transfer|clear)\b/u;
 
 const NON_THIS_MONTH_CUOI_THANG_RE = /\bcuoi\s+thang\s+(?:\d{1,2}|mot|hai|ba|tu|bon|nam|sau|bay|tam|chin|muoi|truoc|sau|toi|qua)\b/u;
-const DOT_AMOUNT_UNIT_AFTER_RE = /^\s*(?:%|trieu|ty|ti|nghin|ngan|tram|dong|vnd|usd|eur|d(?![a-z0-9])|percent)\b/u;
+const DOT_AMOUNT_UNIT_AFTER_RE = /^\s*(?:%|(?:trieu|ty|ti|nghin|ngan|tram|dong|vnd|usd|eur|percent)\b|d(?![a-z0-9]))/u;
 
 const PAYMENT_PHRASES = [
   'thanh toan',
@@ -350,13 +350,13 @@ export function extractGroundedPayDates(text: string, meetingDay: string): { dat
   const explicitSet = new Set<string>();
   let invalid = false;
 
-  for (const m of folded.matchAll(/(?<![\d/.-])(\d{4})-(\d{1,2})-(\d{1,2})(?![\d/.-])/gu)) {
+  for (const m of folded.matchAll(/(?<![\d/.-])(\d{4})-(\d{1,2})-(\d{1,2})(?![\d/-]|\.(?=\d))/gu)) {
     const parsed = validCalendarDay(Number(m[1]), Number(m[2]), Number(m[3]));
     if (parsed === null) invalid = true;
     else explicitSet.add(parsed);
   }
 
-  for (const m of folded.matchAll(/(?<![\d/.-])(\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?(?![\d/.-])/gu)) {
+  for (const m of folded.matchAll(/(?<![\d/.-])(\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?(?![\d/]|-(?=\d)|\.(?=\d))/gu)) {
     const dayNum = Number(m[1]);
     const monthNum = Number(m[2]);
     if (!m[3] && isLikelyFractionMatch(folded, m.index ?? 0, dayNum, monthNum)) {
@@ -368,7 +368,7 @@ export function extractGroundedPayDates(text: string, meetingDay: string): { dat
     else explicitSet.add(parsed);
   }
 
-  for (const m of folded.matchAll(/(?<![\d/.-])(\d{1,2})\.(\d{1,2})\.(\d{4})(?![\d/.-])/gu)) {
+  for (const m of folded.matchAll(/(?<![\d/.-])(\d{1,2})\.(\d{1,2})\.(\d{4})(?![\d/]|-(?=\d)|\.(?=\d))/gu)) {
     const parsed = validCalendarDay(Number(m[3]), Number(m[2]), Number(m[1]));
     if (parsed === null) invalid = true;
     else explicitSet.add(parsed);
@@ -376,7 +376,7 @@ export function extractGroundedPayDates(text: string, meetingDay: string): { dat
 
   // Yearless dot-numbers (e.g. "5.12 triệu", "5.5%", "12.50") are decimals unless preceded by a date cue
   // and not followed by a currency/percent unit.
-  for (const m of folded.matchAll(/(?<![\d/.-])(\d{1,2})\.(\d{1,2})(?![\d/.-])/gu)) {
+  for (const m of folded.matchAll(/(?<![\d/.-])(\d{1,2})\.(\d{1,2})(?![\d/]|-(?=\d)|\.(?=\d))/gu)) {
     const start = m.index ?? 0;
     const end = start + m[0].length;
     if (!hasDateCueBeforeDotDate(folded, start, end)) {
@@ -387,7 +387,7 @@ export function extractGroundedPayDates(text: string, meetingDay: string): { dat
     else explicitSet.add(parsed);
   }
 
-  for (const m of folded.matchAll(/(?<![\d-])(\d{1,2})-(\d{1,2})-(\d{4})(?![\d-])/gu)) {
+  for (const m of folded.matchAll(/(?<![\d/.-])(\d{1,2})-(\d{1,2})-(\d{4})(?![\d/-]|\.(?=\d))/gu)) {
     const parsed = validCalendarDay(Number(m[3]), Number(m[2]), Number(m[1]));
     if (parsed === null) invalid = true;
     else explicitSet.add(parsed);

@@ -46,6 +46,26 @@ describe('extractGroundedPayDates (#6098 step 2)', () => {
       dates: ['2026-12-13'],
       invalid: false,
     });
+    expect(extractGroundedPayDates('Khách hẹn cuối tuần sau thanh toán trước 5.5% giá trị.', '2026-12-03')).toEqual({
+      dates: ['2026-12-13'],
+      invalid: false,
+    });
+    expect(extractGroundedPayDates('Khách hẹn thanh toán lãi suất lên đến 12.50% vào ngày mai.', '2026-12-03')).toEqual({
+      dates: ['2026-12-04'],
+      invalid: false,
+    });
+    expect(extractGroundedPayDates('Khách hẹn thanh toán vào ngày 2026-12-20.', '2026-12-03')).toEqual({
+      dates: ['2026-12-20'],
+      invalid: false,
+    });
+    expect(extractGroundedPayDates('Khách hẹn thanh toán vào ngày 20/12/2026.', '2026-12-03')).toEqual({
+      dates: ['2026-12-20'],
+      invalid: false,
+    });
+    expect(extractGroundedPayDates('Khách hẹn thanh toán vào ngày 20.12.2026.', '2026-12-03')).toEqual({
+      dates: ['2026-12-20'],
+      invalid: false,
+    });
     expect(extractGroundedPayDates('Khách hẹn thanh toán vào cuối tháng 3 năm 2027.', '2026-12-03')).toEqual({ dates: [], invalid: false });
   });
 
@@ -160,7 +180,7 @@ describe('checkMeetingPayPromise (#6098 step 2)', () => {
         ...BASE,
         lines: [
           line('Khách hẹn thứ Sáu tuần sau em chuyển khoản.', { sourceIndex: 0 }),
-          line('Khách sẽ thanh toán vào 2026-12-18.', { sourceIndex: 1 }),
+          line('Chốt dời hạn thanh toán sang 20/12/2026.', { sourceIndex: 1 }),
         ],
       }),
     );
