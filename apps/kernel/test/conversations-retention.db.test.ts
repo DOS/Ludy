@@ -1328,5 +1328,72 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
     expect(
       (await rows<{ body: string }>('SELECT body FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [o.orgId, 'm-retry-notice']))[0]?.body,
     ).toBe('Tin retry');
+
+    // A hiddenOnly toggle followed by a restoring event with content in the same batch must not be skipped by batch pre-filtering,
+    // and an unknown hiddenOnly event must remain ignored.
+    const hideBase: ConversationEvent = {
+      kind: 'comment_thread',
+      threadId: 't-hide-seq',
+      postId: 'post-1',
+      messageId: 'm-hide-seq',
+      direction: 'in',
+      contact: { id: 'u-hide-seq', name: 'Khách hide' },
+      text: 'Bình luận thử hide',
+      hidden: false,
+      at: new Date().toISOString(),
+    };
+    await park(sandboxNoticeBody({ accountId: o.accountId, events: [hideBase] }));
+    await intake();
+    await park(
+      sandboxNoticeBody({
+        accountId: o.accountId,
+        events: [
+          { ...hideBase, contact: { id: '' }, text: '', hiddenOnly: true, hidden: true },
+          { ...hideBase, hidden: false },
+          { ...hideBase, messageId: 'm-hide-missing', contact: { id: '' }, text: '', hiddenOnly: true, hidden: true },
+        ],
+      }),
+    );
+    const hideSeqRes = await intake();
+    expect(hideSeqRes).toEqual({ stored: 0, dropped: 0 });
+    expect(
+      (await rows<{ hidden_at: Date | null }>('SELECT hidden_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [o.orgId, 'm-hide-seq']))[0]
+        ?.hidden_at,
+    ).toBeNull();
+    // Reverse toggle starting from hidden state: hiddenOnly unhide followed by content re-hide in one batch must end hidden.
+    await park(sandboxNoticeBody({ accountId: o.accountId, events: [{ ...hideBase, contact: { id: '' }, text: '', hiddenOnly: true, hidden: true }] }));
+    await intake();
+    expect(
+      (await rows<{ hidden_at: Date | null }>('SELECT hidden_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [o.orgId, 'm-hide-seq']))[0]
+        ?.hidden_at,
+    ).not.toBeNull();
+    await park(
+      sandboxNoticeBody({
+        accountId: o.accountId,
+        events: [
+          { ...hideBase, contact: { id: '' }, text: '', hiddenOnly: true, hidden: false },
+          { ...hideBase, hidden: true },
+        ],
+      }),
+    );
+    await intake();
+    expect(
+      (await rows<{ hidden_at: Date | null }>('SELECT hidden_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [o.orgId, 'm-hide-seq']))[0]
+        ?.hidden_at,
+    ).not.toBeNull();
+    expect(
+      (await rows('SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [o.orgId, 'm-hide-missing'])).length,
+    ).toBe(0);
+    // Unchanged hiddenOnly redelivery succeeds cleanly without modifying hidden_at.
+    const hiddenBefore = (
+      await rows<{ hidden_at: Date | null }>('SELECT hidden_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [o.orgId, 'm-hide-seq'])
+    )[0]?.hidden_at;
+    expect(hiddenBefore).not.toBeNull();
+    await park(sandboxNoticeBody({ accountId: o.accountId, events: [{ ...hideBase, contact: { id: '' }, text: '', hiddenOnly: true, hidden: true }] }));
+    await intake();
+    expect(
+      (await rows<{ hidden_at: Date | null }>('SELECT hidden_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [o.orgId, 'm-hide-seq']))[0]
+        ?.hidden_at?.getTime(),
+    ).toBe(hiddenBefore?.getTime());
   });
 });

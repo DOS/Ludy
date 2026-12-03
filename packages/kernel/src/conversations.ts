@@ -644,15 +644,17 @@ async function ingestEvents(
         eventNanos > receivedAtNanos + WHATSAPP_CLOCK_SKEW_NANOS);
     return !rules.kinds.includes(event.kind) || businessMismatch || (ownerUserId !== null && event.contact.id === ownerUserId) || whatsappBlocked;
   };
-  // Pre-filter unchanged duplicate redeliveries in PostgreSQL (without transferring message bodies to Node) before hashing or
-  // acquiring customer/thread locks so history syncs of already-stored messages take zero advisory locks and zero row locks.
+  // Pre-filter unchanged duplicate redeliveries and ignored hiddenOnly/tombstone notices in PostgreSQL (without transferring
+  // message bodies to Node) before hashing or acquiring customer/thread/message locks so unchanged notices take zero locks.
   const eligibleEvents = events
     .map((entry, eventIdx) => ({ ...entry, eventIdx }))
-    .filter(({ event, eventNanos }) => !isEventBlocked(event, eventNanos) && !event.deliveryFailed && !TOMBSTONE_KEY_RE.test(event.contact.id) && !event.hiddenOnly);
+    .filter(({ event, eventNanos }) => !isEventBlocked(event, eventNanos) && !event.deliveryFailed && (!TOMBSTONE_KEY_RE.test(event.contact.id) || Boolean(event.removed)));
   const eligibleEventIdxSet = new Set<number>(eligibleEvents.map((e) => e.eventIdx));
   const needLockSet = new Set<number>();
   const newMsgSet = new Set<number>();
+  const missingIgnoredSet = new Set<number>();
   const priorExistingMsgIds = new Set<string>();
+  const existingMsgRowIds: string[] = [];
   const extraAuthorExtIds: string[] = [];
   if (eligibleEvents.length > 0) {
     const qIdx: number[] = [];
@@ -663,6 +665,8 @@ async function ingestEvents(
     const qHiddenMode: number[] = [];
     const qHasAttach: boolean[] = [];
     const qHasMailImages: boolean[] = [];
+    const qHiddenOnly: boolean[] = [];
+    const qTombKey: boolean[] = [];
     for (const { event, eventIdx } of eligibleEvents) {
       qIdx.push(eventIdx);
       qIds.push(event.messageId);
@@ -672,53 +676,84 @@ async function ingestEvents(
       qHiddenMode.push(event.hidden === undefined ? -1 : event.hidden ? 1 : 0);
       qHasAttach.push(Boolean(event.attachments && event.attachments.length > 0));
       qHasMailImages.push(Boolean(event.kind === 'email' && event.mailImages));
+      qHiddenOnly.push(Boolean(event.hiddenOnly));
+      qTombKey.push(TOMBSTONE_KEY_RE.test(event.contact.id));
     }
-    const needRows = await sql<{ idx: number; msg_id: string; already_exists: boolean; author_ext_id: string | null }>`
-      SELECT r.idx, r.msg_id, (m.id IS NOT NULL) AS already_exists, i.external_user_id AS author_ext_id
-      FROM ROWS FROM (
-        pg_catalog.unnest(${qIdx}::int[]),
-        pg_catalog.unnest(${qIds}::text[]),
-        pg_catalog.unnest(${qRemoved}::boolean[]),
-        pg_catalog.unnest(${qEdited}::boolean[]),
-        pg_catalog.unnest(${qTexts}::text[]),
-        pg_catalog.unnest(${qHiddenMode}::int[]),
-        pg_catalog.unnest(${qHasAttach}::boolean[]),
-        pg_catalog.unnest(${qHasMailImages}::boolean[])
-      ) AS r(idx, msg_id, is_removed, is_edited, txt, hidden_mode, has_attach, has_mail_images)
-      LEFT JOIN ludy_kernel.conversation_message m
-        ON m.org_id = ${ctx.orgId}::uuid
-       AND m.channel_connection_id = ${connectionId}::uuid
-       AND m.external_message_id = r.msg_id
-      LEFT JOIN ludy_kernel.conversation_identity i
-        ON i.org_id = m.org_id AND i.id = m.author_identity_id
-      WHERE m.id IS NULL
-         OR (r.is_removed AND m.platform_removed_at IS NULL)
-         OR (
-           NOT r.is_removed
-           AND m.platform_removed_at IS NULL
-           AND (
-             (r.is_edited AND m.direction = 'in' AND r.txt <> '' AND r.txt IS DISTINCT FROM m.body)
-             OR (r.hidden_mode = 1 AND m.direction = 'in' AND m.hidden_at IS NULL)
-             OR (r.hidden_mode = 0 AND m.direction = 'in' AND m.hidden_at IS NOT NULL)
-             OR (r.has_attach AND m.direction = 'in')
-             OR (r.has_mail_images AND m.direction = 'in')
-           )
-         )`.execute(ctx.trx);
+    const needRows = await sql<{ idx: number; msg_id: string; msg_row_id: string | null; author_ext_id: string | null; needs_lock: boolean; missing_ignored: boolean }>`
+      WITH classified AS (
+        SELECT
+          r.idx,
+          r.msg_id,
+          m.id AS msg_row_id,
+          COALESCE(i.external_user_id, ci.external_user_id) AS author_ext_id,
+          (
+            (m.id IS NULL AND NOT r.is_hidden_only AND NOT r.is_tomb_key)
+            OR (m.id IS NOT NULL AND r.is_removed AND NOT r.is_hidden_only AND m.platform_removed_at IS NULL)
+            OR (
+              m.id IS NOT NULL
+              AND NOT r.is_removed
+              AND m.platform_removed_at IS NULL
+              AND (
+                (NOT r.is_hidden_only AND NOT r.is_tomb_key AND r.is_edited AND m.direction = 'in' AND r.txt <> '' AND r.txt IS DISTINCT FROM m.body)
+                OR (NOT r.is_tomb_key AND r.hidden_mode = 1 AND m.direction = 'in' AND m.hidden_at IS NULL)
+                OR (NOT r.is_tomb_key AND r.hidden_mode = 0 AND m.direction = 'in' AND m.hidden_at IS NOT NULL)
+                OR (NOT r.is_hidden_only AND NOT r.is_tomb_key AND r.has_attach AND m.direction = 'in')
+                OR (NOT r.is_hidden_only AND NOT r.is_tomb_key AND r.has_mail_images AND m.direction = 'in')
+              )
+            )
+          ) AS needs_lock,
+          (m.id IS NULL AND (r.is_hidden_only OR r.is_tomb_key)) AS missing_ignored
+        FROM ROWS FROM (
+          pg_catalog.unnest(${qIdx}::int[]),
+          pg_catalog.unnest(${qIds}::text[]),
+          pg_catalog.unnest(${qRemoved}::boolean[]),
+          pg_catalog.unnest(${qEdited}::boolean[]),
+          pg_catalog.unnest(${qTexts}::text[]),
+          pg_catalog.unnest(${qHiddenMode}::int[]),
+          pg_catalog.unnest(${qHasAttach}::boolean[]),
+          pg_catalog.unnest(${qHasMailImages}::boolean[]),
+          pg_catalog.unnest(${qHiddenOnly}::boolean[]),
+          pg_catalog.unnest(${qTombKey}::boolean[])
+        ) AS r(idx, msg_id, is_removed, is_edited, txt, hidden_mode, has_attach, has_mail_images, is_hidden_only, is_tomb_key)
+        LEFT JOIN ludy_kernel.conversation_message m
+          ON m.org_id = ${ctx.orgId}::uuid
+         AND m.channel_connection_id = ${connectionId}::uuid
+         AND m.external_message_id = r.msg_id
+        LEFT JOIN ludy_kernel.conversation_identity i
+          ON i.org_id = m.org_id AND i.id = m.author_identity_id
+        LEFT JOIN ludy_kernel.conversation c
+          ON c.org_id = m.org_id AND c.id = m.conversation_id
+        LEFT JOIN ludy_kernel.conversation_identity ci
+          ON ci.org_id = c.org_id AND ci.id = c.identity_id
+      )
+      SELECT idx, msg_id, msg_row_id, author_ext_id, needs_lock, missing_ignored
+      FROM classified
+      WHERE needs_lock OR missing_ignored`.execute(ctx.trx);
     for (const r of needRows.rows) {
-      needLockSet.add(r.idx);
-      if (r.already_exists) {
-        priorExistingMsgIds.add(r.msg_id);
-        if (r.author_ext_id) extraAuthorExtIds.push(r.author_ext_id);
-      } else {
-        newMsgSet.add(r.idx);
+      if (r.needs_lock) {
+        needLockSet.add(r.idx);
+        if (r.msg_row_id) {
+          priorExistingMsgIds.add(r.msg_id);
+          existingMsgRowIds.push(r.msg_row_id);
+          if (r.author_ext_id) extraAuthorExtIds.push(r.author_ext_id);
+        } else {
+          newMsgSet.add(r.idx);
+        }
+      } else if (r.missing_ignored) {
+        missingIgnoredSet.add(r.idx);
       }
     }
   }
   const lockEntries = eligibleEvents.filter(({ eventIdx }) => needLockSet.has(eventIdx));
-  // Acquire all customer advisory locks (including stored authors on edits whose webhook omitted from.id) upfront in deterministic sorted
-  // order before locking any conversation or identity row, preventing intra-batch lock inversion with concurrent erase_contact transactions.
-  const hashTargets = new Set<string>(lockEntries.map(({ event }) => event.contact.id));
+  // Acquire all customer advisory locks (including stored authors on edits/hiddenOnly whose webhook omitted from.id) upfront in deterministic sorted
+  // order before locking any conversation or message row, preventing intra-batch lock inversion with concurrent erase_contact transactions.
+  const hashTargets = new Set<string>();
   const extraK1Locks: string[] = [];
+  for (const { event } of lockEntries) {
+    if (!event.contact.id) continue;
+    if (TOMBSTONE_KEY_RE.test(event.contact.id)) extraK1Locks.push(event.contact.id);
+    else hashTargets.add(event.contact.id);
+  }
   for (const authorExtId of extraAuthorExtIds) {
     if (TOMBSTONE_KEY_RE.test(authorExtId)) extraK1Locks.push(authorExtId);
     else hashTargets.add(authorExtId);
@@ -837,6 +872,17 @@ async function ingestEvents(
         FOR UPDATE OF c`.execute(ctx.trx);
     }
   }
+  // Pre-lock existing mutating messages in unified id order after conversation locks so concurrent hide/edit/removal batches never invert row locks.
+  if (existingMsgRowIds.length > 0) {
+    const uniqueMsgRowIds = [...new Set(existingMsgRowIds)];
+    await sql`
+      SELECT m.id
+      FROM ludy_kernel.conversation_message m
+      WHERE m.org_id = ${ctx.orgId}::uuid
+        AND m.id = ANY(${uniqueMsgRowIds}::uuid[])
+      ORDER BY m.id
+      FOR UPDATE OF m`.execute(ctx.trx);
+  }
   const mutatingMsgIdsSeen = new Set<string>();
   for (let eventIdx = 0; eventIdx < events.length; eventIdx++) {
     const { event, eventNanos } = events[eventIdx]!;
@@ -844,10 +890,11 @@ async function ingestEvents(
       out.ignored++;
       continue;
     }
-    // Unchanged duplicate redelivery confirmed by the batch SQL check (and not touched by an earlier event in this same batch):
-    // count directly as duplicate without per-row body reads, advisory locks, or resurrection risk if erased mid-batch.
+    // Unchanged duplicate redelivery or missing hiddenOnly/tombstone notice confirmed by the batch SQL check (and not touched by an earlier
+    // event in this same batch): count directly without per-row body reads, advisory locks, or resurrection risk if erased mid-batch.
     if (eligibleEventIdxSet.has(eventIdx) && !needLockSet.has(eventIdx) && !mutatingMsgIdsSeen.has(event.messageId)) {
-      out.duplicates++;
+      if (missingIgnoredSet.has(eventIdx)) out.ignored++;
+      else out.duplicates++;
       continue;
     }
     if (needLockSet.has(eventIdx)) mutatingMsgIdsSeen.add(event.messageId);
