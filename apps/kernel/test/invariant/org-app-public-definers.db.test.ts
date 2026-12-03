@@ -46,7 +46,19 @@ interface PendingEntry {
 // Two-step escape hatches (docs/security/invariant-suite.md): pre-register an upcoming definer here in step 1
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
+  {
+    fn: 'ludy_email.campaign_click_resolve(uuid,uuid,uuid,text)',
+    app: 'email',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'email-click.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Step 1 of 2 pre-registration for #545 (Email E8: safe campaign link redirect and optional click count increment gated by org_app_on and publicPageAllowed)',
+    expires: '2026-12-31',
+  },
+];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   [
     'ludy_meetings.bot_session_open(uuid,text,integer)',

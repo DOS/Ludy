@@ -174,6 +174,8 @@ export const AI_FEATURES = {
   'meetings.sales_insight': 'meetings',
   // The recorder's Vy suggesting up to three labels for one meeting from its title and the labels the recorder already reads (#5010): one short call, no transcript, the recorder waiting for it, through their own meter.
   'meetings.label_suggest': 'meetings',
+  // The recorder's Vy suggesting up to five misheard look-alike tokens from the same draft transcript (#6190): one short foreground call over the draft, verified against exact transcript tokens, through their own meter.
+  'meetings.word_lookalikes': 'meetings',
   // Vy's weekly status of one project (projects P6, #2597): transient 3 to 5 plain sentences from deterministic counts and task titles/comments only, never reading notes.
   'projects.weekly_status': 'projects',
   // Vy's cycle summary for one project sprint/cycle (#4361): transient 3 to 5 plain sentences from deterministic cycle metrics and task titles/comments only, never reading notes.

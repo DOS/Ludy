@@ -16,7 +16,7 @@
 // controls change there, since the system reads part of them and writes none.
 // Part of the invariant suite: CI runs this file from the base branch on protected-path PRs (AGENTS.md).
 // Set CROVE_TEST_ADMIN_URL to a superuser URL; the run creates and drops its own database.
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -140,6 +140,8 @@ const MACHINERY = new Set([
 // until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
+  // #545 (Email E8, step 1 of 2): campaign recorded clickable links and click counts (zero PII, system-inserted, definer-incremented, tenant-SELECTable).
+  'ludy_email.campaign_link',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -1793,6 +1795,66 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           decision: 'approved',
           decided_by: o.owner,
           snapshot: JSON.stringify({}),
+        },
+      };
+    },
+  },
+  // #545 (Email E8, step 1 of 2): campaign recorded clickable links and click counts (zero PII; system-inserted, definer-incremented, tenant-SELECTable). Lands in PENDING_TABLES before its migration.
+  'ludy_email.campaign_link': {
+    noInsertControl: 'campaign_link rows are system-inserted for an approved sending campaign and incremented only by the redirect definer; non-system roles cannot directly insert, update, or delete',
+    make: (o) => {
+      const topic = randomUUID();
+      const audience = randomUUID();
+      const campaign = randomUUID();
+      const hash = hex64();
+      const targetUrl = `https://example.com/campaign/${tag()}`;
+      const urlSha256 = createHash('sha256').update(targetUrl).digest('hex');
+      return {
+        setup: [
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+          { table: 'ludy_email.audience', values: { org_id: o.id, id: audience, kind: 'list', name: `RLS audience ${tag()}`, created_by: o.owner } },
+          {
+            table: 'ludy_email.campaign',
+            values: {
+              org_id: o.id,
+              id: campaign,
+              name: `RLS campaign ${tag()}`,
+              topic_id: topic,
+              audience_id: audience,
+              subject: '[QC] RLS campaign subject',
+              blocks: JSON.stringify([{ type: 'text', text: 'RLS campaign body' }]),
+              status: 'in_review',
+              content_hash: hash,
+              created_by: o.owner,
+            },
+          },
+          {
+            table: 'ludy_email.campaign_approval',
+            values: {
+              org_id: o.id,
+              id: randomUUID(),
+              campaign_id: campaign,
+              revision: 1,
+              content_hash: hash,
+              decision: 'approved',
+              decided_by: o.owner,
+              snapshot: JSON.stringify({}),
+            },
+          },
+        ],
+        setupUpdates: [
+          { table: 'ludy_email.campaign', set: { status: 'approved' }, where: { org_id: o.id, id: campaign } },
+          { table: 'ludy_email.campaign', set: { status: 'scheduled' }, where: { org_id: o.id, id: campaign } },
+          { table: 'ludy_email.campaign', set: { status: 'sending' }, where: { org_id: o.id, id: campaign } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          campaign_id: campaign,
+          revision: 1,
+          url_sha256: urlSha256,
+          target_url: targetUrl,
+          click_count: 0,
         },
       };
     },
@@ -8068,6 +8130,90 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             ).toMatchObject({ ok: false, code: '42501' });
           } finally {
             await replicaDeleteRows(setupRows, 'campaign_recipient scheduled refusal');
+          }
+        });
+      }
+
+      if (table === 'ludy_email.campaign_link') {
+        it('lets system insert and org members read campaign links, while refusing all direct updates, deletes, and non-system inserts', async () => {
+          const factory = factoryFor(table);
+          const built = factory.make(orgs.A);
+          const setupRows = built.setup ?? [];
+          const systemActor = actors.find((a) => a.system);
+          expect(systemActor, 'system actor in actors').toBeTruthy();
+          const { actor: orgAgentActor, setupRows: agentSetupRows } = makeOrgAgentActor('RLS matrix campaign link guard');
+          await adminTx([...setupRows, ...agentSetupRows], built.setupUpdates);
+          try {
+            const seededLinkId = randomUUID();
+            const seededUrl = `https://example.com/seeded-${tag()}`;
+            await adminTx([
+              {
+                table,
+                values: {
+                  ...built.row,
+                  id: seededLinkId,
+                  url_sha256: createHash('sha256').update(seededUrl).digest('hex'),
+                  target_url: seededUrl,
+                },
+              },
+            ]);
+            try {
+              const memberRead = expectRows(
+                await probe(member, (c) => c.query(`SELECT id::text AS org, click_count::int AS click_count FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, seededLinkId])),
+                `owner reading ${table}`,
+              );
+              expect(memberRead.rows as unknown as Array<{ org: string; click_count: number }>, `owner reads seeded ${table} row and click_count`).toEqual([
+                { org: seededLinkId, click_count: 0 },
+              ]);
+
+              const sysInsert = await probe(systemActor!, (c) => {
+                const q = insertSql({ table, values: built.row });
+                return c.query(q.text, q.values);
+              });
+              expect(expectRows(sysInsert, `system inserting into ${table}`).rowCount).toBe(1);
+
+              for (const actor of actors.filter((a) => a.role !== 'ludy_definer_tenant')) {
+                const who = `${actor.name} on ${table}`;
+                expect(can(table, actor.role, 'UPDATE'), `${who}: holds UPDATE`).toBe(false);
+                expect(can(table, actor.role, 'DELETE'), `${who}: holds DELETE`).toBe(false);
+                expect(updatable.get(table)?.get(actor.role) ?? [], `${who}: holds UPDATE on columns`).toEqual([]);
+              }
+
+              for (const [who, actor] of [['owner', member], ['admin', adminPerson], ['member', plainMember], ['viewer', viewerPerson], ['org-chart agent', orgAgentActor]] as const) {
+                const denyUrl = `https://example.com/deny-${tag()}`;
+                expect(
+                  await probe(actor, (c) => {
+                    const q = insertSql({
+                      table,
+                      values: {
+                        ...built.row,
+                        id: randomUUID(),
+                        url_sha256: createHash('sha256').update(denyUrl).digest('hex'),
+                        target_url: denyUrl,
+                      },
+                    });
+                    return c.query(q.text, q.values);
+                  }),
+                  `${who} inserting into ${table} must be refused`,
+                ).toMatchObject({ ok: false, code: '42501' });
+                expect(
+                  await probe(actor, (c) => c.query(`UPDATE ${table} SET target_url = target_url WHERE org_id = $1 AND id = $2`, [orgs.A.id, seededLinkId])),
+                  `${who} updating target_url on ${table} must be refused`,
+                ).toMatchObject({ ok: false, code: '42501' });
+                expect(
+                  await probe(actor, (c) => c.query(`UPDATE ${table} SET click_count = click_count WHERE org_id = $1 AND id = $2`, [orgs.A.id, seededLinkId])),
+                  `${who} updating click_count on ${table} must be refused`,
+                ).toMatchObject({ ok: false, code: '42501' });
+                expect(
+                  await probe(actor, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, seededLinkId])),
+                  `${who} deleting from ${table} must be refused`,
+                ).toMatchObject({ ok: false, code: '42501' });
+              }
+            } finally {
+              await replicaDeleteRows([{ table, values: { org_id: orgs.A.id, id: seededLinkId } }], 'campaign_link seeded row');
+            }
+          } finally {
+            await replicaDeleteRows([...setupRows, ...agentSetupRows], 'campaign_link guard test');
           }
         });
       }

@@ -5,9 +5,9 @@
 // restrictive policy shows a member their own rows only). Knowledge has no declared queries yet: a feature that asks gets no passages.
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { DecisionConflictModelError, DECISION_CONFLICT_TIMEOUT_MS, generateMeetingDecisionConflictText, PayPromiseModelError, PAY_PROMISE_TIMEOUT_MS, generateMeetingPayPromiseText, generateMeetingLabelSuggestText, LABEL_SUGGEST_TIMEOUT_MS, LabelSuggestModelError, generateMeetingDealUpdateText, DEAL_UPDATE_TIMEOUT_MS, DealUpdateModelError, ADHERENCE_TIMEOUT_MS, AdherenceModelError, generateMeetingAdherenceText, ASK_TIMEOUT_MS, DIGEST_TIMEOUT_MS, DigestModelError, generateMeetingDigestText, ASSIGNEE_TIMEOUT_MS, AssigneeModelError, generateMeetingAssigneeText, AiBudgetExhaustedError, AiMeterMissingError, AskModelError, BRIEF_TIMEOUT_MS, BriefModelError, CHAPTERS_TIMEOUT_MS, ChaptersModelError, generateMeetingBriefText, generateMeetingChaptersText, SUMMARY_TIMEOUT_MS, SummaryModelError, TASKS_FROM_NOTE_TIMEOUT_MS, TasksFromNoteModelError, TranslationModelError, aiCost, generateMeetingAskText, generateMeetingSummaryText, generateMeetingTranslationText, generateNoteOrganizeText, generateNoteSummaryText, generateTasksFromNoteText, generateTasksFromSourceText, generateTodoPlanText, generateTodoSuggestText, withAiScope, type AiConfig, type AiMeter, generateMeetingTitleText, TITLE_TIMEOUT_MS, TitleModelError, generateMeetingCommitmentsText, COMMITMENTS_TIMEOUT_MS, CommitmentsModelError, generateMeetingFollowupNoteText, FOLLOWUP_NOTE_TIMEOUT_MS, FollowupNoteModelError, generateMeetingFollowupReplyText, FOLLOWUP_REPLY_TIMEOUT_MS, FollowupReplyModelError, OPEN_POINTS_TIMEOUT_MS, PROCEDURE_TIMEOUT_MS, ProcedureModelError, generateMeetingProcedureText, OpenPointsModelError, generateMeetingOpenPointsText, CATCH_UP_TIMEOUT_MS, CatchUpModelError, generateMeetingCatchUpText, NOTES_MINUTES_TIMEOUT_MS, NotesMinutesModelError, generateMeetingNotesMinutesText, SALES_INSIGHT_TIMEOUT_MS, SalesInsightModelError, generateMeetingSalesInsightText, TEMPLATE_SUGGEST_TIMEOUT_MS, TemplateSuggestModelError, generateMeetingTemplateSuggestText } from '@ludy/agent';
-import { DecisionConflictError, findDecisionConflicts, PayPromiseError, proposeMeetingPayPromise, serializePayPromiseSubject, LABEL_SUGGEST_LIMITS, LabelSuggestError, suggestMeetingLabels, type LabelRules, DealUpdateError, proposeDealUpdate, AdherenceError, checkAgenda, NOTE_AI_LIMITS, NOTE_AI_TIMEOUT_MS, TASKS_FROM_NOTE_LIMITS, AskError, DigestError, writeDigest, AssigneeError, pickAssignee, BriefError, writeBrief, ChaptersError, chapterMeeting, NoteAiError, NoteAiModelError, NoteOrganizeError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError, TranslationError, askAcrossMeetings, bindPorts, noKnowledge, organizeUnfiledNotes, planTodosForToday, privateText, proposeTasksFromNote, proposeTasksFromSource, revealPrivateText, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote, translateSummary, translateTranscriptChunk, planTranscriptChunks, chunkExpectedUsage, lineHash, type MemberRef, type MemoryEntry, type MemoryPort, type ModelPort, type NoteOrganizeInputNote, type NoteOrganizeInputNotebook, type Ports, type TaskSourceKind, type TodoPlanInputItem, TitleError, suggestMeetingTitles, CommitmentsError, listCommitments, FollowupNoteError, draftFollowupPersonalNote, FollowupReplyError, checkMeetingFollowupReplies, serializeFollowupReplySubject, OpenPointsError, ProcedureError, draftProcedure, type MeetingProcedureAnswer, listOpenPoints, CatchUpError, writeCatchUp, NotesMinutesError, draftMinutesFromNotes, SalesInsightError, analyzeSalesInsight, computeCustomerTalkShare, TemplateSuggestError, suggestMeetingTemplate } from '@ludy/agent/member-vy';
-import { MEETING_LABELS_MAX, type DecisionConflictAnswer, type DecisionConflictFacts, type PayPromiseFacts, type PayPromiseVyAnswer, transcriptSourceText, withLiveSource, withSourceKey, cleanLabelText, labelKey, labelProblem, type LabelSuggestAnswer, type MeetingLabels, type MeetingLabelsInUse, type DealUpdateAnswer, type DealUpdateAsk, type DealUpdateStatus, ADHERENCE_ESTIMATE, type AdherenceAnswer, type AdherenceAsk, type AdherenceFacts, type AdherenceStatus, ASK_ESTIMATE, ASK_HITS_MAX, DIGEST_ESTIMATE, digestLines, type DigestAnswer, type DigestAsk, type DigestFacts, type DigestStatus, type AssigneeAnswer, type AssigneeAsk, type AssigneeFacts, type AssigneeStatus, BRIEF_ESTIMATE, briefLines, type BriefAnswer, type BriefFacts, type BriefStatus, type BriefTarget, DEFAULT_TIME_ZONE, zNoteTodoSuggestion, zTranscriptTranslationResult, zonedDate, templateSections, type AskAnswer, type AskInput, type AskLines, type AskTarget, type AskStatus, type FollowupDraft, type FollowupNoteAnswer, type FollowupNoteAsk, type FollowupNoteStatus, type FollowupReplyCheckAnswer, type FollowupReplyFacts, type FollowupReplyStatus, type LiveNotesDone, type LiveNotesInput, type MeetingSummaryTemplate, type MinutesTemplateCopy, type Note, type NoteOrganizeInput, type NoteOrganizeResult, type NoteOrganizeSuggestion, type NoteSuggestTodosInput, type NoteSuggestTodosResult, type NoteSummarizeInput, type NoteSummarizeResult, type NoteVyResults, type NoteVyStatus, type ProjectSeat, type ProjectTaskSourceType, type ProjectTasksFromNoteInput, type ProjectTasksFromNoteResult, type ProjectTasksFromNoteStatus, type ProjectTasksFromSourceInput, type ProjectTasksFromSourceResult, type ProjectTasksFromSourceStatus, type Summarized, type TodoPlanFocusItem, type TodoPlanInput, type TodoPlanRescheduleItem, type TodoPlanResult, type Transcript, type TranscriptSource, type TranscriptStarted, type TranscriptTranslated, type TranscriptTranslationStatus, type Translated, type TranslationSource, type TranslationTarget, type TranslationStatus, type TitleAnswer, type CommitmentsAnswer, type OpenPointsAnswer, type ProcedureAnswer, type ProcedureFacts, CATCH_UP_ESTIMATE, type CatchUpAnswer, type CatchUpFacts, type CatchUpStatus, NOTES_MINUTES_ESTIMATE, type NotesMinutesAnswer, type NotesMinutesFacts, type NotesMinutesStatus, type SalesInsightAnswer, type SalesInsightStatus, type TemplateVyAnswer } from '@ludy/kernel-contract';
+import { DecisionConflictModelError, DECISION_CONFLICT_TIMEOUT_MS, generateMeetingDecisionConflictText, PayPromiseModelError, PAY_PROMISE_TIMEOUT_MS, generateMeetingPayPromiseText, generateMeetingLabelSuggestText, LABEL_SUGGEST_TIMEOUT_MS, LabelSuggestModelError, generateMeetingWordLookalikesText, WORD_LOOKALIKES_TIMEOUT_MS, WordLookalikesModelError, generateMeetingDealUpdateText, DEAL_UPDATE_TIMEOUT_MS, DealUpdateModelError, ADHERENCE_TIMEOUT_MS, AdherenceModelError, generateMeetingAdherenceText, ASK_TIMEOUT_MS, DIGEST_TIMEOUT_MS, DigestModelError, generateMeetingDigestText, ASSIGNEE_TIMEOUT_MS, AssigneeModelError, generateMeetingAssigneeText, AiBudgetExhaustedError, AiMeterMissingError, AskModelError, BRIEF_TIMEOUT_MS, BriefModelError, CHAPTERS_TIMEOUT_MS, ChaptersModelError, generateMeetingBriefText, generateMeetingChaptersText, SUMMARY_TIMEOUT_MS, SummaryModelError, TASKS_FROM_NOTE_TIMEOUT_MS, TasksFromNoteModelError, TranslationModelError, aiCost, generateMeetingAskText, generateMeetingSummaryText, generateMeetingTranslationText, generateNoteOrganizeText, generateNoteSummaryText, generateTasksFromNoteText, generateTasksFromSourceText, generateTodoPlanText, generateTodoSuggestText, withAiScope, type AiConfig, type AiMeter, generateMeetingTitleText, TITLE_TIMEOUT_MS, TitleModelError, generateMeetingCommitmentsText, COMMITMENTS_TIMEOUT_MS, CommitmentsModelError, generateMeetingFollowupNoteText, FOLLOWUP_NOTE_TIMEOUT_MS, FollowupNoteModelError, generateMeetingFollowupReplyText, FOLLOWUP_REPLY_TIMEOUT_MS, FollowupReplyModelError, OPEN_POINTS_TIMEOUT_MS, PROCEDURE_TIMEOUT_MS, ProcedureModelError, generateMeetingProcedureText, OpenPointsModelError, generateMeetingOpenPointsText, CATCH_UP_TIMEOUT_MS, CatchUpModelError, generateMeetingCatchUpText, NOTES_MINUTES_TIMEOUT_MS, NotesMinutesModelError, generateMeetingNotesMinutesText, SALES_INSIGHT_TIMEOUT_MS, SalesInsightModelError, generateMeetingSalesInsightText, TEMPLATE_SUGGEST_TIMEOUT_MS, TemplateSuggestModelError, generateMeetingTemplateSuggestText } from '@ludy/agent';
+import { DecisionConflictError, findDecisionConflicts, PayPromiseError, proposeMeetingPayPromise, serializePayPromiseSubject, LABEL_SUGGEST_LIMITS, LabelSuggestError, suggestMeetingLabels, type LabelRules, WordLookalikesError, suggestWordLookalikes, DealUpdateError, proposeDealUpdate, AdherenceError, checkAgenda, NOTE_AI_LIMITS, NOTE_AI_TIMEOUT_MS, TASKS_FROM_NOTE_LIMITS, AskError, DigestError, writeDigest, AssigneeError, pickAssignee, BriefError, writeBrief, ChaptersError, chapterMeeting, NoteAiError, NoteAiModelError, NoteOrganizeError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError, TranslationError, askAcrossMeetings, bindPorts, noKnowledge, organizeUnfiledNotes, planTodosForToday, privateText, proposeTasksFromNote, proposeTasksFromSource, revealPrivateText, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote, translateSummary, translateTranscriptChunk, planTranscriptChunks, chunkExpectedUsage, lineHash, type MemberRef, type MemoryEntry, type MemoryPort, type ModelPort, type NoteOrganizeInputNote, type NoteOrganizeInputNotebook, type Ports, type TaskSourceKind, type TodoPlanInputItem, TitleError, suggestMeetingTitles, CommitmentsError, listCommitments, FollowupNoteError, draftFollowupPersonalNote, FollowupReplyError, checkMeetingFollowupReplies, serializeFollowupReplySubject, OpenPointsError, ProcedureError, draftProcedure, type MeetingProcedureAnswer, listOpenPoints, CatchUpError, writeCatchUp, NotesMinutesError, draftMinutesFromNotes, SalesInsightError, analyzeSalesInsight, computeCustomerTalkShare, TemplateSuggestError, suggestMeetingTemplate } from '@ludy/agent/member-vy';
+import { MEETING_LABELS_MAX, hasDisallowedTranscriptWordChars, zTranscriptWordLookalikesAnswer, type TranscriptWordLookalike, type TranscriptWordLookalikesAnswer, type TranscriptWordLookalikesStatus, type TranscriptWordMatchesBatch, type DecisionConflictAnswer, type DecisionConflictFacts, type PayPromiseFacts, type PayPromiseVyAnswer, transcriptSourceText, withLiveSource, withSourceKey, cleanLabelText, labelKey, labelProblem, type LabelSuggestAnswer, type MeetingLabels, type MeetingLabelsInUse, type DealUpdateAnswer, type DealUpdateAsk, type DealUpdateStatus, ADHERENCE_ESTIMATE, type AdherenceAnswer, type AdherenceAsk, type AdherenceFacts, type AdherenceStatus, ASK_ESTIMATE, ASK_HITS_MAX, DIGEST_ESTIMATE, digestLines, type DigestAnswer, type DigestAsk, type DigestFacts, type DigestStatus, type AssigneeAnswer, type AssigneeAsk, type AssigneeFacts, type AssigneeStatus, BRIEF_ESTIMATE, briefLines, type BriefAnswer, type BriefFacts, type BriefStatus, type BriefTarget, DEFAULT_TIME_ZONE, zNoteTodoSuggestion, zTranscriptTranslationResult, zonedDate, templateSections, type AskAnswer, type AskInput, type AskLines, type AskTarget, type AskStatus, type FollowupDraft, type FollowupNoteAnswer, type FollowupNoteAsk, type FollowupNoteStatus, type FollowupReplyCheckAnswer, type FollowupReplyFacts, type FollowupReplyStatus, type LiveNotesDone, type LiveNotesInput, type MeetingSummaryTemplate, type MinutesTemplateCopy, type Note, type NoteOrganizeInput, type NoteOrganizeResult, type NoteOrganizeSuggestion, type NoteSuggestTodosInput, type NoteSuggestTodosResult, type NoteSummarizeInput, type NoteSummarizeResult, type NoteVyResults, type NoteVyStatus, type ProjectSeat, type ProjectTaskSourceType, type ProjectTasksFromNoteInput, type ProjectTasksFromNoteResult, type ProjectTasksFromNoteStatus, type ProjectTasksFromSourceInput, type ProjectTasksFromSourceResult, type ProjectTasksFromSourceStatus, type Summarized, type TodoPlanFocusItem, type TodoPlanInput, type TodoPlanRescheduleItem, type TodoPlanResult, type Transcript, type TranscriptSource, type TranscriptStarted, type TranscriptTranslated, type TranscriptTranslationStatus, type Translated, type TranslationSource, type TranslationTarget, type TranslationStatus, type TitleAnswer, type CommitmentsAnswer, type OpenPointsAnswer, type ProcedureAnswer, type ProcedureFacts, CATCH_UP_ESTIMATE, type CatchUpAnswer, type CatchUpFacts, type CatchUpStatus, NOTES_MINUTES_ESTIMATE, type NotesMinutesAnswer, type NotesMinutesFacts, type NotesMinutesStatus, type SalesInsightAnswer, type SalesInsightStatus, type TemplateVyAnswer } from '@ludy/kernel-contract';
 import { readTasksFromSourceData, type SourceQueryFn } from '@ludy/mod-projects';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import type { DraftBudget } from './ai-draft-limit.ts';
@@ -174,6 +174,8 @@ export function summaryModelPort(config: AiConfig, timeoutMs: number = SUMMARY_T
           return generateMeetingSalesInsightText(config, prompt, Math.min(timeoutMs, SALES_INSIGHT_TIMEOUT_MS));
         case 'meetings.label_suggest':
           return generateMeetingLabelSuggestText(config, prompt, Math.min(timeoutMs, LABEL_SUGGEST_TIMEOUT_MS));
+        case 'meetings.word_lookalikes':
+          return generateMeetingWordLookalikesText(config, prompt, Math.min(timeoutMs, WORD_LOOKALIKES_TIMEOUT_MS));
         case 'meetings.followup_note':
           return generateMeetingFollowupNoteText(config, prompt, Math.min(timeoutMs, FOLLOWUP_NOTE_TIMEOUT_MS));
         case 'meetings.followup_reply':
@@ -351,6 +353,15 @@ function notesMinutesCodeOf(error: unknown): string {
   if (error instanceof SummaryModelError && error.kind === 'timeout') return 'NOTES_MINUTES_TIMEOUT';
   const code = codeOf(error);
   return code === 'SUMMARY_FAILED' || code === 'SUMMARY_TIMEOUT' ? 'NOTES_MINUTES_FAILED' : code;
+}
+
+function wordLookalikesCodeOf(error: unknown): string {
+  if (error instanceof DomainError) return error.code;
+  if (error instanceof WordLookalikesError) return error.code;
+  if (error instanceof WordLookalikesModelError) return error.kind === 'timeout' ? 'WORD_LOOKALIKES_TIMEOUT' : 'WORD_LOOKALIKES_FAILED';
+  if (error instanceof SummaryModelError && error.kind === 'timeout') return 'WORD_LOOKALIKES_TIMEOUT';
+  const code = codeOf(error);
+  return code === 'SUMMARY_FAILED' || code === 'SUMMARY_TIMEOUT' ? 'WORD_LOOKALIKES_FAILED' : code;
 }
 
 function salesInsightCodeOf(error: unknown): string {
@@ -4327,6 +4338,166 @@ export async function runMeetingNotesMinutes(deps: MeetingBriefDeps, orgId: stri
       items: result.items,
       dropped: result.dropped,
     };
+  } finally {
+    ticket.release();
+  }
+}
+
+/** Recorder-only readiness and pre-click budget estimate for Vy look-alike mishearing suggestions (#6190, slice 2). */
+export async function wordLookalikesStatusOf(
+  deps: Pick<MeetingBriefDeps, 'runtime' | 'price' | 'model' | 'meter'>,
+  orgId: string,
+  actor: UserActor,
+  meetingId: string,
+): Promise<TranscriptWordLookalikesStatus> {
+  const status = await deps.runtime.query<TranscriptWordLookalikesStatus>('meetings.transcript.word_lookalikes_status', { meetingId }, { actor, orgId });
+  if (!status.available) return status;
+  if (!deps.model || !deps.meter(actor)) {
+    return { ...status, available: false, reason: 'off', estimate: null };
+  }
+  const priced = deps.price !== undefined && (isPositivePrice(deps.price.inputPerMTok) || isPositivePrice(deps.price.outputPerMTok));
+  const estimate = status.estimate
+    ? { ...status.estimate, cost: priced ? aiCost([status.estimate], deps.price) : null }
+    : null;
+  return { ...status, estimate };
+}
+
+/** Runs the recorder's own Vy once under `meetings.word_lookalikes` to suggest up to 5 real look-alike tokens from the draft transcript. */
+export async function runMeetingWordLookalikes(
+  deps: MeetingSummaryDeps,
+  orgId: string,
+  actor: UserActor,
+  input: { meetingId: string; from: string; to: string },
+): Promise<TranscriptWordLookalikesAnswer> {
+  const as = { actor, orgId };
+  const fromClean = input.from.trim().normalize('NFC');
+  const toClean = input.to.trim().normalize('NFC');
+  if (hasDisallowedTranscriptWordChars(fromClean) || hasDisallowedTranscriptWordChars(toClean)) {
+    throw new DomainError('TRANSCRIPT_WORD_INVALID', 422, 'The word holds a character a transcript line may not');
+  }
+  if (fromClean === toClean) {
+    throw new DomainError('TRANSCRIPT_WORD_UNCHANGED', 422, 'The new word is the old word');
+  }
+
+  const timeoutMs = deps.timeoutMs ?? WORD_LOOKALIKES_TIMEOUT_MS;
+  const model = deps.model;
+  const meter = deps.meter(actor);
+  const status = await deps.runtime.query<TranscriptWordLookalikesStatus>('meetings.transcript.word_lookalikes_status', { meetingId: input.meetingId }, as);
+  if (!status.available) {
+    if (status.reason === 'not_recorder') throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy for look-alike suggestions');
+    if (status.reason === 'not_draft') throw new DomainError('TRANSCRIPT_NOT_DRAFT', 409, 'Only a draft transcript can ask Vy for look-alike suggestions');
+    if (status.reason === 'transcribing') throw new DomainError('TRANSCRIBE_RUNNING', 409, 'This meeting is still being transcribed; wait for it to finish');
+    if (status.reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
+    if (status.reason === 'paused' || status.reason === 'budget') throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy is paused or out of monthly AI budget');
+    throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+  }
+  if (!model || !meter) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) {
+    throw new DomainError('WORD_LOOKALIKES_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
+  }
+
+  const none = (dropped = 0): TranscriptWordLookalikesAnswer => ({ state: 'none', errorCode: null, suggestions: [], dropped });
+  const failed = (errorCode: string): TranscriptWordLookalikesAnswer => ({ state: 'failed', errorCode, suggestions: [], dropped: 0 });
+
+  try {
+    let started: { meetingId: string; runId: string };
+    try {
+      started = await deps.runtime.execute<{ meetingId: string; runId: string }>('meetings.transcript.word_lookalikes_start', { meetingId: input.meetingId }, as);
+    } catch (error: unknown) {
+      ticket.refund?.();
+      if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
+        const errorCode = error.code === 'VY_RUN_BUSY' ? 'WORD_LOOKALIKES_BUSY' : error.code;
+        console.error(`[meetings-word-lookalikes] run not started: ${errorCode}`);
+        return failed(errorCode);
+      }
+      throw error;
+    }
+
+    const runId = started.runId;
+    const fail = async (errorCode: string): Promise<TranscriptWordLookalikesAnswer> => {
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        console.error(`[meetings-word-lookalikes] failed result not stored: ${wordLookalikesCodeOf(storeError)}`);
+      }
+      console.error(`[meetings-word-lookalikes] run failed: ${errorCode}`);
+      return failed(errorCode);
+    };
+
+    let answer: { tokens: string[]; dropped: number };
+    let calledModel = false;
+    try {
+      const transcript = await deps.runtime.query<Transcript>('meetings.transcript.get', { meetingId: input.meetingId }, as);
+      const meeting = await deps.runtime.query<{ language: 'vi' | 'en' }>('meetings.meeting.get', { meetingId: input.meetingId }, as);
+      const draftSegments = transcript.segments
+        .filter((s) => s.stage === 'draft')
+        .map((s) => ({ startSeconds: s.startSeconds, endSeconds: s.endSeconds, speakerLabel: s.speakerLabel, text: s.text }));
+      if (draftSegments.length === 0) {
+        ticket.refund?.();
+        await fail('TRANSCRIPT_NOT_DRAFT');
+        throw new DomainError('TRANSCRIPT_NOT_DRAFT', 409, 'Only a draft transcript can ask Vy for look-alike suggestions');
+      }
+      const bound = bindPorts({ orgId, memberUserId: actor.userId }, { model, memory: nothingToRemember, knowledge: noKnowledge });
+      calledModel = true;
+      answer = (
+        await withDeadline(
+          withAiScope({ orgId, memberRunId: runId, meter }, () => suggestWordLookalikes({ segments: draftSegments, from: fromClean, to: toClean, language: meeting.language }, bound)),
+          timeoutMs,
+        )
+      ).answer;
+    } catch (error: unknown) {
+      if (!calledModel) ticket.refund?.();
+      else if (error instanceof WordLookalikesError && (error.code === 'WORD_LOOKALIKES_NO_TRANSCRIPT' || error.code === 'WORD_LOOKALIKES_TOO_LONG')) ticket.refund?.();
+      if (error instanceof DomainError && error.code === 'TRANSCRIPT_NOT_DRAFT') throw error;
+      if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return failed('AI_STOPPED');
+      if (error instanceof WordLookalikesError && error.code === 'WORD_LOOKALIKES_UNPARSABLE') {
+        await fail('WORD_LOOKALIKES_UNPARSABLE');
+        return none();
+      }
+      return await fail(wordLookalikesCodeOf(error));
+    }
+
+    const suggestions: TranscriptWordLookalike[] = [];
+    let dropped = answer.dropped;
+    if (answer.tokens.length > 0) {
+      try {
+        const batch = await deps.runtime.query<TranscriptWordMatchesBatch>('meetings.transcript.word_matches_batch', { meetingId: input.meetingId, tokens: answer.tokens }, as);
+        for (const res of batch.results) {
+          if (res.matches.length === 0) {
+            dropped += 1;
+            continue;
+          }
+          suggestions.push({ token: res.token, matches: res.matches, capped: res.capped });
+        }
+      } catch (error: unknown) {
+        return await fail(wordLookalikesCodeOf(error));
+      }
+    }
+
+    let stored: { stored: boolean; status: 'ready' | 'failed' };
+    try {
+      stored = await deps.runtime.execute<{ stored: boolean; status: 'ready' | 'failed' }>(
+        'kernel.member_vy.result.store',
+        { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, suggestions: suggestions.length, dropped }) } },
+        as,
+      );
+    } catch (error: unknown) {
+      if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return failed('AI_STOPPED');
+      return await fail(wordLookalikesCodeOf(error));
+    }
+    if (stored.status === 'failed') {
+      console.error('[meetings-word-lookalikes] run failed: AI_STOPPED');
+      return failed('AI_STOPPED');
+    }
+
+    return zTranscriptWordLookalikesAnswer.parse({
+      state: suggestions.length > 0 ? 'ready' : 'none',
+      errorCode: null,
+      suggestions,
+      dropped,
+    });
   } finally {
     ticket.release();
   }

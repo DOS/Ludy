@@ -213,13 +213,17 @@ suite('fix a misheard word on every chosen draft line on PostgreSQL (#6190)', ()
     expect((await lines(made.meetingId)).find((l) => l.id === p.id)?.text).toBe('Gửi Crove cho lan@example.com');
   });
 
-  it('refuses to turn the placeholder of a redacted value back into an address', async () => {
+  it('refuses to match or turn the placeholder of a redacted value back into an address', async () => {
     const made = await meetingWith(['Liên hệ [đã ẩn: email] nhé']);
     const [line] = made.lines as [Line];
-    const offer = (await matches('recorder', made.meetingId, 'email')).matches;
-    expect(offer.map((m) => m.segmentId)).toEqual([line.id]);
-    const chosen = [{ segmentId: line.id, version: offer[0]!.version }];
-    expect(await refuses(replace('recorder', made.meetingId, 'email', 'khach@example.com', chosen))).toBe('TRANSCRIPT_REPLACEMENT_HAS_PERSONAL_DATA');
+    // Words inside a redaction marker are skipped so a bulk word fix can neither match nor corrupt a redacted placeholder.
+    expect((await matches('recorder', made.meetingId, 'email')).matches).toEqual([]);
+    // Even if the caller passes the line's current version directly, replacing a word inside the marker is refused;
+    // and replacing a word outside the marker with an address is still blocked by the personal-data detector.
+    const outside = (await matches('recorder', made.meetingId, 'nhé')).matches;
+    const chosen = [{ segmentId: line.id, version: outside[0]!.version }];
+    expect(await refuses(replace('recorder', made.meetingId, 'email', 'khach@example.com', chosen))).toBe('TRANSCRIPT_WORD_NOT_FOUND');
+    expect(await refuses(replace('recorder', made.meetingId, 'nhé', 'khach@example.com', chosen))).toBe('TRANSCRIPT_REPLACEMENT_HAS_PERSONAL_DATA');
     expect((await lines(made.meetingId))[0]?.text).toBe('Liên hệ [đã ẩn: email] nhé');
   });
 
