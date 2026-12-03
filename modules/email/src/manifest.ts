@@ -26,11 +26,19 @@ export const emailManifest = defineModule({
       signup_form: columns(['org_id', 'id', 'slug', 'title', 'description', 'topic_id', 'consent_text', 'consent_text_version', 'double_opt_in', 'enabled', 'created_by', 'created_at', 'updated_at']),
       // Derived current subscription status per (contact_point, topic), pointing to latest consent_event.
       subscription: columns(['org_id', 'id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at']),
+      template: columns([
+        'org_id', 'id', 'kind', 'slot', 'locale', 'name', 'subject', 'preheader', 'blocks',
+        'published_version', 'archived_at', 'created_by', 'created_at', 'updated_at',
+      ]),
+      template_version: columns([
+        'org_id', 'id', 'template_id', 'version', 'subject', 'preheader', 'blocks',
+        'text_body', 'content_sha256', 'published_by', 'published_at',
+      ]),
       // Marketing consent topics shown in forms and preference center.
       topic: columns(['org_id', 'id', 'name', 'preference_text', 'is_default', 'archived_at', 'created_by', 'created_at', 'updated_at']),
     },
   },
-  // It owns no permission: owners and admins manage domains, topics, and forms; members manage contacts and imports.
+  // It owns no permission: owners and admins manage domains, templates, topics, and forms; members manage contacts and imports.
   permissions: [],
   // consent_event is append-only under a purge-aware row trigger (org_purge deletes closing orgs), not reject_mutation,
   // which is what audit: append_only stands for in manifest.db.test.ts.
@@ -39,6 +47,7 @@ export const emailManifest = defineModule({
     { type: 'email.sender_domain', table: 'sender_domain', legalEntityScoped: false, audit: 'command' },
     { type: 'email.signup_form', table: 'signup_form', legalEntityScoped: false, audit: 'command' },
     { type: 'email.subscription', table: 'subscription', legalEntityScoped: false, audit: 'command' },
+    { type: 'email.template', table: 'template', legalEntityScoped: false, audit: 'command' },
     { type: 'email.topic', table: 'topic', legalEntityScoped: false, audit: 'command' },
   ],
   // Its screens in the app and its menu items, kept with the other modules' in @ludy/kernel-contract.

@@ -222,8 +222,10 @@ export const EXPORT_TABLES = {
   'ads.ad_account': { from: 'ludy_ads.ad_account', omit: ['granted_by_hash', 'write_granted_by_hash'] },
   'ads.ad_spend_day': { from: 'ludy_ads.ad_spend_day', omit: [] },
   'ads.ad_sync_run': { from: 'ludy_ads.ad_sync_run', omit: [] },
-  // Email (#540, #542, email plan 3.4, 3.6, 3.12): sender domains, topics, signup forms, subscriptions, and append-only consent events. The DKIM private keys (ludy_email.dkim_key) and opt-in token hashes (ludy_email.opt_in_token) are sealed/definer machinery and stay out.
+  // Email (#540, #541, #542, email plan 3.4-3.6, 3.12): sender domains, templates/versions, topics, signup forms, subscriptions, and append-only consent events. The DKIM private keys (ludy_email.dkim_key) and opt-in token hashes (ludy_email.opt_in_token) are sealed/definer machinery and stay out.
   'email.sender_domain': { from: 'ludy_email.sender_domain', omit: [] },
+  'email.template': { from: 'ludy_email.template', omit: [] },
+  'email.template_version': { from: 'ludy_email.template_version', omit: [] },
   'email.topic': { from: 'ludy_email.topic', omit: [] },
   'email.signup_form': { from: 'ludy_email.signup_form', omit: [] },
   'email.subscription': { from: 'ludy_email.subscription', omit: [] },

@@ -1,10 +1,10 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Issue #542 (Email E5): restate ludy_kernel.org_purge from
--- 20270414120100_ludy_kernel_org_purge_stage9b.sql preserving all
--- existing tables (including ludy_hr.interview_booking_link and
--- ludy_hr.dependent_request) and adding ludy_email.opt_in_token,
--- ludy_email.subscription, ludy_email.consent_event, ludy_email.signup_form,
--- ludy_email.topic, and ludy_kernel.contact_point.
+-- 20270414220000_ludy_kernel_org_purge_email_templates.sql preserving all
+-- existing tables (including ludy_email.template_version and ludy_email.template)
+-- and adding ludy_email.opt_in_token, ludy_email.subscription,
+-- ludy_email.consent_event, ludy_email.signup_form, ludy_email.topic,
+-- and ludy_kernel.contact_point in FK-safe order.
 SET LOCAL lock_timeout = '2s';
 
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
@@ -41,7 +41,7 @@ DECLARE
   -- per-file ON DELETE SET NULL updates or stream notifications, while kept files still drop their mail link.
   v_kernel_first text[] := ARRAY[
     'ludy_email.signup_form', 'ludy_email.topic',
-    'ludy_email.dkim_key', 'ludy_email.sender_domain',
+    'ludy_email.template_version', 'ludy_email.template', 'ludy_email.dkim_key', 'ludy_email.sender_domain',
     'ludy_kernel.contact_point',
     'ludy_sign.api_key',
     'ludy_sign.playbook_check', 'ludy_sign.playbook_rule',

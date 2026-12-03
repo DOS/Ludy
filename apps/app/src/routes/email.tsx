@@ -27,13 +27,15 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
+import { EmailMessagesPanel } from '../components/email-messages-panel.tsx';
+import { EmailTemplatesPanel } from '../components/email-templates-panel.tsx';
 import { CardSkeleton, Empty, ErrorText, Field, PageHeader, focusFirstInvalid, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 
-type EmailTab = 'contacts' | 'topics' | 'import' | 'domains';
+type EmailTab = 'contacts' | 'topics' | 'import' | 'templates' | 'messages' | 'domains';
 
 const refreshDomains = () => queryClient.invalidateQueries({ queryKey: orpc.email.domains.key() });
 const refreshTopics = () => queryClient.invalidateQueries({ queryKey: orpc.email.topics.key() });
@@ -971,7 +973,7 @@ function CsvImportTab({ topics }: { topics: EmailTopic[] }) {
   );
 }
 
-const EMAIL_TAB_KEYS: readonly EmailTab[] = ['contacts', 'topics', 'import', 'domains'];
+const EMAIL_TAB_KEYS: readonly EmailTab[] = ['contacts', 'topics', 'import', 'templates', 'messages', 'domains'];
 
 export function EmailPage() {
   const t = useTranslations('email');
@@ -1056,6 +1058,22 @@ export function EmailPage() {
         {tab === 'contacts' && <ContactsTab topics={topics} />}
         {tab === 'topics' && <TopicsFormsTab canManage={canManage} topics={topics} forms={forms} />}
         {tab === 'import' && <CsvImportTab topics={topics} />}
+        {tab === 'templates' &&
+          (!canManage ? (
+            <p className="text-sm text-muted-foreground" role="status">
+              {t('managersOnly')}
+            </p>
+          ) : (
+            <EmailTemplatesPanel />
+          ))}
+        {tab === 'messages' &&
+          (!canManage ? (
+            <p className="text-sm text-muted-foreground" role="status">
+              {t('managersOnly')}
+            </p>
+          ) : (
+            <EmailMessagesPanel />
+          ))}
         {tab === 'domains' &&
           (!canManage ? (
             <p className="text-sm text-muted-foreground" role="status">

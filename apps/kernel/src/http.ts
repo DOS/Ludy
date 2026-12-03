@@ -62,6 +62,7 @@ import {
   type StockCard,
   type StockReportRow,
   type UploadPurpose,
+  zEmailPreviewTicketInput,
   zMeetingTranscriptImport,
 } from '@ludy/kernel-contract';
 import {
@@ -168,6 +169,15 @@ import { assembleLivePieces } from './meetings-live-assemble.ts';
 import { extractAudioFromVideo, mediaAudioExtractorFor, type MediaAudioExtractor } from './meetings-extract.ts';
 import { decryptedWindows, mediaMeasurerFor, unavailable as mediaProbeUnavailable, type MediaMeasurer } from './meetings-measure.ts';
 import { MEDIA_TICKET_KEY_LABEL, MEDIA_TICKET_MAX_TTL_SECONDS, MEDIA_TICKET_PURPOSE, peekMediaTicketKeyId, signMediaTicket, verifyMediaTicket, wellFormedMediaTicket } from './media-ticket.ts';
+import {
+  EMAIL_PREVIEW_TICKET_KEY_LABEL,
+  EMAIL_PREVIEW_TICKET_MAX_TTL_SECONDS,
+  EMAIL_PREVIEW_TICKET_PURPOSE,
+  emailPreviewTicketKey,
+  signEmailPreviewTicket,
+  verifyEmailPreviewTicket,
+  wellFormedEmailPreviewTicket,
+} from './email-preview-ticket.ts';
 import { BODY_STALL_TIMEOUT_MS } from './upload-timeouts.ts';
 import { logEvent, runWithLogContext, setLogContext } from './log.ts';
 import { appUrl, publicAuthUrl, type Config } from './config.ts';
@@ -1092,6 +1102,7 @@ export function contentSecurityPolicy(
   connectOrigin: string | null = null,
   frameAncestors: readonly string[] | null = null,
   googlePicker = false,
+  previewOrigin: string | null = null,
 ): string {
   // Hosted Supabase Auth lives on another origin; the bundled one is proxied under /auth/v1. With presigned
   // transfers the app also posts uploads to, and fetches downloads from, the bucket's origin.
@@ -1105,6 +1116,11 @@ export function contentSecurityPolicy(
   // createScript, so the HTML and script sinks still refuse every string. With Turnstile keys set (#1353), the booking
   // page loads Turnstile's script from its origin through a second fixed-URL policy, ludy-turnstile, and the widget
   // runs in an iframe of that origin; without them, nothing of Cloudflare's is allowed.
+  const previewFrameSources = [
+    ...(turnstile ? [TURNSTILE_ORIGIN] : []),
+    ...(googlePicker ? GOOGLE_PICKER_FRAME_SRC : []),
+    ...(previewOrigin ? [previewOrigin] : apiOrigin ? [apiOrigin] : []),
+  ];
   return [
     "default-src 'self'",
     `script-src 'self'${turnstile ? ` ${TURNSTILE_ORIGIN}` : ''}${googlePicker ? ` ${GOOGLE_PICKER_SCRIPT_SRC.join(' ')}` : ''}`,
@@ -1114,7 +1130,7 @@ export function contentSecurityPolicy(
     // would otherwise fall back to default-src, which refuses blob: and, apart from the API, the API's origin.
     `media-src 'self' blob:${apiOrigin ? ` ${apiOrigin}` : ''}`,
     `connect-src 'self' ${[...new Set([authOrigin, ...(storageOrigin ? [storageOrigin] : []), ...(connectOrigin ? [connectOrigin] : []), ...(googlePicker ? GOOGLE_PICKER_CONNECT_SRC : [])])].join(' ')}`,
-    ...(turnstile || googlePicker ? [`frame-src ${[...(turnstile ? [TURNSTILE_ORIGIN] : []), ...(googlePicker ? GOOGLE_PICKER_FRAME_SRC : [])].join(' ')}`] : []),
+    ...(previewFrameSources.length > 0 ? [`frame-src ${[...new Set(previewFrameSources)].join(' ')}`] : []),
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",
@@ -1182,6 +1198,10 @@ export function createHttpApp(deps: HttpDeps) {
   // Google Identity Services opens its consent window with window.open and reads the answer through window.opener, which Hono's default Cross-Origin-Opener-Policy `same-origin` cuts (#3174). Only a deployment that
   // set the Picker's keys relaxes it, to `same-origin-allow-popups` (the page still cannot be reached by a window that opened it). secureHeaders writes its headers after the handler, so it has to be set here, not per page.
   const googlePickerOn = Boolean(config.MEETINGS_GOOGLE_PICKER_API_KEY && config.MEETINGS_GOOGLE_PICKER_APP_ID);
+  app.use('/api/email/preview', async (c, next) => {
+    await next();
+    c.res.headers.delete('x-frame-options');
+  });
   app.use('*', secureHeaders({ crossOriginResourcePolicy: 'same-site', ...(googlePickerOn ? { crossOriginOpenerPolicy: 'same-origin-allow-popups' } : {}) }));
   // A web app on another origin (APP_URL, #2261) calls this API cross-origin: the allowlisted origins get CORS headers and
   // their preflights are answered here, before the rate limit and the session check (a preflight carries no token).
@@ -1298,6 +1318,8 @@ export function createHttpApp(deps: HttpDeps) {
       partyTaxLookup: Boolean(deps.partyTaxLookup),
       // The reconciliation screen offers "Lấy danh sách từ cổng thuế" only when the deployment turned it on (issue #325).
       taxPortalSync: Boolean(deps.portalSync),
+      // Dedicated user-content origin for sandboxed email template previews (#541); null falls back to the API origin.
+      userContentUrl: config.USER_CONTENT_URL ?? null,
       // The SPA shows the menus of these modules only (plan Decision 12).
       modules: runtime.modules(),
       // The app subscribes to /api/stream and polls only while it is down (issue #69).
@@ -4227,6 +4249,103 @@ export function createHttpApp(deps: HttpDeps) {
     });
   }
 
+  // Sandboxed email template preview by short-lived HMAC ticket (#541, Email E4).
+  // Runs before the bearer middleware because an <iframe sandbox=""> cannot carry custom headers; every GET verifies
+  // the HMAC ticket, re-checks the live session (kernel.stream.check), and invokes email.template.preview_html as the
+  // ticket's user. Served with `sandbox` CSP (no scripts, no same-origin) so template HTML cannot run JS or read cookies.
+  const emailPreviewFailures = new RateLimiter({ perMinute: STREAM_REDEEM_FAILURES_PER_MINUTE });
+  const trimTrailingSlashes = (raw: string): string => {
+    let end = raw.length;
+    while (end > 0 && raw.charCodeAt(end - 1) === 47) end -= 1;
+    return end === raw.length ? raw : raw.slice(0, end);
+  };
+  const derivePreviewTicketKey = (): Buffer | null => {
+    try {
+      const broker = deps.broker ?? createCredentialBroker(config);
+      if (broker.id !== 'none' && broker.derive) {
+        return broker.derive(EMAIL_PREVIEW_TICKET_KEY_LABEL);
+      }
+    } catch {
+      // Fall through to AUTH_JWT_SECRET check below.
+    }
+    if (typeof config.AUTH_JWT_SECRET === 'string' && config.AUTH_JWT_SECRET.length > 0) {
+      return emailPreviewTicketKey(config.AUTH_JWT_SECRET);
+    }
+    return null;
+  };
+  const previewOriginOrNull = (raw: string | undefined): string | null => {
+    if (!raw) return null;
+    try {
+      return new URL(raw).origin;
+    } catch {
+      return null;
+    }
+  };
+  const previewFrameAncestors = [
+    ...new Set(
+      ["'self'", previewOriginOrNull(appUrl(config)), previewOriginOrNull(config.PUBLIC_URL), ...config.CORS_ALLOWED_ORIGINS].filter(
+        (origin): origin is string => Boolean(origin),
+      ),
+    ),
+  ];
+  const emailPreviewCsp = `sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; base-uri 'none'; form-action 'none'; frame-ancestors ${previewFrameAncestors.join(' ')}`;
+  app.get('/api/email/preview', async (c) => {
+    if (!runtime.installed('email')) return c.notFound();
+    const client = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+    const budget = emailPreviewFailures.take(client);
+    if (!budget.allowed) {
+      c.header('retry-after', String(budget.retryAfterSeconds));
+      return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: budget.retryAfterSeconds }, 429);
+    }
+    const outcome = { refused: false };
+    try {
+      const refused = () => {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        outcome.refused = true;
+        return c.json({ code: 'EMAIL_PREVIEW_TICKET_INVALID' }, 401);
+      };
+      const ticket = c.req.query('ticket');
+      if (!wellFormedEmailPreviewTicket(ticket)) return refused();
+      const key = derivePreviewTicketKey();
+      if (!key) return refused();
+      const payload = verifyEmailPreviewTicket(ticket, key, Math.floor(Date.now() / 1000));
+      key.fill(0);
+      if (!payload || payload.purpose !== EMAIL_PREVIEW_TICKET_PURPOSE) return refused();
+      const decision = limiter?.take(payload.userId);
+      if (decision && !decision.allowed) {
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      setLogContext({ orgId: payload.orgId });
+      const actor: UserActor = { type: 'user', userId: payload.userId, aal: payload.aal, sessionId: payload.sessionId, mfaAt: payload.mfaAt };
+      let rendered: { subject: string; html: string; text: string };
+      try {
+        await runtime.query(STREAM_CHECK_QUERY, {}, { actor, orgId: payload.orgId });
+        rendered = await runtime.query<{ subject: string; html: string; text: string }>(
+          'email.template.preview_html',
+          { target: payload.target, brandName: config.BRAND_NAME, publicUrl: appUrl(config) },
+          { actor, orgId: payload.orgId },
+        );
+      } catch (error) {
+        if (error instanceof DomainError && error.status >= 400 && error.status < 500) return refused();
+        return problem(c, error);
+      }
+      return new Response(rendered.html, {
+        status: 200,
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'content-security-policy': emailPreviewCsp,
+          'referrer-policy': 'no-referrer',
+          'cache-control': 'private, no-store',
+          'x-content-type-options': 'nosniff',
+          'content-disposition': 'inline',
+        },
+      });
+    } finally {
+      if (!outcome.refused) emailPreviewFailures.refund(client);
+    }
+  });
+
   const rateLimited = (c: Context, retryAfterSeconds: number) => {
     c.header('retry-after', String(retryAfterSeconds));
     return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds }, 429);
@@ -4435,6 +4554,50 @@ export function createHttpApp(deps: HttpDeps) {
       });
       key.fill(0);
       return c.json({ ticket, expiresInSeconds: exp - nowSeconds });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  // Short-lived ticket for GET /api/email/preview (#541, Email E4), behind bearer check.
+  app.post('/api/email/preview/ticket', bodyLimit({ maxSize: 2048 }), async (c) => {
+    c.header('cache-control', 'no-store');
+    try {
+      if (!runtime.installed('email')) return c.notFound();
+      const user = c.get('user');
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const tokenExp = user.tokenExp;
+      if (tokenExp === undefined) throw new DomainError('EMAIL_PREVIEW_UNAVAILABLE', 503, 'Không thể cấp vé xem trước email lúc này');
+      if (tokenExp <= nowSeconds) throw new DomainError('UNAUTHENTICATED', 401, 'Phiên đăng nhập không hợp lệ hoặc đã hết hạn');
+      const body = await c.req.json().catch(() => null);
+      const parsed = zEmailPreviewTicketInput.safeParse(body);
+      if (!parsed.success) throw new DomainError('VALIDATION', 422, 'Yêu cầu xem trước email không hợp lệ');
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      await runtime.query(
+        'email.template.preview_html',
+        { target: parsed.data, brandName: config.BRAND_NAME, publicUrl: appUrl(config) },
+        { actor: actorOf(user), orgId },
+      );
+      const exp = Math.min(nowSeconds + EMAIL_PREVIEW_TICKET_MAX_TTL_SECONDS, tokenExp);
+      const key = derivePreviewTicketKey();
+      if (!key) throw new DomainError('EMAIL_PREVIEW_UNAVAILABLE', 503, 'Không thể cấp vé xem trước email lúc này');
+      const ticket = signEmailPreviewTicket(key, {
+        orgId,
+        userId: user.userId,
+        sessionId: user.sessionId,
+        aal: user.aal,
+        mfaAt: user.mfaAt,
+        target: parsed.data,
+        purpose: EMAIL_PREVIEW_TICKET_PURPOSE,
+        iat: nowSeconds,
+        exp,
+      });
+      key.fill(0);
+      const previewOrigin = trimTrailingSlashes(config.USER_CONTENT_URL ?? config.PUBLIC_URL);
+      return c.json({
+        previewUrl: `${previewOrigin}/api/email/preview?ticket=${encodeURIComponent(ticket)}`,
+        expiresInSeconds: exp - nowSeconds,
+      });
     } catch (error) {
       return problem(c, error);
     }
@@ -7112,7 +7275,8 @@ export function createHttpApp(deps: HttpDeps) {
     const authOriginUrl = publicAuthUrl(config);
     const directOrigin = store.direct ? directTransferOrigin(config) : null;
     const hostedOrigin = hostedLoginTokenOrigin(config);
-    const csp = contentSecurityPolicy(authOriginUrl, directOrigin, Boolean(config.TURNSTILE_SITE_KEY), null, hostedOrigin, null, googlePickerOn);
+    const previewOrigin = config.USER_CONTENT_URL ? new URL(config.USER_CONTENT_URL).origin : "'self'";
+    const csp = contentSecurityPolicy(authOriginUrl, directOrigin, Boolean(config.TURNSTILE_SITE_KEY), null, hostedOrigin, null, googlePickerOn, previewOrigin);
     const signCsp = contentSecurityPolicy(authOriginUrl, directOrigin, false, null, hostedOrigin);
     let indexHtml: string | null = null;
     app.get('*', async (c) => {
