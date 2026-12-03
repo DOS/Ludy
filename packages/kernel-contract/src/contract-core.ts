@@ -90,6 +90,11 @@ import {
   zMcpWakeWithSecret,
 } from './mcp.ts';
 import { zAuditCursor, zAuditExport, zAuditFilter, zAuditPage } from './audit.ts';
+import {
+  zHrMinutesAttachSwitch,
+  zHrMinutesAttachSwitchGet,
+  zHrMinutesAttachSwitchState,
+} from './hr-minutes-copy.ts';
 import { zPersonalDataErasure, zPersonalDataNotice, zPersonalDataQuery, zPersonalDataResult } from './personal-data.ts';
 
 // Proposal reminders (issue #676): days before the approvers are reminded and before the owners are told; and expiry
@@ -222,6 +227,12 @@ export const coreContractParts = {
       .output(z.object({ status: z.literal('offboarding'), exportRequested: z.literal(true) })),
     // Owner only: the offboarding state and the newest finished export.
     export: oc.output(zOrgExport),
+    // ADR-0063 (#5914): org setting to attach published interview or 1:1 meeting minutes to an HR record.
+    // Off by default; gated behind HR_MINUTES_APPROVED_NOTICE_VERSIONS until PDPL lawyer sign-off (#5916).
+    hrMinutesAttach: {
+      get: oc.input(zHrMinutesAttachSwitchGet).output(zHrMinutesAttachSwitchState),
+      set: oc.input(zHrMinutesAttachSwitch).output(zHrMinutesAttachSwitchState),
+    },
   },
   // Org-less (issue #324): the public tax registry's name and address for a tax code, to prefill a new org. Answers
   // TAX_LOOKUP_DISABLED (404) when the server has no lookup configured (TAX_CODE_LOOKUP_URL), INVALID_TAX_CODE (422),

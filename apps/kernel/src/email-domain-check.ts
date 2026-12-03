@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The sender domain check (Email plan §3.4, issue #540), run by the worker as the system. A sweep claims the domains whose check is due
-// (ludy_email.domain_checks_claim, the worker login's alone: a domain at add time, on a person's request, and daily), reads each one's four
-// TXT records through the DNS reader (resolver lookups only, no HTTP) and records what it found with email.sender_domain.record_check in that org's
-// system context. A domain removed while its check ran is dropped without a trace; any other failure leaves the lease to end, and the domain is
-// claimed again.
+// The sender domain check (Email plan §3.4, issue #540, follow-ups #5511), run by the worker as the system. A sweep
+// defers off-app/inactive due rows, then claims active due domains in SKIP LOCKED pages (ludy_email.domain_checks_claim)
+// and checks each page with bounded concurrency through the DNS reader (resolver lookups only, no HTTP), recording each
+// result with email.sender_domain.record_check in that org's system context.
 import { readDomain } from '@ludy/mod-email';
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
@@ -11,13 +10,22 @@ import { DomainError, type Runtime } from '@ludy/kernel-runtime';
 import type { DnsTxtReader } from '@ludy/mail';
 
 const SYSTEM = { type: 'system' as const, component: 'email' };
-// Domains one sweep takes at most; the sweep runs every minute, so a large backlog drains over a few minutes.
-export const EMAIL_DOMAIN_CHECK_BATCH = 20;
+// Domains one claim page takes at most (capped at 100 in ludy_email.domain_checks_claim).
+export const EMAIL_DOMAIN_CHECK_BATCH = 50;
+// Maximum claim pages per 1-minute sweep (50 * 10 = 500 domains per sweep).
+export const EMAIL_DOMAIN_CHECK_MAX_BATCHES = 10;
+// Bounded concurrency for DNS lookups and record_check writes within each page.
+export const EMAIL_DOMAIN_CHECK_CONCURRENCY = 5;
+// Off-app or inactive due rows deferred per sweep so domain_checks_claim does not repeatedly scan them.
+export const EMAIL_DOMAIN_DEFER_BATCH = 500;
 
 export interface EmailDomainCheckDeps {
   runtime: Runtime;
   workerDb: Db;
   dns: DnsTxtReader;
+  batchSize?: number;
+  maxBatches?: number;
+  concurrency?: number;
 }
 
 export interface EmailDomainClaim {
@@ -27,6 +35,11 @@ export interface EmailDomainClaim {
   verifyToken: string;
   dkimSelector: string;
   dkimPublicKey: string;
+}
+
+export async function deferOffAppDomains(workerDb: Db, limit: number = EMAIL_DOMAIN_DEFER_BATCH): Promise<number> {
+  const { rows } = await sql<{ n: number }>`SELECT ludy_email.domain_checks_defer_off(${limit}::int) AS n`.execute(workerDb);
+  return rows[0]?.n ?? 0;
 }
 
 export async function claimDueDomains(workerDb: Db, limit: number = EMAIL_DOMAIN_CHECK_BATCH): Promise<EmailDomainClaim[]> {
@@ -52,17 +65,31 @@ export async function checkDomain(deps: EmailDomainCheckDeps, claim: EmailDomain
   }
 }
 
-// One sweep: claims the due domains and checks each, one failure never stopping the others. Returns how many it recorded and how many failed.
+// One sweep: defers stale off-app rows, then pages through due domains with bounded concurrency, one failure never stopping the others.
 export async function runEmailDomainChecks(deps: EmailDomainCheckDeps): Promise<{ checked: number; failed: number }> {
+  const batchSize = Math.min(Math.max(Math.trunc(deps.batchSize ?? EMAIL_DOMAIN_CHECK_BATCH), 1), 100);
+  const maxBatches = Math.max(Math.trunc(deps.maxBatches ?? EMAIL_DOMAIN_CHECK_MAX_BATCHES), 1);
+  const concurrency = Math.max(Math.trunc(deps.concurrency ?? EMAIL_DOMAIN_CHECK_CONCURRENCY), 1);
+  await deferOffAppDomains(deps.workerDb);
   let checked = 0;
   let failed = 0;
-  for (const claim of await claimDueDomains(deps.workerDb)) {
-    try {
-      if ((await checkDomain(deps, claim)) !== null) checked++;
-    } catch (error) {
-      failed++;
-      console.error(`[email] domain check ${claim.id.slice(0, 8)} failed: ${error instanceof DomainError ? error.code : 'error'}`);
-    }
+  for (let page = 0; page < maxBatches; page++) {
+    const claims = await claimDueDomains(deps.workerDb, batchSize);
+    if (claims.length === 0) break;
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(concurrency, claims.length) }, async () => {
+      while (cursor < claims.length) {
+        const claim = claims[cursor++]!;
+        try {
+          if ((await checkDomain(deps, claim)) !== null) checked++;
+        } catch (error) {
+          failed++;
+          console.error(`[email] domain check ${claim.id.slice(0, 8)} failed: ${error instanceof DomainError ? error.code : 'error'}`);
+        }
+      }
+    });
+    await Promise.all(workers);
+    if (claims.length < batchSize) break;
   }
   return { checked, failed };
 }

@@ -1659,6 +1659,10 @@ export function createRpcHandler(
         }),
       ),
       export: os.org.export.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.org.export.get', {}, { actor, orgId }))),
+      hrMinutesAttach: {
+        get: os.org.hrMinutesAttach.get.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.org.hr_minutes_attach.get', {}, { actor, orgId }))),
+        set: os.org.hrMinutesAttach.set.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.org.set_hr_minutes_attach', input, { actor, orgId }))),
+      },
     },
     hr: {
       departments: {
@@ -1751,6 +1755,11 @@ export function createRpcHandler(
               }),
             );
           }),
+        },
+        dependents: {
+          get: os.hr.self.dependents.get.handler(hrQuery('hr.self.dependents.get')),
+          submit: os.hr.self.dependents.submit.handler(hrCommand('hr.self.dependents.submit')),
+          cancel: os.hr.self.dependents.cancel.handler(hrCommand('hr.self.dependents.cancel')),
         },
         overtime: {
           list: os.hr.self.overtime.list.handler(hrQuery('hr.self.overtime.list')),
@@ -2041,6 +2050,11 @@ export function createRpcHandler(
         approveFinal: os.hr.leaveRequests.approveFinal.handler(hrCommand('hr.leave_request.approve_final')),
         reject: os.hr.leaveRequests.reject.handler(hrCommand('hr.leave_request.reject')),
       },
+      dependentRequests: {
+        list: os.hr.dependentRequests.list.handler(hrQuery('hr.dependent_request.list')),
+        approve: os.hr.dependentRequests.approve.handler(hrCommand('hr.dependent_request.approve')),
+        reject: os.hr.dependentRequests.reject.handler(hrCommand('hr.dependent_request.reject')),
+      },
       payroll: {
         employees: {
           list: os.hr.payroll.employees.list.handler(hrQuery('hr.payroll.employee.list')),
@@ -2268,6 +2282,14 @@ export function createRpcHandler(
               };
             }),
           ),
+          returningHistory: os.hr.recruiting.candidates.returningHistory.handler(
+            hrQuery('hr.recruiting.candidate.returning_history'),
+          ),
+        },
+        interviewBookings: {
+          list: os.hr.recruiting.interviewBookings.list.handler(hrQuery('hr.recruiting.interview_booking.list')),
+          create: os.hr.recruiting.interviewBookings.create.handler(hrCommand('hr.recruiting.interview_booking.create')),
+          cancel: os.hr.recruiting.interviewBookings.cancel.handler(hrCommand('hr.recruiting.interview_booking.cancel')),
         },
         scorecards: {
           list: os.hr.recruiting.scorecards.list.handler(hrQuery('hr.recruiting.scorecard.list')),
@@ -2314,6 +2336,11 @@ export function createRpcHandler(
             return draft;
           }),
         ),
+      },
+      minutesCopy: {
+        list: os.hr.minutesCopy.list.handler(hrQuery('hr.minutes_copy.list')),
+        get: os.hr.minutesCopy.get.handler(hrQuery('hr.minutes_copy.get')),
+        delete: os.hr.minutesCopy.delete.handler(hrCommand('hr.minutes_copy.delete')),
       },
     },
     notes: {
@@ -2545,6 +2572,11 @@ export function createRpcHandler(
         revoke: os.meetings.minutesLink.revoke.handler(meetingsCommand('meetings.minutes_link.revoke')),
         list: os.meetings.minutesLink.list.handler(meetingsQuery('meetings.minutes_link.list')),
         orgList: os.meetings.minutesLink.orgList.handler(meetingsQuery('meetings.minutes_link.org_list')),
+      },
+      minutesHr: {
+        list: os.meetings.minutesHr.list.handler(meetingsQuery('meetings.minutes.hr_links')),
+        attach: os.meetings.minutesHr.attach.handler(meetingsCommand('meetings.minutes.attach_hr')),
+        detach: os.meetings.minutesHr.detach.handler(meetingsCommand('meetings.minutes.detach_hr')),
       },
       search: os.meetings.search.handler(meetingsQuery('meetings.search')),
       speakingStyle: { get: os.meetings.speakingStyle.get.handler(meetingsQuery('meetings.speaking_style.get')) },
@@ -2825,6 +2857,11 @@ export function createRpcHandler(
       weekly: {
         get: os.meetings.weekly.get.handler(meetingsQuery('meetings.weekly.get')),
         set: os.meetings.weekly.set.handler(meetingsCommand('meetings.weekly.set')),
+      },
+      // Read-only sample meeting shown on first use (#6178): per-member permanent dismissal state.
+      sample: {
+        status: os.meetings.sample.status.handler(meetingsQuery('meetings.sample.status')),
+        dismiss: os.meetings.sample.dismiss.handler(meetingsCommand('meetings.sample.dismiss')),
       },
       // Agenda adherence (#3959): `agenda` is the open-item list the recorder sees before clicking (no model), `status` the button, `check` the click that has the recorder's own Vy compare the agenda with the transcript
       // and answer, per agenda line, covered with the transcript lines it cites, or not heard. Nothing is stored; see member-vy-ports.ts.

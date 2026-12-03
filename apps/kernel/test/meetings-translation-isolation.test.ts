@@ -202,6 +202,12 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_meetings_personal_erase_keep_brief_lines.sql',
       // #540 (Email E3): org_purge restates the full table list with ludy_email.dkim_key and ludy_email.sender_domain added.
       'ludy_kernel_org_purge_email.sql',
+      // #6178 (meetings sample on first use): org_purge restates the full table list with ludy_meetings.sample_dismissal added.
+      'ludy_kernel_org_purge_meetings_sample_dismissal.sql',
+      // #6012 (HR Stage 9D): org_purge restates the full table list with ludy_hr.interview_booking_link added before ludy_hr.interview_scorecard.
+      'ludy_kernel_org_purge_stage9d.sql',
+      // #6010 (HR Stage 9B): org_purge restates the full table list with ludy_hr.dependent_request added.
+      'ludy_kernel_org_purge_stage9b.sql',
       // #6009 (HR Stage 9A S9-1): org_purge restates the full table list with ludy_hr.attendance_correction_request and ludy_hr.comp_off_entry added.
       'ludy_kernel_org_purge_stage9a.sql',
     ]);

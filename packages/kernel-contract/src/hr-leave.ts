@@ -14,7 +14,7 @@ import { zId, zLocalDate } from './schemas.ts';
 export const HR_LEAVE_ENTRY_KINDS = ['opening_balance', 'annual_leave', 'personal_paid', 'unpaid_leave', 'sickness_bhxh', 'maternity_bhxh', 'comp_off'] as const;
 export type HrLeaveEntryKind = (typeof HR_LEAVE_ENTRY_KINDS)[number];
 
-export const HR_LEAVE_REQUEST_KINDS = ['annual_leave', 'personal_paid', 'unpaid_leave', 'comp_off'] as const;
+export const HR_LEAVE_REQUEST_KINDS = ['annual_leave', 'personal_paid', 'unpaid_leave', 'sickness_bhxh', 'maternity_bhxh', 'comp_off'] as const;
 export type HrLeaveRequestKind = (typeof HR_LEAVE_REQUEST_KINDS)[number];
 
 export const HR_LEAVE_REQUEST_STATUSES = ['pending_l1', 'pending_final', 'approved', 'rejected', 'cancelled'] as const;
@@ -132,6 +132,13 @@ export const zHrLeaveNote = z
   .max(2000)
   .refine((v) => !v.includes('\u0000'), 'no NUL character');
 
+export const zHrBhxhCertificateNo = z
+  .string()
+  .trim()
+  .min(1)
+  .max(80)
+  .refine((v) => !v.includes('\u0000'), 'no NUL character');
+
 export const zHrSelfManagedDepartment = z.object({
   id: zId,
   legalEntityId: zId,
@@ -216,6 +223,8 @@ export const zHrLeaveRequestView = z.object({
   finalActedByName: z.string().nullable(),
   finalActedAt: z.string().nullable(),
   payrollLeaveEntryId: zId.nullable(),
+  hospitalDischargeOn: z.string().nullable().optional(),
+  bhxhCertificateNo: z.string().nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
   teammateOverlaps: z.array(zHrAbsenceOverlap).optional(),
@@ -237,6 +246,8 @@ export const zHrSelfLeaveRequestSubmit = z
     kind: z.enum(HR_LEAVE_REQUEST_KINDS),
     days: zHrLeaveRequestDays,
     reason: zHrLeaveNote.optional(),
+    hospitalDischargeOn: zLocalDate.optional(),
+    bhxhCertificateNo: zHrBhxhCertificateNo.optional(),
   })
   .refine((v) => v.endOn >= v.startOn, {
     message: 'endOn must be on or after startOn',
@@ -249,7 +260,17 @@ export const zHrSelfLeaveRequestSubmit = z
   .refine((v) => v.kind !== 'unpaid_leave' || HR_UNPAID_LEAVE_PRECISION_RE.test(v.days), {
     message: 'unpaid_leave supports at most 1 decimal place',
     path: ['days'],
-  });
+  })
+  .refine(
+    (v) =>
+      v.kind === 'sickness_bhxh' ||
+      v.kind === 'maternity_bhxh' ||
+      (v.hospitalDischargeOn === undefined && v.bhxhCertificateNo === undefined),
+    {
+      message: 'BHXH claim fields apply only to sickness_bhxh or maternity_bhxh',
+      path: ['hospitalDischargeOn'],
+    },
+  );
 export type HrSelfLeaveRequestSubmit = z.input<typeof zHrSelfLeaveRequestSubmit>;
 
 export const zHrSelfLeaveSubmitResult = z.object({

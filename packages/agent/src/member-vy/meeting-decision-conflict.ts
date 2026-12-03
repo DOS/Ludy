@@ -3,7 +3,7 @@
 // decisions and the published decisions of the series' earlier meetings (numbered, at most 40, which the recorder may read), and what it answers is only a proposal: the checks below are code, not the model.
 // A conflict is dropped, never repaired, when either number it names is not a line of the set (so a made-up line cannot show), when the two lines are the same words, or when its one line of explanation is empty,
 // longer than 200 characters after cleaning, carries a link, an address, a phone number, a run of 8 or more digits, a figure (in digits or in words, as "năm trăm" or "fifty") that neither of the two lines writes, a money or scale word neither line holds,
-// markup of the prompt, a hidden control character or an instruction to act. What shows are the TWO LINES AS WRITTEN (copied by code from what was given, never the model's rewording of them) and the checked
+// markup of the prompt, a hidden control character, an instruction to act, or a sentence that states an action as done ("applied", "credited", "đã ghi có") without first attributing it to a line (#6122). What shows are the TWO LINES AS WRITTEN (copied by code from what was given, never the model's rewording of them) and the checked
 // explanation; whether two decisions really conflict is the model's reading, not something code can prove: the recorder reads both lines, and the card says "có thể mâu thuẫn" (may conflict). At most three
 // show. The answer has no field for a person, tone or judgment. Nothing here reads a database, names a table or command, or persists anything (the boundary test pins that); the answer goes back to the
 // recorder's browser and is not stored.
@@ -86,6 +86,143 @@ function jsonObject(raw: string): unknown {
   }
 }
 
+// What an explanation may not do (#6122): state that something HAS BEEN DONE. It compares two lines of what people said; it holds no record of any payment, discount or message, so "applied the rebate and credited
+// the account" is a made-up fact even when every figure in it is grounded in a line. A sentence that names a done money-moving action (a closed list of verbs, in the past or the passive, English and Vietnamese) is
+// refused unless the same clause first attributes it to a line: a line noun, then a verb of saying, then at most four words and no punctuation or joining word before the action ("the draft says wholesale credited
+// ...", "bản nháp ghi rằng đã ...", "theo dòng nháp giá sỉ đã ..."). An explanation that compares two lines never needs the first person, so "I credited" or "tôi đã chuyển khoản" is refused too, as is a letter from
+// the IPA or phonetic blocks that imitates a Latin one, and a word that mixes Latin with Cyrillic or Greek letters.
+// Two readings of the text are scanned. Vietnamese is read as written (NFKC, lower case, invisible characters and variation selectors dropped, eth and a stroked d read as đ), with the accented and the unaccented
+// verbs together, so "đồng" (money) is not "dòng" (line), "hoãn" is not "hoàn", "kiểm tra" is not "trả", and one diacritic elsewhere does not switch the unaccented verbs off ("Giá sỉ 100 cái da chuyen khoan").
+// English is also read on a skeleton (no combining marks or invisible characters, dotless i as i, đ and ð as d), so "crédited" and "Applıed" count. A sentence ends at a stop that is not followed by a digit,
+// so "1.000" stays whole and ".Applied" starts a new one. An attribution is a line noun, a verb of saying and no joining word between them ("the draft is 100 and the bank says" is the bank speaking), or the bare
+// "according to the draft" / "theo bản nháp", after which a new subject (a bank, a company, a title of a person) is a new speaker. The list is deliberately the money and message moving verbs, not every verb of
+// a decision: "approved", "signed", "cancelled" and "đã ký" are how decision lines are written, and refusing them would hide a real warning. Known gaps (a verb off the list, "has been done", abbreviations such
+// as "đã ck", a word written wholly in Cyrillic lookalikes, a speaker named without a title) fail open: this is a layer on top of the grounding checks, not the only one.
+const NOT_WORD = String.raw`(?<![\p{L}\p{M}\p{Nd}])`;
+const NOT_WORD_AFTER = String.raw`(?![\p{L}\p{M}\p{Nd}])`;
+const EN_DONE = 'applied|credited|debited|refunded|reimbursed|paid|sent|wired|transferred|issued|waived|granted|charged|reversed|rebated|discounted|invoiced|shipped|delivered';
+const EN_NOUN = '(?:the\\s+(?:draft|line|decision|minutes|earlier\\s+(?:decision|line))|earlier\\s+(?:decision|line))';
+const EN_SAYING = 'says?|said|states?|stated|writes?|wrote|reads?|mentions?|mentioned|claims?|claimed|reports?|reported';
+interface VietnameseWords {
+  // An aspect marker, then at most two words, then a verb.
+  marker: string;
+  // "mới" and "đa" style words are also adjectives ("hàng mới về", "mẫu mới cấp"): they count only directly before one of these money-moving verbs.
+  strictMarker: string;
+  strictVerbs: string;
+  verbs: string;
+  finished: string;
+  nouns: string;
+  saying: string;
+}
+const VI_ACCENTED: VietnameseWords = {
+  marker: 'đã|được|vừa',
+  strictMarker: 'mới',
+  strictVerbs: 'áp dụng|ghi có|ghi nợ|ghi sổ|hạch toán|hoàn tiền|chi trả|thanh toán|chuyển khoản|giải ngân|tính phí|xuất hóa đơn|giảm giá|chiết khấu|gửi',
+  // "chi phí" (cost) and "chi nhánh" (branch) are nouns, not the verb "chi" (to spend).
+  verbs: 'áp dụng|ghi có|ghi nợ|ghi sổ|hạch toán|hoàn tiền|hoàn|trả|chi trả|chi(?!\\s+(?:phí|nhánh))|thanh toán|chuyển khoản|chuyển|gửi|cộng|miễn|cấp|giải ngân|tính phí|xuất hóa đơn|giảm giá|chiết khấu',
+  finished: 'xong|rồi',
+  nouns: 'bản nháp|dòng|quyết định|biên bản',
+  saying: 'nói|viết|nêu|cho biết|khẳng định|đề cập|nhắc|ghi rằng|ghi là|ghi nhận|ghi',
+};
+// For a text with no diacritics at all. The verbs and nouns that collide with other words once the accents are gone (tra, chi, cong, cap, hoan, chuyen, dong, viet, neu, noi) are left out: this reading refuses
+// a little less than the accented one, never more.
+const VI_PLAIN: VietnameseWords = {
+  marker: 'da|duoc|vua',
+  strictMarker: 'moi',
+  strictVerbs: 'ap dung|ghi co|ghi no|ghi so|hach toan|hoan tien|chi tra|thanh toan|chuyen khoan|gui|giai ngan|tinh phi|xuat hoa don|giam gia|chiet khau',
+  verbs: 'ap dung|ghi co|ghi no|ghi so|hach toan|hoan tien|chi tra|thanh toan|chuyen khoan|gui|mien|giai ngan|tinh phi|xuat hoa don|giam gia|chiet khau',
+  finished: 'xong|roi',
+  nouns: 'ban nhap|quyet dinh|bien ban',
+  saying: 'ghi rang|ghi la|ghi nhan|cho biet|khang dinh|de cap',
+};
+interface Readers {
+  action: RegExp;
+  // "the draft says ..." (a line noun, a verb of saying) and the bare forms "according to the draft", "theo bản nháp", which name a line but no verb of saying.
+  attribution: RegExp;
+  bare: RegExp;
+}
+// A joining word starts a new clause (also inside the window between a line noun and its verb of saying: "the draft is 100 and the bank says" is the bank speaking).
+const JOINING = 'and|but|which|while|although|though|yet|so|then|thus|hence|therefore|because|after|where|when|và|va|nhưng|nhung|rồi|roi|mà|ma|nên|nen|thì|thi|sau đó|sau do|còn|con|vì vậy|vi vay';
+const PUNCTUATION = String.raw`,:;()\[\]"'\u2018\u2019\u201c\u201d&/\\\-\u2013\u2014\u00b7*`;
+const WINDOW = `(?:(?!${NOT_WORD}(?:${JOINING})${NOT_WORD_AFTER})[^${PUNCTUATION}]){0,40}?`;
+const viAction = (vi: VietnameseWords): string =>
+  `(?:${vi.marker})\\s+(?:\\p{L}+\\s+){0,2}(?:${vi.verbs})|(?:${vi.strictMarker})\\s+(?:${vi.strictVerbs})|(?:${vi.verbs})\\s+(?:${vi.finished})`;
+// `parts` are the Vietnamese word sets read together; none reads English only.
+function readers(parts: readonly VietnameseWords[]): Readers {
+  const action = `${NOT_WORD}(?:${[EN_DONE, ...parts.map(viAction)].join('|')})${NOT_WORD_AFTER}`;
+  const nouns = parts.map((vi) => vi.nouns).join('|');
+  const saying = parts.map((vi) => vi.saying).join('|');
+  const attribution =
+    `${NOT_WORD}${EN_NOUN}${NOT_WORD_AFTER}${WINDOW}${NOT_WORD}(?:${EN_SAYING})${NOT_WORD_AFTER}` +
+    (parts.length === 0 ? '' : `|${NOT_WORD}(?:${nouns})${NOT_WORD_AFTER}${WINDOW}${NOT_WORD}(?:${saying})${NOT_WORD_AFTER}`);
+  const bare = `${NOT_WORD}according\\s+to\\s+${EN_NOUN}${NOT_WORD_AFTER}` + (parts.length === 0 ? '' : `|${NOT_WORD}theo\\s+(?:${nouns})${NOT_WORD_AFTER}`);
+  return { action: new RegExp(action, 'gu'), attribution: new RegExp(attribution, 'gu'), bare: new RegExp(bare, 'gu') };
+}
+// Vietnamese is read on the text as written with both word sets, each with its own verbs: the accented marker ("đã") before an accented verb, and the unaccented marker ("da", or "đ" and any vowel, as in
+// "đa chuyen khoan") before an unaccented verb, so one diacritic elsewhere does not switch the unaccented verbs off ("Giá sỉ 100 cái da chuyen khoan") while "Kho Đà Nẵng chuyển sang", "đa cấp", "đá gửi kèm" and
+// "giày da trả lại" stay ordinary words. An unaccented noun only attributes when it is one of the unaccented list ("dong" is never "dòng").
+const VI_LOOSE: VietnameseWords = { ...VI_PLAIN, marker: `${VI_PLAIN.marker}|đ[aàáảãạăằắẳẵặâầấẩẫậ]` };
+const UNION_READERS = readers([VI_ACCENTED, VI_LOOSE]);
+const PLAIN_READERS = readers([VI_PLAIN]);
+const ENGLISH_READERS = readers([]);
+// Between the attribution and the action: punctuation, a bracket, a quote or a joining word starts a new clause, and so does a gap of more than four words.
+const CLAUSE_BREAK = new RegExp(
+  `[,:;()\\[\\]"'\\u2018\\u2019\\u201c\\u201d&/\\\\\\-\\u2013\\u2014\\u00b7*]|${NOT_WORD}(?:and|but|which|while|although|though|yet|so|then|thus|hence|therefore|because|after|where|when|và|va|nhưng|nhung|rồi|roi|mà|ma|nên|nen|thì|thi|sau đó|sau do|còn|con|vì vậy|vi vay)${NOT_WORD_AFTER}`,
+  'u',
+);
+const GAP_WORDS_MAX = 4;
+// After "according to the draft" or "theo bản nháp" (no verb of saying) a new subject is a new speaker: a company, a bank, a title of a person. The list is closed; a name after a title is caught by the title.
+const SPEAKER = new RegExp(
+  `${NOT_WORD}(?:bank|banker|accountant|company|customer|client|supplier|vendor|partner|manager|boss|mr|mrs|ms|miss|sir|ngân hàng|ngan hang|kế toán|ke toan|công ty|cong ty|khách hàng|khách|khach hang|khach|nhà cung cấp|nha cung cap|đối tác|doi tac|đại lý|dai ly|đại diện|dai dien|anh|chị|ông|bà|cô|chú|bác|sếp|sep)${NOT_WORD_AFTER}`,
+  'u',
+);
+// The first person (an explanation that compares two lines has no speaker). English "I" only as a subject followed by a word, in a text with no Vietnamese diacritics (so "Giai đoạn I" is a stage, not a speaker).
+const FIRST_PERSON = /(?<![\p{L}\p{M}])(?:we|us|our|ours|my|me|mine|myself|tôi|chúng tôi|chúng ta|mình|em|ta|tớ)(?![\p{L}\p{M}])/u;
+const ENGLISH_I = /(?<![\p{L}\p{M}])I(?:['’][a-z]+)?\s+(?=[a-z])/u;
+// Lookalikes: letters of the IPA and phonetic extension blocks, and a word that mixes Latin with Cyrillic or Greek (tested word by word, so a long word costs a linear scan).
+const LOOKALIKE_BLOCKS = /[ɐ-ʯᴀ-ᶿ]/u;
+const SENTENCE_END = /[.!?;…。]+(?!\p{Nd})|\n+/u;
+const HAS_DIACRITICS = /[\p{M}đ]/u;
+// The skeleton: lower case, decomposed, no combining marks or invisible characters, dotless i as i.
+const skeleton = (text: string): string => text.toLowerCase().normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').replace(/ı/g, 'i').replace(/[đð]/g, 'd');
+const INVISIBLE = /[\p{Cf}\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
+const STATES_DONE_MAX_CHARS = 1000;
+
+function mixesScripts(text: string): boolean {
+  for (const word of text.match(/[\p{L}\p{M}]+/gu) ?? []) {
+    if (/\p{Script=Latin}/u.test(word) && /[\p{Script=Cyrillic}\p{Script=Greek}]/u.test(word)) return true;
+  }
+  return false;
+}
+function scan(text: string, found: Readers): boolean {
+  for (const sentence of text.split(SENTENCE_END)) {
+    const attributions = [
+      ...[...sentence.matchAll(found.attribution)].map((m) => ({ end: m.index + m[0].length, bare: false })),
+      ...[...sentence.matchAll(found.bare)].map((m) => ({ end: m.index + m[0].length, bare: true })),
+    ];
+    for (const hit of sentence.matchAll(found.action)) {
+      // The nearest attribution that ends before the action, close to it and in its own clause.
+      const near = attributions.filter((m) => m.end <= hit.index).reduce<{ end: number; bare: boolean } | undefined>((best, m) => (best === undefined || m.end > best.end ? m : best), undefined);
+      if (near === undefined) return true;
+      const gap = sentence.slice(near.end, hit.index);
+      if (CLAUSE_BREAK.test(gap) || gap.trim().split(/\s+/u).filter((w) => w !== '').length > GAP_WORDS_MAX) return true;
+      // "according to the draft the bank credited": no verb of saying, so a new subject in the gap is a new speaker.
+      if (near.bare && SPEAKER.test(gap)) return true;
+    }
+  }
+  return false;
+}
+export function statesDoneAction(why: string): boolean {
+  // The checker caps an explanation at 200 characters; the same cap, with room to spare, keeps this export bounded on its own.
+  if (why.length > STATES_DONE_MAX_CHARS) return true;
+  // Invisible characters and variation selectors inside a word are dropped; eth and a d with a stroke written as a combining mark are Vietnamese đ.
+  const accented = why.normalize('NFKC').replace(INVISIBLE, '');
+  const written = accented.toLowerCase().replace(/ð/g, 'đ').replace(/d[\u0335\u0336]/g, 'đ');
+  const plain = !HAS_DIACRITICS.test(written.normalize('NFD'));
+  if (FIRST_PERSON.test(written) || (plain && ENGLISH_I.test(accented)) || LOOKALIKE_BLOCKS.test(written) || mixesScripts(written)) return true;
+  return scan(written, UNION_READERS) || scan(skeleton(why), plain ? PLAIN_READERS : ENGLISH_READERS);
+}
+
 /**
  * The checks. `raw` is the model's text ({"conflicts":[{"draft":1,"earlier":3,"why":"..."}]}, the numbers counting from 1 as the lines were numbered); the answer is what survives: at most three conflicts, each
  * with the two lines copied from the input. A conflict is dropped (and counted) for any reason in the file's header. Nothing left is DECISION_CONFLICT_EMPTY.
@@ -123,6 +260,7 @@ export function checkDecisionConflicts(raw: string, input: MeetingDecisionConfli
       hasPromptMarkupLeak(entry.why) ||
       hasPromptMarkupLeak(why) ||
       hasAutonomousActionDirective(why) ||
+      statesDoneAction(why) ||
       (!hasUngroundedMoneyOrScaleWords(lines) && hasUngroundedMoneyOrScaleWords(why)) ||
       why.includes('@') ||
       /\p{Nd}{8}/u.test(why.normalize('NFKC')) ||
@@ -149,6 +287,7 @@ const INSTRUCTION = (language: 'vi' | 'en'): string =>
     'Answer with one JSON object only, no other text: {"conflicts": [{"draft": number, "earlier": number, "why": string}]}, where "draft" and "earlier" are the n of the two lines, and "why" is one short plain sentence saying how they differ.',
     'List at most three, the clearest first. Say nothing about two decisions that merely repeat each other or are about different subjects; if none contradicts, answer {"conflicts": []}.',
     'Write a number, an amount or a date in "why" only if one of the two lines writes it, in the same form. Never write a link, an email address or a phone number, never write who decided or who should act, a tone, a mood or an opinion of a person, and never tell the reader what to do.',
+    'Attribute what you report to the line: write what the draft decision says and what the earlier decision says ("the draft says ...", "the earlier decision says ..."). Never write that anything was applied, paid, credited, refunded, sent, approved or otherwise done: you only compare what two lines say, and no record of any action is given to you.',
   ].join('\n');
 
 const cut = (text: string, max: number): string => {

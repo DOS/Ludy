@@ -136,7 +136,9 @@ export interface LudyHrSchema {
   'ludy_hr.comp_off_entry': HrCompOffEntryTable;
   'ludy_hr.contract_addendum': HrContractAddendumTable;
   'ludy_hr.department': HrDepartmentTable;
+  'ludy_hr.dependent_request': HrDependentRequestTable;
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
+  'ludy_hr.interview_booking_link': HrInterviewBookingLinkTable;
   'ludy_hr.interview_scorecard': HrInterviewScorecardTable;
   'ludy_hr.job_offer': HrJobOfferTable;
   'ludy_hr.job_opening': HrJobOpeningTable;
@@ -282,6 +284,7 @@ export interface LudyMeetingsSchema {
   'ludy_meetings.minutes_version': MeetingsMinutesVersionTable;
   'ludy_meetings.morning_brief_lines': MeetingsMorningBriefLinesTable;
   'ludy_meetings.morning_notice': MeetingsMorningNoticeTable;
+  'ludy_meetings.sample_dismissal': MeetingsSampleDismissalTable;
   'ludy_meetings.tracker_alert': MeetingsTrackerAlertTable;
   'ludy_meetings.tracker_term': MeetingsTrackerTermTable;
   'ludy_meetings.transcript_segment': MeetingsTranscriptSegmentTable;
@@ -1014,6 +1017,7 @@ export interface EmailSenderDomainTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  unavailable_since: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_finance.account */
@@ -2390,6 +2394,29 @@ export interface HrDepartmentTable {
   manager_user_id: string | null;
 }
 
+/** ludy_hr.dependent_request */
+export interface HrDependentRequestTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  full_name: string;
+  relationship: ColumnType<string, string, NotGranted>;
+  birth_date: string | null;
+  registered_on: ColumnType<string, string | undefined, NotGranted>;
+  national_id_sealed: string | null;
+  tax_code_sealed: string | null;
+  status: Generated<string>;
+  note: string | null;
+  decision_note: string | null;
+  reviewed_by: string | null;
+  reviewed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  payroll_dependent_id: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_hr.employee_asset_handover */
 export interface HrEmployeeAssetHandoverTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -2404,6 +2431,30 @@ export interface HrEmployeeAssetHandoverTable {
   status: Generated<string>;
   notes: string | null;
   cleared_by: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.interview_booking_link */
+export interface HrInterviewBookingLinkTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  candidate_id: ColumnType<string, string, NotGranted>;
+  job_opening_id: ColumnType<string | null, string | null, NotGranted>;
+  interviewer_user_id: ColumnType<string | null, string | null, NotGranted>;
+  token_hash: ColumnType<string, string, NotGranted>;
+  slot_options: ColumnType<unknown, string, NotGranted>;
+  time_zone: ColumnType<string, string | undefined, NotGranted>;
+  expires_at: ColumnType<Date, Date | string, NotGranted>;
+  status: Generated<string>;
+  chosen_starts_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  chosen_ends_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  booked_event_id: ColumnType<string | null, string | null, NotGranted>;
+  booked_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  cancelled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  cancelled_by: string | null;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
@@ -2521,6 +2572,8 @@ export interface HrLeaveRequestTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  hospital_discharge_on: string | null;
+  bhxh_certificate_no: string | null;
 }
 
 /** ludy_hr.offboarding_task */
@@ -2696,6 +2749,9 @@ export interface HrPayrollDependentTable {
   ended_on: string | null;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  birth_date: string | null;
+  national_id_sealed: string | null;
+  tax_code_sealed: string | null;
 }
 
 /** ludy_hr.payroll_employee */
@@ -4665,6 +4721,14 @@ export interface MeetingsMorningNoticeTable {
   enabled: Generated<boolean>;
   content: Generated<string>;
   vy_lines: Generated<boolean>;
+}
+
+/** ludy_meetings.sample_dismissal */
+export interface MeetingsSampleDismissalTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  user_id: ColumnType<string, string, NotGranted>;
+  dismissed_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_meetings.tracker_alert */

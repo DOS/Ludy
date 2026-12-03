@@ -609,7 +609,8 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.department': { from: 'ludy_hr.department', omit: [] },
   'hr.payroll_employee': { from: 'ludy_hr.payroll_employee', omit: ['national_id_sealed', 'bank_account_sealed', 'tax_code_sealed', 'insurance_number_sealed', 'work_permit_number_sealed'] },
   'hr.payroll_employment': { from: 'ludy_hr.payroll_employment', omit: [] },
-  'hr.payroll_dependent': { from: 'ludy_hr.payroll_dependent', omit: [] },
+  'hr.payroll_dependent': { from: 'ludy_hr.payroll_dependent', omit: ['national_id_sealed', 'tax_code_sealed'] },
+  'hr.dependent_request': { from: 'ludy_hr.dependent_request', omit: ['national_id_sealed', 'tax_code_sealed'] },
   'hr.payroll_run': { from: 'ludy_hr.payroll_run', omit: [] },
   'hr.payroll_line': { from: 'ludy_hr.payroll_line', omit: [] },
   // The layouts of the bank's bulk-salary file (#2532): configuration (names, column keys and headers, a content text), no person's data.
@@ -646,7 +647,7 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.offboarding_task': { from: 'ludy_hr.offboarding_task', omit: [] },
   'hr.one_on_one_note': { from: 'ludy_hr.one_on_one_note', omit: [] },
   'hr.pulse_survey': { from: 'ludy_hr.pulse_survey', omit: [] },
-  // Lightweight recruiting openings, candidates, scorecards, offers, and transition history (#3425, #4487, #5383), readable by owners and admins only.
+  // Lightweight recruiting openings, candidates, scorecards, offers, and transition history (#3425, #4487, #5383), readable by owners and admins only; credential-bearing 1-time interview booking links (#6012) stay out (NOT_EXPORTED).
   'hr.job_opening': { from: 'ludy_hr.job_opening', omit: [] },
   'hr.candidate': { from: 'ludy_hr.candidate', omit: ['cv_storage_key', 'cv_storage_generation'] },
   'hr.candidate_stage_transition': { from: 'ludy_hr.candidate_stage_transition', omit: [] },

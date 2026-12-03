@@ -22,6 +22,14 @@ import {
   zOrgMinutesLinkList,
   zOrgMinutesLinkListInput,
 } from './meeting-minutes-link.ts';
+import {
+  zMeetingsAttachHrInput,
+  zMeetingsAttachHrResult,
+  zMeetingsDetachHrInput,
+  zMeetingsDetachHrResult,
+  zMeetingsHrLinksInput,
+  zMeetingsHrLinksResult,
+} from './hr-minutes-copy.ts';
 import { z } from 'zod';
 import { zFollowupReplies } from './meeting-followup-replies.ts';
 import { zSpeakingStyle, zSpeakingStyleInput } from './meeting-speaking-style.ts';
@@ -310,6 +318,12 @@ import {
 import { zMeetingsTodayFacts } from './meeting-today.ts';
 import { zMorningEmpty, zMorningSet, zMorningState } from './meeting-morning.ts';
 import { zWeeklyEmpty, zWeeklySet, zWeeklyState } from './meeting-weekly.ts';
+import {
+  zMeetingSampleDismissInput,
+  zMeetingSampleDismissResult,
+  zMeetingSampleStatus,
+  zMeetingSampleStatusInput,
+} from './meeting-sample.ts';
 import { zAssigneeAnswer, zAssigneeAsk, zAssigneeStatus } from './meeting-assignee.ts';
 import {
   zAdherenceAgenda,
@@ -586,6 +600,12 @@ export const meetingsContract = {
     list: oc.input(zMinutesLinkList).output(zMinutesLinkItems),
     orgList: oc.input(zOrgMinutesLinkListInput).output(zOrgMinutesLinkList),
   },
+  // ADR-0063 (#5914): attach or detach published interview/1:1 minutes to an HR record (recorder + owner/admin, id-only markers).
+  minutesHr: {
+    list: oc.input(zMeetingsHrLinksInput).output(zMeetingsHrLinksResult),
+    attach: oc.input(zMeetingsAttachHrInput).output(zMeetingsAttachHrResult),
+    detach: oc.input(zMeetingsDetachHrInput).output(zMeetingsDetachHrResult),
+  },
   // A member's own webhook for the minutes they publish (A6, #3164): the card reads `get`, `set` makes or changes it (the secret comes back once, when it is made), `rotateSecret`, `clear` and
   // `test` (a `ping` with no meeting data). The owner's `switch` (off by default) gates all of it; nothing is sent while it is off.
   hook: {
@@ -741,6 +761,11 @@ export const meetingsContract = {
   weekly: {
     get: oc.input(zWeeklyEmpty).output(zWeeklyState),
     set: oc.input(zWeeklySet).output(zWeeklyState),
+  },
+  // Read-only sample meeting shown on first use (#6178): per-member permanent dismissal state.
+  sample: {
+    status: oc.input(zMeetingSampleStatusInput).output(zMeetingSampleStatus),
+    dismiss: oc.input(zMeetingSampleDismissInput).output(zMeetingSampleDismissResult),
   },
   // Who an action item belongs to, by Vy, when code found nobody (#3921, step 2): `status` is the button (may Vy be used now), `suggest` the click that has the member's own Vy pick one of the people they may give
   // the work to from the name said in the meeting, or nobody. The model sees names only; the answer is a number the route maps to a person; nothing is stored, and a person still picks the seat and makes the task.
