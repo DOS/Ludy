@@ -50,6 +50,7 @@ describe('extractDatesFromPayLine', () => {
     expect(extractDatesFromPayLine('Chuyển khoản 15/12', '2026-12-03')).toEqual({ dates: ['2026-12-15'], invalid: false });
     expect(extractDatesFromPayLine('Hẹn trả ngày 2/3', '2026-12-03')).toEqual({ dates: ['2026-12-03'.slice(0, 4) + '-03-02'], invalid: false });
     expect(extractDatesFromPayLine('Thanh toán đợt 2/3 vào 15/12/2026', '2026-12-03')).toEqual({ dates: ['2026-12-15'], invalid: false });
+    expect(extractDatesFromPayLine('Thanh toán đợt 15/12', '2026-12-03')).toEqual({ dates: ['2026-12-15'], invalid: false });
     expect(extractDatesFromPayLine('Thanh toán đợt 2/3', '2026-12-03')).toEqual({ dates: [], invalid: false });
     expect(extractDatesFromPayLine('Khách thanh toán 1/2 tiền hàng', '2026-12-03')).toEqual({ dates: [], invalid: false });
     expect(extractDatesFromPayLine('Hẹn trả ngày 18 tháng 12 năm 2026', '2026-12-03')).toEqual({ dates: ['2026-12-18'], invalid: false });

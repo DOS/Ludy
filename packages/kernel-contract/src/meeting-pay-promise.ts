@@ -141,7 +141,7 @@ function isLikelyFractionMatch(folded: string, matchIndex: number, dayNum: numbe
     .split(/\s+/u)
     .filter(Boolean);
   const prevWord = beforeWords[beforeWords.length - 1] ?? '';
-  if (FRACTION_BEFORE_DM.has(prevWord)) return true;
+  if (FRACTION_BEFORE_DM.has(prevWord) && dayNum <= monthNum) return true;
   if (dayNum >= 1 && dayNum <= 4 && monthNum >= 2 && monthNum <= 5 && dayNum < monthNum) {
     return !DATE_CUE_BEFORE_DM.has(prevWord);
   }

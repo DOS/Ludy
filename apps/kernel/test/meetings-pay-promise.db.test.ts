@@ -236,6 +236,7 @@ suite('promise-to-pay pause proposal (#6098 step 1)', () => {
 
     const m = await seedMeeting('rec', ['reader']);
     await linkParty(m, dupParty);
+    await linkParty(m, keptParty);
     const decisionLine = `Khách hẹn thanh toán vào ${promiseDay}`;
     await addResult(m, { stage: 'published', decisions: [decisionLine] });
 

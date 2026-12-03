@@ -111,7 +111,7 @@ export const payPromiseCheck = defineQuery({
         AND ml.meeting_id = ${input.meetingId}::uuid
         AND ml.party_id IS NOT NULL
       GROUP BY k.id, k.name
-      ORDER BY MIN(ml.created_at), MIN(ml.id)
+      ORDER BY MIN(ml.created_at), MIN(ml.id::text)
       LIMIT ${PAY_PROMISE_PARTIES_MAX}
     `.execute(ctx.trx);
 
