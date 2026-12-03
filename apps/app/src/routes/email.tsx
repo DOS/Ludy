@@ -605,7 +605,7 @@ function TopicsFormsTab({ canManage, topics, forms }: { canManage: boolean; topi
                 {tp.isDefault && <Badge variant="secondary">{t('topicDefault')}</Badge>}
               </div>
               <p className="text-sm text-muted-foreground">{tp.preferenceText}</p>
-              <p className="text-xs text-subtle-foreground">{t('topicStats', { subscribed: tp.subscribedCount, pending: tp.pendingCount })}</p>
+              <p className="text-xs text-subtle-foreground">{t('topicStats', { subscribed: String(tp.subscribedCount), pending: String(tp.pendingCount) })}</p>
             </Card>
           ))}
         </div>
@@ -754,10 +754,10 @@ function CsvImportTab({ topics }: { topics: EmailTopic[] }) {
       onSuccess: async (res: EmailImportCommitResult) => {
         toast(
           t('commitToast', {
-            createdContacts: res.createdContacts,
-            subscribedCount: res.subscribedCount,
-            pendingConfirmCount: res.pendingConfirmCount,
-            skippedSuppressed: res.skippedSuppressed,
+            createdContacts: String(res.createdContacts),
+            subscribedCount: String(res.subscribedCount),
+            pendingConfirmCount: String(res.pendingConfirmCount),
+            skippedSuppressed: String(res.skippedSuppressed),
           }),
         );
         setCsvText('');
@@ -922,13 +922,13 @@ function CsvImportTab({ topics }: { topics: EmailTopic[] }) {
         <div className="space-y-2 border-t border-border pt-3">
           <p className="text-sm font-medium text-foreground">
             {t('previewSummary', {
-              total: preview.total,
-              newCount: preview.newCount,
-              existingContactCount: preview.existingContactCount,
-              existingPartyCount: preview.existingPartyCount,
-              duplicateInFileCount: preview.duplicateInFileCount,
-              suppressedCount: preview.suppressedCount,
-              invalidCount: preview.invalidCount,
+              total: String(preview.total),
+              newCount: String(preview.newCount),
+              existingContactCount: String(preview.existingContactCount),
+              existingPartyCount: String(preview.existingPartyCount),
+              duplicateInFileCount: String(preview.duplicateInFileCount),
+              suppressedCount: String(preview.suppressedCount),
+              invalidCount: String(preview.invalidCount),
             })}
           </p>
           <div className="max-h-64 overflow-y-auto">
