@@ -59,7 +59,7 @@ export const GROUP_ORDER: Partial<Record<AppId, readonly AppGroupId[]>> = {};
 // the documents first, then the money jobs: Bán hàng, Mua hàng, Ngân hàng, Thuế; the items of "Thêm" follow the same list). An item not listed comes after the listed ones, in the order of the manifests.
 export const ITEM_ORDER: Partial<Record<AppId, readonly string[]>> = {
   teamwork: ['tasks', 'projects', 'notes', 'meetings'],
-  engage: ['social/inbox', 'contacts', 'deals', 'social', 'bookings', 'ads', 'reports'],
+  engage: ['social/inbox', 'contacts', 'deals', 'social', 'bookings', 'ads', 'email', 'reports'],
   finance: ['accounting', 'inbox', 'sales-invoices', 'vendors', 'bank', 'vat', 'stock', 'journal'],
   sign: ['sign/envelopes', 'sign/verify'],
 };
