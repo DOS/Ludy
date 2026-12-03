@@ -354,9 +354,9 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
 
   it('the org purge does not call the definer per meeting (it deletes the signals and the triage items itself), while a recorder\'s delete does', async () => {
     // A probe on the two tables counts the UPDATEs the definer makes (the quote becoming NULL, a title becoming the mark), per org; the foreign keys of other tables update these rows too while the purge deletes, which is not the definer's.
-    await sqlAdmin('CREATE TABLE public.copies_clear_probe (org_id uuid NOT NULL)');
+    await sqlAdmin('CREATE TABLE public.copies_clear_probe (org_id uuid NOT NULL, tbl text, guc text, depth integer, actor text)');
     await sqlAdmin(`CREATE FUNCTION public.copies_clear_probe_fn() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-      BEGIN INSERT INTO public.copies_clear_probe (org_id) VALUES (NEW.org_id); RETURN NEW; END $$`);
+      BEGIN INSERT INTO public.copies_clear_probe (org_id, tbl, guc, depth, actor) VALUES (NEW.org_id, TG_TABLE_NAME, pg_catalog.current_setting('ludy.org_purge', true), pg_catalog.pg_trigger_depth(), ludy_kernel.ctx_actor_type()); RETURN NEW; END $$`);
     await sqlAdmin(`CREATE TRIGGER copies_clear_probe BEFORE UPDATE ON ludy_projects.roadmap_signal FOR EACH ROW WHEN (OLD.quote_excerpt IS NOT NULL AND NEW.quote_excerpt IS NULL) EXECUTE FUNCTION public.copies_clear_probe_fn()`);
     await sqlAdmin(`CREATE TRIGGER copies_clear_probe BEFORE UPDATE ON ludy_projects.project_triage_item FOR EACH ROW WHEN (NEW.title = '${MARK}' AND OLD.title IS DISTINCT FROM NEW.title) EXECUTE FUNCTION public.copies_clear_probe_fn()`);
     const probed = async (org: string) => Number((await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM public.copies_clear_probe WHERE org_id = $1', [org]))[0]?.n);
@@ -395,7 +395,8 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
       );
       expect(left[0]).toEqual({ signals: 0, items: 0, meetings: 0 });
       // The purge deleted the rows without one UPDATE of them.
-      expect(await probed(otherOrgId)).toBe(0);
+      const seenByProbe = await sqlAdmin('SELECT tbl, guc, depth, actor FROM public.copies_clear_probe WHERE org_id = $1', [otherOrgId]);
+      expect(seenByProbe, `the probe saw ${JSON.stringify(seenByProbe)} (org purge setting expected ${otherOrgId})`).toEqual([]);
     } finally {
       for (const table of ['roadmap_signal', 'project_triage_item']) await sqlAdmin(`DROP TRIGGER IF EXISTS copies_clear_probe ON ludy_projects.${table}`);
       await sqlAdmin('DROP FUNCTION IF EXISTS public.copies_clear_probe_fn()');
