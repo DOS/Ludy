@@ -9,7 +9,9 @@ import { useParams } from '@tanstack/react-router';
 import { useId, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  EMAIL_CONSENT_ORIGINS,
   EMAIL_IMPORT_MAX_ROWS,
+  type EmailConsentOrigin,
   type EmailContact,
   type EmailImportCommitResult,
   type EmailImportConsentMode,
@@ -31,9 +33,14 @@ import { EmailMessagesPanel } from '../components/email-messages-panel.tsx';
 import { EmailTemplatesPanel } from '../components/email-templates-panel.tsx';
 import { CardSkeleton, Empty, ErrorText, Field, PageHeader, focusFirstInvalid, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
+import { serverOrigin } from '../lib/api-base.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
+
+export function hostedSignupFormUrl(slug: string, origin: string = serverOrigin()): string {
+  return `${origin}/-/f/${slug}`;
+}
 
 type EmailTab = 'contacts' | 'topics' | 'import' | 'templates' | 'messages' | 'domains';
 
@@ -302,13 +309,14 @@ function ContactsTab({ topics }: { topics: EmailTopic[] }) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [basis, setBasis] = useState<'in_person' | 'form' | 'api'>('in_person');
-  const [source, setSource] = useState('');
+  const [source, setSource] = useState<'' | EmailConsentOrigin>('');
   const [selectedTopics, setSelectedTopics] = useState<string[]>([]);
   const [historyContact, setHistoryContact] = useState<EmailContact | null>(null);
   const searchId = useId();
   const topicFilterId = useId();
   const statusFilterId = useId();
   const basisId = useId();
+  const sourceSelectId = useId();
 
   const contactsQuery = useQuery(
     orpc.email.contacts.queryOptions({
@@ -355,7 +363,7 @@ function ContactsTab({ topics }: { topics: EmailTopic[] }) {
       ...(name.trim() ? { name: name.trim() } : {}),
       topicIds: selectedTopics,
       consentBasis: basis,
-      ...(source.trim() ? { consentSource: source.trim() } : {}),
+      ...(source ? { consentSource: source } : {}),
       idempotencyKey: crypto.randomUUID(),
     });
   };
@@ -384,9 +392,19 @@ function ContactsTab({ topics }: { topics: EmailTopic[] }) {
                 <NativeSelectOption value="api">{t('basis.api')}</NativeSelectOption>
               </NativeSelect>
             </div>
-            <Field label={t('sourceLabel')}>
-              {(control) => <Input {...control} maxLength={200} placeholder={t('sourcePlaceholder')} value={source} onChange={(e) => setSource(e.target.value)} />}
-            </Field>
+            <div className="space-y-1.5">
+              <label htmlFor={sourceSelectId} className="block text-sm font-medium text-foreground">
+                {t('sourceLabel')}
+              </label>
+              <NativeSelect id={sourceSelectId} className="w-full" value={source} onChange={(e) => setSource(e.target.value as '' | EmailConsentOrigin)}>
+                <NativeSelectOption value="">{t('originDefault')}</NativeSelectOption>
+                {EMAIL_CONSENT_ORIGINS.map((origin) => (
+                  <NativeSelectOption key={origin} value={origin}>
+                    {t(`origins.${origin}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
           </div>
           {activeTopics.length > 0 && (
             <fieldset className="space-y-1.5">
@@ -697,7 +715,7 @@ function TopicsFormsTab({ canManage, topics, forms }: { canManage: boolean; topi
                       variant="outline"
                       className={TOUCH_BUTTON}
                       onClick={() => {
-                        void navigator.clipboard?.writeText(`${window.location.origin}${path}`);
+                        void navigator.clipboard?.writeText(hostedSignupFormUrl(form.slug));
                         toast(t('formCopiedToast'));
                       }}
                     >
@@ -734,7 +752,7 @@ function CsvImportTab({ topics }: { topics: EmailTopic[] }) {
   const [topicId, setTopicId] = useState(activeTopics[0]?.id ?? '');
   const [csvText, setCsvText] = useState('');
   const [consentMode, setConsentMode] = useState<EmailImportConsentMode>('double_opt_in');
-  const [attestedSource, setAttestedSource] = useState('');
+  const [attestedSource, setAttestedSource] = useState<'' | EmailConsentOrigin>('');
   const [attestedBasis, setAttestedBasis] = useState<'form' | 'in_person' | 'api'>('form');
   const [attestedDate, setAttestedDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [legalConfirmed, setLegalConfirmed] = useState(false);
@@ -746,6 +764,7 @@ function CsvImportTab({ topics }: { topics: EmailTopic[] }) {
   const topicSelectId = useId();
   const modeSelectId = useId();
   const basisSelectId = useId();
+  const attestedSourceSelectId = useId();
 
   const targetTopicId = topicId || activeTopics[0]?.id || '';
 
@@ -804,7 +823,7 @@ function CsvImportTab({ topics }: { topics: EmailTopic[] }) {
       setLocalError(t('emptyRowsError'));
       return;
     }
-    if (consentMode === 'import_attested' && (!attestedSource.trim() || !attestedDate || !legalConfirmed)) {
+    if (consentMode === 'import_attested' && (!attestedSource || !attestedDate || !legalConfirmed)) {
       setLocalError(t('needAttestationError'));
       return;
     }
@@ -813,10 +832,10 @@ function CsvImportTab({ topics }: { topics: EmailTopic[] }) {
       ...(targetTopicId ? { topicId: targetTopicId } : {}),
       consentMode,
       rows,
-      ...(consentMode === 'import_attested'
+      ...(consentMode === 'import_attested' && attestedSource
         ? {
             attestation: {
-              source: attestedSource.trim(),
+              source: attestedSource,
               basis: attestedBasis,
               consentedAt: new Date(`${attestedDate}T00:00:00.000Z`).toISOString(),
               legalConfirmed: true as const,
@@ -889,9 +908,19 @@ function CsvImportTab({ topics }: { topics: EmailTopic[] }) {
       {consentMode === 'import_attested' && (
         <div className="space-y-3 rounded-lg border border-border bg-muted/40 p-3">
           <div className="grid gap-3 sm:grid-cols-3">
-            <Field label={t('attestedSource')}>
-              {(control) => <Input {...control} maxLength={200} placeholder={t('attestedSourcePlaceholder')} value={attestedSource} onChange={(e) => setAttestedSource(e.target.value)} />}
-            </Field>
+            <div className="space-y-1.5">
+              <label htmlFor={attestedSourceSelectId} className="block text-sm font-medium text-foreground">
+                {t('attestedSource')}
+              </label>
+              <NativeSelect id={attestedSourceSelectId} className="w-full" value={attestedSource} onChange={(e) => setAttestedSource(e.target.value as '' | EmailConsentOrigin)}>
+                <NativeSelectOption value="">{t('attestedOriginPlaceholder')}</NativeSelectOption>
+                {EMAIL_CONSENT_ORIGINS.map((origin) => (
+                  <NativeSelectOption key={origin} value={origin}>
+                    {tc(`origins.${origin}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
             <div className="space-y-1.5">
               <label htmlFor={basisSelectId} className="block text-sm font-medium text-foreground">
                 {t('attestedBasis')}

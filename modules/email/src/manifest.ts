@@ -24,8 +24,8 @@ export const emailManifest = defineModule({
       ]),
       // Hosted email signup forms served orglessly at /-/f/<slug>.
       signup_form: columns(['org_id', 'id', 'slug', 'title', 'description', 'topic_id', 'consent_text', 'consent_text_version', 'double_opt_in', 'enabled', 'created_by', 'created_at', 'updated_at']),
-      // Derived current subscription status per (contact_point, topic), pointing to latest consent_event.
-      subscription: columns(['org_id', 'id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at']),
+      // Derived current subscription status per (contact_point, topic), pointing to latest consent_event, plus mutable PDPL-erasable operator_note.
+      subscription: columns(['org_id', 'id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at'], { operator_note: 'pii' }),
       template: columns([
         'org_id', 'id', 'kind', 'slot', 'locale', 'name', 'subject', 'preheader', 'blocks',
         'published_version', 'archived_at', 'created_by', 'created_at', 'updated_at',

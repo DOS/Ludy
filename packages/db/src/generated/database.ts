@@ -1071,6 +1071,7 @@ export interface EmailSubscriptionTable {
   latest_event_id: string;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  operator_note: string | null;
 }
 
 /** ludy_email.template */

@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Security & PDPL invariant (#6306):
+// 1. ludy_email.consent_event (APPEND_ONLY) strictly rejects arbitrary free text and PII in source and evidence
+//    (both in Zod contract schemas and PostgreSQL CHECK constraints).
+// 2. Mutable operator notes live on ludy_email.subscription.operator_note, classified as free_text/erase in
+//    PERSONAL_DATA_COLUMNS and cleared by kernel.personal_data.erase.
+// 3. emailSignupFormSubmit preserves SQLSTATE 54000 -> HTTP 429 and 22023 -> HTTP 422 across Runtime.orgless.
+// Self-contained under test/invariant/: imports only workspace packages, app source under test, and ./fixtures/*.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb } from '@ludy/db';
+import { migrate } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, PERSONAL_DATA_COLUMNS, upsertIdentity } from '@ludy/kernel';
+import {
+  zEmailContactCreateCall,
+  zEmailImportAttestation,
+  zEmailSignupFormCreateCall,
+  zEmailSubscriptionChangeCall,
+  type EmailContact,
+  type EmailTopic,
+  type PersonalDataErasure,
+} from '@ludy/kernel-contract';
+import { Runtime } from '@ludy/kernel-runtime';
+import { emailCommands, emailManifest, emailQueries } from '@ludy/mod-email';
+import { emailSignupFormSubmit } from '../../src/email-signup.ts';
+import { TEST_MANIFESTS } from './fixtures/manifests.ts';
+import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+describe('email consent PII guard classification and contract (#6306)', () => {
+  it('classifies ludy_email.subscription.operator_note as pii in manifest and free_text/erase in PERSONAL_DATA_COLUMNS', () => {
+    expect(emailManifest.tables.ludy_email.subscription.operator_note).toBe('pii');
+    expect(PERSONAL_DATA_COLUMNS['ludy_email.subscription.operator_note']).toMatchObject({
+      kind: 'free_text',
+      handling: 'erase',
+    });
+  });
+
+  it('rejects arbitrary free text and PII in consent source and version fields at contract boundary', () => {
+    const id = randomUUID();
+    expect(
+      zEmailContactCreateCall.safeParse({
+        email: 'a@example.com',
+        consentSource: 'lan@example.com',
+        idempotencyKey: id,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      zEmailSubscriptionChangeCall.safeParse({
+        contactPointId: id,
+        topicId: id,
+        action: 'opt_in',
+        source: 'Nguyen Van A 0901234567',
+        idempotencyKey: id,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      zEmailImportAttestation.safeParse({
+        source: 'Customer spreadsheet from lan@example.com',
+        basis: 'in_person',
+        consentedAt: '2026-12-01T00:00:00.000Z',
+        legalConfirmed: true,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      zEmailSignupFormCreateCall.safeParse({
+        slug: 'newsletter',
+        title: 'Newsletter',
+        topicId: id,
+        consentText: 'I agree',
+        consentTextVersion: 'lan@example.com',
+        idempotencyKey: id,
+      }).success,
+    ).toBe(false);
+  });
+});
+
+suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup error mapping (#6306)', () => {
+  const dbName = `ludy_test_inv_6306_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let dbIds: DbIdentifiers | undefined;
+  let appPool: pg.Pool;
+  let api: Runtime;
+  let userId = '';
+  let orgId = '';
+
+  const asUser = (uid: string) => ({ type: 'user' as const, userId: uid, aal: 'aal1' as const });
+  const asMfa = (uid: string) => ({
+    type: 'user' as const,
+    userId: uid,
+    aal: 'aal2' as const,
+    sessionId: randomUUID(),
+    mfaAt: Math.floor(Date.now() / 1000),
+  });
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    dbIds = await resolveDbIdentifiers(adminUrl);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
+    const appUrl = new URL(adminUrl);
+    appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
+    appUrl.password = 'test-app-pw';
+    appPool = createDbPool({ connectionString: appUrl.toString(), max: 4 }, dbIds);
+    const db = createDb(appPool);
+    api = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...emailCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...emailQueries],
+    });
+    const tag = `inv6306-${randomUUID().slice(0, 8)}`;
+    userId = await upsertIdentity(db, { issuer: 'test', subject: tag, email: `${tag}@example.com`, name: null });
+    const org = await createOrg(api, asUser(userId), 'Công ty PDPL Email', randomUUID());
+    orgId = org.orgId;
+  });
+
+  afterAll(async () => {
+    await appPool?.end();
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('blocks free-text PII in consent_event and opt_in_token, erases subscription.operator_note, and maps signup 429/422', async () => {
+    const topic = await api.execute<EmailTopic>(
+      'email.topic.create',
+      { name: 'Bản tin PDPL', preferenceText: 'Tin sản phẩm', isDefault: true },
+      { actor: asUser(userId), orgId, idempotencyKey: randomUUID() },
+    );
+
+    const contact = await api.execute<EmailContact>(
+      'email.contact.create',
+      {
+        email: 'subject@example.com',
+        name: 'Subject',
+        topicIds: [topic.id],
+        consentBasis: 'in_person',
+        consentSource: 'front_desk',
+        note: 'Ghi chú cần xóa theo PDPL',
+      },
+      { actor: asUser(userId), orgId, idempotencyKey: randomUUID() },
+    );
+
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
+    await admin.connect();
+    try {
+      await expect(
+        admin.query(
+          `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
+           VALUES ($1, $2, $3, 'opt_in', 'in_person', 'subject@example.com', '{"channel":"manual"}'::jsonb)`,
+          [orgId, contact.id, topic.id],
+        ),
+      ).rejects.toThrow(/consent_event_source_structured_ck/);
+
+      await expect(
+        admin.query(
+          `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
+           VALUES ($1, $2, $3, 'opt_in', 'in_person', 'origin:front_desk', '{"channel":"manual","note":"raw pii"}'::jsonb)`,
+          [orgId, contact.id, topic.id],
+        ),
+      ).rejects.toThrow(/consent_event_evidence_structured_ck/);
+
+      await expect(
+        admin.query(
+          `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
+           VALUES ($1, $2, $3, 'opt_in', 'import_attested', 'import:system', '{"attestedSource":"Nguyen Van A"}'::jsonb)`,
+          [orgId, contact.id, topic.id],
+        ),
+      ).rejects.toThrow(/consent_event_evidence_structured_ck/);
+
+      await expect(
+        admin.query(
+          `INSERT INTO ludy_email.opt_in_token (org_id, contact_point_id, topic_id, token_sha256, source, expires_at)
+           VALUES ($1, $2, $3, $4, 'arbitrary-pii@example.com', now() + interval '1 day')`,
+          [orgId, contact.id, topic.id, 'f'.repeat(64)],
+        ),
+      ).rejects.toThrow(/opt_in_token_source_structured_ck/);
+    } finally {
+      await admin.end();
+    }
+
+    const erasure = await api.execute<PersonalDataErasure>(
+      'kernel.personal_data.erase',
+      { value: 'subject@example.com' },
+      { actor: asMfa(userId), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(erasure.erased).toContainEqual({ column: 'ludy_email.subscription.operator_note', rows: 1 });
+
+    const slug = `inv-${randomUUID().slice(0, 8)}`;
+    await api.execute(
+      'email.signup_form.create',
+      { slug, title: 'Inv form', topicId: topic.id, consentText: 'Agree', doubleOptIn: true, enabled: true },
+      { actor: asUser(userId), orgId, idempotencyKey: randomUUID() },
+    );
+    await expect(
+      emailSignupFormSubmit(api, {
+        slug,
+        email: 'check@example.com',
+        name: null,
+        metaSha256: 'bad-sha',
+        publicUrl: 'https://ludy.test',
+      }),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+
+    for (let i = 0; i < 5; i += 1) {
+      await emailSignupFormSubmit(api, {
+        slug,
+        email: 'burst-inv@example.com',
+        name: null,
+        metaSha256: 'a'.repeat(64),
+        publicUrl: 'https://ludy.test',
+      });
+    }
+    await expect(
+      emailSignupFormSubmit(api, {
+        slug,
+        email: 'burst-inv@example.com',
+        name: null,
+        metaSha256: 'a'.repeat(64),
+        publicUrl: 'https://ludy.test',
+      }),
+    ).rejects.toMatchObject({ code: 'RATE_LIMITED', status: 429 });
+  });
+});

@@ -127,17 +127,18 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
 
     const contact = await api.execute<EmailContact>(
       'email.contact.create',
-      { email: 'hoa@example.com', name: 'Hoa', topicIds: [topic.id], consentBasis: 'in_person', consentSource: 'event:hcmc' },
+      { email: 'hoa@example.com', name: 'Hoa', topicIds: [topic.id], consentBasis: 'in_person', consentSource: 'trade_show' },
       { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
     );
     expect(contact.subscriptions[0]?.status).toBe('subscribed');
 
-    const history = await api.query<{ events: Array<{ id: string; action: string; basis: string }> }>(
+    const history = await api.query<{ events: Array<{ id: string; action: string; basis: string; source: string }> }>(
       'email.consent.history',
       { contactPointId: contact.id },
       { actor: asUser(a.userId), orgId: a.orgId },
     );
     expect(history.events).toHaveLength(1);
+    expect(history.events[0]?.source).toBe('origin:trade_show');
     const eventId = history.events[0]!.id;
 
     // Append-only ledger rejects direct UPDATE and DELETE even from superuser/admin.
@@ -455,7 +456,7 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
         topicId: topic.id,
         consentMode: 'import_attested',
         attestation: {
-          source: 'pos-checkout',
+          source: 'checkout',
           basis: 'in_person',
           consentedAt: '2026-12-01T00:00:00.000Z',
           consentTextVersion: 'pos-v2',
@@ -475,7 +476,8 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       { contactPointId: attestedList.contacts[0]!.id },
       { actor: asUser(a.userId), orgId: a.orgId },
     );
-    expect(attestedHistory.events[0]?.evidence).toMatchObject({ consentTextVersion: 'pos-v2', attestedBasis: 'in_person' });
+    expect(attestedHistory.events[0]?.evidence).toMatchObject({ consentTextVersion: 'pos-v2', attestedBasis: 'in_person', attestedOrigin: 'checkout' });
+    expect(attestedHistory.events[0]?.evidence).not.toHaveProperty('attestedSource');
 
     // 5. PDPL erasure via secondary contact_point also anonymizes undocumented party.name when no PII remains.
     const cpOnlyPartyId = randomUUID();
@@ -503,7 +505,7 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
           topicId: topic.id,
           consentMode: 'import_attested',
           attestation: {
-            source: 'clock-test',
+            source: 'front_desk',
             basis: 'in_person',
             consentedAt: frozenNow.toISOString(),
             legalConfirmed: true,
@@ -534,5 +536,142 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('rejects free-text PII in consent_event, erases subscription.operator_note under PDPL, and maps signup 54000/22023 to 429/422 (#6306)', async () => {
+    const topic = await api.execute<EmailTopic>(
+      'email.topic.create',
+      { name: `PDPL ${randomUUID().slice(0, 6)}`, preferenceText: 'Kiểm thử PDPL', isDefault: false },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // 1. Contract rejects arbitrary free-text / PII in consentSource, source, and attestation.source.
+    await expect(
+      api.execute(
+        'email.contact.create',
+        { email: 'guard@example.com', topicIds: [topic.id], consentSource: 'lan@example.com' as never },
+        { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ status: 422 });
+    await expect(
+      api.execute(
+        'email.import.commit',
+        {
+          topicId: topic.id,
+          consentMode: 'import_attested',
+          attestation: {
+            source: 'Nguyễn Văn A - 0901234567' as never,
+            basis: 'in_person',
+            consentedAt: '2026-12-01T00:00:00.000Z',
+            legalConfirmed: true,
+          },
+          rows: [{ email: 'blocked@example.com' }],
+        },
+        { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ status: 422 });
+
+    // 2. Operator notes live on mutable ludy_email.subscription.operator_note, never in append-only consent_event, and are erased by PDPL.
+    const primary = await api.execute<EmailContact>(
+      'email.contact.create',
+      { email: 'primary-note@example.com', name: 'Primary', topicIds: [topic.id], consentBasis: 'in_person', consentSource: 'front_desk', note: 'Đăng ký tại quầy' },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(primary.subscriptions[0]?.operatorNote).toBe('Đăng ký tại quầy');
+
+    const secondary = await api.execute<EmailContact>(
+      'email.contact.create',
+      { email: 'secondary-note@example.com', name: 'Secondary', topicIds: [topic.id], consentBasis: 'in_person', consentSource: 'trade_show' },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    const changed = await api.execute<{ operatorNote: string | null }>(
+      'email.subscription.change',
+      {
+        contactPointId: secondary.id,
+        topicId: topic.id,
+        action: 'opt_in',
+        basis: 'in_person',
+        source: 'phone_call',
+        note: 'Giới thiệu bởi primary-note@example.com',
+      },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(changed.operatorNote).toBe('Giới thiệu bởi primary-note@example.com');
+
+    const secHistory = await api.query<{ events: Array<{ source: string; evidence: Record<string, unknown> }> }>(
+      'email.consent.history',
+      { contactPointId: secondary.id },
+      { actor: asUser(a.userId), orgId: a.orgId },
+    );
+    expect(secHistory.events[0]?.source).toBe('origin:phone_call');
+    expect(secHistory.events[0]?.evidence).not.toHaveProperty('note');
+
+    // Erasing primary-note@example.com clears BOTH primary's own subscription note AND secondary's note mentioning primary-note@example.com.
+    const erasePrimary = await api.execute<PersonalDataErasure>(
+      'kernel.personal_data.erase',
+      { value: 'primary-note@example.com' },
+      { actor: asMfa(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(erasePrimary.erased).toContainEqual({ column: 'ludy_email.subscription.operator_note', rows: 2 });
+
+    const secondaryAfter = await api.query<EmailContactList>(
+      'email.contact.list',
+      { query: 'secondary-note@example.com' },
+      { actor: asUser(a.userId), orgId: a.orgId },
+    );
+    expect(secondaryAfter.contacts[0]?.subscriptions[0]?.operatorNote).toBeNull();
+
+    // 3. Database CHECK constraints reject free-text source or note/attestedSource/unknown evidence keys directly at SQL level.
+    await expect(
+      admin(
+        `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
+         VALUES ($1, $2, $3, 'opt_in', 'in_person', 'lan@example.com', '{"channel":"manual"}'::jsonb)`,
+        [a.orgId, secondary.id, topic.id],
+      ),
+    ).rejects.toThrow(/consent_event_source_structured_ck/);
+    await expect(
+      admin(
+        `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
+         VALUES ($1, $2, $3, 'opt_in', 'in_person', 'origin:front_desk', '{"channel":"manual","note":"secret@example.com"}'::jsonb)`,
+        [a.orgId, secondary.id, topic.id],
+      ),
+    ).rejects.toThrow(/consent_event_evidence_structured_ck/);
+
+    // 4. Hosted signup form submission maps SQL 22023 -> HTTP 422 and SQL 54000 -> HTTP 429 through Runtime.orgless.
+    const slug = `limit-${randomUUID().slice(0, 8)}`;
+    await api.execute(
+      'email.signup_form.create',
+      { slug, title: 'Rate limit form', topicId: topic.id, consentText: 'Đồng ý nhận tin', doubleOptIn: true, enabled: true },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+
+    await expect(
+      emailSignupFormSubmit(api, {
+        slug,
+        email: 'valid-check@example.com',
+        name: 'Test',
+        metaSha256: 'not-a-sha256',
+        publicUrl: 'https://ludy.test',
+      }),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+
+    for (let i = 0; i < 5; i += 1) {
+      await emailSignupFormSubmit(api, {
+        slug,
+        email: 'burst@example.com',
+        name: 'Burst',
+        metaSha256: 'e'.repeat(64),
+        publicUrl: 'https://ludy.test',
+      });
+    }
+    await expect(
+      emailSignupFormSubmit(api, {
+        slug,
+        email: 'burst@example.com',
+        name: 'Burst',
+        metaSha256: 'e'.repeat(64),
+        publicUrl: 'https://ludy.test',
+      }),
+    ).rejects.toMatchObject({ code: 'RATE_LIMITED', status: 429 });
   });
 });

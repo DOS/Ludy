@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { readFileSync } from 'node:fs';
 import { QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -39,6 +40,7 @@ vi.mock('../src/lib/api.ts', async () => {
 
 const { EmailTemplatesPanel } = await import('../src/components/email-templates-panel.tsx');
 const { EmailMessagesPanel } = await import('../src/components/email-messages-panel.tsx');
+const { hostedSignupFormUrl } = await import('../src/routes/email.tsx');
 
 function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
   setActiveLocale(locale);
@@ -181,5 +183,12 @@ describe('Email E4 UI panels (#541)', () => {
         pageOrigin: 'https://app.example.com',
       }),
     ).toBe(true);
+  });
+
+  it('builds copyable hosted signup form URLs using serverOrigin() rather than window.location.origin (#6306)', () => {
+    expect(hostedSignupFormUrl('ban-tin', 'https://api.ludy.vn')).toBe('https://api.ludy.vn/-/f/ban-tin');
+    const routeSource = readFileSync(new URL('../src/routes/email.tsx', import.meta.url), 'utf8');
+    expect(routeSource).not.toContain('window.location.origin');
+    expect(routeSource).toContain('serverOrigin()');
   });
 });

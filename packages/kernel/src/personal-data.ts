@@ -122,6 +122,11 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Contact point address; cleared on PDPL erasure while keeping the keyed suppression hash in mail_suppression',
   },
+  'ludy_email.subscription.operator_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional operator note on an email subscription; cleared on PDPL erasure of the contact or any person mentioned in the note',
+  },
   // A visitor's booking on a public booking page (#1318).
   'ludy_crm.booking.visitor_name': { kind: 'name', handling: 'erase', reason: 'The name a visitor gave when booking a meeting' },
   'ludy_crm.booking.email': { kind: 'email', handling: 'erase', reason: 'The address a visitor gave when booking a meeting' },
@@ -2224,6 +2229,7 @@ export const personalDataErase = defineCommand({
         .onConflict((oc) => oc.columns(['org_id', 'to_hash', 'scope']).where('lifted_at', 'is', null).doNothing())
         .execute();
     }
+    let clearedEmailSubNotes = 0;
     if (contactPoints.length > 0) {
       const cpIds = contactPoints.map((cp) => cp.id);
       await sql`SELECT ludy_email.personal_data_erase_opt_in_tokens(${cpIds}::uuid[])`.execute(ctx.trx);
@@ -2258,6 +2264,14 @@ export const personalDataErase = defineCommand({
           .where('id', '=', sub.id)
           .execute();
       }
+      const { rows: clearedCpNotes } = await sql<{ id: string }>`
+        UPDATE ludy_email.subscription
+           SET operator_note = NULL, updated_at = ${ctx.now}
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND contact_point_id = ANY(${cpIds}::uuid[])
+           AND operator_note IS NOT NULL
+         RETURNING id`.execute(ctx.trx);
+      clearedEmailSubNotes += clearedCpNotes.length;
       await ctx.trx
         .updateTable('ludy_kernel.contact_point')
         .set({ value_norm: null, verified_at: null, erased_at: ctx.now, updated_at: ctx.now })
@@ -2289,6 +2303,14 @@ export const personalDataErase = defineCommand({
         add('ludy_kernel.party.name', erasedCpParties.length);
       }
     }
+    const { rows: clearedMentionNotes } = await sql<{ id: string }>`
+      UPDATE ludy_email.subscription
+         SET operator_note = NULL, updated_at = ${ctx.now}
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND operator_note IS NOT NULL
+         AND ${freeTextMatch(probe, sql.ref('operator_note'))}
+       RETURNING id`.execute(ctx.trx);
+    add('ludy_email.subscription.operator_note', clearedEmailSubNotes + clearedMentionNotes.length);
     if (forgottenPartyIds.length > 0) {
       const { rows: clearedDealSignals } = await sql<{ id: string; had_label: boolean }>`
         UPDATE ludy_projects.roadmap_signal s
