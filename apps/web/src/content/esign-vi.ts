@@ -137,7 +137,7 @@ export const esignVi = {
   },
   soon: {
     title: 'Sắp ra mắt',
-    lead: 'Các hạng mục dưới đây còn phụ thuộc thông số đối tác thực tế, danh mục ngân hàng mở rộng hoặc thẩm định pháp lý trước khi bật cho doanh nghiệp dùng rộng rãi; đồng thời về tiến độ phát hành, bản v0.3.18 (Slices 1-7b-2 + điều hướng F7) đang chạy trên pilot, các lát cắt 7c-1, 7c-2, 7c-4, 7c-5 đã lên main chờ đợt thẻ phát hành v* kế tiếp, và 7c-3 đã hợp nhất trên dev chờ đưa lên main.',
+    lead: 'Các hạng mục dưới đây còn phụ thuộc thông số đối tác thực tế, danh mục ngân hàng mở rộng hoặc thẩm định pháp lý trước khi bật cho doanh nghiệp dùng rộng rãi; đồng thời về tiến độ phát hành, bản v0.3.18 (Slices 1-7b-2 + điều hướng F7) đang chạy trên pilot, các lát cắt 7c-1, 7c-2, 7c-4, 7c-5 đã lên main chờ đợt gắn thẻ v* kế tiếp, và 7c-3 đã hợp nhất trên dev chờ đưa lên main.',
     label: 'Sắp ra mắt',
     items: [
       {
@@ -463,7 +463,7 @@ export const esignVi = {
         id: 'docx-multi-doc',
         label: 'Word (.docx) 2 chiều, biến CRM, bộ mẫu & công thức',
         values: [
-          'Hộp cát thuần JS (không LibreOffice) chuyển .docx sang PDF A4, điền biến {{var_key}} từ CRM hoặc cho 1 vai trò bên ngoài tự điền 2 chiều trên /-/sign/d# và /-/sign/p kèm tối đa 1 người ký đối ứng nội bộ cố định, bộ mẫu 1-5 PDF/.docx, tối đa 10 điều kiện và công thức decimal.js kiểm tra tại máy chủ.',
+          'Hộp cát thuần JS (không LibreOffice) chuyển .docx sang PDF A4, điền biến {{var_key}} từ CRM hoặc cho 1 vai trò bên ngoài tự điền 2 chiều trên /-/sign/d# và /-/sign/p/<orgSlug> kèm tối đa 1 người ký đối ứng nội bộ cố định, bộ mẫu 1-5 PDF/.docx, tối đa 10 điều kiện và công thức decimal.js kiểm tra tại máy chủ.',
           'Chuyển .docx phía máy chủ qua LibreOffice, hỗ trợ liên kết trực tiếp và hồ sơ nhiều tài liệu (chưa có tiếp nhận biến .docx 2 chiều hay công thức VAT decimal.js phía máy chủ).',
           'Hỗ trợ Word .docx, Document Generation, bộ tài liệu và ô điều kiện/công thức trên các gói Business Pro hoặc IAM cao.',
           'Chuyển Word .docx sang PDF, hỗ trợ mẫu nhiều tài liệu và ký theo lô (chưa kèm bộ tính công thức VAT decimal.js độc lập).',

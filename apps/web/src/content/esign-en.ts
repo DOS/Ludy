@@ -458,7 +458,7 @@ export const esignEn: EsignCopy = {
         id: 'docx-multi-doc',
         label: '2-way Word .docx, CRM variables, bundles & formulas',
         values: [
-          'Pure-JS sandbox (zero LibreOffice) converts .docx to A4 PDF, fills {{var_key}} from CRM or 1 external role on 2-way public intake (/-/sign/d#, /-/sign/p) with up to 1 sequential fixed internal countersigner, reuses 1-5 PDF/.docx bundles, and evaluates up to 10 conditional rules plus server decimal.js formulas.',
+          'Pure-JS sandbox (zero LibreOffice) converts .docx to A4 PDF, fills {{var_key}} from CRM or 1 external role on 2-way public intake (/-/sign/d#, /-/sign/p/<orgSlug>) with up to 1 sequential fixed internal countersigner, reuses 1-5 PDF/.docx bundles, and evaluates up to 10 conditional rules plus server decimal.js formulas.',
           'Server-side LibreOffice conversion for .docx uploads, direct links and multi-document envelopes (without 2-way .docx intake or server decimal.js VAT formulas).',
           'Native Word .docx intake, Document Generation merge, multi-doc bundles and conditional/formula fields on Business Pro or higher IAM plans.',
           'Word .docx to PDF conversion, multi-document template packs and batch signing without a standalone decimal.js VAT formula engine.',
