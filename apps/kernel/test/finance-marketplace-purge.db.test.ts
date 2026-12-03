@@ -504,10 +504,111 @@ suite('purge of the never-booked files of a gone marketplace connection (#4284)'
     expect(await versions(file)).toEqual([]);
   });
 
-  it('is the worker\'s alone: no other login, and no context that is not the worker as the system in its own org, reaches the functions; the grace is 7 to 14 days and the expiry 30 to 90; the rule itself can be called by no role', async () => {
+  it('marks original_deleted_at when a member imports the staged file between object delete and apply, preserving the booked summary (#4305)', async () => {
     const o = await org();
     const id = await connection(o, 'shopee');
+    const bytes = new TextEncoder().encode(`order report race ${randomUUID()}`);
+    const sha256 = sha256Hex(bytes);
+    const storageKey = fileKey(o.orgId, sha256);
+    const generation = await store.put(storageKey, bytes);
+    const { fileId: file } = await rt.execute<{ fileId: string }>(
+      'kernel.file.ingest',
+      { filename: 'don-hang-race.csv', contentType: 'text/csv', sizeBytes: bytes.byteLength, sha256, storageKey, generation, source: 'upload' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    const orderNo = `2612R${randomUUID().slice(0, 6).toUpperCase()}`;
+    await rows("INSERT INTO ludy_kernel.extraction (org_id, file_id, method, status, result, checks) VALUES ($1, $2, 'unsupported', 'done', $3::jsonb, '[]')", [
+      o.orgId,
+      file,
+      JSON.stringify({
+        kind: 'marketplace_orders',
+        summary: {
+          state: 'staged',
+          platform: 'shopee',
+          profileVersion: '1',
+          profileConfirmed: true,
+          filename: 'don-hang-race.csv',
+          orders: 1,
+          lines: 1,
+          from: '2026-11-15',
+          to: '2026-11-15',
+          stages: { placed: 0, shipped: 1, completed: 0, cancelled: 0, returned: 0, unknown: 0 },
+          unknownStatuses: [],
+          ignoredRows: 0,
+        },
+        lines: [
+          {
+            rowNo: 2,
+            orderNo,
+            lineKey: 'SKU-RACE-1#1',
+            orderedAt: '2026-11-15',
+            shippedAt: '2026-11-16',
+            deliveredAt: null,
+            stage: 'shipped',
+            statusLabel: 'Đã giao',
+            sku: 'SKU-RACE-1',
+            itemName: 'Sản phẩm sàn',
+            quantity: '1',
+            unitPrice: '100000',
+            amount: '100000',
+          },
+        ],
+      }),
+    ]);
+    await rows('INSERT INTO ludy_finance.marketplace_connection_file (org_id, marketplace_connection_id, file_id) VALUES ($1, $2, $3)', [o.orgId, id, file]);
+    await disconnect(o, id);
+    await age(o, file, GRACE + 1);
+
+    // Simulate a member confirming the staged report right after the worker deletes the object and before apply runs.
+    let importedDuringRace = false;
+    const racingStore: BlobStore = {
+      put: (k, b) => store.put(k, b),
+      get: (k) => store.get(k),
+      delete: async (k) => {
+        await store.delete(k);
+        if (k === storageKey && !importedDuringRace) {
+          importedDuringRace = true;
+          await rt.execute('finance.marketplace.confirm', { fileId: file }, { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
+        }
+      },
+    };
+    const result = await runMarketplacePurge({ runtime: worker, workerDb, store: racingStore, log: { log: () => undefined, error: () => undefined } });
+    expect(importedDuringRace).toBe(true);
+    expect(result).toMatchObject({ failed: 0, deleted: 0, objects: 1 });
+    expect(store.has(storageKey)).toBe(false);
+
+    // The file row and booked summary stay intact, with original_deleted_at set.
+    const row = await fileRow(file);
+    expect(row).toBeDefined();
+    expect(row?.original_deleted_at).not.toBeNull();
+    expect(await versions(file)).toEqual([
+      { version: 1, state: 'staged' },
+      { version: 2, state: 'imported' },
+    ]);
+    const orders = await rt.query<Array<{ orderNo: string }>>('finance.marketplace.orders', { platform: 'shopee' }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(orders.some((ord) => ord.orderNo === orderNo)).toBe(true);
+    const statuses = await rt.query<Array<{ id: string; status: string }>>('kernel.files.batch', { ids: [file] }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(statuses).toEqual([expect.objectContaining({ id: file, status: 'imported' })]);
+
+    // Readers of the file bytes cleanly return FILE_ORIGINAL_DELETED / null instead of a missing-object error.
+    await expect(rt.query('kernel.file.get', { id: file }, { actor: asUser(o.owner), orgId: o.orgId })).rejects.toMatchObject({ code: 'FILE_ORIGINAL_DELETED', status: 409 });
+    await expect(rt.execute('kernel.file.reextract', { fileId: file }, { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() })).rejects.toMatchObject({ code: 'FILE_ORIGINAL_DELETED', status: 409 });
+    expect(await worker.query('finance.extraction.file', { fileId: file }, { actor: { type: 'system', component: 'finance.extract' }, orgId: o.orgId })).toBeNull();
+
+    // Audit records applied: false with originalDeleted: true, and a follow-up run leaves the file alone.
+    const audit = await rows<{ detail: Record<string, unknown> }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.marketplace_retention.apply' AND outcome = 'ok' ORDER BY occurred_at", [o.orgId]);
+    expect(audit).toHaveLength(1);
+    expect(audit[0]?.detail).toMatchObject({ applied: false, disconnected: true, originalDeleted: true, fileId: file, versions: 0 });
+    expect(await run()).toMatchObject({ failed: 0, deleted: 0, objects: 0 });
+  });
+
+  it('is the worker\'s alone: no other login, and no context that is not the worker as the system in its own org, reaches the functions; the grace is 7 to 14 days and the expiry 30 to 90; the rule itself can be called by no role', async () => {
+    const o = await org();
+    const other = await org();
+    const id = await connection(o, 'shopee');
+    const otherId = await connection(other, 'shopee');
     const file = await polled(o, id, ['staged']);
+    const otherFile = await polled(other, otherId, ['staged']);
     await disconnect(o, id);
     await age(o, file, GRACE + 1);
     // The list is the worker login without a context.
@@ -515,10 +616,12 @@ suite('purge of the never-booked files of a gone marketplace connection (#4284)'
     expect((await workerPool.query('SELECT * FROM ludy_finance.marketplace_purge_due($1, $2, 1000)', [GRACE, EXPIRED])).rows.some((r) => r.file_id === file)).toBe(true);
     for (const days of [0, 1, 6, 15, -1]) await expect(workerPool.query('SELECT * FROM ludy_finance.marketplace_purge_due($1, $2, 10)', [days, EXPIRED])).rejects.toMatchObject({ code: '22023' });
     for (const expired of [0, 1, 29, 91]) await expect(workerPool.query('SELECT * FROM ludy_finance.marketplace_purge_due($1, $2, 10)', [GRACE, expired])).rejects.toMatchObject({ code: '22023' });
-    // key, apply and adopt need the system context of the file's own org: a bare worker login has none, and the application login is not the worker.
+    // key, apply, mark_original_deleted and adopt need the system context of the file's own org: a bare worker login has none, and the application login is not the worker.
     await expect(workerPool.query('SELECT * FROM ludy_finance.marketplace_purge_apply($1::uuid, $2::uuid, $3, $4)', [o.orgId, file, GRACE, EXPIRED])).rejects.toBeDefined();
     await expect(workerPool.query('SELECT * FROM ludy_finance.marketplace_purge_key($1::uuid, $2::uuid, $3, $4)', [o.orgId, file, GRACE, EXPIRED])).rejects.toBeDefined();
+    await expect(workerPool.query('SELECT ludy_finance.marketplace_purge_mark_original_deleted($1::uuid, $2::uuid)', [o.orgId, file])).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('MARKETPLACE_PURGE_WORKER_ONLY') });
     await expect(pool.query('SELECT * FROM ludy_finance.marketplace_purge_apply($1::uuid, $2::uuid, $3, $4)', [o.orgId, file, GRACE, EXPIRED])).rejects.toBeDefined();
+    await expect(pool.query('SELECT ludy_finance.marketplace_purge_mark_original_deleted($1::uuid, $2::uuid)', [o.orgId, file])).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('permission denied') });
     // A real connection of the same org, so only the context guard can be what refuses. The worker login reaches the function and its guard refuses the missing context; the application login has no
     // EXECUTE on it at all, so the database refuses before the function runs.
     const target = await connection(o, 'lazada');
@@ -529,8 +632,10 @@ suite('purge of the never-booked files of a gone marketplace connection (#4284)'
       await expect(target.query('SELECT * FROM ludy_finance.marketplace_purge_candidates(NULL, NULL, $1, $2)', [GRACE, EXPIRED])).rejects.toBeDefined();
       await expect(target.query('SELECT ludy_finance.marketplace_purge_referenced($1::uuid, $2::uuid)', [o.orgId, file])).rejects.toBeDefined();
     }
-    // The command is the system's alone: a person is refused, and nothing is deleted.
-    await expect(rt.execute('finance.marketplace_retention.apply', { fileId: file, disconnected: true }, { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() })).rejects.toBeDefined();
+    // The command is the system's alone: a person is refused, cross-org objectDeleted leaves the other org's file unmarked, and nothing is deleted.
+    await expect(rt.execute('finance.marketplace_retention.apply', { fileId: file, disconnected: true, objectDeleted: true }, { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() })).rejects.toBeDefined();
+    expect(await worker.execute('finance.marketplace_retention.apply', { fileId: otherFile, disconnected: true, objectDeleted: true }, system(o))).toEqual({ applied: false, versions: 0 });
+    expect((await fileRow(otherFile))?.original_deleted_at).toBeNull();
     expect((await versions(file)).length).toBe(1);
     expect(await run()).toMatchObject({ failed: 0, deleted: 1 });
   });

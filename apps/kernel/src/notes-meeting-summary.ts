@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Reads a meeting's published summary (or the recorder's non-empty draft) through the audited sensitive-query path
-// and saves it as a shared org note linked to the meeting (#1679, step N10).
+// and saves it as a note linked to the meeting (#1679, step N10): shared with the org when the meeting is open to the org, the author's private note when it is for attendees only (#6108).
 import {
   NOTE_BODY_MAX,
   NOTE_TITLE_MAX,
@@ -52,7 +52,7 @@ export async function saveMeetingSummaryAsNote(
   let source = published;
   if (!source && results.isRecorder && hasContent(results.draft)) {
     if (results.draft?.tainted) {
-      throw new DomainError('DRAFT_NOT_REVIEWED', 409, 'Hãy rà soát bản nháp của Vy trước khi lưu thành ghi chú chung');
+      throw new DomainError('DRAFT_NOT_REVIEWED', 409, 'Hãy rà soát bản nháp của Vy trước khi lưu thành ghi chú');
     }
     source = results.draft;
   }

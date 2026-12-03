@@ -146,12 +146,76 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: 'Two-step pre-registration for #6012 (Stage 9D S9-4 1-time candidate interview booking consume definer gated via resolveBookingOrg in hr-interview-booking-http.ts)',
     expires: '2026-12-31',
   },
+  {
+    fn: 'ludy_email.public_page_org(text,text)',
+    app: 'email',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'public-page-gate.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Step 1 of 2 pre-registration for #542 (Email E5 public signup form and double opt-in org lookup definer gated via publicPageAllowed)',
+    expires: '2026-12-31',
+  },
+  {
+    fn: 'ludy_email.signup_form_view(text)',
+    app: 'email',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'email-signup.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Step 1 of 2 pre-registration for #542 (Email E5 hosted signup form view definer gated via publicPageAllowed in email-signup.ts)',
+    expires: '2026-12-31',
+  },
+  {
+    fn: 'ludy_email.signup_form_submit(text,text,text,text,text)',
+    app: 'email',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'email-signup.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Step 1 of 2 pre-registration for #542 (Email E5 hosted signup form submission definer gated via publicPageAllowed in email-signup.ts)',
+    expires: '2026-12-31',
+  },
+  {
+    fn: 'ludy_email.signup_form_confirm(text)',
+    app: 'email',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'email-signup.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Step 1 of 2 pre-registration for #542 (Email E5 double opt-in confirmation definer gated via publicPageAllowed in email-signup.ts)',
+    expires: '2026-12-31',
+  },
 ];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   [
     'ludy_meetings.bot_session_open(uuid,text,integer)',
     'sealed-context definer (requires ctx_org_id, ctx_user_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only meetings.bot.start, which refuses without the consent record, takes the capture first and keeps the feature behind its env flag',
     { reason: 'Step 1 of 2 pre-registration for #6080 (L4b-2, ADR-0052: the definer that records a bot session and the SHA-256 of its single-use capture grant)', expires: '2026-12-31' },
+  ],
+  [
+    'ludy_meetings.bot_grant_exchange(text,uuid,text)',
+    'org-less definer for the API login alone (no member context: the bot holds no session); takes SHA-256 hashes only, spends the single-use capture grant of one meeting in the statement that finds it and stores the hash of a session token; one row or none for every refusal alike',
+    { reason: 'Step 1 of 2 pre-registration for #6081 (the meeting bot trades its capture grant once for a session token)', expires: '2026-12-31' },
+  ],
+  [
+    'ludy_meetings.bot_session_verify(text)',
+    'org-less read-only definer for the API login alone (no member context); turns the SHA-256 of a bot session token into its session while the session is claimed, the token unexpired, the capture open and the recorder an active member; one row or none for every refusal alike',
+    { reason: 'Step 1 of 2 pre-registration for #6081 (the edge verifies the meeting bot session token before it makes the bot facet actor)', expires: '2026-12-31' },
+  ],
+  [
+    'ludy_meetings.bot_session_use(uuid,uuid)',
+    'sealed-context definer (requires ctx_org_id and ctx_user_id); reachable only after the Runtime has run meetings.bot.chunk for an actor with the bot facet; locks the session row, re-reads its standing and renews the capture heartbeat; no row for every refusal alike',
+    { reason: 'Step 1 of 2 pre-registration for #6081 (the bot piece command checks its session in its own transaction and renews the capture heartbeat)', expires: '2026-12-31' },
+  ],
+  [
+    'ludy_meetings.bot_capture_restart(uuid)',
+    'sealed-context definer (requires ctx_org_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only meetings.bot.start; removes a bot capture that went silent before any piece was stored and ends its sessions',
+    { reason: 'Step 1 of 2 pre-registration for #6081 (a bot start after a lost capture with no stored piece)', expires: '2026-12-31' },
   ],
   [
     'ludy_meetings.erase_void_minutes_envelopes(uuid[])',
@@ -169,27 +233,16 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     { reason: 'Step 1 of 2 pre-registration for #6071 (the redaction writes the fixed mark over an accepted draft action item, which the action_item update policy hides from the tenant role)', expires: '2026-12-31' },
   ],
   [
+    'ludy_meetings.meeting_copies_clear(uuid)',
+    'sealed-context definer (requires ctx_org_id; takes a meeting id only and writes only rows of the context org whose source is that meeting); reachable only from the meeting delete trigger path, the recorder-only redaction command and the text and draft retention shred',
+    { reason: 'Step 1 of 2 pre-registration for #6037 (clears the roadmap signal quote and the triage item text copied from a meeting, on its delete, redaction and text shred)', expires: '2026-12-31' },
+  ],
+  [
     'ludy_projects.personal_erase_portal_machinery(text)',
     'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off',
     {
       reason: 'Two-step pre-registration for #5894 (Slice 2 PDPL erasure definer for MACHINERY table ludy_projects.portal_otp)',
       expires: '2026-12-16',
-    },
-  ],
-  [
-    'ludy_email.dkim_key_put(uuid,text,bytea)',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement',
-    {
-      reason: 'Step 1 of 2 pre-registration for #540 (Email E3 sender domain DKIM private key seal definer, granted to ludy_tenant)',
-      expires: '2026-12-31',
-    },
-  ],
-  [
-    'ludy_email.domain_held_elsewhere(text)',
-    'sealed-context definer (requires ctx_org_id and system actor); only reachable after Runtime enforces MODULE_OFF and entitlement',
-    {
-      reason: 'Step 1 of 2 pre-registration for #540 (Email E3 cross-org sender domain uniqueness check definer, granted to ludy_tenant)',
-      expires: '2026-12-31',
     },
   ],
   [
@@ -213,6 +266,22 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
     {
       reason: 'Two-step pre-registration for #6010 (Stage 9B self-service dependent list without sealed ID/tax values, granted to ludy_tenant)',
+      expires: '2026-12-31',
+    },
+  ],
+  [
+    'ludy_email.opt_in_token_put(uuid,uuid,text,timestamp with time zone)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement',
+    {
+      reason: 'Step 1 of 2 pre-registration for #542 (Email E5 stores hashed double opt-in confirmation tokens in MACHINERY table ludy_email.opt_in_token)',
+      expires: '2026-12-31',
+    },
+  ],
+  [
+    'ludy_email.personal_data_erase_opt_in_tokens(uuid[])',
+    'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off',
+    {
+      reason: 'Step 1 of 2 pre-registration for #542 (Email E5 PDPL erasure cleanup definer for MACHINERY table ludy_email.opt_in_token)',
       expires: '2026-12-31',
     },
   ],
@@ -327,6 +396,8 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_ads.launch_commitments_of(text,date,date,uuid)', 'sealed-context helper delegating to ludy_ads.launch_commitments_pick (requires ctx_org_id/ctx_actor_type inside Runtime-gated commands/queries)'],
   ['ludy_ads.launch_request_retry(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_crm.booking_manage_token(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_email.dkim_key_put(uuid,text,bytea)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
+  ['ludy_email.domain_held_elsewhere(text)', 'sealed-context definer (requires ctx_org_id and system actor); only reachable after Runtime enforces MODULE_OFF and entitlement'],
   ['ludy_finance.bank_account_rule_hash(integer,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_finance.bank_feed_hook_set(uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_finance.bank_feed_hook_status(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],

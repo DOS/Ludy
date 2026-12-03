@@ -328,7 +328,7 @@ suite('fiscal year archive packages (#922)', () => {
     const pdfProposed = await extractAndPropose({ runtime: workerRuntime, store, extractor: reading as never, extract: pdfExtract, today: () => '2026-10-21' }, pdfOrg.orgId, pdf.fileId);
     const proposalId = String(pdfProposed.proposalId);
     expect(pdfProposed.proposalId).toEqual(expect.any(String));
-    const edited = await rpc('inbox/edit', await tokenFor(owner), { id: proposalId, revision: 1, lineAccounts: [{ lineNo: 3, debitAccount: '6421' }], idempotencyKey: randomUUID() }, pdfOrg.slug);
+    const edited = await rpc('inbox/edit', await tokenFor(owner), { id: proposalId, revision: 1, lineAccounts: [{ lineNo: 3, account: '6421' }], idempotencyKey: randomUUID() }, pdfOrg.slug);
     expect(edited.status).toBe(200);
     const approved = await rpc(
       'inbox/approve',

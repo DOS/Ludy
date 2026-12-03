@@ -61,15 +61,22 @@ function ConnectionItem({ connection, series, entities, canManage }: { connectio
   const disconnect = useMutation(orpc.einvoice.connections.disconnect.mutationOptions({ onSuccess: refresh }));
   const entity = entities.length > 1 ? entities.find((e) => e.id === connection.legalEntityId) : undefined;
   const rows = seriesOf(series, connection);
-  const live = connection.status === 'active';
+  const ownerLeft = connection.statusReason === 'owner_left';
+  const live = connection.status === 'active' && !ownerLeft;
+  const badgeKey = ownerLeft ? 'status.owner_left' : STATUS_KEYS[connection.status];
   return (
     <li className="py-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="text-sm font-medium">{connection.displayName}</span>
-        <Badge variant={live ? 'secondary' : 'outline'}>{t(STATUS_KEYS[connection.status])}</Badge>
+        <Badge variant={live ? 'secondary' : 'outline'}>{t(badgeKey)}</Badge>
         {entity && <span className="text-xs text-muted-foreground">{entity.name}</span>}
         <span className="text-xs text-muted-foreground tabular-nums">{t('sellerTaxCodeIs', { code: connection.sellerTaxCode })}</span>
       </div>
+      {ownerLeft && (
+        <p data-testid="einvoice-owner-left" className="mt-1 text-xs text-destructive">
+          {t('ownerLeftNotice')}
+        </p>
+      )}
       <p className="mt-1 text-sm text-muted-foreground">
         {connection.lastTestState ? `${t(STATE_KEYS[connection.lastTestState])}${connection.lastTestedAt ? ` · ${t('testedAt', { when: f.dateTime(connection.lastTestedAt) })}` : ''}` : t('neverTested')}
       </p>
@@ -137,6 +144,7 @@ function ConnectForm({ providers, entities }: { providers: readonly EInvoiceProv
       onSuccess: async () => {
         setFields({});
         setTaxCode('');
+        connect.reset();
         await refresh();
       },
     }),

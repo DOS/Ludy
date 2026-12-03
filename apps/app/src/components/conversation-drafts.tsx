@@ -18,6 +18,7 @@ import {
   type SavedReplyView,
 } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
+import { AiActionButton } from './ai-action-button.tsx';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
@@ -96,9 +97,9 @@ export function DraftPanel({ detail, onUse, onUseSaved }: { detail: Conversation
       )}
       {showAsk && (
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" size="sm" className={TOUCH_BUTTON} variant="outline" loading={ask.isPending} data-testid="conversation-draft-ask" onClick={() => ask.mutate()}>
+          <AiActionButton aiModule="conversation" type="button" size="sm" className={TOUCH_BUTTON} variant="outline" loading={ask.isPending} data-testid="conversation-draft-ask" onClick={() => ask.mutate()}>
             {t('draft.ask')}
-          </Button>
+          </AiActionButton>
           {ask.error && <ErrorText>{errorMessage(ask.error)}</ErrorText>}
         </div>
       )}
