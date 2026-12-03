@@ -7521,6 +7521,18 @@ export const vi = {
       line: 'Bên em xin nhắc về việc "{title}", hạn {date}, hiện vẫn chưa xong.',
       closing: 'Anh/chị cho bên em biết khi nào xong nhé. Em cảm ơn.',
     },
+    // Promise-to-pay reminder pause proposal (#6098 step 1): deterministic pause suggestion from published decisions or items, applied only on click.
+    payPromise: {
+      title: 'Khách hẹn trả trong biên bản',
+      desc: 'Biên bản đã công bố có ghi ngày hẹn thanh toán cho khách hàng đang có hóa đơn quá hạn. Bấm bên dưới để tạm dừng nhắc thu nợ đến ngày đó; chưa có gì thay đổi trước khi bạn bấm.',
+      citedLabel: 'Dòng trích từ biên bản đã công bố',
+      customerSingle: 'Khách hàng có hóa đơn quá hạn: {name}',
+      customerLabel: 'Khách hàng cần tạm dừng nhắc nợ',
+      pickCustomer: 'Chọn khách hàng',
+      alreadyPaused: 'Nhắc thu nợ cho {name} đã được tạm dừng đến ngày {date}.',
+      saved: 'Đã tạm dừng nhắc thu nợ cho {name} đến ngày {date}.',
+      apply: 'Tạm dừng nhắc đến ngày {date}',
+    },
     // A series of meetings (#3542): the open items of the previous meeting, and the recorder's click that says a meeting follows an earlier one.
     series: {
       title: 'Việc còn dở từ buổi trước',
@@ -23930,6 +23942,9 @@ export const vi = {
       },
       reminder: {
         overdue_items: 'Xem các việc đã công bố của cuộc họp mà quá hạn và còn mở',
+      },
+      pay_promise: {
+        check: 'Kiểm tra biên bản đã công bố tìm lời hẹn trả của khách để đề xuất tạm dừng nhắc nợ',
       },
       search: 'Tìm trong bản ghi các cuộc họp',
       transcript: {
