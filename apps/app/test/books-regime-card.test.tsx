@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BooksRegimeEntity, BooksRegimeState } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { catalog } from '../src/i18n/runtime.ts';
+import { formatDate } from '../src/lib/format.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 
@@ -189,9 +190,9 @@ describe('BooksRegimeCard', () => {
 
   it('offers a non-December fiscal year start date when provided by the state', () => {
     const html = render([entity({ nextSwitchDate: '2026-04-01' })], 'owner');
-    expect(html).toContain(prefix(b.offered));
-    expect(html).toContain(prefix(b.choose));
-    expect(html).toContain('2026');
+    const dateText = formatDate('2026-04-01', 'en');
+    expect(html).toContain(b.offered.replace('{date}', dateText));
+    expect(html).toContain(b.choose.replace('{date}', dateText));
   });
 
   it('shows the entity name only when there are several, and one block each', () => {

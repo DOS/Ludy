@@ -206,7 +206,10 @@ suite('the books regime has one write path, and only an owner opens it (#1403 sl
         purgeOrgId,
         entityId,
       ]);
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
       await c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [purgeOrgId]);
+      await c.query('COMMIT');
       for (const [command, actorType, actorId, daysAgo, detail] of [
         ['kernel.org.offboard', 'user', who.owner, 36, {}],
         ['kernel.org.export.record', 'system', null, 31, { format: 'crove.org-export.v2' }],
