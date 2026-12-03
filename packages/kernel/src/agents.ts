@@ -1026,6 +1026,27 @@ export const roadmapOtpCleanup = defineCommand({
   },
 });
 
+// Nightly keeping duty (#5894, ADR-0053, ADR-0062): prunes expired/invalidated client portal OTP challenges via definer even if Projects is switched off.
+export const portalOtpCleanup = defineCommand({
+  name: 'kernel.projects_portal.otp_cleanup',
+  input: z.strictObject({
+    cutoff: z.iso.datetime({ offset: true }),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<{ deleted: number }> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tác vụ hệ thống mới dọn mã OTP cổng khách hàng');
+    }
+    const { rows } = await sql<{ deleted: number }>`
+      SELECT ludy_projects.cleanup_portal_otp_org(${input.cutoff}::timestamptz) AS deleted`.execute(ctx.trx);
+    const deleted = Number(rows[0]?.deleted ?? 0);
+    ctx.audit({ deleted });
+    return { deleted };
+  },
+});
+
 // A person edits a task's title, description, due date or seat (projects plan docs/plan/projects.md step P1, #2588).
 // Refused while an agent's run holds a live lease on the task (TASK_CHECKED_OUT), when the new seat is archived
 // (POSITION_ARCHIVED) or when the new seat's holder cannot read the task's legal entity (OUTSIDE_LEGAL_ENTITY).
@@ -2564,6 +2585,7 @@ export const agentCommands = [
   createTaskFromRoadmap,
   createTaskFromTriage,
   roadmapOtpCleanup,
+  portalOtpCleanup,
   updateTask,
   checkoutTask,
   commentTask,
