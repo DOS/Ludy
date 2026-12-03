@@ -527,6 +527,22 @@ import {
   zSignTemplateDocumentReorderInput,
   zSignTemplateDocumentReorderResult,
 } from './sign.ts';
+import {
+  zSignBulkCancelInput,
+  zSignBulkCancelResult,
+  zSignBulkCheckListInput,
+  zSignBulkCheckListResult,
+  zSignBulkCreateInput,
+  zSignBulkCreateResult,
+  zSignBulkGetInput,
+  zSignBulkGetResult,
+  zSignBulkListInput,
+  zSignBulkListResult,
+  zSignBulkMintLinkInput,
+  zSignBulkMintLinkResult,
+  zSignBulkRetryFailedInput,
+  zSignBulkRetryFailedResult,
+} from './sign-bulk-send.ts';
 
   // Email (#540, email plan section 3.4): the sender domains an org sends from. Owners and admins read, add, recheck and remove them; every member
   // reads the From a mail of a stream may carry.
@@ -1060,5 +1076,14 @@ export const signContract = {
     reply: oc.input(zSignCommentReplyInput).output(zSignCommentReplyResult),
     resolve: oc.input(zSignCommentResolveInput).output(zSignCommentResolveResult),
     draft_reply: oc.input(zSignCommentDraftReplyInput).output(zSignCommentDraftReplyResult),
+  },
+  bulk: {
+    create: oc.input(zSignBulkCreateInput).output(zSignBulkCreateResult),
+    cancel: oc.input(zSignBulkCancelInput).output(zSignBulkCancelResult),
+    retry_failed: oc.input(zSignBulkRetryFailedInput).output(zSignBulkRetryFailedResult),
+    mint_link: oc.input(zSignBulkMintLinkInput).output(zSignBulkMintLinkResult),
+    list: oc.input(zSignBulkListInput).output(zSignBulkListResult),
+    get: oc.input(zSignBulkGetInput).output(zSignBulkGetResult),
+    check_list: oc.input(zSignBulkCheckListInput).output(zSignBulkCheckListResult),
   },
 };

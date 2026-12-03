@@ -254,3 +254,4 @@ export * from './contacts.ts';
 export * from './phone-cases.ts';
 export * from './plain-line.ts';
 export * from './engage-proposals.ts';
+export * from './sign-bulk-send.ts';

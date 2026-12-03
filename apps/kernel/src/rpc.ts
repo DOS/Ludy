@@ -183,6 +183,7 @@ import {
   analyzeSignAuditReadiness,
   analyzeSignPacketConsistency,
   askSignVault,
+  checkSignBulkList,
   compareSignPdfVersions,
   draftSignCommentReply,
   draftEnvelopePostSealSummary,
@@ -8010,6 +8011,27 @@ export function createRpcHandler(
         draft_reply: os.sign.comment.draft_reply.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             draftSignCommentReply({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
+      },
+      bulk: {
+        create: os.sign.bulk.create.handler(signCommand('sign.bulk.create')),
+        cancel: os.sign.bulk.cancel.handler(signCommand('sign.bulk.cancel')),
+        retry_failed: os.sign.bulk.retry_failed.handler(signCommand('sign.bulk.retry_failed')),
+        mint_link: os.sign.bulk.mint_link.handler(signNoIdempotencyCommand('sign.bulk.mint_link')),
+        list: os.sign.bulk.list.handler(signQuery('sign.bulk.list')),
+        get: os.sign.bulk.get.handler(signQuery('sign.bulk.get')),
+        check_list: os.sign.bulk.check_list.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            checkSignBulkList({
               ai: signCoworker,
               runtime,
               orgId,

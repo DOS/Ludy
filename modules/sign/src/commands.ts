@@ -92,6 +92,7 @@ import {
   type IssuedSigningLink,
 } from './shared.ts';
 import { signDepositCommands } from './deposit.ts';
+import { signBulkCommands } from './bulk-send.ts';
 import { signCaCommands } from './ca.ts';
 import { signCommentCommands } from './comments.ts';
 import { signKycCommands } from './kyc.ts';
@@ -2818,4 +2819,5 @@ export const signCommands = [
   ...signDossierCommands,
   ...signPageTextCommands,
   ...signCommentCommands,
+  ...signBulkCommands,
 ];

@@ -791,6 +791,14 @@ function createStubRuntime() {
         },
         usage: zeroUsage,
       }),
+      bulkListCheck: async () => ({
+        output: {
+          summaryText: 'Danh sach co 2 dong hop le, san sang gui.',
+          headerMappings: [{ header: 'Ghi chu khac', targetField: 'company_name', confidence: 'low' }],
+          warnings: [],
+        },
+        usage: zeroUsage,
+      }),
       auditReadiness: async () => ({
         output: {
           summaryText: 'Co 1 ho so thieu bien ban nghiem thu/thanh ly lien ket.',

@@ -252,6 +252,7 @@ export interface KernelAdapters {
             | 'answerVaultQuestion'
             | 'checkPlaybook'
             | 'checkKycAttachment'
+            | 'checkBulkList'
           >
         >)
     | null;

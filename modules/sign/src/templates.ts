@@ -254,7 +254,7 @@ function assertTemplateEditable(status: string): void {
   }
 }
 
-function parseMergeVariables(raw: unknown): string[] {
+export function parseMergeVariables(raw: unknown): string[] {
   const parsed = z
     .array(z.string().regex(SIGN_DOCX_VAR_KEY_PATTERN))
     .max(SIGN_DOCX_MAX_MERGE_VARS)
@@ -4034,6 +4034,7 @@ export const docxMergeComplete = defineCommand({
         'page_count',
         'source_sha256',
         'expires_at',
+        'bulk_send_id',
         'created_by',
         'version',
       ])
@@ -4191,6 +4192,13 @@ export const docxMergeComplete = defineCommand({
           },
           occurredAt: ctx.now,
         });
+        if (row.bulk_send_id !== null) {
+          await ctx.emit('sign.bulk.recipient_ready', {
+            bulkSendId: row.bulk_send_id,
+            envelopeId: row.id,
+            outcome: 'failed',
+          });
+        }
         ctx.audit({
           envelopeId: row.id,
           documentId: targetDoc.id,
@@ -4481,6 +4489,13 @@ export const docxMergeComplete = defineCommand({
           },
           occurredAt: ctx.now,
         });
+        if (row.bulk_send_id !== null) {
+          await ctx.emit('sign.bulk.recipient_ready', {
+            bulkSendId: row.bulk_send_id,
+            envelopeId: row.id,
+            outcome: 'failed',
+          });
+        }
         ctx.audit({
           envelopeId: row.id,
           ...(targetDoc ? { documentId: targetDoc.id } : {}),
@@ -4686,6 +4701,18 @@ export const docxMergeComplete = defineCommand({
         }
       }
 
+      if (
+        row.bulk_send_id !== null &&
+        otherPendingMergeDocs.length === 0 &&
+        siblingDocs.every((d) => d.inspect_status === 'passed')
+      ) {
+        await ctx.emit('sign.bulk.recipient_ready', {
+          bulkSendId: row.bulk_send_id,
+          envelopeId: row.id,
+          outcome: 'passed',
+        });
+      }
+
       ctx.audit({
         envelopeId: row.id,
         ...(targetDoc ? { documentId: targetDoc.id } : {}),
@@ -4756,6 +4783,13 @@ export const docxMergeComplete = defineCommand({
       },
       occurredAt: ctx.now,
     });
+    if (row.bulk_send_id !== null) {
+      await ctx.emit('sign.bulk.recipient_ready', {
+        bulkSendId: row.bulk_send_id,
+        envelopeId: row.id,
+        outcome: 'failed',
+      });
+    }
     ctx.audit({
       envelopeId: row.id,
       ...(targetDoc ? { documentId: targetDoc.id } : {}),
