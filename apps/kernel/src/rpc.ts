@@ -197,7 +197,7 @@ import {
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
-import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest } from './member-vy-ports.ts';
+import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
@@ -1759,6 +1759,14 @@ export function createRpcHandler(
           checkIn: os.hr.self.attendance.checkIn.handler(hrCommand('hr.self.attendance.check_in')),
           checkOut: os.hr.self.attendance.checkOut.handler(hrCommand('hr.self.attendance.check_out')),
           list: os.hr.self.attendance.list.handler(hrQuery('hr.self.attendance.list')),
+          corrections: {
+            list: os.hr.self.attendance.corrections.list.handler(hrQuery('hr.self.attendance.corrections.list')),
+            submit: os.hr.self.attendance.corrections.submit.handler(hrCommand('hr.self.attendance.corrections.submit')),
+            cancel: os.hr.self.attendance.corrections.cancel.handler(hrCommand('hr.self.attendance.corrections.cancel')),
+          },
+        },
+        compOff: {
+          balance: os.hr.self.compOff.balance.handler(hrQuery('hr.self.comp_off.balance')),
         },
         onboarding: {
           get: os.hr.self.onboarding.get.handler(hrQuery('hr.self.onboarding.get')),
@@ -1911,6 +1919,16 @@ export function createRpcHandler(
         list: os.hr.attendance.list.handler(hrQuery('hr.attendance.list')),
         adjust: os.hr.attendance.adjust.handler(hrCommand('hr.attendance.adjust')),
         decideException: os.hr.attendance.decideException.handler(hrCommand('hr.attendance.exception.decide')),
+        corrections: {
+          list: os.hr.attendance.corrections.list.handler(hrQuery('hr.attendance.corrections.list')),
+          approveL1: os.hr.attendance.corrections.approveL1.handler(hrCommand('hr.attendance.corrections.approve_l1')),
+          approveFinal: os.hr.attendance.corrections.approveFinal.handler(hrCommand('hr.attendance.corrections.approve_final')),
+          reject: os.hr.attendance.corrections.reject.handler(hrCommand('hr.attendance.corrections.reject')),
+        },
+        compOff: {
+          list: os.hr.attendance.compOff.list.handler(hrQuery('hr.comp_off.list')),
+          adjust: os.hr.attendance.compOff.adjust.handler(hrCommand('hr.comp_off.adjust')),
+        },
         qr: {
           rotate: os.hr.attendance.qr.rotate.handler(hrCommand('hr.attendance.qr.rotate')),
         },
@@ -1937,6 +1955,7 @@ export function createRpcHandler(
         approveL1: os.hr.overtimeRequests.approveL1.handler(hrCommand('hr.overtime.approve_l1')),
         approveFinal: os.hr.overtimeRequests.approveFinal.handler(hrCommand('hr.overtime.approve_final')),
         reject: os.hr.overtimeRequests.reject.handler(hrCommand('hr.overtime.reject')),
+        creditCompOff: os.hr.overtimeRequests.creditCompOff.handler(hrCommand('hr.overtime.credit_comp_off')),
         settings: {
           get: os.hr.overtimeRequests.settings.get.handler(hrQuery('hr.overtime.settings.get')),
           set: os.hr.overtimeRequests.settings.set.handler(hrCommand('hr.overtime.settings.set')),
@@ -2549,6 +2568,10 @@ export function createRpcHandler(
       },
       payPromise: {
         check: os.meetings.payPromise.check.handler(meetingsQuery('meetings.pay_promise.check')),
+        status: os.meetings.payPromise.status.handler(meetingsQuery('meetings.pay_promise.status')),
+        vy: os.meetings.payPromise.vy.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => runMeetingPayPromise({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input.meetingId)),
+        ),
       },
       template: {
         list: os.meetings.template.list.handler(meetingsQuery('meetings.template.list')),

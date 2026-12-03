@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// "Hẹn thanh toán" (#6098 step 1), rendered on the server: shows the cited published line, customer selector when
-// 2+ overdue customers exist, already-paused status when pausedUntil >= promisedOn, and nothing when Finance or
-// Meetings is uninstalled or when there is no proposal. Asserts exact VI/EN key parity.
+// "Hẹn thanh toán" (#6098 steps 1 and 2), rendered on the server:
+// - Step 1: shows cited published line, customer selector for 2+ overdue customers, already-paused status when
+//   pausedUntil covers promisedOn, and nothing when Finance/Meetings is uninstalled or config fails.
+// - Step 2: shows the Vy trigger card (AiActionButton) when deterministic proposal is null, overdue parties exist,
+//   and meetings.pay_promise status is enabled; stays hidden when status is disabled (AI off). Asserts VI/EN parity.
 import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
@@ -35,7 +37,7 @@ vi.mock('../src/lib/auth.ts', () => ({
   },
 }));
 
-const { MeetingPayPromise } = await import('../src/components/meeting-pay-promise.tsx');
+const { MeetingPayPromise, payPromiseRunCodeOf, payPromiseNoneKey } = await import('../src/components/meeting-pay-promise.tsx');
 
 const P1 = '0197a3c0-1111-7000-8000-000000000011';
 const P2 = '0197a3c0-1111-7000-8000-000000000012';
@@ -49,8 +51,13 @@ const PROPOSAL = {
   itemId: null,
 };
 
-function render(data: unknown, locale: 'en' | 'vi' = 'en'): string {
+function render(
+  data: unknown,
+  locale: 'en' | 'vi' = 'en',
+  vyStatus?: { meetingId: string; enabled: boolean; reason: 'off' | 'not_recorder' | null },
+): string {
   if (data !== undefined) client.current.setQueryData(['meetings', 'payPromise', 'check'], data);
+  if (vyStatus !== undefined) client.current.setQueryData(['meetings', 'payPromise', 'status'], vyStatus);
   return renderToStaticMarkup(
     <QueryClientProvider client={client.current}>
       <IntlProvider locale={locale} messages={catalog(locale)}>
@@ -109,7 +116,31 @@ describe('MeetingPayPromise', () => {
     expect(html).toContain('disabled=""');
   });
 
-  it('renders nothing without Finance, without Meetings, with no proposal, or when config fails', () => {
+  it('shows the Vy trigger card when proposal is null, overdue parties exist, and AI status is enabled', () => {
+    const html = render(
+      { meetingId: M1, parties: [{ partyId: P1, name: 'Công ty Hoa Mai', pausedUntil: null }], proposal: null },
+      'vi',
+      { meetingId: M1, enabled: true, reason: null },
+    );
+    expect(html).toContain('data-testid="meeting-pay-promise-vy-card"');
+    expect(html).toContain('data-testid="meeting-pay-promise-vy"');
+    expect(html).toContain(viMessages.meetings.payPromise.askVy);
+
+    expect(payPromiseRunCodeOf('PAY_PROMISE_TIMEOUT')).toBe('PAY_PROMISE_TIMEOUT');
+    expect(payPromiseRunCodeOf('UNKNOWN_CODE')).toBe('default');
+    expect(payPromiseRunCodeOf(null)).toBe('default');
+    expect(payPromiseNoneKey(0)).toBe('vyNone');
+    expect(payPromiseNoneKey(1)).toBe('vyUnchecked');
+  });
+
+  it('renders nothing without Finance, without Meetings, with AI off when proposal is null, or when config fails', () => {
+    expect(
+      render(
+        { meetingId: M1, parties: [{ partyId: P1, name: 'Hoa Mai', pausedUntil: null }], proposal: null },
+        'en',
+        { meetingId: M1, enabled: false, reason: 'off' },
+      ),
+    ).toBe('');
     expect(render({ meetingId: M1, parties: [{ partyId: P1, name: 'Hoa Mai', pausedUntil: null }], proposal: null })).toBe('');
     expect(render({ meetingId: M1, parties: [], proposal: PROPOSAL })).toBe('');
 
@@ -130,12 +161,21 @@ describe('MeetingPayPromise', () => {
       'vi',
     );
     expect(html).toContain(viMessages.meetings.payPromise.title);
-    expect(Object.keys(viMessages.meetings.payPromise).sort()).toEqual(Object.keys(en.meetings.payPromise).sort());
-    expect(Object.keys(viMessages.commands.meetings.pay_promise).sort()).toEqual(Object.keys(en.commands.meetings.pay_promise).sort());
-    for (const val of Object.values(viMessages.meetings.payPromise)) {
+    const flatKeys = (o: Record<string, unknown>): string[] =>
+      Object.entries(o).flatMap(([k, v]) => (typeof v === 'string' ? [k] : flatKeys(v as Record<string, unknown>).map((s) => `${k}.${s}`)));
+    const flatValues = (o: Record<string, unknown>): string[] =>
+      Object.values(o).flatMap((v) => (typeof v === 'string' ? [v] : flatValues(v as Record<string, unknown>)));
+
+    expect(flatKeys(viMessages.meetings.payPromise as unknown as Record<string, unknown>).sort()).toEqual(
+      flatKeys(en.meetings.payPromise as unknown as Record<string, unknown>).sort(),
+    );
+    expect(flatKeys(viMessages.commands.meetings.pay_promise as unknown as Record<string, unknown>).sort()).toEqual(
+      flatKeys(en.commands.meetings.pay_promise as unknown as Record<string, unknown>).sort(),
+    );
+    for (const val of flatValues(viMessages.meetings.payPromise as unknown as Record<string, unknown>)) {
       expect(val.includes(String.fromCharCode(0x2014))).toBe(false);
     }
-    for (const val of Object.values(en.meetings.payPromise)) {
+    for (const val of flatValues(en.meetings.payPromise as unknown as Record<string, unknown>)) {
       expect(val.includes(String.fromCharCode(0x2014))).toBe(false);
     }
   });

@@ -912,7 +912,9 @@ export const employeeErase = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_dependent', ['display_name', 'birth_date', 'national_id_sealed', 'tax_code_sealed']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'dependent_request', ['status', 'full_name', 'birth_date', 'national_id_sealed', 'tax_code_sealed', 'note', 'decision_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'leave_request', ['status', 'reason', 'decision_note', 'hospital_discharge_on', 'bhxh_certificate_no', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'attendance_correction_request', ['status', 'reason', 'decision_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'attendance_log', ['note', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'comp_off_entry', ['note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'onboarding_submission', ['status', 'address', 'birth_date', 'national_id_sealed', 'bank_code', 'bank_account_sealed', 'tax_code_sealed', 'insurance_number_sealed', 'note', 'decision_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'overtime_request', ['status', 'reason', 'decision_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'probation_review', ['completed_tasks_snapshot', 'attendance_snapshot', 'review_note', 'ai_draft_note', 'updated_at']),
@@ -1047,6 +1049,14 @@ export const employeeErase = defineCommand({
       .where('status', '=', 'pending')
       .returning('id')
       .execute();
+    const cancelledAttendanceCorrections = await ctx.trx
+      .updateTable('ludy_hr.attendance_correction_request')
+      .set({ status: 'cancelled', updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where('status', 'in', ['pending', 'pending_l1', 'pending_final'])
+      .returning('id')
+      .execute();
     await ctx.trx
       .updateTable('ludy_hr.recurring_allowance')
       .set({ active: false, updated_at: ctx.now })
@@ -1113,6 +1123,22 @@ export const employeeErase = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('employee_id', '=', input.employeeId)
       .where('note', 'is not', null)
+      .execute();
+    const erasedAttendanceCorrections = await ctx.trx
+      .updateTable('ludy_hr.attendance_correction_request')
+      .set({ reason: null, decision_note: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where((eb) => eb.or([eb('reason', 'is not', null), eb('decision_note', 'is not', null)]))
+      .returning('id')
+      .execute();
+    const erasedCompOffEntries = await ctx.trx
+      .updateTable('ludy_hr.comp_off_entry')
+      .set({ note: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where('note', 'is not', null)
+      .returning('id')
       .execute();
     const erasedOnboarding = await ctx.trx
       .updateTable('ludy_hr.onboarding_submission')
@@ -1383,7 +1409,10 @@ export const employeeErase = defineCommand({
       cancelledShiftSwaps: cancelledShiftSwaps.length,
       cancelledKpiCommissions: cancelledKpiCommissions.length,
       cancelledOffboardingTasks: cancelledOffboardingTasks.length,
+      cancelledAttendanceCorrections: cancelledAttendanceCorrections.length,
       erasedOnboardingSubmissions: erasedOnboarding.length,
+      erasedAttendanceCorrections: erasedAttendanceCorrections.length,
+      erasedCompOffEntries: erasedCompOffEntries.length,
       erasedProbationReviews: erasedProbation.length,
       erasedAddendums: erasedAddendums.length,
       erasedAssetHandovers: erasedAssets.length,

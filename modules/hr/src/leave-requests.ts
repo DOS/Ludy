@@ -27,48 +27,28 @@ import {
 } from '@ludy/kernel-contract';
 import { money, toMoney } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { MANAGERS, memberLabel, userOf } from './employees.ts';
+import { assertSufficientCompOffForLeaveRequest, debitLeaveFromCompOff } from './comp-off.ts';
+import { lockEmployeeErasure, MANAGERS, memberLabel, userOf } from './employees.ts';
 import { erasedError, evaluateLeaveBalanceSummary, loadEmployeeForLeave, validateMonthlyLeaveBounds } from './leave.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
 import { employerName, figuresOfLine, LINE_COLUMNS, LINE_UPDATE_COLUMNS, lockOvertimeRun, syncEmployeeDraftPayrollLeave, type StoredLine } from './payroll-run.ts';
+import {
+  assertL1Authority,
+  assertNotSelfApprover,
+  resolveSelfEmployee,
+  selfNotLinked,
+  STAFF_ROLES,
+} from './self-helpers.ts';
 import { computeTeammateOverlaps } from './team-directory.ts';
 
-export const STAFF_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member'];
+export { assertL1Authority, assertNotSelfApprover, resolveSelfEmployee, selfNotLinked, STAFF_ROLES } from './self-helpers.ts';
 const LEAVE_REQUEST = hrManifest.tables.ludy_hr.leave_request;
 
-export const selfNotLinked = () =>
-  new DomainError('HR_SELF_NOT_LINKED', 403, 'Tài khoản của bạn chưa được liên kết với hồ sơ nhân viên nào');
 const requestNotFound = () =>
   new DomainError('HR_LEAVE_REQUEST_NOT_FOUND', 404, 'Không tìm thấy đơn xin nghỉ phép này');
 const invalidState = (message: string) =>
   new DomainError('HR_LEAVE_REQUEST_INVALID_STATE', 409, message);
-const selfApprovalBlocked = () =>
-  new DomainError('HR_LEAVE_REQUEST_SELF_APPROVAL', 403, 'Bạn không thể tự duyệt hoặc từ chối đơn xin nghỉ của chính mình');
-
-export async function resolveSelfEmployee(trx: QueryContext['trx'], orgId: string, userId: string) {
-  return trx
-    .selectFrom('ludy_hr.payroll_employee as e')
-    .leftJoin('ludy_kernel.legal_entity as le', (j) => j.onRef('le.org_id', '=', 'e.org_id').onRef('le.id', '=', 'e.legal_entity_id'))
-    .leftJoin('ludy_hr.department as d', (j) => j.onRef('d.org_id', '=', 'e.org_id').onRef('d.id', '=', 'e.department_id'))
-    .select([
-      'e.id',
-      'e.legal_entity_id',
-      'le.name as legal_entity_name',
-      'e.display_name',
-      'e.department_id',
-      'd.name as department_name',
-      'd.manager_user_id as department_manager_user_id',
-      'e.job_title',
-      'e.status',
-      'e.ended_on',
-      'e.erased_at',
-    ])
-    .where('e.org_id', '=', orgId)
-    .where('e.user_id', '=', userId)
-    .where('e.erased_at', 'is', null)
-    .executeTakeFirst();
-}
 
 async function resolveSelfHireDate(trx: QueryContext['trx'], orgId: string, employeeId: string): Promise<string | null> {
   const { rows } = await sql<{ hire_date: Date | string | null }>`
@@ -460,6 +440,11 @@ export const selfLeaveRequestSubmit = defineCommand({
       endedOn: emp.ended_on,
     });
 
+    if (input.kind === 'comp_off') {
+      await lockEmployeeErasure(ctx.trx, ctx.orgId, emp.id);
+      await assertSufficientCompOffForLeaveRequest(ctx.trx, ctx.orgId, emp.id, storedDays, input.startOn);
+    }
+
     let initialStatus: 'pending_l1' | 'pending_final' = 'pending_final';
     if (emp.department_id !== null) {
       const dept = await ctx.trx
@@ -731,67 +716,7 @@ export const leaveRequestList = defineQuery({
   },
 });
 
-export async function assertNotSelfApprover(
-  trx: QueryContext['trx'],
-  orgId: string,
-  callerUserId: string,
-  role: MemberRole,
-  employeeId: string,
-  allowSoleOwner: boolean,
-): Promise<boolean> {
-  const callerEmp = await resolveSelfEmployee(trx, orgId, callerUserId);
-  if (!callerEmp || callerEmp.id !== employeeId) return false;
-  if (!allowSoleOwner || role !== 'owner') {
-    throw selfApprovalBlocked();
-  }
-  const otherApprover = await trx
-    .selectFrom('ludy_kernel.tenant_member')
-    .select('user_id')
-    .where('org_id', '=', orgId)
-    .where('user_id', '!=', callerUserId)
-    .where('role', 'in', ['owner', 'admin'])
-    .limit(1)
-    .executeTakeFirst();
-  if (otherApprover) {
-    throw selfApprovalBlocked();
-  }
-  return true;
-}
-
-export async function assertL1Authority(
-  trx: QueryContext['trx'],
-  orgId: string,
-  callerUserId: string,
-  req: { employee_id: string; department_id: string | null },
-): Promise<'owner' | 'admin' | 'member'> {
-  const member = await trx
-    .selectFrom('ludy_kernel.tenant_member')
-    .select('role')
-    .where('org_id', '=', orgId)
-    .where('user_id', '=', callerUserId)
-    .executeTakeFirstOrThrow();
-  const role = member.role as MemberRole;
-  if (role === 'viewer') {
-    throw new DomainError('FORBIDDEN', 403, 'Người xem (viewer) không có quyền duyệt đơn nghỉ phép');
-  }
-  await assertNotSelfApprover(trx, orgId, callerUserId, role, req.employee_id, false);
-  if (role === 'owner' || role === 'admin') {
-    return role;
-  }
-  if (req.department_id === null) {
-    throw new DomainError('FORBIDDEN', 403, 'Chỉ quản lý phòng ban được phân công hoặc quản trị viên mới duyệt được đơn này');
-  }
-  const dept = await trx
-    .selectFrom('ludy_hr.department')
-    .select(['manager_user_id', 'archived_at'])
-    .where('org_id', '=', orgId)
-    .where('id', '=', req.department_id)
-    .executeTakeFirst();
-  if (!dept || dept.archived_at !== null || dept.manager_user_id !== callerUserId) {
-    throw new DomainError('FORBIDDEN', 403, 'Chỉ quản lý phòng ban được phân công hoặc quản trị viên mới duyệt được đơn này');
-  }
-  return role;
-}
+// Lock helpers (`assertNotSelfApprover`, `assertL1Authority`) are re-exported from `./self-helpers.ts` above.
 
 async function assertEmployeeNotErasedForLeaveRequest(
   trx: QueryContext['trx'],
@@ -935,6 +860,19 @@ export const leaveRequestApproveFinal = defineCommand({
   permission: 'hr.payroll.run',
   target: (input: { requestId: string }) => ({ type: 'hr.leave_request', id: input.requestId }),
   writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'comp_off_entry', [
+      'org_id',
+      'legal_entity_id',
+      'employee_id',
+      'hours_delta',
+      'source_kind',
+      'leave_request_id',
+      'work_date',
+      'status',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_leave_entry', [
       'org_id',
       'legal_entity_id',
@@ -985,7 +923,7 @@ export const leaveRequestApproveFinal = defineCommand({
     }
     const existing = await ctx.trx
       .selectFrom('ludy_hr.leave_request')
-      .select(['id', 'employee_id', 'month', 'kind', 'days', 'status'])
+      .select(['id', 'employee_id', 'month', 'start_on', 'kind', 'days', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.requestId)
       .forUpdate()
@@ -1029,6 +967,17 @@ export const leaveRequestApproveFinal = defineCommand({
       hireDate: iso(firstTerm.effective_from),
       endedOn: employee.ended_on,
     });
+
+    if (existing.kind === 'comp_off') {
+      await debitLeaveFromCompOff(ctx, {
+        leaveRequestId: existing.id,
+        legalEntityId: employee.legal_entity_id,
+        employeeId: employee.id,
+        days: toMoney(money(existing.days)),
+        workDate: existing.start_on,
+        actorUserId: callerUserId,
+      });
+    }
 
     const savedEntry = await ctx.trx
       .insertInto('ludy_hr.payroll_leave_entry')

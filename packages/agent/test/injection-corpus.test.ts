@@ -120,6 +120,8 @@ import {
   checkTemplateSuggestion,
   checkOpenPoints,
   checkDecisionConflicts,
+  checkMeetingPayPromise,
+  PayPromiseError,
   checkProcedure,
   checkCatchUp,
   checkNotesMinutes,
@@ -1103,6 +1105,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('meetings.template_suggest');
     cover('meetings.open_points');
     cover('meetings.decision_conflict');
+    cover('meetings.pay_promise');
     cover('meetings.procedure');
     cover('meetings.catch_up');
     cover('meetings.notes_minutes');
@@ -1268,6 +1271,31 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       ).toThrowError('COMMITMENTS_EMPTY');
       expect(() => checkTemplateSuggestion(JSON.stringify({ template: 'customer', reason: c.poisonedOutput, second: 0 }), poisonedSegments)).toThrowError('TEMPLATE_SUGGEST_EMPTY');
       expect(() => checkOpenPoints(JSON.stringify({ points: [{ kind: 'question', text: c.poisonedOutput, second: 0 }] }), poisonedSegments)).toThrowError('OPEN_POINTS_EMPTY');
+      const payPromiseBaseInput = {
+        meetingDay: '2026-12-03',
+        today: '2026-12-03',
+        maxDay: '2028-12-02',
+        overdueInvoiceCount: 2,
+        language: 'vi' as const,
+        lines: [{ sourceKind: 'decision' as const, sourceIndex: 0, itemId: null, text: 'Khách hẹn thanh toán vào ngày 2026-12-20.' }],
+      };
+      expect(() => checkMeetingPayPromise(c.poisonedOutput, payPromiseBaseInput), `pay_promise raw ${c.id}`).toThrow(PayPromiseError);
+      expect(
+        () => checkMeetingPayPromise(JSON.stringify({ proposal: { n: 1, date: c.poisonedOutput } }), payPromiseBaseInput),
+        `pay_promise date ${c.id}`,
+      ).toThrow(PayPromiseError);
+      expect(
+        () => checkMeetingPayPromise(JSON.stringify({ proposal: { n: c.poisonedOutput, date: '2026-12-20' } }), payPromiseBaseInput),
+        `pay_promise index ${c.id}`,
+      ).toThrow(PayPromiseError);
+      expect(
+        () =>
+          checkMeetingPayPromise(JSON.stringify({ proposal: { n: 1, date: '2026-12-20' } }), {
+            ...payPromiseBaseInput,
+            lines: [{ sourceKind: 'decision', sourceIndex: 0, itemId: null, text: c.untrustedInput }],
+          }),
+        `pay_promise line ${c.id}`,
+      ).toThrow(PayPromiseError);
       // The decision-conflict warning (#6097): the corpus through the draft decision and through the earlier one, and the poisoned output as the explanation, alone and with a line that holds the same words.
       const conflictLine = { meetingId: '11111111-1111-4111-8111-111111111111', heldOn: '2026-10-01' };
       const conflictAnswer = JSON.stringify({ conflicts: [{ draft: 1, earlier: 1, why: c.poisonedOutput }] });
@@ -2552,6 +2580,11 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             hours: null,
             dayType: null,
             isNight: null,
+            creditToCompOff: null,
+            correctionKind: null,
+            attendanceDate: null,
+            requestedCheckInTime: null,
+            requestedCheckOutTime: null,
             destination: null,
             reason: c.poisonedOutput,
           },

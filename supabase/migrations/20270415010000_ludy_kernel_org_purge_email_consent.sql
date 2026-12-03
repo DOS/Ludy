@@ -1,10 +1,11 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Issue #542 (Email E5): restate ludy_kernel.org_purge from
--- 20270414220000_ludy_kernel_org_purge_email_templates.sql preserving all
--- existing tables (including ludy_email.template_version and ludy_email.template)
--- and adding ludy_email.opt_in_token, ludy_email.subscription,
--- ludy_email.consent_event, ludy_email.signup_form, ludy_email.topic,
--- and ludy_kernel.contact_point in FK-safe order.
+-- 20270416120100_ludy_kernel_org_purge_stage9a.sql preserving all
+-- existing tables (including ludy_hr.comp_off_entry,
+-- ludy_hr.attendance_correction_request, ludy_email.template_version, and
+-- ludy_email.template) and adding ludy_email.opt_in_token,
+-- ludy_email.subscription, ludy_email.consent_event, ludy_email.signup_form,
+-- ludy_email.topic, and ludy_kernel.contact_point in FK-safe order.
 SET LOCAL lock_timeout = '2s';
 
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
@@ -158,6 +159,12 @@ BEGIN
   DELETE FROM ludy_hr.recurring_allowance ra WHERE ra.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.recurring_allowance', v_n);
+  DELETE FROM ludy_hr.comp_off_entry coe WHERE coe.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.comp_off_entry', v_n);
+  DELETE FROM ludy_hr.attendance_correction_request acr WHERE acr.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.attendance_correction_request', v_n);
   DELETE FROM ludy_hr.business_trip_request b WHERE b.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.business_trip_request', v_n);

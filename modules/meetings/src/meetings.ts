@@ -57,7 +57,7 @@ import { adherenceCommands, adherenceQueries } from './adherence.ts';
 import { agendaCommands, agendaQueries } from './agenda.ts';
 import { chatCommands, chatQueries } from './chat.ts';
 import { linkCommands, linkQueries } from './links.ts';
-import { payPromiseQueries } from './pay-promise.ts';
+import { payPromiseCommands, payPromiseQueries } from './pay-promise.ts';
 import { reminderQueries } from './reminder.ts';
 import { hookCommands, hookQueries } from './hook.ts';
 import { liveNotesCommands } from './live-notes.ts';
@@ -1250,6 +1250,7 @@ export const meetingsCommands = [
   ...templateSuggestCommands,
   ...openPointsCommands,
   ...decisionConflictCommands,
+  ...payPromiseCommands,
   ...procedureCommands,
   ...catchUpCommands,
   ...notesMinutesCommands,
