@@ -14,7 +14,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { EXPORT_TABLE_NAMES, createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { ConversationDetail, ConversationEvent, ConversationRetention } from '@ludy/kernel-contract';
 import { CredentialVault, DomainError, parseVaultKey, Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
-import { purgeExpiredConversations, runConversationDeletions, runConversationIntake } from '../src/conversations-worker.ts';
+import { purgeExpiredConversations, runConversationDeletions, runConversationIntake, runConversationSync } from '../src/conversations-worker.ts';
 import { acceptMetaDeletion, conversationSignedRequestHash, metaDeletionStatus, renderMetaDeletionStatus } from '../src/meta-deletion.ts';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
@@ -1395,5 +1395,108 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
       (await rows<{ hidden_at: Date | null }>('SELECT hidden_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [o.orgId, 'm-hide-seq']))[0]
         ?.hidden_at?.getTime(),
     ).toBe(hiddenBefore?.getTime());
+
+    // observedAt history sync on a partial erased identity must NOT enter preloadedHandledSet or mutate hide_observed_at.
+    const obsConvId = await thread(o, 't-obs-erased', 'Tin đồng bộ đã xóa', 'u-obs-erased');
+    const obsMsg = (
+      await rows<{ external_message_id: string; sent_at: Date }>(
+        'SELECT external_message_id, sent_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2',
+        [o.orgId, obsConvId],
+      )
+    )[0]!;
+    const obsIdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, obsConvId]))[0]!.identity_id;
+    await rows("UPDATE ludy_kernel.conversation_identity SET erased_at = now() + interval '1 minute' WHERE org_id = $1 AND id = $2", [o.orgId, obsIdentId]);
+    const obsIngestRes = await worker.execute<{ stored: number; duplicates: number; ignored: number }>(
+      'kernel.conversation.ingest',
+      {
+        connectionId: o.connectionId,
+        events: [
+          {
+            kind: 'comment_thread',
+            threadId: 't-obs-erased',
+            postId: 'post-1',
+            messageId: obsMsg.external_message_id,
+            direction: 'in',
+            contact: { id: 'u-obs-erased', name: 'Khách đã xóa' },
+            text: 'Tin đồng bộ đã xóa',
+            hidden: false,
+            at: obsMsg.sent_at.toISOString(),
+          },
+        ],
+        observedAt: new Date(Date.now() + 120_000).toISOString(),
+      },
+      { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId },
+    );
+    expect(obsIngestRes).toEqual({ stored: 0, duplicates: 0, ignored: 1 });
+    expect(
+      (
+        await rows<{ hide_observed_at: Date | null }>(
+          'SELECT hide_observed_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2',
+          [o.orgId, obsMsg.external_message_id],
+        )
+      )[0]?.hide_observed_at,
+    ).toBeNull();
+
+    // runConversationSync retries transient 409 RETRY ingest errors without re-calling adapter.history.
+    let historyCalls = 0;
+    let ingestAttempts = 0;
+    let recordedOk = false;
+    const syncRetryRuntime = {
+      query: worker.query.bind(worker),
+      execute: async (command: string, input: unknown, opts: unknown) => {
+        if (command === 'kernel.conversation.history_begin') {
+          return { action: 'call', provider: 'sandbox', since: new Date(Date.now() - 60_000).toISOString(), observedAt: new Date().toISOString() };
+        }
+        if (command === 'kernel.conversation.ingest') {
+          ingestAttempts++;
+          if (ingestAttempts === 1) throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
+          return worker.execute(command, input as never, opts as never);
+        }
+        if (command === 'kernel.conversation.history_record') {
+          recordedOk = true;
+          return { recorded: true };
+        }
+        return worker.execute(command, input as never, opts as never);
+      },
+    } as unknown as Runtime;
+    const syncOutcome = await runConversationSync(
+      {
+        runtime: syncRetryRuntime,
+        broker: vault,
+        adapter: (provider) =>
+          provider === 'sandbox'
+            ? {
+                history: async () => {
+                  historyCalls++;
+                  return {
+                    kind: 'ok' as const,
+                    complete: true,
+                    oldest: null,
+                    events: [
+                      {
+                        kind: 'comment_thread' as const,
+                        threadId: 't-sync-retry',
+                        postId: 'post-1',
+                        messageId: 'm-sync-retry',
+                        direction: 'in' as const,
+                        contact: { id: 'u-sync-retry', name: 'Khách sync' },
+                        text: 'Tin sync retry',
+                        at: new Date().toISOString(),
+                      },
+                    ],
+                  };
+                },
+              }
+            : undefined,
+      },
+      { orgId: o.orgId, connectionId: o.connectionId, action: 'history' },
+    );
+    expect(syncOutcome).toBe('complete');
+    expect(historyCalls).toBe(1);
+    expect(ingestAttempts).toBe(2);
+    expect(recordedOk).toBe(true);
+    expect(
+      (await rows<{ body: string }>('SELECT body FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [o.orgId, 'm-sync-retry']))[0]?.body,
+    ).toBe('Tin sync retry');
   });
 });

@@ -566,11 +566,13 @@ type TimestampValue = { iso: string; nanos: bigint };
 
 function parseTimestampNanos(value: string | undefined): TimestampValue | null {
   if (!value) return null;
-  const nanos = isoToEpochNanos(value);
-  if (nanos !== null) return { iso: value, nanos };
+  const normalized = normalizeIsoUtc(value);
+  const nanos = isoToEpochNanos(normalized);
+  if (nanos !== null) return { iso: normalized, nanos };
   const ms = Date.parse(value);
   if (!Number.isFinite(ms)) return null;
-  return { iso: new Date(ms).toISOString(), nanos: BigInt(ms) * 1_000_000n };
+  const iso = normalizeIsoUtc(new Date(ms).toISOString());
+  return { iso, nanos: isoToEpochNanos(iso) ?? BigInt(ms) * 1_000_000n };
 }
 
 async function ingestEvents(
@@ -696,31 +698,65 @@ async function ingestEvents(
       hide_observed_at_iso: string | null;
       hide_settled_at: Date | null;
       hide_settled_at_iso: string | null;
+      author_ext_id: string | null;
+      author_erased_or_k1: boolean;
+      conv_erased_or_k1: boolean;
     }>
   >();
+  const priorExistingMsgIds = new Set<string>();
+  const existingMsgRowIds: string[] = [];
+  const extraAuthorExtIds: string[] = [];
+  const hashTargets = new Set<string>();
+  const extraK1Locks: string[] = [];
+  const erasedPreloadContacts = new Set<string>();
   if (preloadIds.size > 0) {
+    const preloadContactIds = [
+      ...new Set(
+        events
+          .filter(({ event, eventNanos }) => !isEventBlocked(event, eventNanos) && preloadIds.has(event.messageId) && !TOMBSTONE_KEY_RE.test(event.contact.id))
+          .map(({ event }) => event.contact.id),
+      ),
+    ];
+    if (preloadContactIds.length > 0) {
+      const erasedContacts = await sql<{ u: string }>`
+        SELECT DISTINCT t.u
+        FROM pg_catalog.unnest(${preloadContactIds}::text[]) AS t(u)
+        JOIN ludy_kernel.conversation_identity i
+          ON i.org_id = ${ctx.orgId}::uuid
+         AND i.provider = ${connection.provider}
+         AND i.external_user_id IN (t.u, 'erased:' || ludy_kernel.conversation_identity_hash(${connection.provider}, t.u))
+        WHERE i.erased_at IS NOT NULL`.execute(ctx.trx);
+      for (const r of erasedContacts.rows) erasedPreloadContacts.add(r.u);
+    }
     const existingRows = await ctx.trx
-      .selectFrom('ludy_kernel.conversation_message')
+      .selectFrom('ludy_kernel.conversation_message as m')
+      .leftJoin('ludy_kernel.conversation_identity as i', (join) => join.onRef('i.org_id', '=', 'm.org_id').onRef('i.id', '=', 'm.author_identity_id'))
+      .leftJoin('ludy_kernel.conversation as c', (join) => join.onRef('c.org_id', '=', 'm.org_id').onRef('c.id', '=', 'm.conversation_id'))
+      .leftJoin('ludy_kernel.conversation_identity as ci', (join) => join.onRef('ci.org_id', '=', 'c.org_id').onRef('ci.id', '=', 'c.identity_id'))
       .select([
-        'id',
-        'external_message_id',
-        'direction',
-        'platform_removed_at',
-        'hidden_at',
-        'hide_uncertain',
-        'hide_request',
-        'hide_contradicted',
-        'hide_observed_at',
-        sql<string | null>`CASE WHEN hide_observed_at IS NOT NULL AND pg_catalog.isfinite(hide_observed_at) THEN pg_catalog.to_char(hide_observed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') ELSE NULL END`.as('hide_observed_at_iso'),
-        'hide_settled_at',
-        sql<string | null>`CASE WHEN hide_settled_at IS NOT NULL AND pg_catalog.isfinite(hide_settled_at) THEN pg_catalog.to_char(hide_settled_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') ELSE NULL END`.as('hide_settled_at_iso'),
+        'm.id',
+        'm.external_message_id',
+        'm.direction',
+        'm.platform_removed_at',
+        'm.hidden_at',
+        'm.hide_uncertain',
+        'm.hide_request',
+        'm.hide_contradicted',
+        'm.hide_observed_at',
+        sql<string | null>`CASE WHEN m.hide_observed_at IS NOT NULL AND pg_catalog.isfinite(m.hide_observed_at) THEN pg_catalog.to_char(m.hide_observed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') ELSE NULL END`.as('hide_observed_at_iso'),
+        'm.hide_settled_at',
+        sql<string | null>`CASE WHEN m.hide_settled_at IS NOT NULL AND pg_catalog.isfinite(m.hide_settled_at) THEN pg_catalog.to_char(m.hide_settled_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') ELSE NULL END`.as('hide_settled_at_iso'),
+        sql<string | null>`COALESCE(i.external_user_id, ci.external_user_id)`.as('author_ext_id'),
+        sql<boolean>`(i.id IS NOT NULL AND (i.erased_at IS NOT NULL OR i.external_user_id ~ ${TOMBSTONE_KEY_SQL_RE}))`.as('author_erased_or_k1'),
+        sql<boolean>`(ci.id IS NOT NULL AND (ci.erased_at IS NOT NULL OR ci.external_user_id ~ ${TOMBSTONE_KEY_SQL_RE}))`.as('conv_erased_or_k1'),
       ])
-      .where('org_id', '=', ctx.orgId)
-      .where('channel_connection_id', '=', connectionId)
-      .where('external_message_id', 'in', [...preloadIds])
+      .where('m.org_id', '=', ctx.orgId)
+      .where('m.channel_connection_id', '=', connectionId)
+      .where('m.external_message_id', 'in', [...preloadIds])
       .execute();
     for (const r of existingRows) {
       if (!r.external_message_id) continue;
+      priorExistingMsgIds.add(r.external_message_id);
       const list = preloadedRows.get(r.external_message_id) ?? [];
       list.push({
         id: r.id,
@@ -734,6 +770,9 @@ async function ingestEvents(
         hide_observed_at_iso: r.hide_observed_at_iso,
         hide_settled_at: r.hide_settled_at,
         hide_settled_at_iso: r.hide_settled_at_iso,
+        author_ext_id: r.author_ext_id,
+        author_erased_or_k1: Boolean(r.author_erased_or_k1),
+        conv_erased_or_k1: Boolean(r.conv_erased_or_k1),
       });
       preloadedRows.set(r.external_message_id, list);
     }
@@ -745,6 +784,7 @@ async function ingestEvents(
     const { event, eventNanos } = events[eventIdx]!;
     if (isEventBlocked(event, eventNanos)) continue;
     if (TOMBSTONE_KEY_RE.test(event.contact.id)) continue;
+    if (erasedPreloadContacts.has(event.contact.id)) continue;
     const canFastBatch =
       msgCounts.get(event.messageId) === 1 &&
       !event.removed &&
@@ -761,6 +801,7 @@ async function ingestEvents(
     if (
       matched &&
       matched.length > 0 &&
+      !matched.some((r) => r.author_erased_or_k1 || r.conv_erased_or_k1) &&
       (event.hiddenOnly ? observedTs !== null : observedTs !== null && !event.deliveryFailed) &&
       matched.every(
         (r) =>
@@ -771,6 +812,24 @@ async function ingestEvents(
       )
     ) {
       preloadedHandledSet.add(eventIdx);
+      // Include preloaded rows needing hide_observed_at advancement in upfront customer locks and unified ORDER BY m.id message locks.
+      let needsAdvance = false;
+      if (event.hidden !== undefined && observedTs !== null) {
+        for (const r of matched) {
+          if (r.platform_removed_at !== null || r.direction !== 'in') continue;
+          const storedObservedNanos = rowTsNanos(r.hide_observed_at_iso, r.hide_observed_at);
+          const settledNanos = rowTsNanos(r.hide_settled_at_iso, r.hide_settled_at);
+          if (
+            (storedObservedNanos === null || observedTs.nanos > storedObservedNanos) &&
+            (settledNanos === null || observedTs.nanos > settledNanos)
+          ) {
+            needsAdvance = true;
+            existingMsgRowIds.push(r.id);
+            if (r.author_ext_id) extraAuthorExtIds.push(r.author_ext_id);
+          }
+        }
+      }
+      if (needsAdvance) hashTargets.add(event.contact.id);
     }
   }
   // Pre-filter unchanged duplicate redeliveries and ignored hiddenOnly/tombstone notices in PostgreSQL (without transferring
@@ -788,9 +847,6 @@ async function ingestEvents(
   const needLockSet = new Set<number>();
   const newMsgSet = new Set<number>();
   const missingIgnoredSet = new Set<number>();
-  const priorExistingMsgIds = new Set<string>();
-  const existingMsgRowIds: string[] = [];
-  const extraAuthorExtIds: string[] = [];
   if (eligibleEvents.length > 0) {
     const observedIso = observedTs ? normalizeIsoUtc(observedTs.iso) : null;
     const receivedIso = receivedTs ? normalizeIsoUtc(receivedTs.iso) : null;
@@ -843,9 +899,14 @@ async function ingestEvents(
                     OR m.hide_uncertain
                     OR m.hide_request IS NOT NULL
                     OR m.hide_contradicted
-                    OR (${incomingIso}::timestamptz IS NOT NULL AND (m.hide_observed_at IS NULL OR m.hide_observed_at < ${incomingIso}::timestamptz))
-                    OR (${observedIso}::timestamptz IS NOT NULL AND (m.hide_settled_at IS NULL OR m.hide_settled_at < ${observedIso}::timestamptz))
-                    OR (${observedIso}::timestamptz IS NULL AND ${receivedIso}::timestamptz IS NOT NULL AND (m.hide_settled_call_started_at IS NULL OR m.hide_settled_call_started_at < ${receivedIso}::timestamptz))
+                    OR (
+                      ${incomingIso}::timestamptz IS NOT NULL
+                      AND (m.hide_observed_at IS NULL OR m.hide_observed_at < ${incomingIso}::timestamptz)
+                      AND (
+                        (${observedIso}::timestamptz IS NOT NULL AND (m.hide_settled_at IS NULL OR m.hide_settled_at < ${observedIso}::timestamptz))
+                        OR (${observedIso}::timestamptz IS NULL AND (m.hide_settled_call_started_at IS NULL OR m.hide_settled_call_started_at < ${receivedIso}::timestamptz))
+                      )
+                    )
                   )
                 )
                 OR (NOT r.is_hidden_only AND NOT r.is_tomb_key AND r.has_attach AND m.direction = 'in')
@@ -896,10 +957,8 @@ async function ingestEvents(
     }
   }
   const lockEntries = eligibleEvents.filter(({ eventIdx }) => needLockSet.has(eventIdx));
-  // Acquire all customer advisory locks (including stored authors on edits/hiddenOnly whose webhook omitted from.id) upfront in deterministic sorted
-  // order before locking any conversation or message row, preventing intra-batch lock inversion with concurrent erase_contact transactions.
-  const hashTargets = new Set<string>();
-  const extraK1Locks: string[] = [];
+  // Acquire all customer advisory locks (including stored authors on edits/hiddenOnly/advanceObserved whose webhook omitted from.id)
+  // upfront in deterministic sorted order before locking any conversation or message row.
   for (const { event } of lockEntries) {
     if (TOMBSTONE_KEY_RE.test(event.contact.id)) extraK1Locks.push(event.contact.id);
     else hashTargets.add(event.contact.id);
@@ -4691,22 +4750,45 @@ export const conversationRetentionSet = defineCommand({
 });
 
 // Deletes threads and what hangs on them (messages, notes and read marks go with a thread by the foreign keys). Returns counts.
-async function deleteThreads(ctx: CommandContext, filter: ReturnType<typeof sql>): Promise<{ threads: number; messages: number }> {
+async function deleteThreads(
+  ctx: CommandContext,
+  filter: ReturnType<typeof sql>,
+  prelockedYtIds?: ReadonlySet<string>,
+): Promise<{ threads: number; messages: number }> {
   // Lock only the affected YouTube connections FIRST with FOR NO KEY UPDATE (before touching mail_message / conversation /
   // conversation_message) so our lock order matches conversationHideRecord and ingestEvents (channel_connection -> conversation_message)
   // while remaining compatible with ingestEvents' FOR KEY SHARE and serializing hide_uncertain_pages scrubbing.
-  const { rows: ytRows } = await sql<{ id: string }>`
-    SELECT cc.id
-    FROM ludy_kernel.channel_connection cc
-    WHERE cc.org_id = ${ctx.orgId}::uuid
-      AND cc.provider = 'youtube'
-      AND cc.id IN (
-        SELECT DISTINCT c.channel_connection_id
-        FROM ludy_kernel.conversation c
-        WHERE c.org_id = ${ctx.orgId}::uuid AND ${filter}
-      )
-    ORDER BY cc.id
-    FOR NO KEY UPDATE`.execute(ctx.trx);
+  let ytRows: Array<{ id: string }>;
+  if (prelockedYtIds) {
+    const affectedYt = await sql<{ id: string }>`
+      SELECT DISTINCT cc.id
+      FROM ludy_kernel.channel_connection cc
+      JOIN ludy_kernel.conversation c
+        ON c.org_id = cc.org_id AND c.channel_connection_id = cc.id
+      WHERE cc.org_id = ${ctx.orgId}::uuid
+        AND cc.provider = 'youtube'
+        AND ${filter}`.execute(ctx.trx);
+    for (const r of affectedYt.rows) {
+      if (!prelockedYtIds.has(r.id)) {
+        throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
+      }
+    }
+    ytRows = affectedYt.rows;
+  } else {
+    const lockedYt = await sql<{ id: string }>`
+      SELECT cc.id
+      FROM ludy_kernel.channel_connection cc
+      WHERE cc.org_id = ${ctx.orgId}::uuid
+        AND cc.provider = 'youtube'
+        AND cc.id IN (
+          SELECT DISTINCT c.channel_connection_id
+          FROM ludy_kernel.conversation c
+          WHERE c.org_id = ${ctx.orgId}::uuid AND ${filter}
+        )
+      ORDER BY cc.id
+      FOR NO KEY UPDATE`.execute(ctx.trx);
+    ytRows = lockedYt.rows;
+  }
   // The mails the org sent in answer on an email thread (#2439) carry the customer's address, their subject and the answer's text: all three are dropped
   // with the thread (the keyed hash stays, so a bounce still suppresses the address). A mail still queued then fails at send time with no address.
   await sql`
@@ -4882,19 +4964,31 @@ export const conversationEraseContact = defineCommand({
       : undefined;
     // Lock affected YouTube channel_connection rows BEFORE customer/identity/conversation locks so erase_contact shares
     // channel_connection -> conversation lock order with ingestEvents, conversationEraseChannel, conversationPurgeExpired, and conversationHideRecord.
-    await sql`
-      SELECT cc.id
-      FROM ludy_kernel.channel_connection cc
-      WHERE cc.org_id = ${ctx.orgId}::uuid
-        AND cc.provider = 'youtube'
-        AND cc.id IN (
-          SELECT DISTINCT c.channel_connection_id
-          FROM ludy_kernel.conversation c
-          WHERE c.org_id = ${ctx.orgId}::uuid
-            AND (c.id = ${convPeek.id}::uuid OR (${subjectPeek !== null}::boolean AND c.identity_id = ${subjectPeek}::uuid))
-        )
-      ORDER BY cc.id
-      FOR NO KEY UPDATE`.execute(ctx.trx);
+    // Lock all YouTube connections of the org when subjectRowPeek is YouTube so a thread committed on another YouTube connection
+    // before lockCustomerKeys cannot invert channel_connection -> conversation inside deleteThreads.
+    const prelockedYtRows =
+      subjectRowPeek?.provider === 'youtube'
+        ? await sql<{ id: string }>`
+            SELECT cc.id
+            FROM ludy_kernel.channel_connection cc
+            WHERE cc.org_id = ${ctx.orgId}::uuid
+              AND cc.provider = 'youtube'
+            ORDER BY cc.id
+            FOR NO KEY UPDATE`.execute(ctx.trx)
+        : await sql<{ id: string }>`
+            SELECT cc.id
+            FROM ludy_kernel.channel_connection cc
+            WHERE cc.org_id = ${ctx.orgId}::uuid
+              AND cc.provider = 'youtube'
+              AND cc.id IN (
+                SELECT DISTINCT c.channel_connection_id
+                FROM ludy_kernel.conversation c
+                WHERE c.org_id = ${ctx.orgId}::uuid
+                  AND c.id = ${convPeek.id}::uuid
+              )
+            ORDER BY cc.id
+            FOR NO KEY UPDATE`.execute(ctx.trx);
+    const prelockedYtIds = new Set(prelockedYtRows.rows.map((r) => r.id));
     let tombstoneKey: string | undefined;
     let isPeekK1 = false;
     const identityLockIds: string[] = subjectPeek ? [subjectPeek] : [];
@@ -4997,8 +5091,8 @@ export const conversationEraseContact = defineCommand({
     }
     const erased =
       targetIds.length > 0
-        ? await deleteThreads(ctx, sql`c.identity_id = ANY(${targetIds}::uuid[])`)
-        : await deleteThreads(ctx, sql`c.id = ${conversation.id}::uuid`);
+        ? await deleteThreads(ctx, sql`c.identity_id = ANY(${targetIds}::uuid[])`, prelockedYtIds)
+        : await deleteThreads(ctx, sql`c.id = ${conversation.id}::uuid`, prelockedYtIds);
     if (subject) {
       // What the customer wrote in other people's comment threads goes too, wherever it is (a reply is stored with the thread, not with
       // its author), and any live or requested drafts on those locked threads go stale atomically inside PostgreSQL.

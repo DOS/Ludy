@@ -1029,10 +1029,20 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
     return 'failed';
   }
   let stored = 0;
+  const INGEST_RETRY_MAX = 3;
   try {
     for (let i = 0; i < answer.events.length; i += INGEST_CHUNK) {
-      const ingested = await deps.runtime.execute<{ stored: number }>('kernel.conversation.ingest', { connectionId: job.connectionId, events: answer.events.slice(i, i + INGEST_CHUNK), observedAt }, options);
-      stored += ingested.stored;
+      const chunk = answer.events.slice(i, i + INGEST_CHUNK);
+      for (let attempt = 1; ; attempt++) {
+        try {
+          const ingested = await deps.runtime.execute<{ stored: number }>('kernel.conversation.ingest', { connectionId: job.connectionId, events: chunk, observedAt }, options);
+          stored += ingested.stored;
+          break;
+        } catch (error) {
+          if (error instanceof DomainError && error.code === 'RETRY' && attempt <= INGEST_RETRY_MAX) continue;
+          throw error;
+        }
+      }
     }
   } catch (error) {
     if (work.provider !== 'youtube') throw error;
