@@ -89,7 +89,9 @@ export function isSafeTemplateUrlPattern(raw: string): boolean {
   const substituted = trimmed.replace(/\{\{[a-z0-9_]+\}\}/g, 'https://example.test');
   try {
     const parsed = new URL(substituted);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    if (!parsed.hostname || parsed.username || parsed.password) return false;
+    return true;
   } catch {
     return false;
   }

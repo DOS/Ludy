@@ -76,7 +76,7 @@ describe('email block templates and renderer (#541)', () => {
       <hr style="border:0;border-top:1px solid #d0d7de;margin:20px 0;">
       <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:18px 0;"><tr><td style="border-radius:6px;background-color:#1f6feb;"><a href="https://ludy.vn/app" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:11px 18px;font-family:Arial,Helvetica,sans-serif;font-size:15px;font-weight:600;color:#ffffff;text-decoration:none;border-radius:6px;">Mở ứng dụng</a></td></tr></table>
       <p style="margin:16px 0 0 0;padding-top:12px;border-top:1px solid #eaeef2;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.5;color:#57606a;">Cần hỗ trợ? Trả lời thư này.</p>
-      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:20px;border-top:1px solid #d0d7de;"><tr><td style="padding-top:14px;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.55;color:#57606a;"><div>Công ty TNHH Minh Phát &middot; 123 Lê Lợi, Q.1, TP.HCM</div><div style="margin-top:4px;">Bạn nhận được thư này vì bạn đã đăng ký Bản tin sản phẩm.</div><div style="margin-top:6px;"><a href="https://ludy.vn/unsub?t=1" target="_blank" rel="noopener noreferrer" style="color:#0969da;text-decoration:underline;">Hủy đăng ký</a> &middot; <a href="https://ludy.vn/prefs?t=1" target="_blank" rel="noopener noreferrer" style="color:#0969da;text-decoration:underline;">Tùy chọn nhận thư</a></div></td></tr></table>
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:20px;border-top:1px solid #d0d7de;"><tr><td style="padding-top:14px;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.55;color:#57606a;"><div>Công ty TNHH Minh Phát &middot; 123 Lê Lợi, Q.1, TP.HCM</div><div style="margin-top:4px;">Bạn nhận được thư này vì bạn đã đăng ký Bản tin sản phẩm.</div><div style="margin-top:6px;"><a href="https://ludy.vn/unsub?t=1" target="_blank" rel="noopener noreferrer" style="color:#0969da;text-decoration:underline;">Hủy đăng ký / Unsubscribe</a> &middot; <a href="https://ludy.vn/prefs?t=1" target="_blank" rel="noopener noreferrer" style="color:#0969da;text-decoration:underline;">Tùy chọn nhận thư / Email preferences</a></div></td></tr></table>
       </td></tr>
       </table>
       </td></tr>
@@ -111,8 +111,8 @@ describe('email block templates and renderer (#541)', () => {
       ---
       Công ty TNHH Minh Phát · 123 Lê Lợi, Q.1, TP.HCM
       Bạn nhận được thư này vì bạn đã đăng ký Bản tin sản phẩm.
-      Hủy đăng ký: https://ludy.vn/unsub?t=1
-      Tùy chọn nhận thư: https://ludy.vn/prefs?t=1"
+      Hủy đăng ký / Unsubscribe: https://ludy.vn/unsub?t=1
+      Tùy chọn nhận thư / Email preferences: https://ludy.vn/prefs?t=1"
     `);
   });
 
@@ -206,7 +206,7 @@ describe('email block templates and renderer (#541)', () => {
     );
     expect(enMail.text).toContain('ACME LLC · Ho Chi Minh City');
     expect(enMail.text).toContain('You received this email because you subscribed to product updates.');
-    expect(enMail.html).toContain('Unsubscribe');
-    expect(enMail.html).toContain('Email preferences');
+    expect(enMail.html).toContain('Hủy đăng ký / Unsubscribe');
+    expect(enMail.html).toContain('Tùy chọn nhận thư / Email preferences');
   });
 });

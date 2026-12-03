@@ -169,6 +169,7 @@ import { extractAudioFromVideo, mediaAudioExtractorFor, type MediaAudioExtractor
 import { decryptedWindows, mediaMeasurerFor, unavailable as mediaProbeUnavailable, type MediaMeasurer } from './meetings-measure.ts';
 import { MEDIA_TICKET_KEY_LABEL, MEDIA_TICKET_MAX_TTL_SECONDS, MEDIA_TICKET_PURPOSE, peekMediaTicketKeyId, signMediaTicket, verifyMediaTicket, wellFormedMediaTicket } from './media-ticket.ts';
 import {
+  EMAIL_PREVIEW_TICKET_KEY_LABEL,
   EMAIL_PREVIEW_TICKET_MAX_TTL_SECONDS,
   EMAIL_PREVIEW_TICKET_PURPOSE,
   emailPreviewTicketKey,
@@ -1091,6 +1092,11 @@ export function contentSecurityPolicy(
   // createScript, so the HTML and script sinks still refuse every string. With Turnstile keys set (#1353), the booking
   // page loads Turnstile's script from its origin through a second fixed-URL policy, ludy-turnstile, and the widget
   // runs in an iframe of that origin; without them, nothing of Cloudflare's is allowed.
+  const previewFrameSources = [
+    ...(turnstile ? [TURNSTILE_ORIGIN] : []),
+    ...(googlePicker ? GOOGLE_PICKER_FRAME_SRC : []),
+    ...(previewOrigin ? [previewOrigin] : apiOrigin ? [apiOrigin] : []),
+  ];
   return [
     "default-src 'self'",
     `script-src 'self'${turnstile ? ` ${TURNSTILE_ORIGIN}` : ''}${googlePicker ? ` ${GOOGLE_PICKER_SCRIPT_SRC.join(' ')}` : ''}`,
@@ -1100,9 +1106,7 @@ export function contentSecurityPolicy(
     // would otherwise fall back to default-src, which refuses blob: and, apart from the API, the API's origin.
     `media-src 'self' blob:${apiOrigin ? ` ${apiOrigin}` : ''}`,
     `connect-src 'self' ${[...new Set([authOrigin, ...(storageOrigin ? [storageOrigin] : []), ...(connectOrigin ? [connectOrigin] : []), ...(googlePicker ? GOOGLE_PICKER_CONNECT_SRC : [])])].join(' ')}`,
-    ...(turnstile || googlePicker || previewOrigin
-      ? [`frame-src ${[...(turnstile ? [TURNSTILE_ORIGIN] : []), ...(googlePicker ? GOOGLE_PICKER_FRAME_SRC : []), ...(previewOrigin ? [previewOrigin] : [])].join(' ')}`]
-      : []),
+    ...(previewFrameSources.length > 0 ? [`frame-src ${[...new Set(previewFrameSources)].join(' ')}`] : []),
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",
@@ -4003,6 +4007,25 @@ export function createHttpApp(deps: HttpDeps) {
   // the HMAC ticket, re-checks the live session (kernel.stream.check), and invokes email.template.preview_html as the
   // ticket's user. Served with `sandbox` CSP (no scripts, no same-origin) so template HTML cannot run JS or read cookies.
   const emailPreviewFailures = new RateLimiter({ perMinute: STREAM_REDEEM_FAILURES_PER_MINUTE });
+  const trimTrailingSlashes = (raw: string): string => {
+    let end = raw.length;
+    while (end > 0 && raw.charCodeAt(end - 1) === 47) end -= 1;
+    return end === raw.length ? raw : raw.slice(0, end);
+  };
+  const derivePreviewTicketKey = (): Buffer | null => {
+    try {
+      const broker = deps.broker ?? createCredentialBroker(config);
+      if (broker.id !== 'none' && broker.derive) {
+        return broker.derive(EMAIL_PREVIEW_TICKET_KEY_LABEL);
+      }
+    } catch {
+      // Fall through to AUTH_JWT_SECRET check below.
+    }
+    if (typeof config.AUTH_JWT_SECRET === 'string' && config.AUTH_JWT_SECRET.length > 0) {
+      return emailPreviewTicketKey(config.AUTH_JWT_SECRET);
+    }
+    return null;
+  };
   const previewFrameAncestors = [
     ...new Set(["'self'", new URL(appUrl(config)).origin, new URL(config.PUBLIC_URL).origin, ...config.CORS_ALLOWED_ORIGINS]),
   ];
@@ -4024,7 +4047,8 @@ export function createHttpApp(deps: HttpDeps) {
       };
       const ticket = c.req.query('ticket');
       if (!wellFormedEmailPreviewTicket(ticket)) return refused();
-      const key = emailPreviewTicketKey(config.AUTH_JWT_SECRET);
+      const key = derivePreviewTicketKey();
+      if (!key) return refused();
       const payload = verifyEmailPreviewTicket(ticket, key, Math.floor(Date.now() / 1000));
       key.fill(0);
       if (!payload || payload.purpose !== EMAIL_PREVIEW_TICKET_PURPOSE) return refused();
@@ -4044,10 +4068,6 @@ export function createHttpApp(deps: HttpDeps) {
           { actor, orgId: payload.orgId },
         );
       } catch (error) {
-        if (error instanceof DomainError && error.code === 'MODULE_OFF') {
-          outcome.refused = true;
-          return problem(c, error);
-        }
         if (error instanceof DomainError && error.status >= 400 && error.status < 500) return refused();
         return problem(c, error);
       }
@@ -4292,7 +4312,7 @@ export function createHttpApp(deps: HttpDeps) {
       if (tokenExp <= nowSeconds) throw new DomainError('UNAUTHENTICATED', 401, 'Phiên đăng nhập không hợp lệ hoặc đã hết hạn');
       const body = await c.req.json().catch(() => null);
       const parsed = zEmailPreviewTicketInput.safeParse(body);
-      if (!parsed.success) throw new DomainError('INVALID_INPUT', 422, 'Yêu cầu xem trước email không hợp lệ');
+      if (!parsed.success) throw new DomainError('VALIDATION', 422, 'Yêu cầu xem trước email không hợp lệ');
       const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
       await runtime.query(
         'email.template.preview_html',
@@ -4300,7 +4320,8 @@ export function createHttpApp(deps: HttpDeps) {
         { actor: actorOf(user), orgId },
       );
       const exp = Math.min(nowSeconds + EMAIL_PREVIEW_TICKET_MAX_TTL_SECONDS, tokenExp);
-      const key = emailPreviewTicketKey(config.AUTH_JWT_SECRET);
+      const key = derivePreviewTicketKey();
+      if (!key) throw new DomainError('EMAIL_PREVIEW_UNAVAILABLE', 503, 'Không thể cấp vé xem trước email lúc này');
       const ticket = signEmailPreviewTicket(key, {
         orgId,
         userId: user.userId,
@@ -4313,7 +4334,7 @@ export function createHttpApp(deps: HttpDeps) {
         exp,
       });
       key.fill(0);
-      const previewOrigin = (config.USER_CONTENT_URL ?? config.PUBLIC_URL).replace(/\/+$/, '');
+      const previewOrigin = trimTrailingSlashes(config.USER_CONTENT_URL ?? config.PUBLIC_URL);
       return c.json({
         previewUrl: `${previewOrigin}/api/email/preview?ticket=${encodeURIComponent(ticket)}`,
         expiresInSeconds: exp - nowSeconds,
@@ -6995,7 +7016,7 @@ export function createHttpApp(deps: HttpDeps) {
     const authOriginUrl = publicAuthUrl(config);
     const directOrigin = store.direct ? directTransferOrigin(config) : null;
     const hostedOrigin = hostedLoginTokenOrigin(config);
-    const previewOrigin = config.USER_CONTENT_URL ? new URL(config.USER_CONTENT_URL).origin : null;
+    const previewOrigin = config.USER_CONTENT_URL ? new URL(config.USER_CONTENT_URL).origin : "'self'";
     const csp = contentSecurityPolicy(authOriginUrl, directOrigin, Boolean(config.TURNSTILE_SITE_KEY), null, hostedOrigin, null, googlePickerOn, previewOrigin);
     const signCsp = contentSecurityPolicy(authOriginUrl, directOrigin, false, null, hostedOrigin);
     let indexHtml: string | null = null;

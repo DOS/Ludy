@@ -26,7 +26,7 @@ const SLOT_DEFAULTS: Record<EmailTemplateSlot, LocalizedDefault> = {
       preheader: 'Bạn được mời tham gia tổ chức {{org_name}} trên {{brand_name}}.',
       blocks: [
         { type: 'heading', level: 2, text: 'Lời mời tham gia {{org_name}}' },
-        { type: 'text', text: 'Xin chào,\n\n{{inviter}} mời bạn tham gia tổ chức {{org_name}} trên {{brand_name}} với vai trò {{role_label}}.' },
+        { type: 'text', text: 'Xin chào,\n\n{{inviter}} mời bạn tham gia tổ chức "{{org_name}}" trên {{brand_name}} với vai trò {{role_label}}.' },
         { type: 'button', label: 'Xem và chấp nhận lời mời', url: '{{accept_url}}' },
         { type: 'text', tone: 'muted', text: 'Nếu nút không mở được, hãy dán liên kết này vào trình duyệt:\n{{accept_url}}' },
         { type: 'text', text: 'Hãy đăng nhập hoặc tạo tài khoản bằng đúng địa chỉ email này ({{recipient_email}}); lời mời chỉ dành cho email được mời. Nếu chưa có tài khoản, hãy tạo tài khoản sau khi mở liên kết này, trên cùng thiết bị.\nLiên kết dùng được một lần và hết hạn lúc {{expires_at}}.' },
@@ -580,8 +580,14 @@ export function allBuiltinTemplates(): BuiltinTemplateSpec[] {
   return list;
 }
 
+function trimTrailingSlashes(raw: string): string {
+  let end = raw.length;
+  while (end > 0 && raw.charCodeAt(end - 1) === 47) end -= 1;
+  return end === raw.length ? raw : raw.slice(0, end);
+}
+
 export function sampleMergeFields(orgName: string, brandName: string, publicUrl: string): Record<string, string> {
-  const base = publicUrl.replace(/\/+$/, '');
+  const base = trimTrailingSlashes(publicUrl);
   return {
     org_name: orgName,
     brand_name: brandName,

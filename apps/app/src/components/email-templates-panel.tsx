@@ -133,40 +133,48 @@ function BlockRowEditor({
 
       {block.type === 'heading' && (
         <div className="grid gap-3 sm:grid-cols-[140px_1fr]">
-          <Field label={t('blockHeadingLevel')} htmlFor={`${idPrefix}-level`}>
-            <NativeSelect
-              id={`${idPrefix}-level`}
-              className="min-h-11"
-              value={String(block.level)}
-              onChange={(e) => onChange({ ...block, level: Number(e.target.value) as 1 | 2 | 3 })}
-            >
-              <NativeSelectOption value="1">H1</NativeSelectOption>
-              <NativeSelectOption value="2">H2</NativeSelectOption>
-              <NativeSelectOption value="3">H3</NativeSelectOption>
-            </NativeSelect>
+          <Field label={t('blockHeadingLevel')} id={`${idPrefix}-level`}>
+            {(control) => (
+              <NativeSelect
+                {...control}
+                className="min-h-11"
+                value={String(block.level)}
+                onChange={(e) => onChange({ ...block, level: Number(e.target.value) as 1 | 2 | 3 })}
+              >
+                <NativeSelectOption value="1">H1</NativeSelectOption>
+                <NativeSelectOption value="2">H2</NativeSelectOption>
+                <NativeSelectOption value="3">H3</NativeSelectOption>
+              </NativeSelect>
+            )}
           </Field>
-          <Field label={t('blockTextLabel')} htmlFor={`${idPrefix}-text`}>
-            <Input id={`${idPrefix}-text`} className="min-h-11" value={block.text} onChange={(e) => onChange({ ...block, text: e.target.value })} />
+          <Field label={t('blockTextLabel')} id={`${idPrefix}-text`}>
+            {(control) => (
+              <Input {...control} className="min-h-11" value={block.text} onChange={(e) => onChange({ ...block, text: e.target.value })} />
+            )}
           </Field>
         </div>
       )}
 
       {block.type === 'text' && (
         <div className="space-y-2">
-          <Field label={t('blockTextLabel')} htmlFor={`${idPrefix}-text`}>
-            <Textarea id={`${idPrefix}-text`} rows={3} value={block.text} onChange={(e) => onChange({ ...block, text: e.target.value })} />
+          <Field label={t('blockTextLabel')} id={`${idPrefix}-text`}>
+            {(control) => (
+              <Textarea {...control} rows={3} value={block.text} onChange={(e) => onChange({ ...block, text: e.target.value })} />
+            )}
           </Field>
           <div className="flex flex-wrap items-center gap-4">
-            <Field label={t('blockToneLabel')} htmlFor={`${idPrefix}-tone`}>
-              <NativeSelect
-                id={`${idPrefix}-tone`}
-                className="min-h-11"
-                value={block.tone ?? 'normal'}
-                onChange={(e) => onChange({ ...block, tone: e.target.value as 'normal' | 'muted' })}
-              >
-                <NativeSelectOption value="normal">{t('blockTones.normal')}</NativeSelectOption>
-                <NativeSelectOption value="muted">{t('blockTones.muted')}</NativeSelectOption>
-              </NativeSelect>
+            <Field label={t('blockToneLabel')} id={`${idPrefix}-tone`}>
+              {(control) => (
+                <NativeSelect
+                  {...control}
+                  className="min-h-11"
+                  value={block.tone ?? 'normal'}
+                  onChange={(e) => onChange({ ...block, tone: e.target.value as 'normal' | 'muted' })}
+                >
+                  <NativeSelectOption value="normal">{t('blockTones.normal')}</NativeSelectOption>
+                  <NativeSelectOption value="muted">{t('blockTones.muted')}</NativeSelectOption>
+                </NativeSelect>
+              )}
             </Field>
             {kind === 'campaign' && (
               <label className="flex min-h-11 items-center gap-2 text-sm text-foreground">
@@ -183,22 +191,30 @@ function BlockRowEditor({
 
       {block.type === 'button' && (
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label={t('blockButtonLabel')} htmlFor={`${idPrefix}-label`}>
-            <Input id={`${idPrefix}-label`} className="min-h-11" value={block.label} onChange={(e) => onChange({ ...block, label: e.target.value })} />
+          <Field label={t('blockButtonLabel')} id={`${idPrefix}-label`}>
+            {(control) => (
+              <Input {...control} className="min-h-11" value={block.label} onChange={(e) => onChange({ ...block, label: e.target.value })} />
+            )}
           </Field>
-          <Field label={t('blockButtonUrl')} htmlFor={`${idPrefix}-url`}>
-            <Input id={`${idPrefix}-url`} className="min-h-11" value={block.url} onChange={(e) => onChange({ ...block, url: e.target.value })} />
+          <Field label={t('blockButtonUrl')} id={`${idPrefix}-url`}>
+            {(control) => (
+              <Input {...control} className="min-h-11" value={block.url} onChange={(e) => onChange({ ...block, url: e.target.value })} />
+            )}
           </Field>
         </div>
       )}
 
       {block.type === 'image' && (
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label={t('blockImageUrl')} htmlFor={`${idPrefix}-url`}>
-            <Input id={`${idPrefix}-url`} className="min-h-11" value={block.url} onChange={(e) => onChange({ ...block, url: e.target.value })} />
+          <Field label={t('blockImageUrl')} id={`${idPrefix}-url`}>
+            {(control) => (
+              <Input {...control} className="min-h-11" value={block.url} onChange={(e) => onChange({ ...block, url: e.target.value })} />
+            )}
           </Field>
-          <Field label={t('blockImageAlt')} htmlFor={`${idPrefix}-alt`}>
-            <Input id={`${idPrefix}-alt`} className="min-h-11" value={block.alt} onChange={(e) => onChange({ ...block, alt: e.target.value })} />
+          <Field label={t('blockImageAlt')} id={`${idPrefix}-alt`}>
+            {(control) => (
+              <Input {...control} className="min-h-11" value={block.alt} onChange={(e) => onChange({ ...block, alt: e.target.value })} />
+            )}
           </Field>
         </div>
       )}
@@ -206,45 +222,57 @@ function BlockRowEditor({
       {block.type === 'promo' && (
         <div className="space-y-2">
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label={t('blockPromoBadge')} htmlFor={`${idPrefix}-badge`}>
-              <Input
-                id={`${idPrefix}-badge`}
-                className="min-h-11"
-                value={block.badge ?? ''}
-                onChange={(e) => onChange({ ...block, badge: e.target.value || undefined })}
-              />
+            <Field label={t('blockPromoBadge')} id={`${idPrefix}-badge`}>
+              {(control) => (
+                <Input
+                  {...control}
+                  className="min-h-11"
+                  value={block.badge ?? ''}
+                  onChange={(e) => onChange({ ...block, badge: e.target.value || undefined })}
+                />
+              )}
             </Field>
-            <Field label={t('blockPromoTitle')} htmlFor={`${idPrefix}-title`}>
-              <Input id={`${idPrefix}-title`} className="min-h-11" value={block.title} onChange={(e) => onChange({ ...block, title: e.target.value })} />
+            <Field label={t('blockPromoTitle')} id={`${idPrefix}-title`}>
+              {(control) => (
+                <Input {...control} className="min-h-11" value={block.title} onChange={(e) => onChange({ ...block, title: e.target.value })} />
+              )}
             </Field>
           </div>
-          <Field label={t('blockPromoBody')} htmlFor={`${idPrefix}-body`}>
-            <Textarea id={`${idPrefix}-body`} rows={2} value={block.body} onChange={(e) => onChange({ ...block, body: e.target.value })} />
+          <Field label={t('blockPromoBody')} id={`${idPrefix}-body`}>
+            {(control) => (
+              <Textarea {...control} rows={2} value={block.body} onChange={(e) => onChange({ ...block, body: e.target.value })} />
+            )}
           </Field>
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label={t('blockButtonLabel')} htmlFor={`${idPrefix}-btn-label`}>
-              <Input
-                id={`${idPrefix}-btn-label`}
-                className="min-h-11"
-                value={block.buttonLabel ?? ''}
-                onChange={(e) => onChange({ ...block, buttonLabel: e.target.value || undefined })}
-              />
+            <Field label={t('blockButtonLabel')} id={`${idPrefix}-btn-label`}>
+              {(control) => (
+                <Input
+                  {...control}
+                  className="min-h-11"
+                  value={block.buttonLabel ?? ''}
+                  onChange={(e) => onChange({ ...block, buttonLabel: e.target.value || undefined })}
+                />
+              )}
             </Field>
-            <Field label={t('blockButtonUrl')} htmlFor={`${idPrefix}-btn-url`}>
-              <Input
-                id={`${idPrefix}-btn-url`}
-                className="min-h-11"
-                value={block.buttonUrl ?? ''}
-                onChange={(e) => onChange({ ...block, buttonUrl: e.target.value || undefined })}
-              />
+            <Field label={t('blockButtonUrl')} id={`${idPrefix}-btn-url`}>
+              {(control) => (
+                <Input
+                  {...control}
+                  className="min-h-11"
+                  value={block.buttonUrl ?? ''}
+                  onChange={(e) => onChange({ ...block, buttonUrl: e.target.value || undefined })}
+                />
+              )}
             </Field>
           </div>
         </div>
       )}
 
       {block.type === 'footer' && (
-        <Field label={t('blockFooterLabel')} htmlFor={`${idPrefix}-footer`}>
-          <Input id={`${idPrefix}-footer`} className="min-h-11" value={block.text} onChange={(e) => onChange({ ...block, text: e.target.value })} />
+        <Field label={t('blockFooterLabel')} id={`${idPrefix}-footer`}>
+          {(control) => (
+            <Input {...control} className="min-h-11" value={block.text} onChange={(e) => onChange({ ...block, text: e.target.value })} />
+          )}
         </Field>
       )}
 
@@ -252,31 +280,35 @@ function BlockRowEditor({
         <div className="grid gap-3 sm:grid-cols-2">
           {block.columns.map((col, colIdx) => (
             <div key={colIdx} className="space-y-2 rounded border border-border p-2">
-              <Field label={`${t('blockTypes.columns')} ${colIdx + 1}`} htmlFor={`${idPrefix}-col-${colIdx}-heading`}>
-                <Input
-                  id={`${idPrefix}-col-${colIdx}-heading`}
-                  className="min-h-11"
-                  value={col.heading ?? ''}
-                  onChange={(e) =>
-                    onChange({
-                      ...block,
-                      columns: block.columns.map((c, j) => (j === colIdx ? { ...c, heading: e.target.value || undefined } : c)),
-                    })
-                  }
-                />
+              <Field label={`${t('blockTypes.columns')} ${colIdx + 1}`} id={`${idPrefix}-col-${colIdx}-heading`}>
+                {(control) => (
+                  <Input
+                    {...control}
+                    className="min-h-11"
+                    value={col.heading ?? ''}
+                    onChange={(e) =>
+                      onChange({
+                        ...block,
+                        columns: block.columns.map((c, j) => (j === colIdx ? { ...c, heading: e.target.value || undefined } : c)),
+                      })
+                    }
+                  />
+                )}
               </Field>
-              <Field label={t('blockTextLabel')} htmlFor={`${idPrefix}-col-${colIdx}-text`}>
-                <Textarea
-                  id={`${idPrefix}-col-${colIdx}-text`}
-                  rows={2}
-                  value={col.text}
-                  onChange={(e) =>
-                    onChange({
-                      ...block,
-                      columns: block.columns.map((c, j) => (j === colIdx ? { ...c, text: e.target.value } : c)),
-                    })
-                  }
-                />
+              <Field label={t('blockTextLabel')} id={`${idPrefix}-col-${colIdx}-text`}>
+                {(control) => (
+                  <Textarea
+                    {...control}
+                    rows={2}
+                    value={col.text}
+                    onChange={(e) =>
+                      onChange({
+                        ...block,
+                        columns: block.columns.map((c, j) => (j === colIdx ? { ...c, text: e.target.value } : c)),
+                      })
+                    }
+                  />
+                )}
               </Field>
             </div>
           ))}
@@ -300,6 +332,7 @@ export function EmailTemplatesPanel() {
   const [preheader, setPreheader] = useState('');
   const [blocks, setBlocks] = useState<EmailBlock[]>(DEFAULT_NEW_BLOCKS);
   const [newBlockType, setNewBlockType] = useState<BlockType>('text');
+  const [builtinSearch, setBuiltinSearch] = useState('');
 
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -421,6 +454,10 @@ export function EmailTemplatesPanel() {
       : ['heading', 'text', 'button', 'image', 'divider', 'columns', 'footer'];
 
   const activeError = createMut.error ?? updateMut.error ?? publishMut.error ?? archiveMut.error ?? deleteMut.error;
+  const searchNeedle = builtinSearch.trim().toLowerCase();
+  const filteredBuiltins = (list.data?.builtins ?? []).filter(
+    (b) => !searchNeedle || b.slot.toLowerCase().includes(searchNeedle) || b.subject.toLowerCase().includes(searchNeedle),
+  );
 
   return (
     <div className="space-y-6" data-testid="email-templates-panel">
@@ -432,72 +469,84 @@ export function EmailTemplatesPanel() {
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-3">
-            <Field label={t('kindLabel')} htmlFor="email-tpl-kind">
-              <NativeSelect
-                id="email-tpl-kind"
-                className="min-h-11"
-                disabled={editingId !== null}
-                value={kind}
-                onChange={(e) => setKind(e.target.value as EmailTemplateKind)}
-              >
-                {EMAIL_TEMPLATE_KINDS.map((k) => (
-                  <NativeSelectOption key={k} value={k}>
-                    {t(`kinds.${k}`)}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </Field>
-            {kind === 'transactional' && (
-              <Field label={t('slotLabel')} htmlFor="email-tpl-slot">
+            <Field label={t('kindLabel')} id="email-tpl-kind">
+              {(control) => (
                 <NativeSelect
-                  id="email-tpl-slot"
+                  {...control}
                   className="min-h-11"
                   disabled={editingId !== null}
-                  value={slot}
-                  onChange={(e) => setSlot(e.target.value as EmailTemplateSlot)}
+                  value={kind}
+                  onChange={(e) => setKind(e.target.value as EmailTemplateKind)}
                 >
-                  {EMAIL_TEMPLATE_SLOTS.map((s) => (
-                    <NativeSelectOption key={s} value={s}>
-                      {s}
+                  {EMAIL_TEMPLATE_KINDS.map((k) => (
+                    <NativeSelectOption key={k} value={k}>
+                      {t(`kinds.${k}`)}
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
+              )}
+            </Field>
+            {kind === 'transactional' && (
+              <Field label={t('slotLabel')} id="email-tpl-slot">
+                {(control) => (
+                  <NativeSelect
+                    {...control}
+                    className="min-h-11"
+                    disabled={editingId !== null}
+                    value={slot}
+                    onChange={(e) => setSlot(e.target.value as EmailTemplateSlot)}
+                  >
+                    {EMAIL_TEMPLATE_SLOTS.map((s) => (
+                      <NativeSelectOption key={s} value={s}>
+                        {s}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                )}
               </Field>
             )}
-            <Field label={t('localeLabel')} htmlFor="email-tpl-locale">
-              <NativeSelect
-                id="email-tpl-locale"
-                className="min-h-11"
-                disabled={editingId !== null}
-                value={locale}
-                onChange={(e) => setLocale(e.target.value as EmailTemplateLocale)}
-              >
-                {EMAIL_TEMPLATE_LOCALES.map((loc) => (
-                  <NativeSelectOption key={loc} value={loc}>
-                    {t(`locales.${loc}`)}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
+            <Field label={t('localeLabel')} id="email-tpl-locale">
+              {(control) => (
+                <NativeSelect
+                  {...control}
+                  className="min-h-11"
+                  disabled={editingId !== null}
+                  value={locale}
+                  onChange={(e) => setLocale(e.target.value as EmailTemplateLocale)}
+                >
+                  {EMAIL_TEMPLATE_LOCALES.map((loc) => (
+                    <NativeSelectOption key={loc} value={loc}>
+                      {t(`locales.${loc}`)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              )}
             </Field>
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label={t('nameLabel')} htmlFor="email-tpl-name">
-              <Input
-                id="email-tpl-name"
-                className="min-h-11"
-                value={name}
-                placeholder={t('namePlaceholder')}
-                onChange={(e) => setName(e.target.value)}
-              />
+            <Field label={t('nameLabel')} id="email-tpl-name">
+              {(control) => (
+                <Input
+                  {...control}
+                  className="min-h-11"
+                  value={name}
+                  placeholder={t('namePlaceholder')}
+                  onChange={(e) => setName(e.target.value)}
+                />
+              )}
             </Field>
-            <Field label={t('preheaderLabel')} htmlFor="email-tpl-preheader">
-              <Input id="email-tpl-preheader" className="min-h-11" value={preheader} onChange={(e) => setPreheader(e.target.value)} />
+            <Field label={t('preheaderLabel')} id="email-tpl-preheader">
+              {(control) => (
+                <Input {...control} className="min-h-11" value={preheader} onChange={(e) => setPreheader(e.target.value)} />
+              )}
             </Field>
           </div>
 
-          <Field label={t('subjectLabel')} htmlFor="email-tpl-subject">
-            <Input id="email-tpl-subject" className="min-h-11" value={subject} onChange={(e) => setSubject(e.target.value)} />
+          <Field label={t('subjectLabel')} id="email-tpl-subject">
+            {(control) => (
+              <Input {...control} className="min-h-11" value={subject} onChange={(e) => setSubject(e.target.value)} />
+            )}
           </Field>
 
           <p className="text-xs text-muted-foreground">
@@ -709,9 +758,23 @@ export function EmailTemplatesPanel() {
           </section>
 
           <section className="space-y-3">
-            <h3 className="text-base font-medium text-foreground">{t('builtinsHeading')}</h3>
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <h3 className="text-base font-medium text-foreground">{t('builtinsHeading')}</h3>
+              <Field label={t('builtinsFilterLabel')} id="email-builtins-filter" className="min-w-60">
+                {(control) => (
+                  <Input
+                    {...control}
+                    type="search"
+                    className="min-h-11"
+                    value={builtinSearch}
+                    placeholder={t('builtinsFilterPlaceholder')}
+                    onChange={(e) => setBuiltinSearch(e.target.value)}
+                  />
+                )}
+              </Field>
+            </div>
             <div className="space-y-2">
-              {list.data.builtins.slice(0, 12).map((b) => (
+              {filteredBuiltins.map((b) => (
                 <Card key={`${b.slot}-${b.locale}`} className="flex flex-wrap items-center justify-between gap-3 p-3" data-testid="email-builtin-card">
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">

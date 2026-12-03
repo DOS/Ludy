@@ -261,7 +261,7 @@ suite('email block templates, sandboxed preview, and message log on PostgreSQL (
     expect(listB.templates).toEqual([]);
     await expect(
       api.query<EmailTemplateDetail>('email.template.get', { id: draft.id }, { actor: asUser(ownerB), orgId: ownerB.orgId }),
-    ).rejects.toMatchObject({ code: 'TEMPLATE_NOT_FOUND', status: 404 });
+    ).rejects.toMatchObject({ code: 'EMAIL_TEMPLATE_NOT_FOUND', status: 404 });
   });
 
   it('uses built-in invite default when email module is off and published override when email is on', async () => {
@@ -331,6 +331,12 @@ suite('email block templates, sandboxed preview, and message log on PostgreSQL (
     // Invalid ticket returns 401 EMAIL_PREVIEW_TICKET_INVALID.
     const badPreview = await app.request('/api/email/preview?ticket=invalid');
     expect(badPreview.status).toBe(401);
+
+    // Turning email off after minting also refuses GET with uniform 401 EMAIL_PREVIEW_TICKET_INVALID.
+    await api.execute('kernel.org.set_app', { module: 'email', enabled: false }, { actor: asUser(ownerA), orgId: ownerA.orgId });
+    const previewDisabledRes = await app.request(previewPath);
+    expect(previewDisabledRes.status).toBe(401);
+    await api.execute('kernel.org.set_app', { module: 'email', enabled: true }, { actor: asUser(ownerA), orgId: ownerA.orgId });
 
     // 4. Message log search by status and recipient (including retention-purged row matched via mail_address_hash).
     const invitePurged = await rpc('org/invite', tokenA, { email: 'purged-user@example.test', role: 'viewer' }, ownerA.orgSlug);

@@ -52,45 +52,51 @@ export function EmailMessagesPanel() {
         </div>
 
         <div className="grid gap-3 sm:grid-cols-3">
-          <Field label={t('searchLabel')} htmlFor="email-msg-recipient">
-            <Input
-              id="email-msg-recipient"
-              type="search"
-              className="min-h-11"
-              value={recipient}
-              placeholder={t('searchPlaceholder')}
-              onChange={(e) => setRecipient(e.target.value)}
-            />
+          <Field label={t('searchLabel')} id="email-msg-recipient">
+            {(control) => (
+              <Input
+                {...control}
+                type="search"
+                className="min-h-11"
+                value={recipient}
+                placeholder={t('searchPlaceholder')}
+                onChange={(e) => setRecipient(e.target.value)}
+              />
+            )}
           </Field>
-          <Field label={t('statusLabel')} htmlFor="email-msg-status">
-            <NativeSelect
-              id="email-msg-status"
-              className="min-h-11"
-              value={status}
-              onChange={(e) => setStatus(e.target.value as EmailMessageStatus | '')}
-            >
-              <NativeSelectOption value="">{t('allStatuses')}</NativeSelectOption>
-              {EMAIL_MESSAGE_STATUSES.map((s) => (
-                <NativeSelectOption key={s} value={s}>
-                  {t(`statuses.${s}`)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
+          <Field label={t('statusLabel')} id="email-msg-status">
+            {(control) => (
+              <NativeSelect
+                {...control}
+                className="min-h-11"
+                value={status}
+                onChange={(e) => setStatus(e.target.value as EmailMessageStatus | '')}
+              >
+                <NativeSelectOption value="">{t('allStatuses')}</NativeSelectOption>
+                {EMAIL_MESSAGE_STATUSES.map((s) => (
+                  <NativeSelectOption key={s} value={s}>
+                    {t(`statuses.${s}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            )}
           </Field>
-          <Field label={t('streamLabel')} htmlFor="email-msg-stream">
-            <NativeSelect
-              id="email-msg-stream"
-              className="min-h-11"
-              value={stream}
-              onChange={(e) => setStream(e.target.value as EmailStream | '')}
-            >
-              <NativeSelectOption value="">{t('allStreams')}</NativeSelectOption>
-              {EMAIL_STREAMS.map((st) => (
-                <NativeSelectOption key={st} value={st}>
-                  {t(`streams.${st}`)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
+          <Field label={t('streamLabel')} id="email-msg-stream">
+            {(control) => (
+              <NativeSelect
+                {...control}
+                className="min-h-11"
+                value={stream}
+                onChange={(e) => setStream(e.target.value as EmailStream | '')}
+              >
+                <NativeSelectOption value="">{t('allStreams')}</NativeSelectOption>
+                {EMAIL_STREAMS.map((st) => (
+                  <NativeSelectOption key={st} value={st}>
+                    {t(`streams.${st}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            )}
           </Field>
         </div>
       </Card>
@@ -103,9 +109,10 @@ export function EmailMessagesPanel() {
         <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
       ) : (
         <Card className="space-y-3 p-4">
-          <p className="text-xs text-muted-foreground">{t('totalCount', { count: messages.data.total })}</p>
+          <p className="text-xs text-muted-foreground">{t('totalCount', { count: String(messages.data.total) })}</p>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
+              <caption className="sr-only">{t('title')}</caption>
               <thead>
                 <tr className="border-b border-border text-xs text-muted-foreground">
                   <th scope="col" className="py-2 pe-3 font-normal">{t('colRecipient')}</th>

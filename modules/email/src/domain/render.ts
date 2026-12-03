@@ -172,8 +172,9 @@ export function renderMarketingFooter(
     locale === 'vi'
       ? `Bạn nhận được thư này vì ${topicReason}.`
       : `You received this email because ${topicReason}.`;
-  const unsubLabel = locale === 'vi' ? 'Hủy đăng ký' : 'Unsubscribe';
-  const prefLabel = locale === 'vi' ? 'Tùy chọn nhận thư' : 'Email preferences';
+  // Both Vietnamese and English opt-out and preference links are mandatory on every marketing mail (Decree 91/2020/ND-CP, email plan section 3.5 / 3.12).
+  const unsubLabel = 'Hủy đăng ký / Unsubscribe';
+  const prefLabel = 'Tùy chọn nhận thư / Email preferences';
 
   const html = `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:20px;border-top:1px solid #d0d7de;"><tr><td style="padding-top:14px;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.55;color:#57606a;"><div>${escapeHtml(legalName)} &middot; ${escapeHtml(legalAddress)}</div><div style="margin-top:4px;">${escapeHtml(reasonLine)}</div><div style="margin-top:6px;"><a href="${escapeHtml(unsubUrl)}" target="_blank" rel="noopener noreferrer" style="color:#0969da;text-decoration:underline;">${escapeHtml(unsubLabel)}</a> &middot; <a href="${escapeHtml(prefUrl)}" target="_blank" rel="noopener noreferrer" style="color:#0969da;text-decoration:underline;">${escapeHtml(prefLabel)}</a></div></td></tr></table>`;
   const text = [

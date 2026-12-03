@@ -4,6 +4,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { zEmailPreviewTicketInput, type EmailPreviewTicketInput } from '@ludy/kernel-contract';
 
+export const EMAIL_PREVIEW_TICKET_KEY_LABEL = 'ludy.email.v1|preview-ticket';
 export const EMAIL_PREVIEW_TICKET_MAX_TTL_SECONDS = 600;
 export const EMAIL_PREVIEW_TICKET_SKEW_SECONDS = 5;
 export const EMAIL_PREVIEW_TICKET_PURPOSE = 'email_preview';
@@ -30,6 +31,8 @@ export function emailPreviewTicketKey(secret: string): Buffer {
 export function wellFormedEmailPreviewTicket(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 1500 && SHAPE.test(value);
 }
+
+const isCanonicalBase64Url = (text: string): boolean => Buffer.from(text, 'base64url').toString('base64url') === text;
 
 function canonicalJson(p: EmailPreviewTicketPayload): string {
   const target =
@@ -68,19 +71,16 @@ export function verifyEmailPreviewTicket(token: string, key: Buffer, nowSeconds:
   if (!match) return null;
   const [, bodyB64, sigB64] = match;
   if (!bodyB64 || !sigB64) return null;
+  if (!isCanonicalBase64Url(bodyB64) || !isCanonicalBase64Url(sigB64)) return null;
   const expected = mac(key, `v2.${bodyB64}`);
-  if (sigB64 !== expected.toString('base64url')) return null;
-  let actualSig: Buffer;
-  try {
-    actualSig = Buffer.from(sigB64, 'base64url');
-  } catch {
-    return null;
-  }
+  const actualSig = Buffer.from(sigB64, 'base64url');
   if (actualSig.length !== expected.length || !timingSafeEqual(actualSig, expected)) return null;
 
+  let text: string;
   let parsed: unknown;
   try {
-    parsed = JSON.parse(Buffer.from(bodyB64, 'base64url').toString('utf8'));
+    text = Buffer.from(bodyB64, 'base64url').toString('utf8');
+    parsed = JSON.parse(text);
   } catch {
     return null;
   }
@@ -110,9 +110,10 @@ export function verifyEmailPreviewTicket(token: string, key: Buffer, nowSeconds:
     iat: p.iat,
     exp: p.exp,
   };
-  if (Buffer.from(canonicalJson(candidate), 'utf8').toString('base64url') !== bodyB64) return null;
+  if (canonicalJson(candidate) !== text) return null;
+  if (candidate.exp <= nowSeconds) return null;
+  if (candidate.exp > nowSeconds + EMAIL_PREVIEW_TICKET_MAX_TTL_SECONDS) return null;
   if (candidate.exp - candidate.iat > EMAIL_PREVIEW_TICKET_MAX_TTL_SECONDS) return null;
   if (candidate.iat > nowSeconds + EMAIL_PREVIEW_TICKET_SKEW_SECONDS) return null;
-  if (nowSeconds >= candidate.exp) return null;
   return candidate;
 }

@@ -40,7 +40,7 @@ const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const MAX_TEMPLATES_PER_ORG = 100;
 
-const templateNotFound = () => new DomainError('TEMPLATE_NOT_FOUND', 404, 'Không tìm thấy mẫu email này');
+const templateNotFound = () => new DomainError('EMAIL_TEMPLATE_NOT_FOUND', 404, 'Không tìm thấy mẫu email này');
 
 interface TemplateRow {
   id: string;
@@ -276,7 +276,7 @@ export const emailTemplateUpdate = defineCommand({
       .returning(TEMPLATE_COLS)
       .executeTakeFirstOrThrow()) as TemplateRow;
 
-    ctx.audit({ templateId: updated.id, name: updated.name });
+    ctx.audit({ templateId: updated.id });
     return templateSummaryView(updated);
   },
 });
@@ -372,7 +372,7 @@ export const emailTemplatePublish = defineCommand({
       .returning(TEMPLATE_COLS)
       .executeTakeFirstOrThrow()) as TemplateRow;
 
-    ctx.audit({ templateId: row.id, version: nextVersion, contentSha256 });
+    ctx.audit({ templateId: row.id, version: nextVersion });
     return {
       template: templateSummaryView(updatedTemplate),
       version: templateVersionView(versionRow),
@@ -437,7 +437,7 @@ export const emailTemplateDelete = defineCommand({
       .where('id', '=', input.id)
       .execute();
 
-    ctx.audit({ templateId: row.id, name: row.name });
+    ctx.audit({ templateId: row.id });
     return { deleted: true };
   },
 });
