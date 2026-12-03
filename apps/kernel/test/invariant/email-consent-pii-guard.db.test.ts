@@ -307,7 +307,8 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
       { value: 'subject@example.com' },
       { actor: asUser(userId), orgId, idempotencyKey: findIdemKey },
     );
-    expect(foundBeforeErase.matches.some((m) => m.column === 'ludy_email.subscription.operator_note')).toBe(true);
+    const subNoteMatches = foundBeforeErase.matches.filter((m) => m.column === 'ludy_email.subscription.operator_note');
+    expect(subNoteMatches).toHaveLength(2);
     expect(JSON.stringify(foundBeforeErase)).not.toContain('Ghi chú cần xóa theo PDPL');
     expect(JSON.stringify(foundBeforeErase)).not.toContain('Giới thiệu bởi subject@example.com');
 
@@ -515,7 +516,7 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
         { actor: asUser(uid), orgId: upgOrgId, idempotencyKey: legacyFindKey },
       );
       const ceMatches = foundLegacy.matches.filter((m) => m.column === 'ludy_email.consent_event');
-      expect(ceMatches).toHaveLength(3);
+      expect(ceMatches).toHaveLength(4);
       expect(ceMatches.every((m) => m.handling === 'keep_record')).toBe(true);
       expect(JSON.stringify(ceMatches)).not.toContain('Legacy note mentioning legacy-pii@example.com');
       expect(JSON.stringify(ceMatches)).not.toContain('Unknown field comment for legacy-pii@example.com');
@@ -533,7 +534,7 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
       expect(erasedLegacy.kept).toContainEqual(
         expect.objectContaining({
           column: 'ludy_email.consent_event',
-          rows: 3,
+          rows: 4,
         }),
       );
 

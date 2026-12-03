@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Backfill legacy signup_form / opt_in_token rows with org-scoped keyed opaque surrogates and sargable slug lookups,
--- add partial index over legacy unstructured consent_event rows, and validate #6306 CHECK constraints in a separate tx.
+-- and validate #6306 CHECK constraints in a separate transaction from 20270418020000 DDL and 20270418030000 concurrent index.
 
 UPDATE ludy_email.signup_form
    SET consent_text_version = ludy_email.normalize_consent_text_version(org_id, consent_text_version)
@@ -25,13 +25,6 @@ UPDATE ludy_email.opt_in_token ot
      ot2.source !~ '^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form_id:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|unsubscribe:(?:one_click|all|preferences|preference|mailto|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$'
      OR ot2.consent_text_version !~ '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|pos-v[1-9][0-9]{0,3}|legacy-[0-9a-f]{16})$'
    );
-
-CREATE INDEX IF NOT EXISTS consent_event_legacy_unstructured_idx
-  ON ludy_email.consent_event (org_id, contact_point_id)
-  WHERE (
-    source !~ '^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form_id:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|unsubscribe:(?:one_click|all|preferences|preference|mailto|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$'
-    OR ludy_email.consent_event_evidence_ok(evidence) IS NOT TRUE
-  );
 
 ALTER TABLE ludy_email.subscription
   VALIDATE CONSTRAINT subscription_operator_note_ck;

@@ -614,7 +614,9 @@ BEGIN
   v_version := ludy_email.normalize_consent_text_version(v_tok.org_id, v_tok.consent_text_version);
 
   UPDATE ludy_email.opt_in_token
-     SET consumed_at = v_now
+     SET source = v_source,
+         consent_text_version = v_version,
+         consumed_at = v_now
    WHERE org_id = v_tok.org_id AND id = v_tok.id;
 
   UPDATE ludy_kernel.contact_point

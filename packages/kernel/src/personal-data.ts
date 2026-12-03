@@ -1273,10 +1273,60 @@ const LEGACY_CONSENT_EVENT_REASON =
   'Append-only email consent event recorded before structured source/evidence rules took effect: preserved for auditability and cannot be rewritten in place';
 const LEGACY_CONSENT_EVENT_SOURCE_RE =
   '^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form_id:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|unsubscribe:(?:one_click|all|preferences|preference|mailto|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$';
+const LEGACY_CONSENT_VERSION_RE =
+  '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|pos-v[1-9][0-9]{0,3}|legacy-[0-9a-f]{16})$';
+const LEGACY_CONSENT_CHANNEL_RE =
+  '^(?:web_form|csv_import|import_double_opt_in|manual|api|erasure|unsubscribe)$';
 
-function legacyConsentEventMatch(probe: Probe, cpIds: readonly string[]): RawBuilder<boolean> {
+function liveContactPointExistsSql(
+  probe: Probe,
+  orgScope: RawBuilder<unknown>,
+  cpRef: RawBuilder<unknown>,
+): RawBuilder<boolean> {
+  const never = sql<boolean>`false`;
+  const cpPartyMatch = sql<boolean>`(${columnMatch('email', probe, sql.ref('p.email')) ?? never} OR ${columnMatch('phone', probe, sql.ref('p.phone')) ?? never} OR ${columnMatch('tax_code', probe, sql.ref('p.tax_code')) ?? never})`;
+  const cpDirectMatch =
+    probe.kind === 'email'
+      ? sql<boolean>`(cp.kind = 'email' AND pg_catalog.lower(cp.value_norm) = ${probe.email})`
+      : probe.kind === 'digits'
+        ? sql<boolean>`(cp.kind = 'phone' AND ${columnMatch('phone', probe, sql.ref('cp.value_norm')) ?? never})`
+        : never;
+  return sql<boolean>`EXISTS (
+    SELECT 1
+      FROM ludy_kernel.contact_point cp
+      LEFT JOIN ludy_kernel.party p ON p.org_id = cp.org_id AND p.id = cp.party_id
+     WHERE cp.org_id = ${orgScope}
+       AND cp.id = ${cpRef}
+       AND cp.erased_at IS NULL
+       AND (${cpDirectMatch} OR (p.id IS NOT NULL AND ${cpPartyMatch}))
+  )`;
+}
+
+function legacyConsentEventMatch(probe: Probe, cpIds: readonly string[] | null): RawBuilder<boolean> {
+  // Partial index predicate matching consent_event_legacy_unstructured_idx verbatim so PostgreSQL prunes clean orgs in O(1).
+  const indexPredicate = sql<boolean>`(
+    ce.source !~ ${LEGACY_CONSENT_EVENT_SOURCE_RE}
+    OR pg_catalog.jsonb_typeof(ce.evidence) <> 'object'
+    OR (
+      ce.evidence - 'channel' - 'origin' - 'attestedOrigin' - 'attestedBasis' - 'declaredBasis'
+                  - 'consentTextVersion' - 'metaHash' - 'preferenceTextSha256' - 'tokenId' - 'mailId'
+                  - 'recordedBy' - 'importedBy' - 'consentedAt' - 'erasedAt' - 'legalConfirmed'
+    ) <> '{}'::jsonb
+    OR (
+      ce.evidence ? 'consentTextVersion'
+      AND pg_catalog.coalesce(ce.evidence ->> 'consentTextVersion', '') !~ ${LEGACY_CONSENT_VERSION_RE}
+    )
+    OR (
+      ce.evidence ? 'channel'
+      AND pg_catalog.coalesce(ce.evidence ->> 'channel', '') !~ ${LEGACY_CONSENT_CHANNEL_RE}
+    )
+  )`;
   const cpMatch =
-    cpIds.length > 0 ? sql<boolean>`ce.contact_point_id = ANY(${cpIds}::uuid[])` : sql<boolean>`false`;
+    cpIds === null
+      ? liveContactPointExistsSql(probe, sql.ref('ce.org_id'), sql.ref('ce.contact_point_id'))
+      : cpIds.length > 0
+        ? sql<boolean>`ce.contact_point_id = ANY(${cpIds}::uuid[])`
+        : sql<boolean>`false`;
   const textMatch = sql<boolean>`(
     (ce.source !~ ${LEGACY_CONSENT_EVENT_SOURCE_RE} AND coalesce(${freeTextMatch(probe, sql.ref('ce.source'))}, false))
     OR (
@@ -1285,7 +1335,8 @@ function legacyConsentEventMatch(probe: Probe, cpIds: readonly string[]): RawBui
     )
   )`;
   return sql<boolean>`(
-    (ce.source !~ ${LEGACY_CONSENT_EVENT_SOURCE_RE} OR ludy_email.consent_event_evidence_ok(ce.evidence) IS NOT TRUE)
+    ${indexPredicate}
+    AND (ce.source !~ ${LEGACY_CONSENT_EVENT_SOURCE_RE} OR ludy_email.consent_event_evidence_ok(ce.evidence) IS NOT TRUE)
     AND (${cpMatch} OR ${textMatch})
   )`;
 }
@@ -1726,31 +1777,40 @@ async function findPersonalData(
       row,
     });
   }
+  // Email subscription operator notes belonging to the searched person's contact_point (deduplicated against
+  // freeTextMatch matches from PERSONAL_DATA_COLUMNS above, and stripped of operator_note in the returned row).
+  const seenSubNoteIds = new Set(
+    matches.filter((m) => m.column === 'ludy_email.subscription.operator_note' && m.rowId !== null).map((m) => m.rowId!),
+  );
+  const ownedSubNoteRows = await sql<{ id: string; row: Record<string, unknown> }>`
+    SELECT s.id, (pg_catalog.to_jsonb(s) - 'operator_note') AS row
+      FROM ludy_email.subscription s
+     WHERE s.org_id = ${orgId}::uuid
+       AND s.operator_note IS NOT NULL
+       AND ${liveContactPointExistsSql(probe, sql.ref('s.org_id'), sql.ref('s.contact_point_id'))}
+     ORDER BY s.updated_at DESC, s.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (ownedSubNoteRows.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  const subNoteEntry = PERSONAL_DATA_COLUMNS['ludy_email.subscription.operator_note'];
+  for (const r of ownedSubNoteRows.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    if (seenSubNoteIds.has(r.id)) continue;
+    matches.push({
+      column: 'ludy_email.subscription.operator_note',
+      handling: subNoteEntry.handling,
+      reason: subNoteEntry.reason,
+      rowId: r.id,
+      row: r.row,
+    });
+  }
   // Pre-#6306 append-only consent_event rows could hold free-text PII in source or legacy evidence fields.
-  // Surface matching legacy rows (by contact_point_id or free-text mention) as keep_record without copying free-text
-  // fields into find results or idempotency_key.response.
+  // Surface matching legacy rows (by SQL EXISTS on contact_point/party or free-text mention) as keep_record
+  // without copying free-text fields into find results or idempotency_key.response.
   if (await hasUnvalidatedLegacyConsentEvents(trx)) {
-    const neverCp = sql<boolean>`false`;
-    const cpPartyMatch = sql<boolean>`(${columnMatch('email', probe, sql.ref('p.email')) ?? neverCp} OR ${columnMatch('phone', probe, sql.ref('p.phone')) ?? neverCp} OR ${columnMatch('tax_code', probe, sql.ref('p.tax_code')) ?? neverCp})`;
-    const cpDirectMatch =
-      probe.kind === 'email'
-        ? sql<boolean>`(cp.kind = 'email' AND pg_catalog.lower(cp.value_norm) = ${probe.email})`
-        : probe.kind === 'phone'
-          ? sql<boolean>`(cp.kind = 'phone' AND ${columnMatch('phone', probe, sql.ref('cp.value_norm')) ?? neverCp})`
-          : neverCp;
-    const { rows: cpRows } = await sql<{ id: string }>`
-      SELECT cp.id
-        FROM ludy_kernel.contact_point cp
-        LEFT JOIN ludy_kernel.party p ON p.org_id = cp.org_id AND p.id = cp.party_id
-       WHERE cp.org_id = ${orgId}::uuid
-         AND cp.erased_at IS NULL
-         AND (${cpDirectMatch} OR (p.id IS NOT NULL AND ${cpPartyMatch}))`.execute(trx);
-    const matchedCpIds = cpRows.map((r) => r.id);
     const legacyConsentEvents = await sql<{ id: string; contact_point_id: string; topic_id: string; occurred_at: Date }>`
       SELECT ce.id, ce.contact_point_id, ce.topic_id, ce.occurred_at
         FROM ludy_email.consent_event ce
        WHERE ce.org_id = ${orgId}::uuid
-         AND ${legacyConsentEventMatch(probe, matchedCpIds)}
+         AND ${legacyConsentEventMatch(probe, null)}
        ORDER BY ce.occurred_at DESC, ce.id
        LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
     if (legacyConsentEvents.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
