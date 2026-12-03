@@ -30,6 +30,8 @@ vi.mock('@tanstack/react-router', async (importOriginal) => ({
   useNavigate: () => () => Promise.resolve(),
   Link: ({ to, children }: { to: string; children: unknown }) => <a href={to}>{children as never}</a>,
 }));
+// The journal asks whether notes are installed: no config is loaded here, so no app is installed.
+vi.mock('../src/lib/org-modules.ts', async (importOriginal) => ({ ...(await importOriginal<object>()), installedModules: () => [] }));
 vi.mock('../src/components/entity-switcher.tsx', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useChosenEntity: () => ({ legalEntityId: undefined, ready: false }),
