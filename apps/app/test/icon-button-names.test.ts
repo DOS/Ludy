@@ -34,6 +34,34 @@ describe('the scan', () => {
   });
 });
 
+describe('the scan, on what a lax one would let through', () => {
+  it('sees a size set by an expression', () => {
+    for (const source of ["<Button size={wide ? 'sm' : 'icon'} />", '<Button size={`icon-sm`} />', "<Button size={x ? 'icon-sm' : 'sm'} variant=\"ghost\" />"]) expect(unnamedIconButtons(source), source).toEqual([1]);
+    expect(unnamedIconButtons('<Button size={size} />')).toEqual([]);
+  });
+
+  it('does not take another attribute\'s name, a data-title, or a name in a nested expression for the button\'s own', () => {
+    for (const source of [
+      '<Button size="icon" data-title="x" />',
+      '<Button size="icon" icon={<X aria-label="a" />} />',
+      '<Button size="icon" tip={<Tooltip title="x" />} />',
+      '<Button size="icon" style={{ ...a }} />',
+      '<Button size="icon" className={cn({ ...x })} />',
+      '<Button size="icon" className="aria-label=x" />',
+    ]) expect(unnamedIconButtons(source), source).toEqual([1]);
+  });
+
+  it('does not take an empty name for a name', () => {
+    expect(unnamedIconButtons('<Button size="icon" aria-label="" />')).toEqual([1]);
+    expect(unnamedIconButtons('<Button size="icon" aria-label={undefined} />')).toEqual([1]);
+    expect(unnamedIconButtons('<Button size="icon" aria-label={label} />')).toEqual([]);
+  });
+
+  it('does not flag a link for a size in an unrelated attribute', () => {
+    expect(unnamedIconButtons("<Link to=\"/x\" search={{ size: 'icon' }} />")).toEqual([]);
+  });
+});
+
 describe('the app', () => {
   it('has no icon-only button without an accessible name', () => {
     const found = sources(SRC).flatMap((file) => unnamedIconButtons(readFileSync(file, 'utf8')).map((line) => `${relative(SRC, file)}:${line}`));
