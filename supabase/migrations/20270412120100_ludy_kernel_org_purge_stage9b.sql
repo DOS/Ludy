@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Issue #6010 (HR Stage 9B): restate ludy_kernel.org_purge from
--- 20270412030300_ludy_kernel_org_purge_hr_record_minutes.sql preserving all
--- existing tables and deleting ludy_hr.dependent_request before
--- ludy_hr.payroll_dependent and ludy_hr.payroll_employee.
+-- 20270412080000_ludy_kernel_org_purge_email.sql preserving all existing
+-- tables (including ludy_email.dkim_key, ludy_email.sender_domain, and #6029)
+-- and deleting ludy_hr.dependent_request before ludy_hr.payroll_dependent.
 SET LOCAL lock_timeout = '2s';
 
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
@@ -38,6 +38,7 @@ DECLARE
   -- ludy_kernel.inbound_message is deleted after ludy_kernel.file below so unkept emailed files are removed without
   -- per-file ON DELETE SET NULL updates or stream notifications, while kept files still drop their mail link.
   v_kernel_first text[] := ARRAY[
+    'ludy_email.dkim_key', 'ludy_email.sender_domain',
     'ludy_sign.api_key',
     'ludy_sign.playbook_check', 'ludy_sign.playbook_rule',
     'ludy_sign.webhook_delivery', 'ludy_sign.webhook',

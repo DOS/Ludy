@@ -254,6 +254,7 @@ services:
       SMTP_FROM: ${SMTP_FROM:-noreply@ludy.local}
       # smtp (above), resend (RESEND_*) or ses (SES_*): Ludy's own mails and delivery event webhooks (#539, #4960).
       MAIL_PROVIDER: ${MAIL_PROVIDER:-smtp}
+      MAIL_SPF_INCLUDE: ${MAIL_SPF_INCLUDE:-}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       RESEND_WEBHOOK_SECRET: ${RESEND_WEBHOOK_SECRET:-}
       SES_REGION: ${SES_REGION:-}

@@ -4,6 +4,7 @@ import { kernelManifest } from '@ludy/kernel';
 import type { ManifestTables } from '@ludy/kernel-runtime';
 import { adsManifest } from '@ludy/mod-ads';
 import { crmManifest } from '@ludy/mod-crm';
+import { emailManifest } from '@ludy/mod-email';
 import { financeManifest } from '@ludy/mod-finance';
 import { hrManifest } from '@ludy/mod-hr';
 import { notesManifest } from '@ludy/mod-notes';
@@ -18,6 +19,7 @@ export const TEST_MANIFESTS: readonly ManifestTables[] = [
   socialManifest,
   adsManifest,
   crmManifest,
+  emailManifest,
   notesManifest,
   hrManifest,
   meetingsManifest,

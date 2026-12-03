@@ -108,24 +108,24 @@ valid_build() { [[ "$1" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; }
 valid_path() { [[ "$1" =~ ^/[A-Za-z0-9._/@+-]*$ || "$1" =~ ^[A-Za-z]:/[A-Za-z0-9._/@+-]*$ ]]; }
 
 # Available modules (must match AVAILABLE_MODULES in apps/kernel/src/config.ts).
-AVAILABLE_MODULES=(kernel finance social ads crm notes hr meetings projects sign)
-MODULES_RE='^[a-z][a-z0-9_]{0,31}(,[a-z][a-z0-9_]{0,31}){0,9}$'
+AVAILABLE_MODULES=(kernel finance social ads crm notes hr meetings projects sign email)
+MODULES_RE='^[a-z][a-z0-9_]{0,31}(,[a-z][a-z0-9_]{0,31}){0,10}$'
 
-# modules_validate <list>: checks a comma-separated list of 1 to 10 unique module names using shell builtins only.
+# modules_validate <list>: checks a comma-separated list of 1 to 11 unique module names using shell builtins only.
 modules_validate() {
   local LC_ALL=C raw="${1-}" rest item known seen='' avail
   if [ -z "$raw" ] || [ "${#raw}" -gt 330 ]; then
-    err 'module list must be 1 to 10 comma-separated lowercase module names'
+    err 'module list must be 1 to 11 comma-separated lowercase module names'
     return 1
   fi
   case "$raw" in
     *$'\n'* | *$'\r'* | ,* | *, | *,,*)
-      err 'module list must be 1 to 10 comma-separated lowercase module names with no spaces, line breaks or empty entries'
+      err 'module list must be 1 to 11 comma-separated lowercase module names with no spaces, line breaks or empty entries'
       return 1
       ;;
   esac
   if [[ "$raw" =~ [[:space:]] ]] || [[ ! "$raw" =~ $MODULES_RE ]]; then
-    err 'module list must be 1 to 10 comma-separated lowercase module names (no spaces, quotes or shell characters)'
+    err 'module list must be 1 to 11 comma-separated lowercase module names (no spaces, quotes or shell characters)'
     return 1
   fi
   rest="$raw"
