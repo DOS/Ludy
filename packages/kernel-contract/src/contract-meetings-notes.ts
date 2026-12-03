@@ -25,6 +25,7 @@ import {
 import { z } from 'zod';
 import { zSpeakingStyle, zSpeakingStyleInput } from './meeting-speaking-style.ts';
 import { zTranscriptExport, zTranscriptExportInput } from './meeting-transcript-export.ts';
+import { zMeetingTranscriptFileImport, zMeetingTranscriptFileImported } from './meeting-transcript-file.ts';
 import { zSalesInsightAnswer, zSalesInsightStatus } from './meeting-sales-insight.ts';
 import { zCatchUpAnswer, zCatchUpStatus } from './meeting-catch-up.ts';
 import { zNotesMinutesAnswer, zNotesMinutesApplied, zNotesMinutesApply, zNotesMinutesStatus } from './meeting-notes-minutes.ts';
@@ -119,8 +120,6 @@ import {
   zMeetingImportDiscarded,
   zMeetingImportDiscardEmpty,
   zMeetingImportStart,
-  zMeetingTranscriptFileImport,
-  zMeetingTranscriptFileImported,
   zMeetingDeleted,
   zMeetingOwnerList,
   zMeetingLink,
