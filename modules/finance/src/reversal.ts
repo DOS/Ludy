@@ -16,11 +16,12 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { zJournalReversal, type DocumentDirection, type JournalReversal } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { assertUsableAccounts } from './accounts.ts';
 import { booksOn, dayAfter, lockBooks, type BooksOn } from './books.ts';
 import { OPENING_BALANCE_SOURCE } from './domain/opening-balance.ts';
 import { REVERSAL_SOURCE_TYPE } from './domain/ledger.ts';
+import { activeFxSettlementVoucherId } from './fx-settlement.ts';
 import { postJournalEntry } from './ledger.ts';
 import { marketplaceReversalNotes } from './marketplace-reversal-guard.ts';
 import { chartChangeRefused } from './purchase-regime.ts';
@@ -149,6 +150,20 @@ async function refuseOpenReversal(ctx: CommandContext, entryId: string): Promise
   }
 }
 
+// A foreign-currency purchase or sales document cannot be voided while an unreversed FX settlement voucher references it (#963).
+async function refuseFxSettledDocumentReversal(ctx: QueryContext, entry: { source_type: string; source_id: string }): Promise<void> {
+  if (entry.source_type !== PURCHASE_SOURCE) return;
+  const voucherId = await activeFxSettlementVoucherId(ctx, entry.source_id);
+  if (voucherId) {
+    throw new DomainError(
+      'FX_SETTLEMENT_EXISTS',
+      409,
+      'Hóa đơn ngoại tệ này đã được ghi nhận thanh toán chênh lệch tỷ giá; hãy đảo chứng từ thanh toán trước khi đảo hóa đơn',
+      { voucherId },
+    );
+  }
+}
+
 // The direction of the document an entry records (a purchase or a sale, #313), or null for an entry with no document.
 async function documentDirection(ctx: CommandContext, entry: { source_type: string; source_id: string }): Promise<DocumentDirection | null> {
   if (entry.source_type !== PURCHASE_SOURCE) return null;
@@ -183,6 +198,7 @@ export const prepareReversal = defineCommand({
     const notes = await marketplaceReversalNotes(ctx, entry, request.entryDate);
     // The voucher of a settled supplier payment is not reversed while the payment is paid (#3700 S3c).
     await refuseSupplierPaymentReversal(ctx, entry);
+    await refuseFxSettledDocumentReversal(ctx, entry);
     // The proposal belongs to the entry's legal entity (#1538), which the payload does not name.
     return {
       kind: REVERSAL_KIND,
@@ -224,6 +240,7 @@ export async function postReversal(
   if (!ctx.proposalId) throw new DomainError('FORBIDDEN', 403, 'Lệnh này chỉ chạy qua đề xuất đã duyệt');
   // Under the entity's lock and the books of the day of the mirror, for every poster of a reversal (the approval of one and a replacement invoice).
   await refuseRegimeChange(ctx, entry, entryDate);
+  await refuseFxSettledDocumentReversal(ctx, entry);
   const lines = await ctx.trx
     .selectFrom('ludy_finance.journal_line')
     .select(['line_no', 'account_code', 'debit', 'credit', 'party_id', 'memo'])

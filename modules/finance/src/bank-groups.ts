@@ -94,26 +94,29 @@ export const bankMatchGroups = defineQuery({
       // A line with no voucher to make (fractions of a dong) or no party in sight stays an Inbox exception.
       if (!made.voucher || made.candidates.length === 0) continue;
       const partyId = made.suggested?.party.id ?? null;
-      const exactInvoices = partyId ? invoices.filter((i) => i.partyId === partyId).map((i) => ({ series: i.series, number: i.number })) : [];
+      const exactAll = partyId ? invoices.filter((i) => i.partyId === partyId) : [];
+      const exactInvoices = exactAll.map((i) => ({ series: i.series, number: i.number }));
       const strong = made.suggested !== null && (made.suggested.reason === 'tax_code' || made.suggested.reason === 'invoice');
       const amount = new Decimal(line.amount).abs();
       const inflow = new Decimal(line.amount).isPositive();
       const only = exactInvoices.length === 1 ? exactInvoices[0] : undefined;
+      const singleIsForeign = exactAll.length === 1 && exactAll[0]!.currency !== 'VND';
       let covers: boolean | null = null;
-      if (partyId && strong && only && made.candidates.length === 1 && !line.ambiguous) {
+      if (partyId && strong && only && !singleIsForeign && made.candidates.length === 1 && !line.ambiguous) {
         const key = `${partyId}:${inflow}`;
         if (!balances.has(key)) balances.set(key, await openBalance(ctx, line.legalEntityId, inflow, partyId));
         const balance = balances.get(key) ?? null;
         covers = balance !== null && balance.greaterThanOrEqualTo(amount) && !(await settledThroughGroup(ctx, partyId, only));
       }
       // At the size of the invoice read's cut, a party's second invoice of the amount may have been left out: not clean.
+      // Single foreign-currency matches are also excluded from clean auto-approve so settlement FX rates & 515/635 are reviewed.
       const classified = truncated
         ? ({ group: 'look', why: 'several' } as const)
         : classifyLine({
             suggested: made.suggested ? { reason: made.suggested.reason } : null,
             candidates: made.candidates.length,
             flaggedAtImport: line.ambiguous,
-            exactInvoices,
+            exactInvoices: singleIsForeign ? [] : exactInvoices,
             balanceCovers: covers,
           });
       rows.push({ id, made: { ...made, group: classified.group, why: classified.why }, partyId, classified, amount, inflow });

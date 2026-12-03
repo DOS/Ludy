@@ -9,11 +9,14 @@ import {
   voucherCode,
   zCashVoucherRequest,
   zVoucherAmount,
+  type VoucherFxSettlement,
   type VoucherLine,
   type VoucherType,
 } from '@ludy/kernel-contract';
 import { journalIsBalanced, money, sum } from '@ludy/l10n-vn';
-import { buildVoucherJournal, voucherEntryDescription, voucherProblems, voucherTitle, voucherTotal } from '../src/domain/cash-voucher.ts';
+import { buildVoucherJournal, buildVoucherJournalEntries, voucherEntryDescription, voucherProblems, voucherTitle, voucherTotal } from '../src/domain/cash-voucher.ts';
+import { cashLineCreditAccount, cashLineDebitAccount, cashRows } from '../src/misa.ts';
+import { cashAmisVouchers } from '../src/misa-amis-vouchers.ts';
 
 const PARTY = '0192f0c0-0000-7000-8000-000000000001';
 const voucher = (type: VoucherType, cashAccount: string, lines: VoucherLine[], partyId: string | null = PARTY) => ({ type, cashAccount, partyId, lines });
@@ -157,5 +160,113 @@ describe('voucher texts', () => {
       'Phiếu chi 1.500.000 đ: Trả tiền hàng (Công ty ABC)',
     );
     expect(voucherTitle({ type: 'bank_credit', total: '950', description: 'Lãi tiền gửi', party: null })).toBe('Giấy báo Có 950 đ: Lãi tiền gửi');
+  });
+});
+
+describe('foreign-currency voucher settlements (#963)', () => {
+  const fx = (patch: Partial<VoucherFxSettlement> = {}): VoucherFxSettlement => ({
+    documentId: '0192f0c0-0000-7000-8000-000000000077',
+    invoiceSeries: 'C26TAA',
+    invoiceNumber: '0000123',
+    currency: 'USD',
+    foreignAmount: '100',
+    bookRate: '25000',
+    settlementRate: '25500',
+    bookVnd: '2500000',
+    paidVnd: '2550000',
+    fxDiffAccount: '635',
+    fxDiffVnd: '50000',
+    ...patch,
+  });
+
+  it('checks FX settlement counter-accounts (131 for inflows, 331 for outflows)', () => {
+    expect(voucherProblems({ type: 'bank_debit', cashAccount: '1121', partyId: PARTY, lines: [{ account: '6422', amount: '2550000', fxSettlement: fx() }] })).toContain(
+      'FX_SETTLEMENT_ACCOUNT',
+    );
+    expect(voucherProblems({ type: 'bank_credit', cashAccount: '1121', partyId: PARTY, lines: [{ account: '331', amount: '2550000', fxSettlement: fx() }] })).toContain(
+      'FX_SETTLEMENT_ACCOUNT',
+    );
+    expect(voucherProblems({ type: 'bank_debit', cashAccount: '1121', partyId: PARTY, lines: [{ account: '3311', amount: '2550000', fxSettlement: fx() }] })).toEqual([]);
+  });
+
+  it('builds balanced TT133 journal entries posting 635 loss or 515 gain without party on the P&L line', () => {
+    const lossEntries = buildVoucherJournalEntries({
+      type: 'bank_debit',
+      cashAccount: '1121',
+      description: 'Trả tiền NCC USD',
+      lines: [{ account: '331', amount: '2550000', fxSettlement: fx() }],
+    });
+    expect(lossEntries).toMatchObject([
+      { lineNo: 1, accountCode: '331', debit: '2500000', credit: '0' },
+      { lineNo: 2, accountCode: '635', debit: '50000', credit: '0', isFxDiff: true },
+      { lineNo: 3, accountCode: '1121', debit: '0', credit: '2550000' },
+    ]);
+    expect(journalIsBalanced(lossEntries)).toBe(true);
+
+    const gainJournal = buildVoucherJournal({
+      type: 'bank_credit',
+      cashAccount: '1121',
+      description: 'Thu tiền khách USD',
+      lines: [{ account: '131', amount: '2550000', fxSettlement: fx({ fxDiffAccount: '515' }) }],
+    });
+    expect(lines(gainJournal)).toEqual([
+      [1, '1121', '2550000', '0', 'Thu tiền khách USD'],
+      [2, '131', '0', '2500000', 'Thu tiền khách USD'],
+      [3, '515', '0', '50000', expect.stringContaining('Lãi chênh lệch tỷ giá')],
+    ]);
+    expect(journalIsBalanced(gainJournal)).toBe(true);
+  });
+
+  it('accepts optional fxSettlement on zCashVoucherRequest lines', () => {
+    expect(
+      zCashVoucherRequest.safeParse({
+        type: 'bank_debit',
+        date: '2026-10-19',
+        cashAccount: '1121',
+        partyId: PARTY,
+        description: 'Trả HĐ USD',
+        lines: [{ account: '331', amount: '2550000', fxSettlement: { documentId: fx().documentId, foreignAmount: '100', exchangeRate: '25500' } }],
+      }).success,
+    ).toBe(true);
+  });
+
+  it('exports opposite-side 515 gain on payments directly between 331 and 515 without inflating 112 turnover', () => {
+    const voucherWithGain = {
+      sourceId: '0192f0c0-0000-7000-8000-000000000088',
+      type: 'bank_debit' as const,
+      code: 'BN00001',
+      numberPeriod: '2026',
+      date: '2026-10-20',
+      cashAccount: '1121',
+      party: { id: PARTY, name: 'Vendor', taxCode: '0101234564', address: 'HN' },
+      personName: null,
+      description: 'Tra tien NCC lai ty gia',
+      lines: [
+        { lineNo: 1, account: '331', amount: '2401000', memo: null },
+        { lineNo: 2, account: '515', amount: '49000', memo: 'Lai ty gia', debitAccount: '331', creditAccount: '515' },
+      ],
+    };
+    const rows = cashRows(voucherWithGain);
+    expect(rows.map((r) => [cashLineDebitAccount(r.voucher, r.line), cashLineCreditAccount(r.voucher, r.line), r.line.amount])).toEqual([
+      ['331', '1121', '2401000'],
+      ['331', '515', '49000'],
+    ]);
+    const amis = cashAmisVouchers(voucherWithGain, {
+      branchId: '0192f0c0-0000-7000-8000-000000000002',
+      purchasePurpose: '1',
+      serviceItemCode: null,
+      salesItemCode: null,
+      defaultUnitName: 'Lần',
+      partyCodes: null,
+      itemCodes: null,
+    });
+    expect(amis.blockers).toEqual([]);
+    expect(amis.vouchers[0]).toMatchObject({
+      total_amount: expect.objectContaining({ text: '2401000' }),
+      detail: [
+        expect.objectContaining({ debit_account: '331', credit_account: '1121' }),
+        expect.objectContaining({ debit_account: '331', credit_account: '515' }),
+      ],
+    });
   });
 });

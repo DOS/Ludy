@@ -36,12 +36,14 @@ import {
   type CashVoucherPage,
   type CashVoucherProposal,
   type Check,
+  type OpenForeignInvoice,
   type PayrollPaymentKind,
+  type VoucherFxSettlement,
   type VoucherType,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { PAYROLL_POSTING_MAPS, journalIsBalanced, type PayrollRegime } from '@ludy/l10n-vn';
+import { PAYROLL_POSTING_MAPS, journalIsBalanced, money, type PayrollRegime } from '@ludy/l10n-vn';
 import { refuseChangedBooks, stampBooks } from './books-stamp.ts';
 import { assertUsableAccounts } from './accounts.ts';
 import { learnAccountFromVoucher } from './bank-account-rules.ts';
@@ -49,13 +51,15 @@ import { checkBankLineVoucher, lineMatchFor, lockBankLine, readParties, type Sto
 import {
   VOUCHER_LABELS,
   VOUCHER_SOURCE,
-  buildVoucherJournal,
+  buildVoucherJournalEntries,
   voucherEntryDescription,
   voucherProblems,
   voucherTitle,
   voucherTotal,
   type VoucherProblem,
 } from './domain/cash-voucher.ts';
+import { loadOpenForeignInvoices, lockFxDocument, resolveFxSettlements } from './fx-settlement.ts';
+import { canonical } from './domain/money.ts';
 import { HISTORY_WINDOW, amountCheck, payrollLiabilityCheck } from './domain/anomaly.ts';
 import { learnFromVoucher } from './bank-rules.ts';
 import { postNewEntry } from './ledger.ts';
@@ -75,6 +79,7 @@ const PROBLEM_MESSAGES: Record<VoucherProblem, (type: VoucherType) => string> = 
       : `${VOUCHER_LABELS[type]} thu chi qua ngân hàng: hãy chọn tài khoản 112 hoặc tài khoản con của 112`,
   LINE_IS_CASH_ACCOUNT: () => 'Tài khoản đối ứng không được trùng tài khoản tiền của chứng từ',
   PARTY_REQUIRED: () => 'Dòng hạch toán vào 131 hoặc 331 cần chọn đối tượng (khách hàng hoặc nhà cung cấp)',
+  FX_SETTLEMENT_ACCOUNT: () => 'Dòng thanh toán hóa đơn ngoại tệ phải hạch toán vào 131 (thu) hoặc 331 (chi)',
   TOTAL_TOO_LARGE: () => 'Tổng số tiền vượt quá giới hạn cho phép',
 };
 
@@ -85,7 +90,7 @@ function refuseProblems(type: VoucherType, problems: VoucherProblem[]): void {
 
 // The party as stored, or a refusal. Read FOR SHARE when posting, so it stays as read until commit.
 async function findParty(ctx: QueryContext, partyId: string, lock: boolean) {
-  let query = ctx.trx.selectFrom('ludy_kernel.party').select(['id', 'name', 'tax_code']).where('org_id', '=', ctx.orgId).where('id', '=', partyId);
+  let query = ctx.trx.selectFrom('ludy_kernel.party').select(['id', 'name', 'tax_code', 'duplicate_of']).where('org_id', '=', ctx.orgId).where('id', '=', partyId);
   if (lock) query = query.forShare();
   const party = await query.executeTakeFirst();
   if (!party) throw new DomainError('PARTY_NOT_FOUND', 422, 'Không tìm thấy đối tượng đã chọn; hãy chọn lại');
@@ -93,14 +98,31 @@ async function findParty(ctx: QueryContext, partyId: string, lock: boolean) {
 }
 
 // The checks of a voucher that need no entity: its shape. Its accounts follow the books of the entity the voucher goes to, which is known only once that entity is resolved (checkVoucherAccounts).
-function checkVoucher(voucher: { type: VoucherType; cashAccount: string; partyId: string | null; lines: CashVoucherProposal['lines'] }) {
+function checkVoucher(voucher: {
+  type: VoucherType;
+  cashAccount: string;
+  partyId: string | null;
+  lines: ReadonlyArray<{ account: string; amount: string; memo?: string | undefined; fxSettlement?: unknown }>;
+}) {
   refuseProblems(voucher.type, voucherProblems(voucher));
 }
 
 // The accounts of a voucher, when it is asked for and again when it is posted: in the chart of the entity's books on the voucher's date (the org's TT133 chart and in use, or the regime's own chart, #1403).
 async function checkVoucherAccounts(ctx: QueryContext, voucher: { cashAccount: string; lines: CashVoucherProposal['lines'] }, books: { legalEntityId: string; date: string }) {
-  await assertUsableAccounts(ctx, [voucher.cashAccount, ...voucher.lines.map((l) => l.account)], books);
+  const extraFxAccounts = voucher.lines.flatMap((l) => (l.fxSettlement?.fxDiffAccount ? [l.fxSettlement.fxDiffAccount] : []));
+  await assertUsableAccounts(ctx, [voucher.cashAccount, ...voucher.lines.map((l) => l.account), ...extraFxAccounts], books);
 }
+
+export const openForeignInvoices = defineQuery({
+  name: 'finance.vouchers.open_foreign_invoices',
+  input: z.object({ partyId: zId, direction: z.enum(['purchase', 'sale']), search: z.string().trim().max(50).optional(), legalEntityId: zId.optional() }),
+  access: ALL,
+  handler: async (ctx, input): Promise<OpenForeignInvoice[]> => {
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const rows = await loadOpenForeignInvoices(ctx, { legalEntityId, direction: input.direction, partyIds: [input.partyId], search: input.search });
+    return rows.map(({ partyGroupId: _group, ...invoice }) => invoice);
+  },
+});
 
 // The match recorded on a voucher made from a bank line: `suggested` only when the matcher, run now on the line, suggests this very
 // party for this very reason (the invoice kept only if it is one of the party's open invoices of the line's amount), so
@@ -243,9 +265,17 @@ export async function buildVoucherProposal(
   } else {
     legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
   }
-  // Asked for, not posted: the books are not locked here (the pay run's payment is asked for by a command that declares it writes nothing), and every check runs again, under the entity's lock, when it is approved.
-  await checkVoucherAccounts(ctx, input, { legalEntityId, date: input.date });
   const party = partyId ? await findParty(ctx, partyId, false) : null;
+  const partyGroupId = party ? (party.duplicate_of ?? party.id) : null;
+  const fxSettlements = await resolveFxSettlements(ctx, { type: input.type, date: input.date, legalEntityId, partyGroupId, lines: input.lines });
+  const proposalLines = input.lines.map((l, i) => ({
+    account: l.account,
+    amount: l.amount,
+    ...(l.memo?.trim() ? { memo: l.memo.trim() } : {}),
+    ...(fxSettlements[i] ? { fxSettlement: fxSettlements[i] } : {}),
+  }));
+  // Asked for, not posted: the books are not locked here (the pay run's payment is asked for by a command that declares it writes nothing), and every check runs again, under the entity's lock, when it is approved.
+  await checkVoucherAccounts(ctx, { cashAccount: input.cashAccount, lines: proposalLines }, { legalEntityId, date: input.date });
   const total = voucherTotal(input.lines);
   const checks = [...(await voucherChecks(ctx, input.type, input.date, partyId, input.lines, total, legalEntityId, options.plainVoucher === true)), ...extraChecks];
   const built: CashVoucherProposal = {
@@ -255,7 +285,7 @@ export async function buildVoucherProposal(
     party: party ? { id: party.id, name: party.name, taxCode: party.tax_code } : null,
     personName: input.personName?.trim() || null,
     description: input.description.trim(),
-    lines: input.lines.map((l) => ({ account: l.account, amount: l.amount, ...(l.memo?.trim() ? { memo: l.memo.trim() } : {}) })),
+    lines: proposalLines,
     total: voucherTotal(input.lines),
     ...(checks.length > 0 ? { checks } : {}),
     ...(input.bankLineId ? { bankLineId: input.bankLineId } : {}),
@@ -328,11 +358,73 @@ export async function recordVoucherPayload(
   }
   // Posting: the entity's books are locked before the first read of them (the accounts below, the pay checks after): a switch of regime cannot commit in between.
   await lockBooks(ctx, legalEntityId);
-  await refuseChangedBooks(ctx, payload, legalEntityId, [payload.cashAccount, ...payload.lines.map((l) => l.account)]);
+  const fxDocIds = [...new Set(payload.lines.flatMap((l) => (l.fxSettlement ? [l.fxSettlement.documentId.toLowerCase()] : [])))].sort();
+  for (const docId of fxDocIds) await lockFxDocument(ctx, docId);
+  const extraFxAccounts = payload.lines.flatMap((l) => (l.fxSettlement?.fxDiffAccount ? [l.fxSettlement.fxDiffAccount] : []));
+  await refuseChangedBooks(ctx, payload, legalEntityId, [payload.cashAccount, ...payload.lines.map((l) => l.account), ...extraFxAccounts]);
   await checkVoucherAccounts(ctx, payload, { legalEntityId, date: payload.date });
   const party = partyId ? await findParty(ctx, partyId, true) : null;
-  const journal = buildVoucherJournal(payload);
+  const partyGroupId = party ? (party.duplicate_of ?? party.id) : null;
+  if (fxDocIds.length > 0) {
+    const recomputed = await resolveFxSettlements(ctx, {
+      type: payload.type,
+      date: payload.date,
+      legalEntityId,
+      partyGroupId,
+      lines: payload.lines.map((l) => ({
+        amount: l.amount,
+        ...(l.fxSettlement
+          ? { fxSettlement: { documentId: l.fxSettlement.documentId, foreignAmount: l.fxSettlement.foreignAmount, exchangeRate: l.fxSettlement.settlementRate } }
+          : {}),
+      })),
+    });
+    for (let i = 0; i < payload.lines.length; i += 1) {
+      const stored = payload.lines[i]!.fxSettlement;
+      const fresh = recomputed[i];
+      if (!stored) continue;
+      if (
+        !fresh ||
+        stored.currency !== fresh.currency ||
+        !money(stored.bookRate).equals(money(fresh.bookRate)) ||
+        !money(stored.bookVnd).equals(money(fresh.bookVnd)) ||
+        !money(stored.paidVnd).equals(money(fresh.paidVnd)) ||
+        stored.fxDiffAccount !== fresh.fxDiffAccount ||
+        !money(stored.fxDiffVnd).equals(money(fresh.fxDiffVnd))
+      ) {
+        throw new DomainError('FX_SETTLEMENT_STALE', 409, 'Số dư hoặc tỷ giá quy đổi của hóa đơn ngoại tệ đã thay đổi từ khi lập đề xuất; hãy lập lại chứng từ');
+      }
+    }
+  }
+  const journal = buildVoucherJournalEntries(payload);
   if (!journalIsBalanced(journal)) throw new DomainError('UNBALANCED', 422, 'Bút toán không cân');
+
+  const storedFxRows = payload.lines.flatMap((line, index) => {
+    const fx = line.fxSettlement;
+    if (!fx) return [];
+    const voucherLineNo = index + 1;
+    const settleEntry = journal.find((j) => j.voucherLineNo === voucherLineNo && !j.isFxDiff);
+    const diffEntry = journal.find((j) => j.voucherLineNo === voucherLineNo && j.isFxDiff === true);
+    if (!settleEntry) throw new DomainError('UNBALANCED', 422, 'Bút toán không cân');
+    return [
+      {
+        voucherLineNo,
+        settlementJournalLineNo: settleEntry.lineNo,
+        diffJournalLineNo: diffEntry ? diffEntry.lineNo : null,
+        documentId: fx.documentId,
+        accountCode: line.account,
+        invoiceSeries: fx.invoiceSeries,
+        invoiceNumber: fx.invoiceNumber,
+        currency: fx.currency,
+        foreignAmount: fx.foreignAmount,
+        bookRate: fx.bookRate,
+        settlementRate: fx.settlementRate,
+        bookVnd: fx.bookVnd,
+        paidVnd: fx.paidVnd,
+        fxDiffAccount: fx.fxDiffAccount,
+        fxDiffVnd: fx.fxDiffVnd,
+      },
+    ];
+  });
 
   const voucher = await ctx.trx
     .insertInto('ludy_finance.cash_voucher')
@@ -348,6 +440,7 @@ export async function recordVoucherPayload(
       amount: total,
       proposal_id: ctx.proposalId,
       bank_line_id: payload.bankLineId ?? null,
+      ...(storedFxRows.length > 0 ? { fx_settlements: sql`${JSON.stringify(storedFxRows)}::jsonb` as unknown as typeof storedFxRows } : {}),
       ...(payroll ? { payroll_run_id: payroll.runId, payroll_payment_kind: payroll.kind } : {}),
       ...(supplierPaymentId ? { supplier_payment_id: supplierPaymentId } : {}),
       created_by: ctx.actor.type === 'user' ? ctx.actor.userId : null,
@@ -382,9 +475,9 @@ export async function recordVoucherPayload(
       accountCode: j.accountCode,
       debit: j.debit,
       credit: j.credit,
-      // Every line but the cash line names the party, so 131 and 331 per party (and an advance per employee on 141)
-      // follow the voucher.
-      partyId: party && j.accountCode !== payload.cashAccount ? party.id : null,
+      // Every line but the cash line and auto-generated FX gain/loss lines (515/635) names the party, so 131 and 331
+      // per party (and an advance per employee on 141) follow the voucher.
+      partyId: party && j.accountCode !== payload.cashAccount && !j.isFxDiff ? party.id : null,
       memo: j.memo,
     })),
   });
@@ -460,6 +553,7 @@ export const vouchersList = defineQuery({
         'v.description',
         'v.amount',
         'v.proposal_id',
+        'v.fx_settlements',
         'j.id as entry_id',
         'r.id as reversal_id',
         'r.entry_date as reversal_date',
@@ -475,21 +569,58 @@ export const vouchersList = defineQuery({
     if (input.type) query = query.where('v.voucher_type', '=', input.type);
     if (input.before) query = query.where(sql<boolean>`(v.voucher_date, v.id) < (${input.before.date}::date, ${input.before.id}::uuid)`);
     const rows = await query.execute();
-    const items = rows.slice(0, VOUCHER_PAGE_SIZE).map((r) => ({
-      id: r.id,
-      type: r.voucher_type,
-      number: r.number,
-      code: voucherCode(r.voucher_type, r.number),
-      date: r.voucher_date,
-      cashAccount: r.cash_account,
-      party: r.party_id && r.party_name !== null ? { id: r.party_id, name: r.party_name, taxCode: r.party_tax_code } : null,
-      personName: r.person_name,
-      description: r.description,
-      amount: r.amount,
-      journalEntryId: r.entry_id,
-      reversal: r.reversal_id && r.reversal_date ? { id: r.reversal_id, entryDate: r.reversal_date } : null,
-      proposalId: r.proposal_id,
-    }));
+    const page = rows.slice(0, VOUCHER_PAGE_SIZE);
+    const missingSeriesDocs = [
+      ...new Set(
+        page.flatMap((r) =>
+          (r.fx_settlements ?? []).flatMap((fx) => (fx.invoiceNumber === undefined ? [fx.documentId] : [])),
+        ),
+      ),
+    ];
+    const docMeta = new Map<string, { series: string; number: string }>();
+    if (missingSeriesDocs.length > 0) {
+      const docs = await ctx.trx
+        .selectFrom('ludy_finance.purchase_document')
+        .select(['id', 'invoice_series', 'invoice_number'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', missingSeriesDocs)
+        .execute();
+      for (const d of docs) docMeta.set(d.id, { series: d.invoice_series, number: d.invoice_number });
+    }
+    const items = page.map((r) => {
+      const fxSettlements: VoucherFxSettlement[] = (r.fx_settlements ?? []).map((fx) => {
+        const meta = docMeta.get(fx.documentId);
+        return {
+          documentId: fx.documentId,
+          invoiceSeries: fx.invoiceSeries ?? meta?.series ?? '',
+          invoiceNumber: fx.invoiceNumber ?? meta?.number ?? '',
+          currency: fx.currency,
+          foreignAmount: canonical(money(fx.foreignAmount)),
+          bookRate: canonical(money(fx.bookRate)),
+          settlementRate: canonical(money(fx.settlementRate)),
+          bookVnd: canonical(money(fx.bookVnd)),
+          paidVnd: canonical(money(fx.paidVnd)),
+          fxDiffAccount: fx.fxDiffAccount,
+          fxDiffVnd: canonical(money(fx.fxDiffVnd)),
+        };
+      });
+      return {
+        id: r.id,
+        type: r.voucher_type,
+        number: r.number,
+        code: voucherCode(r.voucher_type, r.number),
+        date: r.voucher_date,
+        cashAccount: r.cash_account,
+        party: r.party_id && r.party_name !== null ? { id: r.party_id, name: r.party_name, taxCode: r.party_tax_code } : null,
+        personName: r.person_name,
+        description: r.description,
+        amount: r.amount,
+        journalEntryId: r.entry_id,
+        reversal: r.reversal_id && r.reversal_date ? { id: r.reversal_id, entryDate: r.reversal_date } : null,
+        proposalId: r.proposal_id,
+        ...(fxSettlements.length > 0 ? { fxSettlements } : {}),
+      };
+    });
     return { items, more: rows.length > VOUCHER_PAGE_SIZE };
   },
 });
@@ -526,6 +657,7 @@ export const cashVouchers = defineQuery({
         'v.cash_account',
         'v.person_name',
         'v.description',
+        'v.fx_settlements',
         'j.id as entry_id',
         'p.id as party_id',
         'p.name as party_name',
@@ -558,13 +690,36 @@ export const cashVouchers = defineQuery({
       .orderBy('line_no')
       .execute();
     const byEntry = new Map<string, CashVoucher['lines']>();
-    const cashAccountOf = new Map(vouchers.map((v) => [v.entry_id, v.cash_account]));
+    const voucherByEntry = new Map(vouchers.map((v) => [v.entry_id, v]));
+    const inflow = isInflow(input.type);
     for (const l of lines) {
-      // The cash (or bank) line carries the total; a voucher line never posts to the voucher's own cash or bank account.
-      if (l.account_code === cashAccountOf.get(l.entry_id)) continue;
+      const voucher = voucherByEntry.get(l.entry_id);
+      if (!voucher || l.account_code === voucher.cash_account) continue;
       const list = byEntry.get(l.entry_id) ?? [];
-      // A receipt's (or báo Có's) lines are credits, a payment's (or báo Nợ's) debits; the other side is 0.
-      list.push({ lineNo: l.line_no, account: l.account_code, amount: isInflow(input.type) ? l.credit : l.debit, memo: l.memo });
+      const fxList = voucher.fx_settlements ?? [];
+      const fxSettle = fxList.find((fx) => fx.settlementJournalLineNo === l.line_no);
+      const fxDiff = fxList.find((fx) => fx.diffJournalLineNo === l.line_no);
+      if (fxSettle && ((inflow && fxSettle.fxDiffAccount === '635') || (!inflow && fxSettle.fxDiffAccount === '515'))) {
+        // Pair the cash/bank account strictly for actual paid/received cash so bank turnover is never inflated.
+        list.push({ lineNo: l.line_no, account: l.account_code, amount: canonical(money(fxSettle.paidVnd)), memo: l.memo });
+      } else if (fxDiff && !inflow && fxDiff.fxDiffAccount === '515') {
+        // Offset payment FX gain directly between 331 and 515 with zero cash-account movement.
+        list.push({ lineNo: l.line_no, account: l.account_code, amount: canonical(money(fxDiff.fxDiffVnd)), memo: l.memo, debitAccount: fxDiff.accountCode, creditAccount: '515' });
+      } else if (fxDiff && inflow && fxDiff.fxDiffAccount === '635') {
+        // Offset receipt FX loss directly between 635 and 131 with zero cash-account movement.
+        list.push({ lineNo: l.line_no, account: l.account_code, amount: canonical(money(fxDiff.fxDiffVnd)), memo: l.memo, debitAccount: '635', creditAccount: fxDiff.accountCode });
+      } else {
+        const isDebit = money(l.debit).greaterThan(0);
+        const side = isDebit ? 'debit' : 'credit';
+        const normalSide = inflow ? 'credit' : 'debit';
+        list.push({
+          lineNo: l.line_no,
+          account: l.account_code,
+          amount: isDebit ? l.debit : l.credit,
+          memo: l.memo,
+          ...(side !== normalSide ? { side } : {}),
+        });
+      }
       byEntry.set(l.entry_id, list);
     }
     return vouchers.map((v) => ({

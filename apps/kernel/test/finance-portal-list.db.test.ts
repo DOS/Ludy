@@ -1290,4 +1290,71 @@ suite('tax portal purchase list (#465)', () => {
     expect(byNumber.get('99202')).toMatchObject({ outcome: 'not_on_portal', outsidePeriod: false, ludy: { kind: 'document' } });
     expect(byNumber.has('99999')).toBe(false);
   }, 60_000);
+
+  it('reconciles foreign-currency documents and pending proposals against foreign portal amounts and catches currency mismatch (#963)', async () => {
+    const token = await tokenFor(owner);
+    const fxTax = '0108887771';
+    const fxEntityRes = await rpc('legalEntities/create', token, { name: 'Chi nhánh Ngoại tệ', kind: 'company', taxCode: fxTax, parentId: null });
+    expect(fxEntityRes.status, JSON.stringify(fxEntityRes.body)).toBe(200);
+    const fxEntityId = fxEntityRes.body.id as string;
+
+    const bookFx = async (number: string, currency: string, rate: string, approveDoc: boolean) => {
+      const xml = new TextEncoder().encode(
+        FIXTURE.replace('<SHDon>1234</SHDon>', `<SHDon>${number}</SHDon>`)
+          .replace('<NLap>2026-09-15</NLap>', '<NLap>2026-04-10</NLap>')
+          .replace(`<MST>${BUYER}</MST>`, `<MST>${fxTax}</MST>`)
+          .replace('<DVTTe>VND</DVTTe>', `<DVTTe>${currency}</DVTTe>`)
+          .replace('<TGia>1</TGia>', `<TGia>${rate}</TGia>`)
+          .replace('<DGia>1000000</DGia><ThTien>1000000</ThTien>', '<DGia>100</DGia><ThTien>100</ThTien>')
+          .replace('<DGia>500000</DGia><ThTien>1000000</ThTien>', '<DGia>50</DGia><ThTien>100</ThTien>')
+          .replace('<ThTien>200000</ThTien>', '<ThTien>20</ThTien>')
+          .replaceAll('<ThTien>1800000</ThTien>', '<ThTien>180</ThTien>')
+          .replace('<TThue>180000</TThue>', '<TThue>18</TThue>')
+          .replace('<TgTCThue>1800000</TgTCThue>', '<TgTCThue>180</TgTCThue>')
+          .replace('<TgTThue>180000</TgTThue>', '<TgTThue>18</TgTThue>')
+          .replace('<TgTTTBSo>1980000</TgTTTBSo>', '<TgTTTBSo>198</TgTTTBSo>'),
+      );
+      const sha256 = sha256Hex(xml);
+      const storageKey = fileKey(org.orgId, sha256);
+      const generation = await store.put(storageKey, xml);
+      const { fileId } = await runtime.execute<{ fileId: string }>(
+        'kernel.file.ingest',
+        { filename: `fx-${number}.xml`, contentType: 'application/xml', sizeBytes: xml.byteLength, sha256, storageKey, generation, source: 'upload', legalEntityId: fxEntityId },
+        { actor: asUser(owner.userId), orgId: org.orgId },
+      );
+      const { proposalId } = await extractAndPropose({ runtime: workerRuntime, store, extractor: null, extract, today: () => '2026-04-15' }, org.orgId, fileId);
+      if (!approveDoc) return { proposalId };
+      return runtime.execute<{ documentId: string }>(
+        'kernel.proposal.approve',
+        { acceptUnverifiedSignature: true, id: proposalId, revision: 1 },
+        { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
+      );
+    };
+
+    // 7001: approved USD 198 (booked at 25,000 = 4,950,000 VND); 7002: pending USD 198 proposal; 7003: approved EUR 198 vs USD portal row; 7004: approved USD 198 vs differing portal total.
+    await bookFx('7001', 'USD', '25000', true);
+    await bookFx('7002', 'USD', '25000', false);
+    await bookFx('7003', 'EUR', '27000', true);
+    await bookFx('7004', 'USD', '25000', true);
+
+    await importList(
+      [
+        spec('7001', '10/04/2026', { buyerTaxCode: fxTax, currency: 'USD', subtotal: 180, vat: 18, total: 198 }),
+        spec('7002', '10/04/2026', { buyerTaxCode: fxTax, currency: 'USD', subtotal: 180, vat: 18, total: 198 }),
+        spec('7003', '10/04/2026', { buyerTaxCode: fxTax, currency: 'USD', subtotal: 180, vat: 18, total: 198 }),
+        spec('7004', '10/04/2026', { buyerTaxCode: fxTax, currency: 'USD', subtotal: 180, vat: 18, total: 205 }),
+      ],
+      '2026-04',
+      'purchase',
+      fxEntityId,
+    );
+
+    const res = await rpc('portalList/reconcile', token, { period: '2026-04', direction: 'purchase', legalEntityId: fxEntityId });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const byNumber = new Map<string, any>(res.body.items.map((i: any) => [i.portal?.number ?? i.ludy?.number, i]));
+    expect(byNumber.get('7001')).toMatchObject({ outcome: 'matched', differences: [], ludy: { currency: 'USD', vatAmount: '18.0000', total: '198.0000' } });
+    expect(byNumber.get('7002')).toMatchObject({ outcome: 'in_inbox', differences: [], ludy: { currency: 'USD', vatAmount: '18', total: '198' } });
+    expect(byNumber.get('7003')).toMatchObject({ outcome: 'amount_mismatch', differences: ['currency'] });
+    expect(byNumber.get('7004')).toMatchObject({ outcome: 'amount_mismatch', differences: ['total'] });
+  });
 });

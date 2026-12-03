@@ -2,19 +2,24 @@
 // the Inbox. The kernel checks every rule again (finance.voucher.prepare, then finance.voucher.record when approved);
 // these helpers only keep the form from sending what it will refuse and preview the entry the approval posts.
 import {
+  CURRENCY_MINOR_UNITS,
   cashRootOf,
   isCalendarDate,
   isInflow,
+  levelOneAccount,
   needsParty,
   VOUCHER_MAX_LINES,
   VOUCHER_TYPES,
   type CashVoucherPage,
+  type OpenForeignInvoice,
   type VoucherCursor,
+  type VoucherFxSettlement,
   type VoucherType,
 } from '@ludy/kernel-contract';
 import { z } from 'zod';
 import type { ChartAccount } from './accounts.ts';
-import { toUnits } from './decimal.ts';
+import { fromUnits, isZeroAmount, toUnits } from './decimal.ts';
+import { parseExchangeRate } from './exchange-rate.ts';
 import { readSearch, type Defined } from './search.ts';
 import type { Translate } from '../i18n/runtime.ts';
 
@@ -56,7 +61,135 @@ export interface VoucherForm {
   cashAccount: string;
   partyId: string;
   description: string;
-  lines: Array<{ account: string; amount: string }>;
+  lines: Array<{ account: string; amount: string; fxSettlement?: VoucherFxSettlement | undefined; fxError?: string | null | undefined }>;
+}
+
+const FX_SCALE_AMOUNT = 100_000_000n;
+const FX_SCALE_RATE = 10_000_000_000n;
+const FX_DENOM = FX_SCALE_AMOUNT * FX_SCALE_RATE;
+const MAX_VND = 999_999_999_999_999n;
+
+function parseScaledFx(value: string, scale: bigint, digits: number): bigint {
+  const negative = value.startsWith('-');
+  const [i = '0', f = ''] = (negative ? value.slice(1) : value).split('.');
+  const units = BigInt(i || '0') * scale + BigInt((f + '0'.repeat(digits)).slice(0, digits));
+  return negative ? -units : units;
+}
+
+function divRoundAway(n: bigint, d: bigint): bigint {
+  const negative = n < 0n;
+  const q = ((negative ? -n : n) * 2n + d) / (2n * d);
+  return negative ? -q : q;
+}
+
+export function maxForeignScaleFor(invoice: Pick<OpenForeignInvoice, 'currency' | 'foreignTotal'>): number {
+  const frac = invoice.foreignTotal.split('.')[1]?.replace(/0+$/, '') ?? '';
+  return Math.max(CURRENCY_MINOR_UNITS[invoice.currency] ?? 4, frac.length);
+}
+
+// Exact BigInt decimal string addition (up to 8 decimals), so client previews never use JS floating-point numbers (#963).
+export function addExactAmounts(a: string, b: string): string {
+  const total = parseScaledFx(a, FX_SCALE_AMOUNT, 8) + parseScaledFx(b, FX_SCALE_AMOUNT, 8);
+  const negative = total < 0n;
+  const abs = negative ? -total : total;
+  const whole = abs / FX_SCALE_AMOUNT;
+  const frac = (abs % FX_SCALE_AMOUNT).toString().padStart(8, '0').replace(/0+$/, '');
+  return `${negative ? '-' : ''}${whole}${frac ? `.${frac}` : ''}`;
+}
+
+// Reads a foreign-currency amount cleanly without misreading canonical decimals like "1.234" as thousands (#963).
+export function parseForeignAmount(text: string, maxDecimals = 4): string | null {
+  const value = text.replace(/\s/g, '');
+  let plain: string;
+  if (/^\d{1,3}(\.\d{3}){2,}$/.test(value)) plain = value.replace(/\./g, '');
+  else if (/^\d{1,3}(,\d{3}){2,}$/.test(value)) plain = value.replace(/,/g, '');
+  else if (/^\d{1,3}(\.\d{3})+,\d+$/.test(value)) plain = value.replace(/\./g, '').replace(',', '.');
+  else if (/^\d{1,3}(,\d{3})+\.\d+$/.test(value)) plain = value.replace(/,/g, '');
+  else if (/^\d+([.,]\d+)?$/.test(value)) plain = value.replace(',', '.');
+  else return null;
+  const [whole = '', fraction = ''] = plain.split('.');
+  const trimmedWhole = whole.replace(/^0+(?=\d)/, '');
+  const trimmedFraction = fraction.replace(/0+$/, '');
+  if (trimmedWhole.length > 13 || trimmedFraction.length > maxDecimals || !/[1-9]/.test(trimmedWhole + trimmedFraction)) return null;
+  return trimmedFraction ? `${trimmedWhole}.${trimmedFraction}` : trimmedWhole;
+}
+
+export type FxPreviewResult =
+  | { ok: true; settlement: VoucherFxSettlement }
+  | { ok: false; code: 'INVALID_FOREIGN_AMOUNT' | 'INVALID_FX_RATE' | 'OVER_SETTLED' | 'AMOUNT_TOO_SMALL' | 'AMOUNT_TOO_LARGE' };
+
+export function formatRateInput(rate: string): string {
+  return rate.includes('.') ? rate.replace('.', ',') : rate;
+}
+
+// Client-side BigInt mirror of computeFxSettlement in @ludy/mod-finance for instant form previews (#963).
+export function computeFxSettlementPreview(params: {
+  voucherType: VoucherType;
+  invoice: OpenForeignInvoice;
+  foreignAmountText: string;
+  settlementRateText: string;
+  extraSettledForeign?: string;
+  extraSettledBookVnd?: string;
+}): FxPreviewResult {
+  const maxScale = maxForeignScaleFor(params.invoice);
+  const paidForeignStr = parseForeignAmount(params.foreignAmountText, maxScale);
+  if (!paidForeignStr) return { ok: false, code: 'INVALID_FOREIGN_AMOUNT' };
+  const payRateStr = parseExchangeRate(params.settlementRateText.trim());
+  if (!payRateStr) return { ok: false, code: 'INVALID_FX_RATE' };
+
+  const remainingForeign =
+    parseScaledFx(params.invoice.remainingForeign, FX_SCALE_AMOUNT, 8) -
+    parseScaledFx(params.extraSettledForeign ?? '0', FX_SCALE_AMOUNT, 8);
+  const remainingBookVndUnits = toUnits(params.invoice.remainingBookVnd) - toUnits(params.extraSettledBookVnd ?? '0');
+  const paidForeignScaled = parseScaledFx(paidForeignStr, FX_SCALE_AMOUNT, 8);
+
+  if (remainingForeign <= 0n || remainingBookVndUnits <= 0n || paidForeignScaled > remainingForeign) {
+    return { ok: false, code: 'OVER_SETTLED' };
+  }
+
+  const payRateScaled = parseScaledFx(payRateStr, FX_SCALE_RATE, 10);
+  const paidVnd = divRoundAway(paidForeignScaled * payRateScaled, FX_DENOM);
+  if (paidVnd <= 0n) return { ok: false, code: 'AMOUNT_TOO_SMALL' };
+  if (paidVnd > MAX_VND) return { ok: false, code: 'AMOUNT_TOO_LARGE' };
+
+  const bookRateScaled = parseScaledFx(params.invoice.bookRate, FX_SCALE_RATE, 10);
+  const paidVndUnits = paidVnd * 10_000n;
+  let bookVndUnits: bigint;
+  if (paidForeignScaled === remainingForeign) {
+    bookVndUnits = remainingBookVndUnits;
+  } else {
+    if (remainingBookVndUnits <= 10_000n) return { ok: false, code: 'OVER_SETTLED' };
+    const rawBookUnits = divRoundAway(paidForeignScaled * bookRateScaled, FX_DENOM) * 10_000n;
+    const maxPartialUnits = remainingBookVndUnits - 10_000n;
+    bookVndUnits = rawBookUnits > maxPartialUnits ? maxPartialUnits : rawBookUnits;
+  }
+  if (bookVndUnits <= 0n) return { ok: false, code: 'AMOUNT_TOO_SMALL' };
+  if (bookVndUnits > MAX_VND * 10_000n) return { ok: false, code: 'AMOUNT_TOO_LARGE' };
+
+  const bookVnd = fromUnits(bookVndUnits);
+  const diffUnits = paidVndUnits - bookVndUnits;
+  const absDiff = diffUnits < 0n ? -diffUnits : diffUnits;
+  const fxDiffVnd = fromUnits(absDiff);
+  const inflow = isInflow(params.voucherType);
+  const fxDiffAccount =
+    diffUnits === 0n ? null : inflow ? (diffUnits > 0n ? '515' : '635') : diffUnits > 0n ? '635' : '515';
+
+  return {
+    ok: true,
+    settlement: {
+      documentId: params.invoice.documentId,
+      invoiceSeries: params.invoice.series,
+      invoiceNumber: params.invoice.number,
+      currency: params.invoice.currency,
+      foreignAmount: paidForeignStr,
+      bookRate: params.invoice.bookRate,
+      settlementRate: payRateStr,
+      bookVnd,
+      paidVnd: paidVnd.toString(),
+      fxDiffAccount,
+      fxDiffVnd,
+    },
+  };
 }
 
 // The first problem with the form, or null when it can be sent.
@@ -90,6 +223,11 @@ export function voucherFieldError(form: VoucherForm, field: VoucherField, t: Tra
       if (!line) return null;
       if (!line.account) return t('vouchers.errors.lineAccount', { line: field + 1 });
       if (line.account === form.cashAccount) return t('vouchers.errors.lineIsCash', { line: field + 1 });
+      const expectedFxRoot = isInflow(form.type) ? '131' : '331';
+      if (line.fxSettlement && levelOneAccount(line.account) !== expectedFxRoot) {
+        return t('vouchers.errors.fxAccount', { line: field + 1, account: expectedFxRoot });
+      }
+      if (line.fxError) return line.fxError;
       if (!isVoucherAmount(normalizeAmount(line.amount))) return t('vouchers.errors.amount', { line: field + 1 });
       return null;
     }
@@ -109,30 +247,65 @@ export interface VoucherJournalLine {
   memo?: string;
 }
 
+function fxDiffMemo(fx: VoucherFxSettlement): string {
+  const kind = fx.fxDiffAccount === '515' ? 'Lãi chênh lệch tỷ giá' : 'Lỗ chênh lệch tỷ giá';
+  return `${kind} HĐ ${fx.invoiceSeries}/${fx.invoiceNumber} (${fx.currency} ${fx.foreignAmount}, tỷ giá ${fx.settlementRate} vs ${fx.bookRate})`.slice(0, 300);
+}
+
 // Mirrors buildVoucherJournal in @ludy/mod-finance: money in debits the cash or bank account for the total and credits
-// each line; money out debits each line and credits the cash or bank account.
+// each line (with 515/635 realized FX difference on settled foreign-currency invoices); money out debits each line and
+// credits the cash or bank account.
 export function previewVoucherJournal(voucher: {
   type: VoucherType;
   cashAccount: string;
-  lines: ReadonlyArray<{ account: string; amount: string; memo?: string | undefined }>;
+  lines: ReadonlyArray<{ account: string; amount: string; memo?: string | undefined; fxSettlement?: VoucherFxSettlement | undefined }>;
 }): VoucherJournalLine[] {
   const total = voucherTotal(voucher.lines);
-  const cash: VoucherJournalLine = { accountCode: voucher.cashAccount, debit: isInflow(voucher.type) ? total : '0', credit: isInflow(voucher.type) ? '0' : total };
-  const lines = voucher.lines.map((l): VoucherJournalLine => {
-    const amount = normalizeAmount(l.amount);
-    return {
+  const inflow = isInflow(voucher.type);
+  const cash: VoucherJournalLine = { accountCode: voucher.cashAccount, debit: inflow ? total : '0', credit: inflow ? '0' : total };
+  const lines: VoucherJournalLine[] = [];
+  for (const l of voucher.lines) {
+    const fx = l.fxSettlement;
+    if (!fx) {
+      const amount = normalizeAmount(l.amount);
+      lines.push({
+        accountCode: l.account,
+        debit: inflow ? '0' : amount,
+        credit: inflow ? amount : '0',
+        ...(l.memo?.trim() ? { memo: l.memo.trim() } : {}),
+      });
+      continue;
+    }
+    lines.push({
       accountCode: l.account,
-      debit: isInflow(voucher.type) ? '0' : amount,
-      credit: isInflow(voucher.type) ? amount : '0',
+      debit: inflow ? '0' : fx.bookVnd,
+      credit: inflow ? fx.bookVnd : '0',
       ...(l.memo?.trim() ? { memo: l.memo.trim() } : {}),
-    };
-  });
-  return isInflow(voucher.type) ? [cash, ...lines] : [...lines, cash];
+    });
+    if (fx.fxDiffAccount && !isZeroAmount(fx.fxDiffVnd)) {
+      const isGain = fx.fxDiffAccount === '515';
+      lines.push({
+        accountCode: fx.fxDiffAccount,
+        debit: isGain ? '0' : fx.fxDiffVnd,
+        credit: isGain ? fx.fxDiffVnd : '0',
+        memo: fxDiffMemo(fx),
+      });
+    }
+  }
+  return inflow ? [cash, ...lines] : [...lines, cash];
 }
 
 // The problems finance.voucher.prepare and finance.voucher.record name in a VOUCHER_INVALID refusal; each has words in
 // vouchers.problems of both catalogs.
-export const VOUCHER_PROBLEMS = ['CASH_ACCOUNT_TYPE', 'LINE_IS_CASH_ACCOUNT', 'PARTY_REQUIRED', 'TOTAL_TOO_LARGE', 'TOTAL_MISMATCH', 'PROPOSAL_INVALID'] as const;
+export const VOUCHER_PROBLEMS = [
+  'CASH_ACCOUNT_TYPE',
+  'LINE_IS_CASH_ACCOUNT',
+  'PARTY_REQUIRED',
+  'FX_SETTLEMENT_ACCOUNT',
+  'TOTAL_TOO_LARGE',
+  'TOTAL_MISMATCH',
+  'PROPOSAL_INVALID',
+] as const;
 export type VoucherProblemCode = (typeof VOUCHER_PROBLEMS)[number];
 
 // Which of the voucher's own rules a refusal names (VOUCHER_INVALID carries it in its details), or null for any other
