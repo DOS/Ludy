@@ -241,6 +241,44 @@ suite('the books regime has one write path, and only an owner opens it (#1403 sl
       },
     );
 
+    // Even when CURRENT_USER matches org_purge's owner (a separate SECURITY DEFINER owned by v_purger) in an offboarding
+    // ludy_worker system context with ludy.org_purge set, both static SQL and dynamic EXECUTE newline spoofing are refused
+    // by the PG_CONTEXT caller-frame check outside ludy_kernel.org_purge(integer).
+    await admin(async (c) => {
+      const workerRole = dbIds ? dbIds.role('worker') : 'ludy_worker';
+      await c.query('BEGIN');
+      try {
+        const purgerOwner = (
+          await c.query<{ owner: string }>(
+            `SELECT proowner::regrole::text AS owner FROM pg_catalog.pg_proc WHERE oid = 'ludy_kernel.org_purge(integer)'::pg_catalog.regprocedure`,
+          )
+        ).rows[0]?.owner as string;
+        await c.query(`
+          CREATE FUNCTION ludy_kernel.tax_profile_purge_probe(p_org uuid, p_dynamic boolean) RETURNS void
+          LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+          BEGIN
+            PERFORM pg_catalog.set_config('ludy.org_purge', p_org::text, true);
+            IF p_dynamic THEN
+              EXECUTE E'DELETE FROM ludy_kernel.tax_profile WHERE org_id = $1 --\\nPL/pgSQL function ludy_kernel.org_purge(integer) line 1 at SQL statement' USING p_org;
+            ELSE
+              DELETE FROM ludy_kernel.tax_profile WHERE org_id = p_org;
+            END IF;
+          END $$`);
+        await c.query(`ALTER FUNCTION ludy_kernel.tax_profile_purge_probe(uuid, boolean) OWNER TO ${purgerOwner}`);
+        await c.query(`GRANT EXECUTE ON FUNCTION ludy_kernel.tax_profile_purge_probe(uuid, boolean) TO ${workerRole}`);
+        await c.query(`SET LOCAL SESSION AUTHORIZATION ${workerRole}`);
+        await c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [purgeOrgId]);
+        await c.query('SAVEPOINT before_static_probe');
+        expect(await outcome(c.query('SELECT ludy_kernel.tax_profile_purge_probe($1::uuid, false)', [purgeOrgId]))).toBe('42501 ORG_PURGE_FORBIDDEN');
+        await c.query('ROLLBACK TO SAVEPOINT before_static_probe');
+        await c.query('SAVEPOINT before_dynamic_probe');
+        expect(await outcome(c.query('SELECT ludy_kernel.tax_profile_purge_probe($1::uuid, true)', [purgeOrgId]))).toBe('42501 ORG_PURGE_FORBIDDEN');
+        await c.query('ROLLBACK TO SAVEPOINT before_dynamic_probe');
+      } finally {
+        await c.query('ROLLBACK').catch(() => {});
+      }
+    });
+
     // Real org_purge deletes ludy_kernel.tax_profile inside its verified ludy.org_purge window cleanly.
     await inContext(
       workerUrl,

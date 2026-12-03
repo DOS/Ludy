@@ -21,8 +21,12 @@ DECLARE
   v_new_aligned boolean;
 BEGIN
   IF TG_OP = 'DELETE' THEN
-    -- Whole-tenant teardown: ludy_kernel.org_purge(integer) (already verified by SECURITY INVOKER
-    -- a_tax_profile_purge_gate) or ON DELETE CASCADE from ludy_kernel.tenant.
+    -- Whole-tenant teardown: ludy_kernel.org_purge(integer) or ON DELETE CASCADE from ludy_kernel.tenant.
+    -- SECURITY INVOKER BEFORE DELETE trigger a_tax_profile_purge_gate runs first and refuses any DELETE
+    -- carrying ludy.org_purge unless CURRENT_USER = v_purger, PG_CONTEXT immediate caller is
+    -- ludy_kernel.org_purge(integer), SESSION_USER is ludy_worker, system context, matching org_id, and
+    -- the tenant is offboarding; tax_profile_fiscal_year_guard then permits DELETE for that purge or when
+    -- tenant row is gone (ON DELETE CASCADE), and blocks all other deletes when non-default books exist.
     IF pg_catalog.current_setting('ludy.org_purge', true) = OLD.org_id::text
        OR NOT EXISTS (SELECT 1 FROM ludy_kernel.tenant t WHERE t.org_id = OLD.org_id) THEN
       RETURN OLD;
@@ -238,9 +242,12 @@ BEGIN
     WHERE b.org_id = v_row.org_id AND b.legal_entity_id = v_row.legal_entity_id AND b.effective_from > v_row.effective_from;
   END IF;
   -- The entries between v_from and v_to by the date that picks their chart: the entry's date, or the day after it for an
-  -- opening entry and for the reversal of one.
+  -- opening entry and for the reversal of one. Pre-filter on raw e.entry_date (shift is 0 or +1, never negative) so
+  -- PostgreSQL can range-scan the entry_date index before evaluating the correlated reversal check.
   SELECT min(e.entry_date) INTO v_first FROM ludy_finance.journal_entry e
   WHERE e.org_id = v_row.org_id AND e.legal_entity_id = v_row.legal_entity_id
+    AND e.entry_date >= v_from - 1
+    AND (v_to IS NULL OR e.entry_date < v_to)
     AND e.entry_date + (CASE WHEN e.source_type = 'finance.opening_balance'
                                OR EXISTS (SELECT 1 FROM ludy_finance.journal_entry o
                                           WHERE o.org_id = e.org_id AND o.id = e.reverses_entry_id AND o.source_type = 'finance.opening_balance' AND o.entry_date = e.entry_date)

@@ -1,9 +1,11 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Ludy kernel (issue #5309, follow-up of #1403 and #1404):
 --   1. Add a SECURITY INVOKER BEFORE DELETE gate (ludy_kernel.tax_profile_purge_gate) on ludy_kernel.tax_profile so
---      only ludy_kernel.org_purge(integer) (running as its definer owner with ludy.org_purge set, ludy_worker session
---      role, system context, matching org_id, and offboarding status) may carry a purge mark; any other caller trying to
---      spoof ludy.org_purge is refused with 42501 ORG_PURGE_FORBIDDEN before the finance guard runs.
+--      only ludy_kernel.org_purge(integer) (running as its definer owner with PG_CONTEXT immediate caller frame
+--      ludy_kernel.org_purge(integer), ludy.org_purge set, ludy_worker session role, system context, matching org_id,
+--      and offboarding status) may carry a purge mark; any other caller trying to spoof ludy.org_purge (even a
+--      v_purger-owned definer or dynamic EXECUTE injection) is refused with 42501 ORG_PURGE_FORBIDDEN before the
+--      finance guard runs.
 --   2. Restate ludy_kernel.org_purge(integer) from 20270416130000_ludy_projects_client_portal_slice2.sql with
 --      ludy_kernel.tax_profile deleted inside the ludy.org_purge window so purging a non-December TT99 org succeeds.
 --   3. Keep tax_profile_fiscal_year_guard attached on ludy_kernel.tax_profile while the paired finance migration
@@ -16,9 +18,15 @@ LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_mark text := pg_catalog.current_setting('ludy.org_purge', true);
   v_purger oid := (SELECT p.proowner FROM pg_catalog.pg_proc p WHERE p.oid = 'ludy_kernel.org_purge(integer)'::pg_catalog.regprocedure);
+  v_stack text;
+  v_lines text[];
 BEGIN
   IF coalesce(v_mark, '') <> '' THEN
+    GET DIAGNOSTICS v_stack = PG_CONTEXT;
+    v_lines := pg_catalog.string_to_array(coalesce(v_stack, ''), E'\n');
     IF (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = CURRENT_USER) IS DISTINCT FROM v_purger
+       OR coalesce(v_lines[1], '') !~ '^PL/pgSQL function ludy_kernel\.tax_profile_purge_gate\(\) line [0-9]+ at GET DIAGNOSTICS$'
+       OR coalesce(v_lines[2], '') !~ '^PL/pgSQL function ludy_kernel\.org_purge\(integer\) line [0-9]+ at SQL statement$'
        OR v_mark IS DISTINCT FROM OLD.org_id::text
        OR NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER')
        OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'system'
