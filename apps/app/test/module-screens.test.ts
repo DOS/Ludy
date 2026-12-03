@@ -235,7 +235,7 @@ describe('module screens against the router (#1652)', () => {
         'engage',
         [
           ['engage', ['social/inbox', 'contacts', 'deals', 'social']],
-          ['more', ['bookings', 'ads', 'reports']],
+          ['more', ['bookings', 'ads', 'email', 'reports']],
         ],
       ],
       // The HR app (#2530, #4300, #4447): the staff list and attendance for owners and admins, plus self-service My HR portal for members.
@@ -250,7 +250,7 @@ describe('module screens against the router (#1652)', () => {
     expect(BELL_ITEM && [BELL_ITEM.to, BELL_ITEM.label]).toEqual(['/o/$slug/notifications', 'alerts']);
     expect(ADMIN_ITEMS.map((i) => [i.to, i.label])).toEqual([['/o/$slug/settings', 'settings']]);
     expect(ALL_NAV.map((i) => i.label)).toEqual([
-      'overview', 'tasks', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'deals', 'social', 'bookings', 'ads', 'reports', 'employees', 'hrAttendance', 'payroll', 'hrMy', 'recruiting', 'signEnvelopes', 'signVerify', 'agents', 'alerts', 'settings', 'inbox', 'aiUsage', 'aiConnections', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'documentsAll', 'vouchers', 'household', 'marketplace', 'fixedAssets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialNotifications', 'adsCampaigns', 'companies', 'myWork', 'signTemplates', 'signSettings',
+      'overview', 'tasks', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'deals', 'social', 'bookings', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'hrMy', 'recruiting', 'signEnvelopes', 'signVerify', 'agents', 'alerts', 'settings', 'inbox', 'aiUsage', 'aiConnections', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'documentsAll', 'vouchers', 'household', 'marketplace', 'fixedAssets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialNotifications', 'adsCampaigns', 'companies', 'myWork', 'signTemplates', 'signSettings',
     ]);
   });
 
@@ -312,6 +312,18 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
     expect(appOfPath('/o/acme/ads')).toBe('engage');
   });
 
+  it('shows Email under the "Thêm" group of the Engage app, alone in it where it is the only Engage module, and not at all where it is off (#540)', () => {
+    const menu = (modules: string[]) => installedApps(modules).find((a) => a.id === 'engage')?.groups.map((g) => [g.id, g.items.map((i) => i.label)]);
+    expect(menu(['kernel', 'email'])).toEqual([['more', ['email']]]);
+    expect(menu(['kernel', 'social', 'crm', 'ads', 'email'])).toEqual([
+      ['engage', ['socialInbox', 'contacts', 'deals', 'social']],
+      ['more', ['bookings', 'ads', 'email', 'reports']],
+    ]);
+    expect(menu(['kernel', 'social'])).toEqual([['engage', ['socialInbox', 'social']], ['more', ['reports']]]);
+    expect(appOfPath('/o/acme/email')).toBe('engage');
+    expect(moduleOfPath('/o/acme/email')).toBe('email');
+  });
+
   // The Engage app (#2435): each group and item shows only where its module runs, the reports item where any of the three modules does.
   it('shows the groups and items of the modules that run in the Engage app, and the reports item where any of its modules does', () => {
     const menu = (modules: string[]) => installedApps(modules).find((a) => a.id === 'engage')?.groups.map((g) => [g.id, g.items.map((i) => i.label)]);
@@ -366,7 +378,7 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
 
   it('sends every screen of crm, social, notes, ads, hr, meetings, projects and sign to the overview through the router, and opens the others', async () => {
     session.modules = ['kernel', 'finance'];
-    for (const path of [...addresses('crm'), ...addresses('social'), ...addresses('notes'), ...addresses('ads'), ...addresses('hr'), ...addresses('meetings'), ...addresses('projects'), ...addresses('sign')]) {
+    for (const path of [...addresses('crm'), ...addresses('social'), ...addresses('notes'), ...addresses('ads'), ...addresses('hr'), ...addresses('meetings'), ...addresses('projects'), ...addresses('sign'), ...addresses('email')]) {
       expect(screenInstalled(session.modules, path), path).toBe(false);
       expect(await landing(path), path).toBe('/o/acme/overview');
     }
@@ -377,7 +389,7 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
     for (const path of ['/o/acme/Bookings', '/o/acme/SOCIAL/new', '/o/acme/Print/Social-Plan']) expect(await landing(path), path).toBe('/o/acme/overview');
     session.modules = ['kernel'];
     for (const path of [...addresses('finance'), '/o/acme/JOURNAL']) expect(await landing(path), path).toBe('/o/acme/overview');
-    session.modules = ['kernel', 'finance', 'social', 'crm', 'notes', 'ads', 'hr', 'meetings', 'projects', 'sign'];
+    session.modules = ['kernel', 'finance', 'social', 'crm', 'notes', 'ads', 'hr', 'meetings', 'projects', 'sign', 'email'];
     for (const [module] of MODULES) {
       for (const path of addresses(module as keyof typeof MODULE_SCREENS)) {
         expect(screenInstalled(session.modules, path), path).toBe(true);

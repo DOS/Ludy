@@ -8,13 +8,14 @@ import {
 } from '@ludy/kernel-contract';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import {
+  analyzeContractRenewalHistory,
   diffCalendarDays,
   evaluateContractAlerts,
   parseIsoCalendarDate,
   type ContractAlert,
 } from '@ludy/l10n-vn';
 import { sql } from 'kysely';
-import { workPermitAlertsFor } from './employees.ts';
+import { legalEntityScopeSql, workPermitAlertsFor } from './employees.ts';
 import { isoDate } from './payroll-dates.ts';
 import { loadUpcomingCelebrations } from './team-directory.ts';
 
@@ -111,6 +112,7 @@ export async function hrTodayItemsForManager(ctx: QueryContext, todayVn: string)
     .where('org_id', '=', ctx.orgId)
     .where('erased_at', 'is', null)
     .where('status', '=', 'active')
+    .where(legalEntityScopeSql('legal_entity_id'))
     .execute();
 
   let wpExpiringCount = 0;
@@ -167,11 +169,62 @@ export async function hrTodayItemsForManager(ctx: QueryContext, todayVn: string)
       .where('pe.org_id', '=', ctx.orgId)
       .where('e.erased_at', 'is', null)
       .where('e.status', '=', 'active')
+      .where(legalEntityScopeSql('e.legal_entity_id'))
       .where('pe.effective_from', '<=', todayVn)
       .orderBy('pe.employee_id', 'asc')
       .orderBy('pe.effective_from', 'desc')
+      .orderBy('pe.created_at', 'desc')
       .orderBy('pe.id', 'desc')
       .execute();
+
+    const candidateEmpIds = currentEmployments
+      .filter((pe) => pe.contract_type === 'fixed_term')
+      .map((pe) => pe.employee_id);
+    const inScopeHistory =
+      candidateEmpIds.length > 0
+        ? await ctx.trx
+            .selectFrom('ludy_hr.payroll_employment')
+            .select([
+              'employee_id',
+              'effective_from',
+              'contract_type',
+              'contract_form',
+              'term_months',
+              'contract_end_on',
+              'fixed_term_sequence',
+              'probation_end_on',
+            ])
+            .where('org_id', '=', ctx.orgId)
+            .where('employee_id', 'in', candidateEmpIds)
+            .where('effective_from', '<=', todayVn)
+            .orderBy('effective_from', 'asc')
+            .orderBy('created_at', 'asc')
+            .orderBy('id', 'asc')
+            .execute()
+        : [];
+    const historyByEmployee = new Map<string, typeof inScopeHistory>();
+    for (const h of inScopeHistory) {
+      let bucket = historyByEmployee.get(h.employee_id);
+      if (!bucket) {
+        bucket = [];
+        historyByEmployee.set(h.employee_id, bucket);
+      }
+      bucket.push(h);
+    }
+
+    const futureEmployments =
+      currentEmployments.length > 0
+        ? await ctx.trx
+            .selectFrom('ludy_hr.payroll_employment')
+            .select(['employee_id', 'effective_from', 'contract_end_on', 'probation_end_on'])
+            .where('org_id', '=', ctx.orgId)
+            .where('effective_from', '>', todayVn)
+            .execute()
+        : [];
+    const futureByEmployee = new Map<string, typeof futureEmployments>();
+    for (const fut of futureEmployments) {
+      futureByEmployee.set(fut.employee_id, [...(futureByEmployee.get(fut.employee_id) ?? []), fut]);
+    }
 
     for (const pe of currentEmployments) {
       if (
@@ -182,13 +235,38 @@ export async function hrTodayItemsForManager(ctx: QueryContext, todayVn: string)
       ) {
         continue;
       }
+      const futureRows = futureByEmployee.get(pe.employee_id) ?? [];
+      const peEff = isoDate(pe.effective_from);
+      const peEnd = pe.contract_end_on === null ? null : isoDate(pe.contract_end_on);
+      const peProbEnd = pe.probation_end_on === null ? null : isoDate(pe.probation_end_on);
+      const probationConverted = futureRows.some(
+        (f) => f.probation_end_on === null && (peProbEnd === null || isoDate(f.effective_from) > peProbEnd),
+      );
+      const contractRenewed = futureRows.some((f) => {
+        const futEnd = f.contract_end_on === null ? null : isoDate(f.contract_end_on);
+        return (
+          isoDate(f.effective_from) > peEff &&
+          (futEnd !== peEnd || (peEnd !== null && isoDate(f.effective_from) > peEnd))
+        );
+      });
       let alerts: readonly ContractAlert[] = [];
       try {
+        const empHistAsc = (historyByEmployee.get(pe.employee_id) ?? []).map((h) => ({
+          effectiveFrom: isoDate(h.effective_from),
+          contractType: h.contract_type,
+          contractForm: h.contract_form,
+          termMonths: h.term_months,
+          contractEndOn: h.contract_end_on === null ? null : isoDate(h.contract_end_on),
+          fixedTermSequence: h.fixed_term_sequence,
+          probationEndOn: h.probation_end_on === null ? null : isoDate(h.probation_end_on),
+        }));
+        const activeStart =
+          (empHistAsc.length > 0 ? analyzeContractRenewalHistory(empHistAsc).activeContractStartDate : null) ?? peEff;
         alerts = evaluateContractAlerts(
           {
             contractKind: pe.contract_type === 'none' ? 'under_one_month' : pe.contract_type,
             ...(pe.contract_form !== null ? { form: pe.contract_form } : {}),
-            startDate: isoDate(pe.effective_from),
+            startDate: activeStart,
             endDate: pe.contract_end_on === null ? null : isoDate(pe.contract_end_on),
             termMonths: pe.term_months,
             fixedTermSequence: pe.fixed_term_sequence,
@@ -196,7 +274,7 @@ export async function hrTodayItemsForManager(ctx: QueryContext, todayVn: string)
               ? {
                   probation: {
                     roleTier: pe.probation_role_tier ?? 'other',
-                    startDate: isoDate(pe.effective_from),
+                    startDate: activeStart,
                     endDate: isoDate(pe.probation_end_on),
                   },
                 }
@@ -211,6 +289,7 @@ export async function hrTodayItemsForManager(ctx: QueryContext, todayVn: string)
 
       for (const alert of alerts) {
         if (
+          !probationConverted &&
           alert.code === 'probation_ending_soon' &&
           alert.daysRemaining !== null &&
           alert.daysRemaining >= 0 &&
@@ -219,7 +298,7 @@ export async function hrTodayItemsForManager(ctx: QueryContext, todayVn: string)
         ) {
           probationEndingCount += 1;
           probationEarliest = minDate(probationEarliest, alert.targetDate);
-        } else if (pe.contract_type === 'fixed_term') {
+        } else if (!contractRenewed && pe.contract_type === 'fixed_term') {
           if (
             alert.code === 'contract_expiring_soon' &&
             alert.daysRemaining !== null &&
