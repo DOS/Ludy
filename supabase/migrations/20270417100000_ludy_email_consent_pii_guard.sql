@@ -4,8 +4,8 @@
 --    (PDPL-erasable via kernel.personal_data.erase).
 -- 2. Restrict ludy_email.consent_event.source and evidence (plus opt_in_token.source and consent_text_version)
 --    strictly to system-issued / structured non-PII origin codes, enum channels, UUIDs, timestamps, and hashes.
--- 3. Normalize any pre-existing mutable signup_form / opt_in_token rows before enforcing constraints, and update
---    ludy_email.signup_form_submit to record system form:<id> (UUID) instead of user-chosen form:<slug>.
+-- 3. Deterministically map any pre-existing mutable signup_form / opt_in_token rows to non-PII codes/hashes
+--    before enforcing constraints, and update signup_form_submit + opt_in_token_put to emit/resolve form:<id>.
 SET LOCAL lock_timeout = '2s';
 
 -- ---------------------------------------------------------------------------
@@ -45,7 +45,7 @@ DECLARE
   s text;
   c_uuid constant text := '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
   c_iso constant text := '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$';
-  c_ver constant text := '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|[a-z][a-z0-9-]{0,19}-v[1-9][0-9]{0,3})$';
+  c_ver constant text := '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|pos-v[1-9][0-9]{0,3}|legacy-sha256-[0-9a-f]{16})$';
 BEGIN
   IF p_evidence IS NULL OR pg_catalog.jsonb_typeof(p_evidence) <> 'object' THEN
     RETURN false;
@@ -161,25 +161,34 @@ GRANT EXECUTE ON FUNCTION ludy_email.consent_event_evidence_ok(jsonb)
   TO ludy_tenant;
 
 -- ---------------------------------------------------------------------------
--- 3. Normalize existing mutable rows and enforce non-PII constraints
+-- 3. Deterministically map existing mutable rows and enforce non-PII constraints
 -- ---------------------------------------------------------------------------
 UPDATE ludy_email.signup_form
-   SET consent_text_version = 'v1'
- WHERE consent_text_version !~ '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|[a-z][a-z0-9-]{0,19}-v[1-9][0-9]{0,3})$';
+   SET consent_text_version = 'legacy-sha256-' || pg_catalog.left(pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(consent_text_version, 'UTF8')), 'hex'), 16)
+ WHERE consent_text_version !~ '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|pos-v[1-9][0-9]{0,3}|legacy-sha256-[0-9a-f]{16})$';
 
-UPDATE ludy_email.opt_in_token
+UPDATE ludy_email.opt_in_token ot
    SET source = CASE
-         WHEN source ~ '^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|unsubscribe:(?:one_click|preference|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$'
-           THEN source
-         ELSE 'double_opt_in'
+         WHEN ot.source ~ '^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|unsubscribe:(?:one_click|preference|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$'
+           THEN ot.source
+         ELSE COALESCE(
+           (
+             SELECT 'form:' || f.id::text
+               FROM ludy_email.signup_form f
+              WHERE f.org_id = ot.org_id
+                AND ('form:' || f.slug) = ot.source
+              LIMIT 1
+           ),
+           'double_opt_in'
+         )
        END,
        consent_text_version = CASE
-         WHEN consent_text_version ~ '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|[a-z][a-z0-9-]{0,19}-v[1-9][0-9]{0,3})$'
-           THEN consent_text_version
-         ELSE 'v1'
+         WHEN ot.consent_text_version ~ '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|pos-v[1-9][0-9]{0,3}|legacy-sha256-[0-9a-f]{16})$'
+           THEN ot.consent_text_version
+         ELSE 'legacy-sha256-' || pg_catalog.left(pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(ot.consent_text_version, 'UTF8')), 'hex'), 16)
        END
- WHERE source !~ '^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|unsubscribe:(?:one_click|preference|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$'
-    OR consent_text_version !~ '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|[a-z][a-z0-9-]{0,19}-v[1-9][0-9]{0,3})$';
+ WHERE ot.source !~ '^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|unsubscribe:(?:one_click|preference|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$'
+    OR ot.consent_text_version !~ '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|pos-v[1-9][0-9]{0,3}|legacy-sha256-[0-9a-f]{16})$';
 
 DO $$
 BEGIN
@@ -228,7 +237,7 @@ BEGIN
   ) THEN
     ALTER TABLE ludy_email.opt_in_token
       ADD CONSTRAINT opt_in_token_consent_text_version_ck
-      CHECK (consent_text_version ~ '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|[a-z][a-z0-9-]{0,19}-v[1-9][0-9]{0,3})$');
+      CHECK (consent_text_version ~ '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|pos-v[1-9][0-9]{0,3}|legacy-sha256-[0-9a-f]{16})$');
   END IF;
 
   IF NOT EXISTS (
@@ -239,12 +248,12 @@ BEGIN
   ) THEN
     ALTER TABLE ludy_email.signup_form
       ADD CONSTRAINT signup_form_consent_text_version_ck
-      CHECK (consent_text_version ~ '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|[a-z][a-z0-9-]{0,19}-v[1-9][0-9]{0,3})$');
+      CHECK (consent_text_version ~ '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|pos-v[1-9][0-9]{0,3}|legacy-sha256-[0-9a-f]{16})$');
   END IF;
 END $$;
 
 -- ---------------------------------------------------------------------------
--- 4. Update ludy_email.signup_form_submit to store system form:<id> instead of form:<slug>
+-- 4. Update ludy_email.signup_form_submit (system form:<id>) and opt_in_token_put (normalize legacy events)
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION ludy_email.signup_form_submit(
   p_slug text,
@@ -500,4 +509,76 @@ BEGIN
     'doubleOptIn', false,
     'sendConfirmation', false
   );
+END $$;
+
+CREATE OR REPLACE FUNCTION ludy_email.opt_in_token_put(
+  p_contact_point_id uuid,
+  p_topic_id uuid,
+  p_token_sha256 text,
+  p_expires_at timestamptz
+)
+RETURNS void
+LANGUAGE plpgsql
+VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+  v_actor_type text := ludy_kernel.ctx_actor_type();
+  v_user uuid := ludy_kernel.ctx_user_id();
+  v_source text := 'double_opt_in';
+  v_version text := 'v1';
+  v_mapped_form_source text;
+  c_source constant text := '^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|unsubscribe:(?:one_click|preference|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$';
+  c_ver constant text := '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|pos-v[1-9][0-9]{0,3}|legacy-sha256-[0-9a-f]{16})$';
+BEGIN
+  IF v_org IS NULL THEN
+    RAISE EXCEPTION 'NO_CONTEXT' USING ERRCODE = '42501';
+  END IF;
+  IF v_actor_type IS DISTINCT FROM 'system' AND NOT EXISTS (
+    SELECT 1 FROM ludy_kernel.tenant_member m
+    WHERE m.org_id = v_org AND m.user_id = v_user AND v_actor_type = 'user' AND m.role IN ('owner', 'admin')
+  ) THEN
+    RAISE EXCEPTION 'OPT_IN_TOKEN_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+  IF p_token_sha256 IS NULL OR p_token_sha256 !~ '^[0-9a-f]{64}$' OR p_expires_at IS NULL THEN
+    RAISE EXCEPTION 'VALIDATION' USING ERRCODE = '22023';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM ludy_kernel.contact_point cp
+    WHERE cp.org_id = v_org AND cp.id = p_contact_point_id AND cp.erased_at IS NULL
+  ) THEN
+    RAISE EXCEPTION 'CONTACT_POINT_NOT_FOUND' USING ERRCODE = 'P0002';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM ludy_email.topic tp
+    WHERE tp.org_id = v_org AND tp.id = p_topic_id AND tp.archived_at IS NULL
+  ) THEN
+    RAISE EXCEPTION 'TOPIC_NOT_FOUND' USING ERRCODE = 'P0002';
+  END IF;
+
+  SELECT ce.source, COALESCE(NULLIF(pg_catalog.btrim(ce.evidence ->> 'consentTextVersion'), ''), 'v1')
+    INTO v_source, v_version
+    FROM ludy_email.consent_event ce
+   WHERE ce.org_id = v_org AND ce.contact_point_id = p_contact_point_id AND ce.topic_id = p_topic_id
+   ORDER BY ce.created_at DESC, ce.id DESC
+   LIMIT 1;
+
+  v_source := COALESCE(v_source, 'double_opt_in');
+  IF v_source !~ c_source THEN
+    SELECT 'form:' || f.id::text INTO v_mapped_form_source
+      FROM ludy_email.signup_form f
+     WHERE f.org_id = v_org
+       AND ('form:' || f.slug) = v_source
+     LIMIT 1;
+    v_source := COALESCE(v_mapped_form_source, 'double_opt_in');
+  END IF;
+
+  v_version := COALESCE(v_version, 'v1');
+  IF v_version !~ c_ver THEN
+    v_version := 'legacy-sha256-' || pg_catalog.left(pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(v_version, 'UTF8')), 'hex'), 16);
+  END IF;
+
+  INSERT INTO ludy_email.opt_in_token (org_id, contact_point_id, topic_id, token_sha256, source, consent_text_version, expires_at)
+  VALUES (v_org, p_contact_point_id, p_topic_id, p_token_sha256, v_source, v_version, p_expires_at);
 END $$;

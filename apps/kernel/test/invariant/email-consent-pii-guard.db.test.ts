@@ -91,6 +91,17 @@ describe('email consent PII guard classification and contract (#6306)', () => {
         idempotencyKey: id,
       }).success,
     ).toBe(false);
+
+    expect(
+      zEmailSignupFormCreateCall.safeParse({
+        slug: 'newsletter',
+        title: 'Newsletter',
+        topicId: id,
+        consentText: 'I agree',
+        consentTextVersion: 'nguyen-van-a-v1',
+        idempotencyKey: id,
+      }).success,
+    ).toBe(false);
   });
 });
 
@@ -198,6 +209,14 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
         admin.query(
           `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
            VALUES ($1, $2, $3, 'opt_in', 'in_person', 'origin:front_desk', '{"consentTextVersion":"0901234567"}'::jsonb)`,
+          [orgId, contact.id, topic.id],
+        ),
+      ).rejects.toThrow(/consent_event_evidence_structured_ck/);
+
+      await expect(
+        admin.query(
+          `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
+           VALUES ($1, $2, $3, 'opt_in', 'in_person', 'origin:front_desk', '{"consentTextVersion":"nguyen-van-a-v1"}'::jsonb)`,
           [orgId, contact.id, topic.id],
         ),
       ).rejects.toThrow(/consent_event_evidence_structured_ck/);

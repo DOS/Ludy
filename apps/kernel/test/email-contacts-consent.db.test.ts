@@ -579,6 +579,24 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
         { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
       ),
     ).rejects.toMatchObject({ status: 422 });
+    await expect(
+      api.execute(
+        'email.import.commit',
+        {
+          topicId: topic.id,
+          consentMode: 'import_attested',
+          attestation: {
+            source: 'checkout',
+            basis: 'in_person',
+            consentedAt: '2026-12-01T00:00:00.000Z',
+            consentTextVersion: 'nguyen-van-a-v1',
+            legalConfirmed: true,
+          },
+          rows: [{ email: 'blocked-prefix@example.com' }],
+        },
+        { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ status: 422 });
 
     // 2. Operator notes live on mutable ludy_email.subscription.operator_note, never in append-only consent_event or idempotency_key.response, and are erased by PDPL.
     const primary = await api.execute<EmailContact>(
