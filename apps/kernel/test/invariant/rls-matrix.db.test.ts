@@ -134,6 +134,9 @@ const MACHINERY = new Set([
 // until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
+  // #541 (Email E4, step 1 of 2): email block templates and immutable published template versions (org_id, apply_tenant_rls).
+  'ludy_email.template',
+  'ludy_email.template_version',
   // Stage 9 (#6009, #6010, #6012, step 0): self-service attendance corrections, OT comp-off ledger, dependent registration drafts, and 1-time candidate interview booking links (org_id, le_scope, apply_tenant_rls).
   'ludy_hr.attendance_correction_request',
   'ludy_hr.comp_off_entry',
@@ -543,6 +546,8 @@ const APPEND_ONLY = new Set<string>([
   'ludy_crm.sales_order_delivery',
   // The lines of a sales order (Q4 of docs/plan/crm-quotes.md, ADR-0050, #2696): a frozen copy made with the order; a correction is a cancelled order and a new quote.
   'ludy_crm.sales_order_line',
+  // #541 (Email E4): immutable published email template versions (SELECT and INSERT only; no runtime role holds UPDATE or DELETE).
+  'ludy_email.template_version',
   'ludy_finance.channel_settlement',
   'ludy_finance.channel_settlement_line',
   // #5182: a person's mark that one hit of the monthly review of unusual entries was looked at; a second mark is a no-op and nothing edits or deletes one (insert-only grant).
@@ -1642,6 +1647,59 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       setup: [],
       row: { org_id: o.id, id: randomUUID(), domain: `rls-${tag()}.vn`, verify_token: randomBytes(16).toString('hex'), dkim_selector: 'ludy202611', dkim_public_key: 'A'.repeat(120) },
     }),
+  },
+  // #541 (Email E4): an org's email template (transactional slot override or campaign) and its draft content.
+  // Tenant roles read, insert, update (name, subject, preheader, blocks, published_version, archived_at, updated_at only, via column grant), and delete unpublished drafts;
+  // published_version stays null on insert (a guard trigger refuses publishing on insert, and freezes kind, slot, locale, created_by, and created_at).
+  'ludy_email.template': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        kind: 'campaign',
+        locale: 'vi',
+        name: `RLS matrix template ${tag()}`,
+        subject: 'RLS matrix subject',
+        blocks: JSON.stringify([{ type: 'text', text: 'RLS matrix body' }]),
+        created_by: o.owner,
+      },
+    }),
+  },
+  // #541 (Email E4): an immutable published version of an email template (APPEND_ONLY: SELECT and INSERT only, no UPDATE or DELETE for any tenant role).
+  // Each row seeds a parent template of its own; version 1 starts at 1 for that template.
+  'ludy_email.template_version': {
+    make: (o) => {
+      const template = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_email.template',
+            values: {
+              org_id: o.id,
+              id: template,
+              kind: 'campaign',
+              locale: 'vi',
+              name: `RLS matrix template ${tag()}`,
+              subject: 'RLS matrix subject',
+              blocks: JSON.stringify([{ type: 'text', text: 'RLS matrix body' }]),
+              created_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          template_id: template,
+          version: 1,
+          subject: 'RLS matrix subject',
+          blocks: JSON.stringify([{ type: 'text', text: 'RLS matrix body' }]),
+          text_body: 'RLS matrix body',
+          content_sha256: hex64(),
+          published_by: o.owner,
+        },
+      };
+    },
   },
   // The number of a bank account (#2183): the digits a statement file names, recorded on a bank account of an entity (the
   // org's default, by its trigger) so a statement matches without a bank feed. One number per org (a unique key), so every
