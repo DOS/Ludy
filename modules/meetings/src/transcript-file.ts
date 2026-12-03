@@ -19,10 +19,11 @@ import { ROLES, replaceDraft } from './transcript.ts';
 const UNTITLED: Record<MeetingLanguage, string> = { vi: 'Cuộc họp từ tệp chép lời', en: 'Meeting from a transcript file' };
 const DEFAULT_SPEAKER: Record<MeetingLanguage, string> = { vi: 'Người nói', en: 'Speaker' };
 
-// What the person reads for each way a file is refused. The code of the error is TRANSCRIPT_FILE_<REASON>; the app has its own words for them, these are the server's.
+// What the person reads for each way a file is refused: the code is TRANSCRIPT_FILE_INVALID for all of them, the reason (and the file's line, never its text) is in the details. The app parses the file with the same parser
+// before it sends it and words each reason itself; these are the server's own words for a caller that did not.
 const REFUSAL: Record<TranscriptFileErrorCode, string> = {
   EMPTY: 'Tệp trống',
-  TOO_LARGE: 'Tệp quá lớn (tối đa khoảng 900 KB), hãy tách thành các phần nhỏ hơn',
+  TOO_LARGE: 'Tệp quá lớn (tối đa khoảng 800 KB), hãy tách thành các phần nhỏ hơn',
   TOO_MANY_LINES: 'Tệp có quá nhiều dòng',
   LINE_TOO_LONG: 'Một dòng của tệp quá dài',
   NOT_TEXT: 'Tệp không phải văn bản UTF-8 hợp lệ',
@@ -50,7 +51,7 @@ export const meetingImportTranscriptFile = defineCommand({
     try {
       parsed = parseTranscriptFile(input.format, input.text, { defaultSpeaker: DEFAULT_SPEAKER[input.language] });
     } catch (error) {
-      if (error instanceof TranscriptFileError) throw new DomainError(`TRANSCRIPT_FILE_${error.reason}`, 422, REFUSAL[error.reason], error.line === null ? undefined : { line: error.line });
+      if (error instanceof TranscriptFileError) throw new DomainError('TRANSCRIPT_FILE_INVALID', 422, REFUSAL[error.reason], error.line === null ? { reason: error.reason } : { reason: error.reason, line: error.line });
       throw error;
     }
     const startedAt = input.startedAt === undefined ? ctx.now : new Date(input.startedAt);

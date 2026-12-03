@@ -29,8 +29,10 @@ export const TRANSCRIPT_FILE_FORMATS = ['vtt', 'srt', 'txt'] as const;
 export type TranscriptFileFormat = (typeof TRANSCRIPT_FILE_FORMATS)[number];
 
 // The file's text as the browser read it. The API body is capped at 1 MB, and Vietnamese takes up to three bytes a character, so the app also refuses a file over TRANSCRIPT_FILE_BYTES_MAX before it reads it.
-export const TRANSCRIPT_FILE_TEXT_MAX = 900_000;
-export const TRANSCRIPT_FILE_BYTES_MAX = 900_000;
+export const TRANSCRIPT_FILE_TEXT_MAX = 800_000;
+export const TRANSCRIPT_FILE_BYTES_MAX = 800_000;
+// The whole API body, the text as JSON (quotes and line breaks take two bytes), must fit the 1 MB the API reads; the app checks this before it sends.
+export const TRANSCRIPT_FILE_BODY_MAX = 950_000;
 export const TRANSCRIPT_FILE_LINES_MAX = 60_000;
 export const TRANSCRIPT_FILE_LINE_MAX = 20_000;
 // A call lasts at most a day, the bound of every transcript line (zTranscriptSegmentInput).
@@ -75,7 +77,7 @@ const VOICE_RE = /<v(?:\.[^\s>.]{0,40}){0,8}[ \t]+([^>]{1,200})>/;
 const CUE_TAG_RE = /<\/?(?:v|c|i|b|u|lang|ruby|rt|font)(?:\.[^\s>.]{0,40}){0,8}(?:[ \t][^>]{0,200})?>|<\d{1,3}:\d{2}[:.]\d{2,3}(?:\.\d{1,3})?>|\{\\[^}]{0,200}\}/g;
 const MARKUP_LEFT_RE = /<[A-Za-z!/?]/;
 // A line of a .txt: an optional time stamp in brackets, parentheses or bare, then the rest.
-const TXT_TIME_RE = /^[[(]?((?:\d{1,3}:)?\d{1,2}:\d{2}(?:[.,]\d{1,3})?)[\])]?(?:[ \t]+[-–—])?[ \t]+(\S.*)$/;
+const TXT_TIME_RE = /^[[(]?((?:\d{1,3}:)?\d{1,2}:\d{2}(?:[.,]\d{1,3})?)[\])]?(?:[ \t]+[-\u2013\u2014])?[ \t]+(\S.*)$/;
 const LABEL_RE = /^([^:\s][^:]{0,60}?):\s+(\S[\s\S]*)$/;
 
 function seconds(value: string): number | null {

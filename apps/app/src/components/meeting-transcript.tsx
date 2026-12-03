@@ -407,12 +407,17 @@ export function MeetingTranscript({
         )}
         <TranscriptExport meetingId={meetingId} />
         <MarkError error={marks.error} />
-        {platform && (
+        {platform && platform.platform === 'file' && (
+          <p className="text-xs text-muted-foreground" data-testid="transcript-platform">
+            {t('fileSource')}
+          </p>
+        )}
+        {platform && platform.platform !== 'file' && (
           <p className="text-xs text-muted-foreground" data-testid="transcript-platform">
             {t('platformSource', { platform: tp(`provider.${platform.platform}`) })}
           </p>
         )}
-        {platform && (platformCut || platform.cut) && (
+        {platform && platform.platform !== 'file' && (platformCut || platform.cut) && (
           <p className="text-xs text-muted-foreground" data-testid="transcript-cut">
             {platformCut ? t('platformCutKnown', { platform: tp(`provider.${platform.platform}`) }) : t('platformCut', { platform: tp(`provider.${platform.platform}`), max: TRANSCRIPT_SEGMENTS_MAX })}
           </p>

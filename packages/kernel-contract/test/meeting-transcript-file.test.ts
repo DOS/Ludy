@@ -28,6 +28,8 @@ function reasonOf(format: TranscriptFileFormat, text: string): TranscriptFileErr
 }
 
 const CUE = '00:00:01.000 --> 00:00:02.000';
+// A lone surrogate half: a stored line holds none.
+const WELL_FORMED_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/u;
 
 describe('WebVTT', () => {
   it('reads a Zoom style file: numbered cues, "Name: text", CRLF and a byte order mark', () => {
@@ -150,7 +152,7 @@ describe('clean text', () => {
     expect(parsed.segments.length).toBeGreaterThan(1);
     for (const s of parsed.segments) {
       expect(s.text.length).toBeLessThanOrEqual(TRANSCRIPT_TEXT_MAX);
-      expect(s.text.isWellFormed()).toBe(true);
+      expect(WELL_FORMED_RE.test(s.text)).toBe(false);
       expect(s.startSeconds).toBe(1);
     }
     expect(parsed.segments.map((s) => s.text).join(' ').replace(/\s+/g, '')).toBe(long.replace(/\s+/g, ''));
@@ -386,7 +388,7 @@ describe('fuzz', () => {
             expect(s.text.length).toBeGreaterThan(0);
             expect(s.text.length).toBeLessThanOrEqual(TRANSCRIPT_TEXT_MAX);
             expect(s.text).toBe(s.text.trim());
-            expect(s.text.isWellFormed()).toBe(true);
+            expect(WELL_FORMED_RE.test(s.text)).toBe(false);
             expect(s.speakerLabel.length).toBeGreaterThan(0);
             expect(s.speakerLabel.length).toBeLessThanOrEqual(TRANSCRIPT_SPEAKER_MAX);
             // None of the characters that hide text, and no raw NUL or replacement character.
