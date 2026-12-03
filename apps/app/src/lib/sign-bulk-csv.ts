@@ -299,7 +299,7 @@ export function applyServerHeaderSuggestions(
       mapped = `var:${cleanTarget}`;
     }
     if (mapped) {
-      byFoldedHeader.set(foldHeader(s.header), mapped);
+      byFoldedHeader.set(foldHeader(s.header.trim().slice(0, 120)), mapped);
     }
   }
 
@@ -308,7 +308,7 @@ export function applyServerHeaderSuggestions(
 
   // First pass: apply server suggestions cleanly while preventing duplicate target assignments.
   headers.forEach((h, idx) => {
-    const suggested = byFoldedHeader.get(foldHeader(h));
+    const suggested = byFoldedHeader.get(foldHeader(h.trim().slice(0, 120)));
     if (suggested && !taken.has(suggested)) {
       next[idx] = suggested;
       taken.add(suggested);

@@ -5,6 +5,7 @@ import {
   CONTACT_PAGE_MAX,
   SIGN_BULK_CHECK_HEADERS_MAX,
   SIGN_BULK_CHECK_SAMPLE_ROWS_MAX,
+  SIGN_DOCX_MAX_VAR_VALUE_CHARS,
 } from '@ludy/kernel-contract';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -27,6 +28,7 @@ import {
   SIGN_BULK_CHECK_ROWS_MAX,
   SIGN_BULK_MAX_RECIPIENTS,
   SIGN_BULK_MFA_THRESHOLD,
+  signApi,
   useCheckSignBulkListMutation,
   useCreateSignBulkMutation,
   type SignBulkCheckListResult,
@@ -56,6 +58,11 @@ import { DataTable, Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx'
 
 const SIGN_BULK_MAX_EXPIRES_DAYS = 30;
 const SIGN_BULK_MAX_CHECK_LIST_JSON_BYTES = 800_000;
+const SIGN_BULK_MAX_CREATE_JSON_BYTES = 900_000;
+
+function utf8ByteLength(value: string): number {
+  return new TextEncoder().encode(value).length;
+}
 
 type WizardStep = 1 | 2 | 3 | 4 | 5;
 type SourceMode = 'file' | 'crm';
@@ -133,14 +140,37 @@ export function SignBulkWizard({
   const [expiresInDays, setExpiresInDays] = useState('');
   const [confirmedFingerprint, setConfirmedFingerprint] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [stepUpPending, setStepUpPending] = useState(false);
+  const [stepUpToken, setStepUpToken] = useState<number | null>(null);
+  const [isParsingFile, setIsParsingFile] = useState(false);
 
-  const [vyCheckResult, setVyCheckResult] = useState<SignBulkCheckListResult | null>(null);
+  const [vyCheckState, setVyCheckState] = useState<{
+    requestKey: string;
+    result: SignBulkCheckListResult;
+  } | null>(null);
   const [vyCheckDismissed, setVyCheckDismissed] = useState(false);
   const [vyCheckedFingerprint, setVyCheckedFingerprint] = useState<string | null>(null);
 
   const initializedTplRef = useRef<string | null>(null);
   const pendingCreateRef = useRef<{ fingerprint: string; payload: SignBulkCreateInput } | null>(null);
+  const fileReadSeqRef = useRef(0);
+  const checkSeqRef = useRef(0);
+  const stepUpTokenRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      fileReadSeqRef.current += 1;
+      checkSeqRef.current += 1;
+      stepUpTokenRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (step !== 5 && stepUpToken !== null) {
+      stepUpTokenRef.current += 1;
+      setStepUpToken(null);
+      pendingCreateRef.current = null;
+    }
+  }, [step, stepUpToken]);
 
   const eligibility = useMemo(
     () => (templateDetail ? evaluateBulkTemplateEligibility(templateDetail) : null),
@@ -161,9 +191,11 @@ export function SignBulkWizard({
     }
     setConfirmedFingerprint(null);
     setSubmitError(null);
-    setStepUpPending(false);
+    stepUpTokenRef.current += 1;
+    setStepUpToken(null);
     pendingCreateRef.current = null;
-    setVyCheckResult(null);
+    checkSeqRef.current += 1;
+    setVyCheckState(null);
     setVyCheckDismissed(false);
     setVyCheckedFingerprint(null);
   }, [templateDetail, eligibility]);
@@ -172,7 +204,8 @@ export function SignBulkWizard({
   useEffect(() => {
     if (!parsedFile) return;
     setColumnMapping(guessBulkColumnMapping(parsedFile.table.header, mergeVariables));
-    setVyCheckResult(null);
+    checkSeqRef.current += 1;
+    setVyCheckState(null);
     setVyCheckDismissed(false);
     setVyCheckedFingerprint(null);
   }, [parsedFile, mergeVariables.join('|')]);
@@ -282,12 +315,20 @@ export function SignBulkWizard({
     () =>
       JSON.stringify({
         templateId: templateDetail?.template.id ?? '',
+        templateVersion: templateDetail?.template.version ?? null,
         sourceMode,
         deliveryMode,
         requireEmailOtp,
         recipients: validation.validRecipients,
       }),
-    [templateDetail?.template.id, sourceMode, deliveryMode, requireEmailOtp, validation.validRecipients],
+    [
+      templateDetail?.template.id,
+      templateDetail?.template.version,
+      sourceMode,
+      deliveryMode,
+      requireEmailOtp,
+      validation.validRecipients,
+    ],
   );
 
   const draftFingerprint = useMemo(
@@ -303,6 +344,71 @@ export function SignBulkWizard({
       }),
     [recipientsFingerprint, batchTitle, subject, message, allowDelegation, expiresInDays, parsedFile?.kind],
   );
+
+  const createPayloadBytes = useMemo(
+    () =>
+      utf8ByteLength(
+        JSON.stringify({
+          templateId: templateDetail?.template.id ?? '',
+          title: batchTitle.trim(),
+          subject: subject.trim() || null,
+          message: message.trim() || null,
+          deliveryMode,
+          requireEmailOtp,
+          allowDelegation,
+          recipients: validation.validRecipients,
+        }),
+      ),
+    [
+      templateDetail?.template.id,
+      batchTitle,
+      subject,
+      message,
+      deliveryMode,
+      requireEmailOtp,
+      allowDelegation,
+      validation.validRecipients,
+    ],
+  );
+  const createPayloadTooLarge = createPayloadBytes > SIGN_BULK_MAX_CREATE_JSON_BYTES;
+
+  const normalizedCheckHeaders = useMemo(
+    () =>
+      (sourceMode === 'file' && parsedFile
+        ? parsedFile.table.header
+        : ['name', 'email', 'phone', ...mergeVariables]
+      )
+        .slice(0, SIGN_BULK_CHECK_HEADERS_MAX)
+        .map((h) => h.trim().slice(0, 120)),
+    [sourceMode, parsedFile, mergeVariables],
+  );
+
+  const currentCheckKey = useMemo(
+    () =>
+      JSON.stringify({
+        templateId: templateDetail?.template.id ?? '',
+        templateVersion: templateDetail?.template.version ?? null,
+        sourceMode,
+        deliveryMode,
+        requireEmailOtp,
+        headers: normalizedCheckHeaders,
+        columnMapping,
+        recipientsFingerprint,
+      }),
+    [
+      templateDetail?.template.id,
+      templateDetail?.template.version,
+      sourceMode,
+      deliveryMode,
+      requireEmailOtp,
+      normalizedCheckHeaders,
+      columnMapping,
+      recipientsFingerprint,
+    ],
+  );
+
+  const vyCheckResult =
+    vyCheckState && vyCheckState.requestKey === currentCheckKey ? vyCheckState.result : null;
 
   const confirmed = confirmedFingerprint === draftFingerprint;
   const vyAiChecked = vyCheckedFingerprint === recipientsFingerprint;
@@ -322,28 +428,38 @@ export function SignBulkWizard({
   const createMutation = useCreateSignBulkMutation();
 
   const handleFilePicked = async (file: File | null) => {
+    const seq = ++fileReadSeqRef.current;
+    checkSeqRef.current += 1;
     setFileError(null);
-    setVyCheckResult(null);
+    setVyCheckState(null);
     setVyCheckDismissed(false);
     setVyCheckedFingerprint(null);
     if (!file) {
+      setIsParsingFile(false);
       setParsedFile(null);
       setColumnMapping([]);
       return;
     }
+    setIsParsingFile(true);
     try {
       const table = await parseBulkSpreadsheetFile(file);
+      if (seq !== fileReadSeqRef.current) return;
       const kind: 'csv' | 'xlsx' = isBulkSpreadsheetXlsx(file) ? 'xlsx' : 'csv';
       setParsedFile({ name: file.name, kind, table });
       setColumnMapping(guessBulkColumnMapping(table.header, mergeVariables));
       setSourceMode('file');
     } catch (error) {
+      if (seq !== fileReadSeqRef.current) return;
       setParsedFile(null);
       setColumnMapping([]);
       if (error instanceof BulkFileParseError) {
         setFileError(t(`fileErrors.${error.code}`));
       } else {
         setFileError(errorMessage(error));
+      }
+    } finally {
+      if (seq === fileReadSeqRef.current) {
+        setIsParsingFile(false);
       }
     }
   };
@@ -381,14 +497,20 @@ export function SignBulkWizard({
 
   const handleRunVyCheck = async () => {
     if (vyButtonDisabled || !templateDetail || activeDraftRows.length === 0) return;
+    const seq = ++checkSeqRef.current;
+    const capturedKey = currentCheckKey;
     setVyCheckDismissed(false);
-    const headers =
-      sourceMode === 'file' && parsedFile
-        ? parsedFile.table.header.slice(0, SIGN_BULK_CHECK_HEADERS_MAX)
-        : ['name', 'email', 'phone', ...mergeVariables].slice(0, SIGN_BULK_CHECK_HEADERS_MAX);
 
-    const buildRowsPayload = (includeSampleRawCells: boolean) =>
-      activeDraftRows.slice(0, SIGN_BULK_CHECK_ROWS_MAX).map((r, idx) => {
+    const buildRowsPayload = (includeSampleRawCells: boolean, maxRows: number) =>
+      activeDraftRows.slice(0, maxRows).map((r, idx) => {
+        const cappedMergeValues =
+          Object.keys(r.mergeValues).length > 0
+            ? Object.fromEntries(
+                Object.entries(r.mergeValues)
+                  .slice(0, SIGN_BULK_CHECK_HEADERS_MAX)
+                  .map(([k, v]) => [k.slice(0, 120), v.slice(0, SIGN_DOCX_MAX_VAR_VALUE_CHARS)]),
+              )
+            : null;
         const cappedRawCells =
           includeSampleRawCells && idx < SIGN_BULK_CHECK_SAMPLE_ROWS_MAX && Object.keys(r.rawCells).length > 0
             ? Object.fromEntries(
@@ -402,21 +524,28 @@ export function SignBulkWizard({
           name: r.name.slice(0, 200),
           email: r.email ? r.email.slice(0, 320) : null,
           phone: r.phone ? r.phone.slice(0, 40) : null,
-          ...(Object.keys(r.mergeValues).length > 0 ? { mergeValues: r.mergeValues } : {}),
+          ...(cappedMergeValues && Object.keys(cappedMergeValues).length > 0
+            ? { mergeValues: cappedMergeValues }
+            : {}),
           ...(cappedRawCells && Object.keys(cappedRawCells).length > 0 ? { rawCells: cappedRawCells } : {}),
         };
       });
 
-    let rowsPayload = buildRowsPayload(true);
     const basePayload = {
       templateId: templateDetail.template.id,
       deliveryMode,
-      headers,
+      headers: normalizedCheckHeaders,
       useAi: true,
       language: locale,
     } as const;
-    if (JSON.stringify({ ...basePayload, rows: rowsPayload }).length > SIGN_BULK_MAX_CHECK_LIST_JSON_BYTES) {
-      rowsPayload = buildRowsPayload(false);
+
+    let rowsPayload = buildRowsPayload(true, SIGN_BULK_CHECK_ROWS_MAX);
+    if (utf8ByteLength(JSON.stringify({ ...basePayload, rows: rowsPayload })) > SIGN_BULK_MAX_CHECK_LIST_JSON_BYTES) {
+      rowsPayload = buildRowsPayload(false, SIGN_BULK_CHECK_ROWS_MAX);
+    }
+    if (utf8ByteLength(JSON.stringify({ ...basePayload, rows: rowsPayload })) > SIGN_BULK_MAX_CHECK_LIST_JSON_BYTES) {
+      toast(t('payloadTooLargeError'), 'error');
+      return;
     }
 
     try {
@@ -424,7 +553,8 @@ export function SignBulkWizard({
         ...basePayload,
         rows: rowsPayload,
       });
-      setVyCheckResult(res);
+      if (seq !== checkSeqRef.current) return;
+      setVyCheckState({ requestKey: capturedKey, result: res });
       if (res.ai === 'used') {
         setVyCheckedFingerprint(recipientsFingerprint);
       } else {
@@ -438,29 +568,48 @@ export function SignBulkWizard({
         }
       }
     } catch (error) {
-      toast(errorMessage(error), 'error');
+      if (seq === checkSeqRef.current) {
+        toast(errorMessage(error), 'error');
+      }
     }
   };
 
   const handleApplyVySuggestions = () => {
     if (!vyCheckResult || !parsedFile) return;
+    checkSeqRef.current += 1;
     setColumnMapping((prev) =>
       applyServerHeaderSuggestions(parsedFile.table.header, prev, vyCheckResult.headerMappings, mergeVariables),
     );
-    if (vyCheckResult.ai === 'used') {
-      setVyCheckedFingerprint(recipientsFingerprint);
-    }
+    setVyCheckState(null);
     setVyCheckDismissed(true);
     toast(t('vyAppliedToast'));
   };
 
   const handleLaunchBatch = async () => {
     if (!templateDetail || !eligibility?.eligible) return;
-    if (!confirmed || validation.invalidRows > 0 || validation.validRecipients.length === 0) {
-      setSubmitError(t('confirmError'));
+    if (!confirmed || createPayloadTooLarge || validation.invalidRows > 0 || validation.validRecipients.length === 0) {
+      setSubmitError(createPayloadTooLarge ? t('payloadTooLargeError') : t('confirmError'));
       return;
     }
     setSubmitError(null);
+
+    if ((client as { sign?: { template?: { get?: unknown } } }).sign?.template?.get) {
+      try {
+        const latestDetail = await signApi.getTemplate(templateDetail.template.id);
+        if (latestDetail.template.version !== templateDetail.template.version) {
+          pendingCreateRef.current = null;
+          setConfirmedFingerprint(null);
+          stepUpTokenRef.current += 1;
+          setStepUpToken(null);
+          onRetryTemplateDetail();
+          setSubmitError(t('templateVersionChangedError'));
+          return;
+        }
+      } catch (error) {
+        setSubmitError(errorMessage(error));
+        return;
+      }
+    }
 
     let expiresAtIso: string | null = null;
     const trimmedDays = expiresInDays.trim();
@@ -477,10 +626,10 @@ export function SignBulkWizard({
       expiresAtIso = new Date(Date.now() + parsedDays * 86_400_000).toISOString();
     } else if (
       typeof templateDetail.template.expiresInHours === 'number' &&
-      templateDetail.template.expiresInHours > 0 &&
-      templateDetail.template.expiresInHours <= SIGN_BULK_MAX_EXPIRES_DAYS * 24
+      templateDetail.template.expiresInHours > 0
     ) {
-      expiresAtIso = new Date(Date.now() + templateDetail.template.expiresInHours * 3_600_000).toISOString();
+      const cappedHours = Math.min(templateDetail.template.expiresInHours, SIGN_BULK_MAX_EXPIRES_DAYS * 24);
+      expiresAtIso = new Date(Date.now() + cappedHours * 3_600_000).toISOString();
     }
 
     const sourceKind: SignBulkSourceKind =
@@ -511,26 +660,40 @@ export function SignBulkWizard({
     try {
       const created = await createMutation.mutateAsync(payload);
       pendingCreateRef.current = null;
-      setStepUpPending(false);
+      stepUpTokenRef.current += 1;
+      setStepUpToken(null);
       toast(t('createdToast'));
       onBatchCreated(created.bulkSendId);
     } catch (error) {
       if (isStepUpRequired(error)) {
-        setStepUpPending(true);
+        const nextToken = ++stepUpTokenRef.current;
+        setStepUpToken(nextToken);
         return;
       }
-      setStepUpPending(false);
+      stepUpTokenRef.current += 1;
+      setStepUpToken(null);
       setSubmitError(errorMessage(error));
     }
   };
 
   const hasNameMapping = sourceMode === 'crm' || columnMapping.includes('name');
   const canProceedStep1 = Boolean(templateDetail && eligibility?.eligible);
-  const canProceedStep2 = activeDraftRows.length >= 1 && activeDraftRows.length <= SIGN_BULK_MAX_RECIPIENTS;
+  const canProceedStep2 =
+    (sourceMode === 'crm' || !isParsingFile) &&
+    activeDraftRows.length >= 1 &&
+    activeDraftRows.length <= SIGN_BULK_MAX_RECIPIENTS;
   const canProceedStep3 =
-    hasNameMapping && validation.totalRows > 0 && validation.invalidRows === 0 && validation.validRows > 0;
+    hasNameMapping &&
+    !createPayloadTooLarge &&
+    validation.totalRows > 0 &&
+    validation.invalidRows === 0 &&
+    validation.validRows > 0;
   const canProceedStep4 =
-    Boolean(batchTitle.trim()) && confirmed && validation.invalidRows === 0 && validation.validRows > 0;
+    Boolean(batchTitle.trim()) &&
+    confirmed &&
+    !createPayloadTooLarge &&
+    validation.invalidRows === 0 &&
+    validation.validRows > 0;
 
   const maxReachableStep: WizardStep = !canProceedStep1
     ? 1
@@ -723,7 +886,13 @@ export function SignBulkWizard({
                 aria-selected={sourceMode === 'crm'}
                 variant={sourceMode === 'crm' ? 'default' : 'outline'}
                 className="min-h-11"
-                onClick={() => setSourceMode('crm')}
+                onClick={() => {
+                  if (isParsingFile) {
+                    fileReadSeqRef.current += 1;
+                    setIsParsingFile(false);
+                  }
+                  setSourceMode('crm');
+                }}
                 data-testid="sign-bulk-source-tab-crm"
               >
                 {t('sourceTabCrm')}
@@ -750,6 +919,11 @@ export function SignBulkWizard({
                   onChange={(e) => void handleFilePicked(e.target.files?.[0] ?? null)}
                   data-testid="sign-bulk-file-input"
                 />
+                {isParsingFile ? (
+                  <p className="text-xs text-muted-foreground" aria-live="polite" data-testid="sign-bulk-file-parsing">
+                    {t('fileParsingNotice')}
+                  </p>
+                ) : null}
                 {fileError ? (
                   <ErrorText>
                     <span role="alert">{fileError}</span>
@@ -1018,44 +1192,90 @@ export function SignBulkWizard({
                 </div>
               </div>
 
+              {createPayloadTooLarge ? (
+                <ErrorText>
+                  <span role="alert">{t('payloadTooLargeError')}</span>
+                </ErrorText>
+              ) : null}
+
               {vyCheckResult && !vyCheckDismissed ? (
-                <ProposalSurface proposed className="space-y-2.5 rounded-lg p-3" data-testid="sign-bulk-vy-proposal">
-                  <CoworkerAttribution coworker="gm" title={t('vyProposalTitle')} badgeLabel={t('vyProposalBadge')} tag="ai" />
-                  {vyCheckResult.summaryText ? (
-                    <p className="text-xs text-foreground">{vyCheckResult.summaryText}</p>
-                  ) : null}
-                  {vyCheckResult.warnings.length > 0 ? (
-                    <ul className="list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
-                      {vyCheckResult.warnings.map((w, idx) => (
-                        <li key={idx}>{w}</li>
-                      ))}
-                    </ul>
-                  ) : null}
-                  <div className="flex flex-wrap gap-2">
-                    {sourceMode === 'file' && parsedFile && vyCheckResult.headerMappings.length > 0 ? (
+                vyCheckResult.ai === 'used' ? (
+                  <ProposalSurface proposed className="space-y-2.5 rounded-lg p-3" data-testid="sign-bulk-vy-proposal">
+                    <CoworkerAttribution coworker="gm" title={t('vyProposalTitle')} badgeLabel={t('vyProposalBadge')} tag="ai" />
+                    {vyCheckResult.summaryText ? (
+                      <p className="text-xs text-foreground">{vyCheckResult.summaryText}</p>
+                    ) : null}
+                    {vyCheckResult.warnings.length > 0 ? (
+                      <ul className="list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
+                        {vyCheckResult.warnings.map((w, idx) => (
+                          <li key={idx}>{w}</li>
+                        ))}
+                      </ul>
+                    ) : null}
+                    <div className="flex flex-wrap gap-2">
+                      {sourceMode === 'file' && parsedFile && vyCheckResult.headerMappings.length > 0 ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          className="min-h-11"
+                          onClick={handleApplyVySuggestions}
+                          data-testid="sign-bulk-vy-apply-btn"
+                        >
+                          {t('vyApplySuggestionsButton')}
+                        </Button>
+                      ) : null}
                       <Button
                         type="button"
                         size="sm"
-                        variant="secondary"
+                        variant="ghost"
                         className="min-h-11"
-                        onClick={handleApplyVySuggestions}
-                        data-testid="sign-bulk-vy-apply-btn"
+                        onClick={() => setVyCheckDismissed(true)}
+                        data-testid="sign-bulk-vy-dismiss-btn"
                       >
-                        {t('vyApplySuggestionsButton')}
+                        {t('vyDismissSuggestionsButton')}
                       </Button>
+                    </div>
+                  </ProposalSurface>
+                ) : (
+                  <div className="space-y-2.5 rounded-lg border border-border bg-card p-3" data-testid="sign-bulk-deterministic-proposal">
+                    <p className="text-xs font-semibold text-foreground">{t('deterministicCheckResultTitle')}</p>
+                    {vyCheckResult.summaryText ? (
+                      <p className="text-xs text-muted-foreground">{vyCheckResult.summaryText}</p>
                     ) : null}
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="min-h-11"
-                      onClick={() => setVyCheckDismissed(true)}
-                      data-testid="sign-bulk-vy-dismiss-btn"
-                    >
-                      {t('vyDismissSuggestionsButton')}
-                    </Button>
+                    {vyCheckResult.warnings.length > 0 ? (
+                      <ul className="list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
+                        {vyCheckResult.warnings.map((w, idx) => (
+                          <li key={idx}>{w}</li>
+                        ))}
+                      </ul>
+                    ) : null}
+                    <div className="flex flex-wrap gap-2">
+                      {sourceMode === 'file' && parsedFile && vyCheckResult.headerMappings.length > 0 ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          className="min-h-11"
+                          onClick={handleApplyVySuggestions}
+                          data-testid="sign-bulk-vy-apply-btn"
+                        >
+                          {t('vyApplySuggestionsButton')}
+                        </Button>
+                      ) : null}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="min-h-11"
+                        onClick={() => setVyCheckDismissed(true)}
+                        data-testid="sign-bulk-vy-dismiss-btn"
+                      >
+                        {t('vyDismissSuggestionsButton')}
+                      </Button>
+                    </div>
                   </div>
-                </ProposalSurface>
+                )
               ) : null}
             </div>
 
@@ -1264,6 +1484,12 @@ export function SignBulkWizard({
               </Alert>
             ) : null}
 
+            {createPayloadTooLarge ? (
+              <ErrorText>
+                <span role="alert">{t('payloadTooLargeError')}</span>
+              </ErrorText>
+            ) : null}
+
             <label
               htmlFor="sign-bulk-confirm-checkbox"
               className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg border border-border bg-muted/20 p-3 text-sm font-medium text-foreground"
@@ -1304,22 +1530,31 @@ export function SignBulkWizard({
               </p>
             </div>
 
+            {createPayloadTooLarge ? (
+              <ErrorText>
+                <span role="alert">{t('payloadTooLargeError')}</span>
+              </ErrorText>
+            ) : null}
+
             {submitError ? (
               <ErrorText>
                 <span role="alert">{submitError}</span>
               </ErrorText>
             ) : null}
 
-            {stepUpPending ? (
+            {stepUpToken !== null ? (
               <div data-testid="sign-bulk-step-up-prompt">
                 <StepUpPrompt
+                  key={stepUpToken}
                   action={t('stepUpAction', { count: String(validation.validRecipients.length) })}
                   onVerified={() => {
-                    setStepUpPending(false);
+                    if (stepUpTokenRef.current !== stepUpToken) return;
+                    setStepUpToken(null);
                     void handleLaunchBatch();
                   }}
                   onCancel={() => {
-                    setStepUpPending(false);
+                    stepUpTokenRef.current += 1;
+                    setStepUpToken(null);
                     pendingCreateRef.current = null;
                   }}
                 />

@@ -19,7 +19,7 @@ import { errorMessage, orpc } from '../lib/api.ts';
 import {
   SIGN_BULK_MAX_RETRY_ATTEMPTS,
   SIGN_BULK_RECIPIENT_STATUSES,
-  isSignBulkActiveStatus,
+  shouldPollSignBulkBatch,
   signApi,
   useCancelSignBulkMutation,
   useMintSignBulkLinkMutation,
@@ -301,10 +301,21 @@ export function SignBulkBatchDetailPage() {
   const retryMutation = useRetryFailedSignBulkMutation();
   const mintLinkMutation = useMintSignBulkLinkMutation();
 
+  useEffect(() => {
+    mintReqSeqRef.current += 1;
+    setMintingRecipientId(null);
+    setLatestMintedLink(null);
+    setCancelOpen(false);
+    setStatusFilter('all');
+    return () => {
+      mintReqSeqRef.current += 1;
+    };
+  }, [batchId]);
+
   const detail = batchQuery.data;
   const batch = detail?.batch ?? null;
   const recipients = detail?.recipients ?? [];
-  const isActive = isSignBulkActiveStatus(batch?.status);
+  const isActive = shouldPollSignBulkBatch(batch);
 
   const filteredRecipients = useMemo(
     () => (statusFilter === 'all' ? recipients : recipients.filter((r) => r.status === statusFilter)),
@@ -363,21 +374,24 @@ export function SignBulkBatchDetailPage() {
 
   const handleMintLink = async (recipientId: string, recipientName: string) => {
     if (!batch || mintingRecipientId !== null) return;
+    const activeBatchId = batch.id;
     const reqId = ++mintReqSeqRef.current;
     setMintingRecipientId(recipientId);
     try {
-      const minted = await mintLinkMutation.mutateAsync({ bulkSendId: batch.id, recipientId });
-      if (reqId !== mintReqSeqRef.current) return;
+      const minted = await mintLinkMutation.mutateAsync({ bulkSendId: activeBatchId, recipientId });
+      if (reqId !== mintReqSeqRef.current || activeBatchId !== batchId) return;
       const url = buildSigningUrl(minted.token);
       setLatestMintedLink({ recipientId, recipientName, url });
       const copied = await copyTextToClipboard(url);
-      if (copied) toast(t('mintedLinkCopiedToast'));
+      if (copied && reqId === mintReqSeqRef.current && activeBatchId === batchId) {
+        toast(t('mintedLinkCopiedToast'));
+      }
     } catch (error) {
-      if (reqId === mintReqSeqRef.current) {
+      if (reqId === mintReqSeqRef.current && activeBatchId === batchId) {
         toast(errorMessage(error), 'error');
       }
     } finally {
-      if (reqId === mintReqSeqRef.current) {
+      if (reqId === mintReqSeqRef.current && activeBatchId === batchId) {
         setMintingRecipientId(null);
       }
     }

@@ -204,9 +204,13 @@ test('eSign Slice 8b: template -> bulk send wizard -> CSV import -> AI-off check
 
   await test.step('verify live batch progress, on-demand link minting, and mobile 44px touch targets', async () => {
     await expect(page.getByTestId('sign-bulk-detail-summary')).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId('sign-bulk-batch-status')).toHaveText('Hoàn tất', { timeout: 60_000 });
+    await expect(page.getByTestId('sign-bulk-recipient-row-1')).toContainText('Đã gửi');
+    await expect(page.getByTestId('sign-bulk-recipient-row-2')).toContainText('Đã gửi');
     const mintBtn1 = page.getByTestId('sign-bulk-mint-link-1');
-    await expect(mintBtn1).toBeVisible({ timeout: 60_000 });
-    await expect(page.getByTestId('sign-bulk-batch-status')).toContainText('Hoàn tất', { timeout: 60_000 });
+    const mintBtn2 = page.getByTestId('sign-bulk-mint-link-2');
+    await expect(mintBtn1).toBeVisible();
+    await expect(mintBtn2).toBeVisible();
 
     const mintPromise = page.waitForResponse(
       (res) => res.url().includes('/api/rpc/sign/bulk/mint_link') && res.request().method() === 'POST',

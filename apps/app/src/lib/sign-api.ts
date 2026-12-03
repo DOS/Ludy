@@ -1517,6 +1517,11 @@ export function isSignBulkActiveStatus(status: SignBulkStatus | null | undefined
   return status === 'queued' || status === 'processing';
 }
 
+export function shouldPollSignBulkBatch(batch: Pick<SignBulkSummary, 'status' | 'finishedAt'> | null | undefined): boolean {
+  if (!batch) return false;
+  return isSignBulkActiveStatus(batch.status) || (batch.status === 'cancelled' && !batch.finishedAt);
+}
+
 export function useSignBulkBatches(input: Partial<SignBulkListInput> = {}, options: { enabled?: boolean } = {}) {
   const hasOrpc = Boolean(
     (orpc as { sign?: { bulk?: { list?: { queryOptions?: (args: unknown) => unknown } } } }).sign?.bulk?.list?.queryOptions,
@@ -1532,7 +1537,7 @@ export function useSignBulkBatches(input: Partial<SignBulkListInput> = {}, optio
     enabled: options.enabled ?? true,
     refetchInterval: (query) => {
       const data = query.state.data as SignBulkListResult | undefined;
-      return data?.items.some((b) => isSignBulkActiveStatus(b.status)) ? 2500 : false;
+      return data?.items.some((b) => shouldPollSignBulkBatch(b)) ? 2500 : false;
     },
   });
 }
@@ -1551,7 +1556,7 @@ export function useSignBulkBatch(bulkSendId: string, options: { enabled?: boolea
     enabled: Boolean(bulkSendId) && (options.enabled ?? true),
     refetchInterval: (query) => {
       const data = query.state.data as SignBulkGetResult | undefined;
-      return data && isSignBulkActiveStatus(data.batch.status) ? 2000 : false;
+      return shouldPollSignBulkBatch(data?.batch) ? 2000 : false;
     },
   });
 }
