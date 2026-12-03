@@ -219,14 +219,6 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     },
   ],
   [
-    'ludy_hr.self_payroll_dependents(uuid)',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
-    {
-      reason: 'Two-step pre-registration for #6010 (Stage 9B self-service dependent list without sealed ID/tax values, granted to ludy_tenant)',
-      expires: '2026-12-31',
-    },
-  ],
-  [
     'ludy_email.opt_in_token_put(uuid,uuid,text,timestamp with time zone)',
     'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement',
     {
@@ -422,6 +414,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_hr.pulse_survey_aggregate(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.resolve_self_shift_swap_target(uuid,uuid,uuid,date)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.self_hire_date(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.self_payroll_dependents(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.self_pulse_surveys(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.self_workplace_geofence_prompts(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.shift_swap_assignment_labels(uuid,uuid,uuid[])', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],

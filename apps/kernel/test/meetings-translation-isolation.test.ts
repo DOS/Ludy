@@ -206,6 +206,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_meetings_sample_dismissal.sql',
       // #6012 (HR Stage 9D): org_purge restates the full table list with ludy_hr.interview_booking_link added before ludy_hr.interview_scorecard.
       'ludy_kernel_org_purge_stage9d.sql',
+      // #6010 (HR Stage 9B): org_purge restates the full table list with ludy_hr.dependent_request added.
+      'ludy_kernel_org_purge_stage9b.sql',
       // #541 (Email E4): org_purge restates the full table list with ludy_email.template_version and ludy_email.template added.
       'ludy_kernel_org_purge_email_templates.sql',
     ]);
