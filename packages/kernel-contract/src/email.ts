@@ -747,7 +747,7 @@ export const zEmailSegmentFilter = z.strictObject({
   topicId: zId.optional(),
   sourceTrust: z.enum(['external', 'user', 'system']).optional(),
   verifiedOnly: z.boolean().optional(),
-  partyKind: z.enum(['person', 'company']).optional(),
+  partyKind: z.enum(['person', 'organization']).optional(),
   query: z.string().trim().max(120).optional(),
 });
 export type EmailSegmentFilter = z.infer<typeof zEmailSegmentFilter>;

@@ -827,38 +827,53 @@ export function EmailCampaignsPanel({
             </div>
           )}
 
-          {canManage && detail.campaign.status === 'approved' && (
-            <div className="space-y-3 rounded-md border border-border p-3">
-              <Field label={t('scheduleAtLabel')} id="email-campaign-schedule-at" hint={t('scheduleAtHint')}>
-                {(control) => (
-                  <Input
-                    {...control}
-                    type="datetime-local"
-                    className="min-h-11"
-                    value={scheduleAt}
-                    onChange={(e) => setScheduleAt(e.target.value)}
-                  />
-                )}
-              </Field>
-              <ConfirmDialog
-                render={<Button type="button" className={TOUCH_BUTTON} disabled={scheduleMutation.isPending} />}
-                title={t('scheduleConfirmTitle')}
-                description={t('scheduleConfirmBody', { count: String(detail.estimatedEligibleCount) })}
-                confirm={scheduleAt ? t('scheduleButton') : t('sendNowButton')}
-                cancel={t('cancelAction')}
-                onConfirm={() =>
-                  scheduleMutation.mutate({
-                    id: detail.campaign.id,
-                    ...(scheduleAt ? { sendAt: new Date(scheduleAt).toISOString() } : {}),
-                    idempotencyKey: crypto.randomUUID(),
-                  })
-                }
-              >
-                {scheduleAt ? t('scheduleButton') : t('sendNowButton')}
-              </ConfirmDialog>
-              {scheduleMutation.error && <ErrorText>{errorMessage(scheduleMutation.error)}</ErrorText>}
-            </div>
-          )}
+          {canManage && detail.campaign.status === 'approved' && (() => {
+            const trimmedScheduleAt = scheduleAt.trim();
+            const parsedScheduleAt = trimmedScheduleAt ? new Date(trimmedScheduleAt) : null;
+            const scheduleAtInvalid = Boolean(
+              trimmedScheduleAt && (!parsedScheduleAt || Number.isNaN(parsedScheduleAt.getTime())),
+            );
+            return (
+              <div className="space-y-3 rounded-md border border-border p-3">
+                <Field label={t('scheduleAtLabel')} id="email-campaign-schedule-at" hint={t('scheduleAtHint')}>
+                  {(control) => (
+                    <Input
+                      {...control}
+                      type="datetime-local"
+                      className="min-h-11"
+                      value={scheduleAt}
+                      onChange={(e) => setScheduleAt(e.target.value)}
+                    />
+                  )}
+                </Field>
+                {scheduleAtInvalid && <ErrorText>{t('invalidScheduleAt')}</ErrorText>}
+                <ConfirmDialog
+                  render={
+                    <Button
+                      type="button"
+                      className={TOUCH_BUTTON}
+                      disabled={scheduleMutation.isPending || scheduleAtInvalid}
+                    />
+                  }
+                  title={t('scheduleConfirmTitle')}
+                  description={t('scheduleConfirmBody', { count: String(detail.estimatedEligibleCount) })}
+                  confirm={trimmedScheduleAt ? t('scheduleButton') : t('sendNowButton')}
+                  cancel={t('cancelAction')}
+                  onConfirm={() => {
+                    if (scheduleAtInvalid) return;
+                    scheduleMutation.mutate({
+                      id: detail.campaign.id,
+                      ...(parsedScheduleAt ? { sendAt: parsedScheduleAt.toISOString() } : {}),
+                      idempotencyKey: crypto.randomUUID(),
+                    });
+                  }}
+                >
+                  {trimmedScheduleAt ? t('scheduleButton') : t('sendNowButton')}
+                </ConfirmDialog>
+                {scheduleMutation.error && <ErrorText>{errorMessage(scheduleMutation.error)}</ErrorText>}
+              </div>
+            );
+          })()}
 
           {canManage && (detail.campaign.status === 'scheduled' || detail.campaign.status === 'sending') && (
             <div className="flex flex-wrap gap-2">

@@ -59,13 +59,25 @@ test('an owner composes, approves, sends a marketing campaign to Mailpit, and th
   // Seed a verified, DMARC-aligned sender domain so marketing campaigns may send from @e7-e2e.example.com.
   exec(
     `INSERT INTO ludy_email.sender_domain (
-       org_id, domain, status, verify_token, dkim_selector, dkim_public_key,
-       txt_ok, spf_ok, dkim_ok, dmarc_present, verified_at, created_by
+       org_id, domain, status, verify_token, dkim_selector, dkim_public_key, created_by
      )
-     SELECT t.org_id, 'e7-e2e.example.com', 'verified', md5('e2e-verify-token'), 'ludy202611', repeat('A', 120),
-            true, true, true, true, now(), t.created_by
+     SELECT t.org_id, 'e7-e2e.example.com', 'pending', md5('e2e-verify-token'), 'ludy202611', repeat('A', 120),
+            t.created_by
        FROM ludy_kernel.tenant t
-      WHERE t.slug = :'slug'`,
+      WHERE t.slug = :'slug';
+     ALTER TABLE ludy_email.sender_domain DISABLE TRIGGER b_sender_domain_guard;
+     UPDATE ludy_email.sender_domain d
+        SET status = 'verified',
+            txt_ok = true,
+            spf_ok = true,
+            dkim_ok = true,
+            dmarc_present = true,
+            verified_at = now()
+       FROM ludy_kernel.tenant t
+      WHERE d.org_id = t.org_id
+        AND t.slug = :'slug'
+        AND d.domain = 'e7-e2e.example.com';
+     ALTER TABLE ludy_email.sender_domain ENABLE ALWAYS TRIGGER b_sender_domain_guard;`,
     { slug },
   );
 

@@ -72,15 +72,17 @@ const VIETNAM_OFFSET_MS = 7 * 3600_000;
 
 const addressOf = (sender: string): string => /<([^<>@\s]+@[^<>\s]+)>\s*$/.exec(sender)?.[1] ?? sender.trim();
 
-function isHumanUser(ctx: Pick<QueryContext, 'actor' | 'agentGrant' | 'memberVyGrant'>): ctx is QueryContext & {
+function isHumanUser<T extends Pick<QueryContext, 'actor' | 'agent' | 'memberVy'>>(
+  ctx: T,
+): ctx is T & {
   actor: { type: 'user'; userId: string };
 } {
-  return ctx.actor.type === 'user' && !ctx.agentGrant && !ctx.memberVyGrant;
+  return ctx.actor.type === 'user' && !ctx.agent && !ctx.memberVy;
 }
 
-function actorIdentifier(ctx: Pick<CommandContext, 'actor' | 'memberVyGrant'>): string {
+function actorIdentifier(ctx: Pick<CommandContext, 'actor' | 'memberVy'>): string {
   if (ctx.actor.type === 'user') return ctx.actor.userId;
-  if (ctx.actor.type === 'agent') return ctx.memberVyGrant?.memberUserId ?? ctx.actor.agentId;
+  if (ctx.actor.type === 'agent') return ctx.memberVy?.memberUserId ?? ctx.actor.agentId;
   return '00000000-0000-0000-0000-000000000000';
 }
 
@@ -215,7 +217,7 @@ function settingView(row: MarketingSettingRow | undefined): EmailMarketingSettin
 async function readMarketingSettingRow(ctx: Pick<QueryContext, 'orgId' | 'trx'>): Promise<MarketingSettingRow | undefined> {
   return (await ctx.trx
     .selectFrom('ludy_email.marketing_setting')
-    .select(SETTING_COLS)
+    .select([...SETTING_COLS])
     .where('org_id', '=', ctx.orgId)
     .executeTakeFirst()) as MarketingSettingRow | undefined;
 }
@@ -228,7 +230,7 @@ async function ensureMarketingSettingForWrite(ctx: Pick<CommandContext, 'orgId' 
     .execute();
   return (await ctx.trx
     .selectFrom('ludy_email.marketing_setting')
-    .select(SETTING_COLS)
+    .select([...SETTING_COLS])
     .where('org_id', '=', ctx.orgId)
     .forUpdate()
     .executeTakeFirstOrThrow()) as MarketingSettingRow;
@@ -477,7 +479,7 @@ async function enforceMarketingGuardInTx(
         updated_at: now,
       })
       .where('org_id', '=', ctx.orgId)
-      .returning(SETTING_COLS)
+      .returning([...SETTING_COLS])
       .executeTakeFirstOrThrow()) as MarketingSettingRow;
 
     await ctx.trx
@@ -516,7 +518,7 @@ async function enforceMarketingGuardInTx(
     evaluated = await computeGuardMetrics(ctx, current, now);
     ctx.audit({
       event: 'marketing_guard_paused',
-      reason: evaluated.reason,
+      guardReason: evaluated.reason,
       complaintRate: complaintRateFixed,
       hardBounceRate: bounceRateFixed,
     });
@@ -530,7 +532,7 @@ async function enforceMarketingGuardInTx(
 }
 
 async function buildCampaignDetail(
-  ctx: Pick<QueryContext, 'orgId' | 'trx' | 'actor' | 'agentGrant' | 'memberVyGrant'>,
+  ctx: Pick<QueryContext, 'orgId' | 'trx' | 'actor' | 'agent' | 'memberVy'>,
   row: CampaignRow & { topic_name: string; audience_name: string },
 ): Promise<EmailCampaignDetail> {
   const settingRow = await readMarketingSettingRow(ctx);
@@ -1088,7 +1090,7 @@ export const emailCampaignSchedule = defineCommand({
       .execute();
 
     const loaded = (await loadCampaignWithNames(ctx, existing.id))!;
-    ctx.audit({ campaignId: loaded.id, scheduledAt: sendAt.toISOString(), from: from.address });
+    ctx.audit({ campaignId: loaded.id, scheduledAt: sendAt.toISOString(), senderDomain: from.domain });
     return campaignView(loaded);
   },
 });
@@ -1333,7 +1335,7 @@ export const emailMarketingStatus = defineQuery({
   access: MEMBERS,
   handler: async (ctx): Promise<EmailMarketingStatus> => {
     const setting = settingView(await readMarketingSettingRow(ctx));
-    const { metrics } = await computeGuardMetrics(ctx, setting, ctx.now);
+    const { metrics } = await computeGuardMetrics(ctx, setting, new Date());
     return { setting, metrics };
   },
 });
@@ -1366,7 +1368,7 @@ export const emailMarketingSettingUpdate = defineCommand({
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
-      .returning(SETTING_COLS)
+      .returning([...SETTING_COLS])
       .executeTakeFirstOrThrow()) as MarketingSettingRow;
 
     ctx.audit({
@@ -1414,12 +1416,12 @@ export const emailGuardResume = defineCommand({
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
-      .returning(SETTING_COLS)
+      .returning([...SETTING_COLS])
       .executeTakeFirstOrThrow()) as MarketingSettingRow;
 
     const setting = settingView(updated);
     const { metrics } = await computeGuardMetrics(ctx, setting, ctx.now);
-    ctx.audit({ resumedBy: ctx.actor.userId, reason: input.reason });
+    ctx.audit({ resumedBy: ctx.actor.userId, resumeNoteLength: input.reason.trim().length });
     return { setting, metrics };
   },
 });
@@ -1491,18 +1493,31 @@ async function reconcileCampaignQueuedRecipients(ctx: CommandContext, campaignId
      LIMIT 500
      FOR UPDATE OF r SKIP LOCKED`.execute(ctx.trx);
 
+  const groups = new Map<string, { status: EmailCampaignRecipientStatus; sentAt: Date | null; ids: string[] }>();
   for (const row of settled) {
+    const status = row.mail_status as EmailCampaignRecipientStatus;
+    const sentAt = row.mail_sent_at ? new Date(row.mail_sent_at) : null;
+    const key = `${status}|${sentAt ? sentAt.toISOString() : ''}`;
+    const existing = groups.get(key);
+    if (existing) {
+      existing.ids.push(row.rec_id);
+    } else {
+      groups.set(key, { status, sentAt, ids: [row.rec_id] });
+    }
+  }
+
+  for (const group of groups.values()) {
     await ctx.trx
       .updateTable('ludy_email.campaign_recipient')
       .set({
-        status: row.mail_status as EmailCampaignRecipientStatus,
-        ...(row.mail_sent_at ? { sent_at: row.mail_sent_at } : {}),
-        ...(row.mail_status === 'suppressed' ? { skip_reason: 'suppressed' } : {}),
+        status: group.status,
+        ...(group.sentAt ? { sent_at: group.sentAt } : {}),
+        ...(group.status === 'suppressed' ? { skip_reason: 'suppressed' } : {}),
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', row.rec_id)
-      .execute();
+      .where('id', 'in', group.ids)
+      .executeTakeFirst();
   }
 }
 
@@ -1677,7 +1692,7 @@ export const emailCampaignDispatch = defineCommand({
           .updateTable('ludy_email.marketing_setting')
           .set({
             warmup_daily_cap: effectiveWarmupCap,
-            warmup_last_scaled_on: sql`${todayStr}::date`,
+            warmup_last_scaled_on: todayStr,
             updated_at: ctx.now,
           })
           .where('org_id', '=', ctx.orgId)
@@ -1686,7 +1701,7 @@ export const emailCampaignDispatch = defineCommand({
     } else if (!lastScaled) {
       await ctx.trx
         .updateTable('ludy_email.marketing_setting')
-        .set({ warmup_last_scaled_on: sql`${todayStr}::date`, updated_at: ctx.now })
+        .set({ warmup_last_scaled_on: todayStr, updated_at: ctx.now })
         .where('org_id', '=', ctx.orgId)
         .execute();
     }
@@ -1858,55 +1873,38 @@ export const emailCampaignDispatch = defineCommand({
 
     const toQueue: Array<{ recipientId: string; contactPointId: string; email: string; hash: string }> = [];
     const domainBatchCount = new Map<string, number>();
+    const skippedByReason = new Map<EmailCampaignSkipReason, string[]>();
     let skipped = 0;
+    const recordSkip = (reason: EmailCampaignSkipReason, id: string): void => {
+      const list = skippedByReason.get(reason);
+      if (list) list.push(id);
+      else skippedByReason.set(reason, [id]);
+      skipped += 1;
+    };
 
     for (const pr of pendingRows) {
       if (toQueue.length >= takeLimit) break;
       const cp = cpById.get(pr.contact_point_id);
       if (!cp || cp.erased_at !== null || !cp.value_norm) {
-        await ctx.trx
-          .updateTable('ludy_email.campaign_recipient')
-          .set({ status: 'skipped', skip_reason: 'erased', updated_at: ctx.now })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', pr.id)
-          .execute();
-        skipped += 1;
+        recordSkip('erased', pr.id);
         continue;
       }
 
       if (subStatusByCp.get(pr.contact_point_id) !== 'subscribed') {
-        await ctx.trx
-          .updateTable('ludy_email.campaign_recipient')
-          .set({ status: 'skipped', skip_reason: 'unsubscribed', updated_at: ctx.now })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', pr.id)
-          .execute();
-        skipped += 1;
+        recordSkip('unsubscribed', pr.id);
         continue;
       }
 
       const email = cp.value_norm;
       const hash = hashByEmail.get(email) ?? (await mailAddressHash(ctx, email));
       if (suppressedHashes.has(hash)) {
-        await ctx.trx
-          .updateTable('ludy_email.campaign_recipient')
-          .set({ status: 'skipped', skip_reason: 'suppressed', updated_at: ctx.now })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', pr.id)
-          .execute();
-        skipped += 1;
+        recordSkip('suppressed', pr.id);
         continue;
       }
 
       const priorCount = recent24hCounts.get(hash) ?? 0;
       if (priorCount >= EMAIL_MAX_24H_MARKETING_PER_ADDRESS) {
-        await ctx.trx
-          .updateTable('ludy_email.campaign_recipient')
-          .set({ status: 'skipped', skip_reason: 'freq_cap_24h', updated_at: ctx.now })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', pr.id)
-          .execute();
-        skipped += 1;
+        recordSkip('freq_cap_24h', pr.id);
         continue;
       }
 
@@ -1919,6 +1917,15 @@ export const emailCampaignDispatch = defineCommand({
       domainBatchCount.set(recvDomain, domCount + 1);
       recent24hCounts.set(hash, priorCount + 1);
       toQueue.push({ recipientId: pr.id, contactPointId: pr.contact_point_id, email, hash });
+    }
+
+    for (const [reason, ids] of skippedByReason.entries()) {
+      await ctx.trx
+        .updateTable('ludy_email.campaign_recipient')
+        .set({ status: 'skipped', skip_reason: reason, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', ids)
+        .executeTakeFirst();
     }
 
     let queued = 0;
@@ -1942,37 +1949,34 @@ export const emailCampaignDispatch = defineCommand({
         })),
       );
 
-      for (let i = 0; i < mailRecords.length; i += 1) {
-        const rec = mailRecords[i]!;
+      const mailUpdates = mailRecords.map((rec, i) => {
         const item = toQueue[i]!;
-        if (rec.status === 'suppressed') {
-          await ctx.trx
-            .updateTable('ludy_email.campaign_recipient')
-            .set({
-              status: 'skipped',
-              skip_reason: 'suppressed',
-              mail_message_id: rec.id,
-              updated_at: ctx.now,
-            })
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', item.recipientId)
-            .execute();
+        const suppressed = rec.status === 'suppressed';
+        if (suppressed) {
           skipped += 1;
         } else {
-          await ctx.trx
-            .updateTable('ludy_email.campaign_recipient')
-            .set({
-              status: 'queued',
-              mail_message_id: rec.id,
-              queued_at: ctx.now,
-              updated_at: ctx.now,
-            })
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', item.recipientId)
-            .execute();
           queued += 1;
         }
-      }
+        return {
+          id: item.recipientId,
+          status: suppressed ? 'skipped' : 'queued',
+          skip_reason: suppressed ? 'suppressed' : null,
+          mail_message_id: rec.id,
+          queued_at: suppressed ? null : ctx.now.toISOString(),
+        };
+      });
+
+      await sql`
+        UPDATE ludy_email.campaign_recipient AS r
+           SET status = u.status,
+               skip_reason = u.skip_reason,
+               mail_message_id = u.mail_message_id,
+               queued_at = u.queued_at,
+               updated_at = ${ctx.now}
+          FROM pg_catalog.jsonb_to_recordset(${JSON.stringify(mailUpdates)}::jsonb)
+            AS u(id uuid, status text, skip_reason text, mail_message_id uuid, queued_at timestamptz)
+         WHERE r.org_id = ${ctx.orgId}::uuid
+           AND r.id = u.id`.execute(ctx.trx);
     }
 
     await finalizeCampaignIfDone(ctx, campaign.id);
@@ -2315,7 +2319,7 @@ export const emailCampaignRenderContext = defineQuery({
       recipientEmail = cp.value_norm;
     }
 
-    const unsubUrl = input.unsubscribeUrl ?? baseFields.unsubscribe_url;
+    const unsubUrl = input.unsubscribeUrl ?? baseFields.unsubscribe_url ?? `${input.publicUrl}/unsubscribe/preview`;
     const footer: MarketingFooterContext = {
       legalName: from.orgName || input.brandName,
       legalAddress: campaign.locale === 'vi' ? 'Việt Nam' : 'Vietnam',

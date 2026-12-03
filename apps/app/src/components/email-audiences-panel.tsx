@@ -30,7 +30,7 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
   const [description, setDescription] = useState('');
   const [filterTopicId, setFilterTopicId] = useState('');
   const [filterVerifiedOnly, setFilterVerifiedOnly] = useState(false);
-  const [filterPartyKind, setFilterPartyKind] = useState<'' | 'person' | 'company'>('');
+  const [filterPartyKind, setFilterPartyKind] = useState<'' | 'person' | 'organization'>('');
   const [filterQuery, setFilterQuery] = useState('');
   const [previewTopicId, setPreviewTopicId] = useState('');
   const [contactSearch, setContactSearch] = useState('');
@@ -225,11 +225,11 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
                       {...control}
                       className="min-h-11 w-full"
                       value={filterPartyKind}
-                      onChange={(e) => setFilterPartyKind(e.target.value as '' | 'person' | 'company')}
+                      onChange={(e) => setFilterPartyKind(e.target.value as '' | 'person' | 'organization')}
                     >
                       <NativeSelectOption value="">{t('anyPartyKind')}</NativeSelectOption>
                       <NativeSelectOption value="person">{t('partyKinds.person')}</NativeSelectOption>
-                      <NativeSelectOption value="company">{t('partyKinds.company')}</NativeSelectOption>
+                      <NativeSelectOption value="organization">{t('partyKinds.organization')}</NativeSelectOption>
                     </NativeSelect>
                   )}
                 </Field>

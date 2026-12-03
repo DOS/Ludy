@@ -78,10 +78,23 @@ REVOKE UPDATE ON ludy_email.audience_member FROM ludy_tenant;
 CREATE OR REPLACE FUNCTION ludy_email.audience_member_guard() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
+  v_staff boolean;
   v_kind text;
   v_cp_kind text;
   v_erased timestamptz;
 BEGIN
+  SELECT r.rolsuper
+         OR pg_catalog.pg_has_role(r.oid, (SELECT c.relowner FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID), 'USAGE')
+    INTO v_staff
+  FROM pg_catalog.pg_roles r WHERE r.rolname = SESSION_USER;
+  IF COALESCE(v_staff, false) THEN
+    RETURN NEW;
+  END IF;
+
+  IF NEW.org_id IS DISTINCT FROM ludy_kernel.ctx_org_id() THEN
+    RETURN NEW;
+  END IF;
+
   SELECT a.kind INTO v_kind
     FROM ludy_email.audience a
    WHERE a.org_id = NEW.org_id AND a.id = NEW.audience_id;
@@ -250,6 +263,10 @@ BEGIN
     RETURN NEW;
   END IF;
 
+  IF NEW.org_id IS DISTINCT FROM ludy_kernel.ctx_org_id() THEN
+    RETURN NEW;
+  END IF;
+
   IF v_actor IS DISTINCT FROM 'user' OR ludy_kernel.ctx_agent_id() IS NOT NULL OR NEW.decided_by IS DISTINCT FROM v_user THEN
     RAISE EXCEPTION 'CAMPAIGN_APPROVAL_USER_ONLY' USING ERRCODE = '42501';
   END IF;
@@ -294,6 +311,10 @@ BEGIN
     INTO v_staff
   FROM pg_catalog.pg_roles r WHERE r.rolname = SESSION_USER;
   IF COALESCE(v_staff, false) THEN
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'INSERT' AND NEW.org_id IS DISTINCT FROM ludy_kernel.ctx_org_id() THEN
     RETURN NEW;
   END IF;
 
@@ -474,6 +495,10 @@ BEGIN
     RETURN NEW;
   END IF;
 
+  IF TG_OP = 'INSERT' AND NEW.org_id IS DISTINCT FROM ludy_kernel.ctx_org_id() THEN
+    RETURN NEW;
+  END IF;
+
   IF TG_OP = 'INSERT' THEN
     IF v_actor IS DISTINCT FROM 'system' THEN
       RAISE EXCEPTION 'CAMPAIGN_RECIPIENT_SYSTEM_ONLY' USING ERRCODE = '42501';
@@ -591,6 +616,10 @@ BEGIN
     INTO v_staff
   FROM pg_catalog.pg_roles r WHERE r.rolname = SESSION_USER;
   IF COALESCE(v_staff, false) THEN
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'INSERT' AND NEW.org_id IS DISTINCT FROM ludy_kernel.ctx_org_id() THEN
     RETURN NEW;
   END IF;
 

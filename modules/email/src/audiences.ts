@@ -223,7 +223,7 @@ export async function loadAudienceRow(
 ): Promise<AudienceRow> {
   const row = (await ctx.trx
     .selectFrom('ludy_email.audience')
-    .select(AUDIENCE_COLS)
+    .select([...AUDIENCE_COLS])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', id)
     .executeTakeFirst()) as AudienceRow | undefined;
@@ -240,7 +240,7 @@ export const emailAudienceList = defineQuery({
   handler: async (ctx, input): Promise<EmailAudienceList> => {
     let q = ctx.trx
       .selectFrom('ludy_email.audience')
-      .select(AUDIENCE_COLS)
+      .select([...AUDIENCE_COLS])
       .where('org_id', '=', ctx.orgId);
     if (!input.includeArchived) {
       q = q.where('archived_at', 'is', null);
@@ -387,7 +387,7 @@ export const emailAudienceCreate = defineCommand({
           filter: JSON.stringify(filter),
           created_by: actorUserId,
         })
-        .returning(AUDIENCE_COLS)
+        .returning([...AUDIENCE_COLS])
         .executeTakeFirstOrThrow()) as AudienceRow;
     } catch (error) {
       if ((error as { code?: string }).code === '23505') {
@@ -412,7 +412,7 @@ export const emailAudienceUpdate = defineCommand({
   handler: async (ctx, input): Promise<EmailAudience> => {
     const existing = (await ctx.trx
       .selectFrom('ludy_email.audience')
-      .select(AUDIENCE_COLS)
+      .select([...AUDIENCE_COLS])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
       .forUpdate()
@@ -445,7 +445,7 @@ export const emailAudienceUpdate = defineCommand({
         })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.id)
-        .returning(AUDIENCE_COLS)
+        .returning([...AUDIENCE_COLS])
         .executeTakeFirstOrThrow()) as AudienceRow;
     } catch (error) {
       if ((error as { code?: string }).code === '23505') {
