@@ -170,7 +170,11 @@ suite('fix a misheard word on every chosen draft line on PostgreSQL (#6190)', ()
 
     // A word that may not be written, an unchanged word, a line named twice, and a line of another meeting.
     expect(await refuses(replace('recorder', made.meetingId, 'Crôp', 'Cr<b>ove', chosen))).toBe('TRANSCRIPT_WORD_INVALID');
-    expect(await refuses(replace('recorder', made.meetingId, 'Crôp', 'Cro​ve', chosen))).toBe('TRANSCRIPT_WORD_INVALID');
+    expect(await refuses(replace('recorder', made.meetingId, 'Crôp', 'Cro\u200bve', chosen))).toBe('TRANSCRIPT_WORD_INVALID');
+    // Invisible marks that are not format characters: the combining grapheme joiner and the variation selectors.
+    for (const hidden of ['Cro\u034fve', 'Crove\ufe0f', 'Crove\ufe00', 'Crove\u{e0101}']) {
+      expect(await refuses(replace('recorder', made.meetingId, 'Crôp', hidden, chosen)), hidden).toBe('TRANSCRIPT_WORD_INVALID');
+    }
     expect(await refuses(replace('recorder', made.meetingId, 'Crôp', 'Crôp', chosen))).toBe('TRANSCRIPT_WORD_UNCHANGED');
     expect(await refuses(replace('recorder', made.meetingId, 'Crôp', 'Crove', [chosen[0]!, chosen[0]!]))).not.toBeNull();
     const other = await meetingWith(['Crôp ở họp khác']);
@@ -207,6 +211,16 @@ suite('fix a misheard word on every chosen draft line on PostgreSQL (#6190)', ()
     // A line that already holds an address is fixed as any other: the count of personal values does not grow.
     expect(await replace('recorder', made.meetingId, 'Crôp', 'Crove', [{ segmentId: p.id, version: version(p.id) }])).toMatchObject({ segments: 1, occurrences: 1 });
     expect((await lines(made.meetingId)).find((l) => l.id === p.id)?.text).toBe('Gửi Crove cho lan@example.com');
+  });
+
+  it('refuses to turn the placeholder of a redacted value back into an address', async () => {
+    const made = await meetingWith(['Liên hệ [đã ẩn: email] nhé']);
+    const [line] = made.lines as [Line];
+    const offer = (await matches('recorder', made.meetingId, 'email')).matches;
+    expect(offer.map((m) => m.segmentId)).toEqual([line.id]);
+    const chosen = [{ segmentId: line.id, version: offer[0]!.version }];
+    expect(await refuses(replace('recorder', made.meetingId, 'email', 'khach@example.com', chosen))).toBe('TRANSCRIPT_REPLACEMENT_HAS_PERSONAL_DATA');
+    expect((await lines(made.meetingId))[0]?.text).toBe('Liên hệ [đã ẩn: email] nhé');
   });
 
   it('writes once for a repeated key', async () => {

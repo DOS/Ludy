@@ -11,8 +11,8 @@ import { DomainError, defineCommand, defineQuery, type QueryContext } from '@lud
 import { ROLES, lockMeeting, openMeeting, userOf } from './transcript.ts';
 
 const WORD_CHAR = /[\p{L}\p{N}\p{M}]/u;
-// What a replacement word may not hold: a control, format or invisible character, a line or paragraph separator, a private-use or filler code point, or an angle bracket (markup).
-const NOT_ALLOWED_IN_WORD = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}ᅟᅠㅤﾠ⠀<>]/u;
+// What a replacement word may not hold: a control, format or invisible character (the combining grapheme joiner and the variation selectors, which are marks, included), a line or paragraph separator, a private-use or filler code point, or an angle bracket (markup).
+const NOT_ALLOWED_IN_WORD = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800\u034f\ufe00-\ufe0f\u{e0100}-\u{e01ef}<>]/u;
 
 const nfc = (text: string): string => text.normalize('NFC');
 
