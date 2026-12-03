@@ -258,9 +258,11 @@ async function load01BhsbCandidates(ctx: QueryContext, entityId: string, month: 
       'id',
       'employee_id',
       'kind',
+      'month',
       'start_on',
       'end_on',
       'days',
+      'payroll_leave_entry_id',
       'hospital_discharge_on',
       'bhxh_certificate_no',
     ])
@@ -276,7 +278,7 @@ async function load01BhsbCandidates(ctx: QueryContext, entityId: string, month: 
 
   const leaveEntries = await ctx.trx
     .selectFrom('ludy_hr.payroll_leave_entry')
-    .select(['employee_id', 'kind', 'days'])
+    .select(['id', 'employee_id', 'kind', 'days'])
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', entityId)
     .where('month', '=', month)
@@ -284,20 +286,29 @@ async function load01BhsbCandidates(ctx: QueryContext, entityId: string, month: 
     .where('kind', 'in', ['sickness_bhxh', 'maternity_bhxh'])
     .execute();
 
-  const requestDaysByEmpKind = new Map<string, ReturnType<typeof money>>();
+  // Deduct raw request days (not month-clipped overlap days) per linked ledger entry (or same-month unlinked request)
+  // so a leave request spanning a month boundary never produces a phantom fallback row from its own ledger sync.
+  const linkedRequestDaysByEntryId = new Map<string, ReturnType<typeof money>>();
+  const unlinkedSameMonthDaysByEmpKind = new Map<string, ReturnType<typeof money>>();
   for (const r of leaveRequests) {
-    const key = `${r.employee_id}:${r.kind}`;
-    const prev = requestDaysByEmpKind.get(key) ?? money('0');
-    const inMonth = daysInMonthRange(iso(r.start_on), iso(r.end_on), mStart, mEnd, String(r.days));
-    requestDaysByEmpKind.set(key, prev.plus(money(inMonth)));
+    const rawReqDays = money(String(r.days));
+    if (r.payroll_leave_entry_id !== null) {
+      const prev = linkedRequestDaysByEntryId.get(r.payroll_leave_entry_id) ?? money('0');
+      linkedRequestDaysByEntryId.set(r.payroll_leave_entry_id, prev.plus(rawReqDays));
+    } else if (r.month === month) {
+      const key = `${r.employee_id}:${r.kind}`;
+      const prev = unlinkedSameMonthDaysByEmpKind.get(key) ?? money('0');
+      unlinkedSameMonthDaysByEmpKind.set(key, prev.plus(rawReqDays));
+    }
   }
 
   const ledgerFallbacks: Array<{ employeeId: string; claimKind: Bhxh01BhsbClaimKind; days: string }> = [];
   for (const entry of leaveEntries) {
     const claimKind = entry.kind as Bhxh01BhsbClaimKind;
     const ledgerDays = money(String(entry.days));
-    const reqDays = requestDaysByEmpKind.get(`${entry.employee_id}:${claimKind}`) ?? money('0');
-    const unlinkedDays = ledgerDays.minus(reqDays);
+    const linkedDays = linkedRequestDaysByEntryId.get(entry.id) ?? money('0');
+    const unlinkedSameMonthDays = unlinkedSameMonthDaysByEmpKind.get(`${entry.employee_id}:${claimKind}`) ?? money('0');
+    const unlinkedDays = ledgerDays.minus(linkedDays.plus(unlinkedSameMonthDays));
     if (unlinkedDays.gt(0)) {
       ledgerFallbacks.push({
         employeeId: entry.employee_id,

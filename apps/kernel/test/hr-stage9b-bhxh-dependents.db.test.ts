@@ -329,6 +329,24 @@ suite('HR Stage 9B BHXH claims, self-service dependents, age-18 alerts & Ly chec
       o1.exec(o1.owner, 'hr.leave_request.approve_final', { requestId: pendingConflictReq.requestId }),
     ).rejects.toMatchObject({ code: 'HR_LEAVE_REQUEST_INVALID_STATE' });
 
+    // Pending manual annual_leave entry must also block leave_request.approve_final (neither auto-approved nor clobbered).
+    await o1.exec(o1.owner, 'hr.payroll.leave.set', {
+      employeeId: o1.empAdmin,
+      month: claimMonth,
+      kind: 'annual_leave',
+      days: '1',
+      approved: false,
+    });
+    const pendingAnnualConflictReq = await o1.exec<HrSelfLeaveSubmitResult>(o1.admin, 'hr.self.leave.request_submit', {
+      startOn: '2027-04-22',
+      endOn: '2027-04-22',
+      kind: 'annual_leave',
+      days: '1',
+    });
+    await expect(
+      o1.exec(o1.owner, 'hr.leave_request.approve_final', { requestId: pendingAnnualConflictReq.requestId }),
+    ).rejects.toMatchObject({ code: 'HR_LEAVE_REQUEST_INVALID_STATE' });
+
     // Confirm payroll_leave_entry recorded approved sickness_bhxh=4 and maternity_bhxh=6 rows.
     const ledger = await adminPool.query<{ employee_id: string; kind: string; days: string; approved: boolean }>(
       `SELECT employee_id, kind, days::text, approved
@@ -372,6 +390,38 @@ suite('HR Stage 9B BHXH claims, self-service dependents, age-18 alerts & Ly chec
       months: [],
       via: 'xlsx',
     });
+
+    // Cross-month 01B-HSB regression check: a leave request spanning 2027-02-26..2027-03-02 (raw days=5)
+    // linked to a 2027-02 payroll_leave_entry (days=5) must emit 3 days in 2027-02 and 2 days in 2027-03
+    // with zero phantom ledger fallback rows.
+    const crossMonthEntry = await adminPool.query<{ id: string }>(
+      `INSERT INTO ludy_hr.payroll_leave_entry (org_id, legal_entity_id, employee_id, month, kind, days, approved)
+       VALUES ($1, $2, $3, '2027-02', 'sickness_bhxh', 5, true)
+       RETURNING id`,
+      [o1.orgId, o1.defaultLeId, o1.emp1],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.leave_request
+         (org_id, legal_entity_id, employee_id, month, start_on, end_on, kind, days, status, payroll_leave_entry_id, hospital_discharge_on, bhxh_certificate_no)
+       VALUES ($1, $2, $3, '2027-02', '2027-02-26', '2027-03-02', 'sickness_bhxh', 5, 'approved', $4, '2027-03-02', '998877/C65-HD')`,
+      [o1.orgId, o1.defaultLeId, o1.emp1, crossMonthEntry.rows[0]!.id],
+    );
+    const feb01b = await o1.query<HrDeclarationDocument>(
+      o1.owner,
+      'hr.payroll.declaration.get',
+      { kind: '01bhsb', period: '2027-02' },
+      asMfa(o1.owner),
+    );
+    expect(feb01b.sheets[0]?.rows.length).toBe(1);
+    expect(feb01b.sheets[0]?.rows[0]).toMatchObject({ name: 'Nguyễn Thị Lan', days: '3', source: 'request' });
+    const mar01b = await o1.query<HrDeclarationDocument>(
+      o1.owner,
+      'hr.payroll.declaration.get',
+      { kind: '01bhsb', period: '2027-03' },
+      asMfa(o1.owner),
+    );
+    expect(mar01b.sheets[0]?.rows.length).toBe(1);
+    expect(mar01b.sheets[0]?.rows[0]).toMatchObject({ name: 'Nguyễn Thị Lan', days: '2', source: 'request' });
 
     // =========================================================================
     // 2. Self-Service Dependent Request + Sealed PII + Approval + 20-DK-TH-TCT
@@ -536,10 +586,43 @@ suite('HR Stage 9B BHXH claims, self-service dependents, age-18 alerts & Ly chec
     expect(lyAi20.ai).toEqual({ ok: true, reason: 'ok' });
 
     // =========================================================================
-    // 5. Cross-Tenant Isolation, Direct SQL DELETE Refusal, PDPL Erase & org_purge
+    // 5. Cross-Tenant & le_scope Isolation, Direct SQL DELETE Refusal, PDPL Erase & org_purge
     // =========================================================================
     const crossList = await o2.query<HrDependentRequestView[]>(o2.owner, 'hr.dependent_request.list', {});
     expect(crossList.length).toBe(0);
+
+    // Branch-scoped admin (le_scope = [branchLeId]) cannot view or approve an HQ dependent_request.
+    const branchLeId = (
+      await adminPool.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+         VALUES ($1, 'Chi nhánh Đà Nẵng', 'branch', $2)
+         RETURNING id`,
+        [o1.orgId, o1.owner],
+      )
+    ).rows[0]!.id;
+    const depReqLeScope = await o1.exec<HrSelfDependentSubmitResult>(o1.staff1, 'hr.self.dependents.submit', {
+      fullName: 'Nguyễn Văn Ngoại Scope',
+      relationship: 'parent',
+      birthDate: '1958-08-15',
+      registeredOn: '2026-01-01',
+    });
+    await o1.exec(
+      o1.owner,
+      'kernel.member.role.assign',
+      { userId: o1.outsider, roleKey: 'external_accountant', legalEntityId: branchLeId },
+      asMfa(o1.owner),
+    );
+    await o1.exec(
+      o1.owner,
+      'kernel.member.change_role',
+      { userId: o1.outsider, role: 'admin' },
+      asMfa(o1.owner),
+    );
+    const branchScopedList = await o1.query<HrDependentRequestView[]>(o1.outsider, 'hr.dependent_request.list', {});
+    expect(branchScopedList.length).toBe(0);
+    await expect(
+      o1.exec(o1.outsider, 'hr.dependent_request.approve', { requestId: depReqLeScope.requestId }),
+    ).rejects.toMatchObject({ code: 'HR_DEPENDENT_REQUEST_NOT_FOUND' });
 
     // Direct SQL DELETE on dependent_request fails with insufficient_privilege (42501).
     const c = await appPool.connect();

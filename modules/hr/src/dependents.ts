@@ -44,6 +44,14 @@ const dependentRequestNotFound = () =>
 const invalidDependentRequestState = (message: string) =>
   new DomainError('HR_DEPENDENT_REQUEST_INVALID_STATE', 409, message);
 
+async function assertLegalEntityInScope(trx: QueryContext['trx'], entityId: string): Promise<void> {
+  const { rows } = await sql<{ scope: string[] }>`SELECT ludy_kernel.ctx_le_scope()::text[] AS scope`.execute(trx);
+  const scope = rows[0]?.scope ?? [];
+  if (!scope.includes('*') && !scope.includes(entityId)) {
+    throw new DomainError('FORBIDDEN', 403, 'Pháp nhân nằm ngoài phạm vi quản lý của bạn');
+  }
+}
+
 async function preReadAndLockEmployeeErasure(
   trx: QueryContext['trx'],
   orgId: string,
@@ -308,12 +316,13 @@ export const selfDependentCancel = defineCommand({
 
     const existing = await ctx.trx
       .selectFrom('ludy_hr.dependent_request')
-      .select(['id', 'employee_id', 'status'])
+      .select(['id', 'legal_entity_id', 'employee_id', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.requestId)
       .forUpdate()
       .executeTakeFirst();
     if (!existing) throw dependentRequestNotFound();
+    await assertLegalEntityInScope(ctx.trx, existing.legal_entity_id);
     if (existing.employee_id !== emp.id) {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ nhân viên đã gửi mới có thể hủy yêu cầu này');
     }
@@ -400,6 +409,7 @@ export const dependentRequestApprove = defineCommand({
       .selectFrom('ludy_hr.dependent_request')
       .select([
         'id',
+        'legal_entity_id',
         'employee_id',
         'status',
         'full_name',
@@ -414,6 +424,10 @@ export const dependentRequestApprove = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     if (!existing) throw dependentRequestNotFound();
+    if (existing.legal_entity_id !== emp.legal_entity_id) {
+      throw invalidDependentRequestState('Pháp nhân của yêu cầu không khớp hồ sơ nhân viên');
+    }
+    await assertLegalEntityInScope(ctx.trx, emp.legal_entity_id);
     if (existing.status !== 'pending') {
       throw invalidDependentRequestState('Yêu cầu đăng ký người phụ thuộc này đã được xử lý trước đó');
     }
@@ -497,12 +511,13 @@ export const dependentRequestReject = defineCommand({
 
     const existing = await ctx.trx
       .selectFrom('ludy_hr.dependent_request')
-      .select(['id', 'employee_id', 'status'])
+      .select(['id', 'legal_entity_id', 'employee_id', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.requestId)
       .forUpdate()
       .executeTakeFirst();
     if (!existing) throw dependentRequestNotFound();
+    await assertLegalEntityInScope(ctx.trx, existing.legal_entity_id);
 
     const selfApproved = await assertNotSelfApprover(
       ctx.trx,

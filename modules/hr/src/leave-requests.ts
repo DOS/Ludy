@@ -1017,8 +1017,8 @@ export const leaveRequestApproveFinal = defineCommand({
       .forUpdate()
       .executeTakeFirst();
 
-    if (priorEntry && !priorEntry.approved && (existing.kind === 'sickness_bhxh' || existing.kind === 'maternity_bhxh')) {
-      throw invalidState('Tháng này đã có dòng nghỉ hưởng BHXH nhập tay đang chờ xác nhận; hãy duyệt hoặc xóa dòng đó trước khi duyệt đơn.');
+    if (priorEntry && !priorEntry.approved) {
+      throw invalidState('Tháng này đã có dòng nghỉ phép nhập tay đang chờ xác nhận; hãy duyệt hoặc xóa dòng đó trước khi duyệt đơn.');
     }
 
     const combinedDays = priorEntry ? money(priorEntry.days).plus(money(existing.days)) : money(existing.days);
