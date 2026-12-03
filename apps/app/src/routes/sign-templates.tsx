@@ -1866,6 +1866,8 @@ export function SignTemplatesPage() {
       ? orpc.org.get.queryOptions()
       : { queryKey: ['org', 'get', 'noop'], queryFn: async () => null, enabled: false },
   );
+  const roleHere = meQuery.data?.orgs.find((o) => o.slug === slug)?.role ?? orgQuery.data?.role ?? null;
+  const canWriteSign = Boolean(meQuery.data || orgQuery.data) && Boolean(roleHere && roleHere !== 'viewer');
   const defaultPartyAName = meQuery.data?.orgs.find((o) => o.slug === slug)?.name ?? '';
 
   const canEditTemplateSharedSummary = useMemo(() => {
@@ -2367,7 +2369,7 @@ export function SignTemplatesPage() {
                             {t('instantiateButton')}
                           </Button>
                         ) : null}
-                        {slug && evaluateBulkTemplateEligibility(detail).eligible ? (
+                        {canWriteSign && slug && evaluateBulkTemplateEligibility(detail).eligible ? (
                           <Link
                             to="/o/$slug/sign/bulk"
                             params={{ slug }}

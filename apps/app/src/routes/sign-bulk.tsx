@@ -2,8 +2,9 @@
 // eSign Slice 8b (#6297): /o/$slug/sign/bulk (wizard + batch history) and /o/$slug/sign/bulk/$batchId (live progress & actions).
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -76,15 +77,38 @@ export function SignBulkPage() {
   const search = useSearch({ strict: false }) as { templateId?: string };
   const navigate = useNavigate();
 
-  const [wizardOpen, setWizardOpen] = useState(Boolean(search.templateId));
+  const [wizardOpen, setWizardOpen] = useState(false);
   const [selectedTemplateId, setSelectedTemplateId] = useState(search.templateId ?? '');
+  const appliedSearchTemplateRef = useRef<string | null>(null);
+
+  const hasMeQuery = Boolean((orpc as { me?: { get?: { queryOptions?: () => unknown } } }).me?.get?.queryOptions);
+  const meQuery = useQuery(
+    hasMeQuery
+      ? orpc.me.get.queryOptions()
+      : { queryKey: ['me', 'get', 'bulk-noop'], queryFn: async () => null, enabled: false },
+  );
+  const hasOrgQuery = Boolean((orpc as { org?: { get?: { queryOptions?: () => unknown } } }).org?.get?.queryOptions);
+  const orgQuery = useQuery(
+    hasOrgQuery
+      ? orpc.org.get.queryOptions()
+      : { queryKey: ['org', 'get', 'bulk-noop'], queryFn: async () => null, enabled: false },
+  );
+  const roleHere =
+    meQuery.data?.orgs.find((o) => o.slug === slug)?.role ?? orgQuery.data?.role ?? null;
+  const hasAuthRole = Boolean(meQuery.data || orgQuery.data);
+  const canWriteSign = hasAuthRole && Boolean(roleHere && roleHere !== 'viewer');
 
   useEffect(() => {
-    if (search.templateId) {
-      setSelectedTemplateId(search.templateId);
+    if (!search.templateId) {
+      appliedSearchTemplateRef.current = null;
+      return;
+    }
+    setSelectedTemplateId(search.templateId);
+    if (canWriteSign && appliedSearchTemplateRef.current !== search.templateId) {
+      appliedSearchTemplateRef.current = search.templateId;
       setWizardOpen(true);
     }
-  }, [search.templateId]);
+  }, [search.templateId, canWriteSign]);
 
   const batchesQuery = useSignBulkBatches();
 
@@ -99,7 +123,7 @@ export function SignBulkPage() {
           queryKey: ['sign', 'templates', 'bulk-list'],
           queryFn: () => signApi.listTemplates({ status: 'active', limit: 100 }),
         }),
-    enabled: wizardOpen,
+    enabled: canWriteSign && wizardOpen,
   });
 
   const hasTemplateDetailQuery = Boolean(
@@ -113,7 +137,7 @@ export function SignBulkPage() {
           queryKey: ['sign', 'template', 'detail', selectedTemplateId],
           queryFn: () => signApi.getTemplate(selectedTemplateId),
         }),
-    enabled: wizardOpen && Boolean(selectedTemplateId),
+    enabled: canWriteSign && wizardOpen && Boolean(selectedTemplateId),
   });
 
   const templates: readonly SignTemplateSummary[] = templatesQuery.data?.items ?? [];
@@ -137,7 +161,7 @@ export function SignBulkPage() {
                 {t('backToTemplates')}
               </Link>
             ) : null}
-            {!wizardOpen ? (
+            {canWriteSign && !wizardOpen ? (
               <Button
                 type="button"
                 className="min-h-11"
@@ -151,7 +175,13 @@ export function SignBulkPage() {
         }
       />
 
-      {wizardOpen ? (
+      {hasAuthRole && !canWriteSign ? (
+        <Alert data-testid="sign-bulk-viewer-readonly-hint">
+          <AlertDescription>{t('viewerReadOnlyHint')}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      {canWriteSign && wizardOpen ? (
         <SignBulkWizard
           templates={templates}
           templatesLoading={templatesQuery.isLoading}
@@ -194,7 +224,7 @@ export function SignBulkPage() {
               hint={t('historyEmptyHint')}
               compact
               action={
-                !wizardOpen ? (
+                canWriteSign && !wizardOpen ? (
                   <Button type="button" className="min-h-11" onClick={() => setWizardOpen(true)}>
                     {t('newBatchButton')}
                   </Button>
@@ -259,6 +289,7 @@ export function SignBulkBatchDetailPage() {
   const [statusFilter, setStatusFilter] = useState<SignBulkRecipientStatus | 'all'>('all');
   const [cancelOpen, setCancelOpen] = useState(false);
   const [mintingRecipientId, setMintingRecipientId] = useState<string | null>(null);
+  const mintReqSeqRef = useRef(0);
   const [latestMintedLink, setLatestMintedLink] = useState<{
     recipientId: string;
     recipientName: string;
@@ -331,18 +362,24 @@ export function SignBulkBatchDetailPage() {
   };
 
   const handleMintLink = async (recipientId: string, recipientName: string) => {
-    if (!batch) return;
+    if (!batch || mintingRecipientId !== null) return;
+    const reqId = ++mintReqSeqRef.current;
     setMintingRecipientId(recipientId);
     try {
       const minted = await mintLinkMutation.mutateAsync({ bulkSendId: batch.id, recipientId });
+      if (reqId !== mintReqSeqRef.current) return;
       const url = buildSigningUrl(minted.token);
       setLatestMintedLink({ recipientId, recipientName, url });
       const copied = await copyTextToClipboard(url);
       if (copied) toast(t('mintedLinkCopiedToast'));
     } catch (error) {
-      toast(errorMessage(error), 'error');
+      if (reqId === mintReqSeqRef.current) {
+        toast(errorMessage(error), 'error');
+      }
     } finally {
-      setMintingRecipientId(null);
+      if (reqId === mintReqSeqRef.current) {
+        setMintingRecipientId(null);
+      }
     }
   };
 
@@ -571,6 +608,7 @@ export function SignBulkBatchDetailPage() {
                               variant="outline"
                               size="sm"
                               className="min-h-11"
+                              disabled={mintingRecipientId !== null}
                               loading={mintingRecipientId === recipient.id}
                               onClick={() => void handleMintLink(recipient.id, recipient.recipientName)}
                               data-testid={`sign-bulk-mint-link-${recipient.rowIndex}`}

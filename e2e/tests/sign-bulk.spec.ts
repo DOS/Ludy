@@ -160,8 +160,8 @@ test('eSign Slice 8b: template -> bulk send wizard -> CSV import -> AI-off check
 
     const csvPayload = [
       'Họ và tên,Email,Số điện thoại',
-      'Nguyễn Văn An,an.bulk@example.vn,0901234567',
-      'Trần Thị Bình,binh.bulk@example.vn,0912345678',
+      'Nguyễn Văn An,an.bulk@example.com,0901234567',
+      'Trần Thị Bình,binh.bulk@example.com,0912345678',
     ].join('\n');
     await page.getByTestId('sign-bulk-file-input').setInputFiles({
       name: 'danh-sach-nguoi-ky.csv',

@@ -26,13 +26,27 @@ import { writeWorkbook, zipStored } from '../src/lib/xlsx.ts';
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   return {
-    orpc: {},
+    orpc: {
+      ai: {
+        meter: {
+          queryOptions: () => ({
+            queryKey: ['ai', 'meter'],
+            queryFn: async () => null,
+          }),
+        },
+      },
+    },
     queryClient: new QC(),
     client: {},
     getCurrentOrg: () => 'acme',
     errorMessage: (e: unknown) => String(e),
+    isStepUpRequired: () => false,
   };
 });
+
+vi.mock('../src/lib/ai-availability.ts', () => ({
+  useAiAvailability: () => ({ status: 'off', resetAt: null, percent: null }),
+}));
 
 vi.mock('../src/lib/auth.ts', () => ({
   getConfig: () => ({ modules: ['kernel', 'sign'], aiEnabled: false }),
@@ -98,13 +112,13 @@ function makeEligibleTemplateDetail(overrides: Partial<SignTemplateDetail> = {})
 
 describe('sign-bulk-csv parsing & validation (#6297)', () => {
   it('parses CSV and TSV with BOM and Vietnamese headers', async () => {
-    const csvContent = '\uFEFFHọ và tên,Email,Số điện thoại,Tên công ty\nNguyễn Văn An,an@example.vn,0901234567,Công ty An Phát\nTrần Bình,binh@example.vn,0912345678,Công ty Bình Minh\n';
+    const csvContent = '\uFEFFHọ và tên,Email,Số điện thoại,Tên công ty\nNguyễn Văn An,an@example.com,0901234567,Công ty An Phát\nTrần Bình,binh@example.com,0912345678,Công ty Bình Minh\n';
     const csvFile = new File([csvContent], 'recipients.csv', { type: 'text/csv' });
     const parsedCsv = await parseBulkSpreadsheetFile(csvFile);
     expect(parsedCsv.header).toEqual(['Họ và tên', 'Email', 'Số điện thoại', 'Tên công ty']);
     expect(parsedCsv.rows).toHaveLength(2);
 
-    const tsvContent = 'Full Name\tEmail\tPhone\nLe Cuong\tcuong@example.vn\t0988777666\n';
+    const tsvContent = 'Full Name\tEmail\tPhone\nLe Cuong\tcuong@example.com\t0988777666\n';
     const tsvFile = new File([tsvContent], 'recipients.tsv', { type: 'text/tab-separated-values' });
     const parsedTsv = await parseBulkSpreadsheetFile(tsvFile);
     expect(parsedTsv.header).toEqual(['Full Name', 'Email', 'Phone']);
@@ -120,16 +134,16 @@ describe('sign-bulk-csv parsing & validation (#6297)', () => {
         textColumns: [2],
         rows: [
           ['Họ tên', 'Email', 'SĐT', 'ten_cong_ty'],
-          ['Nguyễn Văn An', 'an@example.vn', '0901234567', 'Công ty ABC'],
+          ['Nguyễn Văn An', 'an@example.com', '0901234567', 'Công ty ABC'],
         ],
       },
     ]);
-    const xlsxFile = new File([book], 'recipients.xlsx', {
+    const xlsxFile = new File([new Uint8Array(book)], 'recipients.xlsx', {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     });
     const parsed = await parseBulkSpreadsheetFile(xlsxFile);
     expect(parsed.header).toEqual(['Họ tên', 'Email', 'SĐT', 'ten_cong_ty']);
-    expect(parsed.rows).toEqual([['Nguyễn Văn An', 'an@example.vn', '0901234567', 'Công ty ABC']]);
+    expect(parsed.rows).toEqual([['Nguyễn Văn An', 'an@example.com', '0901234567', 'Công ty ABC']]);
 
     const enc = (s: string) => new TextEncoder().encode(s);
     const ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"';
@@ -154,7 +168,7 @@ describe('sign-bulk-csv parsing & validation (#6297)', () => {
 
     const plainSheet = `<worksheet ${ns}><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Name</t></is></c></row></sheetData></worksheet>`;
     const macroBytes = buildRawXlsx(plainSheet, [{ name: 'xl/vbaProject.bin', data: enc('macro') }]);
-    const macroFile = new File([macroBytes], 'macro.xlsm.xlsx', {
+    const macroFile = new File([new Uint8Array(macroBytes)], 'macro.xlsm.xlsx', {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     });
     await expect(parseBulkSpreadsheetFile(macroFile)).rejects.toMatchObject({
@@ -163,7 +177,7 @@ describe('sign-bulk-csv parsing & validation (#6297)', () => {
     });
 
     const formulaSheet = `<worksheet ${ns}><sheetData><row r="1"><c r="A1"><f>SUM(B1:B2)</f><v>3</v></c></row></sheetData></worksheet>`;
-    const formulaFile = new File([buildRawXlsx(formulaSheet)], 'formula.xlsx', {
+    const formulaFile = new File([new Uint8Array(buildRawXlsx(formulaSheet))], 'formula.xlsx', {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     });
     await expect(parseBulkSpreadsheetFile(formulaFile)).rejects.toMatchObject({
@@ -180,7 +194,7 @@ describe('sign-bulk-csv parsing & validation (#6297)', () => {
       parseBulkSpreadsheetFile(new File(['"unclosed,quote'], 'bad.csv', { type: 'text/csv' })),
     ).rejects.toMatchObject({ code: 'unterminated_csv' });
 
-    const manyRows = ['name,email', ...Array.from({ length: 201 }, (_, i) => `User ${i},u${i}@example.vn`)].join('\n');
+    const manyRows = ['name,email', ...Array.from({ length: 201 }, (_, i) => `User ${i},u${i}@example.com`)].join('\n');
     await expect(parseBulkSpreadsheetFile(new File([manyRows], '201.csv', { type: 'text/csv' }))).rejects.toMatchObject({
       code: 'too_many_rows',
     });
@@ -216,8 +230,8 @@ describe('sign-bulk-csv parsing & validation (#6297)', () => {
     const parsed = {
       header: ['ho_ten', 'email', 'sdt', 'ten_cong_ty'],
       rows: [
-        ['Nguyen Van An', 'AN@example.vn', '901234567', 'Cong ty {{signature, r1}} ABC'],
-        ['', 'an@example.vn', 'bad', ''],
+        ['Nguyen Van An', 'AN@example.com', '901234567', 'Cong ty {{signature, r1}} ABC'],
+        ['', 'an@example.com', 'bad', ''],
         ['Tran Binh', 'not-an-email', '0912345678', 'Cong ty B'],
         ['Le Cuong', '', '0923456789', 'Cong ty C'],
       ],
@@ -295,7 +309,7 @@ describe('sign-bulk-csv parsing & validation (#6297)', () => {
           id: '01900000-0000-7000-8000-000000000099',
           rowIndex: 1,
           recipientName: '=HYPERLINK("http://evil")',
-          recipientEmail: 'evil@example.vn',
+          recipientEmail: 'evil@example.com',
           recipientPhone: null,
           crmPartyId: null,
           envelopeId: null,
@@ -409,13 +423,12 @@ describe('sign-bulk-csv parsing & validation (#6297)', () => {
     const qc = new QueryClient();
     const detail = makeEligibleTemplateDetail();
     const html = renderToStaticMarkup(
-      createElement(
-        QueryClientProvider,
-        { client: qc },
-        createElement(
-          IntlProvider,
-          { locale: 'vi', messages: catalog('vi') },
-          createElement(SignBulkWizard, {
+      createElement(QueryClientProvider, {
+        client: qc,
+        children: createElement(IntlProvider, {
+          locale: 'vi',
+          messages: catalog('vi'),
+          children: createElement(SignBulkWizard, {
             templates: [],
             templatesLoading: false,
             templatesError: null,
@@ -428,8 +441,8 @@ describe('sign-bulk-csv parsing & validation (#6297)', () => {
             onRetryTemplateDetail: () => {},
             onBatchCreated: () => {},
           }),
-        ),
-      ),
+        }),
+      }),
     );
     expect(html).toContain('aria-current="step"');
     expect(html).toContain('data-testid="sign-bulk-wizard"');

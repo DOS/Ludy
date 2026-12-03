@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // 5-step accessible wizard for Bulk Send from One Template (#6297, Slice 8b).
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import {
+  CONTACT_PAGE_MAX,
+  SIGN_BULK_CHECK_HEADERS_MAX,
+  SIGN_BULK_CHECK_SAMPLE_ROWS_MAX,
+} from '@ludy/kernel-contract';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -15,7 +20,7 @@ import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { useAiAvailability } from '../../lib/ai-availability.ts';
-import { errorMessage, orpc } from '../../lib/api.ts';
+import { client, errorMessage, isStepUpRequired, orpc } from '../../lib/api.ts';
 import { getConfig } from '../../lib/auth.ts';
 import type { ParsedCsv } from '../../lib/contact-csv.ts';
 import {
@@ -25,6 +30,7 @@ import {
   useCheckSignBulkListMutation,
   useCreateSignBulkMutation,
   type SignBulkCheckListResult,
+  type SignBulkCreateInput,
   type SignBulkSourceKind,
   type SignDeliveryMode,
   type SignTemplateDetail,
@@ -45,7 +51,11 @@ import {
 } from '../../lib/sign-bulk-csv.ts';
 import { toast } from '../../lib/toast.ts';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
+import { StepUpPrompt } from '../two-factor.tsx';
 import { DataTable, Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
+
+const SIGN_BULK_MAX_EXPIRES_DAYS = 30;
+const SIGN_BULK_MAX_CHECK_LIST_JSON_BYTES = 800_000;
 
 type WizardStep = 1 | 2 | 3 | 4 | 5;
 type SourceMode = 'file' | 'crm';
@@ -111,6 +121,7 @@ export function SignBulkWizard({
 
   const [crmSearch, setCrmSearch] = useState('');
   const [selectedCrmIds, setSelectedCrmIds] = useState<string[]>([]);
+  const [selectedCrmContactsMap, setSelectedCrmContactsMap] = useState<Record<string, CrmContactCandidate>>({});
   const [crmMergeOverrides, setCrmMergeOverrides] = useState<Record<string, Record<string, string>>>({});
 
   const [batchTitle, setBatchTitle] = useState('');
@@ -120,14 +131,16 @@ export function SignBulkWizard({
   const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
   const [expiresInDays, setExpiresInDays] = useState('');
-  const [confirmed, setConfirmed] = useState(false);
+  const [confirmedFingerprint, setConfirmedFingerprint] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [stepUpPending, setStepUpPending] = useState(false);
 
   const [vyCheckResult, setVyCheckResult] = useState<SignBulkCheckListResult | null>(null);
   const [vyCheckDismissed, setVyCheckDismissed] = useState(false);
-  const [vyAiChecked, setVyAiChecked] = useState(false);
+  const [vyCheckedFingerprint, setVyCheckedFingerprint] = useState<string | null>(null);
 
   const initializedTplRef = useRef<string | null>(null);
+  const pendingCreateRef = useRef<{ fingerprint: string; payload: SignBulkCreateInput } | null>(null);
 
   const eligibility = useMemo(
     () => (templateDetail ? evaluateBulkTemplateEligibility(templateDetail) : null),
@@ -146,11 +159,13 @@ export function SignBulkWizard({
       setDeliveryMode(eligibility.targetRole.deliveryMode);
       setRequireEmailOtp(eligibility.targetRole.requireEmailOtp);
     }
-    setConfirmed(false);
+    setConfirmedFingerprint(null);
     setSubmitError(null);
+    setStepUpPending(false);
+    pendingCreateRef.current = null;
     setVyCheckResult(null);
     setVyCheckDismissed(false);
-    setVyAiChecked(false);
+    setVyCheckedFingerprint(null);
   }, [templateDetail, eligibility]);
 
   // Re-guess mappings whenever template merge variables change on an already loaded spreadsheet.
@@ -159,6 +174,7 @@ export function SignBulkWizard({
     setColumnMapping(guessBulkColumnMapping(parsedFile.table.header, mergeVariables));
     setVyCheckResult(null);
     setVyCheckDismissed(false);
+    setVyCheckedFingerprint(null);
   }, [parsedFile, mergeVariables.join('|')]);
 
   const hasOrgAppsQuery = Boolean(
@@ -179,32 +195,40 @@ export function SignBulkWizard({
   );
   const crmEnabled = Boolean(orgAppsQuery.data?.apps.find((a) => a.id === 'crm')?.effective === true);
 
-  const hasCrmContactsQuery = Boolean(
-    (orpc as { crm?: { contacts?: { list?: { queryOptions?: (args: unknown) => unknown } } } }).crm?.contacts?.list
-      ?.queryOptions,
+  const hasCrmContactsClient = Boolean(
+    (client as { crm?: { contacts?: { list?: unknown } } }).crm?.contacts?.list,
   );
-  const crmContactsQuery = useQuery(
-    hasCrmContactsQuery
-      ? {
-          ...orpc.crm.contacts.list.queryOptions({ input: { limit: 200 } }),
-          enabled: step >= 2 && crmEnabled,
-          retry: false,
-        }
-      : {
-          queryKey: ['crm', 'contacts', 'list', 'bulk-noop'],
-          queryFn: async () => null,
-          enabled: false,
-        },
-  );
+  const crmContactsQuery = useInfiniteQuery({
+    queryKey: ['crm', 'contacts', 'bulk-picker', CONTACT_PAGE_MAX],
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam }) => {
+      if (!hasCrmContactsClient) return { items: [], next: null };
+      return client.crm.contacts.list({
+        limit: CONTACT_PAGE_MAX,
+        ...(pageParam ? { cursor: pageParam } : {}),
+      });
+    },
+    getNextPageParam: (lastPage) => lastPage?.next ?? undefined,
+    enabled: step >= 2 && crmEnabled && hasCrmContactsClient,
+    retry: false,
+  });
 
   const crmContacts = useMemo<CrmContactCandidate[]>(() => {
-    const items = crmContactsQuery.data?.items ?? [];
-    return items.map((c) => ({
-      id: c.id,
-      name: c.name,
-      email: c.email ?? null,
-      phone: c.phone ?? null,
-    }));
+    const seen = new Set<string>();
+    const list: CrmContactCandidate[] = [];
+    for (const page of crmContactsQuery.data?.pages ?? []) {
+      for (const c of page?.items ?? []) {
+        if (seen.has(c.id)) continue;
+        seen.add(c.id);
+        list.push({
+          id: c.id,
+          name: c.name,
+          email: c.email ?? null,
+          phone: c.phone ?? null,
+        });
+      }
+    }
+    return list;
   }, [crmContactsQuery.data]);
 
   const filteredCrmContacts = useMemo(() => {
@@ -221,8 +245,8 @@ export function SignBulkWizard({
   const selectedCrmRows = useMemo<BulkDraftRowInput[]>(() => {
     const byId = new Map(crmContacts.map((c) => [c.id, c]));
     return selectedCrmIds
-      .map((id, idx) => {
-        const contact = byId.get(id);
+      .map((id, idx): BulkDraftRowInput | null => {
+        const contact = selectedCrmContactsMap[id] ?? byId.get(id);
         if (!contact) return null;
         return {
           rowIndex: idx + 1,
@@ -232,10 +256,10 @@ export function SignBulkWizard({
           crmPartyId: contact.id,
           mergeValues: crmMergeOverrides[contact.id] ?? {},
           rawCells: {},
-        } satisfies BulkDraftRowInput;
+        };
       })
       .filter((r): r is BulkDraftRowInput => r !== null);
-  }, [crmContacts, selectedCrmIds, crmMergeOverrides]);
+  }, [crmContacts, selectedCrmContactsMap, selectedCrmIds, crmMergeOverrides]);
 
   const fileDraftRows = useMemo<BulkDraftRowInput[]>(() => {
     if (!parsedFile) return [];
@@ -253,6 +277,35 @@ export function SignBulkWizard({
       }),
     [activeDraftRows, deliveryMode, requireEmailOtp, mergeVariables, eligibility?.hasSourceDocx],
   );
+
+  const recipientsFingerprint = useMemo(
+    () =>
+      JSON.stringify({
+        templateId: templateDetail?.template.id ?? '',
+        sourceMode,
+        deliveryMode,
+        requireEmailOtp,
+        recipients: validation.validRecipients,
+      }),
+    [templateDetail?.template.id, sourceMode, deliveryMode, requireEmailOtp, validation.validRecipients],
+  );
+
+  const draftFingerprint = useMemo(
+    () =>
+      JSON.stringify({
+        recipientsFingerprint,
+        batchTitle: batchTitle.trim(),
+        subject: subject.trim(),
+        message: message.trim(),
+        allowDelegation,
+        expiresInDays: expiresInDays.trim(),
+        fileKind: parsedFile?.kind ?? '',
+      }),
+    [recipientsFingerprint, batchTitle, subject, message, allowDelegation, expiresInDays, parsedFile?.kind],
+  );
+
+  const confirmed = confirmedFingerprint === draftFingerprint;
+  const vyAiChecked = vyCheckedFingerprint === recipientsFingerprint;
 
   const systemAiOn = getConfig().aiEnabled === true;
   const aiAvailability = useAiAvailability('sign', { enabled: step === 3 });
@@ -272,7 +325,7 @@ export function SignBulkWizard({
     setFileError(null);
     setVyCheckResult(null);
     setVyCheckDismissed(false);
-    setVyAiChecked(false);
+    setVyCheckedFingerprint(null);
     if (!file) {
       setParsedFile(null);
       setColumnMapping([]);
@@ -300,21 +353,27 @@ export function SignBulkWizard({
     downloadTextFile('ludy-bulk-send-sample.csv', csv);
   };
 
-  const toggleCrmContact = (id: string) => {
+  const toggleCrmContact = (contact: CrmContactCandidate) => {
     setSelectedCrmIds((prev) => {
-      if (prev.includes(id)) return prev.filter((item) => item !== id);
+      if (prev.includes(contact.id)) return prev.filter((item) => item !== contact.id);
       if (prev.length >= SIGN_BULK_MAX_RECIPIENTS) return prev;
-      return [...prev, id];
+      setSelectedCrmContactsMap((curr) => ({ ...curr, [contact.id]: contact }));
+      return [...prev, contact.id];
     });
   };
 
   const handleSelectAllVisibleCrm = () => {
     setSelectedCrmIds((prev) => {
       const merged = [...prev];
+      const added: Record<string, CrmContactCandidate> = {};
       for (const item of filteredCrmContacts) {
         if (!merged.includes(item.id) && merged.length < SIGN_BULK_MAX_RECIPIENTS) {
           merged.push(item.id);
+          added[item.id] = item;
         }
+      }
+      if (Object.keys(added).length > 0) {
+        setSelectedCrmContactsMap((curr) => ({ ...curr, ...added }));
       }
       return merged;
     });
@@ -325,34 +384,58 @@ export function SignBulkWizard({
     setVyCheckDismissed(false);
     const headers =
       sourceMode === 'file' && parsedFile
-        ? parsedFile.table.header.slice(0, 60)
-        : ['name', 'email', 'phone', ...mergeVariables];
-    const rowsPayload = activeDraftRows.slice(0, SIGN_BULK_CHECK_ROWS_MAX).map((r) => ({
-      rowIndex: r.rowIndex,
-      name: r.name.slice(0, 200),
-      email: r.email ? r.email.slice(0, 320) : null,
-      phone: r.phone ? r.phone.slice(0, 40) : null,
-      ...(Object.keys(r.mergeValues).length > 0 ? { mergeValues: r.mergeValues } : {}),
-      ...(Object.keys(r.rawCells).length > 0 ? { rawCells: r.rawCells } : {}),
-    }));
+        ? parsedFile.table.header.slice(0, SIGN_BULK_CHECK_HEADERS_MAX)
+        : ['name', 'email', 'phone', ...mergeVariables].slice(0, SIGN_BULK_CHECK_HEADERS_MAX);
+
+    const buildRowsPayload = (includeSampleRawCells: boolean) =>
+      activeDraftRows.slice(0, SIGN_BULK_CHECK_ROWS_MAX).map((r, idx) => {
+        const cappedRawCells =
+          includeSampleRawCells && idx < SIGN_BULK_CHECK_SAMPLE_ROWS_MAX && Object.keys(r.rawCells).length > 0
+            ? Object.fromEntries(
+                Object.entries(r.rawCells)
+                  .slice(0, SIGN_BULK_CHECK_HEADERS_MAX)
+                  .map(([k, v]) => [k.slice(0, 120), v.slice(0, 200)]),
+              )
+            : null;
+        return {
+          rowIndex: r.rowIndex,
+          name: r.name.slice(0, 200),
+          email: r.email ? r.email.slice(0, 320) : null,
+          phone: r.phone ? r.phone.slice(0, 40) : null,
+          ...(Object.keys(r.mergeValues).length > 0 ? { mergeValues: r.mergeValues } : {}),
+          ...(cappedRawCells && Object.keys(cappedRawCells).length > 0 ? { rawCells: cappedRawCells } : {}),
+        };
+      });
+
+    let rowsPayload = buildRowsPayload(true);
+    const basePayload = {
+      templateId: templateDetail.template.id,
+      deliveryMode,
+      headers,
+      useAi: true,
+      language: locale,
+    } as const;
+    if (JSON.stringify({ ...basePayload, rows: rowsPayload }).length > SIGN_BULK_MAX_CHECK_LIST_JSON_BYTES) {
+      rowsPayload = buildRowsPayload(false);
+    }
+
     try {
       const res = await checkListMutation.mutateAsync({
-        templateId: templateDetail.template.id,
-        deliveryMode,
-        headers,
+        ...basePayload,
         rows: rowsPayload,
-        useAi: true,
-        language: locale,
       });
       setVyCheckResult(res);
       if (res.ai === 'used') {
-        setVyAiChecked(true);
-      } else if (res.ai === 'off' || res.ai === 'budget') {
-        toast(t('vyOffToast'));
-      } else if (res.ai === 'busy') {
-        toast(t('vyBusyToast'));
-      } else if (res.ai === 'failed') {
-        toast(t('vyFailedToast'));
+        setVyCheckedFingerprint(recipientsFingerprint);
+      } else {
+        setVyCheckedFingerprint(null);
+        if (res.ai === 'off' || res.ai === 'budget') {
+          toast(t('vyOffToast'));
+        } else if (res.ai === 'busy') {
+          toast(t('vyBusyToast'));
+        } else if (res.ai === 'failed') {
+          toast(t('vyFailedToast'));
+        }
       }
     } catch (error) {
       toast(errorMessage(error), 'error');
@@ -364,7 +447,9 @@ export function SignBulkWizard({
     setColumnMapping((prev) =>
       applyServerHeaderSuggestions(parsedFile.table.header, prev, vyCheckResult.headerMappings, mergeVariables),
     );
-    setVyAiChecked(true);
+    if (vyCheckResult.ai === 'used') {
+      setVyCheckedFingerprint(recipientsFingerprint);
+    }
     setVyCheckDismissed(true);
     toast(t('vyAppliedToast'));
   };
@@ -380,36 +465,61 @@ export function SignBulkWizard({
     let expiresAtIso: string | null = null;
     const trimmedDays = expiresInDays.trim();
     if (trimmedDays) {
+      if (!/^\d+$/.test(trimmedDays)) {
+        setSubmitError(t('expiresInDaysError'));
+        return;
+      }
       const parsedDays = Number.parseInt(trimmedDays, 10);
-      if (!Number.isFinite(parsedDays) || parsedDays < 1 || parsedDays > 180) {
-        setSubmitError(t('expiresInDaysLabel'));
+      if (!Number.isFinite(parsedDays) || parsedDays < 1 || parsedDays > SIGN_BULK_MAX_EXPIRES_DAYS) {
+        setSubmitError(t('expiresInDaysError'));
         return;
       }
       expiresAtIso = new Date(Date.now() + parsedDays * 86_400_000).toISOString();
+    } else if (
+      typeof templateDetail.template.expiresInHours === 'number' &&
+      templateDetail.template.expiresInHours > 0 &&
+      templateDetail.template.expiresInHours <= SIGN_BULK_MAX_EXPIRES_DAYS * 24
+    ) {
+      expiresAtIso = new Date(Date.now() + templateDetail.template.expiresInHours * 3_600_000).toISOString();
     }
 
     const sourceKind: SignBulkSourceKind =
       sourceMode === 'crm' ? 'crm' : parsedFile?.kind === 'xlsx' ? 'xlsx' : 'csv';
 
+    const reused = pendingCreateRef.current;
+    const payload: SignBulkCreateInput =
+      reused && reused.fingerprint === draftFingerprint
+        ? reused.payload
+        : {
+            templateId: templateDetail.template.id,
+            title: batchTitle.trim() || templateDetail.template.title,
+            subject: subject.trim() || null,
+            message: message.trim() || null,
+            ...(eligibility.targetRole ? { targetRoleKey: eligibility.targetRole.roleKey } : {}),
+            deliveryMode,
+            requireEmailOtp,
+            allowDelegation,
+            expiresAt: expiresAtIso,
+            sourceKind,
+            aiChecked: vyAiChecked,
+            idempotencyKey: crypto.randomUUID(),
+            confirmedCount: validation.validRecipients.length,
+            recipients: validation.validRecipients,
+          };
+    pendingCreateRef.current = { fingerprint: draftFingerprint, payload };
+
     try {
-      const created = await createMutation.mutateAsync({
-        templateId: templateDetail.template.id,
-        title: batchTitle.trim() || templateDetail.template.title,
-        subject: subject.trim() || null,
-        message: message.trim() || null,
-        ...(eligibility.targetRole ? { targetRoleKey: eligibility.targetRole.roleKey } : {}),
-        deliveryMode,
-        requireEmailOtp,
-        allowDelegation,
-        expiresAt: expiresAtIso,
-        sourceKind,
-        aiChecked: vyAiChecked,
-        confirmedCount: validation.validRecipients.length,
-        recipients: validation.validRecipients,
-      });
+      const created = await createMutation.mutateAsync(payload);
+      pendingCreateRef.current = null;
+      setStepUpPending(false);
       toast(t('createdToast'));
       onBatchCreated(created.bulkSendId);
     } catch (error) {
+      if (isStepUpRequired(error)) {
+        setStepUpPending(true);
+        return;
+      }
+      setStepUpPending(false);
       setSubmitError(errorMessage(error));
     }
   };
@@ -699,7 +809,10 @@ export function SignBulkWizard({
                           type="button"
                           variant="ghost"
                           className="min-h-11"
-                          onClick={() => setSelectedCrmIds([])}
+                          onClick={() => {
+                            setSelectedCrmIds([]);
+                            setSelectedCrmContactsMap({});
+                          }}
                           data-testid="sign-bulk-crm-clear"
                         >
                           {t('crmClearSelection')}
@@ -728,7 +841,7 @@ export function SignBulkWizard({
                               <Checkbox
                                 id={boxId}
                                 checked={isChecked}
-                                onCheckedChange={() => toggleCrmContact(contact.id)}
+                                onCheckedChange={() => toggleCrmContact(contact)}
                                 data-testid={`sign-bulk-crm-checkbox-${contact.id}`}
                               />
                               <span className="min-w-0 truncate font-medium text-foreground">{contact.name}</span>
@@ -740,6 +853,22 @@ export function SignBulkWizard({
                         );
                       })}
                     </div>
+
+                    {crmContactsQuery.hasNextPage ? (
+                      <div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="min-h-11"
+                          loading={crmContactsQuery.isFetchingNextPage}
+                          disabled={crmContactsQuery.isFetchingNextPage}
+                          onClick={() => void crmContactsQuery.fetchNextPage()}
+                          data-testid="sign-bulk-crm-load-more"
+                        >
+                          {t('crmLoadMoreButton')}
+                        </Button>
+                      </div>
+                    ) : null}
                   </>
                 )}
               </div>
@@ -752,6 +881,30 @@ export function SignBulkWizard({
             <div className="space-y-1">
               <h2 className="text-base font-semibold text-foreground">{t('step3Title')}</h2>
               <p className="text-sm text-muted-foreground">{t('step3Hint')}</p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 rounded-lg border border-border bg-card p-4 sm:grid-cols-2 sm:items-end">
+              <div className="space-y-1">
+                <Label htmlFor="sign-bulk-delivery-mode">{t('deliveryModeLabel')}</Label>
+                <NativeSelect
+                  id="sign-bulk-delivery-mode"
+                  className="min-h-11"
+                  value={deliveryMode}
+                  onChange={(e) => setDeliveryMode(e.target.value as SignDeliveryMode)}
+                  data-testid="sign-bulk-delivery-mode-select"
+                >
+                  <NativeSelectOption value="email">{t('deliveryModeEmail')}</NativeSelectOption>
+                  <NativeSelectOption value="link">{t('deliveryModeLink')}</NativeSelectOption>
+                </NativeSelect>
+              </div>
+              <label htmlFor="sign-bulk-require-otp" className="flex min-h-11 cursor-pointer items-center gap-3 text-sm">
+                <Checkbox
+                  id="sign-bulk-require-otp"
+                  checked={requireEmailOtp}
+                  onCheckedChange={(checked) => setRequireEmailOtp(checked === true)}
+                />
+                <span>{t('requireOtpLabel')}</span>
+              </label>
             </div>
 
             {sourceMode === 'file' && parsedFile ? (
@@ -1052,7 +1205,7 @@ export function SignBulkWizard({
                   id="sign-bulk-expires-days"
                   type="number"
                   min={1}
-                  max={180}
+                  max={SIGN_BULK_MAX_EXPIRES_DAYS}
                   className="min-h-11"
                   value={expiresInDays}
                   onChange={(e) => setExpiresInDays(e.target.value)}
@@ -1118,7 +1271,7 @@ export function SignBulkWizard({
               <Checkbox
                 id="sign-bulk-confirm-checkbox"
                 checked={confirmed}
-                onCheckedChange={(checked) => setConfirmed(checked === true)}
+                onCheckedChange={(checked) => setConfirmedFingerprint(checked === true ? draftFingerprint : null)}
                 data-testid="sign-bulk-confirm-checkbox"
               />
               <span>
@@ -1155,6 +1308,22 @@ export function SignBulkWizard({
               <ErrorText>
                 <span role="alert">{submitError}</span>
               </ErrorText>
+            ) : null}
+
+            {stepUpPending ? (
+              <div data-testid="sign-bulk-step-up-prompt">
+                <StepUpPrompt
+                  action={t('stepUpAction', { count: String(validation.validRecipients.length) })}
+                  onVerified={() => {
+                    setStepUpPending(false);
+                    void handleLaunchBatch();
+                  }}
+                  onCancel={() => {
+                    setStepUpPending(false);
+                    pendingCreateRef.current = null;
+                  }}
+                />
+              </div>
             ) : null}
 
             <Button

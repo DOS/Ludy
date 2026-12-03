@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Typed eSign API client aligned with #3323 core commands/queries, #3324 public ceremony routes, and #3351 Vy AI (#3325).
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { createORPCClient } from '@orpc/client';
 import { RPCLink } from '@orpc/client/fetch';
 import type { ContractRouterClient } from '@orpc/contract';
@@ -1486,8 +1486,11 @@ export const signApi = {
     client.sign.bulk.list({ limit: 50, ...input }),
   getBulkBatch: (bulkSendId: string): Promise<SignBulkGetResult> =>
     client.sign.bulk.get({ bulkSendId }),
-  createBulkBatch: (input: Omit<SignBulkCreateInput, 'idempotencyKey'>): Promise<SignBulkCreateResult> =>
-    client.sign.bulk.create({ ...input, idempotencyKey: crypto.randomUUID() }),
+  createBulkBatch: (input: SignBulkCreateInput): Promise<SignBulkCreateResult> =>
+    client.sign.bulk.create({
+      ...input,
+      idempotencyKey: input.idempotencyKey ?? crypto.randomUUID(),
+    }),
   cancelBulkBatch: (bulkSendId: string): Promise<SignBulkCancelResult> =>
     client.sign.bulk.cancel({ bulkSendId, idempotencyKey: crypto.randomUUID() }),
   retryFailedBulkBatch: (input: { bulkSendId: string; recipientIds?: string[] }): Promise<SignBulkRetryFailedResult> =>
@@ -1553,13 +1556,44 @@ export function useSignBulkBatch(bulkSendId: string, options: { enabled?: boolea
   });
 }
 
+type OrpcSignBulkKeys = {
+  sign?: {
+    bulk?: {
+      key?: () => readonly unknown[];
+      list?: { key?: () => readonly unknown[] };
+      get?: { key?: (args: { input: { bulkSendId: string } }) => readonly unknown[] };
+    };
+  };
+};
+
+async function invalidateSignBulkQueries(qc: QueryClient, bulkSendId?: string): Promise<void> {
+  const bulkOrpc = (orpc as unknown as OrpcSignBulkKeys).sign?.bulk;
+  const tasks: Array<Promise<void>> = [
+    qc.invalidateQueries({ queryKey: signBulkKeys.all }),
+    qc.invalidateQueries({ queryKey: ['sign', 'envelopes'] }),
+  ];
+  if (bulkSendId) {
+    tasks.push(qc.invalidateQueries({ queryKey: signBulkKeys.detail(bulkSendId) }));
+  }
+  if (bulkOrpc?.key) {
+    tasks.push(qc.invalidateQueries({ queryKey: bulkOrpc.key() }));
+  } else {
+    if (bulkOrpc?.list?.key) {
+      tasks.push(qc.invalidateQueries({ queryKey: bulkOrpc.list.key() }));
+    }
+    if (bulkSendId && bulkOrpc?.get?.key) {
+      tasks.push(qc.invalidateQueries({ queryKey: bulkOrpc.get.key({ input: { bulkSendId } }) }));
+    }
+  }
+  await Promise.all(tasks);
+}
+
 export function useCreateSignBulkMutation() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (input: Omit<SignBulkCreateInput, 'idempotencyKey'>) => signApi.createBulkBatch(input),
-    onSuccess: async () => {
-      await qc.invalidateQueries({ queryKey: signBulkKeys.all });
-      await qc.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
+    mutationFn: (input: SignBulkCreateInput) => signApi.createBulkBatch(input),
+    onSuccess: async (res) => {
+      await invalidateSignBulkQueries(qc, res.bulkSendId);
     },
   });
 }
@@ -1569,9 +1603,7 @@ export function useCancelSignBulkMutation() {
   return useMutation({
     mutationFn: (bulkSendId: string) => signApi.cancelBulkBatch(bulkSendId),
     onSuccess: async (_res, bulkSendId) => {
-      await qc.invalidateQueries({ queryKey: signBulkKeys.all });
-      await qc.invalidateQueries({ queryKey: signBulkKeys.detail(bulkSendId) });
-      await qc.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
+      await invalidateSignBulkQueries(qc, bulkSendId);
     },
   });
 }
@@ -1581,9 +1613,7 @@ export function useRetryFailedSignBulkMutation() {
   return useMutation({
     mutationFn: (input: { bulkSendId: string; recipientIds?: string[] }) => signApi.retryFailedBulkBatch(input),
     onSuccess: async (_res, vars) => {
-      await qc.invalidateQueries({ queryKey: signBulkKeys.all });
-      await qc.invalidateQueries({ queryKey: signBulkKeys.detail(vars.bulkSendId) });
-      await qc.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
+      await invalidateSignBulkQueries(qc, vars.bulkSendId);
     },
   });
 }

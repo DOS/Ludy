@@ -5,6 +5,7 @@ import {
   SIGN_BULK_CHECK_HEADERS_MAX,
   SIGN_BULK_MAX_RECIPIENTS,
   SIGN_DOCX_MAX_VAR_VALUE_CHARS,
+  isMailAddress,
   sanitizeBulkMergeValue,
   sanitizeBulkSingleLineText,
   type SignBulkRecipientInput,
@@ -159,7 +160,6 @@ const MERGE_VAR_ALIAS_GROUPS: ReadonlyArray<{ candidates: readonly string[]; ali
   { candidates: ['ngay_ky', 'ngay_hieu_luc', 'effective_date'], aliases: ['ngay ky', 'ngay hieu luc', 'effective date', 'start date'] },
 ];
 
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const PHONE_DIGIT_PATTERN = /\d/g;
 const PHONE_ALLOWED_CHARS = /^[+\d\s().-]+$/;
 const PLAIN_SIGNED_VALUE = /^(?:[+-]\d+(?:\.\d+)?|\+\d+(?: \d+)+)$/;
@@ -428,7 +428,7 @@ export function validateBulkDraftRows(
         });
       }
     } else {
-      if (sanitizedEmail.length > 320 || !EMAIL_PATTERN.test(sanitizedEmail)) {
+      if (sanitizedEmail.length > 320 || !isMailAddress(sanitizedEmail)) {
         invalidEmailCount += 1;
         errors.push({
           rowIndex: row.rowIndex,
@@ -599,8 +599,8 @@ export function buildSampleBulkCsv(mergeVariables: readonly string[], locale: 'v
     locale === 'vi' ? `Gia tri mau ${v} #2 (${idx + 1})` : `Sample ${v} #2`,
   );
   const rows = [
-    [locale === 'vi' ? 'Nguyễn Văn An' : 'Nguyen Van An', 'an.nguyen@example.vn', '0901234567', ...row1Vars],
-    [locale === 'vi' ? 'Trần Thị Bình' : 'Tran Thi Binh', 'binh.tran@example.vn', '0912345678', ...row2Vars],
+    [locale === 'vi' ? 'Nguyễn Văn An' : 'Nguyen Van An', 'an.nguyen@example.com', '0901234567', ...row1Vars],
+    [locale === 'vi' ? 'Trần Thị Bình' : 'Tran Thi Binh', 'binh.tran@example.com', '0912345678', ...row2Vars],
   ];
   const lines = [header.map(csvCell).join(','), ...rows.map((r) => r.map(csvCell).join(','))];
   return `\uFEFF${lines.join('\r\n')}\r\n`;
