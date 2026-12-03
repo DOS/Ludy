@@ -110,14 +110,19 @@ describe('Playwright shards', () => {
     expect(text.match(/--with-deps chromium/g)).toHaveLength(2);
     expect(text.match(/key: playwright-chromium-\$\{\{ runner\.os \}\}-\$\{\{ steps\.playwright\.outputs\.image \}\}-\$\{\{ steps\.playwright\.outputs\.version \}\}/g)).toHaveLength(2);
     expect(text.match(/\/var\/cache\/apt\/archives\/\*\.deb/g)).toHaveLength(2);
-    // In each job the cache is restored before the browser is installed, so the install finds the files.
+    // apt trusts the size of a file it finds in its archive, so on a hit every cached package is checked against the signed index before the install; the key has no restore-keys.
+    expect(text.match(/if: steps\.browser-cache\.outputs\.cache-hit == 'true'/g)).toHaveLength(2);
+    expect(text.match(/sha256sum "\$deb"/g)).toHaveLength(2);
+    expect(text).not.toContain('restore-keys');
+    expect(text).not.toMatch(/allow-unauthenticated|AllowUnauthenticated|--force-yes/);
+    // In each job: the version (the key), the chown of only the apt archives, the cache, the check, then the install.
     let from = 0;
     for (let n = 0; n < 2; n += 1) {
-      const cache = text.indexOf('uses: actions/cache@', from);
-      const install = text.indexOf('--with-deps chromium', from);
-      expect(cache, `cache ${n}`).toBeGreaterThan(-1);
-      expect(install, `install ${n}`).toBeGreaterThan(cache);
-      from = install + 1;
+      const order = ['id: playwright', 'sudo chown "$(id -un)" /var/cache/apt/archives\n', 'uses: actions/cache@', 'sha256sum "$deb"', '--with-deps chromium'].map((needle) => text.indexOf(needle, from));
+      expect(order.every((at) => at > -1), `job ${n}`).toBe(true);
+      expect(order, `job ${n}`).toEqual([...order].sort((a, b) => a - b));
+      from = (order[4] ?? 0) + 1;
     }
+    expect(text.match(/sudo chown /g)).toHaveLength(2);
   });
 });
