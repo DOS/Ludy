@@ -228,11 +228,6 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     { reason: 'Step 1 of 2 pre-registration for #6071 (the redaction writes the fixed mark over an accepted draft action item, which the action_item update policy hides from the tenant role)', expires: '2026-12-31' },
   ],
   [
-    'ludy_meetings.meeting_copies_clear(uuid)',
-    'sealed-context definer (requires ctx_org_id; takes a meeting id only and writes only rows of the context org whose source is that meeting); reachable only from the meeting delete trigger path, the recorder-only redaction command and the text and draft retention shred',
-    { reason: 'Step 1 of 2 pre-registration for #6037 (clears the roadmap signal quote and the triage item text copied from a meeting, on its delete, redaction and text shred)', expires: '2026-12-31' },
-  ],
-  [
     'ludy_projects.personal_erase_portal_machinery(text)',
     'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off',
     {
@@ -664,6 +659,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_meetings.media_key_shred(uuid,uuid,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_meetings.meeting_brief_draft_counts()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.meeting_brief_draft_erase(text,text,uuid[],boolean)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.meeting_copies_clear(uuid)', 'sealed-context definer (requires ctx_org_id and a user actor who is the recorder of the meeting or an owner or admin of the org, or the system actor, and refuses any other context; takes a meeting id only and writes only rows of the context org whose source is that meeting: it clears the roadmap signal quote and the triage item title and description copied from it, and answers a count, never text); reachable only from the meeting delete trigger path, the recorder-only redaction command and the system-only text and draft retention shred (#6037)'],
   ['ludy_meetings.meeting_owner_delete(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.meeting_owner_list_page(uuid,integer,timestamp with time zone,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.member_private_counts()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
