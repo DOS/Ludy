@@ -186,15 +186,15 @@ export function buildHrMinutesCopyCommands(
       const userId = userOf(ctx.actor);
       await requireOwnerOrAdmin(ctx.trx, ctx.orgId, userId);
 
-      if (!(await readHrMinutesAttach(ctx.trx, ctx.orgId))) {
-        throw new DomainError('HR_MINUTES_OFF', 409, 'Tổ chức chưa bật gắn biên bản vào hồ sơ nhân sự');
-      }
       if (!approvedNoticeVersions.includes(input.consentNoticeVersion)) {
         throw new DomainError(
           'HR_MINUTES_LEGAL_SIGNOFF_MISSING',
           409,
           'Phiên bản thông báo đồng ý chưa được phê duyệt pháp lý PDPL',
         );
+      }
+      if (!(await readHrMinutesAttach(ctx.trx, ctx.orgId))) {
+        throw new DomainError('HR_MINUTES_OFF', 409, 'Tổ chức chưa bật gắn biên bản vào hồ sơ nhân sự');
       }
 
       if (!ctx.installed('meetings')) {
