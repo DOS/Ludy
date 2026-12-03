@@ -132,14 +132,16 @@ describe('HR minutes attach UI and i18n parity (#5914)', () => {
     );
     expect(Object.keys(en.meetings.hrAttach).sort()).toEqual(Object.keys(viMessages.meetings.hrAttach).sort());
 
-    const allStrings = [
+    const allValues: unknown[] = [
       ...Object.values(en.meetings.hrMinutesAttachSwitch),
       ...Object.values(viMessages.meetings.hrMinutesAttachSwitch),
       ...Object.values(en.meetings.hrAttach),
       ...Object.values(viMessages.meetings.hrAttach),
-    ].filter((v): v is string => typeof v === 'string');
-    for (const s of allStrings) {
-      expect(s).not.toMatch(/—|–/);
+    ];
+    for (const s of allValues) {
+      if (typeof s === 'string') {
+        expect(s).not.toMatch(/—|–/);
+      }
     }
   });
 
