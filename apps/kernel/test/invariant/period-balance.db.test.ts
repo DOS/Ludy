@@ -23,9 +23,14 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const CLIENTS = 50;
 const TABLE = 'ludy_finance.period_balance_delta';
+const CURSOR_TABLE = 'ludy_finance.period_balance_cursor';
 const ROLES = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader'];
 const POST_7 = 'ludy_finance.post_journal_entry(date,text,text,uuid,jsonb,uuid,integer)';
 const DIFF = 'ludy_finance.period_balance_differences(integer)';
+const CURSOR_GET = 'ludy_finance.period_balance_cursor_get()';
+const CURSOR_ADVANCE = 'ludy_finance.period_balance_cursor_advance(text,bigint,timestamp with time zone,uuid,timestamp with time zone)';
+const WATERMARK = 'ludy_finance.period_balance_entry_watermark(timestamp with time zone,uuid,integer)';
+const INC_DIFF = 'ludy_finance.period_balance_incremental_differences(timestamp with time zone,uuid,integer,integer)';
 
 type Line = { line_no: number; account_code: string; debit: string; credit: string };
 const line = (line_no: number, account_code: string, debit: string, credit: string): Line => ({ line_no, account_code, debit, credit });
@@ -320,6 +325,55 @@ suite('period balances on PostgreSQL (#1284)', () => {
     });
     await withClient(workerUrl, async (w) => {
       await expect(w.query(`SELECT * FROM ludy_finance.period_balance_differences(0)`)).rejects.toThrow(/LIMIT_INVALID/);
+    });
+  });
+
+  it('keeps the incremental cursor table locked down and the incremental definers for the worker login alone', async () => {
+    const newFns = [CURSOR_GET, CURSOR_ADVANCE, WATERMARK, INC_DIFF];
+    const { tableGrants, cursorShape, fnGrants, fnShapes } = await withAdmin(async (a) => {
+      const tg = await a.query<{ role: string; op: string }>(
+        `SELECT r AS role, p AS op FROM unnest($1::text[]) r, unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) p
+         WHERE has_table_privilege(r, $2, p) ORDER BY 1, 2`,
+        [ROLES, CURSOR_TABLE],
+      );
+      const cs = await a.query<{ owner: string; rls: boolean; policies: number; guard: boolean }>(
+        `SELECT pg_get_userbyid(c.relowner) AS owner, c.relrowsecurity AS rls,
+                (SELECT count(*)::int FROM pg_policy p WHERE p.polrelid = c.oid) AS policies,
+                EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = c.oid AND t.tgname = 'agent_write_guard' AND NOT t.tgisinternal) AS guard
+         FROM pg_class c WHERE c.oid = $1::regclass`,
+        [CURSOR_TABLE],
+      );
+      const fg = await a.query<{ fn: string; role: string }>(
+        `SELECT f AS fn, r AS role FROM unnest($1::text[]) f CROSS JOIN unnest($2::text[]) r
+         WHERE has_function_privilege(r, f, 'EXECUTE') ORDER BY 1, 2`,
+        [newFns, ROLES],
+      );
+      const fs = await a.query<{ fn: string; owner: string; definer: boolean; config: string[]; public: boolean }>(
+        `SELECT p.oid::regprocedure::text AS fn, pg_get_userbyid(p.proowner) AS owner, p.prosecdef AS definer, p.proconfig AS config,
+                EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) x WHERE x.grantee = 0) AS public
+         FROM pg_proc p WHERE p.oid = ANY($1::regprocedure[]) ORDER BY 1`,
+        [newFns],
+      );
+      return { tableGrants: tg.rows, cursorShape: cs.rows[0], fnGrants: fg.rows, fnShapes: fs.rows };
+    });
+    expect(tableGrants).toEqual([]);
+    expect(ROLES).not.toContain(cursorShape?.owner);
+    expect(cursorShape).toMatchObject({ rls: true, policies: 0, guard: true });
+    expect(fnGrants).toEqual(newFns.slice().sort().map((fn) => ({ fn, role: 'ludy_worker' })));
+    for (const s of fnShapes) {
+      expect(ROLES).not.toContain(s.owner);
+      expect(s).toMatchObject({ definer: true, config: ['search_path=pg_catalog, pg_temp'], public: false });
+    }
+    await withClient(appUrl, async (c) => {
+      await expect(c.query(`SELECT * FROM ${CURSOR_TABLE}`)).rejects.toThrow(/permission denied/);
+      await expect(c.query(`SELECT * FROM ludy_finance.period_balance_cursor_get()`)).rejects.toThrow(/permission denied/);
+      await expect(c.query(`SELECT * FROM ludy_finance.period_balance_incremental_differences(NULL, NULL, 0, 10)`)).rejects.toThrow(/permission denied/);
+    });
+    await withClient(workerUrl, async (w) => {
+      await expect(w.query(`SELECT * FROM ${CURSOR_TABLE}`)).rejects.toThrow(/permission denied/);
+      await expect(w.query(`SELECT * FROM ludy_finance.period_balance_incremental_differences(NULL, NULL, 0, 0)`)).rejects.toThrow(/LIMIT_INVALID/);
+      await expect(w.query(`SELECT * FROM ludy_finance.period_balance_incremental_differences(NULL, NULL, -1, 10)`)).rejects.toThrow(/OVERLAP_INVALID/);
+      await expect(w.query(`SELECT ludy_finance.period_balance_cursor_advance('bad', 0, NULL, NULL, NULL)`)).rejects.toThrow(/MODE_INVALID/);
     });
   });
 
