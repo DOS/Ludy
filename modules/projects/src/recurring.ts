@@ -32,6 +32,26 @@ function meetingTypeOf(sourceRef: unknown): string | null {
   return null;
 }
 
+const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+// The same, and for a task made from a roadmap item that a meeting signal supports (an org-scoped roadmap_signal row of source type meetings.meeting): the occurrences of such a task carry `via`
+// 'meetings.meeting', so the Client Portal shows them only under a client title even if the signals change later (#6123).
+async function meetingOriginOf(trx: CommandContext['trx'], orgId: string, sourceRef: unknown): Promise<string | null> {
+  const direct = meetingTypeOf(sourceRef);
+  if (direct !== null) return direct;
+  if (typeof sourceRef !== 'object' || sourceRef === null) return null;
+  const { type, id } = sourceRef as { type?: unknown; id?: unknown };
+  if (type !== 'projects.roadmap_item' || typeof id !== 'string' || !UUID_TEXT.test(id)) return null;
+  const signal = await trx
+    .selectFrom('ludy_projects.roadmap_signal')
+    .select('id')
+    .where('org_id', '=', orgId)
+    .where('roadmap_item_id', '=', id)
+    .where('source_type', '=', 'meetings.meeting')
+    .limit(1)
+    .executeTakeFirst();
+  return signal === undefined ? null : 'meetings.meeting';
+}
+
 const DAY_MS = 86_400_000;
 const MAX_WAKE_REASONS = 50;
 const TABLES = projectsManifest.tables;
@@ -538,6 +558,7 @@ export const projectRecurringAdvance = defineCommand({
     }
 
     const dueInstant = new Date(todoDueInstant(dueDate, '23:59', rule.timeZone));
+    const origin = await meetingOriginOf(ctx.trx, ctx.orgId, srcTask.source_ref);
     const insertedTask = await ctx.trx
       .insertInto('ludy_kernel.task')
       .values({
@@ -550,7 +571,7 @@ export const projectRecurringAdvance = defineCommand({
         due: dueInstant,
         source: 'schedule',
         // An occurrence copies the title of a task made from a meeting, so it keeps the meeting type of its origin in `via`: the Client Portal reads it to show such a task only under a client title (#6107).
-        source_ref: JSON.stringify({ type: 'projects.recurring', id: input.taskId, ...(meetingTypeOf(srcTask.source_ref) === null ? {} : { via: meetingTypeOf(srcTask.source_ref) }) }),
+        source_ref: JSON.stringify({ type: 'projects.recurring', id: input.taskId, ...(origin === null ? {} : { via: origin }) }),
         created_by_type: 'system',
         tainted: srcTask.tainted,
         created_at: ctx.now,
