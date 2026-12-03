@@ -561,7 +561,7 @@ export function SignDirectPage() {
         setViewState(null);
         return;
       }
-      setOtpError(publicErrorMessage(error, t('invalidHint')));
+      setOtpError(publicErrorMessage(error, t('otpRequestFailed')));
     } finally {
       if (linkSessionRef.current === session) {
         setOtpSending(false);
@@ -609,7 +609,7 @@ export function SignDirectPage() {
         setViewState(null);
         return;
       }
-      setOtpError(publicErrorMessage(error, t('otpExpired')));
+      setOtpError(publicErrorMessage(error, t('otpVerifyFailed')));
     } finally {
       if (linkSessionRef.current === session) {
         setOtpVerifying(false);

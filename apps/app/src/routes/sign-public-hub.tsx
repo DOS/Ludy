@@ -292,7 +292,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
         setViewState(null);
         return;
       }
-      setOtpError(publicErrorMessage(error, t('unavailableHint')));
+      setOtpError(publicErrorMessage(error, tDirect('otpRequestFailed')));
     } finally {
       if (itemSessionRef.current === session) {
         setOtpSending(false);
@@ -339,7 +339,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
         setViewState(null);
         return;
       }
-      setOtpError(publicErrorMessage(error, tDirect('otpExpired')));
+      setOtpError(publicErrorMessage(error, tDirect('otpVerifyFailed')));
     } finally {
       if (itemSessionRef.current === session) {
         setOtpVerifying(false);

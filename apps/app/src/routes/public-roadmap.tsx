@@ -256,7 +256,7 @@ export function PublicRoadmapPage({
           setOtpOpen(true);
           return;
         }
-        toast(publicErrorMessage(error, t('voteFailed')), 'error');
+        toast(publicErrorMessage(error, t('subscribeFailed')), 'error');
       } finally {
         setSubscribeBusy(false);
       }

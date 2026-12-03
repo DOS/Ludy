@@ -37,6 +37,7 @@ import {
 } from '../lib/sign-api.ts';
 import { SIGN_ATTACHMENT_MAX_BYTES, isChoiceFieldType, type SignSignerRole } from '../lib/sign-fields.ts';
 import {
+  SIGN_DECLINE_REASON_MAX,
   SIGN_NUMERIC_VALUE_PATTERN,
   evaluateSignFieldLogic,
   formatSignNumericValue,
@@ -994,7 +995,7 @@ export function SignCeremonyPage() {
       setOtpSent(true);
       toast(t('otpSentToast'));
     } catch (error) {
-      setOtpError(publicErrorMessage(error, t('otpInvalid')));
+      setOtpError(publicErrorMessage(error, t('otpRequestFailed')));
     } finally {
       setOtpSending(false);
     }
@@ -2498,6 +2499,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                 id="decline-reason-input"
                 className="min-h-11"
                 value={props.declineReason}
+                maxLength={SIGN_DECLINE_REASON_MAX}
                 onChange={(e) => props.onDeclineReasonChange(e.target.value)}
                 required
               />
