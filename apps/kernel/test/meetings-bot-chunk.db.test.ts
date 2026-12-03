@@ -106,9 +106,9 @@ suite('the meeting bot sends audio pieces (L4b-3, #6081)', () => {
     pools.push(appPool);
     appDb = createDb(appPool);
     runtime = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...meetingsCommands, useProbe], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] });
-    for (const key of ['owner', 'recorder', 'other', 'leaver', 'disabled']) users[key] = await upsertIdentity(appDb, { issuer: 'botchunk', subject: key, email: `${key}@botchunk.test`, name: key });
+    for (const key of ['owner', 'recorder', 'other', 'third', 'leaver', 'disabled']) users[key] = await upsertIdentity(appDb, { issuer: 'botchunk', subject: key, email: `${key}@botchunk.test`, name: key });
     orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Bot Chunk')).orgId;
-    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member')`, [orgId, users.recorder, users.other, users.leaver, users.disabled]);
+    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member'), ($1, $6, 'member')`, [orgId, users.recorder, users.other, users.third, users.leaver, users.disabled]);
     setBotEnabled(true);
   }, 300_000);
 
@@ -220,7 +220,8 @@ suite('the meeting bot sends audio pieces (L4b-3, #6081)', () => {
     await sqlAdmin("UPDATE ludy_meetings.bot_session SET token_expires_at = now() - interval '1 second' WHERE id = $1", [expired.started.sessionId]);
     const ended = await liveBot('other');
     await sqlAdmin("UPDATE ludy_meetings.capture_session SET ended_at = now(), ended_reason = 'stopped' WHERE meeting_id = $1", [ended.meetingId]);
-    const revoked = await liveBot();
+    // One recorder is in one call at a time (CAPTURE_ALREADY_RUNNING), so each of the three has a recorder of their own.
+    const revoked = await liveBot('third');
     await sqlAdmin("UPDATE ludy_meetings.bot_session SET status = 'ended', ended_at = now() WHERE id = $1", [revoked.started.sessionId]);
     const results = await Promise.all([expired, ended, revoked].map((b) => refusal(send(b.actor, piece(b.meetingId)))));
     for (const r of results) expect(r).toMatchObject({ code: 'UNAUTHENTICATED', status: 401 });
@@ -278,10 +279,11 @@ suite('the meeting bot sends audio pieces (L4b-3, #6081)', () => {
     // The old token is dead with its session.
     expect(await verifyBotToken(appDb, lost.done.token)).toBeNull();
     // A capture with a stored piece is a recording: once it is silent it stays closed.
-    const kept = await liveBot();
+    // (Another recorder: the first is in the restarted call, and one recorder is in one call at a time.)
+    const kept = await liveBot('other');
     await send(kept.actor, piece(kept.meetingId));
     await sqlAdmin("UPDATE ludy_meetings.capture_session SET last_seen_at = now() - interval '5 minutes' WHERE meeting_id = $1", [kept.meetingId]);
-    expect(await refusal(start('recorder', kept.meetingId))).toMatchObject({ code: 'LIVE_CLOSED' });
+    expect(await refusal(start('other', kept.meetingId))).toMatchObject({ code: 'LIVE_CLOSED' });
   });
 
   it('refuses a piece with BOT_OFF while the deployment switch is off', async () => {
