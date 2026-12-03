@@ -3,12 +3,13 @@
 // configure Signer/Approver/CC roles and normalized fields, manage direct signing links,
 // and instantiate envelopes in one click (#3526).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useNavigate, useParams } from '@tanstack/react-router';
+import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { cn } from '@ludy/ui/lib/utils';
 import { Card, CardContent, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
@@ -76,6 +77,7 @@ import {
   type SignSignerRole,
 } from '../lib/sign-fields.ts';
 import { buildDirectSigningUrl, buildPublicHubUrl, buildSigningUrl, copyTextToClipboard } from '../lib/sign-hash.ts';
+import { evaluateBulkTemplateEligibility } from '../lib/sign-bulk-csv.ts';
 import { toast } from '../lib/toast.ts';
 
 type TemplateFilterTab = 'all' | 'active' | 'draft' | 'archived';
@@ -1864,6 +1866,8 @@ export function SignTemplatesPage() {
       ? orpc.org.get.queryOptions()
       : { queryKey: ['org', 'get', 'noop'], queryFn: async () => null, enabled: false },
   );
+  const roleHere = meQuery.data?.orgs.find((o) => o.slug === slug)?.role ?? orgQuery.data?.role ?? null;
+  const canWriteSign = Boolean(meQuery.data || orgQuery.data) && Boolean(roleHere && roleHere !== 'viewer');
   const defaultPartyAName = meQuery.data?.orgs.find((o) => o.slug === slug)?.name ?? '';
 
   const canEditTemplateSharedSummary = useMemo(() => {
@@ -2181,6 +2185,16 @@ export function SignTemplatesPage() {
         subtitle={t('subtitle')}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            {slug ? (
+              <Link
+                to="/o/$slug/sign/bulk"
+                params={{ slug }}
+                className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11')}
+                data-testid="sign-tpl-bulk-page-link"
+              >
+                {t('bulkSendPageButton')}
+              </Link>
+            ) : null}
             <Button
               type="button"
               variant="outline"
@@ -2348,11 +2362,23 @@ export function SignTemplatesPage() {
                         {detail.template.status !== 'archived' ? (
                           <Button
                             type="button"
+                            className="min-h-11"
                             onClick={openInstantiateDialog}
                             data-testid="sign-tpl-instantiate-btn"
                           >
                             {t('instantiateButton')}
                           </Button>
+                        ) : null}
+                        {canWriteSign && slug && evaluateBulkTemplateEligibility(detail).eligible ? (
+                          <Link
+                            to="/o/$slug/sign/bulk"
+                            params={{ slug }}
+                            search={{ templateId: detail.template.id }}
+                            className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11')}
+                            data-testid="sign-tpl-bulk-send-btn"
+                          >
+                            {t('bulkSendButton')}
+                          </Link>
                         ) : null}
                         {detail.template.status === 'draft' ? (
                           <Button
