@@ -472,14 +472,21 @@ CREATE CONSTRAINT TRIGGER cash_voucher_fx_settlement_entry
   DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW EXECUTE FUNCTION ludy_finance.check_cash_voucher_fx_settlement_entry();
 
--- Prevent voiding a foreign-currency purchase/sale document while an unreversed FX settlement voucher references it.
+-- Prevent voiding a foreign-currency purchase/sale document while an FX settlement voucher is active on or after the reversal date.
 CREATE OR REPLACE FUNCTION ludy_finance.check_purchase_document_void_fx_settlement() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_void_date date;
 BEGIN
   PERFORM pg_catalog.pg_advisory_xact_lock(
     pg_catalog.hashtextextended('ludy_finance.fx_settlement:' || NEW.org_id::text || ':' || NEW.document_id::text, 0)
   );
+  SELECT e.entry_date
+    INTO v_void_date
+    FROM ludy_finance.journal_entry e
+   WHERE e.org_id = NEW.org_id AND e.id = NEW.reversal_entry_id;
+
   IF EXISTS (
     SELECT 1
       FROM ludy_finance.cash_voucher cv
@@ -500,7 +507,13 @@ BEGIN
                WHERE j2.org_id = j.org_id AND j2.source_type = j.source_type AND j2.source_id = j.source_id
                  AND j2.reverses_entry_id IS NULL AND j2.source_revision > j.source_revision
             )
-            AND EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = j.org_id AND r.reverses_entry_id = j.id)
+            AND EXISTS (
+              SELECT 1
+                FROM ludy_finance.journal_entry r
+               WHERE r.org_id = j.org_id
+                 AND r.reverses_entry_id = j.id
+                 AND (v_void_date IS NULL OR r.entry_date <= v_void_date)
+            )
        )
   ) THEN
     RAISE EXCEPTION 'cannot void purchase_document % while an unreversed FX settlement voucher references it', NEW.document_id;

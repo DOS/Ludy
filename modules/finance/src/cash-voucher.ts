@@ -58,7 +58,7 @@ import {
   voucherTotal,
   type VoucherProblem,
 } from './domain/cash-voucher.ts';
-import { loadOpenForeignInvoices, lockFxDocument, resolveFxSettlements } from './fx-settlement.ts';
+import { loadOpenForeignInvoices, lockFxDocument, lockFxPartyBalance, resolveFxSettlements } from './fx-settlement.ts';
 import { canonical } from './domain/money.ts';
 import { HISTORY_WINDOW, amountCheck, payrollLiabilityCheck } from './domain/anomaly.ts';
 import { learnFromVoucher } from './bank-rules.ts';
@@ -267,7 +267,13 @@ export async function buildVoucherProposal(
   }
   const party = partyId ? await findParty(ctx, partyId, false) : null;
   const partyGroupId = party ? (party.duplicate_of ?? party.id) : null;
-  const fxSettlements = await resolveFxSettlements(ctx, { type: input.type, date: input.date, legalEntityId, partyGroupId, lines: input.lines });
+  const fxSettlements = await resolveFxSettlements(ctx, {
+    type: input.type,
+    date: input.date,
+    legalEntityId,
+    partyGroupId,
+    lines: input.lines.map((l) => ({ account: l.account, amount: l.amount, ...(l.fxSettlement ? { fxSettlement: l.fxSettlement } : {}) })),
+  });
   const proposalLines = input.lines.map((l, i) => ({
     account: l.account,
     amount: l.amount,
@@ -359,12 +365,15 @@ export async function recordVoucherPayload(
   // Posting: the entity's books are locked before the first read of them (the accounts below, the pay checks after): a switch of regime cannot commit in between.
   await lockBooks(ctx, legalEntityId);
   const fxDocIds = [...new Set(payload.lines.flatMap((l) => (l.fxSettlement ? [l.fxSettlement.documentId.toLowerCase()] : [])))].sort();
-  for (const docId of fxDocIds) await lockFxDocument(ctx, docId);
   const extraFxAccounts = payload.lines.flatMap((l) => (l.fxSettlement?.fxDiffAccount ? [l.fxSettlement.fxDiffAccount] : []));
   await refuseChangedBooks(ctx, payload, legalEntityId, [payload.cashAccount, ...payload.lines.map((l) => l.account), ...extraFxAccounts]);
   await checkVoucherAccounts(ctx, payload, { legalEntityId, date: payload.date });
   const party = partyId ? await findParty(ctx, partyId, true) : null;
   const partyGroupId = party ? (party.duplicate_of ?? party.id) : null;
+  if (fxDocIds.length > 0 && partyGroupId) {
+    await lockFxPartyBalance(ctx, legalEntityId, isInflow(payload.type) ? 'sale' : 'purchase', partyGroupId);
+  }
+  for (const docId of fxDocIds) await lockFxDocument(ctx, docId);
   if (fxDocIds.length > 0) {
     const recomputed = await resolveFxSettlements(ctx, {
       type: payload.type,
@@ -372,6 +381,7 @@ export async function recordVoucherPayload(
       legalEntityId,
       partyGroupId,
       lines: payload.lines.map((l) => ({
+        account: l.account,
         amount: l.amount,
         ...(l.fxSettlement
           ? { fxSettlement: { documentId: l.fxSettlement.documentId, foreignAmount: l.fxSettlement.foreignAmount, exchangeRate: l.fxSettlement.settlementRate } }

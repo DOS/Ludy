@@ -12,6 +12,11 @@ import { latestRevision } from './source-entry.ts';
 export const lockFxDocument = (ctx: QueryContext, documentId: string) =>
   sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_finance.fx_settlement:${ctx.orgId}:${documentId.toLowerCase()}`}, 0))`.execute(ctx.trx);
 
+export const lockFxPartyBalance = (ctx: QueryContext, legalEntityId: string, direction: 'purchase' | 'sale', partyGroupId: string) =>
+  sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_finance.fx_party:${ctx.orgId}:${legalEntityId}:${direction}:${partyGroupId.toLowerCase()}`}, 0))`.execute(
+    ctx.trx,
+  );
+
 // True when `cv` has no reversal posted on or before `beforeEntryDate` (or ever when `beforeEntryDate` is omitted).
 const voucherActiveAsOfSql = (cvAlias: 'cv', beforeEntryDate?: string) => {
   const cv = sql.raw(cvAlias);
@@ -72,17 +77,33 @@ export async function settledFxAmountsByDocument(
   return out;
 }
 
-// Returns the voucher id of an active unreversed FX settlement on `documentId`, or null when safe to void.
-export async function activeFxSettlementVoucherId(ctx: QueryContext, documentId: string): Promise<string | null> {
+// Returns the voucher id of an active FX settlement on `documentId` (still active on `asOfDate` when reversing/voiding), or null when safe.
+export async function activeFxSettlementVoucherId(ctx: QueryContext, documentId: string, asOfDate?: string): Promise<string | null> {
+  const docText = documentId.toLowerCase();
   const { rows } = await sql<{ id: string }>`
     SELECT cv.id
       FROM ludy_finance.cash_voucher cv
       CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(cv.fx_settlements) AS elem
      WHERE cv.org_id = ${ctx.orgId}::uuid
        AND cv.fx_settlements IS NOT NULL
-       AND cv.fx_settlements @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('documentId', ${documentId.toLowerCase()}))
+       AND cv.fx_settlements @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('documentId', ${docText}::text))
        AND pg_catalog.lower(elem ->> 'documentId')::uuid = ${documentId}::uuid
-       AND ${voucherActiveAsOfSql('cv')}
+       AND NOT EXISTS (
+         SELECT 1
+           FROM ludy_finance.journal_entry e
+          WHERE e.org_id = cv.org_id
+            AND e.source_type = ${VOUCHER_SOURCE}
+            AND e.source_id = cv.id
+            AND e.reverses_entry_id IS NULL
+            AND ${latestRevision('e')}
+            AND EXISTS (
+              SELECT 1
+                FROM ludy_finance.journal_entry r
+               WHERE r.org_id = e.org_id
+                 AND r.reverses_entry_id = e.id
+                 ${asOfDate !== undefined ? sql`AND r.entry_date <= ${asOfDate}::date` : sql``}
+            )
+       )
      LIMIT 1`.execute(ctx.trx);
   return rows[0]?.id ?? null;
 }
@@ -268,6 +289,41 @@ export async function loadOpenForeignInvoices(
   return out;
 }
 
+// Batched lookup for bank-groups: open foreign invoices whose normalized number matches one of `invoiceNumbers`.
+export async function openForeignInvoicesByNumbers(
+  ctx: QueryContext,
+  legalEntityId: string,
+  direction: 'purchase' | 'sale',
+  invoiceNumbers: readonly string[],
+): Promise<Array<{ partyId: string; partyGroupId: string; normalizedNumber: string; issueDate: string }>> {
+  const unique = [...new Set(invoiceNumbers.map((n) => n.trim()).filter(Boolean))];
+  if (unique.length === 0) return [];
+  const normalizedNumber = sql<string>`CASE WHEN pg_catalog.regexp_replace(d.invoice_number, '[[:space:]]+', '', 'g') ~ '^[0-9]+$' THEN pg_catalog.regexp_replace(pg_catalog.regexp_replace(d.invoice_number, '[[:space:]]+', '', 'g'), '^0+(?=[0-9])', '') ELSE pg_catalog.upper(pg_catalog.regexp_replace(d.invoice_number, '[[:space:]]+', '', 'g')) END`;
+  const { rows } = await sql<{ party_id: string; party_group_id: string; normalized_number: string; invoice_date: string }>`
+    SELECT DISTINCT d.party_id::text AS party_id,
+           coalesce(p.duplicate_of, p.id)::text AS party_group_id,
+           ${normalizedNumber} AS normalized_number,
+           d.invoice_date::text AS invoice_date
+      FROM ludy_finance.purchase_document d
+      JOIN ludy_kernel.party p ON p.org_id = d.org_id AND p.id = d.party_id
+      LEFT JOIN ludy_finance.purchase_document_void v ON v.org_id = d.org_id AND v.document_id = d.id
+     WHERE d.org_id = ${ctx.orgId}::uuid
+       AND d.legal_entity_id = ${legalEntityId}::uuid
+       AND d.direction = ${direction}
+       AND v.document_id IS NULL
+       AND pg_catalog.upper(pg_catalog.btrim(d.currency)) <> 'VND'
+       AND d.exchange_rate IS NOT NULL
+       AND d.foreign_total IS NOT NULL
+       AND d.foreign_total > 0
+       AND d.total > 0
+       AND ${normalizedNumber} = ANY(${sql.val(unique)}::text[])
+       AND NOT EXISTS (
+         SELECT 1 FROM ludy_finance.supplier_payment sp
+          WHERE sp.org_id = d.org_id AND sp.purchase_document_id = d.id AND sp.status IN ('approved', 'paid')
+       )`.execute(ctx.trx);
+  return rows.map((r) => ({ partyId: r.party_id, partyGroupId: r.party_group_id, normalizedNumber: r.normalized_number, issueDate: r.invoice_date }));
+}
+
 function throwFxError(error: FxSettlementError): never {
   if (error.code === 'OVER_SETTLED') {
     throw new DomainError('FX_INVOICE_OVERSETTLED', 409, 'Số tiền ngoại tệ thanh toán vượt quá số dư còn lại của hóa đơn');
@@ -307,7 +363,7 @@ async function assertFxTimelineAndLedgerBalance(
           CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(cv.fx_settlements) AS elem
          WHERE cv.org_id = ${ctx.orgId}::uuid
            AND cv.fx_settlements IS NOT NULL
-           AND cv.fx_settlements @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('documentId', ${b.documentId.toLowerCase()}))
+           AND cv.fx_settlements @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('documentId', ${b.documentId.toLowerCase()}::text))
            AND pg_catalog.lower(elem ->> 'documentId') = ${b.documentId.toLowerCase()}
          GROUP BY cv.id, e.entry_date, e.org_id, e.id
       ),
@@ -394,7 +450,7 @@ export async function resolveFxSettlements(
     date: string;
     legalEntityId: string;
     partyGroupId: string | null;
-    lines: ReadonlyArray<{ amount: string; fxSettlement?: VoucherFxSettlementRequest | undefined }>;
+    lines: ReadonlyArray<{ account?: string | undefined; amount: string; fxSettlement?: VoucherFxSettlementRequest | undefined }>;
   },
 ): Promise<Array<VoucherFxSettlement | undefined>> {
   const requests = params.lines.map((l) => l.fxSettlement);
@@ -403,6 +459,26 @@ export async function resolveFxSettlements(
   const docIds = [...new Set(requests.flatMap((r) => (r ? [r.documentId.toLowerCase()] : [])))].sort();
   const docs = await loadOpenForeignInvoices(ctx, { legalEntityId: params.legalEntityId, direction, documentIds: docIds, limit: docIds.length + 1 });
   const byId = new Map(docs.map((d) => [d.documentId.toLowerCase(), d]));
+  const accountPrefix = direction === 'sale' ? '131%' : '331%';
+  const { rows: postedEntries } = await sql<{ source_id: string; entry_date: string; account_code: string | null }>`
+    SELECT je.source_id::text AS source_id,
+           je.entry_date::text AS entry_date,
+           (
+             SELECT l.account_code
+               FROM ludy_finance.journal_line l
+              WHERE l.org_id = je.org_id
+                AND l.entry_id = je.id
+                AND l.account_code LIKE ${accountPrefix}
+              ORDER BY l.line_no
+              LIMIT 1
+           ) AS account_code
+      FROM ludy_finance.journal_entry je
+     WHERE je.org_id = ${ctx.orgId}::uuid
+       AND je.source_type = 'finance.purchase_document'
+       AND je.source_id = ANY(${sql.val(docIds)}::uuid[])
+       AND je.reverses_entry_id IS NULL
+       AND ${latestRevision('je')}`.execute(ctx.trx);
+  const postedByDocId = new Map(postedEntries.map((r) => [r.source_id.toLowerCase(), r]));
   const inVoucherForeign = new Map<string, DecimalValue>();
   const inVoucherBook = new Map<string, DecimalValue>();
   const out: Array<VoucherFxSettlement | undefined> = [];
@@ -417,11 +493,20 @@ export async function resolveFxSettlements(
     if (!doc) {
       throw new DomainError('FX_DOCUMENT_NOT_OPEN', 409, 'Không tìm thấy hóa đơn ngoại tệ còn dư chưa thanh toán cho pháp nhân và loại chứng từ này');
     }
-    if (doc.issueDate > params.date) {
-      throw new DomainError('FX_DATE_BEFORE_INVOICE', 422, 'Ngày chứng từ thanh toán không được trước ngày lập của hóa đơn ngoại tệ', {
-        invoiceDate: doc.issueDate,
+    const posted = postedByDocId.get(key);
+    const effectiveInvoiceDate = posted ? (posted.entry_date > doc.issueDate ? posted.entry_date : doc.issueDate) : doc.issueDate;
+    if (effectiveInvoiceDate > params.date) {
+      throw new DomainError('FX_DATE_BEFORE_INVOICE', 422, 'Ngày chứng từ thanh toán không được trước ngày ghi sổ của hóa đơn ngoại tệ', {
+        invoiceDate: effectiveInvoiceDate,
         voucherDate: params.date,
       });
+    }
+    if (posted?.account_code && params.lines[i]!.account && params.lines[i]!.account !== posted.account_code) {
+      throw new DomainError(
+        'FX_SETTLEMENT_INVALID',
+        422,
+        `Tài khoản công nợ ${params.lines[i]!.account} không khớp tài khoản ${posted.account_code} đã ghi sổ của hóa đơn ngoại tệ`,
+      );
     }
     if (!params.partyGroupId || doc.partyGroupId !== params.partyGroupId) {
       throw new DomainError('FX_PARTY_MISMATCH', 422, 'Đối tượng trên chứng từ không khớp với đối tượng của hóa đơn ngoại tệ');

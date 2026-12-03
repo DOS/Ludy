@@ -235,6 +235,10 @@ export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; on
     fields.edit('party');
     editLines();
     const crossingDirection = isInflow(next) !== isInflow(type);
+    if (crossingDirection) {
+      setFxSearch('');
+      setSelectedFxById({});
+    }
     // The usual counter account follows the type while the user has not changed it.
     setLines((current) =>
       current.map((l) => ({

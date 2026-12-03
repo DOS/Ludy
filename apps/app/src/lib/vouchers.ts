@@ -112,7 +112,7 @@ export function parseForeignAmount(text: string, maxDecimals = 4): string | null
   const [whole = '', fraction = ''] = plain.split('.');
   const trimmedWhole = whole.replace(/^0+(?=\d)/, '');
   const trimmedFraction = fraction.replace(/0+$/, '');
-  if (trimmedWhole.length > 13 || fraction.length > maxDecimals || trimmedFraction.length > maxDecimals || !/[1-9]/.test(trimmedWhole + trimmedFraction)) {
+  if (trimmedWhole.length > 16 || fraction.length > maxDecimals || trimmedFraction.length > maxDecimals || !/[1-9]/.test(trimmedWhole + trimmedFraction)) {
     return null;
   }
   return trimmedFraction ? `${trimmedWhole}.${trimmedFraction}` : trimmedWhole;

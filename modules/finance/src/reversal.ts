@@ -150,10 +150,10 @@ async function refuseOpenReversal(ctx: CommandContext, entryId: string): Promise
   }
 }
 
-// A foreign-currency purchase or sales document cannot be voided while an unreversed FX settlement voucher references it (#963).
-async function refuseFxSettledDocumentReversal(ctx: QueryContext, entry: { source_type: string; source_id: string }): Promise<void> {
+// A foreign-currency purchase or sales document cannot be voided while an FX settlement voucher is active on or after the reversal date (#963).
+async function refuseFxSettledDocumentReversal(ctx: QueryContext, entry: { source_type: string; source_id: string }, reversalDate: string): Promise<void> {
   if (entry.source_type !== PURCHASE_SOURCE) return;
-  const voucherId = await activeFxSettlementVoucherId(ctx, entry.source_id);
+  const voucherId = await activeFxSettlementVoucherId(ctx, entry.source_id, reversalDate);
   if (voucherId) {
     throw new DomainError(
       'FX_SETTLEMENT_EXISTS',
@@ -198,7 +198,7 @@ export const prepareReversal = defineCommand({
     const notes = await marketplaceReversalNotes(ctx, entry, request.entryDate);
     // The voucher of a settled supplier payment is not reversed while the payment is paid (#3700 S3c).
     await refuseSupplierPaymentReversal(ctx, entry);
-    await refuseFxSettledDocumentReversal(ctx, entry);
+    await refuseFxSettledDocumentReversal(ctx, entry, request.entryDate);
     // The proposal belongs to the entry's legal entity (#1538), which the payload does not name.
     return {
       kind: REVERSAL_KIND,
@@ -240,7 +240,7 @@ export async function postReversal(
   if (!ctx.proposalId) throw new DomainError('FORBIDDEN', 403, 'Lệnh này chỉ chạy qua đề xuất đã duyệt');
   // Under the entity's lock and the books of the day of the mirror, for every poster of a reversal (the approval of one and a replacement invoice).
   await refuseRegimeChange(ctx, entry, entryDate);
-  await refuseFxSettledDocumentReversal(ctx, entry);
+  await refuseFxSettledDocumentReversal(ctx, entry, entryDate);
   const lines = await ctx.trx
     .selectFrom('ludy_finance.journal_line')
     .select(['line_no', 'account_code', 'debit', 'credit', 'party_id', 'memo'])

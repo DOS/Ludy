@@ -21,7 +21,7 @@ import { numbersIn } from './domain/bank-match.ts';
 import { classifyLine, invoiceKey, sharedInvoices, type Classified } from './domain/bank-groups.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
-import { loadOpenForeignInvoices } from './fx-settlement.ts';
+import { openForeignInvoicesByNumbers } from './fx-settlement.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { latestRevision } from './source-entry.ts';
 
@@ -87,6 +87,23 @@ export const bankMatchGroups = defineQuery({
     const open = await findBankLines(ctx, ids.filter((r) => states.get(r.id)?.status === 'open').map((r) => r.id));
     const byId = new Map(open.map((l) => [l.id, l]));
     const parties = await readParties(ctx);
+    const numbersByBucket = new Map<string, Set<string>>();
+    for (const line of open) {
+      const nums = numbersIn(line.description);
+      if (nums.size === 0) continue;
+      const key = `${line.legalEntityId}:${new Decimal(line.amount).isPositive() ? 'sale' : 'purchase'}`;
+      let set = numbersByBucket.get(key);
+      if (!set) {
+        set = new Set();
+        numbersByBucket.set(key, set);
+      }
+      for (const n of nums) set.add(n);
+    }
+    const foreignHitsByBucket = new Map<string, Awaited<ReturnType<typeof openForeignInvoicesByNumbers>>>();
+    for (const [key, nums] of numbersByBucket) {
+      const [legalEntityId, direction] = key.split(':') as [string, 'sale' | 'purchase'];
+      foreignHitsByBucket.set(key, await openForeignInvoicesByNumbers(ctx, legalEntityId, direction, [...nums]));
+    }
     const rows: Array<{ id: string; made: BankMatchLine; partyId: string | null; classified: Classified; amount: DecimalValue; inflow: boolean }> = [];
     const balances = new Map<string, DecimalValue | null>();
     for (const { id } of ids) {
@@ -105,17 +122,12 @@ export const bankMatchGroups = defineQuery({
       let singleIsForeign = exactAll.length === 1 && exactAll[0]!.currency !== 'VND';
       let covers: boolean | null = null;
       if (partyId && strong && only && !singleIsForeign && made.candidates.length === 1 && !line.ambiguous) {
-        const mentioned = [...numbersIn(line.description)];
-        if (mentioned.length > 0) {
-          const foreignMention = await loadOpenForeignInvoices(ctx, {
-            legalEntityId: line.legalEntityId,
-            direction: inflow ? 'sale' : 'purchase',
-            partyIds: [partyId],
-            invoiceNumbers: mentioned,
-            beforeDate: line.date,
-            limit: 1,
-          });
-          if (foreignMention.length > 0) singleIsForeign = true;
+        const mentioned = numbersIn(line.description);
+        if (mentioned.size > 0) {
+          const hits = foreignHitsByBucket.get(`${line.legalEntityId}:${inflow ? 'sale' : 'purchase'}`) ?? [];
+          if (hits.some((h) => (h.partyId === partyId || h.partyGroupId === partyId) && h.issueDate <= line.date && mentioned.has(h.normalizedNumber))) {
+            singleIsForeign = true;
+          }
         }
       }
       if (partyId && strong && only && !singleIsForeign && made.candidates.length === 1 && !line.ambiguous) {
