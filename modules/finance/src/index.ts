@@ -11,7 +11,7 @@ import { fixedAssetCommands, fixedAssetQueries } from './fixed-assets.ts';
 import { createAccount, setVendorDefaultAccount, updateAccount } from './accounts.ts';
 import { categorizationCommands, categorizationQueries } from './categorization.ts';
 import { recordPurchase, revisePurchase } from './record.ts';
-import { cashVouchers, prepareVoucher, recordVoucher, vouchersList } from './cash-voucher.ts';
+import { cashVouchers, openForeignInvoices, prepareVoucher, recordVoucher, vouchersList } from './cash-voucher.ts';
 import { prepareJournalVoucher, recordJournalVoucher } from './journal-voucher.ts';
 import { prepareYearClosing, recordYearClosing } from './year-closing.ts';
 import { prepareReversal, reverseEntry } from './reversal.ts';
@@ -312,6 +312,7 @@ export * from './domain/vat-01gtgt-xml.ts';
 export * from './domain/ledger-reports.ts';
 export * from './domain/opening-balance.ts';
 export * from './domain/cash-voucher.ts';
+export * from './domain/foreign-currency.ts';
 export * from './domain/bank-statement.ts';
 export * from './domain/bank-match.ts';
 export { type OrgChartAccount } from './accounts.ts';
@@ -393,6 +394,7 @@ export const financeQueries = [
   partyInvoiceSummaryQuery,
   openingBalancePreview,
   vouchersList,
+  openForeignInvoices,
   cashVouchers,
   portalListSource,
   portalListReconcile,

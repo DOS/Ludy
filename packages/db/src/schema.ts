@@ -500,6 +500,24 @@ export type OrgAccountTable = Refine<
 // per org and type (any number given is replaced), and rows never change.
 export const VOUCHER_TYPES = ['cash_receipt', 'cash_payment', 'bank_credit', 'bank_debit'] as const;
 export type VoucherType = (typeof VOUCHER_TYPES)[number];
+export interface StoredCashVoucherFxSettlement {
+  voucherLineNo: number;
+  settlementJournalLineNo: number;
+  diffJournalLineNo: number | null;
+  documentId: string;
+  accountCode: string;
+  invoiceSeries?: string;
+  invoiceNumber?: string;
+  currency: string;
+  foreignAmount: string;
+  bookRate: string;
+  settlementRate: string;
+  bookVnd: string;
+  paidVnd: string;
+  fxDiffAccount: '515' | '635' | null;
+  fxDiffVnd: string;
+}
+
 export type CashVoucherTable = Refine<
   G.FinanceCashVoucherTable,
   {
@@ -510,8 +528,9 @@ export type CashVoucherTable = Refine<
     // (replica mode) keeps number_period '-' and has no allocation.
     number_period: ColumnType<string, never, never>;
     number_allocation_id: ColumnType<string | null, never, never>;
+    fx_settlements: ColumnType<StoredCashVoucherFxSettlement[] | null, StoredCashVoucherFxSettlement[] | null | undefined, never>;
   },
-  'number' | 'legal_entity_id' | 'number_period' | 'number_allocation_id'
+  'number' | 'legal_entity_id' | 'number_period' | 'number_allocation_id' | 'fx_settlements'
 >;
 
 // The accountant's marks on input invoices that need proof of non-cash payment (#917). Append-only; the latest mark

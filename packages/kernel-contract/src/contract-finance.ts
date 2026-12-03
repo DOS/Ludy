@@ -286,7 +286,7 @@ import {
   zFinanceQuarterSummaryInput,
   zQuarterSummaryExplanation,
 } from './finance-quarter-summary.ts';
-import { zCashVoucherPage, zVoucherCursor } from './cash-voucher.ts';
+import { zCashVoucherPage, zOpenForeignInvoice, zVoucherCursor } from './cash-voucher.ts';
 import { zFixedAsset, zFixedAssetCreate, zFixedAssetEnd } from './fixed-asset.ts';
 import { zStatementsHtkkCheck, zStatementsHtkkYear } from './statements-htkk.ts';
 import { zBookEntity } from './legal-entity.ts';
@@ -388,6 +388,10 @@ export const financeContractParts = {
         z.object({ from: zLocalDate.optional(), to: zLocalDate.optional(), type: zVoucherType.optional(), before: zVoucherCursor.optional(), legalEntityId: zId.optional() }),
       )
       .output(zCashVoucherPage),
+    // Open foreign-currency invoices for a party & direction (#963), available for settlement with FX gain/loss.
+    openForeignInvoices: oc
+      .input(z.object({ partyId: zId, direction: z.enum(['purchase', 'sale']), search: z.string().trim().max(50).optional(), legalEntityId: zId.optional() }))
+      .output(z.array(zOpenForeignInvoice)),
     // What MISA's import will refuse or cut in one of the seven MISA SME voucher exports (#3848), found by code over the rows the file is built from, before the download. A read; the export is unchanged and never blocked.
     misaCheck: oc.input(zMisaCheckAsk).output(zMisaCheck),
     // The finance coworker's one line above that list (#3848 slice B): the check run again on the server and one metered sentence about its counts when there is a model. A read; it changes no voucher.

@@ -4789,6 +4789,9 @@ export function createRpcHandler(
       list: os.vouchers.list.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.vouchers.list', input, { actor, orgId })),
       ),
+      openForeignInvoices: os.vouchers.openForeignInvoices.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.vouchers.open_foreign_invoices', input, { actor, orgId })),
+      ),
       // What would be sent to MISA AMIS Kế toán (#3901): a read over the same vouchers as the MISA SME export, in the caller's own context. It sends nothing and calls no one.
       misaAmisPreview: os.vouchers.misaAmisPreview.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => misaAmisPreview((name, query) => runtime.query(name, query, { actor, orgId }), input)),

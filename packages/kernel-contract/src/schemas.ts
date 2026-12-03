@@ -676,6 +676,55 @@ export const zVoucherAmount = z
   .regex(/^\d{1,15}$/, 'whole VND amount')
   .refine((v) => /[1-9]/.test(v), 'amount above zero');
 
+// A whole number of VND, at most 15 digits; 0 allowed.
+export const zJournalAmount = z.string().regex(/^\d{1,15}$/, 'whole VND amount');
+
+// ISO 4217 minor units matching ludy_kernel.currency (#963). VND, JPY and KRW have none.
+export const CURRENCY_MINOR_UNITS: Readonly<Record<string, number>> = {
+  VND: 0,
+  JPY: 0,
+  KRW: 0,
+  USD: 2,
+  EUR: 2,
+  GBP: 2,
+  CNY: 2,
+  SGD: 2,
+  THB: 2,
+  KWD: 3,
+  BHD: 3,
+  CLF: 4,
+};
+
+// Positive foreign-currency amount, up to 4 decimals (numeric(20,4)).
+export const zForeignAmount = z
+  .string()
+  .regex(/^\d{1,16}(\.\d{1,4})?$/, 'positive foreign decimal string')
+  .refine((v) => /[1-9]/.test(v), 'positive');
+
+// Request details when a voucher line settles a foreign-currency invoice (#963).
+export const zVoucherFxSettlementRequest = z.object({
+  documentId: zId,
+  foreignAmount: zForeignAmount,
+  exchangeRate: zExchangeRate,
+});
+export type VoucherFxSettlementRequest = z.infer<typeof zVoucherFxSettlementRequest>;
+
+// Server-computed snapshot of a foreign-currency settlement line stored on the proposal and voucher view (#963).
+export const zVoucherFxSettlement = z.object({
+  documentId: zId,
+  invoiceSeries: z.string().max(50),
+  invoiceNumber: z.string().max(50),
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  foreignAmount: zForeignAmount,
+  bookRate: zExchangeRate,
+  settlementRate: zExchangeRate,
+  bookVnd: zVoucherAmount,
+  paidVnd: zVoucherAmount,
+  fxDiffAccount: z.enum(['515', '635']).nullable(),
+  fxDiffVnd: zJournalAmount,
+});
+export type VoucherFxSettlement = z.infer<typeof zVoucherFxSettlement>;
+
 // One line of the voucher: the account the money settles (131 a customer's debt, 331 a vendor's, 6422 an expense, ...)
 // and how much of the voucher's total goes to it.
 export const zVoucherLine = z.object({
@@ -685,6 +734,18 @@ export const zVoucherLine = z.object({
   memo: z.string().trim().max(300).optional(),
 });
 export type VoucherLine = z.infer<typeof zVoucherLine>;
+
+// A request line may optionally settle a foreign-currency invoice (#963).
+export const zVoucherLineRequest = zVoucherLine.extend({
+  fxSettlement: zVoucherFxSettlementRequest.optional(),
+});
+export type VoucherLineRequest = z.infer<typeof zVoucherLineRequest>;
+
+// A proposal line carries the server-verified FX settlement snapshot (#963).
+export const zVoucherProposalLine = zVoucherLine.extend({
+  fxSettlement: zVoucherFxSettlement.optional(),
+});
+export type VoucherProposalLine = z.infer<typeof zVoucherProposalLine>;
 
 // Why a party is suggested for a statement line, strongest first (finance domain/bank-match.ts): its tax code is in the
 // description; an invoice of the line's amount is named there; its name is there; its open balance equals the amount.
@@ -740,7 +801,7 @@ export const zCashVoucherProposal = z.object({
   party: z.object({ id: zId, name: z.string().max(500), taxCode: z.string().max(20).nullable() }).nullable(),
   personName: z.string().max(200).nullable(),
   description: z.string().min(1).max(300),
-  lines: z.array(zVoucherLine).min(1).max(VOUCHER_MAX_LINES),
+  lines: z.array(zVoucherProposalLine).min(1).max(VOUCHER_MAX_LINES),
   total: zVoucherAmount,
   // The bank statement line the voucher settles (#326); absent on vouchers entered by hand.
   bankLineId: zId.optional(),
@@ -762,7 +823,6 @@ export type CashVoucherProposal = z.infer<typeof zCashVoucherProposal>;
 
 // General journal vouchers (issue #888; journal-voucher.ts has the rest). A whole number of VND, at most 15 digits; 0
 // on the side a line does not use.
-export const zJournalAmount = z.string().regex(/^\d{1,15}$/, 'whole VND amount');
 export const JOURNAL_VOUCHER_MAX_LINES = 50;
 // A single month of a marketplace settlement writes at most 8 lines (131, 521, 511, 33311, plus withheld VAT and PIT for a household). The combined settlement proposal carries every month's lines
 // across the calendar range the marketplace importers accept (2000-01 to 2100-12 = 1,212 months) while each posted voucher stays at most 8 lines (#4341).

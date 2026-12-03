@@ -737,4 +737,43 @@ describe('checkPortalList for a sales list', () => {
       error: expect.stringContaining(`mã số thuế ${BRANCH}, không phải của công ty này (${HEAD})`),
     });
   });
+
+  it('reconciles foreign-currency invoices on original foreign amounts and flags currency or missing foreign amounts cleanly (#963)', () => {
+    const usdMatched = reconcilePortalList(
+      [portal('201', { currency: 'USD', subtotal: '100.00', vatAmount: '10.00', total: '110.00' })],
+      [ludy('201', { currency: 'USD', vatAmount: '10', total: '110' })],
+      PERIOD,
+    );
+    expect(usdMatched.items).toMatchObject([{ outcome: 'matched', differences: [] }]);
+
+    // Minor-unit tolerance for USD is 0.01: 0.01 matches, 0.05 differs.
+    const usdTolerance = reconcilePortalList(
+      [portal('202', { currency: 'USD', vatAmount: '10.00', total: '110.00' })],
+      [ludy('202', { currency: 'USD', vatAmount: '10.01', total: '110.01' })],
+      PERIOD,
+    );
+    expect(usdTolerance.items[0]?.outcome).toBe('matched');
+
+    const usdMismatch = reconcilePortalList(
+      [portal('203', { currency: 'USD', vatAmount: '10.00', total: '110.00' })],
+      [ludy('203', { currency: 'USD', vatAmount: '10.00', total: '110.50' })],
+      PERIOD,
+    );
+    expect(usdMismatch.items[0]).toMatchObject({ outcome: 'amount_mismatch', differences: ['total'] });
+
+    // Currency mismatch or legacy VND-only foreign record flags ['currency'] rather than spurious total/vat mismatches.
+    const currencyMismatch = reconcilePortalList(
+      [portal('204', { currency: 'USD', vatAmount: '10.00', total: '110.00' })],
+      [ludy('204', { currency: 'VND', vatAmount: '250000', total: '2750000' })],
+      PERIOD,
+    );
+    expect(currencyMismatch.items[0]).toMatchObject({ outcome: 'amount_mismatch', differences: ['currency'] });
+
+    const missingForeign = reconcilePortalList(
+      [portal('205', { currency: 'USD', vatAmount: '10.00', total: '110.00' })],
+      [ludy('205', { currency: 'USD', vatAmount: '250000', total: '2750000', foreignAmountsMissing: true })],
+      PERIOD,
+    );
+    expect(missingForeign.items[0]).toMatchObject({ outcome: 'amount_mismatch', differences: ['currency'] });
+  });
 });

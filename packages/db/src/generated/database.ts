@@ -1254,6 +1254,7 @@ export interface FinanceCashVoucherTable {
   payroll_run_id: ColumnType<string | null, string | null, NotGranted>;
   payroll_payment_kind: ColumnType<string | null, string | null, NotGranted>;
   supplier_payment_id: ColumnType<string | null, string | null, NotGranted>;
+  fx_settlements: ColumnType<unknown, string | null | undefined, NotGranted>;
 }
 
 /** ludy_finance.categorization_rule */

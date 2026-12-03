@@ -11,6 +11,8 @@ import type { MemberRole } from '@ludy/db';
 import { z } from 'zod';
 import { defineQuery } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
+import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
+import { latestRevision } from './source-entry.ts';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 
@@ -45,6 +47,20 @@ export const supplierPaymentPayable = defineQuery({
          AND NOT EXISTS (SELECT 1 FROM ludy_finance.supplier_payment sp WHERE sp.org_id = d.org_id AND sp.purchase_document_id = d.id AND sp.status IN ('approved', 'paid'))
          AND NOT EXISTS (SELECT 1 FROM ludy_kernel.proposal q WHERE q.org_id = d.org_id AND q.command = ${SUPPLIER_PAYMENT_COMMAND} AND q.status = 'pending'
                            AND pg_catalog.lower(q.payload ->> 'purchaseDocumentId') = d.id::text)
+         AND NOT EXISTS (
+               SELECT 1
+                 FROM ludy_finance.cash_voucher cv
+                 CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(cv.fx_settlements) AS elem
+                WHERE cv.org_id = d.org_id
+                  AND cv.fx_settlements IS NOT NULL
+                  AND pg_catalog.lower(elem ->> 'documentId')::uuid = d.id
+                  AND NOT EXISTS (
+                    SELECT 1 FROM ludy_finance.journal_entry e
+                     WHERE e.org_id = cv.org_id AND e.source_type = ${VOUCHER_SOURCE} AND e.source_id = cv.id
+                       AND e.reverses_entry_id IS NULL AND ${latestRevision('e')}
+                       AND EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)
+                  )
+             )
        ORDER BY d.invoice_date, d.id
        LIMIT ${SUPPLIER_PAYABLE_MAX + 1}`.execute(ctx.trx);
     const shown = rows.slice(0, SUPPLIER_PAYABLE_MAX);
