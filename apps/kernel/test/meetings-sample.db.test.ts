@@ -198,7 +198,7 @@ suite('Sample meeting on first use (#6178)', () => {
     );
     const mcpActor: UserActor = {
       type: 'user',
-      userId: users.owner,
+      userId: users.owner as string,
       aal: 'aal1',
       mcp: { grantId, clientId: `client-${grantId}`, clientName: 'Test client', scopes: ['ludy.read'], kind: 'company' },
     };

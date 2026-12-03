@@ -44,12 +44,13 @@ describe('meetings manifest and constants', () => {
     expect(meetingsManifest.tables.ludy_meetings.audio_segment).toBeDefined();
     expect(meetingsManifest.tables.ludy_meetings.meeting_video).toBeDefined();
     expect(meetingsManifest.tables.ludy_meetings.media_key).toBeDefined();
-    expect(meetingsManifest.routes).toHaveLength(4);
+    expect(meetingsManifest.routes).toHaveLength(5);
     expect(meetingsManifest.routes[0].path).toBe('meetings');
     expect(meetingsManifest.routes[1].path).toBe('meetings/record');
-    expect(meetingsManifest.routes[2].path).toBe('meetings/$id');
+    expect(meetingsManifest.routes[2].path).toBe('meetings/sample');
+    expect(meetingsManifest.routes[3].path).toBe('meetings/$id');
     // The printable minutes, outside the org's frame (A4, #3162).
-    expect(meetingsManifest.routes[3].path).toBe('print/meeting-minutes/$id');
+    expect(meetingsManifest.routes[4].path).toBe('print/meeting-minutes/$id');
     // One menu item, in the Cộng tác app next to the team's tasks and notes (#3225).
     expect(meetingsManifest.nav).toEqual([{ app: 'teamwork', group: 'work', path: 'meetings', label: 'meetings' }]);
   });
