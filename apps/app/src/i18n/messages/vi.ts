@@ -9946,9 +9946,11 @@ export const vi = {
     status: {
       active: 'Đang kết nối',
       expired: 'Đã hết hạn, hãy kết nối lại',
+      owner_left: 'Cần kết nối lại',
       revoked: 'Đã ngắt',
       error: 'Có lỗi, hãy kết nối lại',
     },
+    ownerLeftNotice: 'Người đã kết nối nhà cung cấp này không còn là chủ sở hữu hoặc quản trị viên nên thông tin đăng nhập đã lưu không dùng được. Chủ sở hữu hoặc quản trị viên cần kết nối lại.',
     states: {
       works: 'Kết nối dùng được',
       wrong_credentials: 'Sai thông tin đăng nhập',

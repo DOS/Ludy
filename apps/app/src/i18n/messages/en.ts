@@ -9945,9 +9945,11 @@ export const en = {
     status: {
       active: 'Connected',
       expired: 'Expired, connect again',
+      owner_left: 'Needs reconnect',
       revoked: 'Disconnected',
       error: 'Error, connect again',
     },
+    ownerLeftNotice: 'The person who connected this provider is no longer an owner or admin, so the saved login cannot be used. An owner or admin needs to connect again.',
     states: {
       works: 'The connection works',
       wrong_credentials: 'The login is wrong',
