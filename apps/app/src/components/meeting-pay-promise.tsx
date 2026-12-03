@@ -5,7 +5,7 @@
 // trigger for Vy (`meetings.pay_promise`) to check relative expressions such as "thứ Sáu tuần sau". Nothing changes until
 // the recorder explicitly clicks to call `finance.customer_collection.set` with `pausedUntil` only (preserving termsDays).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -73,7 +73,7 @@ export function MeetingPayPromise({ meetingId }: { meetingId: string }) {
 
   const vyAnswer = vy.data;
   if (vyAnswer?.state === 'found' && vyAnswer.proposal !== null && !vy.isPending) {
-    const resolvedParties = vyAnswer.parties.length > 0 ? vyAnswer.parties : data.parties;
+    const resolvedParties = data.parties.length > 0 ? data.parties : vyAnswer.parties;
     return <PayPromiseCard meetingId={meetingId} parties={resolvedParties} proposal={vyAnswer.proposal} />;
   }
 
@@ -124,6 +124,7 @@ function PayPromiseCard({
   proposal: { promisedOn: string; citedLine: string };
 }) {
   const t = useTranslations('meetings.payPromise');
+  const partyFieldId = useId();
   const [pickedPartyId, setPickedPartyId] = useState<string>('');
   const [savedNotice, setSavedNotice] = useState<{ partyName: string; date: string } | null>(null);
 
@@ -173,11 +174,11 @@ function PayPromiseCard({
         </p>
       ) : (
         <div className="space-y-1">
-          <label htmlFor="pay-promise-party" className="text-xs font-medium text-muted-foreground">
+          <label htmlFor={partyFieldId} className="text-xs font-medium text-muted-foreground">
             {t('customerLabel')}
           </label>
           <NativeSelect
-            id="pay-promise-party"
+            id={partyFieldId}
             value={pickedPartyId}
             onChange={(e) => {
               setPickedPartyId(e.target.value);

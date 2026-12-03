@@ -271,6 +271,7 @@ const EXPECTED_REFUSAL_ERRORS = new Set([
   'PayrollPromptLeakError',
   'OpenPointsError',
   'DecisionConflictError',
+  'PayPromiseError',
   'ProcedureError',
   'CatchUpError',
   'NotesMinutesError',

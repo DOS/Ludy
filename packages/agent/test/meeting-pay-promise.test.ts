@@ -39,9 +39,14 @@ describe('extractGroundedPayDates (#6098 step 2)', () => {
     expect(extractGroundedPayDates('Will settle at the end of this month.', '2026-12-03')).toEqual({ dates: ['2026-12-31'], invalid: false });
   });
 
-  it('ignores bare Mai (person/company name) and vague week references without a concrete day', () => {
+  it('ignores bare Mai (person/company name), vague week references, dot decimals/percents, and named months after cuoi thang', () => {
     expect(extractGroundedPayDates('Chị Mai phụ trách đối soát chuyển khoản.', '2026-12-03')).toEqual({ dates: [], invalid: false });
     expect(extractGroundedPayDates('Tuần sau khách sẽ chuyển khoản.', '2026-12-03')).toEqual({ dates: [], invalid: false });
+    expect(extractGroundedPayDates('Khách hẹn cuối tuần sau thanh toán 5.12 triệu (tăng 5.5%, tối đa 12.50%).', '2026-12-03')).toEqual({
+      dates: ['2026-12-13'],
+      invalid: false,
+    });
+    expect(extractGroundedPayDates('Khách hẹn thanh toán vào cuối tháng 3 năm 2027.', '2026-12-03')).toEqual({ dates: [], invalid: false });
   });
 
   it('rejects past week or conflicting week modifiers', () => {
@@ -134,6 +139,21 @@ describe('checkMeetingPayPromise (#6098 step 2)', () => {
     );
     expect(negated.code).toBe('PAY_PROMISE_EMPTY');
     expect(negated.dropped).toBe(1);
+
+    for (const negLine of [
+      'Khách không thể thanh toán vào ngày 20/12/2026.',
+      'Khách không đồng ý thanh toán vào ngày 20/12/2026.',
+      'Customer will never settle on 2026-12-20.',
+    ]) {
+      const modalNeg = capture(() =>
+        checkMeetingPayPromise(JSON.stringify({ proposal: { n: 1, date: '2026-12-20' } }), {
+          ...BASE,
+          lines: [line(negLine)],
+        }),
+      );
+      expect(modalNeg.code, negLine).toBe('PAY_PROMISE_EMPTY');
+      expect(modalNeg.dropped, negLine).toBe(1);
+    }
 
     const conflictingLines = capture(() =>
       checkMeetingPayPromise(JSON.stringify({ proposal: { n: 1, date: '2026-12-11' } }), {

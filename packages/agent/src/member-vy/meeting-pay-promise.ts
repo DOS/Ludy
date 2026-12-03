@@ -89,6 +89,10 @@ const NEGATED_PAYMENT_PHRASES = [
   'chua tra',
   'khong tat toan',
   'chua tat toan',
+  'khong hen tra',
+  'chua hen tra',
+  'khong dong y thanh toan',
+  'chua dong y thanh toan',
   'do not pay',
   'don t pay',
   'won t pay',
@@ -98,9 +102,23 @@ const NEGATED_PAYMENT_PHRASES = [
   'unable to pay',
   'refuse to pay',
   'refused to pay',
+  'declined to pay',
+  'never pay',
+  'will not settle',
+  'won t settle',
+  'cannot settle',
+  'unable to settle',
   'not paying',
   'not pay',
 ] as const;
+
+const VI_MODAL_NEGATION_RE =
+  /\b(?:khong|chua|tu choi|ngung)\s+(?:the|dong y|chap nhan|hen|co kha nang|muon|du dinh)?\s*(?:[a-z0-9]+\s+){0,2}(?:thanh toan|chuyen khoan|chuyen tien|tra no|tra tien|tra hoa don|tat toan|nop tien|hen tra|xu ly cong no|ban tien)\b/u;
+const EN_MODAL_NEGATION_RE =
+  /\b(?:never|not|no|cannot|can t|won t|will not|do not|don t|did not|didn t|unable|refuse|refused|decline|declined)\s+(?:to\s+)?(?:[a-z0-9]+\s+){0,2}(?:pay|paying|settle|settling|remit|wire|transfer|clear)\b/u;
+
+const NON_THIS_MONTH_CUOI_THANG_RE = /\bcuoi\s+thang\s+(?:\d{1,2}|mot|hai|ba|tu|bon|nam|sau|bay|tam|chin|muoi|truoc|sau|toi|qua)\b/u;
+const DOT_AMOUNT_UNIT_AFTER_RE = /^\s*(?:%|trieu|ty|ti|nghin|ngan|tram|dong|vnd|usd|eur|d(?![a-z0-9])|percent)\b/u;
 
 const PAYMENT_PHRASES = [
   'thanh toan',
@@ -301,7 +319,20 @@ function isPayPromiseLine(text: string): boolean {
   for (const neg of NEGATED_PAYMENT_PHRASES) {
     if (words.includes(` ${neg} `)) return false;
   }
+  if (VI_MODAL_NEGATION_RE.test(words) || EN_MODAL_NEGATION_RE.test(words)) return false;
   return PAYMENT_PHRASES.some((phrase) => words.includes(` ${phrase} `));
+}
+
+function hasDateCueBeforeDotDate(folded: string, matchIndex: number, afterIndex: number): boolean {
+  const beforeWords = folded
+    .slice(0, matchIndex)
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .split(/\s+/u)
+    .filter(Boolean);
+  const prevWord = beforeWords[beforeWords.length - 1] ?? '';
+  if (!DATE_CUE_BEFORE_DM.has(prevWord)) return false;
+  return !DOT_AMOUNT_UNIT_AFTER_RE.test(folded.slice(afterIndex));
 }
 
 function mondayOffsetFromSunZero(dowSunZero: number): number {
@@ -325,7 +356,7 @@ export function extractGroundedPayDates(text: string, meetingDay: string): { dat
     else explicitSet.add(parsed);
   }
 
-  for (const m of folded.matchAll(/(?<![\d/.-])(\d{1,2})[./](\d{1,2})(?:[./](\d{4}))?(?![\d/.-])/gu)) {
+  for (const m of folded.matchAll(/(?<![\d/.-])(\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?(?![\d/.-])/gu)) {
     const dayNum = Number(m[1]);
     const monthNum = Number(m[2]);
     if (!m[3] && isLikelyFractionMatch(folded, m.index ?? 0, dayNum, monthNum)) {
@@ -333,6 +364,25 @@ export function extractGroundedPayDates(text: string, meetingDay: string): { dat
     }
     const year = m[3] ? Number(m[3]) : my;
     const parsed = validCalendarDay(year, monthNum, dayNum);
+    if (parsed === null) invalid = true;
+    else explicitSet.add(parsed);
+  }
+
+  for (const m of folded.matchAll(/(?<![\d/.-])(\d{1,2})\.(\d{1,2})\.(\d{4})(?![\d/.-])/gu)) {
+    const parsed = validCalendarDay(Number(m[3]), Number(m[2]), Number(m[1]));
+    if (parsed === null) invalid = true;
+    else explicitSet.add(parsed);
+  }
+
+  // Yearless dot-numbers (e.g. "5.12 triệu", "5.5%", "12.50") are decimals unless preceded by a date cue
+  // and not followed by a currency/percent unit.
+  for (const m of folded.matchAll(/(?<![\d/.-])(\d{1,2})\.(\d{1,2})(?![\d/.-])/gu)) {
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
+    if (!hasDateCueBeforeDotDate(folded, start, end)) {
+      continue;
+    }
+    const parsed = validCalendarDay(my, Number(m[2]), Number(m[1]));
     if (parsed === null) invalid = true;
     else explicitSet.add(parsed);
   }
@@ -405,7 +455,7 @@ export function extractGroundedPayDates(text: string, meetingDay: string): { dat
     has('cuoi thang nay') ||
     has('end of this month') ||
     has('end of the month') ||
-    (!endNextMonth && has('cuoi thang') && !words.includes(' cuoi thang truoc '));
+    (!endNextMonth && has('cuoi thang') && !NON_THIS_MONTH_CUOI_THANG_RE.test(words));
   const startNextMonth = has('dau thang sau') || has('dau thang toi');
 
   if (endThisWeek) {
