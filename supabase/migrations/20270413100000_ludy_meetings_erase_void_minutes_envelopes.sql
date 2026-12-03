@@ -55,7 +55,6 @@ BEGIN
     SELECT pg_catalog.count(*)::integer INTO v_kept
       FROM ludy_sign.envelope e
      WHERE e.org_id = v_org AND e.source_kind = 'meeting_minutes' AND e.source_id = ANY (p_meetings)
-       AND e.title <> '[Erased meeting minutes]'
        AND (e.status = 'completed' OR EXISTS (SELECT 1 FROM ludy_sign.signer s WHERE s.org_id = e.org_id AND s.envelope_id = e.id AND s.status = 'signed'));
   END IF;
   -- The last row, always: the two counts.
