@@ -852,7 +852,7 @@ ALTER TABLE ludy_hr.leave_request
 
 ALTER TABLE ludy_hr.leave_request
   ADD CONSTRAINT leave_request_kind_check
-  CHECK (kind IN ('annual_leave', 'personal_paid', 'unpaid_leave', 'comp_off'));
+  CHECK (kind IN ('annual_leave', 'personal_paid', 'unpaid_leave', 'sickness_bhxh', 'maternity_bhxh', 'comp_off'));
 
 ALTER TABLE ludy_hr.payroll_leave_entry
   DROP CONSTRAINT IF EXISTS payroll_leave_entry_kind_check;
