@@ -772,7 +772,7 @@ async function ingestEvents(
           AND NOT hide_uncertain
           AND hide_request IS NULL
           AND NOT hide_contradicted
-          AND ${hiddenFlag ? sql`hidden_at IS NOT NULL` : sql`hidden_at IS NULL`}
+          AND (hidden_at IS NOT NULL) = ${hiddenFlag}::boolean
           AND (hide_observed_at IS NULL OR hide_observed_at < ${observedTs.iso}::timestamptz)
           AND (hide_settled_at IS NULL OR hide_settled_at < ${observedTs.iso}::timestamptz)
         RETURNING id`.execute(ctx.trx);
@@ -4748,7 +4748,11 @@ export const conversationPurgeExpired = defineCommand({
     let rows: Array<{ id: string }> = [];
     let exhausted = false;
     for (let scan = 0; scan < 10 && rows.length === 0 && !exhausted; scan++) {
-      const candidates = await sql<{ id: string; channel_connection_id: string; sort_ts_iso: string }>`
+      const candidates: { rows: Array<{ id: string; channel_connection_id: string; sort_ts_iso: string }> } = await sql<{
+        id: string;
+        channel_connection_id: string;
+        sort_ts_iso: string;
+      }>`
         SELECT
           c.id,
           c.channel_connection_id,
@@ -4773,7 +4777,7 @@ export const conversationPurgeExpired = defineCommand({
       cursorId = last.id;
       if (candidates.rows.length < candidateLimit) exhausted = true;
       const candidateConnIds = [...new Set(candidates.rows.map((r) => r.channel_connection_id))];
-      const lockedYt = await sql<{ id: string }>`
+      const lockedYt: { rows: Array<{ id: string }> } = await sql<{ id: string }>`
         SELECT cc.id
         FROM ludy_kernel.channel_connection cc
         WHERE cc.org_id = ${ctx.orgId}::uuid
@@ -5366,7 +5370,9 @@ export function conversationHistoryRecordCommand(options: ConversationQuotaOptio
           if (ids.length === 0) continue;
           await sql`
             UPDATE ludy_kernel.conversation_message AS m
-            SET ${isPermanent ? sql`hide_uncheckable = true` : sql`hide_recheck_after = ${ctx.now}::timestamptz + interval '24 hours'`}
+            SET
+              hide_uncheckable = CASE WHEN ${isPermanent}::boolean THEN true ELSE m.hide_uncheckable END,
+              hide_recheck_after = CASE WHEN ${isPermanent}::boolean THEN m.hide_recheck_after ELSE ${ctx.now}::timestamptz + interval '24 hours' END
             WHERE m.org_id = ${ctx.orgId}::uuid
               AND m.channel_connection_id = ${input.connectionId}::uuid
               AND m.hide_uncertain = true

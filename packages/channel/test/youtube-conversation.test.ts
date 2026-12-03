@@ -1062,7 +1062,7 @@ describe('YouTubeConversations.history (#3134)', () => {
     const zeroRateRes = await fixedAdapter(gZeroRate.fetchImpl).history({
       externalAccountId: CHANNEL,
       secret: SECRET,
-      since: SINCE,
+      since: new Date('2026-11-14T00:00:00.000Z'),
       maxChats: 25,
       uncertainPages: { deferredThreads: [dZero1, dZero2] },
     });
