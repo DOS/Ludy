@@ -195,6 +195,7 @@ export * from './meeting-brief.ts';
 export * from './meeting-digest.ts';
 export * from './meeting-load.ts';
 export * from './meeting-minutes-link.ts';
+export * from './meeting-sample.ts';
 export * from './meeting-tracker-alerts.ts';
 export * from './meeting-trackers.ts';
 export * from './meeting-highlights.ts';
