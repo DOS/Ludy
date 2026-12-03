@@ -121,8 +121,6 @@ suite('eSign Slice 8a bulk send from one template on PostgreSQL 17 (#6296)', () 
       deliveryMode: 'email' | 'link';
       requireEmailOtp: boolean;
       fixedUserId?: string;
-      fixedName?: string;
-      fixedEmail?: string;
     }> = [];
 
     if (opts?.includeFixedApprover) {
@@ -134,8 +132,6 @@ suite('eSign Slice 8a bulk send from one template on PostgreSQL 17 (#6296)', () 
         deliveryMode: 'email',
         requireEmailOtp: false,
         fixedUserId: memberA,
-        fixedName: 'Member A',
-        fixedEmail: 'membera@sign-bulk.test',
       });
     }
 
@@ -296,7 +292,7 @@ suite('eSign Slice 8a bulk send from one template on PostgreSQL 17 (#6296)', () 
         },
         { actor: asUser(ownerA), orgId: orgA },
       ),
-    ).rejects.toMatchObject({ code: 'SIGN_BULK_TEMPLATE_INELIGIBLE', status: 422 });
+    ).rejects.toMatchObject({ code: 'SIGN_TEMPLATE_NOT_ACTIVE', status: 409 });
 
     const multiRoleTplId = await createActivePdfTemplate({
       title: 'Multi Dynamic Roles',
@@ -314,7 +310,7 @@ suite('eSign Slice 8a bulk send from one template on PostgreSQL 17 (#6296)', () 
         },
         { actor: asUser(ownerA), orgId: orgA },
       ),
-    ).rejects.toMatchObject({ code: 'SIGN_BULK_TEMPLATE_MULTI_ROLE', status: 422 });
+    ).rejects.toMatchObject({ code: 'SIGN_BULK_TEMPLATE_INVALID_ROLES', status: 422 });
 
     const activeTplId = await createActivePdfTemplate({
       title: 'Eligible With Fixed Approver',
@@ -350,7 +346,7 @@ suite('eSign Slice 8a bulk send from one template on PostgreSQL 17 (#6296)', () 
         },
         { actor: asUser(ownerA), orgId: orgA },
       ),
-    ).rejects.toMatchObject({ code: 'SIGN_BULK_DUPLICATE_EMAIL', status: 422 });
+    ).rejects.toMatchObject({ code: 'SIGN_DUPLICATE_RECIPIENT_EMAIL', status: 422 });
 
     const twentySix = Array.from({ length: 26 }, (_, i) => ({
       name: `Signer ${i + 1}`,
@@ -407,7 +403,7 @@ suite('eSign Slice 8a bulk send from one template on PostgreSQL 17 (#6296)', () 
         aiChecked: true,
         confirmedCount: 2,
         recipients: [
-          { name: 'Nguyen Van An', email: 'an.nguyen@customer.test', phone: '0901112233' },
+          { name: 'Nguyen Van An', email: 'an.nguyen@customer.test', phone: '+84-000-111-2233' },
           { name: 'Tran Thi Binh', email: 'binh.tran@customer.test' },
         ],
       },
@@ -417,14 +413,14 @@ suite('eSign Slice 8a bulk send from one template on PostgreSQL 17 (#6296)', () 
 
     // Outbox event holds UUIDs only and zero PII.
     const outboxRows = await adminPool!.query<{ payload: Record<string, unknown> }>(
-      "SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'sign.bulk.queued' ORDER BY occurred_at DESC LIMIT 1",
+      "SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'sign.bulk.queued' ORDER BY created_at DESC LIMIT 1",
       [orgA],
     );
     const outboxJson = JSON.stringify(outboxRows.rows[0]?.payload ?? {});
-    expect(outboxRows.rows[0]?.payload).toMatchObject({ bulkSendId: created.bulkSendId, recipientCount: 2 });
+    expect(outboxRows.rows[0]?.payload).toEqual({ bulkSendId: created.bulkSendId });
     expect(outboxJson).not.toContain('Nguyen Van An');
     expect(outboxJson).not.toContain('an.nguyen@customer.test');
-    expect(outboxJson).not.toContain('0901112233');
+    expect(outboxJson).not.toContain('+84-000-111-2233');
 
     const pending = await workerRuntime.query<{
       recipients: Array<{ recipientId: string; rowIndex: number; status: string }>;
@@ -456,15 +452,15 @@ suite('eSign Slice 8a bulk send from one template on PostgreSQL 17 (#6296)', () 
       expect(detail.envelope.status).toBe('sent');
       expect(detail.signers.find((s) => s.roleKey === 'internal_approver')?.email).toBe('membera@sign-bulk.test');
 
-      const events = await adminPool!.query<{ event_type: string; payload: Record<string, unknown> }>(
-        "SELECT event_type, payload FROM ludy_sign.signing_event WHERE org_id = $1 AND envelope_id = $2 ORDER BY sequence_no ASC",
+      const events = await adminPool!.query<{ event_type: string; payload_json: Record<string, unknown> }>(
+        'SELECT event_type, payload_json FROM ludy_sign.signing_event WHERE org_id = $1 AND envelope_id = $2 ORDER BY seq ASC',
         [orgA, processed.envelopeId],
       );
       const types = events.rows.map((e) => e.event_type);
       expect(types).toContain('envelope_created');
       expect(types).toContain('envelope_sent');
       const sentEvent = events.rows.find((e) => e.event_type === 'envelope_sent');
-      expect(sentEvent?.payload).toMatchObject({
+      expect(sentEvent?.payload_json).toMatchObject({
         bulkSendId: created.bulkSendId,
         bulkRowIndex: r.rowIndex,
         templateId: tplId,
@@ -626,7 +622,7 @@ suite('eSign Slice 8a bulk send from one template on PostgreSQL 17 (#6296)', () 
       { actor: asSystem('sign-worker'), orgId: orgA },
     );
     const readyEvents = await adminPool!.query<{ payload: Record<string, unknown> }>(
-      "SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'sign.bulk.recipient_ready' ORDER BY occurred_at DESC LIMIT 1",
+      "SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'sign.bulk.recipient_ready' ORDER BY created_at DESC LIMIT 1",
       [orgA],
     );
     expect(readyEvents.rows[0]?.payload).toMatchObject({
@@ -641,32 +637,34 @@ suite('eSign Slice 8a bulk send from one template on PostgreSQL 17 (#6296)', () 
       { actor: asSystem('sign-bulk-worker'), orgId: orgA },
     );
 
-    // Row 2 fails permanently via mark_recipient_failed -> partial/failed retry check -> cancel row 3.
+    // Rows 2 and 3 fail -> batch settles to 'partial_failure', then retry_failed re-queues row 2.
     await workerRuntime.execute(
       'sign.bulk.mark_recipient_failed',
       { bulkSendId: created.bulkSendId, recipientId: pending.recipients[1]!.recipientId, errorCode: 'SIGN_DOCX_MERGE_FAILED' },
       { actor: asSystem('sign-bulk-worker'), orgId: orgA },
     );
-
-    const afterCancel = await runtime.execute<{ status: string; cancelledCount: number }>(
-      'sign.bulk.cancel',
-      { bulkSendId: created.bulkSendId },
-      { actor: asUser(ownerA), orgId: orgA },
+    await workerRuntime.execute(
+      'sign.bulk.mark_recipient_failed',
+      { bulkSendId: created.bulkSendId, recipientId: pending.recipients[2]!.recipientId, errorCode: 'SIGN_DOCX_MERGE_FAILED' },
+      { actor: asSystem('sign-bulk-worker'), orgId: orgA },
     );
-    expect(afterCancel).toMatchObject({ status: 'partial_failure', cancelledCount: 1 });
 
-    // Retry failed recipient 2 -> back to queued/processing.
     const retried = await runtime.execute<{ status: string; retriedCount: number }>(
       'sign.bulk.retry_failed',
-      { bulkSendId: created.bulkSendId },
+      { bulkSendId: created.bulkSendId, recipientIds: [pending.recipients[1]!.recipientId] },
       { actor: asUser(ownerA), orgId: orgA },
     );
     expect(retried).toMatchObject({ status: 'processing', retriedCount: 1 });
 
-    // Exhaust attempts = 5 -> retry_failed refuses once all failed rows hit max attempts.
+    // Exhaust attempts = 5 on all failed rows -> retry_failed refuses with SIGN_BULK_NO_RETRYABLE_RECIPIENTS.
+    await workerRuntime.execute(
+      'sign.bulk.mark_recipient_failed',
+      { bulkSendId: created.bulkSendId, recipientId: pending.recipients[1]!.recipientId, errorCode: 'SIGN_DOCX_MERGE_FAILED' },
+      { actor: asSystem('sign-bulk-worker'), orgId: orgA },
+    );
     await adminPool!.query(
-      "UPDATE ludy_sign.bulk_send_recipient SET status = 'failed', attempts = 5 WHERE org_id = $1 AND id = $2",
-      [orgA, pending.recipients[1]!.recipientId],
+      "UPDATE ludy_sign.bulk_send_recipient SET status = 'failed', attempts = 5 WHERE org_id = $1 AND bulk_send_id = $2 AND status = 'failed'",
+      [orgA, created.bulkSendId],
     );
     await expect(
       runtime.execute(
@@ -674,7 +672,26 @@ suite('eSign Slice 8a bulk send from one template on PostgreSQL 17 (#6296)', () 
         { bulkSendId: created.bulkSendId },
         { actor: asUser(ownerA), orgId: orgA },
       ),
-    ).rejects.toMatchObject({ code: 'SIGN_BULK_NOTHING_TO_RETRY', status: 422 });
+    ).rejects.toMatchObject({ code: 'SIGN_BULK_NO_RETRYABLE_RECIPIENTS', status: 409 });
+
+    // Separate batch tests bulk.cancel -> status = 'cancelled', remaining queued row does not send an envelope.
+    const cancelBatch = await runtime.execute<{ bulkSendId: string }>(
+      'sign.bulk.create',
+      {
+        templateId: tpl.templateId,
+        title: 'Cancel Batch',
+        deliveryMode: 'email',
+        confirmedCount: 1,
+        recipients: [{ name: 'Corp Cancel', email: 'cancel@docx.test', mergeValues: { company_name: 'Cty Cancel', tax_code: '0401234567' } }],
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const afterCancel = await runtime.execute<{ status: string; cancelledCount: number }>(
+      'sign.bulk.cancel',
+      { bulkSendId: cancelBatch.bulkSendId },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(afterCancel).toMatchObject({ status: 'cancelled', cancelledCount: 1 });
   });
 
   it('mints link tokens strictly on demand for link mode without storing plaintext tokens and blocks active batch limits (> 5)', async () => {

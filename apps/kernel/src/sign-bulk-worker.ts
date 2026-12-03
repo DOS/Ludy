@@ -92,19 +92,25 @@ export async function runSignBulkDispatchJob(
 
   for (const r of pending.recipients) {
     if (r.status === 'merging') {
-      if (r.envelopeId && r.envelopeStatus === 'draft' && r.envelopeInspectStatus && r.envelopeInspectStatus !== 'pending') {
+      if (
+        r.envelopeId &&
+        ((r.envelopeStatus === 'draft' && r.envelopeInspectStatus && r.envelopeInspectStatus !== 'pending') ||
+          (r.envelopeStatus !== null && r.envelopeStatus !== 'draft'))
+      ) {
+        const outcome =
+          r.envelopeStatus === 'draft' && r.envelopeInspectStatus === 'passed' ? 'passed' : 'failed';
         try {
           await deps.runtime.execute(
             'sign.bulk.send_merged_recipient',
             {
               bulkSendId: job.bulkSendId,
               envelopeId: r.envelopeId,
-              outcome: r.envelopeInspectStatus === 'passed' ? 'passed' : 'failed',
+              outcome,
             },
             {
               actor: SIGN_BULK_ACTOR,
               orgId: job.orgId,
-              idempotencyKey: `sign-bulk-ready:${job.bulkSendId}:${r.envelopeId}:${r.envelopeInspectStatus}`,
+              idempotencyKey: `sign-bulk-ready:${job.bulkSendId}:${r.envelopeId}:${r.envelopeStatus}:${r.envelopeInspectStatus ?? 'settled'}`,
             },
           );
           processed += 1;
@@ -116,6 +122,19 @@ export async function runSignBulkDispatchJob(
             throw error;
           }
         }
+      } else if (!r.envelopeId) {
+        await deps.runtime
+          .execute(
+            'sign.bulk.mark_recipient_failed',
+            {
+              bulkSendId: job.bulkSendId,
+              recipientId: r.recipientId,
+              errorCode: 'SIGN_DOCX_MERGE_FAILED',
+            },
+            { actor: SIGN_BULK_ACTOR, orgId: job.orgId },
+          )
+          .catch(() => {});
+        failed += 1;
       }
       continue;
     }

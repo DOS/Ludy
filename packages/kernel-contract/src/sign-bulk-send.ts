@@ -96,7 +96,7 @@ export const zSignBulkCreateInput = z.strictObject({
   message: z.string().trim().max(5000).nullable().optional(),
   targetRoleKey: zSignTemplateRoleKey.optional(),
   deliveryMode: zSignDeliveryMode,
-  requireEmailOtp: z.boolean().default(false),
+  requireEmailOtp: z.boolean().optional(),
   allowDelegation: z.boolean().default(false),
   expiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
   sourceKind: zSignBulkSourceKind.default('manual'),

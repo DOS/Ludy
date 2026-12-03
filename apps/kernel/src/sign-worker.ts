@@ -822,12 +822,25 @@ export async function sweepSignCleanup(deps: SignSweepDeps): Promise<{
     }
   }
   try {
-    const { rows: bulkRows } = await sql<{ cleared: number }>`
-      SELECT ludy_sign.cleanup_org_bulk_sends(${tokenCutoff}::timestamptz) AS cleared
+    const { rows: bulkDueOrgs } = await sql<{ org_id: string }>`
+      SELECT org_id
+      FROM ludy_sign.cleanup_due_orgs_bulk_sends(${tokenCutoff}::timestamptz, ${SWEEP_ORG_BATCH})
+      ORDER BY org_id ASC
     `.execute(deps.workerDb);
-    totals.bulkCleared = Number(bulkRows[0]?.cleared ?? 0);
+    for (const row of bulkDueOrgs) {
+      try {
+        const res = await deps.runtime.execute<{ cleared: number }>(
+          'sign.bulk.cleanup_stale',
+          { cutoffIso: tokenCutoff.toISOString() },
+          { actor: SIGN_ACTOR, orgId: row.org_id },
+        );
+        totals.bulkCleared += res.cleared;
+      } catch (error) {
+        log.error(`[sign-cleanup] bulk_send org ${row.org_id.slice(0, 8)} failed`, sweepErrorLabel(error));
+      }
+    }
   } catch (error) {
-    log.error('[sign-cleanup] bulk_send staging cleanup failed', sweepErrorLabel(error));
+    log.error('[sign-cleanup] bulk_send due org lookup failed', sweepErrorLabel(error));
   }
   return totals;
 }

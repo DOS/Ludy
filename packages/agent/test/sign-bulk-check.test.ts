@@ -21,23 +21,22 @@ const BASE_ROWS = [
   {
     rowIndex: 1,
     name: 'Nguyen Van An',
-    email: 'an.nguyen@acme.vn',
-    phone: '0909123456',
+    email: 'an.nguyen@acme.example.com',
+    phone: '+84-000-123-456',
     mergeValues: { company_name: 'Cong ty TNHH An Khang', tax_code: '0312345678' },
-    rawCells: { 'Ho va ten': 'Nguyen Van An', 'Email': 'an.nguyen@acme.vn', 'MST': '0312345678' },
+    rawCells: { 'Ho va ten': 'Nguyen Van An', 'Email': 'an.nguyen@acme.example.com', 'MST': '0312345678' },
   },
   {
     rowIndex: 2,
     name: 'Tran Thi Binh',
-    email: 'binh.tran@beta.vn',
-    phone: '0912345678',
+    email: 'binh.tran@beta.example.com',
+    phone: '+84-000-234-567',
     mergeValues: { company_name: 'Cong ty Co phan Beta', tax_code: '0108765432' },
-    rawCells: { 'Ho va ten': 'Tran Thi Binh', 'Email': 'binh.tran@beta.vn', 'MST': '0108765432' },
+    rawCells: { 'Ho va ten': 'Tran Thi Binh', 'Email': 'binh.tran@beta.example.com', 'MST': '0108765432' },
   },
 ] as const;
 
 const BASE_REQUEST: SignBulkListCheckRequest = {
-  templateTitle: 'Hop dong cung cap dich vu 2026',
   deliveryMode: 'email',
   mergeVariables: ['company_name', 'tax_code'],
   headers: ['Ho va ten', 'Email', 'MST', 'Ghi chu khac'],
@@ -88,18 +87,19 @@ describe('evaluateDeterministicBulkList and Vy bulk_list_check (#6296)', () => {
       headers: ['Họ và tên', 'Thư điện tử', 'Số điện thoại', 'Mã số thuế', 'Tên công ty'],
       mergeVariables: ['company_name', 'tax_code'],
       rows: [
-        { rowIndex: 1, name: 'Le Van Cuong', email: 'cuong@vidu.vn', phone: '0901234567', mergeValues: { company_name: 'Cty {{signature}} X', tax_code: '0109998888' } },
-        { rowIndex: 2, name: '', email: 'cuong@vidu.vn', phone: '123', mergeValues: { company_name: 'Cty Y', unknown_var: 'bad' } },
+        { rowIndex: 1, name: 'Le Van Cuong', email: 'cuong@example.com', phone: '+84-000-123-456', mergeValues: { company_name: 'Cty {{signature}} X', tax_code: '0109998888' } },
+        { rowIndex: 2, name: '', email: 'cuong@example.com', phone: '123', mergeValues: { company_name: 'Cty Y', unknown_var: 'bad' } },
         { rowIndex: 3, name: 'Pham D', email: 'not-an-email', mergeValues: { company_name: 'a'.repeat(501), tax_code: '111' } },
+        { rowIndex: 4, name: 'Hoang E', email: 'e@-company.example', mergeValues: { company_name: 'Cty Z', tax_code: '222' } },
       ],
     });
 
-    expect(det.totalRows).toBe(3);
+    expect(det.totalRows).toBe(4);
     expect(det.validRows).toBe(1);
-    expect(det.invalidRows).toBe(2);
+    expect(det.invalidRows).toBe(3);
     expect(det.missingNameCount).toBe(1);
     expect(det.duplicateEmailCount).toBe(1);
-    expect(det.invalidEmailCount).toBe(1);
+    expect(det.invalidEmailCount).toBe(2);
     expect(det.missingMergeVarCount).toBe(1);
     expect(det.tagInjectionSanitizedCount).toBe(1);
     expect(det.headerMappings).toEqual([
@@ -140,7 +140,7 @@ describe('evaluateDeterministicBulkList and Vy bulk_list_check (#6296)', () => {
     expect(prompt).not.toContain('Sample row 6');
 
     const checked = checkSignBulkListOutput(BASE_REQUEST, {
-      summaryText: 'Danh sach gom 2 dong hop le cho Hop dong cung cap dich vu 2026.',
+      summaryText: 'Danh sach gom 2 dong hop le.',
       headerMappings: [
         { header: 'Ho va ten', targetField: 'name', confidence: 'high' },
         { header: 'Hallucinated Header', targetField: 'email', confidence: 'high' },
@@ -154,7 +154,7 @@ describe('evaluateDeterministicBulkList and Vy bulk_list_check (#6296)', () => {
     });
 
     expect(checked.kind).toBe('checked');
-    expect(checked.summaryText).toBe('Danh sach gom 2 dong hop le cho Hop dong cung cap dich vu 2026.');
+    expect(checked.summaryText).toBe('Danh sach gom 2 dong hop le.');
     expect(checked.headerMappings).toEqual([
       { header: 'Ho va ten', targetField: 'name', confidence: 'high', proposedByAi: true },
     ]);

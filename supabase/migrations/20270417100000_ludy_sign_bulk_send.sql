@@ -15,6 +15,8 @@ CREATE TABLE IF NOT EXISTS ludy_sign.bulk_send (
   org_id uuid NOT NULL REFERENCES ludy_kernel.tenant (org_id) ON DELETE CASCADE,
   id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7(),
   template_id uuid NOT NULL,
+  template_version integer NOT NULL DEFAULT 1 CHECK (template_version >= 1),
+  template_snapshot_json jsonb NULL CHECK (template_snapshot_json IS NULL OR pg_catalog.jsonb_typeof(template_snapshot_json) = 'object'),
   title text NOT NULL CHECK (pg_catalog.char_length(pg_catalog.btrim(title)) BETWEEN 1 AND 300),
   subject text NULL CHECK (subject IS NULL OR pg_catalog.char_length(subject) <= 300),
   message text NULL CHECK (message IS NULL OR pg_catalog.char_length(message) <= 5000),
@@ -83,7 +85,7 @@ CREATE TABLE IF NOT EXISTS ludy_sign.bulk_send_recipient (
   CONSTRAINT bulk_send_recipient_batch_fk
     FOREIGN KEY (org_id, bulk_send_id) REFERENCES ludy_sign.bulk_send (org_id, id) ON DELETE CASCADE,
   CONSTRAINT bulk_send_recipient_envelope_fk
-    FOREIGN KEY (org_id, envelope_id) REFERENCES ludy_sign.envelope (org_id, id) ON DELETE SET NULL,
+    FOREIGN KEY (org_id, envelope_id) REFERENCES ludy_sign.envelope (org_id, id) ON DELETE SET NULL (envelope_id),
   CONSTRAINT bulk_send_recipient_row_uq
     UNIQUE (org_id, bulk_send_id, row_index)
 );
@@ -111,7 +113,7 @@ BEGIN
     ALTER TABLE ludy_sign.envelope
       ADD CONSTRAINT envelope_bulk_send_fk
       FOREIGN KEY (org_id, bulk_send_id)
-      REFERENCES ludy_sign.bulk_send (org_id, id) ON DELETE SET NULL;
+      REFERENCES ludy_sign.bulk_send (org_id, id) ON DELETE SET NULL (bulk_send_id);
   END IF;
 
   IF NOT EXISTS (
@@ -501,12 +503,14 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  IF (NEW.org_id, NEW.id, NEW.template_id, NEW.title, NEW.subject, NEW.message,
+  IF (NEW.org_id, NEW.id, NEW.template_id, NEW.template_version, NEW.template_snapshot_json,
+      NEW.title, NEW.subject, NEW.message,
       NEW.target_role_key, NEW.delivery_mode, NEW.require_email_otp, NEW.allow_delegation,
       NEW.expires_at, NEW.source_kind, NEW.recipient_count, NEW.ai_checked,
       NEW.created_by, NEW.created_at)
      IS DISTINCT FROM
-     (OLD.org_id, OLD.id, OLD.template_id, OLD.title, OLD.subject, OLD.message,
+     (OLD.org_id, OLD.id, OLD.template_id, OLD.template_version, OLD.template_snapshot_json,
+      OLD.title, OLD.subject, OLD.message,
       OLD.target_role_key, OLD.delivery_mode, OLD.require_email_otp, OLD.allow_delegation,
       OLD.expires_at, OLD.source_kind, OLD.recipient_count, OLD.ai_checked,
       OLD.created_by, OLD.created_at) THEN
@@ -1485,7 +1489,7 @@ BEGIN
   WHERE t.status = 'active'
     AND (p_org_id IS NULL OR b.org_id = p_org_id)
     AND ludy_kernel.org_app_on(b.org_id, 'sign')
-    AND b.status IN ('queued', 'processing')
+    AND b.status IN ('queued', 'processing', 'cancelled')
     AND b.updated_at <= p_older_than
     AND EXISTS (
       SELECT 1
@@ -1495,12 +1499,46 @@ BEGIN
       WHERE r.org_id = b.org_id
         AND r.bulk_send_id = b.id
         AND (
-          r.status = 'queued'
+          (b.status IN ('queued', 'processing') AND r.status = 'queued')
           OR (r.status = 'merging' AND (e.id IS NULL OR e.status <> 'draft' OR e.inspect_status <> 'pending'))
         )
     )
     AND (NOT v_has_cursor OR (b.updated_at, b.org_id, b.id) > (p_after_updated_at, p_after_org_id, p_after_bulk_send_id))
   ORDER BY b.updated_at ASC, b.org_id ASC, b.id ASC
+  LIMIT v_limit;
+END $$;
+
+CREATE OR REPLACE FUNCTION ludy_sign.cleanup_due_orgs_bulk_sends(
+  p_cutoff timestamptz,
+  p_limit integer DEFAULT 100
+) RETURNS TABLE(org_id uuid)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_limit integer := LEAST(GREATEST(COALESCE(p_limit, 100), 1), 500);
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'SIGN_CLEANUP_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF p_cutoff IS NULL THEN
+    RAISE EXCEPTION 'SIGN_CLEANUP_CUTOFF_REQUIRED' USING ERRCODE = '22023';
+  END IF;
+
+  RETURN QUERY
+  SELECT DISTINCT r.org_id
+  FROM ludy_sign.bulk_send_recipient r
+  JOIN ludy_sign.bulk_send b
+    ON b.org_id = r.org_id AND b.id = r.bulk_send_id
+  WHERE r.merge_values_json IS NOT NULL
+    AND r.updated_at < p_cutoff
+    AND (
+      r.status IN ('failed', 'cancelled', 'sent')
+      OR b.status IN ('completed', 'partial_failure', 'failed', 'cancelled')
+      OR r.status IN ('queued', 'merging')
+    )
+  ORDER BY r.org_id ASC
   LIMIT v_limit;
 END $$;
 
@@ -1518,7 +1556,7 @@ BEGIN
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
     RAISE EXCEPTION 'SIGN_CLEANUP_WORKER_ONLY' USING ERRCODE = '42501';
   END IF;
-  IF v_org IS NOT NULL AND ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'system' THEN
+  IF v_org IS NULL OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'system' THEN
     RAISE EXCEPTION 'SIGN_CLEANUP_SYSTEM_CONTEXT' USING ERRCODE = '42501';
   END IF;
   IF p_cutoff IS NULL THEN
@@ -1530,15 +1568,15 @@ BEGIN
     FROM ludy_sign.bulk_send_recipient r
     JOIN ludy_sign.bulk_send b
       ON b.org_id = r.org_id AND b.id = r.bulk_send_id
-    WHERE (v_org IS NULL OR r.org_id = v_org)
+    WHERE r.org_id = v_org
       AND r.merge_values_json IS NOT NULL
       AND r.updated_at < p_cutoff
       AND (
         r.status IN ('failed', 'cancelled', 'sent')
         OR b.status IN ('completed', 'partial_failure', 'failed', 'cancelled')
-        OR (r.status IN ('queued', 'merging') AND r.updated_at < p_cutoff)
+        OR r.status IN ('queued', 'merging')
       )
-    ORDER BY r.org_id, r.id
+    ORDER BY r.id
     FOR UPDATE OF r
   )
   UPDATE ludy_sign.bulk_send_recipient r
@@ -1560,6 +1598,7 @@ REVOKE ALL ON FUNCTION
   ludy_sign.bulk_send_guard(),
   ludy_sign.bulk_send_recipient_guard(),
   ludy_sign.bulk_send_recovery_candidates(timestamptz, integer, uuid, timestamptz, uuid, uuid),
+  ludy_sign.cleanup_due_orgs_bulk_sends(timestamptz, integer),
   ludy_sign.cleanup_org_bulk_sends(timestamptz)
 FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
@@ -1578,6 +1617,7 @@ BEGIN
       || 'ludy_sign.bulk_send_guard(), '
       || 'ludy_sign.bulk_send_recipient_guard(), '
       || 'ludy_sign.bulk_send_recovery_candidates(timestamptz, integer, uuid, timestamptz, uuid, uuid), '
+      || 'ludy_sign.cleanup_due_orgs_bulk_sends(timestamptz, integer), '
       || 'ludy_sign.cleanup_org_bulk_sends(timestamptz) '
       || 'FROM %I',
       v_role
@@ -1587,5 +1627,6 @@ END $$;
 
 GRANT EXECUTE ON FUNCTION
   ludy_sign.bulk_send_recovery_candidates(timestamptz, integer, uuid, timestamptz, uuid, uuid),
+  ludy_sign.cleanup_due_orgs_bulk_sends(timestamptz, integer),
   ludy_sign.cleanup_org_bulk_sends(timestamptz)
 TO ludy_worker;

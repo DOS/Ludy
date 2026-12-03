@@ -75,13 +75,56 @@ suite('eSign Slice 8a bulk send security invariants (#6296)', () => {
     return { fileId, sha256 };
   }
 
-  async function setupTemplate(ownerId: string, orgId: string, tag: string): Promise<string> {
+  async function setupTemplate(
+    ownerId: string,
+    orgId: string,
+    tag: string,
+    mergeVariables?: readonly string[],
+  ): Promise<string> {
     const { fileId } = await ingestPdf(ownerId, orgId, tag);
     const tpl = await runtime.execute<{ templateId: string }>(
       'sign.template.create',
       { title: `Template ${tag}`, routingMode: 'parallel', sourceFileId: fileId },
       { actor: asUser(ownerId), orgId },
     );
+    if (mergeVariables && mergeVariables.length > 0) {
+      const docxBytes = Uint8Array.from(Buffer.from(`PK\x03\x04inv-docx-${tag}`, 'utf8'));
+      const docxSha = sha256Hex(docxBytes);
+      const { fileId: docxFileId } = await runtime.execute<{ fileId: string }>(
+        'kernel.file.ingest',
+        {
+          filename: `${tag}.docx`,
+          contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          sizeBytes: docxBytes.byteLength,
+          sha256: docxSha,
+          storageKey: fileKey(orgId, docxSha),
+          generation: contentGeneration(docxSha),
+          source: 'sign_template_docx',
+        },
+        { actor: asUser(ownerId), orgId },
+      );
+      const varsJson = JSON.stringify(mergeVariables);
+      await adminPool!.query(
+        `UPDATE ludy_sign.template
+         SET source_docx_file_id = $3,
+             source_docx_storage_key = $4,
+             source_docx_generation = $5,
+             source_docx_sha256 = $6,
+             merge_variables_json = $7::jsonb
+         WHERE org_id = $1 AND id = $2`,
+        [orgId, tpl.templateId, docxFileId, fileKey(orgId, docxSha), contentGeneration(docxSha), docxSha, varsJson],
+      );
+      await adminPool!.query(
+        `UPDATE ludy_sign.template_document
+         SET source_docx_file_id = $3,
+             source_docx_storage_key = $4,
+             source_docx_generation = $5,
+             source_docx_sha256 = $6,
+             merge_variables_json = $7::jsonb
+         WHERE org_id = $1 AND template_id = $2 AND doc_index = 1`,
+        [orgId, tpl.templateId, docxFileId, fileKey(orgId, docxSha), contentGeneration(docxSha), docxSha, varsJson],
+      );
+    }
     await workerRuntime.execute(
       'sign.template.inspect_complete',
       {
@@ -89,6 +132,24 @@ suite('eSign Slice 8a bulk send security invariants (#6296)', () => {
         outcome: 'passed',
         pageCount: 1,
         pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
+        ...(mergeVariables && mergeVariables.length > 0
+          ? {
+              detectedTags: [
+                {
+                  roleOrder: 1,
+                  roleKey: 'r1',
+                  fieldType: 'signature' as const,
+                  pageNumber: 1,
+                  xNorm: 0.2,
+                  yNorm: 0.7,
+                  wNorm: 0.25,
+                  hNorm: 0.08,
+                  label: null,
+                  required: true,
+                },
+              ],
+            }
+          : {}),
       },
       { actor: asSystem('sign-worker'), orgId },
     );
@@ -178,7 +239,7 @@ suite('eSign Slice 8a bulk send security invariants (#6296)', () => {
         title: 'Org A Secret Batch',
         deliveryMode: 'link',
         confirmedCount: 1,
-        recipients: [{ name: 'Secret Person', email: 'secret@orga.test', mergeValues: { note_x: 'hi' } }],
+        recipients: [{ name: 'Secret Person', email: 'secret@orga.test' }],
       },
       { actor: asUser(ownerA), orgId: orgA },
     );
@@ -280,16 +341,16 @@ suite('eSign Slice 8a bulk send security invariants (#6296)', () => {
     // Worker-only definers deny PUBLIC and ludy_app, allow ludy_worker.
     const aclCheck = await adminPool!.query<{ fn: string; app_can: boolean; pub_can: boolean; worker_can: boolean }>(
       `SELECT p.proname AS fn,
-              pg_catalog.has_function_privilege('${ids.roles.app}', p.oid, 'EXECUTE') AS app_can,
+              pg_catalog.has_function_privilege('${ids.role('app')}', p.oid, 'EXECUTE') AS app_can,
               pg_catalog.has_function_privilege('PUBLIC', p.oid, 'EXECUTE') AS pub_can,
-              pg_catalog.has_function_privilege('${ids.roles.worker}', p.oid, 'EXECUTE') AS worker_can
+              pg_catalog.has_function_privilege('${ids.role('worker')}', p.oid, 'EXECUTE') AS worker_can
        FROM pg_catalog.pg_proc p
        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
        WHERE n.nspname = 'ludy_sign'
-         AND p.proname IN ('bulk_send_recovery_candidates', 'cleanup_org_bulk_sends')
+         AND p.proname IN ('bulk_send_recovery_candidates', 'cleanup_due_orgs_bulk_sends', 'cleanup_org_bulk_sends')
        ORDER BY p.proname`,
     );
-    expect(aclCheck.rows).toHaveLength(2);
+    expect(aclCheck.rows).toHaveLength(3);
     for (const row of aclCheck.rows) {
       expect(row.app_can).toBe(false);
       expect(row.pub_can).toBe(false);
@@ -297,7 +358,49 @@ suite('eSign Slice 8a bulk send security invariants (#6296)', () => {
     }
   });
 
-  it('enforces envelope_guard bulk_send_id immutability, PDPL erasure, stale cleanup_org_bulk_sends, and org_purge', async () => {
+  it('enforces envelope_guard bulk_send_id immutability, tag stripping on DOCX merge, PDPL erasure, cleanup_org_bulk_sends, and org_purge', async () => {
+    // 1. DOCX template validates tag-injection neutralization before send completes.
+    const docxTplB = await setupTemplate(ownerB, orgB, 'pdpl-docx-b', ['custom_field']);
+    const docxBatch = await runtime.execute<{ bulkSendId: string }>(
+      'sign.bulk.create',
+      {
+        templateId: docxTplB,
+        title: 'Docx Sanitize Batch',
+        deliveryMode: 'email',
+        confirmedCount: 1,
+        recipients: [{ name: 'Sanitize Target', email: 'sanitize@orgb.test', mergeValues: { custom_field: '{{sig}}' } }],
+      },
+      { actor: asUser(ownerB), orgId: orgB },
+    );
+    const docxPending = await workerRuntime.query<{ recipients: Array<{ recipientId: string }> }>(
+      'sign.bulk.pending_recipients',
+      { bulkSendId: docxBatch.bulkSendId },
+      { actor: asSystem('sign-bulk-worker'), orgId: orgB },
+    );
+    const storedMerge = await adminPool!.query<{ merge_values_json: Record<string, string> | null }>(
+      'SELECT merge_values_json FROM ludy_sign.bulk_send_recipient WHERE org_id = $1 AND id = $2',
+      [orgB, docxPending.recipients[0]!.recipientId],
+    );
+    expect(storedMerge.rows[0]?.merge_values_json?.custom_field).toBe('sig');
+
+    // Verify cleanup_org_bulk_sends via sign.bulk.cleanup_stale after aging > 30 days on cancelled batch.
+    await runtime.execute(
+      'sign.bulk.cancel',
+      { bulkSendId: docxBatch.bulkSendId },
+      { actor: asUser(ownerB), orgId: orgB },
+    );
+    await adminPool!.query(
+      "UPDATE ludy_sign.bulk_send_recipient SET updated_at = now() - interval '40 days' WHERE org_id = $1 AND bulk_send_id = $2",
+      [orgB, docxBatch.bulkSendId],
+    );
+    const cleaned = await workerRuntime.execute<{ cleared: number }>(
+      'sign.bulk.cleanup_stale',
+      { cutoffIso: new Date(Date.now() - 30 * 86_400_000).toISOString() },
+      { actor: asSystem('sign-worker'), orgId: orgB },
+    );
+    expect(cleaned.cleared).toBe(1);
+
+    // 2. PDF template -> envelope_guard bulk_send_id immutability + owner-context PDPL erasure + org_purge.
     const tplB = await setupTemplate(ownerB, orgB, 'pdpl-b');
     const created = await runtime.execute<{ bulkSendId: string }>(
       'sign.bulk.create',
@@ -306,7 +409,7 @@ suite('eSign Slice 8a bulk send security invariants (#6296)', () => {
         title: 'PDPL Erase Batch',
         deliveryMode: 'email',
         confirmedCount: 1,
-        recipients: [{ name: 'Erase Target', email: 'erase-target@orgb.test', phone: '0908887777', mergeValues: { custom_field: '{{sig}}' } }],
+        recipients: [{ name: 'Erase Target', email: 'erase-target@orgb.test', phone: '0908887777' }],
       },
       { actor: asUser(ownerB), orgId: orgB },
     );
@@ -323,13 +426,6 @@ suite('eSign Slice 8a bulk send security invariants (#6296)', () => {
       { bulkSendId: created.bulkSendId, recipientId: pending.recipients[0]!.recipientId },
       { actor: asSystem('sign-bulk-worker'), orgId: orgB },
     );
-
-    // Verify tag injection was stripped in merge_values_json.
-    const storedMerge = await adminPool!.query<{ merge_values_json: Record<string, string> | null }>(
-      'SELECT merge_values_json FROM ludy_sign.bulk_send_recipient WHERE org_id = $1 AND id = $2',
-      [orgB, pending.recipients[0]!.recipientId],
-    );
-    expect(storedMerge.rows[0]?.merge_values_json?.custom_field).toBe('sig');
 
     // Attempt to mutate bulk_send_id on envelope fails closed in envelope_guard().
     const ownerBToken = mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? '', {
@@ -354,20 +450,20 @@ suite('eSign Slice 8a bulk send security invariants (#6296)', () => {
       guardClient.release();
     }
 
-    // Void the envelope so it is unsealed, then run personal_erase_unsealed_signers('email', ...).
+    // Void the envelope so it is unsealed, then run personal_erase_unsealed_signers('email', ...) in owner user context.
     await runtime.execute(
       'sign.envelope.void',
       { envelopeId: proc.envelopeId, reason: 'PDPL erasure test' },
       { actor: asUser(ownerB), orgId: orgB },
     );
-    const workerClient = await workerPool!.connect();
+    const eraseClient = await appPool!.connect();
     try {
-      await workerClient.query('BEGIN');
-      await workerClient.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgB]);
-      await workerClient.query("SELECT ludy_sign.personal_erase_unsealed_signers('email', $1)", ['erase-target@orgb.test']);
-      await workerClient.query('COMMIT');
+      await eraseClient.query('BEGIN');
+      await eraseClient.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgB, ownerBToken]);
+      await eraseClient.query("SELECT ludy_sign.personal_erase_unsealed_signers('email', $1)", ['erase-target@orgb.test']);
+      await eraseClient.query('COMMIT');
     } finally {
-      workerClient.release();
+      eraseClient.release();
     }
 
     const erasedRow = await adminPool!.query<{

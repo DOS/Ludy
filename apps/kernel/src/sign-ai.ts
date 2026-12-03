@@ -2689,7 +2689,6 @@ export async function checkSignBulkList(
     const runCheck = ai.reader.checkBulkList.bind(ai.reader);
     const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () =>
       runCheck({
-        templateTitle: source.title,
         deliveryMode: input.deliveryMode,
         mergeVariables: source.mergeVariables,
         headers: boundedHeaders,

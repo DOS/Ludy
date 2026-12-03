@@ -25,6 +25,7 @@ import {
   zSignBulkMintLinkInput,
   zSignBulkRetryFailedInput,
   type SignBulkSummary,
+  type SignFieldType,
 } from '@ludy/kernel-contract';
 import {
   DomainError,
@@ -34,6 +35,7 @@ import {
   type CommandContext,
 } from '@ludy/kernel-runtime';
 import { insertEnvelopeGuardingProjectAcceptance } from './acceptance.ts';
+import { isSignAiStoppedOnTrx } from './ai.ts';
 import { appendSigningEvent } from './events.ts';
 import { signManifest } from './manifest.ts';
 import { generateRawSigningToken, hashSigningToken } from './sealing.ts';
@@ -69,6 +71,8 @@ import { parseMergeVariables } from './templates.ts';
 const BULK_SEND_WRITE = tableWrite(signManifest.tables, 'ludy_sign', 'bulk_send', [
   'org_id',
   'template_id',
+  'template_version',
+  'template_snapshot_json',
   'title',
   'subject',
   'message',
@@ -116,6 +120,7 @@ const CLOSED_BULK_ERROR_CODES = new Set<string>([
   'SIGN_RECIPIENT_ERASED',
   'SIGN_ENVELOPE_EXPIRED',
   'SIGN_TEMPLATE_NOT_ELIGIBLE',
+  'SIGN_BULK_TEMPLATE_VERSION_MISMATCH',
   'SIGN_DOCX_MERGE_FAILED',
   'SIGN_MAIL_FAILED',
   'SIGN_INVALID_SIGNER',
@@ -173,6 +178,7 @@ interface EligibleTemplateBundle {
     merge_variables_json: unknown;
     detected_tags_json: unknown;
     status: string;
+    version: number;
   };
   targetRole: {
     id: string;
@@ -210,7 +216,7 @@ interface EligibleTemplateBundle {
     id: string;
     template_role_id: string;
     doc_index: number;
-    field_type: string;
+    field_type: SignFieldType;
     page_number: number;
     x_norm: string;
     y_norm: string;
@@ -226,6 +232,95 @@ interface EligibleTemplateBundle {
   }>;
   mergeVariables: string[];
   anySourceDocx: boolean;
+}
+
+async function resolveFixedRoleProfiles(
+  ctx: CommandContext,
+  roles: ReadonlyArray<{
+    id: string;
+    role_key: string;
+    signer_role: 'signer' | 'approver' | 'cc';
+    role_label: string;
+    routing_order: number;
+    delivery_mode: 'link' | 'email';
+    require_email_otp: boolean;
+    fixed_user_id: string | null;
+  }>,
+): Promise<EligibleTemplateBundle['fixedRoles']> {
+  const fixedUserIds = Array.from(
+    new Set(
+      roles
+        .map((r) => r.fixed_user_id)
+        .filter((uid): uid is string => typeof uid === 'string'),
+    ),
+  );
+  const fixedProfileById = new Map<string, { name: string; email: string | null }>();
+  if (fixedUserIds.length > 0) {
+    if (ctx.actor.type === 'system') {
+      for (const uid of fixedUserIds) {
+        const { rows: writerCheck } = await sql<{ ok: boolean }>`
+          SELECT ludy_sign.signer_token_writer_allowed(${ctx.orgId}::uuid, ${uid}::uuid) AS ok
+        `.execute(ctx.trx);
+        if (!writerCheck[0]?.ok) {
+          throw new DomainError(
+            'SIGN_INVALID_SIGNER',
+            422,
+            'Bound internal countersigner is no longer an active writer in this organization',
+          );
+        }
+      }
+      const { rows: emails } = await sql<{ user_id: string; email: string | null }>`
+        SELECT user_id, email FROM ludy_kernel.member_emails(${fixedUserIds}::uuid[])
+      `.execute(ctx.trx);
+      for (const row of emails) {
+        const email = row.email ? row.email.trim().toLowerCase() : null;
+        fixedProfileById.set(row.user_id, { name: '', email });
+      }
+    } else {
+      const memberRows = await ctx.trx
+        .selectFrom('ludy_kernel.tenant_member')
+        .select(['user_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('user_id', 'in', fixedUserIds)
+        .where('role', 'in', ['owner', 'admin', 'member'])
+        .execute();
+      const allowedSet = new Set(memberRows.map((m) => m.user_id));
+      for (const uid of fixedUserIds) {
+        if (!allowedSet.has(uid)) {
+          throw new DomainError(
+            'SIGN_INVALID_SIGNER',
+            422,
+            'Bound internal countersigner is no longer an active writer in this organization',
+          );
+        }
+      }
+      const { rows: profiles } = await sql<{ user_id: string; display_name: string | null; email: string | null }>`
+        SELECT user_id, display_name, email FROM ludy_kernel.member_profiles(${fixedUserIds}::uuid[])
+      `.execute(ctx.trx);
+      for (const p of profiles) {
+        const name = (p.display_name ?? p.email ?? 'Member').trim() || 'Member';
+        const email = p.email ? p.email.trim().toLowerCase() : null;
+        fixedProfileById.set(p.user_id, { name, email });
+      }
+    }
+    for (const uid of fixedUserIds) {
+      if (!fixedProfileById.has(uid)) {
+        throw new DomainError('SIGN_INVALID_SIGNER', 422, 'Bound internal countersigner profile not found');
+      }
+    }
+  }
+
+  return roles.map((r) => {
+    const uid = r.fixed_user_id!;
+    const profile = fixedProfileById.get(uid)!;
+    const fallbackName = (profile.name || r.role_label || profile.email || 'Member').trim() || 'Member';
+    return {
+      ...r,
+      fixed_user_id: uid,
+      name: fallbackName,
+      email: profile.email,
+    };
+  });
 }
 
 async function resolveBulkTemplateEligibility(
@@ -253,6 +348,7 @@ async function resolveBulkTemplateEligibility(
       'merge_variables_json',
       'detected_tags_json',
       'status',
+      'version',
     ])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', templateId)
@@ -440,13 +536,6 @@ async function resolveBulkTemplateEligibility(
   }
 
   const otherActiveRoles = activeRoles.filter((r) => r.id !== targetRole.id);
-  const fixedUserIds = Array.from(
-    new Set(
-      otherActiveRoles
-        .map((r) => r.fixed_user_id)
-        .filter((uid): uid is string => typeof uid === 'string'),
-    ),
-  );
   if (otherActiveRoles.some((r) => r.fixed_user_id === null)) {
     throw new DomainError(
       'SIGN_BULK_TEMPLATE_INVALID_ROLES',
@@ -455,45 +544,7 @@ async function resolveBulkTemplateEligibility(
     );
   }
 
-  const fixedProfileById = new Map<string, { name: string; email: string | null }>();
-  if (fixedUserIds.length > 0) {
-    for (const uid of fixedUserIds) {
-      const { rows: writerCheck } = await sql<{ ok: boolean }>`
-        SELECT ludy_sign.signer_token_writer_allowed(${ctx.orgId}::uuid, ${uid}::uuid) AS ok
-      `.execute(ctx.trx);
-      if (!writerCheck[0]?.ok) {
-        throw new DomainError(
-          'SIGN_INVALID_SIGNER',
-          422,
-          'Bound internal countersigner is no longer an active writer in this organization',
-        );
-      }
-    }
-    const { rows: profiles } = await sql<{ user_id: string; display_name: string | null; email: string | null }>`
-      SELECT user_id, display_name, email FROM ludy_kernel.member_profiles(${fixedUserIds}::uuid[])
-    `.execute(ctx.trx);
-    for (const p of profiles) {
-      const name = (p.display_name ?? p.email ?? 'Member').trim() || 'Member';
-      const email = p.email ? p.email.trim().toLowerCase() : null;
-      fixedProfileById.set(p.user_id, { name, email });
-    }
-    for (const uid of fixedUserIds) {
-      if (!fixedProfileById.has(uid)) {
-        throw new DomainError('SIGN_INVALID_SIGNER', 422, 'Bound internal countersigner profile not found');
-      }
-    }
-  }
-
-  const fixedRoles = otherActiveRoles.map((r) => {
-    const uid = r.fixed_user_id!;
-    const profile = fixedProfileById.get(uid)!;
-    return {
-      ...r,
-      fixed_user_id: uid,
-      name: profile.name,
-      email: profile.email,
-    };
-  });
+  const fixedRoles = await resolveFixedRoleProfiles(ctx, otherActiveRoles);
 
   const ccRoles = roles
     .filter((r): r is typeof r & { signer_role: 'cc' } => r.signer_role === 'cc')
@@ -577,43 +628,213 @@ async function resolveBulkTemplateEligibility(
   };
 }
 
+function buildBulkTemplateSnapshot(bundle: EligibleTemplateBundle): Record<string, unknown> {
+  return {
+    template: bundle.template,
+    targetRole: bundle.targetRole,
+    fixedRoles: bundle.fixedRoles.map((r) => ({
+      id: r.id,
+      role_key: r.role_key,
+      signer_role: r.signer_role,
+      role_label: r.role_label,
+      routing_order: r.routing_order,
+      delivery_mode: r.delivery_mode,
+      require_email_otp: r.require_email_otp,
+      fixed_user_id: r.fixed_user_id,
+    })),
+    ccRoles: bundle.ccRoles,
+    docs: bundle.docs,
+    fields: bundle.fields,
+    mergeVariables: bundle.mergeVariables,
+    anySourceDocx: bundle.anySourceDocx,
+  };
+}
+
+async function resolveBatchTemplateBundle(
+  ctx: CommandContext,
+  batch: {
+    template_id: string;
+    target_role_key: string;
+    template_version: number;
+    template_snapshot_json: unknown;
+  },
+): Promise<EligibleTemplateBundle> {
+  const liveTpl = await ctx.trx
+    .selectFrom('ludy_sign.template')
+    .select(['id', 'status', 'version'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', batch.template_id)
+    .forShare()
+    .executeTakeFirst();
+  if (!liveTpl || liveTpl.status !== 'active') {
+    throw new DomainError(
+      'SIGN_TEMPLATE_NOT_ELIGIBLE',
+      409,
+      'Template is no longer active for bulk dispatch',
+    );
+  }
+  if (liveTpl.version !== batch.template_version) {
+    throw new DomainError(
+      'SIGN_BULK_TEMPLATE_VERSION_MISMATCH',
+      409,
+      'Template version changed after the bulk batch was approved',
+    );
+  }
+
+  const snap =
+    batch.template_snapshot_json &&
+    typeof batch.template_snapshot_json === 'object' &&
+    !Array.isArray(batch.template_snapshot_json)
+      ? (batch.template_snapshot_json as {
+          template?: EligibleTemplateBundle['template'];
+          targetRole?: EligibleTemplateBundle['targetRole'];
+          fixedRoles?: Array<{
+            id: string;
+            role_key: string;
+            signer_role: 'signer' | 'approver' | 'cc';
+            role_label: string;
+            routing_order: number;
+            delivery_mode: 'link' | 'email';
+            require_email_otp: boolean;
+            fixed_user_id: string | null;
+          }>;
+          ccRoles?: EligibleTemplateBundle['ccRoles'];
+          docs?: EligibleDocSpec[];
+          fields?: EligibleTemplateBundle['fields'];
+          mergeVariables?: string[];
+          anySourceDocx?: boolean;
+        })
+      : null;
+
+  if (
+    !snap ||
+    !snap.template ||
+    !snap.targetRole ||
+    !Array.isArray(snap.fixedRoles) ||
+    !Array.isArray(snap.ccRoles) ||
+    !Array.isArray(snap.docs) ||
+    !Array.isArray(snap.fields) ||
+    !Array.isArray(snap.mergeVariables) ||
+    snap.docs.length === 0
+  ) {
+    return resolveBulkTemplateEligibility(ctx, batch.template_id, batch.target_role_key);
+  }
+
+  for (const d of snap.docs) {
+    await assertSignSourceFileConfidentiality(ctx, d.fileId);
+  }
+  const fixedRoles = await resolveFixedRoleProfiles(ctx, snap.fixedRoles);
+  return {
+    template: snap.template,
+    targetRole: snap.targetRole,
+    fixedRoles,
+    ccRoles: snap.ccRoles,
+    docs: snap.docs,
+    fields: snap.fields,
+    mergeVariables: snap.mergeVariables,
+    anySourceDocx: Boolean(snap.anySourceDocx),
+  };
+}
+
+async function acquireOrgBulkCapacityLock(
+  ctx: CommandContext,
+  additionalRecipients24h: number,
+): Promise<void> {
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`sign.bulk.create:${ctx.orgId}`}, 0))`.execute(
+    ctx.trx,
+  );
+
+  const activeBatches = await ctx.trx
+    .selectFrom('ludy_sign.bulk_send')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('status', 'in', ['queued', 'processing'])
+    .execute();
+  if (activeBatches.length >= SIGN_BULK_MAX_ACTIVE_BATCHES_PER_ORG) {
+    throw new DomainError(
+      'SIGN_BULK_ACTIVE_LIMIT',
+      429,
+      `At most ${SIGN_BULK_MAX_ACTIVE_BATCHES_PER_ORG} active bulk send batches are allowed per organization`,
+    );
+  }
+
+  if (additionalRecipients24h > 0) {
+    const windowStart = new Date(ctx.now.getTime() - 24 * 3_600_000);
+    const { rows: dailyRows } = await sql<{ total_count: string | number }>`
+      SELECT COALESCE(
+        pg_catalog.sum(
+          CASE
+            WHEN status = 'cancelled' THEN sent_count
+            ELSE recipient_count
+          END
+        ),
+        0
+      )::bigint AS total_count
+      FROM ludy_sign.bulk_send
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND created_at >= ${windowStart}::timestamptz
+    `.execute(ctx.trx);
+    const existing24h = Number(dailyRows[0]?.total_count ?? 0);
+    if (existing24h + additionalRecipients24h > SIGN_BULK_MAX_RECIPIENTS_24H) {
+      throw new DomainError(
+        'SIGN_BULK_DAILY_LIMIT',
+        429,
+        `Bulk send limit of ${SIGN_BULK_MAX_RECIPIENTS_24H} recipients per 24 hours exceeded`,
+      );
+    }
+  }
+}
+
 function validateAndSanitizeMergeValues(
   rawMergeValues: Record<string, string> | undefined,
   bundle: Pick<EligibleTemplateBundle, 'mergeVariables' | 'anySourceDocx'>,
 ): Record<string, string> | null {
-  if (!rawMergeValues) return null;
-  const entries = Object.entries(rawMergeValues);
-  if (entries.length === 0) return null;
-  if (!bundle.anySourceDocx) {
-    throw new DomainError(
-      'SIGN_MERGE_NO_SOURCE_DOCX',
-      422,
-      'Template does not retain a source Word (.docx) document for merge rendering',
-    );
-  }
-  if (entries.length > 40) {
-    throw new DomainError('SIGN_INVALID_MERGE_VARIABLE', 422, 'At most 40 merge variables allowed per recipient');
-  }
-  const allowedKeys = new Set(bundle.mergeVariables);
+  const entries = rawMergeValues ? Object.entries(rawMergeValues) : [];
   const sanitized: Record<string, string> = {};
-  for (const [key, rawVal] of entries) {
-    if (!SIGN_DOCX_VAR_KEY_PATTERN.test(key) || isReservedSignDocxTagKey(key)) {
-      throw new DomainError('SIGN_INVALID_MERGE_VARIABLE', 422, `Invalid merge variable key: ${key}`);
-    }
-    if (!allowedKeys.has(key)) {
-      throw new DomainError('SIGN_INVALID_MERGE_VARIABLE', 422, `Unknown merge variable key: ${key}`);
-    }
-    const clean = sanitizeBulkMergeValue(rawVal).value;
-    if (clean.length > SIGN_DOCX_MAX_VAR_VALUE_CHARS) {
+  if (entries.length > 0) {
+    if (!bundle.anySourceDocx) {
       throw new DomainError(
-        'SIGN_INVALID_MERGE_VARIABLE',
+        'SIGN_MERGE_NO_SOURCE_DOCX',
         422,
-        `Merge variable ${key} exceeds ${SIGN_DOCX_MAX_VAR_VALUE_CHARS} characters`,
+        'Template does not retain a source Word (.docx) document for merge rendering',
       );
     }
-    sanitized[key] = clean;
+    if (entries.length > 40) {
+      throw new DomainError('SIGN_INVALID_MERGE_VARIABLE', 422, 'At most 40 merge variables allowed per recipient');
+    }
+    const allowedKeys = new Set(bundle.mergeVariables);
+    for (const [key, rawVal] of entries) {
+      if (!SIGN_DOCX_VAR_KEY_PATTERN.test(key) || isReservedSignDocxTagKey(key)) {
+        throw new DomainError('SIGN_INVALID_MERGE_VARIABLE', 422, `Invalid merge variable key: ${key}`);
+      }
+      if (!allowedKeys.has(key)) {
+        throw new DomainError('SIGN_INVALID_MERGE_VARIABLE', 422, `Unknown merge variable key: ${key}`);
+      }
+      const clean = sanitizeBulkMergeValue(rawVal).value;
+      if (clean.length > SIGN_DOCX_MAX_VAR_VALUE_CHARS) {
+        throw new DomainError(
+          'SIGN_INVALID_MERGE_VARIABLE',
+          422,
+          `Merge variable ${key} exceeds ${SIGN_DOCX_MAX_VAR_VALUE_CHARS} characters`,
+        );
+      }
+      sanitized[key] = clean;
+    }
   }
-  return sanitized;
+
+  if (bundle.anySourceDocx && bundle.mergeVariables.length > 0) {
+    for (const requiredKey of bundle.mergeVariables) {
+      if (!sanitized[requiredKey]) {
+        throw new DomainError(
+          'SIGN_MISSING_MERGE_VARIABLE',
+          422,
+          `Recipient is missing required merge variable: ${requiredKey}`,
+        );
+      }
+    }
+  }
+
+  return Object.keys(sanitized).length > 0 ? sanitized : null;
 }
 
 async function recomputeBulkBatchState(
@@ -788,43 +1009,10 @@ export const bulkSendCreate = defineCommand({
     const expiresAt = input.expiresAt ? new Date(input.expiresAt) : null;
     assertValidEnvelopeExpiry(expiresAt, ctx.now);
 
-    // Serialize org quota checks across concurrent bulk send submissions.
-    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`sign.bulk.create:${ctx.orgId}`}, 0))`.execute(
-      ctx.trx,
-    );
-
-    const activeBatches = await ctx.trx
-      .selectFrom('ludy_sign.bulk_send')
-      .select('id')
-      .where('org_id', '=', ctx.orgId)
-      .where('status', 'in', ['queued', 'processing'])
-      .execute();
-    if (activeBatches.length >= SIGN_BULK_MAX_ACTIVE_BATCHES_PER_ORG) {
-      throw new DomainError(
-        'SIGN_BULK_ACTIVE_LIMIT',
-        429,
-        `At most ${SIGN_BULK_MAX_ACTIVE_BATCHES_PER_ORG} active bulk send batches are allowed per organization`,
-      );
-    }
-
-    const windowStart = new Date(ctx.now.getTime() - 24 * 3_600_000);
-    const { rows: dailyRows } = await sql<{ total_count: string | number }>`
-      SELECT COALESCE(pg_catalog.sum(recipient_count), 0)::bigint AS total_count
-      FROM ludy_sign.bulk_send
-      WHERE org_id = ${ctx.orgId}::uuid
-        AND created_at >= ${windowStart}::timestamptz
-        AND status <> 'cancelled'
-    `.execute(ctx.trx);
-    const existing24h = Number(dailyRows[0]?.total_count ?? 0);
-    if (existing24h + input.recipients.length > SIGN_BULK_MAX_RECIPIENTS_24H) {
-      throw new DomainError(
-        'SIGN_BULK_DAILY_LIMIT',
-        429,
-        `Bulk send limit of ${SIGN_BULK_MAX_RECIPIENTS_24H} recipients per 24 hours exceeded`,
-      );
-    }
+    await acquireOrgBulkCapacityLock(ctx, input.recipients.length);
 
     const bundle = await resolveBulkTemplateEligibility(ctx, input.templateId, input.targetRoleKey);
+    const effectiveRequireEmailOtp = input.requireEmailOtp ?? bundle.targetRole.require_email_otp;
 
     const title = sanitizeBulkSingleLineText(input.title);
     if (!title || title.length > 300) {
@@ -850,7 +1038,7 @@ export const bulkSendCreate = defineCommand({
         throw new DomainError('SIGN_INVALID_SIGNER', 422, `Recipient row ${idx + 1} has an invalid name`);
       }
       const rawEmail = rec.email ? sanitizeBulkSingleLineText(rec.email).toLowerCase() : '';
-      if (input.deliveryMode === 'email' && !rawEmail) {
+      if ((input.deliveryMode === 'email' || effectiveRequireEmailOtp) && !rawEmail) {
         throw new DomainError('SIGN_EMAIL_REQUIRED', 422, `Recipient row ${idx + 1} requires an email address`);
       }
       if (rawEmail) {
@@ -884,12 +1072,14 @@ export const bulkSendCreate = defineCommand({
       .values({
         org_id: ctx.orgId,
         template_id: bundle.template.id,
+        template_version: bundle.template.version,
+        template_snapshot_json: JSON.stringify(buildBulkTemplateSnapshot(bundle)),
         title,
         subject,
         message,
         target_role_key: bundle.targetRole.role_key,
         delivery_mode: input.deliveryMode,
-        require_email_otp: input.requireEmailOtp,
+        require_email_otp: effectiveRequireEmailOtp,
         allow_delegation: input.allowDelegation,
         expires_at: expiresAt,
         source_kind: input.sourceKind,
@@ -1077,7 +1267,18 @@ export const bulkSendRetryFailed = defineCommand({
     const userId = userIdOf(ctx);
     const batch = await ctx.trx
       .selectFrom('ludy_sign.bulk_send')
-      .select(['id', 'template_id', 'target_role_key', 'status', 'expires_at', 'failed_count', 'created_by', 'version'])
+      .select([
+        'id',
+        'template_id',
+        'template_version',
+        'template_snapshot_json',
+        'target_role_key',
+        'status',
+        'expires_at',
+        'failed_count',
+        'created_by',
+        'version',
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.bulkSendId)
       .forUpdate()
@@ -1099,7 +1300,13 @@ export const bulkSendRetryFailed = defineCommand({
       throw new DomainError('SIGN_ENVELOPE_EXPIRED', 409, 'Bulk send expiry timestamp has already passed');
     }
 
-    await resolveBulkTemplateEligibility(ctx, batch.template_id, batch.target_role_key);
+    await acquireOrgBulkCapacityLock(ctx, 0);
+    await resolveBatchTemplateBundle(ctx, {
+      template_id: batch.template_id,
+      target_role_key: batch.target_role_key,
+      template_version: batch.template_version,
+      template_snapshot_json: batch.template_snapshot_json,
+    });
 
     const allFailed = await ctx.trx
       .selectFrom('ludy_sign.bulk_send_recipient')
@@ -1433,6 +1640,8 @@ export const bulkSendProcessRecipient = defineCommand({
       .select([
         'id',
         'template_id',
+        'template_version',
+        'template_snapshot_json',
         'title',
         'subject',
         'message',
@@ -1560,7 +1769,12 @@ export const bulkSendProcessRecipient = defineCommand({
       };
     }
 
-    const bundle = await resolveBulkTemplateEligibility(ctx, batch.template_id, batch.target_role_key);
+    const bundle = await resolveBatchTemplateBundle(ctx, {
+      template_id: batch.template_id,
+      target_role_key: batch.target_role_key,
+      template_version: batch.template_version,
+      template_snapshot_json: batch.template_snapshot_json,
+    });
     const rawMergeObj =
       recipient.merge_values_json &&
       typeof recipient.merge_values_json === 'object' &&
@@ -1978,8 +2192,6 @@ export const bulkSendSendMergedRecipient = defineCommand({
       'updated_at',
     ]),
     tableWrite(signManifest.tables, 'ludy_sign', 'signer', ['status', 'updated_at']),
-    SIGNING_TOKEN_WRITE,
-    SIGNING_OTP_INVALIDATE_WRITE,
     ENVELOPE_DEPOSIT_FREEZE_WRITE,
     SIGNING_EVENT_WRITE,
     SIGNING_TOKEN_WRITE,
@@ -2244,6 +2456,8 @@ export const bulkSendSendMergedRecipient = defineCommand({
       .orderBy('id', 'asc')
       .execute();
 
+    const sendSavepoint = 'ludy_bulk_send_attempt';
+    await sql.raw(`SAVEPOINT ${sendSavepoint}`).execute(ctx.trx);
     try {
       await sendDraftEnvelope(ctx, {
         envelope: env,
@@ -2259,8 +2473,42 @@ export const bulkSendSendMergedRecipient = defineCommand({
           templateId: batch.template_id,
         },
       });
+      await sql.raw(`RELEASE SAVEPOINT ${sendSavepoint}`).execute(ctx.trx);
     } catch (error: unknown) {
+      await sql.raw(`ROLLBACK TO SAVEPOINT ${sendSavepoint}`).execute(ctx.trx);
+      await sql.raw(`RELEASE SAVEPOINT ${sendSavepoint}`).execute(ctx.trx);
       if (error instanceof DomainError) {
+        await ctx.trx
+          .updateTable('ludy_sign.envelope')
+          .set({
+            status: 'voided',
+            voided_at: ctx.now,
+            voided_by: null,
+            void_reason: 'bulk_send_failed',
+            pending_merge_values_json: null,
+            version: env.version + 1,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', env.id)
+          .execute();
+        await ctx.trx
+          .updateTable('ludy_sign.signer')
+          .set({ status: 'voided', updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('envelope_id', '=', env.id)
+          .where('status', 'in', ['waiting', 'pending', 'viewed'])
+          .execute();
+        await appendSigningEvent(ctx.trx, {
+          orgId: ctx.orgId,
+          envelopeId: env.id,
+          eventType: 'envelope_voided',
+          actorType: 'system',
+          actorLabel: actorLabelOfCtx(ctx),
+          documentSha256: env.source_sha256,
+          payloadJson: { bulkSendId: batch.id, reason: 'bulk_send_failed' },
+          occurredAt: ctx.now,
+        });
         const closedCode = mapClosedBulkErrorCode(error.code);
         await ctx.trx
           .updateTable('ludy_sign.bulk_send_recipient')
@@ -2601,20 +2849,35 @@ export const bulkSendCheckSource = defineQuery({
     }
     const mergeVariables = unionVars.length > 0 ? unionVars : parseMergeVariables(tpl.merge_variables_json);
 
-    const { rows: aiStopRows } = await sql<{ stopped: boolean }>`
-      SELECT EXISTS (
-        SELECT 1 FROM ludy_kernel.kill_switch
-        WHERE org_id = ${ctx.orgId}::uuid AND scope = 'ai'
-      ) AS stopped
-    `.execute(ctx.trx);
+    const aiStopped = await isSignAiStoppedOnTrx(ctx.trx, ctx.orgId);
 
     return {
       templateId: tpl.id,
       title: tpl.title,
       status: tpl.status,
       mergeVariables,
-      aiStopped: Boolean(aiStopRows[0]?.stopped),
+      aiStopped,
     };
+  },
+});
+
+export const bulkSendCleanupStale = defineCommand({
+  name: 'sign.bulk.cleanup_stale',
+  input: z.strictObject({
+    cutoffIso: z.iso.datetime({ offset: true }),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  writes: [tableWrite(signManifest.tables, 'ludy_sign', 'bulk_send_recipient', ['merge_values_json', 'updated_at'])],
+  handler: async (ctx, input) => {
+    assertSystemCommand(ctx);
+    const { rows } = await sql<{ cleared: number }>`
+      SELECT ludy_sign.cleanup_org_bulk_sends(${input.cutoffIso}::timestamptz) AS cleared
+    `.execute(ctx.trx);
+    const cleared = Number(rows[0]?.cleared ?? 0);
+    ctx.audit({ cleared });
+    return { cleared };
   },
 });
 
@@ -2626,6 +2889,7 @@ export const signBulkCommands = [
   bulkSendProcessRecipient,
   bulkSendSendMergedRecipient,
   bulkSendMarkRecipientFailed,
+  bulkSendCleanupStale,
 ];
 
 export const signBulkQueries = [

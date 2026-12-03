@@ -5485,6 +5485,58 @@ export interface SignAiAnalysisTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_sign.bulk_send_recipient */
+export interface SignBulkSendRecipientTable {
+  org_id: string;
+  id: Generated<string>;
+  bulk_send_id: string;
+  row_index: number;
+  recipient_name: string;
+  recipient_email: string | null;
+  recipient_phone: string | null;
+  crm_party_id: string | null;
+  merge_values_json: ColumnType<unknown, string | null | undefined, string | null>;
+  envelope_id: string | null;
+  status: Generated<string>;
+  error_code: string | null;
+  attempts: Generated<number>;
+  processed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_sign.bulk_send */
+export interface SignBulkSendTable {
+  org_id: string;
+  id: Generated<string>;
+  template_id: string;
+  template_version: Generated<number>;
+  template_snapshot_json: ColumnType<unknown, string | null | undefined, string | null>;
+  title: string;
+  subject: string | null;
+  message: string | null;
+  target_role_key: string;
+  delivery_mode: string;
+  require_email_otp: Generated<boolean>;
+  allow_delegation: Generated<boolean>;
+  expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  source_kind: Generated<string>;
+  status: Generated<string>;
+  recipient_count: number;
+  sent_count: Generated<number>;
+  failed_count: Generated<number>;
+  cancelled_count: Generated<number>;
+  ai_checked: Generated<boolean>;
+  created_by: string;
+  started_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  finished_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  cancelled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  cancelled_by: string | null;
+  version: Generated<number>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_sign.ca_signing_request */
 export interface SignCaSigningRequestTable {
   org_id: string;
@@ -5716,56 +5768,6 @@ export interface SignEnvelopeTable {
   parent_envelope_id: string | null;
   relationship_kind: string | null;
   bulk_send_id: string | null;
-}
-
-/** ludy_sign.bulk_send */
-export interface SignBulkSendTable {
-  org_id: string;
-  id: Generated<string>;
-  template_id: string;
-  title: string;
-  subject: string | null;
-  message: string | null;
-  target_role_key: string;
-  delivery_mode: string;
-  require_email_otp: Generated<boolean>;
-  allow_delegation: Generated<boolean>;
-  expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  source_kind: Generated<string>;
-  status: Generated<string>;
-  recipient_count: number;
-  sent_count: Generated<number>;
-  failed_count: Generated<number>;
-  cancelled_count: Generated<number>;
-  ai_checked: Generated<boolean>;
-  created_by: string;
-  started_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  finished_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  cancelled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  cancelled_by: string | null;
-  version: Generated<number>;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
-/** ludy_sign.bulk_send_recipient */
-export interface SignBulkSendRecipientTable {
-  org_id: string;
-  id: Generated<string>;
-  bulk_send_id: string;
-  row_index: number;
-  recipient_name: string;
-  recipient_email: string | null;
-  recipient_phone: string | null;
-  crm_party_id: string | null;
-  merge_values_json: ColumnType<unknown, string | null | undefined, string | null>;
-  envelope_id: string | null;
-  status: Generated<string>;
-  error_code: string | null;
-  attempts: Generated<number>;
-  processed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_sign.field */

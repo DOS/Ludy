@@ -335,6 +335,8 @@ export const SIGN_BULK_SEND_TABLE = columns([
   'org_id',
   'id',
   'template_id',
+  'template_version',
+  'template_snapshot_json',
   'title',
   'subject',
   'message',
