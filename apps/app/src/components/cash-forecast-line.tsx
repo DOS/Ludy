@@ -60,6 +60,7 @@ export function CashForecastLine({ data }: { data: CashForecast }) {
   const caption = `${t('chart.caption', { days: data.series.length - 1 })}. ${t('low', { date: f.date(data.low.date), amount: f.money(data.low.balance) })}`;
   // The label sits above the marker when the marker is in the lower half, and keeps inside the box at either end.
   const above = line.low.y > 50;
+  // The "0" label is left out when the lowest label is that close to it (the two would overlap); the dashed line stays.
   const side = line.low.x < 25 ? 'left-0' : line.low.x > 75 ? 'right-0' : '-translate-x-1/2';
   return (
     <div className="mt-4" data-testid="cash-forecast-chart">
@@ -68,13 +69,13 @@ export function CashForecastLine({ data }: { data: CashForecast }) {
           {line.zeroY !== null && <line x1="0" x2="100" y1={line.zeroY} y2={line.zeroY} className="text-muted-foreground" stroke="currentColor" strokeWidth="1" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" data-testid="cash-forecast-zero" />}
           <polyline points={line.path} fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" data-testid="cash-forecast-line" />
         </svg>
-        {line.zeroY !== null && (
+        {line.zeroY !== null && Math.abs(line.zeroY - line.low.y) >= 20 && (
           <span className="absolute left-0 -translate-y-full text-xs text-muted-foreground tabular-nums" style={{ top: `${line.zeroY}%` }}>
             {f.money('0')}
           </span>
         )}
         <span
-          className={cn('absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-card', negative ? 'bg-destructive' : 'bg-chart-4')}
+          className={cn('absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-card', negative ? 'bg-destructive' : 'bg-chart-3')}
           style={{ left: `${line.low.x}%`, top: `${line.low.y}%` }}
           data-testid="cash-forecast-low-marker"
         />

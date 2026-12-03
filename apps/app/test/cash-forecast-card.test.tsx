@@ -78,7 +78,7 @@ describe('the daily line of the card', () => {
     expect(html).toContain('data-testid="cash-forecast-low-marker"');
     expect(html).toMatch(/data-testid="cash-forecast-low-label"[^>]*>Lowest: .*2,503,000/);
     expect(html).toContain('text-chart-3');
-    expect(html).toContain('bg-chart-4');
+    expect(html).toContain('bg-chart-3');
     // The balance never crosses zero here: no zero line.
     expect(html).not.toContain('cash-forecast-zero');
     // The marker is day 17 of 90 (18.89% of the width) at the bottom of the box.
@@ -100,6 +100,8 @@ describe('the daily line of the card', () => {
     expect(html).toContain('data-testid="cash-forecast-zero"');
     expect(html).toContain('stroke-dasharray="3 3"');
     expect(html).toMatch(/bg-destructive/);
+    // The zero is at 82.5% and the lowest label at 94%: too close, so the "0" label is left out and the dashed line stays.
+    expect(html).not.toContain('-translate-y-full');
   });
 
   it('draws no chart when the series is empty, and the rest of the card is as before', () => {

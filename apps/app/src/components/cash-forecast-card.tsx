@@ -2,7 +2,7 @@
 // The 30/60/90-day cash forecast of the Kế toán app (#4391), a card on the Tổng quan: the booked cash of the chosen legal entity, the lowest balance the next 90 days are expected to reach and its day, the balance
 // after 30, 60 and 90 days with what comes in and goes out, what the figures leave out (less of it once the owner has entered an item, #5326), and the dates they are estimated from. Every figure comes from the books (finance.cash_forecast, decided by code); the coworker's
 // note on the low point is read from the same figures by the model and hidden when there is no model, the AI budget is spent or its text was refused, so the figures, and the lowest balance among them, never wait for it.
-// Nothing here is a promise or an advice: the card says it is a forecast.
+// Nothing here is a promise or an advice: the card says it is a forecast. The daily balance is drawn as a line under the low point (cash-forecast-line.tsx, #6194).
 import { useQuery } from '@tanstack/react-query';
 import { useLocale, useTranslations } from 'use-intl';
 import { TAX_OBLIGATIONS, type CashForecast, type TaxObligation } from '@ludy/kernel-contract';
