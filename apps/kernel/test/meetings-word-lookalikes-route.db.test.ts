@@ -205,7 +205,7 @@ suite('Vy look-alike mishearing suggestions on PostgreSQL (#6190 slice 2)', () =
     expect(pricedStatus.estimate?.cost).not.toBeNull();
 
     // Live transcription refuses status with 'transcribing' and run with TRANSCRIBE_RUNNING (0 model calls).
-    await runtime.execute<{ runId: string }>('kernel.member_vy.run.start', { feature: 'meetings.transcribe', subjectType: 'meeting', subjectId: draftId }, { actor: asUser('recorder'), orgId });
+    const liveTranscribe = await runtime.execute<{ runId: string }>('kernel.member_vy.run.start', { feature: 'meetings.transcribe', subjectType: 'meeting', subjectId: draftId }, { actor: asUser('recorder'), orgId });
     try {
       expect(await wordLookalikesStatusOf(statusDeps(), orgId, asUser('recorder'), draftId)).toMatchObject({
         available: false,
@@ -217,7 +217,7 @@ suite('Vy look-alike mishearing suggestions on PostgreSQL (#6190 slice 2)', () =
         status: 409,
       });
     } finally {
-      await sqlAdmin(`UPDATE ludy_kernel.ai_run SET status = 'cancelled', finished_at = now() WHERE org_id = $1 AND feature = 'meetings.transcribe' AND status = 'running'`, [orgId]);
+      await runtime.execute('kernel.member_vy.run.cancel', { runId: liveTranscribe.runId }, { actor: asUser('recorder'), orgId });
     }
 
     // vy.use denial

@@ -271,7 +271,7 @@ export const transcriptWordLookalikesStatus = defineQuery({
     }
     const { rows: aggRows } = await sql<{ draft_count: string; draft_bytes: string }>`
       SELECT pg_catalog.count(*)::text AS draft_count,
-             COALESCE(pg_catalog.sum(pg_catalog.least(pg_catalog.octet_length(text), 4000) + 32), 0)::text AS draft_bytes
+             COALESCE(pg_catalog.sum(LEAST(pg_catalog.octet_length(text), 4000) + 32), 0)::text AS draft_bytes
       FROM ludy_meetings.transcript_segment
       WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid AND stage = 'draft'`.execute(ctx.trx);
     const draftCount = Number(aggRows[0]?.draft_count ?? '0');
