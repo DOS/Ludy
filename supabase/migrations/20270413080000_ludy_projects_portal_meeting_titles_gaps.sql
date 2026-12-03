@@ -16,7 +16,7 @@
 --    does not is unchanged in those columns); revision only moves with title, description, checklist, assignee, due or status. Only rows that change are touched, and running it again changes nothing. This
 --    migration should run after the #6121 code is live (so no new unmarked occurrence of a meeting task appears after it); it is idempotent, so it can be run again after the deploy.
 -- 2) A task made from a roadmap item (source_ref type projects.roadmap_item) that a meeting signal supports (a roadmap_signal row of source_type meetings.meeting for that item) is treated like a meeting task: the portal
---    shows it only under a client title. portal_link_view is restated from 20270412060000 with that one more condition (computed once per row in a lateral subquery) and nothing else; the signature, owner (definer),
+--    shows it only under a client title. portal_link_view is restated from 20270412150000 with that one more condition (computed once per row in a lateral subquery) and nothing else; the signature, owner (definer),
 --    search_path, revokes and grant are those of the original.
 SET LOCAL lock_timeout = '2s';
 
