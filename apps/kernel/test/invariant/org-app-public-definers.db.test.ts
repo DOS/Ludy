@@ -113,39 +113,6 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: 'Two-step pre-registration for #6092 (Slice 7c-3 2-way self-serve public .docx intake public_hub_start overload)',
     expires: '2026-12-31',
   },
-  {
-    fn: 'ludy_hr.public_interview_booking_resolve(text)',
-    app: 'hr',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'hr-interview-booking-http.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: 'Two-step pre-registration for #6012 (Stage 9D S9-4 1-time candidate interview booking org lookup definer gated via isHrAllowedForOrg in hr-interview-booking-http.ts)',
-    expires: '2026-12-31',
-  },
-  {
-    fn: 'ludy_hr.public_interview_booking_view(text)',
-    app: 'hr',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'hr-interview-booking-http.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: 'Two-step pre-registration for #6012 (Stage 9D S9-4 1-time candidate interview booking view definer gated via resolveBookingOrg in hr-interview-booking-http.ts)',
-    expires: '2026-12-31',
-  },
-  {
-    fn: 'ludy_hr.public_interview_booking_consume(text,timestamp with time zone,timestamp with time zone)',
-    app: 'hr',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'hr-interview-booking-http.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: 'Two-step pre-registration for #6012 (Stage 9D S9-4 1-time candidate interview booking consume definer gated via resolveBookingOrg in hr-interview-booking-http.ts)',
-    expires: '2026-12-31',
-  },
 ];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   [
@@ -316,6 +283,9 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_email.signup_form_view(text)', app: 'email', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'email-signup.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_email.signup_form_submit(text,text,text,text,text)', app: 'email', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'email-signup.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_email.signup_form_confirm(text)', app: 'email', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'email-signup.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_hr.public_interview_booking_resolve(text)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-interview-booking-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_hr.public_interview_booking_view(text)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-interview-booking-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_hr.public_interview_booking_consume(text,timestamp with time zone,timestamp with time zone)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-interview-booking-http.ts', secdef: true, appExecutable: true },
 ];
 
 // Every SECURITY DEFINER in ludy_* schemas executable by ludy_app that is not a public/webhook org-lookup definer.
