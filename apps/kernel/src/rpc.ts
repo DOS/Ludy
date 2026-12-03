@@ -7283,6 +7283,7 @@ export function createRpcHandler(
         create_link: os.sign.signer.create_link.handler(signNoIdempotencyCommand('sign.signer.create_link')),
         correct_recipient: os.sign.signer.correct_recipient.handler(signNoIdempotencyCommand('sign.signer.correct_recipient')),
         start_in_person: os.sign.signer.start_in_person.handler(signNoIdempotencyCommand('sign.signer.start_in_person')),
+        start_self_sign: os.sign.signer.start_self_sign.handler(signNoIdempotencyCommand('sign.signer.start_self_sign')),
       },
       field: {
         set: os.sign.field.set.handler(signCommand('sign.field.set')),

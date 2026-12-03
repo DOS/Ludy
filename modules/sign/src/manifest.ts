@@ -83,6 +83,7 @@ export const SIGN_SIGNER_TABLE = columns(
     'consent_accepted_at',
     'created_at',
     'updated_at',
+    'user_id',
   ],
   {
     name: 'pii',
@@ -608,6 +609,7 @@ export const signManifest = defineModule({
         'routing_order',
         'delivery_mode',
         'require_email_otp',
+        'fixed_user_id',
         'created_at',
         'updated_at',
       ]),

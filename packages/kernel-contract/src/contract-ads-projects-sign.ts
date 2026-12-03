@@ -433,6 +433,8 @@ import {
   zSignSignerCreateLinkResult,
   zSignSignerStartInPersonInput,
   zSignSignerStartInPersonResult,
+  zSignSignerStartSelfSignInput,
+  zSignSignerStartSelfSignResult,
   zSignSignerRemoveInput,
   zSignSignerRemoveResult,
   zSignSignerReorderInput,
@@ -888,6 +890,7 @@ export const signContract = {
     create_link: oc.input(zSignSignerCreateLinkInput).output(zSignSignerCreateLinkResult),
     correct_recipient: oc.input(zSignSignerCorrectRecipientInput).output(zSignSignerCorrectRecipientResult),
     start_in_person: oc.input(zSignSignerStartInPersonInput).output(zSignSignerStartInPersonResult),
+    start_self_sign: oc.input(zSignSignerStartSelfSignInput).output(zSignSignerStartSelfSignResult),
   },
   field: {
     set: oc.input(zSignFieldSetInput).output(zSignFieldSetResult),

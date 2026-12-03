@@ -290,6 +290,16 @@ export interface SignPublicCommentResult {
 
 export type SignPublicView =
   | {
+      state: 'preparing';
+      orgName: string;
+      title: string;
+    }
+  | {
+      state: 'prepare_failed';
+      orgName: string;
+      title: string;
+    }
+  | {
       state: 'otp_required';
       orgName: string;
       title: string;
@@ -414,6 +424,7 @@ export const zSignDirectStartInput = z.strictObject({
   name: z.string().trim().min(1).max(200),
   email: zDirectEmail.nullable().optional(),
   otpSessionToken: zSignToken.optional(),
+  mergeValues: zSignDocxMergeValues.optional(),
 });
 
 export type SignDirectView =
@@ -441,6 +452,9 @@ export type SignDirectView =
       pageCount: number;
       pageDimensions: SignPageDimension[];
       fieldCount: number;
+      mergeVariables?: string[];
+      hasCountersigner?: boolean;
+      countersignerRoleLabel?: string | null;
       sharedSummary?: SignSharedSummary | null;
     };
 
@@ -508,6 +522,7 @@ export const zSignPublicHubActionInput = z.discriminatedUnion('action', [
     name: z.string().trim().min(1).max(200),
     email: zDirectEmail.nullable().optional(),
     otpSessionToken: zSignToken.optional(),
+    mergeValues: zSignDocxMergeValues.optional(),
   }),
 ]);
 
@@ -519,6 +534,8 @@ export interface SignPublicHubItem {
   signerRole: 'signer' | 'approver';
   requireEmailOtp: boolean;
   pageCount: number;
+  hasMergeVariables?: boolean;
+  hasCountersigner?: boolean;
 }
 
 export interface SignPublicHubListResult {
@@ -1063,6 +1080,7 @@ export const zSignEnvelopeDetail = z.strictObject({
     allowDelegation: z.boolean().optional(),
     sourceKind: zSignSourceKind,
     sourceId: zId.nullable(),
+    isDirectLink: z.boolean().optional(),
     parentEnvelopeId: zId.nullable().optional(),
     relationshipKind: zSignRelationshipKind.nullable().optional(),
     sourceFileId: zId,
@@ -1105,6 +1123,7 @@ export const zSignEnvelopeDetail = z.strictObject({
       name: z.string(),
       email: z.string().nullable(),
       phone: z.string().nullable(),
+      userId: zId.nullable().optional(),
       deliveryMode: zSignDeliveryMode,
       requireEmailOtp: z.boolean(),
       status: zSignSignerStatus,
@@ -1419,6 +1438,20 @@ export const zSignSignerStartInPersonResult = z.strictObject({
   expiresAt: z.string(),
 });
 
+// Self-serve internal countersign session for a pre-assigned org member (Slice 7c-3, #6092); never persisted in idempotency replay records.
+export const zSignSignerStartSelfSignInput = z.strictObject({
+  envelopeId: zId,
+  signerId: zId,
+});
+export const zSignSignerStartSelfSignResult = z.strictObject({
+  envelopeId: zId,
+  signerId: zId,
+  tokenId: zId,
+  token: z.string(),
+  ceremonyPath: z.string(),
+  expiresAt: z.string(),
+});
+
 export const zSignFieldItemInput = z
   .strictObject({
     documentId: zId.nullable().optional(),
@@ -1587,6 +1620,7 @@ export const zSignTemplateRoleRecord = z.strictObject({
   routingOrder: z.number().int(),
   deliveryMode: zSignDeliveryMode,
   requireEmailOtp: z.boolean(),
+  fixedUserId: zId.nullable().optional(),
 });
 
 export const zSignTemplateFieldRecord = z.strictObject({
@@ -1790,11 +1824,13 @@ export const zSignTemplateRoleInput = z.strictObject({
   routingOrder: z.number().int().min(1).max(100).default(1),
   deliveryMode: zSignDeliveryMode.default('link'),
   requireEmailOtp: z.boolean().default(false),
+  fixedUserId: zId.nullable().optional(),
 });
 
 export const zSignTemplateRolesSetInput = z.strictObject({
   templateId: zId,
   roles: z.array(zSignTemplateRoleInput).max(SIGN_MAX_SIGNERS),
+  routingMode: zSignRoutingMode.optional(),
   idempotencyKey: zId.optional(),
 });
 
