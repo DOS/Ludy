@@ -343,6 +343,31 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
     );
     expect(bystanderAfter.contacts[0]?.subscriptions[0]?.operatorNote).toBeNull();
 
+    // Short-number probe (< 10 digits) preserves operator_note and counts all kept rows directly.
+    await api.execute(
+      'email.subscription.change',
+      {
+        contactPointId: bystander.id,
+        topicId: topic.id,
+        action: 'opt_in',
+        basis: 'in_person',
+        source: 'phone_call',
+        note: 'Mã tham chiếu 090123456',
+      },
+      { actor: asUser(userId), orgId, idempotencyKey: randomUUID() },
+    );
+    const shortErase = await api.execute<PersonalDataErasure>(
+      'kernel.personal_data.erase',
+      { value: '090123456' },
+      { actor: asMfa(userId), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(shortErase.kept).toContainEqual(
+      expect.objectContaining({
+        column: 'ludy_email.subscription.operator_note',
+        rows: 1,
+      }),
+    );
+
     const slug = `inv-${randomUUID().slice(0, 8)}`;
     await api.execute(
       'email.signup_form.create',

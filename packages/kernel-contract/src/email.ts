@@ -203,7 +203,7 @@ export const EMAIL_CONSENT_ORIGINS = [
 export type EmailConsentOrigin = (typeof EMAIL_CONSENT_ORIGINS)[number];
 export const EMAIL_CONSENT_VERSION_PATTERN = /^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|pos-v[1-9][0-9]{0,3})$/;
 export const EMAIL_CONSENT_STORED_VERSION_PATTERN =
-  /^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|pos-v[1-9][0-9]{0,3}|legacy-sha256-[0-9a-f]{16})$/;
+  /^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|pos-v[1-9][0-9]{0,3}|legacy-[0-9a-f]{16})$/;
 export const EMAIL_CONSENT_SOURCE_PATTERN =
   /^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form_id:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|unsubscribe:(?:one_click|all|preferences|preference|mailto|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$/;
 export const zEmailConsentOrigin = z.enum(EMAIL_CONSENT_ORIGINS);

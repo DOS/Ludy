@@ -1269,6 +1269,27 @@ export function freeTextRedact(probe: Probe, column: RawBuilder<unknown>, mark: 
   return sql<string>`ludy_kernel.text_redact(${column}::text, ${probe.kind}, ${probeValue(probe)}, ${mark})`;
 }
 
+const LEGACY_CONSENT_EVENT_REASON =
+  'Append-only email consent event recorded before structured source/evidence rules took effect: preserved for auditability and cannot be rewritten in place';
+const LEGACY_CONSENT_EVENT_SOURCE_RE =
+  '^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form_id:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|unsubscribe:(?:one_click|all|preferences|preference|mailto|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$';
+const LEGACY_CONSENT_VERSION_RE =
+  '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|pos-v[1-9][0-9]{0,3}|legacy-[0-9a-f]{16})$';
+
+function legacyConsentEventMatch(probe: Probe): RawBuilder<boolean> {
+  return sql<boolean>`(
+    (ce.source !~ ${LEGACY_CONSENT_EVENT_SOURCE_RE} AND coalesce(${freeTextMatch(probe, sql.ref('ce.source'))}, false))
+    OR (pg_catalog.jsonb_typeof(ce.evidence) = 'object' AND ce.evidence ? 'note' AND coalesce(${freeTextMatch(probe, sql`ce.evidence ->> 'note'`)}, false))
+    OR (pg_catalog.jsonb_typeof(ce.evidence) = 'object' AND ce.evidence ? 'attestedSource' AND coalesce(${freeTextMatch(probe, sql`ce.evidence ->> 'attestedSource'`)}, false))
+    OR (
+      pg_catalog.jsonb_typeof(ce.evidence) = 'object'
+      AND ce.evidence ? 'consentTextVersion'
+      AND (ce.evidence ->> 'consentTextVersion') !~ ${LEGACY_CONSENT_VERSION_RE}
+      AND coalesce(${freeTextMatch(probe, sql`ce.evidence ->> 'consentTextVersion'`)}, false)
+    )
+  )`;
+}
+
 const templateTasksMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
   EXISTS (
     SELECT 1
@@ -1689,6 +1710,25 @@ async function findPersonalData(
       column: 'ludy_kernel.mail_message.payload',
       handling: 'erase',
       reason: PROJECT_WEEKLY_MAIL_REASON,
+      rowId: row.id,
+      row,
+    });
+  }
+  // Pre-#6306 append-only consent_event rows could hold free-text PII in source or legacy evidence fields.
+  // Surface matching legacy rows as keep_record without copying free-text fields into find results or idempotency_key.response.
+  const legacyConsentEvents = await sql<{ id: string; contact_point_id: string; topic_id: string; occurred_at: Date }>`
+    SELECT ce.id, ce.contact_point_id, ce.topic_id, ce.occurred_at
+      FROM ludy_email.consent_event ce
+     WHERE ce.org_id = ${orgId}::uuid
+       AND ${legacyConsentEventMatch(probe)}
+     ORDER BY ce.occurred_at DESC, ce.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (legacyConsentEvents.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  for (const row of legacyConsentEvents.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    matches.push({
+      column: 'ludy_email.consent_event',
+      handling: 'keep_record',
+      reason: LEGACY_CONSENT_EVENT_REASON,
       rowId: row.id,
       row,
     });
@@ -3671,11 +3711,33 @@ export const personalDataErase = defineCommand({
           ).rows[0]?.rows ?? 0,
         )
       : 0;
+    const shortOperatorNoteCount = shortNumber
+      ? Number(
+          (
+            await sql<{ rows: string }>`
+              SELECT pg_catalog.count(*)::text AS rows
+                FROM ludy_email.subscription s
+               WHERE s.org_id = ${ctx.orgId}::uuid
+                 AND s.operator_note IS NOT NULL
+                 AND ${freeTextMatch(probe, sql.ref('s.operator_note'))}`.execute(ctx.trx)
+          ).rows[0]?.rows ?? 0,
+        )
+      : 0;
+    const legacyConsentEventCount = Number(
+      (
+        await sql<{ rows: string }>`
+          SELECT pg_catalog.count(*)::text AS rows
+            FROM ludy_email.consent_event ce
+           WHERE ce.org_id = ${ctx.orgId}::uuid
+             AND ${legacyConsentEventMatch(probe)}`.execute(ctx.trx)
+      ).rows[0]?.rows ?? 0,
+    );
     // Grouped by column and reason: rows of one column may be kept for different reasons (the default legal entity and
     // the others).
     const kept = new Map<string, { column: string; rows: number; reason: string }>();
     for (const m of after.matches) {
-      if (shortNumber && m.column === 'ludy_projects.roadmap_signal.quote_excerpt') continue;
+      if (m.column === 'ludy_email.consent_event') continue;
+      if (shortNumber && (m.column === 'ludy_projects.roadmap_signal.quote_excerpt' || m.column === 'ludy_email.subscription.operator_note')) continue;
       const reason = !shortNumber
         ? m.reason
         : m.column === 'ludy_finance.misa_amis_push.reason'
@@ -3698,6 +3760,22 @@ export const personalDataErase = defineCommand({
         column,
         rows: shortQuoteExcerptCount,
         reason: ACTIVITY_SHORT_NUMBER_REASON,
+      });
+    }
+    if (shortOperatorNoteCount > 0) {
+      const column = 'ludy_email.subscription.operator_note';
+      kept.set(`${column}\n${ACTIVITY_SHORT_NUMBER_REASON}`, {
+        column,
+        rows: shortOperatorNoteCount,
+        reason: ACTIVITY_SHORT_NUMBER_REASON,
+      });
+    }
+    if (legacyConsentEventCount > 0) {
+      const column = 'ludy_email.consent_event';
+      kept.set(`${column}\n${LEGACY_CONSENT_EVENT_REASON}`, {
+        column,
+        rows: legacyConsentEventCount,
+        reason: LEGACY_CONSENT_EVENT_REASON,
       });
     }
     // The original files behind posted entries that name these parties (issue #1009, #2334): accounting evidence the
