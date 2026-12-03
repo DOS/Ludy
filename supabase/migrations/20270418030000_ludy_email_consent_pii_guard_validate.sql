@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Backfill legacy signup_form / opt_in_token rows with opaque non-PII surrogates and sargable slug lookups,
--- and validate #6306 CHECK constraints in a separate transaction from 20270417110000 DDL.
+-- and validate #6306 CHECK constraints in a separate transaction from 20270418020000 DDL.
 
 UPDATE ludy_email.signup_form
    SET consent_text_version = 'legacy-' || pg_catalog.left(pg_catalog.replace(pg_catalog.gen_random_uuid()::text, '-', ''), 16)

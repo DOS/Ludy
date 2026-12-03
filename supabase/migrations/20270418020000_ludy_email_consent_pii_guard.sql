@@ -5,7 +5,7 @@
 -- 2. Restrict ludy_email.consent_event.source and evidence (plus opt_in_token.source and consent_text_version)
 --    strictly to system-issued / structured non-PII origin codes, enum channels, UUIDs, timestamps, and hashes.
 -- 3. Add NOT VALID non-PII structured CHECK constraints in a short DDL transaction (legacy row backfill and
---    VALIDATE CONSTRAINT run in 20270417120000 without holding ACCESS EXCLUSIVE locks during table scans).
+--    VALIDATE CONSTRAINT run in 20270418030000 without holding ACCESS EXCLUSIVE locks during table scans).
 -- 4. Update signup_form_submit + opt_in_token_put to emit/resolve distinct form_id:<id> (never colliding with legacy form:<slug>).
 SET LOCAL lock_timeout = '2s';
 
@@ -169,7 +169,7 @@ GRANT EXECUTE ON FUNCTION ludy_email.consent_event_evidence_ok(jsonb)
   TO ludy_tenant;
 
 -- ---------------------------------------------------------------------------
--- 3. Enforce non-PII constraints on new writes immediately (NOT VALID; validated in 20270417120000)
+-- 3. Enforce non-PII constraints on new writes immediately (NOT VALID; validated in 20270418030000)
 -- ---------------------------------------------------------------------------
 DO $$
 BEGIN
