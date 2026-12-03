@@ -362,7 +362,7 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
 
   const meter: AiMeter = { admit: async () => undefined, record: async () => undefined };
   const replyRunner = (
-    pick: (prompt: { system: string; user: string; feature?: string }) => string,
+    pick: (prompt: { system: string; user: string; feature?: string | undefined }) => string,
   ): { deps: MeetingSummaryDeps; calls: () => number; lastUser: () => string } => {
     let n = 0;
     let userText = '';

@@ -29,7 +29,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
       to: string;
       params?: Record<string, string>;
       search?: Record<string, string>;
-      'data-testid'?: string;
+      'data-testid'?: string | undefined;
     }) =>
       createElement(
         'a',

@@ -158,11 +158,15 @@ function FollowupRepliesList({
               </p>
             )}
           </div>
-          {vy.error && <ErrorText data-testid="followup-replies-vy-error">{errorMessage(vy.error)}</ErrorText>}
+          {vy.error && (
+            <div data-testid="followup-replies-vy-error">
+              <ErrorText>{errorMessage(vy.error)}</ErrorText>
+            </div>
+          )}
           {vyAnswer?.state === 'failed' && !vy.isPending && (
-            <ErrorText data-testid="followup-replies-vy-error">
-              {`${t('vy.failed')} ${t(`vy.codes.${followupReplyRunCodeOf(vyAnswer.errorCode)}`)}`}
-            </ErrorText>
+            <div data-testid="followup-replies-vy-error">
+              <ErrorText>{`${t('vy.failed')} ${t(`vy.codes.${followupReplyRunCodeOf(vyAnswer.errorCode)}`)}`}</ErrorText>
+            </div>
           )}
           {vyAnswer?.state === 'checked' && !vy.isPending && (
             <div className="space-y-2 rounded-md border border-border p-2" data-testid="followup-replies-vy-results">
