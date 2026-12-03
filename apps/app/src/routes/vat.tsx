@@ -10,7 +10,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { AmountInput } from '../components/amount-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { SalesNumberGaps } from '../components/sales-number-gaps.tsx';
-import { DataTable, Empty, ErrorText, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { periodParts } from '../lib/clients.ts';
@@ -681,7 +681,7 @@ export function VatPage() {
       {report.isPending ? (
         <TableSkeleton columns={3} rows={8} />
       ) : report.error ? (
-        <ErrorText>{errorMessage(report.error)}</ErrorText>
+        <LoadError error={report.error} refetch={report.refetch} isFetching={report.isFetching} />
       ) : data ? (
         <div className="space-y-8">
           <ResultStrip
