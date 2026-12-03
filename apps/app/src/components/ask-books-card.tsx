@@ -23,9 +23,11 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ErrorText } from './ui.tsx';
+import { useChosenEntity } from './entity-switcher.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
+import { effectiveFiscalYearEndMonth } from '../lib/legal-entity-choice.ts';
 
 // What a click on a report of the list asks for: the period word a person most likely wants of it (code resolves it, and the card lets them pick another).
 const DEFAULT_PERIOD: Record<AskBooksEntry, AskBooksRelativeToken> = {
@@ -227,8 +229,9 @@ export function AskBooksPanel({ slug, legalEntityId, ready }: { slug: string; le
   const questionId = useId();
   const [question, setQuestion] = useState('');
   const aiOn = getConfig().aiEnabled === true;
+  const entity = useChosenEntity();
   const taxProfile = useQuery(orpc.org.taxProfile.queryOptions());
-  const fyEndMonth = taxProfile.data?.fiscalYearEndMonth ?? 12;
+  const fyEndMonth = effectiveFiscalYearEndMonth(entity.entities, legalEntityId ?? entity.legalEntityId, taxProfile.data?.fiscalYearEndMonth);
   const ask = useMutation(orpc.financeAskBooks.ask.mutationOptions());
   const entityPart = legalEntityId ? { legalEntityId } : {};
 

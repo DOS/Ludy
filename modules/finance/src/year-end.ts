@@ -78,7 +78,14 @@ async function stockCount(ctx: QueryContext, entity: string, year: number, fisca
 // The org's tax calendar (the obligations it turned on and the last month of its fiscal year) and which obligations are marked done for the year of this entity. An org that never saved its
 // calendar has no obligation turned on, as the Overview's due list shows none for it either.
 async function taxMarks(ctx: QueryContext, entity: string, year: number): Promise<YearEndReads['tax']> {
-  const profile = await ctx.trx.selectFrom('ludy_kernel.tax_profile').select(['obligations', 'fiscal_year_end_month']).where('org_id', '=', ctx.orgId).executeTakeFirst();
+  const profile = await ctx.trx
+    .selectFrom('ludy_kernel.tax_profile')
+    .select(['obligations', 'fiscal_year_end_month'])
+    .where('org_id', '=', ctx.orgId)
+    .orderBy('created_at')
+    .orderBy('id')
+    .limit(1)
+    .executeTakeFirst();
   const obligations = (profile?.obligations ?? []) as TaxObligation[];
   const wanted = Object.values(RETURN_OBLIGATION) as TaxObligation[];
   const marks = await ctx.trx

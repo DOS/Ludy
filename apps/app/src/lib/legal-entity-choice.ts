@@ -11,6 +11,16 @@ export interface VisibleEntity {
   kind?: string;
 }
 
+// Effective fiscal year end month for the selected legal entity: household entities always follow calendar month 12.
+export function effectiveFiscalYearEndMonth(
+  entities: readonly VisibleEntity[] | undefined,
+  legalEntityId: string | null | undefined,
+  profileFiscalYearEndMonth: number | undefined,
+): number {
+  const chosen = entities?.find((e) => e.id === legalEntityId) ?? entities?.find((e) => e.isDefault) ?? entities?.[0];
+  return chosen?.kind === 'household' ? 12 : (profileFiscalYearEndMonth ?? 12);
+}
+
 // The screens that work in one entity: the finance books (the tax portal's purchase list among them), the Overview
 // (the VAT return filed per entity) and Settings (the learned account rules per entity). The switcher shows on these
 // only.

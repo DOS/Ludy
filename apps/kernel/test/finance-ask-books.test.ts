@@ -28,7 +28,7 @@ import {
   type AskBooksEntry,
 } from '@ludy/kernel-contract';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
-import { ASK_BOOKS_FAILED_KEEP_MS, ASK_BOOKS_KEEP_MS, askBooks, askBooksAi, runAskBooksEntry, type AskBooksAi, type AskBooksQuery } from '../src/finance-ask-books.ts';
+import { ASK_BOOKS_FAILED_KEEP_MS, ASK_BOOKS_KEEP_MS, askBooks, askBooksAi, askBooksFiscalYearEndMonth, runAskBooksEntry, type AskBooksAi, type AskBooksQuery } from '../src/finance-ask-books.ts';
 import { ASK_BOOKS_EVAL_CASES, EVAL_TODAY } from './finance-ask-books-eval-cases.ts';
 
 const STUB_CONFIG: AiConfig = { baseURL: 'http://127.0.0.1:1/v1', apiKey: null, model: 'stub-eval-model', maxRetries: 0 };
@@ -638,5 +638,27 @@ describe('the periods, resolved by code', () => {
     expect(askBooksPickOptions('profit_loss', '2026-11-27', 3).filter((o) => o.kind === 'year').map((o) => o.value)).toEqual(['2027', '2026', '2025']);
     // Every option is itself a period that has begun.
     for (const o of profit) expect(resolvePickedPeriod(o.value, '2026-11-27')).not.toBeNull();
+  });
+});
+
+describe('askBooksFiscalYearEndMonth', () => {
+  it('forces calendar year (12) for household legal entities and uses tax_profile otherwise', async () => {
+    const queryOf = (entities: Array<{ id: string; kind: string; isDefault: boolean }>, fiscalYearEndMonth: number): AskBooksQuery =>
+      async <T>(name: string): Promise<T> => {
+        if (name === 'finance.legal_entities.list') return entities as T;
+        if (name === 'kernel.tax_profile.get') return { fiscalYearEndMonth } as T;
+        throw new Error(`unexpected query: ${name}`);
+      };
+
+    const mixed = queryOf([
+      { id: 'ent-hq', kind: 'hq', isDefault: true },
+      { id: 'ent-hh', kind: 'household', isDefault: false },
+    ], 3);
+    expect(await askBooksFiscalYearEndMonth(mixed, 'ent-hh')).toBe(12);
+    expect(await askBooksFiscalYearEndMonth(mixed, 'ent-hq')).toBe(3);
+    expect(await askBooksFiscalYearEndMonth(mixed, undefined)).toBe(3);
+
+    const soleHousehold = queryOf([{ id: 'ent-hh-only', kind: 'household', isDefault: false }], 3);
+    expect(await askBooksFiscalYearEndMonth(soleHousehold, undefined)).toBe(12);
   });
 });

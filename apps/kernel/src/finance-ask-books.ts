@@ -187,6 +187,19 @@ function needsFiscalYearForPick(pick: AskBooksPick): boolean {
   return /^\d{4}$/.test(pick.period.value);
 }
 
+// Household legal entities always follow calendar month 12 even when the org sets another fiscal_year_end_month.
+export async function askBooksFiscalYearEndMonth(
+  query: AskBooksQuery,
+  legalEntityId: string | undefined,
+): Promise<number> {
+  const entities = await query<Array<{ id: string; kind: string; isDefault: boolean }>>('finance.legal_entities.list', {});
+  const target = legalEntityId
+    ? entities.find((e) => e.id === legalEntityId)
+    : (entities.find((e) => e.isDefault) ?? (entities.length === 1 ? entities[0] : undefined));
+  if (target?.kind === 'household') return 12;
+  return (await query<{ fiscalYearEndMonth: number }>('kernel.tax_profile.get', {})).fiscalYearEndMonth;
+}
+
 export async function askBooks(
   ai: AskBooksAi,
   query: AskBooksQuery,

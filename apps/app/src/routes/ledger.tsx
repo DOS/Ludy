@@ -18,7 +18,7 @@ import { YearArchivePanel } from '../components/year-archive.tsx';
 import { DataTable, Empty, ErrorText, LoadError, Notice, PageHeader, TableSkeleton, TOTAL_RULE } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, errorMessage, getCurrentOrg, orpc } from '../lib/api.ts';
-import { exportQuery } from '../lib/legal-entity-choice.ts';
+import { effectiveFiscalYearEndMonth, exportQuery } from '../lib/legal-entity-choice.ts';
 import { withSearch } from '../lib/search.ts';
 import { partySearch } from '../lib/parties.ts';
 import {
@@ -464,10 +464,9 @@ export function LedgerPage() {
   // Every report and download of the page is for the entity chosen in the shell (#1280).
   const entity = useChosenEntity();
   const taxProfile = useQuery(orpc.org.taxProfile.queryOptions());
+  const fyEndMonth = effectiveFiscalYearEndMonth(entity.entities, entity.legalEntityId, taxProfile.data?.fiscalYearEndMonth);
   const chosenEntity = entity.entities.find((e) => e.id === entity.legalEntityId) ?? entity.entities.find((e) => e.isDefault) ?? entity.entities[0];
-  const isHousehold = chosenEntity?.kind === 'household';
-  const fyEndMonth = isHousehold ? 12 : (taxProfile.data?.fiscalYearEndMonth ?? 12);
-  const profileFy = isHousehold ? 12 : taxProfile.data?.fiscalYearEndMonth;
+  const profileFy = chosenEntity?.kind === 'household' ? 12 : taxProfile.data?.fiscalYearEndMonth;
   const defaultKey = ledgerPeriodKey(defaultLedgerPeriod());
   const choice = (search.period ? ledgerChoiceOf(search.period, undefined, profileFy) : null) ?? defaultLedgerPeriod();
   const setChoice = (next: LedgerPeriodChoice) => {

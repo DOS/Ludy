@@ -16,6 +16,7 @@ import { CardSkeleton, ErrorText } from './ui.tsx';
 import { useChosenEntity } from './entity-switcher.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import { effectiveFiscalYearEndMonth } from '../lib/legal-entity-choice.ts';
 import { COUNTED_ITEMS, closeYears, defaultCloseYear, isReady, orderYearEndItems } from '../lib/year-end.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 
@@ -99,8 +100,7 @@ export function YearEndCard({ slug, today = new Date() }: { slug: string; today?
   const t = useTranslations('financeOverview.yearEnd');
   const entity = useChosenEntity();
   const taxProfile = useQuery(orpc.org.taxProfile.queryOptions());
-  const chosenEntity = entity.entities?.find((e) => e.id === entity.legalEntityId) ?? entity.entities?.find((e) => e.isDefault) ?? entity.entities?.[0];
-  const fyEndMonth = chosenEntity?.kind === 'household' ? 12 : (taxProfile.data?.fiscalYearEndMonth ?? 12);
+  const fyEndMonth = effectiveFiscalYearEndMonth(entity.entities, entity.legalEntityId, taxProfile.data?.fiscalYearEndMonth);
   const [pickedYear, setPickedYear] = useState<number | null>(null);
   const years = closeYears(today, fyEndMonth);
   const year = pickedYear !== null && years.includes(pickedYear) ? pickedYear : defaultCloseYear(today, fyEndMonth);

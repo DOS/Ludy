@@ -53,7 +53,7 @@ async function resultBalances(ctx: QueryContext, yearEndDate: string, legalEntit
 // Whether the fiscal year has a closing in force: a closing voucher whose entry has no reversal dated in the year. A reversal
 // dated later leaves the year's balances closed, so the year stays closed. Of one legal entity (#1280).
 export async function isClosed(ctx: QueryContext, year: number, legalEntityId: string, fiscalYearEndMonth?: number): Promise<boolean> {
-  const fyEndMonth = fiscalYearEndMonth ?? (await readFiscalYearEndMonth(ctx));
+  const fyEndMonth = fiscalYearEndMonth ?? (await readFiscalYearEndMonth(ctx, legalEntityId));
   const yearEndDate = yearEnd(year, fyEndMonth);
   const row = await ctx.trx
     .selectFrom('ludy_finance.journal_voucher as v')

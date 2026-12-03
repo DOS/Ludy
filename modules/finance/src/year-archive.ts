@@ -442,7 +442,7 @@ export const yearArchiveRecord = defineCommand({
     }
     const fyEndMonth = frozen?.fiscalYearEndMonth ?? input.fiscalYearEndMonth ?? (await readFiscalYearEndMonth(ctx));
     const bounds = fiscalYearBounds(input.year, fyEndMonth);
-    const yearStart = frozen?.from ?? input.periodFrom ?? bounds.from;
+    const yearStart = frozen?.from ?? bounds.from;
     const yearEnd = frozen?.to ?? bounds.to;
     if (
       (input.fiscalYearEndMonth !== undefined && input.fiscalYearEndMonth !== fyEndMonth) ||
