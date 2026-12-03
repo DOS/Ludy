@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Ludy Projects (issue #6173, follow-up of #6123): the meeting origin of a task made from a roadmap item. Idempotent; applied files stay untouched.
 --
--- The Client Portal (ludy_projects.portal_link_view, 20270412180000) holds back the title of a task made from a roadmap item that a meeting signal supports (an org-scoped roadmap_signal row of source type
+-- The Client Portal (ludy_projects.portal_link_view, 20270414030000) holds back the title of a task made from a roadmap item that a meeting signal supports (an org-scoped roadmap_signal row of source type
 -- meetings.meeting). It read that from the signal rows, which can change after the conversion (an item merge moves them, a deleted signal or item removes them), and the task would then show under its own title.
 -- The convert and triage-accept commands now stamp `source_ref.via` = 'meetings.meeting' on such a task when they make it, which the view already honours for every task. This statement stamps the tasks
 -- that were made before: each task whose source_ref names a roadmap item (type projects.roadmap_item, no `via` yet) in the same organization as a meeting signal of that item or of an item it was merged into (the chain of merged_into_item_id, walked from the task's own item, a cycle cannot loop). A source_ref that is not an object

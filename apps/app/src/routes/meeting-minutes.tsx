@@ -32,10 +32,12 @@ export function MinutesSheet({ model, company, title, place, template }: { model
   return (
     <article className="minutes-sheet mx-auto max-w-[210mm] space-y-4 bg-card p-4 text-[13px] sm:p-8 leading-relaxed text-card-foreground shadow-sm print:p-0 print:shadow-none" data-testid="minutes-sheet">
       <header className="space-y-3">
+        {/* Capitals kept: the company name on the head of a printed minutes sheet, as Vietnamese practice sets it (#6147). */}
         <p className="text-sm font-semibold uppercase">{company}</p>
         <div className="text-center">
           <h1 className="text-xl font-bold tracking-wide">{t('minutes.heading')}</h1>
           <p className="font-medium">{t('minutes.subject', { title })}</p>
+          {/* Capitals kept: the draft stamp of a printed sheet, two words (#6147). */}
           {!m.published && (
             <p className="mt-2 inline-block rounded border-2 border-foreground px-3 py-1 text-base font-bold uppercase tracking-widest" data-testid="minutes-draft">
               {t('minutes.draft')}

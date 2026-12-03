@@ -6,7 +6,9 @@ import {
   zBulkApproveItems,
   zHrOpeningAdd,
   zHrOpeningEdit,
+  zLineAccount,
   zLocalDate,
+  zProposedLine,
   zSocialReviewChecklistSet,
   zSocialSuggestion,
 } from '../src/index.ts';
@@ -95,5 +97,57 @@ describe('channels.setTelegramBusiness (#5028)', () => {
     expect(input?.['~standard'].validate({ connectionId: id, ref, allow: false, dismiss: true })).not.toHaveProperty('issues');
     expect(input?.['~standard'].validate({ connectionId: id, ref, allow: true, dismiss: false })).not.toHaveProperty('issues');
     expect(input?.['~standard'].validate({ connectionId: id, ref, allow: true })).not.toHaveProperty('issues');
+  });
+});
+
+describe('zProposedLine and zLineAccount (#430)', () => {
+  const baseLine = {
+    lineNo: 1,
+    description: 'Dịch vụ tư vấn',
+    unit: null,
+    quantity: null,
+    unitPrice: null,
+    amount: '1000000',
+    vatRate: '10%',
+    reason: 'Doanh thu',
+  };
+
+  it('normalizes account and legacy debitAccount on proposed lines and refuses missing or mismatched values', () => {
+    const withAccount = zProposedLine.safeParse({ ...baseLine, account: '511' });
+    expect(withAccount.success).toBe(true);
+    expect(withAccount.data?.account).toBe('511');
+
+    const withLegacy = zProposedLine.safeParse({ ...baseLine, debitAccount: '5113' });
+    expect(withLegacy.success).toBe(true);
+    expect(withLegacy.data?.account).toBe('5113');
+    expect(Object.hasOwn(withLegacy.data ?? {}, 'debitAccount')).toBe(false);
+
+    const editedAfterParse = zProposedLine.safeParse({ ...withLegacy.data, account: '511' });
+    expect(editedAfterParse.success).toBe(true);
+    expect(editedAfterParse.data?.account).toBe('511');
+
+    const withMatchingBoth = zProposedLine.safeParse({ ...baseLine, account: '6422', debitAccount: '6422' });
+    expect(withMatchingBoth.success).toBe(true);
+    expect(withMatchingBoth.data?.account).toBe('6422');
+    expect(Object.hasOwn(withMatchingBoth.data ?? {}, 'debitAccount')).toBe(false);
+
+    expect(zProposedLine.safeParse(baseLine).success).toBe(false);
+    expect(zProposedLine.safeParse({ ...baseLine, account: '511', debitAccount: '6422' }).success).toBe(false);
+    expect(zProposedLine.safeParse({ ...baseLine, account: 'bad' }).success).toBe(false);
+    expect(zProposedLine.safeParse({ ...baseLine, debitAccount: 'bad' }).success).toBe(false);
+  });
+
+  it('accepts account or legacy debitAccount on lineAccounts and refuses missing or mismatched values', () => {
+    expect(zLineAccount.safeParse({ lineNo: 1, account: '511' })).toMatchObject({ success: true, data: { lineNo: 1, account: '511' } });
+    expect(zLineAccount.safeParse({ lineNo: 2, debitAccount: '6422' })).toMatchObject({ success: true, data: { lineNo: 2, account: '6422' } });
+    expect(zLineAccount.safeParse({ lineNo: 3, account: '511', debitAccount: '511' })).toMatchObject({
+      success: true,
+      data: { lineNo: 3, account: '511' },
+    });
+    expect(zLineAccount.safeParse({ lineNo: 1 }).success).toBe(false);
+    expect(zLineAccount.safeParse({ lineNo: 1, account: '511', debitAccount: '6422' }).success).toBe(false);
+    expect(zLineAccount.safeParse({ lineNo: 1, account: 'bad' }).success).toBe(false);
+    expect(zLineAccount.safeParse({ lineNo: 1, account: 'bad', debitAccount: '511' }).success).toBe(false);
+    expect(zLineAccount.safeParse({ lineNo: 1, account: '511', debitAccount: 'bad' }).success).toBe(false);
   });
 });

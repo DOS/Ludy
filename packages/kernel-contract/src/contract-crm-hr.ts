@@ -15,6 +15,14 @@ import {
 } from './contacts.ts';
 import { zCompanySuggest, zCompanySuggested } from './contact-company.ts';
 import {
+  zHrMinutesCopyDeleteInput,
+  zHrMinutesCopyDeleteResult,
+  zHrMinutesCopyGetInput,
+  zHrMinutesCopyListInput,
+  zHrMinutesCopyListResult,
+  zHrMinutesCopyView,
+} from './hr-minutes-copy.ts';
+import {
   zImportBatch,
   zImportCommit,
   zImportCommitted,
@@ -544,6 +552,21 @@ import {
   zHrRecruitingBriefAsk,
   zHrRecruitingBriefResult,
 } from './hr-recruiting.ts';
+import {
+  zHrContractRenew,
+  zHrContractRenewalCheckAsk,
+  zHrContractRenewalCheckResult,
+  zHrContractRenewalPreviewAsk,
+  zHrContractRenewalPreviewResult,
+} from './hr-stage9c.ts';
+import {
+  zHrCandidateReturningHistory,
+  zHrInterviewBookingLinkCancel,
+  zHrInterviewBookingLinkCancelled,
+  zHrInterviewBookingLinkCreate,
+  zHrInterviewBookingLinkCreated,
+  zHrInterviewBookingLinkItem,
+} from './hr-stage9d.ts';
 
   // Ludy CRM's booking slice (issue #1314), when the deployment runs the crm module: the org's event types, which
   // everyone reads; owners and admins manage them all, a member those they host.
@@ -695,6 +718,11 @@ export const hrContract = {
   },
   employee: {
     contractPdf: oc.input(zHrEmployeeContractPdfAsk).output(zHrEmployeeContractPdf),
+  },
+  contract: {
+    renewalPreview: oc.input(zHrContractRenewalPreviewAsk).output(zHrContractRenewalPreviewResult),
+    renewalCheck: oc.input(zHrContractRenewalCheckAsk).output(zHrContractRenewalCheckResult),
+    renew: oc.input(zHrContractRenew).output(zHrWritten),
   },
   executive: {
     dashboard: oc.input(zHrExecutiveDashboardAsk).output(zHrExecutiveDashboardResult),
@@ -1051,6 +1079,12 @@ export const hrContract = {
       hire: oc.input(zHrCandidateHire).output(zHrCandidateHireResult),
       erase: oc.input(zHrCandidateRef).output(zHrCandidateEraseResult),
       cvDownload: oc.input(zHrCandidateRef).output(zHrCandidateCvResult),
+      returningHistory: oc.input(zHrCandidateRef).output(zHrCandidateReturningHistory),
+    },
+    interviewBookings: {
+      list: oc.input(zHrCandidateRef).output(z.array(zHrInterviewBookingLinkItem)),
+      create: oc.input(zHrInterviewBookingLinkCreate).output(zHrInterviewBookingLinkCreated),
+      cancel: oc.input(zHrInterviewBookingLinkCancel).output(zHrInterviewBookingLinkCancelled),
     },
     scorecards: {
       list: oc.input(zHrScorecardList).output(z.array(zHrScorecardView)),
@@ -1074,5 +1108,11 @@ export const hrContract = {
     brief: oc.input(zHrRecruitingBriefAsk).output(zHrRecruitingBriefResult),
     analytics: oc.input(zHrRecruitingAnalyticsQuery).output(zHrRecruitingAnalyticsResult),
     inviteDraft: oc.input(zHrInviteDraftAsk).output(zHrInviteDraftResult),
+  },
+  // ADR-0063 (#5914): frozen HR copies of published interview or 1:1 meeting minutes (owner/admin only, sensitive reads).
+  minutesCopy: {
+    list: oc.input(zHrMinutesCopyListInput).output(zHrMinutesCopyListResult),
+    get: oc.input(zHrMinutesCopyGetInput).output(zHrMinutesCopyView),
+    delete: oc.input(zHrMinutesCopyDeleteInput).output(zHrMinutesCopyDeleteResult),
   },
 };

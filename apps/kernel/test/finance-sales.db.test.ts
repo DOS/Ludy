@@ -245,7 +245,8 @@ suite('sales e-invoices (#313)', () => {
     });
     const detail = await rpc('inbox/get', await tokenFor(owner), { id: saleProposal });
     expect(detail.body.payload).toMatchObject({ direction: 'sale', buyer: { taxCode: BUYER_TAX_CODE } });
-    expect(detail.body.payload.lines.map((l: { debitAccount: string }) => l.debitAccount)).toEqual(['511', '511', '511']);
+    expect(detail.body.payload.lines.map((l: { account: string }) => l.account)).toEqual(['511', '511', '511']);
+    expect(detail.body.payload.lines.every((l: Record<string, unknown>) => !Object.hasOwn(l, 'debitAccount'))).toBe(true);
     expect(detail.body.payload.journal.map((j: { accountCode: string; debit: string; credit: string }) => [j.accountCode, j.debit, j.credit])).toEqual([
       ['131', '1980000', '0'],
       ['511', '0', '1800000'],
@@ -449,8 +450,10 @@ suite('sales e-invoices (#313)', () => {
       try {
         const where = enter ? 'as ludy_tenant' : 'as the superuser';
         for (const account of ['511', '5113', '515', '711', '3387']) expect(await outcome(c, enter, [org.orgId, saleDocument, null, account]), `${where}: sale on ${account}`).toBeNull();
+        // 521 is a class-5 revenue deduction account (allowed by check_line_direction on sales), absent from the TT133 chart (23503), and refused by check_line_direction on purchases (23514).
+        expect(await outcome(c, enter, [org.orgId, saleDocument, null, '521']), `${where}: TT133 sale on 521`).toBe('23503');
         for (const account of ['6422', '131', '3331', '338']) expect(await outcome(c, enter, [org.orgId, saleDocument, null, account]), `${where}: sale on ${account}`).toBe('23514');
-        for (const account of ['511', '5113', '711', '3387']) expect(await outcome(c, enter, [org.orgId, purchaseDocument, account, null]), `${where}: purchase on ${account}`).toBe('23514');
+        for (const account of ['511', '5113', '521', '711', '3387']) expect(await outcome(c, enter, [org.orgId, purchaseDocument, account, null]), `${where}: purchase on ${account}`).toBe('23514');
         expect(await outcome(c, enter, [org.orgId, purchaseDocument, '6422', null]), `${where}: purchase on 6422`).toBeNull();
         // One account per line, the one of the document's direction, holds for ludy_tenant as for the superuser.
         expect(await outcome(c, enter, [org.orgId, saleDocument, '6422', null]), `${where}: sale with a debit account`).toBe('23514');
@@ -465,15 +468,60 @@ suite('sales e-invoices (#313)', () => {
   it('answers a non-revenue account on a sale line, and a revenue account on a purchase line, with the line (#430)', async () => {
     const sale = await read(invoice('5010'));
     const purchase = await read(invoice('5010', { purchase: true }));
-    const edit = async (id: string, debitAccount: string, revision = 1) =>
-      rpc('inbox/edit', await tokenFor(owner), { id, revision, lineAccounts: [{ lineNo: 2, debitAccount }], idempotencyKey: randomUUID() });
+    const edit = async (id: string, account: string, revision = 1) =>
+      rpc('inbox/edit', await tokenFor(owner), { id, revision, lineAccounts: [{ lineNo: 2, account }], idempotencyKey: randomUUID() });
     expect(await edit(sale, '6422')).toMatchObject({ status: 422, body: { code: 'NOT_REVENUE_ACCOUNT' } });
     expect(await edit(purchase, '511')).toMatchObject({ status: 422, body: { code: 'REVENUE_ACCOUNT_ON_PURCHASE' } });
     expect(await edit(purchase, '5113.DV')).toMatchObject({ status: 422, body: { code: 'REVENUE_ACCOUNT_ON_PURCHASE' } });
     expect(await edit(sale, '5113')).toMatchObject({ status: 200 });
-    // A stored revision with a wrong account (written past the edit, here by the superuser) is refused when approved.
-    await admin((c) => c.query(`UPDATE ludy_kernel.proposal SET payload = jsonb_set(payload, '{lines,0,debitAccount}', '"511"') WHERE org_id = $1 AND id = $2`, [org.orgId, purchase]));
+    // Legacy lineAccounts with `debitAccount` remain accepted, while mismatched account/debitAccount is refused.
+    expect(
+      await rpc('inbox/edit', await tokenFor(owner), {
+        id: sale,
+        revision: 2,
+        lineAccounts: [{ lineNo: 2, debitAccount: '511' }],
+        idempotencyKey: randomUUID(),
+      }),
+    ).toMatchObject({ status: 200 });
+    expect(
+      await rpc('inbox/edit', await tokenFor(owner), {
+        id: sale,
+        revision: 3,
+        lineAccounts: [{ lineNo: 2, account: '5113', debitAccount: '511' }],
+        idempotencyKey: randomUUID(),
+      }),
+    ).toMatchObject({ status: 400 });
+    // A stored legacy revision carrying only `debitAccount` (no `account` key) is read compatibly and still enforced on approve.
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_kernel.proposal
+            SET payload = jsonb_set(payload, '{lines,0}', (payload #> '{lines,0}') - 'account' || '{"debitAccount":"511"}'::jsonb)
+          WHERE org_id = $1 AND id = $2`,
+        [org.orgId, purchase],
+      ),
+    );
+    const legacyView = await rpc('inbox/get', await tokenFor(owner), { id: purchase });
+    expect(legacyView.body.payload.lines[0]).toMatchObject({ account: '511' });
+    expect(Object.hasOwn(legacyView.body.payload.lines[0], 'debitAccount')).toBe(false);
     await expect(approve(purchase)).rejects.toMatchObject({ code: 'REVENUE_ACCOUNT_ON_PURCHASE', status: 422 });
+    // And a valid stored legacy `debitAccount`-only sale payload can be read and edited with `account`.
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_kernel.proposal
+            SET payload = jsonb_set(
+              payload,
+              '{lines}',
+              (SELECT jsonb_agg((l - 'account') || jsonb_build_object('debitAccount', COALESCE(l ->> 'account', l ->> 'debitAccount')))
+                 FROM jsonb_array_elements(payload -> 'lines') l)
+            )
+          WHERE org_id = $1 AND id = $2`,
+        [org.orgId, sale],
+      ),
+    );
+    const legacySale = await rpc('inbox/get', await tokenFor(owner), { id: sale });
+    expect(legacySale.body.payload.lines[0]).toMatchObject({ account: '511' });
+    expect(Object.hasOwn(legacySale.body.payload.lines[0], 'debitAccount')).toBe(false);
+    expect(await edit(sale, '5113', legacySale.body.revision)).toMatchObject({ status: 200, body: { revision: legacySale.body.revision + 1, changed: true } });
     for (const id of [sale, purchase]) await runtime.execute('kernel.proposal.reject', { id }, { actor: asUser(owner.userId), orgId: org.orgId });
   });
 

@@ -23,6 +23,7 @@ vi.mock('../src/lib/api.ts', () => {
 });
 
 const { CashForecastView } = await import('../src/components/cash-forecast-card.tsx');
+const { cashLine } = await import('../src/components/cash-forecast-line.tsx');
 
 const day = (n: number) => new Date(Date.UTC(2026, 11, 1 + n)).toISOString().slice(0, 10);
 const FORECAST: CashForecast = {
@@ -57,6 +58,84 @@ function card(data: CashForecast, note: CashForecastExplanation | null = null, l
     </QueryClientProvider>,
   );
 }
+
+// The daily line (#6194): a dip to day 17 (2026-12-18) and back up; amounts are decimal strings built with BigInt, never floats.
+const DIP: CashForecast = {
+  ...FORECAST,
+  series: Array.from({ length: 91 }, (_, i) => ({ date: day(i), balance: (i <= 17 ? 10_000_000n - BigInt(i) * 441_000n : 2_503_000n + BigInt(i - 17) * 100_000n).toString() })),
+  low: { date: '2026-12-18', balance: '2503000' },
+};
+const CROSSING: CashForecast = { ...DIP, series: DIP.series.map((d, i) => ({ ...d, balance: i === 17 ? '-1500000' : d.balance })), low: { date: '2026-12-18', balance: '-1500000' } };
+
+describe('the daily line of the card', () => {
+  it('draws one line of 91 points with the lowest day marked and labelled, in the chart colour tokens', () => {
+    const html = card(DIP);
+    expect(html).toContain('data-testid="cash-forecast-chart"');
+    const points = /<polyline[^>]* points="([^"]+)"/.exec(html)?.[1]?.split(' ') ?? [];
+    // 91 "x y" pairs make 182 numbers.
+    expect(points).toHaveLength(182);
+    expect(html.match(/<polyline/g)).toHaveLength(1);
+    expect(html).toContain('data-testid="cash-forecast-low-marker"');
+    expect(html).toMatch(/data-testid="cash-forecast-low-label"[^>]*>Lowest: .*2,503,000/);
+    expect(html).toContain('text-chart-3');
+    expect(html).toContain('bg-chart-3');
+    // The balance never crosses zero here: no zero line.
+    expect(html).not.toContain('cash-forecast-zero');
+    // The marker is day 17 of 90 (18.89% of the width) at the bottom of the box.
+    expect(html).toMatch(/left:18\.89%;top:94%/);
+  });
+
+  it('is an image whose caption says the lowest balance and its day, with the first and last day under it, and the checkpoints stay a table', () => {
+    const html = card(DIP);
+    expect(html).toMatch(/role="img" aria-label="Expected balance each day for the next 90 days\. Lowest expected balance: [^"]*2,503,000[^"]* on [^"]*"/);
+    expect(html).toContain('<table');
+    expect(html.match(/<th scope="row"/g)).toHaveLength(3);
+  });
+
+  it('says it in Vietnamese too, and draws a dashed zero line with the lowest label in red when the balance crosses zero', () => {
+    const vi = card(DIP, null, 'vi');
+    expect(vi).toContain('Số dư dự kiến mỗi ngày trong 90 ngày tới');
+    expect(vi).toContain('Thấp nhất:');
+    const html = card(CROSSING);
+    expect(html).toContain('data-testid="cash-forecast-zero"');
+    expect(html).toContain('stroke-dasharray="3 3"');
+    expect(html).toMatch(/bg-destructive/);
+    // The zero is at 82.5% and the lowest label at 94%: too close, so the "0" label is left out and the dashed line stays.
+    expect(html).not.toContain('-translate-y-full');
+  });
+
+  it('draws no chart when the series is empty, and the rest of the card is as before', () => {
+    const html = card({ ...FORECAST, series: [] });
+    expect(html).not.toContain('cash-forecast-chart');
+    expect(html).toContain('data-testid="cash-forecast-low"');
+    expect(html.match(/<th scope="row"/g)).toHaveLength(3);
+  });
+
+  it('marks the day the card names, the earliest minimum when that day is not in the series, and a flat series in the middle without a zero line', () => {
+    const named = cashLine(DIP.series, '2026-12-18');
+    expect(named?.low).toEqual({ x: 18.89, y: 94 });
+    expect(named?.zeroY).toBeNull();
+    // A tie at the bottom: the earliest day wins when the named day is missing.
+    const tie = cashLine([{ date: '2026-12-01', balance: '5' }, { date: '2026-12-02', balance: '1' }, { date: '2026-12-03', balance: '1' }], '2030-01-01');
+    expect(tie?.low.x).toBe(50);
+    expect(tie?.low.y).toBe(94);
+    const flat = cashLine(FORECAST.series, FORECAST.low.date);
+    expect(flat?.low.y).toBe(50);
+    expect(flat?.zeroY).toBeNull();
+    expect(cashLine([], '2026-12-01')).toBeNull();
+    expect(cashLine([{ date: '2026-12-01', balance: '1' }], '2026-12-01')).toBeNull();
+  });
+
+  it('puts the zero line between the top and the bottom only when the balance crosses it, and compares decimals exactly', () => {
+    const crossing = cashLine(CROSSING.series, CROSSING.low.date);
+    expect(crossing?.zeroY).not.toBeNull();
+    expect(crossing!.zeroY!).toBeGreaterThan(6);
+    expect(crossing!.zeroY!).toBeLessThan(94);
+    // All negative: the zero is off the scale, so there is no line.
+    expect(cashLine([{ date: '2026-12-01', balance: '-2' }, { date: '2026-12-02', balance: '-1.0001' }], '2026-12-02')?.zeroY).toBeNull();
+    expect(cashLine([{ date: '2026-12-01', balance: '0.1' }, { date: '2026-12-02', balance: '0.3' }, { date: '2026-12-03', balance: '0.2' }], '2026-12-01')?.low).toEqual({ x: 0, y: 94 });
+  });
+});
 
 describe('CashForecastView', () => {
   it('shows the lowest balance and its day, the opening cash and a table of the three checkpoints with row headers', () => {

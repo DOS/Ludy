@@ -568,7 +568,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     );
 
     // The backfill is the first statement of the migration (before the function it restates); running it is what the deployment does once.
-    const migration = readFileSync(`${MIGRATIONS}/20270412180000_ludy_projects_portal_meeting_titles_gaps.sql`, 'utf8');
+    const migration = readFileSync(`${MIGRATIONS}/20270414030000_ludy_projects_portal_meeting_titles_gaps.sql`, 'utf8');
     const backfill = migration.slice(0, migration.indexOf('CREATE OR REPLACE FUNCTION'));
     await sqlAdmin(backfill);
     expect(await sourceRefOf(o1)).toEqual({ type: 'projects.recurring', id: origin, via: 'meetings.action_item' });
@@ -651,7 +651,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
       `INSERT INTO ludy_kernel.task (org_id, title, source, source_ref, created_by_type, created_by_id) VALUES ($1, $2, 'schedule', $3::jsonb, 'system', NULL) RETURNING id`,
       [orgId, SECRET, JSON.stringify({ type: 'projects.recurring', id: fromMeetingSignal })],
     );
-    const migration = readFileSync(`${MIGRATIONS}/20270412180000_ludy_projects_portal_meeting_titles_gaps.sql`, 'utf8');
+    const migration = readFileSync(`${MIGRATIONS}/20270414030000_ludy_projects_portal_meeting_titles_gaps.sql`, 'utf8');
     await sqlAdmin(migration.slice(0, migration.indexOf('CREATE OR REPLACE FUNCTION')));
     const stamped = await sqlAdmin<{ source_ref: Record<string, string> }>('SELECT source_ref FROM ludy_kernel.task WHERE org_id = $1 AND id = $2', [orgId, occurrence.rows[0]!.id]);
     expect(stamped.rows[0]?.source_ref).toEqual({ type: 'projects.recurring', id: fromMeetingSignal, via: 'meetings.meeting' });
@@ -742,7 +742,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
       `INSERT INTO ludy_kernel.task (org_id, id, title, source, source_ref, created_by_type) VALUES ($1, $2, 'Việc ở tổ chức khác', 'human', $3::jsonb, 'system')`,
       [otherOrg, foreignId, JSON.stringify({ type: 'projects.roadmap_item', id: olderItem })],
     );
-    const migration = readFileSync(`${MIGRATIONS}/20270412200000_ludy_projects_roadmap_task_meeting_via.sql`, 'utf8');
+    const migration = readFileSync(`${MIGRATIONS}/20270414050000_ludy_projects_roadmap_task_meeting_via.sql`, 'utf8');
     await sqlAdmin(migration);
     expect(await sourceRefOf(olderTask)).toEqual({ type: 'projects.roadmap_item', id: olderItem, via: 'meetings.meeting' });
     expect(await sourceRefOf(plainTask)).not.toHaveProperty('via');

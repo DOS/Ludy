@@ -398,7 +398,7 @@ export function NewFromTemplateButton({
 
           <div className="space-y-4">
             <section className="space-y-2" aria-labelledby="notes-starter-templates-heading">
-              <h3 id="notes-starter-templates-heading" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              <h3 id="notes-starter-templates-heading" className="text-xs font-semibold text-muted-foreground">
                 {t('templates.starterHeading')}
               </h3>
               <ul className="grid gap-2 sm:grid-cols-2">
@@ -445,7 +445,7 @@ export function NewFromTemplateButton({
               <>
                 {privateMine.length > 0 && (
                   <section className="space-y-2" aria-labelledby="notes-private-templates-heading">
-                    <h3 id="notes-private-templates-heading" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    <h3 id="notes-private-templates-heading" className="text-xs font-semibold text-muted-foreground">
                       {t('templates.mineHeading')}
                     </h3>
                     <ul className="space-y-2">{privateMine.map(renderCustomRow)}</ul>
@@ -453,7 +453,7 @@ export function NewFromTemplateButton({
                 )}
                 {sharedOrg.length > 0 && (
                   <section className="space-y-2" aria-labelledby="notes-shared-templates-heading">
-                    <h3 id="notes-shared-templates-heading" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    <h3 id="notes-shared-templates-heading" className="text-xs font-semibold text-muted-foreground">
                       {t('templates.sharedHeading')}
                     </h3>
                     <ul className="space-y-2">{sharedOrg.map(renderCustomRow)}</ul>
