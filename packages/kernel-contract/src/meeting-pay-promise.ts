@@ -130,6 +130,23 @@ const HAS_VI_DIACRITICS_RE =
   /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/iu;
 
 const ORDINAL_BEFORE_WEEKDAY = new Set(['lan', 'dot', 'ky', 'muc', 'phan', 'buoc', 'theo']);
+const FRACTION_BEFORE_DM = new Set(['dot', 'lan', 'ky', 'phan', 'ty', 'le', 'chiem', 'muc']);
+const DATE_CUE_BEFORE_DM = new Set(['ngay', 'hom', 'vao', 'truoc', 'den', 'toi', 'han', 'tu', 'on', 'by', 'before', 'until', 'due', 'date', 'dated']);
+
+function isLikelyFractionMatch(folded: string, matchIndex: number, dayNum: number, monthNum: number): boolean {
+  const beforeWords = folded
+    .slice(0, matchIndex)
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .split(/\s+/u)
+    .filter(Boolean);
+  const prevWord = beforeWords[beforeWords.length - 1] ?? '';
+  if (FRACTION_BEFORE_DM.has(prevWord)) return true;
+  if (dayNum >= 1 && dayNum <= 4 && monthNum >= 2 && monthNum <= 5 && dayNum < monthNum) {
+    return !DATE_CUE_BEFORE_DM.has(prevWord);
+  }
+  return false;
+}
 
 function hasNonOrdinalPhrase(foldedWords: string, unaccentedPhrase: string): boolean {
   const needle = ` ${unaccentedPhrase} `;
@@ -225,8 +242,13 @@ export function extractDatesFromPayLine(text: string, meetingDay: string): { dat
   }
 
   for (const m of folded.matchAll(/(?<![\d/])(\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?(?![\d/])/gu)) {
+    const dayNum = Number(m[1]);
+    const monthNum = Number(m[2]);
+    if (!m[3] && isLikelyFractionMatch(folded, m.index ?? 0, dayNum, monthNum)) {
+      continue;
+    }
     const year = m[3] ? Number(m[3]) : my;
-    const parsed = validCalendarDay(year, Number(m[2]), Number(m[1]));
+    const parsed = validCalendarDay(year, monthNum, dayNum);
     if (parsed === null) invalid = true;
     else explicitSet.add(parsed);
   }

@@ -23,7 +23,6 @@ import { vnDay } from './retention.ts';
 import { ROLES, openMeeting, userOf } from './transcript.ts';
 
 interface KeptPartyRow {
-  link_party_id: string;
   kept_id: string;
   kept_name: string;
 }
@@ -99,41 +98,24 @@ export const payPromiseCheck = defineQuery({
     });
     if (proposal === null) return EMPTY(input.meetingId);
 
-    const linkRows = await ctx.trx
-      .selectFrom('ludy_meetings.meeting_link')
-      .select('party_id')
-      .where('org_id', '=', ctx.orgId)
-      .where('meeting_id', '=', input.meetingId)
-      .where('party_id', 'is not', null)
-      .orderBy('created_at')
-      .orderBy('id')
-      .limit(PAY_PROMISE_PARTIES_MAX)
-      .execute();
-
-    const rawPartyIds = linkRows.flatMap((r) => (r.party_id !== null ? [r.party_id] : []));
-    if (rawPartyIds.length === 0) return EMPTY(input.meetingId);
-
     const { rows: resolvedRows } = await sql<KeptPartyRow>`
       SELECT
-        a.id AS link_party_id,
         k.id AS kept_id,
         k.name AS kept_name
-      FROM ludy_kernel.party a
+      FROM ludy_meetings.meeting_link ml
+      JOIN ludy_kernel.party a
+        ON a.org_id = ml.org_id AND a.id = ml.party_id
       JOIN ludy_kernel.party k
         ON k.org_id = a.org_id AND k.id = COALESCE(a.duplicate_of, a.id)
-      WHERE a.org_id = ${ctx.orgId}::uuid
-        AND a.id = ANY(${rawPartyIds}::uuid[])
+      WHERE ml.org_id = ${ctx.orgId}::uuid
+        AND ml.meeting_id = ${input.meetingId}::uuid
+        AND ml.party_id IS NOT NULL
+      GROUP BY k.id, k.name
+      ORDER BY MIN(ml.created_at), MIN(ml.id)
+      LIMIT ${PAY_PROMISE_PARTIES_MAX}
     `.execute(ctx.trx);
 
-    const byLinkId = new Map(resolvedRows.map((r) => [r.link_party_id, r]));
-    const keptList: Array<{ partyId: string; name: string }> = [];
-    const seenKept = new Set<string>();
-    for (const rawId of rawPartyIds) {
-      const row = byLinkId.get(rawId);
-      if (!row || seenKept.has(row.kept_id)) continue;
-      seenKept.add(row.kept_id);
-      keptList.push({ partyId: row.kept_id, name: row.kept_name });
-    }
+    const keptList = resolvedRows.map((r) => ({ partyId: r.kept_id, name: r.kept_name }));
     if (keptList.length === 0) return EMPTY(input.meetingId);
 
     const overdueSet = new Set<string>();
