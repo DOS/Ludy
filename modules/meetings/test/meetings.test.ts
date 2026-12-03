@@ -319,6 +319,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.reminder.overdue_items',
       'meetings.followup.draft',
       'meetings.followup.note_status',
+      'meetings.followup.replies',
       'meetings.deal_update.status',
       'meetings.deal_update.facts',
       'meetings.live.status',

@@ -23,6 +23,7 @@ import {
   zOrgMinutesLinkListInput,
 } from './meeting-minutes-link.ts';
 import { z } from 'zod';
+import { zFollowupReplies } from './meeting-followup-replies.ts';
 import { zSpeakingStyle, zSpeakingStyleInput } from './meeting-speaking-style.ts';
 import { zTranscriptExport, zTranscriptExportInput } from './meeting-transcript-export.ts';
 import { zSalesInsightAnswer, zSalesInsightStatus } from './meeting-sales-insight.ts';
@@ -513,6 +514,8 @@ export const meetingsContract = {
   // minutes or a personal note (optionally drafted by their own member-scoped Vy), edits it and sends it, one mail per address, checked recipients. Nothing is sent without `send`.
   followup: {
     draft: oc.input(zFollowupDraftAsk).output(zFollowupDraft),
+    // Which recipients of the sent follow-up answered it (#6102): the recorder's, a verified reply and its Inbox thread, no text of the reply.
+    replies: oc.input(zMeetingRef).output(zFollowupReplies),
     wording: oc.input(zFollowupWordingAsk).output(zFollowupWording),
     noteStatus: oc.input(zMeetingRef).output(zFollowupNoteStatus),
     note: oc.input(zFollowupNoteAsk).output(zFollowupNoteAnswer),

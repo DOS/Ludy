@@ -7198,6 +7198,18 @@ export const vi = {
       reload: 'Mở lại bản nháp mới',
       queued: 'Đã xếp hàng gửi {count} thư.',
     },
+    // Who answered the follow-up mail (Meetings #6102): the recorder's own panel under "Soạn thư cảm ơn", from replies that reached Hộp thư with a verified sender.
+    followupReplies: {
+      title: 'Khách đã trả lời thư theo dõi',
+      summary: '{replied} trong {total} người nhận đã trả lời.',
+      repliedOn: 'Đã trả lời ngày {date}',
+      notYet: 'Chưa thấy trả lời',
+      open: 'Mở thư trả lời trong Hộp thư',
+      unverified: '{count} thư trả lời chưa xác minh được người gửi nên không được tính.',
+      noAccess: 'Bạn chưa được đọc thư của khách trong Hộp thư nên Ludy không thể hiện ai đã trả lời. Hãy nhờ chủ sở hữu hoặc quản trị viên cấp quyền.',
+      why: 'Ludy chỉ thấy thư trả lời gửi về địa chỉ nhận thư của công ty trong Hộp thư. Thư khách trả lời thẳng cho bạn thì Ludy không thấy.',
+      note: 'Chỉ đếm thư từ đúng địa chỉ đã nhận thư theo dõi. Ludy không đọc nội dung thư trả lời ở đây.',
+    },
     // "Gửi qua Zalo" (Meetings B5, #3169): the published minutes' ticked lines into the customer's Zalo thread in Hộp thư.
     zalo: {
       title: 'Gửi qua Zalo cho khách',
@@ -23583,6 +23595,7 @@ export const vi = {
         draft: 'Mở bản nháp thư cảm ơn sau cuộc họp',
         note_start: 'Nhờ Vy viết ghi chú cá nhân cho thư cảm ơn sau cuộc họp',
         note_status: 'Xem Vy có viết được ghi chú cá nhân cho thư cảm ơn sau cuộc họp không',
+        replies: 'Xem người nhận nào đã trả lời thư cảm ơn sau cuộc họp',
         send: 'Gửi thư cảm ơn sau cuộc họp',
       },
       link: {

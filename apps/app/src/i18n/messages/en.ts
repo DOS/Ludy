@@ -7197,6 +7197,18 @@ export const en = {
       reload: 'Reload the latest draft',
       queued: '{count} emails queued to send.',
     },
+    // Who answered the follow-up mail (Meetings #6102): the recorder's own panel under "Write a thank-you email", from replies that reached the Inbox with a verified sender.
+    followupReplies: {
+      title: 'Customers who answered the follow-up email',
+      summary: '{replied} of {total} recipients answered.',
+      repliedOn: 'Answered on {date}',
+      notYet: 'No reply seen yet',
+      open: 'Open the reply in the Inbox',
+      unverified: '{count} replies could not be matched to a verified sender, so they are not counted.',
+      noAccess: 'You cannot read customer email in the Inbox, so Ludy cannot show who answered. Ask an owner or admin for access.',
+      why: 'Ludy only sees replies sent to the company\'s receiving address in the Inbox. A reply a customer sends straight to you is not seen.',
+      note: 'Only mail from the exact address that got the follow-up is counted. Ludy does not read the text of the replies here.',
+    },
     // "Send by Zalo" (Meetings B5, #3169): the published minutes' ticked lines into the customer's Zalo thread in the Inbox.
     zalo: {
       title: 'Send to the customer by Zalo',
@@ -23579,6 +23591,7 @@ export const en = {
         draft: 'Open the follow-up email draft of a meeting',
         note_start: 'Ask Vy to draft a personal-note follow-up email for a meeting',
         note_status: 'See whether Vy can draft a personal-note follow-up email for a meeting',
+        replies: 'See which recipients of the follow-up email of a meeting answered it',
         send: 'Send the follow-up email of a meeting',
       },
       link: {

@@ -18,6 +18,7 @@ import { DateInput } from './date-input.tsx';
 import { ErrorText } from './ui.tsx';
 import { MeetingDealUpdate } from './meeting-deal-update.tsx';
 import { MeetingFollowup } from './meeting-followup.tsx';
+import { MeetingFollowupReplies } from './meeting-followup-replies.tsx';
 import { MeetingMinutesSignHandoff, type MeetingSignMemberInfo } from './meeting-minutes-sign-handoff.tsx';
 import { useMinutesEsign } from './minutes-esign.tsx';
 import { MeetingDecisionConflict } from './meeting-decision-conflict.tsx';
@@ -811,6 +812,8 @@ export function MeetingResults({
           (published !== null ||
             items.some((i) => i.stage === 'published') ||
             (!unread && (draft !== null || items.some((i) => i.stage === 'draft')))) && <MeetingFollowup meetingId={meetingId} />}
+        {/* #6102: which recipients of the follow-up answered it (verified, exact address); the recorder only, and only once a follow-up mail has gone out. */}
+        {isRecorder && <MeetingFollowupReplies meetingId={meetingId} />}
         {/* #4766: with a linked open deal and published minutes, the recorder updates the deal (next step and a note), by hand or from Vy's proposal; nothing is written before Save. */}
         {isRecorder && (published !== null || items.some((i) => i.stage === 'published')) && <MeetingDealUpdate meetingId={meetingId} />}
         {/* B5 (#3169): only a published result can be offered to a customer, and only the lines the recorder ticks; the draft is never read here. */}
