@@ -1,6 +1,7 @@
 export * from './identity.ts';
 export * from './commands.ts';
 export * from './queries.ts';
+export { buildHrMinutesAttachCommands, buildHrMinutesAttachQueries, readHrMinutesAttach } from './hr-minutes-attach.ts';
 export * from './overview.ts';
 export * from './signals.ts';
 export * from './today.ts';

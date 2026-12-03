@@ -582,6 +582,7 @@ export function MeetingDetailPage() {
         meetingId={id}
         slug={slug}
         visibility={meeting.visibility}
+        language={meeting.language}
         readers={meeting.readers}
         template={meeting.summaryTemplate}
         minutesTemplate={meeting.minutesTemplate}
