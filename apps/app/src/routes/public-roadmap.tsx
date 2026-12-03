@@ -27,6 +27,7 @@ import {
   scrubRoadmapUrlHash,
 } from '../lib/roadmap-api.ts';
 import { useFormat } from '../i18n/provider.tsx';
+import { publicErrorMessage } from '../lib/public-errors.ts';
 import { toast } from '../lib/toast.ts';
 
 type RoadmapTab = 'ideas' | 'roadmap' | 'changelog';
@@ -211,7 +212,7 @@ export function PublicRoadmapPage({
           setOtpOpen(true);
           return;
         }
-        toast(error instanceof Error ? error.message : t('voteFailed'), 'error');
+        toast(publicErrorMessage(error, t('voteFailed')), 'error');
       } finally {
         setVotingItemId(null);
       }
@@ -255,7 +256,7 @@ export function PublicRoadmapPage({
           setOtpOpen(true);
           return;
         }
-        toast(error instanceof Error ? error.message : t('voteFailed'), 'error');
+        toast(publicErrorMessage(error, t('voteFailed')), 'error');
       } finally {
         setSubscribeBusy(false);
       }
@@ -314,7 +315,7 @@ export function PublicRoadmapPage({
       setOtpCode('');
       setOtpStep('code');
     } catch (error) {
-      setOtpError(error instanceof Error ? error.message : t('otpRequestFailed'));
+      setOtpError(publicErrorMessage(error, t('otpRequestFailed')));
     } finally {
       setOtpBusy(false);
     }
@@ -359,7 +360,7 @@ export function PublicRoadmapPage({
         void performSubscribe(action.notifyOnShip);
       }
     } catch (error) {
-      setOtpError(error instanceof Error ? error.message : t('otpVerifyFailed'));
+      setOtpError(publicErrorMessage(error, t('otpVerifyFailed')));
     } finally {
       setOtpBusy(false);
     }
@@ -400,7 +401,7 @@ export function PublicRoadmapPage({
         setOtpOpen(true);
         return;
       }
-      setSubmitError(error instanceof Error ? error.message : t('submitFailed'));
+      setSubmitError(publicErrorMessage(error, t('submitFailed')));
     } finally {
       setSubmitBusy(false);
     }

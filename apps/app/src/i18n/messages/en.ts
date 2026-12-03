@@ -24699,6 +24699,7 @@ export const en = {
       otpVerifyButton: 'Verify OTP',
       otpSentToast: 'OTP sent to your email.',
       otpInvalid: 'OTP code is incorrect or expired.',
+      actionFailed: 'That did not go through. Check the details and try again.',
       senderMessageLabel: 'Message from sender',
       remainingFields: '{count} required fields left',
       allDoneBadge: 'All required fields completed',
@@ -24813,6 +24814,8 @@ export const en = {
       offlineNote: 'Checking against a certificate.json works 100% offline even with no server connection.',
       reset: 'Check another file',
       invalidCertJson: 'The selected certificate.json file is invalid or unreadable.',
+      hashFailed: 'Could not read this file to check it. Choose the file again.',
+      checkFailed: 'Could not check against the certificate. Check the certificate code and try again.',
     },
     dossier: {
       openButton: 'Export audit dossier (ZIP)',

@@ -28,6 +28,7 @@ import {
   SIGN_PAGE_PATH,
   subscribeToHash,
 } from '../lib/sign-hash.ts';
+import { publicErrorMessage } from '../lib/public-errors.ts';
 import { toast } from '../lib/toast.ts';
 
 type DirectReadyView = Extract<PublicDirectSignViewState, { state: 'ready' }>;
@@ -560,7 +561,7 @@ export function SignDirectPage() {
         setViewState(null);
         return;
       }
-      setOtpError(error instanceof Error ? error.message : t('invalidHint'));
+      setOtpError(publicErrorMessage(error, t('invalidHint')));
     } finally {
       if (linkSessionRef.current === session) {
         setOtpSending(false);
@@ -608,7 +609,7 @@ export function SignDirectPage() {
         setViewState(null);
         return;
       }
-      setOtpError(error instanceof Error ? error.message : t('otpExpired'));
+      setOtpError(publicErrorMessage(error, t('otpExpired')));
     } finally {
       if (linkSessionRef.current === session) {
         setOtpVerifying(false);
@@ -670,7 +671,7 @@ export function SignDirectPage() {
         setViewState(null);
         return;
       }
-      setStartError(error instanceof Error ? error.message : t('invalidTitle'));
+      setStartError(publicErrorMessage(error, t('invalidTitle')));
     } finally {
       if (linkSessionRef.current === session) {
         setStarting(false);

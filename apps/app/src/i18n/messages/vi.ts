@@ -24703,6 +24703,7 @@ export const vi = {
       otpVerifyButton: 'Xác nhận mã OTP',
       otpSentToast: 'Đã gửi mã OTP tới email của bạn.',
       otpInvalid: 'Mã OTP không đúng hoặc đã hết hạn.',
+      actionFailed: 'Chưa thực hiện được. Hãy kiểm tra thông tin rồi thử lại.',
       senderMessageLabel: 'Lời nhắn từ người gửi',
       remainingFields: 'Còn {count} ô cần hoàn tất',
       allDoneBadge: 'Đã điền đủ tất cả ô bắt buộc',
@@ -24817,6 +24818,8 @@ export const vi = {
       offlineNote: 'Kiểm tra chứng chỉ JSON hoạt động hoàn toàn ngoại tuyến ngay cả khi không có máy chủ.',
       reset: 'Kiểm tra tệp khác',
       invalidCertJson: 'Tệp certificate.json không hợp lệ hoặc bị hỏng.',
+      hashFailed: 'Không đọc được tệp này để kiểm tra. Hãy chọn lại tệp.',
+      checkFailed: 'Chưa đối chiếu được với chứng thư. Hãy kiểm tra mã chứng thư rồi thử lại.',
     },
     dossier: {
       openButton: 'Xuất hồ sơ kiểm toán (ZIP)',
