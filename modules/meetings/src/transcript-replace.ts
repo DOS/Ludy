@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// "Sửa ở mọi dòng" (#6190, slice 1, plan meetings.md section 5.2): after the recorder fixes a misheard word on one line of the draft transcript, the other draft lines that hold the same word can be fixed in one
+// go. Code only, no model: the word is a plain string (no pattern language), matched WHOLE-WORD and EXACTLY as typed, case and tone marks included (Thanh is not Thành, "Crove" is not "crove", and the word inside a longer word is
+// not a match; a letter, digit or combining mark on either side ends the match, nothing else does, as in the glossary's spelling check). `meetings.transcript.word_matches` lists the draft lines that hold the word (id, a version token, a count,
+// never the text), and `meetings.transcript.replace_word` rewrites exactly the lines the recorder ticked: it takes the meeting row lock, locks the chosen lines and refuses any whose version changed, keeps every line's times, marks them corrected
+// as a single correction does, refuses a rewrite whose new text holds personal data that the old text did not (the redaction detector, so a rewrite cannot bring a redacted value back), and audits ids and counts, never a word.
+// Only the recorder, only a draft, at most TRANSCRIPT_REPLACE_MAX lines a call. The summary, chapters and translations read the lines through their source key, which changes with the text, so they show as out of date as after a single correction.
+import { sql } from 'kysely';
+import { TRANSCRIPT_REPLACE_MAX, TRANSCRIPT_TEXT_MAX, zTranscriptReplaceWord, zTranscriptWordMatchesInput, type TranscriptWordMatches } from '@ludy/kernel-contract';
+import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { ROLES, lockMeeting, openMeeting, userOf } from './transcript.ts';
+
+const WORD_CHAR = /[\p{L}\p{N}\p{M}]/u;
+// What a replacement word may not hold: a control, format or invisible character (the combining grapheme joiner and the variation selectors, which are marks, included), a line or paragraph separator, a private-use or filler code point, or an angle bracket (markup).
+const NOT_ALLOWED_IN_WORD = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800<>]/u;
+// Marks that hide: the combining grapheme joiner and the variation selectors.
+const HIDDEN_MARKS = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|\u034f/u;
+
+const nfc = (text: string): string => text.normalize('NFC');
+
+// The code point that ends at `end` (exclusive) or starts at `start`, as text; empty at the edges.
+function pointBefore(text: string, end: number): string {
+  if (end <= 0) return '';
+  const low = text.charCodeAt(end - 1);
+  const high = end >= 2 ? text.charCodeAt(end - 2) : 0;
+  return low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff ? text.slice(end - 2, end) : text.slice(end - 1, end);
+}
+function pointAt(text: string, start: number): string {
+  if (start >= text.length) return '';
+  const code = text.codePointAt(start);
+  return code === undefined ? '' : String.fromCodePoint(code);
+}
+
+/**
+ * The start offsets (in the text as NFC) of the whole-word, exact occurrences of `word` in `text`, in order and without overlap. Both are read as NFC, so a word typed with combining tone marks matches the same word
+ * written precomposed. No pattern is built from the word: the scan is an `indexOf` loop bounded by the length of the text.
+ */
+export function wordOccurrences(text: string, word: string): number[] {
+  const haystack = nfc(text);
+  const needle = nfc(word);
+  const found: number[] = [];
+  if (needle === '') return found;
+  let from = 0;
+  for (;;) {
+    const at = haystack.indexOf(needle, from);
+    if (at < 0) break;
+    const before = pointBefore(haystack, at);
+    const after = pointAt(haystack, at + needle.length);
+    if (!WORD_CHAR.test(before) && !WORD_CHAR.test(after)) {
+      found.push(at);
+      from = at + needle.length;
+    } else {
+      from = at + 1;
+    }
+  }
+  return found;
+}
+
+/** `text` (as NFC) with each whole-word, exact occurrence of `from` written as `to`; the count says how many. */
+export function replaceWordOccurrences(text: string, from: string, to: string): { text: string; occurrences: number } {
+  const haystack = nfc(text);
+  const length = nfc(from).length;
+  const spans = wordOccurrences(haystack, from);
+  let out = '';
+  let last = 0;
+  for (const at of spans) {
+    out += haystack.slice(last, at) + nfc(to);
+    last = at + length;
+  }
+  return { text: out + haystack.slice(last), occurrences: spans.length };
+}
+
+type Trx = QueryContext['trx'];
+
+interface DraftLine {
+  id: string;
+  text: string;
+  stage: 'draft' | 'published';
+  version: string;
+}
+
+const VERSION = sql`pg_catalog.to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+
+async function recorderOf(trx: Trx, orgId: string, meetingId: string, userId: string): Promise<void> {
+  const meeting = await openMeeting(trx, orgId, meetingId);
+  // The same answer for a member who is not the recorder as for a meeting that is not there.
+  if (meeting.recorder_user_id !== userId) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+}
+
+// The draft lines of the meeting that hold the word. Row security shows a draft to its recorder only.
+export const transcriptWordMatches = defineQuery({
+  name: 'meetings.transcript.word_matches',
+  input: zTranscriptWordMatchesInput,
+  access: ROLES,
+  // It reads the recorder's draft text (it returns only ids and counts), so each call leaves an audit row naming the meeting, like the reads of the transcript itself.
+  sensitive: true,
+  target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
+  handler: async (ctx, input): Promise<TranscriptWordMatches> => {
+    await recorderOf(ctx.trx, ctx.orgId, input.meetingId, userOf(ctx.actor));
+    const { rows } = await sql<DraftLine>`
+      SELECT id, text, stage, ${VERSION} AS version
+      FROM ludy_meetings.transcript_segment
+      WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid AND stage = 'draft'
+      ORDER BY start_seconds, id`.execute(ctx.trx);
+    const matches: TranscriptWordMatches['matches'] = [];
+    let capped = false;
+    for (const row of rows) {
+      const occurrences = wordOccurrences(row.text, input.from).length;
+      if (occurrences === 0) continue;
+      if (matches.length >= TRANSCRIPT_REPLACE_MAX) {
+        capped = true;
+        break;
+      }
+      matches.push({ segmentId: row.id, version: row.version, occurrences });
+    }
+    return { matches, capped };
+  },
+});
+
+export const transcriptReplaceWord = defineCommand({
+  name: 'meetings.transcript.replace_word',
+  input: zTranscriptReplaceWord,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ROLES,
+  target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
+  handler: async (ctx, input) => {
+    const userId = userOf(ctx.actor);
+    await recorderOf(ctx.trx, ctx.orgId, input.meetingId, userId);
+    if (NOT_ALLOWED_IN_WORD.test(input.to) || HIDDEN_MARKS.test(input.to)) throw new DomainError('TRANSCRIPT_WORD_INVALID', 422, 'The new word holds a character a transcript line may not');
+    if (nfc(input.from) === nfc(input.to)) throw new DomainError('TRANSCRIPT_WORD_UNCHANGED', 422, 'The new word is the old word');
+    const ids = input.segments.map((s) => s.segmentId);
+    if (new Set(ids).size !== ids.length) throw new DomainError('INVALID', 422, 'A line is named twice');
+
+    // The meeting row first (the order a publish, a re-transcription and an erasure take), then the chosen lines, in id order.
+    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    const { rows } = await sql<DraftLine>`
+      SELECT id, text, stage, ${VERSION} AS version
+      FROM ludy_meetings.transcript_segment
+      WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid AND id = ANY(${sql.val(ids)}::uuid[])
+      ORDER BY id
+      FOR NO KEY UPDATE`.execute(ctx.trx);
+    const locked = new Map(rows.map((r) => [r.id, r]));
+    const versions = new Map(input.segments.map((s) => [s.segmentId, s.version]));
+    // Row security lets a locking read return only the draft lines the recorder may update, so a published line is missing from `locked`: a plain read (which shows it to a reader of the meeting) tells the two apart.
+    const missing = ids.filter((id) => !locked.has(id));
+    const seen = new Map<string, DraftLine['stage']>();
+    if (missing.length > 0) {
+      const probe = await sql<{ id: string; stage: DraftLine['stage'] }>`
+        SELECT id, stage FROM ludy_meetings.transcript_segment
+        WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid AND id = ANY(${sql.val(missing)}::uuid[])`.execute(ctx.trx);
+      for (const r of probe.rows) seen.set(r.id, r.stage);
+    }
+    for (const id of ids) {
+      const line = locked.get(id);
+      if (!line) {
+        if (seen.get(id) === 'published') throw new DomainError('TRANSCRIPT_NOT_DRAFT', 409, 'Only the lines of a draft transcript can be fixed');
+        throw new DomainError('TRANSCRIPT_SEGMENT_NOT_FOUND', 404, 'Transcript segment not found');
+      }
+      if (line.stage !== 'draft') throw new DomainError('TRANSCRIPT_NOT_DRAFT', 409, 'Only the lines of a draft transcript can be fixed');
+      if (line.version !== versions.get(id)) throw new DomainError('TRANSCRIPT_SEGMENT_STALE', 409, 'A line changed since it was offered; look again');
+    }
+
+    const changes: Array<{ id: string; before: string; after: string }> = [];
+    let occurrences = 0;
+    for (const id of ids) {
+      const line = locked.get(id)!;
+      const replaced = replaceWordOccurrences(line.text, input.from, input.to);
+      if (replaced.occurrences === 0) throw new DomainError('TRANSCRIPT_WORD_NOT_FOUND', 422, 'A chosen line no longer holds the word');
+      if (replaced.text.length > TRANSCRIPT_TEXT_MAX) throw new DomainError('TRANSCRIPT_TEXT_TOO_LONG', 422, 'A fixed line would be longer than a transcript line may be');
+      occurrences += replaced.occurrences;
+      changes.push({ id, before: line.text, after: replaced.text });
+    }
+
+    // The redaction detector over the new text: a line whose new text holds more personal values than the old one is refused, so a fix cannot put back a value the recorder redacted (or add one).
+    const detected = await sql<{ id: string; added: boolean }>`
+      SELECT t.id, ((SELECT pg_catalog.count(*) FROM ludy_kernel.text_detect(t.new_text)) > (SELECT pg_catalog.count(*) FROM ludy_kernel.text_detect(t.old_text))) AS added
+      FROM ROWS FROM (
+        pg_catalog.unnest(${sql.val(changes.map((c) => c.id))}::uuid[]),
+        pg_catalog.unnest(${sql.val(changes.map((c) => c.before))}::text[]),
+        pg_catalog.unnest(${sql.val(changes.map((c) => c.after))}::text[])
+      ) AS t(id, old_text, new_text)`.execute(ctx.trx);
+    if (detected.rows.some((r) => r.added)) {
+      throw new DomainError('TRANSCRIPT_REPLACEMENT_HAS_PERSONAL_DATA', 422, 'The fixed text would hold personal data; fix those lines by hand and redact them');
+    }
+
+    await sql`
+      UPDATE ludy_meetings.transcript_segment AS s
+      SET text = c.new_text, corrected = true, updated_at = pg_catalog.now()
+      FROM ROWS FROM (
+        pg_catalog.unnest(${sql.val(changes.map((c) => c.id))}::uuid[]),
+        pg_catalog.unnest(${sql.val(changes.map((c) => c.after))}::text[])
+      ) AS c(id, new_text)
+      WHERE s.org_id = ${ctx.orgId}::uuid AND s.meeting_id = ${input.meetingId}::uuid AND s.id = c.id AND s.stage = 'draft'`.execute(ctx.trx);
+
+    ctx.audit({ meetingId: input.meetingId, segmentIds: [...ids].sort(), segments: ids.length, occurrences });
+    return { meetingId: input.meetingId, segments: ids.length, occurrences };
+  },
+});
