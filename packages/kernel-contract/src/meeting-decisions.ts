@@ -20,7 +20,12 @@ export const DECISION_TEXT_MAX = 500;
 
 const DAY_RE = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/u;
 // A day that is on the calendar (2026-02-31 matches the form and is not a day): the database would refuse it with an error, so it is refused here.
-const zDay = z.string().regex(DAY_RE).refine((v) => new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v, 'a day on the calendar');
+const onCalendar = (v: string): boolean => {
+  const at = Date.parse(`${v}T00:00:00Z`);
+  // A check runs even when the form check before it failed, so a form that is no date at all ("2026-13-01") must not throw here.
+  return Number.isFinite(at) && new Date(at).toISOString().slice(0, 10) === v;
+};
+const zDay = z.string().regex(DAY_RE).refine(onCalendar, 'a day on the calendar');
 
 export const zDecisionRegisterInput = z
   .strictObject({
