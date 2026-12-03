@@ -188,8 +188,8 @@ suite('Notes N10: link notes to meetings and summary-to-note product flows (#167
     expect(panel.latest.map((n) => n.id)).toEqual([noteId]);
   });
 
-  it('saves a meeting summary (draft for recorder, published for readers) into a tainted org note', async () => {
-    const meetingId = await seedMeeting('recorder', ['attendee'], { title: 'Họp triển khai pilot' });
+  it('saves the summary of an org-visible meeting (draft for recorder, published for readers) into a tainted org note', async () => {
+    const meetingId = await seedMeeting('recorder', ['attendee'], { title: 'Họp triển khai pilot', visibility: 'org' });
     const SUMMARY = 'Chốt đơn giá 490.000đ cho gói tháng và bàn giao thứ sáu.';
     const DECISION_1 = 'Giữ nguyên bảng giá pilot';
     const DECISION_2 = 'Ký biên bản nghiệm thu';
@@ -231,6 +231,36 @@ suite('Notes N10: link notes to meetings and summary-to-note product flows (#167
       tags: [],
       title: 'Biên bản họp pilot tháng 11',
     });
+  });
+
+  it('saves the summary of an attendees-only meeting as the author\'s private note: no one else reads it and the audit row names no record (#6108)', async () => {
+    const meetingId = await seedMeeting('recorder', ['attendee'], { title: 'Họp nội bộ chốt giá' });
+    const SUMMARY = 'Chốt giá riêng cho khách A, chưa công bố.';
+    await exec('recorder', 'meetings.summary.save', { meetingId, summary: SUMMARY, decisions: [] });
+    await exec('recorder', 'meetings.result.publish', { meetingId, confirmed: true });
+
+    // A reader who is not the recorder saves it: still private to them, whatever they send.
+    const saved = await saveSummary('attendee', { meetingId });
+    const own = await query<Note>('attendee', 'notes.note.get', { noteId: saved.noteId });
+    expect(own).toMatchObject({ id: saved.noteId, visibility: 'private', tainted: true, body: SUMMARY });
+    expect(own.links).toEqual([expect.objectContaining({ targetType: 'meetings.meeting', targetId: meetingId })]);
+
+    // The recorder, who is not the author, cannot read it: nobody else sees the summary through the note.
+    const code = await query<Note>('recorder', 'notes.note.get', { noteId: saved.noteId }).then(
+      () => null,
+      (error: unknown) => (error as { code?: string }).code ?? 'ERR',
+    );
+    expect(code).toBe('NOTE_NOT_FOUND');
+
+    // The audit row of a private note names no record.
+    const audit = await sqlAdmin<{ detail: Record<string, unknown> }>(
+      `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'notes.note.from_meeting_summary' AND detail ->> 'noteId' = $2`,
+      [orgId, saved.noteId],
+    );
+    expect(audit.rows).toHaveLength(1);
+    expect(audit.rows[0]?.detail).toMatchObject({ visibility: 'private', target: 'private' });
+    expect(audit.rows[0]?.detail).not.toHaveProperty('targetId');
+    expect(JSON.stringify(audit.rows[0]?.detail)).not.toContain(meetingId);
   });
 
   it('keeps taint on tags-only updates, clears taint when author edits content, and supports HTTP RPC conversion', async () => {
@@ -300,7 +330,8 @@ suite('Notes N10: link notes to meetings and summary-to-note product flows (#167
     const okPayload = (await okRes.json()) as { json: NoteWritten };
     const httpNote = await query<Note>('attendee', 'notes.note.get', { noteId: okPayload.json.noteId });
     expect(httpNote.tainted).toBe(true);
-    expect(httpNote.visibility).toBe('org');
+    // The meeting is for attendees only (the default), so the note is its author's private note (#6108).
+    expect(httpNote.visibility).toBe('private');
     expect(httpNote.body).toBe('Nội dung gốc từ cuộc họp');
   });
 });
