@@ -76,7 +76,7 @@ import { dropFollowupPayloads } from './followup-erase.ts';
 import { dealUpdateCommands, dealUpdateQueries } from './deal-update.ts';
 import { nextMeetingCommands, nextMeetingQueries } from './next-meeting.ts';
 import { followupCommands, followupQueries } from './followup.ts';
-import { followupReplyQueries } from './followup-replies.ts';
+import { followupReplyCommands, followupReplyQueries } from './followup-replies.ts';
 import {
   dayText,
   meetingMediaDiscard,
@@ -1280,6 +1280,7 @@ export const meetingsCommands = [
   ...chatCommands,
   ...linkCommands,
   ...followupCommands,
+  ...followupReplyCommands,
   ...dealUpdateCommands,
   ...nextMeetingCommands,
   ...liveCommands,

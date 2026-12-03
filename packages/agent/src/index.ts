@@ -113,6 +113,7 @@ export * from './notes-minutes-model.ts';
 export * from './sales-insight-model.ts';
 export * from './label-suggest-model.ts';
 export * from './followup-note-model.ts';
+export * from './followup-reply-model.ts';
 export * from './tasks-from-note-model.ts';
 export * from './note-ai-model.ts';
 export * from './today.ts';

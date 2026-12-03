@@ -8,15 +8,19 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { AiMeter } from '@ludy/agent';
+import type { ModelPort } from '@ludy/agent/member-vy';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { FollowupReplies } from '@ludy/kernel-contract';
+import type { FollowupReplies, FollowupReplyCheckAnswer, FollowupReplyFacts, FollowupReplyStatus } from '@ludy/kernel-contract';
 import { Runtime, inboundKey, newInboundBlobId, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
-import { followupRepliesQuery, meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { followupRepliesQuery, meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
+import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { processInboundEmail } from '../src/inbound.ts';
+import { followupReplyStatusOf, runMeetingFollowupReply, type MeetingSummaryDeps } from '../src/member-vy-ports.ts';
 import { inProcessExtract } from './extract-service.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -153,17 +157,29 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
     worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(registry);
     capped = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands], queries: [...kernelQueries({ inboundDomain: DOMAIN }), followupRepliesQuery(3)] });
     extract = inProcessExtract();
-    for (const key of ['owner', 'recorder', 'other', 'plain']) {
+    for (const key of ['owner', 'recorder', 'other', 'plain', 'viewer']) {
       users[key] = await upsertIdentity(createDb(appPool), { issuer: 'followup-replies', subject: key, email: `${key}@followup-replies.test`, name: null });
     }
     orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Trả lời')).orgId;
-    await sql("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'member')", [orgId, users.recorder, users.other, users.plain]);
+    await sql("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'viewer')", [orgId, users.recorder, users.other, users.plain, users.viewer]);
+    setSummaryEnabled(true);
     await runtime.execute('kernel.conversation.address_issue', {}, { actor: asUser('owner'), orgId });
     const detail = await runtime.query<{ conversationAddress?: string | null }>('kernel.org.get', {}, { actor: asUser('owner'), orgId });
     inboxAddress = detail.conversationAddress as string;
   }, 300_000);
 
+  const logged: string[] = [];
+  const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((level) =>
+    vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void logged.push(args.map(String).join(' '))),
+  );
+  afterEach(() => {
+    logged.length = 0;
+    setSummaryEnabled(true);
+  });
+
   afterAll(async () => {
+    spies.forEach((s) => s.mockRestore());
+    setSummaryEnabled(false);
     await Promise.all(pools.map((p) => p.end()));
     if (!ADMIN) return;
     const root = new pg.Client({ connectionString: ADMIN });
@@ -332,5 +348,195 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
     const text = JSON.stringify(audit);
     expect(text).not.toContain('kin@mau.test');
     expect(text).not.toContain('báo giá');
+  });
+
+  async function seedActionItem(meetingId: string, title: string, stage: 'published' | 'draft' = 'published'): Promise<string> {
+    const id = randomUUID();
+    await sql(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, tainted, transcript_seconds)
+       VALUES ($1, $2, $3, $4, 'Lan', $5, 'thứ Sáu', $6, 'accepted', false, 15)`,
+      [orgId, id, meetingId, title, users.recorder, stage],
+    );
+    return id;
+  }
+
+  const meter: AiMeter = { admit: async () => undefined, record: async () => undefined };
+  const replyRunner = (
+    pick: (prompt: { system: string; user: string; feature?: string | undefined }) => string,
+  ): { deps: MeetingSummaryDeps; calls: () => number; lastUser: () => string } => {
+    let n = 0;
+    let userText = '';
+    const model: ModelPort = {
+      generate: async (_who, prompt) => {
+        n += 1;
+        userText = prompt.user;
+        return { text: pick(prompt), usage: { inputTokens: 80, outputTokens: 40 } };
+      },
+    };
+    return {
+      deps: { runtime, model, meter: () => meter, budget: new DraftBudget({ perUserPerMinute: 50, perOrgPerMinute: 200 }) },
+      calls: () => n,
+      lastUser: () => userText,
+    };
+  };
+
+  it('enforces recorder-only access, inboxAccess, AI switch, and auto_draft gate for meetings.followup.reply_status and reply_facts (#6299)', async () => {
+    const m = await seedMeeting();
+    expect(await runtime.query<FollowupReplyStatus>('meetings.followup.reply_status', { meetingId: m }, { actor: asUser('recorder'), orgId })).toEqual({
+      meetingId: m,
+      enabled: true,
+      reason: null,
+    });
+    expect(await runtime.query<FollowupReplyStatus>('meetings.followup.reply_status', { meetingId: m }, { actor: asUser('other'), orgId })).toEqual({
+      meetingId: m,
+      enabled: false,
+      reason: 'not_recorder',
+    });
+    expect(await refuses(runtime.query('meetings.followup.reply_status', { meetingId: m }, { actor: asUser('viewer'), orgId }))).toBe('FORBIDDEN');
+    expect(await refuses(runtime.query('meetings.followup.reply_status', { meetingId: m }, { actor: { type: 'system', component: 'test' }, orgId }))).toBe('FORBIDDEN');
+
+    setSummaryEnabled(false);
+    expect(await runtime.query<FollowupReplyStatus>('meetings.followup.reply_status', { meetingId: m }, { actor: asUser('recorder'), orgId })).toEqual({
+      meetingId: m,
+      enabled: false,
+      reason: 'off',
+    });
+    expect(await followupReplyStatusOf({ runtime, model: replyRunner(() => '{}').deps.model, meter: () => meter }, orgId, asUser('recorder'), m)).toEqual({
+      meetingId: m,
+      enabled: false,
+      reason: 'off',
+    });
+    expect(await followupReplyStatusOf({ runtime, model: null, meter: () => meter }, orgId, asUser('recorder'), m)).toEqual({
+      meetingId: m,
+      enabled: false,
+      reason: 'off',
+    });
+    setSummaryEnabled(true);
+
+    const plainMeeting = await seedMeeting('plain');
+    expect(await runtime.query<FollowupReplyStatus>('meetings.followup.reply_status', { meetingId: plainMeeting }, { actor: asUser('plain'), orgId })).toEqual({
+      meetingId: plainMeeting,
+      enabled: false,
+      reason: 'no_inbox_access',
+    });
+    expect(await runtime.query<FollowupReplyFacts>('meetings.followup.reply_facts', { meetingId: plainMeeting }, { actor: asUser('plain'), orgId })).toMatchObject({
+      inboxAccess: false,
+      items: [],
+      replies: [],
+    });
+
+    await runtime.execute('kernel.conversation.auto_draft_set', { autoDraft: false }, { actor: asUser('owner'), orgId });
+    try {
+      expect(await runtime.query<FollowupReplyStatus>('meetings.followup.reply_status', { meetingId: m }, { actor: asUser('recorder'), orgId })).toEqual({
+        meetingId: m,
+        enabled: false,
+        reason: 'auto_draft_off',
+      });
+      expect(await refuses(runtime.query('meetings.followup.reply_facts', { meetingId: m }, { actor: asUser('recorder'), orgId }))).toBe('FOLLOWUP_REPLY_AUTO_DRAFT_OFF');
+      expect(await refuses(runtime.execute('meetings.followup.reply_start', { meetingId: m }, { actor: asUser('recorder'), orgId }))).toBe('FOLLOWUP_REPLY_AUTO_DRAFT_OFF');
+      const runner = replyRunner(() => '{}');
+      expect(await refuses(runMeetingFollowupReply(runner.deps, orgId, asUser('recorder'), m))).toBe('FOLLOWUP_REPLY_AUTO_DRAFT_OFF');
+      expect(runner.calls()).toBe(0);
+    } finally {
+      await runtime.execute('kernel.conversation.auto_draft_set', { autoDraft: true }, { actor: asUser('owner'), orgId });
+    }
+
+    expect(await refuses(runtime.query('meetings.followup.reply_facts', { meetingId: m }, { actor: asUser('other'), orgId }))).toBe('FORBIDDEN');
+    expect(await refuses(runtime.query('meetings.followup.reply_facts', { meetingId: m }, { actor: asUser('viewer'), orgId }))).toBe('FORBIDDEN');
+    expect(await refuses(runtime.execute('meetings.followup.reply_start', { meetingId: m }, { actor: asUser('other'), orgId }))).toBe('FORBIDDEN');
+  });
+
+  it('runs meetings.followup_reply on verified stripped replies only, drops fabricated quotes, stores counts only, and leaks zero text (#6299)', async () => {
+    const m = await seedMeeting();
+    const item1 = await seedActionItem(m, 'Gửi hợp đồng bản cuối');
+    const item2 = await seedActionItem(m, 'Chốt lịch giao hàng đợt 1');
+    const item3 = await seedActionItem(m, 'Cập nhật phụ lục giá');
+    await seedActionItem(m, 'Nháp nội bộ không được đưa vào', 'draft');
+
+    const sent = await seedSentMail(m, 'khach2@mau.test');
+    const secretReply = 'Mục hợp đồng bản cuối OK rồi, gửi qua ký nhé. Nhưng lịch giao hàng dời sang tuần sau giúp anh.';
+    const unverifiedBody = 'Thư giả mạo chưa xác minh không được đọc';
+    await deliver(raw({ from: 'khach2@mau.test', to: inboxAddress, inReplyTo: sent.messageId, references: sent.messageId, auth: 'none', body: unverifiedBody }));
+    await deliver(
+      raw({
+        from: 'khach2@mau.test',
+        to: inboxAddress,
+        inReplyTo: sent.messageId,
+        references: sent.messageId,
+        body: `${secretReply}\n\nOn Tue, 3 Nov 2026 at 09:00, Ludy <sales@example.test> wrote:\n> Lịch sử trích dẫn cũ cần cắt bỏ`,
+      }),
+    );
+
+    const facts = await runtime.query<FollowupReplyFacts>('meetings.followup.reply_facts', { meetingId: m }, { actor: asUser('recorder'), orgId });
+    expect(facts.items.map((i) => i.id)).toEqual([item1, item2, item3]);
+    expect(facts.replies).toHaveLength(1);
+    expect(facts.replies[0]?.text).toBe(secretReply);
+    expect(facts.replies[0]?.text).not.toContain('Lịch sử trích dẫn cũ');
+    expect(JSON.stringify(facts)).not.toContain(unverifiedBody);
+
+    const runner = replyRunner(() =>
+      JSON.stringify({
+        items: [
+          { n: 1, status: 'confirmed', r: 1, quote: 'Mục hợp đồng bản cuối OK rồi, gửi qua ký nhé.' },
+          { n: 2, status: 'disputed', r: 1, quote: 'lịch giao hàng dời sang tuần sau giúp anh.' },
+          { n: 3, status: 'confirmed', r: 1, quote: 'Câu bịa đặt không có trong thư khách.' },
+        ],
+      }),
+    );
+    const out: FollowupReplyCheckAnswer = await runMeetingFollowupReply(runner.deps, orgId, asUser('recorder'), m);
+    expect(runner.calls()).toBe(1);
+    expect(runner.lastUser()).not.toContain('khach2@mau.test');
+    expect(runner.lastUser()).not.toContain(unverifiedBody);
+    expect(runner.lastUser()).not.toContain('Lịch sử trích dẫn cũ');
+    expect(out.state).toBe('checked');
+    expect(out.dropped).toBe(1);
+    expect(out.items).toEqual([
+      {
+        itemId: item1,
+        title: 'Gửi hợp đồng bản cuối',
+        status: 'confirmed',
+        quote: 'Mục hợp đồng bản cuối OK rồi, gửi qua ký nhé.',
+        address: 'khach2@mau.test',
+        conversationId: facts.replies[0]!.conversationId,
+        repliedAt: facts.replies[0]!.receivedAt,
+      },
+      {
+        itemId: item2,
+        title: 'Chốt lịch giao hàng đợt 1',
+        status: 'disputed',
+        quote: 'lịch giao hàng dời sang tuần sau giúp anh.',
+        address: 'khach2@mau.test',
+        conversationId: facts.replies[0]!.conversationId,
+        repliedAt: facts.replies[0]!.receivedAt,
+      },
+      {
+        itemId: item3,
+        title: 'Cập nhật phụ lục giá',
+        status: 'no_word',
+        quote: null,
+        address: null,
+        conversationId: null,
+        repliedAt: null,
+      },
+    ]);
+
+    const resultRow = await sql<{ status: string; body: string | null }>(
+      "SELECT status, body FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND feature = 'meetings.followup_reply' ORDER BY created_at DESC LIMIT 1",
+      [orgId],
+    );
+    expect(resultRow[0]?.status).toBe('ready');
+    expect(JSON.parse(resultRow[0]?.body ?? '{}')).toEqual({ v: 1, items: 3, matched: 2, dropped: 1 });
+
+    const vyAudit = await sql<{ text: string }>(
+      "SELECT audit_event::text AS text FROM ludy_kernel.audit_event WHERE org_id = $1 AND command IN ('meetings.followup.reply_start', 'meetings.followup.reply_facts')",
+      [orgId],
+    );
+    expect(vyAudit.length).toBeGreaterThanOrEqual(2);
+    const serializedAudit = vyAudit.map((r) => r.text).join('\n');
+    expect(serializedAudit).not.toContain('khach2@mau.test');
+    expect(serializedAudit).not.toContain('OK rồi');
+    expect(serializedAudit).not.toContain('dời sang tuần sau');
+    expect(logged.join('\n')).not.toContain('khach2@mau.test');
+    expect(logged.join('\n')).not.toContain('OK rồi');
   });
 });

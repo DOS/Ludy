@@ -166,6 +166,8 @@ export const AI_FEATURES = {
   'meetings.notes_minutes': 'meetings',
   // The recorder's Vy drafting a personal-note follow-up email from the meeting's facts (#4292): one call, the member waiting for it, through their own meter.
   'meetings.followup_note': 'meetings',
+  // The recorder's Vy checking verified customer replies to the follow-up mail per published action item (#6299): one call, counts only stored, through their own meter.
+  'meetings.followup_reply': 'meetings',
   // The recorder's Vy proposing the update of a deal after a meeting linked to it (#4766): one call over the published minutes, the recorder waiting for it, through their own meter.
   'meetings.deal_update': 'meetings',
   // The recorder's Vy extracting sales call insights (concerns, buying signals, agreed next steps) from the transcript of a meeting linked to an open deal (#4920): one call, the recorder waiting for it, through their own meter.
