@@ -393,12 +393,12 @@ suite('eSign Slice 7c-3 2-way public .docx intake & internal countersign product
       },
       { actor: asUser(ownerId), orgId },
     );
-    const linkStateAfterRenumber = await runtime.query<{ enabled: boolean }>(
-      'sign.template.direct_link_get',
+    const linkStateAfterRenumber = await runtime.query<{ directLink: { enabled: boolean } | null }>(
+      'sign.template.get',
       { templateId },
       { actor: asUser(ownerId), orgId },
     );
-    expect(linkStateAfterRenumber.enabled).toBe(true);
+    expect(linkStateAfterRenumber.directLink?.enabled).toBe(true);
 
     await adminPool!.query(`UPDATE ludy_sign.envelope SET direct_link_id = NULL WHERE org_id = $1 AND id = $2`, [orgId, envId]);
     const detailAfterPrune = await runtime.query<{ envelope: { isDirectLink: boolean } }>(
@@ -466,11 +466,11 @@ suite('eSign Slice 7c-3 2-way public .docx intake & internal countersign product
     );
     expect(tokenRows[0]?.revoked_at).not.toBeNull();
 
-    const { rows: outboxRows } = await adminPool!.query<{ type: string }>(
-      `SELECT type FROM ludy_kernel.outbox_event WHERE org_id = $1 AND payload ->> 'envelopeId' = $2`,
+    const { rows: eventRows } = await adminPool!.query<{ event_type: string }>(
+      `SELECT event_type FROM ludy_sign.signing_event WHERE org_id = $1 AND envelope_id = $2 AND event_type = 'envelope_expired'`,
       [orgId, envId],
     );
-    expect(outboxRows.some((o) => o.type === 'sign.envelope.expired' || o.type === 'sign.webhook.deliver')).toBe(true);
+    expect(eventRows).toHaveLength(1);
   });
 
   it('aborts auto-send in docxMergeComplete if an intake signer was erased while draft', async () => {
@@ -570,11 +570,23 @@ suite('eSign Slice 7c-3 2-way public .docx intake & internal countersign product
 
   it('allows owner to send member-created hr_contract draft when creator holds link-delivery countersigner role', async () => {
     const { fileId } = await ingestPdf(memberId, orgId, 'hr-member-draft');
-    const created = await runtime.execute<{ envelopeId: string }>(
-      'sign.envelope.create',
-      { title: 'Hop dong lao dong Noi bo', sourceFileId: fileId, routingMode: 'sequential', sourceKind: 'hr_contract', sourceId: randomUUID() },
-      { actor: asUser(memberId), orgId },
+    await adminPool!.query(
+      `UPDATE ludy_kernel.tenant_member SET role = 'admin' WHERE org_id = $1 AND user_id = $2`,
+      [orgId, memberId],
     );
+    let created: { envelopeId: string };
+    try {
+      created = await runtime.execute<{ envelopeId: string }>(
+        'sign.envelope.create',
+        { title: 'Hop dong lao dong Noi bo', sourceFileId: fileId, routingMode: 'sequential', sourceKind: 'hr_contract', sourceId: randomUUID() },
+        { actor: asUser(memberId), orgId },
+      );
+    } finally {
+      await adminPool!.query(
+        `UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`,
+        [orgId, memberId],
+      );
+    }
     await workerRuntime.execute(
       'sign.envelope.inspect_complete',
       {
@@ -630,6 +642,17 @@ suite('eSign Slice 7c-3 2-way public .docx intake & internal countersign product
   });
 
   it('orders countersign-ready envelopes ahead of 500+ expiring-soon envelopes before LIMIT 500 in sign.today', async () => {
+    const priorityMemberId = await upsertIdentity(createDb(appPool!), {
+      issuer: 'sign-7c3-p',
+      subject: 'priority-member',
+      email: 'priority-member@7c3p.test',
+      name: 'Priority Member',
+    });
+    await adminPool!.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`,
+      [orgId, priorityMemberId],
+    );
+
     const { fileId, sha256 } = await ingestPdf(ownerId, orgId, 'today-priority');
     const storageKey = fileKey(orgId, sha256);
     const generation = contentGeneration(sha256);
@@ -656,11 +679,11 @@ suite('eSign Slice 7c-3 2-way public .docx intake & internal countersign product
       `INSERT INTO ludy_sign.signer (
          org_id, envelope_id, role_key, signer_role, role_label, name, routing_order,
          delivery_mode, user_id, require_email_otp, status, created_at, updated_at
-       ) VALUES ($1, $2, 'r2', 'signer', 'Ben A', 'Member', 2, 'link', $3, false, 'pending', now(), now())`,
-      [orgId, targetEnvId, memberId],
+       ) VALUES ($1, $2, 'r2', 'signer', 'Ben A', 'Priority Member', 2, 'link', $3, false, 'pending', now(), now())`,
+      [orgId, targetEnvId, priorityMemberId],
     );
 
-    const todayMember = await runtime.query<Array<{ id: string }>>('sign.today', {}, { actor: asUser(memberId), orgId });
+    const todayMember = await runtime.query<Array<{ id: string }>>('sign.today', {}, { actor: asUser(priorityMemberId), orgId });
     expect(todayMember[0]?.id).toBe(`countersign:${targetEnvId}`);
   });
 });

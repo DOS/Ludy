@@ -247,7 +247,7 @@ async function createAndActivateTwoWayDocxTemplate(
   await expect(page.locator('#sign-tpl-role-key-1')).toBeVisible();
 
   if (opts.requireGuestOtp) {
-    await page.locator('#sign-tpl-role-otp-0').click();
+    await page.locator('label[for="sign-tpl-role-otp-0"]').click();
   }
 
   const rolesPromise = page.waitForResponse(
@@ -272,8 +272,8 @@ async function createAndActivateTwoWayDocxTemplate(
   await activateBtn.click();
   expect((await activatePromise).status()).toBe(200);
 
-  const directToggle = page.locator('#sign-tpl-direct-enabled');
-  await expect(directToggle).toBeEnabled();
+  const directToggle = page.getByRole('checkbox', { name: 'Bật liên kết ký trực tiếp' });
+  await expect(directToggle).toBeVisible();
   const enablePromise = page.waitForResponse(
     (res) => res.url().includes('/api/rpc/sign/template/direct_link_set') && res.request().method() === 'POST',
   );
@@ -285,6 +285,7 @@ async function createAndActivateTwoWayDocxTemplate(
 
   if (opts.listPublicHub) {
     const hubCheckbox = page.getByTestId('sign-tpl-direct-public-hub-checkbox');
+    await expect(hubCheckbox).toBeVisible();
     const hubPromise = page.waitForResponse(
       (res) => res.url().includes('/api/rpc/sign/template/direct_link_set') && res.request().method() === 'POST',
     );

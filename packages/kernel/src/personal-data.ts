@@ -950,8 +950,8 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_sign.signer.require_email_otp': { kind: 'other', handling: 'not_personal', reason: 'Boolean flag configuring whether email OTP is required to view and sign' },
   'ludy_sign.signer.user_id': {
     kind: 'other',
-    handling: 'keep_record',
-    reason: 'Internal org member user_account reference retained on active, completed, or sealed e-signature envelopes under statutory e-transaction evidence retention; erased with unsealed signer rows',
+    handling: 'not_personal',
+    reason: 'Internal org member user_account UUID foreign key (classified as internal in modules/sign/src/manifest.ts); erased with unsealed signer rows',
   },
   'ludy_sign.field.signature_png_base64': { kind: 'other', handling: 'keep_record', reason: 'Handwritten signature bitmap embedded inside sealed e-signature document and evidence record' },
   'ludy_sign.signing_otp.email': { kind: 'email', handling: 'erase', machinery: true, reason: 'Ephemeral email OTP target address; erased by ludy_sign.personal_erase_otp and swept within 24 hours' },
@@ -962,9 +962,9 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_sign.template_role.require_email_otp': { kind: 'other', handling: 'not_personal', reason: 'Boolean flag configuring whether template role signers require email OTP' },
   'ludy_sign.template_role.fixed_user_id': {
     kind: 'other',
-    handling: 'erase',
+    handling: 'not_personal',
     machinery: true,
-    reason: 'Internal org member user_account reference pre-assigning a fixed countersigner on a template role; cleared to NULL on email erasure via ludy_sign.personal_erase_unsealed_signers',
+    reason: 'Internal org member user_account UUID foreign key pre-assigning a fixed countersigner on a template role (classified as internal in modules/sign/src/manifest.ts); cleared to NULL on email erasure via ludy_sign.personal_erase_unsealed_signers',
   },
   'ludy_sign.template_direct_link.require_email_otp': { kind: 'other', handling: 'not_personal', machinery: true, reason: 'Boolean flag configuring whether template direct signing links require email OTP' },
   'ludy_sign.template_direct_link.token_sha256': { kind: 'other', handling: 'not_personal', machinery: true, reason: 'SHA-256 hash of reusable template direct signing capability token' },
