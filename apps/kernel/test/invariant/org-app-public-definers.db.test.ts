@@ -160,6 +160,11 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
 ];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   [
+    'ludy_meetings.bot_session_open(uuid,text,integer)',
+    'sealed-context definer (requires ctx_org_id, ctx_user_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only meetings.bot.start, which refuses without the consent record, takes the capture first and keeps the feature behind its env flag',
+    { reason: 'Step 1 of 2 pre-registration for #6080 (L4b-2, ADR-0052: the definer that records a bot session and the SHA-256 of its single-use capture grant)', expires: '2026-12-31' },
+  ],
+  [
     'ludy_meetings.bot_grant_exchange(text,uuid,text)',
     'org-less definer for the API login alone (no member context: the bot holds no session); takes SHA-256 hashes only, spends the single-use capture grant of one meeting in the statement that finds it and stores the hash of a session token; one row or none for every refusal alike',
     { reason: 'Step 1 of 2 pre-registration for #6081 (the meeting bot trades its capture grant once for a session token)', expires: '2026-12-31' },
@@ -178,16 +183,6 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'ludy_meetings.bot_capture_restart(uuid)',
     'sealed-context definer (requires ctx_org_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only meetings.bot.start; removes a bot capture that went silent before any piece was stored and ends its sessions',
     { reason: 'Step 1 of 2 pre-registration for #6081 (a bot start after a lost capture with no stored piece)', expires: '2026-12-31' },
-  ],
-  [
-    'ludy_meetings.action_item_redact_lock(uuid,uuid[])',
-    'sealed-context definer (requires ctx_org_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only redaction command; locks and returns accepted draft items only',
-    { reason: 'Step 1 of 2 pre-registration for #6071 (the redaction locks an accepted draft action item, which the action_item update policy hides from the tenant role)', expires: '2026-12-31' },
-  ],
-  [
-    'ludy_meetings.action_item_redact_write(uuid,uuid[],timestamp with time zone[],jsonb)',
-    'sealed-context definer (requires ctx_org_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only redaction command; takes spans, never text: it re-detects each span, refuses a stale stamp or a span the detector does not report, and writes only the fixed redaction mark over accepted draft items',
-    { reason: 'Step 1 of 2 pre-registration for #6071 (the redaction writes the fixed mark over an accepted draft action item, which the action_item update policy hides from the tenant role)', expires: '2026-12-31' },
   ],
   [
     'ludy_meetings.meeting_copies_clear(uuid)',
@@ -599,6 +594,8 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_kernel.void_undelivered_extension_token(bytea)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.worker_build_lag(timestamp with time zone)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_meetings.action_item_accept(uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.action_item_redact_lock(uuid,uuid[])', 'sealed-context definer (requires ctx_org_id and a user actor and refuses unless the context is the meeting\'s recorder, checked again under the row lock); only reachable after the Runtime has run the recorder-only redaction command; locks accepted draft items and returns ids and stamps, no text'],
+  ['ludy_meetings.action_item_redact_write(uuid,uuid[],timestamp with time zone[],jsonb)', 'sealed-context definer (requires ctx_org_id and a user actor and refuses unless the context is the meeting\'s recorder, checked again under the row lock); only reachable after the Runtime has run the recorder-only redaction command; takes spans and stamps, never text, and writes only the fixed redaction mark into accepted draft items'],
   ['ludy_meetings.capture_beat(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.capture_detach(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.capture_open(uuid,text,uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
