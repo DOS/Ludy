@@ -3,6 +3,7 @@
 // Verifies capability token hashing/rotation/expiry/revocation, uniform 404, org_app_on + billing entitlement gating,
 // strict per-task allowlist, zero internal leakage (comments/notes/rates/capacity/seats), LE isolation, PDPL, and org_purge.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -523,6 +524,125 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     expect(viaPage.tasks.map((t) => t.title)).toContain('Lịch lặp hằng tuần cho khách');
     expect(JSON.stringify(viaPage)).not.toContain('TIÊU ĐỀ CUỘC HỌP');
     expect(JSON.stringify(after)).not.toContain('TIÊU ĐỀ CUỘC HỌP');
+  });
+
+  it('backfills the meeting origin of recurring occurrences made before #6121, and never touches a series of anything else (#6123)', async () => {
+    const SECRET = 'TIÊU ĐỀ LẶP TỪ CUỘC HỌP KHÁCH NỢ 88000000';
+    const make = async (title: string, ref: Record<string, string>): Promise<string> => {
+      const id = randomUUID();
+      await sqlAdmin(
+        `INSERT INTO ludy_kernel.task (org_id, id, title, source, source_ref, created_by_type, created_by_id) VALUES ($1, $2, $3, 'human', $4::jsonb, 'user', $5)`,
+        [orgId, id, title, JSON.stringify(ref), users.member],
+      );
+      return id;
+    };
+    const occurrenceOf = (id: string, extra: Record<string, string> = {}) => ({ type: 'projects.recurring', id, ...extra });
+    const sourceRefOf = async (id: string) => (await sqlAdmin<{ source_ref: Record<string, string> }>('SELECT source_ref FROM ludy_kernel.task WHERE org_id = $1 AND id = $2', [orgId, id])).rows[0]!.source_ref;
+    // A series whose origin is a meeting task: three unmarked occurrences in a row (before #6121 none carried `via`).
+    const origin = await make(`${SECRET} origin`, { type: 'meetings.action_item', id: randomUUID() });
+    const o1 = await make(`${SECRET} 1`, occurrenceOf(origin));
+    const o2 = await make(`${SECRET} 2`, occurrenceOf(o1));
+    const o3 = await make(`${SECRET} 3`, occurrenceOf(o2));
+    // An unmarked occurrence of a marked one takes the same via.
+    const marked = await make(`${SECRET} marked`, occurrenceOf(origin, { via: 'meetings.meeting' }));
+    const afterMarked = await make(`${SECRET} after marked`, occurrenceOf(marked));
+    // A series of anything else, an occurrence whose predecessor is gone, and a loop: none of them gets a via.
+    const plainOrigin = await make('Việc thường lặp lại', { type: 'notes.note', id: randomUUID() });
+    const p1 = await make('Việc thường 1', occurrenceOf(plainOrigin));
+    const p2 = await make('Việc thường 2', occurrenceOf(p1));
+    const orphan = await make('Lần lặp mất bản gốc', occurrenceOf(randomUUID()));
+    const loopA = randomUUID();
+    const loopB = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.task (org_id, id, title, source, source_ref, created_by_type, created_by_id)
+       VALUES ($1, $2, 'Vòng A', 'human', $3::jsonb, 'user', $5), ($1, $4, 'Vòng B', 'human', $6::jsonb, 'user', $5)`,
+      [orgId, loopA, JSON.stringify(occurrenceOf(loopB)), loopB, users.member, JSON.stringify(occurrenceOf(loopA))],
+    );
+
+    // The backfill is the first statement of the migration (before the function it restates); running it is what the deployment does once.
+    const migration = readFileSync(`${MIGRATIONS}/20270412180000_ludy_projects_portal_meeting_titles_gaps.sql`, 'utf8');
+    const backfill = migration.slice(0, migration.indexOf('CREATE OR REPLACE FUNCTION'));
+    await sqlAdmin(backfill);
+    expect(await sourceRefOf(o1)).toEqual({ type: 'projects.recurring', id: origin, via: 'meetings.action_item' });
+    expect(await sourceRefOf(o2)).toEqual({ type: 'projects.recurring', id: o1, via: 'meetings.action_item' });
+    expect(await sourceRefOf(o3)).toEqual({ type: 'projects.recurring', id: o2, via: 'meetings.action_item' });
+    expect(await sourceRefOf(afterMarked)).toEqual({ type: 'projects.recurring', id: marked, via: 'meetings.meeting' });
+    expect(await sourceRefOf(marked)).toEqual({ type: 'projects.recurring', id: origin, via: 'meetings.meeting' });
+    for (const id of [plainOrigin, p1, p2, orphan, loopA, loopB]) expect(await sourceRefOf(id)).not.toHaveProperty('via');
+    expect(await sourceRefOf(origin)).not.toHaveProperty('via');
+    // Run again: nothing changes (no row is written, so no updated_at moves).
+    const stamp = async () => (await sqlAdmin<{ updated_at: Date }>('SELECT updated_at FROM ludy_kernel.task WHERE org_id = $1 AND id = $2', [orgId, o3])).rows[0]!.updated_at.toISOString();
+    const before = await stamp();
+    await sqlAdmin(backfill);
+    expect(await stamp()).toBe(before);
+
+    // The portal now treats the backfilled occurrence as a meeting task: refused without a client title, and a row without one stays off the page.
+    // An ordinary task has no source_ref at all (human-made): it must still show under its own title.
+    const plain = await sqlAdmin<{ id: string }>(`INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type, created_by_id) VALUES ($1, 'Việc không có nguồn', 'human', 'user', $2) RETURNING id`, [orgId, users.member]);
+    const plainId = plain.rows[0]!.id;
+    for (const [number, id] of [[401, o3], [402, p2], [403, plainId]] as const) {
+      await sqlAdmin(`INSERT INTO ludy_projects.project_task (org_id, project_id, task_id, task_number, added_by) VALUES ($1, $2, $3, $4, $5)`, [orgId, projectId, id, number, users.member]);
+    }
+    const link = await createLink('member', { projectId, label: 'Cổng lặp từ cuộc họp', expiresInDays: 30 });
+    const refuses = (promise: Promise<unknown>) => promise.then(() => null, (error: unknown) => (error as { code?: string }).code ?? 'ERR');
+    expect(await refuses(exec('member', 'projects.portal.task.add', { portalLinkId: link.link.id, taskId: o3 }))).toBe('PORTAL_CLIENT_TITLE_REQUIRED');
+    await exec('member', 'projects.portal.task.add', { portalLinkId: link.link.id, taskId: p2 });
+    await exec('member', 'projects.portal.task.add', { portalLinkId: link.link.id, taskId: plainId });
+    await sqlAdmin(`INSERT INTO ludy_projects.portal_task (org_id, portal_link_id, project_id, task_id, sort_order, added_by) VALUES ($1, $2, $3, $4, 9, $5)`, [orgId, link.link.id, projectId, o3, users.member]);
+    const page = (await portalView(runtime, { token: link.token })) as { tasks: Array<{ title: string }> };
+    expect(page.tasks.map((x) => x.title).sort()).toEqual(['Việc không có nguồn', 'Việc thường 2']);
+    expect(JSON.stringify(page)).not.toContain('88000000');
+  });
+
+  it('treats a task made from a roadmap item that a meeting signal supports like a meeting task, and leaves any other roadmap task alone (#6123)', async () => {
+    const SECRET = 'TIÊU ĐỀ MỤC LỘ TRÌNH TỪ HỌP 66000000';
+    const board = await sqlAdmin<{ id: string }>(
+      `INSERT INTO ludy_projects.roadmap_board (org_id, slug, title, enabled, project_id, created_by) VALUES ($1, $2, 'Lộ trình thử', false, $3, $4) RETURNING id`,
+      [orgId, `portal-gap-${randomUUID().slice(0, 8)}`, projectId, users.member],
+    );
+    const item = async (title: string, signalType: 'meetings.meeting' | 'crm.deal' | null): Promise<string> => {
+      const row = await sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_projects.roadmap_item (org_id, board_id, source, public_title) VALUES ($1, $2, 'internal', $3) RETURNING id`,
+        [orgId, board.rows[0]!.id, title],
+      );
+      if (signalType !== null) {
+        await sqlAdmin(
+          `INSERT INTO ludy_projects.roadmap_signal (org_id, board_id, roadmap_item_id, source_type, source_id, created_by) VALUES ($1, $2, $3, $4, $5, $6)`,
+          [orgId, board.rows[0]!.id, row.rows[0]!.id, signalType, randomUUID(), users.member],
+        );
+      }
+      return row.rows[0]!.id;
+    };
+    const taskOf = async (itemId: string, title: string, number: number): Promise<string> => {
+      const task = await sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_kernel.task (org_id, title, source, source_ref, created_by_type, created_by_id) VALUES ($1, $2, 'human', $3::jsonb, 'user', $4) RETURNING id`,
+        [orgId, title, JSON.stringify({ type: 'projects.roadmap_item', id: itemId }), users.member],
+      );
+      await sqlAdmin(`INSERT INTO ludy_projects.project_task (org_id, project_id, task_id, task_number, added_by) VALUES ($1, $2, $3, $4, $5)`, [orgId, projectId, task.rows[0]!.id, number, users.member]);
+      return task.rows[0]!.id;
+    };
+    const fromMeetingSignal = await taskOf(await item(SECRET, 'meetings.meeting'), SECRET, 411);
+    const fromDealSignal = await taskOf(await item('Mục có tín hiệu từ giao dịch', 'crm.deal'), 'Mục có tín hiệu từ giao dịch', 412);
+    const noSignal = await taskOf(await item('Mục không có tín hiệu', null), 'Mục không có tín hiệu', 413);
+    const link = await createLink('member', { projectId, label: 'Cổng từ lộ trình', expiresInDays: 30 });
+    const refuses = (promise: Promise<unknown>) => promise.then(() => null, (error: unknown) => (error as { code?: string }).code ?? 'ERR');
+
+    expect(await refuses(exec('member', 'projects.portal.task.add', { portalLinkId: link.link.id, taskId: fromMeetingSignal }))).toBe('PORTAL_CLIENT_TITLE_REQUIRED');
+    // Any other roadmap task is added under its own title as before.
+    await exec('member', 'projects.portal.task.add', { portalLinkId: link.link.id, taskId: fromDealSignal });
+    await exec('member', 'projects.portal.task.add', { portalLinkId: link.link.id, taskId: noSignal });
+    // A row with no client title for the meeting-supported one (written directly, as the table allows) stays off the page.
+    await sqlAdmin(`INSERT INTO ludy_projects.portal_task (org_id, portal_link_id, project_id, task_id, sort_order, added_by) VALUES ($1, $2, $3, $4, 9, $5)`, [orgId, link.link.id, projectId, fromMeetingSignal, users.member]);
+    const page = (await portalView(runtime, { token: link.token })) as { tasks: Array<{ title: string }> };
+    expect(page.tasks.map((x) => x.title).sort()).toEqual(['Mục có tín hiệu từ giao dịch', 'Mục không có tín hiệu']);
+    expect(JSON.stringify(page)).not.toContain('66000000');
+    // With a client title it shows, under that title only; clearing it is refused.
+    const row = await sqlAdmin<{ id: string }>('SELECT id FROM ludy_projects.portal_task WHERE org_id = $1 AND task_id = $2', [orgId, fromMeetingSignal]);
+    await exec('member', 'projects.portal.task.update', { portalTaskId: row.rows[0]!.id, clientTitle: 'Tính năng khách đề xuất' });
+    const shown = (await portalView(runtime, { token: link.token })) as { tasks: Array<{ title: string }> };
+    expect(shown.tasks.map((x) => x.title)).toContain('Tính năng khách đề xuất');
+    expect(JSON.stringify(shown)).not.toContain('66000000');
+    expect(await refuses(exec('member', 'projects.portal.task.update', { portalTaskId: row.rows[0]!.id, clientTitle: null }))).toBe('PORTAL_CLIENT_TITLE_REQUIRED');
   });
 
   it('enforces RBAC, LE scope, creator removal fail-closed, and app/entitlement gates over HTTP', async () => {

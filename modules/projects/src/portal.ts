@@ -29,7 +29,7 @@ import {
   type ProjectPortalTaskRemoveResult,
   type ProjectPortalTaskReorderResult,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { projectsManifest } from './manifest.ts';
 
 type PortalTaskStatus = NonNullable<ProjectPortalTaskItem['taskStatus']>;
@@ -65,6 +65,23 @@ const taskFromMeeting = (sourceRef: unknown): boolean => {
   const { type, via } = sourceRef as { type?: unknown; via?: unknown };
   return (typeof type === 'string' && type.startsWith('meetings.')) || (typeof via === 'string' && via.startsWith('meetings.'));
 };
+const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+// The same rule as the public view (portal_link_view, #6123): a task made from a meeting, directly or through a recurring series (`via`), or made from a roadmap item that a meeting signal supports.
+async function needsClientTitle(trx: CommandContext['trx'], orgId: string, sourceRef: unknown): Promise<boolean> {
+  if (taskFromMeeting(sourceRef)) return true;
+  if (typeof sourceRef !== 'object' || sourceRef === null) return false;
+  const { type, id } = sourceRef as { type?: unknown; id?: unknown };
+  if (type !== 'projects.roadmap_item' || typeof id !== 'string' || !UUID_TEXT.test(id)) return false;
+  const signal = await trx
+    .selectFrom('ludy_projects.roadmap_signal')
+    .select('id')
+    .where('org_id', '=', orgId)
+    .where('roadmap_item_id', '=', id)
+    .where('source_type', '=', 'meetings.meeting')
+    .limit(1)
+    .executeTakeFirst();
+  return signal !== undefined;
+}
 const clientTitleRequired = () =>
   new DomainError('PORTAL_CLIENT_TITLE_REQUIRED', 422, 'Công việc này được tạo từ một cuộc họp: hãy viết tiêu đề dành cho khách trước khi chia sẻ');
 
@@ -732,7 +749,7 @@ export const projectPortalTaskAdd = defineCommand({
       .where('id', '=', input.taskId)
       .executeTakeFirst();
     if (!taskRow) throw taskNotFound();
-    if (taskFromMeeting(taskRow.source_ref) && !input.clientTitle?.trim()) throw clientTitleRequired();
+    if (!input.clientTitle?.trim() && (await needsClientTitle(ctx.trx, ctx.orgId, taskRow.source_ref))) throw clientTitleRequired();
 
     const existingRows = await ctx.trx
       .selectFrom('ludy_projects.portal_task')
@@ -871,7 +888,7 @@ export const projectPortalTaskUpdate = defineCommand({
         : input.clientTitle === null
           ? null
           : input.clientTitle.trim();
-    if (taskFromMeeting(taskRow.source_ref) && (nextClientTitle === null || nextClientTitle === '')) throw clientTitleRequired();
+    if ((nextClientTitle === null || nextClientTitle === '') && (await needsClientTitle(ctx.trx, ctx.orgId, taskRow.source_ref))) throw clientTitleRequired();
     const nextClientSummary =
       input.clientSummary === undefined ? existing.client_summary : descriptionOf(input.clientSummary);
 

@@ -15480,6 +15480,7 @@ export const vi = {
         selectTaskPlaceholder: 'Chọn một công việc...',
         clientTitleLabel: 'Tên hiển thị cho khách hàng (tùy chọn)',
         clientTitlePlaceholder: 'Mặc định dùng tên công việc nội bộ',
+        clientSeesTitle: 'Khách sẽ thấy tiêu đề này: "{title}". Hãy kiểm tra trước khi chia sẻ.',
         clientSummaryLabel: 'Mô tả ngắn cho khách hàng (tùy chọn)',
         clientSummaryPlaceholder: 'Tóm tắt kết quả bàn giao cho khách hàng',
         addTaskBtn: 'Thêm vào cổng',

@@ -15477,6 +15477,7 @@ export const en = {
         selectTaskPlaceholder: 'Select a task...',
         clientTitleLabel: 'Client-facing title (optional)',
         clientTitlePlaceholder: 'Defaults to internal task title',
+        clientSeesTitle: 'The client will see this title: "{title}". Check it before you share.',
         clientSummaryLabel: 'Client-facing summary (optional)',
         clientSummaryPlaceholder: 'Short deliverable summary for your client',
         addTaskBtn: 'Add to portal',

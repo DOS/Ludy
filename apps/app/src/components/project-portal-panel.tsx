@@ -443,6 +443,7 @@ export function ProjectPortalPanelView({
                             value={addClientTitle}
                             maxLength={PROJECT_PORTAL_TASK_TITLE_MAX}
                             placeholder={t('clientTitlePlaceholder')}
+                            aria-describedby="portal-add-client-sees"
                             onChange={(e) => setAddClientTitle(e.target.value)}
                             className="min-h-11"
                           />
@@ -460,6 +461,12 @@ export function ProjectPortalPanelView({
                           />
                         </div>
                       </div>
+                      {/* What the client will read, word for word: the title typed for the client, else the task's own (a title copied from elsewhere cannot be told by its provenance, so the person sees it, #6123). */}
+                      <p id="portal-add-client-sees" className="text-xs text-foreground/80 empty:hidden" data-testid="portal-add-client-sees">
+                        {addClientTitle.trim() || availableTasks.find((task) => task.id === addTaskId)?.title
+                          ? t('clientSeesTitle', { title: addClientTitle.trim() || (availableTasks.find((task) => task.id === addTaskId)?.title ?? '') })
+                          : ''}
+                      </p>
                       <Button
                         type="submit"
                         className="min-h-11"
@@ -699,9 +706,13 @@ export function ProjectPortalPanelView({
                 value={editClientTitle}
                 maxLength={PROJECT_PORTAL_TASK_TITLE_MAX}
                 placeholder={editingPortalTask?.taskTitle ?? t('clientTitlePlaceholder')}
+                aria-describedby="portal-edit-client-sees"
                 onChange={(e) => setEditClientTitle(e.target.value)}
                 className="min-h-11"
               />
+              <p id="portal-edit-client-sees" className="text-xs text-foreground/80 empty:hidden" data-testid="portal-edit-client-sees">
+                {editClientTitle.trim() || editingPortalTask?.taskTitle ? t('clientSeesTitle', { title: editClientTitle.trim() || (editingPortalTask?.taskTitle ?? '') }) : ''}
+              </p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="portal-edit-client-summary">{t('clientSummaryLabel')}</Label>
