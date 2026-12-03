@@ -842,6 +842,8 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
     );
     expect(afterMidQuota.rows[0]?.history_synced_at.getTime()).toBe(prevSyncedAt?.getTime());
     expect(afterMidQuota.rows[0]?.quota_blocked_until).not.toBeNull();
+    // Clear the quota hold before subsequent sub-tests that exercise history_begin on this connection.
+    await admin((c) => c.query('UPDATE ludy_kernel.channel_connection SET quota_blocked_until = NULL, quota_poll_units = 0, history_next_at = NULL WHERE org_id = $1 AND id = $2', [orgId, connectionId]));
 
     // Erasing a customer strips their thread:<external_thread_id> target from hide_uncertain_pages (while keeping live uncertain targets),
     // and resolving top-level uncertainty reclaims video:<postId> even if a reply on the same video stays uncertain.
