@@ -1,7 +1,8 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Issue #6009 (HR Stage 9A S9-1): restate ludy_kernel.org_purge from
--- 20270414120100_ludy_kernel_org_purge_stage9b.sql preserving all existing
--- tables (including ludy_hr.dependent_request, ludy_meetings.sample_dismissal,
+-- 20270414220000_ludy_kernel_org_purge_email_templates.sql preserving all
+-- existing tables (including ludy_email.template_version, ludy_email.template,
+-- ludy_hr.dependent_request, ludy_meetings.sample_dismissal,
 -- ludy_hr.interview_booking_link, ludy_email.dkim_key, ludy_email.sender_domain,
 -- ludy_hr.record_minutes, and ludy_meetings.minutes_hr_link) and deleting
 -- ludy_hr.comp_off_entry and ludy_hr.attendance_correction_request in FK-safe
@@ -41,7 +42,7 @@ DECLARE
   -- ludy_kernel.inbound_message is deleted after ludy_kernel.file below so unkept emailed files are removed without
   -- per-file ON DELETE SET NULL updates or stream notifications, while kept files still drop their mail link.
   v_kernel_first text[] := ARRAY[
-    'ludy_email.dkim_key', 'ludy_email.sender_domain',
+    'ludy_email.template_version', 'ludy_email.template', 'ludy_email.dkim_key', 'ludy_email.sender_domain',
     'ludy_sign.api_key',
     'ludy_sign.playbook_check', 'ludy_sign.playbook_rule',
     'ludy_sign.webhook_delivery', 'ludy_sign.webhook',

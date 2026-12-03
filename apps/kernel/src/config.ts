@@ -87,6 +87,13 @@ const schema = z.object({
       .refine((v) => URL.canParse(v) && new URL(v).origin === v, 'APP_URL is an origin only (scheme, host, optional port; no path, query, user information or trailing slash)')
       .optional(),
   ),
+  // Dedicated user-content origin for untrusted sandboxed HTML previews (e.g. email template previews, #541). Unset: PUBLIC_URL.
+  USER_CONTENT_URL: optional.pipe(
+    z
+      .url({ protocol: /^https?$/ })
+      .refine((v) => URL.canParse(v) && new URL(v).origin === v, 'USER_CONTENT_URL is an origin only (scheme, host, optional port; no path, query, user information or trailing slash)')
+      .optional(),
+  ),
   // The exact origins whose pages may call this API from a browser (#2261), comma separated: the web app's origin in a
   // split deployment. Never `*`; https only (http for localhost). Unset: no CORS headers at all, which is right when the
   // app is served from this API's own origin.
@@ -1585,6 +1592,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     }
     if (config.APP_URL !== undefined && !config.APP_URL.startsWith('https://')) {
       throw new Error('APP_URL is where people open the app and every link in mail points at it; a public APP_URL must be https');
+    }
+    if (config.USER_CONTENT_URL !== undefined && !config.USER_CONTENT_URL.startsWith('https://')) {
+      throw new Error('USER_CONTENT_URL serves sandboxed user-content previews on a public deployment; it must be https');
     }
     // A browser origin on plain http (a laptop's dev server) is no caller of a public API.
     if (config.CORS_ALLOWED_ORIGINS.some((origin) => !origin.startsWith('https://'))) {
