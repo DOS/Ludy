@@ -88,6 +88,8 @@ const MACHINERY = new Set([
   'ludy_kernel.subject_key',
   // The wrapped data key of a meeting's media (ADR-0047 point 4): definer-only, no login role grant.
   'ludy_meetings.media_key',
+  // #6080 (L4b-2, ADR-0052): the session of a meeting bot and the SHA-256 of its capture grant (never the grant): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
+  'ludy_meetings.bot_session',
   // #3164 (meetings integrations A6): a member's own webhook for the minutes they publish (address and sealed secret) and its deliveries, a body that is wiped when the delivery settles:
   // reached only by definers, no login role grant. Land before their tables (PENDING_TABLES).
   'ludy_meetings.hook_delivery',
@@ -151,6 +153,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_hr.comp_off_entry',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
+  // #6080 (L4b-2, ADR-0052): the session of a meeting bot (recorder, one meeting, expiry, status) and the hash of its single-use capture grant (org_id, apply_tenant_rls; definer-only machinery).
+  'ludy_meetings.bot_session',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
   // #2603 / #5892 Step 0 (Projects Client Portals, ADR-0062): Slice 1 (#5893) landed portal_link and portal_task; Slice 2 (#5894) adds portal_feedback, portal_update, and MACHINERY portal_otp.
@@ -4276,6 +4280,26 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           segment_order: 0,
           start_offset_seconds: 0,
           length_seconds: 600,
+        },
+      };
+    },
+  },
+  // #6080 (L4b-2, ADR-0052): the session of a meeting bot for one meeting of its recorder, with the SHA-256 of its single-use grant (64 hex characters, never the grant) and an expiry. Definer-only, in MACHINERY.
+  'ludy_meetings.bot_session': {
+    make: (o) => {
+      const meeting = meetingsMeetingRow(o);
+      return {
+        setup: [{ table: 'ludy_meetings.meeting', values: meeting }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          meeting_id: meeting.id,
+          recorder_user_id: o.owner,
+          platform: 'zoom',
+          // The hash of a grant is unique (bot_session_grant_uq), and the matrix seeds several rows: each takes its own.
+          grant_hash: randomBytes(32).toString('hex'),
+          status: 'waiting',
+          expires_at: '2099-01-01T00:00:00Z',
         },
       };
     },

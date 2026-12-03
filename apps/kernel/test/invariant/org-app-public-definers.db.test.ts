@@ -160,6 +160,11 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
 ];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   [
+    'ludy_meetings.bot_session_open(uuid,text,integer)',
+    'sealed-context definer (requires ctx_org_id, ctx_user_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only meetings.bot.start, which refuses without the consent record, takes the capture first and keeps the feature behind its env flag',
+    { reason: 'Step 1 of 2 pre-registration for #6080 (L4b-2, ADR-0052: the definer that records a bot session and the SHA-256 of its single-use capture grant)', expires: '2026-12-31' },
+  ],
+  [
     'ludy_meetings.bot_grant_exchange(text,uuid,text)',
     'org-less definer for the API login alone (no member context: the bot holds no session); takes SHA-256 hashes only, spends the single-use capture grant of one meeting in the statement that finds it and stores the hash of a session token; one row or none for every refusal alike',
     { reason: 'Step 1 of 2 pre-registration for #6081 (the meeting bot trades its capture grant once for a session token)', expires: '2026-12-31' },
