@@ -544,6 +544,13 @@ import {
   zHrRecruitingBriefAsk,
   zHrRecruitingBriefResult,
 } from './hr-recruiting.ts';
+import {
+  zHrContractRenew,
+  zHrContractRenewalCheckAsk,
+  zHrContractRenewalCheckResult,
+  zHrContractRenewalPreviewAsk,
+  zHrContractRenewalPreviewResult,
+} from './hr-stage9c.ts';
 
   // Ludy CRM's booking slice (issue #1314), when the deployment runs the crm module: the org's event types, which
   // everyone reads; owners and admins manage them all, a member those they host.
@@ -695,6 +702,11 @@ export const hrContract = {
   },
   employee: {
     contractPdf: oc.input(zHrEmployeeContractPdfAsk).output(zHrEmployeeContractPdf),
+  },
+  contract: {
+    renewalPreview: oc.input(zHrContractRenewalPreviewAsk).output(zHrContractRenewalPreviewResult),
+    renewalCheck: oc.input(zHrContractRenewalCheckAsk).output(zHrContractRenewalCheckResult),
+    renew: oc.input(zHrContractRenew).output(zHrWritten),
   },
   executive: {
     dashboard: oc.input(zHrExecutiveDashboardAsk).output(zHrExecutiveDashboardResult),

@@ -172,22 +172,6 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     },
   ],
   [
-    'ludy_email.dkim_key_put(uuid,text,bytea)',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement',
-    {
-      reason: 'Step 1 of 2 pre-registration for #540 (Email E3 sender domain DKIM private key seal definer, granted to ludy_tenant)',
-      expires: '2026-12-31',
-    },
-  ],
-  [
-    'ludy_email.domain_held_elsewhere(text)',
-    'sealed-context definer (requires ctx_org_id and system actor); only reachable after Runtime enforces MODULE_OFF and entitlement',
-    {
-      reason: 'Step 1 of 2 pre-registration for #540 (Email E3 cross-org sender domain uniqueness check definer, granted to ludy_tenant)',
-      expires: '2026-12-31',
-    },
-  ],
-  [
     'ludy_hr.attendance_correction_employee_name(uuid,uuid)',
     'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
     {
@@ -322,6 +306,8 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_ads.launch_commitments_of(text,date,date,uuid)', 'sealed-context helper delegating to ludy_ads.launch_commitments_pick (requires ctx_org_id/ctx_actor_type inside Runtime-gated commands/queries)'],
   ['ludy_ads.launch_request_retry(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_crm.booking_manage_token(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_email.dkim_key_put(uuid,text,bytea)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
+  ['ludy_email.domain_held_elsewhere(text)', 'sealed-context definer (requires ctx_org_id and system actor); only reachable after Runtime enforces MODULE_OFF and entitlement'],
   ['ludy_finance.bank_account_rule_hash(integer,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_finance.bank_feed_hook_set(uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_finance.bank_feed_hook_status(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],

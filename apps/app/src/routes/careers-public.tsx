@@ -334,7 +334,7 @@ export function PublicCareersPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
 
                     {selectedOpening.publicDescription && (
                       <div className="space-y-1 rounded-md bg-muted/40 p-3 text-sm">
-                        <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                        <h3 className="text-xs font-semibold text-muted-foreground">
                           {t('descriptionHeading')}
                         </h3>
                         <p className="whitespace-pre-wrap text-foreground">{selectedOpening.publicDescription}</p>
@@ -343,7 +343,7 @@ export function PublicCareersPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
 
                     {selectedOpening.requiredSkills.length > 0 && (
                       <div className="space-y-1">
-                        <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                        <h3 className="text-xs font-semibold text-muted-foreground">
                           {t('skillsHeading')}
                         </h3>
                         <div className="flex flex-wrap gap-1.5">
