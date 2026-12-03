@@ -3224,6 +3224,13 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
         expect(lines(envFile())).toContain('AUTH_SIGN_IN=form');
       });
 
+      it('accepts 20 emoji as button words (40 UTF-16 units)', () => {
+        writeFileSync(`${dir}/.env`, BEFORE);
+        const res = deployIdp('v1.0.0', 'a', { ...IDP, ...OAUTH, AUTH_OAUTH_NAME: '😀'.repeat(20) });
+        expect(res.status, res.out).toBe(0);
+        expect(envFile()).toContain(`AUTH_OAUTH_NAME='${'😀'.repeat(20)}'`);
+      });
+
       it('check-auth-settings names the three, without a value', () => {
         writeSettings({ ...IDP, ...OAUTH });
         const ok = run(['check-auth-settings', settingsPath()]);
@@ -3249,6 +3256,7 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
           { ...IDP, ...OAUTH, AUTH_OAUTH_NAME: name },
           'AUTH_OAUTH_NAME must be at most 40 characters',
         ]),
+        ['21 emoji as button words (42 UTF-16 units: the kernel counts them so and refuses the boot)', { ...IDP, ...OAUTH, AUTH_OAUTH_NAME: '😀'.repeat(21) }, 'AUTH_OAUTH_NAME must be at most 40 characters'],
         ['a line break smuggling a second assignment into the words', { ...IDP, ...OAUTH, AUTH_OAUTH_NAME: 'Example ID\nAUTH_JWT_SECRET=evil' }, 'unknown identity provider setting AUTH_JWT_SECRET'],
         ['a carriage return in the client id', { ...IDP, AUTH_OAUTH_CLIENT_ID: `${CLIENT}\r` }, 'AUTH_OAUTH_CLIENT_ID must be a UUID'],
         ['the OAuth App sign-in with sign-in buttons (the kernel refuses it at boot)', { ...IDP, ...OAUTH, AUTH_OAUTH_PROVIDERS: 'google' }, 'AUTH_SIGN_IN=oauth cannot be combined with AUTH_OAUTH_PROVIDERS'],
@@ -3300,6 +3308,16 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
         it('refuses sign-in buttons while the env file carries AUTH_SIGN_IN=oauth', () => {
           writeFileSync(`${dir}/.env`, BY_HAND);
           refused(deployIdp('v1.0.0', 'a', { ...IDP, AUTH_OAUTH_PROVIDERS: 'google' }), 'AUTH_SIGN_IN=oauth cannot be combined with AUTH_OAUTH_PROVIDERS', BY_HAND);
+        });
+
+        it.each([
+          ['a carried client id that is not a UUID', 'AUTH_OAUTH_CLIENT_ID=${CLIENT_FROM_ELSEWHERE}\nAUTH_SIGN_IN=oauth\n', 'AUTH_OAUTH_CLIENT_ID in the env file must be a UUID'],
+          ['a carried mode that is a compose expression (what compose resolves is not judged here)', `AUTH_OAUTH_CLIENT_ID=${OLD_CLIENT}\nAUTH_SIGN_IN=\${LOGIN_MODE:-oauth}\n`, 'AUTH_SIGN_IN in the env file must be form or oauth'],
+          ['carried button words with a dollar', `AUTH_OAUTH_CLIENT_ID=${OLD_CLIENT}\nAUTH_OAUTH_NAME=a$b\n`, 'AUTH_OAUTH_NAME in the env file must be at most 40 characters'],
+        ])('refuses %s', (_name, extra, message) => {
+          const before = `${BEFORE}${extra}`;
+          writeFileSync(`${dir}/.env`, before);
+          refused(deployIdp('v1.0.0', 'a', { ...IDP, AUTH_OAUTH_PROVIDERS: 'google' }), message, before);
         });
 
         it('takes sign-in buttons once the settings turn the carried mode back to form', () => {

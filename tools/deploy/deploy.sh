@@ -4025,13 +4025,15 @@ auth_origin() {
   printf '%s' "${origin%:443}"
 }
 
-# A button label: at most 40 characters (the kernel's limit; bytes on a host without a UTF-8 locale), no control character, no quote, backslash, dollar, backtick,
+# A button label: at most 40 characters (the kernel's limit, in UTF-16 units; bytes on a host without a UTF-8 locale), no control character, no quote, backslash, dollar, backtick,
 # `#`, `=` or other character a shell, a comment or compose's interpolation could act on, and no space at either end.
 auth_name_ok() {
   # Bytes, whatever the host's locale (an SSH session may have none): characters are the bytes that are not UTF-8 continuation bytes.
-  local LC_ALL=C value="$1" bad=$'\'"\\$`#<>;&|(){}!*?~%=[]' i chars
+  local LC_ALL=C value="$1" bad=$'\'"\\$`#<>;&|(){}!*?~%=[]' i chars wide
   chars="${value//[$'\x80'-$'\xbf']/}"
-  [ -n "$value" ] && [ "${#chars}" -le 40 ] && [ "${#value}" -le 160 ] || return 1
+  # The kernel counts UTF-16 units (JavaScript's length): a character of four UTF-8 bytes (an emoji) is two.
+  wide="${value//[^$'\xf0'-$'\xf7']/}"
+  [ -n "$value" ] && [ $((${#chars} + ${#wide})) -le 40 ] && [ "${#value}" -le 160 ] || return 1
   [[ ! "$value" =~ [[:cntrl:]] ]] || return 1
   [[ "$value" != [[:space:]]* && "$value" != *[[:space:]] ]] || return 1
   for ((i = 0; i < ${#bad}; i++)); do
@@ -4221,6 +4223,25 @@ auth_oauth_check() {
   [ -f "$envf" ] || return 0
   if [ -z "$mode" ]; then mode="$(env_var_last_value AUTH_SIGN_IN "$envf" 2>/dev/null || true)"; fi
   if [ -z "$client" ]; then client="$(env_var_last_value AUTH_OAUTH_CLIENT_ID "$envf" 2>/dev/null || true)"; fi
+  # A value the env file carries is judged as the kernel will read it at boot: a carried client id is a UUID, a carried mode is
+  # form or oauth (anything else, a compose expression such as ${X:-oauth} included, cannot be judged here), a carried name passes the
+  # same check as a given one. A bad one stops the deploy now, not at the kernel's boot after the migration ran.
+  if [ -z "${AUTH_SET[AUTH_OAUTH_CLIENT_ID]:-}" ] && [ -n "$client" ] && ! [[ "$client" =~ $AUTH_UUID_RE ]]; then
+    err 'AUTH_OAUTH_CLIENT_ID in the env file must be a UUID (a plain value, not a compose expression)'
+    ok=0
+  fi
+  if [ -z "${AUTH_SET[AUTH_SIGN_IN]:-}" ] && [ -n "$mode" ] && [ "$mode" != form ] && [ "$mode" != oauth ]; then
+    err 'AUTH_SIGN_IN in the env file must be form or oauth (a plain value, not a compose expression)'
+    ok=0
+  fi
+  if [ -z "${AUTH_SET[AUTH_OAUTH_NAME]:-}" ]; then
+    local carried_name
+    carried_name="$(env_var_last_value AUTH_OAUTH_NAME "$envf" 2>/dev/null || true)"
+    if [ -n "$carried_name" ] && ! auth_name_ok "$carried_name"; then
+      err 'AUTH_OAUTH_NAME in the env file must be at most 40 characters of plain text'
+      ok=0
+    fi
+  fi
   if [ "$mode" = oauth ]; then
     if [ -z "$client" ]; then
       err 'AUTH_SIGN_IN=oauth needs AUTH_OAUTH_CLIENT_ID (in these settings or already in the env file)'
@@ -4874,6 +4895,10 @@ do_deploy() {
   fi
   context_token_key_preflight
   acquire_lock
+  # Again under the lock: a rollback that held it may have put the env file back since the first look (#4713).
+  if [ -n "$auth_settings" ]; then
+    auth_oauth_check || die "$EXIT_USAGE" 'the identity provider settings do not fit the env file (see above); nothing was changed'
+  fi
 
   local digest name dir current
   digest="${image##*@sha256:}"
