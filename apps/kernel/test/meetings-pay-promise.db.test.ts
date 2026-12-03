@@ -63,7 +63,7 @@ suite('promise-to-pay pause proposal (#6098 step 1)', () => {
 
   async function overdueSale(partyId: string, invoiceNo: string, total = '2000000'): Promise<void> {
     const today = zonedDate(VN, Date.now());
-    const date = addDays(today, -45);
+    const date = addDays(today, -60);
     await admin(async (c) => {
       const doc = randomUUID();
       await c.query('BEGIN');
