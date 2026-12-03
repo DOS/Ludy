@@ -264,6 +264,8 @@ export const legalEntityUpdate = defineCommand({
     // The default entity's change may write the tenant row (its name, #1317): the tenant row is locked first, in the
     // order kernel.org.set_tax_code takes the two rows, so the two commands never wait on each other in a cycle.
     // is_default never changes, so reading it before the lock is safe.
+    // Serialize with set_books_regime, tax_profile.save, and org.set_tax_code before locking tenant or legal_entity (#5309).
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(${`ludy_kernel.tax_profile:${ctx.orgId}`}))`.execute(ctx.trx);
     const isDefault = await ctx.trx
       .selectFrom('ludy_kernel.legal_entity')
       .select('is_default')
@@ -271,8 +273,6 @@ export const legalEntityUpdate = defineCommand({
       .where('id', '=', input.legalEntityId)
       .executeTakeFirst();
     if (isDefault?.is_default) await ctx.trx.selectFrom('ludy_kernel.tenant').select('org_id').where('org_id', '=', ctx.orgId).forNoKeyUpdate().execute();
-    // Serialize with set_books_regime and tax_profile.save before locking the entity row (#5309).
-    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(${`ludy_kernel.tax_profile:${ctx.orgId}`}))`.execute(ctx.trx);
     const before = await ctx.trx
       .selectFrom('ludy_kernel.legal_entity')
       .select(COLUMNS)

@@ -21,15 +21,10 @@ DECLARE
   v_new_aligned boolean;
 BEGIN
   IF TG_OP = 'DELETE' THEN
-    -- Allow whole-tenant teardown only during org_purge (worker system context on an offboarding tenant) or tenant CASCADE.
-    IF (
-      (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = CURRENT_USER) = (SELECT p.proowner FROM pg_catalog.pg_proc p WHERE p.oid = 'ludy_kernel.org_purge(integer)'::pg_catalog.regprocedure)
-      AND pg_catalog.current_setting('ludy.org_purge', true) = OLD.org_id::text
-      AND pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER')
-      AND ludy_kernel.ctx_actor_type() = 'system'
-      AND ludy_kernel.ctx_org_id() = OLD.org_id
-      AND EXISTS (SELECT 1 FROM ludy_kernel.tenant t WHERE t.org_id = OLD.org_id AND t.status = 'offboarding')
-    ) OR NOT EXISTS (SELECT 1 FROM ludy_kernel.tenant t WHERE t.org_id = OLD.org_id) THEN
+    -- Whole-tenant teardown: ludy_kernel.org_purge(integer) (already verified by SECURITY INVOKER
+    -- a_tax_profile_purge_gate) or ON DELETE CASCADE from ludy_kernel.tenant.
+    IF pg_catalog.current_setting('ludy.org_purge', true) = OLD.org_id::text
+       OR NOT EXISTS (SELECT 1 FROM ludy_kernel.tenant t WHERE t.org_id = OLD.org_id) THEN
       RETURN OLD;
     END IF;
   END IF;

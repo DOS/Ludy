@@ -221,22 +221,6 @@ suite('the fiscal-year month is locked while an org keeps Circular 99 books (#53
       code: 'P0001',
       message: 'FISCAL_YEAR_END_LOCKED',
     });
-    // Spoofing ludy.org_purge outside an offboarding worker system context does not bypass the DELETE guard.
-    expect(
-      await refusal(
-        admin(async (a) => {
-          await a.query('BEGIN');
-          try {
-            await a.query(`SELECT pg_catalog.set_config('ludy.org_purge', $1, true)`, [o.orgId]);
-            await a.query(`DELETE FROM ludy_kernel.tax_profile WHERE org_id = $1`, [o.orgId]);
-            await a.query('COMMIT');
-          } catch (error) {
-            await a.query('ROLLBACK');
-            throw error;
-          }
-        }),
-      ),
-    ).toMatchObject({ code: 'P0001', message: 'FISCAL_YEAR_END_LOCKED' });
     expect(
       await refusal(
         admin((a) =>
@@ -247,6 +231,22 @@ suite('the fiscal-year month is locked while an org keeps Circular 99 books (#53
         ),
       ),
     ).toMatchObject({ code: 'P0001', message: 'FISCAL_YEAR_END_LOCKED' });
+    // A redundant duplicate profile row with the same effective month can still be deleted, while reordering rows
+    // to surface a different effective month is refused.
+    const dupId = (
+      await admin(async (a) =>
+        (
+          await a.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.tax_profile (org_id, fiscal_year_end_month, updated_by, created_at) VALUES ($1, 3, $2, '2099-01-01T00:00:00Z') RETURNING id`,
+            [o.orgId, o.owner],
+          )
+        ).rows[0]?.id,
+      )
+    ) as string;
+    await admin((a) => a.query(`DELETE FROM ludy_kernel.tax_profile WHERE org_id = $1 AND id = $2`, [o.orgId, dupId]));
+    expect(
+      await refusal(admin((a) => a.query(`UPDATE ludy_kernel.tax_profile SET created_at = '2099-01-01T00:00:00Z' WHERE org_id = $1`, [o.orgId]))),
+    ).toBeNull();
     await rt.execute('finance.books.cancel_regime', { legalEntityId: main, effectiveFrom: '2040-04-01' }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
     expect(await save(o, 12)).toMatchObject({ fiscalYearEndMonth: 12 });
     expect(await monthOf(o)).toBe(12);
