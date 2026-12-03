@@ -209,8 +209,8 @@ async function readBackBusinessConnection(deps: IntakeDeps, lookup: BusinessLook
 }
 
 // A refusal of the command itself (the events do not fit its shape, the connection went away) is the notice's own and will
-// not change on a retry; anything else is the database or the runtime failing and is left to the lease.
-const isPermanent = (error: unknown): boolean => error instanceof DomainError && error.status >= 400 && error.status < 500;
+// not change on a retry; concurrency conflicts (`RETRY` 409) and runtime/DB failures are transient and stay on the lease.
+const isPermanent = (error: unknown): boolean => error instanceof DomainError && error.status >= 400 && error.status < 500 && error.code !== 'RETRY';
 
 // One pass over the waiting notices: how many were stored, and how many dropped.
 export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored: number; dropped: number }> {
@@ -1029,10 +1029,20 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
     return 'failed';
   }
   let stored = 0;
+  const INGEST_RETRY_MAX = 3;
   try {
     for (let i = 0; i < answer.events.length; i += INGEST_CHUNK) {
-      const ingested = await deps.runtime.execute<{ stored: number }>('kernel.conversation.ingest', { connectionId: job.connectionId, events: answer.events.slice(i, i + INGEST_CHUNK), observedAt }, options);
-      stored += ingested.stored;
+      const chunk = answer.events.slice(i, i + INGEST_CHUNK);
+      for (let attempt = 1; ; attempt++) {
+        try {
+          const ingested = await deps.runtime.execute<{ stored: number }>('kernel.conversation.ingest', { connectionId: job.connectionId, events: chunk, observedAt }, options);
+          stored += ingested.stored;
+          break;
+        } catch (error) {
+          if (error instanceof DomainError && error.code === 'RETRY' && attempt <= INGEST_RETRY_MAX) continue;
+          throw error;
+        }
+      }
     }
   } catch (error) {
     if (work.provider !== 'youtube') throw error;
