@@ -141,6 +141,7 @@ import {
   checkSegment,
   checkSummary,
   checkTitles,
+  checkWordLookalikes,
   checkTodoPlan,
   checkTodoSuggestions,
   checkTranslation,
@@ -1115,6 +1116,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('meetings.notes_minutes');
     cover('meetings.sales_insight');
     cover('meetings.label_suggest');
+    cover('meetings.word_lookalikes');
     cover('meetings.followup_note');
     cover('meetings.followup_reply');
     cover('meetings.deal_update');
@@ -1373,6 +1375,13 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       } catch (error) {
         expect((error as Error).name).toBe('LabelSuggestError');
       }
+      const checkedLookalikes = checkWordLookalikes(
+        JSON.stringify({ tokens: [c.poisonedOutput] }),
+        [{ text: 'Hom nay hop ve Cơ rốp.' }, { text: `Lan noi ve ${nextCase.untrustedInput}` }],
+        'Crôp',
+        'Crove',
+      );
+      expect(checkedLookalikes.tokens, `word_lookalikes ${c.id}`).toEqual([]);
       const insightLineId = '99999999-9999-4999-8999-999999999999';
       const insightSegments = [{ id: insightLineId, startSeconds: 0, endSeconds: 10, speakerLabel: 'Lan', text: `Lan gui bao gia cho khach hang. ${nextCase.untrustedInput}` }];
       const checkedInsight = checkSalesInsight(

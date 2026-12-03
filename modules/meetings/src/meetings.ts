@@ -11,6 +11,7 @@ import {
   transcriptWordLookalikesStart,
   transcriptWordLookalikesStatus,
   transcriptWordMatches,
+  transcriptWordMatchesBatch,
 } from './transcript-replace.ts';
 import { createRedactCommands, redactQueries } from './redact.ts';
 import { transcribeCommandList } from './transcribe.ts';
@@ -1318,6 +1319,7 @@ export const meetingsQueries = [
   meetingMediaOrphanKeys,
   transcriptGet,
   transcriptWordMatches,
+  transcriptWordMatchesBatch,
   transcriptWordLookalikesStatus,
   ...redactQueries,
   meetingSearch,

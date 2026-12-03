@@ -247,6 +247,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.media.orphan_keys',
       'meetings.transcript.get',
       'meetings.transcript.word_matches',
+      'meetings.transcript.word_matches_batch',
       'meetings.transcript.word_lookalikes_status',
       'meetings.transcript.redact_candidates',
       'meetings.search',

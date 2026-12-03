@@ -196,12 +196,29 @@ suite('Vy look-alike mishearing suggestions on PostgreSQL (#6190 slice 2)', () =
     setSummaryEnabled(true);
     expect(await wordLookalikesStatusOf(statusDeps({ model: null }), orgId, asUser('recorder'), draftId)).toMatchObject({ available: false, reason: 'off', estimate: null });
 
-    // Pre-click budget estimate when enabled & priced.
+    // Pre-click budget estimate when enabled & priced (outputTokens matches WORD_LOOKALIKES_MAX_OUTPUT_TOKENS = 200).
     const pricedStatus = await wordLookalikesStatusOf(statusDeps({ price: { inputPerMTok: '0.5', outputPerMTok: '1.5' } }), orgId, asUser('recorder'), draftId);
     expect(pricedStatus.available).toBe(true);
     expect(pricedStatus.estimate).not.toBeNull();
-    expect(pricedStatus.estimate?.inputTokens).toBeGreaterThan(0);
+    expect(pricedStatus.estimate?.inputTokens).toBeGreaterThanOrEqual(400);
+    expect(pricedStatus.estimate?.outputTokens).toBe(200);
     expect(pricedStatus.estimate?.cost).not.toBeNull();
+
+    // Live transcription refuses status with 'transcribing' and run with TRANSCRIBE_RUNNING (0 model calls).
+    await runtime.execute<{ runId: string }>('kernel.member_vy.run.start', { feature: 'meetings.transcribe', subjectType: 'meeting', subjectId: draftId }, { actor: asUser('recorder'), orgId });
+    try {
+      expect(await wordLookalikesStatusOf(statusDeps(), orgId, asUser('recorder'), draftId)).toMatchObject({
+        available: false,
+        reason: 'transcribing',
+        estimate: null,
+      });
+      expect(await refuses(runMeetingWordLookalikes(runDeps(), orgId, asUser('recorder'), { meetingId: draftId, from: 'Crôp', to: 'Crove' }))).toMatchObject({
+        code: 'TRANSCRIBE_RUNNING',
+        status: 409,
+      });
+    } finally {
+      await sqlAdmin(`UPDATE ludy_kernel.ai_run SET status = 'cancelled', finished_at = now() WHERE org_id = $1 AND feature = 'meetings.transcribe' AND status = 'running'`, [orgId]);
+    }
 
     // vy.use denial
     await runtime.execute('kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed: false }, { actor: asMfa('owner'), orgId });

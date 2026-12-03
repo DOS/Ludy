@@ -582,7 +582,7 @@ export const zTranscriptWordLookalikesStatusInput = z.strictObject({ meetingId: 
 export const zTranscriptWordLookalikesStatus = z.strictObject({
   meetingId: zId,
   available: z.boolean(),
-  reason: z.enum(['off', 'not_recorder', 'not_draft', 'forbidden', 'paused', 'budget']).nullable(),
+  reason: z.enum(['off', 'not_recorder', 'not_draft', 'transcribing', 'forbidden', 'paused', 'budget']).nullable(),
   estimate: z
     .strictObject({
       inputTokens: z.number().int().min(0),
@@ -592,6 +592,23 @@ export const zTranscriptWordLookalikesStatus = z.strictObject({
     .nullable(),
 });
 export type TranscriptWordLookalikesStatus = z.infer<typeof zTranscriptWordLookalikesStatus>;
+
+export const zTranscriptWordMatchesBatchInput = z.strictObject({
+  meetingId: zId,
+  tokens: z.array(zTranscriptWord).min(1).max(TRANSCRIPT_LOOKALIKES_MAX),
+});
+export const zTranscriptWordMatchesBatch = z.strictObject({
+  results: z
+    .array(
+      z.strictObject({
+        token: zTranscriptWord,
+        matches: z.array(zTranscriptWordMatch).max(TRANSCRIPT_REPLACE_MAX),
+        capped: z.boolean(),
+      }),
+    )
+    .max(TRANSCRIPT_LOOKALIKES_MAX),
+});
+export type TranscriptWordMatchesBatch = z.infer<typeof zTranscriptWordMatchesBatch>;
 
 export const zTranscriptWordLookalikesInput = z.strictObject({ meetingId: zId, from: zTranscriptWord, to: zTranscriptWord });
 export const zTranscriptWordLookalike = z.strictObject({

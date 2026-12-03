@@ -11,8 +11,16 @@ import { runFeature } from './run-feature.ts';
 export const WORD_LOOKALIKES_LIMITS = {
   maxSuggestions: 5,
   maxTokenChars: 80,
+  maxOutputTokens: 200,
   transcriptBytes: SUMMARY_LIMITS.transcriptBytes,
 } as const;
+
+export function wordLookalikesExpectedUsage(utf8Bytes: number): { inputTokens: number; outputTokens: number } {
+  return {
+    inputTokens: Math.max(400, Math.ceil(Math.max(0, utf8Bytes) / 2) + 400),
+    outputTokens: WORD_LOOKALIKES_LIMITS.maxOutputTokens,
+  };
+}
 
 export type WordLookalikesErrorCode = 'WORD_LOOKALIKES_UNPARSABLE' | 'WORD_LOOKALIKES_TOO_LONG' | 'WORD_LOOKALIKES_NO_TRANSCRIPT';
 
@@ -46,9 +54,26 @@ const WORD_CHAR = /[\p{L}\p{N}\p{M}]/u;
 const HAS_LETTER = /\p{L}/u;
 const NOT_ALLOWED_IN_WORD = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800<>[\]]/u;
 const HIDDEN_MARKS = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|\u034f/u;
+// Redaction markers placed by transcript redaction: whole-word matching must skip tokens inside them (e.g. "email" inside "[đã ẩn: email]").
+const REDACTION_MARKS = ['[đã ẩn: email]', '[đã ẩn: số điện thoại]', '[đã ẩn: CCCD]', '[đã ẩn: mã số thuế]', '[đã ẩn: số tài khoản]'] as const;
 
 const nfc = (text: string): string => text.normalize('NFC');
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+function redactionSpans(haystack: string): Array<{ start: number; end: number }> {
+  const spans: Array<{ start: number; end: number }> = [];
+  for (const rawMark of REDACTION_MARKS) {
+    const mark = nfc(rawMark);
+    let from = 0;
+    for (;;) {
+      const at = haystack.indexOf(mark, from);
+      if (at < 0) break;
+      spans.push({ start: at, end: at + mark.length });
+      from = at + mark.length;
+    }
+  }
+  return spans;
+}
 
 function pointBefore(text: string, end: number): string {
   if (end <= 0) return '';
@@ -64,20 +89,23 @@ function pointAt(text: string, start: number): string {
 }
 
 /**
- * Returns true if `token` appears whole-word and exact (NFC, case and tone marks included) in `text`.
+ * Returns true if `token` appears whole-word and exact (NFC, case and tone marks included) in `text`,
+ * excluding occurrences inside real redaction markers.
  * Linear-time indexOf scan; builds no dynamic pattern from user or model strings.
  */
 export function hasWholeWordToken(text: string, token: string): boolean {
   const haystack = nfc(text);
   const needle = nfc(token);
   if (needle === '') return false;
+  const blocked = redactionSpans(haystack);
   let from = 0;
   for (;;) {
     const at = haystack.indexOf(needle, from);
     if (at < 0) return false;
     const before = pointBefore(haystack, at);
     const after = pointAt(haystack, at + needle.length);
-    if (!WORD_CHAR.test(before) && !WORD_CHAR.test(after)) return true;
+    const overlapsRedaction = blocked.some((span) => at < span.end && at + needle.length > span.start);
+    if (!overlapsRedaction && !WORD_CHAR.test(before) && !WORD_CHAR.test(after)) return true;
     from = at + 1;
   }
 }
@@ -159,16 +187,19 @@ export async function suggestWordLookalikes(input: WordLookalikesInput, ports: B
   const fromClean = nfc(input.from.trim());
   const toClean = nfc(input.to.trim());
   const header = `WRONG: ${fromClean}\nRIGHT: ${toClean}\nDRAFT_TRANSCRIPT:\n`;
+  const instruction = INSTRUCTION(input.language);
   const fullSubject = header + body;
   if (new TextEncoder().encode(body).length > WORD_LOOKALIKES_LIMITS.transcriptBytes) {
     throw new WordLookalikesError('WORD_LOOKALIKES_TOO_LONG');
   }
+  const expected = wordLookalikesExpectedUsage(new TextEncoder().encode(instruction + fullSubject).length);
   const out = await runFeature(
     {
-      instruction: INSTRUCTION(input.language),
+      instruction,
       subject: privateText(fullSubject),
       maxSubjectChars: WORD_LOOKALIKES_LIMITS.transcriptBytes + header.length + 64,
       feature: 'meetings.word_lookalikes',
+      expected,
     },
     ports,
   );

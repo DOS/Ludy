@@ -15,8 +15,7 @@ export class WordLookalikesModelError extends Error {
 }
 
 export const WORD_LOOKALIKES_TIMEOUT_MS = 30_000;
-const WORD_LOOKALIKES_MAX_OUTPUT_TOKENS = 200;
-export const WORD_LOOKALIKES_ESTIMATE = { inputTokens: 1_500, outputTokens: 120 } as const;
+export const WORD_LOOKALIKES_MAX_OUTPUT_TOKENS = 200;
 
 /** Runs one metered foreground model call for Vy look-alike mishearing suggestions. */
 export async function generateMeetingWordLookalikesText(
@@ -24,6 +23,11 @@ export async function generateMeetingWordLookalikesText(
   prompt: { system: string; user: string; expected?: { inputTokens: number; outputTokens: number } | undefined },
   timeoutMs: number = WORD_LOOKALIKES_TIMEOUT_MS,
 ): Promise<{ text: string; usage: { inputTokens: number; outputTokens: number } }> {
+  const promptBytes = new TextEncoder().encode(prompt.system + prompt.user).length;
+  const expected = prompt.expected ?? {
+    inputTokens: Math.max(400, Math.ceil(promptBytes / 2)),
+    outputTokens: WORD_LOOKALIKES_MAX_OUTPUT_TOKENS,
+  };
   try {
     const { text, usage } = await metered(
       'meetings.word_lookalikes',
@@ -39,7 +43,7 @@ export async function generateMeetingWordLookalikesText(
         });
       },
       undefined,
-      prompt.expected ?? WORD_LOOKALIKES_ESTIMATE,
+      expected,
     );
     return { text, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
   } catch (error: unknown) {

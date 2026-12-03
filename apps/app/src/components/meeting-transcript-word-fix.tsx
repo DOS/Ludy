@@ -2,7 +2,7 @@
 // "Sửa ở mọi dòng" (#6190, slices 1 and 2): after the recorder fixes one word on a draft line, Slice 1 offers the other draft lines holding that exact word (ticked by default),
 // and Slice 2 offers one metered click for the recorder's own Vy to suggest up to 5 look-alike mishearing tokens (listed unticked, applying with the recorder's own `to`) plus adding `to` to the org glossary for owners/admins.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   GLOSSARY_TERMS_MAX,
@@ -31,6 +31,22 @@ function invalidateAfterWordFix(): void {
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key() });
+}
+
+const KNOWN_LOOKALIKE_CODES = new Set([
+  'WORD_LOOKALIKES_BUSY',
+  'WORD_LOOKALIKES_TIMEOUT',
+  'WORD_LOOKALIKES_FAILED',
+  'WORD_LOOKALIKES_TOO_LONG',
+  'AI_BUDGET_EXHAUSTED',
+  'AI_STOPPED',
+]);
+
+function lookalikeErrorKey(code: string | null): 'WORD_LOOKALIKES_BUSY' | 'WORD_LOOKALIKES_TIMEOUT' | 'WORD_LOOKALIKES_FAILED' | 'WORD_LOOKALIKES_TOO_LONG' | 'AI_BUDGET_EXHAUSTED' | 'AI_STOPPED' | 'default' {
+  if (code !== null && KNOWN_LOOKALIKE_CODES.has(code)) {
+    return code as 'WORD_LOOKALIKES_BUSY' | 'WORD_LOOKALIKES_TIMEOUT' | 'WORD_LOOKALIKES_FAILED' | 'WORD_LOOKALIKES_TOO_LONG' | 'AI_BUDGET_EXHAUSTED' | 'AI_STOPPED';
+  }
+  return 'default';
 }
 
 export function WordFixOffer({
@@ -68,13 +84,33 @@ export function WordFixOffer({
 
   // The lines the recorder unticked in Slice 1; every offered exact line starts ticked.
   const [unticked, setUnticked] = useState<ReadonlySet<string>>(new Set());
+  // Tracks the last versions seen by the recorder so any line whose text/version changed on refetch is unticked for review.
+  const seenVersions = useRef<Map<string, string>>(new Map());
   // One key for this Slice 1 offer: a repeat of the click writes once.
   const key = useRef(crypto.randomUUID());
   const [fixed, setFixed] = useState<number | null>(null);
   const [dismissedTokens, setDismissedTokens] = useState<ReadonlySet<string>>(new Set());
   const [glossaryAdded, setGlossaryAdded] = useState(false);
+  const [refreshEpoch, setRefreshEpoch] = useState(0);
 
   const matches = offer.data?.matches ?? [];
+  useEffect(() => {
+    if (matches.length === 0) return;
+    if (seenVersions.current.size === 0) {
+      seenVersions.current = new Map(matches.map((m) => [m.segmentId, m.version]));
+      return;
+    }
+    const changed = matches.filter((m) => seenVersions.current.get(m.segmentId) !== m.version).map((m) => m.segmentId);
+    seenVersions.current = new Map(matches.map((m) => [m.segmentId, m.version]));
+    if (changed.length > 0) {
+      setUnticked((prev) => {
+        const copy = new Set(prev);
+        for (const id of changed) copy.add(id);
+        return copy;
+      });
+    }
+  }, [matches]);
+
   const chosen = matches.filter((m) => !unticked.has(m.segmentId));
   const apply = useMutation({
     mutationFn: () =>
@@ -82,15 +118,17 @@ export function WordFixOffer({
         meetingId,
         from,
         to,
-        segments: chosen.map((m) => ({ segmentId: m.segmentId, version: m.version })),
+        segments: chosen.map((m) => ({ segmentId: m.segmentId, version: seenVersions.current.get(m.segmentId) ?? m.version })),
         idempotencyKey: key.current,
       }),
     onSuccess: (result) => {
       setFixed(result.segments);
+      setRefreshEpoch((e) => e + 1);
       invalidateAfterWordFix();
     },
     onError: () => {
       key.current = crypto.randomUUID();
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.key() });
       void offer.refetch();
     },
   });
@@ -121,13 +159,22 @@ export function WordFixOffer({
   const vyStatus = lookalikesStatus.data;
   const showVyOffer =
     vyStatus !== undefined &&
-    (vyStatus.available || vyStatus.reason === 'paused' || vyStatus.reason === 'budget' || vyStatus.reason === 'forbidden');
+    (vyStatus.available ||
+      vyStatus.reason === 'transcribing' ||
+      vyStatus.reason === 'paused' ||
+      vyStatus.reason === 'budget' ||
+      vyStatus.reason === 'forbidden');
   const showGlossaryOffer = glossaryAdded || canOfferGlossary;
 
   if (!showSlice1Done && !showSlice1List && !showVyOffer && !showGlossaryOffer) return null;
 
   const vyAnswer = lookalikes.data;
   const visibleSuggestions = (vyAnswer?.suggestions ?? []).filter((s) => !dismissedTokens.has(s.token));
+  const vyError = lookalikes.error
+    ? errorMessage(lookalikes.error)
+    : vyAnswer?.state === 'failed'
+      ? t(`codes.${lookalikeErrorKey(vyAnswer.errorCode)}`)
+      : null;
 
   return (
     <div className="space-y-2">
@@ -167,7 +214,7 @@ export function WordFixOffer({
         <WordFixVySection
           status={vyStatus}
           busy={lookalikes.isPending}
-          error={lookalikes.error ? errorMessage(lookalikes.error) : vyAnswer?.state === 'failed' && vyAnswer.errorCode ? errorMessage({ code: vyAnswer.errorCode }) : null}
+          error={vyError}
           answer={vyAnswer ?? null}
           hasVisibleSuggestions={visibleSuggestions.length > 0}
           onAsk={() => lookalikes.mutate()}
@@ -183,6 +230,8 @@ export function WordFixOffer({
           suggestion={suggestion}
           to={to}
           segments={segments}
+          refreshEpoch={refreshEpoch}
+          onReplaced={() => setRefreshEpoch((e) => e + 1)}
           onDismiss={() =>
             setDismissedTokens((prev) => {
               const copy = new Set(prev);
@@ -228,8 +277,15 @@ export function WordFixVySection({
   const totalTokens = status.estimate ? status.estimate.inputTokens + status.estimate.outputTokens : null;
 
   if (!status.available) {
-    if (status.reason !== 'paused' && status.reason !== 'budget' && status.reason !== 'forbidden') return null;
-    const key = status.reason === 'paused' ? 'vyPaused' : status.reason === 'budget' ? 'vyBudget' : 'vyForbidden';
+    if (status.reason !== 'transcribing' && status.reason !== 'paused' && status.reason !== 'budget' && status.reason !== 'forbidden') return null;
+    const key =
+      status.reason === 'transcribing'
+        ? 'vyTranscribing'
+        : status.reason === 'paused'
+          ? 'vyPaused'
+          : status.reason === 'budget'
+            ? 'vyBudget'
+            : 'vyForbidden';
     return (
       <p className="rounded-md border border-border bg-card px-3 py-2 text-xs text-muted-foreground" data-testid="word-fix-vy-blocked">
         {t(key)}
@@ -268,13 +324,15 @@ export function WordFixVySection({
   );
 }
 
-/** One Vy-suggested look-alike token card: all matches start unticked so the recorder chooses which lines to rewrite with `to`. */
+/** One Vy-suggested look-alike token card: all matches start unticked and bind each tick to the exact line version the recorder viewed. */
 function WordLookalikeCard({
   index,
   meetingId,
   suggestion,
   to,
   segments,
+  refreshEpoch,
+  onReplaced,
   onDismiss,
 }: {
   index: number;
@@ -282,39 +340,71 @@ function WordLookalikeCard({
   suggestion: TranscriptWordLookalike;
   to: string;
   segments: readonly TranscriptSegment[];
+  refreshEpoch: number;
+  onReplaced: () => void;
   onDismiss: () => void;
 }) {
   const t = useTranslations('meetings.transcript.wordFix');
-  const liveMatches = useQuery({
-    ...orpc.meetings.transcript.wordMatches.queryOptions({ input: { meetingId, from: suggestion.token } }),
-    initialData: { matches: suggestion.matches, capped: suggestion.capped },
-    staleTime: 0,
-    refetchOnWindowFocus: false,
-  });
-  // Store explicitly ticked IDs so every line starts unticked even if versions refetch after another replacement.
-  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
+  const [matchesData, setMatchesData] = useState<{ matches: TranscriptWordLookalike['matches']; capped: boolean }>(() => ({
+    matches: suggestion.matches,
+    capped: suggestion.capped,
+  }));
+  // Store segmentId -> version captured when the recorder ticked the checkbox, so silent version drift unticks the line until reviewed.
+  const [ticked, setTicked] = useState<ReadonlyMap<string, string>>(() => new Map());
   const key = useRef(crypto.randomUUID());
   const [fixed, setFixed] = useState<number | null>(null);
 
-  const matches = liveMatches.data.matches;
-  const unticked = new Set(matches.filter((m) => !ticked.has(m.segmentId)).map((m) => m.segmentId));
-  const chosen = matches.filter((m) => ticked.has(m.segmentId));
+  useEffect(() => {
+    if (refreshEpoch === 0 || fixed !== null) return;
+    let cancelled = false;
+    void orpc.meetings.transcript.wordMatches
+      .call({ meetingId, from: suggestion.token })
+      .then((res) => {
+        if (cancelled) return;
+        setMatchesData({ matches: res.matches, capped: res.capped });
+        setTicked((prev) => {
+          const byId = new Map(res.matches.map((m) => [m.segmentId, m.version]));
+          const next = new Map<string, string>();
+          for (const [id, ver] of prev) {
+            if (byId.get(id) === ver) next.set(id, ver);
+          }
+          return next;
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshEpoch, fixed, meetingId, suggestion.token]);
+
+  const matches = matchesData.matches;
+  const versionById = new Map(matches.map((m) => [m.segmentId, m.version]));
+  const unticked = new Set(matches.filter((m) => ticked.get(m.segmentId) !== m.version).map((m) => m.segmentId));
+  const chosenSegments = Array.from(ticked.entries()).flatMap(([segmentId, version]) =>
+    versionById.get(segmentId) === version ? [{ segmentId, version }] : [],
+  );
   const apply = useMutation({
     mutationFn: () =>
       orpc.meetings.transcript.replaceWord.call({
         meetingId,
         from: suggestion.token,
         to,
-        segments: chosen.map((m) => ({ segmentId: m.segmentId, version: m.version })),
+        segments: chosenSegments,
         idempotencyKey: key.current,
       }),
     onSuccess: (result) => {
       setFixed(result.segments);
+      onReplaced();
       invalidateAfterWordFix();
     },
     onError: () => {
       key.current = crypto.randomUUID();
-      void liveMatches.refetch();
+      setTicked(new Map());
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.key() });
+      void orpc.meetings.transcript.wordMatches
+        .call({ meetingId, from: suggestion.token })
+        .then((res) => setMatchesData({ matches: res.matches, capped: res.capped }))
+        .catch(() => undefined);
     },
   });
 
@@ -345,14 +435,15 @@ function WordLookalikeCard({
       to={to}
       segments={segments}
       matches={matches}
-      capped={liveMatches.data.capped}
+      capped={matchesData.capped}
       unticked={unticked}
       busy={apply.isPending}
       error={apply.error ? errorMessage(apply.error) : null}
       onToggle={(segmentId, next) =>
         setTicked((prev) => {
-          const copy = new Set(prev);
-          if (next) copy.add(segmentId);
+          const copy = new Map(prev);
+          const version = versionById.get(segmentId);
+          if (next && version !== undefined) copy.set(segmentId, version);
           else copy.delete(segmentId);
           return copy;
         })

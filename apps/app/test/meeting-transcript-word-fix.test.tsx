@@ -161,6 +161,21 @@ describe('WordFixVySection & WordFixGlossarySection (#6190 slice 2)', () => {
     );
     expect(pausedVi).toContain('Vy đang tạm dừng');
     expect(pausedVi).not.toMatch(/[–—]/);
+
+    const transcribingEn = renderToStaticMarkup(
+      <IntlProvider locale="en" messages={catalog('en')}>
+        <WordFixVySection
+          status={{ meetingId: 'm1', available: false, reason: 'transcribing', estimate: null }}
+          busy={false}
+          error={null}
+          answer={null}
+          hasVisibleSuggestions={false}
+          onAsk={NOOP}
+        />
+      </IntlProvider>,
+    );
+    expect(transcribingEn).toContain('still being transcribed');
+    expect(transcribingEn).not.toMatch(/[–—]/);
   });
 
   it('offers owner/admin glossary add button and confirmation in vi and en without dashes', () => {

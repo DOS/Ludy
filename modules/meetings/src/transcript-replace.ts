@@ -7,6 +7,7 @@
 // Only the recorder, only a draft, at most TRANSCRIPT_REPLACE_MAX lines a call. The summary, chapters and translations read the lines through their source key, which changes with the text, so they show as out of date as after a single correction.
 import { sql } from 'kysely';
 import {
+  REDACTION_MARK_BY_KIND,
   TRANSCRIPT_REPLACE_MAX,
   TRANSCRIPT_TEXT_MAX,
   hasDisallowedTranscriptWordChars,
@@ -15,8 +16,11 @@ import {
   zTranscriptReplaceWord,
   zTranscriptWordLookalikesStatus,
   zTranscriptWordLookalikesStatusInput,
+  zTranscriptWordMatchesBatch,
+  zTranscriptWordMatchesBatchInput,
   zTranscriptWordMatchesInput,
   type TranscriptWordMatches,
+  type TranscriptWordMatchesBatch,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { vyReason } from './ask.ts';
@@ -27,8 +31,24 @@ import { ROLES, lockMeeting, openMeeting, userOf } from './transcript.ts';
 export const WORD_LOOKALIKES_FEATURE = 'meetings.word_lookalikes';
 
 const WORD_CHAR = /[\p{L}\p{N}\p{M}]/u;
+const REDACTION_MARKS = Object.values(REDACTION_MARK_BY_KIND);
 
 const nfc = (text: string): string => text.normalize('NFC');
+
+function redactionSpans(haystack: string): Array<{ start: number; end: number }> {
+  const spans: Array<{ start: number; end: number }> = [];
+  for (const rawMark of REDACTION_MARKS) {
+    const mark = nfc(rawMark);
+    let from = 0;
+    for (;;) {
+      const at = haystack.indexOf(mark, from);
+      if (at < 0) break;
+      spans.push({ start: at, end: at + mark.length });
+      from = at + mark.length;
+    }
+  }
+  return spans;
+}
 
 // The code point that ends at `end` (exclusive) or starts at `start`, as text; empty at the edges.
 function pointBefore(text: string, end: number): string {
@@ -44,21 +64,24 @@ function pointAt(text: string, start: number): string {
 }
 
 /**
- * The start offsets (in the text as NFC) of the whole-word, exact occurrences of `word` in `text`, in order and without overlap. Both are read as NFC, so a word typed with combining tone marks matches the same word
- * written precomposed. No pattern is built from the word: the scan is an `indexOf` loop bounded by the length of the text.
+ * The start offsets (in the text as NFC) of the whole-word, exact occurrences of `word` in `text`, in order and without overlap,
+ * excluding any occurrence inside a redaction marker. Both are read as NFC, so a word typed with combining tone marks matches
+ * the same word written precomposed. No pattern is built from the word: the scan is an `indexOf` loop bounded by the length of the text.
  */
 export function wordOccurrences(text: string, word: string): number[] {
   const haystack = nfc(text);
   const needle = nfc(word);
   const found: number[] = [];
   if (needle === '') return found;
+  const blocked = redactionSpans(haystack);
   let from = 0;
   for (;;) {
     const at = haystack.indexOf(needle, from);
     if (at < 0) break;
     const before = pointBefore(haystack, at);
     const after = pointAt(haystack, at + needle.length);
-    if (!WORD_CHAR.test(before) && !WORD_CHAR.test(after)) {
+    const overlapsRedaction = blocked.some((span) => at < span.end && at + needle.length > span.start);
+    if (!overlapsRedaction && !WORD_CHAR.test(before) && !WORD_CHAR.test(after)) {
       found.push(at);
       from = at + needle.length;
     } else {
@@ -99,6 +122,30 @@ async function recorderOf(trx: Trx, orgId: string, meetingId: string, userId: st
   if (meeting.recorder_user_id !== userId) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
 }
 
+function matchDraftRows(rows: readonly DraftLine[], word: string): TranscriptWordMatches {
+  const matches: TranscriptWordMatches['matches'] = [];
+  let capped = false;
+  for (const row of rows) {
+    const occurrences = wordOccurrences(row.text, word).length;
+    if (occurrences === 0) continue;
+    if (matches.length >= TRANSCRIPT_REPLACE_MAX) {
+      capped = true;
+      break;
+    }
+    matches.push({ segmentId: row.id, version: row.version, occurrences });
+  }
+  return { matches, capped };
+}
+
+async function readDraftLines(trx: Trx, orgId: string, meetingId: string): Promise<DraftLine[]> {
+  const { rows } = await sql<DraftLine>`
+    SELECT id, text, stage, ${VERSION} AS version
+    FROM ludy_meetings.transcript_segment
+    WHERE org_id = ${orgId}::uuid AND meeting_id = ${meetingId}::uuid AND stage = 'draft'
+    ORDER BY start_seconds, id`.execute(trx);
+  return rows;
+}
+
 // The draft lines of the meeting that hold the word. Row security shows a draft to its recorder only.
 export const transcriptWordMatches = defineQuery({
   name: 'meetings.transcript.word_matches',
@@ -109,23 +156,24 @@ export const transcriptWordMatches = defineQuery({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<TranscriptWordMatches> => {
     await recorderOf(ctx.trx, ctx.orgId, input.meetingId, userOf(ctx.actor));
-    const { rows } = await sql<DraftLine>`
-      SELECT id, text, stage, ${VERSION} AS version
-      FROM ludy_meetings.transcript_segment
-      WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid AND stage = 'draft'
-      ORDER BY start_seconds, id`.execute(ctx.trx);
-    const matches: TranscriptWordMatches['matches'] = [];
-    let capped = false;
-    for (const row of rows) {
-      const occurrences = wordOccurrences(row.text, input.from).length;
-      if (occurrences === 0) continue;
-      if (matches.length >= TRANSCRIPT_REPLACE_MAX) {
-        capped = true;
-        break;
-      }
-      matches.push({ segmentId: row.id, version: row.version, occurrences });
-    }
-    return { matches, capped };
+    const rows = await readDraftLines(ctx.trx, ctx.orgId, input.meetingId);
+    return matchDraftRows(rows, input.from);
+  },
+});
+
+// Matches up to 5 Vy-suggested look-alike tokens in one read over the recorder's draft transcript (#6190, slice 2).
+export const transcriptWordMatchesBatch = defineQuery({
+  name: 'meetings.transcript.word_matches_batch',
+  input: zTranscriptWordMatchesBatchInput,
+  access: ROLES,
+  sensitive: true,
+  target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
+  handler: async (ctx, input): Promise<TranscriptWordMatchesBatch> => {
+    await recorderOf(ctx.trx, ctx.orgId, input.meetingId, userOf(ctx.actor));
+    const rows = await readDraftLines(ctx.trx, ctx.orgId, input.meetingId);
+    return zTranscriptWordMatchesBatch.parse({
+      results: input.tokens.map((token) => ({ token, ...matchDraftRows(rows, token) })),
+    });
   },
 });
 
@@ -210,7 +258,7 @@ export const transcriptReplaceWord = defineCommand({
   },
 });
 
-// Status of the on-click Vy look-alike mishearing suggestion (#6190, slice 2): recorder only, draft transcript, Vy enabled/unblocked.
+// Status of the on-click Vy look-alike mishearing suggestion (#6190, slice 2): recorder only, draft transcript, not transcribing, Vy enabled/unblocked, plus size-based token estimate.
 export const transcriptWordLookalikesStatus = defineQuery({
   name: 'meetings.transcript.word_lookalikes_status',
   input: zTranscriptWordLookalikesStatusInput,
@@ -221,22 +269,34 @@ export const transcriptWordLookalikesStatus = defineQuery({
     if (meeting.recorder_user_id !== userId) {
       return zTranscriptWordLookalikesStatus.parse({ meetingId: input.meetingId, available: false, reason: 'not_recorder', estimate: null });
     }
-    const anyDraft = await ctx.trx
-      .selectFrom('ludy_meetings.transcript_segment')
-      .select('id')
-      .where('org_id', '=', ctx.orgId)
-      .where('meeting_id', '=', input.meetingId)
-      .where('stage', '=', 'draft')
-      .limit(1)
-      .executeTakeFirst();
-    if (!anyDraft) {
+    const { rows: aggRows } = await sql<{ draft_count: string; draft_bytes: string }>`
+      SELECT pg_catalog.count(*)::text AS draft_count,
+             COALESCE(pg_catalog.sum(pg_catalog.least(pg_catalog.octet_length(text), 4000) + 32), 0)::text AS draft_bytes
+      FROM ludy_meetings.transcript_segment
+      WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid AND stage = 'draft'`.execute(ctx.trx);
+    const draftCount = Number(aggRows[0]?.draft_count ?? '0');
+    if (draftCount === 0) {
       return zTranscriptWordLookalikesStatus.parse({ meetingId: input.meetingId, available: false, reason: 'not_draft', estimate: null });
+    }
+    const live = await ctx.query<{ live: boolean }>('kernel.member_vy.run.live', { feature: 'meetings.transcribe', subjectId: input.meetingId });
+    if (live.status !== 'ok' || live.value.live) {
+      return zTranscriptWordLookalikesStatus.parse({ meetingId: input.meetingId, available: false, reason: 'transcribing', estimate: null });
     }
     const blocked = await vyReason(ctx);
     if (blocked !== null) {
       return zTranscriptWordLookalikesStatus.parse({ meetingId: input.meetingId, available: false, reason: blocked, estimate: null });
     }
-    return zTranscriptWordLookalikesStatus.parse({ meetingId: input.meetingId, available: true, reason: null, estimate: null });
+    const draftBytes = Number(aggRows[0]?.draft_bytes ?? '0');
+    return zTranscriptWordLookalikesStatus.parse({
+      meetingId: input.meetingId,
+      available: true,
+      reason: null,
+      estimate: {
+        inputTokens: Math.max(400, Math.ceil(draftBytes / 2) + 400),
+        outputTokens: 200,
+        cost: null,
+      },
+    });
   },
 });
 
