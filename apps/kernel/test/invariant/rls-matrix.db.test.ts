@@ -55,6 +55,8 @@ const MACHINERY = new Set([
   'ludy_email.dkim_key',
   // #542 (Email E5): single-use hashed double opt-in confirmation token (token_sha256 only): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
   'ludy_email.opt_in_token',
+  // #543 (Email E6): hashed unsubscribe token revocation markers (token_sha256 only): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
+  'ludy_email.unsubscribe_revocation',
   // #5425 (Stage 8D): per-survey HMAC participation marks, anonymous pulse eNPS responses, and per-survey HMAC secrets:
   // reached only by definers with RLS enabled and zero login role grants. Their tables landed in #5425, which removed them from PENDING_TABLES.
   'ludy_hr.pulse_participation',
@@ -148,6 +150,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
+  // #543 (Email E6, step 1): hashed unsubscribe token revocation markers (MACHINERY, definer-only).
+  'ludy_email.unsubscribe_revocation',
   // Stage 9 (#6009, step 0): self-service attendance corrections and OT comp-off ledger (org_id, le_scope, apply_tenant_rls).
   'ludy_hr.attendance_correction_request',
   'ludy_hr.comp_off_entry',
@@ -157,6 +161,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_meetings.bot_session',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
+  // #6239 (Step 1/Step 0): per-meeting link from a meeting to the manual calendar block added by its recorder.
+  'ludy_meetings.next_meeting_block',
   // #2603 / #5892 Step 0 (Projects Client Portals, ADR-0062): Slice 1 (#5893) landed portal_link and portal_task; Slice 2 (#5894) adds portal_feedback, portal_update, and MACHINERY portal_otp.
   'ludy_projects.portal_feedback',
   'ludy_projects.portal_otp',
@@ -304,6 +310,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_meetings.minutes_version', () => 'false'], // The recorder's published second-language version of the minutes, read by the meeting's readers, users (#4777).
   ['ludy_meetings.morning_brief_lines', () => 'false'], // Short-lived 36h prep lines for opted-in members, read in user and member_briefing contexts only (#5073 / #5080, ADR-0049 #5108); member_vy reads none.
   ['ludy_meetings.morning_notice', () => 'false'], // A member's own opt-in to the morning notice of the day's meetings, read by that member, a user (#3955).
+  ['ludy_meetings.next_meeting_block', () => 'false'], // Per-meeting link to the recorder's manual calendar blocks (#6239): read by that recorder alone in a user context; an agent context reads none.
   ['ludy_meetings.sample_dismissal', () => 'false'], // A member's own write-once dismissal of the first-use sample meeting, read by that member, a user (#6178); an agent context reads none.
   ['ludy_meetings.tracker_alert', () => 'false'], // A member's own opt-in to the alert when a tracked keyword comes up in a new meeting, read by that member, a user (meetings tracker alerts, #4873); an agent context reads none.
   ['ludy_meetings.tracker_term', () => 'false'], // The org's tracked keywords, read by the members of the org, users (meetings trackers, #4818); an agent context reads none.
@@ -482,6 +489,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_meetings.morning_brief_lines', 'false'],
   // A member's own morning notice setting (#3955): the member's alone; worker system context reads and writes nothing (its one reader is a definer).
   ['ludy_meetings.morning_notice', 'false'],
+  // Per-meeting link to the recorder's manual calendar blocks (#6239): the recorder alone, users only; worker system context reads and writes nothing.
+  ['ludy_meetings.next_meeting_block', 'false'],
   // A member's own write-once dismissal of the first-use sample meeting (#6178): the member's alone, users only; worker system context reads and writes nothing.
   ['ludy_meetings.sample_dismissal', 'false'],
   // A member's own opt-in to tracker alerts (#4873): the member's alone, users only; worker system context reads and writes nothing (its one reader is a definer).
@@ -1822,6 +1831,12 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     update: { set: 'updated_at = updated_at' },
     make: (o) => ({
       row: { org_id: o.id, id: randomUUID(), name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' },
+    }),
+  },
+  // #543 (Email E6): hashed unsubscribe token revocation markers (token_sha256 only, never raw tokens). Definer-only MACHINERY, lands in PENDING_TABLES before its migration.
+  'ludy_email.unsubscribe_revocation': {
+    make: (o) => ({
+      row: { org_id: o.id, id: randomUUID(), token_sha256: hex64() },
     }),
   },
   // The number of a bank account (#2183): the digits a statement file names, recorded on a bank account of an entity (the
@@ -4698,6 +4713,31 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     make: (o) => ({
       row: { org_id: o.id, id: randomUUID(), user_id: o.owner, send_minute: 420, time_zone: 'Asia/Ho_Chi_Minh', language: 'vi' },
     }),
+  },
+  // #6239: per-meeting link from a meeting to the manual calendar block added by its recorder. Read, inserted and deleted by the meeting's recorder alone in a user context;
+  // UPDATE revoked from ludy_tenant; system and agent contexts read none. Lands in PENDING_TABLES before its migration.
+  'ludy_meetings.next_meeting_block': {
+    make: (o) => {
+      const meeting = meetingsMeetingRow(o);
+      const start = new Date(Date.UTC(2030, 0, 1) + 3_600_000 * calendarHour++);
+      const event = {
+        org_id: o.id,
+        id: randomUUID(),
+        user_id: o.owner,
+        starts_at: start.toISOString(),
+        ends_at: new Date(start.getTime() + 1_800_000).toISOString(),
+        time_zone: 'Asia/Ho_Chi_Minh',
+        title: 'Họp tiếp',
+        created_by: o.owner,
+      };
+      return {
+        setup: [
+          { table: 'ludy_meetings.meeting', values: meeting },
+          { table: 'ludy_kernel.calendar_event', values: event },
+        ],
+        row: { org_id: o.id, id: randomUUID(), meeting_id: meeting.id, calendar_event_id: event.id, user_id: o.owner, language: 'vi' },
+      };
+    },
   },
   // #6178 (sample meeting on first use): per-member write-once dismissal marker, one row per member. Read and inserted by that member alone in a user context; UPDATE and DELETE revoked from ludy_tenant; system and agent contexts read none. Its table landed in #6178 (step 2), which removed it from PENDING_TABLES.
   'ludy_meetings.sample_dismissal': {
