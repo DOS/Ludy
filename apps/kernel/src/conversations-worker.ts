@@ -346,6 +346,50 @@ export async function sweepStaleReplies(deps: { workerDb: Db; runtime: Runtime; 
   return rows.length;
 }
 
+// Comment hides whose worker retries ran out (or whose worker died after hide_begin): settled so the message does not
+// stay requested forever and a person can ask again. At most once a minute, paginated across ticks via cursor.
+const STALE_HIDE_LIMIT = 50;
+let lastStaleHideSweep = 0;
+let staleHideCursor: { orgId: string; id: string } | null = null;
+export async function sweepStaleHides(deps: { workerDb: Db; runtime: Runtime; now?: () => number; force?: boolean }): Promise<number> {
+  const now = (deps.now ?? Date.now)();
+  if (!deps.force && now - lastStaleHideSweep < STALE_SWEEP_MS) return 0;
+  lastStaleHideSweep = now;
+  const cursor = deps.force ? null : staleHideCursor;
+  const { rows } = await sql<{
+    org_id: string | null;
+    message_id: string | null;
+    hide_attempt: number | null;
+    dead_lettered: boolean | null;
+    cursor_org: string | null;
+    cursor_id: string | null;
+  }>`
+    SELECT org_id, message_id, hide_attempt, dead_lettered, cursor_org, cursor_id
+    FROM ludy_kernel.conversation_stale_hides(${STALE_HIDE_LIMIT}::int, ${cursor?.orgId ?? null}::uuid, ${cursor?.id ?? null}::uuid)`.execute(deps.workerDb);
+  const cursorRow = rows.find((row) => row.org_id === null && row.cursor_org !== null && row.cursor_id !== null);
+  if (!deps.force) {
+    staleHideCursor = cursorRow?.cursor_org && cursorRow?.cursor_id ? { orgId: cursorRow.cursor_org, id: cursorRow.cursor_id } : null;
+  }
+  let settled = 0;
+  for (const row of rows) {
+    if (!row.org_id || !row.message_id || row.hide_attempt === null) continue;
+    try {
+      const res = await deps.runtime.execute<{ settled: boolean }>(
+        'kernel.conversation.hide_stale',
+        { messageId: row.message_id, hideAttempt: row.hide_attempt, ...(row.dead_lettered ? { force: true } : {}) },
+        { actor: SYSTEM, orgId: row.org_id },
+      );
+      if (res.settled) settled++;
+    } catch (error) {
+      if (error instanceof DomainError && (error.code === 'MESSAGE_NOT_FOUND' || error.code === 'FORBIDDEN' || error.status === 404)) {
+        continue;
+      }
+      throw error;
+    }
+  }
+  return settled;
+}
+
 // A reply or a hide queued where this worker has no channel to send it through (no publisher or no credential broker): the call is
 // begun and recorded as refused, so the message shows as failed, a person may send it again once the deployment has the channel,
 // and nothing stays queued with no job. Nothing was sent.
@@ -353,7 +397,15 @@ export async function failUnsendable(runtime: Runtime, job: ConversationJob): Pr
   const options = { actor: SYSTEM, orgId: job.orgId };
   const result = { kind: 'rejected', error: 'bad_request', code: 'CHANNEL_NOT_CONFIGURED' };
   if (job.action === 'hide') {
-    const work = await runtime.execute<{ action: string; callKey?: string }>('kernel.conversation.hide_begin', { messageId: job.messageId }, options);
+    const work = await runtime.execute<{ action: string; callKey?: string }>(
+      'kernel.conversation.hide_begin',
+      {
+        messageId: job.messageId,
+        ...(job.hideAttempt !== undefined ? { hideAttempt: job.hideAttempt } : {}),
+        ...(job.hideEventId ? { eventId: job.hideEventId } : {}),
+      },
+      options,
+    );
     if (work.action === 'call' && work.callKey) await runtime.execute('kernel.conversation.hide_record', { messageId: job.messageId, callKey: work.callKey, result }, options);
     return;
   }
@@ -927,6 +979,7 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
   const opened = await open(deps, job);
   if (opened.kind === 'refused') return 'refused';
   let answer: Awaited<ReturnType<NonNullable<ConversationAdapter['history']>>>;
+  const observedAt = work.observedAt ?? new Date().toISOString();
   try {
     answer = await adapter.history({
       externalAccountId: opened.externalAccountId,
@@ -934,10 +987,25 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
       since: new Date(work.since),
       maxChats: HISTORY_CHATS,
       ...(work.scopes ? { scopes: work.scopes } : {}),
+      ...(work.uncertainComments ? { uncertainComments: work.uncertainComments } : {}),
+      ...(work.uncertainPages ? { uncertainPages: work.uncertainPages } : {}),
+      ...(work.uncertainPagesVersion ? { uncertainPagesVersion: work.uncertainPagesVersion } : {}),
     });
   } catch {
     answer = { kind: 'failed', retry: true, code: 'ADAPTER_ERROR' };
   }
+  const uncertainRecord =
+    answer.uncertainCheckedUntil !== undefined || answer.uncertainPages !== undefined || answer.uncheckableTargets !== undefined
+      ? {
+          uncertain: {
+            ...(answer.uncertainCheckedUntil !== undefined ? { lastMessageId: answer.uncertainCheckedUntil } : {}),
+            ...(answer.uncertainPages !== undefined ? { pages: answer.uncertainPages } : {}),
+            ...(work.uncertainPagesVersion ? { expectedPagesVersion: work.uncertainPagesVersion } : {}),
+            ...(work.observedAt ? { checkedAt: work.observedAt } : {}),
+            ...(answer.uncheckableTargets !== undefined ? { uncheckableTargets: answer.uncheckableTargets } : {}),
+          },
+        }
+      : {};
   if (answer.kind === 'failed') {
     // A provider that meters its API (YouTube, #3134) has its spent units and its next poll recorded, and is never read again by the job's own retry:
     // asking again at once would spend more of a quota that is the failure. Its poll comes back by its own interval (the kernel sets it).
@@ -950,6 +1018,7 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
           gapFrom: null,
           gapTo: null,
           quota: { units: Math.min(answer.units ?? 0, 1000), outcome: answer.retry ? 'retry' : 'final', newMessages: 0, blockedUntil: answer.quotaUntil ? answer.quotaUntil.toISOString() : null },
+          ...uncertainRecord,
         },
         options,
       );
@@ -962,7 +1031,7 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
   let stored = 0;
   try {
     for (let i = 0; i < answer.events.length; i += INGEST_CHUNK) {
-      const ingested = await deps.runtime.execute<{ stored: number }>('kernel.conversation.ingest', { connectionId: job.connectionId, events: answer.events.slice(i, i + INGEST_CHUNK) }, options);
+      const ingested = await deps.runtime.execute<{ stored: number }>('kernel.conversation.ingest', { connectionId: job.connectionId, events: answer.events.slice(i, i + INGEST_CHUNK), observedAt }, options);
       stored += ingested.stored;
     }
   } catch (error) {
@@ -971,7 +1040,18 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
     // job's retry (which would ask Google again, uncounted, while the store is failing).
     await deps.runtime.execute(
       'kernel.conversation.history_record',
-      { connectionId: job.connectionId, complete: false, gapFrom: null, gapTo: null, quota: { units: Math.min(answer.units ?? 0, 1000), outcome: 'retry', newMessages: 0, blockedUntil: null } },
+      {
+        connectionId: job.connectionId,
+        complete: false,
+        gapFrom: null,
+        gapTo: null,
+        quota: {
+          units: Math.min(answer.units ?? 0, 1000),
+          outcome: 'retry',
+          newMessages: 0,
+          blockedUntil: answer.quotaUntil ? answer.quotaUntil.toISOString() : null,
+        },
+      },
       options,
     );
     return 'failed';
@@ -983,7 +1063,10 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
       complete: answer.complete,
       gapFrom: answer.complete ? null : work.since,
       gapTo: answer.complete ? null : answer.oldest,
-      ...(work.provider === 'youtube' ? { quota: { units: Math.min(answer.units ?? 0, 1000), outcome: 'ok' as const, newMessages: stored, blockedUntil: null } } : {}),
+      ...(work.provider === 'youtube'
+        ? { quota: { units: Math.min(answer.units ?? 0, 1000), outcome: 'ok' as const, newMessages: stored, blockedUntil: answer.quotaUntil ? answer.quotaUntil.toISOString() : null } }
+        : {}),
+      ...uncertainRecord,
     },
     options,
   );
@@ -1148,6 +1231,8 @@ export interface ConversationJob {
   messageId: string;
   connectionId: string;
   action: 'reply' | 'hide';
+  hideAttempt?: number;
+  hideEventId?: string;
 }
 
 export interface SendDeps {
@@ -1191,20 +1276,21 @@ export async function runConversationJob(deps: SendDeps, job: ConversationJob): 
   const options = { actor: SYSTEM, orgId: job.orgId };
   if (job.action === 'hide') return runHide(deps, job);
   const work = await deps.runtime.execute<ReplyWork>('kernel.conversation.reply_begin', { messageId: job.messageId }, options);
-  if (work.action !== 'call' || !work.callKey || !work.provider || !work.connectionVersion || !work.kind || !work.threadId || !work.contactId || work.text === undefined) return work.reason ?? 'none';
+  if (work.action !== 'call' || !work.callKey || !work.provider || !work.connectionId || !work.connectionVersion || !work.kind || !work.threadId || !work.contactId || work.text === undefined) return work.reason ?? 'none';
+  const target = { orgId: job.orgId, connectionId: work.connectionId };
   const record = (result: unknown) => deps.runtime.execute('kernel.conversation.reply_record', { messageId: job.messageId, callKey: work.callKey, result }, options);
   // The call is begun, so a failure to open the credential must not leave the message sending: nothing went out yet, so it is a
   // failed call a person may send again.
   let opened: Opened;
   try {
-    opened = await open(deps, job);
+    opened = await open(deps, target);
   } catch {
     await record({ kind: 'rejected', error: 'transient', code: 'CREDENTIAL_ERROR' });
     return 'credential_error';
   }
   if (opened.kind === 'refused') {
     await record({ kind: 'rejected', error: 'permission', code: opened.code });
-    if (opened.expired) await expire(deps, job, 'owner_left', work.connectionVersion);
+    if (opened.expired) await expire(deps, target, 'owner_left', work.connectionVersion);
     return 'refused';
   }
   const adapter = deps.adapter(work.provider);
@@ -1236,26 +1322,35 @@ export async function runConversationJob(deps: SendDeps, job: ConversationJob): 
         ? { kind: 'rejected', error: answer.error, ...(answer.code ? { code: answer.code } : {}), ...(answer.retryAt ? { retryAt: answer.retryAt.toISOString() } : {}) }
         : { kind: 'unknown', ...(answer.code ? { code: answer.code } : {}) },
   );
-  if (answer.kind === 'rejected' && answer.error === 'token_expired') await expire(deps, job, 'token_expired', work.connectionVersion);
+  if (answer.kind === 'rejected' && answer.error === 'token_expired') await expire(deps, target, 'token_expired', work.connectionVersion);
   return answer.kind;
 }
 
 async function runHide(deps: SendDeps, job: ConversationJob): Promise<string> {
   const options = { actor: SYSTEM, orgId: job.orgId };
-  const work = await deps.runtime.execute<HideWork>('kernel.conversation.hide_begin', { messageId: job.messageId }, options);
-  if (work.action !== 'call' || !work.callKey || !work.provider || !work.connectionVersion || !work.externalMessageId || work.hidden === undefined) return 'none';
+  const work = await deps.runtime.execute<HideWork>(
+    'kernel.conversation.hide_begin',
+    {
+      messageId: job.messageId,
+      ...(job.hideAttempt !== undefined ? { hideAttempt: job.hideAttempt } : {}),
+      ...(job.hideEventId ? { eventId: job.hideEventId } : {}),
+    },
+    options,
+  );
+  if (work.action !== 'call' || !work.callKey || !work.provider || !work.connectionId || !work.connectionVersion || !work.externalMessageId || work.hidden === undefined) return 'none';
+  const target = { orgId: job.orgId, connectionId: work.connectionId };
   const record = (result: unknown) => deps.runtime.execute('kernel.conversation.hide_record', { messageId: job.messageId, callKey: work.callKey, result }, options);
   // A credential that cannot be opened is a failed call a person may try again, not a hide left pending with no code.
   let opened: Opened;
   try {
-    opened = await open(deps, job);
+    opened = await open(deps, target);
   } catch {
     await record({ kind: 'rejected', error: 'transient', code: 'CREDENTIAL_ERROR' });
     return 'credential_error';
   }
   if (opened.kind === 'refused') {
     await record({ kind: 'rejected', error: 'permission', code: opened.code });
-    if (opened.expired) await expire(deps, job, 'owner_left', work.connectionVersion);
+    if (opened.expired) await expire(deps, target, 'owner_left', work.connectionVersion);
     return 'refused';
   }
   const adapter = deps.adapter(work.provider);
@@ -1276,7 +1371,7 @@ async function runHide(deps: SendDeps, job: ConversationJob): Promise<string> {
         ? { kind: 'rejected', error: answer.error, ...(answer.code ? { code: answer.code } : {}), ...(answer.retryAt ? { retryAt: answer.retryAt.toISOString() } : {}) }
         : { kind: 'unknown', ...(answer.code ? { code: answer.code } : {}) },
   );
-  if (answer.kind === 'rejected' && answer.error === 'token_expired') await expire(deps, job, 'token_expired', work.connectionVersion);
+  if (answer.kind === 'rejected' && answer.error === 'token_expired') await expire(deps, target, 'token_expired', work.connectionVersion);
   // Hiding is idempotent: an unclear answer is asked again by the job's retry, which begins the same call once more.
   if (answer.kind === 'unknown') throw new Error('hide outcome unknown');
   return answer.kind;
