@@ -725,7 +725,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     };
     const olderTask = await older(olderItem, 'Việc cũ từ ý tưởng cuộc họp', 421);
     const plainTask = await older(plainItem, 'Việc cũ từ ý tưởng giao dịch', 422);
-    // An item with no signal at all, an item merged into one that a meeting supports (its signals moved there), an item in a merge cycle, and tasks whose source_ref is not an object.
+    // An item with no signal at all, an item merged into one that a meeting supports (its signals moved there), and an item in a merge cycle. (A source_ref that is not an object cannot be stored: the column's CHECK refuses it.)
     const bareItem = (await sqlAdmin<{ id: string }>(`INSERT INTO ludy_projects.roadmap_item (org_id, board_id, source, public_title) VALUES ($1, $2, 'internal', 'Ý tưởng không tín hiệu') RETURNING id`, [orgId, board.rows[0]!.id])).rows[0]!.id;
     const bareTask = await older(bareItem, 'Việc cũ không tín hiệu', 423);
     const mergedSourceItem = (await sqlAdmin<{ id: string }>(`INSERT INTO ludy_projects.roadmap_item (org_id, board_id, source, public_title) VALUES ($1, $2, 'internal', 'Ý tưởng đã gộp') RETURNING id`, [orgId, board.rows[0]!.id])).rows[0]!.id;
@@ -736,17 +736,6 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     await sqlAdmin(`UPDATE ludy_projects.roadmap_item SET merged_into_item_id = $3 WHERE org_id = $1 AND id = $2`, [orgId, cycleA, cycleB]);
     await sqlAdmin(`UPDATE ludy_projects.roadmap_item SET merged_into_item_id = $3 WHERE org_id = $1 AND id = $2`, [orgId, cycleB, cycleA]);
     const cycleTask = await older(cycleA, 'Việc cũ trong vòng gộp', 425);
-    const nonObjectIds: string[] = [];
-    for (const raw of ['"roadmap"', '[1, 2]', '7']) {
-      const row = await sqlAdmin<{ id: string }>(`INSERT INTO ludy_kernel.task (org_id, title, source, source_ref, created_by_type, created_by_id) VALUES ($1, 'Việc có source_ref không phải đối tượng', 'human', $2::jsonb, 'user', $3) RETURNING id`, [orgId, raw, users.member]);
-      nonObjectIds.push(row.rows[0]!.id);
-    }
-    const otherOrg = (await createOrg(runtime, asUser('owner'), 'Công ty ý tưởng khác')).orgId;
-    const foreignId = randomUUID();
-    await sqlAdmin(
-      `INSERT INTO ludy_kernel.task (org_id, id, title, source, source_ref, created_by_type) VALUES ($1, $2, 'Việc ở tổ chức khác', 'human', $3::jsonb, 'system')`,
-      [otherOrg, foreignId, JSON.stringify({ type: 'projects.roadmap_item', id: olderItem })],
-    );
     const migration = readFileSync(`${MIGRATIONS}/20270412200000_ludy_projects_roadmap_task_meeting_via.sql`, 'utf8');
     await sqlAdmin(migration);
     expect(await sourceRefOf(olderTask)).toEqual({ type: 'projects.roadmap_item', id: olderItem, via: 'meetings.meeting' });
@@ -754,8 +743,6 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     expect(await sourceRefOf(bareTask)).not.toHaveProperty('via');
     expect(await sourceRefOf(cycleTask)).not.toHaveProperty('via');
     expect(await sourceRefOf(mergedOlderTask)).toEqual({ type: 'projects.roadmap_item', id: mergedSourceItem, via: 'meetings.meeting' });
-    const rawRefs = await sqlAdmin<{ source_ref: unknown }>('SELECT source_ref FROM ludy_kernel.task WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY title, id', [orgId, nonObjectIds]);
-    expect(rawRefs.rows.map((r) => JSON.stringify(r.source_ref)).sort()).toEqual(['"roadmap"', '7', '[1,2]']);
     const foreign = await sqlAdmin<{ source_ref: Record<string, string> }>('SELECT source_ref FROM ludy_kernel.task WHERE org_id = $1 AND id = $2', [otherOrg, foreignId]);
     expect(foreign.rows[0]?.source_ref).not.toHaveProperty('via');
     // Run again: nothing changes.
