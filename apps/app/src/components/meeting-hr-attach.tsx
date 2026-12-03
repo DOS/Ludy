@@ -247,7 +247,7 @@ export function MeetingHrAttachPanel({
               </NativeSelect>
               {targetLoadError ? (
                 <ErrorText>{errorMessage(targetLoadError)}</ErrorText>
-              ) : targetOptions.length === 0 && !candidatesQuery.isPending && !employeesQuery.isPending ? (
+              ) : targetOptions.length === 0 && !(kind === 'interview' ? candidatesQuery.isPending : employeesQuery.isPending) ? (
                 <p className="text-xs text-muted-foreground">{t('noTargets')}</p>
               ) : null}
             </div>

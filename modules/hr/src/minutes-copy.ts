@@ -25,7 +25,6 @@ import {
   type HrMinutesCopyListResult,
   type HrMinutesCopySourceStatus,
   type HrMinutesCopyView,
-  type MeetingsHrLinksResult,
   type MeetingsHrStatusResult,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
@@ -246,14 +245,16 @@ export function buildHrMinutesCopyCommands(
         }
       }
 
-      const existing = await ctx.trx
+      let existingQuery = ctx.trx
         .selectFrom('ludy_hr.record_minutes')
         .select(['id'])
         .where('org_id', '=', ctx.orgId)
-        .where('meeting_id', '=', input.meetingId)
-        .where(input.kind === 'interview' ? 'candidate_id' : 'employee_id', '=', input.targetId)
-        .forUpdate()
-        .executeTakeFirst();
+        .where('meeting_id', '=', input.meetingId);
+      existingQuery =
+        input.kind === 'interview'
+          ? existingQuery.where('candidate_id', '=', input.targetId)
+          : existingQuery.where('employee_id', '=', input.targetId);
+      const existing = await existingQuery.forUpdate().executeTakeFirst();
 
       let replaced = false;
       let replacedCopyId: string | null = null;
@@ -351,22 +352,17 @@ export function buildHrMinutesCopyCommands(
       });
 
       if (ctx.installed('meetings')) {
-        const links = await ctx.query<MeetingsHrLinksResult>('meetings.minutes.hr_links', {
-          meetingId: deleted.meeting_id,
-        });
-        if (links.status !== 'ok' || links.value.items.some((item) => item.copyId === deleted.id)) {
-          await ctx.tryRun(
-            'meetings.minutes.detach_hr',
-            { meetingId: deleted.meeting_id, copyId: deleted.id },
-            {
-              recover: (refusal) =>
-                refusal.code === 'HR_MINUTES_LINK_NOT_FOUND' ||
-                refusal.code === 'MEETING_NOT_FOUND' ||
-                refusal.code === 'COMMAND_NOT_FOUND' ||
-                refusal.code === 'MODULE_OFF',
-            },
-          );
-        }
+        await ctx.tryRun(
+          'meetings.minutes.detach_hr',
+          { meetingId: deleted.meeting_id, copyId: deleted.id },
+          {
+            recover: (refusal) =>
+              refusal.code === 'HR_MINUTES_LINK_NOT_FOUND' ||
+              refusal.code === 'MEETING_NOT_FOUND' ||
+              refusal.code === 'COMMAND_NOT_FOUND' ||
+              refusal.code === 'MODULE_OFF',
+          },
+        );
       }
 
       return zHrMinutesCopyDeleteResult.parse({ copyId: deleted.id, deleted: true });
