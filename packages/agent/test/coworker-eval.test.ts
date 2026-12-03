@@ -764,6 +764,13 @@ function createStubRuntime() {
         },
         usage: zeroUsage,
       }),
+      negotiationAssist: async () => ({
+        output: {
+          draftText:
+            'Theo Dieu 3, thoi han thanh toan la trong vong 15 ngay ke tu ngay hai ben ky bien ban nghiem thu.',
+        },
+        usage: zeroUsage,
+      }),
       auditReadiness: async () => ({
         output: {
           summaryText: 'Co 1 ho so thieu bien ban nghiem thu/thanh ly lien ket.',

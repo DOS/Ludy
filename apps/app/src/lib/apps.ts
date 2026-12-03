@@ -187,7 +187,8 @@ export const TAB_GROUPS: readonly TabGroup[] = [
   { menu: 'journal', tabs: [{ path: 'journal', label: 'journal' }, { path: 'ledger', label: 'ledger' }, { path: 'fixed-assets', label: 'fixedAssets' }] },
   { menu: 'stock', tabs: [{ path: 'stock', label: 'stockLevels' }, { path: 'marketplace', label: 'marketplace' }] },
   { menu: 'vat', tabs: [{ path: 'vat', label: 'vat' }, { path: 'portal-invoices', label: 'portalList' }] },
-  { menu: 'hr/payroll', tabs: [{ path: 'hr/payroll', label: 'payroll' }, { path: 'hr/bank-templates', label: 'bankTemplates' }] },
+  // Bảng lương (lean nav F6, #4796): the payroll, its declarations, the bank templates of the salary file. Managers only, as the items were: the strip shows only the tabs the role may open.
+  { menu: 'hr/payroll', tabs: [{ path: 'hr/payroll', label: 'payroll' }, { path: 'hr/declarations', label: 'declarations' }, { path: 'hr/bank-templates', label: 'bankTemplates' }] },
   { menu: 'ads', tabs: [{ path: 'ads', label: 'adsFigures' }, { path: 'ads/campaigns', label: 'adsCampaigns' }] },
   { menu: 'sign/envelopes', tabs: [{ path: 'sign/envelopes', label: 'signEnvelopes' }, { path: 'sign/templates', label: 'signTemplates' }] },
 ];

@@ -672,6 +672,14 @@ export const REDACTION_SURFACES = [
   'action_item.when_drafted',
   'meeting_chapter.title',
   'meeting.title',
+  // The recorder's own text that is not a publish surface but is still read back or shared (#6039): the place printed on the biên bản, the rough notes a new minutes-from-notes run builds from, and the labels
+  // the readers of the meeting see (a label saved before the digit rule was tightened can still hold a number the scan finds). None is a published row, so none is refused as published. An action item that is
+  // already accepted is NOT scanned yet (the recorder's role cannot lock or change it: the action_item policies cover suggested items only, a follow-up is filed), so a value in one can still reach the
+  // draft follow-up mail and the draft translations, which read every draft item whatever its status. Also not scanned: published rows (immutable by design) and the private brief drafts of the members,
+  // the recorder's own included (each member's own private text, never read by anyone else).
+  'meeting.place',
+  'meeting_note.body',
+  'meeting_label.label',
 ] as const;
 export type RedactionSurface = (typeof REDACTION_SURFACES)[number];
 export const zRedactionSurface = z.enum(REDACTION_SURFACES);
