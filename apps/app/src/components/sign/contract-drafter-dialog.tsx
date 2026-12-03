@@ -461,7 +461,8 @@ export function ContractDrafterDialog({
                 data-testid="drafter-vy-instructions"
               />
             </div>
-            <AiActionButton aiModule="sign"
+            <AiActionButton
+              aiModule="sign"
               type="button"
               size="sm"
               variant="outline"

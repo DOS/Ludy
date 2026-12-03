@@ -427,7 +427,8 @@ export function EnvelopeObligationsCard({
         ) : null}
 
         {canEdit ? (
-          <AiActionButton aiModule="sign"
+          <AiActionButton
+            aiModule="sign"
             type="button"
             size="sm"
             variant="outline"

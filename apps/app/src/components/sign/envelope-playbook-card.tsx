@@ -236,7 +236,8 @@ export function EnvelopePlaybookCard({
             >
               {runningKind === 'rule' ? t('runningRuleButton') : t('runRuleButton')}
             </Button>
-            <AiActionButton aiModule="sign"
+            <AiActionButton
+              aiModule="sign"
               type="button"
               variant="secondary"
               size="sm"

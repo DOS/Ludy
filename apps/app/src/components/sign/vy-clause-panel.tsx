@@ -178,7 +178,8 @@ export function VyClausePanel({
 
       {editable && !isOffOrExhausted ? (
         <div className="flex flex-wrap gap-2">
-          <AiActionButton aiModule="sign"
+          <AiActionButton
+            aiModule="sign"
             type="button"
             size="sm"
             variant="outline"

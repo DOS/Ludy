@@ -339,7 +339,8 @@ export function ContractVaultBar({
               {t('vault.searchButton')}
             </Button>
             {canAskVy ? (
-              <AiActionButton aiModule="sign"
+              <AiActionButton
+                aiModule="sign"
                 type="button"
                 disabled={!trimmedQuestion || isBusy}
                 loading={askMutation.isPending}

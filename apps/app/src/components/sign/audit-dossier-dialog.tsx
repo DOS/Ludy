@@ -330,7 +330,8 @@ export function AuditDossierDialog({
                 {t('refreshButton')}
               </Button>
               {canUseVy ? (
-                <AiActionButton aiModule="sign"
+                <AiActionButton
+                  aiModule="sign"
                   type="button"
                   size="sm"
                   variant="outline"

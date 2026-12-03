@@ -2177,7 +2177,8 @@ export function SignEnvelopeDetailPage() {
 
                 <div className="space-y-2 border-t border-border pt-2" data-testid="vy-logic-suggest-section">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <AiActionButton aiModule="sign"
+                    <AiActionButton
+                      aiModule="sign"
                       type="button"
                       variant="outline"
                       size="sm"

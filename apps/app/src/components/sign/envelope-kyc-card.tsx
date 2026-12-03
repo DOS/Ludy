@@ -329,7 +329,8 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
                 ? t('kyc.runningDeterministic')
                 : t('kyc.runDeterministicButton')}
             </Button>
-            <AiActionButton aiModule="sign"
+            <AiActionButton
+              aiModule="sign"
               type="button"
               size="sm"
               variant="outline"
