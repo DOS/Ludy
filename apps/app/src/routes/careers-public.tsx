@@ -28,6 +28,7 @@ import { useLocale } from 'use-intl';
 import type { Locale } from '../i18n/locale.ts';
 import { apiUrl } from '../lib/api-base.ts';
 import { kernelErrorMessage } from '../lib/kernel-errors.ts';
+import { useScreenTitle } from '../lib/screen-title.ts';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const WAGE_RE = /^\d{1,16}(\.\d{1,2})?$/;
@@ -72,6 +73,9 @@ export function PublicCareersPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
   const [notFoundState, setNotFoundState] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedOpeningId, setSelectedOpeningId] = useState<string>('');
+  // The page's name in the tab and for a screen reader (WCAG 2.4.2, DESIGN.md 7, #6230): the same words as the heading, in each state.
+  const heading = view ? view.orgName : notFoundState ? t('notFoundTitle') : t('badge');
+  useScreenTitle(heading);
 
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
@@ -235,7 +239,7 @@ export function PublicCareersPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
             <div>
               <Badge variant="secondary">{t('badge')}</Badge>
               <h1 className="mt-1 text-xl font-semibold text-foreground sm:text-2xl">
-                {view ? view.orgName : notFoundState ? t('notFoundTitle') : t('badge')}
+                {heading}
               </h1>
             </div>
           </div>
