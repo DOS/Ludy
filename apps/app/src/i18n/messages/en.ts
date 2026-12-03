@@ -20348,6 +20348,7 @@ export const en = {
       PORTAL_LINK_LIMIT_REACHED: 'This project has reached the maximum number of client portal links.',
       PORTAL_LINK_NOT_FOUND: 'This client portal link was not found.',
       PORTAL_LINK_REVOKED: 'This client portal link has been revoked.',
+      PORTAL_CLIENT_TITLE_REQUIRED: 'This task was made from a meeting. Write a title for the client before sharing it.',
       PORTAL_TASK_ALREADY_EXISTS: 'This task is already included in this client portal link.',
       PORTAL_TASK_LIMIT_REACHED: 'This client portal link has reached the maximum number of tasks.',
       PORTAL_TASK_NOT_FOUND: 'This shared portal task was not found.',

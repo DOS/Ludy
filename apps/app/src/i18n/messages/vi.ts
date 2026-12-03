@@ -20352,6 +20352,7 @@ export const vi = {
       PORTAL_LINK_LIMIT_REACHED: 'Dự án đã đạt số lượng liên kết cổng khách hàng tối đa',
       PORTAL_LINK_NOT_FOUND: 'Không tìm thấy liên kết cổng khách hàng này',
       PORTAL_LINK_REVOKED: 'Liên kết cổng khách hàng này đã bị thu hồi',
+      PORTAL_CLIENT_TITLE_REQUIRED: 'Công việc này được tạo từ một cuộc họp. Hãy viết tiêu đề dành cho khách trước khi chia sẻ.',
       PORTAL_TASK_ALREADY_EXISTS: 'Công việc này đã có trong danh sách chia sẻ của liên kết',
       PORTAL_TASK_LIMIT_REACHED: 'Liên kết này đã đạt số lượng công việc chia sẻ tối đa',
       PORTAL_TASK_NOT_FOUND: 'Không tìm thấy công việc được chia sẻ này trong cổng',
