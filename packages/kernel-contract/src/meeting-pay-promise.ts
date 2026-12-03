@@ -95,14 +95,18 @@ const PAYMENT_PHRASES = [
   'settle',
 ] as const;
 
-const WEEKDAYS: ReadonlyArray<readonly [string, number]> = [
-  ['thu hai', 1],
-  ['thu ba', 2],
-  ['thu tu', 3],
-  ['thu nam', 4],
-  ['thu sau', 5],
-  ['thu bay', 6],
-  ['chu nhat', 0],
+const VI_WEEKDAYS_NFC: ReadonlyArray<readonly [string, number]> = [
+  ['thứ hai', 1],
+  ['thứ ba', 2],
+  ['thứ tư', 3],
+  ['thứ năm', 4],
+  ['thứ sáu', 5],
+  ['thứ bảy', 6],
+  ['thứ bẩy', 6],
+  ['chủ nhật', 0],
+];
+
+const EN_WEEKDAYS: ReadonlyArray<readonly [string, number]> = [
   ['monday', 1],
   ['tuesday', 2],
   ['wednesday', 3],
@@ -111,6 +115,39 @@ const WEEKDAYS: ReadonlyArray<readonly [string, number]> = [
   ['saturday', 6],
   ['sunday', 0],
 ];
+
+const UNACCENTED_VI_WEEKDAYS: ReadonlyArray<readonly [string, number]> = [
+  ['thu hai', 1],
+  ['thu ba', 2],
+  ['thu tu', 3],
+  ['thu nam', 4],
+  ['thu sau', 5],
+  ['thu bay', 6],
+  ['chu nhat', 0],
+];
+
+const HAS_VI_DIACRITICS_RE =
+  /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/iu;
+
+const ORDINAL_BEFORE_WEEKDAY = new Set(['lan', 'dot', 'ky', 'muc', 'phan', 'buoc', 'theo']);
+
+function hasNonOrdinalPhrase(foldedWords: string, unaccentedPhrase: string): boolean {
+  const needle = ` ${unaccentedPhrase} `;
+  let from = 0;
+  while (true) {
+    const idx = foldedWords.indexOf(needle, from);
+    if (idx < 0) return false;
+    const beforeWords = foldedWords.slice(0, idx).trim().split(/\s+/u);
+    const prevWord = beforeWords[beforeWords.length - 1] ?? '';
+    const afterStart = idx + needle.length;
+    const afterRest = foldedWords.slice(afterStart).trim();
+    const isPriorityPhrase = unaccentedPhrase === 'thu tu' && afterRest.startsWith('uu tien');
+    if (!ORDINAL_BEFORE_WEEKDAY.has(prevWord) && !isPriorityPhrase) {
+      return true;
+    }
+    from = idx + 1;
+  }
+}
 
 const WEEK_MODIFIERS = ['tuan', 'next', 'last', 'previous'] as const;
 
@@ -204,8 +241,11 @@ export function extractDatesFromPayLine(text: string, meetingDay: string): { dat
   if (invalid) return { dates: [], invalid: true };
   if (explicitSet.size > 0) return { dates: [...explicitSet], invalid: false };
 
+  const nfcLower = stripInvisibleAndSelectors(text).toLowerCase();
+  const nfcWords = paddedWords(nfcLower);
   const words = paddedWords(folded);
   const has = (phrase: string): boolean => words.includes(` ${phrase} `);
+  const hasViDiacritics = HAS_VI_DIACRITICS_RE.test(nfcLower);
   const relativeSet = new Set<string>();
 
   if (has('hom nay') || has('today')) {
@@ -221,11 +261,29 @@ export function extractDatesFromPayLine(text: string, meetingDay: string): { dat
   }
 
   const meetingDow = new Date(`${meetingDay}T12:00:00Z`).getUTCDay();
-  for (const [phrase, weekday] of WEEKDAYS) {
-    if (!has(phrase)) continue;
+  const addWeekday = (weekday: number) => {
     const offset = ((weekday - meetingDow + 6) % 7) + 1;
     const target = addDays(meetingDay, offset);
     if (target !== null) relativeSet.add(target);
+  };
+
+  for (const [phrase, weekday] of EN_WEEKDAYS) {
+    if (has(phrase)) addWeekday(weekday);
+  }
+
+  // Match accented Vietnamese weekday tokens on NFC lowercase first so words like "thứ tự" never match "thứ tư",
+  // and guard ordinal phrases like "đợt thứ hai" / "theo thứ tự ưu tiên" across both accented and unaccented text.
+  for (let i = 0; i < VI_WEEKDAYS_NFC.length; i += 1) {
+    const [nfcPhrase, weekday] = VI_WEEKDAYS_NFC[i] as readonly [string, number];
+    const unaccented = foldForMatch(nfcPhrase);
+    if (nfcWords.includes(` ${nfcPhrase} `) && hasNonOrdinalPhrase(words, unaccented)) {
+      addWeekday(weekday);
+    }
+  }
+  if (!hasViDiacritics) {
+    for (const [phrase, weekday] of UNACCENTED_VI_WEEKDAYS) {
+      if (hasNonOrdinalPhrase(words, phrase)) addWeekday(weekday);
+    }
   }
 
   const hasWeekModifier = WEEK_MODIFIERS.some((mod) => has(mod));

@@ -50,10 +50,15 @@ describe('extractDatesFromPayLine', () => {
     expect(extractDatesFromPayLine('Chuyển khoản 15/12', '2026-12-03')).toEqual({ dates: ['2026-12-15'], invalid: false });
     expect(extractDatesFromPayLine('Hẹn trả ngày 18 tháng 12 năm 2026', '2026-12-03')).toEqual({ dates: ['2026-12-18'], invalid: false });
     expect(extractDatesFromPayLine('Trả nợ thứ Sáu', '2026-12-03')).toEqual({ dates: ['2026-12-04'], invalid: false });
+    expect(extractDatesFromPayLine('Khách hẹn thanh toán thứ Tư', '2026-12-03')).toEqual({ dates: ['2026-12-09'], invalid: false });
+    expect(extractDatesFromPayLine('Khach hen thanh toan thu tu', '2026-12-03')).toEqual({ dates: ['2026-12-09'], invalid: false });
     expect(extractDatesFromPayLine('Thứ Sáu tuần sau 11/12/2026 sẽ thanh toán', '2026-12-03')).toEqual({ dates: ['2026-12-11'], invalid: false });
   });
 
-  it('rejects ambiguous relative-week modifiers without explicit calendar dates and invalid calendar dates', () => {
+  it('rejects ambiguous relative-week modifiers without explicit calendar dates, invalid dates, and Vietnamese ordinals like thứ tự', () => {
+    expect(extractDatesFromPayLine('Thanh toán theo thứ tự ưu tiên', '2026-12-03')).toEqual({ dates: [], invalid: false });
+    expect(extractDatesFromPayLine('Thanh toan theo thu tu uu tien', '2026-12-03')).toEqual({ dates: [], invalid: false });
+    expect(extractDatesFromPayLine('Khách hẹn thanh toán đợt thứ hai', '2026-12-03')).toEqual({ dates: [], invalid: false });
     expect(extractDatesFromPayLine('Thứ Sáu tuần sau em chuyển khoản', '2026-12-03')).toEqual({ dates: [], invalid: true });
     expect(extractDatesFromPayLine('Will pay next Friday', '2026-12-03')).toEqual({ dates: [], invalid: true });
     expect(extractDatesFromPayLine('Chuyển khoản 31/02/2026', '2026-12-03')).toEqual({ dates: [], invalid: true });
