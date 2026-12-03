@@ -4,7 +4,7 @@
 // optionally edits title/seat/due date or unticks rows, and clicks Confirm once (tasks are always created tainted).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   DEFAULT_TIME_ZONE,
@@ -24,20 +24,22 @@ import { refreshProjectQueries } from './project-task-dialog.tsx';
 import { ErrorText, Notice, RowsSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { AiActionButton } from './ai-action-button.tsx';
+import { useAiAvailability, type AiAvailabilityStatus } from '../lib/ai-availability.ts';
 import { toast } from '../lib/toast.ts';
 
 export type NoteProposalBlockedReason = 'off' | 'noModel' | 'forbidden' | 'paused' | 'budget';
 
 export function noteProposalBlocked(
   status: ProjectTasksFromNoteStatus | undefined,
-  meter: { aiOn: boolean; state?: string } | undefined,
+  ai: AiAvailabilityStatus | undefined,
 ): NoteProposalBlockedReason | null {
-  if (!status) return meter?.aiOn === false ? 'noModel' : 'off';
+  if (!status) return ai === 'off' ? 'noModel' : 'off';
   if (!status.available) {
-    if (status.reason === 'off' && meter?.aiOn === false) return 'noModel';
+    if (status.reason === 'off' && ai === 'off') return 'noModel';
     return status.reason ?? 'off';
   }
-  if (meter && !meter.aiOn) return 'noModel';
+  if (ai === 'off') return 'noModel';
   return null;
 }
 
@@ -173,7 +175,8 @@ export function NoteTaskProposals({
   const language: 'vi' | 'en' = locale === 'en' ? 'en' : 'vi';
 
   const statusQuery = useQuery(orpc.projects.tasksFromNoteStatus.queryOptions({ input: {} }));
-  const meterQuery = useQuery({ ...orpc.ai.meter.queryOptions({ input: { module: 'projects' } }), staleTime: 15_000 });
+  const ai = useAiAvailability('projects');
+  const blockedId = useId();
   const projectsQuery = useQuery(orpc.projects.list.queryOptions({ input: {} }));
 
   const openProjects = useMemo(
@@ -210,9 +213,11 @@ export function NoteTaskProposals({
   const moduleOff = isModuleOffError(statusQuery.error) || isModuleOffError(projectsQuery.error);
 
   const statusPending = statusQuery.isPending;
-  const blocked = statusPending ? null : noteProposalBlocked(statusQuery.data, meterQuery.data);
+  const blocked = statusPending ? null : noteProposalBlocked(statusQuery.data, ai.status);
   const hasNoteContent = `${note.title}\n${note.body}`.trim().length > 0;
   const resetOnLabel = statusQuery.data?.resetOn ? f.date(`${statusQuery.data.resetOn}T00:00:00Z`) : null;
+  const blockedText =
+    blocked === null ? null : blocked === 'budget' ? (resetOnLabel ? t('blocked.budget', { resetOn: resetOnLabel }) : t('blocked.budgetNoDate')) : t(`blocked.${blocked}`);
   const loadError = statusQuery.error ?? projectsQuery.error ?? null;
 
   const proposeMutation = useMutation({
@@ -362,15 +367,7 @@ export function NoteTaskProposals({
         <RowsSkeleton rows={1} />
       ) : (
         <>
-          {blocked !== null && (
-            <Notice>
-              {blocked === 'budget'
-                ? resetOnLabel
-                  ? t('blocked.budget', { resetOn: resetOnLabel })
-                  : t('blocked.budgetNoDate')
-                : t(`blocked.${blocked}`)}
-            </Notice>
-          )}
+          {blockedText !== null && <Notice id={blockedId}>{blockedText}</Notice>}
 
           {openProjects.length === 0 ? (
             <div className="flex flex-wrap items-center gap-2 text-xs text-subtle-foreground">
@@ -402,13 +399,14 @@ export function NoteTaskProposals({
                   ))}
                 </NativeSelect>
               </label>
-              <Button
+              <AiActionButton
                 type="button"
                 size="sm"
                 variant="outline"
                 loading={proposeMutation.isPending || settlingSave}
+                blockedReason={blockedText}
+                blockedReasonId={blockedId}
                 disabled={
-                  blocked !== null ||
                   saveBlocked ||
                   !hasNoteContent ||
                   selectedProjectId === '' ||
@@ -418,7 +416,7 @@ export function NoteTaskProposals({
                 data-testid="note-task-proposals-ask"
               >
                 {proposeMutation.isPending || settlingSave ? t('running') : t('submit')}
-              </Button>
+              </AiActionButton>
             </div>
           )}
 

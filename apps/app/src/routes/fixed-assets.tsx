@@ -427,7 +427,7 @@ export function FixedAssetsPage() {
           }
         />
       ) : (
-        <DataTable head={[t('columns.name'), t('columns.accounts'), t('columns.schedule'), t('columns.cost'), t('columns.posted'), t('columns.remaining')]} numeric={[3, 4, 5]}>
+        <DataTable head={[t('columns.name'), t('columns.accounts'), t('columns.schedule'), t('columns.cost'), t('columns.posted'), t('columns.remaining')]} numeric={[3, 4, 5]} stacked>
           {rows.map((a) => (
             <TableRow key={a.id}>
               <TableCell className="text-foreground">
@@ -443,16 +443,16 @@ export function FixedAssetsPage() {
                   </Button>
                 )}
               </TableCell>
-              <TableCell className="font-mono text-xs text-muted-foreground">
+              <TableCell data-label={t('columns.accounts')} className="font-mono text-xs text-muted-foreground">
                 {[a.assetAccount, a.accumulatedAccount, a.expenseAccount].filter(Boolean).join(' · ')}
               </TableCell>
-              <TableCell className="text-xs text-muted-foreground">
+              <TableCell data-label={t('columns.schedule')} className="text-xs text-muted-foreground">
                 {t('schedule', { start: monthLabel(a.startMonth), last: monthLabel(a.lastMonth), months: String(a.months) })}
                 <div>{a.lastPostedMonth ? t('postedThrough', { month: monthLabel(a.lastPostedMonth), count: String(a.postedMonths) }) : t('notPosted')}</div>
               </TableCell>
-              <TableCell className="text-right text-foreground tabular-nums">{f.money(a.cost)}</TableCell>
-              <TableCell className="text-right text-muted-foreground tabular-nums">{f.money(a.posted)}</TableCell>
-              <TableCell className="text-right text-foreground tabular-nums">{f.money(a.remaining)}</TableCell>
+              <TableCell data-label={t('columns.cost')} className="text-right text-foreground tabular-nums">{f.money(a.cost)}</TableCell>
+              <TableCell data-label={t('columns.posted')} className="text-right text-muted-foreground tabular-nums">{f.money(a.posted)}</TableCell>
+              <TableCell data-label={t('columns.remaining')} className="text-right text-foreground tabular-nums">{f.money(a.remaining)}</TableCell>
             </TableRow>
           ))}
         </DataTable>
