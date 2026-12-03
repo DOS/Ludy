@@ -865,15 +865,20 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
         `UPDATE ludy_email.signup_form SET consent_text_version = 'summer-2026' WHERE org_id = $1 AND id = $2`,
         [orgId, formB.id],
       );
-      // Submit through pre-upgrade signup_form_submit so consent_event + opt_in_token carry legacy form:<formA.id> (form B's slug) and summer-2026.
+      // Submit twice under 'summer-2026' (legacy form:<formA.id>, i.e. form B's slug) before the form is updated to 'v2'.
       const tokenHash = 'b'.repeat(64);
+      const tokenHash2 = 'd'.repeat(64);
       const metaHash = 'c'.repeat(64);
       await upgAdmin(
         `SELECT ludy_email.signup_form_submit($1, 'legacy-b@example.com', 'Legacy B', $2, $3)`,
         [formB.slug, tokenHash, metaHash],
       );
+      await upgAdmin(
+        `SELECT ludy_email.signup_form_submit($1, 'legacy-b2@example.com', 'Legacy B2', $2, $3)`,
+        [formB.slug, tokenHash2, metaHash],
+      );
       // Even if form B's version is updated to 'v2' (and form A stays on a legacy non-conforming version) before upgrade,
-      // existing tokens/events must never be rewritten to the newer 'v2' text version.
+      // existing tokens/events must map consistently per org+original version and never be rewritten to the newer 'v2' text version.
       await upgAdmin(
         `UPDATE ludy_email.signup_form SET consent_text_version = 'v2' WHERE org_id = $1 AND id = $2`,
         [orgId, formB.id],
@@ -884,6 +889,7 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       );
 
       await upgAppPool.end();
+      upgAppPool = undefined;
       await migrate({ adminUrl: upgAdminUrl, dir: MIGRATIONS });
 
       const [migratedFormA] = await upgAdmin<{ consent_text_version: string }>(
@@ -904,12 +910,20 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
           WHERE org_id = $1 AND token_sha256 = $2`,
         [orgId, tokenHash],
       );
+      const [migratedToken2] = await upgAdmin<{ source: string; consent_text_version: string }>(
+        `SELECT source, consent_text_version
+           FROM ludy_email.opt_in_token
+          WHERE org_id = $1 AND token_sha256 = $2`,
+        [orgId, tokenHash2],
+      );
       expect(migratedToken?.source).toBe(`form_id:${formB.id}`);
       expect(migratedToken?.consent_text_version).toMatch(/^legacy-[0-9a-f]{16}$/);
       expect(migratedToken?.consent_text_version).not.toBe('v2');
+      expect(migratedToken2?.source).toBe(`form_id:${formB.id}`);
+      expect(migratedToken2?.consent_text_version).toBe(migratedToken?.consent_text_version);
 
       // Re-issuing an opt-in token post-upgrade from the pre-upgrade consent_event resolves form:<formA.id> (formB's slug)
-      // to form_id:<formB.id> and keeps an opaque legacy surrogate rather than retroactively assigning formB's newer 'v2'.
+      // to form_id:<formB.id> and produces the exact same org-scoped keyed surrogate as migratedToken.
       await upgWorker.execute(
         'email.opt_in_token.issue',
         { contactPointId: migratedToken!.contact_point_id, topicId: topic.id, wrapKey: 'a'.repeat(64) },
@@ -924,8 +938,7 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
         [orgId, migratedToken!.contact_point_id, topic.id],
       );
       expect(reissued?.source).toBe(`form_id:${formB.id}`);
-      expect(reissued?.consent_text_version).toMatch(/^legacy-[0-9a-f]{16}$/);
-      expect(reissued?.consent_text_version).not.toBe('v2');
+      expect(reissued?.consent_text_version).toBe(migratedToken?.consent_text_version);
     } finally {
       await upgAppPool?.end();
       await upgWorkerPool?.end();

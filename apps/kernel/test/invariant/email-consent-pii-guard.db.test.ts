@@ -477,11 +477,17 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
            VALUES ($1, $2, $3, 'opt_in', 'in_person', 'legacy-pii@example.com', '{"channel":"manual","note":"Legacy note mentioning legacy-pii@example.com"}'::jsonb)`,
           [upgOrgId, cpId, upgTopic.id],
         );
+        await upgAdmin.query(
+          `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
+           VALUES ($1, $2, $3, 'opt_in', 'in_person', 'origin:front_desk', '{"channel":"manual","comment":"Unknown field comment for legacy-pii@example.com"}'::jsonb)`,
+          [upgOrgId, cpId, upgTopic.id],
+        );
       } finally {
         await upgAdmin.end();
       }
 
       await upgAppPool.end();
+      upgAppPool = undefined;
       await migrate({ adminUrl: upgAdminUrl, dir: MIGRATIONS });
       upgAppPool = createDbPool({ connectionString: appU.toString(), max: 2 }, upgIds);
       const postApi = new Runtime(createDb(upgAppPool), { manifests: TEST_MANIFESTS }).register(registered);
@@ -493,11 +499,13 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
         { actor: asUser(uid), orgId: upgOrgId, idempotencyKey: legacyFindKey },
       );
       const ceMatches = foundLegacy.matches.filter((m) => m.column === 'ludy_email.consent_event');
-      expect(ceMatches).toHaveLength(1);
-      expect(ceMatches[0]?.handling).toBe('keep_record');
+      expect(ceMatches).toHaveLength(2);
+      expect(ceMatches.every((m) => m.handling === 'keep_record')).toBe(true);
       expect(JSON.stringify(ceMatches)).not.toContain('Legacy note mentioning legacy-pii@example.com');
+      expect(JSON.stringify(ceMatches)).not.toContain('Unknown field comment for legacy-pii@example.com');
       expect(JSON.stringify(ceMatches)).not.toContain('legacy-pii@example.com');
       expect(JSON.stringify(foundLegacy)).not.toContain('Legacy note mentioning legacy-pii@example.com');
+      expect(JSON.stringify(foundLegacy)).not.toContain('Unknown field comment for legacy-pii@example.com');
 
       const erasedLegacy = await postApi.execute<PersonalDataErasure>(
         'kernel.personal_data.erase',
@@ -507,7 +515,7 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
       expect(erasedLegacy.kept).toContainEqual(
         expect.objectContaining({
           column: 'ludy_email.consent_event',
-          rows: 1,
+          rows: 2,
         }),
       );
 
@@ -518,8 +526,10 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
       );
       const replayedCeMatches = replayedLegacyFind.matches.filter((m) => m.column === 'ludy_email.consent_event');
       expect(JSON.stringify(replayedCeMatches)).not.toContain('Legacy note mentioning legacy-pii@example.com');
+      expect(JSON.stringify(replayedCeMatches)).not.toContain('Unknown field comment for legacy-pii@example.com');
       expect(JSON.stringify(replayedCeMatches)).not.toContain('legacy-pii@example.com');
       expect(JSON.stringify(replayedLegacyFind)).not.toContain('Legacy note mentioning legacy-pii@example.com');
+      expect(JSON.stringify(replayedLegacyFind)).not.toContain('Unknown field comment for legacy-pii@example.com');
     } finally {
       await upgAppPool?.end();
       rmSync(beforeDir, { recursive: true, force: true });

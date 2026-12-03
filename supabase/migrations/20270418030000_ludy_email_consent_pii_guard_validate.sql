@@ -1,9 +1,14 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Backfill legacy signup_form / opt_in_token rows with opaque non-PII surrogates and sargable slug lookups,
+-- Backfill legacy signup_form / opt_in_token rows with org-scoped keyed opaque surrogates and sargable slug lookups,
 -- and validate #6306 CHECK constraints in a separate transaction from 20270418020000 DDL.
 
 UPDATE ludy_email.signup_form
-   SET consent_text_version = 'legacy-' || pg_catalog.left(pg_catalog.replace(pg_catalog.gen_random_uuid()::text, '-', ''), 16)
+   SET consent_text_version = 'legacy-' || pg_catalog.left(
+         ludy_kernel.mail_address_hash(
+           'consent-ver:' || org_id::text || ':' || pg_catalog.encode(pg_catalog.convert_to(consent_text_version, 'UTF8'), 'hex')
+         ),
+         16
+       )
  WHERE consent_text_version !~ '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|pos-v[1-9][0-9]{0,3}|legacy-[0-9a-f]{16})$';
 
 UPDATE ludy_email.opt_in_token ot
@@ -17,7 +22,12 @@ UPDATE ludy_email.opt_in_token ot
        consent_text_version = CASE
          WHEN ot2.consent_text_version ~ '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|pos-v[1-9][0-9]{0,3}|legacy-[0-9a-f]{16})$'
            THEN ot2.consent_text_version
-         ELSE 'legacy-' || pg_catalog.left(pg_catalog.replace(pg_catalog.gen_random_uuid()::text, '-', ''), 16)
+         ELSE 'legacy-' || pg_catalog.left(
+           ludy_kernel.mail_address_hash(
+             'consent-ver:' || ot2.org_id::text || ':' || pg_catalog.encode(pg_catalog.convert_to(ot2.consent_text_version, 'UTF8'), 'hex')
+           ),
+           16
+         )
        END
   FROM ludy_email.opt_in_token ot2
   LEFT JOIN ludy_email.signup_form f_slug

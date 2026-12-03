@@ -561,7 +561,12 @@ BEGIN
 
   v_version := COALESCE(v_version, 'v1');
   IF v_version !~ c_ver THEN
-    v_version := 'legacy-' || pg_catalog.left(pg_catalog.replace(pg_catalog.gen_random_uuid()::text, '-', ''), 16);
+    v_version := 'legacy-' || pg_catalog.left(
+      ludy_kernel.mail_address_hash(
+        'consent-ver:' || v_org::text || ':' || pg_catalog.encode(pg_catalog.convert_to(v_version, 'UTF8'), 'hex')
+      ),
+      16
+    );
   END IF;
 
   INSERT INTO ludy_email.opt_in_token (org_id, contact_point_id, topic_id, token_sha256, source, consent_text_version, expires_at)

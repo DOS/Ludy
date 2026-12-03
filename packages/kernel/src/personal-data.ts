@@ -1273,19 +1273,13 @@ const LEGACY_CONSENT_EVENT_REASON =
   'Append-only email consent event recorded before structured source/evidence rules took effect: preserved for auditability and cannot be rewritten in place';
 const LEGACY_CONSENT_EVENT_SOURCE_RE =
   '^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form_id:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|unsubscribe:(?:one_click|all|preferences|preference|mailto|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$';
-const LEGACY_CONSENT_VERSION_RE =
-  '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|pos-v[1-9][0-9]{0,3}|legacy-[0-9a-f]{16})$';
 
 function legacyConsentEventMatch(probe: Probe): RawBuilder<boolean> {
   return sql<boolean>`(
     (ce.source !~ ${LEGACY_CONSENT_EVENT_SOURCE_RE} AND coalesce(${freeTextMatch(probe, sql.ref('ce.source'))}, false))
-    OR (pg_catalog.jsonb_typeof(ce.evidence) = 'object' AND ce.evidence ? 'note' AND coalesce(${freeTextMatch(probe, sql`ce.evidence ->> 'note'`)}, false))
-    OR (pg_catalog.jsonb_typeof(ce.evidence) = 'object' AND ce.evidence ? 'attestedSource' AND coalesce(${freeTextMatch(probe, sql`ce.evidence ->> 'attestedSource'`)}, false))
     OR (
-      pg_catalog.jsonb_typeof(ce.evidence) = 'object'
-      AND ce.evidence ? 'consentTextVersion'
-      AND (ce.evidence ->> 'consentTextVersion') !~ ${LEGACY_CONSENT_VERSION_RE}
-      AND coalesce(${freeTextMatch(probe, sql`ce.evidence ->> 'consentTextVersion'`)}, false)
+      ludy_email.consent_event_evidence_ok(ce.evidence) IS NOT TRUE
+      AND coalesce(${freeTextMatch(probe, sql`ce.evidence::text`)}, false)
     )
   )`;
 }
@@ -2321,14 +2315,13 @@ export const personalDataErase = defineCommand({
           .where('id', '=', sub.id)
           .execute();
       }
-      const { rows: clearedCpNotes } = await sql<{ id: string }>`
+      const clearedCpResult = await sql`
         UPDATE ludy_email.subscription
            SET operator_note = NULL, updated_at = ${ctx.now}
          WHERE org_id = ${ctx.orgId}::uuid
            AND contact_point_id = ANY(${cpIds}::uuid[])
-           AND operator_note IS NOT NULL
-         RETURNING id`.execute(ctx.trx);
-      clearedEmailSubNotes += clearedCpNotes.length;
+           AND operator_note IS NOT NULL`.execute(ctx.trx);
+      clearedEmailSubNotes += Number(clearedCpResult.numAffectedRows ?? 0);
       await ctx.trx
         .updateTable('ludy_kernel.contact_point')
         .set({ value_norm: null, verified_at: null, erased_at: ctx.now, updated_at: ctx.now })
@@ -2361,18 +2354,19 @@ export const personalDataErase = defineCommand({
       }
     }
     const shortNumber = probe.kind === 'digits' && probe.digits.length < ACTIVITY_REDACT_MIN_DIGITS;
-    const clearedMentionNotes = shortNumber
-      ? []
-      : (
-          await sql<{ id: string }>`
-            UPDATE ludy_email.subscription
-               SET operator_note = NULL, updated_at = ${ctx.now}
-             WHERE org_id = ${ctx.orgId}::uuid
-               AND operator_note IS NOT NULL
-               AND ${freeTextMatch(probe, sql.ref('operator_note'))}
-             RETURNING id`.execute(ctx.trx)
-        ).rows;
-    add('ludy_email.subscription.operator_note', clearedEmailSubNotes + clearedMentionNotes.length);
+    const clearedMentionCount = shortNumber
+      ? 0
+      : Number(
+          (
+            await sql`
+              UPDATE ludy_email.subscription
+                 SET operator_note = NULL, updated_at = ${ctx.now}
+               WHERE org_id = ${ctx.orgId}::uuid
+                 AND operator_note IS NOT NULL
+                 AND ${freeTextMatch(probe, sql.ref('operator_note'))}`.execute(ctx.trx)
+          ).numAffectedRows ?? 0,
+        );
+    add('ludy_email.subscription.operator_note', clearedEmailSubNotes + clearedMentionCount);
     if (forgottenPartyIds.length > 0) {
       const { rows: clearedDealSignals } = await sql<{ id: string; had_label: boolean }>`
         UPDATE ludy_projects.roadmap_signal s
