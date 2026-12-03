@@ -1074,8 +1074,10 @@ describe('YouTubeConversations.history (#3134)', () => {
       uncertainPages: { deferredThreads: [dZero2] },
     });
 
-    // 6) 404 on a video target marks it uncheckableTargets without marking comments hidden/visible, whereas 400 with a saved pageToken clears only the token.
+    // 6) 404 marks uncheckableTargets permanent: true, 403 commentsDisabled marks permanent: false, and 400 with a saved pageToken clears only the token.
     const tGoneTop = 'UgxGONETOPPPPPPPPPPPPPPPPPPP';
+    const tOffThread = 'UgxOFFTHREADDDDDDDDDDDDDDDDD';
+    const tOffReply = `${tOffThread}.R0000000001`;
     const tStaleTokTop = 'UgxSTALETOKTOPPPPPPPPPPPPPPP';
     const OTHER_VIDEO = 'oHg5SJYRHA0';
     const gGone = google({
@@ -1085,6 +1087,9 @@ describe('YouTubeConversations.history (#3134)', () => {
         refusal(404, 'commentNotFound'),
         refusal(400, 'invalidPageToken'),
       ],
+      'GET /youtube/v3/comments': [
+        refusal(403, 'commentsDisabled'),
+      ],
     });
     const goneRes = await fixedAdapter(gGone.fetchImpl).history({
       externalAccountId: CHANNEL,
@@ -1093,6 +1098,7 @@ describe('YouTubeConversations.history (#3134)', () => {
       maxChats: 25,
       uncertainComments: [
         { messageId: tGoneTop, threadId: tGoneTop, postId: VIDEO },
+        { messageId: tOffReply, threadId: tOffThread, postId: VIDEO },
         { messageId: tStaleTokTop, threadId: tStaleTokTop, postId: OTHER_VIDEO },
       ],
       uncertainPages: { targets: { [`video:${OTHER_VIDEO}`]: 'EXPIRED_TOK' } },
@@ -1100,7 +1106,10 @@ describe('YouTubeConversations.history (#3134)', () => {
     expect(goneRes).toMatchObject({
       kind: 'ok',
       complete: true,
-      uncheckableTargets: [`video:${VIDEO}`],
+      uncheckableTargets: [
+        { target: `video:${VIDEO}`, messageIds: [tGoneTop], permanent: true },
+        { target: `thread:${tOffThread}`, messageIds: [tOffReply], permanent: false },
+      ],
     });
     if (goneRes.kind !== 'ok') return;
     expect(goneRes.events).toHaveLength(0);

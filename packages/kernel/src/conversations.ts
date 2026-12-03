@@ -1212,7 +1212,7 @@ async function syncObservedHideState(
 
     const attemptUpdate = async (
       setHidden: boolean,
-      extraSet: { hide_error_code?: null; hide_uncertain?: boolean; hide_uncertain_at?: Date | ReturnType<typeof dbClockNow> | null; hide_overlap_attempt?: null; hide_active_calls?: string[]; hide_contradicted?: boolean; hide_uncheckable?: boolean },
+      extraSet: { hide_error_code?: null; hide_uncertain?: boolean; hide_uncertain_at?: Date | ReturnType<typeof dbClockNow> | null; hide_overlap_attempt?: null; hide_active_calls?: string[]; hide_contradicted?: boolean; hide_uncheckable?: boolean; hide_recheck_after?: Date | null },
       requirePending: ObservedHideRow['hide_request'],
       requireUncertain: boolean | null,
     ): Promise<'done' | 'retry'> => {
@@ -1345,7 +1345,7 @@ async function syncObservedHideState(
           true,
           hadOverlap
             ? { hide_active_calls: remainingActive, ...raiseUncertainAt }
-            : { hide_error_code: null, hide_uncertain: false, hide_uncertain_at: null, hide_overlap_attempt: null, hide_active_calls: [], hide_uncheckable: false },
+            : { hide_error_code: null, hide_uncertain: false, hide_uncertain_at: null, hide_overlap_attempt: null, hide_active_calls: [], hide_uncheckable: false, hide_recheck_after: null },
           null,
           true,
         );
@@ -3055,7 +3055,7 @@ export function conversationHideCommand(options: ConversationQuotaOptions = {}) 
             if (!nextActiveCalls.includes(dirTag)) nextActiveCalls = [...nextActiveCalls, dirTag];
           } else if (priorCall.state === 'ambiguous') {
             if (!message.hide_uncertain) carryUncertain = true;
-            ambigDirs.add(message.hide_request);
+            if (message.hide_request === 'hide' || message.hide_request === 'unhide') ambigDirs.add(message.hide_request);
           }
         }
       }
@@ -3081,6 +3081,7 @@ export function conversationHideCommand(options: ConversationQuotaOptions = {}) 
           hide_overlap_attempt: oppositeAmbiguous || inheritOverlap ? nextAttempt : null,
           hide_active_calls: nextActiveCalls,
           hide_uncheckable: false,
+          hide_recheck_after: null,
           hidden_by: input.hidden ? me : message.hidden_by,
           ...(carryUncertain ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : {}),
         })
@@ -3470,6 +3471,8 @@ export const conversationHideRecord = defineCommand({
       const overlappedThisAttempt = message.hide_overlap_attempt === message.hide_attempt;
       const keepObservedState = message.hide_contradicted;
       const keepUncertain = hadOverlap || overlappedThisAttempt || keepObservedState;
+      const preservedAmbigTags = keepUncertain ? message.hide_active_calls.filter((k) => k.startsWith('ambig:')) : [];
+      const nextDoneActive = [...remainingActive, ...preservedAmbigTags];
       const finalHidden = keepObservedState ? message.hidden_at !== null : hide;
       const uncertainFloorAt =
         keepUncertain && keepObservedState && message.hide_observed_at && message.hide_observed_at.getTime() > ctx.now.getTime()
@@ -3488,14 +3491,14 @@ export const conversationHideRecord = defineCommand({
           hide_contradicted: false,
           hide_call_started_at: null,
           hide_settled_call_started_at: callRow ? sql<Date>`COALESCE(hide_call_started_at, ${callRow.updated_at.toISOString()}::timestamptz)` : sql<Date>`COALESCE(hide_call_started_at, pg_catalog.clock_timestamp())`,
-          hide_active_calls: remainingActive,
+          hide_active_calls: nextDoneActive,
           ...(keepUncertain
             ? {
                 ...(hadOverlap || overlappedThisAttempt ? { hide_overlap_attempt: message.hide_attempt } : { hide_overlap_attempt: null }),
                 hide_uncertain: true,
                 hide_uncertain_at: uncertainFloorAt,
               }
-            : { hide_overlap_attempt: null, hide_uncertain: false, hide_uncertain_at: null, hide_uncheckable: false }),
+            : { hide_overlap_attempt: null, hide_uncertain: false, hide_uncertain_at: null, hide_uncheckable: false, hide_recheck_after: null }),
           hide_settled_at: dbClockNow(),
         })
         .where('org_id', '=', ctx.orgId)
@@ -3508,8 +3511,8 @@ export const conversationHideRecord = defineCommand({
     }
     const nextActive = message.hide_active_calls.filter((k) => k !== input.callKey);
     if (result.kind === 'unknown') {
-      const unknownAmbigTag = `ambig:${message.hide_request}`;
-      const nextUnknownActive = nextActive.includes(unknownAmbigTag) ? nextActive : [...nextActive, unknownAmbigTag];
+      const unknownAmbigTag = message.hide_request === 'hide' || message.hide_request === 'unhide' ? `ambig:${message.hide_request}` : null;
+      const nextUnknownActive = unknownAmbigTag && !nextActive.includes(unknownAmbigTag) ? [...nextActive, unknownAmbigTag] : nextActive;
       // Left requested: the job asks again (the same call, which is safe); after its last try a person asks again.
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
@@ -5065,6 +5068,7 @@ async function pruneUncertainPages(
         AND m.channel_connection_id = ${connectionId}::uuid
         AND m.hide_uncertain = true
         AND NOT m.hide_uncheckable
+        AND (m.hide_recheck_after IS NULL OR m.hide_recheck_after <= ${ctx.now}::timestamptz)
         AND m.kind = 'comment_thread'
         AND m.direction = 'in'
         AND m.external_message_id IS NOT NULL
@@ -5223,6 +5227,7 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
             .where('m.direction', '=', 'in')
             .where('m.hide_uncertain', '=', true)
             .where('m.hide_uncheckable', '=', false)
+            .where((eb) => eb.or([eb('m.hide_recheck_after', 'is', null), eb('m.hide_recheck_after', '<=', ctx.now)]))
             .where('m.external_message_id', 'is not', null);
           if (afterId !== null) q = q.where('m.id', '>', afterId);
           if (uptoId !== null) q = q.where('m.id', '<=', uptoId);
@@ -5337,13 +5342,13 @@ export function conversationHistoryRecordCommand(options: ConversationQuotaOptio
       let versionMatches = true;
       let storedPages: HistoryUncertainPages = {};
       if (input.uncertain !== undefined) {
-        // Lock connection first (FOR NO KEY UPDATE) so concurrent erase_contact/purge/polls serialize before reading/merging state.
+        // Lock connection FOR UPDATE upfront so youtubeRecord never upgrades from FOR NO KEY UPDATE after updating conversation_message.
         const connRow = await ctx.trx
           .selectFrom('ludy_kernel.channel_connection')
           .select(['id', 'hide_uncertain_pages'])
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', input.connectionId)
-          .forNoKeyUpdate()
+          .forUpdate()
           .executeTakeFirst();
         storedPages = parseUncertainPages(connRow?.hide_uncertain_pages);
         versionMatches =
@@ -5351,26 +5356,26 @@ export function conversationHistoryRecordCommand(options: ConversationQuotaOptio
           hashUncertainPages(storedPages) === input.uncertain.expectedPagesVersion;
       }
       if (input.uncertain?.uncheckableTargets && input.uncertain.uncheckableTargets.length > 0) {
-        const uncheckableThreads = input.uncertain.uncheckableTargets.filter((k) => k.startsWith('thread:')).map((k) => k.slice('thread:'.length));
-        const uncheckableVideos = input.uncertain.uncheckableTargets.filter((k) => k.startsWith('video:')).map((k) => k.slice('video:'.length));
-        if (uncheckableThreads.length > 0 || uncheckableVideos.length > 0) {
+        const checkedIso = input.uncertain.checkedAt ?? null;
+        const permanentIds = [...new Set(input.uncertain.uncheckableTargets.filter((item) => item.permanent).flatMap((item) => item.messageIds))];
+        const recheckIds = [...new Set(input.uncertain.uncheckableTargets.filter((item) => !item.permanent).flatMap((item) => item.messageIds))];
+        for (const [isPermanent, ids] of [
+          [true, permanentIds],
+          [false, recheckIds],
+        ] as const) {
+          if (ids.length === 0) continue;
           await sql`
             UPDATE ludy_kernel.conversation_message AS m
-            SET hide_uncheckable = true
-            FROM ludy_kernel.conversation AS c
+            SET ${isPermanent ? sql`hide_uncheckable = true` : sql`hide_recheck_after = ${ctx.now}::timestamptz + interval '24 hours'`}
             WHERE m.org_id = ${ctx.orgId}::uuid
               AND m.channel_connection_id = ${input.connectionId}::uuid
               AND m.hide_uncertain = true
               AND NOT m.hide_uncheckable
+              AND m.hide_request IS NULL
               AND m.kind = 'comment_thread'
               AND m.direction = 'in'
-              AND m.external_message_id IS NOT NULL
-              AND c.org_id = m.org_id
-              AND c.id = m.conversation_id
-              AND (
-                (${uncheckableThreads.length > 0}::boolean AND m.external_message_id <> c.external_thread_id AND c.external_thread_id = ANY (${uncheckableThreads}::text[]))
-                OR (${uncheckableVideos.length > 0}::boolean AND m.external_message_id = c.external_thread_id AND c.external_post_id = ANY (${uncheckableVideos}::text[]))
-              )`.execute(ctx.trx);
+              AND m.external_message_id = ANY (${ids}::text[])
+              AND (${checkedIso === null}::boolean OR m.hide_uncertain_at IS NULL OR m.hide_uncertain_at <= ${checkedIso}::timestamptz)`.execute(ctx.trx);
         }
       }
       if (versionMatches && typeof input.uncertain?.lastMessageId === 'string') {

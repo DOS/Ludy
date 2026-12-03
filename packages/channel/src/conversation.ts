@@ -160,6 +160,11 @@ export interface ConversationHistoryInput {
   uncertainPages?: ConversationUncertainPageState | undefined;
   uncertainPagesVersion?: string | undefined;
 }
+export interface ConversationUncheckableTarget {
+  target: string;
+  messageIds: string[];
+  permanent: boolean;
+}
 export type ConversationHistoryResult =
   // `complete`: every chat read reached back to `since` (or its beginning), so no gap is left; `oldest` is the date of the oldest
   // message that was read (null when none).
@@ -174,7 +179,7 @@ export type ConversationHistoryResult =
       quotaUntil?: Date;
       uncertainCheckedUntil?: string | null;
       uncertainPages?: ConversationUncertainPageState;
-      uncheckableTargets?: string[];
+      uncheckableTargets?: ConversationUncheckableTarget[];
     }
   // `quotaUntil`: the platform refused for its quota, which resets at that time; nothing is asked before it.
   | {
@@ -185,7 +190,7 @@ export type ConversationHistoryResult =
       quotaUntil?: Date;
       uncertainCheckedUntil?: string | null;
       uncertainPages?: ConversationUncertainPageState;
-      uncheckableTargets?: string[];
+      uncheckableTargets?: ConversationUncheckableTarget[];
     };
 
 // Turning a provider's chats on or off at the platform (Telegram bot chats, #3132): the webhook is pointed at the deployment or taken away. The

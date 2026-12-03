@@ -1001,6 +1001,7 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
             ...(answer.uncertainCheckedUntil !== undefined ? { lastMessageId: answer.uncertainCheckedUntil } : {}),
             ...(answer.uncertainPages !== undefined ? { pages: answer.uncertainPages } : {}),
             ...(work.uncertainPagesVersion ? { expectedPagesVersion: work.uncertainPagesVersion } : {}),
+            ...(work.observedAt ? { checkedAt: work.observedAt } : {}),
             ...(answer.uncheckableTargets !== undefined ? { uncheckableTargets: answer.uncheckableTargets } : {}),
           },
         }

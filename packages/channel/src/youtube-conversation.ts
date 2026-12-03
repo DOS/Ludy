@@ -6,7 +6,7 @@
 // The platform facts of the poll and the reply are tagged in the plan: none was read from the official page (the build session's network denied
 // developers.google.com), so the field names and the cost of those requests are [M]/[O] until docs/runbooks/youtube-conversations-live-check.md settles
 // them. The facts of `hide` were read from the official page of comments.setModerationStatus (2026-11-19, #3808): see the comment on the method.
-import type { ConversationAdapter, ConversationCallResult, ConversationHideInput, ConversationHideResult, ConversationHistoryInput, ConversationHistoryResult, ConversationReplyInput, ConversationUncertainPageState, InboundConversationEvent } from './conversation.ts';
+import type { ConversationAdapter, ConversationCallResult, ConversationHideInput, ConversationHideResult, ConversationHistoryInput, ConversationHistoryResult, ConversationReplyInput, ConversationUncheckableTarget, ConversationUncertainPageState, InboundConversationEvent } from './conversation.ts';
 
 // YouTube's own limit on a comment [U]; the core's reply is shorter (CONVERSATION_REPLY_MAX), so this is the adapter's own last check.
 export const YOUTUBE_COMMENT_TEXT_MAX = 10_000;
@@ -232,7 +232,7 @@ export class YouTubeConversations implements ConversationAdapter {
       }
     }
     const nextDeferred = new Map(deferredById);
-    const uncheckableTargets = new Set<string>();
+    const uncheckableTargets = new Map<string, ConversationUncheckableTarget>();
     let lastCheckedMessageId: string | null = null;
     const targetOf = (u: { messageId: string; threadId: string; postId: string | null }): string | null => {
       if (u.threadId !== u.messageId && COMMENT_ID.test(u.threadId)) return `thread:${u.threadId}`;
@@ -273,7 +273,7 @@ export class YouTubeConversations implements ConversationAdapter {
         // Keep the current 25-comment batch pinned until heldForReview drains all pages so no held comments are skipped across batches.
         ...(uncertain.length > 0 ? { uncertainCheckedUntil: nextHeldPageToken !== undefined ? null : lastCheckedMessageId } : {}),
         ...(emitPages ? { uncertainPages: pages } : {}),
-        ...(uncheckableTargets.size > 0 ? { uncheckableTargets: [...uncheckableTargets].slice(0, MAX_UNCERTAIN_PAGE_TARGETS) } : {}),
+        ...(uncheckableTargets.size > 0 ? { uncheckableTargets: [...uncheckableTargets.values()].slice(0, MAX_UNCERTAIN_PAGE_TARGETS) } : {}),
       };
     };
     const buildFailed = (retry: boolean, code: string, quotaUntil?: Date): ConversationHistoryResult => ({
@@ -576,16 +576,17 @@ export class YouTubeConversations implements ConversationAdapter {
         if (c.result.kind === 'rejected' && c.result.error === 'rate_limited') return { rateLimitCode: c.result.code };
         if (!isRetryablePageError(c)) {
           nextTargets.delete(key);
-          const isPermanentTargetLoss =
+          const isPermanentLoss =
             c.result.kind === 'rejected' &&
-            (c.result.code === 'YOUTUBE_COMMENT_GONE' ||
-              c.result.code === 'YOUTUBE_COMMENTS_OFF' ||
-              c.result.code === 'YOUTUBE_FORBIDDEN' ||
-              (tok === null && c.result.code === 'YOUTUBE_BAD_REQUEST'));
-          if (isPermanentTargetLoss) {
-            uncheckableTargets.add(key);
-            for (const u of uncertain) {
-              if (targetOf(u) === key) confirmedUncertainIds.add(u.messageId);
+            (c.result.code === 'YOUTUBE_COMMENT_GONE' || (tok === null && c.result.code === 'YOUTUBE_BAD_REQUEST'));
+          const isTempDisabled =
+            c.result.kind === 'rejected' &&
+            (c.result.code === 'YOUTUBE_COMMENTS_OFF' || c.result.code === 'YOUTUBE_FORBIDDEN');
+          if (isPermanentLoss || isTempDisabled) {
+            const matchedIds = uncertain.filter((u) => targetOf(u) === key && !confirmedUncertainIds.has(u.messageId)).map((u) => u.messageId);
+            if (matchedIds.length > 0) {
+              uncheckableTargets.set(key, { target: key, messageIds: matchedIds, permanent: isPermanentLoss });
+              for (const id of matchedIds) confirmedUncertainIds.add(id);
             }
           }
         }

@@ -1169,9 +1169,15 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
     );
     expect(mergedPages.rows[0]?.hide_uncertain_pages?.deferredThreads?.map((d) => d.id)).toEqual([tLiveVideoThread]);
 
-    // uncheckableTargets keeps hide_uncertain = true and hidden_at unchanged while excluding the dead target from future history_begin polls.
+    // uncheckableTargets keeps hide_uncertain = true and hidden_at unchanged, scopes permanent vs 24h backoff strictly
+    // to polled messageIds at checkedAt, and skips newer hide attempts started after checkedAt.
     const tDeadVidThread = 'UgxDEADVIDEOTHREADDDDDDDDDDD';
+    const tNewerOnSameVid = 'UgxNEWERSAMEVIDEODDDDDDDDDDD';
+    const tTempOffThread = 'UgxTEMPOFFTHREADDDDDDDDDDDDD';
     const DEAD_VIDEO = 'dEaDvIdEo01';
+    const TEMP_VIDEO = 'tEmPvIdEo02';
+    const beforeCheckedAt = new Date(Date.now() - 10_000).toISOString();
+    const afterCheckedAt = new Date(Date.now() + 10_000).toISOString();
     await worker.execute(
       'kernel.conversation.ingest',
       {
@@ -1187,14 +1193,40 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
             text: 'Video sắp xóa',
             at: new Date().toISOString(),
           },
+          {
+            kind: 'comment_thread',
+            threadId: tNewerOnSameVid,
+            postId: DEAD_VIDEO,
+            messageId: tNewerOnSameVid,
+            direction: 'in',
+            contact: { id: 'UCnewersamevid1234567890' },
+            text: 'Bình luận mới hơn trên cùng video',
+            at: new Date().toISOString(),
+          },
+          {
+            kind: 'comment_thread',
+            threadId: tTempOffThread,
+            postId: TEMP_VIDEO,
+            messageId: tTempOffThread,
+            direction: 'in',
+            contact: { id: 'UCtempoff123456789012345' },
+            text: 'Bình luận tạm tắt',
+            at: new Date().toISOString(),
+          },
         ],
       },
       { actor: SYSTEM, orgId },
     );
     await admin((c) =>
       c.query(
-        'UPDATE ludy_kernel.conversation_message SET hide_uncertain = true, hide_uncertain_at = now() WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = $3',
-        [orgId, connectionId, tDeadVidThread],
+        'UPDATE ludy_kernel.conversation_message SET hide_uncertain = true, hide_uncertain_at = $3 WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id IN ($4, $5)',
+        [orgId, connectionId, beforeCheckedAt, tDeadVidThread, tTempOffThread],
+      ),
+    );
+    await admin((c) =>
+      c.query(
+        'UPDATE ludy_kernel.conversation_message SET hide_uncertain = true, hide_uncertain_at = $3 WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = $4',
+        [orgId, connectionId, afterCheckedAt, tNewerOnSameVid],
       ),
     );
     await worker.execute(
@@ -1204,7 +1236,13 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
         complete: true,
         gapFrom: null,
         gapTo: null,
-        uncertain: { uncheckableTargets: [`video:${DEAD_VIDEO}`] },
+        uncertain: {
+          checkedAt: new Date().toISOString(),
+          uncheckableTargets: [
+            { target: `video:${DEAD_VIDEO}`, messageIds: [tDeadVidThread, tNewerOnSameVid], permanent: true },
+            { target: `video:${TEMP_VIDEO}`, messageIds: [tTempOffThread], permanent: false },
+          ],
+        },
       },
       { actor: SYSTEM, orgId },
     );
@@ -1215,7 +1253,26 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
       ),
     );
     expect(deadRow.rows[0]).toMatchObject({ hide_uncertain: true, hide_uncheckable: true, hidden_at: null });
+    const newerRow = await admin((c) =>
+      c.query<{ hide_uncertain: boolean; hide_uncheckable: boolean }>(
+        'SELECT hide_uncertain, hide_uncheckable FROM ludy_kernel.conversation_message WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = $3',
+        [orgId, connectionId, tNewerOnSameVid],
+      ),
+    );
+    expect(newerRow.rows[0]).toMatchObject({ hide_uncertain: true, hide_uncheckable: false });
+    const tempRow = await admin((c) =>
+      c.query<{ hide_uncertain: boolean; hide_uncheckable: boolean; hide_recheck_after: Date | null }>(
+        'SELECT hide_uncertain, hide_uncheckable, hide_recheck_after FROM ludy_kernel.conversation_message WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = $3',
+        [orgId, connectionId, tTempOffThread],
+      ),
+    );
+    expect(tempRow.rows[0]?.hide_uncertain).toBe(true);
+    expect(tempRow.rows[0]?.hide_uncheckable).toBe(false);
+    expect(tempRow.rows[0]?.hide_recheck_after).not.toBeNull();
     const afterUncheckableBegin = await worker.execute<{ uncertainComments?: Array<{ messageId: string }> }>('kernel.conversation.history_begin', { connectionId }, { actor: SYSTEM, orgId });
-    expect((afterUncheckableBegin.uncertainComments ?? []).map((u) => u.messageId)).not.toContain(tDeadVidThread);
+    const nextIds = (afterUncheckableBegin.uncertainComments ?? []).map((u) => u.messageId);
+    expect(nextIds).not.toContain(tDeadVidThread);
+    expect(nextIds).not.toContain(tTempOffThread);
+    expect(nextIds).toContain(tNewerOnSameVid);
   });
 });

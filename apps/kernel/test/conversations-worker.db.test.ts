@@ -1257,5 +1257,20 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     await rt.execute('kernel.conversation.hide', { messageId: m8, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
     expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m8, connectionId: o.connectionId, action: 'hide', hideAttempt: 2 })).toBe('done');
     expect((await detail(o, t8)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideUncertain: true });
+
+    // A (hide, unknown) -> B (unhide, done) -> C (unhide, done) before sync keeps ambig:hide so C still retains hideUncertain = true.
+    await park(sandboxNoticeBody({ accountId: o.accountId, events: [event('c-stale-hide-9', 'Spam 9', { messageId: 'm-stale-9' })] }));
+    await intake();
+    const t9 = await threadOf(o, 'c-stale-hide-9');
+    const m9 = (await detail(o, t9)).messages[0]?.id as string;
+    await rt.execute('kernel.conversation.hide', { messageId: m9, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    const beginA9 = await worker.execute<{ callKey: string }>('kernel.conversation.hide_begin', { messageId: m9, hideAttempt: 1 }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect(await worker.execute('kernel.conversation.hide_record', { messageId: m9, callKey: beginA9.callKey, result: { kind: 'unknown', code: 'TIMEOUT' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'unknown' });
+    await rt.execute('kernel.conversation.hide', { messageId: m9, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
+    expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m9, connectionId: o.connectionId, action: 'hide', hideAttempt: 2 })).toBe('done');
+    expect((await detail(o, t9)).messages[0]).toMatchObject({ hidden: false, hideUncertain: true });
+    await rt.execute('kernel.conversation.hide', { messageId: m9, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
+    expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m9, connectionId: o.connectionId, action: 'hide', hideAttempt: 3 })).toBe('done');
+    expect((await detail(o, t9)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideUncertain: true });
   });
 });
