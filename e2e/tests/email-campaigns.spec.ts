@@ -72,7 +72,8 @@ test('an owner composes, approves, sends a marketing campaign to Mailpit, and th
             spf_ok = true,
             dkim_ok = true,
             dmarc_present = true,
-            verified_at = now()
+            verified_at = now(),
+            next_check_at = now() + interval '1 day'
        FROM ludy_kernel.tenant t
       WHERE d.org_id = t.org_id
         AND t.slug = :'slug'

@@ -26,16 +26,16 @@ export const emailManifest = defineModule({
       campaign_recipient: columns([
         'org_id', 'id', 'campaign_id', 'contact_point_id', 'status', 'mail_message_id', 'skip_reason', 'queued_at', 'sent_at', 'created_at', 'updated_at',
       ]),
+      // Append-only consent ledger (email plan section 3.6, ADR-0034): non-PII contact_point_id, bounded source origin tag, and legal consent text version / metadata hash.
+      consent_event: columns(['org_id', 'id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at', 'created_at']),
+      // The sealed DKIM private key of a domain: definer-only machinery (dkim_key_put), no grant to any login role.
+      dkim_key: columns(['org_id', 'id', 'sender_domain_id', 'key_id', 'sealed_at'], { envelope: 'sensitive' }),
       marketing_setting: columns([
         'org_id', 'id', 'qc_label_enabled', 'four_eyes_above', 'four_eyes_enabled',
         'warmup_daily_cap', 'warmup_last_scaled_on', 'max_daily_cap',
         'guard_paused_at', 'guard_pause_reason', 'guard_complaint_rate', 'guard_bounce_rate',
         'guard_resumed_at', 'guard_resumed_by', 'guard_resume_reason', 'created_at', 'updated_at',
       ]),
-      // Append-only consent ledger (email plan section 3.6, ADR-0034): non-PII contact_point_id, bounded source origin tag, and legal consent text version / metadata hash.
-      consent_event: columns(['org_id', 'id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at', 'created_at']),
-      // The sealed DKIM private key of a domain: definer-only machinery (dkim_key_put), no grant to any login role.
-      dkim_key: columns(['org_id', 'id', 'sender_domain_id', 'key_id', 'sealed_at'], { envelope: 'sensitive' }),
       // Single-use SHA-256 hashes of pending double opt-in confirmation tokens: definer-only machinery (signup_form_* and opt_in_token_put), never raw tokens.
       opt_in_token: columns(['org_id', 'id', 'contact_point_id', 'topic_id', 'token_sha256', 'source', 'consent_text_version', 'expires_at', 'consumed_at', 'created_at']),
       // A domain an org sends from and what the last DNS check found. verify_token is the value of the proof-of-control TXT record, published in

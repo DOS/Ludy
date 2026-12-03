@@ -390,7 +390,8 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
 
     // Schedule & sweep dispatch.
     await api.execute('email.campaign.schedule', { id: camp.id }, { actor: asUser(owner.userId), orgId: owner.orgId });
-    await sweepEmailCampaigns(workerDb, worker);
+    const swept = await sweepEmailCampaigns(workerDb, worker);
+    expect(swept).toBe(1);
 
     const sentOut: OutboundMail[] = [];
     const mockMailer: MailProvider = {

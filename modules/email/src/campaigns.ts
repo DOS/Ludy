@@ -1082,7 +1082,7 @@ export const emailCampaignSchedule = defineCommand({
       .updateTable('ludy_email.campaign')
       .set({
         status: 'scheduled',
-        scheduled_at: sendAt,
+        scheduled_at: input.sendAt ? sendAt : sql<Date>`LEAST(pg_catalog.now(), ${ctx.now}::timestamptz)`,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -1090,7 +1090,11 @@ export const emailCampaignSchedule = defineCommand({
       .execute();
 
     const loaded = (await loadCampaignWithNames(ctx, existing.id))!;
-    ctx.audit({ campaignId: loaded.id, scheduledAt: sendAt.toISOString(), senderDomain: from.domain });
+    ctx.audit({
+      campaignId: loaded.id,
+      scheduledAt: (loaded.scheduled_at ?? sendAt).toISOString(),
+      senderDomain: from.domain,
+    });
     return campaignView(loaded);
   },
 });
