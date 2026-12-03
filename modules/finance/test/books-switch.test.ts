@@ -223,5 +223,25 @@ describe('switchState', () => {
       nextSwitchRegime: 'tt99',
       blockers: [{ code: 'MIN_PERIOD_REQUIRED', regime: 'tt133', effectiveFrom: '2027-01-01', earliestSwitchDate: '2028-01-01', nextSwitchDate: '2028-01-01' }],
     });
+
+    // When multiple future rows exist, scheduled names the earliest upcoming switch and marks it non-cancellable (a later row blocks cancel).
+    expect(switchState(facts({ today: '2026-11-28', rows: [{ regime: 'tt99', chartVersion: '2026.1', effectiveFrom: '2027-01-01' }, { regime: 'tt133', chartVersion: '2026.1', effectiveFrom: '2028-01-01' }] }))).toEqual({
+      regime: 'tt133',
+      chartVersion: '2026.1',
+      since: null,
+      scheduled: { regime: 'tt99', effectiveFrom: '2027-01-01', cancellable: false },
+      nextSwitchDate: null,
+      nextSwitchRegime: null,
+      blockers: [{ code: 'ALREADY_TT99', effectiveFrom: '2027-01-01' }],
+    });
+
+    // A baseline TT133 row with no preceding TT99 row does not impose a 1-year minimum on switching to TT99.
+    expect(switchState(facts({ today: '2026-02-01', rows: [{ regime: 'tt133', chartVersion: '2026.1', effectiveFrom: '2026-01-01' }] }))).toMatchObject({
+      regime: 'tt133',
+      since: '2026-01-01',
+      nextSwitchDate: '2026-01-01',
+      nextSwitchRegime: 'tt99',
+      blockers: [],
+    });
   });
 });

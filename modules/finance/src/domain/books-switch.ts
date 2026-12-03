@@ -80,11 +80,14 @@ export function switchState(facts: SwitchFacts): SwitchState {
   // Every entry counts under a date: its own, except an opening entry, which counts a day later.
   const openingDates = facts.openingEntries.map(openingChartDate);
   const lastCounted = [facts.lastOrdinaryDate, ...openingDates].filter((d): d is string => d !== null).sort().at(-1) ?? null;
-  const scheduledRow = [...rows].reverse().find((r) => r.effectiveFrom > facts.today);
+  const futureRows = rows.filter((r) => r.effectiveFrom > facts.today);
+  const scheduledRow = futureRows[0];
   if (scheduledRow) {
     const scheduledRegime: BooksRegimeCode = scheduledRow.regime === 'tt99' ? 'tt99' : 'tt133';
-    const hasPredecessor = rows.some((r) => r.effectiveFrom < scheduledRow.effectiveFrom);
-    const cancellable = (lastCounted === null || lastCounted < scheduledRow.effectiveFrom) && (scheduledRegime === 'tt99' || hasPredecessor);
+    const prevRow = [...rows].reverse().find((r) => r.effectiveFrom < scheduledRow.effectiveFrom);
+    const hasValidPredecessor = scheduledRegime === 'tt99' || prevRow?.regime === 'tt99';
+    // cancel_books_regime refuses BOOKS_LATER_ROW if a later row exists, so only the sole/last future row is cancellable.
+    const cancellable = futureRows.length === 1 && (lastCounted === null || lastCounted < scheduledRow.effectiveFrom) && hasValidPredecessor;
     const blockers: BooksBlocker[] = scheduledRegime === 'tt99' ? [{ code: 'ALREADY_TT99', effectiveFrom: scheduledRow.effectiveFrom }] : [];
     return {
       regime,
@@ -98,7 +101,10 @@ export function switchState(facts: SwitchFacts): SwitchState {
   }
   const nextSwitchRegime: BooksRegimeCode = regime === 'tt99' ? 'tt133' : 'tt99';
   const earliestStart = earliestTt99Start(facts.fiscalYearEndMonth);
-  const minPeriodStart = inForce ? addFiscalYears(inForce.effectiveFrom, 1) : null;
+  const inForceHasMinPeriod =
+    inForce !== undefined &&
+    (inForce.regime === 'tt99' || rows.some((r) => r.effectiveFrom < inForce.effectiveFrom && r.regime === 'tt99'));
+  const minPeriodStart = inForceHasMinPeriod && inForce ? addFiscalYears(inForce.effectiveFrom, 1) : null;
   const floorDate = minPeriodStart !== null && minPeriodStart > earliestStart ? minPeriodStart : earliestStart;
   const afterEntries = firstFiscalYearStartAfter(lastCounted, facts.fiscalYearEndMonth);
   const nextSwitchDate = afterEntries > floorDate ? afterEntries : floorDate;

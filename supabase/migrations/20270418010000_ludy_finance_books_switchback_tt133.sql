@@ -72,8 +72,12 @@ BEGIN
   IF FOUND AND (v_regime, v_version) <> ('tt133', '2026.1') THEN
     RAISE EXCEPTION 'BOOKS_ALREADY_TT99' USING DETAIL = pg_catalog.json_build_object('regime', v_regime, 'chartVersion', v_version, 'since', v_from)::text;
   END IF;
-  -- Returning from an explicit TT133 switchback row requires at least one full annual accounting period (Circular 99 Art. 31(3)).
-  IF FOUND AND p_effective_from < (v_from + pg_catalog.make_interval(years => 1))::date THEN
+  -- Returning from an explicit TT133 switchback row (preceded by TT99) requires at least one full annual accounting period (Circular 99 Art. 31(3)).
+  IF FOUND AND p_effective_from < (v_from + pg_catalog.make_interval(years => 1))::date
+     AND EXISTS (
+       SELECT 1 FROM ludy_finance.legal_entity_books b2
+       WHERE b2.org_id = v_org AND b2.legal_entity_id = v_entity AND b2.effective_from < v_from AND b2.regime = 'tt99'
+     ) THEN
     RAISE EXCEPTION 'BOOKS_MIN_PERIOD_REQUIRED' USING ERRCODE = 'P0001',
       DETAIL = pg_catalog.json_build_object(
         'regime', v_regime,
@@ -158,12 +162,16 @@ BEGIN
   -- The entity's books and entries are held until this commits: no posting reads them, and none is written, in between.
   INSERT INTO ludy_finance.period_lock (org_id, legal_entity_id) VALUES (v_org, v_entity) ON CONFLICT (org_id, legal_entity_id) DO NOTHING;
   PERFORM 1 FROM ludy_finance.period_lock p WHERE p.org_id = v_org AND p.legal_entity_id = v_entity FOR UPDATE;
-  -- Idempotency: the same switchback choice again is answered when no later row exists, not written twice.
+  -- Idempotency: the same switchback choice again is answered when its immediate predecessor is TT99 and no later row exists.
   IF EXISTS (
     SELECT 1 FROM ludy_finance.legal_entity_books b
     WHERE b.org_id = v_org AND b.legal_entity_id = v_entity AND b.effective_from = p_effective_from
       AND b.regime = 'tt133' AND b.chart_version = '2026.1'
-  ) AND NOT EXISTS (
+  ) AND (
+    SELECT b2.regime FROM ludy_finance.legal_entity_books b2
+    WHERE b2.org_id = v_org AND b2.legal_entity_id = v_entity AND b2.effective_from < p_effective_from
+    ORDER BY b2.effective_from DESC LIMIT 1
+  ) = 'tt99' AND NOT EXISTS (
     SELECT 1 FROM ludy_finance.legal_entity_books b
     WHERE b.org_id = v_org AND b.legal_entity_id = v_entity AND b.effective_from > p_effective_from
   ) THEN
@@ -224,6 +232,8 @@ DECLARE
   v_org uuid := ludy_kernel.ctx_org_id();
   v_entity uuid;
   v_regime text;
+  v_version text;
+  v_prev_regime text;
   v_later date;
   v_deleted integer;
   v_pending uuid[];
@@ -239,19 +249,16 @@ BEGIN
   END IF;
   INSERT INTO ludy_finance.period_lock (org_id, legal_entity_id) VALUES (v_org, v_entity) ON CONFLICT (org_id, legal_entity_id) DO NOTHING;
   PERFORM 1 FROM ludy_finance.period_lock p WHERE p.org_id = v_org AND p.legal_entity_id = v_entity FOR UPDATE;
-  SELECT b.regime INTO v_regime
+  SELECT b.regime, b.chart_version INTO v_regime, v_version
   FROM ludy_finance.legal_entity_books b
   WHERE b.org_id = v_org AND b.legal_entity_id = v_entity AND b.effective_from = p_effective_from;
-  IF NOT FOUND OR (
-    v_regime <> 'tt99'
-    AND NOT (
-      v_regime = 'tt133'
-      AND EXISTS (
-        SELECT 1 FROM ludy_finance.legal_entity_books b2
-        WHERE b2.org_id = v_org AND b2.legal_entity_id = v_entity AND b2.effective_from < p_effective_from
-      )
-    )
-  ) THEN
+  IF FOUND AND v_regime = 'tt133' THEN
+    SELECT b2.regime INTO v_prev_regime
+    FROM ludy_finance.legal_entity_books b2
+    WHERE b2.org_id = v_org AND b2.legal_entity_id = v_entity AND b2.effective_from < p_effective_from
+    ORDER BY b2.effective_from DESC LIMIT 1;
+  END IF;
+  IF NOT FOUND OR (v_regime <> 'tt99' AND NOT (v_regime = 'tt133' AND v_prev_regime = 'tt99')) THEN
     RAISE EXCEPTION 'BOOKS_NOT_FOUND' USING DETAIL = pg_catalog.json_build_object('effectiveFrom', p_effective_from)::text;
   END IF;
   SELECT min(b.effective_from) INTO v_later FROM ludy_finance.legal_entity_books b
@@ -264,13 +271,14 @@ BEGIN
   IF v_pending IS NOT NULL THEN
     RAISE EXCEPTION 'BOOKS_PENDING_PROPOSALS' USING DETAIL = pg_catalog.json_build_object('proposalIds', v_pending)::text;
   END IF;
-  -- Only an unused tt99 row or an unused tt133 switchback row (with a preceding row) of this org and entity; the guard refuses (BOOKS_REGIME_IN_USE) once an entry falls under it.
+  -- Only an unused tt99 row or an unused tt133 switchback row (immediately preceded by tt99) of this org and entity; the guard refuses (BOOKS_REGIME_IN_USE) once an entry falls under it.
   DELETE FROM ludy_finance.legal_entity_books b
   WHERE b.org_id = v_org AND b.legal_entity_id = v_entity AND b.effective_from = p_effective_from;
   GET DIAGNOSTICS v_deleted = ROW_COUNT;
   IF v_deleted = 0 THEN
     RAISE EXCEPTION 'BOOKS_NOT_FOUND' USING DETAIL = pg_catalog.json_build_object('effectiveFrom', p_effective_from)::text;
   END IF;
+  PERFORM pg_catalog.set_config('ludy.cancelled_books_regime', v_regime || ':' || v_version, true);
   RETURN true;
 END $$;
 

@@ -125,11 +125,12 @@ export const booksRegimeSet = defineCommand({
   access: ['owner'],
   handler: async (ctx, input): Promise<BooksRegimeResult> => {
     const entity = await resolveLegalEntity(ctx, input.legalEntityId);
-    const chosenRegime = input.regime === 'tt133' ? TT133.regime : TT99.regime;
-    const chosenChart = input.regime === 'tt133' ? TT133.chartVersion : TT99.chartVersion;
-    const dbFn = input.regime === 'tt133' ? 'revert_books_regime' : 'set_books_regime';
+    const targetRegime = input.regime ?? 'tt99';
+    const chosenRegime = targetRegime === 'tt133' ? TT133.regime : TT99.regime;
+    const chosenChart = targetRegime === 'tt133' ? TT133.chartVersion : TT99.chartVersion;
+    const dbFn = targetRegime === 'tt133' ? 'revert_books_regime' : 'set_books_regime';
     const activityText =
-      input.regime === 'tt133'
+      targetRegime === 'tt133'
         ? `Chuyển lại Thông tư 133 từ ${dateLabel(input.effectiveFrom)}`
         : `Chọn Thông tư 99 từ ${dateLabel(input.effectiveFrom)}`;
     ctx.audit({
@@ -156,21 +157,18 @@ export const booksRegimeCancel = defineCommand({
   access: ['owner', 'admin'],
   handler: async (ctx, input): Promise<BooksRegimeResult> => {
     const entity = await resolveLegalEntity(ctx, input.legalEntityId);
-    const scheduled = await ctx.trx
-      .selectFrom('ludy_finance.legal_entity_books')
-      .select(['regime', 'chart_version'])
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', entity)
-      .where('effective_from', '=', input.effectiveFrom)
-      .executeTakeFirst();
-    const cancelledRegime = scheduled?.regime ?? TT99.regime;
-    const cancelledChart = scheduled?.chart_version ?? TT99.chartVersion;
+    ctx.audit({ legalEntityId: entity, effectiveFrom: input.effectiveFrom });
+    await call(ctx, 'cancel_books_regime', entity, input.effectiveFrom);
+    // Read the exact regime/chart deleted under period_lock FOR UPDATE inside cancel_books_regime().
+    const cancelledSetting = await sql<{ val: string | null }>`SELECT pg_catalog.current_setting('ludy.cancelled_books_regime', true) AS val`.execute(ctx.trx);
+    const [rawRegime, rawChart] = (cancelledSetting.rows[0]?.val ?? '').split(':');
+    const cancelledRegime = rawRegime === 'tt133' ? TT133.regime : TT99.regime;
+    const cancelledChart = rawChart || (cancelledRegime === 'tt133' ? TT133.chartVersion : TT99.chartVersion);
     const cancelText =
       cancelledRegime === 'tt133'
         ? `Hủy lựa chọn chuyển lại Thông tư 133 từ ${dateLabel(input.effectiveFrom)}`
         : `Hủy lựa chọn Thông tư 99 từ ${dateLabel(input.effectiveFrom)}`;
     ctx.audit({ legalEntityId: entity, regime: cancelledRegime, chartVersion: cancelledChart, effectiveFrom: input.effectiveFrom });
-    await call(ctx, 'cancel_books_regime', entity, input.effectiveFrom);
     await ctx.activity('kernel.legal_entity', entity, 'books.regime_cancelled', cancelText);
     await ctx.emit('finance.books.regime_cancelled', { legalEntityId: entity, regime: cancelledRegime, effectiveFrom: input.effectiveFrom });
     return { legalEntityId: entity, regime: cancelledRegime, chartVersion: cancelledChart, effectiveFrom: input.effectiveFrom };

@@ -137,6 +137,16 @@ function EntityBooks({ entity, role, named }: { entity: BooksRegimeEntity; role:
   const offered = entity.nextSwitchDate;
   const offeredRegime = entity.nextSwitchRegime;
   const scheduled = entity.scheduled;
+  const offerKey = offered && offeredRegime ? `${entity.legalEntityId}:${offeredRegime}:${offered}` : null;
+  const prevOfferKey = useRef(offerKey);
+  const resetSet = set.reset;
+  useEffect(() => {
+    if (prevOfferKey.current === offerKey) return;
+    prevOfferKey.current = offerKey;
+    setNotified(false);
+    resetSet();
+    setMode((cur) => (cur === 'choose' ? null : cur));
+  }, [offerKey, resetSet]);
   const waiting = waitingProposalIds(entity.blockers);
   const hasPendingProposals = entity.blockers.some((b) => b.code === 'PENDING_PROPOSALS');
   const stepUpSet = isStepUpRequired(set.error);

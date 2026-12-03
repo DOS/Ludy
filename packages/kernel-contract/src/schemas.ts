@@ -1627,7 +1627,7 @@ export const zBooksRegimeSetInput = z.object({
   legalEntityId: zId.optional(),
   effectiveFrom: zLocalDate,
   taxAuthorityNotified: z.literal(true),
-  regime: zBooksRegimeCode.default('tt99'),
+  regime: zBooksRegimeCode.optional(),
 });
 export const zBooksRegimeCancelInput = z.object({ legalEntityId: zId.optional(), effectiveFrom: zLocalDate });
 export const zBooksRegimeResult = z.object({ legalEntityId: zId, regime: z.string(), chartVersion: z.string(), effectiveFrom: zLocalDate });
