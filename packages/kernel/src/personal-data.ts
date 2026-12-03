@@ -1293,8 +1293,7 @@ function liveContactPointExistsSql(
       LEFT JOIN ludy_kernel.party p ON p.org_id = cp.org_id AND p.id = cp.party_id
      WHERE cp.org_id = ${orgScope}
        AND cp.id = ${cpRef}
-       AND cp.erased_at IS NULL
-       AND (${cpDirectMatch} OR (p.id IS NOT NULL AND ${cpPartyMatch}))
+       AND ((cp.erased_at IS NULL AND ${cpDirectMatch}) OR (p.id IS NOT NULL AND ${cpPartyMatch}))
   )`;
 }
 
@@ -3966,15 +3965,27 @@ export const personalDataErase = defineCommand({
           ).rows[0]?.rows ?? 0,
         )
       : 0;
-    const erasedCpIds = contactPoints.map((c) => c.id);
-    const legacyConsentEventCount = (await hasUnvalidatedLegacyConsentEvents(ctx.trx))
+    const hasLegacyCe = await hasUnvalidatedLegacyConsentEvents(ctx.trx);
+    const partyCpIds =
+      hasLegacyCe && partyIdList.length > 0
+        ? (
+            await ctx.trx
+              .selectFrom('ludy_kernel.contact_point')
+              .select('id')
+              .where('org_id', '=', ctx.orgId)
+              .where('party_id', 'in', partyIdList)
+              .execute()
+          ).map((c) => c.id)
+        : [];
+    const consentCpIds = [...new Set([...contactPoints.map((c) => c.id), ...partyCpIds])];
+    const legacyConsentEventCount = hasLegacyCe
       ? Number(
           (
             await sql<{ rows: string }>`
               SELECT pg_catalog.count(*)::text AS rows
                 FROM ludy_email.consent_event ce
                WHERE ce.org_id = ${ctx.orgId}::uuid
-                 AND ${legacyConsentEventMatch(probe, erasedCpIds)}`.execute(ctx.trx)
+                 AND ${legacyConsentEventMatch(probe, consentCpIds)}`.execute(ctx.trx)
           ).rows[0]?.rows ?? 0,
         )
       : 0;

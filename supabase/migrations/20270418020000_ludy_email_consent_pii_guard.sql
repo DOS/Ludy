@@ -267,6 +267,32 @@ REVOKE ALL ON FUNCTION ludy_email.normalize_consent_text_version(uuid, text)
 GRANT EXECUTE ON FUNCTION ludy_email.normalize_consent_text_version(uuid, text)
   TO ludy_tenant;
 
+-- Keep non-version updates on un-backfilled legacy signup_form rows (e.g. disabling a form before
+-- 20270418040000 runs) valid against signup_form_consent_text_version_ck. Dropped after backfill.
+CREATE OR REPLACE FUNCTION ludy_email.signup_form_legacy_version_norm()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  c_ver constant text := '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|pos-v[1-9][0-9]{0,3}|legacy-[0-9a-f]{16})$';
+BEGIN
+  IF NEW.consent_text_version IS NOT DISTINCT FROM OLD.consent_text_version
+     AND (NEW.consent_text_version IS NULL OR NEW.consent_text_version !~ c_ver) THEN
+    NEW.consent_text_version := ludy_email.normalize_consent_text_version(NEW.org_id, NEW.consent_text_version);
+  END IF;
+  RETURN NEW;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_email.signup_form_legacy_version_norm()
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
+DROP TRIGGER IF EXISTS a_signup_form_legacy_version_norm ON ludy_email.signup_form;
+CREATE TRIGGER a_signup_form_legacy_version_norm
+  BEFORE UPDATE ON ludy_email.signup_form
+  FOR EACH ROW
+  EXECUTE FUNCTION ludy_email.signup_form_legacy_version_norm();
+
 CREATE OR REPLACE FUNCTION ludy_email.normalize_consent_source(
   p_org_id uuid,
   p_source text

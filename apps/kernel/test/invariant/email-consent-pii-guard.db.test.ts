@@ -296,6 +296,12 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
          VALUES ($1, $2, $3, 'opt_out', 'api', 'unsubscribe:mailto', $4::jsonb)`,
         [orgId, contact.id, topic.id, JSON.stringify({ mailId: randomUUID() })],
       );
+
+      // Clean install validates both consent_event constraints and drops the temporary legacy partial index.
+      const idxCheck = await admin.query(
+        `SELECT 1 FROM pg_catalog.pg_indexes WHERE schemaname = 'ludy_email' AND indexname = 'consent_event_legacy_unstructured_idx'`,
+      );
+      expect(idxCheck.rows).toHaveLength(0);
     } finally {
       await admin.end();
     }
@@ -538,6 +544,34 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
            VALUES ($1, $2, $3, 'subscribed', $4)`,
           [upgOrgId, phoneCp.rows[0]!.id, upgTopic.id, phoneCe.rows[0]!.id],
         );
+        // Documented party with tax_code + legacy consent_event on its contact_point (tested after contact_point erasure).
+        const docParty = await upgAdmin.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.party (org_id, kind, name, email, tax_code, source_trust)
+           VALUES ($1, 'person', 'Khách Hóa Đơn', 'doc-party@example.com', '0319876543', 'user') RETURNING id`,
+          [upgOrgId],
+        );
+        const entityRes = await upgAdmin.query<{ id: string }>(
+          `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY is_default DESC, id LIMIT 1`,
+          [upgOrgId],
+        );
+        await upgAdmin.query('BEGIN');
+        await upgAdmin.query("SET LOCAL session_replication_role = 'replica'");
+        await upgAdmin.query(
+          `INSERT INTO ludy_finance.purchase_document (org_id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total, direction)
+           VALUES ($1, $2, $3, 'C26TAA', '000999', '2026-01-15', 100000, 0, 100000, 'sale')`,
+          [upgOrgId, entityRes.rows[0]!.id, docParty.rows[0]!.id],
+        );
+        await upgAdmin.query('COMMIT');
+        const docCp = await upgAdmin.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.contact_point (org_id, party_id, kind, value_norm, source_trust)
+           VALUES ($1, $2, 'email', 'doc-party@example.com', 'user') RETURNING id`,
+          [upgOrgId, docParty.rows[0]!.id],
+        );
+        await upgAdmin.query(
+          `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
+           VALUES ($1, $2, $3, 'opt_in', 'in_person', 'manual', '{"channel":"manual","note":"Ghi chú khách MST"}'::jsonb)`,
+          [upgOrgId, docCp.rows[0]!.id, upgTopic.id],
+        );
       } finally {
         await upgAdmin.end();
       }
@@ -551,6 +585,12 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
       const postAdmin = createDbClient({ connectionString: upgAdminUrl }, upgIds);
       await postAdmin.connect();
       try {
+        // When legacy consent_event rows keep constraints NOT VALID, the partial index stays in place for O(1) scans.
+        const keptIdx = await postAdmin.query(
+          `SELECT 1 FROM pg_catalog.pg_indexes WHERE schemaname = 'ludy_email' AND indexname = 'consent_event_legacy_unstructured_idx'`,
+        );
+        expect(keptIdx.rows).toHaveLength(1);
+
         await postAdmin.query(
           `UPDATE ludy_email.subscription s
               SET operator_note = 'Đăng ký qua tổng đài'
@@ -611,6 +651,35 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
       expect(erasedPhone.erased).toContainEqual({ column: 'ludy_kernel.contact_point.value_norm', rows: 1 });
       expect(erasedPhone.erased).toContainEqual({ column: 'ludy_email.subscription.operator_note', rows: 1 });
       expect(erasedPhone.kept).toContainEqual(
+        expect.objectContaining({
+          column: 'ludy_email.consent_event',
+          rows: 1,
+        }),
+      );
+
+      // Erase documented party's email contact_point first, then search + erase by tax_code:
+      // retained legacy consent_event on the erased contact_point must still be surfaced via party tax_code.
+      await postApi.execute<PersonalDataErasure>(
+        'kernel.personal_data.erase',
+        { value: 'doc-party@example.com' },
+        { actor: asMfa(uid), orgId: upgOrgId, idempotencyKey: randomUUID() },
+      );
+      const foundDocByTax = await postApi.execute<{ matches: Array<{ column: string; handling: string }> }>(
+        'kernel.personal_data.find',
+        { value: '0319876543' },
+        { actor: asUser(uid), orgId: upgOrgId, idempotencyKey: randomUUID() },
+      );
+      const docTaxCe = foundDocByTax.matches.filter((m) => m.column === 'ludy_email.consent_event');
+      expect(docTaxCe).toHaveLength(1);
+      expect(docTaxCe[0]?.handling).toBe('keep_record');
+      expect(JSON.stringify(foundDocByTax)).not.toContain('Ghi chú khách MST');
+
+      const erasedDocByTax = await postApi.execute<PersonalDataErasure>(
+        'kernel.personal_data.erase',
+        { value: '0319876543' },
+        { actor: asMfa(uid), orgId: upgOrgId, idempotencyKey: randomUUID() },
+      );
+      expect(erasedDocByTax.kept).toContainEqual(
         expect.objectContaining({
           column: 'ludy_email.consent_event',
           rows: 1,

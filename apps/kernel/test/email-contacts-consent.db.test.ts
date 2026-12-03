@@ -839,6 +839,11 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
         { slug: formA.id, title: 'Form B', topicId: topic.id, consentText: 'Đồng ý', doubleOptIn: true, enabled: true },
         { actor: asUser(uid), orgId, idempotencyKey: randomUUID() },
       );
+      const formC = await upgApi.execute<EmailSignupForm>(
+        'email.signup_form.create',
+        { slug: `form-c-${randomUUID().slice(0, 8)}`, title: 'Form C', topicId: topic.id, consentText: 'Đồng ý', doubleOptIn: true, enabled: true },
+        { actor: asUser(uid), orgId, idempotencyKey: randomUUID() },
+      );
 
       const upgAdmin = async <T extends pg.QueryResultRow>(text: string, params: unknown[] = []): Promise<T[]> => {
         const client = new pg.Client({ connectionString: upgAdminUrl });
@@ -866,7 +871,7 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
         `SELECT ludy_email.signup_form_submit($1, 'legacy-b2@example.com', 'Legacy B2', $2, $3)`,
         [formB.slug, tokenHash2, metaHash],
       );
-      // Even if form B's version is updated to 'v2' (and form A stays on a legacy non-conforming version) before upgrade,
+      // Even if form B's version is updated to 'v2' (and forms A & C stay on legacy non-conforming versions) before upgrade,
       // existing tokens/events must map consistently per org+original version and never be rewritten to the newer 'v2' text version.
       await upgAdmin(
         `UPDATE ludy_email.signup_form SET consent_text_version = 'v2' WHERE org_id = $1 AND id = $2`,
@@ -876,18 +881,25 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
         `UPDATE ludy_email.signup_form SET consent_text_version = '2026-12' WHERE org_id = $1 AND id = $2`,
         [orgId, formA.id],
       );
+      await upgAdmin(
+        `UPDATE ludy_email.signup_form SET consent_text_version = 'fall-2026' WHERE org_id = $1 AND id = $2`,
+        [orgId, formC.id],
+      );
 
       await upgAppPool.end();
       upgAppPool = undefined;
 
       // Step 1 (guard DDL migration only, before backfill/validate migration runs):
-      // submitting an un-backfilled form ('2026-12') and confirming a pre-upgrade token ('form:<slug>', 'summer-2026') both succeed.
+      // submitting or disabling an un-backfilled form ('2026-12') and confirming a pre-upgrade token ('form:<slug>', 'summer-2026') succeed.
       copyFileSync(join(MIGRATIONS, guardFile), join(beforeDir, guardFile));
       await migrate({ adminUrl: upgAdminUrl, dir: beforeDir, sharedVariantsDir: beforeVariantsDir });
 
       await expect(
         upgAdmin(`SELECT ludy_email.signup_form_submit($1, 'mid-a@example.com', 'Mid A', $2, $3)`, [formA.slug, 'e'.repeat(64), metaHash]),
       ).resolves.toHaveLength(1);
+      await expect(
+        upgAdmin(`UPDATE ludy_email.signup_form SET enabled = false WHERE org_id = $1 AND id = $2`, [orgId, formA.id]),
+      ).resolves.toBeDefined();
       await expect(upgAdmin(`SELECT ludy_email.signup_form_confirm($1)`, [tokenHash])).resolves.toHaveLength(1);
       const [midConfirmEvent] = await upgAdmin<{ source: string; version: string }>(
         `SELECT ce.source, ce.evidence ->> 'consentTextVersion' AS version
@@ -900,7 +912,7 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       expect(midConfirmEvent?.source).toBe(`form_id:${formB.id}`);
       expect(midConfirmEvent?.version).toMatch(/^legacy-[0-9a-f]{16}$/);
 
-      // Step 2 (backfill + validate migration): finishes normalizing remaining un-consumed tokens and forms consistently.
+      // Step 2 (backfill + validate migration): finishes normalizing remaining un-consumed tokens and untouched forms, and drops temp trigger.
       await migrate({ adminUrl: upgAdminUrl, dir: MIGRATIONS });
 
       const [migratedFormA] = await upgAdmin<{ consent_text_version: string }>(
@@ -908,6 +920,17 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
         [orgId, formA.id],
       );
       expect(migratedFormA?.consent_text_version).toMatch(/^legacy-[0-9a-f]{16}$/);
+
+      const [migratedFormC] = await upgAdmin<{ consent_text_version: string }>(
+        `SELECT consent_text_version FROM ludy_email.signup_form WHERE org_id = $1 AND id = $2`,
+        [orgId, formC.id],
+      );
+      expect(migratedFormC?.consent_text_version).toMatch(/^legacy-[0-9a-f]{16}$/);
+
+      const tempTriggers = await upgAdmin(
+        `SELECT 1 FROM pg_catalog.pg_trigger WHERE tgname = 'a_signup_form_legacy_version_norm' AND NOT tgisinternal`,
+      );
+      expect(tempTriggers).toHaveLength(0);
 
       const [migratedFormB] = await upgAdmin<{ consent_text_version: string }>(
         `SELECT consent_text_version FROM ludy_email.signup_form WHERE org_id = $1 AND id = $2`,

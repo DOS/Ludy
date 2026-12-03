@@ -40,4 +40,14 @@ BEGIN
       RAISE NOTICE 'ludy_email.consent_event has % legacy evidence row(s); keeping consent_event_evidence_structured_ck NOT VALID', v_legacy_evidence_count;
     END IF;
   END IF;
+
+  IF (
+    SELECT pg_catalog.count(*) = 2
+      FROM pg_catalog.pg_constraint
+     WHERE conrelid = 'ludy_email.consent_event'::pg_catalog.regclass
+       AND conname IN ('consent_event_source_structured_ck', 'consent_event_evidence_structured_ck')
+       AND convalidated
+  ) THEN
+    DROP INDEX IF EXISTS ludy_email.consent_event_legacy_unstructured_idx;
+  END IF;
 END $$;
