@@ -69,10 +69,17 @@ describe('email unsubscribe key ring and token codec (#543)', () => {
     const verifiedMailto = verifyUnsubscribeMailtoToken(oldMailtoTok.toUpperCase(), rotatedRing, t365Days);
     expect(verifiedMailto).toMatchObject({ mailId: payload.mailId, tokenSha256: unsubscribeTokenSha256(oldMailtoTok) });
 
-    // Past TTL (> 400 days), tokens are rejected.
+    // Past TTL (> 400 days) and exactly at exp second (`nowMs === exp * 1000`), tokens are rejected.
     const tExpired = t0 + (EMAIL_UNSUBSCRIBE_TOKEN_TTL_SECONDS + 10) * 1000;
     expect(verifyUnsubscribeToken(oldUrlTok, rotatedRing, tExpired)).toBeNull();
     expect(verifyUnsubscribeMailtoToken(oldMailtoTok, rotatedRing, tExpired)).toBeNull();
+    const shortUrlTok = signUnsubscribeToken(payload, rotatedRing, t0, 1)!;
+    const shortMailtoTok = signUnsubscribeMailtoToken(payload.mailId, rotatedRing, t0, 1)!;
+    const shortExpMs = (Math.floor(t0 / 1000) + 1) * 1000;
+    expect(verifyUnsubscribeToken(shortUrlTok, rotatedRing, shortExpMs - 1)).not.toBeNull();
+    expect(verifyUnsubscribeToken(shortUrlTok, rotatedRing, shortExpMs)).toBeNull();
+    expect(verifyUnsubscribeMailtoToken(shortMailtoTok, rotatedRing, shortExpMs - 1)).not.toBeNull();
+    expect(verifyUnsubscribeMailtoToken(shortMailtoTok, rotatedRing, shortExpMs)).toBeNull();
 
     // Tampered or forged tokens are rejected.
     const tamperedUrl = `${oldUrlTok.slice(0, -1)}${oldUrlTok.endsWith('A') ? 'B' : 'A'}`;

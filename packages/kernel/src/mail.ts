@@ -588,8 +588,10 @@ export const beginQueuedMail = defineCommand({
     }
     if (!mail.to_address) return stop(ctx, mail.id, again, 'NO_ADDRESS');
     const rawPayload = mail.payload && typeof mail.payload === 'object' && !Array.isArray(mail.payload) ? (mail.payload as Record<string, unknown>) : {};
-    const payloadCpId = zId.safeParse(rawPayload.contactPointId).success ? (rawPayload.contactPointId as string) : null;
-    const payloadTopicId = zId.safeParse(rawPayload.topicId).success ? (rawPayload.topicId as string) : null;
+    const cpParse = zId.safeParse(rawPayload.contactPointId);
+    const payloadCpId = cpParse.success ? cpParse.data : null;
+    const topicParse = zId.safeParse(rawPayload.topicId);
+    const payloadTopicId = topicParse.success ? topicParse.data : null;
     let topicNotSubscribed = false;
     if (mail.stream === 'marketing' && payloadCpId && payloadTopicId) {
       const emailOn = ctx.appEnabled ? await ctx.appEnabled('email') : ctx.installed('email');

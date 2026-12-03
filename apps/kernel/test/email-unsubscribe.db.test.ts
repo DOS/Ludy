@@ -403,21 +403,28 @@ SUITE('email one-click unsubscribe and preference page (#543)', () => {
     expect(runTopicFollowUp).toEqual({ action: 'suppressed' });
     expect(sent).toHaveLength(1);
 
-    // Stale prefsVersion re-renders the current preference form with a notice and applies no changes.
-    const staleRes = await app.request(`http://api.ludy-test.example/-/u/${token}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: `action=preferences&prefsVersion=stale-version&shownTopics=${encodeURIComponent(topicB.id)}`,
-    });
-    expect(staleRes.status).toBe(200);
-    expect(await staleRes.text()).toContain('Topic options changed');
+    // Stale or missing prefsVersion re-renders the current preference form with a notice and applies no changes.
+    const prefsVersion = /name="prefsVersion" value="([0-9a-f]{32})"/.exec(getHtml)?.[1];
+    expect(prefsVersion).toMatch(/^[0-9a-f]{32}$/);
+    for (const badPrefBody of [
+      `action=preferences&prefsVersion=stale-version&shownTopics=${encodeURIComponent(topicB.id)}`,
+      `action=preferences&shownTopics=${encodeURIComponent(topicB.id)}`,
+    ]) {
+      const staleRes = await app.request(`http://api.ludy-test.example/-/u/${token}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: badPrefBody,
+      });
+      expect(staleRes.status).toBe(200);
+      expect(await staleRes.text()).toContain('Topic options changed');
+    }
 
     // Preference update on the same page switches topicB on while leaving topicA off,
-    // and records consent evidence with preferenceText + preferenceTextSha256 and audit_event rows.
+    // and records consent evidence with mailId + preferenceTextSha256 and audit_event rows.
     const prefRes = await app.request(`http://api.ludy-test.example/-/u/${token}`, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: `action=preferences&topics=${encodeURIComponent(topicB.id)}`,
+      body: `action=preferences&prefsVersion=${prefsVersion}&topics=${encodeURIComponent(topicB.id)}`,
     });
     expect(prefRes.status).toBe(200);
     const subsAfterPref = await admin<{ topic_id: string; status: string }>(
@@ -524,7 +531,7 @@ SUITE('email one-click unsubscribe and preference page (#543)', () => {
     const cantReenable = await app.request(`http://api.ludy-test.example/-/u/${token}`, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: `action=preferences&topics=${encodeURIComponent(topicB.id)}`,
+      body: `action=preferences&prefsVersion=${prefsVersion}&topics=${encodeURIComponent(topicB.id)}`,
     });
     expect(cantReenable.status).toBe(200);
     const stillUnsub = await admin<{ status: string }>(

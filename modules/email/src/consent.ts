@@ -1780,7 +1780,8 @@ export const emailSubscriptionOptOut = defineCommand({
         .execute();
     }
 
-    ctx.audit({ contactPointId: cp.id, topicId: topic.id, source: input.source, changed, unsubscribeAll: Boolean(input.unsubscribeAll) });
+    const unsubscribeAll = Boolean(input.unsubscribeAll);
+    ctx.audit({ contactPointId: cp.id, topicId: topic.id, source: input.source, changed, unsubscribeAll });
     return { topicId: topic.id, status: 'unsubscribed', changed };
   },
 });
@@ -1823,7 +1824,9 @@ export const emailUnsubscribeTokenRevoke = defineCommand({
       if (code === 'MAIL_NOT_FOUND') throw new DomainError('MAIL_NOT_FOUND', 404, 'Không tìm thấy thư');
       throw error;
     }
-    ctx.audit({ contactPointId: input.contactPointId ?? null, mailId: input.mailId ?? null });
+    const contactPointId = input.contactPointId ?? null;
+    const mailId = input.mailId ?? null;
+    ctx.audit({ contactPointId, mailId });
     return { revoked: true };
   },
 });

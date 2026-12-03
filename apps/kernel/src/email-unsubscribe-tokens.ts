@@ -311,7 +311,7 @@ export function verifyUnsubscribeToken(
   }
   if (!matched) return null;
   const exp = body.readUInt32BE(5);
-  if (exp < Math.floor(nowMs / 1000)) return null;
+  if (exp <= Math.floor(nowMs / 1000)) return null;
   return {
     orgId: bytesToUuid(body.subarray(9, 25)),
     contactPointId: bytesToUuid(body.subarray(25, 41)),
@@ -355,7 +355,7 @@ export function verifyUnsubscribeMailtoToken(
   }
   if (!matched) return null;
   const exp = body.readUInt32BE(1);
-  if (exp < Math.floor(nowMs / 1000)) return null;
+  if (exp <= Math.floor(nowMs / 1000)) return null;
   return {
     mailId: bytesToUuid(body.subarray(5, 21)),
     exp,

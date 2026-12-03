@@ -4043,7 +4043,7 @@ export function createHttpApp(deps: HttpDeps) {
           const current = await emailUnsubscribeView(runtime, token, unsubscribeKeyRing);
           if (!current) return genericUnsubscribeResponse();
           const submittedVersion = pickSingle(rawBody.prefsVersion);
-          if (submittedVersion !== null && submittedVersion !== computePreferencesVersion(current.state.topics)) {
+          if (submittedVersion === null || submittedVersion !== computePreferencesVersion(current.state.topics)) {
             return c.html(
               renderUnsubscribePage({ token, state: current.state, stalePreferences: true, brand: config.BRAND_NAME }),
               200,
