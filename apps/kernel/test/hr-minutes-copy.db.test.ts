@@ -384,13 +384,35 @@ suite('ADR-0063 Slice C HR minutes attach commands, isolation, and erasure (#591
       ),
     ).toBe('HR_MINUTES_LEGAL_SIGNOFF_MISSING');
 
-    // Non-recorder owner cannot attach someone else's meeting.
+    // Non-attendee owner cannot even see an attendees-only meeting (RLS fail-closed: MEETING_NOT_FOUND).
     expect(
       await errCode(
         rt.execute(
           'meetings.minutes.attach_hr',
           {
             meetingId: interviewMeeting,
+            kind: 'interview',
+            targetId: candidateId,
+            consentMethod: 'told_at_start',
+            consentNoticeVersion: HR_MINUTES_COPY_NOTICE_VERSION,
+            consentSubjectName: 'Nguyen Thi Mai',
+            confirmed: true,
+          },
+          { actor: asUser(o1.owner), orgId: o1.orgId },
+        ),
+      ),
+    ).toBe('MEETING_NOT_FOUND');
+
+    // Non-recorder owner who IS an attendee still cannot attach someone else's meeting (FORBIDDEN).
+    const ownerAttendeeMeeting = await seedMeeting(o1.orgId, o1.adminRecorder, o1.owner, {
+      publishedSummary: 'Owner attended but did not record',
+    });
+    expect(
+      await errCode(
+        rt.execute(
+          'meetings.minutes.attach_hr',
+          {
+            meetingId: ownerAttendeeMeeting,
             kind: 'interview',
             targetId: candidateId,
             consentMethod: 'told_at_start',
