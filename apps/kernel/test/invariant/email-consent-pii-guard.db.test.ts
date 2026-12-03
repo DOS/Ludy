@@ -14,6 +14,7 @@ import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, PERSONAL_DATA_COLUMNS, upsertIdentity } from '@ludy/kernel';
 import {
+  zEmailConsentSource,
   zEmailContactCreateCall,
   zEmailImportAttestation,
   zEmailSignupFormCreateCall,
@@ -102,6 +103,10 @@ describe('email consent PII guard classification and contract (#6306)', () => {
         idempotencyKey: id,
       }).success,
     ).toBe(false);
+
+    for (const s of ['unsubscribe:one_click', 'unsubscribe:all', 'unsubscribe:preferences', 'unsubscribe:mailto']) {
+      expect(zEmailConsentSource.safeParse(s).success, s).toBe(true);
+    }
   });
 });
 
@@ -236,6 +241,18 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
           [orgId, contact.id, topic.id, 'f'.repeat(64)],
         ),
       ).rejects.toThrow(/opt_in_token_source_structured_ck/);
+
+      // Structured E6 (#543) unsubscribe sources and digests are accepted by consent_event constraints.
+      await admin.query(
+        `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
+         VALUES ($1, $2, $3, 'opt_out', 'form', 'unsubscribe:preferences', $4::jsonb)`,
+        [orgId, contact.id, topic.id, JSON.stringify({ mailId: randomUUID(), preferenceTextSha256: 'a'.repeat(64) })],
+      );
+      await admin.query(
+        `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
+         VALUES ($1, $2, $3, 'opt_out', 'api', 'unsubscribe:mailto', $4::jsonb)`,
+        [orgId, contact.id, topic.id, JSON.stringify({ mailId: randomUUID() })],
+      );
     } finally {
       await admin.end();
     }
