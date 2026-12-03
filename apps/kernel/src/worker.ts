@@ -141,7 +141,12 @@ import {
   runSignHookSweep,
   type SignHookJob,
 } from './sign-hook.ts';
-import { PERIOD_BALANCE_VERIFY_CRON, runPeriodBalanceReconciliation } from './period-balance.ts';
+import {
+  PERIOD_BALANCE_VERIFY_CRON,
+  runPeriodBalanceReconciliation,
+  type PeriodBalanceReconciliationOptions,
+  type PeriodBalanceReconciliationResult,
+} from './period-balance.ts';
 import { runYearArchive } from './year-archive.ts';
 import {
   ARCHIVE_VERIFY_CRON,
@@ -444,6 +449,17 @@ export function relayStep(
       return null;
     }
   };
+}
+
+export async function runWorkerPeriodBalanceReconciliation(
+  workerDb: Db,
+  options: PeriodBalanceReconciliationOptions = {},
+): Promise<PeriodBalanceReconciliationResult> {
+  if (workerDb.isTransaction) return await runPeriodBalanceReconciliation(workerDb, options);
+  return await workerDb
+    .transaction()
+    .setIsolationLevel('repeatable read')
+    .execute((trx) => runPeriodBalanceReconciliation(trx, options));
 }
 
 export async function relayBatch(
@@ -1594,16 +1610,18 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.schedule(QUEUES.archiveVerify, ARCHIVE_VERIFY_CRON, null, { tz: RETENTION_TZ, missed: 'once', retryLimit: 0, expireInSeconds: 14400 });
   }
 
-  // The period balance reconciliation (#1284): nightly, the deltas the posting definer appended compared with the
-  // journal lines. A difference fails the job at once (retryLimit 0); pg-boss keeps the failed job and the prober
-  // alerts on the dead letter (docs/runbooks/incidents.md). A finance job: worked only with the module (#1471).
+  // The period balance reconciliation (#1284, incremental in #1415): nightly, checks entries posted since the last
+  // clean run (and runs a full pass every 7 days or when queued with {"full": true}). A difference fails the job at once
+  // (retryLimit 0); pg-boss keeps the failed job and the prober alerts on the dead letter (docs/runbooks/incidents.md).
+  // A finance job: worked only with the module (#1471).
   if (finance) {
-    await background.add(QUEUES.periodBalanceVerify, () => boss.work(QUEUES.periodBalanceVerify, { batchSize: 1 }, async () => {
+    await background.add(QUEUES.periodBalanceVerify, () => boss.work<{ full?: boolean } | null>(QUEUES.periodBalanceVerify, { batchSize: 1 }, async ([job]) => {
       const started = Date.now();
       const elapsed = () => `${Math.round((Date.now() - started) / 1000)} s`;
+      const forceFull = job?.data?.full === true;
       try {
-        await runPeriodBalanceReconciliation(deps.workerDb);
-        console.log(`[period-balance] deltas match the journal lines (${elapsed()})`);
+        const result = await runWorkerPeriodBalanceReconciliation(deps.workerDb, { forceFull, overlapSeconds: 60 });
+        console.log(`[period-balance] verified (${result.mode}) ${result.checkedEntries} entry/entries in ${result.durationMs} ms (${elapsed()})`);
       } catch (error) {
         console.error(`[period-balance] ALERT after ${elapsed()}: ${error instanceof Error ? error.message : 'reconciliation could not run'}`);
         throw error;
