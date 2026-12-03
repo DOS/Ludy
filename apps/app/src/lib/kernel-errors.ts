@@ -651,6 +651,7 @@ export const KERNEL_ERROR_CODES = [
   'TRANSCRIBE_OFF',
   'TRANSCRIBE_NO_BROKER',
   'TRANSCRIBE_RUNNING',
+  'TRANSCRIBE_DONE',
   'TRANSCRIBE_OTHER_RUNNING',
   'MEETING_NO_AUDIO',
   'TRANSCRIPT_EMPTY',
@@ -675,6 +676,8 @@ export const KERNEL_ERROR_CODES = [
   'SUMMARY_OFF',
   'SUMMARY_RESULT_INVALID',
   'SUMMARY_SOURCE_CHANGED',
+  // The running notes were made from live lines or notes that have changed since (#5932).
+  'LIVE_NOTES_STALE',
   'TRANSCRIPT_ALREADY_COPIED',
   'SUMMARY_RESULT_NOT_FOUND',
   'SUMMARY_RESULT_NOT_READY',
@@ -714,6 +717,8 @@ export const KERNEL_ERROR_CODES = [
   'NOTES_STALE',
   // A draft of the meeting changed since the form opened it (#5926): a redaction, an erase, a new draft or another tab.
   'DRAFT_STALE',
+  // The meeting (its place) changed since the minutes page opened it (#6054): a redaction, an erase or another tab.
+  'PLACE_STALE',
   // The member's Vy translating the summary they read (meetings integrations E1, #3184).
   'TRANSLATE_OFF',
   // The same for the transcript (E2, #3185).
@@ -1925,11 +1930,14 @@ export const KERNEL_ERROR_CODES = [
   'SIGN_PACKET_SIZE_LIMIT',
   'SIGN_PAGE_LIMIT_EXCEEDED',
   'SIGN_PRIMARY_DOC_CHANGED',
-  // eSign Slice 6d post-sign VietQR deposit request & accounting match (#4723).
+  // eSign Slice 6d post-sign VietQR deposit request & accounting match (#4723) + Slice 7c-1 (#5964).
   'SIGN_CONFIDENTIAL_DEPOSIT_FORBIDDEN',
+  'SIGN_CONFIDENTIAL_POST_SEAL_FORBIDDEN',
+  'SIGN_DEPOSIT_CURRENCY_MISMATCH',
   'SIGN_DEPOSIT_EMVCO_INVALID',
   'SIGN_DEPOSIT_FROZEN',
   'SIGN_DEPOSIT_INVALID_AMOUNT',
+  'SIGN_DEPOSIT_INVALID_FORMULA_FIELD',
   'SIGN_DEPOSIT_MEMO_CONFLICT',
   'SIGN_DEPOSIT_PROFILE_CHANGED',
   'SIGN_DEPOSIT_PROFILE_INCOMPLETE',
@@ -1943,6 +1951,12 @@ export const KERNEL_ERROR_CODES = [
   'SIGN_DOSSIER_TOO_LARGE',
   'SIGN_DOSSIER_TOO_MANY_ENTRIES',
   'SIGN_DOSSIER_TOO_MANY_ENVELOPES',
+  // eSign Slice 7c-2 signer clause Q&A & revision envelopes (#6022).
+  'SIGN_COMMENT_LIMIT_REACHED',
+  'SIGN_COMMENT_NOT_FOUND',
+  'SIGN_COMMENT_RESOLVED',
+  'SIGN_CONFIDENTIAL_COMMENTS_FORBIDDEN',
+  'SIGN_INVALID_PARENT_COMMENT',
   // Projects GitHub integration (#5158).
   'GITHUB_APP_NOT_CONFIGURED',
   'GITHUB_BAD_REQUEST',
@@ -2053,9 +2067,12 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'SIGN_PAGE_LIMIT_EXCEEDED',
   'SIGN_PRIMARY_DOC_CHANGED',
   'SIGN_CONFIDENTIAL_DEPOSIT_FORBIDDEN',
+  'SIGN_CONFIDENTIAL_POST_SEAL_FORBIDDEN',
+  'SIGN_DEPOSIT_CURRENCY_MISMATCH',
   'SIGN_DEPOSIT_EMVCO_INVALID',
   'SIGN_DEPOSIT_FROZEN',
   'SIGN_DEPOSIT_INVALID_AMOUNT',
+  'SIGN_DEPOSIT_INVALID_FORMULA_FIELD',
   'SIGN_DEPOSIT_MEMO_CONFLICT',
   'SIGN_DEPOSIT_PROFILE_CHANGED',
   'SIGN_DEPOSIT_PROFILE_INCOMPLETE',
@@ -2073,6 +2090,7 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'REDACTION_SPAN_MISMATCH',
   'REDACTION_STALE',
   'REDACTION_TOO_LONG',
+  'PLACE_STALE',
   'VY_RUN_BUSY',
   'CAREERS_QUERY_TOKEN_FORBIDDEN',
 ]);

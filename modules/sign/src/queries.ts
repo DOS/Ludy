@@ -30,6 +30,7 @@ import {
   renderStarterContractPdf,
 } from './contract-drafter.ts';
 import { formatEnvelopeDeposit, signDepositQueries } from './deposit.ts';
+import { signCommentQueries } from './comments.ts';
 import { signDocxConvertQueries } from './docx-convert.ts';
 import { signDossierQueries } from './dossier.ts';
 import { signEnvelopeDocumentQueries } from './envelope-documents.ts';
@@ -61,6 +62,7 @@ import {
   resolvePrimaryEnvelopeDocMap,
 } from './shared.ts';
 import { signVaultQueries } from './vault.ts';
+import { signPageTextQueries } from './page-text.ts';
 
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -1595,6 +1597,7 @@ export const signQueries = [
   ...signObligationQueries,
   ...signProfileQueries,
   ...signVaultQueries,
+  ...signPageTextQueries,
   ...signWebhookQueries,
   ...signPlaybookQueries,
   ...signApiKeyQueries,
@@ -1604,4 +1607,5 @@ export const signQueries = [
   ...signDepositQueries,
   ...signSignalQueries,
   ...signDossierQueries,
+  ...signCommentQueries,
 ];

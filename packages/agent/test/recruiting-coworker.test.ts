@@ -470,7 +470,11 @@ describe('reviewCandidateProfile', () => {
             summary: 'C1 phù hợp với vị trí Kỹ sư Backend (Node.js) với 6 năm kinh nghiệm.',
             strengths: ['Đã bổ sung PostgreSQL và Docker.'],
             risks: [],
-            interviewQuestions: ['Câu hỏi 1?', 'Câu hỏi 2?', 'Câu hỏi 3?'],
+            interviewQuestions: [
+              'Ứng viên đã triển khai Docker trong hệ thống thực tế như thế nào?',
+              'Ứng viên thường tối ưu truy vấn PostgreSQL chậm bằng cách nào?',
+              'Thời gian dự kiến ứng viên có thể bắt đầu nhận việc là khi nào?',
+            ],
             returningDeltaSummary: 'So với kỳ trước tại Kỹ sư Backend, C1 tăng 2 năm kinh nghiệm và bổ sung PostgreSQL, Docker.',
           },
         };

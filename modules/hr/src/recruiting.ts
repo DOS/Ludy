@@ -8,7 +8,7 @@
 // never candidate PII or raw notes. Calendar interview event titles carry the opening role only, never candidate PII.
 import { randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
-import { acquireAdvisoryXactLock, advisoryLockKey, busyOf, kernelManifest, workingHoursOf } from '@ludy/kernel';
+import { acquireAdvisoryXactLock, busyOf, hostCalendarLockKey, kernelManifest, workingHoursOf } from '@ludy/kernel';
 import {
   CALENDAR_RANGE_MAX_DAYS,
   HR_ERASED_NAME,
@@ -1878,10 +1878,10 @@ export const candidateScheduleInterview = defineCommand({
           .executeTakeFirst()
       : undefined;
 
-    // Share host lock key (`ludy_crm.booking`) with CRM bookings in sorted host order so CRM and HR bookings serialize cleanly.
+    // Share host calendar lock key (`ludy_kernel.calendar_host`) with CRM bookings in sorted host order so CRM and HR bookings serialize cleanly.
     const lockUserIds = [...new Set([prevEventOwner?.user_id, interviewerUserId].filter((id): id is string => Boolean(id)))].sort();
     for (const uid of lockUserIds) {
-      await acquireAdvisoryXactLock(ctx.trx, advisoryLockKey('ludy_crm.booking', ctx.orgId, uid));
+      await acquireAdvisoryXactLock(ctx.trx, hostCalendarLockKey(ctx.orgId, uid));
     }
 
     const prevEvent = await lockLinkedInterviewEvent(ctx, existing.interview_event_id);

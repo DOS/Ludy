@@ -192,6 +192,10 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_meetings_live_line_personal_erase.sql',
       // #5893 (Projects Client Portals Slice 1): org_purge restates the full table list with ludy_projects.portal_task and ludy_projects.portal_link added.
       'ludy_projects_client_portal.sql',
+      // #6023 (eSign Slice 7c-4): org_purge restates the full table list with ludy_sign.envelope_page_text added.
+      'ludy_kernel_org_purge_sign_vault_pages.sql',
+      // #6022 (eSign Slice 7c-2): org_purge restates the full table list with ludy_sign.envelope_comment added.
+      'ludy_kernel_org_purge_sign_comments.sql',
       // #6012 (HR Stage 9D): org_purge restates the full table list with ludy_hr.interview_booking_link added before ludy_hr.interview_scorecard.
       'ludy_kernel_org_purge_stage9d.sql',
     ]);

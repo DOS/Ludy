@@ -31,6 +31,7 @@ import { formatSalesInvoicePrefillDescription, type SalesInvoiceHandoffSearch } 
 
 const NUM = 'text-right tabular-nums';
 const VAT_RATES = ['0%', '5%', '8%', '10%', 'KCT', 'KKKNT'] as const;
+const vatRateOptionsFor = (current: string): readonly string[] => (current === '' || (VAT_RATES as readonly string[]).includes(current) ? VAT_RATES : [...VAT_RATES, current]);
 const STATE_KEY = { draft: 'states.draft', submitting: 'states.submitting', pending: 'states.pending', issued: 'states.issued', rejected: 'states.rejected', failed: 'states.failed' } as const;
 
 interface LineState {
@@ -512,9 +513,9 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
                   {t('vatRate')}
                 </Label>
                 <NativeSelect id={`${id}-v${index}`} value={line.vatRate} aria-invalid={bad(at('vatRate'))} onChange={(e) => setLine(index, { vatRate: e.target.value })}>
-                  {VAT_RATES.map((r) => (
+                  {vatRateOptionsFor(line.vatRate).map((r) => (
                     <NativeSelectOption key={r} value={r}>
-                      {r === 'KCT' ? t('vatExempt') : r === 'KKKNT' ? t('vatUndeclared') : r}
+                      {r === 'KCT' ? t('vatExempt') : r === 'KKKNT' ? t('vatUndeclared') : r.startsWith('KHAC:') ? t('vatOtherWithRate', { rate: r.slice(5) }) : r}
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
@@ -1179,19 +1180,48 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
   const defaultSeries = series.find((s) => s.isDefault) ?? series[0];
 
   const prefillDescription = prefill ? formatSalesInvoicePrefillDescription(prefill) : '';
-  const activePrefillKey = prefillDescription ? `${slug}:${prefillDescription}` : null;
+  const prefillFingerprint = prefill
+    ? [
+        prefillDescription,
+        prefill.unitPrice ?? '',
+        prefill.vatRate ?? '',
+        prefill.buyerName ?? '',
+        prefill.buyerTaxCode ?? '',
+        prefill.sourceKind ?? '',
+      ]
+        .filter(Boolean)
+        .join('|')
+    : '';
+  const activePrefillKey = prefillFingerprint ? `${slug}:${prefillFingerprint}` : null;
   const prefillActive =
     editing === null &&
     canWrite &&
     activePrefillKey !== null &&
     prefillDismissedKey !== activePrefillKey &&
     !seriesQuery.isPending;
+  const basePrefillForm = prefillActive ? blankForm(defaultSeries?.id ?? '') : null;
   const activeForm: FormState | null =
     editing ??
-    (prefillActive
+    (basePrefillForm
       ? {
-          ...blankForm(defaultSeries?.id ?? ''),
-          lines: [{ ...blankLine(), description: prefillDescription }],
+          ...basePrefillForm,
+          ...(prefill?.buyerName || prefill?.buyerTaxCode
+            ? {
+                buyer: {
+                  ...basePrefillForm.buyer,
+                  ...(prefill.buyerName ? { name: prefill.buyerName } : {}),
+                  ...(prefill.buyerTaxCode ? { taxCode: prefill.buyerTaxCode } : {}),
+                },
+              }
+            : {}),
+          lines: [
+            {
+              ...blankLine(),
+              description: prefillDescription,
+              ...(prefill?.unitPrice ? { unitPrice: prefill.unitPrice } : {}),
+              ...(prefill?.vatRate ? { vatRate: prefill.vatRate } : {}),
+            },
+          ],
         }
       : null);
   const activeFormKey = editing

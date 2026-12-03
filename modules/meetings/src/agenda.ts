@@ -11,6 +11,7 @@ import {
   AGENDA_LIST_MAX,
   AGENDA_NEXT_MAX,
   AGENDA_NEXT_MINUTES,
+  AGENDA_OVERLAP_MINUTES,
   AGENDA_UPCOMING_DAYS,
   meetingOverlapWindow,
   zAgendaClear,
@@ -76,7 +77,7 @@ function agendaOf(trx: Trx, orgId: string, userId: string) {
     .where('c.read_events', '=', true);
 }
 
-async function hasReadableCalendar(trx: Trx, orgId: string, userId: string): Promise<boolean> {
+export async function hasReadableCalendar(trx: Trx, orgId: string, userId: string): Promise<boolean> {
   const enabled = await trx
     .selectFrom('ludy_kernel.calendar_connection')
     .select('id')
@@ -87,6 +88,55 @@ async function hasReadableCalendar(trx: Trx, orgId: string, userId: string): Pro
     .limit(1)
     .executeTakeFirst();
   return enabled !== undefined;
+}
+
+// Home's "Hôm nay cần bạn" (#5978) reads two counts of the same cache under the same rules (the member's own rows, connections that read events now). They live here, beside `agendaOf`, so that query builder
+// stays private (an exported query builder has an inferred type that declaration emit cannot name) and these two answer in plain types.
+
+// A meeting someone else is part of, or that has a join address: a solo block ("focus time") is neither asked about nor counted as left today.
+const MEETING_LIKE = sql<boolean>`(a.join_url IS NOT NULL OR a.invitee_count > 0)`;
+// An event longer than this is a block of the day (a trip, a conference), not a meeting to record.
+const HOME_EVENT_MAX_HOURS = 12;
+// Counts read at most this far (a longer list is a number that says "many", not a list).
+const HOME_COUNT_MAX = 200;
+
+/**
+ * How many of the member's calendar events that ended earlier today (Vietnam day) are meetings with nothing recorded: no meeting linked to the event, and none of the member's own that started or ended within
+ * AGENDA_OVERLAP_MINUTES of it (the rule `meetings.agenda.suggest` uses to find the event of a recording). `now` is the clock.
+ */
+export async function unrecordedEventsToday(trx: Trx, orgId: string, userId: string, now: Date): Promise<number> {
+  const dayStart = new Date(vnDayStart(vnDay(now)));
+  const overlap = `${AGENDA_OVERLAP_MINUTES} minutes`;
+  const rows = await agendaOf(trx, orgId, userId)
+    .where('a.starts_at', '>=', dayStart)
+    .where('a.ends_at', '<=', now)
+    .where('a.meeting_id', 'is', null)
+    .where(MEETING_LIKE)
+    .where(sql<boolean>`a.ends_at - a.starts_at <= ${`${HOME_EVENT_MAX_HOURS} hours`}::interval`)
+    .where(sql<boolean>`NOT EXISTS (
+      SELECT 1 FROM ludy_meetings.meeting m
+      WHERE m.org_id = a.org_id AND m.recorder_user_id = ${userId}::uuid AND m.started_at IS NOT NULL
+        AND m.started_at < a.ends_at + ${overlap}::interval
+        AND coalesce(m.ended_at, m.started_at + pg_catalog.make_interval(secs => coalesce(m.length_seconds, 0))) > a.starts_at - ${overlap}::interval)`)
+    .limit(HOME_COUNT_MAX)
+    .execute();
+  return rows.length;
+}
+
+/** The member's meetings that start later today (Vietnam day) after `now`: when the next one starts and how many are left, the next one included; null when none is. */
+export async function nextMeetingToday(trx: Trx, orgId: string, userId: string, now: Date): Promise<{ at: Date; left: number } | null> {
+  const dayEnd = new Date(new Date(vnDayStart(vnDay(now))).getTime() + DAY_MS);
+  const rows = await agendaOf(trx, orgId, userId)
+    .where('a.starts_at', '>', now)
+    .where('a.starts_at', '<', dayEnd)
+    .where(MEETING_LIKE)
+    .where(sql<boolean>`a.ends_at - a.starts_at <= ${`${HOME_EVENT_MAX_HOURS} hours`}::interval`)
+    .orderBy('a.starts_at')
+    .orderBy('a.id')
+    .limit(HOME_COUNT_MAX)
+    .execute();
+  const first = rows[0];
+  return first ? { at: first.starts_at, left: rows.length } : null;
 }
 
 // Today's (Vietnam time) or rolling next 7 days' meetings of the member's own calendar, earliest first, with the ones already recorded marked by their meeting.

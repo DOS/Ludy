@@ -87,6 +87,10 @@ interface PendingNoIdempotency {
   expires: string;
 }
 const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {
+  'sign.signer.start_self_sign': {
+    reason: 'Returns a one-time plaintext signing token for internal countersigning (#6092)',
+    expires: '2026-12-31',
+  },
 };
 
 // What is wrong between the commands that declare noIdempotency and the two lists, one line each.

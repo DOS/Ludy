@@ -10,6 +10,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { openMoreItem } from '../lib/finance-nav.ts';
 
 // The rules of the layout walk (layout.spec.ts): WCAG 2.2 AA, then landmarks and heading order by id.
 const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
@@ -58,11 +59,9 @@ test('an owner connects a sandbox ad account and reads its spend, results and co
     await expect(totals).toBeVisible();
   };
 
-  await test.step('Ads is an item of the Marketing group of the Engage app on the rail', async () => {
+  await test.step('Ads is an item of the "Thêm" group of the Engage app on the rail', async () => {
     await nav.getByRole('link', { name: 'Engage' }).click();
-    const group = nav.getByRole('region', { name: 'Marketing' });
-    await expect(group).toBeVisible();
-    await group.getByRole('link', { name: 'Quảng cáo' }).click();
+    await openMoreItem(page, 'Quảng cáo');
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/ads$`));
     await expect(page.getByRole('heading', { name: 'Quảng cáo', level: 1 })).toBeVisible();
   });

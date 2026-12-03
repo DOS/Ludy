@@ -4,6 +4,8 @@ import { createORPCClient } from '@orpc/client';
 import { RPCLink } from '@orpc/client/fetch';
 import type { ContractRouterClient } from '@orpc/contract';
 import {
+  SIGN_COMMENT_BODY_MAX,
+  SIGN_COMMENT_QUOTE_MAX,
   SIGN_DEPOSIT_DUE_DAYS_MAX,
   SIGN_DEPOSIT_MEMO_TOKEN_PATTERN,
   SIGN_DEPOSIT_NOTE_MAX,
@@ -18,8 +20,12 @@ import {
   type SignAiSuggestLogicResult,
   type SignAuditReadinessAiInput,
   type SignAuditReadinessAiResult,
+  type SignCommentDraftReplyResult,
+  type SignCommentReplyResult,
+  type SignCommentResolveResult,
   type SignContractDraftVariables,
   type SignDependencyFieldValue,
+  type SignDepositAmountMode,
   type SignDepositProfileClearInput,
   type SignDepositProfileContract,
   type SignDepositProfileUpsertInput,
@@ -33,6 +39,8 @@ import {
   type SignDrafterProposeInput,
   type SignDrafterProposeResult,
   type SignDrafterRenderPdfResult,
+  type SignEnvelopeCommentRecord,
+  type SignEnvelopeCreateRevisionResult,
   type SignEnvelopeDepositRecordContract,
   type SignEnvelopeDepositSetInput,
   type SignEnvelopeDocumentSummary,
@@ -43,8 +51,9 @@ import {
   type SignFieldFormula,
   type SignFollowupDraftAiInput,
   type SignFollowupDraftAiResult,
-  type SignFollowupRenderPdfInput,
+  type SignFollowupRelationshipKind,
   type SignRelationshipKind,
+  type SignFollowupRenderPdfInput,
   type SignKycAttachmentSlotContract,
   type SignKycListResultContract,
   type SignObligationProposalContract,
@@ -58,6 +67,9 @@ import {
   type SignPlaybookRulesListResult,
   type SignPlaybookSeverityContract,
   type SignPlaybookVerdictContract,
+  type SignPublicCommentItem,
+  type SignPublicCommentResult,
+  type SignPostSealDraftResult,
   type SignPublicDepositNoticeResult,
   type SignPublicDepositSummary,
   type SignPublicDocument,
@@ -67,6 +79,7 @@ import {
   type SignTemplatePrefillResult,
   type SignVaultAskResult,
   type SignVaultMatchItem,
+  type SignVaultPortfolioSummaryResult,
   type SignWebhookDeliveryRecord,
   type SignWebhookEventType,
   type SignWebhookListResult,
@@ -476,6 +489,8 @@ export type PublicSignViewState =
       fields: readonly PublicSignField[];
       dependencyValues?: Readonly<Record<string, SignDependencyFieldValue>> | undefined;
       sharedSummary?: SignSharedSummary | null;
+      commentsEnabled?: boolean;
+      comments?: readonly SignPublicCommentItem[];
     }
   | {
       state: 'delegated';
@@ -1020,7 +1035,7 @@ export const signApi = {
     client.sign.drafter.proposeFollowup(input),
   createFollowupEnvelope: (input: {
     parentEnvelopeId: string;
-    relationshipKind: SignRelationshipKind;
+    relationshipKind: SignFollowupRelationshipKind;
     title: string;
     subject?: string | null | undefined;
     message?: string | null | undefined;
@@ -1032,6 +1047,37 @@ export const signApi = {
     autoRemindBeforeExpiry?: boolean | undefined;
     expiresAt?: string | null | undefined;
   }) => client.sign.envelope.create_followup({ ...input, idempotencyKey: crypto.randomUUID() }),
+  createRevisionEnvelope: (input: {
+    parentEnvelopeId: string;
+    title?: string | undefined;
+    subject?: string | null | undefined;
+    message?: string | null | undefined;
+    sourceFileId?: string | undefined;
+    sourceDocxSha256?: string | undefined;
+    voidParent?: boolean | undefined;
+    expiresAt?: string | null | undefined;
+  }): Promise<SignEnvelopeCreateRevisionResult> =>
+    client.sign.envelope.create_revision({ ...input, idempotencyKey: crypto.randomUUID() }),
+  listEnvelopeComments: (envelopeId: string): Promise<{ comments: readonly SignEnvelopeCommentRecord[] }> =>
+    client.sign.comment.list({ envelopeId }),
+  replyEnvelopeComment: (input: {
+    envelopeId: string;
+    parentCommentId: string;
+    body: string;
+    proposedByAi?: boolean | undefined;
+  }): Promise<SignCommentReplyResult> =>
+    client.sign.comment.reply({ ...input, idempotencyKey: crypto.randomUUID() }),
+  resolveEnvelopeComment: (input: {
+    envelopeId: string;
+    commentId: string;
+  }): Promise<SignCommentResolveResult> =>
+    client.sign.comment.resolve({ ...input, idempotencyKey: crypto.randomUUID() }),
+  draftCommentReply: (input: {
+    envelopeId: string;
+    commentId: string;
+    language?: 'vi' | 'en' | undefined;
+    pages?: Array<{ page: number; text: string }> | undefined;
+  }): Promise<SignCommentDraftReplyResult> => client.sign.comment.draft_reply(input),
   getEnvelopeLineage: (envelopeId: string): Promise<SignEnvelopeLineageResult> =>
     client.sign.envelope.lineage({ envelopeId }),
   listTemplates: (input: { status?: SignTemplateStatus; query?: string; limit?: number } = {}) =>
@@ -1213,6 +1259,7 @@ export const signApi = {
   }) => client.sign.stamp.create({ ...input, idempotencyKey: crypto.randomUUID() }),
   archiveStamp: (stampId: string) =>
     client.sign.stamp.archive({ stampId, idempotencyKey: crypto.randomUUID() }),
+  getVaultPortfolioSummary: () => client.sign.vault.portfolio_summary({}),
   searchVault: (input: { question: string; status?: SignEnvelopeStatus; limit?: number }) =>
     client.sign.vault.search(input),
   askVault: (input: { question: string; status?: SignEnvelopeStatus; limit?: number }) =>
@@ -1342,6 +1389,8 @@ export const signApi = {
     client.sign.deposit.set(input),
   clearEnvelopeDeposit: (envelopeId: string) =>
     client.sign.deposit.clear({ envelopeId }),
+  draftPostSealSummary: (envelopeId: string, language?: 'vi' | 'en') =>
+    client.sign.ai.post_seal_draft({ envelopeId, ...(language ? { language } : {}) }),
   getDossierReadiness: (input: SignDossierFilterInput = {}) =>
     client.sign.dossier.readiness(input),
   analyzeDossierReadiness: (input: SignAuditReadinessAiInput = {}) =>
@@ -1351,10 +1400,12 @@ export const signApi = {
 export type {
   SignApiKeyRecord,
   SignApiKeyScope,
+  SignDepositAmountMode,
   SignEnvelopeLineageNode,
   SignEnvelopeLineageResult,
   SignEnvelopeObligationRecordContract,
   SignFollowupDraftAiResult,
+  SignFollowupRelationshipKind,
   SignRelationshipKind,
   SignKycAttachmentSlotContract,
   SignKycListResultContract,
@@ -1362,6 +1413,7 @@ export type {
   SignObligationRenewalListItem,
   SignVaultAskResult,
   SignVaultMatchItem,
+  SignVaultPortfolioSummaryResult,
   SignPlaybookAiOutcome,
   SignPlaybookFindingContract,
   SignPlaybookGetResult,
@@ -1369,6 +1421,7 @@ export type {
   SignPlaybookRulesListResult,
   SignPlaybookSeverityContract,
   SignPlaybookVerdictContract,
+  SignPostSealDraftResult,
 };
 
 export type SignCaProvider = 'sandbox' | 'vnpt_smartca' | 'viettel_mysign' | 'misa_wesign';
@@ -1841,6 +1894,10 @@ export const publicSignApi = {
           ? { dependencyValues: raw.dependencyValues as Record<string, SignDependencyFieldValue> }
           : {}),
         ...(sharedSummary ? { sharedSummary } : {}),
+        ...(typeof raw.commentsEnabled === 'boolean' ? { commentsEnabled: raw.commentsEnabled } : {}),
+        ...(Array.isArray(raw.comments)
+          ? { comments: raw.comments as SignPublicCommentItem[] }
+          : {}),
       };
     }
     if (raw.state === 'already_completed') {
@@ -1934,6 +1991,23 @@ export const publicSignApi = {
       ...(input.note && input.note.trim().length > 0 ? { note: input.note.trim() } : {}),
     });
   },
+
+  addComment: (input: {
+    token: string;
+    docIndex: number;
+    pageNumber: number;
+    quoteExcerpt?: string | null | undefined;
+    body: string;
+  }): Promise<SignPublicCommentResult> =>
+    postPublicJson<SignPublicCommentResult>('/api/sign/comment', {
+      token: input.token,
+      docIndex: input.docIndex,
+      pageNumber: input.pageNumber,
+      ...(input.quoteExcerpt && input.quoteExcerpt.trim().length > 0
+        ? { quoteExcerpt: input.quoteExcerpt.trim().slice(0, SIGN_COMMENT_QUOTE_MAX) }
+        : {}),
+      body: input.body.trim().slice(0, SIGN_COMMENT_BODY_MAX),
+    }),
 
   decline: (input: { token: string; reason: string }) =>
     postPublicJson<{ signerId: string; signerStatus: 'declined'; envelopeStatus: 'declined'; declinedAt: string }>(

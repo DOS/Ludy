@@ -8,6 +8,7 @@ import { zBriefEmpty, zBriefFacts, zMeetingsTodayFacts, type MeetingsTodayFacts 
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { todaysAgenda } from './agenda.ts';
 import { briefFactsOf, stageNamesOnce } from './brief.ts';
+import { todayHomeQueries } from './today-home.ts';
 import { ROLES, userOf } from './transcript.ts';
 
 const MINUTE_MS = 60_000;
@@ -68,4 +69,4 @@ export const todayFacts = defineQuery({
   },
 });
 
-export const todayQueries = [todayFacts];
+export const todayQueries = [todayFacts, ...todayHomeQueries];

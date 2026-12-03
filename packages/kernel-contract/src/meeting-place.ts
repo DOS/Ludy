@@ -14,7 +14,12 @@ export const zPlaceValue = z
   .max(MEETING_PLACE_MAX * 2)
   .refine((text) => [...text].length <= MEETING_PLACE_MAX);
 
-// `place: null` (or text that is empty once cleaned) clears the place.
-export const zMeetingSetPlace = z.strictObject({ meetingId: zId, place: z.string().max(MEETING_PLACE_MAX * 4).nullable() });
+// `place: null` (or text that is empty once cleaned) clears the place. `basedOn` is the `updatedAt` of the meeting the form loaded: a save whose meeting changed since (a redaction or another tab)
+// is refused with PLACE_STALE (#6054). Left out, the save replaces the place as before for callers without a loaded stamp.
+export const zMeetingSetPlace = z.strictObject({
+  meetingId: zId,
+  place: z.string().max(MEETING_PLACE_MAX * 4).nullable(),
+  basedOn: z.string().max(64).optional(),
+});
 export const zMeetingPlaceSet = z.strictObject({ meetingId: zId, place: zPlaceValue.nullable() });
 export type MeetingPlaceSet = z.infer<typeof zMeetingPlaceSet>;

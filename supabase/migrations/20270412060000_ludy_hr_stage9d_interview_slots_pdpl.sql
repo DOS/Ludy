@@ -444,7 +444,7 @@ BEGIN
        AND e.id = v_cand.interview_event_id;
   END IF;
 
-  -- Share host lock key (`ludy_crm.booking:<org>:<uid>`) with CRM bookings in sorted order so concurrent CRM & HR bookings serialize cleanly.
+  -- Share host calendar lock key (`ludy_kernel.calendar_host:<org>:<uid>`) with CRM bookings in sorted order so concurrent CRM & HR bookings serialize cleanly.
   FOR v_lock_uid IN
     SELECT DISTINCT u
       FROM pg_catalog.unnest(ARRAY[v_old_event_user_id, v_interviewer]) AS u
@@ -452,7 +452,7 @@ BEGIN
      ORDER BY u
   LOOP
     PERFORM pg_catalog.pg_advisory_xact_lock(
-      pg_catalog.hashtextextended('ludy_crm.booking:' || v_link.org_id::text || ':' || v_lock_uid::text, 0)
+      pg_catalog.hashtextextended('ludy_kernel.calendar_host:' || v_link.org_id::text || ':' || v_lock_uid::text, 0)
     );
   END LOOP;
 

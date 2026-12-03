@@ -121,6 +121,7 @@ export const zRecruitingBriefAiOut = z.object({
   returningDeltaSummary: z
     .string()
     .nullable()
+    .optional()
     .describe(`When returningApplicant context is present, 1 to 2 plain sentences comparing what changed since C1's prior application (at most ${RECRUITING_SUMMARY_MAX} chars, never auto-reject; null when returningApplicant is absent)`),
 });
 export type RecruitingBriefAiOutput = z.infer<typeof zRecruitingBriefAiOut>;

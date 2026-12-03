@@ -132,6 +132,10 @@ export async function runPublicInterviewBookingBook(
   billing: SignBilling,
   body: unknown,
 ): Promise<{ status: 'not_found' } | { status: 'ok'; result: HrPublicInterviewBookingConfirmed }> {
+  const tokenCandidate = typeof body === 'object' && body !== null ? (body as { token?: unknown }).token : undefined;
+  if (!zHrPublicInterviewBookingViewAsk.shape.token.safeParse(tokenCandidate).success) {
+    return { status: 'not_found' };
+  }
   const parsedAsk = zHrPublicInterviewBookingConfirmAsk.safeParse(body);
   if (!parsedAsk.success) {
     throw new DomainError('VALIDATION', 422, 'Thông tin chọn khung giờ phỏng vấn không hợp lệ');
