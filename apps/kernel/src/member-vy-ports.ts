@@ -1690,7 +1690,7 @@ export async function runMeetingFollowupReply(
   meetingId: string,
 ): Promise<FollowupReplyCheckAnswer> {
   const as = { actor, orgId };
-  const timeoutMs = deps.timeoutMs ?? SUMMARY_TIMEOUT_MS;
+  const timeoutMs = deps.timeoutMs ?? FOLLOWUP_REPLY_TIMEOUT_MS;
   const model = deps.model;
   const meter = deps.meter(actor);
   const none = (dropped = 0): FollowupReplyCheckAnswer => ({ state: 'none', errorCode: null, items: [], dropped });

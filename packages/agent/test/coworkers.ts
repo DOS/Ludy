@@ -254,6 +254,7 @@ const EXPECTED_REFUSAL_ERRORS = new Set([
   'SummaryError',
   'NoteAiError',
   'FollowupNoteError',
+  'FollowupReplyError',
   'TranslationError',
   'ChaptersError',
   'TitleError',

@@ -109,7 +109,7 @@ function collapseSpaces(text: string): string {
 function quoteAllowed(rawQuote: string, replyText: string): string | null {
   if (hasStealthControls(rawQuote)) return null;
   const quote = collapseSpaces(rawQuote);
-  if (quote === '' || Array.from(quote).length > FOLLOWUP_REPLY_LIMITS.quoteChars) return null;
+  if (quote === '' || quote.length > FOLLOWUP_REPLY_LIMITS.quoteChars) return null;
   if (hasPromptMarkupLeak(quote) || hasAutonomousActionDirective(quote)) return null;
   if (hasBareLink(quote)) return null;
   const knownContacts = new Set(contactsIn(replyText));

@@ -43,7 +43,11 @@ const MAILS_MAX = 500;
 const MESSAGES_MAX = 2000;
 
 const escapeRegex = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const clip = (value: string, max: number): string => Array.from(value).slice(0, max).join('').trim();
+function clip(value: string, max: number): string {
+  if (value.length <= max) return value.trim();
+  const end = value.charCodeAt(max - 1) >= 0xd800 && value.charCodeAt(max - 1) <= 0xdbff ? max - 1 : max;
+  return value.slice(0, end).trim();
+}
 
 async function requireRecorder(trx: QueryContext['trx'] | CommandContext['trx'], orgId: string, meetingId: string, userId: string) {
   const meeting = await openMeeting(trx, orgId, meetingId);
@@ -244,8 +248,14 @@ function followupReplyFactsQuery(messagesMax: number) {
     target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
     handler: async (ctx, input): Promise<FollowupReplyFacts> => {
       const userId = userOf(ctx.actor);
-      const meeting = await requireRecorder(ctx.trx, ctx.orgId, input.meetingId, userId);
-      const language = meeting.language === 'en' ? 'en' : 'vi';
+      await requireRecorder(ctx.trx, ctx.orgId, input.meetingId, userId);
+      const meetingRow = await ctx.trx
+        .selectFrom('ludy_meetings.meeting')
+        .select('language')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.meetingId)
+        .executeTakeFirstOrThrow();
+      const language = meetingRow.language === 'en' ? 'en' : 'vi';
 
       const { autoDraft } = await ctx.query<{ autoDraft: boolean }>('kernel.conversation.auto_draft', {});
       if (autoDraft !== true) {

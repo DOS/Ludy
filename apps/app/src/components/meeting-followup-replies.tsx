@@ -46,8 +46,8 @@ export function FollowupRepliesPanel({
   initialVyAnswer,
 }: {
   replies: FollowupReplies;
-  initialReplyStatus?: FollowupReplyStatus;
-  initialVyAnswer?: FollowupReplyCheckAnswer;
+  initialReplyStatus?: FollowupReplyStatus | undefined;
+  initialVyAnswer?: FollowupReplyCheckAnswer | undefined;
 }) {
   const t = useTranslations('meetings.followupReplies');
   useModulesVersion(); // the apps of the org can change while this screen is open
@@ -150,66 +150,66 @@ function FollowupRepliesList({
           >
             {vyAnswer ? t('vy.retry') : t('vy.ask')}
           </AiActionButton>
-          <div role="status" aria-live="polite" className="space-y-2 empty:hidden">
+          <div role="status" aria-live="polite" className="space-y-1 empty:hidden">
             {vy.isPending && <p className="text-xs text-muted-foreground">{t('vy.running')}</p>}
-            {vy.error && <ErrorText data-testid="followup-replies-vy-error">{errorMessage(vy.error)}</ErrorText>}
-            {vyAnswer?.state === 'failed' && !vy.isPending && (
-              <ErrorText data-testid="followup-replies-vy-error">
-                {`${t('vy.failed')} ${t(`vy.codes.${followupReplyRunCodeOf(vyAnswer.errorCode)}`)}`}
-              </ErrorText>
-            )}
             {vyAnswer?.state === 'none' && !vy.isPending && (
               <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-none">
                 {t('vy.none')}
               </p>
             )}
-            {vyAnswer?.state === 'checked' && !vy.isPending && (
-              <div className="space-y-2 rounded-md border border-border p-2" data-testid="followup-replies-vy-results">
-                <p className="text-xs font-medium text-foreground">{t('vy.resultsTitle')}</p>
-                {vyAnswer.dropped > 0 && (
-                  <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-dropped">
-                    {t('vy.dropped', { count: vyAnswer.dropped })}
-                  </p>
-                )}
-                <ul className="space-y-2" data-testid="followup-replies-vy-items">
-                  {vyAnswer.items.map((item) => {
-                    const variant = item.status === 'confirmed' ? 'success' : item.status === 'disputed' ? 'destructive' : 'outline';
-                    return (
-                      <li key={item.itemId} className="space-y-1 text-xs" data-testid="followup-replies-vy-item" data-status={item.status}>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Badge variant={variant}>{t(`vy.status.${item.status}`)}</Badge>
-                          <span className="font-medium text-foreground">{item.title}</span>
-                        </div>
-                        {item.quote !== null && (
-                          <blockquote className="border-l-2 border-border pl-2 text-muted-foreground" data-testid="followup-replies-vy-quote">
-                            {item.quote}
-                          </blockquote>
-                        )}
-                        {item.address !== null && item.repliedAt !== null && (
-                          <div className="flex flex-wrap items-center gap-x-2 text-muted-foreground">
-                            <span className="break-all">{item.address}</span>
-                            <span>{formatDate(item.repliedAt, locale)}</span>
-                            {canOpen && item.conversationId !== null && (
-                              <Link
-                                to="/o/$slug/social/inbox"
-                                params={{ slug }}
-                                search={{ c: item.conversationId }}
-                                className="inline-flex min-h-11 items-center text-link underline sm:min-h-0"
-                                data-testid="followup-replies-vy-open"
-                              >
-                                {t('open')}
-                              </Link>
-                            )}
-                          </div>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-                <p className="text-xs text-muted-foreground">{t('vy.readOnlyNote')}</p>
-              </div>
-            )}
           </div>
+          {vy.error && <ErrorText data-testid="followup-replies-vy-error">{errorMessage(vy.error)}</ErrorText>}
+          {vyAnswer?.state === 'failed' && !vy.isPending && (
+            <ErrorText data-testid="followup-replies-vy-error">
+              {`${t('vy.failed')} ${t(`vy.codes.${followupReplyRunCodeOf(vyAnswer.errorCode)}`)}`}
+            </ErrorText>
+          )}
+          {vyAnswer?.state === 'checked' && !vy.isPending && (
+            <div className="space-y-2 rounded-md border border-border p-2" data-testid="followup-replies-vy-results">
+              <p className="text-xs font-medium text-foreground">{t('vy.resultsTitle')}</p>
+              {vyAnswer.dropped > 0 && (
+                <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-dropped">
+                  {t('vy.dropped', { count: vyAnswer.dropped })}
+                </p>
+              )}
+              <ul className="space-y-2" data-testid="followup-replies-vy-items">
+                {vyAnswer.items.map((item) => {
+                  const variant = item.status === 'confirmed' ? 'success' : item.status === 'disputed' ? 'destructive' : 'outline';
+                  return (
+                    <li key={item.itemId} className="space-y-1 text-xs" data-testid="followup-replies-vy-item" data-status={item.status}>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant={variant}>{t(`vy.status.${item.status}`)}</Badge>
+                        <span className="font-medium text-foreground">{item.title}</span>
+                      </div>
+                      {item.quote !== null && (
+                        <blockquote className="border-l-2 border-border pl-2 text-muted-foreground" data-testid="followup-replies-vy-quote">
+                          {item.quote}
+                        </blockquote>
+                      )}
+                      {item.address !== null && item.repliedAt !== null && (
+                        <div className="flex flex-wrap items-center gap-x-2 text-muted-foreground">
+                          <span className="break-all">{item.address}</span>
+                          <span>{formatDate(item.repliedAt, locale)}</span>
+                          {canOpen && item.conversationId !== null && (
+                            <Link
+                              to="/o/$slug/social/inbox"
+                              params={{ slug }}
+                              search={{ c: item.conversationId }}
+                              className="inline-flex min-h-11 items-center text-link underline sm:min-h-0"
+                              data-testid="followup-replies-vy-open"
+                            >
+                              {t('open')}
+                            </Link>
+                          )}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+              <p className="text-xs text-muted-foreground">{t('vy.readOnlyNote')}</p>
+            </div>
+          )}
         </div>
       )}
     </>
