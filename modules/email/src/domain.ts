@@ -25,6 +25,11 @@ export const RECHECK_MIN_SECONDS = 60;
 // daily check of the plan), a quarter of an hour when the resolver did not answer.
 export const NEXT_CHECK_SECONDS = { pending: 3600, settled: 86_400, unavailable: 900 } as const;
 
+// How long continuous DNS unavailability may keep a verified domain verified before moving it to failing (24 hours),
+// and how long a failing domain holds its name before releasing it back to pending so another org may verify it (7 days).
+export const DNS_UNAVAILABLE_LIMIT_SECONDS = 86_400;
+export const FAILING_HOLD_LIMIT_SECONDS = 7 * 86_400;
+
 // The first labels that are never a business's domain: names that resolve inside a network or are reserved (RFC 2606, 6761, 6762).
 const RESERVED_TLDS = new Set(['localhost', 'local', 'internal', 'intranet', 'lan', 'home', 'corp', 'private', 'test', 'invalid', 'example', 'onion', 'arpa', 'alt']);
 const DOMAIN_FORMAT = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])$/;
@@ -164,16 +169,39 @@ export interface StatusStep {
   nextCheckSeconds: number;
 }
 
-// The status a check leads to. A resolver that did not answer moves nothing (a DNS outage must not turn a working domain failing). Proof makes a
-// domain verified, unless another org already holds it: this org then waits, pending, with the reason. A domain that was verified and no longer proves
-// turns failing, which stops marketing from it; one that never proved stays pending.
-export function nextStatus(previous: SenderDomainStatus, evaluation: DomainEvaluation, heldByAnotherOrg: boolean): StatusStep {
-  if (evaluation.unavailable) return { status: previous, heldElsewhere: false, nextCheckSeconds: NEXT_CHECK_SECONDS.unavailable };
+export interface StatusTiming {
+  nowMs: number;
+  unavailableSinceMs: number | null;
+  failingSinceMs: number | null;
+}
+
+// The status a check leads to. A resolver that did not answer moves nothing until the outage exceeds DNS_UNAVAILABLE_LIMIT_SECONDS (24 hours),
+// after which a verified domain turns failing so it cannot keep sending without proof. A failing domain keeps holding its name for up to
+// FAILING_HOLD_LIMIT_SECONDS (7 days) before moving back to pending and releasing the hold. Proof makes a domain verified, unless another org
+// already holds it: this org then waits, pending, with the reason.
+export function nextStatus(previous: SenderDomainStatus, evaluation: DomainEvaluation, heldByAnotherOrg: boolean, timing?: StatusTiming): StatusStep {
+  const failingElapsedMs = timing && timing.failingSinceMs !== null ? Math.max(0, timing.nowMs - timing.failingSinceMs) : 0;
+  if (evaluation.unavailable) {
+    if (previous === 'failing' && failingElapsedMs >= FAILING_HOLD_LIMIT_SECONDS * 1000) {
+      return { status: 'pending', heldElsewhere: false, nextCheckSeconds: NEXT_CHECK_SECONDS.pending };
+    }
+    const unavailableElapsedMs = timing && timing.unavailableSinceMs !== null ? Math.max(0, timing.nowMs - timing.unavailableSinceMs) : 0;
+    if (previous === 'verified' && unavailableElapsedMs >= DNS_UNAVAILABLE_LIMIT_SECONDS * 1000) {
+      return { status: 'failing', heldElsewhere: false, nextCheckSeconds: NEXT_CHECK_SECONDS.pending };
+    }
+    if (previous === 'pending' && unavailableElapsedMs >= DNS_UNAVAILABLE_LIMIT_SECONDS * 1000) {
+      return { status: 'pending', heldElsewhere: false, nextCheckSeconds: NEXT_CHECK_SECONDS.pending };
+    }
+    return { status: previous, heldElsewhere: false, nextCheckSeconds: NEXT_CHECK_SECONDS.unavailable };
+  }
   if (proves(evaluation)) {
     if (heldByAnotherOrg && previous === 'pending') return { status: 'pending', heldElsewhere: true, nextCheckSeconds: NEXT_CHECK_SECONDS.pending };
     return { status: 'verified', heldElsewhere: false, nextCheckSeconds: NEXT_CHECK_SECONDS.settled };
   }
   if (previous === 'pending') return { status: 'pending', heldElsewhere: false, nextCheckSeconds: NEXT_CHECK_SECONDS.pending };
+  if (previous === 'failing' && failingElapsedMs >= FAILING_HOLD_LIMIT_SECONDS * 1000) {
+    return { status: 'pending', heldElsewhere: false, nextCheckSeconds: NEXT_CHECK_SECONDS.pending };
+  }
   // A failing domain is read again within the hour, so a one-off bad read does not stop marketing for a day.
   return { status: 'failing', heldElsewhere: false, nextCheckSeconds: NEXT_CHECK_SECONDS.pending };
 }
@@ -193,10 +221,14 @@ export type FromDecision =
   | { ok: true; address: string; name: string; replyTo: string | null; domain: string | null }
   | { ok: false; code: 'MARKETING_DOMAIN_REQUIRED' };
 
-// A domain may carry marketing mail when it is verified, SPF or DKIM is aligned to it and a DMARC record is present (email plan 3.12, the bulk
-// sender rules of the large mailbox providers).
-export const marketingEligible = (d: Pick<SenderDomainState, 'status' | 'spfOk' | 'dkimOk' | 'dmarcPresent'>): boolean =>
-  d.status === 'verified' && (d.spfOk === true || d.dkimOk === true) && d.dmarcPresent === true;
+// A domain may carry marketing mail when it is verified, aligned to the deployment (DKIM, or SPF when MAIL_SPF_INCLUDE names the deployment's
+// sending include; without MAIL_SPF_INCLUDE an arbitrary non-+all SPF record does not prove alignment so DKIM is required) and a DMARC record is
+// present (email plan 3.12, the bulk sender rules of the large mailbox providers).
+export const marketingEligible = (
+  d: Pick<SenderDomainState, 'status' | 'spfOk' | 'dkimOk' | 'dmarcPresent'>,
+  include: string | null = spfInclude,
+): boolean =>
+  d.status === 'verified' && d.dmarcPresent === true && (include !== null ? d.spfOk === true || d.dkimOk === true : d.dkimOk === true);
 
 export interface FromRequest {
   stream: MailStream;
@@ -216,11 +248,11 @@ const LOCAL_PART = /^[a-z0-9]([a-z0-9._-]{0,62}[a-z0-9])?$/;
 // The From of a mail (email plan 3.4). Marketing goes only from a verified, aligned org domain with DMARC, and is refused otherwise. Transactional and
 // system mail goes from a verified org domain when the org has one (the first, in name order), else from the deployment's sender with the org's name and
 // the org's own address as Reply-To. An unverified or failing domain never appears in From.
-export function resolveFrom(request: FromRequest): FromDecision {
+export function resolveFrom(request: FromRequest, include: string | null = spfInclude): FromDecision {
   const local = request.localPart && LOCAL_PART.test(request.localPart) && !request.localPart.includes('..') ? request.localPart : 'no-reply';
   const sorted = [...request.domains].sort((a, b) => a.domain.localeCompare(b.domain));
   if (request.stream === 'marketing') {
-    const domain = sorted.find(marketingEligible);
+    const domain = sorted.find((d) => marketingEligible(d, include));
     if (!domain) return { ok: false, code: 'MARKETING_DOMAIN_REQUIRED' };
     return { ok: true, address: `${local}@${domain.domain}`, name: request.orgName, replyTo: request.orgReplyTo, domain: domain.domain };
   }
