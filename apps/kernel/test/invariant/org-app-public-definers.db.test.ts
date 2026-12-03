@@ -74,11 +74,6 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     { reason: 'Step 1 of 2 pre-registration for #6081 (a bot start after a lost capture with no stored piece)', expires: '2026-12-31' },
   ],
   [
-    'ludy_meetings.erase_void_minutes_envelopes(uuid[])',
-    'sealed-context definer (requires ctx_org_id and an owner of the org); reachable only after the Runtime has run the owner-only erasure command, which hands it the meetings it rewrote; it voids the unsigned minutes envelopes of those meetings and keeps the signed ones',
-    { reason: 'Step 1 of 2 pre-registration for #6110 (the personal-data erase voids the unsigned eSign minutes envelopes of the meetings it rewrote and counts the signed ones it keeps)', expires: '2026-12-31' },
-  ],
-  [
     'ludy_meetings.meeting_copies_clear(uuid)',
     'sealed-context definer (requires ctx_org_id; takes a meeting id only and writes only rows of the context org whose source is that meeting); reachable only from the meeting delete trigger path, the recorder-only redaction command and the text and draft retention shred',
     { reason: 'Step 1 of 2 pre-registration for #6037 (clears the roadmap signal quote and the triage item text copied from a meeting, on its delete, redaction and text shred)', expires: '2026-12-31' },
@@ -470,6 +465,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_meetings.chat_target_put(uuid,text,bytea)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.draft_review(uuid,uuid,uuid[])', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.erase_drop_private_results(uuid[],uuid[])', 'sealed-context definer (requires ctx_org_id and an owner of the org); reachable only after the Runtime has run the owner-only erasure command (#5950)'],
+  ['ludy_meetings.erase_void_minutes_envelopes(uuid[])', 'sealed-context definer (requires ctx_org_id and an owner of the org); reachable only after the Runtime has run the owner-only erasure command, which hands it the meetings it rewrote; it voids the unsigned minutes envelopes of those meetings and keeps the signed ones'],
   ['ludy_meetings.glossary_for_recorder(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.hook_clear()', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_meetings.hook_enqueue_publish(uuid,uuid,uuid,jsonb)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
