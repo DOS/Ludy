@@ -140,9 +140,23 @@ describe('clean text', () => {
     expect(parsed.segments[0]?.speakerLabel).toBe('Lan');
   });
 
-  it('decodes the entities of a cue only after the markup check, so an escaped tag stays text', () => {
-    const parsed = parseTranscriptFile('vtt', `WEBVTT\n\n${CUE}\n&lt;script&gt;alert(1)&lt;/script&gt; &amp;amp; &nbsp;x\n`);
-    expect(parsed.segments[0]?.text).toBe('<script>alert(1)</script> &amp; x');
+  it('decodes the entities of a cue, and refuses a text that is a tag once decoded', () => {
+    const parsed = parseTranscriptFile('vtt', `WEBVTT\n\n${CUE}\nLan: Tom &amp; Jerry &lt; 3 &gt; 2 &quot;ok&quot; &nbsp;x\n`);
+    expect(parsed.segments[0]?.text).toBe('Tom & Jerry < 3 > 2 "ok" x');
+    // An entity must not smuggle a tag in: the check runs again on the decoded text (for a line and for a label).
+    expect(reasonOf('vtt', `WEBVTT\n\n${CUE}\n&lt;script&gt;alert(1)&lt;/script&gt;`)).toBe('MARKUP');
+    // Decoded once only: a double-encoded tag is left as the harmless text it then is.
+    expect(parseTranscriptFile('vtt', `WEBVTT\n\n${CUE}\n&amp;lt;img src=x&amp;gt;`).segments[0]?.text).toBe('&lt;img src=x&gt;');
+    expect(reasonOf('txt', '[00:00:01] &lt;iframe src=x&gt;')).toBe('MARKUP');
+    expect(reasonOf('vtt', `WEBVTT\n\n${CUE}\n<v &lt;b&gt;Lan>xin chào</v>`)).toBe('MARKUP');
+  });
+
+  it('removes the variation selectors, which can carry a message nobody sees, from a line and from a label', () => {
+    const hidden = String.fromCodePoint(0xe0100) + String.fromCodePoint(0xe01ef);
+    const text = `xin${String.fromCodePoint(0xfe00)}${hidden} chào${String.fromCodePoint(0xfe0f)}`;
+    expect(parseTranscriptFile('txt', `[00:00:01] ${text}`).segments[0]?.text).toBe('xin chào');
+    const voice = parseTranscriptFile('vtt', `WEBVTT\n\n${CUE}\n<v Lan${hidden}${String.fromCodePoint(0xfe01)}>${text}</v>`);
+    expect(voice.segments[0]).toMatchObject({ speakerLabel: 'Lan', text: 'xin chào' });
   });
 
   it('cuts a text longer than a stored line into pieces of the same time, never inside a surrogate pair', () => {
@@ -231,9 +245,8 @@ describe('markup cannot hide behind characters nobody sees', () => {
     expect(reasonOf('vtt', `WEBVTT\n\n${CUE}\n<v Lan<${'\u200b'}img>>xin chào</v>`)).toBe('MARKUP');
   });
 
-  it('keeps a plain angle bracket and an escaped tag as text', () => {
+  it('keeps a plain angle bracket as text', () => {
     expect(parseTranscriptFile('txt', '[00:00:01] 3 < 5 và 5 > 3').segments[0]?.text).toBe('3 < 5 và 5 > 3');
-    expect(parseTranscriptFile('vtt', `WEBVTT\n\n${CUE}\n&lt;img src=x&gt;`).segments[0]?.text).toBe('<img src=x>');
   });
 });
 

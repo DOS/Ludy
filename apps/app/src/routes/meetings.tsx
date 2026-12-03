@@ -191,6 +191,8 @@ export function NewMeetingFormPanel({
   const [transcriptProblem, setTranscriptProblem] = useState<TranscriptFileProblem | null>(null);
   const [transcriptReading, setTranscriptReading] = useState(false);
   const transcriptPick = useRef(0);
+  // One key per transcript file picked: a double click or a retry after a lost answer is the same request and makes one meeting.
+  const transcriptKey = useRef(crypto.randomUUID());
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -214,6 +216,7 @@ export function NewMeetingFormPanel({
 
   const pickTranscript = async (file: File | null): Promise<void> => {
     const pick = (transcriptPick.current += 1);
+    transcriptKey.current = crypto.randomUUID();
     setTranscriptFile(null);
     setTranscriptProblem(null);
     if (file === null) {
@@ -280,6 +283,7 @@ export function NewMeetingFormPanel({
           consentConfirmed: true,
           format: transcriptFile.format,
           text: transcriptFile.text,
+          idempotencyKey: transcriptKey.current,
         });
         await queryClient.invalidateQueries({ queryKey: orpc.meetings.key() });
         toast(t('created'), 'success');

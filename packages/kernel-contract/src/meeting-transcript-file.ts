@@ -5,7 +5,7 @@
 // - It never throws anything but TranscriptFileError, and every limit is checked before the work that the limit protects (size, then raw lines, then line length, then lines kept).
 // - Text that is not well formed (a replacement character from a bad decode, a NUL, a lone surrogate) is refused, not repaired.
 // - Markup is not rendered and not kept: the few tags a cue may carry (the voice tag, class, italic, bold, underline, language, ruby, a font tag and a karaoke timestamp) are removed, a voice tag names the
-//   speaker, and a file that still holds a tag after that is refused. The text is decoded of the five HTML entities a cue uses only after that check, so `&lt;b&gt;` stays text.
+//   speaker, and a file that still holds a tag after that is refused. The text is decoded of the five HTML entities a cue uses only after that check, so a tag written as an entity is refused too.
 // - Characters nobody sees but a reader or a model can act on (INVISIBLE_PATTERN) are removed from every line and label, the text is put in NFC, and whitespace is collapsed to one space.
 // - Every number is read with a regular expression that bounds its digits, so a huge timestamp is refused (TOO_LONG) and never becomes NaN, Infinity or a negative.
 // - The lines are DATA. The command that stores them marks them tainted (source `file`), and the summary run reads them through the same nonce-wrapped block as any transcript.
@@ -69,6 +69,9 @@ export interface ParsedTranscriptFile {
 
 const INVISIBLE_RE = new RegExp(INVISIBLE_PATTERN, 'gu');
 // The controls that separate words (a tab, line and vertical breaks, the next line mark, the line and paragraph separators) become a space before the invisible class goes, so two words are never glued.
+// The variation selectors (U+FE00 to U+FE0F, and the supplement U+E0100 to U+E01EF) are not in INVISIBLE_PATTERN because an emoji needs one, but they are a channel for text nobody sees (a run of them after a letter
+// spells a hidden message), so a transcript line loses them: an emoji of a transcript may show in its plain form. The supplement is a range of code points above the BMP, a range outside the BMP needs the u flag.
+const VARIATION_RE = /[\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
 const SEPARATOR_RE = new RegExp('[\\t\\n\\v\\f\\r\\u0085\\u2028\\u2029]', 'g');
 const BAD_TEXT_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]|\u{fffd}/u;
 // h:mm:ss, mm:ss, with a . or , and up to three digits of a second. Digits are bounded so a number cannot be huge.
@@ -114,7 +117,7 @@ function linesOf(raw: string): string[] {
 
 // One line or label as clean text: tabs to spaces, the invisible class gone, NFC, one space between words.
 function clean(value: string): string {
-  return value.replace(SEPARATOR_RE, ' ').replace(INVISIBLE_RE, '').normalize('NFC').replace(/\s+/g, ' ').trim();
+  return value.replace(SEPARATOR_RE, ' ').replace(INVISIBLE_RE, '').replace(VARIATION_RE, '').normalize('NFC').replace(/\s+/g, ' ').trim();
 }
 
 function decodeEntities(value: string): string {
@@ -206,8 +209,11 @@ function cueText(rawLines: string[], line: number): { text: string; label: strin
   if (MARKUP_LEFT_RE.test(rawLabel)) throw new TranscriptFileError('MARKUP');
   const stripped = clean(joined.replace(CUE_TAG_RE, ''));
   if (MARKUP_LEFT_RE.test(stripped)) throw new TranscriptFileError('MARKUP');
+  // Decoded, a text that still looks like a tag (an escaped `&lt;img&gt;`, or `&amp;lt;`) is refused too: no tag is stored, whether it came as one or as an entity.
+  const text = clean(decodeEntities(stripped));
   const label = clean(decodeEntities(rawLabel));
-  return { text: clean(decodeEntities(stripped)), label: label === '' ? null : cutLabel(label) };
+  if (MARKUP_LEFT_RE.test(text) || MARKUP_LEFT_RE.test(label)) throw new TranscriptFileError('MARKUP');
+  return { text, label: label === '' ? null : cutLabel(label) };
 }
 
 // WebVTT and SubRip: blocks split by blank lines, a block holds an optional id, the timing line and the text. Blocks with no timing line (a NOTE, a STYLE, a REGION, a stray line) are skipped.
@@ -270,6 +276,7 @@ function txtDrafts(lines: string[]): { drafts: Draft[]; estimated: boolean } {
     const cleaned = clean(body);
     if (MARKUP_LEFT_RE.test(cleaned)) throw new TranscriptFileError('MARKUP', i + 1);
     const text = clean(decodeEntities(cleaned));
+    if (MARKUP_LEFT_RE.test(text)) throw new TranscriptFileError('MARKUP', i + 1);
     if (text === '') continue;
     if (start === null) {
       start = cursor;
@@ -324,7 +331,7 @@ export const zMeetingTranscriptFileImport = z.strictObject({
   title: z.string().trim().min(1).max(200).optional(),
   language: zMeetingLanguage.default('vi'),
   visibility: zMeetingVisibility.default('attendees'),
-  readerUserIds: z.array(zId).optional(),
+  readerUserIds: z.array(zId).max(200).optional(),
   summaryTemplate: zBuiltInSummaryTemplate.default('general'),
   consentMethod: zConsentMethod.exclude(['platform_notice']),
   consentNoticeVersion: z.string().max(20).refine((v) => !IMPORT_CONSENT_NOTICE_VERSIONS.includes(v) && KNOWN_CONSENT_NOTICE_VERSIONS.includes(v), 'Unknown notice version').optional(),
@@ -335,6 +342,10 @@ export const zMeetingTranscriptFileImport = z.strictObject({
   startedAt: z.iso.datetime({ offset: true }).optional(),
 });
 export type MeetingTranscriptFileImport = z.infer<typeof zMeetingTranscriptFileImport>;
+
+// The call of the API: the same input, and the caller's own key for a repeat of the call (a double click or an answer that was lost makes one meeting, not two). The key is the runtime's, never part of the command's input.
+export const zMeetingTranscriptFileImportCall = zMeetingTranscriptFileImport.extend({ idempotencyKey: zId.optional() });
+export type MeetingTranscriptFileImportCall = z.infer<typeof zMeetingTranscriptFileImportCall>;
 
 export const zMeetingTranscriptFileImported = z.strictObject({
   meetingId: zId,

@@ -6651,7 +6651,7 @@ export const vi = {
       audioFileVideoHint: 'Có thể chọn tệp ghi hình (MP4, tối đa 2 GB): Ludy chỉ lấy phần âm thanh và không lưu hình.',
       transcriptFile: 'Hoặc nhập tệp chép lời có sẵn (.vtt, .srt, .txt)',
       transcriptFileHint: 'Dùng khi bạn đã có bản chép lời từ Zoom, Google Meet, Teams hoặc một ứng dụng ghi âm. Ludy chỉ đọc chữ trong tệp, không lưu tệp và không dùng AI khi nhập. Với tệp .txt, mỗi dòng là một lượt nói, có thể có giờ ở đầu dòng như [00:01:02] và tên người nói như "Lan: ...". Tối đa khoảng 800 KB. Nếu chọn tệp chép lời thì đừng chọn tệp ghi âm.',
-      transcriptFileReady: 'Đọc được {count} lượt nói.',
+      transcriptFileReady: '{count, plural, other {Đọc được # lượt nói.}}',
       transcriptFileEstimated: 'Tệp không có mốc giờ nên Ludy ước lượng thời điểm theo độ dài lời nói.',
       transcriptFileReading: 'Đang đọc tệp chép lời, hãy đợi một chút.',
       transcriptFileOff: 'Hãy bỏ tệp ghi âm đã chọn nếu muốn nhập tệp chép lời.',
