@@ -141,7 +141,7 @@ function NextMeetingCard({ meetingId, status, refresh }: { meetingId: string; st
           >
             {lengths.map((n) => (
               <NativeSelectOption key={n} value={String(n)}>
-                {t('minutes', { n })}
+                {t('minutes', { n: String(n) })}
               </NativeSelectOption>
             ))}
           </NativeSelect>

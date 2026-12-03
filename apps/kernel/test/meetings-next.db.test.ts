@@ -248,19 +248,23 @@ suite('the next meeting proposed from the minutes (#6186)', () => {
     const id = await meeting('org', [], 'Tiêu đề rất riêng qqzz');
     const day = vnDay(7);
     await item(id, 'Họp lại với khách rất riêng wwxx', day);
+    const auditRows = async (command: string): Promise<string[]> =>
+      (await sqlAdmin<{ row: string }>(`SELECT row_to_json(a)::text AS row FROM ludy_kernel.audit_event a WHERE a.org_id = $1 AND a.command = $2`, [orgId, command])).rows.map((r) => r.row);
+    // The other tests of this file confirm in the same org: only the rows this click adds are read.
+    const before = new Set(await auditRows('meetings.next.confirm'));
     await confirm('rec', id, day);
-    const audits = (await sqlAdmin<{ row: string }>(`SELECT row_to_json(a)::text AS row FROM ludy_kernel.audit_event a WHERE a.org_id = $1 AND a.command = 'meetings.next.confirm'`, [orgId])).rows;
+    const audits = (await auditRows('meetings.next.confirm')).filter((row) => !before.has(row)).map((row) => ({ row }));
     expect(audits).toHaveLength(1);
     expect(audits[0]!.row).toContain(day);
     expect(audits[0]!.row).not.toContain('qqzz');
     expect(audits[0]!.row).not.toContain('wwxx');
     // The card's read of the minutes is audited too (a sensitive query), with ids only.
     await status('rec', id);
-    const reads = (await sqlAdmin<{ row: string }>(`SELECT row_to_json(a)::text AS row FROM ludy_kernel.audit_event a WHERE a.org_id = $1 AND a.command = 'meetings.next.status'`, [orgId])).rows;
+    const reads = await auditRows('meetings.next.status');
     expect(reads.length).toBeGreaterThan(0);
     for (const read of reads) {
-      expect(read.row).not.toContain('qqzz');
-      expect(read.row).not.toContain('wwxx');
+      expect(read).not.toContain('qqzz');
+      expect(read).not.toContain('wwxx');
     }
   });
 });

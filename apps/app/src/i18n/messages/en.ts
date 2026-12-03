@@ -23356,6 +23356,10 @@ export const en = {
         start: 'Import a recording a meeting platform finished as a meeting',
         take_transcript: "Store a meeting platform's own transcript as a draft of the imported meeting, for the recorder to read",
       },
+      next: {
+        confirm: "Add the next meeting to the recorder's own calendar, on a day the published minutes name",
+        status: 'Read the days the published minutes name for a next meeting, for the recorder',
+      },
       live: {
         assemble_plan: "Read the recorder's own live pieces to join them into the recording",
         assemble_record: 'Record the recording joined from the live pieces and delete the pieces',
