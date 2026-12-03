@@ -2638,6 +2638,8 @@ export function createRpcHandler(
         download: os.meetings.transcript.download.handler(meetingsQuery('meetings.transcript.download')),
         draftStore: os.meetings.transcript.draftStore.handler(meetingsCommand('meetings.transcript.draft_store')),
         correct: os.meetings.transcript.correct.handler(meetingsCommand('meetings.transcript.correct')),
+        wordMatches: os.meetings.transcript.wordMatches.handler(meetingsQuery('meetings.transcript.word_matches')),
+        replaceWord: os.meetings.transcript.replaceWord.handler(meetingsOptionalKeyCommand('meetings.transcript.replace_word')),
         start: os.meetings.transcript.start.handler(meetingsCommand('meetings.transcript.start')),
         cancel: os.meetings.transcript.cancel.handler(meetingsCommand('meetings.transcript.cancel')),
         status: os.meetings.transcript.status.handler(meetingsQuery('meetings.transcript.status')),
