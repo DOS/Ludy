@@ -741,4 +741,92 @@ suite('eSign Slice 2a A1 direct signing HTTP edge invariants (#3551)', () => {
     }
     expect((await postSign(tightApp, '/api/sign/direct/pdf', { token: noOtpTpl.directToken }, '198.51.100.66')).status).toBe(200);
   });
+
+  it('enforces #6092 /api/sign/direct/* HTTP contracts for .docx mergeVars, preparing/not_inspected 409 guards, and 64 KB limit', async () => {
+    const tpl = await setupDirectTemplate({ title: 'Docx Merge HTTP Inv', requireEmailOtp: false });
+    const docxSha = sha256Hex('mock-docx-http-inv');
+    const docxIngest = await runtime.execute<{ fileId: string }>(
+      'kernel.file.ingest',
+      {
+        filename: 'http-2way.docx',
+        contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        sizeBytes: 32,
+        sha256: docxSha,
+        storageKey: fileKey(orgId, docxSha),
+        generation: contentGeneration(docxSha),
+        source: 'sign_template_docx',
+      },
+      { actor: asUser, orgId },
+    );
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_sign.template
+         SET source_docx_file_id = $3,
+             source_docx_storage_key = $4,
+             source_docx_generation = $5,
+             source_docx_sha256 = $6,
+             merge_variables_json = '["company_name"]'::jsonb
+         WHERE org_id = $1 AND id = $2`,
+        [orgId, tpl.templateId, docxIngest.fileId, fileKey(orgId, docxSha), contentGeneration(docxSha), docxSha],
+      ),
+    );
+
+    const viewRes = await postSign(app, '/api/sign/direct/view', { token: tpl.directToken }, '198.51.100.80');
+    expect(viewRes.status).toBe(200);
+    await expect(viewRes.json()).resolves.toMatchObject({
+      state: 'ready',
+      mergeVariables: ['company_name'],
+      hasCountersigner: false,
+    });
+
+    // Reject oversized >64 KB payload on /api/sign/direct/start cleanly.
+    const hugeRes = await postSign(
+      app,
+      '/api/sign/direct/start',
+      {
+        token: tpl.directToken,
+        name: 'Huge Payload',
+        mergeValues: { company_name: 'A'.repeat(70 * 1024) },
+      },
+      '198.51.100.80',
+    );
+    expect(hugeRes.status).toBe(413);
+
+    const startRes = await postSign(
+      app,
+      '/api/sign/direct/start',
+      {
+        token: tpl.directToken,
+        name: 'Khach Docx HTTP',
+        email: 'docx-http@direct.test',
+        mergeValues: { company_name: 'Cong ty {{signature, r2}} HTTP' },
+      },
+      '198.51.100.80',
+    );
+    expect(startRes.status).toBe(200);
+    const started = (await startRes.json()) as { signingToken: string; envelopeId: string };
+
+    // While inspect_status = 'pending': /api/sign/view -> preparing, /api/sign/pdf -> 409 SIGN_DOCUMENT_PREPARING, /api/sign/submit -> 409 SIGN_DOCUMENT_NOT_INSPECTED.
+    const prepView = await postSign(app, '/api/sign/view', { token: started.signingToken }, '198.51.100.80');
+    expect(prepView.status).toBe(200);
+    await expect(prepView.json()).resolves.toMatchObject({ state: 'preparing' });
+
+    const prepPdf = await postSign(app, '/api/sign/pdf', { token: started.signingToken }, '198.51.100.80');
+    expect(prepPdf.status).toBe(409);
+    await expect(prepPdf.json()).resolves.toMatchObject({ code: 'SIGN_DOCUMENT_PREPARING' });
+
+    const prepSubmit = await postSign(
+      app,
+      '/api/sign/submit',
+      {
+        token: started.signingToken,
+        consentAccepted: true,
+        signatureKind: 'draw',
+        fields: [{ fieldId: randomUUID(), signaturePngBase64: VALID_PNG_BASE64 }],
+      },
+      '198.51.100.80',
+    );
+    expect(prepSubmit.status).toBe(409);
+    await expect(prepSubmit.json()).resolves.toMatchObject({ code: 'SIGN_DOCUMENT_NOT_INSPECTED' });
+  });
 });

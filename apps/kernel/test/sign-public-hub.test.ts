@@ -327,4 +327,38 @@ describe('public eSign hub IP bucket normalization (#4636)', () => {
     expect(routeStartCalls.map((q) => q.parameters[6])).toEqual(routeIps.map((ip) => signIpHash(ip)));
     expect(sqlSeen.length).toBeGreaterThan(0);
   });
+
+  it('dispatches 9-arg public_hub_start when mergeValues is provided and keeps 8-arg when omitted (#6092)', async () => {
+    const { runtime, billing, sqlSeen } = createHubFixture();
+
+    const noMerge = await runSignPublicHubAction(
+      runtime,
+      billing,
+      ORG_SLUG,
+      { action: 'start', templateId: TEMPLATE_ID, name: 'No Merge', email: 'nomerge@example.com' },
+      { ip: '203.0.113.10', userAgent: 'test-agent' },
+    );
+    expect(noMerge.status).toBe('ok');
+    const firstCall = sqlSeen.find((q) => q.sql.includes('ludy_sign.public_hub_start'));
+    expect(firstCall?.parameters).toHaveLength(8);
+
+    sqlSeen.length = 0;
+    const withMerge = await runSignPublicHubAction(
+      runtime,
+      billing,
+      ORG_SLUG,
+      {
+        action: 'start',
+        templateId: TEMPLATE_ID,
+        name: 'With Merge',
+        email: 'withmerge@example.com',
+        mergeValues: { company_name: 'Cong ty Test' },
+      },
+      { ip: '203.0.113.10', userAgent: 'test-agent' },
+    );
+    expect(withMerge.status).toBe('ok');
+    const secondCall = sqlSeen.find((q) => q.sql.includes('ludy_sign.public_hub_start'));
+    expect(secondCall?.parameters).toHaveLength(9);
+    expect(secondCall?.parameters[6]).toBe(JSON.stringify({ company_name: 'Cong ty Test' }));
+  });
 });
