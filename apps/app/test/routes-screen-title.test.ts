@@ -6,27 +6,29 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const ROUTES = fileURLToPath(new URL('../src/routes/', import.meta.url));
-const NAMES_ITSELF = /useScreenTitle|PageHeader|ScreenTitle|useBrandTitle|document\.title/;
+// Call-shaped, so an import or a type named alike does not count, and read without comments, so a note about a title is not one.
+const NAMES_ITSELF = /useScreenTitle\(|<PageHeader|<ScreenTitle|useBrandTitle\(|document\.title\s*=/;
+const code = (file: string): string => readFileSync(`${ROUTES}${file}`, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
 const routeFiles = readdirSync(ROUTES).filter((file) => file.endsWith('.tsx'));
 
 describe('every route that renders a heading names its screen in the tab (#6230)', () => {
   it('finds the route files and the ones that render an <h1>', () => {
     expect(routeFiles.length).toBeGreaterThan(50);
-    expect(routeFiles.filter((file) => readFileSync(`${ROUTES}${file}`, 'utf8').includes('<h1')).length).toBeGreaterThan(10);
+    expect(routeFiles.filter((file) => code(file).includes('<h1')).length).toBeGreaterThan(10);
   });
 
   it('has no route with an <h1> and no tab title', () => {
     const missing = routeFiles.filter((file) => {
-      const source = readFileSync(`${ROUTES}${file}`, 'utf8');
+      const source = code(file);
       return source.includes('<h1') && !NAMES_ITSELF.test(source);
     });
     expect(missing).toEqual([]);
   });
 
   it('names the public careers page by the words of its heading, in each state', () => {
-    const source = readFileSync(`${ROUTES}careers-public.tsx`, 'utf8');
-    expect(source).toContain("const heading = view ? view.orgName : notFoundState ? t('notFoundTitle') : t('badge');");
+    const source = code('careers-public.tsx');
+    expect(source).toMatch(/const heading = [^;]*view\.orgName[^;]*notFoundTitle[^;]*badge[^;]*;/);
     expect(source).toContain('useScreenTitle(heading);');
     expect(source.match(/\{heading\}/g)).toHaveLength(1);
   });
