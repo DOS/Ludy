@@ -1,9 +1,9 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- eSign Slice 8a (#6296): restate ludy_kernel.org_purge from
--- 20270417060000_ludy_kernel_org_purge_email_consent.sql preserving all
--- existing tables and adding ludy_sign.bulk_send_recipient and
--- ludy_sign.bulk_send in FK-safe order before ludy_sign.template and
--- ludy_sign.envelope.
+-- 20270418030000_ludy_kernel_org_purge_email_unsubscribe.sql preserving all
+-- existing tables (including ludy_email.unsubscribe_revocation) and adding
+-- ludy_sign.bulk_send_recipient and ludy_sign.bulk_send in FK-safe order
+-- before ludy_sign.template and ludy_sign.envelope.
 
 SET LOCAL lock_timeout = '2s';
 
@@ -104,6 +104,9 @@ BEGIN
   END IF;
 
   PERFORM pg_catalog.set_config('ludy.org_purge', v_org::text, true);
+  DELETE FROM ludy_email.unsubscribe_revocation ur WHERE ur.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_email.unsubscribe_revocation', v_n);
   DELETE FROM ludy_email.opt_in_token oit WHERE oit.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_email.opt_in_token', v_n);
