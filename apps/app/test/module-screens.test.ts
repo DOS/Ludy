@@ -7,7 +7,7 @@ import { createMemoryHistory, createRouter, isNotFound } from '@tanstack/react-r
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
-import { ADMIN_ITEMS, ALL_NAV, APP_ORDER, APPS, BELL_ITEM, GROUP_ORDER, SETTINGS_ITEMS, TOP_ITEMS, appOfPath, buildApps, installedApps, isHeadedGroup, visibleApps, type AppId, type ModuleId } from '../src/lib/apps.ts';
+import { ADMIN_ITEMS, ALL_NAV, APP_ORDER, APPS, BELL_ITEM, GROUP_ORDER, SETTINGS_ITEMS, TOP_ITEMS, appOfPath, buildApps, installedApps, isHeadedGroup, visibleApps, type App, type AppId, type ModuleId } from '../src/lib/apps.ts';
 import { moduleOfOutsideRoute, moduleOfPath, outsideInstalled, screenInstalled } from '../src/lib/modules.ts';
 
 // What the org route's guard reads: a signed-in session and the modules of /api/config, set per test.
@@ -496,7 +496,7 @@ describe('the menu budget of the apps and of Settings (lean nav F11, #4801)', ()
   };
   const ADVICE = 'Add the screen as a tab of the entry it belongs with (TAB_GROUPS in apps/app/src/lib/apps.ts), or, if a small business opens it less than monthly, flag it `more: true` in its manifest (packages/kernel-contract/src/screens.ts) so the menu folds it under "Thêm".';
 
-  const menuProblems = (apps: ReturnType<typeof buildApps>): string[] =>
+  const menuProblems = (apps: readonly App[]): string[] =>
     apps.flatMap((app) => {
       const visible = app.groups.filter((g) => g.id !== 'more').flatMap((g) => g.items);
       const folded = app.groups.filter((g) => g.id === 'more').flatMap((g) => g.items);
