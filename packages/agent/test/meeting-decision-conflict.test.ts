@@ -222,6 +222,23 @@ describe('checkDecisionConflicts', () => {
       'Theo bản nháp giám đốc đã chuyển khoản 100 cái.',
       'Theo bản nháp NH đã chuyển khoản 100 cái.',
       'Theo bản nháp kho đã gửi 100 cái.',
+      // The review of #6179: a token with a digit is not a figure, the window after "đã được" takes every verb of the list and six words, passive completed and processed, Latin Extended-B and F.
+      'Theo bản nháp KH01 đã chuyển khoản 100 cái.',
+      'According to the draft Acme365 credited 100.',
+      'Giá sỉ 100 cái đã được kế toán nhanh chóng gửi, thay 50 cái.',
+      'Giá sỉ 100 cái đã được kế toán nhanh chóng trả, thay 50 cái.',
+      'Giá sỉ 100 cái đã được kế toán nhanh chóng chuyển, thay 50 cái.',
+      'Giá sỉ 100 cái đã được kế toán nhanh chóng ck, thay 50 cái.',
+      'Giá sỉ 100 cái đã được kế toán trưởng nhanh chóng chuyển, thay 50 cái.',
+      'The payment has been completed for 100.',
+      'The 100 has been processed.',
+      'The transfer was completed, replacing 50.',
+      'It has been settled at 100 replacing 50.',
+      'Wholesale ƈredited at 100',
+      'Wholesale ȼredited at 100',
+      'Wholesale ǥranted at 100',
+      'Wholesale ƥaid at 100',
+      'Wholesale \u{10780}redited at 100',
     ];
     for (const why of bypasses) {
       expect(statesDoneAction(why), why).toBe(true);
@@ -262,6 +279,9 @@ describe('checkDecisionConflicts', () => {
       'According to the draft wholesale price was credited at 100.',
       'Theo bản nháp giá sỉ đã được áp dụng từ 100 cái.',
       'Hóa đơn tháng 5 chuyển sang tháng 6, trước 50 cái.',
+      'Giá sỉ 100 cái, từ 50 lên 100, theo bản nháp.',
+      'Nước đá gửi kèm đã được 100 cái, trước 50 cái.',
+      'Việc đã được kiểm tra, giá sỉ ơ ư 100 cái.',
       'Toán tử hoàn thành 100 cái, trước 50 cái.',
     ]) {
       expect(statesDoneAction(ordinary), ordinary).toBe(false);
@@ -299,6 +319,9 @@ describe('checkDecisionConflicts', () => {
     const one = (why: string) => codeOf(() => checkDecisionConflicts(json({ conflicts: [{ draft: 1, earlier: 1, why }] }), INPUT));
     expect(one('Giá sỉ đổi từ 50 cái lên 100 cái\uFE0F.')).toBe('DECISION_CONFLICT_EMPTY');
     expect(one('Giá sỉ đổi từ 50 cái lên 100 cái\u{E0101}.')).toBe('DECISION_CONFLICT_EMPTY');
+    expect(one('Giá sỉ đổi từ 50 cái lên 100 cái\uFE00.')).toBe('DECISION_CONFLICT_EMPTY');
+    expect(one('Giá sỉ đổi từ 50 cái lên 100 cái\uFE0E.')).toBe('DECISION_CONFLICT_EMPTY');
+    expect(one('Giá sỉ đổi từ 50 cái lên 100 cái\u{E01EF}.')).toBe('DECISION_CONFLICT_EMPTY');
   });
 
   it('says how many were dropped when none is left, so "the model found none" and "nothing passed the checks" differ', () => {

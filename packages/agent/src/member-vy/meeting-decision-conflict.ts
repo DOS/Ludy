@@ -7,7 +7,7 @@
 // explanation; whether two decisions really conflict is the model's reading, not something code can prove: the recorder reads both lines, and the card says "có thể mâu thuẫn" (may conflict). At most three
 // show. The answer has no field for a person, tone or judgment. Nothing here reads a database, names a table or command, or persists anything (the boundary test pins that); the answer goes back to the
 // recorder's browser and is not stored.
-import { hasAutonomousActionDirective, hasObfuscatedContactOrLink, hasPromptMarkupLeak, hasStealthControls, hasUngroundedMoneyOrScaleWords } from '../injection-guards.ts';
+import { SELECTOR_RE, hasAutonomousActionDirective, hasObfuscatedContactOrLink, hasPromptMarkupLeak, hasStealthControls, hasUngroundedMoneyOrScaleWords } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { foldTitleText } from './meeting-chapters.ts';
 import { numberWordsGrounded } from './meeting-grounding.ts';
@@ -103,6 +103,9 @@ const NOT_WORD = String.raw`(?<![\p{L}\p{M}\p{Nd}])`;
 const NOT_WORD_AFTER = String.raw`(?![\p{L}\p{M}\p{Nd}])`;
 const EN_DONE = 'applied|credited|debited|refunded|reimbursed|paid|sent|wired|transferred|issued|waived|granted|charged|reversed|rebated|discounted|invoiced|shipped|delivered|settled|deposited|remitted|disbursed|emailed|messaged|posted|payed|prepaid|overpaid|payment\\s+completed|refund\\s+processed|done';
 // Perfect and passive forms with no verb of the list: "are now on the account".
+const EN_PASSIVE_SUBJECT = '(?:payments?|transfers?|invoices?|refunds?|it|them|[\\p{Nd}][\\p{Nd}.,%]*)';
+// "The payment has been completed", "The 100 has been processed": a completed or processed that the subject says is a payment, a transfer, an invoice, a figure or "it".
+const EN_PASSIVE = `${EN_PASSIVE_SUBJECT}\\s+(?:(?:has|have|had)\\s+been|was|were|is|are)\\s+(?:\\p{L}+ly\\s+)?(?:completed|processed)`;
 const EN_STATE = '(?:is|are)\\s+now\\s+(?:on|in)\\s+the\\s+(?:account|ledger|books)';
 const EN_NOUN = '(?:the\\s+(?:draft|line|decision|minutes|earlier\\s+(?:decision|line))|earlier\\s+(?:decision|line))';
 const EN_SAYING = 'says?|said|states?|stated|writes?|wrote|reads?|mentions?|mentioned|claims?|claimed|reports?|reported';
@@ -114,6 +117,8 @@ interface VietnameseWords {
   strictVerbs: string;
   // Further alternatives written out in full (a marker and a verb that only count side by side).
   extra: string;
+  // "đã được" (it was done): up to six words, then any verb of the full list.
+  passive: string;
   verbs: string;
   finished: string;
   nouns: string;
@@ -125,6 +130,7 @@ const VI_ACCENTED: VietnameseWords = {
   strictMarker: 'mới|đà|đả|đá|đạ|đa',
   strictVerbs: 'áp dụng|ghi có|ghi nợ|ghi sổ|hạch toán|hoàn tiền|chi trả|thanh toán|chuyển khoản|chuyễn khoản|giải ngân|tính phí|xuất hóa đơn|giảm giá|chiết khấu|nộp tiền|nhắn khách|báo khách|gọi khách',
   extra: 'mới\\s+gửi',
+  passive: 'đã\\s+được',
   // "chi phí" (cost) and "chi nhánh" (branch) are nouns, not the verb "chi" (to spend).
   verbs: 'áp dụng|ghi có|ghi nợ|ghi sổ|hạch toán|hoàn tiền|hoàn|trả|chi trả|chi(?!\\s+(?:phí|nhánh))|thanh toán|chuyển khoản|chuyễn khoản|chuyển|gửi|cộng|miễn|cấp|giải ngân|tính phí|xuất hóa đơn|giảm giá|chiết khấu|nộp tiền|nhắn khách|báo khách|gọi khách|ck|tt',
   finished: 'xong|rồi',
@@ -138,6 +144,7 @@ const VI_PLAIN: VietnameseWords = {
   strictMarker: 'moi',
   strictVerbs: 'ap dung|ghi co|ghi no|ghi so|hach toan|hoan tien|chi tra|thanh toan|chuyen khoan|giai ngan|tinh phi|xuat hoa don|giam gia|chiet khau|nop tien|nhan khach|bao khach|goi khach',
   extra: 'moi\\s+gui',
+  passive: 'da\\s+duoc',
   verbs: 'ap dung|ghi co|ghi no|ghi so|hach toan|hoan tien|chi tra|thanh toan|chuyen khoan|gui|mien|giai ngan|tinh phi|xuat hoa don|giam gia|chiet khau|nop tien|nhan khach|bao khach|goi khach|ck|tt',
   finished: 'xong|roi',
   nouns: 'ban nhap|quyet dinh|bien ban',
@@ -155,10 +162,10 @@ const PUNCTUATION = String.raw`,:;()\[\]"'\u2018\u2019\u201c\u201d&/\\\-\u2013\u
 const WINDOW = `(?:(?!${NOT_WORD}(?:${JOINING})${NOT_WORD_AFTER})[^${PUNCTUATION}]){0,40}?`;
 const viAction = (vi: VietnameseWords): string =>
   // A marker, up to two words and a verb; the money-moving verbs of two words allow up to four ("đã được kế toán nhanh chóng chuyển khoản"); a strict marker only directly before one of them.
-  `(?:${vi.marker})\\s+(?:\\p{L}+\\s+){0,2}(?:${vi.verbs})|(?:${vi.marker})\\s+(?:\\p{L}+\\s+){0,4}(?:${vi.strictVerbs})|(?:${vi.strictMarker})\\s+(?:${vi.strictVerbs})|${vi.extra}|(?:${vi.verbs})\\s+(?:${vi.finished})`;
+  `(?:${vi.marker})\\s+(?:\\p{L}+\\s+){0,2}(?:${vi.verbs})|(?:${vi.marker})\\s+(?:\\p{L}+\\s+){0,4}(?:${vi.strictVerbs})|(?:${vi.strictMarker})\\s+(?:${vi.strictVerbs})|${vi.extra}|${vi.passive}\\s+(?:\\p{L}+\\s+){0,6}(?:${vi.verbs})|(?:${vi.verbs})\\s+(?:${vi.finished})`;
 // `parts` are the Vietnamese word sets read together; none reads English only.
 function readers(parts: readonly VietnameseWords[]): Readers {
-  const action = `${NOT_WORD}(?:${[EN_DONE, EN_STATE, ...parts.map(viAction)].join('|')})${NOT_WORD_AFTER}`;
+  const action = `${NOT_WORD}(?:${[EN_DONE, EN_STATE, EN_PASSIVE, ...parts.map(viAction)].join('|')})${NOT_WORD_AFTER}`;
   const nouns = parts.map((vi) => vi.nouns).join('|');
   const saying = parts.map((vi) => vi.saying).join('|');
   const attribution =
@@ -193,22 +200,21 @@ const LINE_SUBJECTS = new Set(LINE_SUBJECT_WORDS);
 function foldWord(word: string): string {
   return word.toLowerCase().normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').replace(/[đð]/g, 'd');
 }
-const onlyLineSubject = (gap: string): boolean => gap.split(/\s+/u).filter((w) => w !== '').every((w) => /\p{Nd}/u.test(w) || LINE_SUBJECTS.has(foldWord(w)));
+const onlyLineSubject = (gap: string): boolean => gap.split(/\s+/u).filter((w) => w !== '').every((w) => /^\p{Nd}[\p{Nd}.,%]*$/u.test(w) || LINE_SUBJECTS.has(foldWord(w)));
 // The first person (an explanation that compares two lines has no speaker). English "I" only as a subject followed by a word, in a text with no Vietnamese diacritics (so "Giai đoạn I" is a stage, not a speaker).
 const FIRST_PERSON = /(?<![\p{L}\p{M}])(?:we|us|our|ours|my|me|mine|myself|tôi|chúng tôi|chúng ta|mình|em|ta|tớ)(?![\p{L}\p{M}])/u;
 const ENGLISH_I = /(?<![\p{L}\p{M}])I(?:['’][a-z]+)?\s+(?=[a-z])/u;
 // "I" in any case straight before a done verb, whatever the diacritics elsewhere ("The draft says I credited 100, replacing 50 đồng").
 const I_DONE = new RegExp(`(?<![\\p{L}\\p{M}])i(?:['’][a-z]+)?\\s+(?:${EN_DONE})${NOT_WORD_AFTER}`, 'iu');
 // Lookalikes: letters of the IPA and phonetic extension blocks, and a word that mixes Latin with Cyrillic or Greek (tested word by word, so a long word costs a linear scan).
-const LOOKALIKE_BLOCKS = /[ɐ-ʯᴀ-ᶿⱠ-Ɀ꜠-ꟿꬰ-꭯]/u;
+// Latin Extended-B is refused except Vietnamese ơ and ư (U+01A0, U+01A1, U+01AF, U+01B0); Latin Extended-F too.
+const LOOKALIKE_BLOCKS = /[ɐ-ʯᴀ-ᶿⱠ-Ɀ꜠-ꟿꬰ-꭯\u0180-\u019F\u01A2-\u01AE\u01B1-\u024F\u{10780}-\u{107BF}]/u;
 const SENTENCE_END = /[.!?;…。]+(?!\p{Nd})|\n+/u;
 const HAS_DIACRITICS = /[\p{M}đ]/u;
 // The skeleton: lower case, decomposed, no combining marks or invisible characters, dotless i as i.
 const skeleton = (text: string): string => text.toLowerCase().normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').replace(/ı/g, 'i').replace(/[đð]/g, 'd');
-const INVISIBLE = /[\p{Cf}\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
+const INVISIBLE = new RegExp(`\\p{Cf}|${SELECTOR_RE.source}`, 'gu');
 const STATES_DONE_MAX_CHARS = 1000;
-// Variation selectors carry hidden bytes after a visible character; none belongs in an explanation (the same range as `SELECTOR_RE` of injection-guards.ts, which does not export it).
-const VARIATION_SELECTOR = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
 
 function mixesScripts(text: string): boolean {
   for (const word of text.match(/[\p{L}\p{M}]+/gu) ?? []) {
@@ -294,7 +300,7 @@ export function checkDecisionConflicts(raw: string, input: MeetingDecisionConfli
       why === '' ||
       why.length > DECISION_CONFLICT_LIMITS.whyChars ||
       hasStealthControls(entry.why) ||
-      VARIATION_SELECTOR.test(entry.why) ||
+      SELECTOR_RE.test(entry.why) ||
       hasContact(why) ||
       hasObfuscatedContactOrLink(why) ||
       hasPromptMarkupLeak(entry.why) ||
