@@ -12,7 +12,10 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
+import { EmailMessagesPanel } from '../components/email-messages-panel.tsx';
+import { EmailTemplatesPanel } from '../components/email-templates-panel.tsx';
 import { CardSkeleton, Empty, ErrorText, Field, PageHeader, focusFirstInvalid, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -190,22 +193,43 @@ export function EmailPage() {
   return (
     <div className="mx-auto max-w-4xl space-y-6">
       <PageHeader title={t('title')} subtitle={t('subtitle')} />
-      <Card className="p-4">
-        <AddDomain />
-      </Card>
-      {domains.isError ? (
-        <ErrorText>{t('loadError')}</ErrorText>
-      ) : !domains.data ? (
-        <CardSkeleton />
-      ) : domains.data.domains.length === 0 ? (
-        <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
-      ) : (
-        <div className="space-y-4">
-          {domains.data.domains.map((domain) => (
-            <DomainCard key={domain.id} domain={domain} onChecked={() => setWatchUntil(Date.now() + WATCH_MS)} />
-          ))}
-        </div>
-      )}
+      <Tabs defaultValue="templates" className="space-y-4">
+        <TabsList>
+          <TabsTrigger value="templates" className={TOUCH_BUTTON}>
+            {t('tabs.templates')}
+          </TabsTrigger>
+          <TabsTrigger value="messages" className={TOUCH_BUTTON}>
+            {t('tabs.messages')}
+          </TabsTrigger>
+          <TabsTrigger value="domains" className={TOUCH_BUTTON}>
+            {t('tabs.domains')}
+          </TabsTrigger>
+        </TabsList>
+        <TabsContent value="templates">
+          <EmailTemplatesPanel />
+        </TabsContent>
+        <TabsContent value="messages">
+          <EmailMessagesPanel />
+        </TabsContent>
+        <TabsContent value="domains" className="space-y-6">
+          <Card className="p-4">
+            <AddDomain />
+          </Card>
+          {domains.isError ? (
+            <ErrorText>{t('loadError')}</ErrorText>
+          ) : !domains.data ? (
+            <CardSkeleton />
+          ) : domains.data.domains.length === 0 ? (
+            <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
+          ) : (
+            <div className="space-y-4">
+              {domains.data.domains.map((domain) => (
+                <DomainCard key={domain.id} domain={domain} onChecked={() => setWatchUntil(Date.now() + WATCH_MS)} />
+              ))}
+            </div>
+          )}
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

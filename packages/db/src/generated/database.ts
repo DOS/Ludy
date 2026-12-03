@@ -49,6 +49,8 @@ export interface LudyCrmSchema {
 
 export interface LudyEmailSchema {
   'ludy_email.sender_domain': EmailSenderDomainTable;
+  'ludy_email.template': EmailTemplateTable;
+  'ludy_email.template_version': EmailTemplateVersionTable;
 }
 
 export interface LudyFinanceSchema {
@@ -1016,6 +1018,39 @@ export interface EmailSenderDomainTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   unavailable_since: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
+/** ludy_email.template */
+export interface EmailTemplateTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  kind: ColumnType<string, string, NotGranted>;
+  slot: ColumnType<string | null, string | null, NotGranted>;
+  locale: ColumnType<string, string | undefined, NotGranted>;
+  name: string;
+  subject: string;
+  preheader: Generated<string>;
+  blocks: ColumnType<unknown, string, string>;
+  published_version: number | null;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_email.template_version */
+export interface EmailTemplateVersionTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  template_id: ColumnType<string, string, NotGranted>;
+  version: ColumnType<number, number, NotGranted>;
+  subject: ColumnType<string, string, NotGranted>;
+  preheader: ColumnType<string, string | undefined, NotGranted>;
+  blocks: ColumnType<unknown, string, NotGranted>;
+  text_body: ColumnType<string, string, NotGranted>;
+  content_sha256: ColumnType<string, string, NotGranted>;
+  published_by: ColumnType<string, string, NotGranted>;
+  published_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_finance.account */

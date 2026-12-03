@@ -16,7 +16,7 @@ import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type ConnectionState, t
 import { EMAIL_DKIM_PROVIDER, MAX_SENDER_DOMAINS_PER_ORG, newDomainMaterial, normalizeDomain } from '@ludy/mod-email';
 import { assertSignCaProviderAllowed, validateSignaturePngBase64 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
+import type { EmailBlock, EmailTemplateLocale, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
 import type { McpWakeView, MeetingHookView, MeetingResearchSourceOutput } from '@ludy/kernel-contract';
 import { makePairingCode } from './mcp-endpoint.ts';
 import { assertWakeHostPublic, makeWakeSecret, type WakeResolve } from './mcp-wake-setup.ts';
@@ -1571,6 +1571,35 @@ export function createRpcHandler(
           if (mail?.status === 'sending') {
             let delivery: Delivery | 'error' = 'off';
             let sent: DeliveryResult | undefined;
+            let inviteTemplate: { locale: EmailTemplateLocale; subject: string; preheader: string; blocks: EmailBlock[] } | undefined;
+            if (runtime.installed('email')) {
+              type ResolvedInvite = { source: 'override' | 'builtin'; locale: EmailTemplateLocale; subject: string; preheader: string; blocks: EmailBlock[] };
+              let moduleOff = false;
+              const resolveFor = (locale: EmailTemplateLocale) =>
+                runtime
+                  .query<ResolvedInvite>('email.template.resolve', { slot: 'kernel.member.invite', locale }, { actor, orgId: org.orgId })
+                  .catch((error: unknown) => {
+                    if (error instanceof DomainError && error.code === 'MODULE_OFF') {
+                      moduleOff = true;
+                    } else {
+                      console.error(`[mail] invite template resolution fell back to default: ${error instanceof Error ? error.name : 'unknown error'}`);
+                    }
+                    return null;
+                  });
+              let resolved = await resolveFor('vi');
+              if (!moduleOff && resolved?.source !== 'override') {
+                const resolvedEn = await resolveFor('en');
+                if (resolvedEn?.source === 'override') resolved = resolvedEn;
+              }
+              if (resolved?.source === 'override') {
+                inviteTemplate = {
+                  locale: resolved.locale,
+                  subject: resolved.subject,
+                  preheader: resolved.preheader,
+                  blocks: resolved.blocks,
+                };
+              }
+            }
             try {
               sent = await sendInviteMail?.({
                   to: created.email,
@@ -1582,6 +1611,7 @@ export function createRpcHandler(
                   acceptPath: created.acceptPath,
                   messageId: mail.messageIdHeader,
                   bounceToken: mail.bounceToken,
+                  ...(inviteTemplate ? { template: inviteTemplate } : {}),
                 });
               delivery = sent?.status ?? 'off';
             } catch (error) {
@@ -6068,6 +6098,39 @@ export function createRpcHandler(
         }),
       ),
       from: os.email.from.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.sender.from', input, { actor, orgId }))),
+      templates: os.email.templates.handler(({ context }) => inEmail(context, (orgId, actor) => runtime.query('email.template.list', {}, { actor, orgId }))),
+      template: os.email.template.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.template.get', input, { actor, orgId }))),
+      createTemplate: os.email.createTemplate.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.template.create', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      updateTemplate: os.email.updateTemplate.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.template.update', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      publishTemplate: os.email.publishTemplate.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.template.publish', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      archiveTemplate: os.email.archiveTemplate.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.template.archive', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      deleteTemplate: os.email.deleteTemplate.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.template.delete', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      messages: os.email.messages.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.message.list', input, { actor, orgId }))),
     },
     // Ads (ADR-0040, #2217). The sandbox's secret is made and sealed here, and the account linked at once; the API never
     // opens a credential, and the first sync (the worker's) reads the platform. The commands check the role again.
