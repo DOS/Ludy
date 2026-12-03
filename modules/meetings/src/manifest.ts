@@ -47,7 +47,7 @@ export const meetingsManifest = defineModule({
       // The record that a call is being captured right now (ADR-0055 slice 1, #4123): the kind of client, the times and a hash that tells one call from another. No content, no address, no title.
       capture_session: columns(['org_id', 'id', 'meeting_id', 'recorder_user_id', 'kind', 'agenda_id', 'meeting_key', 'started_at', 'last_seen_at', 'ended_at', 'ended_reason']),
       // The meeting bot's session (ADR-0052 L4b-2, #6080): the SHA-256 of the one-time capture grant (never the grant), the platform, a state and times. Definer-only: no login role reads it, and no content, address or title is held.
-      bot_session: columns(['org_id', 'id', 'meeting_id', 'recorder_user_id', 'platform', 'status', 'created_at', 'expires_at', 'claimed_at', 'ended_at'], { grant_hash: 'sensitive' }),
+      bot_session: columns(['org_id', 'id', 'meeting_id', 'recorder_user_id', 'platform', 'status', 'created_at', 'expires_at', 'claimed_at', 'ended_at', 'token_expires_at', 'notice_confirmed_at', 'last_chunk_at'], { grant_hash: 'sensitive', token_hash: 'sensitive' }),
       // The org's channels for minutes, Slack or Teams (B4, #3168): a name and the address's host. No secret: the address is sealed in chat_channel_target.
       chat_channel: columns(['org_id', 'id', 'kind', 'label', 'host', 'created_by', 'created_at', 'updated_at']),
       // The sealed address of a minutes channel (B4, #3168): definer-only, opened by the worker's job (the API seals it and never opens it).

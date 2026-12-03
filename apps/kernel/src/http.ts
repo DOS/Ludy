@@ -160,6 +160,7 @@ import {
   type SignupRules,
 } from './auth-signup-policy.ts';
 import { actorOf, bearerIssuedToOAuthClient, oauthClientRefused, type Authenticate, type AuthUser } from './auth.ts';
+import { botActorOf, botTokenOf, exchangeBotGrant, verifyBotToken } from './auth-bot.ts';
 import { authorizeExtensionRoute, exchangeClientId, exchangeExtensionCode, newExtensionCode, voidUndeliveredExtensionToken, wellFormedExtensionCode, wellFormedVerifier } from './auth-extension.ts';
 import { ConcurrencyLimiter, type Semaphore } from './concurrency.ts';
 import { onepiece, sealMedia, sizeText, streamPieces } from './media-seal.ts';
@@ -385,6 +386,11 @@ const EXTENSION_BEARER_PER_MINUTE = 600;
 // Extension bearer write requests per minute per token (#3742): bounds Quick Capture, Web Clipper, and meeting
 // capture/upload writes per token independently of the general /api per-user budget.
 const EXTENSION_WRITES_PER_MINUTE = 30;
+// The meeting bot's two routes (L4b-3, #6081): grant exchanges per client address, and pieces per session (one piece per 5 seconds, so a 15 second cadence stays well under).
+const BOT_EXCHANGES_PER_MINUTE = 20;
+const BOT_CHUNKS_PER_MINUTE = 12;
+// Refused bot requests per client address per minute (a bad token or grant guessed at).
+const BOT_REFUSALS_PER_MINUTE = 30;
 
 // A uuid in text form, any case.
 const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -4049,6 +4055,58 @@ export function createHttpApp(deps: HttpDeps) {
     }
   });
 
+  // The meeting bot's two routes (L4b-3, #6081, ADR-0052). Neither takes a browser session or an extension token: the bot proves itself with the single-use capture grant (the exchange) and then with the session
+  // token the exchange issued (every piece), each stored only as a hash. Both answer 404 while the deployment's bot switch (MEETINGS_BOT) is off, and the one 401 below, with no hint, for every other refusal. The token
+  // makes the recorder's own user actor carrying the `bot` facet, which the runtime restricts to meetings.bot.chunk for the session's own meeting; the meeting comes from the verified session, never from the request.
+  const botRefusals = new RateLimiter({ perMinute: BOT_REFUSALS_PER_MINUTE });
+  const botExchanges = new RateLimiter({ perMinute: BOT_EXCHANGES_PER_MINUTE });
+  const botChunks = new RateLimiter({ perMinute: BOT_CHUNKS_PER_MINUTE });
+  const botRefused = (c: Context) => {
+    botRefusals.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+    c.header('cache-control', 'no-store');
+    return c.json({ code: 'UNAUTHENTICATED', message: 'Không hợp lệ' }, 401);
+  };
+  const botTooMany = (c: Context, retryAfterSeconds: number) => {
+    c.header('retry-after', String(retryAfterSeconds));
+    return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds }, 429);
+  };
+  app.post('/api/bot/exchange', bodyLimit({ maxSize: 1024 }), async (c) => {
+    try {
+      if (config.MEETINGS_BOT !== 'on' || !runtime.installed('meetings')) return c.json({ code: 'NOT_FOUND', message: 'Không tìm thấy' }, 404);
+      const bucket = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+      const refused = botRefusals.peek(bucket);
+      if (!refused.allowed) return botTooMany(c, refused.retryAfterSeconds);
+      const decision = botExchanges.take(bucket);
+      if (!decision.allowed) return botTooMany(c, decision.retryAfterSeconds);
+      const body: unknown = await c.req.json().catch(() => null);
+      const record = body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : null;
+      if (!record || Object.keys(record).length !== 2) return botRefused(c);
+      const done = await runtime.orgless((db) => exchangeBotGrant(db, record.grant, record.meetingId));
+      if (!done) return botRefused(c);
+      c.header('cache-control', 'no-store');
+      return c.json({ token: done.token, sessionId: done.sessionId, meetingId: done.meetingId, expiresAt: done.expiresAt });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+  app.post('/api/bot/chunk', async (c) => {
+    try {
+      if (config.MEETINGS_BOT !== 'on' || !runtime.installed('meetings')) return c.json({ code: 'NOT_FOUND', message: 'Không tìm thấy' }, 404);
+      const bucket = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+      const refused = botRefusals.peek(bucket);
+      if (!refused.allowed) return botTooMany(c, refused.retryAfterSeconds);
+      const token = botTokenOf(c.req.header('authorization'));
+      const facts = token === null ? null : await runtime.orgless((db) => verifyBotToken(db, token));
+      if (!facts) return botRefused(c);
+      const decision = botChunks.take(facts.sessionId);
+      if (!decision.allowed) return botTooMany(c, decision.retryAfterSeconds);
+      c.header('cache-control', 'no-store');
+      return await takeLivePiece(c, { actor: botActorOf(facts), orgId: facts.orgId, meetingId: facts.meetingId, command: 'meetings.bot.chunk', key: facts.sessionId });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
   // Everything below requires a signed-in user, and is limited per user (plan §4.4 step 0) before any command or
   // query runs. The token is verified first, so the key is a user the token proves; authenticate() writes to the
   // database only when its identity cache misses (once per user and process every few minutes), never per request.
@@ -5681,16 +5739,14 @@ export function createHttpApp(deps: HttpDeps) {
   // recording is the authoritative audio: a piece that fails (here or in the command) is dropped and never touches it. The whole body (at most one MiB) is read
   // after the gate has said the meeting takes live pieces, so a meeting that did not opt in costs no bytes.
   const liveChunks = new ConcurrencyLimiter({ total: 8, perKey: 2 });
-  app.post('/api/meetings/:id/live-chunk', async (c) => {
+  // Reads, seals and records one piece for `command` (meetings.live.chunk for the recorder's own extension or app, meetings.bot.chunk for the meeting bot) as `actor`: the same body, size and stall limits and the same sealing for both.
+  // `key` limits the pieces in flight per sender. The caller has already said who may send a piece for this meeting.
+  async function takeLivePiece(
+    c: Context,
+    { actor, orgId, meetingId, command, key }: { actor: UserActor; orgId: string; meetingId: string; command: 'meetings.live.chunk' | 'meetings.bot.chunk'; key: string },
+  ): Promise<Response> {
     let release: (() => void) | null = null;
     try {
-      if (!runtime.installed('meetings')) throw new DomainError('NOT_FOUND', 404, 'Mô-đun Cuộc họp chưa được bật');
-      const user = c.get('user');
-      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
-      const meetingId = c.req.param('id') ?? '';
-      const meeting = await meetingFacts(user, orgId, meetingId);
-      if (!meeting.isRecorder) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder may send live notes audio');
-      if (!meeting.liveNotes) throw new DomainError('LIVE_NOTES_NOT_ENABLED', 409, 'Live notes were not turned on for this meeting');
       const seqText = c.req.query('seq') ?? '';
       const lengthText = c.req.query('lengthSeconds') ?? '';
       if (!/^\d{1,3}$/.test(seqText) || !/^\d{1,3}$/.test(lengthText)) throw new DomainError('BAD_REQUEST', 400, 'seq and lengthSeconds must be whole numbers');
@@ -5705,7 +5761,7 @@ export function createHttpApp(deps: HttpDeps) {
       if (c.req.header('transfer-encoding') !== undefined || !/^\d+$/.test(declared)) throw new DomainError('BAD_REQUEST', 400, 'Tệp phải được gửi kèm Content-Length hợp lệ');
       if (Number(declared) < 1) throw new DomainError('NO_FILE', 400, 'Tệp rỗng');
       if (Number(declared) > LIVE_CHUNK_MAX_BYTES) throw new DomainError('FILE_TOO_LARGE', 413, 'Tệp vượt quá giới hạn tối đa');
-      release = liveChunks.tryAcquire(user.userId);
+      release = liveChunks.tryAcquire(key);
       if (!release) throw busy(c);
       // Read with a count and a stall timeout, so a body that is longer than it said, or stops arriving, is refused and never held.
       const rawBody = c.req.raw.body;
@@ -5737,7 +5793,7 @@ export function createHttpApp(deps: HttpDeps) {
         let recorded: { duplicate: boolean };
         try {
           recorded = await runtime.execute<{ duplicate: boolean }>(
-            'meetings.live.chunk',
+            command,
             {
               meetingId,
               seq,
@@ -5750,7 +5806,7 @@ export function createHttpApp(deps: HttpDeps) {
               contentType: sealed.contentType,
               lengthSeconds,
             },
-            { actor: actorOf(user), orgId },
+            { actor, orgId },
           );
         } catch (error) {
           // Refused (a closed recording, no opt-in, a limit): the sealed bytes have no row, so drop them.
@@ -5768,6 +5824,20 @@ export function createHttpApp(deps: HttpDeps) {
       return problem(c, error);
     } finally {
       release?.();
+    }
+  }
+  app.post('/api/meetings/:id/live-chunk', async (c) => {
+    try {
+      if (!runtime.installed('meetings')) throw new DomainError('NOT_FOUND', 404, 'Mô-đun Cuộc họp chưa được bật');
+      const user = c.get('user');
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      const meetingId = c.req.param('id') ?? '';
+      const meeting = await meetingFacts(user, orgId, meetingId);
+      if (!meeting.isRecorder) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder may send live notes audio');
+      if (!meeting.liveNotes) throw new DomainError('LIVE_NOTES_NOT_ENABLED', 409, 'Live notes were not turned on for this meeting');
+      return await takeLivePiece(c, { actor: actorOf(user), orgId, meetingId, command: 'meetings.live.chunk', key: user.userId });
+    } catch (error) {
+      return problem(c, error);
     }
   });
 

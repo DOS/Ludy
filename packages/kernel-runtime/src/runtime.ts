@@ -51,6 +51,18 @@ export interface ExtensionGrant {
   client?: 'extension' | 'desktop';
 }
 
+// What a meeting bot's request proved at the HTTP edge (L4b-3, #6081, ADR-0052): the bot session of its token and the one meeting that session is for. It lives only on a user actor, the recorder's own, and
+// opens ONE command: a command that declares `bot` (BotAccess). Every other command, every query and every org-less call refuses the actor, before the input is read.
+export interface BotGrant {
+  sessionId: string;
+  meetingId: string;
+}
+
+// The declaration that opens a command to a meeting bot: the name of the input field that holds the meeting id, which must equal the facet's meeting (a bot reaches its own meeting only). Commands only: no query declares it.
+export interface BotAccess {
+  meetingField: string;
+}
+
 // The declaration that opens a command or query to an extension token holding `scope` (or any valid extension/desktop token when `scope` is null on a command).
 export interface ExtensionAccess {
   scope: ExtensionScope | null;
@@ -126,6 +138,9 @@ export interface UserActor {
   // declare a scope the grant holds and no command at all; it is never an agent and never the person's own click (every audit and log
   // line names the grant and the client).
   mcp?: McpGrant;
+  // Set when the request carried a meeting bot's session token (L4b-3, #6081): the user is the recorder who started the bot. There is no Supabase session. The actor reaches only the one command that declares
+  // `bot`, for its own meeting, and never carries an extension token or an MCP grant as well; every refusal is FORBIDDEN with the rule 'bot_facet'. Every audit row names the session and says it came over the bot.
+  bot?: BotGrant;
 }
 
 // A position-holding agent acting in one of its runs (ADR-0029). It enters only in the worker, through
@@ -341,6 +356,9 @@ export interface CommandDef<I = unknown, O = unknown> {
   // Opens the command to a Ludy extension token that holds this scope (issue #2582, ADR-0047 point 10). Absent: an
   // extension token never runs it. Only a command run by users with a role list, below R3.
   extension?: ExtensionAccess;
+  // Opens the command to a meeting bot's session for its own meeting (L4b-3, #6081): the one command a bot reaches. Absent: a bot never runs it. Only a user command with a role list, R1 or below, no agent, bootstrap,
+  // proposal, extension, MCP, permission, sealed-input, sensitive or step-up command.
+  bot?: BotAccess;
   // Opens the command to an MCP grant that holds this write scope (ADR-0051 decision 2, #3227; absent: an MCP grant never runs it). register() accepts it only for a scope of
   // MCP_WRITE_SCOPES on an R1 command that has no side effect beyond its transaction, runs for owners and admins by a role list, and is no extension, agent, member-mode,
   // bootstrap, sensitive or permission command; the database lets the sealed write context write only what its guard names.
@@ -862,9 +880,15 @@ function sessionDetail(actor: UserActor): Record<string, unknown> {
   const detail: Record<string, unknown> = { aal: actor.aal, sessionId: actor.sessionId ?? null, mfaAt: actor.mfaAt ?? null };
   // Every audit row of a request made with an extension token names the token, so a device's acts can be listed.
   if (actor.extension) detail.extensionToken = actor.extension.tokenId;
+  // A bot's piece is the recorder's own acts through the bot: the row says so and names the session (never the token).
+  if (actor.bot) Object.assign(detail, botDetail(actor.bot));
   // An MCP call is the client's, not the person's own click: the row names the grant and the client, and says it came over MCP.
   if (actor.mcp) Object.assign(detail, mcpDetail(actor.mcp));
   return detail;
+}
+
+function botDetail(bot: BotGrant): Record<string, unknown> {
+  return { actorVia: 'bot', botSession: bot.sessionId };
 }
 
 function mcpDetail(mcp: McpGrant): Record<string, unknown> {
@@ -884,6 +908,30 @@ function authorizeMcp(access: McpAccess | McpWriteAccess | undefined, actor: Act
   if ((MCP_WRITE_SCOPES as readonly string[]).includes(write.scope) && (write.mode ?? 'run') === 'run' && !MCP_WRITE_CONTEXT_SCOPES.includes(write.scope)) {
     throw new DomainError('FORBIDDEN', 403, 'Quyền kết nối MCP không được thực hiện việc này', { rule: 'mcp_scope' });
   }
+}
+
+const BOT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// One refusal for every reason, with nothing about the call in it.
+function botRefused(): DomainError {
+  return new DomainError('FORBIDDEN', 403, 'Phiên bot không được thực hiện việc này', { rule: 'bot_facet' });
+}
+
+// A meeting bot's actor reaches only a command that declares `bot`, never together with an extension token or an MCP grant, and never a query or an org-less call (`access` is then undefined). It runs FIRST of
+// everything on a call, before the definition is looked up and before the input is read, so a refused actor never gets a schema error that says anything about the input.
+function guardBot(actor: Actor, access: BotAccess | undefined): void {
+  if (actor.type !== 'user' || actor.bot === undefined) return;
+  const bot = actor.bot as Partial<BotGrant> | null;
+  if (actor.extension || actor.mcp || access === undefined || !bot || typeof bot.sessionId !== 'string' || !BOT_UUID.test(bot.sessionId) || typeof bot.meetingId !== 'string' || !BOT_UUID.test(bot.meetingId)) {
+    throw botRefused();
+  }
+}
+
+// After the input is parsed: the bot reaches its own meeting only.
+function guardBotMeeting(actor: Actor, access: BotAccess | undefined, input: unknown): void {
+  if (actor.type !== 'user' || actor.bot === undefined || access === undefined) return;
+  const value = typeof input === 'object' && input !== null ? (input as Record<string, unknown>)[access.meetingField] : undefined;
+  if (typeof value !== 'string' || value.toLowerCase() !== actor.bot.meetingId.toLowerCase()) throw botRefused();
 }
 
 // A user actor made from an extension token reaches a command or query only when it declares a scope the token holds
@@ -1037,6 +1085,7 @@ function actorDetail(actor: Actor): Record<string, unknown> {
   if (actor.type === 'system') return { component: actor.component };
   if (actor.type === 'agent') return { agentRun: actor.runId };
   if (actor.extension) return { extensionToken: actor.extension.tokenId };
+  if (actor.bot) return botDetail(actor.bot);
   if (actor.mcp) return mcpDetail(actor.mcp);
   return {};
 }
@@ -1482,6 +1531,15 @@ function snapshotExtension(value: unknown, what: string, allowNull = false): unk
   return Object.freeze(copy);
 }
 
+// What register() keeps of a bot access declaration: a frozen copy whose meetingField names an input field.
+function snapshotBot(value: unknown, what: string): unknown {
+  const copy = plainCopy(value, what);
+  if (typeof copy.meetingField !== 'string' || !/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(copy.meetingField) || Object.keys(copy).length !== 1) {
+    throw new Error(`${what}: meetingField names the input field that holds the meeting id`);
+  }
+  return Object.freeze(copy);
+}
+
 // runsWhenOff is a one-line reason, and only where there is an app to be off for: not a kernel command, which the gate never refuses.
 function checkAppFlags(label: string, def: { name: string; runsWhenOff?: unknown }): void {
   if (def.runsWhenOff === undefined) return;
@@ -1503,6 +1561,7 @@ function snapshotCommand(def: CommandDef<any, any>): CommandDef<unknown, unknown
   if (Object.hasOwn(copy, 'agentApprovers')) copy.agentApprovers = snapshotAgent(copy.agentApprovers, `${label}: agentApprovers`);
   if (Object.hasOwn(copy, 'memberVy')) copy.memberVy = snapshotMemberVy(copy.memberVy, `${label}: memberVy`);
   if (Object.hasOwn(copy, 'extension')) copy.extension = snapshotExtension(copy.extension, `${label}: extension`, true);
+  if (Object.hasOwn(copy, 'bot')) copy.bot = snapshotBot(copy.bot, `${label}: bot`);
   if (Object.hasOwn(copy, 'mcp')) copy.mcp = snapshotMcp(copy.mcp, `${label}: mcp`, MCP_WRITE_SCOPES);
   if (Array.isArray(copy.writes)) {
     copy.writes = Object.freeze(
@@ -2022,6 +2081,22 @@ export class Runtime {
       if (c.extension !== undefined && (!Array.isArray(c.access) || c.risk === 'R3' || c.agent !== undefined || c.bootstrap !== undefined)) {
         throw new Error(`command ${c.name}: an extension token reaches only a user command with a role list as access, below R3, that no agent runs and that creates no org (ADR-0047 point 10)`);
       }
+      if (
+        c.bot !== undefined &&
+        (!Array.isArray(c.access) ||
+          (c.risk !== 'R0' && c.risk !== 'R1') ||
+          c.agent !== undefined ||
+          c.agentApprovers !== undefined ||
+          c.memberVy !== undefined ||
+          c.bootstrap !== undefined ||
+          c.extension !== undefined ||
+          c.mcp !== undefined ||
+          c.permission !== undefined ||
+          c.sealedInput !== undefined ||
+          (c as { sensitive?: unknown }).sensitive !== undefined)
+      ) {
+        throw new Error(`command ${c.name}: a meeting bot reaches only a user command with a role list as access, R1 or below, that is no agent, member-mode, bootstrap, extension, MCP, permission, sealed-input or sensitive command (ADR-0052, #6081)`);
+      }
       if (c.agentApprovers !== undefined) {
         if (c.access !== 'proposal' || (c.risk !== 'R1' && c.risk !== 'R2')) {
           throw new Error(`command ${c.name}: agent approvers are declared only on an R1 or R2 proposal command (access 'proposal')`);
@@ -2379,6 +2454,7 @@ export class Runtime {
   }
 
   private authorizeQuery(def: QueryDef<unknown, unknown>, actor: Actor, entered: Entered): void {
+    guardBot(actor, undefined);
     authorizeExtension(def.extension, actor);
     authorizeMcp(def.mcp, actor);
     const { role, agent, memberVy, memberBriefing } = entered;
@@ -2470,6 +2546,12 @@ export class Runtime {
       // The worker's wake entry (mcpEntry 'worker') does the same: the worker login has no mcp_grant_check, and the core the entry calls re-reads the same standing in this transaction.
       if (actor.mcp.kind === 'member' || this.#mcpEntry === 'worker') return;
       await sql`SELECT ludy_kernel.mcp_grant_check(${actor.mcp.grantId}::uuid, ${actor.userId}::uuid, ${orgId}::uuid)`.execute(trx);
+      return;
+    }
+    if (actor.type === 'user' && actor.bot) {
+      // A bot has no Supabase session. Its standing (session claimed and unexpired, the capture open, the recorder still a member) is read by the one command it reaches, in the transaction of its write and under the
+      // row lock of its session, so a stop or a revoke applies at once. It names one org: org-less work is refused.
+      if (orgId === null) throw botRefused();
       return;
     }
     if (actor.type === 'user' && actor.extension) {
@@ -2652,7 +2734,8 @@ export class Runtime {
   // Answers the legal entities the user was let in for when only an entity-scoped permission admitted them (#1507),
   // else null (their role, or the permission org-wide).
   private async authorize(trx: Transaction<Database>, def: CommandDef<unknown, unknown>, actor: Actor, entered: Entered, viaProposal: boolean, mcpTarget?: CommandDef<unknown, unknown>): Promise<readonly string[] | null> {
-    // First of all: an extension token reaches a command only through the scope the command declares (ADR-0047 point 10).
+    // First of all: a meeting bot reaches only the command that declares it (a nested ctx.run included), and an extension token only through the scope the command declares (ADR-0047 point 10).
+    guardBot(actor, def.bot);
     authorizeExtension(def.extension, actor);
     // An MCP grant runs a command only when it declares a write scope the grant holds; every other command is closed to it.
     authorizeMcp((mcpTarget ?? def).mcp, actor);
@@ -3397,8 +3480,10 @@ export class Runtime {
 
   async execute<O = unknown>(name: string, rawInput: unknown, options: ExecuteOptions): Promise<O> {
     const def = this.#commands.get(name);
+    guardBot(options.actor, def?.bot);
     if (!def || def.bootstrap) throw new DomainError('COMMAND_NOT_FOUND', 404, `Không có lệnh ${name}`);
     const input = parseInput(def.input, rawInput);
+    guardBotMeeting(options.actor, def.bot, input);
     const orgId = options.orgId;
     if (options.actor.type === 'user' && options.actor.mcp && def.mcp?.mode === 'proposal') {
       // An MCP grant's call to a command of mode 'proposal' never executes it (ADR-0051 decision 10, #3858 slice d): the kernel's proposer runs in its place, in the sealed proposal context of the
@@ -3420,6 +3505,7 @@ export class Runtime {
   async executeOrgless<O = unknown>(name: string, rawInput: unknown, options: ExecuteOrglessOptions): Promise<O> {
     const def = this.#commands.get(name);
     const bootstrap = def?.bootstrap;
+    guardBot(options.actor, undefined);
     if (!def || !bootstrap) throw new DomainError('COMMAND_NOT_FOUND', 404, `Không có lệnh ${name}`);
     if (options.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Không có quyền thực hiện');
     const input = parseInput(def.input, rawInput);
@@ -3866,6 +3952,7 @@ export class Runtime {
 
   async query<O = unknown>(name: string, rawInput: unknown, options: { actor: Actor; orgId: string }): Promise<O> {
     const def = this.#queries.get(name);
+    guardBot(options.actor, undefined);
     if (!def) throw new DomainError('QUERY_NOT_FOUND', 404, `Không có truy vấn ${name}`);
     const input = parseInput(def.input, rawInput);
     const nowMs = Date.now();
