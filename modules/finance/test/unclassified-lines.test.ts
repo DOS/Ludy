@@ -61,12 +61,12 @@ describe('unclassified invoice lines (#2091)', () => {
 
   it('proposes a line no rule matched as unclassified, with a warning that names it and no 6422 guess', async () => {
     const payload = await propose(['Phí quảng cáo Google', 'Khoản không rõ', 'Khoản khác']);
-    expect(payload.lines.map((l) => [l.lineNo, l.debitAccount, l.accountRule?.source])).toEqual([
+    expect(payload.lines.map((l) => [l.lineNo, l.account, l.accountRule?.source])).toEqual([
       [1, '6421', 'builtin'],
       [2, UNCLASSIFIED_ACCOUNT_CODE, 'unclassified'],
       [3, UNCLASSIFIED_ACCOUNT_CODE, 'unclassified'],
     ]);
-    expect(payload.lines.some((l) => l.debitAccount === '6422')).toBe(false);
+    expect(payload.lines.some((l) => l.account === '6422')).toBe(false);
     expect(payload.checks.find((c) => c.id === 'accounts')).toMatchObject({
       status: 'warn',
       code: 'accounts.unclassified',
@@ -78,7 +78,7 @@ describe('unclassified invoice lines (#2091)', () => {
 
   it('leaves lines a rule matches unchanged and adds no check', async () => {
     const payload = await propose(['Phí quảng cáo Google', 'Cước internet']);
-    expect(payload.lines.map((l) => [l.debitAccount, l.accountRule?.source])).toEqual([
+    expect(payload.lines.map((l) => [l.account, l.accountRule?.source])).toEqual([
       ['6421', 'builtin'],
       ['6422', 'builtin'],
     ]);
@@ -90,17 +90,17 @@ describe('unclassified invoice lines (#2091)', () => {
   // nature, so there the same words stay unclassified: no injected "discount" can skip the review.
   it('does not trust a discount nature a model read from a PDF', async () => {
     const payload = await propose(['Phí quảng cáo Google', 'Chiết khấu thương mại'], {}, { 2: 'discount' });
-    expect(payload.lines[1]).toMatchObject({ debitAccount: UNCLASSIFIED_ACCOUNT_CODE, accountRule: { source: 'unclassified' } });
+    expect(payload.lines[1]).toMatchObject({ account: UNCLASSIFIED_ACCOUNT_CODE, accountRule: { source: 'unclassified' } });
     expect(payload.checks.find((c) => c.id === 'accounts')).toMatchObject({ status: 'warn', params: { lines: '2' } });
   });
 
   it('keeps learned rules and the vendor default working: they classify the line', async () => {
     const learned: LearnedRule = { id: '00000000-0000-4000-8000-0000000000a1', vendor: true, kind: 'keyword', text: 'khoan khong ro', label: null, account: '6428' };
     const withRule = await propose(['Khoản không rõ'], { learnedRules: [learned] });
-    expect(withRule.lines[0]).toMatchObject({ debitAccount: '6428', accountRule: { source: 'learned', ruleId: '00000000-0000-4000-8000-0000000000a1' } });
+    expect(withRule.lines[0]).toMatchObject({ account: '6428', accountRule: { source: 'learned', ruleId: '00000000-0000-4000-8000-0000000000a1' } });
     expect(withRule.checks.some((c) => c.id === 'accounts')).toBe(false);
     const withDefault = await propose(['Khoản không rõ'], { vendorDefault: '156' });
-    expect(withDefault.lines[0]).toMatchObject({ debitAccount: '156', accountRule: { source: 'vendor_default' } });
+    expect(withDefault.lines[0]).toMatchObject({ account: '156', accountRule: { source: 'vendor_default' } });
     expect(withDefault.checks.some((c) => c.id === 'accounts')).toBe(false);
   });
 });

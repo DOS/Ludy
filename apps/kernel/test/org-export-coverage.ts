@@ -6,7 +6,7 @@
 import { EXPORT_TABLES, OWNER_RUN_EXPORT_TABLES } from '@ludy/kernel';
 
 // The schemas the check covers: every crove_* schema with org_id tables. A new schema is a failure until its tables are decided (exported or named below).
-export const COVERED_SCHEMAS: readonly string[] = ['ludy_finance', 'ludy_kernel', 'ludy_crm', 'ludy_hr', 'ludy_meetings', 'ludy_notes', 'ludy_social', 'ludy_ads', 'ludy_projects', 'ludy_sign'];
+export const COVERED_SCHEMAS: readonly string[] = ['ludy_finance', 'ludy_kernel', 'ludy_crm', 'ludy_hr', 'ludy_meetings', 'ludy_notes', 'ludy_social', 'ludy_ads', 'ludy_projects', 'ludy_sign', 'ludy_email'];
 
 // The tables the export leaves out, with why (docs/runbooks/org-offboarding.md says the same in its export list).
 export const NOT_EXPORTED: Readonly<Record<string, string>> = {
@@ -39,6 +39,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_finance.bank_feed_webhook_notice': "a signed provider notice waiting for the worker (a raw body: personal data), deleted when the worker claims it and, when older than ten minutes, by the next claim or the nightly sweep: machinery, definer-only",
   // Credentials: sealed or hashed, useless outside this deployment.
   'ludy_ads.ad_token_seal': 'sealed ad platform tokens: a credential',
+  'ludy_email.dkim_key': 'sealed DKIM private keys: a credential, definer-only',
   'ludy_social.calendar_feed': "a calendar feed's token (hash): a credential, the row says nothing without it",
   'ludy_social.chat_alert_target': 'the sealed address of a chat alert: a credential',
   'ludy_meetings.chat_channel_target': 'the sealed address of a meeting chat channel: a credential',
@@ -73,6 +74,8 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_meetings.morning_brief_lines': "private to its member: short-lived 36h Vy daily briefing prep lines readable only by that member and inside the render-time member_briefing context",
   'ludy_meetings.morning_notice': "private to its member: a member's own setting for the morning notice of the day's meetings (a time of day, a time zone, a language)",
   'ludy_meetings.weekly_notice': "private to its member: a member's own setting for the weekly notice of the week's meetings (a Monday time of day, a time zone, a language)",
+  'ludy_meetings.sample_dismissal': "private to its member: a member's own write-once dismissal of the first-use sample meeting (#6178), read by that member in a user context; the system context is refused by RLS",
+  'ludy_meetings.minutes_hr_link': "id-only marker on an attendees-only meeting that published minutes were attached to HR (#5914, ADR-0063): readable only by the meeting's recorder, owners and admins in a user context (the system context reads none), and the HR copy itself is exported via hr.record_minutes",
   'ludy_meetings.minutes_link': "a link to the published minutes for people outside the org (#4822): a token hash is a credential, and a link names a meeting that its reader may not be allowed to read",
   'ludy_meetings.chat_post': "readable by the meeting's recorder alone, as the author",
   'ludy_meetings.chat_post_body': "the body of those posts: readable by the meeting's recorder alone",

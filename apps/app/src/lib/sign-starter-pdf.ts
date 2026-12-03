@@ -6,7 +6,7 @@
 import type {
   SignContractCurrency,
   SignContractDraftVariables,
-  SignRelationshipKind,
+  SignFollowupRelationshipKind,
   SignStarterTemplateKind,
 } from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
@@ -239,14 +239,14 @@ function encodeAsciiPdfPages(pages: readonly TextDraw[][]): Uint8Array {
   return new TextEncoder().encode(pdf);
 }
 
-const FOLLOWUP_HEADINGS: Record<SignRelationshipKind, string> = {
+const FOLLOWUP_HEADINGS: Record<SignFollowupRelationshipKind, string> = {
   renewal: 'THOA THUAN GIA HAN HOP DONG / CONTRACT RENEWAL',
   addendum: 'PHU LUC SUA DOI HOP DONG / CONTRACT ADDENDUM',
   termination: 'BIEN BAN THANH LY HOP DONG / CONTRACT TERMINATION',
 };
 
 export function buildOfflineFollowupContractPdfBytes(input: {
-  relationshipKind: SignRelationshipKind;
+  relationshipKind: SignFollowupRelationshipKind;
   parentTitle: string;
   effectiveDate: string;
   newExpiryDate?: string | null | undefined;

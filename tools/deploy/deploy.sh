@@ -108,24 +108,24 @@ valid_build() { [[ "$1" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; }
 valid_path() { [[ "$1" =~ ^/[A-Za-z0-9._/@+-]*$ || "$1" =~ ^[A-Za-z]:/[A-Za-z0-9._/@+-]*$ ]]; }
 
 # Available modules (must match AVAILABLE_MODULES in apps/kernel/src/config.ts).
-AVAILABLE_MODULES=(kernel finance social ads crm notes hr meetings projects sign)
-MODULES_RE='^[a-z][a-z0-9_]{0,31}(,[a-z][a-z0-9_]{0,31}){0,9}$'
+AVAILABLE_MODULES=(kernel finance social ads crm notes hr meetings projects sign email)
+MODULES_RE='^[a-z][a-z0-9_]{0,31}(,[a-z][a-z0-9_]{0,31}){0,10}$'
 
-# modules_validate <list>: checks a comma-separated list of 1 to 10 unique module names using shell builtins only.
+# modules_validate <list>: checks a comma-separated list of 1 to 11 unique module names using shell builtins only.
 modules_validate() {
   local LC_ALL=C raw="${1-}" rest item known seen='' avail
   if [ -z "$raw" ] || [ "${#raw}" -gt 330 ]; then
-    err 'module list must be 1 to 10 comma-separated lowercase module names'
+    err 'module list must be 1 to 11 comma-separated lowercase module names'
     return 1
   fi
   case "$raw" in
     *$'\n'* | *$'\r'* | ,* | *, | *,,*)
-      err 'module list must be 1 to 10 comma-separated lowercase module names with no spaces, line breaks or empty entries'
+      err 'module list must be 1 to 11 comma-separated lowercase module names with no spaces, line breaks or empty entries'
       return 1
       ;;
   esac
   if [[ "$raw" =~ [[:space:]] ]] || [[ ! "$raw" =~ $MODULES_RE ]]; then
-    err 'module list must be 1 to 10 comma-separated lowercase module names (no spaces, quotes or shell characters)'
+    err 'module list must be 1 to 11 comma-separated lowercase module names (no spaces, quotes or shell characters)'
     return 1
   fi
   rest="$raw"
@@ -3976,9 +3976,21 @@ count_plain_idempotency_rows() {
 # a value, AUTH_SESSION_CHECK=jwt and an empty AUTH_UPSTREAM_URL (no bundled proxy). What leaves it: every assignment of
 # those names and of AUTH_SIGNUP_POLICY, AUTH_SIGNUP_ALLOWED_DOMAINS and PROBER_AUTH_URL (the kernel refuses a sign-up policy that
 # needs the bundled proxy; the prober then follows PUBLIC_AUTH_URL). Every other line stays as it is, AUTH_JWT_SECRET included.
+#
+# The three OAuth App settings (#4713: AUTH_OAUTH_CLIENT_ID, AUTH_SIGN_IN, AUTH_OAUTH_NAME, AUTH_SETTING_CARRIED) follow a different
+# rule, "carried": a line the settings file gives (with a value) replaces every assignment of that name in the env file, as above;
+# a line it does not give leaves the env file's own assignment of that name alone, so a deploy that sets the other settings never
+# drops an OAuth App sign-in that is already there (the pilot's was set by hand before this existed). The reverse holds as well: the
+# file is not the whole truth for these three, so a deploy cannot clear one (remove the variable and the line stays; to go back
+# to the form set AUTH_SIGN_IN=form, which the kernel reads as its default; clearing the client id or the words needs the host or a
+# later change). Their values are checked here (a UUID, form or oauth, the button's words), and the combination is checked against
+# what the env file would hold once written (auth_oauth_check): AUTH_SIGN_IN=oauth needs a client id and none of
+# AUTH_OAUTH_PROVIDERS and AUTH_HOSTED_LOGIN_URL, as the kernel's boot demands, so a deploy that the kernel would refuse stops before
+# anything is pulled or written.
 
-AUTH_SETTING_NAMES=(AUTH_ISSUER AUTH_JWKS_URL PUBLIC_AUTH_URL PUBLIC_AUTH_ANON_KEY AUTH_ALLOWED_EMAILS AUTH_OAUTH_PROVIDERS AUTH_HOSTED_LOGIN_URL AUTH_HOSTED_LOGIN_TOKEN_URL AUTH_HOSTED_LOGIN_NAME)
+AUTH_SETTING_NAMES=(AUTH_ISSUER AUTH_JWKS_URL PUBLIC_AUTH_URL PUBLIC_AUTH_ANON_KEY AUTH_ALLOWED_EMAILS AUTH_OAUTH_PROVIDERS AUTH_HOSTED_LOGIN_URL AUTH_HOSTED_LOGIN_TOKEN_URL AUTH_HOSTED_LOGIN_NAME AUTH_OAUTH_CLIENT_ID AUTH_SIGN_IN AUTH_OAUTH_NAME)
 AUTH_SETTING_REQUIRED=(AUTH_ISSUER AUTH_JWKS_URL PUBLIC_AUTH_URL PUBLIC_AUTH_ANON_KEY AUTH_ALLOWED_EMAILS)
+AUTH_SETTING_CARRIED=(AUTH_OAUTH_CLIENT_ID AUTH_SIGN_IN AUTH_OAUTH_NAME)
 AUTH_SETTING_DROPPED=(AUTH_SIGNUP_POLICY AUTH_SIGNUP_ALLOWED_DOMAINS PROBER_AUTH_URL)
 # The result of auth_settings_load: the values by name (an associative array, declared there so that the other commands, smoke
 # included, still load under bash 3), and the lines to write.
@@ -3992,6 +4004,7 @@ AUTH_DOMAIN_RE='([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]([A-Za-z
 # (A repetition count above 255 is refused by the regex library, so the length is checked apart.)
 AUTH_KEY_RE='^[A-Za-z0-9._-]+$'
 AUTH_PROVIDER_RE='^[a-z][a-z0-9_]{0,31}$'
+AUTH_UUID_RE='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
 
 auth_url_ok() {
   [ "${#1}" -le 2048 ] && [[ "$1" =~ $AUTH_URL_RE ]] || return 1
@@ -4012,13 +4025,15 @@ auth_origin() {
   printf '%s' "${origin%:443}"
 }
 
-# A button label: at most 40 characters (the kernel's limit; bytes on a host without a UTF-8 locale), no control character, no quote, backslash, dollar, backtick,
+# A button label: at most 40 characters (the kernel's limit, in UTF-16 units; bytes on a host without a UTF-8 locale), no control character, no quote, backslash, dollar, backtick,
 # `#`, `=` or other character a shell, a comment or compose's interpolation could act on, and no space at either end.
 auth_name_ok() {
   # Bytes, whatever the host's locale (an SSH session may have none): characters are the bytes that are not UTF-8 continuation bytes.
-  local LC_ALL=C value="$1" bad=$'\'"\\$`#<>;&|(){}!*?~%=[]' i chars
+  local LC_ALL=C value="$1" bad=$'\'"\\$`#<>;&|(){}!*?~%=[]' i chars wide
   chars="${value//[$'\x80'-$'\xbf']/}"
-  [ -n "$value" ] && [ "${#chars}" -le 40 ] && [ "${#value}" -le 160 ] || return 1
+  # The kernel counts UTF-16 units (JavaScript's length): a character of four UTF-8 bytes (an emoji) is two.
+  wide="${value//[^$'\xf0'-$'\xf7']/}"
+  [ -n "$value" ] && [ $((${#chars} + ${#wide})) -le 40 ] && [ "${#value}" -le 160 ] || return 1
   [[ ! "$value" =~ [[:cntrl:]] ]] || return 1
   [[ "$value" != [[:space:]]* && "$value" != *[[:space:]] ]] || return 1
   for ((i = 0; i < ${#bad}; i++)); do
@@ -4141,13 +4156,29 @@ auth_settings_load() {
     err 'AUTH_HOSTED_LOGIN_NAME must be at most 40 characters of plain text: no quote, backslash, dollar, backtick, #, = or other shell or dotenv character'
     bad=1
   fi
+  # The OAuth App settings (#4713).
+  if [ -n "${AUTH_SET[AUTH_OAUTH_CLIENT_ID]:-}" ] && ! [[ "${AUTH_SET[AUTH_OAUTH_CLIENT_ID]}" =~ $AUTH_UUID_RE ]]; then
+    err 'AUTH_OAUTH_CLIENT_ID must be a UUID, the client id of the OAuth App the identity provider registered'
+    bad=1
+  fi
+  if [ -n "${AUTH_SET[AUTH_SIGN_IN]:-}" ] && [ "${AUTH_SET[AUTH_SIGN_IN]}" != form ] && [ "${AUTH_SET[AUTH_SIGN_IN]}" != oauth ]; then
+    err 'AUTH_SIGN_IN must be form or oauth'
+    bad=1
+  fi
+  if [ -n "${AUTH_SET[AUTH_OAUTH_NAME]:-}" ] && ! auth_name_ok "${AUTH_SET[AUTH_OAUTH_NAME]}"; then
+    err 'AUTH_OAUTH_NAME must be at most 40 characters of plain text: no quote, backslash, dollar, backtick, #, = or other shell or dotenv character'
+    bad=1
+  fi
+  if [ "${AUTH_SET[AUTH_SIGN_IN]:-}" = oauth ]; then
+    auth_oauth_conflicts_ok || bad=1
+  fi
   ((bad == 0)) || return 1
 
   for name in "${AUTH_SETTING_NAMES[@]}"; do
     value="${AUTH_SET[$name]:-}"
     [ -n "$value" ] || continue
-    # The only value that may hold a space is the label, and it is single quoted (it holds no single quote).
-    if [ "$name" = AUTH_HOSTED_LOGIN_NAME ]; then AUTH_LINES+=("$name='$value'"); else AUTH_LINES+=("$name=$value"); fi
+    # The only values that may hold a space are the labels, and they are single quoted (they hold no single quote).
+    if [ "$name" = AUTH_HOSTED_LOGIN_NAME ] || [ "$name" = AUTH_OAUTH_NAME ]; then AUTH_LINES+=("$name='$value'"); else AUTH_LINES+=("$name=$value"); fi
   done
   AUTH_LINES+=('AUTH_SESSION_CHECK=jwt' 'AUTH_UPSTREAM_URL=')
 }
@@ -4157,6 +4188,68 @@ auth_set_names() {
   local line out=''
   for line in "${AUTH_LINES[@]}"; do out+="${out:+ }${line%%=*}"; done
   printf '%s' "$out"
+}
+
+# Whether a name is one of AUTH_SETTING_CARRIED (#4713).
+auth_is_carried() {
+  local c
+  for c in "${AUTH_SETTING_CARRIED[@]}"; do
+    if [ "$c" = "$1" ]; then return 0; fi
+  done
+  return 1
+}
+
+# AUTH_SIGN_IN=oauth and the settings the kernel refuses it with (its boot check, auth-oauth.ts): the buttons and the hosted login page,
+# when the file gives them. Reports each by name. Returns 1 when one is given.
+auth_oauth_conflicts_ok() {
+  local ok=1
+  if [ -n "${AUTH_SET[AUTH_OAUTH_PROVIDERS]:-}" ]; then
+    err 'AUTH_SIGN_IN=oauth cannot be combined with AUTH_OAUTH_PROVIDERS: the only button is the OAuth App'"'"'s'
+    ok=0
+  fi
+  if [ -n "${AUTH_SET[AUTH_HOSTED_LOGIN_URL]:-}" ]; then
+    err 'AUTH_SIGN_IN=oauth cannot be combined with AUTH_HOSTED_LOGIN_URL: one way to sign in, not two'
+    ok=0
+  fi
+  ((ok))
+}
+
+# auth_oauth_check: after auth_settings_load, with the env file in hand: the sign-in mode and the client id as the env file will hold
+# them once written (the file's own value, else the env file's, for the carried names), and AUTH_SIGN_IN=oauth needs the client id.
+# A mode carried from the env file is also checked against the buttons and the hosted login page the file gives. Names only.
+auth_oauth_check() {
+  local mode="${AUTH_SET[AUTH_SIGN_IN]:-}" client="${AUTH_SET[AUTH_OAUTH_CLIENT_ID]:-}" ok=1 envf="${ENV_FILE:-$DEPLOY_DIR/.env}"
+  # (A missing env file is the preflight's to refuse, with its own message.)
+  [ -f "$envf" ] || return 0
+  if [ -z "$mode" ]; then mode="$(env_var_last_value AUTH_SIGN_IN "$envf" 2>/dev/null || true)"; fi
+  if [ -z "$client" ]; then client="$(env_var_last_value AUTH_OAUTH_CLIENT_ID "$envf" 2>/dev/null || true)"; fi
+  # A value the env file carries is judged as the kernel will read it at boot: a carried client id is a UUID, a carried mode is
+  # form or oauth (anything else, a compose expression such as ${X:-oauth} included, cannot be judged here), a carried name passes the
+  # same check as a given one. A bad one stops the deploy now, not at the kernel's boot after the migration ran.
+  if [ -z "${AUTH_SET[AUTH_OAUTH_CLIENT_ID]:-}" ] && [ -n "$client" ] && ! [[ "$client" =~ $AUTH_UUID_RE ]]; then
+    err 'AUTH_OAUTH_CLIENT_ID in the env file must be a UUID (a plain value, not a compose expression)'
+    ok=0
+  fi
+  if [ -z "${AUTH_SET[AUTH_SIGN_IN]:-}" ] && [ -n "$mode" ] && [ "$mode" != form ] && [ "$mode" != oauth ]; then
+    err 'AUTH_SIGN_IN in the env file must be form or oauth (a plain value, not a compose expression)'
+    ok=0
+  fi
+  if [ -z "${AUTH_SET[AUTH_OAUTH_NAME]:-}" ]; then
+    local carried_name
+    carried_name="$(env_var_last_value AUTH_OAUTH_NAME "$envf" 2>/dev/null || true)"
+    if [ -n "$carried_name" ] && ! auth_name_ok "$carried_name"; then
+      err 'AUTH_OAUTH_NAME in the env file must be at most 40 characters of plain text'
+      ok=0
+    fi
+  fi
+  if [ "$mode" = oauth ]; then
+    if [ -z "$client" ]; then
+      err 'AUTH_SIGN_IN=oauth needs AUTH_OAUTH_CLIENT_ID (in these settings or already in the env file)'
+      ok=0
+    fi
+    if [ -z "${AUTH_SET[AUTH_SIGN_IN]:-}" ]; then auth_oauth_conflicts_ok || ok=0; fi
+  fi
+  ((ok))
 }
 
 # The dated copy of the env file, and whether this run replaced the file. Set by apply_env_settings; restore_env puts the copy back.
@@ -4300,7 +4393,7 @@ apply_env_settings() {
   { set +x; } 2>/dev/null
   local has_auth="$1" has_modules="$2" modules_list="${3:-}"
   local line key cr='' lines stamp removed='' name found written_count=0 mod_line=0 n=0 mod_seen=0
-  local -A managed=() dropped=()
+  local -A managed=() dropped=() kept=()
   local -a gone=() written=()
   ENV_TMP="$(mktemp "$(state_dir)/env-next.XXXXXX")" || {
     err "cannot make a temporary file for $ENV_CHANGE_LABEL; the env file was not touched"
@@ -4308,7 +4401,12 @@ apply_env_settings() {
     return 1
   }
   if ((has_auth)); then
-    for key in "${AUTH_SETTING_NAMES[@]}" AUTH_SESSION_CHECK AUTH_UPSTREAM_URL "${AUTH_SETTING_DROPPED[@]}"; do managed[$key]=1; done
+    # The carried names (#4713) are managed only when the settings file gives them: otherwise the env file's own lines stay.
+    for key in "${AUTH_SETTING_NAMES[@]}"; do
+      if auth_is_carried "$key" && [ -z "${AUTH_SET[$key]:-}" ]; then continue; fi
+      managed[$key]=1
+    done
+    for key in AUTH_SESSION_CHECK AUTH_UPSTREAM_URL "${AUTH_SETTING_DROPPED[@]}"; do managed[$key]=1; done
     for key in "${AUTH_SETTING_DROPPED[@]}"; do dropped[$key]=1; done
   fi
   # Pre-scan for CRLF endings across the whole file and the last LUDY_MODULES assignment line.
@@ -4365,6 +4463,7 @@ apply_env_settings() {
           if [ -n "$opens_q" ]; then in_quote="$opens_q"; skip_cont=1; fi
           continue
         fi
+        if ((has_auth)) && auth_is_carried "$key" && [ -z "${managed[$key]:-}" ]; then kept[$key]=1; fi
         if [ -n "$opens_q" ]; then in_quote="$opens_q"; skip_cont=0; fi
       fi
       printf '%s\n' "$line"
@@ -4474,7 +4573,11 @@ apply_env_settings() {
     for name in "${gone[@]+"${gone[@]}"}"; do
       case " $removed " in *" $name "*) ;; *) removed+="${removed:+ }$name" ;; esac
     done
-    log "identity provider settings written to $ENV_FILE; set: $(auth_set_names); removed: ${removed:-none}; the previous file is $ENV_BACKUP (mode 600)"
+    local kept_names='' carried
+    for carried in "${AUTH_SETTING_CARRIED[@]}"; do
+      if [ -n "${kept[$carried]:-}" ]; then kept_names+="${kept_names:+ }$carried"; fi
+    done
+    log "identity provider settings written to $ENV_FILE; set: $(auth_set_names); removed: ${removed:-none}${kept_names:+; kept as they were: $kept_names}; the previous file is $ENV_BACKUP (mode 600)"
   fi
   if ((has_modules)); then
     log "module settings written to $ENV_FILE: LUDY_MODULES=$modules_list; the previous file is $ENV_BACKUP (mode 600)"
@@ -4772,6 +4875,8 @@ do_deploy() {
       die "$EXIT_USAGE" 'the identity provider settings are not valid (see above); nothing was changed'
     fi
     if ((incoming)); then rm -f "$auth_settings"; fi
+    # The OAuth App settings as the env file would hold them (#4713), the carried ones included: refused before anything is pulled.
+    auth_oauth_check || die "$EXIT_USAGE" 'the identity provider settings do not fit the env file (see above); nothing was changed'
   fi
   if [ -n "$auth_settings" ]; then
     ENV_CHANGE_LABEL='the identity provider settings'
@@ -4790,6 +4895,10 @@ do_deploy() {
   fi
   context_token_key_preflight
   acquire_lock
+  # Again under the lock: a rollback that held it may have put the env file back since the first look (#4713).
+  if [ -n "$auth_settings" ]; then
+    auth_oauth_check || die "$EXIT_USAGE" 'the identity provider settings do not fit the env file (see above); nothing was changed'
+  fi
 
   local digest name dir current
   digest="${image##*@sha256:}"

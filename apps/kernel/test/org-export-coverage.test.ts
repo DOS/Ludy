@@ -53,7 +53,7 @@ describe('export coverage problems (#3201)', () => {
   });
 
   it('fails a schema with org_id tables that is not covered, so a new schema cannot be forgotten', () => {
-    expect(COVERED_SCHEMAS).toEqual(['ludy_finance', 'ludy_kernel', 'ludy_crm', 'ludy_hr', 'ludy_meetings', 'ludy_notes', 'ludy_social', 'ludy_ads', 'ludy_projects', 'ludy_sign']);
+    expect(COVERED_SCHEMAS).toEqual(['ludy_finance', 'ludy_kernel', 'ludy_crm', 'ludy_hr', 'ludy_meetings', 'ludy_notes', 'ludy_social', 'ludy_ads', 'ludy_projects', 'ludy_sign', 'ludy_email']);
     expect(exportCoverageProblems(['crove_newline.thing', 'ludy_finance.journal_line'], exported, {})).toEqual([
       'crove_newline has tables with org_id, but is not in COVERED_SCHEMAS (apps/kernel/test/org-export-coverage.ts): add it once its tables are in EXPORT_TABLES or on NOT_EXPORTED with a reason',
     ]);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The meeting platform adapter interface and its offline sandbox (meetings integrations C1, #3173); no network.
 import { describe, expect, it } from 'vitest';
-import { MeetingPlatformError, SandboxMeetingPlatform, cutAtUnits, meetingPlatformAdapters, meetingPlatformCallOf, minimalMp4, normalizeMeetingPlatformCall, silentWav, type MeetingPlatformCredential } from '../src/index.ts';
+import { MeetingPlatformError, SandboxMeetingPlatform, cutAtUnits, dropVariationSelectors, meetingPlatformAdapters, meetingPlatformCallOf, minimalMp4, normalizeMeetingPlatformCall, silentWav, type MeetingPlatformCredential } from '../src/index.ts';
 
 const CREDENTIAL: MeetingPlatformCredential = { accessToken: 'sandbox-token-not-real-0001', refreshToken: 'sandbox-refresh-not-real-0001' };
 const NOW = new Date('2026-11-15T12:00:00Z');
@@ -208,5 +208,14 @@ describe('cutAtUnits (#5877)', () => {
     sandbox.add(rec('long-title', 1, { title: `${'a'.repeat(199)}${emoji}tail` }));
     const listed = await sandbox.list(CREDENTIAL, new Date(NOW.getTime() - 24 * HOUR));
     expect(listed.find((r) => r.id === 'long-title')?.title).toBe('a'.repeat(199));
+  });
+});
+
+describe('dropVariationSelectors (#6188)', () => {
+  it('strips variation selectors after letters and keeps at most one emoji selector after an emoji', () => {
+    expect(dropVariationSelectors('plain text')).toBe('plain text');
+    expect(dropVariationSelectors('Lan\u{E0101}\uFE0F')).toBe('Lan');
+    expect(dropVariationSelectors('\u{E0100}hello\u{E01EF}')).toBe('hello');
+    expect(dropVariationSelectors('\u2600\uFE0F\u{E0101}')).toBe('\u2600\uFE0F');
   });
 });
