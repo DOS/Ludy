@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { isValidScheduledHoursPerDay, isVietnamHoliday, weekdayOf, zHrPayrollInputs, zHrScheduledHoursPerDay } from '@ludy/kernel-contract';
 import { parseTimekeepingSheet } from '@ludy/l10n-vn';
 import {
+  WORKPLACE_GEOFENCE_LIST_LIMIT,
+  attendanceGeofenceCreate,
   computeEmployeeAttendanceRollup,
   computeHaversineMeters,
   detectAttendanceAnomalies,
@@ -806,5 +808,43 @@ describe('HR Stage 5C attendance deterministic helpers (#4447)', () => {
         exceptionStatus: 'approved',
       }),
     ).toEqual([]);
+
+    // Re-opened pending exception on out_of_zone checkout re-surfaces out_of_zone anomaly (#5709)
+    expect(
+      detectAttendanceAnomalies({
+        workDate: '2026-11-18',
+        today: '2026-11-18',
+        checkedInAt: new Date('2026-11-18T01:30:00Z'),
+        checkedOutAt: new Date('2026-11-18T10:30:00Z'),
+        workedMinutes: 540,
+        status: 'present',
+        geofenceStatus: 'out_of_zone',
+        checkoutGeofenceStatus: 'out_of_zone',
+        exceptionStatus: 'pending',
+      }),
+    ).toEqual(['out_of_zone']);
+
+    // Pre-insert audit target on hr.attendance.geofence.create points to kernel.legal_entity (or null when omitted) (#5709)
+    const leId = '00000000-0000-7000-8000-000000000001';
+    expect(
+      attendanceGeofenceCreate.target?.({
+        legalEntityId: leId,
+        name: 'Văn phòng Quận 1',
+        radiusMeters: 100,
+        enforcementMode: 'advisory',
+        requireOnCheckout: false,
+        enabled: false,
+      }),
+    ).toEqual({ type: 'kernel.legal_entity', id: leId });
+    expect(
+      attendanceGeofenceCreate.target?.({
+        name: 'Văn phòng Quận 1',
+        radiusMeters: 100,
+        enforcementMode: 'advisory',
+        requireOnCheckout: false,
+        enabled: false,
+      }),
+    ).toBeNull();
+    expect(WORKPLACE_GEOFENCE_LIST_LIMIT).toBe(200);
   });
 });
