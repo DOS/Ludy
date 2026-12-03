@@ -42,7 +42,7 @@ export function fromUnits(units: bigint): string {
 }
 
 export interface PreviewLine {
-  debitAccount: string;
+  account: string;
   amount: string;
   vatRate: string | null;
 }
@@ -69,7 +69,7 @@ export function vatPercent(rate: string | null): bigint {
 // Mirrors fixedAssetVat in @ludy/l10n-vn: 1332 for fixed assets, estimated per line on mixed invoices and rounded
 // to whole VND. Exact units in and out.
 function fixedAssetVat(lines: PreviewLine[], vat: bigint): bigint {
-  const assets = lines.filter((l) => l.debitAccount === '211');
+  const assets = lines.filter((l) => l.account === '211');
   if (assets.length === 0 || vat === 0n) return 0n;
   if (assets.length === lines.length) return vat;
   const estimate = divRound(
@@ -92,7 +92,7 @@ export interface PreviewJournalLine {
 export function previewPurchaseJournal(lines: PreviewLine[], vatTotal: string): PreviewJournalLine[] {
   const ledger = (exact: bigint) => fromUnits(divRound(exact, TO_LEDGER));
   const byAccount = new Map<string, bigint>();
-  for (const l of lines) byAccount.set(l.debitAccount, (byAccount.get(l.debitAccount) ?? 0n) + toExact(l.amount));
+  for (const l of lines) byAccount.set(l.account, (byAccount.get(l.account) ?? 0n) + toExact(l.amount));
   const out: PreviewJournalLine[] = [];
   for (const [account, exact] of [...byAccount.entries()].sort(([a], [b]) => a.localeCompare(b))) {
     if (exact === 0n) continue;
@@ -110,12 +110,12 @@ export function previewPurchaseJournal(lines: PreviewLine[], vatTotal: string): 
 }
 
 // Mirrors @ludy/l10n-vn buildSalesJournal (issue #313): Cr each line's revenue account, Cr 3331 for the VAT, and the
-// receivable (131) first, balancing the rounded lines. `debitAccount` of a sale line is its revenue account. Under the regime 'tt99' the net reduction of a sales-revenue account (511 or a
+// receivable (131) first, balancing the rounded lines. `account` of a sale line is its revenue account. Under the regime 'tt99' the net reduction of a sales-revenue account (511 or a
 // sub-account) is one debit to 521 instead (#3712 slice 4), as the server's entry does.
 export function previewSalesJournal(lines: PreviewLine[], vatTotal: string, regime?: string): PreviewJournalLine[] {
   const ledger = (exact: bigint) => fromUnits(divRound(exact, TO_LEDGER));
   const byAccount = new Map<string, bigint>();
-  for (const l of lines) byAccount.set(l.debitAccount, (byAccount.get(l.debitAccount) ?? 0n) + toExact(l.amount));
+  for (const l of lines) byAccount.set(l.account, (byAccount.get(l.account) ?? 0n) + toExact(l.amount));
   let deducted = 0n;
   if (regime === 'tt99') {
     const lowered: string[] = [];

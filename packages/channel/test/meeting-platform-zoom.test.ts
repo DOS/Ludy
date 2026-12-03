@@ -508,6 +508,32 @@ describe('Zoom\'s transcript file', () => {
     expect(() => adapter.parseTranscript(new TextEncoder().encode('WEBVTT\n'))).toThrow(expect.objectContaining({ code: 'no_transcript' }));
     expect(() => adapter.parseTranscript(new Uint8Array(ZOOM_TRANSCRIPT_MAX_BYTES + 1))).toThrow(expect.objectContaining({ code: 'too_large' }));
   });
+
+  it('strips variation selectors (U+FE00-FE0F, U+E0100-E01EF) from speaker labels and text while keeping emoji presentation (#6188)', () => {
+    const vtt = [
+      'WEBVTT',
+      '',
+      '1',
+      '00:00:01.000 --> 00:00:02.000',
+      'Minh\u{E0101}\uFE0F: B\u00E1o\u{E0101} c\u00E1o\uFE0F \u2600\uFE0F\u{E0102}',
+      '',
+      '2',
+      '00:00:03.000 --> 00:00:04.000',
+      '\u{E0101}\uFE0F',
+      '',
+      '3',
+      '00:00:05.000 --> 00:00:06.000',
+      '<v Hoa\u{E0101}>D\u1EA1\u{E0101}</v>',
+      '',
+    ].join('\n');
+    const direct = parseZoomVtt(vtt).entries;
+    expect(direct).toEqual([
+      { startSeconds: 1, endSeconds: 2, speaker: 'Minh', text: 'B\u00E1o c\u00E1o \u2600\uFE0F' },
+      { startSeconds: 5, endSeconds: 6, speaker: 'Hoa', text: 'D\u1EA1' },
+    ]);
+    const { adapter } = zoom([{ json: {} }]);
+    expect(adapter.parseTranscript(new TextEncoder().encode(vtt)).entries).toEqual(direct);
+  });
 });
 
 describe('the Zoom adapter\'s hosts and registration', () => {

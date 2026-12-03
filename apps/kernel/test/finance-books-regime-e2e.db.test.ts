@@ -116,7 +116,7 @@ suite('an entity switches its books to Circular 99, end to end (#1403 slice B3)'
     const { revision } = await detailOf(id);
     await rt.execute(
       'kernel.proposal.edit',
-      { id, revision, lineAccounts: [1, 2, 3].map((lineNo) => ({ lineNo, debitAccount: account })) },
+      { id, revision, lineAccounts: [1, 2, 3].map((lineNo) => ({ lineNo, account })) },
       { actor: asUser(owner), orgId },
     );
   }
@@ -203,7 +203,7 @@ suite('an entity switches its books to Circular 99, end to end (#1403 slice B3)'
     await switchToTt99(entity);
     const { revision } = await detailOf(id);
     const error = await refusal(
-      rt.execute('kernel.proposal.edit', { id, revision, lineAccounts: [1, 2, 3].map((lineNo) => ({ lineNo, debitAccount: '6427' })) }, { actor: asUser(owner), orgId }),
+      rt.execute('kernel.proposal.edit', { id, revision, lineAccounts: [1, 2, 3].map((lineNo) => ({ lineNo, account: '6427' })) }, { actor: asUser(owner), orgId }),
     );
     expect(error).toMatchObject({ code: 'BOOKS_REGIME_CHANGED' });
   });

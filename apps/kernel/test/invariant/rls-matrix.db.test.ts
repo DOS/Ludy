@@ -143,8 +143,6 @@ const PENDING_TABLES = new Set<string>([
   'ludy_hr.dependent_request',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
-  // #6178 (meetings sample on first use, step 1): per-member write-once dismissal marker, strict user own-row RLS, UPDATE and DELETE revoked from ludy_tenant.
-  'ludy_meetings.sample_dismissal',
   // #2603 / #5892 Step 0 (Projects Client Portals, ADR-0062): Slice 1 (#5893) landed portal_link and portal_task; Slice 2 (#5894) adds portal_feedback, portal_update, and MACHINERY portal_otp.
   'ludy_projects.portal_feedback',
   'ludy_projects.portal_otp',
@@ -567,6 +565,8 @@ const APPEND_ONLY = new Set<string>([
   'ludy_finance.supplier_bank_account_change',
   // #4487 (Stage 5D): append-only candidate stage-entry history for funnel BI (SELECT and INSERT only; no runtime role holds UPDATE or DELETE).
   'ludy_hr.candidate_stage_transition',
+  // #6178 (meetings sample on first use): per-member write-once dismissal marker (SELECT and INSERT only; UPDATE and DELETE revoked from ludy_tenant).
+  'ludy_meetings.sample_dismissal',
   // #3330 / #3323 (eSign): hash-chained signing ledger per envelope (SELECT and INSERT only; no runtime role holds UPDATE or DELETE).
   'ludy_sign.signing_event',
 ]);
@@ -4548,7 +4548,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       row: { org_id: o.id, id: randomUUID(), user_id: o.owner, send_minute: 420, time_zone: 'Asia/Ho_Chi_Minh', language: 'vi' },
     }),
   },
-  // #6178 (sample meeting on first use): per-member write-once dismissal marker, one row per member. Read and inserted by that member alone in a user context; UPDATE and DELETE revoked from ludy_tenant; system and agent contexts read none. Lands in step 2.
+  // #6178 (sample meeting on first use): per-member write-once dismissal marker, one row per member. Read and inserted by that member alone in a user context; UPDATE and DELETE revoked from ludy_tenant; system and agent contexts read none. Its table landed in #6178 (step 2), which removed it from PENDING_TABLES.
   'ludy_meetings.sample_dismissal': {
     make: (o) => ({
       row: { org_id: o.id, id: randomUUID(), user_id: o.owner },

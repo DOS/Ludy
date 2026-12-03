@@ -55,7 +55,7 @@ interface Account {
 interface Line {
   lineNo: number;
   description: string;
-  debitAccount: string;
+  account: string;
   reason: string;
   accountRule?: { source: string; ruleId?: string; scope?: string; matchKind?: string };
 }
@@ -219,9 +219,9 @@ suite('unclassified invoice lines (#2091)', () => {
     classified = await propose('9302');
     const { payload, unclassifiedLines } = await detail(unclassified);
     expect(unclassifiedLines).toBe(1);
-    expect(lineOf(payload.lines, 'Khoản không rõ')).toMatchObject({ debitAccount: '000', accountRule: { source: 'unclassified' } });
+    expect(lineOf(payload.lines, 'Khoản không rõ')).toMatchObject({ account: '000', accountRule: { source: 'unclassified' } });
     // The other lines are exactly what the built-in keywords gave them, and none fell back to 6422 by guess.
-    expect(lineOf(payload.lines, 'Cước dịch vụ internet')).toMatchObject({ debitAccount: '6422', accountRule: { source: 'builtin' } });
+    expect(lineOf(payload.lines, 'Cước dịch vụ internet')).toMatchObject({ account: '6422', accountRule: { source: 'builtin' } });
     expect(payload.checks.find((c) => c.id === 'accounts')).toMatchObject({ status: 'warn', code: 'accounts.unclassified', params: { count: '1', lines: '2' } });
     const other = await detail(classified);
     expect(other.unclassifiedLines).toBe(0);
@@ -246,11 +246,11 @@ suite('unclassified invoice lines (#2091)', () => {
   it('classifies the line once a reviewer picks its account, clears the warning, and learns the rule', async () => {
     const before = await detail(unclassified);
     const lineNo = lineOf(before.payload.lines, 'Khoản không rõ').lineNo;
-    const edited = await rpc('inbox/edit', owner, { id: unclassified, revision: before.revision, lineAccounts: [{ lineNo, debitAccount: '6421' }], idempotencyKey: randomUUID() });
+    const edited = await rpc('inbox/edit', owner, { id: unclassified, revision: before.revision, lineAccounts: [{ lineNo, account: '6421' }], idempotencyKey: randomUUID() });
     expect(edited).toMatchObject({ status: 200, body: { changed: true } });
     const revised = await detail(unclassified);
     expect(revised.unclassifiedLines).toBe(0);
-    expect(lineOf(revised.payload.lines, 'Khoản không rõ')).toMatchObject({ debitAccount: '6421', accountRule: { source: 'user' } });
+    expect(lineOf(revised.payload.lines, 'Khoản không rõ')).toMatchObject({ account: '6421', accountRule: { source: 'user' } });
     expect(revised.payload.checks.find((c) => c.id === 'accounts')).toMatchObject({ status: 'pass', code: 'accounts.classified' });
     expect((await pendingList()).find((i) => i.id === unclassified)?.unclassifiedLines).toBe(0);
     await expect(approve(unclassified, revised.revision)).resolves.toMatchObject({ documentId: expect.any(String) });
@@ -265,7 +265,7 @@ suite('unclassified invoice lines (#2091)', () => {
   it('approves an invoice whose only non-keyword line is a declared discount, as proposed', async () => {
     const { payload, unclassifiedLines, revision } = await detail(classified);
     expect(unclassifiedLines).toBe(0);
-    expect(lineOf(payload.lines, 'Chiết khấu')).toMatchObject({ debitAccount: '6422', accountRule: { source: 'builtin' } });
+    expect(lineOf(payload.lines, 'Chiết khấu')).toMatchObject({ account: '6422', accountRule: { source: 'builtin' } });
     await expect(approve(classified, revision)).resolves.toMatchObject({ documentId: expect.any(String) });
   });
 
@@ -273,7 +273,7 @@ suite('unclassified invoice lines (#2091)', () => {
     const id = await propose('9303', 'Khoản không rõ');
     const { payload, unclassifiedLines } = await detail(id);
     expect(unclassifiedLines).toBe(0);
-    expect(lineOf(payload.lines, 'Khoản không rõ')).toMatchObject({ debitAccount: '6421', accountRule: { source: 'learned' } });
+    expect(lineOf(payload.lines, 'Khoản không rõ')).toMatchObject({ account: '6421', accountRule: { source: 'learned' } });
     expect(payload.checks.some((c) => c.id === 'accounts')).toBe(false);
   });
 });
