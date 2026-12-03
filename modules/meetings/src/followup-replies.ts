@@ -60,10 +60,15 @@ async function hasInboxEmailAccess(trx: QueryContext['trx'] | CommandContext['tr
   return access.rows[0]?.ok === true;
 }
 
+async function isConversationAutoDraftEnabled(ctx: Pick<QueryContext, 'query'>): Promise<boolean> {
+  const res = await ctx.query<{ autoDraft: boolean }>('kernel.conversation.auto_draft', {});
+  return res.status === 'ok' && res.value.autoDraft === true;
+}
+
 interface SentMail {
   to_address: string;
   message_id_header: string;
-  provider: string;
+  provider: string | null;
   provider_message_id: string | null;
   created_at: Date;
 }
@@ -231,8 +236,7 @@ export const followupReplyStatus = defineQuery({
     if (!(await hasInboxEmailAccess(ctx.trx))) {
       return zFollowupReplyStatus.parse({ meetingId: input.meetingId, enabled: false, reason: 'no_inbox_access' });
     }
-    const { autoDraft } = await ctx.query<{ autoDraft: boolean }>('kernel.conversation.auto_draft', {});
-    if (autoDraft !== true) {
+    if (!(await isConversationAutoDraftEnabled(ctx))) {
       return zFollowupReplyStatus.parse({ meetingId: input.meetingId, enabled: false, reason: 'auto_draft_off' });
     }
     return zFollowupReplyStatus.parse({ meetingId: input.meetingId, enabled: true, reason: null });
@@ -257,8 +261,7 @@ function followupReplyFactsQuery(messagesMax: number) {
         .executeTakeFirstOrThrow();
       const language = meetingRow.language === 'en' ? 'en' : 'vi';
 
-      const { autoDraft } = await ctx.query<{ autoDraft: boolean }>('kernel.conversation.auto_draft', {});
-      if (autoDraft !== true) {
+      if (!(await isConversationAutoDraftEnabled(ctx))) {
         throw new DomainError('FOLLOWUP_REPLY_AUTO_DRAFT_OFF', 422, 'AI reading customer messages is turned off for this organization');
       }
 
@@ -362,8 +365,7 @@ export const followupReplyStart = defineCommand({
     if (!(await hasInboxEmailAccess(ctx.trx))) {
       throw new DomainError('FOLLOWUP_REPLY_NO_INBOX', 403, 'You do not have permission to read customer email threads');
     }
-    const { autoDraft } = await ctx.query<{ autoDraft: boolean }>('kernel.conversation.auto_draft', {});
-    if (autoDraft !== true) {
+    if (!(await isConversationAutoDraftEnabled(ctx))) {
       throw new DomainError('FOLLOWUP_REPLY_AUTO_DRAFT_OFF', 422, 'AI reading customer messages is turned off for this organization');
     }
     const started = await ctx.run<{ runId: string }>('kernel.member_vy.run.start', {
