@@ -5,6 +5,8 @@
 // (apps/app/test/apps.test.ts, module-screens.test.ts and reports.test.ts); a stack with some module off is not started here.
 import { expect, test } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { openCompanies } from '../lib/engage-nav.ts';
+import { openMoreItem, openTab } from '../lib/finance-nav.ts';
 
 test('the Engage app holds the CRM screens in its groups, an old CRM link opens them and the reports have a tab for each area', async ({ page }) => {
   await page.goto('/');
@@ -12,37 +14,53 @@ test('the Engage app holds the CRM screens in its groups, an old CRM link opens 
   const slug = await createOrg(page, 'Công ty Gộp Ứng Dụng');
   const nav = page.getByRole('navigation');
 
-  await test.step('the rail has the one Engage app and no CRM app, with the groups and the reports item', async () => {
+  await test.step('the rail has the one Engage app and no CRM app, with one list of four items and "Thêm" with the other three (lean nav F5, #4795)', async () => {
     await expect(nav.getByRole('link', { name: 'CRM', exact: true })).toHaveCount(0);
     await nav.getByRole('link', { name: 'Engage', exact: true }).click();
-    await expect(nav.getByRole('region', { name: 'Hộp thư' }).getByRole('link', { name: 'Hội thoại', exact: true })).toBeVisible();
-    const sales = nav.getByRole('region', { name: 'CRM' });
-    for (const name of ['Người liên hệ', 'Công ty', 'Cơ hội', 'Lịch hẹn']) await expect(sales.getByRole('link', { name, exact: true })).toBeVisible();
-    const marketing = nav.getByRole('region', { name: 'Marketing' });
-    for (const name of ['Bài đăng', 'Quảng cáo']) await expect(marketing.getByRole('link', { name, exact: true })).toBeVisible();
-    await expect(nav.getByRole('region', { name: 'Báo cáo' }).getByRole('link', { name: 'Báo cáo', exact: true })).toBeVisible();
+    const list = nav.getByRole('region', { name: 'Ludy Engage' });
+    for (const name of ['Hội thoại', 'Liên hệ', 'Cơ hội', 'Bài đăng']) await expect(list.getByRole('link', { name, exact: true })).toBeVisible();
+    // No group headings and no item named like the app; the tabs are no menu items.
+    for (const name of ['Hộp thư', 'CRM', 'Marketing', 'Engage', 'Người liên hệ', 'Công ty', 'Cập nhật bài đăng']) await expect(nav.getByRole('region', { name, exact: true }), name).toHaveCount(0);
+    for (const name of ['Engage', 'Người liên hệ', 'Công ty', 'Cập nhật bài đăng']) await expect(list.getByRole('link', { name, exact: true }), name).toHaveCount(0);
+    const more = nav.getByRole('button', { name: 'Thêm', exact: true });
+    await expect(more).toHaveAttribute('aria-expanded', 'false');
+    await more.click();
+    for (const name of ['Lịch hẹn', 'Quảng cáo', 'Báo cáo']) await expect(nav.getByRole('region', { name: 'Thêm' }).getByRole('link', { name, exact: true })).toBeVisible();
   });
 
-  await test.step('each group opens its screens and the Engage menu stays on', async () => {
-    for (const [group, name, path] of [
-      ['Hộp thư', 'Hội thoại', 'social/inbox'],
-      ['CRM', 'Người liên hệ', 'contacts'],
-      ['CRM', 'Công ty', 'companies'],
-      ['CRM', 'Cơ hội', 'deals'],
-      ['CRM', 'Lịch hẹn', 'bookings'],
-      ['Marketing', 'Bài đăng', 'social'],
-      ['Marketing', 'Quảng cáo', 'ads'],
+  await test.step('each item opens its screens, the tabs open the rest, and the Engage menu stays on', async () => {
+    const list = nav.getByRole('region', { name: 'Ludy Engage' });
+    for (const [name, path] of [
+      ['Hội thoại', 'social/inbox'],
+      ['Liên hệ', 'contacts'],
+      ['Cơ hội', 'deals'],
+      ['Bài đăng', 'social'],
     ] as const) {
-      await nav.getByRole('region', { name: group }).getByRole('link', { name, exact: true }).click();
+      await list.getByRole('link', { name, exact: true }).click();
       await expect(page, `${name}`).toHaveURL(new RegExp(`/o/${slug}/${path}(\\?.*)?$`));
-      await expect(nav.getByRole('region', { name: group }), `${name}`).toBeVisible();
+      await expect(list, `${name}`).toBeVisible();
+    }
+    await openCompanies(page);
+    await expect(page).toHaveURL(new RegExp(`/o/${slug}/companies$`));
+    await expect(nav.getByRole('link', { name: 'Liên hệ', exact: true })).toHaveAttribute('aria-current', 'page');
+    await nav.getByRole('link', { name: 'Bài đăng', exact: true }).click();
+    await openTab(page, 'Cập nhật bài đăng');
+    await expect(page).toHaveURL(new RegExp(`/o/${slug}/social/notifications$`));
+    await expect(nav.getByRole('link', { name: 'Bài đăng', exact: true })).toHaveAttribute('aria-current', 'page');
+    for (const [name, path] of [
+      ['Lịch hẹn', 'bookings'],
+      ['Quảng cáo', 'ads'],
+    ] as const) {
+      await openMoreItem(page, name);
+      await expect(page, `${name}`).toHaveURL(new RegExp(`/o/${slug}/${path}(\\?.*)?$`));
+      await expect(list, `${name}`).toBeVisible();
     }
   });
 
   await test.step('an old CRM address opens the screen in the app, with its search', async () => {
     await page.goto(`/o/${slug}/crm/deals?tab=next`);
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/deals\\?tab=next$`));
-    await expect(nav.getByRole('region', { name: 'CRM' })).toBeVisible();
+    await expect(nav.getByRole('region', { name: 'Ludy Engage' })).toBeVisible();
     for (const [old, now] of [
       ['crm/contacts', 'contacts'],
       ['crm/bookings', 'bookings'],
@@ -54,7 +72,7 @@ test('the Engage app holds the CRM screens in its groups, an old CRM link opens 
   });
 
   await test.step('the reports have a tab for each area, and each opens', async () => {
-    await nav.getByRole('link', { name: 'Báo cáo', exact: true }).click();
+    await openMoreItem(page, 'Báo cáo');
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/reports$`));
     const tabs = page.getByRole('tablist', { name: 'Mảng báo cáo' });
     await expect(tabs.getByRole('tab')).toHaveText(['Hội thoại', 'Bán hàng', 'Báo giá', 'Bài đăng', 'Quảng cáo']);

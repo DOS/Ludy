@@ -7,7 +7,6 @@ import { z } from 'zod';
 import {
   SIGN_DELIVERY_MODES,
   SIGN_FIELD_TYPES,
-  SIGN_RELATIONSHIP_KINDS,
   SIGN_ROUTING_MODES,
   SIGN_SIGNER_ROLES,
   SIGN_SOURCE_KINDS,
@@ -17,6 +16,8 @@ import {
 } from '@ludy/db';
 import { EXTRACT_LIMITS } from '@ludy/extract-contract';
 import {
+  SIGN_FOLLOWUP_RELATIONSHIP_KINDS,
+  SIGN_MAX_PAGES,
   SIGN_SHA256_HEX_PATTERN,
   SIGN_UNCONDITIONAL_FIELD_TYPES,
   tableWrite,
@@ -49,6 +50,11 @@ import {
   assertMeetingMinutesCurrent,
 } from './meeting-visibility.ts';
 import { signManifest } from './manifest.ts';
+import {
+  ENVELOPE_PAGE_TEXT_WRITE_COLS,
+  signPageTextCommands,
+  upsertEnvelopeDocumentPageTexts,
+} from './page-text.ts';
 import { signPublicCommands } from './public-commands.ts';
 import { generateRawSigningToken, hashSigningToken, maskEmail } from './sealing.ts';
 import {
@@ -70,6 +76,7 @@ import {
   WEBHOOK_DELIVERY_ENQUEUE_WRITE,
   assertSignSourceFileConfidentiality,
   assertValidEnvelopeExpiry,
+  parseFieldFormula,
   requireSignSourceFile,
   resolvePrimaryEnvelopeDocMeta,
   sanitizeSharedSummaryForWrite,
@@ -82,8 +89,9 @@ import {
 } from './shared.ts';
 import { signDepositCommands } from './deposit.ts';
 import { signCaCommands } from './ca.ts';
+import { signCommentCommands } from './comments.ts';
 import { signKycCommands } from './kyc.ts';
-import { signObligationCommands } from './obligations.ts';
+import { resolveSealedContractValueFromFields, signObligationCommands } from './obligations.ts';
 import { signPlaybookCommands } from './playbook.ts';
 import { signProfileCommands } from './profiles.ts';
 import { signTemplateCommands } from './templates.ts';
@@ -299,7 +307,7 @@ export const envelopeCreate = defineCommand({
 
 const zEnvelopeCreateFollowup = z.strictObject({
   parentEnvelopeId: zId,
-  relationshipKind: z.enum(SIGN_RELATIONSHIP_KINDS),
+  relationshipKind: z.enum(SIGN_FOLLOWUP_RELATIONSHIP_KINDS),
   title: z.string().trim().min(1).max(300),
   subject: z.string().trim().min(1).max(300).nullable().optional(),
   message: z.string().trim().max(5000).nullable().optional(),
@@ -552,6 +560,11 @@ const zPageDimension = z.strictObject({
   rotation: z.number().int(),
 });
 
+const zInspectPageText = z.strictObject({
+  page: z.number().int().min(1).max(SIGN_MAX_PAGES),
+  text: z.string().max(EXTRACT_LIMITS.maxTextChars),
+});
+
 const zEnvelopeInspectComplete = z.discriminatedUnion('outcome', [
   z.strictObject({
     envelopeId: zId,
@@ -560,6 +573,7 @@ const zEnvelopeInspectComplete = z.discriminatedUnion('outcome', [
     pageCount: z.number().int().min(1).max(EXTRACT_LIMITS.maxPdfSignPages),
     pageDimensions: z.array(zPageDimension).min(1).max(EXTRACT_LIMITS.maxPdfSignPages),
     detectedTags: zSignInspectDetectedTags,
+    pages: z.array(zInspectPageText).min(1).max(EXTRACT_LIMITS.maxPdfSignPages).optional(),
   }),
   z.strictObject({
     envelopeId: zId,
@@ -594,6 +608,7 @@ export const envelopeInspectComplete = defineCommand({
       'detected_tags_json',
       'updated_at',
     ]),
+    tableWrite(signManifest.tables, 'ludy_sign', 'envelope_page_text', ENVELOPE_PAGE_TEXT_WRITE_COLS),
     SIGNING_EVENT_WRITE,
   ],
   handler: async (ctx, input) => {
@@ -697,6 +712,17 @@ export const envelopeInspectComplete = defineCommand({
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', doc.id)
           .execute();
+        if (input.pages && input.pages.length > 0) {
+          await upsertEnvelopeDocumentPageTexts(ctx.trx, {
+            orgId: ctx.orgId,
+            envelopeId: row.id,
+            documentId: doc.id,
+            docIndex: doc.doc_index,
+            sourceSha256: doc.source_sha256,
+            pages: input.pages,
+            now: ctx.now,
+          });
+        }
         const synced = await ctx.trx
           .selectFrom('ludy_sign.envelope')
           .select(['inspect_status', 'page_count', 'version'])
@@ -818,6 +844,17 @@ export const envelopeInspectComplete = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', row.id)
         .execute();
+      if (input.pages && input.pages.length > 0) {
+        await upsertEnvelopeDocumentPageTexts(ctx.trx, {
+          orgId: ctx.orgId,
+          envelopeId: row.id,
+          documentId: null,
+          docIndex: 1,
+          sourceSha256: row.source_sha256,
+          pages: input.pages,
+          now: ctx.now,
+        });
+      }
       await appendSigningEvent(ctx.trx, {
         orgId: ctx.orgId,
         envelopeId: row.id,
@@ -2123,9 +2160,16 @@ export const envelopeSealComplete = defineCommand({
       'updated_at',
     ]),
     tableWrite(signManifest.tables, 'ludy_sign', 'envelope_obligation', [
+      'org_id',
+      'envelope_id',
+      'contract_value',
+      'currency',
+      'obligations_json',
+      'status',
+      'created_at',
+      'updated_at',
       'superseded_by_envelope_id',
       'superseded_at',
-      'updated_at',
     ]),
     SIGNING_EVENT_WRITE,
     MAIL_MESSAGE_WRITE,
@@ -2240,6 +2284,78 @@ export const envelopeSealComplete = defineCommand({
         .where('envelope_id', '=', row.parent_envelope_id)
         .where('superseded_by_envelope_id', 'is', null)
         .execute();
+    }
+
+    if (row.source_kind !== 'meeting_minutes') {
+      const [depositHint, numericFields] = await Promise.all([
+        row.source_kind === 'hr_contract'
+          ? Promise.resolve(undefined)
+          : ctx.trx
+              .selectFrom('ludy_sign.envelope_deposit')
+              .select(['formula_field_key'])
+              .where('org_id', '=', ctx.orgId)
+              .where('envelope_id', '=', row.id)
+              .executeTakeFirst(),
+        ctx.trx
+          .selectFrom('ludy_sign.field')
+          .select(['field_key', 'field_type', 'label', 'formula_json', 'value_text', 'filled_at'])
+          .where('org_id', '=', ctx.orgId)
+          .where('envelope_id', '=', row.id)
+          .where('field_type', 'in', ['formula', 'number'])
+          .orderBy('page_number', 'asc')
+          .orderBy('created_at', 'asc')
+          .orderBy('id', 'asc')
+          .execute(),
+      ]);
+
+      const proposedValue = resolveSealedContractValueFromFields(
+        numericFields.map((f) => ({
+          fieldKey: f.field_key ?? null,
+          fieldType: f.field_type,
+          label: f.label ?? null,
+          formulaCurrency: parseFieldFormula(f.formula_json)?.currency ?? null,
+          valueText: f.value_text ?? null,
+          filledAt: f.filled_at ?? null,
+        })),
+        depositHint?.formula_field_key ?? null,
+      );
+
+      if (proposedValue) {
+        const existingObligation = await ctx.trx
+          .selectFrom('ludy_sign.envelope_obligation')
+          .select(['id', 'status', 'currency'])
+          .where('org_id', '=', ctx.orgId)
+          .where('envelope_id', '=', row.id)
+          .forUpdate()
+          .executeTakeFirst();
+
+        if (!existingObligation) {
+          await ctx.trx
+            .insertInto('ludy_sign.envelope_obligation')
+            .values({
+              org_id: ctx.orgId,
+              envelope_id: row.id,
+              contract_value: proposedValue.contractValue,
+              currency: proposedValue.currency,
+              obligations_json: '[]',
+              status: 'proposed',
+              created_at: ctx.now,
+              updated_at: ctx.now,
+            })
+            .execute();
+        } else if (existingObligation.status !== 'confirmed') {
+          await ctx.trx
+            .updateTable('ludy_sign.envelope_obligation')
+            .set({
+              contract_value: proposedValue.contractValue,
+              currency: proposedValue.currency,
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', existingObligation.id)
+            .execute();
+        }
+      }
     }
 
     await appendSigningEvent(ctx.trx, {
@@ -2589,4 +2705,6 @@ export const signCommands = [
   ...signEnvelopeDocumentCommands,
   ...signDepositCommands,
   ...signDossierCommands,
+  ...signPageTextCommands,
+  ...signCommentCommands,
 ];

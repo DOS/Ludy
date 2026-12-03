@@ -113,6 +113,8 @@ const PUBLIC: Record<string, string> = {
   '/api/v1/sign/envelopes/from-template': 'external eSign REST draft-only envelope creation from template (#4438 / #4441): Bearer org API key hashed via SHA-256, enforces sign:draft scope, org_app_on + entitlement opaque 404, creates status = draft only for human review, and never auto-sends or mints signing tokens',
   '/api/sign/deposit-qr': 'post-sign non-custodial VietQR PNG image (#4723, Slice 6d): requires signed unexpired token in POST JSON body, enforces org_app_on + entitlement opaque 404, excludes hr_contract and meeting_minutes envelopes, rate-limited, returns verified PNG <= 256 KB with nosniff and no-store',
   '/api/sign/deposit-notice': 'post-sign non-blocking deposit transfer notice (#4723, Slice 6d): requires signed unexpired token, enforces org_app_on + entitlement opaque 404, excludes hr_contract and meeting_minutes envelopes, rate-limited, idempotent one-time notice/proof without altering signature validity',
+  '/api/sign/comment':
+    'public eSign OTP-gated signer clause Q&A comment (#6022 Slice 7c-2): requires active non-in_person signing token + verified email OTP, enforces org_app_on + entitlement opaque 404, excludes hr_contract and meeting_minutes, rate limited, 1..1000 char body capped per signer/envelope, and forces tainted = true (ADR-0018)',
   '/api/projects/github/webhook': 'GitHub App webhook receiver (#5158, ADR-0060): checks X-Hub-Signature-256 HMAC over raw bytes before JSON parse, 256 KB body cap, per-IP rate limit, delivery UUID + event allowlist, and drops off/unentitled orgs in worker',
   '/api/projects/github/webhook/:hookKey': 'GitHub PAT per-connection webhook receiver (#5158, ADR-0060): gates 32-char base64url hookKey hash via definer checking org_app_on + entitlement -> opaque 404 (ADR-0053), 256 KB cap, stores transient notice verified and cleared by worker',
   '/api/hr/careers/:orgSlug':
@@ -133,8 +135,6 @@ const PENDING: Record<string, string> = {
     'public Projects client portal email OTP verify (#2603 / #5892 Step 0 / #5894 Slice 2, ADR-0062): checks org_app_on + entitlement opaque 404, rate limit, 2 KB body cap, constant-time SHA-256 match locked after 5 failed attempts, and mints HttpOnly HMAC-signed session cookie scoped to /api/projects/portal',
   '/api/projects/portal/feedback':
     'public Projects client portal deliverable feedback submit (#2603 / #5892 Step 0 / #5894 Slice 2, ADR-0062): checks org_app_on + entitlement opaque 404, allow_client_feedback = true, optional OTP cookie when allowed_emails is set, rate limit, 8 KB body cap, max 200 entries per link, forces tainted = true (ADR-0018), and never mutates ludy_kernel.task.status',
-  '/api/sign/comment':
-    'public eSign OTP-gated signer clause Q&A comment (#6022 Slice 7c-2): requires active non-in_person signing token + verified email OTP, enforces org_app_on + entitlement opaque 404, excludes hr_contract and meeting_minutes, rate limited, 1..1000 char body capped per signer/envelope, and forces tainted = true (ADR-0018)',
   '/api/hr/interview-booking/view':
     'public 1-time candidate interview slot-picker view (#6012, Stage 9D S9-4): zero CAPTCHA (#203), SHA-256-hashed 43-char fragment token in POST JSON body (never URL query strings), checks org_app_on + entitlement + active non-erased link with opaque 404, no-store/no-referrer headers, and zero candidate/interviewer PII',
   '/api/hr/interview-booking/book':

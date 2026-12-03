@@ -62,7 +62,7 @@ import {
   type SignObligationRenewalListItem,
 } from '../lib/sign-api.ts';
 import type { SignEnvelopeStatus, SignRoutingMode } from '../lib/sign-fields.ts';
-import type { SignRelationshipKind } from '../lib/sign-api.ts';
+import type { SignFollowupRelationshipKind } from '../lib/sign-api.ts';
 import { buildInPersonSigningUrl, buildSigningUrl, copyTextToClipboard } from '../lib/sign-hash.ts';
 import { toast } from '../lib/toast.ts';
 import { DataTable, Empty, ErrorText, PageHeader, PeekSheet, TableSkeleton } from '../components/ui.tsx';
@@ -1292,7 +1292,7 @@ export function SignEnvelopesPage() {
   const [followupTarget, setFollowupTarget] = useState<{
     parentEnvelopeId: string;
     parentTitle: string;
-    defaultRelationshipKind?: SignRelationshipKind | undefined;
+    defaultRelationshipKind?: SignFollowupRelationshipKind | undefined;
     defaultExpiryDate?: string | null | undefined;
     defaultContractValue?: string | null | undefined;
     defaultCurrency?: string | null | undefined;

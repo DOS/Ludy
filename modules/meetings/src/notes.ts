@@ -25,18 +25,17 @@ export const notesSave = defineCommand({
     if (points > NOTES_BODY_MAX) throw new DomainError('NOTES_TOO_LONG', 422, 'The notes are too long');
     // The meeting row is held first, as put_to_notes holds it (brief-draft.ts): a save and a put run one after the other, never between the read and the write of the other (#5786).
     await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    if (input.basedOn !== undefined) {
-      // The note the editor loaded must still be the note: a put_to_notes (or another tab) wrote since, and a save from the older text would silently take that away. The stamp is read the way notes.get
-      // reads and writes it (the text of the timestamp, to the millisecond), so the same value compares equal.
-      const current = await ctx.trx
-        .selectFrom('ludy_meetings.meeting_note')
-        .select(sql<string>`updated_at::text`.as('updated_at'))
-        .where('org_id', '=', ctx.orgId)
-        .where('meeting_id', '=', input.meetingId)
-        .executeTakeFirst();
-      const now = current ? new Date(current.updated_at).toISOString() : null;
-      if (now !== input.basedOn) throw new DomainError('NOTES_STALE', 409, 'The notes changed since you opened them; read them again before saving');
-    }
+    // The note the editor loaded must still be the note: a put_to_notes, a redaction (#6056) or another tab wrote since, and a save from older text (or omitting basedOn, #6060) would silently
+    // put removed text back. Omitting basedOn is treated as null ("no note yet"), so initial saves succeed while any overwrite or clear of an existing note must carry its current updatedAt stamp.
+    const current = await ctx.trx
+      .selectFrom('ludy_meetings.meeting_note')
+      .select(sql<string>`updated_at::text`.as('updated_at'))
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', '=', input.meetingId)
+      .executeTakeFirst();
+    const now = current ? new Date(current.updated_at).toISOString() : null;
+    const expected = input.basedOn ?? null;
+    if (now !== expected) throw new DomainError('NOTES_STALE', 409, 'The notes changed since you opened them; read them again before saving');
     if (body === '') {
       await ctx.trx.deleteFrom('ludy_meetings.meeting_note').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).execute();
       ctx.audit({ meetingId: input.meetingId, length: 0 });

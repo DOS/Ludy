@@ -87,6 +87,10 @@ interface PendingNoIdempotency {
   expires: string;
 }
 const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {
+  'sign.signer.start_self_sign': {
+    reason: 'Returns a one-time plaintext signing token for internal countersigning (#6092)',
+    expires: '2026-12-31',
+  },
   'hr.recruiting.interview_booking.create': {
     reason: 'Two-step pre-registration for #6012 (Stage 9D S9-4 returns one-time plaintext capability token/URL)',
     expires: '2026-12-31',
