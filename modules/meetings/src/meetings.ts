@@ -68,6 +68,7 @@ import { meetingMinutesEsignGet, meetingMinutesEsignSet } from './minutes-esign.
 import { minutesLinkCommands, minutesLinkQueries } from './minutes-link.ts';
 import { dropFollowupPayloads } from './followup-erase.ts';
 import { dealUpdateCommands, dealUpdateQueries } from './deal-update.ts';
+import { nextMeetingCommands, nextMeetingQueries } from './next-meeting.ts';
 import { followupCommands, followupQueries } from './followup.ts';
 import {
   dayText,
@@ -1270,6 +1271,7 @@ export const meetingsCommands = [
   ...linkCommands,
   ...followupCommands,
   ...dealUpdateCommands,
+  ...nextMeetingCommands,
   ...liveCommands,
   ...captureCommands,
   ...liveAssembleCommands,
@@ -1338,6 +1340,7 @@ export const meetingsQueries = [
   ...linkQueries,
   ...followupQueries,
   ...dealUpdateQueries,
+  ...nextMeetingQueries,
   ...liveRunQueries,
   ...liveAssembleQueries,
   ...hookQueries,
