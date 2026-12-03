@@ -18,7 +18,7 @@ export type AiActionButtonProps = ComponentProps<typeof Button> & {
   aiModule?: string;
 };
 
-export function AiActionButton({ aiModule, className, onClick, children, ...props }: AiActionButtonProps) {
+export function AiActionButton({ aiModule, className, onClick, children, title, 'aria-describedby': describedBy, ...props }: AiActionButtonProps) {
   const availability = useAiAvailability(aiModule);
   const t = useTranslations('aiAction');
   const f = useFormat();
@@ -26,7 +26,7 @@ export function AiActionButton({ aiModule, className, onClick, children, ...prop
 
   if (availability.status !== 'off' && availability.status !== 'budgetStop') {
     return (
-      <Button className={className} onClick={onClick} {...props}>
+      <Button className={className} onClick={onClick} title={title} aria-describedby={describedBy} {...props}>
         {children}
       </Button>
     );
@@ -43,8 +43,8 @@ export function AiActionButton({ aiModule, className, onClick, children, ...prop
       <Button
         {...props}
         aria-disabled="true"
-        aria-describedby={reasonId}
-        title={reason}
+        aria-describedby={describedBy ? `${describedBy} ${reasonId}` : reasonId}
+        title={title ? `${title}. ${reason}` : reason}
         data-ai-blocked={availability.status}
         className={cn('cursor-not-allowed opacity-60', className)}
         onClick={refuse}
