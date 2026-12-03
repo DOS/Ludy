@@ -48,7 +48,7 @@ import {
   type HrWritten,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { calculateJobLossAllowance, calculateSeveranceAllowance, checkLaborContractTerms, countCompletedCalendarMonths, deriveFixedTermEndDateIso, evaluateContractAlerts, isBankCode, money, sum, toMoney } from '@ludy/l10n-vn';
+import { addCalendarDaysIso, analyzeContractRenewalHistory, calculateJobLossAllowance, calculateSeveranceAllowance, checkLaborContractTerms, countCompletedCalendarMonths, deriveFixedTermEndDateIso, evaluateContractAlerts, isBankCode, money, sum, toMoney } from '@ludy/l10n-vn';
 import {
   contractFilename,
   contractTitle,
@@ -166,7 +166,11 @@ type EmploymentTermsInput = Omit<HrEmploymentTerms, 'payFunction' | 'payBasis' |
   taxResident?: boolean | undefined;
 };
 
-export function prepareEmploymentTerms(terms: EmploymentTermsInput, defaultPayFunction: HrPayFunction = 'admin'): PreparedEmploymentRow {
+export function prepareEmploymentTerms(
+  terms: EmploymentTermsInput,
+  defaultPayFunction: HrPayFunction = 'admin',
+  options?: { contractAnchorStart?: string },
+): PreparedEmploymentRow {
   const payBasis = terms.payBasis ?? 'monthly';
   const hourlyRate = terms.hourlyRate ?? null;
   const pieceRate = terms.pieceRate ?? null;
@@ -201,10 +205,11 @@ export function prepareEmploymentTerms(terms: EmploymentTermsInput, defaultPayFu
         : payBasis === 'piece_rate'
           ? (pieceRate ?? terms.baseWage)
           : terms.baseWage;
+    const checkStartDate = options?.contractAnchorStart ?? terms.effectiveFrom;
     const check = checkLaborContractTerms({
       contractKind: terms.contractType === 'none' ? 'under_one_month' : terms.contractType,
       ...(contractForm !== null ? { form: contractForm } : {}),
-      startDate: terms.effectiveFrom,
+      startDate: checkStartDate,
       endDate: contractEndOn,
       termMonths,
       fixedTermSequence,
@@ -219,6 +224,20 @@ export function prepareEmploymentTerms(terms: EmploymentTermsInput, defaultPayFu
         : null,
     });
     const errorFindings = check.findings.filter((f) => f.severity === 'error');
+    if (
+      options?.contractAnchorStart !== undefined &&
+      contractEndOn !== null &&
+      terms.effectiveFrom > contractEndOn &&
+      !errorFindings.some((f) => f.code === 'contract_end_before_start')
+    ) {
+      errorFindings.push({
+        code: 'contract_end_before_start',
+        severity: 'error',
+        field: 'endDate',
+        message: 'Contract endDate cannot be earlier than effectiveFrom.',
+        cite: 'Labor Code 2019 Art. 20(1)',
+      });
+    }
     if (terms.contractType !== 'fixed_term' && (termMonths !== null || fixedTermSequence !== null)) {
       if (fixedTermSequence !== null && !errorFindings.some((f) => f.field === 'fixedTermSequence')) {
         errorFindings.push({
@@ -286,7 +305,24 @@ export const vietnamDay = (now: Date): string => new Date(now.getTime() + 7 * 3_
 
 type Ctx = CommandContext;
 
+// Reusable SQL predicate matching rows visible to the caller's sealed legal-entity scope (scalar subquery evaluates once per query).
+export function legalEntityScopeSql(column = 'legal_entity_id') {
+  return sql<boolean>`('*' = ANY(COALESCE((SELECT ludy_kernel.ctx_le_scope()), ARRAY[]::text[])) OR ${sql.ref(column)}::text = ANY(COALESCE((SELECT ludy_kernel.ctx_le_scope()), ARRAY[]::text[])))`;
+}
+
 // The org's legal entity a new employee belongs to: the one named (it must exist), else the org's default entity.
+export async function assertLegalEntityAllowed(
+  ctx: Pick<QueryContext, 'trx'>,
+  legalEntityId: string,
+): Promise<void> {
+  const { rows } = await sql<{ scope: string[] | null }>`SELECT ludy_kernel.ctx_le_scope()::text[] AS scope`.execute(
+    ctx.trx,
+  );
+  const scope = rows[0]?.scope;
+  if (scope && (scope.includes('*') || scope.includes(legalEntityId))) return;
+  throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền truy cập pháp nhân này');
+}
+
 export async function resolveEntity(ctx: Pick<QueryContext, 'trx' | 'orgId'>, requested: string | undefined): Promise<string> {
   const row = requested
     ? await ctx.trx.selectFrom('ludy_kernel.legal_entity').select('id').where('org_id', '=', ctx.orgId).where('id', '=', requested).executeTakeFirst()
@@ -612,17 +648,61 @@ export const employmentAdd = defineCommand({
     const employee = await loadEmployee(ctx, input.employeeId);
     requireActive(employee);
     // A new row starts after the newest one: a past month keeps the figures it was computed with.
-    const newest = await ctx.trx
+    const priorRows = await ctx.trx
       .selectFrom('ludy_hr.payroll_employment')
-      .select('effective_from')
+      .select(TERMS_SELECT_COLUMNS)
       .where('org_id', '=', ctx.orgId)
       .where('employee_id', '=', input.employeeId)
-      .orderBy('effective_from', 'desc')
-      .limit(1)
-      .executeTakeFirst();
-    if (newest && input.effectiveFrom <= iso(newest.effective_from)) {
+      .orderBy('effective_from', 'asc')
+      .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc')
+      .execute();
+    const priorTermsAsc = priorRows.map((r) => termsView(r as TermsRow));
+    const newest = priorTermsAsc.length > 0 ? priorTermsAsc[priorTermsAsc.length - 1]! : null;
+    if (newest && input.effectiveFrom <= newest.effectiveFrom) {
       throw new DomainError('HR_EMPLOYMENT_NOT_NEWER', 422, 'Ngày hiệu lực phải sau ngày hiệu lực của dòng gần nhất');
     }
+
+    const isDefiniteTermInput =
+      input.contractType === 'fixed_term' ||
+      (input.contractType === 'none' && (input.contractEndOn !== undefined || input.contractForm !== undefined));
+    if (isDefiniteTermInput && priorTermsAsc.length > 0) {
+      const art20 = analyzeContractRenewalHistory(
+        priorTermsAsc.map((t) => ({
+          effectiveFrom: t.effectiveFrom,
+          contractType: t.contractType,
+          contractForm: t.contractForm,
+          termMonths: t.termMonths,
+          contractEndOn: t.contractEndOn,
+          fixedTermSequence: t.fixedTermSequence,
+          probationEndOn: t.probationEndOn,
+        })),
+      );
+      if (art20.consecutiveFixedTermCount >= 2) {
+        const derivedInputEnd =
+          input.contractEndOn ??
+          (input.contractType === 'fixed_term' && input.termMonths !== undefined && input.termMonths !== null
+            ? deriveFixedTermEndDateIso(input.effectiveFrom, input.termMonths)
+            : null);
+        const isMidTermAmendment =
+          input.contractType === 'fixed_term' &&
+          art20.activeFixedTermEndOn !== null &&
+          input.effectiveFrom <= art20.activeFixedTermEndOn &&
+          (derivedInputEnd === null || derivedInputEnd === art20.activeFixedTermEndOn) &&
+          (input.fixedTermSequence === undefined ||
+            input.fixedTermSequence === null ||
+            input.fixedTermSequence === art20.activeFixedTermSequence);
+        if (!isMidTermAmendment) {
+          throw new DomainError(
+            'HR_ART20_INDEFINITE_REQUIRED',
+            422,
+            'Nhân viên đã ký đủ 2 hợp đồng lao động xác định thời hạn liên tiếp theo Điều 20(2) Bộ luật Lao động 2019. Hãy chuyển sang hợp đồng không xác định thời hạn hoặc thực hiện gia hạn kèm ngoại lệ luật định.',
+            { consecutiveFixedTermCount: art20.consecutiveFixedTermCount },
+          );
+        }
+      }
+    }
+
     const prepared = prepareEmploymentTerms(input);
     const row = await ctx.trx
       .insertInto('ludy_hr.payroll_employment')
@@ -1390,7 +1470,7 @@ export const employeeLinkMember = defineCommand({
 // Queries: every one sensitive (the audit row of the read is committed before it starts).
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-const TERMS_SELECT_COLUMNS = [
+export const TERMS_SELECT_COLUMNS = [
   'id',
   'employee_id',
   'effective_from',
@@ -1412,7 +1492,7 @@ const TERMS_SELECT_COLUMNS = [
   'tax_resident',
 ] as const;
 
-interface TermsRow {
+export interface TermsRow {
   id: string;
   employee_id: string;
   effective_from: Date | string;
@@ -1434,7 +1514,7 @@ interface TermsRow {
   tax_resident: boolean;
 }
 
-const termsView = (r: TermsRow): HrEmploymentView => ({
+export const termsView = (r: TermsRow): HrEmploymentView => ({
   id: r.id,
   effectiveFrom: iso(r.effective_from),
   contractType: r.contract_type,
@@ -1504,7 +1584,28 @@ export function workPermitAlertsFor(
   return [];
 }
 
-function contractAlertsFor(status: 'active' | 'ended', current: HrEmploymentView | null, asOf: string): HrContractAlert[] {
+export function contractStartDateFor(termsDesc: readonly HrEmploymentView[], asOf: string): string | null {
+  const inScopeAsc = termsDesc.filter((t) => t.effectiveFrom <= asOf).reverse();
+  if (inScopeAsc.length === 0) return null;
+  return analyzeContractRenewalHistory(
+    inScopeAsc.map((t) => ({
+      effectiveFrom: t.effectiveFrom,
+      contractType: t.contractType,
+      contractForm: t.contractForm,
+      termMonths: t.termMonths,
+      contractEndOn: t.contractEndOn,
+      fixedTermSequence: t.fixedTermSequence,
+      probationEndOn: t.probationEndOn,
+    })),
+  ).activeContractStartDate;
+}
+
+export function contractAlertsFor(
+  status: 'active' | 'ended',
+  current: HrEmploymentView | null,
+  asOf: string,
+  contractStartDate?: string | null,
+): HrContractAlert[] {
   if (status !== 'active' || current === null) return [];
   if (
     current.termMonths === null &&
@@ -1514,28 +1615,85 @@ function contractAlertsFor(status: 'active' | 'ended', current: HrEmploymentView
   ) {
     return [];
   }
-  return evaluateContractAlerts(
-    {
-      contractKind: current.contractType === 'none' ? 'under_one_month' : current.contractType,
-      ...(current.contractForm !== null ? { form: current.contractForm } : {}),
-      startDate: current.effectiveFrom,
-      endDate: current.contractEndOn,
-      termMonths: current.termMonths,
-      fixedTermSequence: current.fixedTermSequence,
-      contractWage: current.baseWage,
-      ...(current.probationEndOn !== null
-        ? {
-            probation: {
-              roleTier: current.probationRoleTier ?? 'other',
-              startDate: current.effectiveFrom,
-              endDate: current.probationEndOn,
-              wage: current.probationWage,
-            },
-          }
-        : {}),
-    },
-    { asOf, noticeDays: 30 },
-  ).alerts;
+  const effectiveStart = contractStartDate ?? current.effectiveFrom;
+  try {
+    return evaluateContractAlerts(
+      {
+        contractKind: current.contractType === 'none' ? 'under_one_month' : current.contractType,
+        ...(current.contractForm !== null ? { form: current.contractForm } : {}),
+        startDate: effectiveStart,
+        endDate: current.contractEndOn,
+        termMonths: current.termMonths,
+        fixedTermSequence: current.fixedTermSequence,
+        contractWage: current.baseWage,
+        ...(current.probationEndOn !== null
+          ? {
+              probation: {
+                roleTier: current.probationRoleTier ?? 'other',
+                startDate: effectiveStart,
+                endDate: current.probationEndOn,
+                wage: current.probationWage,
+              },
+            }
+          : {}),
+      },
+      { asOf, noticeDays: 30 },
+    ).alerts;
+  } catch {
+    return [];
+  }
+}
+
+export function filterResolvedContractAlerts(
+  alerts: readonly HrContractAlert[],
+  current: Pick<HrEmploymentView, 'effectiveFrom' | 'contractEndOn' | 'probationEndOn'> | null,
+  termsDesc: readonly Pick<HrEmploymentView, 'effectiveFrom' | 'contractEndOn' | 'probationEndOn'>[],
+): HrContractAlert[] {
+  if (!current) return [...alerts];
+  const newerRows = termsDesc.filter((t) => t.effectiveFrom > current.effectiveFrom);
+  if (newerRows.length === 0) return [...alerts];
+  const probationConverted = newerRows.some(
+    (t) =>
+      t.probationEndOn === null &&
+      (current.probationEndOn === null || t.effectiveFrom > current.probationEndOn),
+  );
+  const contractRenewed = newerRows.some(
+    (t) =>
+      t.contractEndOn !== current.contractEndOn ||
+      (current.contractEndOn !== null && t.effectiveFrom > current.contractEndOn),
+  );
+  return alerts.filter((a) => {
+    if (probationConverted && a.code === 'probation_ending_soon') return false;
+    if (contractRenewed && (a.code === 'contract_expiring_soon' || a.code === 'contract_expired')) {
+      return false;
+    }
+    return true;
+  });
+}
+
+export function matchesEmployeeTodayFocus(
+  summary: Pick<HrEmployeeSummary, 'status' | 'current' | 'contractAlerts'>,
+  focus: 'probation' | 'expiring',
+): boolean {
+  if (summary.status !== 'active' || summary.current === null) return false;
+  if (focus === 'probation') {
+    return summary.contractAlerts.some(
+      (a) =>
+        a.code === 'probation_ending_soon' &&
+        a.daysRemaining !== null &&
+        a.daysRemaining >= 0 &&
+        a.daysRemaining <= 7,
+    );
+  }
+  if (summary.current.contractType !== 'fixed_term') return false;
+  return summary.contractAlerts.some(
+    (a) =>
+      (a.code === 'contract_expiring_soon' &&
+        a.daysRemaining !== null &&
+        a.daysRemaining >= 0 &&
+        a.daysRemaining <= 30) ||
+      a.code === 'contract_expired',
+  );
 }
 
 // The terms in force on a day: the newest row that starts on or before it, in a list sorted newest first.
@@ -1563,6 +1721,73 @@ export const employeeList = defineQuery({
   access: MANAGERS,
   sensitive: true,
   handler: async (ctx, input): Promise<HrEmployeeSummary[]> => {
+    const today = vietnamDay(new Date());
+    let focusedEmployeeIds: string[] | null = null;
+    if (input.focus !== undefined) {
+      const probCutoff = addCalendarDaysIso(today, 7) ?? today;
+      const expCutoff = addCalendarDaysIso(today, 30) ?? today;
+      const focusFilterSql =
+        input.focus === 'probation'
+          ? sql<boolean>`
+              pe.probation_end_on IS NOT NULL
+              AND pe.probation_end_on >= ${today}::date
+              AND pe.probation_end_on <= ${probCutoff}::date
+              AND NOT EXISTS (
+                SELECT 1
+                  FROM ludy_hr.payroll_employment fut
+                 WHERE fut.org_id = e.org_id
+                   AND fut.employee_id = e.id
+                   AND fut.effective_from > COALESCE(pe.probation_end_on, pe.effective_from)
+                   AND fut.probation_end_on IS NULL
+              )
+            `
+          : sql<boolean>`
+              pe.contract_type = 'fixed_term'
+              AND (
+                (pe.contract_end_on IS NOT NULL AND pe.contract_end_on <= ${expCutoff}::date)
+                OR (
+                  pe.contract_end_on IS NULL
+                  AND pe.term_months IS NOT NULL
+                  AND (pe.effective_from + pg_catalog.make_interval(months => pe.term_months) - interval '1 day')::date <= ${expCutoff}::date
+                )
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                  FROM ludy_hr.payroll_employment fut
+                 WHERE fut.org_id = e.org_id
+                   AND fut.employee_id = e.id
+                   AND fut.effective_from > pe.effective_from
+                   AND (
+                     fut.contract_end_on IS DISTINCT FROM pe.contract_end_on
+                     OR (pe.contract_end_on IS NOT NULL AND fut.effective_from > pe.contract_end_on)
+                   )
+              )
+            `;
+      const idRes = await sql<{ id: string }>`
+        SELECT e.id
+          FROM ludy_hr.payroll_employee e
+          JOIN LATERAL (
+            SELECT pe.effective_from, pe.contract_type, pe.term_months, pe.contract_end_on, pe.probation_end_on
+              FROM ludy_hr.payroll_employment pe
+             WHERE pe.org_id = e.org_id
+               AND pe.employee_id = e.id
+               AND pe.effective_from <= ${today}::date
+             ORDER BY pe.effective_from DESC, pe.created_at DESC, pe.id DESC
+             LIMIT 1
+          ) pe ON TRUE
+         WHERE e.org_id = ${ctx.orgId}::uuid
+           AND e.status = 'active'
+           AND e.erased_at IS NULL
+           AND ${legalEntityScopeSql('e.legal_entity_id')}
+           AND (${input.departmentId ?? null}::uuid IS NULL OR e.department_id = ${input.departmentId ?? null}::uuid)
+           AND ${focusFilterSql}
+         ORDER BY e.display_name, e.id
+         LIMIT ${input.limit}
+      `.execute(ctx.trx);
+      focusedEmployeeIds = idRes.rows.map((r) => r.id);
+      if (focusedEmployeeIds.length === 0) return [];
+    }
+
     let q = ctx.trx
       .selectFrom('ludy_hr.payroll_employee as e')
       .leftJoin('ludy_hr.department as d', (join) => join.onRef('d.org_id', '=', 'e.org_id').onRef('d.id', '=', 'e.department_id'))
@@ -1584,8 +1809,13 @@ export const employeeList = defineQuery({
         'e.work_permit_expires_on',
         'e.work_permit_number_sealed',
       ])
-      .where('e.org_id', '=', ctx.orgId);
-    if (input.status !== 'all') q = q.where('e.status', '=', input.status);
+      .where('e.org_id', '=', ctx.orgId)
+      .where(legalEntityScopeSql('e.legal_entity_id'));
+    if (focusedEmployeeIds !== null) {
+      q = q.where('e.id', 'in', focusedEmployeeIds);
+    } else if (input.status !== 'all') {
+      q = q.where('e.status', '=', input.status);
+    }
     if (input.departmentId !== undefined) q = q.where('e.department_id', '=', input.departmentId);
     const employees = await q.orderBy('e.display_name').orderBy('e.id').limit(input.limit).execute();
     if (employees.length === 0) return [];
@@ -1599,6 +1829,8 @@ export const employeeList = defineQuery({
         employees.map((e) => e.id),
       )
       .orderBy('effective_from', 'desc')
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
       .execute();
     const byEmployee = new Map<string, HrEmploymentView[]>();
     for (const t of terms) byEmployee.set(t.employee_id, [...(byEmployee.get(t.employee_id) ?? []), termsView(t as TermsRow)]);
@@ -1606,14 +1838,16 @@ export const employeeList = defineQuery({
       ctx.trx,
       employees.map((e) => e.user_id).filter((id): id is string => id !== null),
     );
-    const today = vietnamDay(new Date());
-    return employees.map((e) => {
-      const current = inForce(byEmployee.get(e.id) ?? [], today);
+    const mapped = employees.map((e) => {
+      const empTermsDesc = byEmployee.get(e.id) ?? [];
+      const current = inForce(empTermsDesc, today);
+      const startDate = contractStartDateFor(empTermsDesc, today);
       const erased = e.erased_at !== null;
       const linkedMemberName = memberLabel(!erased && e.user_id ? profiles.get(e.user_id) : undefined);
       const isForeign = erased ? false : e.is_foreign;
       const workPermitExempt = erased ? false : e.work_permit_exempt;
       const workPermitExpiresOn = erased || e.work_permit_expires_on === null ? null : iso(e.work_permit_expires_on);
+      const rawContractAlerts = contractAlertsFor(e.status, current, today, startDate);
       return {
         id: e.id,
         legalEntityId: e.legal_entity_id,
@@ -1633,11 +1867,16 @@ export const employeeList = defineQuery({
         hasIdentityNumber: e.national_id_sealed !== null,
         hasAccountNumber: e.bank_account_sealed !== null,
         contractAlerts: [
-          ...contractAlertsFor(e.status, current, today),
+          ...filterResolvedContractAlerts(rawContractAlerts, current, empTermsDesc),
           ...workPermitAlertsFor({ status: e.status, erased, isForeign, workPermitExempt, workPermitExpiresOn }, today),
         ],
       };
     });
+    if (input.focus !== undefined) {
+      const focus = input.focus;
+      return mapped.filter((row) => matchesEmployeeTodayFocus(row, focus)).slice(0, input.limit);
+    }
+    return mapped;
   },
 });
 
@@ -1739,6 +1978,7 @@ export const employeeGet = defineQuery({
     }
     const today = vietnamDay(new Date());
     const current = inForce(terms, today);
+    const startDate = contractStartDateFor(terms, today);
     const linkedProfile = !erased && e.user_id ? (await memberProfiles(ctx.trx, [e.user_id])).get(e.user_id) : undefined;
     const linkedMemberName = memberLabel(linkedProfile);
     const isForeign = erased ? false : e.is_foreign;
@@ -1763,7 +2003,7 @@ export const employeeGet = defineQuery({
       hasIdentityNumber: e.national_id_sealed !== null,
       hasAccountNumber: e.bank_account_sealed !== null,
       contractAlerts: [
-        ...contractAlertsFor(e.status, current, today),
+        ...filterResolvedContractAlerts(contractAlertsFor(e.status, current, today, startDate), current, terms),
         ...workPermitAlertsFor({ status: e.status, erased, isForeign, workPermitExempt, workPermitExpiresOn }, today),
       ],
       address: e.address,
@@ -1961,6 +2201,7 @@ export const employeeContractPdf = defineQuery({
       .select([
         'e.id',
         'e.legal_entity_id',
+        'e.user_id',
         'e.display_name',
         'e.department_id',
         'd.name as department_name',
@@ -1974,6 +2215,7 @@ export const employeeContractPdf = defineQuery({
       .executeTakeFirst();
     if (!e) throw notFound();
     if (e.erased_at !== null) throw erasedError();
+    await assertLegalEntityAllowed(ctx, e.legal_entity_id);
 
     const termRow = await ctx.trx
       .selectFrom('ludy_hr.payroll_employment')
@@ -1984,7 +2226,7 @@ export const employeeContractPdf = defineQuery({
       .executeTakeFirst();
     if (!termRow) throw notFound();
 
-    const [entity, tenant, hiredCandidate] = await Promise.all([
+    const [entity, tenant, hiredCandidate, profiles] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_kernel.legal_entity')
         .select(['name', 'tax_code'])
@@ -2007,6 +2249,7 @@ export const employeeContractPdf = defineQuery({
         .orderBy('id', 'desc')
         .limit(1)
         .executeTakeFirst(),
+      e.user_id !== null ? memberProfiles(ctx.trx, [e.user_id]) : Promise.resolve(new Map()),
     ]);
 
     const term = termsView(termRow as TermsRow);
@@ -2014,6 +2257,7 @@ export const employeeContractPdf = defineQuery({
     const employerName = entity?.name ?? tenant?.name ?? '';
     const employerTaxCode = entity?.tax_code ?? tenant?.tax_code ?? null;
     const employerAddress = tenant?.address ?? null;
+    const linkedEmail = e.user_id !== null ? (profiles.get(e.user_id)?.email ?? null) : null;
 
     const pdfBytes = renderLaborContractPdf({
       employer: {
@@ -2054,6 +2298,7 @@ export const employeeContractPdf = defineQuery({
         taxResident: term.taxResident,
         flatTax: isFlatTaxContract(term),
       },
+      includeSignTags: input.includeSignTags === true,
     });
 
     return {
@@ -2063,7 +2308,7 @@ export const employeeContractPdf = defineQuery({
       title: contractTitle(e.display_name, term.effectiveFrom),
       contractNumber,
       employeeName: e.display_name,
-      employeeEmail: hiredCandidate?.email ?? null,
+      employeeEmail: hiredCandidate?.email ?? linkedEmail,
     };
   },
 });

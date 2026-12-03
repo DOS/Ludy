@@ -601,7 +601,7 @@ suite('HR Stage 9B BHXH claims, self-service dependents, age-18 alerts & Ly chec
     const crossList = await o2.query<HrDependentRequestView[]>(o2.owner, 'hr.dependent_request.list', {});
     expect(crossList.length).toBe(0);
 
-    // Branch-scoped admin (le_scope = [branchLeId]) cannot view or approve an HQ dependent_request.
+    // Branch-scoped member (le_scope = [branchLeId]) linked to a branch employee cannot see or cancel HQ dependent_request.
     const branchLeId = (
       await adminPool.query<{ id: string }>(
         `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
@@ -610,6 +610,26 @@ suite('HR Stage 9B BHXH claims, self-service dependents, age-18 alerts & Ly chec
         [o1.orgId, o1.owner],
       )
     ).rows[0]!.id;
+    const branchEmpId = (
+      await o1.exec<HrWritten>(
+        o1.owner,
+        'hr.payroll.employee.add',
+        {
+          displayName: 'Nhân Viên Đà Nẵng',
+          legalEntityId: branchLeId,
+          birthDate: '1994-06-15',
+          employment: {
+            effectiveFrom: '2025-01-01',
+            contractType: 'indefinite',
+            region: 'II',
+            payBasis: 'monthly',
+            baseWage: '10000000',
+          },
+        },
+        asMfa(o1.owner),
+      )
+    ).employeeId as string;
+    await o1.exec(o1.owner, 'hr.payroll.employee.link_member', { employeeId: branchEmpId, userId: o1.outsider }, asMfa(o1.owner));
     const depReqLeScope = await o1.exec<HrSelfDependentSubmitResult>(o1.staff1, 'hr.self.dependents.submit', {
       fullName: 'Nguyễn Văn Ngoại Scope',
       relationship: 'parent',
@@ -622,17 +642,26 @@ suite('HR Stage 9B BHXH claims, self-service dependents, age-18 alerts & Ly chec
       { userId: o1.outsider, roleKey: 'external_accountant', legalEntityId: branchLeId },
       asMfa(o1.owner),
     );
-    await o1.exec(
-      o1.owner,
-      'kernel.member.change_role',
-      { userId: o1.outsider, role: 'admin' },
-      asMfa(o1.owner),
-    );
-    const branchScopedList = await o1.query<HrDependentRequestView[]>(o1.outsider, 'hr.dependent_request.list', {});
-    expect(branchScopedList.length).toBe(0);
+    const branchScopedSelf = await o1.query<HrSelfDependentsState>(o1.outsider, 'hr.self.dependents.get', {});
+    expect(branchScopedSelf.employeeId).toBe(branchEmpId);
+    expect(branchScopedSelf.requests.length).toBe(0);
     await expect(
-      o1.exec(o1.outsider, 'hr.dependent_request.approve', { requestId: depReqLeScope.requestId }),
+      o1.exec(o1.outsider, 'hr.self.dependents.cancel', { requestId: depReqLeScope.requestId }),
     ).rejects.toMatchObject({ code: 'HR_DEPENDENT_REQUEST_NOT_FOUND' });
+
+    const leScopeSql = await appPool.connect();
+    try {
+      await leScopeSql.query('BEGIN');
+      await enterUser(leScopeSql, o1.outsider, o1.orgId);
+      const visible = await leScopeSql.query<{ id: string }>(
+        `SELECT id FROM ludy_hr.dependent_request WHERE org_id = $1 AND id = $2`,
+        [o1.orgId, depReqLeScope.requestId],
+      );
+      expect(visible.rows.length).toBe(0);
+      await leScopeSql.query('ROLLBACK');
+    } finally {
+      leScopeSql.release();
+    }
 
     // Direct SQL DELETE on dependent_request fails with insufficient_privilege (42501).
     const c = await appPool.connect();

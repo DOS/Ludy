@@ -179,7 +179,7 @@ export function JournalVoucherFormPanel({ slug, onClose }: { slug: string; onClo
       </div>
 
       <div>
-        <p className="text-xs font-medium tracking-wide uppercase text-subtle-foreground">{t('lines')}</p>
+        <p className="text-xs font-medium text-subtle-foreground">{t('lines')}</p>
         <div className="mt-2 space-y-2">
           {lines.map((l, i) => {
             const line = String(i + 1);

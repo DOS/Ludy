@@ -38,6 +38,10 @@ export const SHRED_REF_PAGE = 10_000;
 // Unlinked cached calendar events not refreshed for this long (beyond the 1-day-back / 7-day-ahead sync window) belong
 // to connections the sweep no longer visits (expired, viewer-demoted, removed, or adapter off).
 export const CALENDAR_AGENDA_STALE_DAYS = 8;
+// Private brief drafts can copy inbound message excerpts from crm.contact.meeting_facts (#6046): expire drafts 30 days after the target event/meeting ends (or updated_at for bookings).
+export const BRIEF_DRAFT_RETENTION_DAYS = 30;
+const BRIEF_DRAFT_PRUNE_BATCH = 1000;
+const BRIEF_DRAFT_PRUNE_MAX_BATCHES = 50;
 const DUE_BATCH = 200;
 const MAX_BATCHES = 50;
 const ORPHAN_BATCH = 100;
@@ -297,4 +301,27 @@ export async function pruneStaleCalendarAgenda(deps: { workerDb: Db; now?: () =>
   const deleted = Number(rows[0]?.n ?? 0);
   if (deleted > 0) (deps.log ?? console).log(`[meetings-retention] stale calendar_agenda=${deleted}`);
   return deleted;
+}
+
+/** Deletes stale per-member brief drafts past BRIEF_DRAFT_RETENTION_DAYS from the target event/meeting or last update (#6046). */
+export async function pruneStaleBriefDrafts(deps: {
+  workerDb: Db;
+  days?: number;
+  log?: Log;
+  batchSize?: number;
+  maxBatches?: number;
+}): Promise<number> {
+  const days = Math.max(BRIEF_DRAFT_RETENTION_DAYS, Math.min(Math.trunc(deps.days ?? BRIEF_DRAFT_RETENTION_DAYS), 3650));
+  const batchSize = Math.max(1, Math.min(Math.trunc(deps.batchSize ?? BRIEF_DRAFT_PRUNE_BATCH), 5000));
+  const maxBatches = Math.max(1, Math.trunc(deps.maxBatches ?? BRIEF_DRAFT_PRUNE_MAX_BATCHES));
+  let total = 0;
+  for (let i = 0; i < maxBatches; i += 1) {
+    const { rows } = await sql<{ n: number }>`
+      SELECT ludy_meetings.meeting_brief_draft_prune_stale(${days}::int, ${batchSize}::int) AS n`.execute(deps.workerDb);
+    const n = Number(rows[0]?.n ?? 0);
+    total += n;
+    if (n < batchSize) break;
+  }
+  if (total > 0) (deps.log ?? console).log(`[meetings-retention] stale meeting_brief_draft=${total}`);
+  return total;
 }

@@ -11,6 +11,8 @@ const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack
 const modules = vi.hoisted(() => ({ current: ['kernel', 'finance', 'social', 'crm', 'meetings'] as string[] }));
 // Whether the deployment runs the MCP endpoint: the connections of other AI tools show in Kết nối only then (lean nav F8, #4798).
 const mcp = vi.hoisted(() => ({ enabled: false }));
+// The #fragment of the address, which opens the collapsible section that holds the card it names (lean nav F9, #4799).
+const loc = vi.hoisted(() => ({ hash: '' }));
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
@@ -30,7 +32,7 @@ vi.mock('../src/lib/auth.ts', async (importOriginal) => ({ ...(await importOrigi
 vi.mock('../src/lib/org-modules.ts', () => ({ installedModules: () => modules.current, useModulesVersion: () => 0 }));
 vi.mock('@tanstack/react-router', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  useLocation: () => ({ hash: '' }),
+  useLocation: () => ({ hash: loc.hash }),
   useSearch: () => ({}),
   Link: ({ to, hash, children }: { to: string; hash?: string; children: unknown }) => <a href={`${to}${hash ? `#${hash}` : ''}`}>{children as never}</a>,
 }));
@@ -61,6 +63,7 @@ vi.mock('../src/routes/misa-goods-codes.tsx', () => ({ MisaGoodsCodesCard: stub(
 vi.mock('../src/routes/working-hours.tsx', () => ({ WorkingHoursCard: stub('working-hours') }));
 vi.mock('../src/routes/settings/members-card.tsx', () => ({ MembersCard: stub('members') }));
 vi.mock('../src/routes/settings/offboarding.tsx', () => ({ Offboarding: stub('offboarding') }));
+vi.mock('../src/routes/settings/notifications-card.tsx', () => ({ NotificationPreferences: stub('notification-preferences') }));
 
 const pages = await import('../src/routes/settings/pages.tsx');
 
@@ -119,24 +122,69 @@ describe('which cards each tab of Settings holds', () => {
     expect(cardsOf(render('SettingsAppsPage'))).toEqual(['org-apps', 'conversation-retention', 'minutes-templates']);
   });
 
-  it('Lịch hẹn: the working hours and the booking event types', () => {
-    expect(cardsOf(render('SettingsBookingsPage'))).toEqual(['working-hours', 'event-types']);
+  // Bán hàng holds the pages Bán hàng, Báo giá and Lịch hẹn as three collapsible sections (lean nav F9, #4799).
+  const sections = (html: string) => [...html.matchAll(/<details([^>]*)data-testid="settings-section-(\w+)"([^>]*)>/g)].map((m) => ({ id: m[2] as string, open: /\bopen=""/.test(`${m[1]}${m[3]}`) }));
+
+  it('Bán hàng: three sections, all closed until one is asked for and so none built, because a closed section runs none of its cards and three open ones are over 1200 px', () => {
+    const html = render('SettingsSalesPage');
+    expect(sections(html)).toEqual([
+      { id: 'sales', open: false },
+      { id: 'quotes', open: false },
+      { id: 'bookings', open: false },
+    ]);
+    expect(cardsOf(html)).toEqual([]);
+    // The summary is the keyboard control of a section: a native disclosure, 44 px high on a phone.
+    expect(html).toMatch(/<summary[^>]*class="[^"]*\bmin-h-11\b/);
   });
 
-  it('Báo giá: the letterhead of the quotes, for owners and admins', () => {
-    expect(cardsOf(render('SettingsQuotesPage'))).toEqual(['quote-settings']);
-    expect(cardsOf(render('SettingsQuotesPage', 'member'))).toEqual([]);
+  it('Bán hàng: a member gets one section, the booking one, open (a page of one section starts open), and nothing of the owners\' sections', () => {
+    const member = render('SettingsSalesPage', 'member');
+    expect(cardsOf(member)).toEqual(['working-hours', 'event-types']);
+    expect(sections(member)).toEqual([{ id: 'bookings', open: true }]);
   });
 
-  it('Bán hàng: the deal board, for owners and admins', () => {
-    expect(cardsOf(render('SettingsSalesPage'))).toEqual(['sales-process', 'engage-wake-rules']);
-    expect(cardsOf(render('SettingsSalesPage', 'member'))).toEqual([]);
-    // A member opens the tab and is told why it holds nothing for them, not an empty page.
-    expect(render('SettingsSalesPage', 'member')).toContain('Chỉ chủ sở hữu và quản trị viên thay đổi được các mục này.');
+  it('Bán hàng: an address that names a card opens the section that holds it instead of the first, and builds only that', () => {
+    for (const [hash, opened, cards] of [
+      ['#quote-settings', 'quotes', ['quote-settings']],
+      ['#booking-event-types', 'bookings', ['working-hours', 'event-types']],
+      ['#booking-settings', 'bookings', ['working-hours', 'event-types']],
+      ['#sales-process', 'sales', ['sales-process', 'engage-wake-rules']],
+    ] as const) {
+      loc.hash = hash;
+      try {
+        const html = render('SettingsSalesPage');
+        expect(sections(html).filter((s) => s.open).map((s) => s.id), hash).toEqual([opened]);
+        expect(cardsOf(html), hash).toEqual(cards);
+      } finally {
+        loc.hash = '';
+      }
+    }
+    // A member naming a card of a section they do not have gets the booking section.
+    loc.hash = '#quote-settings';
+    try {
+      expect(sections(render('SettingsSalesPage', 'member'))).toEqual([{ id: 'bookings', open: true }]);
+    } finally {
+      loc.hash = '';
+    }
   });
 
-  it('Kế toán và thuế: the master data of the books', () => {
-    expect(cardsOf(render('SettingsAccountingPage'))).toEqual(['chart-of-accounts', 'misa-goods-codes', 'account-rules', 'bank-party-rules', 'bank-account-rules']);
+  it('Tài khoản của tôi: the security cards, open, and the notification preferences, closed until the address names one of them', () => {
+    const html = render('SettingsSecurityPage');
+    expect(sections(html)).toEqual([
+      { id: 'security', open: true },
+      { id: 'notifications', open: false },
+    ]);
+    expect(cardsOf(html)).not.toContain('notification-preferences');
+    for (const hash of ['#notification-settings', '#daily-brief-mail']) {
+      loc.hash = hash;
+      try {
+        const named = render('SettingsSecurityPage');
+        expect(sections(named).map((s) => s.open), hash).toEqual([false, true]);
+        expect(cardsOf(named).at(-1), hash).toBe('notification-preferences');
+      } finally {
+        loc.hash = '';
+      }
+    }
   });
 
   it('Kết nối: a card to the connections of other AI tools only where the deployment runs MCP, with the route unchanged (lean nav F8, #4798)', () => {
@@ -195,9 +243,8 @@ describe('which cards each tab of Settings holds', () => {
     modules.current = ['kernel'];
     try {
       expect(cardsOf(render('SettingsAppsPage'))).toEqual(['org-apps']);
-      expect(cardsOf(render('SettingsBookingsPage'))).toEqual(['working-hours']);
-      expect(cardsOf(render('SettingsSalesPage'))).toEqual([]);
-      expect(cardsOf(render('SettingsQuotesPage'))).toEqual([]);
+      // Without crm the page holds the booking section alone, open: the working hours.
+      expect(cardsOf(render('SettingsSalesPage'))).toEqual(['working-hours']);
       expect(cardsOf(render('SettingsOrgPage'))).toEqual([]);
       // The connected devices are not tied to an app: Ludy Desktop is a general client (ADR-0055 slice 2, #4515), so they stay while Meetings is off.
       expect(cardsOf(render('SettingsSecurityPage'))).toEqual(['two-factor', 'my-sessions', 'extension-devices', 'org-extension-devices']);
@@ -210,7 +257,7 @@ describe('which cards each tab of Settings holds', () => {
 
 describe('one column and one pattern for the fields (ST-6, ST-8)', () => {
   it('lists the cards of a tab in one column, never a two-column grid', () => {
-    for (const page of ['SettingsOrgPage', 'SettingsMembersPage', 'SettingsAppsPage', 'SettingsBookingsPage', 'SettingsQuotesPage', 'SettingsAccountingPage', 'SettingsConnectionsPage', 'SettingsSecurityPage'] as const) {
+    for (const page of ['SettingsOrgPage', 'SettingsMembersPage', 'SettingsAppsPage', 'SettingsSalesPage', 'SettingsAccountingPage', 'SettingsConnectionsPage', 'SettingsSecurityPage'] as const) {
       const html = render(page);
       expect(html, page).toContain('class="grid max-w-4xl gap-6"');
       expect(html, page).not.toContain('lg:grid-cols-2');

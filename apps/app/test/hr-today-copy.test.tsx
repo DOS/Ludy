@@ -164,7 +164,7 @@ describe('HR Home Today copy', () => {
         </I18nProvider>,
       );
 
-      expect(html).toContain('href="/o/acme/hr/employees"');
+      expect(html).toContain('href="/o/acme/hr/employees?focus=expiring"');
       expect(html).toContain('href="/o/acme/hr/declarations"');
       expect(html).toContain('href="/o/acme/hr/my"');
       if (locale === 'vi') {
