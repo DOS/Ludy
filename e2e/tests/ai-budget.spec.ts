@@ -9,6 +9,7 @@ import { expect, test } from '@playwright/test';
 import { exec } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { nextTotp } from '../lib/totp.ts';
+import { openAiBudget } from '../lib/ai-nav.ts';
 
 const INVOICE = fileURLToPath(new URL('../../apps/extract/test/fixtures/einvoice-basic.xml', import.meta.url));
 const SELLER = 'CÔNG TY TNHH DỊCH VỤ MẪU';
@@ -39,7 +40,7 @@ test('the AI meter says AI is off, the Agents page shows the month by feature, a
       );
     }
     await page.getByRole('navigation').getByRole('link', { name: 'Ludy AI', exact: true }).click();
-    await page.getByRole('navigation').getByRole('link', { name: 'Ngân sách AI' }).click();
+    await openAiBudget(page);
     await expect(page.getByRole('heading', { name: 'Dùng AI tháng này' })).toBeVisible();
     const rows = page.getByTestId('ai-use-feature');
     await expect(rows).toHaveCount(2);

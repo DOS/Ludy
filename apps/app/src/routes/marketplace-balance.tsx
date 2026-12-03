@@ -136,16 +136,16 @@ export function MarketplaceBalancePage() {
         <Empty title={t('empty')} hint={t('emptyHint')} />
       ) : (
         <>
-          <DataTable head={[t('platform'), t('salesPosted'), t('paidOut'), t('awaitingPayout'), t('feesAwaitingInvoice')]} numeric={[1, 2, 3, 4]}>
+          <DataTable head={[t('platform'), t('salesPosted'), t('paidOut'), t('awaitingPayout'), t('feesAwaitingInvoice')]} numeric={[1, 2, 3, 4]} stacked>
             {rows.map((r) => (
               <TableRow key={`${r.legalEntityId}-${r.platform}`} data-testid="marketplace-balance-row">
                 <TableCell>{r.platformName}</TableCell>
-                <TableCell className={NUM}>{f.money(r.salesPosted)}</TableCell>
-                <TableCell className={NUM}>{f.money(r.paidOut)}</TableCell>
-                <TableCell className={NUM} data-testid="marketplace-balance-awaiting">
+                <TableCell data-label={t('salesPosted')} className={NUM}>{f.money(r.salesPosted)}</TableCell>
+                <TableCell data-label={t('paidOut')} className={NUM}>{f.money(r.paidOut)}</TableCell>
+                <TableCell data-label={t('awaitingPayout')} className={NUM} data-testid="marketplace-balance-awaiting">
                   {f.money(r.awaitingPayout)}
                 </TableCell>
-                <TableCell className={NUM}>
+                <TableCell data-label={t('feesAwaitingInvoice')} className={NUM}>
                   {f.money(r.feesAwaitingInvoice)}
                   {r.feesOverdue && r.feesAgeDays !== null ? (
                     <p className="mt-1 text-xs text-warning" data-testid="marketplace-balance-fees-overdue">

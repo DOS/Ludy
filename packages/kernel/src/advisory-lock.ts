@@ -107,3 +107,11 @@ export async function acquireChannelLocksForStoredRow(
   }
   await acquireAdvisoryXactLock(trx, `${channelPrefix}:`);
 }
+
+/**
+ * Canonical per-org host calendar advisory lock key shared across CRM bookings and HR interview scheduling
+ * so concurrent bookings on the same host serialize cleanly (`ludy_kernel.calendar_host:<org>:<uid>`).
+ */
+export function hostCalendarLockKey(orgId: string, hostUserId: string): string {
+  return advisoryLockKey('ludy_kernel.calendar_host', orgId, hostUserId);
+}

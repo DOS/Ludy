@@ -167,6 +167,7 @@ export function HrIdOcrAutofill({ mode, disabled = false, onApplyDraft }: HrIdOc
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Badge variant="warning">{t('draftBadge')}</Badge>
+              {/* Capitals kept: a document code from the scan (a short code, not a Vietnamese phrase) (#6147). */}
               <span className="text-xs uppercase text-muted-foreground">
                 {draft.documentKind} ({draft.format})
               </span>

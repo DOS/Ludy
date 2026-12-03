@@ -21,15 +21,18 @@ const KERNEL_SCREENS = {
     { path: 'tasks' },
     { path: 'tasks/$id', app: 'teamwork' },
     { path: 'agents' },
-    { path: 'ai-usage' },
-    { path: 'ai-connections' },
+    // The AI budget is the second tab of Đội ngũ AI (lean nav F8, #4798), found with Ctrl K as "Ngân sách AI"; the connections of other AI tools are a card of Settings > Kết nối, and found with Ctrl K as "Kết nối AI".
+    { path: 'ai-usage', app: 'ai', find: 'aiUsage' },
+    { path: 'ai-connections', app: 'ai', find: 'aiConnections' },
     { path: 'settings' },
     // The other tabs of Settings (#3589), each with its own address; the first tab is `settings` itself. Ctrl K finds each by its tab name. The accounting tab opens where finance runs, the
-    // connections tab (the bank feed, the e-invoice provider, the bank account numbers, and eSign setup #4797) where finance or sign runs, and the sales and quotes tabs (the deal board, the quotes) where crm runs.
+    // connections tab (the bank feed, the e-invoice provider, the bank account numbers, and eSign setup #4797) where finance or sign runs. Since lean nav F9 (#4799) "Bán hàng" (`settings/sales`) also holds the quotes and the
+    // booking cards, and "Tài khoản của tôi" (`settings/security`) the notification preferences: the addresses `settings/bookings`, `settings/quotes` and `settings/notifications` redirect to them (apps/app/src/router.tsx)
+    // and are still found with Ctrl K by their old names (the quotes, as before, where crm runs: the quote card is crm's).
     { path: 'settings/members', find: 'settingsMembers' },
     { path: 'settings/apps', find: 'settingsApps' },
     { path: 'settings/bookings', find: 'settingsBookings' },
-    { path: 'settings/sales', find: 'settingsSales', modules: ['crm'] },
+    { path: 'settings/sales', find: 'settingsSales' },
     { path: 'settings/quotes', find: 'settingsQuotes', modules: ['crm'] },
     { path: 'settings/accounting', find: 'settingsAccounting', modules: ['finance'] },
     { path: 'settings/connections', find: 'settingsConnections', modules: ['finance', 'sign'] },
@@ -50,8 +53,6 @@ const KERNEL_SCREENS = {
     // The Inbox is Finance's "Chứng từ" (its first tab is "Chờ duyệt"): shown where finance runs.
     { app: 'finance', group: 'books', path: 'inbox', label: 'documents', modules: ['finance'] },
     { app: 'ai', group: 'ai', path: 'agents', label: 'agents' },
-    { app: 'ai', group: 'ai', path: 'ai-usage', label: 'aiUsage' },
-    { app: 'ai', group: 'ai', path: 'ai-connections', label: 'aiConnections' },
     // The org's own screens, under every app.
     { app: null, rail: 'foot', path: 'settings', label: 'settings' },
   ],
@@ -199,19 +200,26 @@ const ADS_SCREENS = {
   nav: [{ app: 'engage', group: 'marketing', path: 'ads', label: 'ads', more: true }],
 } as const satisfies ModuleScreens;
 
+// Email (#540, email plan docs/plan/email.md section 2): the sender domains an org sends from, an item of the Marketing group of the Engage app. Its module's
+// own entry, so the item shows only where the deployment runs the module and the org keeps it on. Templates, contacts and campaigns join it in later steps.
+const EMAIL_SCREENS = {
+  routes: [{ path: 'email' }],
+  nav: [{ app: 'engage', group: 'marketing', path: 'email', label: 'email', more: true }],
+} as const satisfies ModuleScreens;
+
 // HR (#2530, payroll plan 6.1): the people payroll is run for, in an app of its own (Ludy Nhân sự, owner decision 2026-11-04). Owners and admins only, which the database's policies and
 // every query enforce; the item is hidden from everyone else by the app's role check.
 const HR_SCREENS = {
-  // The bank templates of the salary file are the second tab of Bảng lương (#3225).
-  routes: [{ path: 'hr/employees' }, { path: 'hr/attendance' }, { path: 'hr/recruiting' }, { path: 'hr/payroll' }, { path: 'hr/declarations' }, { path: 'hr/bank-templates', find: 'bankTemplates' }, { path: 'hr/my' }],
-  // Opt-in public careers portal (#5383 Stage 7F): /careers/$orgSlug, no account.
-  outside: [{ path: '/careers/$orgSlug', public: true }],
+  // The declarations follow payroll (lean nav F6, #4796): the second tab of Bảng lương, found with Ctrl K as "Bảng kê khai báo"; the bank templates of the salary file are its third tab (#3225).
+  routes: [{ path: 'hr/employees' }, { path: 'hr/attendance' }, { path: 'hr/recruiting' }, { path: 'hr/payroll' }, { path: 'hr/declarations', find: 'declarations' }, { path: 'hr/bank-templates', find: 'bankTemplates' }, { path: 'hr/my' }],
+  // Opt-in public careers portal (#5383 Stage 7F) and 1-time candidate interview slot picker (#6012 Stage 9D): no account.
+  outside: [{ path: '/careers/$orgSlug', public: true }, { path: '/-/interview', public: true }],
   nav: [
     { app: 'hr', group: 'people', path: 'hr/employees', label: 'employees' },
     { app: 'hr', group: 'people', path: 'hr/attendance', label: 'hrAttendance' },
-    { app: 'hr', group: 'people', path: 'hr/recruiting', label: 'recruiting' },
+    // Hiring is occasional, below the monthly bar: in "Thêm" for everyone (lean nav F6, #4796).
+    { app: 'hr', group: 'people', path: 'hr/recruiting', label: 'recruiting', more: true },
     { app: 'hr', group: 'people', path: 'hr/payroll', label: 'payroll' },
-    { app: 'hr', group: 'people', path: 'hr/declarations', label: 'declarations' },
     { app: 'hr', group: 'people', path: 'hr/my', label: 'hrMy' },
   ],
 } as const satisfies ModuleScreens;
@@ -219,7 +227,7 @@ const HR_SCREENS = {
 // AI Meeting Notes (issue #2576, ADR-0047, meetings plan M2): "Cuộc họp" is an item of Cộng tác (#3225); the Cuộc họp tab inside Ghi chú stays; the in-app recorder at /o/$slug/meetings/record (M7, #2581)
 // and individual meetings at /o/$slug/meetings/$id belong to the same app. The printable minutes ("Xem biên bản", A4, #3162) are outside the org's frame so only the sheet reaches the paper.
 export const MEETINGS_SCREENS = {
-  routes: [{ path: 'meetings' }, { path: 'meetings/record' }, { path: 'meetings/$id' }, { path: 'print/meeting-minutes/$id' }],
+  routes: [{ path: 'meetings' }, { path: 'meetings/record' }, { path: 'meetings/sample' }, { path: 'meetings/$id' }, { path: 'print/meeting-minutes/$id' }],
   // The page a minutes link opens for a person outside the org (#4822): /-/minutes#<token>, no account.
   outside: [{ path: '/-/minutes', public: true }],
   nav: [{ app: 'teamwork', group: 'work', path: 'meetings', label: 'meetings' }],
@@ -261,6 +269,7 @@ export const MODULE_SCREENS = {
   hr: HR_SCREENS,
   social: SOCIAL_SCREENS,
   ads: ADS_SCREENS,
+  email: EMAIL_SCREENS,
   crm: CRM_SCREENS,
   notes: NOTES_SCREENS,
   meetings: MEETINGS_SCREENS,

@@ -2,7 +2,7 @@
 // Unified dialog on /o/$slug/projects/$id for Vy proposing project tasks from a readable note, meeting, or conversation (#2608).
 // Shows proposal badge + dashed border-proposal outline while unedited, and requires explicit human confirmation.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   PROJECT_TASK_TITLE_MAX,
@@ -43,6 +43,8 @@ import { ErrorText, Notice, RowsSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { conversationSummaryTitle } from '../lib/agents.ts';
 import { clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { AiActionButton } from './ai-action-button.tsx';
+import { useAiAvailability } from '../lib/ai-availability.ts';
 import { toast } from '../lib/toast.ts';
 
 export type SourceTabKind = 'note' | 'meeting' | 'conversation';
@@ -172,11 +174,8 @@ export function ProjectTasksFromSourceBody({
     ...orpc.projects.tasksFromSourceStatus.queryOptions({ input: {} }),
     enabled: open && !disabled,
   });
-  const meterQuery = useQuery({
-    ...orpc.ai.meter.queryOptions({ input: { module: 'projects' } }),
-    enabled: open && !disabled,
-    staleTime: 15_000,
-  });
+  const ai = useAiAvailability('projects', { enabled: open && !disabled });
+  const blockedId = useId();
 
   const mineNotesQuery = useQuery({
     ...orpc.notes.list.queryOptions({ input: { view: 'mine', limit: 100 } }),
@@ -274,8 +273,10 @@ export function ProjectTasksFromSourceBody({
   const blocked =
     statusQuery.isPending || statusQuery.isError
       ? null
-      : noteProposalBlocked(statusQuery.data, meterQuery.data);
+      : noteProposalBlocked(statusQuery.data, ai.status);
   const resetOnLabel = statusQuery.data?.resetOn ? f.date(statusQuery.data.resetOn) : null;
+  const blockedText =
+    blocked === null ? null : blocked === 'budget' ? (resetOnLabel ? t('blocked.budget', { resetOn: resetOnLabel }) : t('blocked.budgetNoDate')) : t(`blocked.${blocked}`);
 
   const listLoading =
     (tab === 'note' && hasNotes && (mineNotesQuery.isPending || sharedNotesQuery.isPending)) ||
@@ -481,13 +482,9 @@ export function ProjectTasksFromSourceBody({
           <RowsSkeleton rows={2} />
         ) : (
           <>
-            {blocked !== null && (
-              <Notice data-testid="project-tasks-source-blocked">
-                {blocked === 'budget'
-                  ? resetOnLabel
-                    ? t('blocked.budget', { resetOn: resetOnLabel })
-                    : t('blocked.budgetNoDate')
-                  : t(`blocked.${blocked}`)}
+            {blockedText !== null && (
+              <Notice id={blockedId} data-testid="project-tasks-source-blocked">
+                {blockedText}
               </Notice>
             )}
 
@@ -548,17 +545,19 @@ export function ProjectTasksFromSourceBody({
                           ))}
                         </NativeSelect>
                       </label>
-                      <Button
+                      <AiActionButton
                         type="button"
                         size="sm"
                         variant="outline"
                         loading={proposeMutation.isPending}
-                        disabled={blocked !== null || selectedSourceId === '' || busy}
+                        blockedReason={blockedText}
+                        blockedReasonId={blockedId}
+                        disabled={selectedSourceId === '' || busy}
                         onClick={handleAskVy}
                         data-testid="project-tasks-source-ask"
                       >
                         {proposeMutation.isPending ? t('running') : t('submit')}
-                      </Button>
+                      </AiActionButton>
                     </div>
                     {tab === 'conversation' && conversationsHasMore && (
                       <div className="flex items-center justify-between gap-2">

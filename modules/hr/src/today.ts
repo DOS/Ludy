@@ -8,13 +8,14 @@ import {
 } from '@ludy/kernel-contract';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import {
+  analyzeContractRenewalHistory,
   diffCalendarDays,
   evaluateContractAlerts,
   parseIsoCalendarDate,
   type ContractAlert,
 } from '@ludy/l10n-vn';
 import { sql } from 'kysely';
-import { workPermitAlertsFor } from './employees.ts';
+import { legalEntityScopeSql, workPermitAlertsFor } from './employees.ts';
 import { isoDate } from './payroll-dates.ts';
 import { loadUpcomingCelebrations } from './team-directory.ts';
 
@@ -32,6 +33,7 @@ export const HR_CONTRACT_NOTICE_DAYS = 30;
 export const HR_WORK_PERMIT_NOTICE_DAYS = 60;
 export const HR_01PLI_WINDOW_DAYS = 30;
 export const HR_CELEBRATION_NOTICE_DAYS = 7;
+export const HR_DEPENDENT_AGE18_NOTICE_DAYS = 30;
 
 const HR_DUE_TIME = 'T23:59:59+07:00';
 const ALL = ['owner', 'admin', 'member', 'viewer'] as const;
@@ -78,6 +80,15 @@ function minDate(current: string | null, next: string): string {
   return current === null || next < current ? next : current;
 }
 
+export function dependentEighteenthBirthday(birthDateIso: string): string | null {
+  const cal = parseIsoCalendarDate(birthDateIso);
+  if (cal === null) return null;
+  const targetYear = cal.year + 18;
+  const isLeap = (targetYear % 4 === 0 && targetYear % 100 !== 0) || targetYear % 400 === 0;
+  const targetDay = cal.month === 2 && cal.day === 29 && !isLeap ? 28 : cal.day;
+  return `${String(targetYear).padStart(4, '0')}-${String(cal.month).padStart(2, '0')}-${String(targetDay).padStart(2, '0')}`;
+}
+
 // Assemble `hr.<subKey>` via a helper so long i18n keys beside `key:` never look like API tokens to gitleaks.
 function hrTitle(subKey: string, params: Record<string, string | number>): TodayItem['title'] {
   return { key: `hr.${subKey}`, params };
@@ -111,6 +122,7 @@ export async function hrTodayItemsForManager(ctx: QueryContext, todayVn: string)
     .where('org_id', '=', ctx.orgId)
     .where('erased_at', 'is', null)
     .where('status', '=', 'active')
+    .where(legalEntityScopeSql('legal_entity_id'))
     .execute();
 
   let wpExpiringCount = 0;
@@ -167,11 +179,62 @@ export async function hrTodayItemsForManager(ctx: QueryContext, todayVn: string)
       .where('pe.org_id', '=', ctx.orgId)
       .where('e.erased_at', 'is', null)
       .where('e.status', '=', 'active')
+      .where(legalEntityScopeSql('e.legal_entity_id'))
       .where('pe.effective_from', '<=', todayVn)
       .orderBy('pe.employee_id', 'asc')
       .orderBy('pe.effective_from', 'desc')
+      .orderBy('pe.created_at', 'desc')
       .orderBy('pe.id', 'desc')
       .execute();
+
+    const candidateEmpIds = currentEmployments
+      .filter((pe) => pe.contract_type === 'fixed_term')
+      .map((pe) => pe.employee_id);
+    const inScopeHistory =
+      candidateEmpIds.length > 0
+        ? await ctx.trx
+            .selectFrom('ludy_hr.payroll_employment')
+            .select([
+              'employee_id',
+              'effective_from',
+              'contract_type',
+              'contract_form',
+              'term_months',
+              'contract_end_on',
+              'fixed_term_sequence',
+              'probation_end_on',
+            ])
+            .where('org_id', '=', ctx.orgId)
+            .where('employee_id', 'in', candidateEmpIds)
+            .where('effective_from', '<=', todayVn)
+            .orderBy('effective_from', 'asc')
+            .orderBy('created_at', 'asc')
+            .orderBy('id', 'asc')
+            .execute()
+        : [];
+    const historyByEmployee = new Map<string, typeof inScopeHistory>();
+    for (const h of inScopeHistory) {
+      let bucket = historyByEmployee.get(h.employee_id);
+      if (!bucket) {
+        bucket = [];
+        historyByEmployee.set(h.employee_id, bucket);
+      }
+      bucket.push(h);
+    }
+
+    const futureEmployments =
+      currentEmployments.length > 0
+        ? await ctx.trx
+            .selectFrom('ludy_hr.payroll_employment')
+            .select(['employee_id', 'effective_from', 'contract_end_on', 'probation_end_on'])
+            .where('org_id', '=', ctx.orgId)
+            .where('effective_from', '>', todayVn)
+            .execute()
+        : [];
+    const futureByEmployee = new Map<string, typeof futureEmployments>();
+    for (const fut of futureEmployments) {
+      futureByEmployee.set(fut.employee_id, [...(futureByEmployee.get(fut.employee_id) ?? []), fut]);
+    }
 
     for (const pe of currentEmployments) {
       if (
@@ -182,13 +245,38 @@ export async function hrTodayItemsForManager(ctx: QueryContext, todayVn: string)
       ) {
         continue;
       }
+      const futureRows = futureByEmployee.get(pe.employee_id) ?? [];
+      const peEff = isoDate(pe.effective_from);
+      const peEnd = pe.contract_end_on === null ? null : isoDate(pe.contract_end_on);
+      const peProbEnd = pe.probation_end_on === null ? null : isoDate(pe.probation_end_on);
+      const probationConverted = futureRows.some(
+        (f) => f.probation_end_on === null && (peProbEnd === null || isoDate(f.effective_from) > peProbEnd),
+      );
+      const contractRenewed = futureRows.some((f) => {
+        const futEnd = f.contract_end_on === null ? null : isoDate(f.contract_end_on);
+        return (
+          isoDate(f.effective_from) > peEff &&
+          (futEnd !== peEnd || (peEnd !== null && isoDate(f.effective_from) > peEnd))
+        );
+      });
       let alerts: readonly ContractAlert[] = [];
       try {
+        const empHistAsc = (historyByEmployee.get(pe.employee_id) ?? []).map((h) => ({
+          effectiveFrom: isoDate(h.effective_from),
+          contractType: h.contract_type,
+          contractForm: h.contract_form,
+          termMonths: h.term_months,
+          contractEndOn: h.contract_end_on === null ? null : isoDate(h.contract_end_on),
+          fixedTermSequence: h.fixed_term_sequence,
+          probationEndOn: h.probation_end_on === null ? null : isoDate(h.probation_end_on),
+        }));
+        const activeStart =
+          (empHistAsc.length > 0 ? analyzeContractRenewalHistory(empHistAsc).activeContractStartDate : null) ?? peEff;
         alerts = evaluateContractAlerts(
           {
             contractKind: pe.contract_type === 'none' ? 'under_one_month' : pe.contract_type,
             ...(pe.contract_form !== null ? { form: pe.contract_form } : {}),
-            startDate: isoDate(pe.effective_from),
+            startDate: activeStart,
             endDate: pe.contract_end_on === null ? null : isoDate(pe.contract_end_on),
             termMonths: pe.term_months,
             fixedTermSequence: pe.fixed_term_sequence,
@@ -196,7 +284,7 @@ export async function hrTodayItemsForManager(ctx: QueryContext, todayVn: string)
               ? {
                   probation: {
                     roleTier: pe.probation_role_tier ?? 'other',
-                    startDate: isoDate(pe.effective_from),
+                    startDate: activeStart,
                     endDate: isoDate(pe.probation_end_on),
                   },
                 }
@@ -211,6 +299,7 @@ export async function hrTodayItemsForManager(ctx: QueryContext, todayVn: string)
 
       for (const alert of alerts) {
         if (
+          !probationConverted &&
           alert.code === 'probation_ending_soon' &&
           alert.daysRemaining !== null &&
           alert.daysRemaining >= 0 &&
@@ -219,7 +308,7 @@ export async function hrTodayItemsForManager(ctx: QueryContext, todayVn: string)
         ) {
           probationEndingCount += 1;
           probationEarliest = minDate(probationEarliest, alert.targetDate);
-        } else if (pe.contract_type === 'fixed_term') {
+        } else if (!contractRenewed && pe.contract_type === 'fixed_term') {
           if (
             alert.code === 'contract_expiring_soon' &&
             alert.daysRemaining !== null &&
@@ -399,6 +488,110 @@ export async function hrTodayItemsForManager(ctx: QueryContext, todayVn: string)
       count: pendingAdjustmentsCount,
       href: '/hr/payroll',
     });
+  }
+
+  const depPendingRow = await ctx.trx
+    .selectFrom('ludy_hr.dependent_request as r')
+    .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+      join.onRef('e.org_id', '=', 'r.org_id').onRef('e.id', '=', 'r.employee_id'),
+    )
+    .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
+    .where('r.org_id', '=', ctx.orgId)
+    .where('r.status', '=', 'pending')
+    .where('e.erased_at', 'is', null)
+    .executeTakeFirst();
+  const pendingDependentCount = Number(depPendingRow?.total ?? 0);
+  if (pendingDependentCount > 0) {
+    items.push({
+      app: 'hr',
+      kind: 'proposal',
+      id: 'dependent-approvals',
+      title: hrTitle('dependentApprovalsPending', { count: pendingDependentCount }),
+      count: pendingDependentCount,
+      href: '/hr/employees',
+    });
+  }
+
+  const todayCal = parseIsoCalendarDate(todayVn);
+  if (todayCal !== null) {
+    const windowEndIso = new Date(
+      Date.UTC(todayCal.year, todayCal.month - 1, todayCal.day + HR_DEPENDENT_AGE18_NOTICE_DAYS),
+    )
+      .toISOString()
+      .slice(0, 10);
+    // Include +1 day before subtracting 18 years so a Feb-29 birthday turning 18 on Feb-28 is never missed by the coarse cutoff.
+    const coarseBirthUpper = new Date(
+      Date.UTC(todayCal.year - 18, todayCal.month - 1, todayCal.day + HR_DEPENDENT_AGE18_NOTICE_DAYS + 1),
+    )
+      .toISOString()
+      .slice(0, 10);
+    const bday18Expr = sql<string>`pg_catalog.make_date(
+      EXTRACT(YEAR FROM d.birth_date)::int + 18,
+      EXTRACT(MONTH FROM d.birth_date)::int,
+      CASE
+        WHEN EXTRACT(MONTH FROM d.birth_date)::int = 2
+         AND EXTRACT(DAY FROM d.birth_date)::int = 29
+         AND NOT (
+           ((EXTRACT(YEAR FROM d.birth_date)::int + 18) % 4 = 0 AND (EXTRACT(YEAR FROM d.birth_date)::int + 18) % 100 <> 0)
+           OR (EXTRACT(YEAR FROM d.birth_date)::int + 18) % 400 = 0
+         )
+        THEN 28
+        ELSE EXTRACT(DAY FROM d.birth_date)::int
+      END
+    )`;
+    const ageAgg = await sql<{
+      turned_18_count: number;
+      turning_18_count: number;
+      earliest_turning_18: string | null;
+    }>`
+      SELECT
+        pg_catalog.count(*) FILTER (WHERE b.bday18 <= ${todayVn}::date)::int AS turned_18_count,
+        pg_catalog.count(*) FILTER (WHERE b.bday18 > ${todayVn}::date AND b.bday18 <= ${windowEndIso}::date)::int AS turning_18_count,
+        pg_catalog.min(b.bday18) FILTER (WHERE b.bday18 > ${todayVn}::date AND b.bday18 <= ${windowEndIso}::date)::text AS earliest_turning_18
+      FROM (
+        SELECT ${bday18Expr} AS bday18
+        FROM ludy_hr.payroll_dependent d
+        JOIN ludy_hr.payroll_employee e
+          ON e.org_id = d.org_id
+         AND e.id = d.employee_id
+        WHERE d.org_id = ${ctx.orgId}::uuid
+          AND d.relation = 'child'
+          AND d.ended_on IS NULL
+          AND d.birth_date IS NOT NULL
+          AND d.birth_date <= ${coarseBirthUpper}::date
+          AND e.erased_at IS NULL
+          AND e.status = 'active'
+      ) b
+    `.execute(ctx.trx);
+
+    const aggRow = ageAgg.rows[0];
+    const turning18Count = Number(aggRow?.turning_18_count ?? 0);
+    const turning18Earliest = aggRow?.earliest_turning_18 ?? null;
+    const turned18Count = Number(aggRow?.turned_18_count ?? 0);
+
+    if (turning18Count > 0 && turning18Earliest !== null) {
+      items.push({
+        app: 'hr',
+        kind: 'deadline',
+        id: 'dependents-turning-18',
+        title: hrTitle('dependentsTurning18', { count: turning18Count }),
+        count: turning18Count,
+        dueAt: `${turning18Earliest}${HR_DUE_TIME}`,
+        severity: 'warn',
+        href: '/hr/employees',
+      });
+    }
+    if (turned18Count > 0) {
+      items.push({
+        app: 'hr',
+        kind: 'flag',
+        id: 'dependents-turned-18',
+        title: hrTitle('dependentsTurned18', { count: turned18Count }),
+        count: turned18Count,
+        severity: 'block',
+        href: '/hr/employees',
+      });
+    }
   }
 
   items.push(...(await hrTodayCelebrationItems(ctx, todayVn, '/hr/employees')));

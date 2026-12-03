@@ -15,7 +15,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/ta
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { PeriodLockPanel } from '../components/period-lock.tsx';
 import { YearArchivePanel } from '../components/year-archive.tsx';
-import { DataTable, Empty, ErrorText, Notice, PageHeader, TOTAL_RULE, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, LoadError, Notice, PageHeader, TableSkeleton, TOTAL_RULE } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, errorMessage, getCurrentOrg, orpc } from '../lib/api.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
@@ -89,21 +89,22 @@ function PartyTable({ ledger, partyLabel, customers = false }: { ledger: PartyLe
   return (
     <DataTable
       stickyFirstCol
+      stacked
       numeric={[2, 3, 4, 5]}
       head={[t('columns.taxCode'), partyLabel, t('columns.opening'), t('columns.increase'), t('columns.decrease'), t('columns.closing')]}
       foot={
         <TableRow>
           <TableCell />
           <TableCell className="text-foreground">{t('total')}</TableCell>
-          <TableCell className={NUM}>{f.money(ledger.totals.opening)}</TableCell>
-          <TableCell className={NUM}>{f.money(ledger.totals.increase)}</TableCell>
-          <TableCell className={NUM}>{f.money(ledger.totals.decrease)}</TableCell>
-          <TableCell className={NUM}>{f.money(ledger.totals.closing)}</TableCell>
+          <TableCell data-label={t('columns.opening')} className={NUM}>{f.money(ledger.totals.opening)}</TableCell>
+          <TableCell data-label={t('columns.increase')} className={NUM}>{f.money(ledger.totals.increase)}</TableCell>
+          <TableCell data-label={t('columns.decrease')} className={NUM}>{f.money(ledger.totals.decrease)}</TableCell>
+          <TableCell data-label={t('columns.closing')} className={NUM}>{f.money(ledger.totals.closing)}</TableCell>
         </TableRow>
       }>
       {ledger.rows.map((row) => (
         <TableRow key={row.partyId ?? 'none'}>
-          <TableCell className="font-mono text-xs text-muted-foreground">{row.partyTaxCode ?? ''}</TableCell>
+          <TableCell data-label={t('columns.taxCode')} className="font-mono text-xs text-muted-foreground">{row.partyTaxCode ?? ''}</TableCell>
           <TableCell className="text-foreground">
             {row.partyId === null ? (
               t('noParty')
@@ -115,10 +116,10 @@ function PartyTable({ ledger, partyLabel, customers = false }: { ledger: PartyLe
               (row.partyName ?? '')
             )}
           </TableCell>
-          <TableCell className={NUM}>{f.money(row.opening)}</TableCell>
-          <TableCell className={NUM}>{f.money(row.increase)}</TableCell>
-          <TableCell className={NUM}>{f.money(row.decrease)}</TableCell>
-          <TableCell className={`${NUM} font-medium text-foreground`}>{f.money(row.closing)}</TableCell>
+          <TableCell data-label={t('columns.opening')} className={NUM}>{f.money(row.opening)}</TableCell>
+          <TableCell data-label={t('columns.increase')} className={NUM}>{f.money(row.increase)}</TableCell>
+          <TableCell data-label={t('columns.decrease')} className={NUM}>{f.money(row.decrease)}</TableCell>
+          <TableCell data-label={t('columns.closing')} className={`${NUM} font-medium text-foreground`}>{f.money(row.closing)}</TableCell>
         </TableRow>
       ))}
     </DataTable>
@@ -131,7 +132,7 @@ function AccountLedger({ period, accountCode }: { period: string; accountCode: s
   const entity = useChosenEntity();
   const query = useQuery({ ...orpc.ledger.account.queryOptions({ input: { period, accountCode, legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
   if (query.isPending) return <TableSkeleton columns={4} />;
-  if (query.error) return <ErrorText>{errorMessage(query.error)}</ErrorText>;
+  if (query.error) return <LoadError error={query.error} refetch={query.refetch} isFetching={query.isFetching} />;
   const ledger = query.data;
   if (!ledger) return null;
   return (
@@ -371,7 +372,7 @@ function Statements({ period }: { period: string }) {
   // B02 reads against the same period a year earlier unless the user picks the period before (a month or a quarter).
   const [compare, setCompare] = useState<StatementCompare>('last_year');
   if (query.isPending) return <TableSkeleton columns={4} />;
-  if (query.error) return <ErrorText>{errorMessage(query.error)}</ErrorText>;
+  if (query.error) return <LoadError error={query.error} refetch={query.refetch} isFetching={query.isFetching} />;
   const data = query.data;
   if (!data) return null;
   const { startOfYear } = data.comparison;
@@ -476,7 +477,7 @@ export function LedgerPage() {
   const data = report.data;
   // The trial balance, general ledger and party tabs wait for this report. The statements tab runs its own query, so a
   // period too large for the ledger report (PERIOD_TOO_LARGE) still gets its statements.
-  const reportStatus = report.isPending ? <TableSkeleton columns={5} rows={8} /> : report.error ? <ErrorText>{errorMessage(report.error)}</ErrorText> : null;
+  const reportStatus = report.isPending ? <TableSkeleton columns={5} rows={8} /> : report.error ? <LoadError error={report.error} refetch={report.refetch} isFetching={report.isFetching} /> : null;
   const rows = data?.trialBalance.rows ?? [];
   // The account the general ledger shows: the one picked if the period has it, else the first one.
   const account = rows.find((r) => r.accountCode === picked)?.accountCode ?? rows[0]?.accountCode ?? null;

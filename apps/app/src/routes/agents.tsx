@@ -3,12 +3,13 @@
 // budgets, and "Stop AI". In an org of several legal entities, owners choose each position's entities (#1763). The
 // server enforces every rule; the screen hides what the viewer's role can never do.
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { Link, useParams } from '@tanstack/react-router';
 import { useId, useMemo, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { defaultCoworkerName, isKnownModule } from '@ludy/kernel-contract';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
@@ -24,6 +25,7 @@ import {
   LE_SCOPE_MAX,
   activeCoworkers,
   agentPermissions,
+  aiConnectionsVisible,
   budgetUsage,
   chartTree,
   defaultScope,
@@ -42,6 +44,7 @@ import {
   type LeScope,
 } from '../lib/agents.ts';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
+import { getConfig } from '../lib/auth.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 
 type Chart = Awaited<ReturnType<typeof orpc.chart.get.call>>;
@@ -975,7 +978,7 @@ export function BudgetDialog({ agents, onClose }: { agents: Agent[]; onClose: ()
 }
 
 // The features the app has a name for (aiMeter.features); the keys are the server's with the dot as an underscore.
-const AI_FEATURE_NAMES = ['finance_invoice_extract', 'finance_ask_books', 'social_draft', 'social_rewrite', 'social_hashtags', 'social_alt_text', 'social_ideas', 'social_summary', 'crm_booking_schedule', 'conversation_draft', 'conversation_intent', 'conversation_contact_rank', 'crm_company_rank', 'crm_quote_suggest', 'crm_followup_draft', 'crm_meeting_brief', 'crm_meeting_research', 'finance_payment_reminder', 'finance_stock_match', 'finance_stock_reorder', 'finance_stock_columns', 'finance_einvoice_draft', 'finance_einvoice_rate_explain', 'finance_einvoice_reason_suggest', 'finance_payroll_prepare', 'finance_payroll_flag', 'finance_payroll_explain', 'finance_labor_check', 'hr_recruiting_brief', 'hr_attendance_anomaly', 'hr_cv_extract', 'hr_probation_summary', 'hr_request_draft', 'hr_policy_qa', 'hr_addendum_check', 'hr_okr_checkin_draft', 'hr_shift_coverage_suggest', 'hr_executive_digest', 'hr_raise_impact_summary', 'hr_absence_coverage_summary', 'hr_receipt_ocr', 'hr_job_description_draft', 'hr_scorecard_summary', 'hr_one_on_one_summary', 'hr_pulse_summary', 'today_brief', 'today_weekly', 'kernel_coworker_chat', 'ads_campaign_draft', 'finance_overview_explain', 'finance_month_close_explain', 'finance_year_end_explain', 'finance_household_qtt_explain', 'finance_expense_variance_note', 'finance_unusual_entries_note', 'finance_quarter_summary_note', 'finance_cash_forecast_explain', 'finance_vat_late_explain', 'finance_vat_working_explain', 'finance_bank_match_explain', 'finance_bank_line_account', 'finance_marketplace_line', 'finance_marketplace_fee_note', 'finance_marketplace_proposal_note', 'finance_original_difference_note', 'finance_supplier_payable_line', 'finance_misa_check_line', 'finance_misa_amis_blocker_notes', 'finance_stock_surplus_explain', 'meetings_transcribe', 'meetings_summary', 'meetings_translate', 'meetings_ask', 'meetings_adherence', 'meetings_assignee', 'meetings_brief', 'meetings_brief_daily', 'meetings_digest', 'meetings_chapters', 'meetings_title', 'meetings_commitments', 'meetings_open_points', 'meetings_procedure', 'meetings_catch_up', 'meetings_notes_minutes', 'meetings_sales_insight', 'meetings_label_suggest', 'meetings_followup_words', 'meetings_followup_note', 'projects_weekly_status', 'projects_cycle_summary', 'projects_tasks_from_note', 'projects_tasks_from_source', 'projects_roadmap_dedupe', 'projects_roadmap_changelog_draft', 'projects_roadmap_signal_match', 'projects_triage_assist', 'projects_github_pr_summary', 'projects_github_issue_match', 'projects_workload_rebalance_assist', 'notes_summary', 'notes_todo_suggest', 'notes_todo_plan', 'notes_organize', 'sign_field_propose', 'sign_clause_summary', 'sign_acceptance_draft', 'sign_version_diff', 'sign_contract_draft', 'sign_obligation_extract', 'sign_vault_qa', 'sign_playbook_check', 'sign_kyc_check', 'sign_packet_consistency', 'sign_template_prefill', 'sign_addendum_draft', 'sign_logic_suggest', 'sign_post_seal_draft', 'sign_audit_readiness', 'meetings_deal_update', 'kernel_unattributed', 'meetings_template_suggest'] as const;
+const AI_FEATURE_NAMES = ['finance_invoice_extract', 'finance_ask_books', 'social_draft', 'social_rewrite', 'social_hashtags', 'social_alt_text', 'social_ideas', 'social_summary', 'crm_booking_schedule', 'conversation_draft', 'conversation_intent', 'conversation_contact_rank', 'crm_company_rank', 'crm_quote_suggest', 'crm_followup_draft', 'crm_meeting_brief', 'crm_meeting_research', 'finance_payment_reminder', 'finance_stock_match', 'finance_stock_reorder', 'finance_stock_columns', 'finance_einvoice_draft', 'finance_einvoice_rate_explain', 'finance_einvoice_reason_suggest', 'finance_payroll_prepare', 'finance_payroll_flag', 'finance_payroll_explain', 'finance_labor_check', 'hr_recruiting_brief', 'hr_attendance_anomaly', 'hr_cv_extract', 'hr_probation_summary', 'hr_request_draft', 'hr_policy_qa', 'hr_addendum_check', 'hr_okr_checkin_draft', 'hr_shift_coverage_suggest', 'hr_executive_digest', 'hr_raise_impact_summary', 'hr_absence_coverage_summary', 'hr_receipt_ocr', 'hr_job_description_draft', 'hr_scorecard_summary', 'hr_one_on_one_summary', 'hr_pulse_summary', 'today_brief', 'today_weekly', 'kernel_coworker_chat', 'ads_campaign_draft', 'finance_overview_explain', 'finance_month_close_explain', 'finance_year_end_explain', 'finance_household_qtt_explain', 'finance_expense_variance_note', 'finance_unusual_entries_note', 'finance_quarter_summary_note', 'finance_cash_forecast_explain', 'finance_vat_late_explain', 'finance_vat_working_explain', 'finance_bank_match_explain', 'finance_bank_line_account', 'finance_marketplace_line', 'finance_marketplace_fee_note', 'finance_marketplace_proposal_note', 'finance_original_difference_note', 'finance_supplier_payable_line', 'finance_misa_check_line', 'finance_misa_amis_blocker_notes', 'finance_stock_surplus_explain', 'meetings_transcribe', 'meetings_summary', 'meetings_translate', 'meetings_ask', 'meetings_adherence', 'meetings_assignee', 'meetings_brief', 'meetings_brief_daily', 'meetings_digest', 'meetings_chapters', 'meetings_title', 'meetings_commitments', 'meetings_open_points', 'meetings_decision_conflict', 'meetings_procedure', 'meetings_catch_up', 'meetings_notes_minutes', 'meetings_sales_insight', 'meetings_label_suggest', 'meetings_followup_words', 'meetings_followup_note', 'projects_weekly_status', 'projects_cycle_summary', 'projects_tasks_from_note', 'projects_tasks_from_source', 'projects_roadmap_dedupe', 'projects_roadmap_changelog_draft', 'projects_roadmap_signal_match', 'projects_triage_assist', 'projects_github_pr_summary', 'projects_github_issue_match', 'projects_workload_rebalance_assist', 'notes_summary', 'notes_todo_suggest', 'notes_todo_plan', 'notes_organize', 'sign_field_propose', 'sign_clause_summary', 'sign_acceptance_draft', 'sign_version_diff', 'sign_contract_draft', 'sign_obligation_extract', 'sign_vault_qa', 'sign_playbook_check', 'sign_kyc_check', 'sign_packet_consistency', 'sign_template_prefill', 'sign_addendum_draft', 'sign_logic_suggest', 'sign_post_seal_draft', 'sign_audit_readiness', 'sign_negotiation_assist', 'meetings_deal_update', 'kernel_unattributed', 'meetings_template_suggest'] as const;
 
 // This month's AI use by feature and by agent (#2382): the meter's ledger, numbers only. Owners and admins.
 export function AiUse({ agents }: { agents: Agent[] }) {
@@ -1170,6 +1173,17 @@ function CoworkerTeam({
   );
 }
 
+// The link from the AI team to the connections of other AI tools (lean nav F8, #4798). Its own component, so the screen needs the router only where the link shows.
+function AiConnectionsLink() {
+  const t = useTranslations('nav');
+  const { slug } = useParams({ strict: false }) as { slug: string };
+  return (
+    <Link to="/o/$slug/ai-connections" params={{ slug }} className={buttonVariants({ variant: 'outline', size: 'lg' })} data-testid="agents-ai-connections-link">
+      {t('aiConnections')}
+    </Link>
+  );
+}
+
 export function AgentsPage() {
   const t = useTranslations('agents');
   const org = useQuery(orpc.org.get.queryOptions());
@@ -1188,10 +1202,23 @@ export function AgentsPage() {
   const entities: Entity[] = perms.manage && (legalEntities.data?.length ?? 0) > 1 ? (legalEntities.data ?? []) : [];
   // Until the list is known, an owner's create and install wait: a failed or pending list is not a single entity.
   const entitiesReady = !perms.manage || legalEntities.data !== undefined;
+  // Kết nối AI is no menu item since lean nav F8 (#4798), and Settings > Kết nối shows only where finance or sign runs: this link keeps it one click away for every org, under the deployment's MCP rule.
+  const showAiConnections = aiConnectionsVisible(getConfig().mcpEnabled);
 
   return (
     <div>
-      <PageHeader title={t('title')} subtitle={t('subtitle')} actions={perms.stop ? <StopAi /> : undefined} />
+      <PageHeader
+        title={t('title')}
+        subtitle={t('subtitle')}
+        actions={
+          showAiConnections || perms.stop ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {showAiConnections && <AiConnectionsLink />}
+              {perms.stop && <StopAi />}
+            </div>
+          ) : undefined
+        }
+      />
       {chart.isPending ? (
         <ListSkeleton />
       ) : chart.error ? (

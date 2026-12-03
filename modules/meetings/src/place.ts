@@ -22,6 +22,19 @@ export const meetingSetPlace = defineCommand({
     const cleaned = input.place === null ? '' : cleanTemplateText(input.place);
     if ([...cleaned].length > MEETING_PLACE_MAX) throw new DomainError('MEETING_PLACE_TOO_LONG', 422, 'A meeting place holds at most 200 characters');
     const place = cleaned === '' ? null : cleaned;
+    // Hold the meeting row after the recorder check (UPDATE policy admits the recorder alone) so concurrent redactions (#6039) or erasures serialize cleanly with basedOn (#6054).
+    // Compare UTC timestamps with full PostgreSQL microsecond precision (matching meetings.meeting.get's updatedAt) so two writes inside the same millisecond cannot collide.
+    const held = await ctx.trx
+      .selectFrom('ludy_meetings.meeting')
+      .select(sql<string>`pg_catalog.to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('updated_at_iso'))
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.meetingId)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+    if (!held) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+    if (input.basedOn !== undefined && held.updated_at_iso !== input.basedOn) {
+      throw new DomainError('PLACE_STALE', 409, 'The meeting changed since you opened it; reload the page before saving the place');
+    }
     await ctx.trx
       .updateTable('ludy_meetings.meeting')
       .set({ place, updated_at: sql<Date>`pg_catalog.now()` })

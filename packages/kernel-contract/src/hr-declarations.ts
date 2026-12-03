@@ -5,7 +5,7 @@
 import { z } from 'zod';
 import { zId } from './schemas.ts';
 
-export const HR_DECLARATION_KINDS = ['d02lt', 'kk', 'qtt', 'certificate', 'labor_register', '01pli'] as const;
+export const HR_DECLARATION_KINDS = ['d02lt', 'kk', 'qtt', 'certificate', '01bhsb', '20dkthtct', 'labor_register', '01pli'] as const;
 export type HrDeclarationKind = (typeof HR_DECLARATION_KINDS)[number];
 
 const ISO_DATE = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
@@ -23,14 +23,16 @@ function isValidLaborRegisterDate(period: string): boolean {
   return day >= 1 && day <= maxDay;
 }
 
-// The period by kind: YYYY-MM for D02-LT, YYYY-Qn for 05/KK-TNCN, YYYY for annual tax declarations/certificates,
-// YYYY-MM-DD (2020..2100) for Sổ quản lý lao động, and YYYY-H1, YYYY-H2, or YYYY (2020..2100) for Báo cáo 01/PLI.
+// The period by kind: YYYY-MM for D02-LT & 01B-HSB, YYYY-Qn for 05/KK-TNCN, YYYY for annual tax declarations/certificates,
+// YYYY or YYYY-MM for 20-DK-TH-TCT, YYYY-MM-DD (2020..2100) for Sổ quản lý lao động, and YYYY-H1, YYYY-H2, or YYYY (2020..2100) for Báo cáo 01/PLI.
 const PERIOD: Record<Exclude<HrDeclarationKind, 'labor_register'>, RegExp> = {
   d02lt: /^\d{4}-(0[1-9]|1[0-2])$/,
   kk: /^\d{4}-Q[1-4]$/,
   qtt: /^(20[2-9]\d|2100)$/,
   certificate: /^(20[2-9]\d|2100)$/,
   '01pli': /^(20[2-9]\d|2100)(-H[12])?$/,
+  '01bhsb': /^\d{4}-(0[1-9]|1[0-2])$/,
+  '20dkthtct': /^(20[2-9]\d|2100)(?:-(0[1-9]|1[0-2]))?$/,
 };
 
 export function hrDeclarationPeriodOk(kind: HrDeclarationKind, period: string): boolean {
@@ -84,8 +86,8 @@ export const zHrDeclarationExport = z
   .refine((v) => hrDeclarationPeriodOk(v.kind, v.period), { message: 'period does not fit the declaration', path: ['period'] });
 export type HrDeclarationExport = z.infer<typeof zHrDeclarationExport>;
 
-// Pre-export readiness and Labor Code compliance review for Sổ quản lý lao động and Báo cáo 01/PLI (#3372).
-export const HR_LABOR_CHECK_KINDS = ['labor_register', '01pli'] as const;
+// Pre-export readiness and Labor Code compliance review for Sổ quản lý lao động, Báo cáo 01/PLI (#3372), 01B-HSB, and 20-DK-TH-TCT (#6010).
+export const HR_LABOR_CHECK_KINDS = ['labor_register', '01pli', '01bhsb', '20dkthtct'] as const;
 export type HrLaborCheckKind = (typeof HR_LABOR_CHECK_KINDS)[number];
 
 export const zHrLaborCheckAsk = z
@@ -116,6 +118,10 @@ export const zHrLaborCheckCounts = z.strictObject({
   employeesMissingBirthDateOrAddress: z.number().int().min(0),
   unwrittenNoneContracts: z.number().int().min(0),
   contractAlerts: z.number().int().min(0),
+  missingHospitalDischargeDates: z.number().int().min(0).optional(),
+  dependentsMissingTaxCode: z.number().int().min(0).optional(),
+  dependentsMissingBirthDate: z.number().int().min(0).optional(),
+  pendingDependentRequests: z.number().int().min(0).optional(),
 });
 export type HrLaborCheckCounts = z.infer<typeof zHrLaborCheckCounts>;
 

@@ -196,7 +196,7 @@ suite('e-invoice provider connections (#2501)', () => {
   });
 
   it('connects the offline provider for an owner or admin only, under the entity and the tax code it has, once', async () => {
-    for (const who of [member, viewer]) expect((await call('connections/connect', who, connectInput({ sellerTaxCode: TAX_CODE }))).status).toBe(403);
+    for (const who of [member, viewer]) expect(await call('connections/connect', who, connectInput({ sellerTaxCode: TAX_CODE }))).toMatchObject({ status: 403, body: { code: 'FORBIDDEN' } });
     // The entity has no tax code yet and none is typed.
     expect((await call('connections/connect', owner, connectInput())).body).toMatchObject({ code: 'EINVOICE_TAX_CODE_NEEDED' });
     // A typed one is used when the entity has none; once the entity has one, another is refused.
@@ -228,7 +228,7 @@ suite('e-invoice provider connections (#2501)', () => {
 
   it('tests the connection and adds the provider\'s series to the entity, then lets an owner or admin pick the default', async () => {
     const { id } = only((await call('connections/list', owner)).body as Array<{ id: string }>);
-    for (const who of [member, viewer]) expect((await call('connections/test', who, { id })).status).toBe(403);
+    for (const who of [member, viewer]) expect(await call('connections/test', who, { id })).toMatchObject({ status: 403, body: { code: 'FORBIDDEN' } });
     const tested = await call('connections/test', owner, { id });
     expect(tested.status).toBe(200);
     expect(tested.body).toMatchObject({ state: 'works', added: 2, series: [{ templateNo: '1', symbol: 'C26TSB', isDefault: true }, { templateNo: '2', symbol: 'C26TSM', isDefault: false }] });
@@ -240,7 +240,7 @@ suite('e-invoice provider connections (#2501)', () => {
     expect((await rpc('einvoice/connections/test', await tokenFor(outsider), { id }, otherSlug)).body).toMatchObject({ code: 'EINVOICE_CONNECTION_NOT_FOUND' });
     // The default moves, one per entity; a member cannot move it.
     const second = tested.body.series.find((s: { symbol: string }) => s.symbol === 'C26TSM') as { id: string };
-    expect((await call('series/setDefault', member, { seriesId: second.id })).status).toBe(403);
+    expect(await call('series/setDefault', member, { seriesId: second.id })).toMatchObject({ status: 403, body: { code: 'FORBIDDEN' } });
     const moved = await call('series/setDefault', adminUser, { seriesId: second.id });
     expect(moved.body.series.map((s: { symbol: string; isDefault: boolean }) => [s.symbol, s.isDefault])).toEqual([['C26TSB', false], ['C26TSM', true]]);
     expect((await call('series/setDefault', owner, { seriesId: randomUUID() })).body).toMatchObject({ code: 'EINVOICE_SERIES_NOT_FOUND' });
@@ -255,7 +255,7 @@ suite('e-invoice provider connections (#2501)', () => {
 
   it('closes the connection: the credential is dropped, the row is gone, the series stay, and a second disconnect finds nothing', async () => {
     const { id, connectionId } = only((await call('connections/list', owner)).body as Array<{ id: string; connectionId: string }>);
-    for (const who of [member, viewer]) expect((await call('connections/disconnect', who, { id })).status).toBe(403);
+    for (const who of [member, viewer]) expect(await call('connections/disconnect', who, { id })).toMatchObject({ status: 403, body: { code: 'FORBIDDEN' } });
     expect((await call('connections/disconnect', adminUser, { id })).body).toEqual({ removed: true });
     expect((await call('connections/list', owner)).body).toEqual([]);
     expect(await rows('SELECT status FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [orgId, connectionId])).toEqual([{ status: 'revoked' }]);
@@ -390,15 +390,18 @@ suite('e-invoice provider connections (#2501)', () => {
     const sealed = { keyId: String(credential?.key_id), envelope: credential?.envelope as Buffer };
     expect(JSON.parse(vault.open(sealed, binding))).toEqual({ user: 'ketoan@ludy.test', password: PLANTED });
     expect(() => vault.open(sealed, { ...binding, orgId: randomUUID() })).toThrow();
+    expect(() => vault.open(sealed, { ...binding, externalAccountId: entity })).toThrow();
     // The same account of the first entity is a different account (a different entity), so the first connection of the default entity is a separate one.
     expect(entity).not.toBe(branch);
   });
 
-  it('stops a connection\'s credential from opening once the member who connected it is no longer an owner or admin', async () => {
+  it('stops a connection\'s credential from opening and surfaces reconnect-needed once the member who connected it is no longer an owner or admin', async () => {
     // A connect of an account that is already connected is a takeover: the admin who connects it now holds its credential.
     const connected = await call('connections/connect', adminUser, connectInput());
     expect(connected.status).toBe(200);
-    const { connectionId } = only((await call('connections/list', owner)).body.filter((c: { id: string }) => c.id === connected.body.id) as Array<{ connectionId: string }>);
+    const view = async () => only((await call('connections/list', owner)).body.filter((c: { id: string }) => c.id === connected.body.id) as Array<{ connectionId: string; status: string; statusReason?: string | null }>);
+    const { connectionId } = await view();
+    expect(await view()).toMatchObject({ status: 'active' });
     const open = async () => {
       const c = await workerPool.connect();
       try {
@@ -413,6 +416,12 @@ suite('e-invoice provider connections (#2501)', () => {
     expect((await open()).rowCount).toBe(1);
     await rows("UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2", [orgId, adminUser.userId]);
     await expect(open()).rejects.toMatchObject({ message: expect.stringContaining('CHANNEL_OWNER_LEFT') });
+    expect(await view()).toMatchObject({ status: 'expired', statusReason: 'owner_left' });
+    // An owner reconnecting takes over the credential, restoring active status.
+    expect((await call('connections/connect', owner, connectInput())).status).toBe(200);
+    expect(await view()).toMatchObject({ status: 'active' });
+    expect((await view()).statusReason).toBeUndefined();
+    expect((await open()).rowCount).toBe(1);
     await rows("UPDATE ludy_kernel.tenant_member SET role = 'admin' WHERE org_id = $1 AND user_id = $2", [orgId, adminUser.userId]);
   });
 
@@ -475,6 +484,10 @@ suite('e-invoice provider connections (#2501)', () => {
       await expect(asRole(who, (c) => c.query(insertSql, [orgId, entity, channel, 'einvoice_sandbox', '0123456798']))).rejects.toMatchObject({ code: '42501' });
     }
     expect(await asRole(adminUser, async (c) => (await c.query(insertSql, [orgId, entity, channel, 'einvoice_sandbox', '0123456798'])).rowCount)).toBe(1);
+    // Under writer RLS, the admin sees all org entities (the guard blocks another entity's tax code) and the composite FK blocks another org's entity.
+    const [otherEntity] = await rows<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id <> $1 LIMIT 1', [orgId]);
+    await expect(asRole(adminUser, (c) => c.query(insertSql, [orgId, entity, channel, 'einvoice_sandbox', TAX_CODE]))).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('EINVOICE_CONNECTION_TAX_CODE') });
+    await expect(asRole(adminUser, (c) => c.query(insertSql, [orgId, String(otherEntity?.id ?? randomUUID()), channel, 'einvoice_sandbox', '0123456798']))).rejects.toMatchObject({ code: '23503' });
     // A row of the org: everyone reads it, a member or viewer changes and deletes nothing, an admin changes the last test and nothing else, and may delete it.
     const id = String((await rows<{ id: string }>(insertSql, [orgId, entity, channel, 'einvoice_sandbox', '0123456798']))[0]?.id);
     for (const who of [member, viewer, adminUser, owner]) expect(await asRole(who, async (c) => (await c.query('SELECT 1 FROM ludy_finance.einvoice_connection WHERE org_id = $1 AND id = $2', [orgId, id])).rowCount)).toBe(1);
