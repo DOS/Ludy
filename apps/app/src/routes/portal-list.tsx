@@ -10,7 +10,7 @@ import { Card } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
-import { CardSkeleton, DataTable, Empty, ErrorText, ListSkeleton, PageHeader } from '../components/ui.tsx';
+import { CardSkeleton, DataTable, Empty, ErrorText, ListSkeleton, LoadError, PageHeader } from '../components/ui.tsx';
 import { PortalSyncPanel } from '../components/portal-sync.tsx';
 import { getConfig } from '../lib/auth.ts';
 import { keepEntity } from '../lib/legal-entity-choice.ts';
@@ -142,7 +142,7 @@ function MissingInvoiceRequest({ period, missing, editor, canManage, slug, legal
   const reminder = useMutation(orpc.missingInvoices.setReminder.mutationOptions({ onSettled: refresh }));
   const data = status.data;
   if (status.isLoading) return <CardSkeleton />;
-  if (status.error) return <ErrorText>{errorMessage(status.error)}</ErrorText>;
+  if (status.error) return <LoadError error={status.error} refetch={status.refetch} isFetching={status.isFetching} />;
   if (!data) return null;
   const contact = data.contactEmail;
   return (
