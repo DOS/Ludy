@@ -59,19 +59,20 @@ async function meetingFacts(trx: Trx, orgId: string, meetingId: string) {
     .executeTakeFirstOrThrow();
 }
 
-// The active `manual` blocks of the member with this title that start on a Vietnam day: the proposal says a day is already on the calendar, and confirm does not add a second block of the same start.
-async function blocksOn(trx: Trx, orgId: string, userId: string, title: string, day: string): Promise<Array<{ id: string; starts_at: Date | string; ends_at: Date | string }>> {
+// The active `manual` blocks linked to this meeting and member that start on a Vietnam day: the proposal says a day is already on the calendar for this meeting, and confirm does not add a second block of the same time range.
+async function blocksOn(trx: Trx, orgId: string, meetingId: string, userId: string, day: string): Promise<Array<{ id: string; starts_at: Date | string; ends_at: Date | string }>> {
   const from = new Date(vnDayStart(day));
   return trx
-    .selectFrom('ludy_kernel.calendar_event')
-    .select(['id', 'starts_at', 'ends_at'])
-    .where('org_id', '=', orgId)
-    .where('user_id', '=', userId)
-    .where('kind', '=', 'manual')
-    .where('status', '=', 'active')
-    .where('title', '=', title)
-    .where('starts_at', '>=', from)
-    .where('starts_at', '<', new Date(from.getTime() + DAY_MS))
+    .selectFrom('ludy_meetings.next_meeting_block as b')
+    .innerJoin('ludy_kernel.calendar_event as e', (join) => join.onRef('e.org_id', '=', 'b.org_id').onRef('e.id', '=', 'b.calendar_event_id'))
+    .select(['e.id', 'e.starts_at', 'e.ends_at'])
+    .where('b.org_id', '=', orgId)
+    .where('b.meeting_id', '=', meetingId)
+    .where('b.user_id', '=', userId)
+    .where('e.kind', '=', 'manual')
+    .where('e.status', '=', 'active')
+    .where('e.starts_at', '>=', from)
+    .where('e.starts_at', '<', new Date(from.getTime() + DAY_MS))
     .execute();
 }
 
@@ -94,7 +95,7 @@ export const nextMeetingStatus = defineQuery({
     const candidates = nextMeetingCandidates(await publishedItemsOf(ctx.trx, ctx.orgId, input.meetingId), vnDay(new Date()));
     if (candidates.length === 0) return empty;
     const withFlags = [];
-    for (const c of candidates) withFlags.push({ ...c, added: (await blocksOn(ctx.trx, ctx.orgId, userId, title, c.day)).length > 0 });
+    for (const c of candidates) withFlags.push({ ...c, added: (await blocksOn(ctx.trx, ctx.orgId, input.meetingId, userId, c.day)).length > 0 });
     // The agenda: the published items still open, as the previous meeting of a series is read for the next one (a done or cancelled task is not listed).
     const agenda = (await openItemsOf(ctx.trx, ctx.orgId, input.meetingId)).slice(0, NEXT_MEETING_AGENDA_MAX).map((i) => i.title);
     return zNextMeetingStatus.parse({ meetingId: input.meetingId, candidates: withFlags, ...defaults, title, agenda });
@@ -124,7 +125,9 @@ export const nextMeetingConfirm = defineCommand({
     const startsAt = new Date(zonedInstant(NEXT_MEETING_TIME_ZONE, input.day, input.startMinute));
     const endsAt = new Date(startsAt.getTime() + input.lengthMinutes * 60_000);
     if (startsAt.getTime() <= ctx.now.getTime()) throw new DomainError('NEXT_MEETING_PAST', 422, 'Giờ này đã qua, hãy chọn giờ khác');
-    const existing = (await blocksOn(ctx.trx, ctx.orgId, userId, title, input.day)).find((b) => new Date(b.starts_at).getTime() === startsAt.getTime());
+    const existing = (await blocksOn(ctx.trx, ctx.orgId, input.meetingId, userId, input.day)).find(
+      (b) => new Date(b.starts_at).getTime() === startsAt.getTime() && new Date(b.ends_at).getTime() === endsAt.getTime(),
+    );
     if (existing) {
       ctx.audit({ meetingId: input.meetingId, day: input.day, lengthMinutes: input.lengthMinutes, eventId: existing.id, alreadyAdded: true });
       return zNextMeetingConfirmed.parse({ eventId: existing.id, day: input.day, startsAt: startsAt.toISOString(), endsAt: new Date(existing.ends_at).toISOString(), alreadyAdded: true });
@@ -136,6 +139,11 @@ export const nextMeetingConfirm = defineCommand({
       title,
       kind: 'manual',
     });
+    const language = meeting.language === 'en' ? 'en' : 'vi';
+    await ctx.trx
+      .insertInto('ludy_meetings.next_meeting_block')
+      .values({ org_id: ctx.orgId, meeting_id: input.meetingId, calendar_event_id: added.id, user_id: userId, language })
+      .execute();
     ctx.audit({ meetingId: input.meetingId, day: input.day, lengthMinutes: input.lengthMinutes, eventId: added.id, alreadyAdded: false });
     return zNextMeetingConfirmed.parse({ eventId: added.id, day: input.day, startsAt: added.startsAt, endsAt: added.endsAt, alreadyAdded: false });
   },
