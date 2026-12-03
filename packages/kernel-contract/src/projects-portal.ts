@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Projects Client Portals Slice 1 contract (Refs #5893, parent #2603, ADR-0062).
-// Read-only 256-bit capability links (43-char base64url, stored only as SHA-256 token_hash)
-// and strict per-task allowlists with optional clientTitle / clientSummary overrides.
+// Projects Client Portals contract (#5893 Slice 1, #5894 Slice 2, parent #2603, ADR-0062).
+// 256-bit capability links (43-char base64url, stored only as SHA-256 token_hash),
+// strict per-task allowlists with optional clientTitle / clientSummary overrides,
+// optional email OTP verification, opt-in tainted client feedback, and published status updates.
 import { z } from 'zod';
 import { zId, zTaskStatus } from './schemas.ts';
 
@@ -13,9 +14,34 @@ export const PROJECT_PORTAL_TASK_SUMMARY_MAX = 2000;
 export const PROJECT_PORTAL_EMAILS_MAX = 10;
 export const PROJECT_PORTAL_LINKS_MAX = 50;
 export const PROJECT_PORTAL_TASKS_MAX = 200;
+export const PROJECT_PORTAL_FEEDBACK_MAX = 200;
+export const PROJECT_PORTAL_FEEDBACK_AUTHOR_MAX = 100;
+export const PROJECT_PORTAL_FEEDBACK_BODY_MAX = 2000;
+export const PROJECT_PORTAL_UPDATES_MAX = 200;
+export const PROJECT_PORTAL_UPDATE_TITLE_MAX = 200;
+export const PROJECT_PORTAL_UPDATE_BODY_MAX = 8000;
+export const PROJECT_PORTAL_OTP_CODE_PATTERN = /^\d{6}$/;
 export const PROJECT_PORTAL_EXPIRY_DAYS_DEFAULT = 30;
 export const PROJECT_PORTAL_EXPIRY_DAYS_MIN = 1;
 export const PROJECT_PORTAL_EXPIRY_DAYS_MAX = 365;
+
+export const PROJECT_PORTAL_FEEDBACK_VERDICTS = ['approved', 'changes_requested', 'comment'] as const;
+export type ProjectPortalFeedbackVerdict = (typeof PROJECT_PORTAL_FEEDBACK_VERDICTS)[number];
+
+export const PROJECT_PORTAL_UPDATE_STATUSES = ['draft', 'published'] as const;
+export type ProjectPortalUpdateStatus = (typeof PROJECT_PORTAL_UPDATE_STATUSES)[number];
+
+export const PROJECT_PORTAL_AI_STATES = [
+  'used',
+  'off',
+  'paused',
+  'budget',
+  'busy',
+  'empty',
+  'refused',
+  'failed',
+] as const;
+export type ProjectPortalAiState = (typeof PROJECT_PORTAL_AI_STATES)[number];
 
 const noNul = (s: string) => !s.includes('\u0000');
 
@@ -72,6 +98,28 @@ export const zProjectPortalPublicTask = z.strictObject({
 });
 export type ProjectPortalPublicTask = z.infer<typeof zProjectPortalPublicTask>;
 
+export const zProjectPortalPublicUpdate = z.strictObject({
+  id: zId,
+  title: z.string().max(PROJECT_PORTAL_UPDATE_TITLE_MAX),
+  bodyMd: z.string().max(PROJECT_PORTAL_UPDATE_BODY_MAX),
+  aiAssisted: z.boolean(),
+  publishedAt: z.string(),
+});
+export type ProjectPortalPublicUpdate = z.infer<typeof zProjectPortalPublicUpdate>;
+
+export const zProjectPortalPublicFeedback = z.strictObject({
+  id: zId,
+  portalTaskId: zId.nullable(),
+  verdict: z.enum(PROJECT_PORTAL_FEEDBACK_VERDICTS),
+  authorName: z.string().max(PROJECT_PORTAL_FEEDBACK_AUTHOR_MAX),
+  body: z.string().max(PROJECT_PORTAL_FEEDBACK_BODY_MAX).nullable(),
+  tainted: z.literal(true),
+  replyBody: z.string().max(PROJECT_PORTAL_FEEDBACK_BODY_MAX).nullable(),
+  repliedAt: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type ProjectPortalPublicFeedback = z.infer<typeof zProjectPortalPublicFeedback>;
+
 export const zProjectPortalPublicViewOtpRequired = z.strictObject({
   requiresEmailOtp: z.literal(true),
   org: z.string().max(200),
@@ -88,6 +136,8 @@ export const zProjectPortalPublicViewOpen = z.strictObject({
   showDueDate: z.boolean(),
   allowClientFeedback: z.boolean(),
   tasks: z.array(zProjectPortalPublicTask).max(PROJECT_PORTAL_TASKS_MAX),
+  updates: z.array(zProjectPortalPublicUpdate).max(PROJECT_PORTAL_UPDATES_MAX),
+  feedback: z.array(zProjectPortalPublicFeedback).max(PROJECT_PORTAL_FEEDBACK_MAX),
 });
 
 export const zProjectPortalPublicView = z.union([
@@ -95,6 +145,57 @@ export const zProjectPortalPublicView = z.union([
   zProjectPortalPublicViewOpen,
 ]);
 export type ProjectPortalPublicView = z.infer<typeof zProjectPortalPublicView>;
+
+export const zProjectPortalOtpRequestInput = z.strictObject({
+  token: z.string().regex(PROJECT_PORTAL_TOKEN_PATTERN),
+  email: zProjectPortalEmail,
+});
+export type ProjectPortalOtpRequestInput = z.infer<typeof zProjectPortalOtpRequestInput>;
+
+export const zProjectPortalOtpRequestResult = z.strictObject({
+  sent: z.literal(true),
+});
+export type ProjectPortalOtpRequestResult = z.infer<typeof zProjectPortalOtpRequestResult>;
+
+export const zProjectPortalOtpVerifyInput = z.strictObject({
+  token: z.string().regex(PROJECT_PORTAL_TOKEN_PATTERN),
+  email: zProjectPortalEmail,
+  code: z.string().trim().regex(PROJECT_PORTAL_OTP_CODE_PATTERN),
+});
+export type ProjectPortalOtpVerifyInput = z.infer<typeof zProjectPortalOtpVerifyInput>;
+
+export const zProjectPortalOtpVerifyResult = z.strictObject({
+  verified: z.literal(true),
+});
+export type ProjectPortalOtpVerifyResult = z.infer<typeof zProjectPortalOtpVerifyResult>;
+
+export const zProjectPortalFeedbackSubmitInput = z.strictObject({
+  token: z.string().regex(PROJECT_PORTAL_TOKEN_PATTERN),
+  portalTaskId: zId.nullable().optional(),
+  verdict: z.enum(PROJECT_PORTAL_FEEDBACK_VERDICTS),
+  authorName: z
+    .string()
+    .trim()
+    .min(1)
+    .max(PROJECT_PORTAL_FEEDBACK_AUTHOR_MAX)
+    .refine(noNul, 'NUL is not allowed'),
+  body: z
+    .string()
+    .trim()
+    .max(PROJECT_PORTAL_FEEDBACK_BODY_MAX)
+    .refine(noNul, 'NUL is not allowed')
+    .nullable()
+    .optional(),
+}).refine(
+  (v) => v.verdict !== 'comment' || (typeof v.body === 'string' && v.body.trim().length > 0),
+  { message: 'Comment body is required', path: ['body'] },
+);
+export type ProjectPortalFeedbackSubmitInput = z.input<typeof zProjectPortalFeedbackSubmitInput>;
+
+export const zProjectPortalFeedbackSubmitResult = z.strictObject({
+  feedback: zProjectPortalPublicFeedback,
+});
+export type ProjectPortalFeedbackSubmitResult = z.infer<typeof zProjectPortalFeedbackSubmitResult>;
 
 export const PROJECT_PORTAL_LINK_STATES = ['live', 'expired', 'revoked'] as const;
 export type ProjectPortalLinkState = (typeof PROJECT_PORTAL_LINK_STATES)[number];
@@ -117,6 +218,40 @@ export const zProjectPortalTaskItem = z.strictObject({
 });
 export type ProjectPortalTaskItem = z.infer<typeof zProjectPortalTaskItem>;
 
+export const zProjectPortalFeedbackItem = z.strictObject({
+  id: zId,
+  portalLinkId: zId,
+  projectId: zId,
+  portalTaskId: zId.nullable(),
+  verdict: z.enum(PROJECT_PORTAL_FEEDBACK_VERDICTS),
+  authorName: z.string(),
+  body: z.string().nullable(),
+  tainted: z.boolean(),
+  replyBody: z.string().nullable(),
+  repliedBy: zId.nullable(),
+  repliedByName: z.string().nullable(),
+  repliedAt: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type ProjectPortalFeedbackItem = z.infer<typeof zProjectPortalFeedbackItem>;
+
+export const zProjectPortalUpdateItem = z.strictObject({
+  id: zId,
+  portalLinkId: zId,
+  projectId: zId,
+  title: z.string(),
+  bodyMd: z.string(),
+  status: z.enum(PROJECT_PORTAL_UPDATE_STATUSES),
+  aiAssisted: z.boolean(),
+  publishedAt: z.string().nullable(),
+  publishedBy: zId.nullable(),
+  publishedByName: z.string().nullable(),
+  createdBy: zId,
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ProjectPortalUpdateItem = z.infer<typeof zProjectPortalUpdateItem>;
+
 export const zProjectPortalLinkItem = z.strictObject({
   id: zId,
   projectId: zId,
@@ -131,6 +266,8 @@ export const zProjectPortalLinkItem = z.strictObject({
   createdByName: z.string().nullable(),
   canManage: z.boolean(),
   tasks: z.array(zProjectPortalTaskItem),
+  feedback: z.array(zProjectPortalFeedbackItem),
+  updates: z.array(zProjectPortalUpdateItem),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -236,3 +373,107 @@ export const zProjectPortalTaskReorderResult = z.strictObject({
   tasks: z.array(zProjectPortalTaskItem),
 });
 export type ProjectPortalTaskReorderResult = z.infer<typeof zProjectPortalTaskReorderResult>;
+
+export const zProjectPortalFeedbackListInput = z.strictObject({
+  portalLinkId: zId,
+});
+export type ProjectPortalFeedbackListInput = z.infer<typeof zProjectPortalFeedbackListInput>;
+
+export const zProjectPortalFeedbackListResult = z.strictObject({
+  portalLinkId: zId,
+  feedback: z.array(zProjectPortalFeedbackItem),
+});
+export type ProjectPortalFeedbackListResult = z.infer<typeof zProjectPortalFeedbackListResult>;
+
+export const zProjectPortalFeedbackReplyInput = z.strictObject({
+  feedbackId: zId,
+  replyBody: z
+    .string()
+    .trim()
+    .min(1)
+    .max(PROJECT_PORTAL_FEEDBACK_BODY_MAX)
+    .refine(noNul, 'NUL is not allowed'),
+});
+export type ProjectPortalFeedbackReplyInput = z.input<typeof zProjectPortalFeedbackReplyInput>;
+
+export const zProjectPortalFeedbackReplyResult = z.strictObject({
+  feedback: zProjectPortalFeedbackItem,
+});
+export type ProjectPortalFeedbackReplyResult = z.infer<typeof zProjectPortalFeedbackReplyResult>;
+
+export const zProjectPortalUpdateTitle = z
+  .string()
+  .trim()
+  .min(1)
+  .max(PROJECT_PORTAL_UPDATE_TITLE_MAX)
+  .refine(noNul, 'NUL is not allowed');
+
+export const zProjectPortalUpdateBodyMd = z
+  .string()
+  .trim()
+  .min(1)
+  .max(PROJECT_PORTAL_UPDATE_BODY_MAX)
+  .refine(noNul, 'NUL is not allowed');
+
+export const zProjectPortalUpdateSaveDraftInput = z.strictObject({
+  portalLinkId: zId,
+  updateId: zId.optional(),
+  title: zProjectPortalUpdateTitle,
+  bodyMd: zProjectPortalUpdateBodyMd,
+  aiAssisted: z.boolean().default(false),
+});
+export type ProjectPortalUpdateSaveDraftInput = z.input<typeof zProjectPortalUpdateSaveDraftInput>;
+
+export const zProjectPortalUpdatePublishInput = z.strictObject({
+  updateId: zId,
+});
+export type ProjectPortalUpdatePublishInput = z.infer<typeof zProjectPortalUpdatePublishInput>;
+
+export const zProjectPortalUpdateMutateResult = z.strictObject({
+  update: zProjectPortalUpdateItem,
+});
+export type ProjectPortalUpdateMutateResult = z.infer<typeof zProjectPortalUpdateMutateResult>;
+
+export const zProjectPortalUpdateDeleteInput = z.strictObject({
+  updateId: zId,
+});
+export type ProjectPortalUpdateDeleteInput = z.infer<typeof zProjectPortalUpdateDeleteInput>;
+
+export const zProjectPortalUpdateDeleteResult = z.strictObject({
+  updateId: zId,
+  deleted: z.boolean(),
+});
+export type ProjectPortalUpdateDeleteResult = z.infer<typeof zProjectPortalUpdateDeleteResult>;
+
+export const zProjectPortalUpdateDraftWithVyInput = z.strictObject({
+  portalLinkId: zId,
+  language: z.enum(['vi', 'en']).default('vi'),
+  periodLabel: z
+    .string()
+    .trim()
+    .min(1)
+    .max(80)
+    .refine(noNul, 'NUL is not allowed')
+    .optional(),
+});
+export type ProjectPortalUpdateDraftWithVyInput = z.input<typeof zProjectPortalUpdateDraftWithVyInput>;
+
+export const zProjectPortalUpdateDraftWithVyResult = z.strictObject({
+  ai: z.enum(PROJECT_PORTAL_AI_STATES),
+  title: z.string().nullable(),
+  bodyMd: z.string().nullable(),
+});
+export type ProjectPortalUpdateDraftWithVyResult = z.infer<typeof zProjectPortalUpdateDraftWithVyResult>;
+
+export const PORTAL_OTP_MAIL_SOURCE = 'projects.portal.otp_request';
+export const PORTAL_OTP_MAIL_TEMPLATE = 'projects.portal_otp';
+
+export const zPortalOtpMailPayload = z.strictObject({
+  lang: z.enum(['vi', 'en']).default('vi'),
+  orgName: z.string().trim().min(1).max(200),
+  portalLinkId: zId,
+  portalLabel: z.string().trim().min(1).max(PROJECT_PORTAL_LABEL_MAX),
+  otpId: zId,
+  expiresAt: z.string().min(1).max(80),
+});
+export type PortalOtpMailPayload = z.infer<typeof zPortalOtpMailPayload>;

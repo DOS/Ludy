@@ -310,8 +310,10 @@ export interface LudyProjectsSchema {
   'ludy_projects.github_project_repo': ProjectsGithubProjectRepoTable;
   'ludy_projects.github_task_link': ProjectsGithubTaskLinkTable;
   'ludy_projects.member_capacity': ProjectsMemberCapacityTable;
+  'ludy_projects.portal_feedback': ProjectsPortalFeedbackTable;
   'ludy_projects.portal_link': ProjectsPortalLinkTable;
   'ludy_projects.portal_task': ProjectsPortalTaskTable;
+  'ludy_projects.portal_update': ProjectsPortalUpdateTable;
   'ludy_projects.project': ProjectsProjectTable;
   'ludy_projects.project_column': ProjectsProjectColumnTable;
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;
@@ -5058,6 +5060,24 @@ export interface ProjectsMemberCapacityTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_projects.portal_feedback */
+export interface ProjectsPortalFeedbackTable {
+  org_id: string;
+  id: Generated<string>;
+  portal_link_id: string;
+  project_id: string;
+  portal_task_id: string | null;
+  verdict: string;
+  author_name: string;
+  submitter_email_hash: string | null;
+  body: string | null;
+  tainted: Generated<boolean>;
+  reply_body: string | null;
+  replied_by: string | null;
+  replied_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_projects.portal_link */
 export interface ProjectsPortalLinkTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -5087,6 +5107,23 @@ export interface ProjectsPortalTaskTable {
   sort_order: Generated<number>;
   added_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.portal_update */
+export interface ProjectsPortalUpdateTable {
+  org_id: string;
+  id: Generated<string>;
+  portal_link_id: string;
+  project_id: string;
+  title: string;
+  body_md: string;
+  status: Generated<string>;
+  ai_assisted: Generated<boolean>;
+  published_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  published_by: string | null;
+  created_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 

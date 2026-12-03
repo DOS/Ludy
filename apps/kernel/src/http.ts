@@ -301,7 +301,21 @@ import {
   runPublicRoadmapVote,
   verifyRoadmapVoterClaim,
 } from './projects-public-roadmap.ts';
-import { PORTAL_PUBLIC_VIEWS_PER_MINUTE, portalView } from './projects-portal.ts';
+import {
+  PORTAL_PUBLIC_FEEDBACK_PER_MINUTE,
+  PORTAL_PUBLIC_OTP_EMAIL_REQUESTS_PER_MINUTE,
+  PORTAL_PUBLIC_OTP_REQUESTS_PER_MINUTE,
+  PORTAL_PUBLIC_OTP_VERIFIES_PER_MINUTE,
+  PORTAL_PUBLIC_VIEWS_PER_MINUTE,
+  derivePortalSessionKey,
+  formatClearPortalSessionCookie,
+  formatPortalSessionSetCookie,
+  portalFeedbackSubmit,
+  portalOtpRequest,
+  portalOtpVerify,
+  portalView,
+  verifyPortalCookieForBody,
+} from './projects-portal.ts';
 import {
   SIGN_ATTACHMENT_MAX_BYTES,
   SIGN_ATTACHMENT_UPLOADS_MAX,
@@ -590,9 +604,13 @@ export interface HttpDeps {
     ideas: RateLimiter;
     votes: RateLimiter;
   }>;
-  // Per-client rate limiter for Projects Client Portal public routes (#5893).
+  // Per-client rate limiters for Projects Client Portal public routes (#5893, #5894).
   portalLimits?: Partial<{
     views: RateLimiter;
+    otpRequest: RateLimiter;
+    emailOtpRequest: RateLimiter;
+    otpVerify: RateLimiter;
+    feedback: RateLimiter;
   }>;
   // Per-client, per-opening, and CV upload concurrency limiters for HR Stage 7F public careers routes (#5383).
   careersLimits?: Partial<{
@@ -3383,14 +3401,49 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
 
-    // Orgless public Projects Client Portal view (#5893, ADR-0062, ADR-0053):
-    // 43-char capability token in POST JSON body only, SHA-256 lookup, uniform 404, 60/min IP rate limit,
-    // 2 KB body cap, and no-store/no-referrer/noindex headers.
+    // Orgless public Projects Client Portal routes (#5893 Slice 1, #5894 Slice 2, ADR-0062, ADR-0053):
+    // 43-char capability token in POST JSON body only, SHA-256 lookup, uniform 404, optional email OTP
+    // HttpOnly signed session cookie, opt-in tainted feedback, per-IP/email rate limits,
+    // 2 KB / 8 KB body caps, and all 5 no-store/no-referrer/nosniff/noindex/frame-ancestors 'none' headers.
+    const portalSessionKey = derivePortalSessionKey(roadmapBroker, config.AUTH_JWT_SECRET);
     const portalViewLimit = deps.portalLimits?.views ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_VIEWS_PER_MINUTE });
-    app.post('/api/projects/portal/view', roadmapBodyLimit(2048), async (c) => {
+    const portalOtpReqLimit = deps.portalLimits?.otpRequest ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_OTP_REQUESTS_PER_MINUTE });
+    const portalOtpEmailLimit = deps.portalLimits?.emailOtpRequest ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_OTP_EMAIL_REQUESTS_PER_MINUTE });
+    const portalOtpVerifyLimit = deps.portalLimits?.otpVerify ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_OTP_VERIFIES_PER_MINUTE });
+    const portalFeedbackLimit = deps.portalLimits?.feedback ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_FEEDBACK_PER_MINUTE });
+
+    const setPortalSecurityHeaders = (c: Context) => {
       setRoadmapSecurityHeaders(c);
       c.header('x-robots-tag', 'noindex, nofollow');
-      const decision = portalViewLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      c.header('content-security-policy', "default-src 'none'; frame-ancestors 'none'");
+    };
+
+    const isPortalHttpsRequest = (c: Context): boolean => {
+      const forwarded = c.req.header('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+      if (forwarded === 'https') return true;
+      if (forwarded === 'http') return false;
+      try {
+        return new URL(c.req.url).protocol === 'https:';
+      } catch {
+        return config.PUBLIC_URL.startsWith('https://');
+      }
+    };
+
+    const portalBodyLimit = (maxSize: number) =>
+      bodyLimit({
+        maxSize,
+        onError: (c) => {
+          setPortalSecurityHeaders(c);
+          return c.text('Payload Too Large', 413);
+        },
+      });
+
+    const portalEdgeGuard = (ipLimit: RateLimiter): MiddlewareHandler => async (c, next) => {
+      setPortalSecurityHeaders(c);
+      if (c.req.query('token') !== undefined) {
+        return c.json({ code: 'PORTAL_QUERY_TOKEN_FORBIDDEN', message: 'Credentials must not be passed in URL query parameters' }, 400);
+      }
+      const decision = ipLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
       if (!decision.allowed) {
         warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
         c.header('retry-after', String(decision.retryAfterSeconds));
@@ -3403,17 +3456,97 @@ export function createHttpApp(deps: HttpDeps) {
           429,
         );
       }
+      await next();
+    };
+
+    const portalOpaqueInvalid = (c: Context) =>
+      c.json(
+        {
+          code: 'PORTAL_LINK_INVALID',
+          message: 'Liên kết cổng khách hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn',
+        },
+        404,
+      );
+
+    app.post('/api/projects/portal/view', portalEdgeGuard(portalViewLimit), portalBodyLimit(2048), async (c) => {
       try {
-        const view = await portalView(runtime, await c.req.json().catch(() => null));
-        return view
-          ? c.json(view)
-          : c.json(
-              {
-                code: 'PORTAL_LINK_INVALID',
-                message: 'Liên kết cổng khách hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn',
-              },
-              404,
-            );
+        const rawBody = await c.req.json().catch(() => null);
+        const verifiedCookie = verifyPortalCookieForBody(rawBody, c.req.header('cookie'), portalSessionKey);
+        const view = await portalView(runtime, rawBody, verifiedCookie?.emailHash ?? null);
+        if (verifiedCookie && (!view || view.requiresEmailOtp)) {
+          c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+        }
+        return view ? c.json(view) : portalOpaqueInvalid(c);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/projects/portal/otp/request', portalEdgeGuard(portalOtpReqLimit), portalBodyLimit(2048), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await portalOtpRequest(
+          runtime,
+          rawBody,
+          clientIp(c, config.TRUSTED_PROXY_HOPS),
+          (bucket) => portalOtpEmailLimit.take(bucket),
+        );
+        if (res.status === 'not_found') return portalOpaqueInvalid(c);
+        if (res.status === 'rate_limited') return roadmapRateLimited(c, res.retryAfterSeconds);
+        if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+        return c.json(res.result);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/projects/portal/otp/verify', portalEdgeGuard(portalOtpVerifyLimit), portalBodyLimit(2048), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await portalOtpVerify(
+          runtime,
+          rawBody,
+          clientIp(c, config.TRUSTED_PROXY_HOPS),
+          portalSessionKey,
+        );
+        if (res.status === 'not_found') return portalOpaqueInvalid(c);
+        if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+        if (res.status === 'ok') {
+          c.header(
+            'set-cookie',
+            formatPortalSessionSetCookie(res.cookie.value, res.cookie.maxAgeSeconds, isPortalHttpsRequest(c)),
+          );
+          return c.json(res.result, 200);
+        }
+        if (res.status === 'locked') {
+          c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+          return c.json({ verified: false, reason: res.reason, attemptsRemaining: res.attemptsRemaining }, 423);
+        }
+        return c.json({ verified: false, reason: res.reason, attemptsRemaining: res.attemptsRemaining }, 401);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/projects/portal/feedback', portalEdgeGuard(portalFeedbackLimit), portalBodyLimit(8192), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await portalFeedbackSubmit(
+          runtime,
+          rawBody,
+          c.req.header('cookie'),
+          portalSessionKey,
+        );
+        if (res.status === 'not_found') return portalOpaqueInvalid(c);
+        if (res.status === 'otp_required') {
+          c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+          return c.json({ code: 'PORTAL_OTP_REQUIRED', message: res.message }, 401);
+        }
+        if (res.status === 'forbidden') return c.json({ code: 'PORTAL_FEEDBACK_DISABLED', message: res.message }, 403);
+        if (res.status === 'task_not_found') return c.json({ code: 'PORTAL_TASK_NOT_FOUND', message: res.message }, 404);
+        if (res.status === 'feedback_limit') return c.json({ code: 'PORTAL_FEEDBACK_LIMIT', message: res.message }, 429);
+        if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+        return c.json(res.result, 201);
       } catch (error) {
         return problem(c, error);
       }
