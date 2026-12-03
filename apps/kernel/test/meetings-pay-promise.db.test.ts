@@ -495,7 +495,8 @@ suite('promise-to-pay pause proposal (#6098 step 1)', () => {
 
       // Recorder-only enforcement and AI-off gate.
       expect(await refuses(runMeetingPayPromise(deps, orgId, asUser('reader'), m))).toBe('FORBIDDEN');
-      expect(await refuses(runMeetingPayPromise(deps, orgId, asUser('outsider'), m))).toBe('MEETING_NOT_FOUND');
+      expect(await refuses(runMeetingPayPromise(deps, orgId, asUser('other'), m))).toBe('MEETING_NOT_FOUND');
+      expect(await refuses(runMeetingPayPromise(deps, orgId, asUser('outsider'), m))).toBe('NOT_A_MEMBER');
       expect(await refuses(runMeetingPayPromise({ ...deps, model: null }, orgId, asUser('rec'), m))).toBe('SUMMARY_OFF');
     } finally {
       setSummaryEnabled(false);
