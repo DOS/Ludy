@@ -13,7 +13,7 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { EXPORT_TABLE_NAMES, createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { ConversationDetail, ConversationEvent, ConversationRetention } from '@ludy/kernel-contract';
-import { CredentialVault, parseVaultKey, Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
+import { CredentialVault, DomainError, parseVaultKey, Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { purgeExpiredConversations, runConversationDeletions, runConversationIntake } from '../src/conversations-worker.ts';
 import { acceptMetaDeletion, conversationSignedRequestHash, metaDeletionStatus, renderMetaDeletionStatus } from '../src/meta-deletion.ts';
 import { createAuthenticator } from '../src/auth.ts';
@@ -1298,5 +1298,35 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
     );
     expect(pdLegacyErased).toEqual({ threads: 1, messages: 1 });
     expect((await rows('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, pdLegacyK1ConvId])).length).toBe(0);
+
+    // A transient 409 RETRY from kernel.conversation.ingest must leave the inbound notice pending on its lease instead of dropping it.
+    const retryEv: ConversationEvent = {
+      kind: 'comment_thread',
+      threadId: 't-retry-notice',
+      postId: 'post-1',
+      messageId: 'm-retry-notice',
+      direction: 'in',
+      contact: { id: 'u-retry-notice', name: 'Khách thử lại' },
+      text: 'Tin retry',
+      at: new Date().toISOString(),
+    };
+    await park(sandboxNoticeBody({ accountId: o.accountId, events: [retryEv] }));
+    const retryOnceRuntime = {
+      execute: async () => {
+        throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
+      },
+      query: worker.query.bind(worker),
+    } as unknown as Runtime;
+    const retryRes = await runConversationIntake({ workerDb, runtime: retryOnceRuntime, log: () => {} });
+    expect(retryRes).toEqual({ stored: 0, dropped: 0 });
+    expect(
+      (await rows<{ attempts: number }>('SELECT attempts FROM ludy_kernel.conversation_inbound_pending WHERE provider = $1 AND attempts = 1', ['sandbox'])).length,
+    ).toBeGreaterThanOrEqual(1);
+    await rows("UPDATE ludy_kernel.conversation_inbound_pending SET claimed_until = now() - interval '1 second' WHERE provider = $1 AND attempts = 1", ['sandbox']);
+    const afterRetryRes = await intake();
+    expect(afterRetryRes.stored).toBeGreaterThanOrEqual(1);
+    expect(
+      (await rows<{ body: string }>('SELECT body FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [o.orgId, 'm-retry-notice']))[0]?.body,
+    ).toBe('Tin retry');
   });
 });

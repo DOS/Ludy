@@ -209,8 +209,8 @@ async function readBackBusinessConnection(deps: IntakeDeps, lookup: BusinessLook
 }
 
 // A refusal of the command itself (the events do not fit its shape, the connection went away) is the notice's own and will
-// not change on a retry; anything else is the database or the runtime failing and is left to the lease.
-const isPermanent = (error: unknown): boolean => error instanceof DomainError && error.status >= 400 && error.status < 500;
+// not change on a retry; concurrency conflicts (`RETRY` 409) and runtime/DB failures are transient and stay on the lease.
+const isPermanent = (error: unknown): boolean => error instanceof DomainError && error.status >= 400 && error.status < 500 && error.code !== 'RETRY';
 
 // One pass over the waiting notices: how many were stored, and how many dropped.
 export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored: number; dropped: number }> {

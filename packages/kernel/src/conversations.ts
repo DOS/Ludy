@@ -651,6 +651,8 @@ async function ingestEvents(
   );
   const needLockIdx = new Set<number>();
   const newMsgIdx = new Set<number>();
+  const priorExistingMsgIds = new Set<string>();
+  const extraAuthorExtIds: string[] = [];
   if (eligibleEvents.length > 0) {
     const qIdx: number[] = [];
     const qIds: string[] = [];
@@ -666,13 +668,13 @@ async function ingestEvents(
       qIds.push(event.messageId);
       qRemoved.push(Boolean(event.removed));
       qEdited.push(Boolean(event.edited));
-      qTexts.push(event.text);
+      qTexts.push(event.edited ? event.text : '');
       qHiddenMode.push(event.hidden === undefined ? -1 : event.hidden ? 1 : 0);
       qHasAttach.push(Boolean(event.attachments && event.attachments.length > 0));
       qHasMailImages.push(Boolean(event.kind === 'email' && event.mailImages));
     }
-    const needRows = await sql<{ idx: number; already_exists: boolean }>`
-      SELECT r.idx, (m.id IS NOT NULL) AS already_exists
+    const needRows = await sql<{ idx: number; msg_id: string; already_exists: boolean; author_ext_id: string | null }>`
+      SELECT r.idx, r.msg_id, (m.id IS NOT NULL) AS already_exists, i.external_user_id AS author_ext_id
       FROM ROWS FROM (
         pg_catalog.unnest(${qIdx}::int[]),
         pg_catalog.unnest(${qIds}::text[]),
@@ -687,6 +689,8 @@ async function ingestEvents(
         ON m.org_id = ${ctx.orgId}::uuid
        AND m.channel_connection_id = ${connectionId}::uuid
        AND m.external_message_id = r.msg_id
+      LEFT JOIN ludy_kernel.conversation_identity i
+        ON i.org_id = m.org_id AND i.id = m.author_identity_id
       WHERE m.id IS NULL
          OR (r.is_removed AND m.platform_removed_at IS NULL)
          OR (
@@ -702,20 +706,33 @@ async function ingestEvents(
          )`.execute(ctx.trx);
     for (const r of needRows.rows) {
       needLockIdx.add(r.idx);
-      if (!r.already_exists) newMsgIdx.add(r.idx);
+      if (r.already_exists) {
+        priorExistingMsgIds.add(r.msg_id);
+        if (r.author_ext_id) extraAuthorExtIds.push(r.author_ext_id);
+      } else {
+        newMsgIdx.add(r.idx);
+      }
     }
   }
   const lockEntries = eligibleEvents.map((entry, idx) => ({ ...entry, idx })).filter(({ idx }) => needLockIdx.has(idx));
-  // Acquire all customer advisory locks for non-duplicate events upfront in deterministic sorted order before locking any conversation or
-  // identity row, preventing intra-batch lock inversion with concurrent erase_contact transactions.
-  const batchContactIds = [...new Set(lockEntries.map(({ event }) => event.contact.id))];
+  // Acquire all customer advisory locks (including stored authors on edits whose webhook omitted from.id) upfront in deterministic sorted
+  // order before locking any conversation or identity row, preventing intra-batch lock inversion with concurrent erase_contact transactions.
+  const hashTargets = new Set<string>(lockEntries.map(({ event }) => event.contact.id));
+  const extraK1Locks: string[] = [];
+  for (const authorExtId of extraAuthorExtIds) {
+    if (TOMBSTONE_KEY_RE.test(authorExtId)) extraK1Locks.push(authorExtId);
+    else hashTargets.add(authorExtId);
+  }
+  const batchContactIds = [...hashTargets];
   const tombstoneKeyByContact = new Map<string, string>();
-  if (batchContactIds.length > 0) {
-    const hashedBatch = await sql<{ u: string; h: string }>`
-      SELECT u, 'erased:' || ludy_kernel.conversation_identity_hash(${connection.provider}, u) AS h
-      FROM pg_catalog.unnest(${batchContactIds}::text[]) AS t(u)`.execute(ctx.trx);
-    for (const row of hashedBatch.rows) tombstoneKeyByContact.set(row.u, row.h);
-    await lockCustomerKeys(ctx, connection.provider, [...batchContactIds, ...tombstoneKeyByContact.values()]);
+  if (batchContactIds.length > 0 || extraK1Locks.length > 0) {
+    if (batchContactIds.length > 0) {
+      const hashedBatch = await sql<{ u: string; h: string }>`
+        SELECT u, 'erased:' || ludy_kernel.conversation_identity_hash(${connection.provider}, u) AS h
+        FROM pg_catalog.unnest(${batchContactIds}::text[]) AS t(u)`.execute(ctx.trx);
+      for (const row of hashedBatch.rows) tombstoneKeyByContact.set(row.u, row.h);
+    }
+    await lockCustomerKeys(ctx, connection.provider, [...batchContactIds, ...tombstoneKeyByContact.values(), ...extraK1Locks]);
     // Pre-lock existing batch conversations only for new (not yet stored) messages in deterministic id order in a single batch query.
     const directKeys = new Set<string>();
     const directKinds: string[] = [];
@@ -825,7 +842,7 @@ async function ingestEvents(
       out.ignored++;
       continue;
     }
-    const result = await ingestEvent(ctx, connectionId, connection.provider, event.replyWindowHours ?? rules.windowHours, event, reserved, tombstoneKeyByContact);
+    const result = await ingestEvent(ctx, connectionId, connection.provider, event.replyWindowHours ?? rules.windowHours, event, reserved, tombstoneKeyByContact, priorExistingMsgIds);
     if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
     else out[result]++;
   }
@@ -1119,6 +1136,7 @@ async function ingestEvent(
   original: ConversationEvent,
   reserved: MailImageSlot[],
   tombstoneKeyByContact: ReadonlyMap<string, string>,
+  priorExistingMsgIds: ReadonlySet<string>,
 ): Promise<'stored' | 'duplicates' | 'ignored' | 'deferred'> {
   // The platform says a message of ours did not reach the customer (WhatsApp's status `failed`, #3131): it only marks the stored outbound message with that
   // platform id, and never makes a message, a thread or an identity.
@@ -1259,6 +1277,9 @@ async function ingestEvent(
     return 'duplicates';
   }
   if (isTombstoneContactKey) return 'ignored';
+  // If this message existed in needRows at batch start (for example an edit with fallback contact commenter:<threadId>) and was erased
+  // before lockCustomerKeys acquired the lock, never fall through to creating a new thread or message under the fallback contact id.
+  if (priorExistingMsgIds.has(event.messageId)) return 'ignored';
   if (event.hiddenOnly) return 'ignored';
   // An edit of a Telegram message the core does not hold stores nothing: it would be a message the org never took in (one that came before its account was
   // allowed, or that was purged with its thread), brought back by a replayed or late edit that carries the first date of the message.
