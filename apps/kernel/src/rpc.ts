@@ -2547,6 +2547,9 @@ export function createRpcHandler(
       reminder: {
         overdueItems: os.meetings.reminder.overdueItems.handler(meetingsQuery('meetings.reminder.overdue_items')),
       },
+      payPromise: {
+        check: os.meetings.payPromise.check.handler(meetingsQuery('meetings.pay_promise.check')),
+      },
       template: {
         list: os.meetings.template.list.handler(meetingsQuery('meetings.template.list')),
         create: os.meetings.template.create.handler(meetingsCommand('meetings.template.create')),
