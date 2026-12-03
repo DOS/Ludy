@@ -15478,6 +15478,7 @@ export const en = {
         clientTitleLabel: 'Client-facing title (optional)',
         clientTitlePlaceholder: 'Defaults to internal task title',
         clientSeesTitle: 'The client will see this title: "{title}". Check it before you share.',
+        clientTitleRequiredNote: 'This task came from a meeting, so its own title is never shown to the client. Write a title for the client; without one the task stays off the public page.',
         clientSummaryLabel: 'Client-facing summary (optional)',
         clientSummaryPlaceholder: 'Short deliverable summary for your client',
         addTaskBtn: 'Add to portal',

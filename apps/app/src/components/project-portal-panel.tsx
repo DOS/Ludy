@@ -95,6 +95,8 @@ export function ProjectPortalPanelView({
   const [editClientSummary, setEditClientSummary] = useState('');
 
   const links = data?.links ?? [];
+  // Tasks that came from a meeting: shown to the client only under a title written for the client, so the forms say so instead of showing the task's own title (#6123).
+  const clientTitleRequired = new Set(data?.clientTitleRequiredTaskIds ?? []);
   const activeLink = useMemo(
     () => links.find((l) => l.id === selectedLinkId) ?? links[0] ?? null,
     [links, selectedLinkId],
@@ -463,9 +465,13 @@ export function ProjectPortalPanelView({
                       </div>
                       {/* What the client will read, word for word: the title typed for the client, else the task's own (a title copied from elsewhere cannot be told by its provenance, so the person sees it, #6123). */}
                       <p id="portal-add-client-sees" className="text-xs text-foreground/80 empty:hidden" data-testid="portal-add-client-sees">
-                        {addClientTitle.trim() || availableTasks.find((task) => task.id === addTaskId)?.title
-                          ? t('clientSeesTitle', { title: addClientTitle.trim() || (availableTasks.find((task) => task.id === addTaskId)?.title ?? '') })
-                          : ''}
+                        {addClientTitle.trim()
+                          ? t('clientSeesTitle', { title: addClientTitle.trim() })
+                          : addTaskId && clientTitleRequired.has(addTaskId)
+                            ? t('clientTitleRequiredNote')
+                            : availableTasks.find((task) => task.id === addTaskId)?.title
+                              ? t('clientSeesTitle', { title: availableTasks.find((task) => task.id === addTaskId)?.title ?? '' })
+                              : ''}
                       </p>
                       <Button
                         type="submit"
@@ -711,7 +717,13 @@ export function ProjectPortalPanelView({
                 className="min-h-11"
               />
               <p id="portal-edit-client-sees" className="text-xs text-foreground/80 empty:hidden" data-testid="portal-edit-client-sees">
-                {editClientTitle.trim() || editingPortalTask?.taskTitle ? t('clientSeesTitle', { title: editClientTitle.trim() || (editingPortalTask?.taskTitle ?? '') }) : ''}
+                {editClientTitle.trim()
+                  ? t('clientSeesTitle', { title: editClientTitle.trim() })
+                  : editingPortalTask && clientTitleRequired.has(editingPortalTask.taskId)
+                    ? t('clientTitleRequiredNote')
+                    : editingPortalTask?.taskTitle
+                      ? t('clientSeesTitle', { title: editingPortalTask.taskTitle })
+                      : ''}
               </p>
             </div>
             <div className="space-y-1.5">

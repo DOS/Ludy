@@ -559,6 +559,21 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
       [orgId, loopA, JSON.stringify(occurrenceOf(loopB)), loopB, users.member, JSON.stringify(occurrenceOf(loopA))],
     );
 
+    // Another organization's occurrence that names this organization's meeting task as its predecessor is never stamped, and a source_ref that is not an object is never read.
+    const otherOrg = (await createOrg(runtime, asUser('owner'), 'Công ty khác')).orgId;
+    const crossOrgId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.task (org_id, id, title, source, source_ref, created_by_type) VALUES ($1, $2, 'Lần lặp ở tổ chức khác', 'human', $3::jsonb, 'system')`,
+      [otherOrg, crossOrgId, JSON.stringify(occurrenceOf(origin))],
+    );
+    const scalarId = randomUUID();
+    const arrayId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.task (org_id, id, title, source, source_ref, created_by_type, created_by_id)
+       VALUES ($1, $2, 'Nguồn là chuỗi', 'human', $4::jsonb, 'user', $6), ($1, $3, 'Nguồn là mảng', 'human', $5::jsonb, 'user', $6)`,
+      [orgId, scalarId, arrayId, JSON.stringify('projects.recurring'), JSON.stringify([occurrenceOf(origin)]), users.member],
+    );
+
     // The backfill is the first statement of the migration (before the function it restates); running it is what the deployment does once.
     const migration = readFileSync(`${MIGRATIONS}/20270412180000_ludy_projects_portal_meeting_titles_gaps.sql`, 'utf8');
     const backfill = migration.slice(0, migration.indexOf('CREATE OR REPLACE FUNCTION'));
@@ -569,6 +584,10 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     expect(await sourceRefOf(afterMarked)).toEqual({ type: 'projects.recurring', id: marked, via: 'meetings.meeting' });
     expect(await sourceRefOf(marked)).toEqual({ type: 'projects.recurring', id: origin, via: 'meetings.meeting' });
     for (const id of [plainOrigin, p1, p2, orphan, loopA, loopB]) expect(await sourceRefOf(id)).not.toHaveProperty('via');
+    const otherOrgRef = await sqlAdmin<{ source_ref: Record<string, string> }>('SELECT source_ref FROM ludy_kernel.task WHERE org_id = $1 AND id = $2', [otherOrg, crossOrgId]);
+    expect(otherOrgRef.rows[0]?.source_ref).toEqual({ type: 'projects.recurring', id: origin });
+    const odd = await sqlAdmin<{ id: string; source_ref: unknown }>('SELECT id, source_ref FROM ludy_kernel.task WHERE org_id = $1 AND id = ANY ($2::uuid[])', [orgId, [scalarId, arrayId]]);
+    expect(Object.fromEntries(odd.rows.map((r) => [r.id, r.source_ref]))).toEqual({ [scalarId]: 'projects.recurring', [arrayId]: [occurrenceOf(origin)] });
     expect(await sourceRefOf(origin)).not.toHaveProperty('via');
     // Run again: nothing changes (no row is written, so no updated_at moves).
     const stamp = async () => (await sqlAdmin<{ updated_at: Date }>('SELECT updated_at FROM ludy_kernel.task WHERE org_id = $1 AND id = $2', [orgId, o3])).rows[0]!.updated_at.toISOString();
@@ -636,6 +655,16 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     const page = (await portalView(runtime, { token: link.token })) as { tasks: Array<{ title: string }> };
     expect(page.tasks.map((x) => x.title).sort()).toEqual(['Mục có tín hiệu từ giao dịch', 'Mục không có tín hiệu']);
     expect(JSON.stringify(page)).not.toContain('66000000');
+    // An occurrence of that task made before the rule carries no `via`: the backfill stamps it (a roadmap origin with a meeting signal), and the stamp stays when the signal is deleted later.
+    const occurrence = await sqlAdmin<{ id: string }>(
+      `INSERT INTO ludy_kernel.task (org_id, title, source, source_ref, created_by_type, created_by_id) VALUES ($1, $2, 'schedule', $3::jsonb, 'system', NULL) RETURNING id`,
+      [orgId, SECRET, JSON.stringify({ type: 'projects.recurring', id: fromMeetingSignal })],
+    );
+    const migration = readFileSync(`${MIGRATIONS}/20270412180000_ludy_projects_portal_meeting_titles_gaps.sql`, 'utf8');
+    await sqlAdmin(migration.slice(0, migration.indexOf('CREATE OR REPLACE FUNCTION')));
+    const stamped = await sqlAdmin<{ source_ref: Record<string, string> }>('SELECT source_ref FROM ludy_kernel.task WHERE org_id = $1 AND id = $2', [orgId, occurrence.rows[0]!.id]);
+    expect(stamped.rows[0]?.source_ref).toEqual({ type: 'projects.recurring', id: fromMeetingSignal, via: 'meetings.meeting' });
+
     // With a client title it shows, under that title only; clearing it is refused.
     const row = await sqlAdmin<{ id: string }>('SELECT id FROM ludy_projects.portal_task WHERE org_id = $1 AND task_id = $2', [orgId, fromMeetingSignal]);
     await exec('member', 'projects.portal.task.update', { portalTaskId: row.rows[0]!.id, clientTitle: 'Tính năng khách đề xuất' });
@@ -643,6 +672,10 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     expect(shown.tasks.map((x) => x.title)).toContain('Tính năng khách đề xuất');
     expect(JSON.stringify(shown)).not.toContain('66000000');
     expect(await refuses(exec('member', 'projects.portal.task.update', { portalTaskId: row.rows[0]!.id, clientTitle: null }))).toBe('PORTAL_CLIENT_TITLE_REQUIRED');
+    // The stamp on the occurrence stays when the supporting signal is deleted later, so the occurrence is still held back.
+    await sqlAdmin(`DELETE FROM ludy_projects.roadmap_signal WHERE org_id = $1 AND source_type = 'meetings.meeting'`, [orgId]);
+    const stillStamped = await sqlAdmin<{ source_ref: Record<string, string> }>('SELECT source_ref FROM ludy_kernel.task WHERE org_id = $1 AND id = $2', [orgId, occurrence.rows[0]!.id]);
+    expect(stillStamped.rows[0]?.source_ref.via).toBe('meetings.meeting');
   });
 
   it('enforces RBAC, LE scope, creator removal fail-closed, and app/entitlement gates over HTTP', async () => {

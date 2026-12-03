@@ -3,19 +3,24 @@
 --
 -- 1) Recurring occurrences made before #6121 carry no `via` (the meeting type of their series origin), so the portal still showed their own title. An occurrence's source_ref is
 --    {type: 'projects.recurring', id: <the occurrence it was copied from>}. A read-time walk up the chain would have to run for every recurring task on every public page view (a non-meeting series is proven
---    non-meeting only by reaching its root, and the chain grows with each occurrence), so the existing unmarked occurrences below a meetings.* task, or below an occurrence marked with a meetings.* `via`, are stamped
---    once here with the same `via` code now writes. The walk goes top-down, from the meeting origins to the unmarked occurrences that name them as their predecessor (each occurrence names exactly one), so its cost
---    is the number of occurrences, and it needs no depth cap: a chain of any length is stamped, and a loop of occurrences, which hangs off no origin, is never reached (the recursive UNION also drops a repeated row).
---    The walk joins on org_id at every hop, so a chain never leaves its organization. Only `source_ref.via` is added (the rest of source_ref is kept). An occurrence whose predecessor was deleted cannot be traced and stays
---    unmarked (an accepted limit, written in docs/plan/projects-client-portal.md). The task trigger ludy_kernel.task_before_update sets updated_at := now() on every UPDATE, so the rows the backfill stamps get a new
---    updated_at (no other column changes, and revision only moves with title, description, checklist, assignee, due or status); only rows that change are touched, and running it again changes nothing.
+--    non-meeting only by reaching its root, and the chain grows with each occurrence), so the existing unmarked occurrences of a series with a meeting origin are stamped once here with the same `via` code now
+--    writes. A meeting origin is a meetings.* task, an occurrence already marked with a meetings.* via, or a task made from a roadmap item that a meeting signal supports (an org-scoped roadmap_signal row of
+--    source type meetings.meeting; recurring.ts stamps the same via on new occurrences of such a task). The task table has no index on source_ref ->> 'id', so a walk down from the origins would rescan the
+--    occurrences once per level (depth times occurrences). The walk therefore goes UP the chain from its tails (an unmarked occurrence that no other unmarked occurrence names as its predecessor), once per
+--    series: every step is a primary-key lookup of one task, the path of each tail is visited once, and the cost is the number of occurrences times a log factor (a series that forks is walked once per tail). The
+--    origin found at the top of a path decides the via of every unmarked occurrence on it. There is no depth cap: the walk is a recursive UNION, which drops a repeated row, so a loop terminates (and a loop with no
+--    tail is never entered). Every hop joins on org_id, so a chain never leaves its organization; a source_ref that is not an object is never read. Only `source_ref.via` is added (the rest of source_ref is
+--    kept). An occurrence whose predecessor was deleted cannot be traced and stays unmarked (an accepted limit, written in docs/plan/projects-client-portal.md). The task trigger
+--    ludy_kernel.task_before_update runs on every UPDATE: it sets updated_at := now() on the rows the backfill stamps and normalizes done_at and completed_by on a row that breaks its invariants (a row that
+--    does not is unchanged in those columns); revision only moves with title, description, checklist, assignee, due or status. Only rows that change are touched, and running it again changes nothing. This
+--    migration should run after the #6121 code is live (so no new unmarked occurrence of a meeting task appears after it); it is idempotent, so it can be run again after the deploy.
 -- 2) A task made from a roadmap item (source_ref type projects.roadmap_item) that a meeting signal supports (a roadmap_signal row of source_type meetings.meeting for that item) is treated like a meeting task: the portal
 --    shows it only under a client title. portal_link_view is restated from 20270412060000 with that one more condition (computed once per row in a lateral subquery) and nothing else; the signature, owner (definer),
 --    search_path, revokes and grant are those of the original.
 SET LOCAL lock_timeout = '2s';
 
 -- migration-lint: cross-module #6123 stamps `via` on the source_ref of existing recurring occurrences (the portal's meeting-title rule reads it); the data is the task row's own, no schema change
-WITH RECURSIVE occurrence AS (
+WITH RECURSIVE occurrence AS MATERIALIZED (
   -- Occurrences that carry no `via` yet, with the id of the task each was copied from.
   SELECT t.org_id, t.id,
     CASE
@@ -25,24 +30,53 @@ WITH RECURSIVE occurrence AS (
   WHERE pg_catalog.jsonb_typeof(t.source_ref) = 'object'
     AND t.source_ref ->> 'type' = 'projects.recurring'
     AND NOT (t.source_ref ? 'via')
-), origin AS (
-  -- The tasks that carry a meeting type: a meetings.* task, or an occurrence already marked with a meetings.* via.
-  SELECT t.org_id, t.id,
-    CASE
-      WHEN pg_catalog.left(t.source_ref ->> 'type', 9) = 'meetings.' THEN t.source_ref ->> 'type'
-      ELSE t.source_ref ->> 'via'
-    END AS meeting_type
-  FROM ludy_kernel.task t
-  WHERE pg_catalog.jsonb_typeof(t.source_ref) = 'object'
-    AND (pg_catalog.left(t.source_ref ->> 'type', 9) = 'meetings.' OR pg_catalog.left(t.source_ref ->> 'via', 9) = 'meetings.')
-), stamped AS (
-  SELECT o.org_id, c.id, o.meeting_type
-  FROM origin o
-  JOIN occurrence c ON c.org_id = o.org_id AND c.predecessor_id = o.id
+), tail AS (
+  SELECT o.org_id, o.id
+  FROM occurrence o
+  WHERE NOT EXISTS (SELECT 1 FROM occurrence c WHERE c.org_id = o.org_id AND c.predecessor_id = o.id)
+), walk AS (
+  -- Up the chain from each tail: one row per task on the path (the tail, each predecessor, and the first task that is not an unmarked occurrence).
+  SELECT t.id AS tail_id, t.org_id, t.id AS cur_id
+  FROM tail t
   UNION
-  SELECT s.org_id, c.id, s.meeting_type
-  FROM stamped s
-  JOIN occurrence c ON c.org_id = s.org_id AND c.predecessor_id = s.id
+  SELECT w.tail_id, w.org_id, (c.source_ref ->> 'id')::uuid
+  FROM walk w
+  JOIN ludy_kernel.task c ON c.org_id = w.org_id AND c.id = w.cur_id
+  WHERE pg_catalog.jsonb_typeof(c.source_ref) = 'object'
+    AND c.source_ref ->> 'type' = 'projects.recurring'
+    AND NOT (c.source_ref ? 'via')
+    AND c.source_ref ->> 'id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+), top AS (
+  -- The task at the top of each path, when it carries a meeting type: a meetings.* task, an occurrence already marked with a meetings.* via, or a task made from a roadmap item a meeting signal supports.
+  SELECT w.tail_id, w.org_id,
+    CASE
+      WHEN pg_catalog.left(e.source_ref ->> 'type', 9) = 'meetings.' THEN e.source_ref ->> 'type'
+      WHEN pg_catalog.left(e.source_ref ->> 'via', 9) = 'meetings.' THEN e.source_ref ->> 'via'
+      ELSE 'meetings.meeting'
+    END AS meeting_type
+  FROM walk w
+  JOIN ludy_kernel.task e ON e.org_id = w.org_id AND e.id = w.cur_id
+  WHERE pg_catalog.jsonb_typeof(e.source_ref) = 'object'
+    AND NOT (e.source_ref ->> 'type' = 'projects.recurring' AND NOT (e.source_ref ? 'via'))
+    AND (
+      pg_catalog.left(e.source_ref ->> 'type', 9) = 'meetings.'
+      OR pg_catalog.left(e.source_ref ->> 'via', 9) = 'meetings.'
+      OR (
+        e.source_ref ->> 'type' = 'projects.roadmap_item'
+        AND e.source_ref ->> 'id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        AND EXISTS (
+          SELECT 1 FROM ludy_projects.roadmap_signal rs
+          WHERE rs.org_id = e.org_id
+            AND rs.roadmap_item_id = (e.source_ref ->> 'id')::uuid
+            AND rs.source_type = 'meetings.meeting'
+        )
+      )
+    )
+), stamped AS (
+  SELECT DISTINCT o.org_id, o.id, p.meeting_type
+  FROM walk w
+  JOIN top p ON p.tail_id = w.tail_id AND p.org_id = w.org_id
+  JOIN occurrence o ON o.org_id = w.org_id AND o.id = w.cur_id
 )
 UPDATE ludy_kernel.task t
 SET source_ref = t.source_ref || pg_catalog.jsonb_build_object('via', s.meeting_type)

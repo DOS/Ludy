@@ -353,11 +353,41 @@ export const projectPortalLinkList = defineQuery({
       );
     });
 
+    // The same rule as the public view and the add/update commands, for the tasks of this project (read under the caller's row security).
+    const required = await sql<{ id: string }>`
+      SELECT t.id
+      FROM ludy_projects.project_task pjt
+      JOIN ludy_kernel.task t ON t.org_id = pjt.org_id AND t.id = pjt.task_id
+      WHERE pjt.org_id = ${ctx.orgId}::uuid
+        AND pjt.project_id = ${project.id}::uuid
+        AND COALESCE(
+          pg_catalog.jsonb_typeof(t.source_ref) = 'object'
+          AND (
+            pg_catalog.left(t.source_ref ->> 'type', 9) = 'meetings.'
+            OR pg_catalog.left(t.source_ref ->> 'via', 9) = 'meetings.'
+            OR (
+              t.source_ref ->> 'type' = 'projects.roadmap_item'
+              AND EXISTS (
+                SELECT 1 FROM ludy_projects.roadmap_signal rs
+                WHERE rs.org_id = t.org_id
+                  AND rs.roadmap_item_id = CASE
+                    WHEN t.source_ref ->> 'id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (t.source_ref ->> 'id')::uuid
+                  END
+                  AND rs.source_type = 'meetings.meeting'
+              )
+            )
+          ),
+          false
+        )
+      ORDER BY t.id
+      LIMIT 1000`.execute(ctx.trx);
+
     return {
       projectId: project.id,
       canWrite: canWriteProject(ctx.role, project.status),
       canManage: canManageProj,
       links,
+      clientTitleRequiredTaskIds: required.rows.map((r) => r.id),
     };
   },
 });
