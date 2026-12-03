@@ -239,17 +239,18 @@ describe('module screens against the router (#1652)', () => {
         ],
       ],
       // The HR app (#2530, #4300, #4447): the staff list and attendance for owners and admins, plus self-service My HR portal for members.
-      ['hr', [['people', ['hr/employees', 'hr/attendance', 'hr/recruiting', 'hr/payroll', 'hr/declarations', 'hr/my']]]],
+      // Lean nav F6 (#4796): the declarations are a tab of Bảng lương, and Tuyển dụng is in "Thêm".
+      ['hr', [['people', ['hr/employees', 'hr/attendance', 'hr/payroll', 'hr/my']], ['more', ['hr/recruiting']]]],
       // The eSign app (#3325, #3526, #3554, #4797): envelopes primary entry (with Templates tab), and Verify PDF in "Thêm".
       ['sign', [['sign', ['sign/envelopes']], ['more', ['sign/verify']]]],
-      // Ludy AI (#3225): the team's settings, the AI use and budgets (moved from the AI team screen) and the AI connections (moved from Settings).
-      ['ai', [['ai', ['agents', 'ai-usage', 'ai-connections']]]],
+      // Ludy AI (#3225, lean nav F8 #4798): the team of coworkers; the AI budget is its second tab (managers only) and the AI connections are a card of Settings > Kết nối.
+      ['ai', [['ai', ['agents']]]],
     ]);
     expect(TOP_ITEMS.map((i) => [i.to, i.label])).toEqual([['/o/$slug/overview', 'overview']]);
     expect(BELL_ITEM && [BELL_ITEM.to, BELL_ITEM.label]).toEqual(['/o/$slug/notifications', 'alerts']);
     expect(ADMIN_ITEMS.map((i) => [i.to, i.label])).toEqual([['/o/$slug/settings', 'settings']]);
     expect(ALL_NAV.map((i) => i.label)).toEqual([
-      'overview', 'tasks', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'deals', 'social', 'bookings', 'ads', 'reports', 'employees', 'hrAttendance', 'recruiting', 'payroll', 'declarations', 'hrMy', 'signEnvelopes', 'signVerify', 'agents', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'documentsAll', 'vouchers', 'household', 'marketplace', 'fixedAssets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'bankTemplates', 'socialNotifications', 'adsCampaigns', 'companies', 'myWork', 'signTemplates', 'signSettings',
+      'overview', 'tasks', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'deals', 'social', 'bookings', 'ads', 'reports', 'employees', 'hrAttendance', 'payroll', 'hrMy', 'recruiting', 'signEnvelopes', 'signVerify', 'agents', 'alerts', 'settings', 'inbox', 'aiUsage', 'aiConnections', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'documentsAll', 'vouchers', 'household', 'marketplace', 'fixedAssets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialNotifications', 'adsCampaigns', 'companies', 'myWork', 'signTemplates', 'signSettings',
     ]);
   });
 
@@ -258,14 +259,9 @@ describe('module screens against the router (#1652)', () => {
     const forManager = visibleApps(base, { manager: true, hrMember: true, showAiConnections: true });
     const hrManager = forManager.find((a) => a.id === 'hr');
     expect(hrManager?.home).toBe('/o/$slug/hr/employees');
-    expect(hrManager?.groups[0]?.items.map((i) => i.to)).toEqual([
-      '/o/$slug/hr/employees',
-      '/o/$slug/hr/attendance',
-      '/o/$slug/hr/recruiting',
-      '/o/$slug/hr/payroll',
-      '/o/$slug/hr/declarations',
-      '/o/$slug/hr/my',
-    ]);
+    // Lean nav F6 (#4796): four items; Bảng kê khai báo is a tab of Bảng lương, and Tuyển dụng is the one item of "Thêm".
+    expect(hrManager?.groups[0]?.items.map((i) => i.to)).toEqual(['/o/$slug/hr/employees', '/o/$slug/hr/attendance', '/o/$slug/hr/payroll', '/o/$slug/hr/my']);
+    expect(hrManager?.groups.at(-1)).toMatchObject({ id: 'more', items: [{ to: '/o/$slug/hr/recruiting' }] });
 
     const forMember = visibleApps(base, { manager: false, hrMember: true, showAiConnections: false });
     const hrMember = forMember.find((a) => a.id === 'hr');

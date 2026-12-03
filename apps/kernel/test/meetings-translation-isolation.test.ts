@@ -194,6 +194,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_projects_client_portal.sql',
       // #6023 (eSign Slice 7c-4): org_purge restates the full table list with ludy_sign.envelope_page_text added.
       'ludy_kernel_org_purge_sign_vault_pages.sql',
+      // #6022 (eSign Slice 7c-2): org_purge restates the full table list with ludy_sign.envelope_comment added.
+      'ludy_kernel_org_purge_sign_comments.sql',
     ]);
   });
 });

@@ -17,6 +17,8 @@ import { MySessions } from '../../components/sessions.tsx';
 import { TwoFactorCard } from '../../components/two-factor.tsx';
 import { AccountRulesCard } from '../account-rules.tsx';
 import { ChartOfAccountsCard } from '../accounts.tsx';
+import { aiConnectionsVisible } from '../../lib/agents.ts';
+import { getConfig } from '../../lib/auth.ts';
 import { ApprovalPresetCard } from '../approval-preset.tsx';
 import { BankAccountNumbersCard } from '../bank-account-numbers.tsx';
 import { BankAccountRulesCard } from '../bank-account-rules.tsx';
@@ -238,7 +240,7 @@ export function SettingsAccountingPage() {
   );
 }
 
-// Kết nối, with the finance or sign module: the bank feed, the e-invoice provider, the numbers of the bank accounts, and eSign setup (#4797).
+// Kết nối, with the finance or sign module: the bank feed, the e-invoice provider, the numbers of the bank accounts, eSign setup (#4797), and the connections of other AI tools (lean nav F8, #4798).
 export function SettingsConnectionsPage() {
   const t = useTranslations('settings');
   const root = useTranslations();
@@ -272,6 +274,23 @@ export function SettingsConnectionsPage() {
                 </Link>
               </Card>
             </Anchor>
+          )}
+          {/* The connections of other AI tools (MCP) sit here with the other integrations (lean nav F8, #4798); the route keeps its address, and the deployment's rule (`aiConnectionsVisible`) still decides whether it shows. */}
+          {aiConnectionsVisible(getConfig().mcpEnabled) && (
+            <Card className="flex-row flex-wrap items-center justify-between gap-3 p-4" data-testid="settings-ai-connections-card">
+              <div className="min-w-0 flex-1 space-y-1">
+                <p className="text-sm font-medium text-muted-foreground">{root('nav.apps.ai')}</p>
+                <p className="text-sm text-subtle-foreground">{t('aiConnectionsHint')}</p>
+              </div>
+              <Link
+                to="/o/$slug/ai-connections"
+                params={{ slug: org.slug }}
+                className={buttonVariants({ variant: 'outline', size: 'lg' })}
+                data-testid="settings-ai-connections-link"
+              >
+                {root('nav.aiConnections')}
+              </Link>
+            </Card>
           )}
         </>
       )}

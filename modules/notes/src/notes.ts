@@ -447,7 +447,10 @@ const zNoteFromMeetingSummaryCommand = z.strictObject({
 
 // Saves a meeting's summary as a shared org note linked to the meeting (#1679, step N10). Always starts tainted until
 // the author edits its title or body. Sensitive summary text is read by the API handler via Runtime.query before calling
-// this command, since Runtime.lookup refuses sensitive queries inside a command transaction.
+// this command, since Runtime.lookup refuses sensitive queries inside a command transaction. The note is text copied from
+// the meeting, so it carries source_meeting_id (kind 'summary', #6036): the meeting's delete, retention purge, replay shred,
+// the recorder's redaction and the owner's personal-data erasure remove it, as they remove a procedure note. Once the
+// author edits it, it is still a copy of the meeting's words, so it still goes; a note written or linked by hand does not.
 export const noteFromMeetingSummary = defineCommand({
   name: 'notes.note.from_meeting_summary',
   input: zNoteFromMeetingSummaryCommand,
@@ -472,6 +475,8 @@ export const noteFromMeetingSummary = defineCommand({
         body,
         tags: [],
         tainted: true,
+        source_meeting_id: input.meetingId,
+        source_kind: 'summary',
         created_at: ctx.now,
         updated_at: ctx.now,
       })
@@ -540,6 +545,7 @@ export const noteFromMeetingProcedure = defineCommand({
         tags: [],
         tainted: true,
         source_meeting_id: input.meetingId,
+        source_kind: 'procedure',
         created_at: ctx.now,
         updated_at: ctx.now,
       })

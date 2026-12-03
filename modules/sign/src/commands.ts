@@ -7,7 +7,6 @@ import { z } from 'zod';
 import {
   SIGN_DELIVERY_MODES,
   SIGN_FIELD_TYPES,
-  SIGN_RELATIONSHIP_KINDS,
   SIGN_ROUTING_MODES,
   SIGN_SIGNER_ROLES,
   SIGN_SOURCE_KINDS,
@@ -17,6 +16,7 @@ import {
 } from '@ludy/db';
 import { EXTRACT_LIMITS } from '@ludy/extract-contract';
 import {
+  SIGN_FOLLOWUP_RELATIONSHIP_KINDS,
   SIGN_MAX_PAGES,
   SIGN_SHA256_HEX_PATTERN,
   SIGN_UNCONDITIONAL_FIELD_TYPES,
@@ -89,6 +89,7 @@ import {
 } from './shared.ts';
 import { signDepositCommands } from './deposit.ts';
 import { signCaCommands } from './ca.ts';
+import { signCommentCommands } from './comments.ts';
 import { signKycCommands } from './kyc.ts';
 import { resolveSealedContractValueFromFields, signObligationCommands } from './obligations.ts';
 import { signPlaybookCommands } from './playbook.ts';
@@ -306,7 +307,7 @@ export const envelopeCreate = defineCommand({
 
 const zEnvelopeCreateFollowup = z.strictObject({
   parentEnvelopeId: zId,
-  relationshipKind: z.enum(SIGN_RELATIONSHIP_KINDS),
+  relationshipKind: z.enum(SIGN_FOLLOWUP_RELATIONSHIP_KINDS),
   title: z.string().trim().min(1).max(300),
   subject: z.string().trim().min(1).max(300).nullable().optional(),
   message: z.string().trim().max(5000).nullable().optional(),
@@ -2705,4 +2706,5 @@ export const signCommands = [
   ...signDepositCommands,
   ...signDossierCommands,
   ...signPageTextCommands,
+  ...signCommentCommands,
 ];
