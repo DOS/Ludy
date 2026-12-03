@@ -12,7 +12,7 @@ import { DateInput } from '../components/date-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { MisaCheckPanel } from '../components/misa-check-panel.tsx';
-import { Empty, ErrorText, ListSkeleton, PageHeader } from '../components/ui.tsx';
+import { Empty, ErrorText, ListSkeleton, LoadError, PageHeader } from '../components/ui.tsx';
 import { apiFetch, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { useFormat } from '../i18n/provider.tsx';
 import { isZeroAmount } from '../lib/decimal.ts';
@@ -292,7 +292,7 @@ export function JournalPage() {
       {journal.isPending ? (
         <ListSkeleton />
       ) : journal.error ? (
-        <ErrorText>{errorMessage(journal.error)}</ErrorText>
+        <LoadError error={journal.error} refetch={journal.refetch} isFetching={journal.isFetching} />
       ) : (journal.data?.length ?? 0) === 0 ? (
         // A date range that matches nothing says so; an empty journal says what fills it (#1256).
         from || to ? (
