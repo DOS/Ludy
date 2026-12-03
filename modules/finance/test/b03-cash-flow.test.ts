@@ -139,4 +139,53 @@ describe('buildB03Direct (TT133 B03-DNN draft)', () => {
     expect(m['50']).toBe('-10500000');
     expect(m['70']).toBe('9500000');
   });
+
+  it('offsets customer refunds on ct01 and supplier refunds on ct02 symmetrically', () => {
+    const entries: CashFlowEntry[] = [
+      // Customer receipt 50M + customer refund 10M (131) + sales return with VAT 5.5M (511 + 3331) -> net ct01 = 34.5M
+      {
+        entryId: 'e-cust-in',
+        reversal: false,
+        lines: [{ accountCode: '1121', debit: '50000000', credit: '0' }, { accountCode: '131', debit: '0', credit: '50000000' }],
+      },
+      {
+        entryId: 'e-cust-refund',
+        reversal: false,
+        lines: [{ accountCode: '131', debit: '10000000', credit: '0' }, { accountCode: '1121', debit: '0', credit: '10000000' }],
+      },
+      {
+        entryId: 'e-sale-return',
+        reversal: false,
+        lines: [
+          { accountCode: '5111', debit: '5000000', credit: '0' },
+          { accountCode: '33311', debit: '500000', credit: '0' },
+          { accountCode: '1111', debit: '0', credit: '5500000' },
+        ],
+      },
+      // Supplier payment 30M (331) + supplier refund 4M (331) + purchase return refund 2M (156) -> net ct02 = -24M
+      {
+        entryId: 'e-supp-out',
+        reversal: false,
+        lines: [{ accountCode: '331', debit: '30000000', credit: '0' }, { accountCode: '1121', debit: '0', credit: '30000000' }],
+      },
+      {
+        entryId: 'e-supp-refund',
+        reversal: false,
+        lines: [{ accountCode: '1121', debit: '4000000', credit: '0' }, { accountCode: '331', debit: '0', credit: '4000000' }],
+      },
+      {
+        entryId: 'e-inv-refund',
+        reversal: false,
+        lines: [{ accountCode: '1111', debit: '2000000', credit: '0' }, { accountCode: '1561', debit: '0', credit: '2000000' }],
+      },
+    ];
+    const m = byCode(buildB03Direct('10000000', entries).lines);
+    expect(m['01']).toBe('34500000');
+    expect(m['02']).toBe('-24000000');
+    expect(m['06']).toBe('0');
+    expect(m['07']).toBe('0');
+    expect(m['20']).toBe('10500000');
+    expect(m['50']).toBe('10500000');
+    expect(m['70']).toBe('20500000');
+  });
 });

@@ -104,31 +104,36 @@ const INVESTING_PREFIXES = ['128', '228'] as const;
 function classifyCashFlowCode(accountCode: string, isInflow: boolean, entryAccounts: ReadonlySet<string>): B03DirectCode {
   if (accountCode.startsWith('413')) return '61';
   const hasLongTermAsset = LONG_TERM_ASSET_PREFIXES.some((p) => hasPrefix(entryAccounts, p));
+  const hasSales = hasPrefix(entryAccounts, '511') || hasPrefix(entryAccounts, '131');
+
+  // Investing and financing rules come before symmetric operating rules so VAT on fixed-asset purchases
+  // (133 + 211/217/241) and disposal proceeds/VAT (711/3331 + 211/217/241) stay in investing cash flows.
   if (isInflow) {
     if (accountCode.startsWith('411')) return '31';
     if (accountCode.startsWith('341')) return '33';
     if (LONG_TERM_ASSET_PREFIXES.some((p) => accountCode.startsWith(p))) return '22';
     if ((accountCode.startsWith('711') || accountCode.startsWith('3331')) && hasLongTermAsset) return '22';
     if (INVESTING_PREFIXES.some((p) => accountCode.startsWith(p))) return '24';
-    if (accountCode.startsWith('131') || accountCode.startsWith('511') || accountCode.startsWith('3387')) return '01';
-    const hasSales = hasPrefix(entryAccounts, '511') || hasPrefix(entryAccounts, '131');
-    if (accountCode.startsWith('3331') && hasSales) return '01';
-    if (accountCode.startsWith('515')) return hasSales ? '01' : '25';
-    return '06';
+  } else {
+    if (accountCode.startsWith('411') || accountCode.startsWith('419')) return '32';
+    if (accountCode.startsWith('341')) return '34';
+    if (accountCode.startsWith('421')) return '35';
+    if (LONG_TERM_ASSET_PREFIXES.some((p) => accountCode.startsWith(p))) return '21';
+    if (accountCode.startsWith('133') && hasLongTermAsset) return '21';
+    if (INVESTING_PREFIXES.some((p) => accountCode.startsWith(p))) return '23';
   }
-  if (accountCode.startsWith('411') || accountCode.startsWith('419')) return '32';
-  if (accountCode.startsWith('341')) return '34';
-  if (accountCode.startsWith('421')) return '35';
-  if (LONG_TERM_ASSET_PREFIXES.some((p) => accountCode.startsWith(p))) return '21';
-  if (accountCode.startsWith('133') && hasLongTermAsset) return '21';
-  if (INVESTING_PREFIXES.some((p) => accountCode.startsWith(p))) return '23';
+
+  // Symmetric operating classifications under TT133 so customer and supplier refunds offset their original lines.
+  if (accountCode.startsWith('131') || accountCode.startsWith('511') || accountCode.startsWith('3387')) return '01';
+  if (accountCode.startsWith('3331') && hasSales) return '01';
+  if (accountCode.startsWith('515')) return hasSales ? '01' : isInflow ? '25' : '07';
+  if (SUPPLIER_PREFIXES.some((p) => accountCode.startsWith(p))) return '02';
   if (accountCode.startsWith('334')) return '03';
   if (accountCode.startsWith('6351')) return '04';
   // Realized FX loss (635, excluding interest 6351) on a 331 vendor settlement is part of cash paid to suppliers.
   if (accountCode.startsWith('635') && hasPrefix(entryAccounts, '331')) return '02';
   if (accountCode.startsWith('3334') || accountCode.startsWith('821')) return '05';
-  if (SUPPLIER_PREFIXES.some((p) => accountCode.startsWith(p))) return '02';
-  return '07';
+  return isInflow ? '06' : '07';
 }
 
 function addToBucket(buckets: Map<B03DirectCode, DecimalValue>, code: B03DirectCode, delta: DecimalValue): void {

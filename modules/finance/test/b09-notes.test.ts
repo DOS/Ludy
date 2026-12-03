@@ -23,7 +23,7 @@ describe('buildB09Notes (TT133 B09-DNN draft)', () => {
       { accountCode: '4211', partyId: null, debit: '0', credit: '35000000' },
     ];
 
-    const activity: B09RawRow[] = [
+    const movements: B09RawRow[] = [
       { accountCode: '1121', partyId: null, debit: '50000000', credit: '10000000' },
       { accountCode: '131', partyId: 'c1', debit: '30000000', credit: '20000000' },
       { accountCode: '131', partyId: 'c2', debit: '0', credit: '5000000' },
@@ -33,7 +33,7 @@ describe('buildB09Notes (TT133 B09-DNN draft)', () => {
       { accountCode: '4212', partyId: null, debit: '0', credit: '18000000' },
     ];
 
-    const b09 = buildB09Notes({ opening, activity, parties });
+    const b09 = buildB09Notes({ opening, movements, parties });
 
     expect(b09.cash.total).toEqual({
       opening: '100000000',
@@ -103,7 +103,7 @@ describe('buildB09Notes (TT133 B09-DNN draft)', () => {
   it('includes direct 214 depreciation (excluding 2147) and avoids double-counting 911 closing transfers in equity', () => {
     const b09 = buildB09Notes({
       opening: [{ accountCode: '4111', partyId: null, debit: '0', credit: '50000000' }],
-      activity: [
+      movements: [
         { accountCode: '211', partyId: null, debit: '30000000', credit: '0' },
         { accountCode: '214', partyId: null, debit: '0', credit: '3000000' },
         { accountCode: '2147', partyId: null, debit: '0', credit: '1000000' },

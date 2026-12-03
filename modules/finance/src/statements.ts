@@ -165,7 +165,7 @@ interface SnapshotResult {
   lastYearCashOpening: string;
   lastYearCashLines: RawCashLine[];
   b09Opening: B09RawRow[];
-  b09Activity: B09RawRow[];
+  b09Movements: B09RawRow[];
   b09Parties: Map<string, B09PartyInfo>;
 }
 
@@ -265,7 +265,7 @@ async function statementSnapshot(
     const rows = await query.orderBy('part').orderBy('account_code').execute();
     const split = emptySplit();
     for (const { part, ...row } of rows) split[part as Part].push(row as BalanceRow);
-    return { split, cashOpening: '0', cashLines: [], lastYearCashOpening: '0', lastYearCashLines: [], b09Opening: [], b09Activity: [], b09Parties: new Map() };
+    return { split, cashOpening: '0', cashLines: [], lastYearCashOpening: '0', lastYearCashLines: [], b09Opening: [], b09Movements: [], b09Parties: new Map() };
   }
 
   const b09OpenSql = options.includeB09 ? b09RowsQuery(ctx, legalEntityId, null, period.from, false) : sql`SELECT NULL::text AS account_code, NULL::uuid AS party_id, '0'::numeric AS debit, '0'::numeric AS credit WHERE false`;
@@ -318,7 +318,7 @@ async function statementSnapshot(
     lastYearCashOpening: row.last_cash_opening ?? '0',
     lastYearCashLines: row.last_cash_lines ?? [],
     b09Opening: toB09(row.b09_opening ?? []),
-    b09Activity: toB09(row.b09_activity ?? []),
+    b09Movements: toB09(row.b09_activity ?? []),
     b09Parties,
   };
 }
@@ -384,7 +384,7 @@ async function readStatements(
       lastYear: plan?.lastYear && lastB03 ? { period: plan.lastYear.period, from: plan.lastYear.from, to: plan.lastYear.to, amounts: amountsOf(lastB03.lines) } : null,
     };
   }
-  const b09 = includeB09 ? buildB09Notes({ opening: snapshot.b09Opening, activity: snapshot.b09Activity, parties: snapshot.b09Parties }) : undefined;
+  const b09 = includeB09 ? buildB09Notes({ opening: snapshot.b09Opening, movements: snapshot.b09Movements, parties: snapshot.b09Parties }) : undefined;
   const body: StatementsBody = {
     period,
     regime: books.regime,

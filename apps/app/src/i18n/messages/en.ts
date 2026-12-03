@@ -13046,7 +13046,7 @@ export const en = {
     htkkFile: '{brandSlug}-bctc-{year}-{org}.xml',
     htkkCashFlowLabel: 'Cash flow appendix (B03-DNN)',
     htkkCashFlowNone: 'Without B03-DNN (B01a + B02 + F01, default)',
-    htkkCashFlowDirect: 'Include B03-DNN direct (PL_LCTTTT - Draft, pending #61)',
+    htkkCashFlowDirect: 'Include B03-DNN direct (Draft, pending #61)',
     htkkB03Draft: 'Draft B03-DNN (Direct method): counter-account cash flow classification is pending accountant confirmation in #61; verify in HTKK before filing.',
     htkkWarnings: {
       YEAR_NOT_CLOSED: "This year has no year-end closing entries: the result is not in 4212 yet. Close the year (Journal, Year-end closing) before filing.",

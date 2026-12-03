@@ -148,7 +148,7 @@ function hasAnyMovement(m: Movement): boolean {
 
 function collectByPrefix(
   opening: ReadonlyArray<B09RawRow>,
-  activity: ReadonlyArray<B09RawRow>,
+  movements: ReadonlyArray<B09RawRow>,
   prefixes: ReadonlyArray<string>,
   exclude: ReadonlyArray<string> = [],
 ): Movement {
@@ -159,7 +159,7 @@ function collectByPrefix(
     result.openingDebit = result.openingDebit.plus(parseDecimal(r.debit));
     result.openingCredit = result.openingCredit.plus(parseDecimal(r.credit));
   }
-  for (const r of activity) {
+  for (const r of movements) {
     if (!matches(r.accountCode)) continue;
     result.debit = result.debit.plus(parseDecimal(r.debit));
     result.credit = result.credit.plus(parseDecimal(r.credit));
@@ -170,7 +170,7 @@ function collectByPrefix(
 function buildPartySection(
   prefix: string,
   opening: ReadonlyArray<B09RawRow>,
-  activity: ReadonlyArray<B09RawRow>,
+  movements: ReadonlyArray<B09RawRow>,
   parties: ReadonlyMap<string, B09PartyInfo>,
 ): { rows: B09PartyLine[]; total: { openingDebit: Money; openingCredit: Money; debit: Money; credit: Money; closingDebit: Money; closingCredit: Money } } {
   const byParty = new Map<string, Movement>();
@@ -179,7 +179,7 @@ function buildPartySection(
     if (!r.accountCode.startsWith(prefix)) continue;
     addMovement(byParty, keyOf(r.partyId), parseDecimal(r.debit), parseDecimal(r.credit), money(0), money(0));
   }
-  for (const r of activity) {
+  for (const r of movements) {
     if (!r.accountCode.startsWith(prefix)) continue;
     addMovement(byParty, keyOf(r.partyId), money(0), money(0), parseDecimal(r.debit), parseDecimal(r.credit));
   }
@@ -260,33 +260,33 @@ const EQUITY_SPECS: ReadonlyArray<readonly [string, string, readonly string[], r
  */
 export function buildB09Notes(input: {
   opening: ReadonlyArray<B09RawRow>;
-  activity: ReadonlyArray<B09RawRow>;
+  movements: ReadonlyArray<B09RawRow>;
   parties: ReadonlyMap<string, B09PartyInfo>;
 }): B09NotesReport {
-  const { opening, activity, parties } = input;
+  const { opening, movements, parties } = input;
 
   const cashRows: B09AccountLine[] = [
-    summarizeDebitAccount('111', 'Tiền mặt', collectByPrefix(opening, activity, ['111'])),
-    summarizeDebitAccount('112', 'Tiền gửi ngân hàng', collectByPrefix(opening, activity, ['112'])),
+    summarizeDebitAccount('111', 'Tiền mặt', collectByPrefix(opening, movements, ['111'])),
+    summarizeDebitAccount('112', 'Tiền gửi ngân hàng', collectByPrefix(opening, movements, ['112'])),
   ];
 
   const invRows: B09AccountLine[] = [];
   for (const [code, label, always] of INVENTORY_STANDARD) {
-    const m = collectByPrefix(opening, activity, [code]);
+    const m = collectByPrefix(opening, movements, [code]);
     if (always || hasAnyMovement(m)) {
       invRows.push(summarizeDebitAccount(code, label, m));
     }
   }
 
-  const faCost = summarizeDebitAccount('211', 'Nguyên giá tài sản cố định', collectByPrefix(opening, activity, ['211']));
+  const faCost = summarizeDebitAccount('211', 'Nguyên giá tài sản cố định', collectByPrefix(opening, movements, ['211']));
   // Include top-level 214 (some assets post depreciation directly to 214) as well as 2141..2143, excluding 2147 (investment property).
-  const faAccum = summarizeCreditAccount('214', 'Giá trị hao mòn lũy kế TSCĐ', collectByPrefix(opening, activity, ['214'], ['2147']));
+  const faAccum = summarizeCreditAccount('214', 'Giá trị hao mòn lũy kế TSCĐ', collectByPrefix(opening, movements, ['214'], ['2147']));
   const faOpenNbv = parseDecimal(faCost.opening).minus(parseDecimal(faAccum.opening));
   const faCloseNbv = parseDecimal(faCost.closing).minus(parseDecimal(faAccum.closing));
 
   const eqRows: B09AccountLine[] = [];
   for (const [code, label, prefixes, exclude, always] of EQUITY_SPECS) {
-    const m = collectByPrefix(opening, activity, prefixes, exclude);
+    const m = collectByPrefix(opening, movements, prefixes, exclude);
     if (always || hasAnyMovement(m)) {
       eqRows.push(summarizeCreditAccount(code, label, m));
     }
@@ -294,7 +294,7 @@ export function buildB09Notes(input: {
   // Net unclosed P&L (5..9): compute net opening/closing balances rather than raw turnover so year-end closing
   // transfers through 911 into 4212 never double-count equity increase/decrease.
   const unclosedOpen = collectByPrefix(opening, [], ['5', '6', '7', '8', '911']);
-  const unclosedAct = collectByPrefix([], activity, ['5', '6', '7', '8', '911']);
+  const unclosedAct = collectByPrefix([], movements, ['5', '6', '7', '8', '911']);
   const unclosedOpenNet = unclosedOpen.openingCredit.minus(unclosedOpen.openingDebit);
   const unclosedCloseNet = unclosedOpenNet.plus(unclosedAct.credit).minus(unclosedAct.debit);
   if (!unclosedOpenNet.isZero() || !unclosedCloseNet.isZero()) {
@@ -311,14 +311,14 @@ export function buildB09Notes(input: {
 
   return {
     cash: { rows: cashRows, total: sumAccountLines(cashRows) },
-    receivables: buildPartySection('131', opening, activity, parties),
+    receivables: buildPartySection('131', opening, movements, parties),
     inventories: { rows: invRows, total: sumAccountLines(invRows) },
     fixedAssets: {
       cost: faCost,
       accumulatedDepreciation: faAccum,
       netBookValue: { opening: canonical(faOpenNbv), closing: canonical(faCloseNbv) },
     },
-    payables: buildPartySection('331', opening, activity, parties),
+    payables: buildPartySection('331', opening, movements, parties),
     equity: { rows: eqRows, total: sumAccountLines(eqRows) },
   };
 }

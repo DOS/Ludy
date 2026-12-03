@@ -13046,7 +13046,7 @@ export const vi = {
     htkkFile: '{brandSlug}-bctc-{year}-{org}.xml',
     htkkCashFlowLabel: 'Phụ lục lưu chuyển tiền tệ (B03-DNN)',
     htkkCashFlowNone: 'Không kèm B03-DNN (B01a + B02 + F01, mặc định)',
-    htkkCashFlowDirect: 'Kèm B03-DNN trực tiếp (PL_LCTTTT - Bản nháp, chờ #61)',
+    htkkCashFlowDirect: 'Kèm B03-DNN trực tiếp (Bản nháp, chờ #61)',
     htkkB03Draft: 'Bản nháp B03-DNN (phương pháp trực tiếp): cách phân loại dòng tiền theo tài khoản đối ứng chưa được kế toán xác nhận tại #61; không dùng để nộp khi chưa kiểm tra lại trong HTKK.',
     htkkWarnings: {
       YEAR_NOT_CLOSED: 'Năm này chưa có bút toán kết chuyển cuối năm: lợi nhuận chưa chuyển sang 4212. Hãy kết chuyển (Bút toán, Kết chuyển cuối năm) trước khi nộp.',

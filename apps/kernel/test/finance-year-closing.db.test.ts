@@ -13,7 +13,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import type { JournalVoucherRequest } from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
 import { Runtime } from '@ludy/kernel-runtime';
-import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import { financeCommands, financeQueries, type FinancialStatements } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -71,7 +71,7 @@ suite('year-end closing (#889)', () => {
     );
     return Object.fromEntries(rows.map((r) => [r.account_code, Number(r.net)]));
   }
-  const statements = (period: string) => rt.query<{ b01: { lines: unknown[] }; b02: { lines: unknown[] } }>('finance.statements.period', { period }, { actor: asUser(o.owner), orgId: o.orgId });
+  const statements = (period: string) => rt.query<FinancialStatements>('finance.statements.period', { period }, { actor: asUser(o.owner), orgId: o.orgId });
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -157,8 +157,16 @@ suite('year-end closing (#889)', () => {
     expect(after['4212']).toBe(-5000000);
     const { rows } = await admin((c) => c.query<{ closing_year: number }>('SELECT closing_year FROM ludy_finance.journal_voucher WHERE org_id = $1 AND id = $2', [o.orgId, closed.voucherId]));
     expect(rows).toEqual([{ closing_year: 2025 }]);
-    // B02 leaves the closing entry out and B01 counts 4212 with the unclosed result: neither moves.
-    expect(await statements('2025')).toEqual(before);
+    const afterStatements = await statements('2025');
+    // B02 leaves the closing entry out and B01 counts 4212 with the unclosed result: neither moves, nor does B03.
+    const { b09: beforeB09, ...beforeCore } = before;
+    const { b09: afterB09, ...afterCore } = afterStatements;
+    expect(afterCore).toEqual(beforeCore);
+    // In B09-DNN, closing moves the 5,000,000 profit from unclosed '5-9' into '4212' while equity total stays 5,000,000.
+    expect(beforeB09?.equity.rows.find((r) => r.accountCode === '5-9')?.closing).toBe('5000000');
+    expect(afterB09?.equity.rows.find((r) => r.accountCode === '5-9')).toBeUndefined();
+    expect(afterB09?.equity.rows.find((r) => r.accountCode === '4212')?.closing).toBe('5000000');
+    expect(afterB09?.equity.total.closing).toBe('5000000');
   });
 
   it('refuses a year closed, not ended or with nothing to close', async () => {

@@ -316,7 +316,12 @@ function HtkkStatements({ year }: { year: number }) {
   const t = useTranslations('ledger');
   const entity = useChosenEntity();
   const [cashFlow, setCashFlow] = useState<'none' | 'direct'>('none');
-  const check = useQuery({ ...orpc.ledger.statementsHtkkCheck.queryOptions({ input: { year, legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
+  const check = useQuery({
+    ...orpc.ledger.statementsHtkkCheck.queryOptions({
+      input: { year, legalEntityId: entity.legalEntityId, cashFlowMethod: cashFlow === 'none' ? undefined : cashFlow },
+    }),
+    enabled: entity.ready,
+  });
   const exportXml = useMutation({
     mutationFn: async () => {
       let blob: Blob;
