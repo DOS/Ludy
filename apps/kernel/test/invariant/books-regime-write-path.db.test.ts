@@ -66,6 +66,7 @@ suite('the books regime has one write path, and only an owner opens it (#1403 sl
       (error: { code?: string; message?: string }) => `${error.code ?? '?'} ${error.message ?? ''}`.trim(),
     );
   const set = (c: pg.Client) => c.query(`SELECT ludy_finance.set_books_regime(NULL, '2040-01-01'::date)`);
+  const revert = (c: pg.Client) => c.query(`SELECT ludy_finance.revert_books_regime(NULL, '2041-01-01'::date)`);
   const cancel = (c: pg.Client) => c.query(`SELECT ludy_finance.cancel_books_regime(NULL, '2040-01-01'::date)`);
 
   beforeAll(async () => {
@@ -290,5 +291,71 @@ suite('the books regime has one write path, and only an owner opens it (#1403 sl
         expect(left).toBe('0');
       },
     );
+  });
+
+  it('holds revert_books_regime to the same lock_period owner, search_path, EXECUTE ACL, role gates, and keeps baseline TT133 undeletable (#5310)', async () => {
+    const rows = await admin(async (c) =>
+      (
+        await c.query<{ name: string; definer: boolean; owner: string; config: string[] | null }>(
+          `SELECT p.proname AS name, p.prosecdef AS definer, pg_get_userbyid(p.proowner) AS owner, p.proconfig AS config
+           FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+           WHERE n.nspname = 'ludy_finance' AND p.proname IN ('revert_books_regime', 'unlock_period')
+           ORDER BY p.proname, p.pronargs`,
+        )
+      ).rows,
+    );
+    const rev = rows.find((r) => r.name === 'revert_books_regime');
+    const lockOwner = rows.find((r) => r.name === 'unlock_period')?.owner;
+    expect(rev).toBeTruthy();
+    expect(rev!.definer).toBe(true);
+    expect(rev!.owner).toBe(lockOwner);
+    expect(rev!.owner).not.toMatch(/definer_tenant|_app$|_worker$|_tenant$/);
+    expect(rev!.config).toEqual(['search_path=pg_catalog, pg_temp']);
+
+    const grantees = await admin(async (c) =>
+      (
+        await c.query<{ grantee: string; privilege: string }>(
+          `SELECT CASE WHEN a.grantee = 0 THEN 'public' ELSE pg_get_userbyid(a.grantee) END AS grantee, a.privilege_type AS privilege
+           FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a
+           WHERE p.oid = 'ludy_finance.revert_books_regime(uuid,date)'::regprocedure AND a.grantee <> p.proowner
+           ORDER BY 1, 2`,
+        )
+      ).rows,
+    );
+    expect(grantees.map((g) => [g.grantee, g.privilege])).toEqual([['ludy_tenant', 'EXECUTE']]);
+
+    const forbidden = /^42501 PERIOD_LOCK_FORBIDDEN$/;
+    expect(await asMember(who.member, (c) => outcome(revert(c)))).toMatch(forbidden);
+    expect(await asMember(who.viewer, (c) => outcome(revert(c)))).toMatch(forbidden);
+    expect(await asMember(who.admin, (c) => outcome(revert(c)))).toMatch(forbidden);
+    const refused = /^42501 /;
+    expect(await asSystem((c) => outcome(revert(c)))).toMatch(refused);
+    expect(await inContext(appUrl, null, (c) => outcome(revert(c)))).toMatch(refused);
+
+    // Owner passes the role check and reaches the TT99 prerequisite (writes nothing).
+    expect(await asMember(who.owner, (c) => outcome(revert(c)))).toBe('P0001 BOOKS_NOT_TT99');
+
+    // A baseline TT133 row with no preceding row cannot be deleted by cancel_books_regime, while a TT133 switchback row after TT99 can.
+    const baseline = await asMember(who.owner, async (c) => {
+      // Seed inside a rolled-back transaction via set_books_regime + revert_books_regime for switchback, and test baseline rejection separately.
+      await c.query(`SELECT ludy_finance.set_books_regime(NULL, '2040-01-01'::date)`);
+      await c.query(`SELECT ludy_finance.revert_books_regime(NULL, '2041-01-01'::date)`);
+      expect(await outcome(c.query(`SELECT ludy_finance.cancel_books_regime(NULL, '2041-01-01'::date)`))).toBe('ok');
+      return true;
+    });
+    expect(baseline).toBe(true);
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(`INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from)
+                       SELECT org_id, id, 'tt133', '2026.1', '2039-01-01'::date FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default`, [orgId]);
+        const appRole = dbIds ? dbIds.role('app') : 'ludy_app';
+        await c.query(`SET LOCAL SESSION AUTHORIZATION ${appRole}`);
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(who.owner, orgId)]);
+        expect(await outcome(c.query(`SELECT ludy_finance.cancel_books_regime(NULL, '2039-01-01'::date)`))).toBe('P0001 BOOKS_NOT_FOUND');
+      } finally {
+        await c.query('ROLLBACK').catch(() => {});
+      }
+    });
   });
 });

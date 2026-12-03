@@ -51,6 +51,7 @@ const entity = (over: Partial<BooksRegimeEntity> = {}): BooksRegimeEntity => ({
   since: null,
   scheduled: null,
   nextSwitchDate: '2027-01-01',
+  nextSwitchRegime: 'tt99',
   blockers: [],
   ...over,
 });
@@ -101,8 +102,9 @@ describe('BooksRegimeCard', () => {
     expect(closed).toContain('<summary');
     expect(closed).toMatch(/aria-labelledby="[^"]+"/);
     expect(status(closed)).toBe('Circular 133');
-    expect(status(render([entity({ regime: 'tt99', since: '2027-01-01', nextSwitchDate: null })], 'owner'))).toMatch(/^Circular 99 since .*2027/);
-    expect(status(render([entity({ nextSwitchDate: null, scheduled: { effectiveFrom: '2027-01-01', cancellable: true } })], 'owner'))).toMatch(/^Circular 133, Circular 99 chosen from .*2027/);
+    expect(status(render([entity({ regime: 'tt99', since: '2027-01-01', nextSwitchDate: null, nextSwitchRegime: null })], 'owner'))).toMatch(/^Circular 99 since .*2027/);
+    expect(status(render([entity({ nextSwitchDate: null, nextSwitchRegime: null, scheduled: { regime: 'tt99', effectiveFrom: '2027-01-01', cancellable: true } })], 'owner'))).toMatch(/^Circular 133, Circular 99 chosen from .*2027/);
+    expect(status(render([entity({ regime: 'tt99', since: '2026-01-01', nextSwitchDate: null, nextSwitchRegime: null, scheduled: { regime: 'tt133', effectiveFrom: '2027-01-01', cancellable: true } })], 'owner'))).toMatch(/^Circular 99, Circular 133 chosen from .*2027/);
     expect(status(render([entity(), entity({ legalEntityId: '00000000-0000-7000-8000-000000000002', name: 'Chi nhánh Hà Nội', isDefault: false })], 'owner'))).toBe('2 entities, open to see');
   });
 
@@ -127,7 +129,7 @@ describe('BooksRegimeCard', () => {
   });
 
   it('gives an admin the way to take a waiting choice back, and not the choice', () => {
-    const waiting = entity({ nextSwitchDate: null, scheduled: { effectiveFrom: '2027-01-01', cancellable: true } });
+    const waiting = entity({ nextSwitchDate: null, nextSwitchRegime: null, scheduled: { regime: 'tt99', effectiveFrom: '2027-01-01', cancellable: true } });
     const html = render([waiting], 'admin');
     // The two sentences share their beginning, so the part that differs is compared.
     expect(html).toContain('No entry falls under it yet');
@@ -136,7 +138,7 @@ describe('BooksRegimeCard', () => {
     expect(html).not.toContain(b.ownerOnly);
     // An owner too; neither once entries fall under the choice.
     expect(render([waiting], 'owner')).toContain(prefix(b.takeBack));
-    const locked = render([entity({ nextSwitchDate: null, scheduled: { effectiveFrom: '2027-01-01', cancellable: false } })], 'owner');
+    const locked = render([entity({ nextSwitchDate: null, nextSwitchRegime: null, scheduled: { regime: 'tt99', effectiveFrom: '2027-01-01', cancellable: false } })], 'owner');
     expect(locked).toContain('Entries already fall under it');
     expect(locked).not.toContain('No entry falls under it yet');
     expect(locked).not.toContain(prefix(b.takeBack));
@@ -145,7 +147,8 @@ describe('BooksRegimeCard', () => {
       [
         entity({
           nextSwitchDate: null,
-          scheduled: { effectiveFrom: '2027-01-01', cancellable: true },
+          nextSwitchRegime: null,
+          scheduled: { regime: 'tt99', effectiveFrom: '2027-01-01', cancellable: true },
           blockers: [
             { code: 'ALREADY_TT99', effectiveFrom: '2027-01-01' },
             { code: 'PENDING_PROPOSALS', proposalIds: [idA], nextSwitchDate: null, effectiveFrom: '2027-01-01' },
@@ -165,9 +168,11 @@ describe('BooksRegimeCard', () => {
       [
         entity({
           nextSwitchDate: null,
+          nextSwitchRegime: null,
           blockers: [
             { code: 'FISCAL_YEAR_UNSUPPORTED', fiscalYearEndMonth: 3 },
             { code: 'ALREADY_TT99', effectiveFrom: '2027-04-01' },
+            { code: 'MIN_PERIOD_REQUIRED', regime: 'tt99', effectiveFrom: '2026-01-01', earliestSwitchDate: '2027-01-01', nextSwitchDate: '2027-01-01' },
             { code: 'ENTRIES_ON_OR_AFTER', lastEntryDate: '2026-11-20' },
             { code: 'OPENING_ENTRY_BLOCKS', entryDate: '2026-03-31', entryId: idA, reversed: false },
             { code: 'PENDING_PROPOSALS', proposalIds: [idA, idB], nextSwitchDate: '2027-04-01' },
@@ -177,7 +182,7 @@ describe('BooksRegimeCard', () => {
       'owner',
     );
     expect(html).toContain(b.notOffered);
-    for (const code of ['FISCAL_YEAR_UNSUPPORTED', 'ALREADY_TT99', 'ENTRIES_ON_OR_AFTER', 'OPENING_ENTRY_BLOCKS', 'PENDING_PROPOSALS']) {
+    for (const code of ['FISCAL_YEAR_UNSUPPORTED', 'ALREADY_TT99', 'MIN_PERIOD_REQUIRED', 'ENTRIES_ON_OR_AFTER', 'OPENING_ENTRY_BLOCKS', 'PENDING_PROPOSALS']) {
       expect(html, code).toContain(`data-testid="books-blocker-${code}"`);
     }
     expect(html).toContain(b.blockers.FISCAL_YEAR_UNSUPPORTED);
@@ -202,22 +207,40 @@ describe('BooksRegimeCard', () => {
     expect(html.split('data-testid="books-regime-entity"')).toHaveLength(3);
   });
 
-  it('says Circular 99 is in force once switched, and offers an owner nothing more', () => {
-    const html = render([entity({ regime: 'tt99', since: '2027-01-01', nextSwitchDate: null, blockers: [{ code: 'ALREADY_TT99', effectiveFrom: '2027-01-01' }] })], 'owner');
+  it('offers switching back to Circular 133 when TT99 is in force and nextSwitchRegime is tt133, and hides ownerOnly when nothing is offered (#5310)', () => {
+    const switchbackHtml = render(
+      [entity({ regime: 'tt99', since: '2026-01-01', nextSwitchDate: '2027-01-01', nextSwitchRegime: 'tt133' })],
+      'owner',
+    );
+    const dateText = formatDate('2027-01-01', 'en');
+    expect(switchbackHtml).toContain(prefix(b.current99));
+    expect(switchbackHtml).toContain(b.offered133.replace('{date}', dateText));
+    expect(switchbackHtml).toContain(b.choose133.replace('{date}', dateText));
+    expect(render([entity({ regime: 'tt99', since: '2026-01-01', nextSwitchDate: '2027-01-01', nextSwitchRegime: 'tt133' })], 'member')).toContain(b.ownerOnly);
+
+    const html = render([entity({ regime: 'tt99', since: '2027-01-01', nextSwitchDate: null, nextSwitchRegime: null, blockers: [{ code: 'ALREADY_TT99', effectiveFrom: '2027-01-01' }] })], 'owner');
     expect(html).toContain(prefix(b.current99));
     expect(html).not.toContain(b.current133);
     expect(html).toContain('data-testid="books-blocker-ALREADY_TT99"');
     expect(html).not.toContain(prefix(b.choose));
     // Nobody is told to ask an owner for what no longer needs choosing.
-    expect(render([entity({ regime: 'tt99', since: '2027-01-01', nextSwitchDate: null })], 'member')).not.toContain(b.ownerOnly);
+    expect(render([entity({ regime: 'tt99', since: '2027-01-01', nextSwitchDate: null, nextSwitchRegime: null })], 'member')).not.toContain(b.ownerOnly);
   });
 });
 
 describe('ChooseForm', () => {
-  const form = (notified: boolean, pending = false) =>
+  const form = (notified: boolean, pending = false, targetRegime: 'tt99' | 'tt133' = 'tt99') =>
     renderToStaticMarkup(
       <IntlProvider locale="en" messages={catalog('en')}>
-        <ChooseForm date="01/01/2027" notified={notified} pending={pending} onNotified={() => undefined} onConfirm={() => undefined} onClose={() => undefined} />
+        <ChooseForm
+          date="01/01/2027"
+          targetRegime={targetRegime}
+          notified={notified}
+          pending={pending}
+          onNotified={() => undefined}
+          onConfirm={() => undefined}
+          onClose={() => undefined}
+        />
       </IntlProvider>,
     );
   // The opening tag of the button whose label is the given text.
@@ -229,11 +252,24 @@ describe('ChooseForm', () => {
     const confirm = b.confirmChoose.replace('{date}', '01/01/2027');
     expect(form(false)).toContain(b.ack);
     expect(form(false)).toContain(b.ackHint);
+    expect(form(false)).not.toContain('books-regime-conversion-draft-notice');
     expect(buttonOf(form(false), confirm)).not.toBe('');
     expect(isDisabled(buttonOf(form(false), confirm))).toBe(true);
     expect(isDisabled(buttonOf(form(true), confirm))).toBe(false);
     // Never twice while a request is out.
     expect(isDisabled(buttonOf(form(true, true), confirm))).toBe(true);
+  });
+
+  it('renders Circular 99 Art. 31(3), Circular 133 Art. 3.1, re-notification checkbox, and draft balance-conversion notice when switching back to TT133 (#5310)', () => {
+    const html = form(false, false, 'tt133');
+    const confirm133 = b.confirmChoose133.replace('{date}', '01/01/2027');
+    expect(html).toContain(`aria-label="${b.chooseTitle133.replace('{date}', '01/01/2027')}"`);
+    expect(html).toContain(b.chooseWarning133);
+    expect(html).toContain(b.chooseConversionDraftNotice);
+    expect(html).toContain('books-regime-conversion-draft-notice');
+    expect(html).toContain(b.ack133);
+    expect(isDisabled(buttonOf(html, confirm133))).toBe(true);
+    expect(isDisabled(buttonOf(form(true, false, 'tt133'), confirm133))).toBe(false);
   });
 
   it('labels the group by its title and has a button to close it without a change', () => {
