@@ -4,7 +4,7 @@
 // optionally edits title/seat/due date or unticks rows, and clicks Confirm once (tasks are always created tainted).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   DEFAULT_TIME_ZONE,
@@ -176,6 +176,7 @@ export function NoteTaskProposals({
 
   const statusQuery = useQuery(orpc.projects.tasksFromNoteStatus.queryOptions({ input: {} }));
   const ai = useAiAvailability('projects');
+  const blockedId = useId();
   const projectsQuery = useQuery(orpc.projects.list.queryOptions({ input: {} }));
 
   const openProjects = useMemo(
@@ -366,7 +367,7 @@ export function NoteTaskProposals({
         <RowsSkeleton rows={1} />
       ) : (
         <>
-          {blockedText !== null && <Notice>{blockedText}</Notice>}
+          {blockedText !== null && <Notice id={blockedId}>{blockedText}</Notice>}
 
           {openProjects.length === 0 ? (
             <div className="flex flex-wrap items-center gap-2 text-xs text-subtle-foreground">
@@ -404,6 +405,7 @@ export function NoteTaskProposals({
                 variant="outline"
                 loading={proposeMutation.isPending || settlingSave}
                 blockedReason={blockedText}
+                blockedReasonId={blockedId}
                 disabled={
                   saveBlocked ||
                   !hasNoteContent ||

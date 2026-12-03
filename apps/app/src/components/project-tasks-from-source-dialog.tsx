@@ -2,7 +2,7 @@
 // Unified dialog on /o/$slug/projects/$id for Vy proposing project tasks from a readable note, meeting, or conversation (#2608).
 // Shows proposal badge + dashed border-proposal outline while unedited, and requires explicit human confirmation.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   PROJECT_TASK_TITLE_MAX,
@@ -175,6 +175,7 @@ export function ProjectTasksFromSourceBody({
     enabled: open && !disabled,
   });
   const ai = useAiAvailability('projects', { enabled: open && !disabled });
+  const blockedId = useId();
 
   const mineNotesQuery = useQuery({
     ...orpc.notes.list.queryOptions({ input: { view: 'mine', limit: 100 } }),
@@ -481,7 +482,11 @@ export function ProjectTasksFromSourceBody({
           <RowsSkeleton rows={2} />
         ) : (
           <>
-            {blockedText !== null && <Notice data-testid="project-tasks-source-blocked">{blockedText}</Notice>}
+            {blockedText !== null && (
+              <Notice id={blockedId} data-testid="project-tasks-source-blocked">
+                {blockedText}
+              </Notice>
+            )}
 
             {tab === 'note' && !hasNotes && (
               <Notice data-testid="project-tasks-source-module-off">{t('moduleOff.notes')}</Notice>
@@ -546,6 +551,7 @@ export function ProjectTasksFromSourceBody({
                         variant="outline"
                         loading={proposeMutation.isPending}
                         blockedReason={blockedText}
+                        blockedReasonId={blockedId}
                         disabled={selectedSourceId === '' || busy}
                         onClick={handleAskVy}
                         data-testid="project-tasks-source-ask"
