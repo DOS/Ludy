@@ -1636,7 +1636,9 @@ async function findPersonalData(
           ? sql`CASE WHEN t.source IN (${sql.join(MAIL_SOURCES_LEFT_OUT)}) THEN pg_catalog.jsonb_build_object('id', t.id, 'to_address', t.to_address, 'status', t.status, 'created_at', t.created_at) ELSE pg_catalog.to_jsonb(t) - 'search' END`
           : schema === 'ludy_kernel' && table === 'calendar_connection'
             ? sql`pg_catalog.to_jsonb(t) - 'search' - 'url_hash'`
-            : sql`pg_catalog.to_jsonb(t) - 'search'`;
+            : schema === 'ludy_email' && table === 'subscription'
+              ? sql`pg_catalog.to_jsonb(t) - 'search' - 'operator_note'`
+              : sql`pg_catalog.to_jsonb(t) - 'search'`;
     const isUnsealedExpr =
       schema === 'ludy_sign' && table === 'signer'
         ? sql<boolean>`EXISTS (

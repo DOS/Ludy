@@ -108,6 +108,9 @@ describe('email consent PII guard classification and contract (#6306)', () => {
     for (const s of ['unsubscribe:one_click', 'unsubscribe:all', 'unsubscribe:preferences', 'unsubscribe:mailto']) {
       expect(zEmailConsentSource.safeParse(s).success, s).toBe(true);
     }
+    expect(zEmailConsentSource.safeParse(`form_id:${id}`).success).toBe(true);
+    expect(zEmailConsentSource.safeParse(`form:${id}`).success).toBe(false);
+    expect(zEmailConsentSource.safeParse('form:user-chosen-slug').success).toBe(false);
   });
 });
 
@@ -221,6 +224,15 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
         ),
       ).rejects.toThrow(/consent_event_source_structured_ck/);
 
+      // Legacy form:<uuid> as well as form:<slug> must both be rejected by consent_event_source_structured_ck.
+      await expect(
+        admin.query(
+          `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
+           VALUES ($1, $2, $3, 'opt_in', 'in_person', $4, '{"channel":"web_form"}'::jsonb)`,
+          [orgId, contact.id, topic.id, `form:${randomUUID().toLowerCase()}`],
+        ),
+      ).rejects.toThrow(/consent_event_source_structured_ck/);
+
       await expect(
         admin.query(
           `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
@@ -284,12 +296,31 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
       await admin.end();
     }
 
+    // Running kernel.personal_data.find with an idempotencyKey before erase must not cache operator_note text in idempotency_key.response.
+    const findIdemKey = randomUUID();
+    const foundBeforeErase = await api.execute<{ matches: Array<{ column: string; row: Record<string, unknown> }> }>(
+      'kernel.personal_data.find',
+      { value: 'subject@example.com' },
+      { actor: asUser(userId), orgId, idempotencyKey: findIdemKey },
+    );
+    expect(foundBeforeErase.matches.some((m) => m.column === 'ludy_email.subscription.operator_note')).toBe(true);
+    expect(JSON.stringify(foundBeforeErase)).not.toContain('Ghi chú cần xóa theo PDPL');
+    expect(JSON.stringify(foundBeforeErase)).not.toContain('Giới thiệu bởi subject@example.com');
+
     const erasure = await api.execute<PersonalDataErasure>(
       'kernel.personal_data.erase',
       { value: 'subject@example.com' },
       { actor: asMfa(userId), orgId, idempotencyKey: randomUUID() },
     );
     expect(erasure.erased).toContainEqual({ column: 'ludy_email.subscription.operator_note', rows: 2 });
+
+    const findReplayed = await api.execute<{ matches: Array<{ column: string; row: Record<string, unknown> }> }>(
+      'kernel.personal_data.find',
+      { value: 'subject@example.com' },
+      { actor: asUser(userId), orgId, idempotencyKey: findIdemKey },
+    );
+    expect(JSON.stringify(findReplayed)).not.toContain('Ghi chú cần xóa theo PDPL');
+    expect(JSON.stringify(findReplayed)).not.toContain('Giới thiệu bởi subject@example.com');
 
     const replayed = await api.execute<Record<string, unknown>>(
       'email.subscription.change',
