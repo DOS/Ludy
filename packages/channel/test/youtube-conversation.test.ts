@@ -24,6 +24,7 @@ function google(routes: Record<string, Answer[]>) {
     if (answer.network) throw new TypeError('fetch failed');
     // A 204 has no body (a Response refuses one), as Google answers a moderation call.
     if (answer.status === 204) return new Response(null, { status: 204 });
+    if (answer.body === null) return new Response('<html>', { status: answer.status ?? 200 });
     return new Response(JSON.stringify(answer.body ?? {}), { status: answer.status ?? 200, headers: { 'content-type': 'application/json' } });
   };
   return { calls, fetchImpl };
@@ -904,6 +905,8 @@ describe('YouTubeConversations.history (#3134)', () => {
   });
 
   it('marks deferredOnly replies existingOnly, preserves full 20-thread deferred slots on errors, and emits confirmed page siblings across batches (#2331)', async () => {
+    const fixedHistoryNow = () => new Date('2026-11-19T00:00:00Z');
+    const fixedAdapter = (fetchImpl: Fetch) => new YouTubePublisher(APP, fetchImpl, fixedHistoryNow).conversations;
     const tDefOnly = 'UgxDEFONLYTHREADDDDDDDDDDDDD';
     const rDefOnly = `${tDefOnly}.R0000000001`;
     const tMainInc = 'UgxMAININCTHREADDDDDDDDDDDDD';
@@ -918,7 +921,7 @@ describe('YouTubeConversations.history (#3134)', () => {
         { body: { items: [comment(rMainInc, { parentId: tMainInc, moderationStatus: 'published', at: '2026-11-13T09:06:00Z' })] } },
       ],
     });
-    const existingRes = await adapter(gExisting.fetchImpl).history({
+    const existingRes = await fixedAdapter(gExisting.fetchImpl).history({
       externalAccountId: CHANNEL,
       secret: SECRET,
       since: SINCE,
@@ -948,7 +951,7 @@ describe('YouTubeConversations.history (#3134)', () => {
         refusal(503, 'backendError'),
       ],
     });
-    const fullRes = await adapter(gFull.fetchImpl).history({
+    const fullRes = await fixedAdapter(gFull.fetchImpl).history({
       externalAccountId: CHANNEL,
       secret: SECRET,
       since: SINCE,
@@ -999,7 +1002,7 @@ describe('YouTubeConversations.history (#3134)', () => {
         },
       ],
     });
-    const siblingRes = await adapter(gSibling.fetchImpl).history({
+    const siblingRes = await fixedAdapter(gSibling.fetchImpl).history({
       externalAccountId: CHANNEL,
       secret: SECRET,
       since: SINCE,
@@ -1032,7 +1035,7 @@ describe('YouTubeConversations.history (#3134)', () => {
       ],
       'GET /youtube/v3/comments': [refusal(429, 'rateLimitExceeded')],
     });
-    const rateRefreshRes = await adapter(gRateRefresh.fetchImpl).history({
+    const rateRefreshRes = await fixedAdapter(gRateRefresh.fetchImpl).history({
       externalAccountId: CHANNEL,
       secret: SECRET,
       since: SINCE,
@@ -1047,8 +1050,8 @@ describe('YouTubeConversations.history (#3134)', () => {
     expect(rateRefreshRes.uncertainPages?.deferredThreads?.map((d) => d.id)).toEqual([tRateInc2, tRateInc1]);
 
     // 5) Even when events.length === 0 (empty main page), partial deferredThreads progress is returned on kind: 'failed' after 429.
-    const dZero1 = { id: 'UgxDZEROONEAAAAAAAAAAAAAAAAA', videoId: VIDEO, since: '2026-11-13T08:00:00Z' };
-    const dZero2 = { id: 'UgxDZEROTWOAAAAAAAAAAAAAAAAA', videoId: VIDEO, since: '2026-11-13T08:00:00Z' };
+    const dZero1 = { id: 'UgxDZEROONEAAAAAAAAAAAAAAAAA', videoId: VIDEO, since: '2026-11-13T08:00:00.000Z' };
+    const dZero2 = { id: 'UgxDZEROTWOAAAAAAAAAAAAAAAAA', videoId: VIDEO, since: '2026-11-13T08:00:00.000Z' };
     const gZeroRate = google({
       [LIST]: [{ body: { items: [] } }],
       'GET /youtube/v3/comments': [
@@ -1056,7 +1059,7 @@ describe('YouTubeConversations.history (#3134)', () => {
         refusal(429, 'rateLimitExceeded'),
       ],
     });
-    const zeroRateRes = await adapter(gZeroRate.fetchImpl).history({
+    const zeroRateRes = await fixedAdapter(gZeroRate.fetchImpl).history({
       externalAccountId: CHANNEL,
       secret: SECRET,
       since: SINCE,

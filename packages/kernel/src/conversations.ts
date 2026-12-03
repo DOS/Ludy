@@ -1121,7 +1121,7 @@ async function reconcileActiveHideCalls(
   excludeKey?: string,
   referenceMs?: number,
 ): Promise<{ remainingActive: string[]; hadOverlap: boolean; expiredUntilMs: number | null }> {
-  const candidates = [...new Set(tracked)].filter((k) => k !== excludeKey && !k.startsWith('ambig:'));
+  const candidates = [...new Set(tracked)].filter((k) => k !== excludeKey && !k.startsWith('ambig:') && !k.startsWith('dir:'));
   if (candidates.length === 0) return { remainingActive: [], hadOverlap: false, expiredUntilMs: null };
   const calls = await ctx.trx
     .selectFrom('ludy_kernel.external_call')
@@ -3051,6 +3051,8 @@ export function conversationHideCommand(options: ConversationQuotaOptions = {}) 
           if (priorCall.state === 'started') {
             carryUncertain = true;
             if (!nextActiveCalls.includes(priorCall.key)) nextActiveCalls = [...nextActiveCalls, priorCall.key];
+            const dirTag = `dir:${message.hide_attempt}:${message.hide_request}`;
+            if (!nextActiveCalls.includes(dirTag)) nextActiveCalls = [...nextActiveCalls, dirTag];
           } else if (priorCall.state === 'ambiguous') {
             if (!message.hide_uncertain) carryUncertain = true;
             ambigDirs.add(message.hide_request);
@@ -3125,7 +3127,7 @@ async function refuseHideBegin(
     ...(call?.state === 'started' ? [hideCallKey(message.id, message.hide_attempt)] : []),
     ...secRows.filter((r) => r.state === 'started').map((r) => r.key),
   ];
-  const ambigTags = message.hide_active_calls.filter((k) => k.startsWith('ambig:'));
+  const ambigTags = message.hide_active_calls.filter((k) => k.startsWith('ambig:') || k.startsWith('dir:'));
   const trackedWithPrior = [...new Set([...message.hide_active_calls, ...openStartedKeys])];
   // Preserve any still-running 'started' invocation keys (base or secondary :N) in hide_active_calls while
   // expiring stale ones, so a late platform completion cannot be missed after retry refusal.
@@ -3275,7 +3277,7 @@ export function conversationHideBeginCommand(options: ConversationQuotaOptions =
       } else {
         return { action: 'none' };
       }
-      const ambigTags = message.hide_active_calls.filter((k) => k.startsWith('ambig:'));
+      const ambigTags = message.hide_active_calls.filter((k) => k.startsWith('ambig:') || k.startsWith('dir:'));
       const trackedWithPrior = [
         ...message.hide_active_calls,
         ...(call?.state === 'started' ? [callKeyBase] : []),
@@ -3412,12 +3414,27 @@ export const conversationHideRecord = defineCommand({
           }
         }
       }
-      const nextActive = keyAttempt !== null ? message.hide_active_calls.filter((k) => k !== input.callKey) : message.hide_active_calls;
-      const activeChanged = nextActive.length !== message.hide_active_calls.length;
+      let nextActive = keyAttempt !== null ? message.hide_active_calls.filter((k) => k !== input.callKey) : message.hide_active_calls;
       const raiseUncertain = ((wasActive && transitionedOpenCall) || (wasRevokedStarted && firstLateOutcome)) && result.kind !== 'rejected';
+      if (keyAttempt !== null) {
+        const dirPrefix = `dir:${keyAttempt}:`;
+        const hasOtherAttemptCalls = nextActive.some((k) => callKeyAttempt(message.id, k) === keyAttempt);
+        const dirEntry = message.hide_active_calls.find((k) => k.startsWith(dirPrefix));
+        if (!hasOtherAttemptCalls && dirEntry) {
+          nextActive = nextActive.filter((k) => k !== dirEntry);
+        }
+        if (raiseUncertain && result.kind === 'unknown' && message.hide_request !== null) {
+          const resolvedDir = dirEntry?.slice(dirPrefix.length) || message.hide_request;
+          const ambigTag = `ambig:${resolvedDir}`;
+          if (!nextActive.includes(ambigTag)) nextActive = [...nextActive, ambigTag];
+        }
+      }
+      const activeChanged =
+        nextActive.length !== message.hide_active_calls.length ||
+        nextActive.some((k, idx) => k !== message.hide_active_calls[idx]);
       const currentAttemptActive =
         message.hide_request !== null &&
-        message.hide_active_calls.some((k) => k !== input.callKey && callKeyAttempt(message.id, k) === message.hide_attempt);
+        nextActive.some((k) => callKeyAttempt(message.id, k) === message.hide_attempt);
       const keepOverlapForSupersededUnknown = message.hide_request !== null && result.kind === 'unknown';
       if (activeChanged || raiseUncertain) {
         await ctx.trx
@@ -3569,7 +3586,10 @@ export const conversationHideStale = defineCommand({
     const hasStarted = openCalls.some((c) => c.state === 'started') || hasWorkerLostCall;
     const errorCode = message.hide_error_code ?? (hasStarted ? 'WORKER_LOST' : openCalls.length > 0 ? 'UNKNOWN' : 'HIDE_FAILED');
     const callStartedOrAmbiguous = openCalls.length > 0 || hasWorkerLostCall;
-    const staleBase = message.hide_active_calls.filter((k) => callKeyAttempt(message.id, k) !== message.hide_attempt);
+    const staleAttemptDirPrefix = `dir:${message.hide_attempt}:`;
+    const staleBase = message.hide_active_calls.filter(
+      (k) => callKeyAttempt(message.id, k) !== message.hide_attempt && !k.startsWith(staleAttemptDirPrefix),
+    );
     const staleAmbigTag = callStartedOrAmbiguous && !staleBase.includes(`ambig:${message.hide_request}`) ? [`ambig:${message.hide_request}`] : [];
     const nextActive = [...staleBase, ...staleAmbigTag];
     await ctx.trx
@@ -4711,36 +4731,37 @@ export const conversationPurgeExpired = defineCommand({
       if (left > 0) ctx.audit({ threads: 0, messages: 0, identities: left, retention_months: null });
       return { threads: 0, messages: 0, identities: left, more: false };
     }
-    // Lock expired YouTube channel_connection rows upfront in ascending id order so SKIP LOCKED can scan past
-    // locked threads while still maintaining channel_connection -> conversation lock ordering with erase/hide.
+    // Snapshot a bounded slice of expired candidates first so we only lock YouTube channel_connections that actually appear
+    // in that slice (in ascending cc.id order, SKIP LOCKED), then re-check the cutoff under conversation FOR UPDATE SKIP LOCKED.
     const cutoffSql = sql`${ctx.now}::timestamptz - pg_catalog.make_interval(months => ${retention.retentionMonths}::int)`;
-    const anyDue = await sql<{ id: string }>`
-      SELECT c.id FROM ludy_kernel.conversation c
+    const candidateLimit = Math.min(Math.max(input.limit * 4, 50), 1000);
+    const candidates = await sql<{ id: string; channel_connection_id: string }>`
+      SELECT c.id, c.channel_connection_id
+      FROM ludy_kernel.conversation c
       WHERE c.org_id = ${ctx.orgId}::uuid
         AND COALESCE(c.last_message_at, c.opened_at) < ${cutoffSql}
-      LIMIT 1`.execute(ctx.trx);
-    if (anyDue.rows.length === 0) {
+      ORDER BY COALESCE(c.last_message_at, c.opened_at), c.id
+      LIMIT ${candidateLimit}`.execute(ctx.trx);
+    if (candidates.rows.length === 0) {
       const left = await deleteOrphanIdentities(ctx);
       if (left > 0) ctx.audit({ threads: 0, messages: 0, identities: left, retention_months: retention.retentionMonths });
       return { threads: 0, messages: 0, identities: left, more: false };
     }
+    const candidateConnIds = [...new Set(candidates.rows.map((r) => r.channel_connection_id))];
     const lockedYt = await sql<{ id: string }>`
       SELECT cc.id
       FROM ludy_kernel.channel_connection cc
       WHERE cc.org_id = ${ctx.orgId}::uuid
         AND cc.provider = 'youtube'
-        AND EXISTS (
-          SELECT 1 FROM ludy_kernel.conversation c
-          WHERE c.org_id = cc.org_id
-            AND c.channel_connection_id = cc.id
-            AND COALESCE(c.last_message_at, c.opened_at) < ${cutoffSql}
-        )
+        AND cc.id = ANY (${candidateConnIds}::uuid[])
       ORDER BY cc.id
       FOR NO KEY UPDATE SKIP LOCKED`.execute(ctx.trx);
     const lockedYtConnIds = lockedYt.rows.map((r) => r.id);
+    const candidateIds = candidates.rows.map((r) => r.id);
     const { rows } = await sql<{ id: string }>`
       SELECT c.id FROM ludy_kernel.conversation c
       WHERE c.org_id = ${ctx.orgId}::uuid
+        AND c.id = ANY (${candidateIds}::uuid[])
         AND COALESCE(c.last_message_at, c.opened_at) < ${cutoffSql}
         AND (
           ${lockedYtConnIds.length > 0 ? sql`c.channel_connection_id = ANY (${lockedYtConnIds}::uuid[]) OR ` : sql``}NOT EXISTS (
@@ -4761,7 +4782,7 @@ export const conversationPurgeExpired = defineCommand({
     const erased = await deleteThreads(ctx, sql`c.id = ANY (${rows.map((r) => r.id)}::uuid[])`);
     const identities = await deleteOrphanIdentities(ctx);
     ctx.audit({ threads: erased.threads, messages: erased.messages, identities, retention_months: retention.retentionMonths });
-    return { ...erased, identities, more: rows.length >= input.limit };
+    return { ...erased, identities, more: rows.length >= input.limit || candidates.rows.length >= candidateLimit };
   },
 });
 

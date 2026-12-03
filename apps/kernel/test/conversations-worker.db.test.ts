@@ -481,7 +481,12 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide', hideAttempt: 1 })).toBe('none');
     expect((await detail(o, t1)).messages[0]).toMatchObject({ hideRequest: 'unhide' });
     expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide', hideAttempt: 3 })).toBe('done');
-    expect((await detail(o, t1)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideErrorCode: null });
+    expect((await detail(o, t1)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideErrorCode: null, hideUncertain: true });
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      observedAt: new Date(Date.now() + 60_000).toISOString(),
+      events: [event('c-stale-hide', 'Spam', { messageId: 'm-stale-1', hidden: false, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
     expect((await detail(o, t1)).messages[0]?.hideUncertain).toBeUndefined();
 
     // A person can also request hide again and succeed once swept.
@@ -1227,5 +1232,18 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     await rt.execute('kernel.conversation.hide', { messageId: m6, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
     expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m6, connectionId: o.connectionId, action: 'hide', hideAttempt: 3 })).toBe('done');
     expect((await detail(o, t6)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideUncertain: true });
+
+    // A (hide, started) -> B (hide, uncalled) -> stale A finishes 'unknown' -> C (unhide, done) keeps hideUncertain = true.
+    await park(sandboxNoticeBody({ accountId: o.accountId, events: [event('c-stale-hide-7', 'Spam 7', { messageId: 'm-stale-7' })] }));
+    await intake();
+    const t7 = await threadOf(o, 'c-stale-hide-7');
+    const m7 = (await detail(o, t7)).messages[0]?.id as string;
+    await rt.execute('kernel.conversation.hide', { messageId: m7, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    const beginA7 = await worker.execute<{ action: string; callKey?: string }>('kernel.conversation.hide_begin', { messageId: m7, hideAttempt: 1 }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    await rt.execute('kernel.conversation.hide', { messageId: m7, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    expect(await worker.execute('kernel.conversation.hide_record', { messageId: m7, callKey: beginA7.callKey as string, result: { kind: 'unknown', code: 'TIMEOUT' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'stale' });
+    await rt.execute('kernel.conversation.hide', { messageId: m7, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
+    expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m7, connectionId: o.connectionId, action: 'hide', hideAttempt: 3 })).toBe('done');
+    expect((await detail(o, t7)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideUncertain: true });
   });
 });
