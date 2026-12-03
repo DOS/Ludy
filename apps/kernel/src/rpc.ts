@@ -181,6 +181,8 @@ import {
   analyzeSignPacketConsistency,
   askSignVault,
   compareSignPdfVersions,
+  draftSignCommentReply,
+  draftEnvelopePostSealSummary,
   evaluateEnvelopePlaybook,
   prefillSignTemplateVariables,
   proposeEnvelopeAnalysis,
@@ -193,7 +195,7 @@ import {
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
-import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingTitle, runMeetingDigest, askStatusOf, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, runMeetingOpenPoints, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest } from './member-vy-ports.ts';
+import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, runMeetingOpenPoints, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
@@ -2585,9 +2587,10 @@ export function createRpcHandler(
       ask: {
         status: os.meetings.ask.status.handler(({ context }) => inMeetings(context, (orgId, actor) => askStatusOf({ runtime, price: aiPrice, model: summaryModel, meter: aiMeter ?? (() => null) }, orgId, actor))),
         ask: os.meetings.ask.ask.handler(({ context, input }) =>
-          inMeetings(context, (orgId, actor) => runMeetingAsk({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: asks, price: aiPrice }, orgId, actor, input.question, input.meetingId)),
+          inMeetings(context, (orgId, actor) => runMeetingAsk({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: asks, price: aiPrice }, orgId, actor, input.question, input.meetingId, input.target)),
         ),
-        lines: os.meetings.ask.lines.handler(meetingsQuery('meetings.ask.lines')),
+        // The plain list of one meeting or of one customer's meetings takes a ticket of the question's budget (plainAskLines): it makes no model call, so no AI meter stops a loop.
+        lines: os.meetings.ask.lines.handler(({ context, input }) => inMeetings(context, (orgId, actor) => plainAskLines({ runtime, budget: asks }, orgId, actor, input))),
       },
       // Vy's brief before a meeting (#3543): the facts are read as the member (no model); the click has the member's own Vy write two or three sentences from them, each citing facts, and a sentence whose figure no
       // cited fact writes is refused; nothing is stored or sent. See member-vy-ports.ts.
@@ -7052,6 +7055,7 @@ export function createRpcHandler(
         verify: os.sign.envelope.verify.handler(signQuery('sign.envelope.verify')),
         create: os.sign.envelope.create.handler(signCommand('sign.envelope.create')),
         create_followup: os.sign.envelope.create_followup.handler(signCommand('sign.envelope.create_followup')),
+        create_revision: os.sign.envelope.create_revision.handler(signCommand('sign.envelope.create_revision')),
         update: os.sign.envelope.update.handler(signCommand('sign.envelope.update')),
         shared_summary_set: os.sign.envelope.shared_summary_set.handler(signCommand('sign.envelope.shared_summary_set')),
         send: os.sign.envelope.send.handler(signNoIdempotencyCommand('sign.envelope.send')),
@@ -7117,6 +7121,20 @@ export function createRpcHandler(
               actor,
               envelopeId: input.envelopeId,
               meter: 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
+        post_seal_draft: os.sign.ai.post_seal_draft.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            draftEnvelopePostSealSummary({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              envelopeId: input.envelopeId,
+              ...(input.language ? { language: input.language } : {}),
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
               ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
             }),
           ),
@@ -7362,6 +7380,7 @@ export function createRpcHandler(
       },
       vault: {
         search: os.sign.vault.search.handler(signQuery('sign.vault.search')),
+        portfolio_summary: os.sign.vault.portfolio_summary.handler(signQuery('sign.vault.portfolio_summary')),
         ask: os.sign.vault.ask.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             askSignVault({
@@ -7619,6 +7638,24 @@ export function createRpcHandler(
         ai_readiness: os.sign.dossier.ai_readiness.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             analyzeSignAuditReadiness({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
+      },
+      comment: {
+        list: os.sign.comment.list.handler(signQuery('sign.comment.list')),
+        reply: os.sign.comment.reply.handler(signCommand('sign.comment.reply')),
+        resolve: os.sign.comment.resolve.handler(signCommand('sign.comment.resolve')),
+        draft_reply: os.sign.comment.draft_reply.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            draftSignCommentReply({
               ai: signCoworker,
               runtime,
               orgId,

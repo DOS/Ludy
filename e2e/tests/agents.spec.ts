@@ -4,6 +4,7 @@
 import { expect, test } from '@playwright/test';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
 import { nextTotp } from '../lib/totp.ts';
+import { openAiBudget } from '../lib/ai-nav.ts';
 
 test('the agents screen asks for a second factor in place, then does what was asked', async ({ page }) => {
   await signUp(page, newEmail('agents'));
@@ -35,7 +36,7 @@ test('the budget form locks while it waits for a second factor, then saves the b
   await signUp(page, newEmail('budget'));
   await createOrg(page, 'Công ty Ngân sách');
   await page.getByRole('navigation').getByRole('link', { name: 'Ludy AI', exact: true }).click();
-  await page.getByRole('navigation').getByRole('link', { name: 'Ngân sách AI' }).click();
+  await openAiBudget(page);
   await expect(page.getByRole('heading', { name: 'Ngân sách AI hằng tháng' })).toBeVisible();
 
   // The budget form is a dialog behind a button (#3608).

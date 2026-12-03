@@ -235,12 +235,45 @@ export const SIGN_DEPOSIT_PROFILE_TABLE = columns(
   },
 );
 
+export const SIGN_ENVELOPE_COMMENT_TABLE = columns(
+  [
+    'org_id',
+    'id',
+    'envelope_id',
+    'signer_id',
+    'parent_comment_id',
+    'document_id',
+    'doc_index',
+    'page_number',
+    'author_type',
+    'author_user_id',
+    'tainted',
+    'status',
+    'resolved_by',
+    'resolved_at',
+    'created_at',
+    'updated_at',
+  ],
+  {
+    quote_excerpt: 'pii',
+    author_label: 'pii',
+    body: 'pii',
+    signer_identity_hash: 'sensitive',
+    author_email_hash: 'sensitive',
+    ip_hash: 'sensitive',
+    user_agent: 'pii',
+  },
+);
+
 export const SIGN_ENVELOPE_DEPOSIT_TABLE = columns(
   [
     'org_id',
     'id',
     'envelope_id',
     'amount',
+    'amount_mode',
+    'formula_field_key',
+    'deposit_percent',
     'currency',
     'memo_token',
     'due_days',
@@ -377,6 +410,7 @@ export const signManifest = defineModule({
       ]),
       deposit_profile: SIGN_DEPOSIT_PROFILE_TABLE,
       envelope: SIGN_ENVELOPE_TABLE,
+      envelope_comment: SIGN_ENVELOPE_COMMENT_TABLE,
       envelope_deposit: SIGN_ENVELOPE_DEPOSIT_TABLE,
       envelope_document: SIGN_ENVELOPE_DOCUMENT_TABLE,
       envelope_obligation: columns(
@@ -404,6 +438,22 @@ export const signManifest = defineModule({
           'updated_at',
         ],
         { counterparty_name: 'pii' },
+      ),
+      envelope_page_text: columns(
+        [
+          'org_id',
+          'id',
+          'envelope_id',
+          'document_id',
+          'doc_index',
+          'page_number',
+          'global_page_number',
+          'source_sha256',
+          'search',
+          'created_at',
+          'updated_at',
+        ],
+        { page_text: 'pii' },
       ),
       field: SIGN_FIELD_TABLE,
       kyc_check: columns(
@@ -610,6 +660,7 @@ export const signManifest = defineModule({
     { type: 'sign.ca_signing_request', table: 'ca_signing_request', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.deposit_profile', table: 'deposit_profile', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.envelope', table: 'envelope', legalEntityScoped: false, audit: 'command' },
+    { type: 'sign.envelope_comment', table: 'envelope_comment', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.envelope_deposit', table: 'envelope_deposit', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.envelope_obligation', table: 'envelope_obligation', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.kyc_check', table: 'kyc_check', legalEntityScoped: false, audit: 'command' },

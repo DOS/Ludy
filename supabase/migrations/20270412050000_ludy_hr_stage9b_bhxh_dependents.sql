@@ -496,11 +496,19 @@ DECLARE
   v_actor text := ludy_kernel.ctx_actor_type();
   v_user uuid := ludy_kernel.ctx_user_id();
   v_le_scope text[] := COALESCE(ludy_kernel.ctx_le_scope(), ARRAY[]::text[]);
+  v_role text;
 BEGIN
   IF v_org IS NULL OR p_org_id IS DISTINCT FROM v_org THEN
     RETURN;
   END IF;
   IF v_actor IS DISTINCT FROM 'user' OR v_user IS NULL THEN
+    RETURN;
+  END IF;
+
+  SELECT m.role INTO v_role
+    FROM ludy_kernel.tenant_member m
+   WHERE m.org_id = v_org AND m.user_id = v_user;
+  IF v_role IS NULL OR v_role NOT IN ('owner', 'admin', 'member') THEN
     RETURN;
   END IF;
 

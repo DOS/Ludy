@@ -16,6 +16,8 @@ import {
   type ProjectMeeting,
   MEETING_LINK_PAGE,
   MEETING_LINK_SUGGEST_MAX,
+  type MeetingFactsContact,
+  type MeetingFactsOutput,
   type MeetingLinkSuggested,
   type MeetingLink,
   type MeetingLinkKind,
@@ -338,7 +340,73 @@ function mentionsOf(body: string, name: string): number {
 const TRANSCRIPT_SCAN_MAX = 400_000;
 const PARTY_SCAN_MAX = 500;
 
-// Vy's suggestion (L1, #2587), for the recorder only: the contacts whose name the transcript says and the deals (of those contacts and of the linked ones) whose title it
+type NamedSuggestion = {
+  parties: { partyId: string; name: string; mentions: number }[];
+  deals: { dealId: string; title: string; partyId: string; partyName: string }[];
+};
+
+// What the recorder's transcript names (L1, #2587): the contacts whose name it says and the deals whose title it says. Empty when there is no transcript text.
+async function namedByTranscript(ctx: QueryContext, meetingId: string, linkedParties: readonly string[], hasDeal: boolean): Promise<NamedSuggestion> {
+  const none: NamedSuggestion = { parties: [], deals: [] };
+  // One stage, the recorder's working draft while one exists, else the published lines (#4910): not the shared text and a newer draft of it read together.
+  const stage = await readingStage(ctx.trx, ctx.orgId, meetingId);
+  const segments = await ctx.trx.selectFrom('ludy_meetings.transcript_segment').select('text').where('org_id', '=', ctx.orgId).where('meeting_id', '=', meetingId).where('stage', '=', stage).orderBy('start_seconds').orderBy('id').execute();
+  const raw = segments.map((r) => r.text).join(' ').slice(0, TRANSCRIPT_SCAN_MAX);
+  if (raw.trim() === '') return none;
+  // One fold for the transcript and the names alike (the search's own, in SQL), so a name and the text are always read the same way.
+  const folded = await sql<{ body: string }>`SELECT ludy_kernel.search_fold(${raw}) AS body`.execute(ctx.trx);
+  const body = ` ${folded.rows[0]?.body ?? ''} `;
+  if (body.trim() === '') return none;
+
+  // Contacts: the folded name, as a whole phrase, of at least three characters, not yet linked. The kernel party table is read under the recorder's own policies.
+  const { rows } = await sql<{ id: string; name: string; folded: string }>`
+    SELECT p.id, p.name, f.folded FROM ludy_kernel.party p
+    CROSS JOIN LATERAL (SELECT ludy_kernel.search_fold(p.name) AS folded) f
+    WHERE p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of IS NULL AND p.id <> ALL(${linkedParties}::uuid[])
+      AND pg_catalog.length(f.folded) >= 3 AND pg_catalog.strpos(${body}, ' ' || f.folded || ' ') > 0
+    ORDER BY p.id LIMIT ${PARTY_SCAN_MAX}`.execute(ctx.trx);
+  const parties = rows
+    .map((r) => ({ partyId: r.id, name: r.name, mentions: mentionsOf(body, r.folded) }))
+    .filter((p) => p.mentions > 0)
+    .sort((a, b) => b.mentions - a.mentions || a.name.localeCompare(b.name))
+    .slice(0, MEETING_LINK_SUGGEST_MAX);
+
+  // Deals: of the suggested and the linked contacts, by title; a meeting holds one deal, so none is suggested once it has one. The CRM module answers as the caller.
+  type DealView = { id: string; title: string; partyId: string; partyName: string; stageKind: string };
+  const open: DealView[] = [];
+  if (!hasDeal) {
+    for (const partyId of [...new Set([...linkedParties, ...parties.map((p) => p.partyId)])].slice(0, 10)) {
+      const answer = await ctx.query<DealView[]>('crm.party.deals', { partyId });
+      if (answer.status !== 'ok') break;
+      open.push(...answer.value.filter((d) => d.stageKind === 'open'));
+    }
+  }
+  const deals: NamedSuggestion['deals'] = [];
+  if (open.length > 0) {
+    const titles = await sql<{ i: string; folded: string }>`
+      SELECT t.i::text AS i, ludy_kernel.search_fold(t.title) AS folded FROM unnest(${open.map((d) => d.title)}::text[]) WITH ORDINALITY AS t(title, i)`.execute(ctx.trx);
+    for (const row of titles.rows) {
+      const d = open[Number(row.i) - 1];
+      if (d && mentionsOf(body, row.folded) > 0) deals.push({ dealId: d.id, title: d.title, partyId: d.partyId, partyName: d.partyName });
+    }
+  }
+  return { parties, deals };
+}
+
+// The contacts (and their open deals) whose email is among the invitees of the calendar event this meeting is linked to (#6057): a deterministic match of the invitees' keyed
+// email hashes, which the CRM module resolves for the pre-meeting brief (crm.contact.meeting_facts). It is asked as the caller, so the CRM's own read rules decide: a member who
+// cannot read the CRM, or a deployment or org without it, gets none, and the transcript part still answers. It needs no transcript and no model.
+async function invitedContacts(ctx: QueryContext, meetingId: string): Promise<MeetingFactsContact[]> {
+  try {
+    const answer = await ctx.query<MeetingFactsOutput>('crm.contact.meeting_facts', { targetKind: 'meeting', targetId: meetingId });
+    return answer.status === 'ok' ? answer.value.contacts : [];
+  } catch (error: unknown) {
+    if (error instanceof DomainError && (error.code === 'FORBIDDEN' || error.code === 'MODULE_OFF')) return [];
+    throw error;
+  }
+}
+
+// Vy's suggestion (L1, #2587), for the recorder only: the contacts the calendar invitees name (#6057, no transcript needed), then the contacts whose name the transcript says and the deals (of those contacts and of the linked ones) whose title it
 // says, each with how often. It is TAINTED (the transcript is what people said, and the matching is a plain reading of it) and it reads only: nothing is linked
 // here, and a contact or deal already linked is left out. The recorder links with a click on meetings.link.add, which checks the target again. It calls no model, so the
 // AI budget meter has nothing to meter and the core works with AI off. The transcript is read under the recorder's own policies and audited like its own read.
@@ -354,51 +422,29 @@ export const meetingLinkSuggest = defineQuery({
     const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
     if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder gets suggestions');
     const none: MeetingLinkSuggested = { tainted: true, ai: 'off', parties: [], deals: [] };
-    // One stage, the recorder's working draft while one exists, else the published lines (#4910): not the shared text and a newer draft of it read together.
-    const stage = await readingStage(ctx.trx, ctx.orgId, input.meetingId);
-    const segments = await ctx.trx.selectFrom('ludy_meetings.transcript_segment').select('text').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', stage).orderBy('start_seconds').orderBy('id').execute();
-    const raw = segments.map((r) => r.text).join(' ').slice(0, TRANSCRIPT_SCAN_MAX);
-    if (raw.trim() === '') return none;
-    // One fold for the transcript and the names alike (the search's own, in SQL), so a name and the text are always read the same way.
-    const folded = await sql<{ body: string }>`SELECT ludy_kernel.search_fold(${raw}) AS body`.execute(ctx.trx);
-    const body = ` ${folded.rows[0]?.body ?? ''} `;
-    if (body.trim() === '') return none;
     const linked = await ctx.trx.selectFrom('ludy_meetings.meeting_link').select(['party_id', 'deal_id']).where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).execute();
     const linkedParties = linked.flatMap((l) => (l.party_id ? [l.party_id] : []));
     const hasDeal = linked.some((l) => l.deal_id !== null);
 
-    // Contacts: the folded name, as a whole phrase, of at least three characters, not yet linked. The kernel party table is read under the recorder's own policies.
-    const { rows } = await sql<{ id: string; name: string; folded: string }>`
-      SELECT p.id, p.name, f.folded FROM ludy_kernel.party p
-      CROSS JOIN LATERAL (SELECT ludy_kernel.search_fold(p.name) AS folded) f
-      WHERE p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of IS NULL AND p.id <> ALL(${linkedParties}::uuid[])
-        AND pg_catalog.length(f.folded) >= 3 AND pg_catalog.strpos(${body}, ' ' || f.folded || ' ') > 0
-      ORDER BY p.id LIMIT ${PARTY_SCAN_MAX}`.execute(ctx.trx);
-    const parties = rows
-      .map((r) => ({ partyId: r.id, name: r.name, mentions: mentionsOf(body, r.folded) }))
-      .filter((p) => p.mentions > 0)
-      .sort((a, b) => b.mentions - a.mentions || a.name.localeCompare(b.name))
-      .slice(0, MEETING_LINK_SUGGEST_MAX);
-
-    // Deals: of the suggested and the linked contacts, by title; a meeting holds one deal, so none is suggested once it has one. The CRM module answers as the caller.
-    type DealView = { id: string; title: string; partyId: string; partyName: string; stageKind: string };
-    const open: DealView[] = [];
-    if (!hasDeal) {
-      for (const partyId of [...new Set([...linkedParties, ...parties.map((p) => p.partyId)])].slice(0, 10)) {
-        const answer = await ctx.query<DealView[]>('crm.party.deals', { partyId });
-        if (answer.status !== 'ok') break;
-        open.push(...answer.value.filter((d) => d.stageKind === 'open'));
-      }
-    }
+    const named = await namedByTranscript(ctx, input.meetingId, linkedParties, hasDeal);
+    // The invitees' contacts first (a contact or deal already linked is left out), each with how often the transcript also names it.
+    const invited = (await invitedContacts(ctx, input.meetingId)).filter((c) => !linkedParties.includes(c.partyId));
+    const mentionsBy = new Map(named.parties.map((p) => [p.partyId, p.mentions]));
+    const parties: MeetingLinkSuggested['parties'] = [
+      ...invited.map((c) => ({ partyId: c.partyId, name: c.contactName, mentions: mentionsBy.get(c.partyId) ?? 0, invited: true })),
+      ...named.parties.filter((p) => !invited.some((c) => c.partyId === p.partyId)).map((p) => ({ ...p, invited: false })),
+    ].slice(0, MEETING_LINK_SUGGEST_MAX);
+    // A meeting holds one deal, so none is suggested once it has one.
     const deals: MeetingLinkSuggested['deals'] = [];
-    if (open.length > 0) {
-      const titles = await sql<{ i: string; folded: string }>`
-        SELECT t.i::text AS i, ludy_kernel.search_fold(t.title) AS folded FROM unnest(${open.map((d) => d.title)}::text[]) WITH ORDINALITY AS t(title, i)`.execute(ctx.trx);
-      for (const row of titles.rows) {
-        const d = open[Number(row.i) - 1];
-        if (d && mentionsOf(body, row.folded) > 0) deals.push({ dealId: d.id, title: d.title, partyId: d.partyId, partyName: d.partyName });
+    if (!hasDeal) {
+      for (const c of invited) {
+        for (const d of c.deals) deals.push({ dealId: d.dealId, title: d.title, partyId: c.partyId, partyName: c.contactName, invited: true });
+      }
+      for (const d of named.deals) {
+        if (!deals.some((x) => x.dealId === d.dealId)) deals.push({ ...d, invited: false });
       }
     }
+    if (parties.length === 0 && deals.length === 0) return none;
     return { tainted: true, ai: 'off', parties, deals: deals.slice(0, MEETING_LINK_SUGGEST_MAX) };
   },
 });

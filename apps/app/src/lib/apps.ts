@@ -18,8 +18,11 @@ type AppNavDecl = Extract<NavDecl, { app: string }>;
 
 export type AppId = AppNavDecl['app'];
 // `more` is the foot group of "Thêm" (#4790): the items a manifest flags `more: true`, never a group a manifest names.
-export type AppGroupId = AppNavDecl['group'] | 'more';
+export type AppGroupId = AppNavDecl['group'] | 'more' | 'engage';
 export const MORE_GROUP = 'more' satisfies AppGroupId;
+// The apps whose menu is one list, whatever areas their manifests name (Engage since lean nav F5, #4795), and the id of that list.
+export const ONE_LIST_APPS: readonly AppId[] = ['engage'];
+export const ONE_LIST_GROUP = 'engage' satisfies AppGroupId;
 export type NavLabel = NavDecl['label'];
 export interface NavItem {
   to: `/o/$slug/${NavDecl['path']}`;
@@ -50,15 +53,15 @@ export const APP_ORDER: readonly AppId[] = APP_IDS satisfies readonly ContractAp
 // The groups of an app whose modules do not give the order: the Engage app's four groups come from three modules (#2435), so by
 // the order their items first appear Marketing would come before CRM. Tài chính has one group since lean nav F2 (#4792), so it names none. Every other app keeps the order
 // its items first appear in the manifests. module-screens.test.ts holds each group of such an app to this list.
-export const GROUP_ORDER: Partial<Record<AppId, readonly AppGroupId[]>> = { engage: ['inbox', 'crm', 'marketing', 'reports'] };
+export const GROUP_ORDER: Partial<Record<AppId, readonly AppGroupId[]>> = {};
 
-// The items of an app in the order its menu shows them, by path, when the modules do not give it (Cộng tác: the member's own work first, then the team's; Tài chính: the overview and
+// The items of an app in the order its menu shows them, by path, when the modules do not give it (Cộng tác: the tasks, then the projects, notes and meetings; Tài chính: the overview and
 // the documents first, then the money jobs: Bán hàng, Mua hàng, Ngân hàng, Thuế; the items of "Thêm" follow the same list). An item not listed comes after the listed ones, in the order of the manifests.
 export const ITEM_ORDER: Partial<Record<AppId, readonly string[]>> = {
-  teamwork: ['my-work', 'tasks', 'projects', 'notes', 'meetings'],
+  teamwork: ['tasks', 'projects', 'notes', 'meetings'],
+  engage: ['social/inbox', 'contacts', 'deals', 'social', 'bookings', 'ads', 'reports'],
   finance: ['accounting', 'inbox', 'sales-invoices', 'vendors', 'bank', 'vat', 'stock', 'journal'],
   sign: ['sign/envelopes', 'sign/verify'],
-  ai: ['agents', 'ai-usage', 'ai-connections'],
 };
 
 // Every app with its groups, each in the order its first item appears in the manifests, unless GROUP_ORDER fixes it. An item a manifest flags `more` leaves its group for the app's last group, `more` (#4790),
@@ -74,8 +77,10 @@ export function buildApps(modules: ReadonlyArray<[ModuleId, ModuleScreens]>): Ap
         app.more.push(item(module, screens, nav));
         continue;
       }
-      let group = app.groups.find((g) => g.id === nav.group);
-      if (!group) app.groups.push((group = { id: nav.group as AppGroupId, items: [] }));
+      // The apps in ONE_LIST_APPS draw one list: the manifests keep naming the areas of their items (Hộp thư, CRM, Marketing, Báo cáo), the menu has no heading for them.
+      const groupId = ONE_LIST_APPS.includes(nav.app as AppId) ? ONE_LIST_GROUP : (nav.group as AppGroupId);
+      let group = app.groups.find((g) => g.id === groupId);
+      if (!group) app.groups.push((group = { id: groupId, items: [] }));
       group.items.push(item(module, screens, nav));
     }
   }
@@ -174,6 +179,15 @@ export interface TabGroup {
   tabs: readonly Tab[];
 }
 export const TAB_GROUPS: readonly TabGroup[] = [
+  // Đội ngũ AI (lean nav F8, #4798): the coworkers, then their monthly budget (owners and admins only: the strip draws only what the role may open).
+  { menu: 'agents', tabs: [{ path: 'agents', label: 'agents' }, { path: 'ai-usage', label: 'aiUsage' }] },
+  // Việc (lean nav F4, #4794): the team's tasks, then the member's own to-dos. The menu item is the tasks screen, which every org has and the first tab; My work belongs to the notes module, so the strip shows only where
+  // that module runs.
+  { menu: 'tasks', tabs: [{ path: 'tasks', label: 'tasksTab' }, { path: 'my-work', label: 'myWorkTab' }] },
+  // Liên hệ (lean nav F5, #4795): the people, then the companies they work at (the same parties, two kinds).
+  { menu: 'contacts', tabs: [{ path: 'contacts', label: 'contacts' }, { path: 'companies', label: 'companies' }] },
+  // Bài đăng (lean nav F5, #4795): the posts, then their updates.
+  { menu: 'social', tabs: [{ path: 'social', label: 'socialPosts' }, { path: 'social/notifications', label: 'socialNotifications' }] },
   // Chứng từ (lean nav F3, #4793): the proposals waiting, every document, the cash and bank vouchers.
   { menu: 'inbox', tabs: [{ path: 'inbox', label: 'inbox' }, { path: 'documents', label: 'documentsAll' }, { path: 'vouchers', label: 'vouchers' }] },
   // Bán hàng (lean nav F2, #4792): the sales invoices first, then who owes, then the reminders.
@@ -182,7 +196,8 @@ export const TAB_GROUPS: readonly TabGroup[] = [
   { menu: 'journal', tabs: [{ path: 'journal', label: 'journal' }, { path: 'ledger', label: 'ledger' }, { path: 'fixed-assets', label: 'fixedAssets' }] },
   { menu: 'stock', tabs: [{ path: 'stock', label: 'stockLevels' }, { path: 'marketplace', label: 'marketplace' }] },
   { menu: 'vat', tabs: [{ path: 'vat', label: 'vat' }, { path: 'portal-invoices', label: 'portalList' }] },
-  { menu: 'hr/payroll', tabs: [{ path: 'hr/payroll', label: 'payroll' }, { path: 'hr/bank-templates', label: 'bankTemplates' }] },
+  // Bảng lương (lean nav F6, #4796): the payroll, its declarations, the bank templates of the salary file. Managers only, as the items were: the strip shows only the tabs the role may open.
+  { menu: 'hr/payroll', tabs: [{ path: 'hr/payroll', label: 'payroll' }, { path: 'hr/declarations', label: 'declarations' }, { path: 'hr/bank-templates', label: 'bankTemplates' }] },
   { menu: 'ads', tabs: [{ path: 'ads', label: 'adsFigures' }, { path: 'ads/campaigns', label: 'adsCampaigns' }] },
   { menu: 'sign/envelopes', tabs: [{ path: 'sign/envelopes', label: 'signEnvelopes' }, { path: 'sign/templates', label: 'signTemplates' }] },
 ];
@@ -230,17 +245,16 @@ const FIND_ITEMS: readonly NavItem[] = MODULES.flatMap(([module, screens]) =>
   screens.routes.flatMap((route) => ('find' in route && typeof route.find === 'string' ? [item(module, screens, { path: route.path, label: route.find })] : [])),
 );
 
-// The groups that carry a heading in the menu: the Engage app's areas of work. The reports group is one item, and the first group of the other apps is
-// named by the app itself (Tài chính has one group since lean nav F2, #4792: its Bán hàng, Mua hàng and Sổ sách & Thuế headings are retired).
-// The "Thêm" group (`more`, #4790) is headed too: its heading is the button that opens it.
-export type HeadedGroupId = 'inbox' | 'crm' | 'marketing' | 'more';
+// The groups that carry a heading in the menu: only the "Thêm" group (`more`, #4790), whose heading is the button that opens it. The first group of an app is named by the app itself; Tài chính (lean nav F2, #4792) and
+// Engage (F5, #4795) have one list, so their Bán hàng / Mua hàng / Sổ sách & Thuế and Hộp thư / CRM / Marketing headings are retired.
+export type HeadedGroupId = 'more';
 export function isHeadedGroup(id: AppGroupId): id is HeadedGroupId {
-  return id === 'inbox' || id === 'crm' || id === 'marketing' || id === MORE_GROUP;
+  return id === MORE_GROUP;
 }
 
 // The job a Tài chính menu item is named by (lean nav F2, #4792), and so how Ctrl K lists it: "Bán hàng: Hóa đơn bán ra" starts with what the menu says and still holds the screen's own name, so typing
 // "Bán hàng" lands on this item before the Settings page of the same name, and the old name finds it as before.
-export const MENU_JOB_NAME: Partial<Record<NavLabel, NavMessage>> = { salesInvoices: 'sellMenu', vendors: 'buyMenu', journal: 'ledger' };
+export const MENU_JOB_NAME: Partial<Record<NavLabel, NavMessage>> = { salesInvoices: 'sellMenu', vendors: 'buyMenu', journal: 'ledger', tasks: 'tasksMenu', contacts: 'contactsMenu', social: 'socialPosts' };
 // The name of a screen in Ctrl K: the screen's own, with its menu name before it where the menu names it differently.
 export function paletteName(label: NavLabel, name: (key: NavMessage) => string): string {
   const job = MENU_JOB_NAME[label];
@@ -257,6 +271,9 @@ export const NAV_KEYWORDS: Partial<Record<NavMessage, string>> = {
   vendors: 'mua hang buy purchases chi tra tien nha cung cap supplier pay',
   bank: 'ngan hang sao ke ngan hang bank statement statements',
   journal: 'so sach but toan books journal ledger',
+  // Việc (lean nav F4, #4794): the two tab names, Cả nhóm and Của tôi, find their screens as well as the old names.
+  tasks: 'ca nhom team tasks',
+  myWork: 'cua toi mine my work',
   signTemplates: 'mau tai lieu mau hop dong template templates esign',
   signVerify: 'xac minh tep xac minh pdf kiem tra sha256 chung chi verify esign',
   signSettings: 'chu ky so con dau ca vietqr api key stamp signature certificate esign',
@@ -282,8 +299,9 @@ export interface ShellVisibility {
 export function isShellItemHidden(item: NavItem, visibility: ShellVisibility): boolean {
   return (
     (item.module === 'hr' && (item.label === 'hrMy' ? !visibility.hrMember : !visibility.manager)) ||
-    (item.label === 'aiUsage' && !visibility.manager) ||
-    (item.label === 'aiConnections' && !visibility.showAiConnections)
+    // Ngân sách AI and Kết nối AI are no menu items since lean nav F8 (#4798), but Ctrl K and the tab strip list them as screens: the same rules decide.
+    (String(item.label) === 'aiUsage' && !visibility.manager) ||
+    (String(item.label) === 'aiConnections' && !visibility.showAiConnections)
   );
 }
 

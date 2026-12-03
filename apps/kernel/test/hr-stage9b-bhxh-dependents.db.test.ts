@@ -186,7 +186,7 @@ suite('HR Stage 9B BHXH claims, self-service dependents, age-18 alerts & Ly chec
     const emp1 = await addStaff('Nguyễn Thị Lan', staff1, deptA, {
       baseWage: '12000000',
       identityNumber: '999093000001',
-      taxCode: '1111111111',
+      taxCode: '1111111116',
       insuranceNumber: '9912345678',
     });
     const emp2 = await addStaff('Trần Văn Bình', staff2, deptA, {
@@ -396,7 +396,7 @@ suite('HR Stage 9B BHXH claims, self-service dependents, age-18 alerts & Ly chec
       birthDate: dobTurning18,
       registeredOn: '2025-01-01',
       identityNumber: '999209000001',
-      taxCode: '2222222222',
+      taxCode: '1234567893',
       note: 'Giấy khai sinh số 12',
     });
 
@@ -462,9 +462,9 @@ suite('HR Stage 9B BHXH claims, self-service dependents, age-18 alerts & Ly chec
     expect(doc20.draft).toContain('BẢN NHÁP');
     expect(doc20.sheets[0]?.rows.length).toBe(2);
     const depRowAn = doc20.sheets[0]?.rows.find((r) => r.dependentName === 'Nguyễn Minh An');
-    expect(depRowAn?.taxCode).toBe('2222222222');
+    expect(depRowAn?.taxCode).toBe('1234567893');
     expect(depRowAn?.identityNumber).toBe('999209000001');
-    expect(depRowAn?.employeeTaxCode).toBe('1111111111');
+    expect(depRowAn?.employeeTaxCode).toBe('1111111116');
 
     // =========================================================================
     // 3. hr.today Age-18 Monitoring

@@ -15,7 +15,7 @@ const CRM_GUIDE: GuideTexts<CrmGuideStep['id']> = {
       id: 'crm-contacts',
       title: 'Bước 1. Thêm và tìm liên hệ',
       items: [
-        `Mở ${q(m.nav.apps.engage)} ở thanh bên, rồi ${q(m.nav.contacts)}. Khách hàng và nhà cung cấp trên hóa đơn cũng hiện ở đây.`,
+        `Mở ${q(m.nav.apps.engage)} ở thanh bên, rồi ${q(m.nav.contactsMenu)} (thẻ ${q(m.nav.contacts)}). Khách hàng và nhà cung cấp trên hóa đơn cũng hiện ở đây.`,
         `Bấm ${q(m.contacts.add)} để thêm một người hoặc một công ty. Mã số thuế đã có ở liên hệ khác thì {brand} cho biết đó là ai, để bạn mở liên hệ đó thay vì tạo thêm một liên hệ nữa.`,
         'Ô tìm kiếm không cần gõ dấu: gõ "nguyen" vẫn thấy "Nguyễn". Tìm được theo tên, email, số điện thoại và mã số thuế.',
         `Chọn bộ lọc (ví dụ ${q(m.contacts.filters.hasEmail)}) rồi bấm ${q(m.savedViews.save)} để lưu thành một thẻ ngay trên danh sách. Chế độ xem chỉ của bạn, trừ khi bạn chọn ${q(m.savedViews.shareWithOrg)}.`,
@@ -83,7 +83,7 @@ const CRM_GUIDE: GuideTexts<CrmGuideStep['id']> = {
       id: 'crm-contacts',
       title: 'Step 1. Add and find contacts',
       items: [
-        `Open ${q(m.nav.apps.engage)} in the side bar, then ${q(m.nav.contacts)}. The customers and vendors on your invoices show here too.`,
+        `Open ${q(m.nav.apps.engage)} in the side bar, then ${q(m.nav.contactsMenu)} (the ${q(m.nav.contacts)} tab). The customers and vendors on your invoices show here too.`,
         `Click ${q(m.contacts.add)} to add a person or a company. If the tax code already belongs to another contact, {brand} tells you who it is, so you can open that contact instead of creating one more.`,
         'The search box ignores Vietnamese accents: a search for "nguyen" also finds names written with accents. You can search by name, email, phone number and tax code.',
         `Pick a filter (for example ${q(m.contacts.filters.hasEmail)}) and click ${q(m.savedViews.save)} to keep it as a tab right on the list. A view is yours alone, unless you choose ${q(m.savedViews.shareWithOrg)}.`,

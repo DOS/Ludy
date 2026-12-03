@@ -19,3 +19,9 @@ export const zMeetingsTodayFacts = z.strictObject({
   items: z.array(zMeetingsTodayItem).max(AGENDA_LIST_MAX),
 });
 export type MeetingsTodayFacts = z.infer<typeof zMeetingsTodayFacts>;
+
+// What Meetings adds to Home's "Hôm nay cần bạn" (#5978): `meetings.today.home` takes no input from the screen (`kernel.today` calls it with `{}`); `now` is only for a test to fix the clock.
+export const zMeetingsHomeTodayAsk = z.strictObject({
+  now: z.iso.datetime({ offset: true }).optional(),
+});
+export type MeetingsHomeTodayAsk = z.infer<typeof zMeetingsHomeTodayAsk>;

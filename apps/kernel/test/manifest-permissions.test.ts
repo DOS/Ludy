@@ -64,6 +64,7 @@ describe('module manifests declare their permissions (#1630)', () => {
       'command hr.department.archive: hr.payroll.run',
       'command hr.department.edit: hr.payroll.run',
       'command hr.department.set_manager: hr.payroll.run',
+      'command hr.dependent_request.approve: hr.payroll.run',
       'command hr.employee.bulk_import.commit: hr.payroll.run',
       'command hr.leave_request.approve_final: hr.payroll.run',
       'command hr.offboarding.bootstrap: hr.payroll.run',
