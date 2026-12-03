@@ -139,14 +139,34 @@ suite("Vy's brief before a meeting (#3543)", () => {
   ): Promise<string> {
     const doc = randomUUID();
     const currency = opts.currency ?? 'VND';
-    const foreignTotal = opts.foreignTotal ?? null;
+    const isFx = currency.toUpperCase() !== 'VND';
+    const foreignTotal = isFx ? (opts.foreignTotal ?? total) : null;
+    const exchangeRate = isFx ? '25000' : null;
+    const exchangeRateSource = isFx ? 'entered' : null;
+    const foreignSubtotal = isFx ? foreignTotal : null;
+    const foreignVatAmount = isFx ? '0' : null;
     await admin(async (c) => {
       await c.query('BEGIN');
       try {
         await c.query(
-          `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id, foreign_total)
-           VALUES ($1, $2, $3, 'K26T', $4, $5::date, $6, $7::numeric, 0, $7::numeric, $8, $9, $10::numeric)`,
-          [orgId, doc, partyId, invoiceNumber, invoiceDate, currency, total, opts.direction ?? 'purchase', entityId, foreignTotal],
+          `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id, exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total)
+           VALUES ($1, $2, $3, 'K26T', $4, $5::date, $6, $7::numeric, 0, $7::numeric, $8, $9, $10::numeric, $11, $12::numeric, $13::numeric, $14::numeric)`,
+          [
+            orgId,
+            doc,
+            partyId,
+            invoiceNumber,
+            invoiceDate,
+            currency,
+            total,
+            opts.direction ?? 'purchase',
+            entityId,
+            exchangeRate,
+            exchangeRateSource,
+            foreignSubtotal,
+            foreignVatAmount,
+            foreignTotal,
+          ],
         );
         const entry = randomUUID();
         await c.query(
@@ -427,7 +447,7 @@ suite("Vy's brief before a meeting (#3543)", () => {
     await execMfa('admin', 'kernel.proposal.approve', { id: proposalId, revision: 1 });
     await purchaseBill(dup, 'HD-03', '2026-11-05', '12000000');
     await purchaseBill(sup, 'HD-04', '2026-11-20', '18000000');
-    await purchaseBill(sup, 'HD-FX', '2026-11-21', '25000000', { currency: 'USD', foreignTotal: '1000.5' });
+    await purchaseBill(sup, 'HD-FX', '2026-11-21', '25012500', { currency: 'USD', foreignTotal: '1000.5' });
     await purchaseBill(sup, 'HD-VOID', '2026-11-25', '99000000', { voided: true });
     await unguarded((c) =>
       c.query("UPDATE ludy_finance.supplier_payment SET status = 'paid', paid_at = now() WHERE org_id = $1 AND purchase_document_id = $2", [orgId, paidDoc]),

@@ -27,7 +27,7 @@ vi.mock('../src/lib/api.ts', async () => {
     });
   return { orpc: node([]), queryClient: client.current, errorMessage: String };
 });
-vi.mock('../src/i18n/provider.tsx', () => ({ useFormat: () => ({ date: (v: string) => `date:${v.slice(0, 10)}`, aiAmount: (v: string) => `$${v}`, number: (v: number | bigint | string) => String(v), money: (v: string) => `vnd:${v}` }) }));
+vi.mock('../src/i18n/provider.tsx', () => ({ useFormat: () => ({ date: (v: string) => `date:${v.slice(0, 10)}`, aiAmount: (v: string) => `$${v}`, number: (v: number | bigint | string) => String(v), money: (v: string, currency?: string) => (currency && currency !== 'VND' ? `${currency}:${v}` : `vnd:${v}`) }) }));
 vi.mock('@tanstack/react-router', async (importOriginal) => {
   const { createElement } = await import('react');
   return {
@@ -188,11 +188,14 @@ describe('the answer of Vy', () => {
       supplier: {
         partyId: P1,
         payableCount: 2,
-        payableTotals: [{ currency: 'VND', amount: '35000000' }],
+        payableTotals: [
+          { currency: 'VND', amount: '35000000' },
+          { currency: 'USD', amount: '500' },
+        ],
         oldestPayableDate: '2026-10-12',
         recentBills: [
           { id: D1, number: 'HD-103', date: '2026-11-28', total: '20000000', currency: 'VND', paid: false },
-          { id: ME, number: 'HD-102', date: '2026-10-12', total: '15000000', currency: 'VND', paid: false },
+          { id: ME, number: 'HD-102', date: '2026-10-12', total: '500', currency: 'USD', paid: false },
           { id: M1, number: 'HD-101', date: '2026-09-30', total: '9000000', currency: 'VND', paid: true },
         ],
       },
@@ -203,6 +206,7 @@ describe('the answer of Vy', () => {
     expect(viHtml).toContain('href="/o/acme/vendors"');
     expect(viHtml).toContain('Công nợ và 3 hóa đơn gần nhất của Công ty Vật tư Nam Hải');
     expect(viHtml).toContain('vnd:35000000');
+    expect(viHtml).toContain('USD:500');
     expect(viHtml).toContain('date:2026-10-12');
     expect(viHtml).toContain('HD-103');
     expect(viHtml).toContain(viMessages.meetings.brief.billUnpaid);
