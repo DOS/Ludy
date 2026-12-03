@@ -188,8 +188,8 @@ suite("Vy's brief before a meeting (#3543)", () => {
           );
           await c.query(
             `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
-             VALUES ($1, $2, 1, '331', $3::numeric, 0, $4, $5), ($1, $2, 2, '6422', 0, $3::numeric, NULL, $5)`,
-            [orgId, rev, total, partyId, entityId],
+             VALUES ($1, $2, 1, '6422', 0, $3::numeric, NULL, $4), ($1, $2, 2, '331', $3::numeric, 0, $5, $4)`,
+            [orgId, rev, total, entityId, partyId],
           );
           await c.query(
             `INSERT INTO ludy_finance.purchase_document_void (org_id, document_id, reversal_entry_id, reason, voided_by, legal_entity_id)
