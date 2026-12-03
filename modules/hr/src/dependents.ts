@@ -24,7 +24,6 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import {
-  DEPENDENT,
   DEPENDENT_COLUMNS,
   DEPENDENT_IDENTITY_PLACE,
   DEPENDENT_TAX_CODE_PLACE,
@@ -472,7 +471,7 @@ export const dependentRequestApprove = defineCommand({
       dependentId: depRow.id,
       relationship: existing.relationship,
       registeredOn,
-      name: auditValue(DEPENDENT, 'display_name', existing.full_name),
+      name: auditValue(DEPENDENT_REQUEST, 'full_name', existing.full_name),
       selfApproved,
       noted,
     });
