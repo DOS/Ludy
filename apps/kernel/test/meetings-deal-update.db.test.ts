@@ -95,8 +95,8 @@ suite('the recorder\'s Vy updating the deal a meeting is linked to (#4766)', () 
   const confirm = (meetingId: string, dealId: string, minutesKey: string, over: Record<string, unknown> = {}, key: string = randomUUID(), who = 'recorder') =>
     exec<DealUpdateConfirmed>(who, 'meetings.deal_update.confirm', { meetingId, dealId, minutesKey, nextStep: { text: STEP, dueOn: '2026-11-27' }, note: NOTE, orgVisibleAck: true, ...over }, key);
   const tasksOf = (meetingId: string) =>
-    sqlAdmin<{ id: string; title: string; tainted: boolean; due: Date | null; source_ref: { type: string; id: string } }>(
-      `SELECT id, title, tainted, due, source_ref FROM ludy_kernel.task WHERE org_id = $1 AND source_ref ->> 'id' = $2`,
+    sqlAdmin<{ id: string; title: string; description: string | null; tainted: boolean; due: Date | null; source_ref: { type: string; id: string } }>(
+      `SELECT id, title, description, tainted, due, source_ref FROM ludy_kernel.task WHERE org_id = $1 AND source_ref ->> 'id' = $2`,
       [orgId, meetingId],
     ).then((r) => r.rows);
   const activityOf = (partyId: string) =>
@@ -213,7 +213,7 @@ suite('the recorder\'s Vy updating the deal a meeting is linked to (#4766)', () 
     expect((await dealUpdateStatusOf({ ...deps(), model: null }, orgId, asUser('recorder'), meetingId)).reason).toBe('off');
   });
 
-  it('confirms in one transaction: a tainted task due on the minutes\' day with the note as its comment, a fixed line on the contact\'s timeline, the stale-deal reminder closed, ids and counts only in audit, once per key', async () => {
+  it('confirms in one transaction: a tainted task due on the minutes\' day with the note as its description, a fixed line on the contact\'s timeline, the stale-deal reminder closed, ids and counts only in audit, once per key', async () => {
     const partyId = await party('Khách D');
     const deal = await makeDeal(partyId, 'Hợp đồng D');
     const meetingId = await seedMeeting();
@@ -229,8 +229,9 @@ suite('the recorder\'s Vy updating the deal a meeting is linked to (#4766)', () 
     expect(tasks[0]).toMatchObject({ id: done.taskId, title: STEP, tainted: true, source_ref: { type: 'meetings.meeting', id: meetingId } });
     // 23:59 on the 27th in Vietnam.
     expect(new Date(tasks[0]?.due as Date).toISOString()).toBe('2026-11-27T16:59:00.000Z');
-    // The note is a comment of the task, by the recorder; the timeline gets a line of fixed words and never the deal's title or the note (a summary keeps no free text).
-    expect(await commentsOf(done.taskId)).toEqual([{ body: NOTE, author_type: 'user' }]);
+    // The note is the description of the task and no comment is written (#6037); the timeline gets a line of fixed words and never the deal's title or the note (a summary keeps no free text).
+    expect(tasks[0]?.description).toBe(NOTE);
+    expect(await commentsOf(done.taskId)).toEqual([]);
     const lines = await activityOf(partyId);
     expect(lines).toHaveLength(1);
     expect(lines[0]?.summary).not.toContain('Hợp đồng D');
@@ -331,12 +332,13 @@ suite('the recorder\'s Vy updating the deal a meeting is linked to (#4766)', () 
     const key = (await status(meetingId)).minutesKey as string;
     const done = await confirm(meetingId, deal.id, key, { nextStep: null, note: 'Khách hẹn gọi lại tuần sau.' });
     expect(done).toMatchObject({ noteSaved: true });
-    // A note with no next step is a task of fixed title that holds the note as a comment.
+    // A note with no next step is a task of fixed title that holds the note as its description.
     const tasks = await tasksOf(meetingId);
     expect(tasks).toHaveLength(1);
     expect(tasks[0]).toMatchObject({ id: done.taskId, title: 'Ghi chú sau cuộc họp', tainted: true });
     expect(tasks[0]?.due).toBeNull();
-    expect(await commentsOf(done.taskId)).toEqual([{ body: 'Khách hẹn gọi lại tuần sau.', author_type: 'user' }]);
+    expect(tasks[0]?.description).toBe('Khách hẹn gọi lại tuần sau.');
+    expect(await commentsOf(done.taskId)).toEqual([]);
     expect(await activityOf(partyId)).toHaveLength(1);
   });
 
