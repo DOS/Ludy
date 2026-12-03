@@ -809,13 +809,17 @@ suite('ledger reports per month, quarter or year (#321)', () => {
   });
 
   it('puts an opening balance entry dated on period.from into B03 opening cash and B09 opening balances, never into period movements (#967)', async () => {
-    const created = await rpc('org/create', await tokenFor(owner), { name: 'Công ty B09 Đầu kỳ', idempotencyKey: randomUUID() }, null);
+    const freshOwner: Account = { subject: randomUUID(), email: 'opening-owner@ledger.test', session: randomUUID(), userId: '' };
+    const me = await rpc('me/get', await tokenFor(freshOwner), undefined, null);
+    expect(me.status).toBe(200);
+    freshOwner.userId = String(me.body?.userId);
+    const created = await rpc('org/create', await tokenFor(freshOwner), { name: 'Công ty B09 Đầu kỳ', idempotencyKey: randomUUID() }, null);
     expect(created.status).toBe(200);
     const openOrg = { slug: String(created.body?.slug), orgId: String(created.body?.orgId) };
 
     const posted = await rpc(
       'openingBalance/post',
-      await tokenFor(owner, { mfa: true }),
+      await tokenFor(freshOwner, { mfa: true }),
       {
         asOf: '2026-01-01',
         rows: [
@@ -831,7 +835,9 @@ suite('ledger reports per month, quarter or year (#321)', () => {
     );
     expect(posted.status, JSON.stringify(posted.body)).toBe(200);
 
-    const stmt = await statementsOf('2026', openOrg.slug);
+    const stmtRes = await rpc('ledger/statements', await tokenFor(freshOwner), { period: '2026' }, openOrg.slug);
+    expect(stmtRes.status).toBe(200);
+    const stmt = stmtRes.body;
     expect(byCode(stmt.b03.lines)).toMatchObject({ '31': '0', '50': '0', '60': '50000000', '70': '50000000' });
     expect(stmt.b09.cash.total).toEqual({ opening: '50000000', increase: '0', decrease: '0', closing: '50000000' });
     expect(stmt.b09.inventories.total).toEqual({ opening: '30000000', increase: '0', decrease: '0', closing: '30000000' });
