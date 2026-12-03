@@ -146,6 +146,8 @@ export const zProjectPortalLinkListResult = z.strictObject({
   canWrite: z.boolean(),
   canManage: z.boolean(),
   links: z.array(zProjectPortalLinkItem),
+  // The tasks of the project that came from a meeting (directly, through a recurring series of one, or from a roadmap item a meeting signal supports): the public page shows them only under a client title, so the forms say a client title is required (#6123).
+  clientTitleRequiredTaskIds: z.array(zId).max(1000).optional(),
 });
 export type ProjectPortalLinkListResult = z.infer<typeof zProjectPortalLinkListResult>;
 
