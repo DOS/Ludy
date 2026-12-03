@@ -166,8 +166,9 @@ export function SettingsSalesPage() {
         const showSales = canManage && (crm || modules.includes('social'));
         const showQuotes = canManage && crm;
         const shown = [...(showSales ? (['sales'] as const) : []), ...(showQuotes ? (['quotes'] as const) : []), 'bookings' as const];
-        // The section a link names opens instead of the first: opening a booking card does not build the sales process, which sets up the default stages when it shows.
-        const first = namedSection(SALES_SECTION_CARDS, hash, shown) ?? shown[0];
+        // The section a link names opens, and nothing else: opening a booking card does not build the sales process, which sets up the default stages when it shows. With no link, the sections are closed (three
+        // open cards are 1248 px tall at 1440 wide, over the page rule) unless the page has one section only, which is open.
+        const first = namedSection(SALES_SECTION_CARDS, hash, shown) ?? (shown.length === 1 ? shown[0] : null);
         return (
           <>
             {showSales && (

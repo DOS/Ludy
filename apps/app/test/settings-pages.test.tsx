@@ -125,19 +125,19 @@ describe('which cards each tab of Settings holds', () => {
   // Bán hàng holds the pages Bán hàng, Báo giá and Lịch hẹn as three collapsible sections (lean nav F9, #4799).
   const sections = (html: string) => [...html.matchAll(/<details([^>]*)data-testid="settings-section-(\w+)"([^>]*)>/g)].map((m) => ({ id: m[2] as string, open: /\bopen=""/.test(`${m[1]}${m[3]}`) }));
 
-  it('Bán hàng: three sections, the first open and the only one built, so a closed section runs none of its cards', () => {
+  it('Bán hàng: three sections, all closed until one is asked for and so none built, because a closed section runs none of its cards and three open ones are over 1200 px', () => {
     const html = render('SettingsSalesPage');
     expect(sections(html)).toEqual([
-      { id: 'sales', open: true },
+      { id: 'sales', open: false },
       { id: 'quotes', open: false },
       { id: 'bookings', open: false },
     ]);
-    expect(cardsOf(html)).toEqual(['sales-process', 'engage-wake-rules']);
+    expect(cardsOf(html)).toEqual([]);
     // The summary is the keyboard control of a section: a native disclosure, 44 px high on a phone.
     expect(html).toMatch(/<summary[^>]*class="[^"]*\bmin-h-11\b/);
   });
 
-  it('Bán hàng: a member gets the working hours and the event types of the booking section, open, and nothing of the owners\' sections', () => {
+  it('Bán hàng: a member gets one section, the booking one, open (a page of one section starts open), and nothing of the owners\' sections', () => {
     const member = render('SettingsSalesPage', 'member');
     expect(cardsOf(member)).toEqual(['working-hours', 'event-types']);
     expect(sections(member)).toEqual([{ id: 'bookings', open: true }]);
