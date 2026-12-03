@@ -12,7 +12,7 @@ import {
   type SignBulkRecipientSummary,
   type SignBulkRowIssue,
 } from '@ludy/kernel-contract';
-import { foldHeader, parseContactCsv, sheetToTable, type ParsedCsv } from './contact-csv.ts';
+import { foldHeader, sheetToTable, type ParsedCsv } from './contact-csv.ts';
 import type { SignDeliveryMode, SignTemplateDetail, SignTemplateRoleRecord } from './sign-api.ts';
 import { MAX_XLSX_BYTES, XlsxError, readFirstSheet } from './xlsx.ts';
 
@@ -176,6 +176,95 @@ export function isBulkSpreadsheetXlsx(file: Pick<File, 'name' | 'type'>): boolea
   return name.endsWith('.xlsx') || type === XLSX_MIME;
 }
 
+function detectCsvDelimiter(sample: string): string {
+  const lines = sample.split(/\r?\n/).filter((l) => l.trim() !== '').slice(0, 20);
+  const counts = (d: string) =>
+    lines.map((line) => {
+      let n = 0;
+      let quoted = false;
+      for (const ch of line) {
+        if (ch === '"') quoted = !quoted;
+        else if (ch === d && !quoted) n += 1;
+      }
+      return n;
+    });
+  const scored = [',', ';', '\t'].map((d) => {
+    const n = counts(d);
+    const head = n[0] ?? 0;
+    return { d, head, consistent: head > 0 && n.every((x) => x === head) };
+  });
+  scored.sort((a, b) => Number(b.consistent) - Number(b.consistent) || b.head - a.head);
+  return scored[0]?.d ?? ',';
+}
+
+function parseBoundedBulkCsv(raw: string): ParsedCsv {
+  const text = raw.replace(/^\uFEFF/, '');
+  const delimiter = detectCsvDelimiter(text.slice(0, 65_536));
+  const lines: string[][] = [];
+  let row: string[] = [];
+  let value = '';
+  let quoted = false;
+
+  const endCell = () => {
+    row.push(value);
+    value = '';
+    if (lines.length === 0 && row.length > SIGN_BULK_CHECK_HEADERS_MAX) {
+      throw new BulkFileParseError(
+        'too_many_headers',
+        `At most ${SIGN_BULK_CHECK_HEADERS_MAX} columns are supported`,
+      );
+    }
+    if (lines.length > 0 && row.length > SIGN_BULK_CHECK_HEADERS_MAX) {
+      throw new BulkFileParseError('too_wide', 'Spreadsheet has too many columns');
+    }
+  };
+
+  const endRow = () => {
+    endCell();
+    if (row.some((c) => c.trim() !== '')) {
+      lines.push(row);
+      if (lines.length > SIGN_BULK_MAX_RECIPIENTS + 1) {
+        throw new BulkFileParseError(
+          'too_many_rows',
+          `At most ${SIGN_BULK_MAX_RECIPIENTS} recipients are allowed per batch`,
+        );
+      }
+    }
+    row = [];
+  };
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i] as string;
+    if (quoted) {
+      if (ch === '"' && text[i + 1] === '"') {
+        value += '"';
+        i += 1;
+      } else if (ch === '"') {
+        quoted = false;
+      } else {
+        value += ch;
+      }
+    } else if (ch === '"' && value === '') {
+      quoted = true;
+    } else if (ch === delimiter) {
+      endCell();
+    } else if (ch === '\n') {
+      endRow();
+    } else if (ch !== '\r') {
+      value += ch;
+    }
+  }
+  if (value !== '' || row.length > 0) {
+    endRow();
+  }
+  const [header = [], ...rows] = lines;
+  return {
+    header: header.map((h) => h.trim()),
+    rows,
+    ...(quoted ? { unterminated: true as const } : {}),
+  };
+}
+
 export async function parseBulkSpreadsheetFile(file: File): Promise<ParsedCsv> {
   if (file.size === 0) {
     throw new BulkFileParseError('empty', 'Selected file is empty');
@@ -205,7 +294,7 @@ export async function parseBulkSpreadsheetFile(file: File): Promise<ParsedCsv> {
     }
   } else {
     const text = await file.text();
-    parsed = parseContactCsv(text);
+    parsed = parseBoundedBulkCsv(text);
     if (parsed.unterminated) {
       throw new BulkFileParseError('unterminated_csv', 'CSV file has an unclosed quote');
     }
@@ -287,7 +376,15 @@ export function applyServerHeaderSuggestions(
   mergeVariables: readonly string[],
 ): (BulkTargetField | null)[] {
   const mergeSet = new Set(mergeVariables);
-  const byFoldedHeader = new Map<string, BulkTargetField>();
+  const exactCounts = new Map<string, number>();
+  for (const h of headers) {
+    const key = h.trim().slice(0, 120);
+    if (key) {
+      exactCounts.set(key, (exactCounts.get(key) ?? 0) + 1);
+    }
+  }
+
+  const byExactHeader = new Map<string, BulkTargetField>();
   for (const s of suggestions) {
     const cleanTarget = s.targetField.startsWith('mergeValues.')
       ? s.targetField.slice('mergeValues.'.length)
@@ -298,17 +395,19 @@ export function applyServerHeaderSuggestions(
     } else if (mergeSet.has(cleanTarget)) {
       mapped = `var:${cleanTarget}`;
     }
-    if (mapped) {
-      byFoldedHeader.set(foldHeader(s.header.trim().slice(0, 120)), mapped);
+    const headerKey = s.header.trim().slice(0, 120);
+    if (mapped && headerKey && exactCounts.get(headerKey) === 1 && !byExactHeader.has(headerKey)) {
+      byExactHeader.set(headerKey, mapped);
     }
   }
 
   const next: (BulkTargetField | null)[] = [...currentMapping];
   const taken = new Set<BulkTargetField>();
 
-  // First pass: apply server suggestions cleanly while preventing duplicate target assignments.
+  // First pass: apply unambiguous server suggestions matched strictly by exact sent header key.
   headers.forEach((h, idx) => {
-    const suggested = byFoldedHeader.get(foldHeader(h.trim().slice(0, 120)));
+    const headerKey = h.trim().slice(0, 120);
+    const suggested = byExactHeader.get(headerKey);
     if (suggested && !taken.has(suggested)) {
       next[idx] = suggested;
       taken.add(suggested);
@@ -385,7 +484,7 @@ export function validateBulkDraftRows(
   const preliminary = rows.map((row) => {
     const sanitizedName = sanitizeBulkSingleLineText(row.name);
     const sanitizedEmail = sanitizeBulkSingleLineText(row.email).toLowerCase() || null;
-    const sanitizedPhone = sanitizeBulkSingleLineText(row.phone).slice(0, 40) || null;
+    const sanitizedPhone = sanitizeBulkSingleLineText(row.phone) || null;
     if (sanitizedEmail) {
       const list = emailRowIndices.get(sanitizedEmail) ?? [];
       list.push(row.rowIndex);
@@ -449,15 +548,25 @@ export function validateBulkDraftRows(
     }
 
     if (sanitizedPhone) {
-      const digits = sanitizedPhone.match(PHONE_DIGIT_PATTERN)?.length ?? 0;
-      if (!PHONE_ALLOWED_CHARS.test(sanitizedPhone) || digits < 7) {
+      if (sanitizedPhone.length > 40) {
         invalidPhoneCount += 1;
-        warnings.push({
+        errors.push({
           rowIndex: row.rowIndex,
           code: 'invalid_phone',
           field: 'phone',
-          detail: sanitizedPhone,
+          detail: 'Phone exceeds 40 characters',
         });
+      } else {
+        const digits = sanitizedPhone.match(PHONE_DIGIT_PATTERN)?.length ?? 0;
+        if (!PHONE_ALLOWED_CHARS.test(sanitizedPhone) || digits < 7) {
+          invalidPhoneCount += 1;
+          warnings.push({
+            rowIndex: row.rowIndex,
+            code: 'invalid_phone',
+            field: 'phone',
+            detail: sanitizedPhone,
+          });
+        }
       }
     }
 

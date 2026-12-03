@@ -224,6 +224,17 @@ describe('sign-bulk-csv parsing & validation (#6297)', () => {
       ['ten_cong_ty'],
     );
     expect(updated).toEqual(['name', 'email', 'var:ten_cong_ty']);
+
+    const ambiguous = applyServerHeaderSuggestions(
+      ['Email', 'Email', 'Email-A'],
+      [null, null, null],
+      [
+        { header: 'Email', targetField: 'email' },
+        { header: 'Email-A', targetField: 'name' },
+      ],
+      [],
+    );
+    expect(ambiguous).toEqual([null, null, 'name']);
   });
 
   it('validates duplicates, missing/invalid emails, missing merge vars, and strips tag injection', () => {
@@ -289,6 +300,29 @@ describe('sign-bulk-csv parsing & validation (#6297)', () => {
       phone: '0923456789',
       mergeValues: { ten_cong_ty: 'Cong ty C' },
     });
+
+    const longPhoneRes = validateBulkDraftRows(
+      [
+        {
+          rowIndex: 1,
+          name: 'Le Cuong',
+          email: '',
+          phone: '0'.repeat(45),
+          crmPartyId: null,
+          mergeValues: {},
+          rawCells: {},
+        },
+      ],
+      {
+        deliveryMode: 'link',
+        requireEmailOtp: false,
+        mergeVariables: [],
+        requireMergeValues: false,
+      },
+    );
+    expect(longPhoneRes.validRows).toBe(0);
+    expect(longPhoneRes.invalidRows).toBe(1);
+    expect(longPhoneRes.rows[0]?.errors[0]?.code).toBe('invalid_phone');
   });
 
   it('escapes formula injection in csvCell and builds formula-safe sample & results CSVs', () => {

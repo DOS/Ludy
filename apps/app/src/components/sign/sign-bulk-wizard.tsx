@@ -142,6 +142,7 @@ export function SignBulkWizard({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [stepUpToken, setStepUpToken] = useState<number | null>(null);
   const [isParsingFile, setIsParsingFile] = useState(false);
+  const [isLaunching, setIsLaunching] = useState(false);
 
   const [vyCheckState, setVyCheckState] = useState<{
     requestKey: string;
@@ -155,20 +156,28 @@ export function SignBulkWizard({
   const fileReadSeqRef = useRef(0);
   const checkSeqRef = useRef(0);
   const stepUpTokenRef = useRef(0);
+  const launchInFlightRef = useRef(false);
+  const launchSessionSeqRef = useRef(0);
 
   useEffect(() => {
     return () => {
       fileReadSeqRef.current += 1;
       checkSeqRef.current += 1;
       stepUpTokenRef.current += 1;
+      launchSessionSeqRef.current += 1;
     };
   }, []);
 
   useEffect(() => {
-    if (step !== 5 && stepUpToken !== null) {
-      stepUpTokenRef.current += 1;
-      setStepUpToken(null);
-      pendingCreateRef.current = null;
+    if (step !== 5) {
+      launchSessionSeqRef.current += 1;
+      launchInFlightRef.current = false;
+      setIsLaunching(false);
+      if (stepUpToken !== null) {
+        stepUpTokenRef.current += 1;
+        setStepUpToken(null);
+        pendingCreateRef.current = null;
+      }
     }
   }, [step, stepUpToken]);
 
@@ -242,7 +251,7 @@ export function SignBulkWizard({
       });
     },
     getNextPageParam: (lastPage) => lastPage?.next ?? undefined,
-    enabled: step >= 2 && crmEnabled && hasCrmContactsClient,
+    enabled: step >= 2 && sourceMode === 'crm' && crmEnabled && hasCrmContactsClient,
     retry: false,
   });
 
@@ -279,7 +288,7 @@ export function SignBulkWizard({
     const byId = new Map(crmContacts.map((c) => [c.id, c]));
     return selectedCrmIds
       .map((id, idx): BulkDraftRowInput | null => {
-        const contact = selectedCrmContactsMap[id] ?? byId.get(id);
+        const contact = byId.get(id) ?? selectedCrmContactsMap[id];
         if (!contact) return null;
         return {
           rowIndex: idx + 1,
@@ -587,15 +596,21 @@ export function SignBulkWizard({
 
   const handleLaunchBatch = async () => {
     if (!templateDetail || !eligibility?.eligible) return;
+    if (launchInFlightRef.current || createMutation.isPending) return;
     if (!confirmed || createPayloadTooLarge || validation.invalidRows > 0 || validation.validRecipients.length === 0) {
       setSubmitError(createPayloadTooLarge ? t('payloadTooLargeError') : t('confirmError'));
       return;
     }
+
+    const launchSeq = ++launchSessionSeqRef.current;
+    launchInFlightRef.current = true;
+    setIsLaunching(true);
     setSubmitError(null);
 
-    if ((client as { sign?: { template?: { get?: unknown } } }).sign?.template?.get) {
-      try {
+    try {
+      if ((client as { sign?: { template?: { get?: unknown } } }).sign?.template?.get) {
         const latestDetail = await signApi.getTemplate(templateDetail.template.id);
+        if (launchSeq !== launchSessionSeqRef.current) return;
         if (latestDetail.template.version !== templateDetail.template.version) {
           pendingCreateRef.current = null;
           setConfirmedFingerprint(null);
@@ -605,66 +620,64 @@ export function SignBulkWizard({
           setSubmitError(t('templateVersionChangedError'));
           return;
         }
-      } catch (error) {
-        setSubmitError(errorMessage(error));
-        return;
       }
-    }
 
-    let expiresAtIso: string | null = null;
-    const trimmedDays = expiresInDays.trim();
-    if (trimmedDays) {
-      if (!/^\d+$/.test(trimmedDays)) {
-        setSubmitError(t('expiresInDaysError'));
-        return;
+      let expiresAtIso: string | null = null;
+      const trimmedDays = expiresInDays.trim();
+      if (trimmedDays) {
+        if (!/^\d+$/.test(trimmedDays)) {
+          setSubmitError(t('expiresInDaysError'));
+          return;
+        }
+        const parsedDays = Number.parseInt(trimmedDays, 10);
+        if (!Number.isFinite(parsedDays) || parsedDays < 1 || parsedDays > SIGN_BULK_MAX_EXPIRES_DAYS) {
+          setSubmitError(t('expiresInDaysError'));
+          return;
+        }
+        expiresAtIso = new Date(Date.now() + parsedDays * 86_400_000).toISOString();
+      } else if (
+        typeof templateDetail.template.expiresInHours === 'number' &&
+        templateDetail.template.expiresInHours > 0
+      ) {
+        const cappedHours = Math.min(templateDetail.template.expiresInHours, SIGN_BULK_MAX_EXPIRES_DAYS * 24);
+        expiresAtIso = new Date(Date.now() + cappedHours * 3_600_000).toISOString();
       }
-      const parsedDays = Number.parseInt(trimmedDays, 10);
-      if (!Number.isFinite(parsedDays) || parsedDays < 1 || parsedDays > SIGN_BULK_MAX_EXPIRES_DAYS) {
-        setSubmitError(t('expiresInDaysError'));
-        return;
-      }
-      expiresAtIso = new Date(Date.now() + parsedDays * 86_400_000).toISOString();
-    } else if (
-      typeof templateDetail.template.expiresInHours === 'number' &&
-      templateDetail.template.expiresInHours > 0
-    ) {
-      const cappedHours = Math.min(templateDetail.template.expiresInHours, SIGN_BULK_MAX_EXPIRES_DAYS * 24);
-      expiresAtIso = new Date(Date.now() + cappedHours * 3_600_000).toISOString();
-    }
 
-    const sourceKind: SignBulkSourceKind =
-      sourceMode === 'crm' ? 'crm' : parsedFile?.kind === 'xlsx' ? 'xlsx' : 'csv';
+      const sourceKind: SignBulkSourceKind =
+        sourceMode === 'crm' ? 'crm' : parsedFile?.kind === 'xlsx' ? 'xlsx' : 'csv';
 
-    const reused = pendingCreateRef.current;
-    const payload: SignBulkCreateInput =
-      reused && reused.fingerprint === draftFingerprint
-        ? reused.payload
-        : {
-            templateId: templateDetail.template.id,
-            title: batchTitle.trim() || templateDetail.template.title,
-            subject: subject.trim() || null,
-            message: message.trim() || null,
-            ...(eligibility.targetRole ? { targetRoleKey: eligibility.targetRole.roleKey } : {}),
-            deliveryMode,
-            requireEmailOtp,
-            allowDelegation,
-            expiresAt: expiresAtIso,
-            sourceKind,
-            aiChecked: vyAiChecked,
-            idempotencyKey: crypto.randomUUID(),
-            confirmedCount: validation.validRecipients.length,
-            recipients: validation.validRecipients,
-          };
-    pendingCreateRef.current = { fingerprint: draftFingerprint, payload };
+      const reused = pendingCreateRef.current;
+      const payload: SignBulkCreateInput =
+        reused && reused.fingerprint === draftFingerprint
+          ? reused.payload
+          : {
+              templateId: templateDetail.template.id,
+              title: batchTitle.trim() || templateDetail.template.title,
+              subject: subject.trim() || null,
+              message: message.trim() || null,
+              ...(eligibility.targetRole ? { targetRoleKey: eligibility.targetRole.roleKey } : {}),
+              deliveryMode,
+              requireEmailOtp,
+              allowDelegation,
+              expiresAt: expiresAtIso,
+              sourceKind,
+              aiChecked: vyAiChecked,
+              idempotencyKey: crypto.randomUUID(),
+              confirmedCount: validation.validRecipients.length,
+              recipients: validation.validRecipients,
+            };
+      pendingCreateRef.current = { fingerprint: draftFingerprint, payload };
 
-    try {
+      if (launchSeq !== launchSessionSeqRef.current) return;
       const created = await createMutation.mutateAsync(payload);
+      if (launchSeq !== launchSessionSeqRef.current) return;
       pendingCreateRef.current = null;
       stepUpTokenRef.current += 1;
       setStepUpToken(null);
       toast(t('createdToast'));
       onBatchCreated(created.bulkSendId);
     } catch (error) {
+      if (launchSeq !== launchSessionSeqRef.current) return;
       if (isStepUpRequired(error)) {
         const nextToken = ++stepUpTokenRef.current;
         setStepUpToken(nextToken);
@@ -673,6 +686,11 @@ export function SignBulkWizard({
       stepUpTokenRef.current += 1;
       setStepUpToken(null);
       setSubmitError(errorMessage(error));
+    } finally {
+      if (launchSeq === launchSessionSeqRef.current) {
+        launchInFlightRef.current = false;
+        setIsLaunching(false);
+      }
     }
   };
 
@@ -713,7 +731,7 @@ export function SignBulkWizard({
     { id: 5, label: t('steps.launch') },
   ];
 
-  const issueLabel = (code: string, field: string | null): string => {
+  const issueLabel = (code: string, field: string | null, detail?: string): string => {
     switch (code) {
       case 'missing_name':
         return t('rowIssueLabels.missing_name');
@@ -724,7 +742,9 @@ export function SignBulkWizard({
       case 'duplicate_email':
         return t('rowIssueLabels.duplicate_email');
       case 'invalid_phone':
-        return t('rowIssueLabels.invalid_phone');
+        return detail === 'Phone exceeds 40 characters'
+          ? t('rowIssueLabels.phone_too_long')
+          : t('rowIssueLabels.invalid_phone');
       case 'missing_merge_var':
         return t('rowIssueLabels.missing_merge_var', { field: field ?? '' });
       case 'unknown_merge_var':
@@ -737,6 +757,18 @@ export function SignBulkWizard({
         return code;
     }
   };
+
+  const formatTargetFieldLabel = (targetField: string): string => {
+    const cleanTarget = targetField.startsWith('mergeValues.')
+      ? targetField.slice('mergeValues.'.length)
+      : targetField;
+    if (cleanTarget === 'name') return t('fieldOptions.name');
+    if (cleanTarget === 'email') return t('fieldOptions.email');
+    if (cleanTarget === 'phone') return t('fieldOptions.phone');
+    return t('fieldOptions.mergeVar', { name: `{{${cleanTarget}}}` });
+  };
+
+  const launchBusy = isLaunching || createMutation.isPending;
 
   return (
     <Card data-testid="sign-bulk-wizard">
@@ -1174,18 +1206,34 @@ export function SignBulkWizard({
                   <Button
                     type="button"
                     variant="outline"
-                    className="min-h-11 gap-1.5"
-                    disabled={vyButtonDisabled || checkListMutation.isPending || activeDraftRows.length === 0}
+                    className={
+                      vyButtonDisabled
+                        ? 'min-h-11 gap-1.5 cursor-not-allowed opacity-60'
+                        : 'min-h-11 gap-1.5'
+                    }
+                    disabled={checkListMutation.isPending || activeDraftRows.length === 0}
                     aria-disabled={vyButtonDisabled ? 'true' : undefined}
+                    aria-describedby={vyDisabledReason ? 'sign-bulk-vy-disabled-reason' : undefined}
+                    title={vyDisabledReason ?? undefined}
                     loading={checkListMutation.isPending}
-                    onClick={() => void handleRunVyCheck()}
+                    onClick={() => {
+                      if (vyDisabledReason) {
+                        toast(vyDisabledReason);
+                        return;
+                      }
+                      void handleRunVyCheck();
+                    }}
                     data-testid="sign-bulk-vy-check-btn"
                   >
                     <NavIcon name="appAi" className="text-proposal" />
                     <span>{checkListMutation.isPending ? t('vyCheckingButton') : t('vyCheckButton')}</span>
                   </Button>
                   {vyDisabledReason ? (
-                    <p className="text-xs text-muted-foreground" data-testid="sign-bulk-vy-disabled-reason">
+                    <p
+                      id="sign-bulk-vy-disabled-reason"
+                      className="text-xs text-muted-foreground"
+                      data-testid="sign-bulk-vy-disabled-reason"
+                    >
                       {vyDisabledReason}
                     </p>
                   ) : null}
@@ -1198,13 +1246,34 @@ export function SignBulkWizard({
                 </ErrorText>
               ) : null}
 
-              {vyCheckResult && !vyCheckDismissed ? (
-                vyCheckResult.ai === 'used' ? (
-                  <ProposalSurface proposed className="space-y-2.5 rounded-lg p-3" data-testid="sign-bulk-vy-proposal">
-                    <CoworkerAttribution coworker="gm" title={t('vyProposalTitle')} badgeLabel={t('vyProposalBadge')} tag="ai" />
+              {vyCheckResult && !vyCheckDismissed ? (() => {
+                const proposalBody = (
+                  <>
+                    {vyCheckResult.ai === 'used' ? (
+                      <CoworkerAttribution coworker="gm" title={t('vyProposalTitle')} badgeLabel={t('vyProposalBadge')} tag="ai" />
+                    ) : (
+                      <p className="text-xs font-semibold text-foreground">{t('deterministicCheckResultTitle')}</p>
+                    )}
                     {vyCheckResult.summaryText ? (
                       <p className="text-xs text-foreground">{vyCheckResult.summaryText}</p>
                     ) : null}
+                    {sourceMode === 'file' && parsedFile && vyCheckResult.headerMappings.length > 0 ? (
+                      <div className="space-y-1">
+                        <p className="text-xs font-medium text-foreground">{t('vyProposedMappingsLabel')}</p>
+                        <ul className="space-y-1 text-xs text-muted-foreground" data-testid="sign-bulk-vy-mapping-list">
+                          {vyCheckResult.headerMappings.map((m, idx) => (
+                            <li key={`${m.header}-${idx}`} className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-medium text-foreground">{m.header}</span>
+                              <span>-&gt;</span>
+                              <span>{formatTargetFieldLabel(m.targetField)}</span>
+                              <Badge variant="outline">
+                                {m.proposedByAi ? t('vyMappingSourceAi') : t('vyMappingSourceRule')}
+                              </Badge>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
                     {vyCheckResult.warnings.length > 0 ? (
                       <ul className="list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
                         {vyCheckResult.warnings.map((w, idx) => (
@@ -1236,47 +1305,18 @@ export function SignBulkWizard({
                         {t('vyDismissSuggestionsButton')}
                       </Button>
                     </div>
+                  </>
+                );
+                return vyCheckResult.ai === 'used' ? (
+                  <ProposalSurface proposed className="space-y-2.5 rounded-lg p-3" data-testid="sign-bulk-vy-proposal">
+                    {proposalBody}
                   </ProposalSurface>
                 ) : (
                   <div className="space-y-2.5 rounded-lg border border-border bg-card p-3" data-testid="sign-bulk-deterministic-proposal">
-                    <p className="text-xs font-semibold text-foreground">{t('deterministicCheckResultTitle')}</p>
-                    {vyCheckResult.summaryText ? (
-                      <p className="text-xs text-muted-foreground">{vyCheckResult.summaryText}</p>
-                    ) : null}
-                    {vyCheckResult.warnings.length > 0 ? (
-                      <ul className="list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
-                        {vyCheckResult.warnings.map((w, idx) => (
-                          <li key={idx}>{w}</li>
-                        ))}
-                      </ul>
-                    ) : null}
-                    <div className="flex flex-wrap gap-2">
-                      {sourceMode === 'file' && parsedFile && vyCheckResult.headerMappings.length > 0 ? (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="secondary"
-                          className="min-h-11"
-                          onClick={handleApplyVySuggestions}
-                          data-testid="sign-bulk-vy-apply-btn"
-                        >
-                          {t('vyApplySuggestionsButton')}
-                        </Button>
-                      ) : null}
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        className="min-h-11"
-                        onClick={() => setVyCheckDismissed(true)}
-                        data-testid="sign-bulk-vy-dismiss-btn"
-                      >
-                        {t('vyDismissSuggestionsButton')}
-                      </Button>
-                    </div>
+                    {proposalBody}
                   </div>
-                )
-              ) : null}
+                );
+              })() : null}
             </div>
 
             <div className="space-y-2">
@@ -1361,7 +1401,7 @@ export function SignBulkWizard({
                             row.errors.includes(issue) ? 'text-destructive' : 'text-warning'
                           }
                         >
-                          {issueLabel(issue.code, issue.field)}
+                          {issueLabel(issue.code, issue.field, issue.detail)}
                         </p>
                       ))}
                     </TableCell>
@@ -1564,12 +1604,12 @@ export function SignBulkWizard({
             <Button
               type="button"
               className="min-h-11"
-              loading={createMutation.isPending}
-              disabled={!canProceedStep4 || createMutation.isPending}
+              loading={launchBusy}
+              disabled={!canProceedStep4 || launchBusy}
               onClick={() => void handleLaunchBatch()}
               data-testid="sign-bulk-launch-btn"
             >
-              {createMutation.isPending
+              {launchBusy
                 ? t('launchingButton')
                 : t('launchButton', { count: String(validation.validRecipients.length) })}
             </Button>
@@ -1583,7 +1623,12 @@ export function SignBulkWizard({
                 type="button"
                 variant="outline"
                 className="min-h-11"
-                onClick={() => setStep((prev) => (prev > 1 ? ((prev - 1) as WizardStep) : 1))}
+                onClick={() => {
+                  launchSessionSeqRef.current += 1;
+                  launchInFlightRef.current = false;
+                  setIsLaunching(false);
+                  setStep((prev) => (prev > 1 ? ((prev - 1) as WizardStep) : 1));
+                }}
                 data-testid="sign-bulk-prev-btn"
               >
                 {t('prevButton')}
@@ -1594,7 +1639,12 @@ export function SignBulkWizard({
                 type="button"
                 variant="ghost"
                 className="min-h-11"
-                onClick={onCancel}
+                onClick={() => {
+                  launchSessionSeqRef.current += 1;
+                  launchInFlightRef.current = false;
+                  setIsLaunching(false);
+                  onCancel();
+                }}
                 data-testid="sign-bulk-cancel-wizard-btn"
               >
                 {t('cancelWizardButton')}
