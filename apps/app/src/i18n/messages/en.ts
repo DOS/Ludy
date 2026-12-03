@@ -13338,6 +13338,7 @@ export const en = {
       close: 'Close',
       fxInvoice: 'Foreign-currency invoice settled',
       fxInvoiceFor: 'Foreign-currency invoice of line {line}',
+      fxSearch: 'Find FX invoice number',
       fxNone: 'No foreign-currency invoice (VND amount)',
       fxForeignAmount: '{currency} amount',
       fxForeignAmountFor: 'Foreign amount of line {line}',

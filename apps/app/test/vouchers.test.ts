@@ -256,6 +256,8 @@ describe('foreign-currency voucher preview (#963)', () => {
   it('parses foreign amounts and computes 515 gain and 635 loss identically to the server', () => {
     expect(parseForeignAmount('100.50', 2)).toBe('100.5');
     expect(parseForeignAmount('100.123', 2)).toBeNull();
+    expect(parseForeignAmount('1,000', 2)).toBeNull();
+    expect(parseForeignAmount('1,000', 3)).toBeNull();
     expect(parseForeignAmount('1.234', 3)).toBe('1.234');
     expect(addExactAmounts('0.1', '0.2')).toBe('0.3');
 

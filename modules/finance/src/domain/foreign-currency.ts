@@ -213,7 +213,7 @@ export function computeFxSettlement(params: {
         : FX_GAIN_ACCOUNT;
 
   return {
-    documentId: invoice.documentId,
+    documentId: invoice.documentId.toLowerCase(),
     invoiceSeries: invoice.series,
     invoiceNumber: invoice.number,
     currency,

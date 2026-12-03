@@ -80,6 +80,7 @@ export async function activeFxSettlementVoucherId(ctx: QueryContext, documentId:
       CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(cv.fx_settlements) AS elem
      WHERE cv.org_id = ${ctx.orgId}::uuid
        AND cv.fx_settlements IS NOT NULL
+       AND cv.fx_settlements @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('documentId', ${documentId.toLowerCase()}))
        AND pg_catalog.lower(elem ->> 'documentId')::uuid = ${documentId}::uuid
        AND ${voucherActiveAsOfSql('cv')}
      LIMIT 1`.execute(ctx.trx);
@@ -122,9 +123,12 @@ export async function loadOpenForeignInvoices(
   const normalizedNumber = sql`CASE WHEN pg_catalog.regexp_replace(d.invoice_number, '[[:space:]]+', '', 'g') ~ '^[0-9]+$' THEN pg_catalog.regexp_replace(pg_catalog.regexp_replace(d.invoice_number, '[[:space:]]+', '', 'g'), '^0+(?=[0-9])', '') ELSE pg_catalog.upper(pg_catalog.regexp_replace(d.invoice_number, '[[:space:]]+', '', 'g')) END`;
   const partyMatch = sql<boolean>`coalesce(p.duplicate_of, p.id) IN (SELECT coalesce(x.duplicate_of, x.id) FROM ludy_kernel.party x WHERE x.org_id = ${ctx.orgId}::uuid AND x.id = ANY(${sql.val([...(partyIds ?? [])])}::uuid[]))`;
   const expectedVoucherTypes = direction === 'sale' ? ['cash_receipt', 'bank_credit'] : ['cash_payment', 'bank_debit'];
-  const searchPattern = search?.trim() ? `%${search.trim().replace(/[%_\\]/g, '\\$&')}%` : null;
+  const searchPattern = search?.trim() ? `%${search.trim().replace(/[!%_]/g, '!$&')}%` : null;
+  const accountPrefix = direction === 'sale' ? '131%' : '331%';
+  const sideBalance =
+    direction === 'sale' ? sql`coalesce(pg_catalog.sum(l.debit - l.credit), 0)` : sql`coalesce(pg_catalog.sum(l.credit - l.debit), 0)`;
 
-  // Aggregate active settlements once per org instead of scanning cash_voucher per candidate invoice.
+  // Aggregate active settlements and party 131/331 open balances once per org instead of scanning per candidate invoice.
   const { rows } = await sql<OpenForeignRow>`
     WITH fx_settled AS (
       SELECT pg_catalog.lower(elem ->> 'documentId')::uuid AS document_id,
@@ -136,6 +140,17 @@ export async function loadOpenForeignInvoices(
          AND cv.fx_settlements IS NOT NULL
          AND ${voucherActiveAsOfSql('cv')}
        GROUP BY pg_catalog.lower(elem ->> 'documentId')::uuid
+    ),
+    party_balance AS (
+      SELECT coalesce(px.duplicate_of, px.id) AS party_group_id,
+             ${sideBalance} AS open_balance
+        FROM ludy_finance.journal_line l
+        JOIN ludy_kernel.party px ON px.org_id = l.org_id AND px.id = l.party_id
+       WHERE l.org_id = ${ctx.orgId}::uuid
+         AND l.legal_entity_id = ${legalEntityId}::uuid
+         AND l.party_id IS NOT NULL
+         AND l.account_code LIKE ${accountPrefix}
+       GROUP BY coalesce(px.duplicate_of, px.id)
     )
     SELECT d.id,
            d.invoice_series,
@@ -154,6 +169,7 @@ export async function loadOpenForeignInvoices(
       JOIN ludy_kernel.party kp ON kp.org_id = d.org_id AND kp.id = coalesce(p.duplicate_of, p.id)
       LEFT JOIN ludy_finance.purchase_document_void v ON v.org_id = d.org_id AND v.document_id = d.id
       LEFT JOIN fx_settled fx ON fx.document_id = d.id
+      LEFT JOIN party_balance pb ON pb.party_group_id = coalesce(p.duplicate_of, p.id)
      WHERE d.org_id = ${ctx.orgId}::uuid
        AND d.legal_entity_id = ${legalEntityId}::uuid
        AND d.direction = ${direction}
@@ -165,6 +181,17 @@ export async function loadOpenForeignInvoices(
        AND d.total > 0
        AND d.foreign_total - coalesce(fx.settled_foreign, 0) > 0
        AND d.total - coalesce(fx.settled_book, 0) > 0
+       AND (
+         coalesce(pb.open_balance, 0) > 0
+         OR NOT EXISTS (
+           SELECT 1
+             FROM ludy_finance.journal_entry je
+            WHERE je.org_id = d.org_id
+              AND je.source_type = 'finance.purchase_document'
+              AND je.source_id = d.id
+              AND je.reverses_entry_id IS NULL
+         )
+       )
        AND NOT EXISTS (
          SELECT 1 FROM ludy_finance.supplier_payment sp
           WHERE sp.org_id = d.org_id AND sp.purchase_document_id = d.id AND sp.status IN ('approved', 'paid')
@@ -188,7 +215,7 @@ export async function loadOpenForeignInvoices(
        ${beforeDate !== undefined ? sql`AND d.invoice_date <= ${beforeDate}::date` : sql``}
        ${
          searchPattern !== null
-           ? sql`AND (d.invoice_number ILIKE ${searchPattern} ESCAPE '\' OR d.invoice_series ILIKE ${searchPattern} ESCAPE '\')`
+           ? sql`AND (d.invoice_number ILIKE ${searchPattern} ESCAPE '!' OR d.invoice_series ILIKE ${searchPattern} ESCAPE '!')`
            : sql``
        }
        ${
@@ -246,6 +273,117 @@ function throwFxError(error: FxSettlementError): never {
     throw new DomainError('FX_INVOICE_OVERSETTLED', 409, 'Số tiền ngoại tệ thanh toán vượt quá số dư còn lại của hóa đơn');
   }
   throw new DomainError('FX_SETTLEMENT_INVALID', 422, 'Thông tin thanh toán ngoại tệ hoặc tỷ giá không hợp lệ', { code: error.code });
+}
+
+async function assertFxTimelineAndLedgerBalance(
+  ctx: QueryContext,
+  params: {
+    legalEntityId: string;
+    direction: 'purchase' | 'sale';
+    partyGroupId: string;
+    voucherDate: string;
+    batches: ReadonlyArray<{ documentId: string; foreignTotal: string; bookTotal: string; batchForeign: DecimalValue; batchBook: DecimalValue }>;
+  },
+): Promise<void> {
+  // Check historical active balances across every date checkpoint so backdating after a later reversal cannot create an over-settled window.
+  for (const b of params.batches) {
+    const { rows: histRows } = await sql<{ max_foreign: string; max_book: string }>`
+      WITH entries AS (
+        SELECT e.entry_date AS start_date,
+               (
+                 SELECT min(r.entry_date)
+                   FROM ludy_finance.journal_entry r
+                  WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
+               ) AS end_date,
+               pg_catalog.sum((elem ->> 'foreignAmount')::numeric(20, 4)) AS foreign_amt,
+               pg_catalog.sum((elem ->> 'bookVnd')::numeric(20, 4)) AS book_amt
+          FROM ludy_finance.cash_voucher cv
+          JOIN ludy_finance.journal_entry e
+            ON e.org_id = cv.org_id
+           AND e.source_type = ${VOUCHER_SOURCE}
+           AND e.source_id = cv.id
+           AND e.reverses_entry_id IS NULL
+           AND ${latestRevision('e')}
+          CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(cv.fx_settlements) AS elem
+         WHERE cv.org_id = ${ctx.orgId}::uuid
+           AND cv.fx_settlements IS NOT NULL
+           AND cv.fx_settlements @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('documentId', ${b.documentId.toLowerCase()}))
+           AND pg_catalog.lower(elem ->> 'documentId') = ${b.documentId.toLowerCase()}
+         GROUP BY cv.id, e.entry_date, e.org_id, e.id
+      ),
+      checkpoints AS (
+        SELECT ${params.voucherDate}::date AS d
+        UNION
+        SELECT start_date AS d FROM entries
+      )
+      SELECT coalesce(pg_catalog.max(point.total_foreign), 0)::text AS max_foreign,
+             coalesce(pg_catalog.max(point.total_book), 0)::text AS max_book
+        FROM checkpoints c
+        CROSS JOIN LATERAL (
+          SELECT coalesce(pg_catalog.sum(en.foreign_amt), 0) + (CASE WHEN ${params.voucherDate}::date <= c.d THEN ${canonical(b.batchForeign)}::numeric(20, 4) ELSE 0 END) AS total_foreign,
+                 coalesce(pg_catalog.sum(en.book_amt), 0) + (CASE WHEN ${params.voucherDate}::date <= c.d THEN ${canonical(b.batchBook)}::numeric(20, 4) ELSE 0 END) AS total_book
+            FROM entries en
+           WHERE en.start_date <= c.d
+             AND (en.end_date IS NULL OR en.end_date > c.d)
+        ) point`.execute(ctx.trx);
+    const maxF = money(histRows[0]?.max_foreign ?? '0');
+    const maxB = money(histRows[0]?.max_book ?? '0');
+    if (maxF.greaterThan(money(b.foreignTotal)) || maxB.greaterThan(money(b.bookTotal))) {
+      throw new DomainError(
+        'FX_INVOICE_OVERSETTLED',
+        409,
+        'Ngày chứng từ này tạo ra khoảng thời gian thanh toán vượt quá số dư còn lại của hóa đơn ngoại tệ',
+      );
+    }
+  }
+
+  // Verify the party's 131/331 ledger balance (both current and as-of voucherDate) covers the book VND settled for posted documents.
+  const docIds = params.batches.map((b) => b.documentId);
+  const { rows: postedRows } = await sql<{ posted: boolean }>`
+    SELECT EXISTS (
+      SELECT 1
+        FROM ludy_finance.journal_entry je
+       WHERE je.org_id = ${ctx.orgId}::uuid
+         AND je.source_type = 'finance.purchase_document'
+         AND je.source_id = ANY(${sql.val(docIds)}::uuid[])
+         AND je.reverses_entry_id IS NULL
+    ) AS posted`.execute(ctx.trx);
+  if (!postedRows[0]?.posted) return;
+
+  const accountPrefix = params.direction === 'sale' ? '131%' : '331%';
+  const sideBalance =
+    params.direction === 'sale' ? sql`coalesce(pg_catalog.sum(l.debit - l.credit), 0)` : sql`coalesce(pg_catalog.sum(l.credit - l.debit), 0)`;
+  const { rows: balRows } = await sql<{ current_bal: string; asof_bal: string }>`
+    SELECT (
+             SELECT ${sideBalance}
+               FROM ludy_finance.journal_line l
+               JOIN ludy_kernel.party px ON px.org_id = l.org_id AND px.id = l.party_id
+              WHERE l.org_id = ${ctx.orgId}::uuid
+                AND l.legal_entity_id = ${params.legalEntityId}::uuid
+                AND l.account_code LIKE ${accountPrefix}
+                AND coalesce(px.duplicate_of, px.id) = ${params.partyGroupId}::uuid
+           )::text AS current_bal,
+           (
+             SELECT ${sideBalance}
+               FROM ludy_finance.journal_line l
+               JOIN ludy_finance.journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
+               JOIN ludy_kernel.party px ON px.org_id = l.org_id AND px.id = l.party_id
+              WHERE l.org_id = ${ctx.orgId}::uuid
+                AND l.legal_entity_id = ${params.legalEntityId}::uuid
+                AND l.account_code LIKE ${accountPrefix}
+                AND e.entry_date <= ${params.voucherDate}::date
+                AND coalesce(px.duplicate_of, px.id) = ${params.partyGroupId}::uuid
+           )::text AS asof_bal`.execute(ctx.trx);
+  const totalBook = params.batches.reduce((acc, b) => acc.plus(b.batchBook), money(0));
+  const currentBal = money(balRows[0]?.current_bal ?? '0');
+  const asofBal = money(balRows[0]?.asof_bal ?? '0');
+  if (totalBook.greaterThan(currentBal) || totalBook.greaterThan(asofBal)) {
+    throw new DomainError(
+      'FX_INVOICE_OVERSETTLED',
+      409,
+      'Số dư công nợ 131/331 hiện có của đối tượng không đủ để tất toán giá trị ghi sổ của hóa đơn ngoại tệ',
+    );
+  }
 }
 
 // Resolves and validates FX settlement requests for voucher lines (#963).
@@ -315,6 +453,24 @@ export async function resolveFxSettlements(
     inVoucherForeign.set(key, extraForeign.plus(money(computed.foreignAmount)));
     inVoucherBook.set(key, extraBook.plus(money(computed.bookVnd)));
     out.push(computed);
+  }
+  if (params.partyGroupId && inVoucherForeign.size > 0) {
+    await assertFxTimelineAndLedgerBalance(ctx, {
+      legalEntityId: params.legalEntityId,
+      direction,
+      partyGroupId: params.partyGroupId,
+      voucherDate: params.date,
+      batches: [...inVoucherForeign.entries()].map(([id, batchForeign]) => {
+        const doc = byId.get(id)!;
+        return {
+          documentId: doc.documentId,
+          foreignTotal: doc.foreignTotal,
+          bookTotal: doc.bookTotal,
+          batchForeign,
+          batchBook: inVoucherBook.get(id)!,
+        };
+      }),
+    });
   }
   return out;
 }

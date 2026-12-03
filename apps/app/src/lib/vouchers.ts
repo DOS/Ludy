@@ -100,6 +100,8 @@ export function addExactAmounts(a: string, b: string): string {
 // Reads a foreign-currency amount cleanly without misreading canonical decimals like "1.234" as thousands (#963).
 export function parseForeignAmount(text: string, maxDecimals = 4): string | null {
   const value = text.replace(/\s/g, '');
+  // Reject ambiguous comma+3-digits (e.g. "1,000" could mean 1,000 USD in English or 1.000 in Vietnamese).
+  if (/^\d{1,3},\d{3}$/.test(value)) return null;
   let plain: string;
   if (/^\d{1,3}(\.\d{3}){2,}$/.test(value)) plain = value.replace(/\./g, '');
   else if (/^\d{1,3}(,\d{3}){2,}$/.test(value)) plain = value.replace(/,/g, '');
@@ -110,7 +112,9 @@ export function parseForeignAmount(text: string, maxDecimals = 4): string | null
   const [whole = '', fraction = ''] = plain.split('.');
   const trimmedWhole = whole.replace(/^0+(?=\d)/, '');
   const trimmedFraction = fraction.replace(/0+$/, '');
-  if (trimmedWhole.length > 13 || trimmedFraction.length > maxDecimals || !/[1-9]/.test(trimmedWhole + trimmedFraction)) return null;
+  if (trimmedWhole.length > 13 || fraction.length > maxDecimals || trimmedFraction.length > maxDecimals || !/[1-9]/.test(trimmedWhole + trimmedFraction)) {
+    return null;
+  }
   return trimmedFraction ? `${trimmedWhole}.${trimmedFraction}` : trimmedWhole;
 }
 
@@ -120,6 +124,23 @@ export type FxPreviewResult =
 
 export function formatRateInput(rate: string): string {
   return rate.includes('.') ? rate.replace('.', ',') : rate;
+}
+
+// Disambiguates a single 3-decimal rate like "185,125" (KWD/KRW) from a 5-digit thousands rate like "25,450" (USD) using bookRate order of magnitude.
+function parseSettlementRate(text: string, bookRate: string): string | null {
+  const trimmed = text.replace(/\s/g, '');
+  if (/^\d{1,3}[.,]\d{3}$/.test(trimmed)) {
+    const asDecimal = trimmed.replace(',', '.').replace(/^0+(?=\d)/, '');
+    const asThousands = trimmed.replace(/[.,]/g, '').replace(/^0+(?=\d)/, '');
+    const bookScaled = parseScaledFx(bookRate, FX_SCALE_RATE, 10);
+    const decScaled = parseScaledFx(asDecimal, FX_SCALE_RATE, 10);
+    const thouScaled = parseScaledFx(asThousands, FX_SCALE_RATE, 10);
+    if (decScaled > 0n && bookScaled > 0n && decScaled * thouScaled > bookScaled * bookScaled) {
+      return asDecimal.replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '');
+    }
+    return /[1-9]/.test(asThousands) ? asThousands : null;
+  }
+  return parseExchangeRate(trimmed);
 }
 
 // Client-side BigInt mirror of computeFxSettlement in @ludy/mod-finance for instant form previews (#963).
@@ -134,7 +155,7 @@ export function computeFxSettlementPreview(params: {
   const maxScale = maxForeignScaleFor(params.invoice);
   const paidForeignStr = parseForeignAmount(params.foreignAmountText, maxScale);
   if (!paidForeignStr) return { ok: false, code: 'INVALID_FOREIGN_AMOUNT' };
-  const payRateStr = parseExchangeRate(params.settlementRateText.trim());
+  const payRateStr = parseSettlementRate(params.settlementRateText.trim(), params.invoice.bookRate);
   if (!payRateStr) return { ok: false, code: 'INVALID_FX_RATE' };
 
   const remainingForeign =

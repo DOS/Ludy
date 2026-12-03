@@ -232,7 +232,7 @@ describe('foreign-currency voucher settlements (#963)', () => {
   it('exports all four FX gain/loss combinations accurately via cashRows and cashAmisVouchers without inflating 111/112 turnover', () => {
     const amisCtx = {
       branchId: '0192f0c0-0000-7000-8000-000000000002',
-      purchasePurpose: '1',
+      purchasePurpose: '1' as const,
       serviceItemCode: null,
       salesItemCode: null,
       defaultUnitName: 'Lần',

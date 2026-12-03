@@ -1026,6 +1026,34 @@ suite('cash and bank vouchers (#327)', () => {
     expect(payableAfterReopen.status).toBe(200);
     expect((payableAfterReopen.body.items as Array<{ purchaseDocumentId: string }>).some((i) => i.purchaseDocumentId === fxDocId)).toBe(false);
 
+    // Backdating a new settlement to 2026-10-16 (before the 2026-10-17 reversal of installment 2) is rejected to prevent an overlapping window.
+    const backdatedAfterReversal = await ask(member, {
+      type: 'bank_debit',
+      date: '2026-10-16',
+      cashAccount: '1121',
+      partyId: vendor.id,
+      description: 'Backdated re-settlement before reversal date',
+      lines: [{ account: '331', amount: '2499000', fxSettlement: { documentId: fxDocId, foreignAmount: '98', exchangeRate: '25500' } }],
+    });
+    expect(backdatedAfterReversal.status).toBe(409);
+    expect(backdatedAfterReversal.body.code).toBe('FX_INVOICE_OVERSETTLED');
+
+    // Live-revising (source_revision > 1) an FX settlement cash_voucher is refused by the DB trigger.
+    await expect(
+      admin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          await c.query(
+            `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, source_revision)
+             VALUES ($1, $2, '2026-10-18', 'Probe live revision', 'finance.cash_voucher', $3, 2)`,
+            [org.orgId, randomUUID(), String(part1Done.body.voucherId)],
+          );
+        } finally {
+          await c.query('ROLLBACK');
+        }
+      }),
+    ).rejects.toThrow(/cannot be live-revised/);
+
     // Coexisting non-FX 635 expense line on the same voucher as FX loss passes the deferred entry trigger cleanly.
     const coexisting = await ask(member, {
       type: 'bank_debit',

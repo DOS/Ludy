@@ -112,10 +112,17 @@ export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; on
     ...orpc.vouchers.list.queryOptions({ input: { from: date, to: date, legalEntityId: entity.legalEntityId } }),
     enabled: entity.ready && isCalendarDate(date),
   });
+  const [fxSearch, setFxSearch] = useState('');
+  const [selectedFxById, setSelectedFxById] = useState<Record<string, OpenForeignInvoice>>({});
   const inflow = isInflow(type);
   const openForeignQuery = useQuery({
     ...orpc.vouchers.openForeignInvoices.queryOptions({
-      input: { partyId, direction: inflow ? 'sale' : 'purchase', legalEntityId: entity.legalEntityId },
+      input: {
+        partyId,
+        direction: inflow ? 'sale' : 'purchase',
+        search: fxSearch.trim() || undefined,
+        legalEntityId: entity.legalEntityId,
+      },
     }),
     enabled: entity.ready && Boolean(partyId),
   });
@@ -123,6 +130,9 @@ export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; on
   const [details, setDetails] = useState(false);
 
   const fxInvoiceMap = new Map<string, OpenForeignInvoice>();
+  for (const inv of Object.values(selectedFxById)) {
+    if (!partyId || inv.partyId === partyId) fxInvoiceMap.set(inv.documentId, inv);
+  }
   for (const inv of fromLine?.foreignInvoices ?? []) {
     if (!partyId || inv.partyId === partyId) fxInvoiceMap.set(inv.documentId, inv);
   }
@@ -344,6 +354,8 @@ export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; on
               onChange={(e) => {
                 const nextPartyId = e.target.value;
                 setPartyId(nextPartyId);
+                setFxSearch('');
+                setSelectedFxById({});
                 setLines((current) => current.map((l) => ({ ...l, fxDocumentId: '', fxForeignAmount: '', fxRateText: '' })));
                 fields.edit('party');
                 editLines();
@@ -534,8 +546,17 @@ export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; on
                     ✕
                   </Button>
                 </div>
-                {levelOneAccount(l.account) === expectedFxRoot && (availableFxInvoices.length > 0 || l.fxDocumentId) && (
+                {levelOneAccount(l.account) === expectedFxRoot && (availableFxInvoices.length > 0 || l.fxDocumentId || fxSearch.trim() !== '') && (
                   <div className="ml-2 space-y-2 rounded-md border border-border/60 bg-muted/30 p-2.5 text-xs">
+                    {((openForeignQuery.data?.length ?? 0) >= 20 || fxSearch.trim() !== '') && (
+                      <Input
+                        aria-label={t('form.fxSearch')}
+                        placeholder={t('form.fxSearch')}
+                        className="h-8 w-full text-xs"
+                        value={fxSearch}
+                        onChange={(e) => setFxSearch(e.target.value)}
+                      />
+                    )}
                     <div className="grid gap-2 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)]">
                       <label className="block">
                         <span className="text-subtle-foreground">{t('form.fxInvoice')}</span>
@@ -551,16 +572,18 @@ export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; on
                               return;
                             }
                             const inv = fxInvoiceMap.get(docId);
-                            if (inv && !partyId) {
-                              const partyList = parties.data;
-                              const nextPartyId = !partyList || partyList.some((p) => p.id === inv.partyId) ? inv.partyId : (fromLine?.suggested?.party.id ?? '');
-                              if (nextPartyId) setPartyId(nextPartyId);
+                            if (inv) {
+                              setSelectedFxById((prev) => ({ ...prev, [inv.documentId]: inv }));
+                              if (!partyId) {
+                                const partyList = parties.data;
+                                const nextPartyId = !partyList || partyList.some((p) => p.id === inv.partyId) ? inv.partyId : (fromLine?.suggested?.party.id ?? '');
+                                if (nextPartyId) setPartyId(nextPartyId);
+                              }
                             }
                             setLine(l.key, {
                               fxDocumentId: docId,
                               fxForeignAmount: inv ? inv.remainingForeign : '',
                               fxRateText: inv ? formatRateInput(inv.bookRate) : '',
-                              amount: inv ? inv.remainingBookVnd : l.amount,
                             });
                             fields.edit(lineField);
                           }}

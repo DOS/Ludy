@@ -17,9 +17,11 @@ import type { MemberRole } from '@ludy/db';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { BANK_SUGGESTIONS_MAX, bankLineStates, bankLineView, findBankLines, lineMatchFor, readParties } from './bank-match.ts';
+import { numbersIn } from './domain/bank-match.ts';
 import { classifyLine, invoiceKey, sharedInvoices, type Classified } from './domain/bank-groups.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
+import { loadOpenForeignInvoices } from './fx-settlement.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { latestRevision } from './source-entry.ts';
 
@@ -100,8 +102,22 @@ export const bankMatchGroups = defineQuery({
       const amount = new Decimal(line.amount).abs();
       const inflow = new Decimal(line.amount).isPositive();
       const only = exactInvoices.length === 1 ? exactInvoices[0] : undefined;
-      const singleIsForeign = exactAll.length === 1 && exactAll[0]!.currency !== 'VND';
+      let singleIsForeign = exactAll.length === 1 && exactAll[0]!.currency !== 'VND';
       let covers: boolean | null = null;
+      if (partyId && strong && only && !singleIsForeign && made.candidates.length === 1 && !line.ambiguous) {
+        const mentioned = [...numbersIn(line.description)];
+        if (mentioned.length > 0) {
+          const foreignMention = await loadOpenForeignInvoices(ctx, {
+            legalEntityId: line.legalEntityId,
+            direction: inflow ? 'sale' : 'purchase',
+            partyIds: [partyId],
+            invoiceNumbers: mentioned,
+            beforeDate: line.date,
+            limit: 1,
+          });
+          if (foreignMention.length > 0) singleIsForeign = true;
+        }
+      }
       if (partyId && strong && only && !singleIsForeign && made.candidates.length === 1 && !line.ambiguous) {
         const key = `${partyId}:${inflow}`;
         if (!balances.has(key)) balances.set(key, await openBalance(ctx, line.legalEntityId, inflow, partyId));

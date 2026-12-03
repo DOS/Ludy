@@ -13338,6 +13338,7 @@ export const vi = {
       close: 'Đóng',
       fxInvoice: 'Hóa đơn ngoại tệ thanh toán',
       fxInvoiceFor: 'Hóa đơn ngoại tệ của dòng {line}',
+      fxSearch: 'Tìm số/ký hiệu HĐ ngoại tệ',
       fxNone: 'Không gắn hóa đơn ngoại tệ (nhập VND)',
       fxForeignAmount: 'Số tiền {currency}',
       fxForeignAmountFor: 'Số tiền ngoại tệ dòng {line}',

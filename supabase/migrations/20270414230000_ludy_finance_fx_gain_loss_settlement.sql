@@ -20,6 +20,10 @@ CREATE INDEX IF NOT EXISTS cash_voucher_fx_settlements_org_idx
   ON ludy_finance.cash_voucher (org_id, voucher_date)
   WHERE fx_settlements IS NOT NULL;
 
+CREATE INDEX IF NOT EXISTS cash_voucher_fx_settlements_gin_idx
+  ON ludy_finance.cash_voucher USING gin (fx_settlements jsonb_path_ops)
+  WHERE fx_settlements IS NOT NULL;
+
 CREATE OR REPLACE FUNCTION ludy_finance.check_cash_voucher_fx_settlement() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp AS $$
@@ -49,6 +53,9 @@ DECLARE
   v_voucher_line_no integer;
   v_settle_line_no integer;
   v_diff_line_no integer;
+  v_seen_voucher_lines integer[] := '{}';
+  v_seen_journal_lines integer[] := '{}';
+  v_hist_over boolean;
 BEGIN
   IF NEW.fx_settlements IS NULL THEN
     RETURN NEW;
@@ -90,9 +97,17 @@ BEGIN
     END IF;
     v_voucher_line_no := (v_item ->> 'voucherLineNo')::integer;
     v_settle_line_no := (v_item ->> 'settlementJournalLineNo')::integer;
+    IF v_voucher_line_no = ANY(v_seen_voucher_lines) THEN
+      RAISE EXCEPTION 'duplicate voucherLineNo % in fx_settlements', v_voucher_line_no;
+    END IF;
+    v_seen_voucher_lines := pg_catalog.array_append(v_seen_voucher_lines, v_voucher_line_no);
+    IF v_settle_line_no = ANY(v_seen_journal_lines) THEN
+      RAISE EXCEPTION 'duplicate settlementJournalLineNo % in fx_settlements', v_settle_line_no;
+    END IF;
+    v_seen_journal_lines := pg_catalog.array_append(v_seen_journal_lines, v_settle_line_no);
 
-    IF COALESCE(v_item ->> 'documentId', '') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
-      RAISE EXCEPTION 'invalid documentId in fx_settlements';
+    IF COALESCE(v_item ->> 'documentId', '') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+      RAISE EXCEPTION 'documentId in fx_settlements must be a lowercase canonical UUID';
     END IF;
 
     v_acc := COALESCE(v_item ->> 'accountCode', '');
@@ -129,6 +144,10 @@ BEGIN
       RAISE EXCEPTION 'fx_settlements amounts and rates must be positive';
     END IF;
 
+    IF v_paid_vnd <> pg_catalog.round((v_item ->> 'foreignAmount')::numeric * (v_item ->> 'settlementRate')::numeric, 0) THEN
+      RAISE EXCEPTION 'paidVnd % does not match foreignAmount * settlementRate', v_paid_vnd;
+    END IF;
+
     v_expected_diff := pg_catalog.abs(v_paid_vnd - v_book_vnd);
     IF v_diff_vnd <> v_expected_diff THEN
       RAISE EXCEPTION 'fx_diff_vnd % must equal abs(paid_vnd - book_vnd) %', v_diff_vnd, v_expected_diff;
@@ -150,9 +169,10 @@ BEGIN
         RAISE EXCEPTION 'diffJournalLineNo is required when fx_diff_vnd > 0';
       END IF;
       v_diff_line_no := (v_item ->> 'diffJournalLineNo')::integer;
-      IF v_diff_line_no = v_settle_line_no THEN
-        RAISE EXCEPTION 'diffJournalLineNo cannot collide with settlementJournalLineNo';
+      IF v_diff_line_no = ANY(v_seen_journal_lines) THEN
+        RAISE EXCEPTION 'diffJournalLineNo % collides with another journal line in fx_settlements', v_diff_line_no;
       END IF;
+      v_seen_journal_lines := pg_catalog.array_append(v_seen_journal_lines, v_diff_line_no);
     END IF;
 
     v_total_paid := v_total_paid + v_paid_vnd;
@@ -168,6 +188,8 @@ BEGIN
       pg_catalog.lower(elem ->> 'documentId')::uuid AS doc_id,
       pg_catalog.min(pg_catalog.upper(pg_catalog.btrim(elem ->> 'currency'))) AS currency,
       pg_catalog.max(pg_catalog.upper(pg_catalog.btrim(elem ->> 'currency'))) AS max_currency,
+      pg_catalog.min((elem ->> 'bookRate')::numeric) AS min_book_rate,
+      pg_catalog.max((elem ->> 'bookRate')::numeric) AS max_book_rate,
       pg_catalog.sum((elem ->> 'foreignAmount')::numeric(20, 4)) AS batch_foreign,
       pg_catalog.sum((elem ->> 'bookVnd')::numeric(20, 4)) AS batch_book
     FROM pg_catalog.jsonb_array_elements(NEW.fx_settlements) AS elem
@@ -185,7 +207,7 @@ BEGIN
     SELECT
       d.id, d.legal_entity_id, d.direction, d.invoice_date,
       pg_catalog.upper(pg_catalog.btrim(d.currency)) AS currency,
-      d.foreign_total, d.total,
+      d.exchange_rate, d.foreign_total, d.total,
       d.invoice_series, d.invoice_number, d.party_id,
       coalesce(p.duplicate_of, p.id) AS party_group_id,
       EXISTS (
@@ -228,6 +250,9 @@ BEGIN
     IF v_doc_rec.foreign_total IS NULL OR v_doc_rec.foreign_total <= 0 OR v_doc_rec.total <= 0 THEN
       RAISE EXCEPTION 'purchase_document % has no positive foreign_total or book total', v_doc_id;
     END IF;
+    IF v_doc_rec.exchange_rate IS NULL OR v_batch_rec.min_book_rate IS DISTINCT FROM v_doc_rec.exchange_rate OR v_batch_rec.max_book_rate IS DISTINCT FROM v_doc_rec.exchange_rate THEN
+      RAISE EXCEPTION 'bookRate mismatch settling document %', v_doc_id;
+    END IF;
 
     -- Legacy full VND-exact bank-match settlements recorded before fx_settlements existed.
     SELECT EXISTS (
@@ -269,6 +294,7 @@ BEGIN
      WHERE cv.org_id = NEW.org_id
        AND cv.fx_settlements IS NOT NULL
        AND cv.id <> NEW.id
+       AND cv.fx_settlements @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('documentId', v_doc_id::text))
        AND pg_catalog.lower(elem ->> 'documentId')::uuid = v_doc_id
        AND NOT EXISTS (
          SELECT 1
@@ -294,6 +320,62 @@ BEGIN
     IF v_prior_foreign + v_batch_rec.batch_foreign < v_doc_rec.foreign_total
        AND v_prior_book + v_batch_rec.batch_book >= v_doc_rec.total THEN
       RAISE EXCEPTION 'partial FX settlement must leave at least 1 VND of remaining book value for document %', v_doc_id;
+    END IF;
+    IF v_prior_foreign + v_batch_rec.batch_foreign = v_doc_rec.foreign_total
+       AND v_prior_book + v_batch_rec.batch_book <> v_doc_rec.total THEN
+      RAISE EXCEPTION 'final FX settlement must clear exact remaining book VND for document %', v_doc_id;
+    END IF;
+
+    -- Verify historical settlement totals across all date checkpoints so backdating after a later reversal cannot double-settle.
+    WITH entries AS (
+      SELECT e.entry_date AS start_date,
+             (
+               SELECT pg_catalog.min(r.entry_date)
+                 FROM ludy_finance.journal_entry r
+                WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
+             ) AS end_date,
+             pg_catalog.sum((elem ->> 'foreignAmount')::numeric(20, 4)) AS foreign_amt,
+             pg_catalog.sum((elem ->> 'bookVnd')::numeric(20, 4)) AS book_amt
+        FROM ludy_finance.cash_voucher cv
+        JOIN ludy_finance.journal_entry e
+          ON e.org_id = cv.org_id
+         AND e.source_type = 'finance.cash_voucher'
+         AND e.source_id = cv.id
+         AND e.reverses_entry_id IS NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM ludy_finance.journal_entry j2
+            WHERE j2.org_id = e.org_id AND j2.source_type = e.source_type AND j2.source_id = e.source_id
+              AND j2.reverses_entry_id IS NULL AND j2.source_revision > e.source_revision
+         )
+        CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(cv.fx_settlements) AS elem
+       WHERE cv.org_id = NEW.org_id
+         AND cv.fx_settlements IS NOT NULL
+         AND cv.id <> NEW.id
+         AND cv.fx_settlements @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('documentId', v_doc_id::text))
+         AND pg_catalog.lower(elem ->> 'documentId')::uuid = v_doc_id
+       GROUP BY cv.id, e.entry_date, e.org_id, e.id
+    ),
+    checkpoints AS (
+      SELECT NEW.voucher_date AS d
+      UNION
+      SELECT start_date AS d FROM entries
+    )
+    SELECT EXISTS (
+      SELECT 1
+        FROM checkpoints c
+        CROSS JOIN LATERAL (
+          SELECT coalesce(pg_catalog.sum(en.foreign_amt), 0) + (CASE WHEN NEW.voucher_date <= c.d THEN v_batch_rec.batch_foreign ELSE 0 END) AS total_foreign,
+                 coalesce(pg_catalog.sum(en.book_amt), 0) + (CASE WHEN NEW.voucher_date <= c.d THEN v_batch_rec.batch_book ELSE 0 END) AS total_book
+            FROM entries en
+           WHERE en.start_date <= c.d
+             AND (en.end_date IS NULL OR en.end_date > c.d)
+        ) point
+       WHERE point.total_foreign > v_doc_rec.foreign_total
+          OR point.total_book > v_doc_rec.total
+    ) INTO v_hist_over;
+
+    IF v_hist_over THEN
+      RAISE EXCEPTION 'FX settlement creates an over-settled historical period for document %', v_doc_id;
     END IF;
   END LOOP;
 
@@ -404,6 +486,7 @@ BEGIN
       CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(cv.fx_settlements) AS elem
      WHERE cv.org_id = NEW.org_id
        AND cv.fx_settlements IS NOT NULL
+       AND cv.fx_settlements @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('documentId', NEW.document_id::text))
        AND pg_catalog.lower(elem ->> 'documentId')::uuid = NEW.document_id
        AND NOT EXISTS (
          SELECT 1
@@ -431,13 +514,40 @@ CREATE TRIGGER purchase_document_void_fx_settlement_bi
   BEFORE INSERT ON ludy_finance.purchase_document_void
   FOR EACH ROW EXECUTE FUNCTION ludy_finance.check_purchase_document_void_fx_settlement();
 
+-- Disallow live-revising (source_revision > 1) a cash_voucher carrying fx_settlements; reverse and create a new voucher instead.
+CREATE OR REPLACE FUNCTION ludy_finance.check_journal_entry_no_fx_cash_voucher_revision() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF EXISTS (
+    SELECT 1
+      FROM ludy_finance.cash_voucher cv
+     WHERE cv.org_id = NEW.org_id
+       AND cv.id = NEW.source_id
+       AND cv.fx_settlements IS NOT NULL
+  ) THEN
+    RAISE EXCEPTION 'cash_voucher % with fx_settlements cannot be live-revised (create a new voucher instead)', NEW.source_id;
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+DROP TRIGGER IF EXISTS journal_entry_no_fx_cash_voucher_revision_bi ON ludy_finance.journal_entry;
+CREATE TRIGGER journal_entry_no_fx_cash_voucher_revision_bi
+  BEFORE INSERT ON ludy_finance.journal_entry
+  FOR EACH ROW
+  WHEN (NEW.source_type = 'finance.cash_voucher' AND NEW.reverses_entry_id IS NULL AND NEW.source_revision > 1)
+  EXECUTE FUNCTION ludy_finance.check_journal_entry_no_fx_cash_voucher_revision();
+
 REVOKE ALL ON FUNCTION
   ludy_finance.check_cash_voucher_fx_settlement(),
   ludy_finance.check_cash_voucher_fx_settlement_entry(),
-  ludy_finance.check_purchase_document_void_fx_settlement()
+  ludy_finance.check_purchase_document_void_fx_settlement(),
+  ludy_finance.check_journal_entry_no_fx_cash_voucher_revision()
 FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION
   ludy_finance.check_cash_voucher_fx_settlement(),
   ludy_finance.check_cash_voucher_fx_settlement_entry(),
-  ludy_finance.check_purchase_document_void_fx_settlement()
+  ludy_finance.check_purchase_document_void_fx_settlement(),
+  ludy_finance.check_journal_entry_no_fx_cash_voucher_revision()
 TO ludy_app, ludy_worker;
