@@ -402,19 +402,21 @@ export const revisePurchase = defineCommand({
     if (lineAccounts.some((l) => !lineNos.has(l.lineNo))) throw new DomainError('UNKNOWN_LINE', 422, 'Có dòng không thuộc hóa đơn này');
     const overrides = new Map(lineAccounts.map((l) => [l.lineNo, l.account]));
     const chosen: Array<{ lineNo: number; account: string }> = [];
-    const lines = payload.lines.map((l) => {
-      const account = overrides.get(l.lineNo);
-      if (!account || account === l.account) return l;
-      chosen.push({ lineNo: l.lineNo, account });
+    const lines = payload.lines.map((raw) => {
+      const { debitAccount, ...clean } = raw as (typeof payload.lines)[number] & { debitAccount?: string };
+      const currentAccount = clean.account ?? debitAccount;
+      const account = overrides.get(clean.lineNo);
+      if (!account || account === currentAccount) {
+        return debitAccount === undefined ? clean : { ...clean, account: currentAccount as string };
+      }
+      chosen.push({ lineNo: clean.lineNo, account });
       // The learned rule the line came with is remembered (#2379), so the rule's corrections can be counted; a line a
       // person changes twice keeps the first rule's id.
-      const was = l.accountRule;
+      const was = clean.accountRule;
       const corrected = was?.source === 'learned' ? was.ruleId : was?.source === 'user' ? was.correctedRuleId : undefined;
       return {
-        ...l,
+        ...clean,
         account,
-        // Temporary mirror while base-branch invariant tests still read `debitAccount` (#430 step 1).
-        debitAccount: account,
         reason: 'Người dùng chọn',
         accountRule: { source: 'user' as const, ...(corrected ? { correctedRuleId: corrected } : {}) },
       };

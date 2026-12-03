@@ -186,7 +186,7 @@ const zProposedLineFields = z.object({
   // or a user who picked it on a revision. Absent on proposals made before #1399.
   accountRule: zAccountRule.optional(),
 });
-type ProposedLineOutput = z.infer<typeof zProposedLineFields> & { account: string; debitAccount?: string };
+type ProposedLineOutput = z.infer<typeof zProposedLineFields> & { account: string };
 
 export const zProposedLine = zProposedLineFields
   .extend({
@@ -194,8 +194,7 @@ export const zProposedLine = zProposedLineFields
     // (revenue) account of a sale line. Stored payloads written before #430 carry `debitAccount`, which is read
     // compatibly and normalized to `account`.
     account: zAccountCode.optional(),
-    // Legacy name on stored proposals written before #430; temporarily mirrored in output during step 1 while
-    // base-branch invariant tests still read `debitAccount`.
+    // Legacy name on stored proposals written before #430; stripped on parse in favor of `account`.
     debitAccount: zAccountCode.optional(),
   })
   .superRefine((line, ctx) => {
@@ -213,14 +212,10 @@ export const zProposedLine = zProposedLineFields
       });
     }
   })
-  .transform(({ debitAccount, account, ...rest }): ProposedLineOutput => {
-    const resolved = (account ?? debitAccount) as string;
-    return {
-      ...rest,
-      account: resolved,
-      debitAccount: resolved,
-    };
-  });
+  .transform(({ debitAccount, account, ...rest }): ProposedLineOutput => ({
+    ...rest,
+    account: (account ?? debitAccount) as string,
+  }));
 
 // One line's account override in kernel.proposal.edit and kernel.proposal.approve (#430): prefers direction-neutral
 // `account` and accepts legacy `debitAccount` for backward compatibility, refusing mismatched values.

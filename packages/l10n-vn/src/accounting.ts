@@ -256,8 +256,6 @@ export interface ProposedLine {
   amount: Money;
   vatRate: string | null;
   account: string;
-  // Temporary mirror of `account` while base-branch invariant tests still read `debitAccount` (#430 step 1).
-  debitAccount?: string;
   reason: string;
   // What chose account (#1399); absent on proposals made before.
   accountRule?: AccountRule | undefined;
@@ -286,7 +284,6 @@ export function bookableLines(invoice: ParsedInvoice, vendorDefault: string | nu
         amount: lineContribution(l),
         vatRate: l.vatRate,
         account: suggestion.account,
-        debitAccount: suggestion.account,
         reason: suggestion.reason,
         accountRule: suggestion.rule,
       };
@@ -383,7 +380,6 @@ export function bookableSaleLines(invoice: ParsedInvoice, rules: readonly Learne
         amount: lineContribution(l),
         vatRate: l.vatRate,
         account: suggestion.account,
-        debitAccount: suggestion.account,
         reason: suggestion.reason,
         accountRule: suggestion.rule,
       };

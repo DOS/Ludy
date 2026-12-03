@@ -619,8 +619,9 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   const issue = detail.data ? isEInvoiceIssueKind(detail.data.kind) : false;
   // The invoice the approval would send. Approving waits for it: with no view of the invoice (still loading, or the read failed) nothing can be approved.
   const issueView = useQuery({ ...orpc.einvoice.drafts.issueRequest.queryOptions({ input: { proposalId: id } }), enabled: issue });
+  const lineAcct = (l: { account?: string; debitAccount?: string }) => l.account ?? l.debitAccount ?? '';
   const lines = useMemo(
-    () => (payload?.lines ?? []).map((l) => ({ ...l, account: lineAccounts[l.lineNo] ?? l.account })),
+    () => (payload?.lines ?? []).map((l) => ({ ...l, account: lineAccounts[l.lineNo] ?? lineAcct(l) })),
     [payload, lineAccounts],
   );
   // The lines no rule matched, still without an account (#2091): they carry the placeholder until a reviewer picks one,
@@ -735,7 +736,10 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
       },
     }),
   );
-  const accountsDirty = (payload?.lines ?? []).some((l) => (lineAccounts[l.lineNo] ?? l.account) !== l.account);
+  const accountsDirty = (payload?.lines ?? []).some((l) => {
+    const saved = lineAcct(l);
+    return (lineAccounts[l.lineNo] ?? saved) !== saved;
+  });
   const isPurchase = payload !== null && payload.direction !== 'sale';
   const savedDueDate = isPurchase ? (payload.invoice.dueDate ?? null) : null;
   const dueDateValue = dueDateDraft ?? (savedDueDate ?? '');
@@ -855,7 +859,8 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   const source = proposalSource(
     (payload?.lines ?? []).map((l) => {
       const chosen = lineAccounts[l.lineNo];
-      return chosen !== undefined && chosen !== l.account ? { account: chosen, accountRule: { source: 'user' } } : l;
+      const saved = lineAcct(l);
+      return chosen !== undefined && chosen !== saved ? { account: chosen, accountRule: { source: 'user' } } : l;
     }),
     UNCLASSIFIED_ACCOUNT_CODE,
   );

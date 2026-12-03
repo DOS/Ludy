@@ -416,10 +416,12 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
     }
   }
 
+  const lineAccountOf = (line: { account?: string; debitAccount?: string }) => line.account ?? line.debitAccount ?? '';
+
   async function onSaveInboxEdit() {
     if (!inboxDetail || !purchasePayload) return;
     const changedLines = purchasePayload.lines
-      .filter((line) => lineEdits[line.lineNo] && lineEdits[line.lineNo] !== line.account)
+      .filter((line) => Boolean(lineEdits[line.lineNo]) && lineEdits[line.lineNo] !== lineAccountOf(line))
       .map((line) => ({
         lineNo: line.lineNo,
         account: lineEdits[line.lineNo] as string,
@@ -809,7 +811,7 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
               ? purchasePayload.lines
               : purchasePayload.lines.slice(0, INITIAL_LINES_PREVIEW)
             ).map((line) => {
-              const currentAcct = lineEdits[line.lineNo] ?? line.account;
+              const currentAcct = lineEdits[line.lineNo] ?? lineAccountOf(line);
               const accountKey =
                 invoiceDirection === 'sale'
                   ? 'approvals.detail.lineCreditAccount'

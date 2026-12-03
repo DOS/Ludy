@@ -150,8 +150,19 @@ function countChecks(checks: ReadonlyArray<{ status: string }>, status: 'fail' |
 
 // The lines of an invoice proposal still waiting for an account because no rule matched them (#2091): marked by the
 // suggestion, or carrying the placeholder account.
-function countUnclassified(payload: PurchaseProposal | null): number {
-  return payload?.lines.filter((l) => l.accountRule?.source === 'unclassified' || l.account === UNCLASSIFIED_ACCOUNT_CODE).length ?? 0;
+function countUnclassified(payload: PurchaseProposal | null, raw?: unknown): number {
+  if (payload) {
+    return payload.lines.filter((l) => {
+      const acct = (l as { account?: string; debitAccount?: string }).account ?? (l as { debitAccount?: string }).debitAccount;
+      return l.accountRule?.source === 'unclassified' || acct === UNCLASSIFIED_ACCOUNT_CODE;
+    }).length;
+  }
+  const lines = (raw as { lines?: unknown } | null)?.lines;
+  if (!Array.isArray(lines)) return 0;
+  return lines.filter((item) => {
+    const l = item as { account?: unknown; debitAccount?: unknown; accountRule?: { source?: unknown } } | null;
+    return l?.accountRule?.source === 'unclassified' || (l?.account ?? l?.debitAccount) === UNCLASSIFIED_ACCOUNT_CODE;
+  }).length;
 }
 
 // Payloads are parsed by the proposal's kind: a purchase read from a file, or a reversal a user asked for (#138).
@@ -271,7 +282,7 @@ function toInboxItem(row: {
     failedChecks: countChecks(checks, 'fail'),
     warnChecks: countChecks(checks, 'warn'),
     anomalyChecks: checks.filter((c) => c.id.startsWith(ANOMALY_CHECK_PREFIX)).length,
-    unclassifiedLines: countUnclassified(payload),
+    unclassifiedLines: countUnclassified(payload, row.kind === PURCHASE_KIND ? row.payload : null),
     ...ruleFields(payload),
     // As the approval decides: an invoice read from XML whose signature is not verified is unverified (#674).
     signatureStatus: payload
@@ -543,10 +554,17 @@ export const inboxGet = defineQuery({
           .where('id', '=', parsedSupplierPayment.partyId.toLowerCase())
           .executeTakeFirst()
       : undefined;
+    const parsedPayload = parsePayload(row.kind, row.payload);
     return {
       ...toInboxItem(row, agent?.display_name ?? null, journalVoucher),
       revision: row.revision,
-      payload: parsePayload(row.kind, row.payload),
+      payload: parsedPayload
+        ? {
+            ...parsedPayload,
+            // Transitional Step 1 mirror for origin/dev Invariant suite (from base); drop in #430 Step 2.
+            lines: parsedPayload.lines.map((l) => ({ ...l, debitAccount: l.account })),
+          }
+        : null,
       reversal: parseReversal(row.kind, row.payload),
       voucher: parseVoucher(row.kind, row.payload),
       journalVoucher,

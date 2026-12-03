@@ -120,10 +120,16 @@ describe('zProposedLine and zLineAccount (#430)', () => {
     const withLegacy = zProposedLine.safeParse({ ...baseLine, debitAccount: '5113' });
     expect(withLegacy.success).toBe(true);
     expect(withLegacy.data?.account).toBe('5113');
+    expect(Object.hasOwn(withLegacy.data ?? {}, 'debitAccount')).toBe(false);
+
+    const editedAfterParse = zProposedLine.safeParse({ ...withLegacy.data, account: '511' });
+    expect(editedAfterParse.success).toBe(true);
+    expect(editedAfterParse.data?.account).toBe('511');
 
     const withMatchingBoth = zProposedLine.safeParse({ ...baseLine, account: '6422', debitAccount: '6422' });
     expect(withMatchingBoth.success).toBe(true);
     expect(withMatchingBoth.data?.account).toBe('6422');
+    expect(Object.hasOwn(withMatchingBoth.data ?? {}, 'debitAccount')).toBe(false);
 
     expect(zProposedLine.safeParse(baseLine).success).toBe(false);
     expect(zProposedLine.safeParse({ ...baseLine, account: '511', debitAccount: '6422' }).success).toBe(false);
