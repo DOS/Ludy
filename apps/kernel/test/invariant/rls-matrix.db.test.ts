@@ -53,6 +53,8 @@ const MACHINERY = new Set([
   'ludy_ads.ad_token_seal',
   // #540 (Email E3): the sealed DKIM private key of a sender domain, one per domain: reached only by the dkim_key_put definer, RLS enabled, no login role grant.
   'ludy_email.dkim_key',
+  // #542 (Email E5): single-use hashed double opt-in confirmation token (token_sha256 only): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
+  'ludy_email.opt_in_token',
   // #5425 (Stage 8D): per-survey HMAC participation marks, anonymous pulse eNPS responses, and per-survey HMAC secrets:
   // reached only by definers with RLS enabled and zero login role grants. Their tables landed in #5425, which removed them from PENDING_TABLES.
   'ludy_hr.pulse_participation',
@@ -134,14 +136,23 @@ const MACHINERY = new Set([
 // until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
+  // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
+  'ludy_email.consent_event',
+  'ludy_email.opt_in_token',
+  'ludy_email.signup_form',
+  'ludy_email.subscription',
   // #541 (Email E4, step 1 of 2): email block templates and immutable published template versions (org_id, apply_tenant_rls).
   'ludy_email.template',
   'ludy_email.template_version',
+  // #542 (Email E5, step 1): subscription topics.
+  'ludy_email.topic',
   // Stage 9 (#6009, #6010, #6012, step 0): self-service attendance corrections, OT comp-off ledger, dependent registration drafts, and 1-time candidate interview booking links (org_id, le_scope, apply_tenant_rls).
   'ludy_hr.attendance_correction_request',
   'ludy_hr.comp_off_entry',
   'ludy_hr.dependent_request',
   'ludy_hr.interview_booking_link',
+  // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
+  'ludy_kernel.contact_point',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
   // #6178 (meetings sample on first use, step 1): per-member write-once dismissal marker, strict user own-row RLS, UPDATE and DELETE revoked from ludy_tenant.
@@ -548,6 +559,8 @@ const APPEND_ONLY = new Set<string>([
   'ludy_crm.sales_order_delivery',
   // The lines of a sales order (Q4 of docs/plan/crm-quotes.md, ADR-0050, #2696): a frozen copy made with the order; a correction is a cancelled order and a new quote.
   'ludy_crm.sales_order_line',
+  // #542 (Email E5): append-only consent ledger (opt_in, confirm, opt_out) with basis, source and evidence; never updated or deleted by tenant roles.
+  'ludy_email.consent_event',
   // #541 (Email E4): immutable published email template versions (SELECT and INSERT only; no runtime role holds UPDATE or DELETE).
   'ludy_email.template_version',
   'ludy_finance.channel_settlement',
@@ -1625,6 +1638,30 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #542 (Email E5): append-only consent ledger (opt_in, confirm, opt_out) with basis, source and evidence (Decree 91/2020, PDPL). Lands in PENDING_TABLES and APPEND_ONLY before its migration.
+  'ludy_email.consent_event': {
+    make: (o) => {
+      const contactPoint = randomUUID();
+      const topic = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.contact_point', values: { org_id: o.id, id: contactPoint, party_id: o.party, kind: 'email', value_norm: `ce-${tag()}@rls.test`, source_trust: 'user' } },
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          contact_point_id: contactPoint,
+          topic_id: topic,
+          action: 'opt_in',
+          basis: 'in_person',
+          source: `member:${o.owner}`,
+          evidence: JSON.stringify({ consentTextVersion: 'v1' }),
+          occurred_at: '2026-11-01T00:00:00Z',
+        },
+      };
+    },
+  },
   // The sealed DKIM key of such a domain (#540): definer-only, so the matrix proves its grants and its RLS; the row names a domain of its own.
   'ludy_email.dkim_key': {
     make: (o) => {
@@ -1634,6 +1671,27 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           { table: 'ludy_email.sender_domain', values: { org_id: o.id, id: domain, domain: `rls-${tag()}.vn`, verify_token: randomBytes(16).toString('hex'), dkim_selector: 'ludy202611', dkim_public_key: 'A'.repeat(120) } },
         ],
         row: { org_id: o.id, id: randomUUID(), sender_domain_id: domain, key_id: 'rls-matrix', envelope: '\\x00' },
+      };
+    },
+  },
+  // #542 (Email E5): single-use hashed double opt-in confirmation token (token_sha256 only, never plaintext). Definer-only MACHINERY, lands in PENDING_TABLES before its migration.
+  'ludy_email.opt_in_token': {
+    make: (o) => {
+      const contactPoint = randomUUID();
+      const topic = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.contact_point', values: { org_id: o.id, id: contactPoint, party_id: o.party, kind: 'email', value_norm: `oi-${tag()}@rls.test`, source_trust: 'user' } },
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          contact_point_id: contactPoint,
+          topic_id: topic,
+          token_sha256: hex64(),
+          expires_at: '2099-01-01T00:00:00Z',
+        },
       };
     },
   },
@@ -1647,6 +1705,62 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       setup: [],
       row: { org_id: o.id, id: randomUUID(), domain: `rls-${tag()}.vn`, verify_token: randomBytes(16).toString('hex'), dkim_selector: 'ludy202611', dkim_public_key: 'A'.repeat(120) },
     }),
+  },
+  // #542 (Email E5): hosted signup form configuration for /-/f/<form> (topic, consent text, double opt-in default). Lands in PENDING_TABLES before its migration.
+  'ludy_email.signup_form': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const topic = randomUUID();
+      return {
+        setup: [{ table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          slug: `form-${tag()}`,
+          title: 'RLS signup form',
+          topic_id: topic,
+          consent_text: 'Tôi đồng ý nhận email',
+          consent_text_version: 'v1',
+        },
+      };
+    },
+  },
+  // #542 (Email E5): topic subscription derived from its latest consent_event; requires a consent_event on creation and every state change. Lands in PENDING_TABLES before its migration.
+  'ludy_email.subscription': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const contactPoint = randomUUID();
+      const topic = randomUUID();
+      const event = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.contact_point', values: { org_id: o.id, id: contactPoint, party_id: o.party, kind: 'email', value_norm: `sub-${tag()}@rls.test`, source_trust: 'user' } },
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+          {
+            table: 'ludy_email.consent_event',
+            values: {
+              org_id: o.id,
+              id: event,
+              contact_point_id: contactPoint,
+              topic_id: topic,
+              action: 'confirm',
+              basis: 'double_opt_in',
+              source: `member:${o.owner}`,
+              evidence: JSON.stringify({ consentTextVersion: 'v1' }),
+              occurred_at: '2026-11-01T00:00:00Z',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          contact_point_id: contactPoint,
+          topic_id: topic,
+          status: 'subscribed',
+          latest_event_id: event,
+        },
+      };
+    },
   },
   // #541 (Email E4): an org's email template (transactional slot override or campaign) and its draft content.
   // Tenant roles read, insert, update (name, subject, preheader, blocks, published_version, archived_at, updated_at only, via column grant), and delete unpublished drafts;
@@ -1700,6 +1814,13 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         },
       };
     },
+  },
+  // #542 (Email E5): subscription topic per org with preference-page text. Lands in PENDING_TABLES before its migration.
+  'ludy_email.topic': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: { org_id: o.id, id: randomUUID(), name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' },
+    }),
   },
   // The number of a bank account (#2183): the digits a statement file names, recorded on a bank account of an entity (the
   // org's default, by its trigger) so a statement matches without a bank feed. One number per org (a unique key), so every
@@ -3525,6 +3646,13 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   'ludy_kernel.channel_connection': { make: (o) => ({ row: channelConnectionRow(o) }) },
+  // #542 (Email E5): a contact point of a party (kind email, value_norm not unique, source_trust, verified_at). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.contact_point': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: { org_id: o.id, id: randomUUID(), party_id: o.party, kind: 'email', value_norm: `cp-${tag()}@rls.test`, source_trust: 'user' },
+    }),
+  },
   // Definer-only machinery: the sealed token of a connection, one row per connection. The envelope is opaque bytes
   // here; only the vault in the worker opens a real one.
   // The conversation core (#2303, plan docs/plan/conversations.md section 5): a thread of comments or messages on a channel.
