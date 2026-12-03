@@ -22,7 +22,7 @@ import { z } from 'zod';
 import { assertCanAccessEnvelopeRow } from './hr-visibility.ts';
 import { assertCanAccessMeetingMinutesEnvelopeRow, assertCanActOnMeetingMinutesEnvelope } from './meeting-visibility.ts';
 import { signManifest } from './manifest.ts';
-import { ERASED_MINUTES_TITLE, parseFieldCondition, parseFieldFormula, resolvePrimaryEnvelopeDocMeta } from './shared.ts';
+import { assertEnvelopeTakesAiRead, isErasedMinutesEnvelope, parseFieldCondition, parseFieldFormula, resolvePrimaryEnvelopeDocMeta } from './shared.ts';
 
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -1334,6 +1334,7 @@ async function recordAiAnalysisRow(
       'source_sha256',
       'page_count',
       'title',
+      'sealed_file_id',
     ])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', input.envelopeId)
@@ -1344,7 +1345,7 @@ async function recordAiAnalysisRow(
   }
   // An erased minutes envelope is gone as far as AI is concerned, and a voided one takes no analysis: a job that was already running when the envelope was voided or erased cannot write a new summary from the
   // retained PDF afterwards (#6129).
-  if (env.source_kind === 'meeting_minutes' && env.title === ERASED_MINUTES_TITLE) {
+  if (isErasedMinutesEnvelope(env)) {
     throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Signing envelope not found');
   }
   assertCanAccessEnvelopeRow(ctx, env, 'Signing envelope not found');
@@ -1503,6 +1504,7 @@ export const aiAnalysisSource = defineQuery({
         'title',
         'page_count',
         'page_dimensions_json',
+        'sealed_file_id',
       ])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.envelopeId)
@@ -1512,6 +1514,7 @@ export const aiAnalysisSource = defineQuery({
     }
     assertCanAccessEnvelopeRow(ctx, env, 'Signing envelope not found');
     await assertCanAccessMeetingMinutesEnvelopeRow(ctx, env, 'Signing envelope not found');
+    assertEnvelopeTakesAiRead(env, 'AI analysis is not available for a voided envelope');
 
     const signers = await ctx.trx
       .selectFrom('ludy_sign.signer')

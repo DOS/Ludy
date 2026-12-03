@@ -271,6 +271,24 @@ export interface SignSourceFileRow {
 // The title the envelope guard accepts for a minutes envelope that was erased (its meeting was deleted, or an erasure voided it): ludy_sign.envelope_guard knows only this value for the erased state.
 export const ERASED_MINUTES_TITLE = '[Erased meeting minutes]';
 
+// An envelope is an erased minutes envelope only with that title AND an unsigned end state (voided, expired or declined, never sealed): the title alone is not enough, a member can set it on a draft (#6129).
+export function assertEnvelopeTakesAiRead(
+  env: { source_kind: string | null; title: string | null; status: string; sealed_file_id?: string | null },
+  voidedMessage: string,
+): void {
+  if (isErasedMinutesEnvelope(env)) throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Signing envelope not found');
+  if (env.status === 'voided') throw new DomainError('SIGN_ENVELOPE_NOT_ACTIVE', 409, voidedMessage);
+}
+
+export function isErasedMinutesEnvelope(env: { source_kind: string | null; title: string | null; status: string; sealed_file_id?: string | null }): boolean {
+  return (
+    env.source_kind === 'meeting_minutes' &&
+    env.title === ERASED_MINUTES_TITLE &&
+    (env.status === 'voided' || env.status === 'expired' || env.status === 'declined') &&
+    (env.sealed_file_id ?? null) === null
+  );
+}
+
 // Whether a file belongs only to minutes envelopes that were erased (#6129): the erase cannot remove their files yet, so such a file is refused wherever a file is taken for a new use. A file that a live
 // envelope (or a document of one) or a template (or a document of one) still uses is not refused. Runs as the caller: a member's row security may hide the erased envelope, so for a member the definer ludy_sign.can_read_sign_file decides (it
 // refuses the same files); for the system actor, which sees every row, this check is the one that applies.
@@ -280,18 +298,19 @@ export async function signFileOfErasedMinutesOnly(ctx: CommandContext, fileId: s
       EXISTS (
         SELECT 1 FROM ludy_sign.envelope x
         WHERE x.org_id = ${ctx.orgId}::uuid AND x.source_kind = 'meeting_minutes' AND x.title = ${ERASED_MINUTES_TITLE}
+          AND x.status IN ('voided', 'expired', 'declined') AND x.sealed_file_id IS NULL
           AND (x.source_file_id = ${fileId}::uuid OR x.sealed_file_id = ${fileId}::uuid OR x.certificate_file_id = ${fileId}::uuid)
       )
       AND NOT EXISTS (
         SELECT 1 FROM ludy_sign.envelope l
-        WHERE l.org_id = ${ctx.orgId}::uuid AND NOT (l.source_kind = 'meeting_minutes' AND l.title = ${ERASED_MINUTES_TITLE})
+        WHERE l.org_id = ${ctx.orgId}::uuid AND NOT (l.source_kind = 'meeting_minutes' AND l.title = ${ERASED_MINUTES_TITLE} AND l.status IN ('voided', 'expired', 'declined') AND l.sealed_file_id IS NULL)
           AND (l.source_file_id = ${fileId}::uuid OR l.sealed_file_id = ${fileId}::uuid OR l.certificate_file_id = ${fileId}::uuid)
       )
       AND NOT EXISTS (
         SELECT 1 FROM ludy_sign.envelope_document ld
         JOIN ludy_sign.envelope le ON le.org_id = ld.org_id AND le.id = ld.envelope_id
         WHERE ld.org_id = ${ctx.orgId}::uuid AND ld.file_id = ${fileId}::uuid
-          AND NOT (le.source_kind = 'meeting_minutes' AND le.title = ${ERASED_MINUTES_TITLE})
+          AND NOT (le.source_kind = 'meeting_minutes' AND le.title = ${ERASED_MINUTES_TITLE} AND le.status IN ('voided', 'expired', 'declined') AND le.sealed_file_id IS NULL)
       )
       AND NOT EXISTS (
         SELECT 1 FROM ludy_sign.template tp

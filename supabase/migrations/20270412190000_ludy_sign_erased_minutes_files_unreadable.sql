@@ -40,7 +40,7 @@ BEGIN
     RETURN false;
   END IF;
 
-  -- The files of a minutes envelope that was erased (its meeting was deleted or an erasure voided it: title '[Erased meeting minutes]', set by the guarded cleanup) are not readable by any member, the one who
+  -- The files of a minutes envelope that was erased (its meeting was deleted or an erasure voided it: title '[Erased meeting minutes]' on an envelope that is voided, expired or declined and was never sealed, as the guarded cleanup leaves it; a draft a member merely titled so does not count) are not readable by any member, the one who
   -- uploaded the file included (#6129). The erase cannot remove the files yet (envelope_source_file_fk is RESTRICT and the sign module has no purge queue), so reading them is refused instead. A file that a live
   -- envelope, a document of a live envelope, or a template (or one of its documents) still uses stays readable through that one (a source file may be shared by envelopes and templates). The system actor returned true above, so a purge job still reaches them.
   IF EXISTS (
@@ -48,18 +48,20 @@ BEGIN
     WHERE x.org_id = v_org
       AND x.source_kind = 'meeting_minutes'
       AND x.title = '[Erased meeting minutes]'
+      AND x.status IN ('voided', 'expired', 'declined')
+      AND x.sealed_file_id IS NULL
       AND (x.source_file_id = p_file_id OR x.sealed_file_id = p_file_id OR x.certificate_file_id = p_file_id)
   ) AND NOT EXISTS (
     SELECT 1 FROM ludy_sign.envelope l
     WHERE l.org_id = v_org
-      AND NOT (l.source_kind = 'meeting_minutes' AND l.title = '[Erased meeting minutes]')
+      AND NOT (l.source_kind = 'meeting_minutes' AND l.title = '[Erased meeting minutes]' AND l.status IN ('voided', 'expired', 'declined') AND l.sealed_file_id IS NULL)
       AND (l.source_file_id = p_file_id OR l.sealed_file_id = p_file_id OR l.certificate_file_id = p_file_id)
   ) AND NOT EXISTS (
     SELECT 1 FROM ludy_sign.envelope_document ld
     JOIN ludy_sign.envelope le ON le.org_id = ld.org_id AND le.id = ld.envelope_id
     WHERE ld.org_id = v_org
       AND ld.file_id = p_file_id
-      AND NOT (le.source_kind = 'meeting_minutes' AND le.title = '[Erased meeting minutes]')
+      AND NOT (le.source_kind = 'meeting_minutes' AND le.title = '[Erased meeting minutes]' AND le.status IN ('voided', 'expired', 'declined') AND le.sealed_file_id IS NULL)
   ) AND NOT EXISTS (
     SELECT 1 FROM ludy_sign.template tp
     WHERE tp.org_id = v_org
