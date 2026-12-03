@@ -210,7 +210,7 @@ const pendingDetail = (id: string, sellerName: string) => ({
         amount: '1000000',
         vatRate: '10',
         vatAmount: '100000',
-        debitAccount: '6422',
+        account: '6422',
         accountRule: { source: 'learned' },
         reason: null,
       },

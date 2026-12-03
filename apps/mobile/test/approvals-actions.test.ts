@@ -49,7 +49,7 @@ describe('approval executors with biometric step-up and strict offline guard', (
     );
     const r2 = await editInboxProposal(
       { client, crypto: nodeCrypto, isOffline: true },
-      { id: 'p1', revision: 1, lineAccounts: [{ lineNo: 1, debitAccount: '6422' }] },
+      { id: 'p1', revision: 1, lineAccounts: [{ lineNo: 1, account: '6422' }] },
     );
     const r3 = await rejectInboxProposal({ client, isOffline: true }, { id: 'p1' });
     const r4 = await decideLeaveRequest({ client, isOffline: true }, { requestId: 'l1', stage: 'approve_l1' });
@@ -160,10 +160,10 @@ describe('approval executors with biometric step-up and strict offline guard', (
 
     const editRes = await editInboxProposal(
       { client, crypto: nodeCrypto },
-      { id: 'p1', revision: 2, lineAccounts: [{ lineNo: 1, debitAccount: '6422' }] },
+      { id: 'p1', revision: 2, lineAccounts: [{ lineNo: 1, account: '6422' }] },
     );
     expect(editRes).toEqual({ ok: true, value: { revision: 3, changed: true } });
-    expect(editCalls[0]?.lineAccounts).toEqual([{ lineNo: 1, debitAccount: '6422' }]);
+    expect(editCalls[0]?.lineAccounts).toEqual([{ lineNo: 1, account: '6422' }]);
 
     const rejRes = await rejectInboxProposal({ client }, { id: 'p1', reason: '   ' });
     expect(rejRes).toEqual({ ok: true, value: { ok: true } });

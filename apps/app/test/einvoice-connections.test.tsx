@@ -145,6 +145,24 @@ describe('EInvoiceConnectionsCard', () => {
     expect(card('owner', { connections: [connection({ status: 'error' })] })).not.toContain(`>${en.einvoiceConnections.test}<`);
   });
 
+  it('shows a clear reconnect-needed status and hides test/default controls when the connector is no longer an owner or admin', () => {
+    const html = card('owner', {
+      connections: [connection({ status: 'expired', statusReason: 'owner_left' })],
+      series: [series('s1', '1', 'C26TSB', true), series('s2', '2', 'C26TSM', false)],
+    });
+    expect(html).toContain(`>${en.einvoiceConnections.status.owner_left}<`);
+    expect(html).toContain(esc(en.einvoiceConnections.ownerLeftNotice));
+    expect(html).not.toContain(`>${en.einvoiceConnections.status.active}<`);
+    expect(html).not.toContain(`>${en.einvoiceConnections.test}<`);
+    expect(html).not.toContain(`>${en.einvoiceConnections.makeDefault}<`);
+    const inVi = card('owner', {
+      locale: 'vi',
+      connections: [connection({ status: 'expired', statusReason: 'owner_left' })],
+    });
+    expect(inVi).toContain(`>${viMessages.einvoiceConnections.status.owner_left}<`);
+    expect(inVi).toContain(esc(viMessages.einvoiceConnections.ownerLeftNotice));
+  });
+
   it('reads each series in words, marks the default, and offers the others as the default to an owner only', () => {
     const rows = [series('s1', '1', 'C26TSB', true), series('s2', '2', 'K26TAB', false), series('s3', '1', 'C26TXX', true, 'other')];
     const html = card('admin', { series: rows });
