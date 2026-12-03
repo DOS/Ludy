@@ -259,7 +259,7 @@ suite('the books regime has one write path, and only an owner opens it (#1403 sl
           BEGIN
             PERFORM pg_catalog.set_config('ludy.org_purge', p_org::text, true);
             IF p_dynamic THEN
-              EXECUTE E'DELETE FROM ludy_kernel.tax_profile WHERE org_id = $1 --\\nPL/pgSQL function ludy_kernel.org_purge(integer) line 1 at SQL statement' USING p_org;
+              EXECUTE E'DELETE FROM ludy_kernel.tax_profile tp WHERE tp.org_id = $1 /*\\nPL/pgSQL function ludy_kernel.org_purge(integer) line 1 at SQL statement\\n*/' USING p_org;
             ELSE
               DELETE FROM ludy_kernel.tax_profile WHERE org_id = p_org;
             END IF;
