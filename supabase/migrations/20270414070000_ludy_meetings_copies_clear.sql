@@ -12,8 +12,8 @@
 -- deletes the signals and the triage items itself; a delete by a database operator has no such context and runs as before), so the recorder's and an owner's delete, the retention text shred (it deletes the meeting) and the
 -- replay of a shred reach it through the trigger; meetings.transcript.redact and meetings.retention.shred kind draft call it themselves, as those two keep the meeting.
 -- A backfill clears the same copies of meetings that no longer exist, org by org through the join, which is safe to run again.
--- EXECUTE goes to the tenant login (the recorder's commands), the worker (the retention job) and the app login, which #6131 registered this definer for; nobody else (the app grant is not needed by any caller and goes
--- once the registry entry of #6131 is removed, as the invariant suite of the base still lists it).
+-- EXECUTE goes to the tenant login (the recorder's commands), the worker (the retention job) and the app login, which #6131 registered this definer for (the org-app-public-definers registry pins it; the caller check above
+-- is the real gate); nobody else.
 SET LOCAL lock_timeout = '2s';
 
 CREATE OR REPLACE FUNCTION ludy_meetings.meeting_copies_clear(p_meeting uuid)
