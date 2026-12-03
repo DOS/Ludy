@@ -1456,7 +1456,14 @@ function legacyConsentEventMatch(probe: Probe, cpIds: readonly string[] | null):
     (ce.source !~ ${LEGACY_CONSENT_EVENT_SOURCE_RE} AND coalesce(${freeTextMatch(probe, sql.ref('ce.source'))}, false))
     OR (
       ludy_email.consent_event_evidence_ok(ce.evidence) IS NOT TRUE
-      AND coalesce(${freeTextMatch(probe, sql`ce.evidence::text`)}, false)
+      AND (
+        EXISTS (
+          SELECT 1
+            FROM pg_catalog.jsonb_path_query(ce.evidence, '$.** ? (@.type() == "string")') AS s(val)
+           WHERE coalesce(${freeTextMatch(probe, sql`(s.val #>> '{}')`)}, false)
+        )
+        OR coalesce(${freeTextMatch(probe, sql`ce.evidence::text`)}, false)
+      )
     )
   )`;
   return sql<boolean>`(
@@ -1578,8 +1585,8 @@ function columnMatch(kind: PersonalDataKind, probe: Probe, column: RawBuilder<un
   if (kind === 'tax_code' || kind === 'account_number') return sql<boolean>`${digits} = ${probe.digits}`;
   if (kind === 'national_id') return sql<boolean>`pg_catalog.regexp_replace(${column}, '[^0-9A-Za-z]', '', 'g') = ${probe.digits}`;
   if (kind === 'phone') {
-    const local = probe.digits.startsWith('84') ? `0${probe.digits.slice(2)}` : probe.digits;
-    const international = local.startsWith('0') ? `84${local.slice(1)}` : local;
+    const local = /^84[0-9]{9,10}$/.test(probe.digits) ? `0${probe.digits.slice(2)}` : probe.digits;
+    const international = /^0[0-9]{9,10}$/.test(local) ? `84${local.slice(1)}` : local;
     return sql<boolean>`${digits} IN (${local}, ${international})`;
   }
   return null;

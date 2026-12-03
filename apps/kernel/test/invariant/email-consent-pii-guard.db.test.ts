@@ -397,6 +397,40 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
       }),
     );
 
+    // A 9-digit 84-prefixed code (e.g. bank account) never matches or erases an unrelated 0-prefixed phone contact_point.
+    const adminAcctCheck = createDbClient({ connectionString: adminUrl }, ids);
+    await adminAcctCheck.connect();
+    try {
+      const acctParty = await adminAcctCheck.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.party (org_id, kind, name, source_trust) VALUES ($1, 'person', 'Khách 8 Số', 'user') RETURNING id`,
+        [orgId],
+      );
+      await adminAcctCheck.query(
+        `INSERT INTO ludy_kernel.contact_point (org_id, party_id, kind, value_norm, source_trust)
+         VALUES ($1, $2, 'phone', '01234567', 'user')`,
+        [orgId, acctParty.rows[0]!.id],
+      );
+      const acctFind = await api.execute<{ matches: Array<{ column: string; rowId: string | null }> }>(
+        'kernel.personal_data.find',
+        { value: '841234567' },
+        { actor: asUser(userId), orgId, idempotencyKey: randomUUID() },
+      );
+      expect(acctFind.matches.filter((m) => m.column === 'ludy_kernel.contact_point.value_norm')).toHaveLength(0);
+      const acctErase = await api.execute<PersonalDataErasure>(
+        'kernel.personal_data.erase',
+        { value: '841234567' },
+        { actor: asMfa(userId), orgId, idempotencyKey: randomUUID() },
+      );
+      expect(acctErase.erased.filter((e) => e.column === 'ludy_kernel.contact_point.value_norm')).toHaveLength(0);
+      const keptCp = await adminAcctCheck.query<{ value_norm: string | null; erased_at: Date | null }>(
+        `SELECT value_norm, erased_at FROM ludy_kernel.contact_point WHERE org_id = $1 AND party_id = $2`,
+        [orgId, acctParty.rows[0]!.id],
+      );
+      expect(keptCp.rows[0]).toEqual({ value_norm: '01234567', erased_at: null });
+    } finally {
+      await adminAcctCheck.end();
+    }
+
     const slug = `inv-${randomUUID().slice(0, 8)}`;
     await api.execute(
       'email.signup_form.create',
@@ -590,6 +624,19 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
            VALUES ($1, $2, $3, 'opt_in', 'in_person', 'manual', '{"channel":"manual","note":"Ghi chú khách MST"}'::jsonb)`,
           [upgOrgId, docCp.rows[0]!.id, upgTopic.id],
         );
+        // Legacy JSON string containing newline / tab escapes before another person's email must still match via decoded string values.
+        await upgAdmin.query(
+          `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
+           VALUES ($1, $2, $3, 'opt_in', 'in_person', 'manual', $4::jsonb),
+                  ($1, $2, $3, 'opt_in', 'in_person', 'manual', $5::jsonb)`,
+          [
+            upgOrgId,
+            cpId,
+            upgTopic.id,
+            JSON.stringify({ channel: 'manual', consentTextVersion: 'v1\nnewline-pii@example.com' }),
+            JSON.stringify({ channel: 'manual', consentTextVersion: 'v1\ttab-pii@example.com' }),
+          ],
+        );
       } finally {
         await upgAdmin.end();
       }
@@ -627,7 +674,7 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
         { actor: asUser(uid), orgId: upgOrgId, idempotencyKey: legacyFindKey },
       );
       const ceMatches = foundLegacy.matches.filter((m) => m.column === 'ludy_email.consent_event');
-      expect(ceMatches).toHaveLength(7);
+      expect(ceMatches).toHaveLength(9);
       expect(ceMatches.every((m) => m.handling === 'keep_record')).toBe(true);
       expect(JSON.stringify(ceMatches)).not.toContain('Legacy note mentioning legacy-pii@example.com');
       expect(JSON.stringify(ceMatches)).not.toContain('Unknown field comment for legacy-pii@example.com');
@@ -645,7 +692,7 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
       expect(erasedLegacy.kept).toContainEqual(
         expect.objectContaining({
           column: 'ludy_email.consent_event',
-          rows: 7,
+          rows: 9,
         }),
       );
 
@@ -703,6 +750,30 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
           rows: 1,
         }),
       );
+
+      for (const escapedEmail of ['newline-pii@example.com', 'tab-pii@example.com']) {
+        const escapedFind = await postApi.execute<{ matches: Array<{ column: string; handling: string }> }>(
+          'kernel.personal_data.find',
+          { value: escapedEmail },
+          { actor: asUser(uid), orgId: upgOrgId, idempotencyKey: randomUUID() },
+        );
+        const ceEscaped = escapedFind.matches.filter((m) => m.column === 'ludy_email.consent_event');
+        expect(ceEscaped).toHaveLength(1);
+        expect(ceEscaped[0]?.handling).toBe('keep_record');
+        expect(JSON.stringify(escapedFind)).not.toContain(escapedEmail);
+
+        const escapedErase = await postApi.execute<PersonalDataErasure>(
+          'kernel.personal_data.erase',
+          { value: escapedEmail },
+          { actor: asMfa(uid), orgId: upgOrgId, idempotencyKey: randomUUID() },
+        );
+        expect(escapedErase.kept).toContainEqual(
+          expect.objectContaining({
+            column: 'ludy_email.consent_event',
+            rows: 1,
+          }),
+        );
+      }
 
       const replayedLegacyFind = await postApi.execute<{ matches: Array<{ column: string; handling: string; row: Record<string, unknown> }> }>(
         'kernel.personal_data.find',
