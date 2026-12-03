@@ -207,6 +207,16 @@ suite('eSign Slice 7c-3 2-way public .docx intake & internal countersign product
        WHERE org_id = $1 AND id = $2`,
       [orgId, tpl.templateId, docxFileId, fileKey(orgId, docxSha), contentGeneration(docxSha), docxSha],
     );
+    await adminPool!.query(
+      `UPDATE ludy_sign.template_document
+       SET source_docx_file_id = $3,
+           source_docx_storage_key = $4,
+           source_docx_generation = $5,
+           source_docx_sha256 = $6,
+           merge_variables_json = '["company_name"]'::jsonb
+       WHERE org_id = $1 AND template_id = $2 AND doc_index = 1`,
+      [orgId, tpl.templateId, docxFileId, fileKey(orgId, docxSha), contentGeneration(docxSha), docxSha],
+    );
     await workerRuntime.execute(
       'sign.template.inspect_complete',
       {
@@ -562,7 +572,7 @@ suite('eSign Slice 7c-3 2-way public .docx intake & internal countersign product
     const { fileId } = await ingestPdf(memberId, orgId, 'hr-member-draft');
     const created = await runtime.execute<{ envelopeId: string }>(
       'sign.envelope.create',
-      { title: 'Hop dong lao dong Noi bo', sourceFileId: fileId, routingMode: 'sequential', sourceKind: 'hr_contract' },
+      { title: 'Hop dong lao dong Noi bo', sourceFileId: fileId, routingMode: 'sequential', sourceKind: 'hr_contract', sourceId: randomUUID() },
       { actor: asUser(memberId), orgId },
     );
     await workerRuntime.execute(
@@ -621,21 +631,25 @@ suite('eSign Slice 7c-3 2-way public .docx intake & internal countersign product
 
   it('orders countersign-ready envelopes ahead of 500+ expiring-soon envelopes before LIMIT 500 in sign.today', async () => {
     const { fileId, sha256 } = await ingestPdf(ownerId, orgId, 'today-priority');
+    const storageKey = fileKey(orgId, sha256);
+    const generation = contentGeneration(sha256);
     await adminPool!.query(
       `INSERT INTO ludy_sign.envelope (
-         org_id, title, source_file_id, source_sha256, status, routing_mode, inspect_status, page_count, expires_at, created_by
+         org_id, title, source_file_id, source_storage_key, source_generation, source_sha256,
+         status, routing_mode, inspect_status, page_count, expires_at, created_by
        )
-       SELECT $1, 'Expiring ' || gs, $2, $3, 'sent', 'parallel', 'passed', 1, now() + interval '12 hours', $4
+       SELECT $1, 'Expiring ' || gs, $2, $3, $4, $5, 'sent', 'parallel', 'passed', 1, now() + interval '12 hours', $6
        FROM pg_catalog.generate_series(1, 505) AS gs`,
-      [orgId, fileId, sha256, ownerId],
+      [orgId, fileId, storageKey, generation, sha256, ownerId],
     );
 
     const targetEnv = await adminPool!.query<{ id: string }>(
       `INSERT INTO ludy_sign.envelope (
-         org_id, title, source_file_id, source_sha256, status, routing_mode, inspect_status, page_count, expires_at, created_by
-       ) VALUES ($1, 'Countersign Priority', $2, $3, 'in_progress', 'sequential', 'passed', 1, now() + interval '20 days', $4)
+         org_id, title, source_file_id, source_storage_key, source_generation, source_sha256,
+         status, routing_mode, inspect_status, page_count, expires_at, created_by
+       ) VALUES ($1, 'Countersign Priority', $2, $3, $4, $5, 'in_progress', 'sequential', 'passed', 1, now() + interval '20 days', $6)
        RETURNING id`,
-      [orgId, fileId, sha256, ownerId],
+      [orgId, fileId, storageKey, generation, sha256, ownerId],
     );
     const targetEnvId = targetEnv.rows[0]!.id;
     await adminPool!.query(

@@ -155,6 +155,8 @@ function throwSqlDomainError(row: SqlErrorPayload): never {
       throw new DomainError('SIGN_DELEGATE_SAME_EMAIL', status, message);
     case 'SIGN_COMMENT_LIMIT_REACHED':
       throw new DomainError('SIGN_COMMENT_LIMIT_REACHED', status, message);
+    case 'SIGN_COUNTERSIGNER_UNAVAILABLE':
+      throw new DomainError('SIGN_COUNTERSIGNER_UNAVAILABLE', status, message);
     default:
       throw new DomainError(row.code ?? 'VALIDATION', status, message);
   }

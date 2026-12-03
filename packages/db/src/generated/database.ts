@@ -5535,12 +5535,12 @@ export interface SignSignerTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   role_key: string | null;
-  user_id: string | null;
   pre_expiry_reminded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   delegated_from_name: string | null;
   delegated_from_email: string | null;
   delegation_reason: string | null;
   delegation_count: Generated<number>;
+  user_id: string | null;
 }
 
 /** ludy_sign.signing_event */
@@ -5624,9 +5624,9 @@ export interface SignTemplateRoleTable {
   routing_order: Generated<number>;
   delivery_mode: Generated<string>;
   require_email_otp: Generated<boolean>;
-  fixed_user_id: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  fixed_user_id: string | null;
 }
 
 /** ludy_sign.template */

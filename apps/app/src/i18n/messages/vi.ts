@@ -23894,6 +23894,7 @@ export const vi = {
         remove: 'Gỡ người nhận khỏi bản nháp hồ sơ ký',
         reorder: 'Đổi thứ tự ký trên bản nháp hồ sơ',
         start_in_person: 'Bắt đầu phiên ký trực tiếp tại quầy cho người đang tới lượt ký',
+        start_self_sign: 'Bắt đầu phiên tự ký nội bộ đã xác thực cho người đối ký đang tới lượt',
       },
       signals: {
         opened: 'Xem các hồ sơ ký vừa được người ký mở trong 7 ngày qua theo mã liên hệ và thời điểm',

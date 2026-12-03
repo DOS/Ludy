@@ -1165,6 +1165,16 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
        WHERE org_id = $1 AND id = $2`,
       [orgA, tpl.templateId, docxFileId, fileKey(orgA, docxSha), contentGeneration(docxSha), docxSha],
     );
+    await adminPool!.query(
+      `UPDATE ludy_sign.template_document
+       SET source_docx_file_id = $3,
+           source_docx_storage_key = $4,
+           source_docx_generation = $5,
+           source_docx_sha256 = $6,
+           merge_variables_json = '["company_name"]'::jsonb
+       WHERE org_id = $1 AND template_id = $2 AND doc_index = 1`,
+      [orgA, tpl.templateId, docxFileId, fileKey(orgA, docxSha), contentGeneration(docxSha), docxSha],
+    );
     await workerRuntime.execute(
       'sign.template.inspect_complete',
       {
