@@ -316,7 +316,7 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
     const foreignGone = await seedCopies(gone, otherOrgId);
     // The two statements of the migration, as they are in the file.
     const { readFileSync } = await import('node:fs');
-    const file = readFileSync(fileURLToPath(new URL('../../../supabase/migrations/20270414100000_ludy_meetings_copies_clear.sql', import.meta.url)), 'utf8');
+    const file = readFileSync(fileURLToPath(new URL('../../../supabase/migrations/20270413160000_ludy_meetings_copies_clear.sql', import.meta.url)), 'utf8');
     const backfill = file.slice(file.indexOf('UPDATE ludy_projects.roadmap_signal s'));
     await admin((c) => c.query(backfill));
     await expectCopiesGone(goneCopies);
