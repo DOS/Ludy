@@ -79,6 +79,8 @@ export const financeManifest = defineModule({
       misa_amis_push: columns(['org_id', 'id', 'legal_entity_id', 'connection_id', 'source_type', 'source_id', 'voucher_type', 'part', 'org_refid', 'org_refno', 'payload_digest', 'params', 'state', 'attempts', 'requested_by', 'requested_at', 'sent_at', 'answered_at', 'updated_at'], { reason: 'pii' }),
       misa_goods_code: columns(['org_id', 'id', 'account_code', 'item_code', 'warehouse_code', 'updated_by', 'updated_at']),
       org_account: columns(['org_id', 'id', 'code', 'name', 'parent_code', 'root_code', 'active', 'created_by', 'created_at', 'updated_by', 'updated_at']),
+      // Single-row worker cursor tracking the last clean period balance verification pass (#1415); definer-only.
+      period_balance_cursor: columns(['id', 'last_clean_at', 'last_full_pass_at', 'last_checked_entry_created_at', 'last_checked_entry_id', 'last_mode', 'last_checked_entries', 'updated_at']),
       period_balance_delta: columns(['org_id', 'id', 'entry_id', 'account_code', 'period_month', 'debit', 'credit', 'line_count', 'legal_entity_id']),
       period_lock: columns(['org_id', 'id', 'locked_from', 'locked_through', 'updated_by', 'updated_at', 'legal_entity_id']),
       portal_invoice_list: columns(['org_id', 'id', 'period', 'file_id', 'filename', 'status', 'error', 'row_count', 'list_from', 'list_to', 'skipped_count', 'created_by', 'created_at', 'recorded_at', 'removed_at', 'removed_by', 'own_sales_count', 'other_buyer_count', 'legal_entity_id', 'direction'], { buyer_tax_code: 'national_id_if_individual', skipped: 'pii' }),
