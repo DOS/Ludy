@@ -119,9 +119,9 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/hr/interview-booking/book': { app: 'hr', gate: 'pending', why: '#6012 Stage 9D S9-4 (public 1-time candidate interview slot-picker confirmation pre-registration; gated in SQL via ludy_hr.public_interview_booking_resolve + public_interview_booking_consume + org_app_on + entitlement -> opaque 404)' },
   // #541 (Email E4): sandboxed HTML preview route; Step 2 moves to gate: 'runtime' (email.template.preview_html enforces MODULE_OFF + entitlement).
   '/api/email/preview': { app: 'email', gate: 'pending', why: '#541 Email E4 (ticket-authenticated sandboxed template preview pre-registration; ticket minted behind authenticate() and GET re-checks session + runtime email.template.preview_html MODULE_OFF gate)' },
-  // #542 (Email E5): hosted signup form and double opt-in confirmation pre-registration; Step 2 moves both from 'pending' to 'sql' (gated via publicPageAllowed + ludy_email.public_page_org + signup_form_* -> opaque 404).
-  '/-/f/:form': { app: 'email', gate: 'pending', why: '#542 Email E5 (hosted signup form pre-registration; gated via publicPageAllowed + ludy_email.public_page_org + signup_form_view/submit -> opaque 404)' },
-  '/-/f/confirm/:token': { app: 'email', gate: 'pending', why: '#542 Email E5 (double opt-in confirmation pre-registration; gated via publicPageAllowed + ludy_email.public_page_org + signup_form_confirm -> opaque 404)' },
+  // #542 (Email E5): hosted signup form and double opt-in confirmation gated via publicPageAllowed + ludy_email.public_page_org + signup_form_* -> opaque 404.
+  '/-/f/:form': { app: 'email', gate: 'sql', why: '#542 Email E5 (hosted signup form gated via publicPageAllowed + ludy_email.public_page_org + signup_form_view/submit -> opaque 404)' },
+  '/-/f/confirm/:token': { app: 'email', gate: 'sql', why: '#542 Email E5 (double opt-in confirmation gated via publicPageAllowed + ludy_email.public_page_org + signup_form_confirm -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

@@ -287,6 +287,9 @@ export const liftMailSuppression = defineCommand({
     if (live.reason === 'complaint') {
       throw new DomainError('MAIL_COMPLAINT_LIFT', 409, 'Người nhận đã báo thư là spam; chỉ chính họ đăng ký lại mới bỏ chặn được');
     }
+    if (live.reason === 'erasure') {
+      throw new DomainError('MAIL_ERASURE_LIFT', 409, 'Địa chỉ này đã bị xóa theo yêu cầu bảo vệ dữ liệu cá nhân và không thể bỏ chặn');
+    }
     await ctx.trx
       .updateTable('ludy_kernel.mail_suppression')
       .set({ lifted_at: ctx.now, lifted_by: ctx.actor.userId, lift_reason: input.reason })

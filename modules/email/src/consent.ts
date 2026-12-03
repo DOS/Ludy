@@ -1,0 +1,1501 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Email contacts, marketing topics, append-only consent ledger, hosted signup forms (/-/f/<form>),
+// CSV import (with double opt-in or attested consent), and double opt-in confirmation mail helpers (#542, email plan 3.6 & 3.12).
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import { sql } from 'kysely';
+import { z } from 'zod';
+import type { MemberRole } from '@ludy/db';
+import { createMailMessage, kernelManifest, mailAddressHash } from '@ludy/kernel';
+import {
+  EMAIL_OPT_IN_TOKEN_TTL_DAYS,
+  isMailAddress,
+  tableWrite,
+  zEmailConsentHistoryQuery,
+  zEmailContactCreateCall,
+  zEmailContactListQuery,
+  zEmailImportCommitCall,
+  zEmailImportPreviewCall,
+  zEmailSignupConfirmMailPayload,
+  zEmailSignupFormCreateCall,
+  zEmailSignupFormUpdateCall,
+  zEmailSubscriptionChangeCall,
+  zEmailTopicCreateCall,
+  zEmailTopicUpdateCall,
+  zId,
+  type EmailConsentAction,
+  type EmailConsentBasis,
+  type EmailConsentEventView,
+  type EmailContact,
+  type EmailContactList,
+  type EmailImportCommitResult,
+  type EmailImportPreviewResult,
+  type EmailImportPreviewRow,
+  type EmailSignupForm,
+  type EmailSubscriptionStatus,
+  type EmailSubscriptionSummary,
+  type EmailTopic,
+  type EmailTopicList,
+} from '@ludy/kernel-contract';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { emailManifest } from './manifest.ts';
+
+const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
+const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
+
+const WRAP_KEY_BYTES = 32;
+const WRAP_ALPHABET = 'abcdefghijklmnop';
+const SEALED_TOKEN_SHAPE = /^gcm1\.([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{22})$/;
+
+export function normalizeContactEmail(raw: string): string | null {
+  const norm = raw.trim().toLowerCase();
+  if (!norm || !isMailAddress(norm)) return null;
+  return norm;
+}
+
+function oneLine(raw: string, max: number): string {
+  let out = '';
+  for (const ch of raw) {
+    const code = ch.charCodeAt(0);
+    out += code < 32 || code === 127 ? ' ' : ch;
+  }
+  return out.replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function decodeWrapKey(wrapKey: string): Buffer {
+  if (!/^[a-p]{64}$/.test(wrapKey)) {
+    throw new DomainError('INVALID_WRAP_KEY', 400, 'Invalid ephemeral token wrap key');
+  }
+  const out = Buffer.allocUnsafe(WRAP_KEY_BYTES);
+  for (let i = 0; i < WRAP_KEY_BYTES; i += 1) {
+    const hi = wrapKey.charCodeAt(i * 2) - 97;
+    const lo = wrapKey.charCodeAt(i * 2 + 1) - 97;
+    out[i] = (hi << 4) | lo;
+  }
+  return out;
+}
+
+/** Generates a 256-bit throwaway key encoded as [a-p]{64} so sealedInput stays clean in worker RAM. */
+export function generateEphemeralOptInWrapKey(): string {
+  const bytes = randomBytes(WRAP_KEY_BYTES);
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    const b = bytes[i]!;
+    out += WRAP_ALPHABET[b >> 4]! + WRAP_ALPHABET[b & 0x0f]!;
+  }
+  bytes.fill(0);
+  return out;
+}
+
+export function sealEphemeralOptInToken(token: string, wrapKey: string, aad: string): string {
+  const key = decodeWrapKey(wrapKey);
+  try {
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', key, iv);
+    cipher.setAAD(Buffer.from(aad, 'utf8'));
+    const ct = Buffer.concat([cipher.update(token, 'utf8'), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return `gcm1.${iv.toString('base64url')}.${ct.toString('base64url')}.${tag.toString('base64url')}`;
+  } finally {
+    key.fill(0);
+  }
+}
+
+export function openEphemeralOptInToken(sealed: string, wrapKey: string, aad: string): string {
+  const match = SEALED_TOKEN_SHAPE.exec(sealed);
+  if (!match) {
+    throw new Error('Malformed ephemeral opt-in token envelope');
+  }
+  const key = decodeWrapKey(wrapKey);
+  try {
+    const iv = Buffer.from(match[1]!, 'base64url');
+    const ct = Buffer.from(match[2]!, 'base64url');
+    const tag = Buffer.from(match[3]!, 'base64url');
+    const decipher = createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
+    decipher.setAAD(Buffer.from(aad, 'utf8'));
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
+  } finally {
+    key.fill(0);
+  }
+}
+
+export function formatSignupConfirmMailBody(opts: {
+  orgName: string;
+  topicName: string;
+  preferenceText: string;
+  formTitle?: string;
+  confirmUrl: string;
+}): { subject: string; text: string; html: string } {
+  const org = oneLine(opts.orgName, 200);
+  const topic = oneLine(opts.topicName, 120);
+  const pref = oneLine(opts.preferenceText, 500);
+  const formLine = opts.formTitle ? oneLine(opts.formTitle, 120) : null;
+  const safeUrl = opts.confirmUrl;
+  const subject = `[${org}] Xác nhận đăng ký nhận email: ${topic}`;
+
+  const text = [
+    'Xin chào,',
+    '',
+    `Bạn đã yêu cầu nhận thông tin từ ${org} cho chủ đề "${topic}" (${pref}).`,
+    ...(formLine ? [`Biểu mẫu: ${formLine}`] : []),
+    '',
+    'Vui lòng mở liên kết dưới đây để xác nhận đồng ý nhận email:',
+    safeUrl,
+    '',
+    'Nếu bạn không thực hiện yêu cầu này, hãy bỏ qua thư này. Chúng tôi sẽ không gửi thư tiếp thị nếu bạn không xác nhận.',
+  ].join('\n');
+
+  const html = [
+    '<div style="font-family:sans-serif;line-height:1.6;color:#111827">',
+    '<p>Xin chào,</p>',
+    `<p>Bạn đã yêu cầu nhận thông tin từ <strong>${escapeHtml(org)}</strong> cho chủ đề <strong>${escapeHtml(topic)}</strong> (${escapeHtml(pref)}).</p>`,
+    ...(formLine ? [`<p>Biểu mẫu: ${escapeHtml(formLine)}</p>`] : []),
+    '<p>Vui lòng nhấn nút dưới đây để xác nhận đồng ý nhận email:</p>',
+    `<p><a href="${escapeHtml(safeUrl)}" style="display:inline-block;padding:10px 18px;background:#111827;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:600">Xác nhận đăng ký</a></p>`,
+    `<p style="font-size:13px;color:#4b5563">Hoặc sao chép liên kết: ${escapeHtml(safeUrl)}</p>`,
+    '<p style="font-size:13px;color:#4b5563">Nếu bạn không thực hiện yêu cầu này, hãy bỏ qua thư này.</p>',
+    '</div>',
+  ].join('');
+
+  return { subject, text, html };
+}
+
+export function renderSignupConfirmMail(
+  raw: unknown,
+  context: {
+    confirmUrl: string;
+  },
+): { subject: string; text: string; html: string } {
+  const mail = zEmailSignupConfirmMailPayload.parse(raw);
+  return formatSignupConfirmMailBody({
+    orgName: mail.orgName,
+    topicName: mail.topicName,
+    preferenceText: mail.preferenceText,
+    formTitle: mail.formTitle,
+    confirmUrl: context.confirmUrl,
+  });
+}
+
+function derivedSubscriptionStatus(action: EmailConsentAction, basis: EmailConsentBasis): EmailSubscriptionStatus {
+  if (action === 'opt_out') return 'unsubscribed';
+  if (action === 'opt_in' && basis === 'double_opt_in') return 'pending';
+  return 'subscribed';
+}
+
+async function appendConsentAndSyncSubscription(
+  ctx: CommandContext,
+  params: {
+    contactPointId: string;
+    topicId: string;
+    action: EmailConsentAction;
+    basis: EmailConsentBasis;
+    source: string;
+    evidence: Record<string, unknown>;
+    occurredAt?: Date;
+  },
+): Promise<{ eventId: string; subscriptionId: string; status: EmailSubscriptionStatus }> {
+  const occurredAt = params.occurredAt ?? ctx.now;
+  const status = derivedSubscriptionStatus(params.action, params.basis);
+  const ev = await ctx.trx
+    .insertInto('ludy_email.consent_event')
+    .values({
+      org_id: ctx.orgId,
+      contact_point_id: params.contactPointId,
+      topic_id: params.topicId,
+      action: params.action,
+      basis: params.basis,
+      source: params.source,
+      evidence: JSON.stringify(params.evidence),
+      occurred_at: occurredAt,
+      created_at: ctx.now,
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+
+  const existingSub = await ctx.trx
+    .selectFrom('ludy_email.subscription')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('contact_point_id', '=', params.contactPointId)
+    .where('topic_id', '=', params.topicId)
+    .forUpdate()
+    .executeTakeFirst();
+
+  if (existingSub) {
+    await ctx.trx
+      .updateTable('ludy_email.subscription')
+      .set({ status, latest_event_id: ev.id, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existingSub.id)
+      .execute();
+    return { eventId: ev.id, subscriptionId: existingSub.id, status };
+  }
+
+  const sub = await ctx.trx
+    .insertInto('ludy_email.subscription')
+    .values({
+      org_id: ctx.orgId,
+      contact_point_id: params.contactPointId,
+      topic_id: params.topicId,
+      status,
+      latest_event_id: ev.id,
+      created_at: ctx.now,
+      updated_at: ctx.now,
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+  return { eventId: ev.id, subscriptionId: sub.id, status };
+}
+
+async function liveSuppressionForHash(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  hash: string,
+): Promise<{ scope: 'all' | 'marketing'; reason: string } | null> {
+  const rows = await ctx.trx
+    .selectFrom('ludy_kernel.mail_suppression')
+    .select(['scope', 'reason'])
+    .where('org_id', '=', ctx.orgId)
+    .where('to_hash', '=', hash)
+    .where('lifted_at', 'is', null)
+    .execute();
+  if (rows.length === 0) return null;
+  const erasure = rows.find((r) => r.reason === 'erasure');
+  if (erasure) return erasure;
+  const all = rows.find((r) => r.scope === 'all');
+  if (all) return all;
+  return rows[0] ?? null;
+}
+
+function assertNotSuppressedForOptIn(sup: { scope: 'all' | 'marketing'; reason: string } | null): void {
+  if (!sup) return;
+  if (sup.reason === 'erasure') {
+    throw new DomainError(
+      'CONTACT_ERASED_SUPPRESSED',
+      409,
+      'Địa chỉ email này đã bị xóa theo yêu cầu bảo vệ dữ liệu cá nhân (PDPL) và không thể đăng ký nhận thư',
+    );
+  }
+  if (sup.reason === 'complaint') {
+    throw new DomainError(
+      'MAIL_COMPLAINT_REQUIRES_DOI',
+      409,
+      'Người nhận đã báo thư là spam; chỉ chính họ xác nhận lại qua liên kết đăng ký hai bước mới nhận lại được thư',
+    );
+  }
+  throw new DomainError('CONTACT_SUPPRESSED', 409, `Địa chỉ email này đang nằm trong danh sách chặn (${sup.reason})`);
+}
+
+async function fetchTopicsWithCounts(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<EmailTopic[]> {
+  const topics = await ctx.trx
+    .selectFrom('ludy_email.topic')
+    .select(['id', 'name', 'preference_text', 'is_default', 'archived_at', 'created_at', 'updated_at'])
+    .where('org_id', '=', ctx.orgId)
+    .orderBy('is_default', 'desc')
+    .orderBy('name', 'asc')
+    .execute();
+  const counts = await ctx.trx
+    .selectFrom('ludy_email.subscription')
+    .select([
+      'topic_id',
+      sql<number>`count(*) filter (where status = 'subscribed')::int`.as('subscribed_count'),
+      sql<number>`count(*) filter (where status = 'pending')::int`.as('pending_count'),
+    ])
+    .where('org_id', '=', ctx.orgId)
+    .groupBy('topic_id')
+    .execute();
+  const countMap = new Map(counts.map((c) => [c.topic_id, { subscribed: Number(c.subscribed_count), pending: Number(c.pending_count) }]));
+  return topics.map((t) => {
+    const c = countMap.get(t.id);
+    return {
+      id: t.id,
+      name: t.name,
+      preferenceText: t.preference_text,
+      isDefault: t.is_default,
+      archivedAt: t.archived_at ? t.archived_at.toISOString() : null,
+      subscribedCount: c?.subscribed ?? 0,
+      pendingCount: c?.pending ?? 0,
+      createdAt: t.created_at.toISOString(),
+      updatedAt: t.updated_at.toISOString(),
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 1. Topics
+// ---------------------------------------------------------------------------
+export const emailTopicList = defineQuery({
+  name: 'email.topic.list',
+  input: z.strictObject({}),
+  access: MEMBERS,
+  handler: async (ctx): Promise<EmailTopicList> => {
+    return { topics: await fetchTopicsWithCounts(ctx) };
+  },
+});
+
+export const emailTopicCreate = defineCommand({
+  name: 'email.topic.create',
+  input: zEmailTopicCreateCall.omit({ idempotencyKey: true }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  writes: [tableWrite(emailManifest.tables, 'ludy_email', 'topic', ['org_id', 'name', 'preference_text', 'is_default', 'created_by', 'updated_at'])],
+  handler: async (ctx, input): Promise<EmailTopic> => {
+    const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+    if (input.isDefault) {
+      await ctx.trx
+        .updateTable('ludy_email.topic')
+        .set({ is_default: false, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('is_default', '=', true)
+        .execute();
+    }
+    const created = await ctx.trx
+      .insertInto('ludy_email.topic')
+      .values({
+        org_id: ctx.orgId,
+        name: input.name.trim(),
+        preference_text: input.preferenceText.trim(),
+        is_default: input.isDefault ?? false,
+        created_by: actorUserId,
+        updated_at: ctx.now,
+      })
+      .returning(['id', 'name', 'preference_text', 'is_default', 'archived_at', 'created_at', 'updated_at'])
+      .executeTakeFirstOrThrow()
+      .catch((error: unknown) => {
+        if ((error as { code?: string }).code === '23505') {
+          throw new DomainError('TOPIC_EXISTS', 409, 'Đã có chủ đề email cùng tên trong tổ chức');
+        }
+        throw error;
+      });
+    ctx.audit({ topicId: created.id, isDefault: created.is_default });
+    return {
+      id: created.id,
+      name: created.name,
+      preferenceText: created.preference_text,
+      isDefault: created.is_default,
+      archivedAt: created.archived_at ? created.archived_at.toISOString() : null,
+      subscribedCount: 0,
+      pendingCount: 0,
+      createdAt: created.created_at.toISOString(),
+      updatedAt: created.updated_at.toISOString(),
+    };
+  },
+});
+
+export const emailTopicUpdate = defineCommand({
+  name: 'email.topic.update',
+  input: zEmailTopicUpdateCall.omit({ idempotencyKey: true }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  writes: [tableWrite(emailManifest.tables, 'ludy_email', 'topic', ['name', 'preference_text', 'is_default', 'archived_at', 'updated_at'])],
+  handler: async (ctx, input): Promise<EmailTopic> => {
+    const before = await ctx.trx
+      .selectFrom('ludy_email.topic')
+      .select(['id', 'name', 'preference_text', 'is_default', 'archived_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!before) throw new DomainError('TOPIC_NOT_FOUND', 404, 'Không tìm thấy chủ đề email');
+
+    if (input.isDefault === true && !before.is_default) {
+      await ctx.trx
+        .updateTable('ludy_email.topic')
+        .set({ is_default: false, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('is_default', '=', true)
+        .execute();
+    }
+    const patch: {
+      name?: string;
+      preference_text?: string;
+      is_default?: boolean;
+      archived_at?: Date | null;
+      updated_at: Date;
+    } = { updated_at: ctx.now };
+    if (input.name !== undefined) patch.name = input.name.trim();
+    if (input.preferenceText !== undefined) patch.preference_text = input.preferenceText.trim();
+    if (input.isDefault !== undefined) patch.is_default = input.isDefault;
+    if (input.archived !== undefined) patch.archived_at = input.archived ? ctx.now : null;
+
+    await ctx.trx
+      .updateTable('ludy_email.topic')
+      .set(patch)
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', before.id)
+      .execute()
+      .catch((error: unknown) => {
+        if ((error as { code?: string }).code === '23505') {
+          throw new DomainError('TOPIC_EXISTS', 409, 'Đã có chủ đề email cùng tên trong tổ chức');
+        }
+        throw error;
+      });
+    ctx.audit({ topicId: before.id });
+    const list = await fetchTopicsWithCounts(ctx);
+    const updated = list.find((t) => t.id === before.id);
+    if (!updated) throw new DomainError('TOPIC_NOT_FOUND', 404, 'Không tìm thấy chủ đề email');
+    return updated;
+  },
+});
+
+// ---------------------------------------------------------------------------
+// 2. Contacts, subscriptions, and consent ledger
+// ---------------------------------------------------------------------------
+async function hydrateContacts(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  rows: Array<{
+    id: string;
+    party_id: string;
+    party_name: string;
+    kind: 'email' | 'phone';
+    value_norm: string | null;
+    source_trust: 'external' | 'user' | 'system';
+    verified_at: Date | null;
+    erased_at: Date | null;
+    created_at: Date;
+    updated_at: Date;
+  }>,
+): Promise<EmailContact[]> {
+  if (rows.length === 0) return [];
+  const cpIds = rows.map((r) => r.id);
+  const subs = await ctx.trx
+    .selectFrom('ludy_email.subscription as s')
+    .innerJoin('ludy_email.topic as tp', (j) => j.onRef('tp.org_id', '=', 's.org_id').onRef('tp.id', '=', 's.topic_id'))
+    .select(['s.id', 's.contact_point_id', 's.topic_id', 'tp.name as topic_name', 's.status', 's.latest_event_id', 's.updated_at'])
+    .where('s.org_id', '=', ctx.orgId)
+    .where('s.contact_point_id', 'in', cpIds)
+    .orderBy('tp.name', 'asc')
+    .execute();
+
+  const subByCp = new Map<string, EmailSubscriptionSummary[]>();
+  for (const s of subs) {
+    const arr = subByCp.get(s.contact_point_id) ?? [];
+    arr.push({
+      id: s.id,
+      topicId: s.topic_id,
+      topicName: s.topic_name,
+      status: s.status,
+      latestEventId: s.latest_event_id,
+      updatedAt: s.updated_at.toISOString(),
+    });
+    subByCp.set(s.contact_point_id, arr);
+  }
+
+  const hashByEmail = new Map<string, string>();
+  const uniqueEmails = [...new Set(rows.filter((r) => r.kind === 'email' && r.value_norm).map((r) => r.value_norm!))];
+  for (const email of uniqueEmails) {
+    hashByEmail.set(email, await mailAddressHash(ctx, email));
+  }
+  const hashes = [...new Set(hashByEmail.values())];
+  const supMap = new Map<string, { scope: 'all' | 'marketing'; reason: string }>();
+  if (hashes.length > 0) {
+    const sups = await ctx.trx
+      .selectFrom('ludy_kernel.mail_suppression')
+      .select(['to_hash', 'scope', 'reason'])
+      .where('org_id', '=', ctx.orgId)
+      .where('to_hash', 'in', hashes)
+      .where('lifted_at', 'is', null)
+      .execute();
+    for (const s of sups) {
+      const cur = supMap.get(s.to_hash);
+      if (!cur || s.reason === 'erasure' || s.scope === 'all') {
+        supMap.set(s.to_hash, { scope: s.scope, reason: s.reason });
+      }
+    }
+  }
+
+  return rows.map((r) => {
+    const h = r.value_norm ? hashByEmail.get(r.value_norm) : undefined;
+    const sup = h ? supMap.get(h) : undefined;
+    return {
+      id: r.id,
+      partyId: r.party_id,
+      partyName: r.party_name,
+      kind: r.kind,
+      valueNorm: r.value_norm,
+      sourceTrust: r.source_trust,
+      verifiedAt: r.verified_at ? r.verified_at.toISOString() : null,
+      erasedAt: r.erased_at ? r.erased_at.toISOString() : null,
+      suppressed: sup !== undefined,
+      suppressionScope: sup?.scope ?? null,
+      suppressionReason: sup?.reason ?? null,
+      subscriptions: subByCp.get(r.id) ?? [],
+      createdAt: r.created_at.toISOString(),
+      updatedAt: r.updated_at.toISOString(),
+    };
+  });
+}
+
+export const emailContactList = defineQuery({
+  name: 'email.contact.list',
+  input: zEmailContactListQuery,
+  access: MEMBERS,
+  handler: async (ctx, input): Promise<EmailContactList> => {
+    const limit = input.limit ?? 100;
+    let q = ctx.trx
+      .selectFrom('ludy_kernel.contact_point as cp')
+      .innerJoin('ludy_kernel.party as p', (j) => j.onRef('p.org_id', '=', 'cp.org_id').onRef('p.id', '=', 'cp.party_id'))
+      .select([
+        'cp.id',
+        'cp.party_id',
+        'p.name as party_name',
+        'cp.kind',
+        'cp.value_norm',
+        'cp.source_trust',
+        'cp.verified_at',
+        'cp.erased_at',
+        'cp.created_at',
+        'cp.updated_at',
+      ])
+      .where('cp.org_id', '=', ctx.orgId)
+      .where('cp.kind', '=', 'email');
+
+    if (!input.includeErased) {
+      q = q.where('cp.erased_at', 'is', null);
+    }
+    if (input.query) {
+      const needle = `%${input.query.trim().toLowerCase()}%`;
+      q = q.where((eb) => eb.or([eb(sql<string>`pg_catalog.lower(p.name)`, 'like', needle), eb('cp.value_norm', 'like', needle)]));
+    }
+    if (input.topicId || input.status) {
+      q = q.where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom('ludy_email.subscription as s')
+            .select('s.id')
+            .whereRef('s.org_id', '=', 'cp.org_id')
+            .whereRef('s.contact_point_id', '=', 'cp.id')
+            .$if(Boolean(input.topicId), (sq) => sq.where('s.topic_id', '=', input.topicId!))
+            .$if(Boolean(input.status), (sq) => sq.where('s.status', '=', input.status!)),
+        ),
+      );
+    }
+
+    const rows = await q.orderBy('cp.updated_at', 'desc').orderBy('cp.id', 'desc').limit(limit).execute();
+    return { contacts: await hydrateContacts(ctx, rows) };
+  },
+});
+
+export const emailContactCreate = defineCommand({
+  name: 'email.contact.create',
+  input: zEmailContactCreateCall.omit({ idempotencyKey: true }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MEMBERS,
+  writes: [
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'party', ['org_id', 'kind', 'name', 'email', 'source_trust', 'created_at', 'updated_at']),
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'contact_point', ['org_id', 'party_id', 'kind', 'value_norm', 'source_trust', 'created_by', 'created_at', 'updated_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at', 'created_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at']),
+  ],
+  handler: async (ctx, input): Promise<EmailContact> => {
+    const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+    const emailNorm = normalizeContactEmail(input.email);
+    if (!emailNorm) throw new DomainError('INVALID_EMAIL', 422, 'Địa chỉ email không hợp lệ');
+
+    const toHash = await mailAddressHash(ctx, emailNorm);
+    const topicIds = [...new Set(input.topicIds ?? [])];
+    if (topicIds.length > 0) {
+      assertNotSuppressedForOptIn(await liveSuppressionForHash(ctx, toHash));
+      const foundTopics = await ctx.trx
+        .selectFrom('ludy_email.topic')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', topicIds)
+        .where('archived_at', 'is', null)
+        .execute();
+      if (foundTopics.length !== topicIds.length) {
+        throw new DomainError('TOPIC_NOT_FOUND', 404, 'Chủ đề email không tồn tại hoặc đã lưu trữ');
+      }
+    }
+
+    let party: { id: string; name: string } | undefined;
+    if (input.partyId) {
+      party = await ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select(['id', 'name'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.partyId)
+        .executeTakeFirst();
+      if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tác');
+    } else {
+      party = await ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select(['id', 'name'])
+        .where('org_id', '=', ctx.orgId)
+        .where('duplicate_of', 'is', null)
+        .where(sql<string>`pg_catalog.lower(email)`, '=', emailNorm)
+        .orderBy('created_at', 'asc')
+        .limit(1)
+        .executeTakeFirst();
+      if (!party) {
+        const displayName = (input.name?.trim() || emailNorm.split('@')[0] || emailNorm).slice(0, 200);
+        party = await ctx.trx
+          .insertInto('ludy_kernel.party')
+          .values({
+            org_id: ctx.orgId,
+            kind: 'person',
+            name: displayName,
+            email: emailNorm,
+            source_trust: 'user',
+            created_at: ctx.now,
+            updated_at: ctx.now,
+          })
+          .returning(['id', 'name'])
+          .executeTakeFirstOrThrow();
+      }
+    }
+
+    let cp = await ctx.trx
+      .selectFrom('ludy_kernel.contact_point')
+      .select(['id', 'party_id', 'kind', 'value_norm', 'source_trust', 'verified_at', 'erased_at', 'created_at', 'updated_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('party_id', '=', party.id)
+      .where('kind', '=', 'email')
+      .where('value_norm', '=', emailNorm)
+      .where('erased_at', 'is', null)
+      .limit(1)
+      .executeTakeFirst();
+
+    if (!cp) {
+      cp = await ctx.trx
+        .insertInto('ludy_kernel.contact_point')
+        .values({
+          org_id: ctx.orgId,
+          party_id: party.id,
+          kind: 'email',
+          value_norm: emailNorm,
+          source_trust: 'user',
+          created_by: actorUserId,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .returning(['id', 'party_id', 'kind', 'value_norm', 'source_trust', 'verified_at', 'erased_at', 'created_at', 'updated_at'])
+        .executeTakeFirstOrThrow();
+    }
+
+    const basis = input.consentBasis ?? 'in_person';
+    const source = input.consentSource?.trim() || (actorUserId ? `member:${actorUserId}` : 'member');
+    for (const topicId of topicIds) {
+      await appendConsentAndSyncSubscription(ctx, {
+        contactPointId: cp.id,
+        topicId,
+        action: 'opt_in',
+        basis,
+        source,
+        evidence: { recordedBy: actorUserId, channel: 'manual' },
+      });
+    }
+
+    ctx.audit({ contactPointId: cp.id, partyId: party.id, topicCount: topicIds.length });
+    const hydrated = await hydrateContacts(ctx, [{ ...cp, party_name: party.name }]);
+    return hydrated[0]!;
+  },
+});
+
+export const emailConsentHistory = defineQuery({
+  name: 'email.consent.history',
+  input: zEmailConsentHistoryQuery,
+  access: MEMBERS,
+  handler: async (ctx, input): Promise<{ events: EmailConsentEventView[] }> => {
+    const limit = input.limit ?? 100;
+    const rows = await ctx.trx
+      .selectFrom('ludy_email.consent_event as ce')
+      .innerJoin('ludy_email.topic as tp', (j) => j.onRef('tp.org_id', '=', 'ce.org_id').onRef('tp.id', '=', 'ce.topic_id'))
+      .select([
+        'ce.id',
+        'ce.contact_point_id',
+        'ce.topic_id',
+        'tp.name as topic_name',
+        'ce.action',
+        'ce.basis',
+        'ce.source',
+        'ce.evidence',
+        'ce.occurred_at',
+        'ce.created_at',
+      ])
+      .where('ce.org_id', '=', ctx.orgId)
+      .where('ce.contact_point_id', '=', input.contactPointId)
+      .orderBy('ce.occurred_at', 'desc')
+      .orderBy('ce.id', 'desc')
+      .limit(limit)
+      .execute();
+
+    return {
+      events: rows.map((r) => ({
+        id: r.id,
+        contactPointId: r.contact_point_id,
+        topicId: r.topic_id,
+        topicName: r.topic_name,
+        action: r.action,
+        basis: r.basis,
+        source: r.source,
+        evidence: (typeof r.evidence === 'object' && r.evidence !== null ? r.evidence : {}) as Record<string, unknown>,
+        occurredAt: r.occurred_at.toISOString(),
+        createdAt: r.created_at.toISOString(),
+      })),
+    };
+  },
+});
+
+export const emailSubscriptionChange = defineCommand({
+  name: 'email.subscription.change',
+  input: zEmailSubscriptionChangeCall.omit({ idempotencyKey: true }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MEMBERS,
+  writes: [
+    tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at', 'created_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at']),
+  ],
+  handler: async (ctx, input): Promise<EmailSubscriptionSummary> => {
+    const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+    const cp = await ctx.trx
+      .selectFrom('ludy_kernel.contact_point')
+      .select(['id', 'kind', 'value_norm', 'erased_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.contactPointId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!cp || cp.erased_at !== null || !cp.value_norm) {
+      throw new DomainError('CONTACT_POINT_NOT_FOUND', 404, 'Không tìm thấy điểm liên hệ hoặc đã bị xóa theo PDPL');
+    }
+
+    const topic = await ctx.trx
+      .selectFrom('ludy_email.topic')
+      .select(['id', 'name', 'archived_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.topicId)
+      .executeTakeFirst();
+    if (!topic) throw new DomainError('TOPIC_NOT_FOUND', 404, 'Không tìm thấy chủ đề email');
+
+    if (input.action === 'opt_in') {
+      if (topic.archived_at !== null) {
+        throw new DomainError('TOPIC_ARCHIVED', 409, 'Chủ đề đã lưu trữ, không thể đăng ký thêm');
+      }
+      if (cp.kind === 'email') {
+        assertNotSuppressedForOptIn(await liveSuppressionForHash(ctx, await mailAddressHash(ctx, cp.value_norm)));
+      }
+    }
+
+    const basis = input.basis ?? 'in_person';
+    const source = input.source?.trim() || (actorUserId ? `member:${actorUserId}` : 'member');
+    const res = await appendConsentAndSyncSubscription(ctx, {
+      contactPointId: cp.id,
+      topicId: topic.id,
+      action: input.action,
+      basis,
+      source,
+      evidence: { recordedBy: actorUserId, ...(input.note ? { note: input.note.trim() } : {}) },
+    });
+
+    ctx.audit({ contactPointId: cp.id, topicId: topic.id, action: input.action, status: res.status });
+    return {
+      id: res.subscriptionId,
+      topicId: topic.id,
+      topicName: topic.name,
+      status: res.status,
+      latestEventId: res.eventId,
+      updatedAt: ctx.now.toISOString(),
+    };
+  },
+});
+
+// ---------------------------------------------------------------------------
+// 3. Hosted signup forms (/-/f/<form>)
+// ---------------------------------------------------------------------------
+async function fetchSignupForms(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<EmailSignupForm[]> {
+  const rows = await ctx.trx
+    .selectFrom('ludy_email.signup_form as sf')
+    .innerJoin('ludy_email.topic as tp', (j) => j.onRef('tp.org_id', '=', 'sf.org_id').onRef('tp.id', '=', 'sf.topic_id'))
+    .select([
+      'sf.id',
+      'sf.slug',
+      'sf.title',
+      'sf.description',
+      'sf.topic_id',
+      'tp.name as topic_name',
+      'sf.consent_text',
+      'sf.consent_text_version',
+      'sf.double_opt_in',
+      'sf.enabled',
+      'sf.created_at',
+      'sf.updated_at',
+    ])
+    .where('sf.org_id', '=', ctx.orgId)
+    .orderBy('sf.created_at', 'desc')
+    .execute();
+  return rows.map((r) => ({
+    id: r.id,
+    slug: r.slug,
+    title: r.title,
+    description: r.description,
+    topicId: r.topic_id,
+    topicName: r.topic_name,
+    consentText: r.consent_text,
+    consentTextVersion: r.consent_text_version,
+    doubleOptIn: r.double_opt_in,
+    enabled: r.enabled,
+    createdAt: r.created_at.toISOString(),
+    updatedAt: r.updated_at.toISOString(),
+  }));
+}
+
+export const emailSignupFormList = defineQuery({
+  name: 'email.signup_form.list',
+  input: z.strictObject({}),
+  access: MEMBERS,
+  handler: async (ctx) => ({ forms: await fetchSignupForms(ctx) }),
+});
+
+export const emailSignupFormCreate = defineCommand({
+  name: 'email.signup_form.create',
+  input: zEmailSignupFormCreateCall.omit({ idempotencyKey: true }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  writes: [
+    tableWrite(emailManifest.tables, 'ludy_email', 'signup_form', [
+      'org_id',
+      'slug',
+      'title',
+      'description',
+      'topic_id',
+      'consent_text',
+      'consent_text_version',
+      'double_opt_in',
+      'enabled',
+      'created_by',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<EmailSignupForm> => {
+    const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+    const topic = await ctx.trx
+      .selectFrom('ludy_email.topic')
+      .select(['id', 'name'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.topicId)
+      .where('archived_at', 'is', null)
+      .executeTakeFirst();
+    if (!topic) throw new DomainError('TOPIC_NOT_FOUND', 404, 'Chủ đề email không tồn tại hoặc đã lưu trữ');
+
+    const created = await ctx.trx
+      .insertInto('ludy_email.signup_form')
+      .values({
+        org_id: ctx.orgId,
+        slug: input.slug.trim(),
+        title: input.title.trim(),
+        description: input.description?.trim() ?? null,
+        topic_id: topic.id,
+        consent_text: input.consentText.trim(),
+        consent_text_version: input.consentTextVersion?.trim() || 'v1',
+        double_opt_in: input.doubleOptIn ?? true,
+        enabled: input.enabled ?? true,
+        created_by: actorUserId,
+        updated_at: ctx.now,
+      })
+      .returning(['id'])
+      .executeTakeFirstOrThrow()
+      .catch((error: unknown) => {
+        if ((error as { code?: string }).code === '23505') {
+          throw new DomainError('SIGNUP_FORM_SLUG_TAKEN', 409, 'Đường dẫn biểu mẫu này đã được sử dụng');
+        }
+        throw error;
+      });
+    ctx.audit({ formId: created.id, slug: input.slug.trim(), doubleOptIn: input.doubleOptIn ?? true });
+    const forms = await fetchSignupForms(ctx);
+    return forms.find((f) => f.id === created.id)!;
+  },
+});
+
+export const emailSignupFormUpdate = defineCommand({
+  name: 'email.signup_form.update',
+  input: zEmailSignupFormUpdateCall.omit({ idempotencyKey: true }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  writes: [
+    tableWrite(emailManifest.tables, 'ludy_email', 'signup_form', [
+      'title',
+      'description',
+      'topic_id',
+      'consent_text',
+      'consent_text_version',
+      'double_opt_in',
+      'enabled',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<EmailSignupForm> => {
+    const existing = await ctx.trx
+      .selectFrom('ludy_email.signup_form')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) throw new DomainError('SIGNUP_FORM_NOT_FOUND', 404, 'Không tìm thấy biểu mẫu đăng ký');
+
+    if (input.topicId !== undefined) {
+      const topic = await ctx.trx
+        .selectFrom('ludy_email.topic')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.topicId)
+        .where('archived_at', 'is', null)
+        .executeTakeFirst();
+      if (!topic) throw new DomainError('TOPIC_NOT_FOUND', 404, 'Chủ đề email không tồn tại hoặc đã lưu trữ');
+    }
+
+    const patch: {
+      title?: string;
+      description?: string | null;
+      topic_id?: string;
+      consent_text?: string;
+      consent_text_version?: string;
+      double_opt_in?: boolean;
+      enabled?: boolean;
+      updated_at: Date;
+    } = { updated_at: ctx.now };
+    if (input.title !== undefined) patch.title = input.title.trim();
+    if (input.description !== undefined) patch.description = input.description === null ? null : input.description.trim();
+    if (input.topicId !== undefined) patch.topic_id = input.topicId;
+    if (input.consentText !== undefined) patch.consent_text = input.consentText.trim();
+    if (input.consentTextVersion !== undefined) patch.consent_text_version = input.consentTextVersion.trim();
+    if (input.doubleOptIn !== undefined) patch.double_opt_in = input.doubleOptIn;
+    if (input.enabled !== undefined) patch.enabled = input.enabled;
+
+    await ctx.trx
+      .updateTable('ludy_email.signup_form')
+      .set(patch)
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .execute();
+    ctx.audit({ formId: existing.id });
+    const forms = await fetchSignupForms(ctx);
+    return forms.find((f) => f.id === existing.id)!;
+  },
+});
+
+// ---------------------------------------------------------------------------
+// 4. CSV import (preview + commit with double opt-in or attested consent)
+// ---------------------------------------------------------------------------
+interface ClassifiedImportRow {
+  rowNumber: number;
+  rawEmail: string;
+  normalizedEmail: string | null;
+  name: string | null;
+  status: EmailImportPreviewRow['status'];
+  partyId: string | null;
+  contactPointId: string | null;
+  alreadySubscribed: boolean;
+}
+
+async function classifyImportRows(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  topicId: string,
+  rows: ReadonlyArray<{ email: string; name?: string | null }>,
+): Promise<ClassifiedImportRow[]> {
+  const seen = new Set<string>();
+  const normalizedPerRow = rows.map((r, i) => {
+    const norm = normalizeContactEmail(r.email);
+    const trimmedName = r.name ? r.name.trim().slice(0, 200) : null;
+    if (!norm) {
+      return { rowNumber: i + 1, rawEmail: r.email, norm: null, name: trimmedName, isDup: false };
+    }
+    const isDup = seen.has(norm);
+    seen.add(norm);
+    return { rowNumber: i + 1, rawEmail: r.email, norm, name: trimmedName, isDup };
+  });
+
+  const uniqueEmails = [...seen];
+  const hashMap = new Map<string, string>();
+  for (const e of uniqueEmails) {
+    hashMap.set(e, await mailAddressHash(ctx, e));
+  }
+  const uniqueHashes = [...new Set(hashMap.values())];
+  const suppressedHashes = new Set<string>();
+  if (uniqueHashes.length > 0) {
+    const sups = await ctx.trx
+      .selectFrom('ludy_kernel.mail_suppression')
+      .select(['to_hash', 'scope', 'reason'])
+      .where('org_id', '=', ctx.orgId)
+      .where('to_hash', 'in', uniqueHashes)
+      .where('lifted_at', 'is', null)
+      .execute();
+    for (const s of sups) suppressedHashes.add(s.to_hash);
+  }
+
+  const cpMap = new Map<string, { id: string; party_id: string }>();
+  const subscribedSet = new Set<string>();
+  const partyMap = new Map<string, string>();
+
+  if (uniqueEmails.length > 0) {
+    const cps = await ctx.trx
+      .selectFrom('ludy_kernel.contact_point')
+      .select(['id', 'party_id', 'value_norm'])
+      .where('org_id', '=', ctx.orgId)
+      .where('kind', '=', 'email')
+      .where('erased_at', 'is', null)
+      .where('value_norm', 'in', uniqueEmails)
+      .orderBy('created_at', 'asc')
+      .execute();
+    for (const cp of cps) {
+      if (cp.value_norm && !cpMap.has(cp.value_norm)) {
+        cpMap.set(cp.value_norm, { id: cp.id, party_id: cp.party_id });
+      }
+    }
+    const cpIds = cps.map((c) => c.id);
+    if (cpIds.length > 0) {
+      const subs = await ctx.trx
+        .selectFrom('ludy_email.subscription')
+        .select(['contact_point_id', 'status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('topic_id', '=', topicId)
+        .where('contact_point_id', 'in', cpIds)
+        .execute();
+      for (const s of subs) {
+        if (s.status === 'subscribed') subscribedSet.add(s.contact_point_id);
+      }
+    }
+    const parties = await ctx.trx
+      .selectFrom('ludy_kernel.party')
+      .select(['id', sql<string>`pg_catalog.lower(email)`.as('email_norm')])
+      .where('org_id', '=', ctx.orgId)
+      .where('duplicate_of', 'is', null)
+      .where(sql<string>`pg_catalog.lower(email)`, 'in', uniqueEmails)
+      .orderBy('created_at', 'asc')
+      .execute();
+    for (const p of parties) {
+      if (!partyMap.has(p.email_norm)) partyMap.set(p.email_norm, p.id);
+    }
+  }
+
+  return normalizedPerRow.map((r): ClassifiedImportRow => {
+    if (!r.norm) {
+      return {
+        rowNumber: r.rowNumber,
+        rawEmail: r.rawEmail,
+        normalizedEmail: null,
+        name: r.name,
+        status: 'invalid',
+        partyId: null,
+        contactPointId: null,
+        alreadySubscribed: false,
+      };
+    }
+    if (r.isDup) {
+      return {
+        rowNumber: r.rowNumber,
+        rawEmail: r.rawEmail,
+        normalizedEmail: r.norm,
+        name: r.name,
+        status: 'duplicate_in_file',
+        partyId: null,
+        contactPointId: null,
+        alreadySubscribed: false,
+      };
+    }
+    const hash = hashMap.get(r.norm)!;
+    if (suppressedHashes.has(hash)) {
+      return {
+        rowNumber: r.rowNumber,
+        rawEmail: r.rawEmail,
+        normalizedEmail: r.norm,
+        name: r.name,
+        status: 'suppressed',
+        partyId: partyMap.get(r.norm) ?? null,
+        contactPointId: cpMap.get(r.norm)?.id ?? null,
+        alreadySubscribed: false,
+      };
+    }
+    const existingCp = cpMap.get(r.norm);
+    if (existingCp) {
+      return {
+        rowNumber: r.rowNumber,
+        rawEmail: r.rawEmail,
+        normalizedEmail: r.norm,
+        name: r.name,
+        status: 'existing_contact',
+        partyId: existingCp.party_id,
+        contactPointId: existingCp.id,
+        alreadySubscribed: subscribedSet.has(existingCp.id),
+      };
+    }
+    const existingPartyId = partyMap.get(r.norm) ?? null;
+    if (existingPartyId) {
+      return {
+        rowNumber: r.rowNumber,
+        rawEmail: r.rawEmail,
+        normalizedEmail: r.norm,
+        name: r.name,
+        status: 'existing_party',
+        partyId: existingPartyId,
+        contactPointId: null,
+        alreadySubscribed: false,
+      };
+    }
+    return {
+      rowNumber: r.rowNumber,
+      rawEmail: r.rawEmail,
+      normalizedEmail: r.norm,
+      name: r.name,
+      status: 'new',
+      partyId: null,
+      contactPointId: null,
+      alreadySubscribed: false,
+    };
+  });
+}
+
+export const emailImportPreview = defineQuery({
+  name: 'email.import.preview',
+  input: zEmailImportPreviewCall,
+  access: MEMBERS,
+  handler: async (ctx, input): Promise<EmailImportPreviewResult> => {
+    const topic = await ctx.trx
+      .selectFrom('ludy_email.topic')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.topicId)
+      .where('archived_at', 'is', null)
+      .executeTakeFirst();
+    if (!topic) throw new DomainError('TOPIC_NOT_FOUND', 404, 'Chủ đề email không tồn tại hoặc đã lưu trữ');
+
+    const classified = await classifyImportRows(ctx, topic.id, input.rows);
+    let newCount = 0;
+    let existingContactCount = 0;
+    let existingPartyCount = 0;
+    let duplicateInFileCount = 0;
+    let suppressedCount = 0;
+    let invalidCount = 0;
+    for (const r of classified) {
+      if (r.status === 'new') newCount += 1;
+      else if (r.status === 'existing_contact') existingContactCount += 1;
+      else if (r.status === 'existing_party') existingPartyCount += 1;
+      else if (r.status === 'duplicate_in_file') duplicateInFileCount += 1;
+      else if (r.status === 'suppressed') suppressedCount += 1;
+      else if (r.status === 'invalid') invalidCount += 1;
+    }
+
+    return {
+      total: classified.length,
+      newCount,
+      existingContactCount,
+      existingPartyCount,
+      duplicateInFileCount,
+      suppressedCount,
+      invalidCount,
+      rows: classified.map((r) => ({
+        rowNumber: r.rowNumber,
+        email: r.rawEmail,
+        normalizedEmail: r.normalizedEmail,
+        name: r.name,
+        status: r.status,
+        partyId: r.partyId,
+        contactPointId: r.contactPointId,
+        alreadySubscribed: r.alreadySubscribed,
+      })),
+    };
+  },
+});
+
+export const emailImportCommit = defineCommand({
+  name: 'email.import.commit',
+  input: zEmailImportCommitCall.omit({ idempotencyKey: true }),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: MEMBERS,
+  writes: [
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'party', ['org_id', 'kind', 'name', 'email', 'source_trust', 'created_at', 'updated_at']),
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'contact_point', ['org_id', 'party_id', 'kind', 'value_norm', 'source_trust', 'created_by', 'created_at', 'updated_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at', 'created_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at']),
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'mail_message', [
+      'org_id',
+      'stream',
+      'source',
+      'source_id',
+      'template_key',
+      'to_address',
+      'to_hash',
+      'subject',
+      'payload',
+      'message_id_header',
+      'status',
+      'error_code',
+      'created_by',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<EmailImportCommitResult> => {
+    const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+    if (input.consentMode === 'import_attested' && !input.attestation) {
+      throw new DomainError(
+        'ATTESTATION_REQUIRED',
+        422,
+        'Cần xác nhận nguồn đồng ý và tuân thủ Nghị định 91/2020 + Luật BVDLCN khi nhập danh sách đã đồng ý sẵn',
+      );
+    }
+
+    const topic = await ctx.trx
+      .selectFrom('ludy_email.topic')
+      .select(['id', 'name', 'preference_text'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.topicId)
+      .where('archived_at', 'is', null)
+      .executeTakeFirst();
+    if (!topic) throw new DomainError('TOPIC_NOT_FOUND', 404, 'Chủ đề email không tồn tại hoặc đã lưu trữ');
+
+    const tenant = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select('name')
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirstOrThrow();
+
+    const classified = await classifyImportRows(ctx, topic.id, input.rows);
+    let createdContacts = 0;
+    let updatedContacts = 0;
+    let subscribedCount = 0;
+    let pendingConfirmCount = 0;
+    let skippedSuppressed = 0;
+    let skippedInvalid = 0;
+    let skippedDuplicate = 0;
+    let skippedExistingParty = 0;
+
+    const sourceTag = actorUserId ? `import:${actorUserId}` : 'import:system';
+    for (const r of classified) {
+      if (r.status === 'invalid') {
+        skippedInvalid += 1;
+        continue;
+      }
+      if (r.status === 'duplicate_in_file') {
+        skippedDuplicate += 1;
+        continue;
+      }
+      if (r.status === 'suppressed') {
+        skippedSuppressed += 1;
+        continue;
+      }
+      if (r.status === 'existing_party' && !input.reviewExistingChanges) {
+        skippedExistingParty += 1;
+        continue;
+      }
+
+      if (r.alreadySubscribed) continue;
+
+      const emailNorm = r.normalizedEmail!;
+      let contactPointId = r.contactPointId;
+      if (!contactPointId) {
+        let partyId = r.partyId;
+        if (!partyId) {
+          const partyName = (r.name || emailNorm.split('@')[0] || emailNorm).slice(0, 200);
+          const createdParty = await ctx.trx
+            .insertInto('ludy_kernel.party')
+            .values({
+              org_id: ctx.orgId,
+              kind: 'person',
+              name: partyName,
+              email: emailNorm,
+              source_trust: 'user',
+              created_at: ctx.now,
+              updated_at: ctx.now,
+            })
+            .returning('id')
+            .executeTakeFirstOrThrow();
+          partyId = createdParty.id;
+        }
+        const createdCp = await ctx.trx
+          .insertInto('ludy_kernel.contact_point')
+          .values({
+            org_id: ctx.orgId,
+            party_id: partyId,
+            kind: 'email',
+            value_norm: emailNorm,
+            source_trust: 'user',
+            created_by: actorUserId,
+            created_at: ctx.now,
+            updated_at: ctx.now,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+        contactPointId = createdCp.id;
+        createdContacts += 1;
+      } else {
+        updatedContacts += 1;
+      }
+
+      if (input.consentMode === 'import_attested') {
+        const att = input.attestation!;
+        await appendConsentAndSyncSubscription(ctx, {
+          contactPointId,
+          topicId: topic.id,
+          action: 'opt_in',
+          basis: 'import_attested',
+          source: sourceTag,
+          evidence: {
+            attestedBasis: att.basis,
+            attestedSource: att.source,
+            consentedAt: att.consentedAt,
+            legalConfirmed: true,
+            importedBy: actorUserId,
+          },
+        });
+        subscribedCount += 1;
+      } else {
+        await appendConsentAndSyncSubscription(ctx, {
+          contactPointId,
+          topicId: topic.id,
+          action: 'opt_in',
+          basis: 'double_opt_in',
+          source: sourceTag,
+          evidence: {
+            consentTextVersion: 'v1',
+            channel: 'import_double_opt_in',
+            importedBy: actorUserId,
+          },
+        });
+        await createMailMessage(ctx, {
+          stream: 'transactional',
+          source: 'email.import.commit',
+          sourceId: topic.id,
+          templateKey: 'email.signup_confirm',
+          to: emailNorm,
+          subject: `[${tenant.name}] Xác nhận đăng ký nhận email: ${topic.name}`,
+          payload: {
+            contactPointId,
+            topicId: topic.id,
+            orgName: tenant.name,
+            topicName: topic.name,
+            preferenceText: topic.preference_text,
+            source: sourceTag,
+            consentTextVersion: 'v1',
+          },
+          status: 'queued',
+        });
+        pendingConfirmCount += 1;
+      }
+    }
+
+    ctx.audit({
+      topicId: topic.id,
+      consentMode: input.consentMode,
+      createdContacts,
+      updatedContacts,
+      subscribedCount,
+      pendingConfirmCount,
+      skippedSuppressed,
+    });
+    return {
+      createdContacts,
+      updatedContacts,
+      subscribedCount,
+      pendingConfirmCount,
+      skippedSuppressed,
+      skippedInvalid,
+      skippedDuplicate,
+      skippedExistingParty,
+    };
+  },
+});
+
+// ---------------------------------------------------------------------------
+// 5. Internal system commands for double opt-in tokens & direct signup mail
+// ---------------------------------------------------------------------------
+export const emailOptInTokenIssue = defineCommand({
+  name: 'email.opt_in_token.issue',
+  input: z.strictObject({
+    contactPointId: zId,
+    topicId: zId,
+    wrapKey: z.string().regex(/^[a-p]{64}$/),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  sealedInput: ['wrapKey'],
+  writes: [tableWrite(emailManifest.tables, 'ludy_email', 'opt_in_token', ['org_id', 'contact_point_id', 'topic_id', 'token_sha256', 'source', 'consent_text_version', 'expires_at'])],
+  handler: async (ctx, input): Promise<{ sealedToken: string }> => {
+    const rawToken = randomBytes(32).toString('base64url');
+    const tokenHash = createHash('sha256').update(rawToken).digest('hex');
+    const expiresAt = new Date(ctx.now.getTime() + EMAIL_OPT_IN_TOKEN_TTL_DAYS * 86_400_000);
+    await sql`
+      SELECT ludy_email.opt_in_token_put(${input.contactPointId}::uuid, ${input.topicId}::uuid, ${tokenHash}, ${expiresAt})
+    `.execute(ctx.trx);
+    const aad = `email.opt_in_token:${input.contactPointId}:${input.topicId}`;
+    ctx.audit({ contactPointId: input.contactPointId, topicId: input.topicId });
+    return { sealedToken: sealEphemeralOptInToken(rawToken, input.wrapKey, aad) };
+  },
+});
+
+export const emailSignupRecordConfirmMail = defineCommand({
+  name: 'email.signup.record_confirm_mail',
+  input: z.strictObject({
+    messageId: zId,
+    outcome: z.enum(['sent', 'failed']),
+    errorCode: z
+      .string()
+      .regex(/^[A-Z][A-Z0-9_]{0,63}$/)
+      .optional(),
+    provider: z
+      .string()
+      .regex(/^[a-z][a-z0-9_]{0,31}$/)
+      .optional(),
+    providerMessageId: z.string().min(1).max(255).optional(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  writes: [tableWrite(kernelManifest.tables, 'ludy_kernel', 'mail_message', ['status', 'attempts', 'error_code', 'sent_at', 'provider', 'provider_message_id', 'updated_at'])],
+  handler: async (ctx, input) => {
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.mail_message')
+      .select(['id', 'attempts'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.messageId)
+      .where('source', '=', 'email.signup.confirm')
+      .where('status', '=', 'sending')
+      .forUpdate()
+      .executeTakeFirst();
+    if (!row) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy thư xác nhận đang gửi');
+    await ctx.trx
+      .updateTable('ludy_kernel.mail_message')
+      .set({
+        status: input.outcome,
+        attempts: row.attempts + 1,
+        error_code: input.outcome === 'failed' ? (input.errorCode ?? 'SEND_FAILED') : null,
+        sent_at: input.outcome === 'sent' ? ctx.now : null,
+        ...(input.provider ? { provider: input.provider } : {}),
+        ...(input.outcome === 'sent' && input.providerMessageId ? { provider_message_id: input.providerMessageId } : {}),
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', row.id)
+      .execute();
+    ctx.audit({ messageId: row.id, outcome: input.outcome });
+    return { messageId: row.id, status: input.outcome };
+  },
+});
+
+export const consentCommands = [
+  emailTopicCreate,
+  emailTopicUpdate,
+  emailContactCreate,
+  emailSubscriptionChange,
+  emailSignupFormCreate,
+  emailSignupFormUpdate,
+  emailImportCommit,
+  emailOptInTokenIssue,
+  emailSignupRecordConfirmMail,
+];
+
+export const consentQueries = [emailTopicList, emailContactList, emailConsentHistory, emailSignupFormList, emailImportPreview];

@@ -48,7 +48,11 @@ export interface LudyCrmSchema {
 }
 
 export interface LudyEmailSchema {
+  'ludy_email.consent_event': EmailConsentEventTable;
   'ludy_email.sender_domain': EmailSenderDomainTable;
+  'ludy_email.signup_form': EmailSignupFormTable;
+  'ludy_email.subscription': EmailSubscriptionTable;
+  'ludy_email.topic': EmailTopicTable;
 }
 
 export interface LudyFinanceSchema {
@@ -183,6 +187,7 @@ export interface LudyKernelSchema {
   'ludy_kernel.calendar_event_link': KernelCalendarEventLinkTable;
   'ludy_kernel.channel_access': KernelChannelAccessTable;
   'ludy_kernel.channel_connection': KernelChannelConnectionTable;
+  'ludy_kernel.contact_point': KernelContactPointTable;
   'ludy_kernel.conversation': KernelConversationTable;
   'ludy_kernel.conversation_attachment': KernelConversationAttachmentTable;
   'ludy_kernel.conversation_composing': KernelConversationComposingTable;
@@ -990,6 +995,20 @@ export interface CrmSalesOrderTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_email.consent_event */
+export interface EmailConsentEventTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  contact_point_id: ColumnType<string, string, NotGranted>;
+  topic_id: ColumnType<string, string, NotGranted>;
+  action: ColumnType<string, string, NotGranted>;
+  basis: ColumnType<string, string, NotGranted>;
+  source: ColumnType<string, string, NotGranted>;
+  evidence: ColumnType<unknown, string, NotGranted>;
+  occurred_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
 /** ludy_email.sender_domain */
 export interface EmailSenderDomainTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -1010,6 +1029,48 @@ export interface EmailSenderDomainTable {
   checked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   check_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   next_check_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_email.signup_form */
+export interface EmailSignupFormTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  slug: ColumnType<string, string, NotGranted>;
+  title: string;
+  description: string | null;
+  topic_id: string;
+  consent_text: string;
+  consent_text_version: Generated<string>;
+  double_opt_in: Generated<boolean>;
+  enabled: Generated<boolean>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_email.subscription */
+export interface EmailSubscriptionTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  contact_point_id: ColumnType<string, string, NotGranted>;
+  topic_id: ColumnType<string, string, NotGranted>;
+  status: string;
+  latest_event_id: string;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_email.topic */
+export interface EmailTopicTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  name: string;
+  preference_text: string;
+  is_default: Generated<boolean>;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
@@ -3240,6 +3301,21 @@ export interface KernelChannelConnectionTable {
   refresh_next_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   hide_uncertain_cursor: string | null;
   hide_uncertain_pages: ColumnType<unknown, string | undefined, string>;
+}
+
+/** ludy_kernel.contact_point */
+export interface KernelContactPointTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  party_id: ColumnType<string, string, NotGranted>;
+  kind: ColumnType<string, string | undefined, NotGranted>;
+  value_norm: string | null;
+  source_trust: Generated<string>;
+  verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_kernel.conversation_attachment */

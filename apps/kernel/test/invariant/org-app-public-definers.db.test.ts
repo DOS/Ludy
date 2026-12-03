@@ -146,50 +146,6 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: 'Two-step pre-registration for #6012 (Stage 9D S9-4 1-time candidate interview booking consume definer gated via resolveBookingOrg in hr-interview-booking-http.ts)',
     expires: '2026-12-31',
   },
-  {
-    fn: 'ludy_email.public_page_org(text,text)',
-    app: 'email',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'public-page-gate.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: 'Step 1 of 2 pre-registration for #542 (Email E5 public signup form and double opt-in org lookup definer gated via publicPageAllowed)',
-    expires: '2026-12-31',
-  },
-  {
-    fn: 'ludy_email.signup_form_view(text)',
-    app: 'email',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'email-signup.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: 'Step 1 of 2 pre-registration for #542 (Email E5 hosted signup form view definer gated via publicPageAllowed in email-signup.ts)',
-    expires: '2026-12-31',
-  },
-  {
-    fn: 'ludy_email.signup_form_submit(text,text,text,text,text)',
-    app: 'email',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'email-signup.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: 'Step 1 of 2 pre-registration for #542 (Email E5 hosted signup form submission definer gated via publicPageAllowed in email-signup.ts)',
-    expires: '2026-12-31',
-  },
-  {
-    fn: 'ludy_email.signup_form_confirm(text)',
-    app: 'email',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'email-signup.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: 'Step 1 of 2 pre-registration for #542 (Email E5 double opt-in confirmation definer gated via publicPageAllowed in email-signup.ts)',
-    expires: '2026-12-31',
-  },
 ];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   [
@@ -261,22 +217,6 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
     {
       reason: 'Two-step pre-registration for #6010 (Stage 9B self-service dependent list without sealed ID/tax values, granted to ludy_tenant)',
-      expires: '2026-12-31',
-    },
-  ],
-  [
-    'ludy_email.opt_in_token_put(uuid,uuid,text,timestamp with time zone)',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement',
-    {
-      reason: 'Step 1 of 2 pre-registration for #542 (Email E5 stores hashed double opt-in confirmation tokens in MACHINERY table ludy_email.opt_in_token)',
-      expires: '2026-12-31',
-    },
-  ],
-  [
-    'ludy_email.personal_data_erase_opt_in_tokens(uuid[])',
-    'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off',
-    {
-      reason: 'Step 1 of 2 pre-registration for #542 (Email E5 PDPL erasure cleanup definer for MACHINERY table ludy_email.opt_in_token)',
       expires: '2026-12-31',
     },
   ],
@@ -372,6 +312,10 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_hr.public_careers_resolve_opening(text,uuid)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-careers-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_hr.public_careers_list_openings(text)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-careers-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_hr.public_careers_submit_application(text,uuid,text,text,text,integer,text[],numeric,text,uuid,timestamp with time zone,text,text,text,integer,text,text,text)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-careers-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_email.public_page_org(text,text)', app: 'email', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_email.signup_form_view(text)', app: 'email', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'email-signup.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_email.signup_form_submit(text,text,text,text,text)', app: 'email', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'email-signup.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_email.signup_form_confirm(text)', app: 'email', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'email-signup.ts', secdef: true, appExecutable: true },
 ];
 
 // Every SECURITY DEFINER in ludy_* schemas executable by ludy_app that is not a public/webhook org-lookup definer.
@@ -393,6 +337,8 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_crm.booking_manage_token(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_email.dkim_key_put(uuid,text,bytea)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
   ['ludy_email.domain_held_elsewhere(text)', 'sealed-context definer (requires ctx_org_id and system actor); only reachable after Runtime enforces MODULE_OFF and entitlement'],
+  ['ludy_email.opt_in_token_put(uuid,uuid,text,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
+  ['ludy_email.personal_data_erase_opt_in_tokens(uuid[])', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_finance.bank_account_rule_hash(integer,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_finance.bank_feed_hook_set(uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_finance.bank_feed_hook_status(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
