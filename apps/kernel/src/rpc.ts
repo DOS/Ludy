@@ -2344,6 +2344,7 @@ export function createRpcHandler(
       create: os.meetings.create.handler(meetingsOptionalKeyCommand('meetings.meeting.create')),
       importStart: os.meetings.importStart.handler(meetingsCommand('meetings.import.start')),
       importDiscardEmpty: os.meetings.importDiscardEmpty.handler(meetingsCommand('meetings.import.discard_empty')),
+      importTranscriptFile: os.meetings.importTranscriptFile.handler(meetingsCommand('meetings.import.transcript_file')),
       setTemplate: os.meetings.setTemplate.handler(meetingsCommand('meetings.minutes.set_template')),
       rename: os.meetings.rename.handler(meetingsCommand('meetings.meeting.rename')),
       setPlace: os.meetings.setPlace.handler(meetingsCommand('meetings.meeting.set_place')),
