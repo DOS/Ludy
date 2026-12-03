@@ -49,8 +49,8 @@ import { OnboardingPage } from './routes/onboarding.tsx';
 import { OpeningBalancePage } from './routes/opening-balance.tsx';
 import { OrgLayout } from './routes/org-layout.tsx';
 import { ResetPasswordPage } from './routes/reset-password.tsx';
-import { SettingsAccountingPage, SettingsAppsPage, SettingsBookingsPage, SettingsConnectionsPage, SettingsDataPage, SettingsMembersPage, SettingsNotificationsPage, SettingsOrgPage, SettingsQuotesPage, SettingsSalesPage, SettingsSecurityPage } from './routes/settings/pages.tsx';
-import { legacySettingsTab, SETTINGS_CARD, SETTINGS_TAB_TO } from './routes/settings/tabs.ts';
+import { SettingsAccountingPage, SettingsAppsPage, SettingsConnectionsPage, SettingsDataPage, SettingsMembersPage, SettingsOrgPage, SettingsSalesPage, SettingsSecurityPage } from './routes/settings/pages.tsx';
+import { legacySettingsTab, MOVED_SETTINGS_PAGES, SETTINGS_CARD, SETTINGS_TAB_TO } from './routes/settings/tabs.ts';
 import { SocialPage } from './routes/social.tsx';
 import { SocialImportPage } from './routes/social-import.tsx';
 import { SocialSnippetsPage } from './routes/social-snippets.tsx';
@@ -730,7 +730,7 @@ const socialPlanPrintRoute = createRoute({
   validateSearch: parsePlanSearch,
   component: SocialPlanPrintPage,
 });
-// Settings is eleven tabs, each its own screen (#3589); the first keeps the address `settings`. ?invite=<email> fills the invite form: onboarding sends a firm here to invite the new client's
+// Settings is eight tabs, each its own screen (#3589, merged from eleven in lean nav F9, #4799); the first keeps the address `settings`. ?invite=<email> fills the invite form: onboarding sends a firm here to invite the new client's
 // contact (issue #324), and the form is on the members tab. An old link to a card of the single page (`settings#quote-settings`, `settings#integrations`...) goes to the tab that holds it, with its #fragment.
 const parseSettingsSearch = (search: Record<string, unknown>): { invite?: string } => (typeof search.invite === 'string' ? { invite: search.invite.slice(0, 320) } : {});
 // `?todayMail=off` on the notifications tab shows the one-click turn-off of the daily brief (#2406).
@@ -747,13 +747,39 @@ const settingsRoute = createRoute({
 });
 const settingsMembersRoute = createRoute({ getParentRoute: () => orgRoute, path: 'settings/members', validateSearch: parseSettingsSearch, component: SettingsMembersPage });
 const settingsAppsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'settings/apps', component: SettingsAppsPage });
-const settingsBookingsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'settings/bookings', component: SettingsBookingsPage });
 const settingsSalesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'settings/sales', component: SettingsSalesPage });
-const settingsQuotesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'settings/quotes', component: SettingsQuotesPage });
 const settingsAccountingRoute = createRoute({ getParentRoute: () => orgRoute, path: 'settings/accounting', component: SettingsAccountingPage });
 const settingsConnectionsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'settings/connections', component: SettingsConnectionsPage });
-const settingsNotificationsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'settings/notifications', validateSearch: parseTodayMailSearch, component: SettingsNotificationsPage });
-const settingsSecurityRoute = createRoute({ getParentRoute: () => orgRoute, path: 'settings/security', component: SettingsSecurityPage });
+// The pages that were merged into another (lean nav F9, #4799) keep their addresses: an old link, a mail, a bookmark lands on the page that holds the card now, with its #fragment (the card its page held when the link names none) and its search.
+const movedSettingsRedirect = (page: keyof typeof MOVED_SETTINGS_PAGES, params: unknown, search: { todayMail?: 'off' }, hash: string) => {
+  const moved = MOVED_SETTINGS_PAGES[page];
+  return redirect({ to: SETTINGS_TAB_TO[moved.tab], params: { slug: (params as { slug: string }).slug }, search: search as never, hash: hash.replace(/^#/, '') || moved.card, replace: true });
+};
+const settingsBookingsRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'settings/bookings',
+  validateSearch: parseTodayMailSearch,
+  beforeLoad: ({ params, search, location }) => {
+    throw movedSettingsRedirect('settings/bookings', params, search, location.hash);
+  },
+});
+const settingsQuotesRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'settings/quotes',
+  validateSearch: parseTodayMailSearch,
+  beforeLoad: ({ params, search, location }) => {
+    throw movedSettingsRedirect('settings/quotes', params, search, location.hash);
+  },
+});
+const settingsNotificationsRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'settings/notifications',
+  validateSearch: parseTodayMailSearch,
+  beforeLoad: ({ params, search, location }) => {
+    throw movedSettingsRedirect('settings/notifications', params, search, location.hash);
+  },
+});
+const settingsSecurityRoute = createRoute({ getParentRoute: () => orgRoute, path: 'settings/security', validateSearch: parseTodayMailSearch, component: SettingsSecurityPage });
 const settingsDataRoute = createRoute({ getParentRoute: () => orgRoute, path: 'settings/data', component: SettingsDataPage });
 // The audit log (#672): owners and admins only, which the page checks and the server enforces.
 // ?targetType=&targetId= (and the other filters) open it filtered: a decided proposal links here (#1445).
@@ -767,7 +793,7 @@ const notificationsRoute = createRoute({
   path: 'notifications',
   validateSearch: parseNotificationsSearch,
   beforeLoad: ({ params, search }) => {
-    if (search.todayMail === 'off') throw redirect({ to: SETTINGS_TAB_TO.notifications, params: { slug: (params as { slug: string }).slug }, search: { todayMail: 'off' as const }, hash: SETTINGS_CARD.todayMail, replace: true });
+    if (search.todayMail === 'off') throw redirect({ to: SETTINGS_TAB_TO.security, params: { slug: (params as { slug: string }).slug }, search: { todayMail: 'off' as const }, hash: SETTINGS_CARD.todayMail, replace: true });
   },
   component: NotificationsPage,
 });
