@@ -196,6 +196,7 @@ export const KERNEL_ERROR_CODES = [
   'DEAL_NEIGHBOUR_INVALID',
   // Vy proposing the update of the deal a meeting is linked to (#4766).
   'DEAL_CLOSED',
+  'DEAL_UPDATE_AUDIENCE_UNCONFIRMED',
   'DEAL_UPDATE_DATE_INVALID',
   'DEAL_UPDATE_EMPTY',
   'DEAL_UPDATE_TEXT_INVALID',
