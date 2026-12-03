@@ -23562,6 +23562,7 @@ export const vi = {
         discard_empty: 'Xóa cuộc họp trống do một lần nhập lỗi để lại',
         start: 'Nhập bản ghi họp có sẵn từ nền tảng họp thành một cuộc họp',
         take_transcript: 'Ghi bản chép lời của nền tảng họp vào cuộc họp đã nhập, thành bản nháp để người ghi đọc lại',
+        transcript_file: 'Nhập các dòng của tệp bản chép lời thành bản nháp của một cuộc họp mới, để người ghi đọc lại',
       },
       live: {
         assemble_plan: 'Đọc các đoạn trực tiếp của người ghi để ghép thành bản ghi',

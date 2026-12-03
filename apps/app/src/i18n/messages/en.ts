@@ -23558,6 +23558,7 @@ export const en = {
         discard_empty: 'Remove the empty meeting a failed import left behind',
         start: 'Import a recording a meeting platform finished as a meeting',
         take_transcript: "Store a meeting platform's own transcript as a draft of the imported meeting, for the recorder to read",
+        transcript_file: 'Import the lines of a transcript file as a draft of a new meeting, for the recorder to read',
       },
       live: {
         assemble_plan: "Read the recorder's own live pieces to join them into the recording",
