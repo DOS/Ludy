@@ -565,6 +565,19 @@ suite('HR Stage 9A self-service attendance corrections & OT comp-off ledger (#60
       o1.exec(o1.admin, 'hr.overtime.approve_final', { requestId: lockedSundayOt.requestId, creditToCompOff: true }),
     ).rejects.toMatchObject({ code: 'HR_OVERTIME_INVALID_STATE' });
 
+    // Once a month's payroll_run is approved/paid/closed, attendance.corrections.approve_final is also refused!
+    const lockedCorr = await o1.exec<HrAttendanceCorrectionActionResult>(o1.staff, 'hr.self.attendance.corrections.submit', {
+      kind: 'time_adjustment',
+      attendanceDate: '2026-11-12',
+      requestedCheckIn: '2026-11-12T08:30:00+07:00',
+      requestedCheckOut: '2026-11-12T17:30:00+07:00',
+      reason: 'Giải trình công sau khi bảng lương đã duyệt',
+    });
+    await o1.exec(o1.manager, 'hr.attendance.corrections.approve_l1', { requestId: lockedCorr.requestId });
+    await expect(
+      o1.exec(o1.admin, 'hr.attendance.corrections.approve_final', { requestId: lockedCorr.requestId }),
+    ).rejects.toMatchObject({ code: 'HR_ATTENDANCE_CORRECTION_INVALID_STATE' });
+
     // Verify OT queue view exposes creditToCompOff cleanly.
     const otList = await o1.query<HrOvertimeRequestView[]>(o1.admin, 'hr.overtime.list', { month: targetMonth });
     expect(otList.find((r) => r.id === sundayOt.requestId)?.creditToCompOff).toBe(true);

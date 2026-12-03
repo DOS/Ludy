@@ -25,6 +25,7 @@ import { DomainError, defineCommand, defineQuery, type QueryContext } from '@lud
 import { lockEmployeeErasure, MANAGERS, resolveEntity, userOf } from './employees.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
+import { lockOvertimeRun } from './payroll-run.ts';
 import { assertL1Authority, assertNotSelfApprover, resolveSelfEmployee, selfNotLinked, STAFF_ROLES } from './self-helpers.ts';
 
 const CORRECTION = hrManifest.tables.ludy_hr.attendance_correction_request;
@@ -606,12 +607,14 @@ export const attendanceCorrectionApproveFinal = defineCommand({
 
     const preRead = await ctx.trx
       .selectFrom('ludy_hr.attendance_correction_request')
-      .select(['id', 'employee_id', 'status'])
+      .select(['id', 'legal_entity_id', 'employee_id', 'attendance_date', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', parsed.requestId)
       .executeTakeFirst();
     if (!preRead) throw correctionNotFound();
 
+    const preMonth = iso(preRead.attendance_date).slice(0, 7);
+    await lockOvertimeRun(ctx.trx, ctx.orgId, preRead.legal_entity_id, preMonth);
     const selfApproved = await assertNotSelfApprover(ctx.trx, ctx.orgId, callerUserId, role, preRead.employee_id, true);
     await lockEmployeeErasure(ctx.trx, ctx.orgId, preRead.employee_id);
     const emp = await ctx.trx
@@ -637,6 +640,22 @@ export const attendanceCorrectionApproveFinal = defineCommand({
     }
 
     const workDate = iso(existing.attendance_date);
+    const workMonth = workDate.slice(0, 7);
+    const lockedRun = await ctx.trx
+      .selectFrom('ludy_hr.payroll_run')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', existing.legal_entity_id)
+      .where('month', '=', workMonth)
+      .where('status', 'in', ['approved', 'paid', 'closed'])
+      .limit(1)
+      .executeTakeFirst();
+    if (lockedRun) {
+      throw invalidCorrectionState(
+        'Kỳ lương tháng này đã được duyệt hoặc chi trả, không thể duyệt chốt đơn giải trình chấm công của tháng đã khóa',
+      );
+    }
+
     const logRow = await ctx.trx
       .selectFrom('ludy_hr.attendance_log')
       .selectAll()
