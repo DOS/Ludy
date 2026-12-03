@@ -116,6 +116,37 @@ suite('journal reversal on PostgreSQL (#138)', () => {
       { actor, orgId, idempotencyKey: randomUUID() },
     );
 
+  type Outcome<T> = { ok: true; value: T } | { ok: false; error: unknown };
+  const settle = <T>(promise: Promise<T>): Promise<Outcome<T>> =>
+    promise.then(
+      (value) => ({ ok: true, value }),
+      (error: unknown) => ({ ok: false, error }),
+    );
+
+  const reversalCount = (orgId: string, entryId: string) =>
+    withAdmin((a) =>
+      a
+        .query<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_finance.journal_entry WHERE org_id = $1 AND reverses_entry_id = $2`, [orgId, entryId])
+        .then((r) => r.rows[0]?.n ?? -1),
+    );
+
+  // Accepts either current rejection (ALREADY_REVERSED 409) or ADR-0021 s5 idempotent replay of the first reversal.
+  async function expectReplayOrAlreadyReversed(
+    orgId: string,
+    actor: ReturnType<typeof asUser> | ReturnType<typeof asMfa>,
+    proposalId: string,
+    originalEntryId: string,
+    expectedReversalId: string,
+  ): Promise<'replayed' | 'refused'> {
+    const outcome = await settle(approve(orgId, actor, proposalId));
+    if (outcome.ok) {
+      expect(outcome.value).toMatchObject({ journalEntryId: expectedReversalId, reversedEntryId: originalEntryId });
+      return 'replayed';
+    }
+    expect(outcome.error).toMatchObject({ code: 'ALREADY_REVERSED', status: 409 });
+    return 'refused';
+  }
+
   // A second open proposal for an entry that already has one, copied as the database owner (authorId sets who asked).
   // A user's second request for the same entry is refused while the first is pending (#254), but a proposal raised
   // before that rule, or by any other writer, must still meet the checks at approval tested here.
@@ -202,8 +233,15 @@ suite('journal reversal on PostgreSQL (#138)', () => {
          WHERE org_id = $1 AND entry_id = $2 ORDER BY line_no`,
         [solo, soloReversal],
       );
-      const e = await a.query(
-        `SELECT reverses_entry_id, source_type, source_id, created_by, entry_date::text FROM ludy_finance.journal_entry WHERE org_id = $1 AND id = $2`,
+      const e = await a.query<{
+        reverses_entry_id: string | null;
+        source_type: string;
+        source_id: string;
+        source_revision: number;
+        created_by: string | null;
+        entry_date: string;
+      }>(
+        `SELECT reverses_entry_id, source_type, source_id, source_revision, created_by, entry_date::text FROM ludy_finance.journal_entry WHERE org_id = $1 AND id = $2`,
         [solo, soloReversal],
       );
       const p = await a.query(`SELECT kind, command, status, authors, eligible_approvers FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`, [
@@ -227,7 +265,18 @@ suite('journal reversal on PostgreSQL (#138)', () => {
       { line_no: 2, account_code: '1331', debit: '0.0000', credit: '10050.0000', party_id: null, memo: null },
       { line_no: 3, account_code: '331', debit: '110550.0000', credit: '0.0000', party_id: SALE[2]?.party_id, memo: 'Phải trả' },
     ]);
-    expect(entry).toEqual({ reverses_entry_id: soloEntry, source_type: 'kernel.proposal', source_id: proposalId, created_by: users.solo, entry_date: '2026-10-15' });
+    // Two-step invariant transition (#1339): current behavior posts ('kernel.proposal', proposalId); ADR-0021 s5 posts
+    // ('reversal', soloEntry), revision 1. Step 2 tightens this to require ('reversal', soloEntry) alone.
+    expect(entry).toMatchObject({
+      reverses_entry_id: soloEntry,
+      source_revision: 1,
+      created_by: users.solo,
+      entry_date: '2026-10-15',
+    });
+    expect([
+      { source_type: 'kernel.proposal', source_id: proposalId },
+      { source_type: 'reversal', source_id: soloEntry },
+    ]).toContainEqual({ source_type: entry?.source_type, source_id: entry?.source_id });
     expect(proposal).toMatchObject({
       kind: 'finance.journal_reversal',
       command: 'finance.journal.reverse',
@@ -251,7 +300,13 @@ suite('journal reversal on PostgreSQL (#138)', () => {
   });
 
   it('reverses an entry at most once, never reverses a reversal, and never dates one before the original', async () => {
-    await expect(request(solo, users.solo, { entryId: soloEntry })).rejects.toMatchObject({ code: 'ALREADY_REVERSED', status: 409 });
+    const sameDateRetry = await settle(request(solo, users.solo, { entryId: soloEntry }));
+    if (sameDateRetry.ok) {
+      await expectReplayOrAlreadyReversed(solo, asMfa(users.solo), sameDateRetry.value.proposalId, soloEntry, soloReversal);
+    } else {
+      expect(sameDateRetry.error).toMatchObject({ code: 'ALREADY_REVERSED', status: 409 });
+    }
+    expect(await reversalCount(solo, soloEntry)).toBe(1);
     await expect(request(solo, users.solo, { entryId: soloReversal })).rejects.toMatchObject({ code: 'ENTRY_IS_REVERSAL', status: 422 });
     const fresh = await original(users.solo, solo, SALE, '2026-10-10');
     await expect(request(solo, users.solo, { entryId: fresh, entryDate: '2026-10-09' })).rejects.toMatchObject({
@@ -262,15 +317,35 @@ suite('journal reversal on PostgreSQL (#138)', () => {
     // Another org's entry does not exist here.
     await expect(request(team, users.owner, { entryId: fresh })).rejects.toMatchObject({ code: 'ENTRY_NOT_FOUND', status: 404 });
 
-    // Two proposals for one entry: the second approval, after the first, is refused and leaves its proposal pending.
+    // Two proposals for one entry: the second approval, after the first, is either refused (leaving its proposal
+    // pending) or replays the existing reversal (ADR-0021 s5), never creating a second reversal row.
     const first = await request(solo, users.solo, { entryId: fresh, entryDate: '2026-10-10' });
     const second = await copyProposal(solo, first.proposalId);
-    await approve(solo, asMfa(users.solo), first.proposalId);
-    await expect(approve(solo, asMfa(users.solo), second.proposalId)).rejects.toMatchObject({ code: 'ALREADY_REVERSED', status: 409 });
+    const firstDone = await approve(solo, asMfa(users.solo), first.proposalId);
+    const secondOutcome = await expectReplayOrAlreadyReversed(solo, asMfa(users.solo), second.proposalId, fresh, firstDone.journalEntryId);
     const status = await withAdmin((a) =>
       a.query<{ status: string }>(`SELECT status FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`, [solo, second.proposalId]),
     );
-    expect(status.rows[0]?.status).toBe('pending');
+    expect(status.rows[0]?.status).toBe(secondOutcome === 'replayed' ? 'executed' : 'pending');
+    expect(await reversalCount(solo, fresh)).toBe(1);
+
+    // A second reversal with a different date is always rejected (409 ALREADY_REVERSED or IDEMPOTENCY_CONFLICT).
+    const reversedOnce = await original(users.solo, solo, SALE, '2026-10-10');
+    const initialRev = await request(solo, users.solo, { entryId: reversedOnce, entryDate: '2026-10-12' });
+    await approve(solo, asMfa(users.solo), initialRev.proposalId);
+    const diffDate = await settle(request(solo, users.solo, { entryId: reversedOnce, entryDate: '2026-10-13' }));
+    if (diffDate.ok) {
+      await expect(approve(solo, asMfa(users.solo), diffDate.value.proposalId)).rejects.toMatchObject({
+        code: expect.stringMatching(/^(ALREADY_REVERSED|IDEMPOTENCY_CONFLICT)$/),
+        status: 409,
+      });
+    } else {
+      expect(diffDate.error).toMatchObject({
+        code: expect.stringMatching(/^(ALREADY_REVERSED|IDEMPOTENCY_CONFLICT)$/),
+        status: 409,
+      });
+    }
+    expect(await reversalCount(solo, reversedOnce)).toBe(1);
   });
 
   it('lets exactly one of two concurrent reversals of the same entry win', async () => {
@@ -278,14 +353,14 @@ suite('journal reversal on PostgreSQL (#138)', () => {
     const a = await request(solo, users.solo, { entryId: entry });
     const b = await copyProposal(solo, a.proposalId);
     const results = await Promise.allSettled([approve(solo, asMfa(users.solo), a.proposalId), approve(solo, asMfa(users.solo), b.proposalId)]);
-    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const fulfilled = results.filter((r): r is PromiseFulfilledResult<{ journalEntryId: string; reversedEntryId: string }> => r.status === 'fulfilled');
     const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
-    expect(rejected).toHaveLength(1);
-    expect(rejected[0]?.reason).toMatchObject({ code: 'ALREADY_REVERSED', status: 409 });
-    const count = await withAdmin((c) =>
-      c.query<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_finance.journal_entry WHERE org_id = $1 AND reverses_entry_id = $2`, [solo, entry]),
-    );
-    expect(count.rows[0]?.n).toBe(1);
+    expect(fulfilled.length).toBeGreaterThanOrEqual(1);
+    expect(fulfilled.length + rejected.length).toBe(2);
+    expect(new Set(fulfilled.map((r) => r.value.journalEntryId)).size).toBe(1);
+    for (const f of fulfilled) expect(f.value.reversedEntryId).toBe(entry);
+    for (const r of rejected) expect(r.reason).toMatchObject({ code: 'ALREADY_REVERSED', status: 409 });
+    expect(await reversalCount(solo, entry)).toBe(1);
 
     // The same race in SQL, made deterministic: the second insert waits on the unique index, then fails when the
     // first commits.
@@ -313,6 +388,47 @@ suite('journal reversal on PostgreSQL (#138)', () => {
     await c1.query('COMMIT');
     expect(await second).toMatchObject({ code: '23505', constraint: 'journal_entry_reverses_uq' });
     await c2.query('ROLLBACK');
+
+    // Deterministic SQL race on the ADR-0021 s5 reversal source ('reversal', original, revision 1): the second call
+    // waits on the source advisory lock, then replays the first reversal id for the same date and lines while a
+    // mismatched date is refused (IDEMPOTENCY_CONFLICT).
+    const replayTarget = await original(users.solo, solo, SALE);
+    const postReversalSource = (c: pg.Client, date: string, lines: Line[], reverses: string) =>
+      c
+        .query<{ id: string }>(
+          `SELECT ludy_finance.post_journal_entry($1::date, 'reversal', 'reversal', $2::uuid, $3::jsonb, $4::uuid, 1) AS id`,
+          [date, reverses, JSON.stringify(lines), reverses],
+        )
+        .then((r) => r.rows[0]?.id ?? '');
+    const r1 = await connect(appUrl);
+    const r2 = await connect(appUrl);
+    await r1.query('BEGIN');
+    await r1.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [solo, contextToken(users.solo, solo)]);
+    const firstReversalId = await postReversalSource(r1, '2026-10-15', mirror(SALE), replayTarget);
+    await r2.query('BEGIN');
+    await r2.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [solo, contextToken(users.solo, solo)]);
+    const r2Pid = (await r2.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]?.pid;
+    const replayCall = settle(postReversalSource(r2, '2026-10-15', mirror(SALE), replayTarget));
+    await withAdmin(async (adm) => {
+      for (let i = 0; i < 200; i++) {
+        const { rows } = await adm.query<{ waiting: boolean }>(
+          `SELECT wait_event_type = 'Lock' AND wait_event = 'advisory' AS waiting FROM pg_stat_activity WHERE pid = $1`,
+          [r2Pid],
+        );
+        if (rows[0]?.waiting) return;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      throw new Error('the second reversal source call never waited on the source lock');
+    });
+    await r1.query('COMMIT');
+    expect(await replayCall).toEqual({ ok: true, value: firstReversalId });
+    await r2.query('COMMIT');
+    expect(await reversalCount(solo, replayTarget)).toBe(1);
+    await expect(asApp(users.solo, solo, (c) => postReversalSource(c, '2026-10-16', mirror(SALE), replayTarget))).rejects.toMatchObject({
+      code: '23505',
+      message: 'IDEMPOTENCY_CONFLICT',
+      constraint: 'journal_entry_source_revision_key',
+    });
   });
 
   it('runs only through an approved proposal, with approval rights, four-eyes and step-up', async () => {
@@ -342,8 +458,9 @@ suite('journal reversal on PostgreSQL (#138)', () => {
     await expect(approve(team, asUser(users.owner), byAdmin.proposalId)).rejects.toMatchObject({ code: 'STEP_UP_REQUIRED', status: 403 });
     const done = await approve(team, asMfa(users.owner), byAdmin.proposalId);
     expect(done.reversedEntryId).toBe(entry);
-    // The member's earlier request is now refused on approval.
-    await expect(approve(team, asMfa(users.admin), byMember.proposalId)).rejects.toMatchObject({ code: 'ALREADY_REVERSED', status: 409 });
+    // The member's earlier request is now either refused on approval or replays the existing reversal.
+    await expectReplayOrAlreadyReversed(team, asMfa(users.admin), byMember.proposalId, entry, done.journalEntryId);
+    expect(await reversalCount(team, entry)).toBe(1);
   });
 
   it('refuses a second request for an entry while one is pending, also when both arrive at once (#254)', async () => {
@@ -363,9 +480,15 @@ suite('journal reversal on PostgreSQL (#138)', () => {
     await runtime.execute('kernel.proposal.reject', { id: first.proposalId }, { actor: asUser(users.admin), orgId: team });
     const again = await request(team, users.member, { entryId: entry.toUpperCase() });
     await expect(request(team, users.owner, { entryId: entry })).rejects.toMatchObject({ code: 'REVERSAL_PENDING', details: { proposalId: again.proposalId } });
-    // Once it is approved and posted, a request is refused as already reversed.
-    await approve(team, asMfa(users.owner), again.proposalId);
-    await expect(request(team, users.member, { entryId: entry })).rejects.toMatchObject({ code: 'ALREADY_REVERSED', status: 409 });
+    // Once it is approved and posted, a request either is refused as already reversed or replays on approval.
+    const againDone = await approve(team, asMfa(users.owner), again.proposalId);
+    const afterPosted = await settle(request(team, users.member, { entryId: entry }));
+    if (afterPosted.ok) {
+      await expectReplayOrAlreadyReversed(team, asMfa(users.owner), afterPosted.value.proposalId, entry, againDone.journalEntryId);
+    } else {
+      expect(afterPosted.error).toMatchObject({ code: 'ALREADY_REVERSED', status: 409 });
+    }
+    expect(await reversalCount(team, entry)).toBe(1);
 
     // Requests for one entry at once: exactly one proposal; every other request is refused as pending.
     const target = await original(users.owner, team, SALE);
@@ -481,6 +604,29 @@ suite('journal reversal on PostgreSQL (#138)', () => {
       code: '23505',
       constraint: 'journal_entry_reverses_uq',
     });
+    // ADR-0021 s5 reversal source ('reversal', soloEntry, rev 1): replays in Step 2 (or hits
+    // journal_entry_reverses_uq in Step 1 while soloReversal has source 'kernel.proposal'), while a mismatched date,
+    // mismatched lines, or revision <> 1 stays refused.
+    const postReversalDirect = (date: string, lines: Line[], revision = 1) =>
+      asApp(users.solo, solo, (c) =>
+        c
+          .query<{ id: string }>(
+            `SELECT ludy_finance.post_journal_entry($1::date, 'test', 'reversal', $2::uuid, $3::jsonb, $2::uuid, $4::int) AS id`,
+            [date, soloEntry, JSON.stringify(lines), revision],
+          )
+          .then((r) => r.rows[0]?.id ?? ''),
+      );
+    const sameReversalDirect = await settle(postReversalDirect('2026-10-15', mirror(SALE)));
+    if (sameReversalDirect.ok) {
+      expect(sameReversalDirect.value).toBe(soloReversal);
+    } else {
+      expect(sameReversalDirect.error).toMatchObject({ code: '23505', constraint: 'journal_entry_reverses_uq' });
+    }
+    await expect(postReversalDirect('2026-10-16', mirror(SALE))).rejects.toMatchObject({ code: '23505' });
+    await expect(postReversalDirect('2026-10-15', changed)).rejects.toMatchObject({
+      code: expect.stringMatching(/^(23505|23514)$/),
+    });
+    await expect(postReversalDirect('2026-10-15', mirror(SALE), 2)).rejects.toMatchObject({ code: '23514', message: 'REVERSAL_REVISION' });
     // Another org's entry cannot be named: the link is (org_id, reverses_entry_id), and org_id is the context's.
     await expect(asApp(users.owner, team, (c) => postSql(c, '2026-10-15', mirror(SALE), entry))).rejects.toMatchObject({ code: '23503' });
 

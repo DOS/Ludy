@@ -52,6 +52,7 @@ import {
   ReturningApplicantHistoryPanel,
 } from '../components/hr-recruiting-stage9d.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
+import { HrRecordMinutesPanel } from '../components/hr-record-minutes-panel.tsx';
 
 export {
   CandidateCvAndConsentSummary,
@@ -1529,6 +1530,8 @@ export function CandidateDetailPanel({
           <HireCandidatePanel key={candidate.id} candidate={candidate} opening={opening} departments={departments} />
         </>
       )}
+
+      <HrRecordMinutesPanel candidateId={candidate.id} />
 
       {candidate.erasedAt !== null && (
         <Alert className="mt-4">{t('erase.done', { at: f.dateTime(candidate.erasedAt) })}</Alert>
