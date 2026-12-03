@@ -37,6 +37,7 @@ import {
 } from '../lib/sign-api.ts';
 import { SIGN_ATTACHMENT_MAX_BYTES, isChoiceFieldType, type SignSignerRole } from '../lib/sign-fields.ts';
 import {
+  SIGN_DECLINE_REASON_MAX,
   SIGN_NUMERIC_VALUE_PATTERN,
   evaluateSignFieldLogic,
   formatSignNumericValue,
@@ -59,6 +60,7 @@ import {
 } from '../lib/sign-hash.ts';
 import { rawBase64ToPngDataUrl, stripPngDataUrlPrefix } from '../lib/sign-signature.ts';
 import { toast } from '../lib/toast.ts';
+import { publicErrorMessage } from '../lib/public-errors.ts';
 
 export const CEREMONY_QR_POLL_INTERVAL_MS = 4_000;
 export const CEREMONY_QR_POLL_MAX_MS = 15 * 60 * 1000;
@@ -1002,7 +1004,7 @@ export function SignCeremonyPage() {
       if (isOtpRequiredError(error)) {
         setOtpSent(false);
         setOtpCode('');
-        setOtpError(error.message || t('otpInvalid'));
+        setOtpError(publicErrorMessage(error, t('otpInvalid')));
         setPdfBytes(null);
         setViewState(
           buildOtpRequiredViewState({
@@ -1018,9 +1020,7 @@ export function SignCeremonyPage() {
             ? t('attachmentTooLargeError')
             : error instanceof PublicSignError && error.status === 415
               ? t('attachmentInvalidTypeError')
-              : error instanceof Error && error.message
-                ? error.message
-                : t('attachmentUploadFailed');
+              : publicErrorMessage(error, t('attachmentUploadFailed'));
         setAttachmentErrors((prev) => ({ ...prev, [fieldId]: msg }));
         toast(msg, 'error');
       }
@@ -1038,7 +1038,7 @@ export function SignCeremonyPage() {
       setOtpSent(true);
       toast(t('otpSentToast'));
     } catch (error) {
-      setOtpError(error instanceof Error ? error.message : t('otpInvalid'));
+      setOtpError(publicErrorMessage(error, t('otpRequestFailed')));
     } finally {
       setOtpSending(false);
     }
@@ -1183,7 +1183,7 @@ export function SignCeremonyPage() {
         if (isOtpRequiredError(error)) {
           setOtpSent(false);
           setOtpCode('');
-          setOtpError(error.message || t('otpInvalid'));
+          setOtpError(publicErrorMessage(error, t('otpInvalid')));
           setPdfBytes(null);
           setViewState(
             buildOtpRequiredViewState({
@@ -1201,7 +1201,7 @@ export function SignCeremonyPage() {
             setViewState(fresh);
           }).catch(() => undefined);
         } else {
-          const msg = error instanceof Error ? error.message : t('invalidTitle');
+          const msg = publicErrorMessage(error, t('actionFailed'));
           setSubmitError(msg);
           toast(msg, 'error');
         }
@@ -1240,7 +1240,7 @@ export function SignCeremonyPage() {
         setDeclineOpen(false);
         setOtpSent(false);
         setOtpCode('');
-        setOtpError(error.message || t('otpInvalid'));
+        setOtpError(publicErrorMessage(error, t('otpInvalid')));
         setPdfBytes(null);
         setViewState(
           buildOtpRequiredViewState({
@@ -1251,7 +1251,7 @@ export function SignCeremonyPage() {
         );
         toast(t('otpInvalid'), 'error');
       } else {
-        setDeclineError(error instanceof Error ? error.message : t('invalidTitle'));
+        setDeclineError(publicErrorMessage(error, t('actionFailed')));
       }
     } finally {
       setDeclining(false);
@@ -1296,7 +1296,7 @@ export function SignCeremonyPage() {
         setDelegateOpen(false);
         setOtpSent(false);
         setOtpCode('');
-        setOtpError(error.message || t('otpInvalid'));
+        setOtpError(publicErrorMessage(error, t('otpInvalid')));
         setPdfBytes(null);
         setViewState(
           buildOtpRequiredViewState({
@@ -1307,7 +1307,7 @@ export function SignCeremonyPage() {
         );
         toast(t('otpInvalid'), 'error');
       } else {
-        setDelegateError(error instanceof Error ? error.message : t('invalidTitle'));
+        setDelegateError(publicErrorMessage(error, t('actionFailed')));
       }
     } finally {
       setDelegating(false);
@@ -1350,7 +1350,7 @@ export function SignCeremonyPage() {
         setCommentsOpen(false);
         setOtpSent(false);
         setOtpCode('');
-        setOtpError(error.message || t('otpInvalid'));
+        setOtpError(publicErrorMessage(error, t('otpInvalid')));
         setPdfBytes(null);
         setViewState(
           buildOtpRequiredViewState({
@@ -1362,7 +1362,7 @@ export function SignCeremonyPage() {
         toast(t('otpInvalid'), 'error');
         return false;
       }
-      setCommentError(error instanceof Error ? error.message : t('invalidTitle'));
+      setCommentError(publicErrorMessage(error, t('actionFailed')));
       return false;
     } finally {
       setCommentSubmitting(false);
@@ -1702,7 +1702,7 @@ export function SignCeremonyPage() {
                       if (isOtpRequiredError(err) && viewState?.state === 'ready') {
                         setOtpSent(false);
                         setOtpCode('');
-                        setOtpError(err.message || t('otpInvalid'));
+                        setOtpError(publicErrorMessage(err, t('otpInvalid')));
                         setViewState(
                           buildOtpRequiredViewState({
                             orgName: viewState.orgName,
@@ -1711,7 +1711,7 @@ export function SignCeremonyPage() {
                           }),
                         );
                       } else {
-                        setViewError(err instanceof Error ? err.message : t('invalidTitle'));
+                        setViewError(publicErrorMessage(err, t('invalidTitle')));
                         setViewState(null);
                       }
                     }
@@ -2572,6 +2572,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                 id="decline-reason-input"
                 className="min-h-11"
                 value={props.declineReason}
+                maxLength={SIGN_DECLINE_REASON_MAX}
                 onChange={(e) => props.onDeclineReasonChange(e.target.value)}
                 required
               />

@@ -14,6 +14,7 @@ import {
   type PublicHubListResponse,
   type PublicHubTemplateItem,
 } from '../lib/sign-api.ts';
+import { publicErrorMessage } from '../lib/public-errors.ts';
 import { toast } from '../lib/toast.ts';
 import {
   handoffDirectSigningToken,
@@ -294,7 +295,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
         setViewState(null);
         return;
       }
-      setOtpError(error instanceof Error ? error.message : t('unavailableHint'));
+      setOtpError(publicErrorMessage(error, tDirect('otpRequestFailed')));
     } finally {
       if (itemSessionRef.current === session) {
         setOtpSending(false);
@@ -341,7 +342,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
         setViewState(null);
         return;
       }
-      setOtpError(error instanceof Error ? error.message : tDirect('otpExpired'));
+      setOtpError(publicErrorMessage(error, tDirect('otpVerifyFailed')));
     } finally {
       if (itemSessionRef.current === session) {
         setOtpVerifying(false);
@@ -406,7 +407,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
         setViewState(null);
         return;
       }
-      setStartError(error instanceof Error ? error.message : t('unavailableTitle'));
+      setStartError(publicErrorMessage(error, t('unavailableTitle')));
     } finally {
       if (itemSessionRef.current === session) {
         setStarting(false);

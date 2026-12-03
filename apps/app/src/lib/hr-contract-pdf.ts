@@ -262,16 +262,17 @@ export function buildHrContractPdfBytes(input: HrContractPdfInput): Uint8Array {
   }
   const sigTopY = y - 10;
 
-  currentPage.push({ x: 72, y: sigTopY, size: 10.5, bold: true, text: 'NGUOI LAO DONG / EMPLOYEE' });
-  currentPage.push({ x: 72, y: sigTopY - 14, size: 9, text: '(Ky va ghi ro ho ten / Sign below)' });
+  currentPage.push({ x: 72, y: sigTopY, size: 10.5, bold: true, text: 'NGUOI SU DUNG LAO DONG / EMPLOYER' });
+  currentPage.push({ x: 72, y: sigTopY - 14, size: 9, text: '(Dai dien theo phap luat / Authorized)' });
   currentPage.push({ x: 72, y: sigTopY - 56, size: 9, text: '{{signature, r1}}' });
-  employeeSigLines.forEach((line, idx) => {
+  employerSigLines.forEach((line, idx) => {
     currentPage.push({ x: 72, y: sigTopY - 82 - idx * 13, size: 9.5, text: line });
   });
 
-  currentPage.push({ x: 335, y: sigTopY, size: 10.5, bold: true, text: 'NGUOI SU DUNG LAO DONG / EMPLOYER' });
-  currentPage.push({ x: 335, y: sigTopY - 14, size: 9, text: '(Dai dien theo phap luat / Authorized)' });
-  employerSigLines.forEach((line, idx) => {
+  currentPage.push({ x: 335, y: sigTopY, size: 10.5, bold: true, text: 'NGUOI LAO DONG / EMPLOYEE' });
+  currentPage.push({ x: 335, y: sigTopY - 14, size: 9, text: '(Ky va ghi ro ho ten / Sign below)' });
+  currentPage.push({ x: 335, y: sigTopY - 56, size: 9, text: '{{signature, r2}}' });
+  employeeSigLines.forEach((line, idx) => {
     currentPage.push({ x: 335, y: sigTopY - 82 - idx * 13, size: 9.5, text: line });
   });
 

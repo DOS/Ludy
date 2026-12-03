@@ -181,6 +181,13 @@ export function deriveFixedTermEndDateIso(startDate: string, termMonths: number)
   return formatIsoCalendarDate(deriveFixedTermEndDate(start, termMonths));
 }
 
+/** Shifts an ISO `YYYY-MM-DD` date by `days` calendar days, returning `null` if invalid. */
+export function addCalendarDaysIso(dateIso: string, days: number): string | null {
+  const parsed = parseIsoCalendarDate(dateIso);
+  if (parsed === null || !Number.isInteger(days)) return null;
+  return formatIsoCalendarDate(addCalendarDays(parsed, days));
+}
+
 function requireIsoCalendarDate(label: string, value: string): CalendarDate {
   const parsed = parseIsoCalendarDate(value);
   if (parsed === null) throw new Error(`Invalid ${label} calendar date: ${value}`);
@@ -1027,6 +1034,234 @@ export function evaluateContractAlerts(terms: LaborContractTermsInput, options: 
     noticeDays,
     alerts,
     rulesUsed: [RULE_CONTRACT_TERMS],
+  };
+}
+
+export const ART20_EXCEPTION_CODES = [
+  'elderly_employee',
+  'foreign_employee',
+  'employee_rep_officer',
+  'state_enterprise_director',
+] as const;
+export type Art20ExceptionCode = (typeof ART20_EXCEPTION_CODES)[number];
+
+export interface ContractHistoryRowInput {
+  effectiveFrom: string;
+  contractType: 'indefinite' | 'fixed_term' | 'none';
+  contractForm?: LaborContractForm | null;
+  termMonths: number | null;
+  contractEndOn: string | null;
+  fixedTermSequence: number | null;
+  probationEndOn?: string | null;
+}
+
+export interface ContractRenewalHistoryAnalysis {
+  consecutiveFixedTermCount: number;
+  activeContractStartDate: string | null;
+  activeFixedTermEndOn: string | null;
+  activeFixedTermSequence: number | null;
+  mustConvertToIndefinite: boolean;
+  nextFixedTermSequence: 1 | 2 | null;
+  recommendedContractType: 'fixed_term' | 'indefinite';
+}
+
+function isSubstantiveUnderOneMonthRow(row: ContractHistoryRowInput): boolean {
+  return (
+    row.contractType === 'none' &&
+    row.probationEndOn == null &&
+    (row.contractEndOn !== null || row.contractForm != null)
+  );
+}
+
+/**
+ * Deterministically evaluates an employee's chronological employment rows under Labor Code 2019 Art. 20(2),
+ * distinguishing probation-only rows and mid-term wage amendments from consecutive definite-term contract
+ * renewals (including under-one-month contracts under Art. 20(1)(b)).
+ */
+export function analyzeContractRenewalHistory(
+  rows: readonly ContractHistoryRowInput[],
+): ContractRenewalHistoryAnalysis {
+  const ordered = [...rows].sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
+  let consecutiveFixedTermCount = 0;
+  let activeContractStartDate: string | null = null;
+  let activeFixedTermEndOn: string | null = null;
+  let activeFixedTermSequence: number | null = null;
+  let activeKind: 'indefinite' | 'definite' | null = null;
+
+  for (const row of ordered) {
+    if (row.contractType === 'indefinite') {
+      if (activeKind !== 'indefinite') {
+        activeContractStartDate = row.effectiveFrom;
+      }
+      consecutiveFixedTermCount = 0;
+      activeFixedTermEndOn = null;
+      activeFixedTermSequence = null;
+      activeKind = 'indefinite';
+      continue;
+    }
+
+    const isUnderOneMonth = isSubstantiveUnderOneMonthRow(row);
+    if (row.contractType !== 'fixed_term' && !isUnderOneMonth) {
+      if (activeContractStartDate === null) {
+        activeContractStartDate = row.effectiveFrom;
+      }
+      continue;
+    }
+
+    const rowEnd =
+      row.contractEndOn ??
+      (!isUnderOneMonth && row.termMonths !== null
+        ? deriveFixedTermEndDateIso(row.effectiveFrom, row.termMonths)
+        : null);
+
+    if (consecutiveFixedTermCount === 0) {
+      consecutiveFixedTermCount =
+        !isUnderOneMonth && row.fixedTermSequence !== null && row.fixedTermSequence >= 1
+          ? row.fixedTermSequence
+          : 1;
+      activeFixedTermSequence = isUnderOneMonth
+        ? null
+        : (row.fixedTermSequence ?? consecutiveFixedTermCount);
+      activeFixedTermEndOn = rowEnd;
+      activeContractStartDate = row.effectiveFrom;
+      activeKind = 'definite';
+      continue;
+    }
+
+    const sequenceAdvanced =
+      !isUnderOneMonth &&
+      row.fixedTermSequence !== null &&
+      activeFixedTermSequence !== null &&
+      row.fixedTermSequence > activeFixedTermSequence;
+    const startedAfterPriorEnd =
+      activeFixedTermEndOn !== null && row.effectiveFrom > activeFixedTermEndOn;
+    const extendedBeyondPriorEnd =
+      rowEnd !== null &&
+      activeFixedTermEndOn !== null &&
+      rowEnd > activeFixedTermEndOn &&
+      (row.termMonths !== null || row.contractEndOn !== null);
+
+    if (sequenceAdvanced || startedAfterPriorEnd || extendedBeyondPriorEnd) {
+      consecutiveFixedTermCount =
+        !isUnderOneMonth && row.fixedTermSequence !== null && row.fixedTermSequence > consecutiveFixedTermCount
+          ? row.fixedTermSequence
+          : consecutiveFixedTermCount + 1;
+      activeFixedTermSequence = isUnderOneMonth
+        ? null
+        : (row.fixedTermSequence ?? consecutiveFixedTermCount);
+      activeFixedTermEndOn = rowEnd;
+      activeContractStartDate = row.effectiveFrom;
+      activeKind = 'definite';
+    } else if (activeFixedTermEndOn === null && rowEnd !== null) {
+      activeFixedTermEndOn = rowEnd;
+    }
+  }
+
+  const mustConvertToIndefinite = consecutiveFixedTermCount >= FIXED_TERM_MAX_SEQUENCE;
+  const nextFixedTermSequence: 1 | 2 | null =
+    consecutiveFixedTermCount === 0 ? 1 : consecutiveFixedTermCount === 1 ? 2 : null;
+
+  return {
+    consecutiveFixedTermCount,
+    activeContractStartDate,
+    activeFixedTermEndOn,
+    activeFixedTermSequence,
+    mustConvertToIndefinite,
+    nextFixedTermSequence,
+    recommendedContractType: mustConvertToIndefinite ? 'indefinite' : 'fixed_term',
+  };
+}
+
+export function pickSuggestedRenewalEffectiveFrom(params: {
+  mode: 'probation_conversion' | 'contract_renewal';
+  latestEffectiveFrom: string | null;
+  latestContractEndOn: string | null;
+  latestProbationEndOn: string | null;
+  todayVn: string;
+}): string {
+  let candidate = params.todayVn;
+  if (params.mode === 'probation_conversion' && params.latestProbationEndOn !== null) {
+    candidate = addCalendarDaysIso(params.latestProbationEndOn, 1) ?? params.todayVn;
+  } else if (params.latestContractEndOn !== null) {
+    candidate = addCalendarDaysIso(params.latestContractEndOn, 1) ?? params.todayVn;
+  }
+  if (params.latestEffectiveFrom !== null && candidate <= params.latestEffectiveFrom) {
+    return addCalendarDaysIso(params.latestEffectiveFrom, 1) ?? params.todayVn;
+  }
+  return candidate;
+}
+
+export function resolveSuggestedRenewalSchedule(params: {
+  mode: 'probation_conversion' | 'contract_renewal';
+  latestEffectiveFrom: string | null;
+  latestContractType: 'indefinite' | 'fixed_term' | 'none' | null;
+  latestTermMonths: number | null;
+  latestContractEndOn: string | null;
+  latestProbationEndOn: string | null;
+  todayVn: string;
+  art20: Pick<
+    ContractRenewalHistoryAnalysis,
+    'mustConvertToIndefinite' | 'recommendedContractType' | 'nextFixedTermSequence' | 'activeFixedTermSequence'
+  >;
+}): {
+  effectiveFrom: string;
+  contractType: 'fixed_term' | 'indefinite';
+  termMonths: number | null;
+  contractEndOn: string | null;
+  fixedTermSequence: 1 | 2 | null;
+} {
+  const effectiveFrom = pickSuggestedRenewalEffectiveFrom({
+    mode: params.mode,
+    latestEffectiveFrom: params.latestEffectiveFrom,
+    latestContractEndOn: params.latestContractEndOn,
+    latestProbationEndOn: params.latestProbationEndOn,
+    todayVn: params.todayVn,
+  });
+
+  if (params.latestContractType === 'indefinite') {
+    return {
+      effectiveFrom,
+      contractType: 'indefinite',
+      termMonths: null,
+      contractEndOn: null,
+      fixedTermSequence: null,
+    };
+  }
+
+  const convertingWithinActiveFixedTerm =
+    params.mode === 'probation_conversion' &&
+    params.latestContractType === 'fixed_term' &&
+    params.latestProbationEndOn !== null &&
+    (params.latestContractEndOn === null || params.latestContractEndOn > params.latestProbationEndOn);
+
+  if (convertingWithinActiveFixedTerm) {
+    return {
+      effectiveFrom,
+      contractType: 'fixed_term',
+      termMonths: params.latestTermMonths ?? 12,
+      contractEndOn: params.latestContractEndOn,
+      fixedTermSequence: params.art20.activeFixedTermSequence === 2 ? 2 : 1,
+    };
+  }
+
+  const contractType: 'fixed_term' | 'indefinite' = params.art20.mustConvertToIndefinite
+    ? 'indefinite'
+    : params.art20.recommendedContractType;
+
+  const termMonths = contractType === 'fixed_term' ? (params.latestTermMonths ?? 12) : null;
+  const contractEndOn =
+    contractType === 'fixed_term' && termMonths !== null
+      ? deriveFixedTermEndDateIso(effectiveFrom, termMonths)
+      : null;
+  const fixedTermSequence =
+    contractType === 'fixed_term' ? params.art20.nextFixedTermSequence : null;
+
+  return {
+    effectiveFrom,
+    contractType,
+    termMonths,
+    contractEndOn,
+    fixedTermSequence,
   };
 }
 
