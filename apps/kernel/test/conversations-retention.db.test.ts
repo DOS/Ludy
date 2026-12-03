@@ -1466,6 +1466,8 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
         adapter: (provider) =>
           provider === 'sandbox'
             ? {
+                provider: 'sandbox',
+                reply: async () => ({ kind: 'rejected' as const, error: 'bad_request' as const, code: 'NOT_USED' }),
                 history: async () => {
                   historyCalls++;
                   return {
