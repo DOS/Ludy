@@ -1490,7 +1490,7 @@ export class InboxReader {
    * customer's name, at most QUOTE_SUGGEST_MESSAGES_MAX of the customer's messages and the earlier lines: no address, tax code, credential or other figure of the books. A figure or link the
    * sources do not hold, a VAT rate a quote line cannot carry, or an empty line refuses the answer; a price no source holds comes back empty (quote-lines.ts). onUsage gets the tokens the call used. */
   async quoteLines(request: QuoteSuggestRequest, onUsage?: (usage: AiUsage) => void): Promise<QuoteSuggestResult> {
-    if (request.messages.every((m) => m.trim() === '')) return { kind: 'none', code: 'NO_TEXT' };
+    if (request.messages.every((m) => m.trim() === '') && (request.minutes ?? []).every((m) => m.trim() === '')) return { kind: 'none', code: 'NO_TEXT' };
     const { output, usage } = await this.generateQuoteLines({ system: quoteSuggestInstructions(), prompt: quoteSuggestPrompt(request) });
     if (usage) onUsage?.(usage);
     return checkQuoteLines(request, output as QuoteModelOutput | null);

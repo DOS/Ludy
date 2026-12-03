@@ -82,7 +82,7 @@ import { getPartyTaxLookupAdapter } from './tax-lookup-casso.ts';
 import { runContactImportTaxLookup } from './tax-lookup-import.ts';
 import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
-import type { FollowupSource, MeetingBriefSource, QuoteSuggestSource, SuggestedSlots } from '@ludy/mod-crm';
+import type { FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, Notes, Transcript } from '@ludy/kernel-contract';
 import type { ProjectCycleSummarySource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource } from '@ludy/mod-projects';
@@ -177,7 +177,7 @@ import { prepareRoadmapChangelogDraft, prepareRoadmapDedupe, prepareRoadmapSigna
 import { prepareProjectTriageAssist, projectTriageAi } from './project-triage-ai.ts';
 import { prepareProjectGithubIssueMatch, prepareProjectGithubPrSummary, projectGithubAi } from './project-github-ai.ts';
 import { prepareProjectWorkloadRebalanceAssist, projectWorkloadAi } from './project-workload-ai.ts';
-import { quoteAi, suggestQuoteLines } from './quote-ai.ts';
+import { quoteAi, suggestQuoteForDeal } from './quote-ai.ts';
 import {
   analyzeSignAuditReadiness,
   analyzeSignPacketConsistency,
@@ -197,7 +197,7 @@ import {
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
-import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, runMeetingOpenPoints, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest } from './member-vy-ports.ts';
+import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
@@ -2404,6 +2404,8 @@ export function createRpcHandler(
       ),
       followup: {
         draft: os.meetings.followup.draft.handler(meetingsQuery('meetings.followup.draft')),
+        // Which recipients answered the sent follow-up (#6102): the recorder's, a verified reply and its Inbox thread, no text of the reply.
+        replies: os.meetings.followup.replies.handler(meetingsQuery('meetings.followup.replies')),
         // The wording is asked of the model outside any transaction, from the language and sender the draft read in the recorder's own one (recorder only).
         wording: os.meetings.followup.wording.handler(({ context, input }) =>
           inMeetings(context, async (orgId, actor) => {
@@ -2468,6 +2470,9 @@ export function createRpcHandler(
         byTarget: os.meetings.links.byTarget.handler(meetingsQuery('meetings.link.by_target')),
         projectCard: os.meetings.links.projectCard.handler(meetingsQuery('meetings.link.project_card')),
         suggest: os.meetings.links.suggest.handler(meetingsQuery('meetings.link.suggest')),
+      },
+      reminder: {
+        overdueItems: os.meetings.reminder.overdueItems.handler(meetingsQuery('meetings.reminder.overdue_items')),
       },
       template: {
         list: os.meetings.template.list.handler(meetingsQuery('meetings.template.list')),
@@ -2677,6 +2682,14 @@ export function createRpcHandler(
           inMeetings(context, (orgId, actor) => runMeetingOpenPoints({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input.meetingId)),
         ),
       },
+      // A decision of the draft that contradicts an earlier one of the same series (#6097): `status` feeds the card, `check` runs the recorder's own Vy once over the draft's decisions and the series' published
+      // ones the recorder reads, and returns the checked conflicts (both lines as written, one line of why) to the browser; nothing is stored, sent or published, and it never blocks the publish. See member-vy-ports.ts.
+      decisionConflict: {
+        status: os.meetings.decisionConflict.status.handler(meetingsQuery('meetings.decision_conflict.status')),
+        check: os.meetings.decisionConflict.check.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => runMeetingDecisionConflict({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input.meetingId)),
+        ),
+      },
       // "Viết thành quy trình" (#5888): `status` feeds the button, `propose` runs the recorder's own Vy once, stores the checked proposal in the run's private result and returns it, with the run's id, to the browser.
       // `save` is the recorder's second click and takes the run only: the stored proposal is read, refused if the transcript changed since, and one private note linked to the meeting is written. See member-vy-ports.ts.
       procedure: {
@@ -2867,8 +2880,8 @@ export function createRpcHandler(
         report: os.crm.quotes.report.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote.report', input, { actor, orgId }))),
         suggest: os.crm.quotes.suggest.handler(({ context, input }) =>
           inCrm(context, async (orgId, actor) => {
-            const source = await runtime.query<QuoteSuggestSource>('crm.quote.suggest_source', input, { actor, orgId });
-            return suggestQuoteLines(quoteCoworker, orgId, actor.userId, source);
+            // The published minutes of the deal's meetings the member reads join the source (#5889), asked for inside the suggestion once the model, the org's switch and the budget say yes.
+            return suggestQuoteForDeal(runtime, quoteCoworker, orgId, actor, input);
           }),
         ),
         save: os.crm.quotes.save.handler(crmCommand('crm.quote.save')),

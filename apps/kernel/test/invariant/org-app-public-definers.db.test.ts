@@ -151,6 +151,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     { reason: 'Step 1 of 2 pre-registration for #6071 (the redaction writes the fixed mark over an accepted draft action item, which the action_item update policy hides from the tenant role)', expires: '2026-12-31' },
   ],
   [
+    'ludy_meetings.meeting_copies_clear(uuid)',
+    'sealed-context definer (requires ctx_org_id; takes a meeting id only and writes only rows of the context org whose source is that meeting); reachable only from the meeting delete trigger path, the recorder-only redaction command and the text and draft retention shred',
+    { reason: 'Step 1 of 2 pre-registration for #6037 (clears the roadmap signal quote and the triage item text copied from a meeting, on its delete, redaction and text shred)', expires: '2026-12-31' },
+  ],
+  [
     'ludy_projects.personal_erase_portal_machinery(text)',
     'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off',
     {
