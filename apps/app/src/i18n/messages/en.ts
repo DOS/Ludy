@@ -8082,11 +8082,10 @@ export const en = {
       reviewNoteTranscript: 'The transcript ({count} lines) was written by a machine and you have not marked it as read. Sharing lets the readers of the meeting see it, so look it over before you confirm.',
       reviewed: 'I have read it',
       saveAsNote: 'Save as shared note',
-      saveAsNoteConfirmTitle: 'Save this summary as a shared note?',
-      saveAsNoteConfirmDesc: 'This meeting is visible to attendees only. Saving it as a shared note shares this summary with org members who have whole-org scope (excluding viewers and entity-restricted members).',
-      saveAsNoteConfirmAction: 'Save as shared note',
-      saveAsNoteUnsavedDraft: 'Your draft has unsaved changes. Click Save draft before saving as a shared note.',
+      saveAsPrivateNote: 'Save as my private note',
+      saveAsNoteUnsavedDraft: 'Your draft has unsaved changes. Click Save draft before saving it as a note.',
       savedAsNote: 'Saved as a shared note (marked for review until you edit it).',
+      savedAsPrivateNote: 'Saved as your private note, because this meeting is for attendees only (marked for review until you edit it). You can share it later from Notes.',
       openSavedNote: 'Open note',
     },
     redaction: {
@@ -10009,9 +10008,11 @@ export const en = {
     status: {
       active: 'Connected',
       expired: 'Expired, connect again',
+      owner_left: 'Needs reconnect',
       revoked: 'Disconnected',
       error: 'Error, connect again',
     },
+    ownerLeftNotice: 'The person who connected this provider is no longer an owner or admin, so the saved login cannot be used. An owner or admin needs to connect again.',
     states: {
       works: 'The connection works',
       wrong_credentials: 'The login is wrong',

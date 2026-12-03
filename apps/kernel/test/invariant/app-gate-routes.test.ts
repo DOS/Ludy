@@ -117,6 +117,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/projects/portal/feedback': { app: 'projects', gate: 'pending', why: '#5892 / #5894 (ADR-0062 client portal feedback pre-registration; gated in SQL via ludy_projects.public_page_org + runtime.appEntitled + portal_feedback -> 404)' },
   // #6022 Slice 7c-2 (eSign Wave 2): /api/sign/comment gated in SQL via ludy_sign.public_add_comment + org_app_on + entitlement -> opaque 404.
   '/api/sign/comment': { app: 'sign', gate: 'sql', why: '#6022 Slice 7c-2 (eSign public clause Q&A comment; gated in SQL via ludy_sign.public_add_comment + org_app_on + entitlement -> 404)' },
+  // #541 (Email E4): sandboxed HTML preview route; Step 2 moves to gate: 'runtime' (email.template.preview_html enforces MODULE_OFF + entitlement).
+  '/api/email/preview': { app: 'email', gate: 'pending', why: '#541 Email E4 (ticket-authenticated sandboxed template preview pre-registration; ticket minted behind authenticate() and GET re-checks session + runtime email.template.preview_html MODULE_OFF gate)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that
