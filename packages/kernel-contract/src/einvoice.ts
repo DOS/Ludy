@@ -343,6 +343,8 @@ export const zEInvoiceConnection = z.object({
   sellerTaxCode: z.string(),
   displayName: z.string(),
   status: z.enum(['active', 'expired', 'revoked', 'error']),
+  // Present when the connection cannot open its credential until an owner or admin connects again.
+  statusReason: z.enum(['owner_left']).nullable().optional(),
   lastTestState: z.enum(EINVOICE_CONNECTION_STATES).nullable(),
   lastTestedAt: z.iso.datetime({ offset: true }).nullable(),
 });

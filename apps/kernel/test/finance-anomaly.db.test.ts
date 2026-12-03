@@ -177,7 +177,7 @@ suite('anomaly flags on a purchase proposal (#2380)', () => {
     const { fileId } = await ingest(users.owner, pdfOf(number), `hd-${number}.pdf`, 'application/pdf');
     const { proposalId } = await extractAndPropose({ runtime: worker, store, extractor: reading(number, change) as never, extract, today: () => '2026-10-13' }, orgId, fileId);
     const read = await detailOf(users.owner, proposalId as string);
-    await rt.execute('kernel.proposal.edit', { id: proposalId, revision: read.revision, lineAccounts: [{ lineNo: 3, debitAccount: '6421' }] }, { actor: asUser(users.owner), orgId });
+    await rt.execute('kernel.proposal.edit', { id: proposalId, revision: read.revision, lineAccounts: [{ lineNo: 3, account: '6421' }] }, { actor: asUser(users.owner), orgId });
     return proposalId as string;
   }
   const approveOne = async (id: string) => {
@@ -306,7 +306,7 @@ suite('anomaly flags on a purchase proposal (#2380)', () => {
     const { proposalId } = await extractAndPropose({ runtime: worker, store, extractor: photoReader as never, extract, today: () => '2026-10-13' }, orgId, fileId);
     expect((await anomalies(proposalId as string)).map((c) => c.id)).toContain('anomaly_bank');
     const read = await detailOf(users.owner, proposalId as string);
-    await rt.execute('kernel.proposal.edit', { id: proposalId, revision: read.revision, lineAccounts: [{ lineNo: 3, debitAccount: '6421' }] }, { actor: asUser(users.owner), orgId });
+    await rt.execute('kernel.proposal.edit', { id: proposalId, revision: read.revision, lineAccounts: [{ lineNo: 3, account: '6421' }] }, { actor: asUser(users.owner), orgId });
     await approveOne(proposalId as string);
     // Its account is now on a booked document, yet the next invoice naming it is still a change: only an XML or a PDF read, whose account was checked against the text, makes history.
     const next = await propose('8741', withBank(PHOTO));

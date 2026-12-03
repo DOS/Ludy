@@ -49,10 +49,10 @@ function CustomerRow({
           {contact && <p className="text-xs text-subtle-foreground">{contact}</p>}
           <PartyDuplicates party={customer} canManage={canManage} ns="customers" />
         </TableCell>
-        <TableCell className="font-mono text-xs text-muted-foreground">{customer.taxCode ?? ''}</TableCell>
-        <TableCell className={`${NUM} text-muted-foreground`}>{f.number(customer.invoiceCount)}</TableCell>
-        <TableCell className="text-muted-foreground tabular-nums">{customer.lastInvoiceDate ? f.date(customer.lastInvoiceDate) : t('noInvoice')}</TableCell>
-        <TableCell className={`${NUM} font-medium text-foreground`}>{f.money(customer.receivable)}</TableCell>
+        <TableCell data-label={t('columns.taxCode')} className="font-mono text-xs text-muted-foreground">{customer.taxCode ?? ''}</TableCell>
+        <TableCell data-label={t('columns.invoices')} className={`${NUM} text-muted-foreground`}>{f.number(customer.invoiceCount)}</TableCell>
+        <TableCell data-label={t('columns.lastInvoice')} className="text-muted-foreground tabular-nums">{customer.lastInvoiceDate ? f.date(customer.lastInvoiceDate) : t('noInvoice')}</TableCell>
+        <TableCell data-label={t('columns.receivable')} className={`${NUM} font-medium text-foreground`}>{f.money(customer.receivable)}</TableCell>
         {canEdit && (
           <TableCell className="text-right">
             {!editing && (
@@ -134,7 +134,7 @@ export function CustomersPage() {
         <Empty title={term ? t('noMatch') : t('empty')} hint={term ? undefined : t('emptyHint')} />
       ) : (
         <>
-          <DataTable head={head} numeric={[2, 4]}>
+          <DataTable head={head} numeric={[2, 4]} stacked>
             {rows.map((c) => (
               <CustomerRow key={c.id} customer={c} others={rows} columns={head.length} canManage={canManage} canEdit={canEdit} />
             ))}

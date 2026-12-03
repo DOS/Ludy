@@ -139,12 +139,12 @@ describe('extractAndPropose sales learned account rules (#1452)', () => {
     });
     expect(payload.direction).toBe('sale');
     expect(payload.lines[0]).toMatchObject({
-      debitAccount: '5113',
+      account: '5113',
       accountRule: { source: 'learned', ruleId: RULE_SALE_ID, scope: 'vendor', matchKind: 'description' },
     });
     expect(payload.lines[0]?.reason).toContain('của khách hàng này');
     expect(payload.lines[1]).toMatchObject({
-      debitAccount: '511',
+      account: '511',
       accountRule: { source: 'builtin' },
     });
     expect(payload.journal.some((j) => j.accountCode === '5113' && j.credit === '1000000')).toBe(true);
@@ -166,7 +166,7 @@ describe('extractAndPropose sales learned account rules (#1452)', () => {
     });
     expect(payload.direction).toBeUndefined();
     expect(payload.lines[0]).toMatchObject({
-      debitAccount: '6422',
+      account: '6422',
       accountRule: { source: 'builtin' },
     });
   });
@@ -327,7 +327,7 @@ describe('categorization canonical party & empty-name fallback (#5349, #1452)', 
       direction: 'purchase',
       partyId: DUP_PARTY_ID,
       documentId: DOC_ID,
-      lines: [{ lineNo: 1, description: 'Cước dịch vụ internet', amount: '1000000', debitAccount: '242', reason: 'User', accountRule: { source: 'user' } }],
+      lines: [{ lineNo: 1, description: 'Cước dịch vụ internet', amount: '1000000', account: '242', reason: 'User', accountRule: { source: 'user' } }],
     });
     expect(learned).toEqual([{ ruleId: RULE_CREATED_ID, lineNo: 1, account: '242', created: true }]);
     const lockQueries = withLines.queries.filter((q) => q.sql.includes('from "ludy_kernel"."party"') && q.sql.toLowerCase().includes('for share'));
@@ -355,7 +355,7 @@ describe('categorization canonical party & empty-name fallback (#5349, #1452)', 
           direction: 'purchase',
           partyId: DUP_PARTY_ID,
           documentId: DOC_ID,
-          lines: [{ lineNo: 1, description: 'Cước dịch vụ internet', amount: '1000000', debitAccount: '242', reason: 'User', accountRule: { source: 'user' } }],
+          lines: [{ lineNo: 1, description: 'Cước dịch vụ internet', amount: '1000000', account: '242', reason: 'User', accountRule: { source: 'user' } }],
         },
       ),
     ).rejects.toMatchObject({ code: 'PARTY_CHANGING', status: 409 });
@@ -368,7 +368,7 @@ describe('categorization canonical party & empty-name fallback (#5349, #1452)', 
         direction: 'purchase',
         partyId: DUP_PARTY_ID,
         documentId: DOC_ID,
-        lines: [{ lineNo: 1, description: 'Cước dịch vụ internet', amount: '1000000', debitAccount: '6422', reason: 'Builtin', accountRule: { source: 'builtin' } }],
+        lines: [{ lineNo: 1, description: 'Cước dịch vụ internet', amount: '1000000', account: '6422', reason: 'Builtin', accountRule: { source: 'builtin' } }],
       },
     );
     expect(emptyLearned).toEqual([]);
@@ -376,7 +376,7 @@ describe('categorization canonical party & empty-name fallback (#5349, #1452)', 
   });
 
   it('skips DB queries on blank partyId and trims/lowercases padded uppercase partyId in learnFromApproval', async () => {
-    const userLine = { lineNo: 1, description: 'Cước dịch vụ internet', amount: '1000000', debitAccount: '242', reason: 'User', accountRule: { source: 'user' as const } };
+    const userLine = { lineNo: 1, description: 'Cước dịch vụ internet', amount: '1000000', account: '242', reason: 'User', accountRule: { source: 'user' as const } };
     const makeCtx = (trx: Transaction<Database>) =>
       ({
         trx,

@@ -43,7 +43,7 @@ describe('formatMoney', () => {
       ['negative adjustment', ['-100.5', '-0.5'], '-10.1'],
     ];
     for (const [name, amounts, vat] of cases) {
-      const lines = amounts.map((amount, i) => ({ debitAccount: String(6000 + i), amount, vatRate: '10%' }));
+      const lines = amounts.map((amount, i) => ({ account: String(6000 + i), amount, vatRate: '10%' }));
       const entry = previewPurchaseJournal(lines, vat);
       const shown = entry.map((l) => ({ debit: parse(formatMoney(l.debit, 'vi')), credit: parse(formatMoney(l.credit, 'vi')) }));
       const debits = shown.reduce((acc, l) => acc + l.debit, 0n);
