@@ -157,8 +157,40 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: 'Step 1 of 2 pre-registration for #542 (Email E5 double opt-in confirmation definer gated via publicPageAllowed in email-signup.ts)',
     expires: '2026-12-31',
   },
+  {
+    fn: 'ludy_email.unsubscribe_view(uuid,uuid,uuid,uuid,text)',
+    app: 'email',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'email-unsubscribe.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Step 1 of 2 pre-registration for #543 (Email E6: non-PII unsubscribe and topic preference view gated by org_app_on and publicPageAllowed)',
+    expires: '2026-12-31',
+  },
+  {
+    fn: 'ludy_email.unsubscribe_apply(uuid,uuid,uuid,uuid,text,text,uuid[],uuid[])',
+    app: 'email',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'email-unsubscribe.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Step 1 of 2 pre-registration for #543 (Email E6: idempotent one-click opt-out and preference update gated by org_app_on and publicPageAllowed)',
+    expires: '2026-12-31',
+  },
 ];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
+  [
+    'ludy_email.unsubscribe_token_revoke(text,uuid,uuid,text)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id or system actor); only reachable after Runtime enforces MODULE_OFF and entitlement',
+    { reason: 'Step 1 of 2 pre-registration for #543 (Email E6: records hashed unsubscribe token revocation in definer-only machinery)', expires: '2026-12-31' },
+  ],
+  [
+    'ludy_email.personal_data_erase_unsubscribe_revocations(uuid[])',
+    'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off',
+    { reason: 'Step 1 of 2 pre-registration for #543 (Email E6: PDPL erasure cleanup of unsubscribe_revocation rows)', expires: '2026-12-31' },
+  ],
   [
     'ludy_meetings.bot_session_open(uuid,text,integer)',
     'sealed-context definer (requires ctx_org_id, ctx_user_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only meetings.bot.start, which refuses without the consent record, takes the capture first and keeps the feature behind its env flag',
