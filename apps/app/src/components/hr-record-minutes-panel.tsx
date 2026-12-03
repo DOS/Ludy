@@ -13,22 +13,21 @@ import { toast } from '../lib/toast.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { ErrorText } from './ui.tsx';
 
-export function HrRecordMinutesPanel({
-  candidateId,
-  employeeId,
-}: {
-  candidateId?: string;
-  employeeId?: string;
-}) {
+type HrRecordMinutesPanelProps =
+  | { candidateId: string; employeeId?: never }
+  | { employeeId: string; candidateId?: never };
+
+export function HrRecordMinutesPanel(props: HrRecordMinutesPanelProps) {
   const t = useTranslations('hrMinutesCopy');
   const f = useFormat();
   const orgQuery = useQuery(orpc.org.get.queryOptions());
   const isManager = orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin';
-  const input = candidateId ? { candidateId } : employeeId ? { employeeId } : {};
+  const input =
+    props.candidateId !== undefined ? { candidateId: props.candidateId } : { employeeId: props.employeeId };
 
   const listQuery = useQuery({
     ...orpc.hr.minutesCopy.list.queryOptions({ input }),
-    enabled: isManager && Boolean(candidateId || employeeId),
+    enabled: isManager,
     staleTime: 5 * 60_000,
     refetchOnWindowFocus: false,
   });

@@ -156,7 +156,7 @@ export const zHrMinutesCopyListInput = z
     candidateId: zId.optional(),
     employeeId: zId.optional(),
   })
-  .refine((v) => !(v.candidateId && v.employeeId), 'Specify at most one of candidateId or employeeId');
+  .refine((v) => Boolean(v.candidateId) !== Boolean(v.employeeId), 'Specify exactly one of candidateId or employeeId');
 export type HrMinutesCopyListInput = z.infer<typeof zHrMinutesCopyListInput>;
 
 export const zHrMinutesCopyGetInput = z.strictObject({

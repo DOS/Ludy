@@ -147,9 +147,11 @@ export function MeetingHrAttachPanel({
     setTargetId(nextId);
     setConfirmRepeat(false);
     attach.reset();
-    const match = targetOptions.find((opt) => opt.id === nextId);
-    if (match) setSubjectName(match.name);
+    const match = nextId ? targetOptions.find((opt) => opt.id === nextId) : undefined;
+    setSubjectName(match ? match.name : '');
   };
+
+  const targetLoadError = kind === 'interview' ? candidatesQuery.error : employeesQuery.error;
 
   const canSubmit = targetId !== '' && subjectName.trim() !== '' && confirmed && !attach.isPending;
 
@@ -227,9 +229,11 @@ export function MeetingHrAttachPanel({
                   </NativeSelectOption>
                 ))}
               </NativeSelect>
-              {targetOptions.length === 0 && !candidatesQuery.isPending && !employeesQuery.isPending && (
+              {targetLoadError ? (
+                <ErrorText>{errorMessage(targetLoadError)}</ErrorText>
+              ) : targetOptions.length === 0 && !candidatesQuery.isPending && !employeesQuery.isPending ? (
                 <p className="text-xs text-muted-foreground">{t('noTargets')}</p>
-              )}
+              ) : null}
             </div>
           </div>
 
