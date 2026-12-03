@@ -750,7 +750,7 @@ async function ingestEvents(
   const hashTargets = new Set<string>();
   const extraK1Locks: string[] = [];
   for (const { event } of lockEntries) {
-    if (!event.contact.id) continue;
+    if (event.hiddenOnly && !event.contact.id) continue;
     if (TOMBSTONE_KEY_RE.test(event.contact.id)) extraK1Locks.push(event.contact.id);
     else hashTargets.add(event.contact.id);
   }
