@@ -2214,6 +2214,9 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'PLACE_STALE',
   'VY_RUN_BUSY',
   'CAREERS_QUERY_TOKEN_FORBIDDEN',
+  'FOLLOWUP_REPLY_NO_INBOX',
+  'FOLLOWUP_REPLY_AUTO_DRAFT_OFF',
+  'FOLLOWUP_REPLY_BUSY',
 ]);
 
 export function isKernelErrorCode(code: string): code is KernelErrorCode {

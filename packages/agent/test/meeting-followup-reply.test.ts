@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
-import { bindPorts, checkFollowupReply, checkMeetingFollowupReplies, FollowupReplyError, noKnowledge, type ModelPort } from '../src/member-vy/index.ts';
+import { bindPorts, checkFollowupReply, checkMeetingFollowupReplies, FollowupReplyError, noKnowledge, type ModelPort, type ModelPrompt } from '../src/member-vy/index.ts';
 
 const who = { orgId: '11111111-1111-4111-8111-111111111111', memberUserId: '22222222-2222-4222-8222-222222222222' };
-const portsWith = (text: string, onPrompt?: (prompt: { system: string; user: string; feature?: string }) => void) =>
+const portsWith = (text: string, onPrompt?: (prompt: ModelPrompt) => void) =>
   bindPorts(who, {
     model: {
       generate: async (_who, prompt) => {
@@ -84,15 +84,15 @@ describe('checkFollowupReply (#6299)', () => {
   });
 
   it('isolates untrusted replies inside runFeature boundary tags without leaking emails in prompt', async () => {
-    let seenPrompt: { system: string; user: string; feature?: string } | null = null;
+    const captured: { prompt: ModelPrompt | null } = { prompt: null };
     const res = await checkMeetingFollowupReplies(
       { language: 'vi', items: [items[0]!], replies },
       portsWith(JSON.stringify({ items: [{ n: 1, status: 'confirmed', r: 1, quote: 'Mục hợp đồng bản cuối OK rồi' }] }), (p) => {
-        seenPrompt = p;
+        captured.prompt = p;
       }),
     );
-    expect(seenPrompt?.feature).toBe('meetings.followup_reply');
-    expect(seenPrompt?.user).not.toContain('khach@example.test');
+    expect(captured.prompt?.feature).toBe('meetings.followup_reply');
+    expect(captured.prompt?.user).not.toContain('khach@example.test');
     expect(res.answer.items[0]).toEqual({ n: 1, status: 'confirmed', r: 1, quote: 'Mục hợp đồng bản cuối OK rồi' });
   });
 

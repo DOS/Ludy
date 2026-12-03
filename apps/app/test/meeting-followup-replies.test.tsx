@@ -18,8 +18,27 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   return {
     ...(await importOriginal<object>()),
     useParams: () => ({ slug: 'acme' }),
-    Link: ({ children, to, params, search }: { children?: ReactNode; to: string; params?: Record<string, string>; search?: Record<string, string> }) =>
-      createElement('a', { href: `${to.replace(/\$(\w+)/g, (_match, name: string) => params?.[name] ?? '')}${search ? `?c=${search.c}` : ''}` }, children),
+    Link: ({
+      children,
+      to,
+      params,
+      search,
+      'data-testid': testId,
+    }: {
+      children?: ReactNode;
+      to: string;
+      params?: Record<string, string>;
+      search?: Record<string, string>;
+      'data-testid'?: string;
+    }) =>
+      createElement(
+        'a',
+        {
+          href: `${to.replace(/\$(\w+)/g, (_match, name: string) => params?.[name] ?? '')}${search ? `?c=${search.c}` : ''}`,
+          ...(testId ? { 'data-testid': testId } : {}),
+        },
+        children,
+      ),
   };
 });
 
