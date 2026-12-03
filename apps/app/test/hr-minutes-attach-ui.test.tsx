@@ -32,19 +32,21 @@ vi.mock('../src/lib/api.ts', () => {
     orpc: {
       org: {
         get: opts('org'),
-        hrMinutesAttach: { ...opts('hr-attach-switch'), set: { call: vi.fn() } },
+        hrMinutesAttach: { get: opts('hr-attach-switch'), set: { call: vi.fn() }, key: () => ['hr-attach-switch'] },
       },
       meetings: {
         minutesHr: {
-          ...opts('meetings-hr-links'),
+          list: opts('meetings-hr-links'),
           attach: { call: vi.fn() },
           detach: { call: vi.fn() },
+          key: () => ['meetings-hr-links'],
         },
       },
       hr: {
         minutesCopy: {
-          ...opts('hr-minutes-copy'),
+          list: opts('hr-minutes-copy'),
           delete: { call: vi.fn() },
+          key: () => ['hr-minutes-copy'],
         },
         recruiting: { candidates: { list: opts('hr-candidates') } },
         payroll: { employees: { list: opts('hr-employees') } },

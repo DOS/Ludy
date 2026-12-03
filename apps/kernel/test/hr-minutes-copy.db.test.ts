@@ -163,7 +163,7 @@ suite('ADR-0063 Slice C HR minutes attach commands, isolation, and erasure (#591
       });
     const owner = await person('owner');
     const adminRecorder = await person('admin-rec');
-    const scopedAdmin = await person('scoped-admin');
+    const scopedMember = await person('scoped-member');
     const memberRecorder = await person('member-rec');
     const attendee = await person('attendee');
     const viewer = await person('viewer');
@@ -172,11 +172,11 @@ suite('ADR-0063 Slice C HR minutes attach commands, isolation, and erasure (#591
     await adminPool.query(
       `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
        VALUES ($1, $2, 'admin'),
-              ($1, $3, 'admin'),
+              ($1, $3, 'member'),
               ($1, $4, 'member'),
               ($1, $5, 'member'),
               ($1, $6, 'viewer')`,
-      [orgId, adminRecorder, scopedAdmin, memberRecorder, attendee, viewer],
+      [orgId, adminRecorder, scopedMember, memberRecorder, attendee, viewer],
     );
     const { rows: entities } = await adminPool.query<{ id: string }>(
       `SELECT id::text AS id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default`,
@@ -190,12 +190,12 @@ suite('ADR-0063 Slice C HR minutes attach commands, isolation, and erasure (#591
       [orgId, branchEntity, owner],
     );
     await adminPool.query(
-      `INSERT INTO ludy_kernel.member_legal_entity (org_id, user_id, legal_entity_id)
-       VALUES ($1, $2, $3)`,
-      [orgId, scopedAdmin, branchEntity],
+      `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+       VALUES ($1, $2, 'external_accountant', $3, $4)`,
+      [orgId, scopedMember, branchEntity, owner],
     );
 
-    return { orgId, owner, adminRecorder, scopedAdmin, memberRecorder, attendee, viewer, defaultEntity, branchEntity };
+    return { orgId, owner, adminRecorder, scopedMember, memberRecorder, attendee, viewer, defaultEntity, branchEntity };
   }
 
   async function seedMeeting(
@@ -557,13 +557,29 @@ suite('ADR-0063 Slice C HR minutes attach commands, isolation, and erasure (#591
     );
     expect(sensitiveAudit.rows.length).toBeGreaterThanOrEqual(1);
 
-    // Legal-entity-scoped admin cannot see defaultEntity candidate's minutes copy.
-    const scopedEmpty = await rt.query<HrMinutesCopyListResult>(
-      'hr.minutes_copy.list',
-      { candidateId },
-      { actor: asUser(o1.scopedAdmin), orgId: o1.orgId },
-    );
-    expect(scopedEmpty.items).toEqual([]);
+    // Entity-scoped member is refused HR minutes copy queries, and le_scope RLS isolates record_minutes by legal entity.
+    expect(
+      await errCode(rt.query('hr.minutes_copy.list', { candidateId }, { actor: asUser(o1.scopedMember), orgId: o1.orgId })),
+    ).toBe('FORBIDDEN');
+    const leClient = await adminPool.connect();
+    try {
+      await leClient.query('BEGIN');
+      await leClient.query(
+        `SELECT ludy_kernel.ctx_write(jsonb_build_object(
+          'v', 1, 'org', $1::uuid, 'actor', 'user', 'user', $2::uuid, 'role', 'admin', 'le_scope', jsonb_build_array($3::text), 'flags', '[]'::jsonb
+        ))`,
+        [o1.orgId, o1.owner, o1.branchEntity],
+      );
+      await leClient.query('SET LOCAL ROLE ludy_tenant');
+      const { rows: branchScopedRows } = await leClient.query<{ id: string }>(
+        'SELECT id FROM ludy_hr.record_minutes WHERE org_id = $1 AND id = $2',
+        [o1.orgId, copy.id],
+      );
+      expect(branchScopedRows).toEqual([]);
+      await leClient.query('ROLLBACK');
+    } finally {
+      leClient.release();
+    }
 
     // Non-HR meeting attendee & viewer are refused HR copy queries and meetings.minutes.hr_links.
     expect(

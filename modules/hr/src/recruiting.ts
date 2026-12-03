@@ -1828,14 +1828,8 @@ export const candidateErase = defineCommand({
       })
       .where('org_id', '=', ctx.orgId)
       .where('candidate_id', '=', existing.id)
-      .where((eb) =>
-        eb.or([
-          eb('erased_at', 'is', null),
-          eb('summary', '!=', '[erased]'),
-          eb(sql<boolean>`decisions <> '[]'::jsonb`, '=', true),
-          eb(sql<boolean>`action_items <> '[]'::jsonb`, '=', true),
-          eb('consent_subject_name', '!=', HR_ERASED_NAME),
-        ]),
+      .where(
+        sql<boolean>`(erased_at IS NULL OR summary <> '[erased]' OR decisions <> '[]'::jsonb OR action_items <> '[]'::jsonb OR consent_subject_name <> ${HR_ERASED_NAME})`,
       )
       .execute();
     ctx.audit({

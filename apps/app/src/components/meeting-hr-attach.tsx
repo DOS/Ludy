@@ -27,6 +27,14 @@ import { toast } from '../lib/toast.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { ErrorText } from './ui.tsx';
 
+function hasHrModule(): boolean {
+  try {
+    return installedModules().includes('hr');
+  } catch {
+    return false;
+  }
+}
+
 function errorCode(error: unknown): string | null {
   if (!error || typeof error !== 'object') return null;
   const direct = (error as { code?: unknown }).code;
@@ -54,7 +62,7 @@ export function MeetingHrAttachPanel({
   const orgQuery = useQuery(orpc.org.get.queryOptions());
   const role = orgQuery.data?.role;
   const isManager = role === 'owner' || role === 'admin';
-  const hrInstalled = installedModules().includes('hr');
+  const hrInstalled = hasHrModule();
 
   const canSeePanel = isRecorder || isManager;
   const linksQuery = useQuery({
