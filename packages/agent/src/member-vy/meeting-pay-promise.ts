@@ -561,9 +561,14 @@ function candidateTextForLine(line: MeetingPayPromiseLine, meetingDay: string): 
 }
 
 function jsonObject(raw: string): unknown {
-  const trimmed = raw.trim();
-  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/iu);
-  const candidate = fenced ? (fenced[1] ?? '').trim() : trimmed;
+  let candidate = raw.trim();
+  if (candidate.startsWith('```') && candidate.endsWith('```') && candidate.length >= 6) {
+    let inner = candidate.slice(3, -3);
+    if (/^json(?:\s|\{|\[)/iu.test(inner)) {
+      inner = inner.slice(4);
+    }
+    candidate = inner.trim();
+  }
   const first = candidate.indexOf('{');
   const last = candidate.lastIndexOf('}');
   if (first !== 0 || last !== candidate.length - 1 || last <= first) {

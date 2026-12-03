@@ -81,7 +81,7 @@ describe('extractGroundedPayDates (#6098 step 2)', () => {
 
 describe('checkMeetingPayPromise (#6098 step 2)', () => {
   it('accepts a grounded relative payment promise and copies cited line from input', () => {
-    const out = checkMeetingPayPromise(JSON.stringify({ proposal: { n: 1, date: '2026-12-11' } }), {
+    const out = checkMeetingPayPromise(`\`\`\`json\n${JSON.stringify({ proposal: { n: 1, date: '2026-12-11' } })}\n\`\`\``, {
       ...BASE,
       lines: [line('  Khách hẹn thứ Sáu tuần sau\nem chuyển khoản.  ')],
     });
