@@ -26,11 +26,13 @@ const KERNEL_SCREENS = {
     { path: 'ai-connections', app: 'ai', find: 'aiConnections' },
     { path: 'settings' },
     // The other tabs of Settings (#3589), each with its own address; the first tab is `settings` itself. Ctrl K finds each by its tab name. The accounting tab opens where finance runs, the
-    // connections tab (the bank feed, the e-invoice provider, the bank account numbers, and eSign setup #4797) where finance or sign runs, and the sales and quotes tabs (the deal board, the quotes) where crm runs.
+    // connections tab (the bank feed, the e-invoice provider, the bank account numbers, and eSign setup #4797) where finance or sign runs. Since lean nav F9 (#4799) "Bán hàng" (`settings/sales`) also holds the quotes and the
+    // booking cards, and "Tài khoản của tôi" (`settings/security`) the notification preferences: the addresses `settings/bookings`, `settings/quotes` and `settings/notifications` redirect to them (apps/app/src/router.tsx)
+    // and are still found with Ctrl K by their old names (the quotes, as before, where crm runs: the quote card is crm's).
     { path: 'settings/members', find: 'settingsMembers' },
     { path: 'settings/apps', find: 'settingsApps' },
     { path: 'settings/bookings', find: 'settingsBookings' },
-    { path: 'settings/sales', find: 'settingsSales', modules: ['crm'] },
+    { path: 'settings/sales', find: 'settingsSales' },
     { path: 'settings/quotes', find: 'settingsQuotes', modules: ['crm'] },
     { path: 'settings/accounting', find: 'settingsAccounting', modules: ['finance'] },
     { path: 'settings/connections', find: 'settingsConnections', modules: ['finance', 'sign'] },

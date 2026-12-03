@@ -545,6 +545,13 @@ import {
   zHrRecruitingBriefResult,
 } from './hr-recruiting.ts';
 import {
+  zHrContractRenew,
+  zHrContractRenewalCheckAsk,
+  zHrContractRenewalCheckResult,
+  zHrContractRenewalPreviewAsk,
+  zHrContractRenewalPreviewResult,
+} from './hr-stage9c.ts';
+import {
   zHrCandidateReturningHistory,
   zHrInterviewBookingLinkCancel,
   zHrInterviewBookingLinkCancelled,
@@ -703,6 +710,11 @@ export const hrContract = {
   },
   employee: {
     contractPdf: oc.input(zHrEmployeeContractPdfAsk).output(zHrEmployeeContractPdf),
+  },
+  contract: {
+    renewalPreview: oc.input(zHrContractRenewalPreviewAsk).output(zHrContractRenewalPreviewResult),
+    renewalCheck: oc.input(zHrContractRenewalCheckAsk).output(zHrContractRenewalCheckResult),
+    renew: oc.input(zHrContractRenew).output(zHrWritten),
   },
   executive: {
     dashboard: oc.input(zHrExecutiveDashboardAsk).output(zHrExecutiveDashboardResult),

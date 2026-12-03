@@ -351,6 +351,12 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
     await r.load();
     return `${r.state.location.pathname}${r.state.location.searchStr}`;
   };
+  // The addresses of the Settings pages merged into another (lean nav F9, #4799), each with the page that opens now.
+  const MOVED_SETTINGS = new Map([
+    ['/o/acme/settings/bookings', '/o/acme/settings/sales'],
+    ['/o/acme/settings/quotes', '/o/acme/settings/sales'],
+    ['/o/acme/settings/notifications', '/o/acme/settings/security'],
+  ]);
   // The addresses docs/plan/crm.md wrote for the CRM screens, each with the address that opens the screen now.
   const CRM_ALIASES = new Map([
     ['/o/acme/crm', '/o/acme/bookings'],
@@ -368,7 +374,7 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
     }
     // The kernel's screens open whatever the modules, but a tab of Settings that serves one app (the sales tab, crm) opens where that app runs.
     const kernelOpen = MODULE_SCREENS.kernel.routes.filter((r) => !('modules' in r) || r.modules.some((m: string) => session.modules.includes(m))).map((r) => `/o/acme/${r.path.replaceAll(/\$[a-z]+/gi, '0190-abc')}`);
-    for (const path of [...kernelOpen, ...addresses('finance')]) expect(await landing(path), path).toBe(path);
+    for (const path of [...kernelOpen, ...addresses('finance')]) expect(await landing(path), path).toBe(MOVED_SETTINGS.get(path) ?? path);
     // The router matches without regard to case, and so does the guard.
     for (const path of ['/o/acme/Bookings', '/o/acme/SOCIAL/new', '/o/acme/Print/Social-Plan']) expect(await landing(path), path).toBe('/o/acme/overview');
     session.modules = ['kernel'];
@@ -379,7 +385,7 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
         expect(screenInstalled(session.modules, path), path).toBe(true);
         // The comment inbox of CV1 moved into the Inbox group (CV3, #2306): its old address is still a route, and it lands on the Inbox's comments.
         // The `crm/...` addresses open the CRM screens in the Engage app (#2435).
-        const lands = path === '/o/acme/social/comments' ? '/o/acme/social/inbox' : (CRM_ALIASES.get(path) ?? path);
+        const lands = path === '/o/acme/social/comments' ? '/o/acme/social/inbox' : (CRM_ALIASES.get(path) ?? MOVED_SETTINGS.get(path) ?? path);
         expect(await landing(path), path).toBe(lands);
       }
     }

@@ -329,7 +329,7 @@ export function NotificationsPage() {
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {/* The preferences are a card of Settings (NT-1, #3592), the tab "Thông báo của tôi". */}
-        <Link to="/o/$slug/settings/notifications" params={{ slug }} hash={NOTIFICATION_SETTINGS_ID} className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), PHONE_TARGET)}>
+        <Link to="/o/$slug/settings/security" params={{ slug }} hash={NOTIFICATION_SETTINGS_ID} className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), PHONE_TARGET)}>
           {t('settingsLink')}
         </Link>
         <Button

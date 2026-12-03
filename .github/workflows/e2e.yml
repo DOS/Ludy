@@ -15,18 +15,23 @@ concurrency:
 
 jobs:
   # The suite ran as one job: 130 tests one after another took 22 to 24 minutes against a 25-minute timeout (#2788). It runs in
-  # four shards now, each its own job with its own docker compose stack (fresh volumes), balanced by measured file time
+  # five shards now (four until #3756: the measured time of the suite had grown to about 2500 s of tests, a 20-minute job with the stack
+  # build and the browser install no longer had room for a slow runner), each its own job with its own docker compose stack (fresh volumes), balanced by measured file time
   # (tools/ci/e2e-shards.mjs, times in tools/ci/e2e-test-times.json). A spec file is never split and never skipped:
   # tools/test/e2e-shards.test.ts checks that every file is in exactly one shard. The required check "Playwright on docker
   # compose" is the gate job below, which passes only when every shard passed.
   shard:
-    name: Playwright shard ${{ matrix.shard }} of 4
+    name: Playwright shard ${{ matrix.shard }} of 5
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Measured on dev (2026-12-02, #3756): about 2 to 3 minutes of setup (Chromium with its system packages, the stack build) and,
+    # with four shards, 7 to 13 minutes of tests. Five shards plan about 505 s of tests each (about 9 minutes with the runner's
+    # overhead), 12 minutes in all. The browser install alone took 6 minutes once, so 25 minutes leaves twice the measured time
+    # and still cancels a hung job.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        shard: ['1', '2', '3', '4']
+        shard: ['1', '2', '3', '4', '5']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,8 +47,62 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter "@ludy/e2e"
 
+      # The browser's system packages (35 MB of fonts and libraries) come from the runner's Ubuntu mirror with `apt-get`, and one run
+      # spent 10 min 47 s on them at 54 kB/s (#3756; the browser download itself took 7 s). The .deb files are cached by Playwright
+      # version and runner image: on a hit `apt-get` finds them in /var/cache/apt/archives and downloads nothing. apt itself only
+      # compares the size of a file it finds there, so the step after the restore checks the name and the SHA-256 of every cached
+      # file against the signed package index and deletes one that does not match (apt then fetches it again). Only a push to dev or
+      # main saves the cache (merged code); a pull request only restores it. Never add restore-keys, never save from a pull request,
+      # and never restore this cache in a job that holds a secret.
+      - name: Playwright version
+        id: playwright
+        run: |
+          echo "version=$(pnpm --filter @ludy/e2e exec playwright --version | grep -oE '[0-9]+(\.[0-9]+)+' | head -n1)" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}-$(uname -m)" >> "$GITHUB_OUTPUT"
+
+      # The cache action runs as the runner user: it can only put the files in this directory when the runner owns it (apt, as root, still writes there).
+      - name: Let the cache restore the apt packages
+        run: sudo chown "$(id -un)" /var/cache/apt/archives
+
+      # Pull requests only read the cache; a push to dev or main saves it (below), so a pull request can never fill it.
+      - name: Restore the cached apt packages
+        id: browser-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /var/cache/apt/archives/*.deb
+          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.image }}-${{ steps.playwright.outputs.version }}
+
+      # A file is deleted unless its name is the one apt gives the package named inside it, and its SHA-256 is the one the signed package
+      # index lists for that package, version and architecture. The browser itself (7 s to download) is not cached: nothing checks it.
+      - name: Check the cached apt packages against the package index
+        if: steps.browser-cache.outputs.cache-hit == 'true'
+        run: |
+          shopt -s nullglob
+          sudo apt-get update -qq
+          for deb in /var/cache/apt/archives/*.deb; do
+            fields=$(dpkg-deb -f "$deb" Package Architecture Version 2>/dev/null || true)
+            IFS='|' read -r p a v <<< "$(printf '%s\n' "$fields" | awk -F': ' '/^Package:/ { p = $2 } /^Architecture:/ { a = $2 } /^Version:/ { v = $2 } END { print p "|" a "|" v }')"
+            want=''
+            if [ -n "$p" ] && [ -n "$a" ] && [ -n "$v" ] && [ "$(basename "$deb")" = "${p}_${v//:/%3a}_${a}.deb" ]; then
+              want=$(apt-cache show "$p:$a=$v" 2>/dev/null | awk '/^SHA256:/ { print $2; exit }' || true)
+            fi
+            have=$(sha256sum "$deb" | awk '{ print $1 }')
+            if [ -z "$want" ] || [ "$want" != "$have" ]; then
+              echo "Dropping $deb: it is not the file the package index lists under that name"
+              sudo rm -f "$deb"
+            fi
+          done
+
       - name: Install Chromium
         run: pnpm --filter @ludy/e2e exec playwright install --with-deps chromium
+
+      # Only a push to dev or main saves the packages the install fetched (a hit saves nothing).
+      - name: Save the apt packages for the next runs
+        if: github.event_name == 'push' && steps.browser-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /var/cache/apt/archives/*.deb
+          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.image }}-${{ steps.playwright.outputs.version }}
 
       # Fresh volumes on every run: the runner starts empty.
       - name: Build and start the stack
@@ -54,7 +113,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           echo "E2E_SHARD_STARTED=$(date +%s)" >> "$GITHUB_ENV"
-          mapfile -t files < <(node tools/ci/e2e-shards.mjs "$SHARD" 4)
+          mapfile -t files < <(node tools/ci/e2e-shards.mjs "$SHARD" 5)
           echo "Running ${#files[@]} spec files"
           pnpm --filter @ludy/e2e exec playwright test "${files[@]}"
 
@@ -67,8 +126,8 @@ jobs:
           started="${E2E_SHARD_STARTED:-}"
           [ -n "$started" ] || exit 0
           elapsed=$(( $(date +%s) - started ))
-          planned=$(node tools/ci/e2e-shards.mjs --plan 4 | awk -F'|' -v n="$SHARD" '$2 ~ "^ "n" of" { gsub(/ /, "", $4); print $4 "s" }')
-          printf 'Playwright shard %s of 4: tests ran %dm%02ds (planned test time %s, job timeout 20m)\n' "$SHARD" $((elapsed / 60)) $((elapsed % 60)) "$planned" >> "$GITHUB_STEP_SUMMARY"
+          planned=$(node tools/ci/e2e-shards.mjs --plan 5 | awk -F'|' -v n="$SHARD" '$2 ~ "^ "n" of" { gsub(/ /, "", $4); print $4 "s" }')
+          printf 'Playwright shard %s of 5: tests ran %dm%02ds (planned test time %s, job timeout 25m)\n' "$SHARD" $((elapsed / 60)) $((elapsed % 60)) "$planned" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Stack logs
         if: failure()
@@ -111,8 +170,62 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter "@ludy/e2e"
 
+      # The browser's system packages (35 MB of fonts and libraries) come from the runner's Ubuntu mirror with `apt-get`, and one run
+      # spent 10 min 47 s on them at 54 kB/s (#3756; the browser download itself took 7 s). The .deb files are cached by Playwright
+      # version and runner image: on a hit `apt-get` finds them in /var/cache/apt/archives and downloads nothing. apt itself only
+      # compares the size of a file it finds there, so the step after the restore checks the name and the SHA-256 of every cached
+      # file against the signed package index and deletes one that does not match (apt then fetches it again). Only a push to dev or
+      # main saves the cache (merged code); a pull request only restores it. Never add restore-keys, never save from a pull request,
+      # and never restore this cache in a job that holds a secret.
+      - name: Playwright version
+        id: playwright
+        run: |
+          echo "version=$(pnpm --filter @ludy/e2e exec playwright --version | grep -oE '[0-9]+(\.[0-9]+)+' | head -n1)" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}-$(uname -m)" >> "$GITHUB_OUTPUT"
+
+      # The cache action runs as the runner user: it can only put the files in this directory when the runner owns it (apt, as root, still writes there).
+      - name: Let the cache restore the apt packages
+        run: sudo chown "$(id -un)" /var/cache/apt/archives
+
+      # Pull requests only read the cache; a push to dev or main saves it (below), so a pull request can never fill it.
+      - name: Restore the cached apt packages
+        id: browser-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /var/cache/apt/archives/*.deb
+          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.image }}-${{ steps.playwright.outputs.version }}
+
+      # A file is deleted unless its name is the one apt gives the package named inside it, and its SHA-256 is the one the signed package
+      # index lists for that package, version and architecture. The browser itself (7 s to download) is not cached: nothing checks it.
+      - name: Check the cached apt packages against the package index
+        if: steps.browser-cache.outputs.cache-hit == 'true'
+        run: |
+          shopt -s nullglob
+          sudo apt-get update -qq
+          for deb in /var/cache/apt/archives/*.deb; do
+            fields=$(dpkg-deb -f "$deb" Package Architecture Version 2>/dev/null || true)
+            IFS='|' read -r p a v <<< "$(printf '%s\n' "$fields" | awk -F': ' '/^Package:/ { p = $2 } /^Architecture:/ { a = $2 } /^Version:/ { v = $2 } END { print p "|" a "|" v }')"
+            want=''
+            if [ -n "$p" ] && [ -n "$a" ] && [ -n "$v" ] && [ "$(basename "$deb")" = "${p}_${v//:/%3a}_${a}.deb" ]; then
+              want=$(apt-cache show "$p:$a=$v" 2>/dev/null | awk '/^SHA256:/ { print $2; exit }' || true)
+            fi
+            have=$(sha256sum "$deb" | awk '{ print $1 }')
+            if [ -z "$want" ] || [ "$want" != "$have" ]; then
+              echo "Dropping $deb: it is not the file the package index lists under that name"
+              sudo rm -f "$deb"
+            fi
+          done
+
       - name: Install Chromium
         run: pnpm --filter @ludy/e2e exec playwright install --with-deps chromium
+
+      # Only a push to dev or main saves the packages the install fetched (a hit saves nothing).
+      - name: Save the apt packages for the next runs
+        if: github.event_name == 'push' && steps.browser-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /var/cache/apt/archives/*.deb
+          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.image }}-${{ steps.playwright.outputs.version }}
 
       # Fresh volumes on every run: the runner starts empty.
       - name: Build and start the stack with the fake model
