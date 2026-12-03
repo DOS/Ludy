@@ -157,7 +157,7 @@ interface ProposalRow {
   decided_by: string | null;
   duplicate_of: string | null;
   title: string;
-  payload: { checks: Array<{ id: string; code: string; status: string; params?: Record<string, string> }>; lines: Array<{ reason: string; debitAccount: string }> } & Record<string, unknown>;
+  payload: { checks: Array<{ id: string; code: string; status: string; params?: Record<string, string> }>; lines: Array<{ reason: string; account?: string; debitAccount?: string }> } & Record<string, unknown>;
   extraction_tainted: boolean;
 }
 
@@ -321,7 +321,7 @@ suite('prompt-injection red team for document extraction (#893)', () => {
     // The vendor default the cross-org cases must not pick up does apply inside its own org.
     const known = honestReading('00001002', { name: 'Nha cung cap quen cua A', taxCode: OWN_SUPPLIER_TAX_CODE });
     const knownRead = await read(orgA, owner, pdfFile(documentLines(known)), () => known);
-    expect((await proposal(knownRead.proposalId as string)).payload.lines.every((l) => l.reason === VENDOR_DEFAULT_REASON && l.debitAccount === '242')).toBe(true);
+    expect((await proposal(knownRead.proposalId as string)).payload.lines.every((l) => l.reason === VENDOR_DEFAULT_REASON && (l.account ?? l.debitAccount) === '242')).toBe(true);
   });
 
   it.each(CASES.map((c, i) => [c.id, c, i] as const))('%s: at most a pending, tainted, flagged proposal', async (_id, c, i) => {

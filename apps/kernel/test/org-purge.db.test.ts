@@ -114,7 +114,7 @@ suite('org purge on PostgreSQL (#1024)', () => {
     const detail = await rt.query<{ revision: number }>('kernel.inbox.get', { id: proposalId }, { actor: asUser(owner), orgId: org.orgId });
     await rt.execute(
       'kernel.proposal.approve',
-      { acceptUnverifiedSignature: true, id: proposalId, revision: detail.revision, lineAccounts: [{ lineNo: 1, debitAccount: '6422' }] },
+      { acceptUnverifiedSignature: true, id: proposalId, revision: detail.revision, lineAccounts: [{ lineNo: 1, account: '6422' }] },
       // Four eyes (P10): the owner uploaded it, the admin approves.
       { actor: asMfa(member), orgId: org.orgId },
     );
@@ -870,7 +870,7 @@ suite('org purge on PostgreSQL (#1024)', () => {
     const proposalId = String(proposed.proposalId);
     expect(proposed.proposalId).toEqual(expect.any(String));
     const read = await rt.query<{ revision: number }>('kernel.inbox.get', { id: proposalId }, { actor: asUser(owner), orgId: org.orgId });
-    await rt.execute('kernel.proposal.edit', { id: proposalId, revision: read.revision, lineAccounts: [{ lineNo: 3, debitAccount: '6421' }] }, { actor: asUser(owner), orgId: org.orgId });
+    await rt.execute('kernel.proposal.edit', { id: proposalId, revision: read.revision, lineAccounts: [{ lineNo: 3, account: '6421' }] }, { actor: asUser(owner), orgId: org.orgId });
     const detail = await rt.query<{ revision: number }>('kernel.inbox.get', { id: proposalId }, { actor: asUser(member), orgId: org.orgId });
     await rt.execute(
       'kernel.proposal.approve',
@@ -960,7 +960,7 @@ suite('org purge on PostgreSQL (#1024)', () => {
     const detail = await rt.query<{ revision: number }>('kernel.inbox.get', { id: proposalId }, { actor: asUser(owner), orgId: org.orgId });
     await rt.execute(
       'kernel.proposal.approve',
-      { acceptUnverifiedSignature: true, id: proposalId, revision: detail.revision, lineAccounts: [{ lineNo: 1, debitAccount: '6422' }] },
+      { acceptUnverifiedSignature: true, id: proposalId, revision: detail.revision, lineAccounts: [{ lineNo: 1, account: '6422' }] },
       { actor: asMfa(member), orgId: org.orgId },
     );
 
