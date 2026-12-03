@@ -89,6 +89,18 @@ export const hrManifest = defineModule({
       ),
       // Departments per legal entity (#3412, #4300): optional team structure with default pay_function and optional L1 leave manager. Org master data: internal.
       department: columns(['org_id', 'id', 'legal_entity_id', 'name', 'code', 'pay_function', 'manager_user_id', 'archived_at', 'created_by', 'created_at', 'updated_at']),
+      // Employee self-service PIT dependent registration drafts (#6010 Stage 9B): reviewed by owner/admin before writing payroll_dependent.
+      dependent_request: columns(
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'relationship', 'registered_on', 'status', 'reviewed_by', 'reviewed_at', 'payroll_dependent_id', 'created_by', 'created_at', 'updated_at'],
+        {
+          full_name: 'pii',
+          birth_date: 'pii',
+          national_id_sealed: 'national_id',
+          tax_code_sealed: 'national_id',
+          note: 'pii',
+          decision_note: 'pii',
+        },
+      ),
       // Employee hardware/asset handover checklist (#4528 Stage 6C): owners/admins manage, linked employee reads non-sensitive own items.
       employee_asset_handover: columns(
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'asset_code', 'asset_name', 'handed_over_on', 'returned_on', 'status', 'cleared_by', 'created_by', 'created_at', 'updated_at'],
@@ -184,10 +196,10 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'period_month', 'kind', 'amount', 'status', 'reviewed_by', 'reviewed_at', 'payroll_run_id', 'created_by', 'created_at', 'updated_at'],
         { title: 'pii', note: 'pii', decision_note: 'pii' },
       ),
-      // Employee leave requests with L1 -> final approval state machine (#4300): reason and decision_note hold user-written PII/text.
+      // Employee leave requests with L1 -> final approval state machine (#4300, #6010 Stage 9B): reason, decision_note, and BHXH claim metadata hold user-written PII/text.
       leave_request: columns(
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'month', 'start_on', 'end_on', 'kind', 'days', 'status', 'l1_approver_user_id', 'l1_acted_at', 'final_acted_by', 'final_acted_at', 'payroll_leave_entry_id', 'created_by', 'created_at', 'updated_at'],
-        { reason: 'pii', decision_note: 'pii' },
+        { reason: 'pii', decision_note: 'pii', hospital_discharge_on: 'pii', bhxh_certificate_no: 'pii' },
       ),
       // Employee offboarding checklist tasks linking Stage 6C assets, workspace access revocation, and final leave/severance settlement (#5425 Stage 8D).
       // `settlement_amount` stays `internal` in the global bare-column map (`audit-facts.test.ts`): commands omit raw `settlement_amount` from `ctx.audit` so employee figures never enter WORM `audit_event`.
@@ -238,7 +250,12 @@ export const hrManifest = defineModule({
       ),
       // The layout of one bank's bulk-salary file (#2532): the columns, their headers and the content text. Configuration, no person's data: internal.
       payroll_bank_template: columns(['org_id', 'id', 'legal_entity_id', 'name', 'layout', 'created_by', 'created_at', 'updated_at']),
-      payroll_dependent: columns(['org_id', 'id', 'legal_entity_id', 'employee_id', 'relation', 'registered_on', 'ended_on', 'created_by', 'created_at'], { display_name: 'pii' }),
+      payroll_dependent: columns(['org_id', 'id', 'legal_entity_id', 'employee_id', 'relation', 'registered_on', 'ended_on', 'created_by', 'created_at'], {
+        display_name: 'pii',
+        birth_date: 'pii',
+        national_id_sealed: 'national_id',
+        tax_code_sealed: 'national_id',
+      }),
       payroll_employee: columns(['org_id', 'id', 'legal_entity_id', 'department_id', 'job_title', 'user_id', 'status', 'ended_on', 'erased_at', 'finalization_authorized_years', 'is_foreign', 'work_permit_exempt', 'created_by', 'created_at', 'updated_at'], {
         display_name: 'pii',
         // The code of the bank the person is paid at (#2897): a plain column (a bank's code alone identifies no one), read only by the audited sensitive paths, cleared by the erasure.
@@ -391,6 +408,7 @@ export const hrManifest = defineModule({
     { type: 'hr.contract_addendum', table: 'contract_addendum', legalEntityScoped: true, audit: 'command' },
     // Departments per legal entity (#3412): edited and archived by commands, so it is their audit target.
     { type: 'hr.department', table: 'department', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.dependent_request', table: 'dependent_request', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_asset_handover', table: 'employee_asset_handover', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.interview_booking_link', table: 'interview_booking_link', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.interview_scorecard', table: 'interview_scorecard', legalEntityScoped: true, audit: 'command' },

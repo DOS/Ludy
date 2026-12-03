@@ -609,7 +609,8 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.department': { from: 'ludy_hr.department', omit: [] },
   'hr.payroll_employee': { from: 'ludy_hr.payroll_employee', omit: ['national_id_sealed', 'bank_account_sealed', 'tax_code_sealed', 'insurance_number_sealed', 'work_permit_number_sealed'] },
   'hr.payroll_employment': { from: 'ludy_hr.payroll_employment', omit: [] },
-  'hr.payroll_dependent': { from: 'ludy_hr.payroll_dependent', omit: [] },
+  'hr.payroll_dependent': { from: 'ludy_hr.payroll_dependent', omit: ['national_id_sealed', 'tax_code_sealed'] },
+  'hr.dependent_request': { from: 'ludy_hr.dependent_request', omit: ['national_id_sealed', 'tax_code_sealed'] },
   'hr.payroll_run': { from: 'ludy_hr.payroll_run', omit: [] },
   'hr.payroll_line': { from: 'ludy_hr.payroll_line', omit: [] },
   // The layouts of the bank's bulk-salary file (#2532): configuration (names, column keys and headers, a content text), no person's data.
