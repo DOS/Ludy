@@ -627,6 +627,30 @@ function caldavFailure(error: unknown): DomainError {
   return new DomainError('CALDAV_PROVIDER_FAILED', 503, 'Máy chủ lịch không phản hồi đúng, hãy thử lại sau');
 }
 
+const SANDBOX_COMMENT_WINDOW_MS = 60_000;
+const SANDBOX_COMMENT_PER_MINUTE = 30;
+const SANDBOX_COMMENT_MAX_ORGS = 10_000;
+
+// Sliding 60-second per-org rate limit for offline sandbox comments, pruning expired org buckets on the oldest-first Map (#2331 item 3).
+export function takeSandboxStamp(stamps: Map<string, number[]>, orgId: string, now: number, maxOrgs: number = SANDBOX_COMMENT_MAX_ORGS): boolean {
+  for (const [key, list] of stamps) {
+    const newest = list[list.length - 1];
+    if (newest !== undefined && now - newest < SANDBOX_COMMENT_WINDOW_MS) break;
+    stamps.delete(key);
+  }
+  const existing = stamps.get(orgId);
+  const recent = existing ? existing.filter((t) => now - t < SANDBOX_COMMENT_WINDOW_MS) : [];
+  if (!existing && stamps.size >= maxOrgs) return false;
+  if (recent.length >= SANDBOX_COMMENT_PER_MINUTE) {
+    if (recent.length === 0) stamps.delete(orgId);
+    else stamps.set(orgId, recent);
+    return false;
+  }
+  stamps.delete(orgId);
+  stamps.set(orgId, [...recent, now]);
+  return true;
+}
+
 // sendInviteMail unset: invite mail is off (tests, or an embedder without mail). channels unset: no channel can be
 // connected through the API (the list and disconnect still work).
 // taxLookup unset: the public tax registry lookup is off (issue #324, TAX_CODE_LOOKUP_URL).
@@ -4643,11 +4667,12 @@ export function createRpcHandler(
       deleteSavedReply: os.conversations.deleteSavedReply.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.saved_reply_delete', input, { actor, orgId }))),
       sandboxComment: os.conversations.sandboxComment.handler(({ context, input }) =>
         inOrg(context, async (orgId, actor) => {
+          if (!channels?.sandbox) throw new DomainError('CHANNEL_PROVIDER_DISABLED', 404, 'Kênh thử nghiệm (sandbox) chưa được bật');
           // The intake is shared by every org, so a demo comment is limited per org: thirty a minute.
-          const stamp = Date.now();
-          const recent = (sandboxStamps.get(orgId) ?? []).filter((t) => stamp - t < 60_000);
-          if (recent.length >= 30) throw new ORPCError('TOO_MANY_REQUESTS', { status: 429, message: 'Tạo bình luận thử quá nhanh, hãy thử lại sau một phút' });
-          sandboxStamps.set(orgId, [...recent, stamp]);
+          const stamp = (channels.connectClock ?? Date.now)();
+          if (!takeSandboxStamp(sandboxStamps, orgId, stamp)) {
+            throw new ORPCError('TOO_MANY_REQUESTS', { status: 429, message: 'Tạo bình luận thử quá nhanh, hãy thử lại sau một phút' });
+          }
           const made = await runtime.execute<{ accountId: string; events: ConversationEvent[] }>('kernel.conversation.sandbox_comment', input, { actor, orgId });
           const body = sandboxNoticeBody({ ...made, connectionId: input.connectionId });
           await runtime.orgless(async (db) => {
