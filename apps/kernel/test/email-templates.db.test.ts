@@ -496,7 +496,7 @@ suite('email block templates, sandboxed preview, and message log on PostgreSQL (
         preheader: '',
         blocks: [
           { type: 'heading', level: 1, text: 'Welcome to {{org_name}}' },
-          { type: 'text', text: '{{inviter_name}} invited you as {{role}}. {{expires_at}}' },
+          { type: 'text', text: '{{inviter}} invited you as {{role_label}}. {{expires_at}}' },
           { type: 'button', label: 'Accept invite', url: '{{accept_url}}' },
         ],
       },
@@ -509,6 +509,6 @@ suite('email block templates, sandboxed preview, and message log on PostgreSQL (
     expect(enInviteRes.status).toBe(200);
     expect(sentMails).toHaveLength(1);
     expect(sentMails[0]!.subject).toBe('[EN INVITE] Join Org b');
-    expect(sentMails[0]!.html).toContain('invited you as Admin.');
+    expect(sentMails[0]!.html).toContain('invited you as admin.');
   });
 });
