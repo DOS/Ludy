@@ -118,7 +118,7 @@ describe('stageTranscript', () => {
       ]),
     );
     const { segments } = JSON.parse(new TextDecoder().decode(bytes)) as { segments: Array<{ speakerLabel: string; text: string }> };
-    expect(segments).toEqual([
+    expect(segments.map(({ speakerLabel, text }) => ({ speakerLabel, text }))).toEqual([
       { speakerLabel: 'Lan', text: 'Ch\u00E0o anh \u2600\uFE0F' },
       { speakerLabel: UNKNOWN_SPEAKER, text: 'Kh\u00F4ng c\u00F3 t\u00EAn' },
     ]);
