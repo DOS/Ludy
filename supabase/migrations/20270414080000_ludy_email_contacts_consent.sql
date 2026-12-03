@@ -71,7 +71,6 @@ REVOKE ALL ON FUNCTION ludy_email.consent_event_append_only() FROM PUBLIC, ludy_
 DROP TRIGGER IF EXISTS append_only_row ON ludy_email.consent_event;
 CREATE TRIGGER append_only_row BEFORE UPDATE OR DELETE ON ludy_email.consent_event
   FOR EACH ROW EXECUTE FUNCTION ludy_email.consent_event_append_only();
-ALTER TABLE ludy_email.consent_event ENABLE ALWAYS TRIGGER append_only_row;
 
 -- ---------------------------------------------------------------------------
 -- 3. ludy_email.subscription (derived from latest consent_event)
