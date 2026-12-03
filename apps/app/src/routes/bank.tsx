@@ -104,7 +104,8 @@ export function StatementImportPreview({
         </Alert>
       )}
       <SkippedStatementRowsAlert rows={skippedRows} count={skippedRowCount} testId="bank-skipped-rows" />
-      <DataTable numeric={[4, 5, 6]} stacked head={[t('columns.row'), t('columns.date'), t('columns.reference'), t('columns.description'), t('columns.moneyIn'), t('columns.moneyOut'), t('columns.balance'), t('columns.status')]}>
+      {/* Left as a table on a phone: the preview lists up to PREVIEW_ROWS rows, which as cards would be a very long scroll before the Import button (#6192). */}
+      <DataTable numeric={[4, 5, 6]} head={[t('columns.row'), t('columns.date'), t('columns.reference'), t('columns.description'), t('columns.moneyIn'), t('columns.moneyOut'), t('columns.balance'), t('columns.status')]}>
         {shownRows.map((row) => {
           const out = row.amount?.startsWith('-') ?? false;
           return (

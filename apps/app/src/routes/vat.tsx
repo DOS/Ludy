@@ -73,15 +73,18 @@ export function InvoiceTable({ invoices, partyLabel }: { invoices: Invoice[]; pa
               {i === 0 ? f.date(invoice.issueDate) : ''}
               {i === 0 && invoice.saleDate && <span className="block text-xs text-subtle-foreground">{t('saleOn', { date: f.date(invoice.saleDate) })}</span>}
             </TableCell>
-            <TableCell data-label={i === 0 ? t('columns.number') : undefined} className="font-mono text-xs text-foreground">
-              {i === 0 ? `${invoice.series ? `${invoice.series}-` : ''}${invoice.number}` : ''}
+            <TableCell data-label={t('columns.number')} className="font-mono text-xs text-foreground">
+              {/* The second and later rates of an invoice repeat its number and buyer on a phone only, so each card says which invoice it belongs to; the table keeps them blank (#6192). */}
+              {i === 0 ? `${invoice.series ? `${invoice.series}-` : ''}${invoice.number}` : <span className="sm:hidden">{`${invoice.series ? `${invoice.series}-` : ''}${invoice.number}`}</span>}
             </TableCell>
             <TableCell className="text-foreground">
-              {i === 0 && (
+              {i === 0 ? (
                 <>
                   {invoice.partyName}
                   {invoice.partyTaxCode && <span className="block font-mono text-xs text-subtle-foreground">{invoice.partyTaxCode}</span>}
                 </>
+              ) : (
+                <span className="sm:hidden">{invoice.partyName}</span>
               )}
             </TableCell>
             <TableCell data-label={t('columns.rate')} className="text-muted-foreground">{t(`rates.${rate.rate}`)}</TableCell>

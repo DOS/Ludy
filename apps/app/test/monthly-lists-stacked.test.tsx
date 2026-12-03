@@ -12,11 +12,12 @@ function readSrc(file: string): string {
 const SCREENS: Array<[file: string, stackedTables: number, labels: number]> = [
   ['customers.tsx', 1, 4],
   ['vendors.tsx', 1, 4],
-  ['bank.tsx', 2, 10],
+  // bank: the lines table only; the statement import preview (up to 300 rows) stays a table, as cards it would be a very long scroll.
+  ['bank.tsx', 1, 13],
   ['bank-matched.tsx', 1, 6],
   ['payment-reminders.tsx', 1, 5],
-  ['vat.tsx', 3, 10],
-  ['ledger.tsx', 1, 8],
+  ['vat.tsx', 3, 14],
+  ['ledger.tsx', 1, 9],
 ];
 
 describe('monthly list screens stack into cards on a phone (#6192)', () => {
