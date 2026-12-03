@@ -69,6 +69,7 @@ export function SignPublicHubDirectory({
                     ) : null}
                     <Badge variant="outline">{tSign('pagesCount', { count: String(item.pageCount) })}</Badge>
                     {item.requireEmailOtp ? <Badge variant="outline">{t('otpRequiredBadge')}</Badge> : null}
+                    {item.hasCountersigner ? <Badge variant="secondary">{t('countersignBadge')}</Badge> : null}
                   </div>
                   <CardTitle className="text-base leading-snug">{item.title}</CardTitle>
                   {item.description ? <CardDescription>{item.description}</CardDescription> : null}
@@ -126,6 +127,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
 
   const [recipientName, setRecipientName] = useState('');
   const [recipientEmail, setRecipientEmail] = useState('');
+  const [mergeValues, setMergeValues] = useState<Record<string, string>>(() => Object.create(null) as Record<string, string>);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
 
@@ -155,6 +157,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
     setOtpError(null);
     setRecipientName('');
     setRecipientEmail('');
+    setMergeValues(() => Object.create(null) as Record<string, string>);
     setStarting(false);
     setStartError(null);
   }, []);
@@ -359,6 +362,8 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
       name: recipientName,
       email: effectiveEmail,
       emailRequired: snapshotView.emailRequired,
+      mergeVariables: snapshotView.mergeVariables,
+      mergeValues,
     });
     if (!checked.ok) {
       setStartError(tDirect(checked.errorKey));
@@ -374,6 +379,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
         name: checked.name,
         email: checked.email,
         otpSessionToken,
+        ...(checked.mergeValues ? { mergeValues: checked.mergeValues } : {}),
       });
       if (itemSessionRef.current !== session) return;
       handoffDirectSigningToken(started.signingToken, (opts) => navigate(opts as never));
@@ -492,6 +498,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
                 viewState={viewState}
                 name={recipientName}
                 email={recipientEmail}
+                mergeValues={mergeValues}
                 starting={starting}
                 startError={startError}
                 pdfBytes={pdfBytes}
@@ -505,6 +512,19 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
                 }}
                 onEmailChange={(value) => {
                   setRecipientEmail(value);
+                  setStartError(null);
+                }}
+                onMergeValueChange={(key, value) => {
+                  setMergeValues((prev) => {
+                    const next = Object.assign(Object.create(null), prev) as Record<string, string>;
+                    Object.defineProperty(next, key, {
+                      value,
+                      enumerable: true,
+                      writable: true,
+                      configurable: true,
+                    });
+                    return next;
+                  });
                   setStartError(null);
                 }}
                 onPageChange={setPageNumber}

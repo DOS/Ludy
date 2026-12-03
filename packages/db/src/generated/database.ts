@@ -5685,6 +5685,7 @@ export interface SignSignerTable {
   delegated_from_email: string | null;
   delegation_reason: string | null;
   delegation_count: Generated<number>;
+  user_id: string | null;
 }
 
 /** ludy_sign.signing_event */
@@ -5770,6 +5771,7 @@ export interface SignTemplateRoleTable {
   require_email_otp: Generated<boolean>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  fixed_user_id: string | null;
 }
 
 /** ludy_sign.template */
