@@ -5399,6 +5399,12 @@ export function createRpcHandler(
           }),
         ),
         pushHook: os.marketplace.connections.pushHook.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.marketplace_connection.push_hook', input, { actor, orgId }))),
+        setAutoConfirm: os.marketplace.connections.setAutoConfirm.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới đổi được cài đặt tự động xác nhận');
+            return runtime.execute<{ id: string; autoConfirm: boolean }>('finance.marketplace_connection.set_auto_confirm', input, { actor, orgId });
+          }),
+        ),
         pollNow: os.marketplace.connections.pollNow.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
             await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới lấy đơn từ sàn được');
