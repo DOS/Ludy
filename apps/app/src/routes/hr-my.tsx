@@ -837,7 +837,7 @@ export function HrSelfServicePage() {
           ) : payslipsQ.error ? (
             <ErrorText>{errorMessage(payslipsQ.error)}</ErrorText>
           ) : payslips.length === 0 ? (
-            <Empty title={t('payslips.empty')} />
+            <Empty title={t('payslips.empty')} hint={t('payslips.emptyHint')} />
           ) : (
             <DataTable head={[t('payslips.month'), t('payslips.gross'), t('payslips.net'), '']} numeric={[1, 2]} stacked>
               {payslips.map((p) => {
