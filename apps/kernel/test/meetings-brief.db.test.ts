@@ -486,8 +486,9 @@ suite("Vy's brief before a meeting (#3543)", () => {
     await linkParty(custMeeting, cust);
     expect((await facts('lan', { meetingId: custMeeting })).supplier).toBeNull();
 
-    // Viewer role and entity-scoped member fail closed on supplier summary (supplier: null, no error), and Finance-off runtime returns supplier: null.
-    expect((await facts('viewer', { meetingId: supMeeting })).supplier).toBeNull();
+    // Viewer role is refused on both meetings.brief.facts and finance.supplier.brief_summary; entity-scoped member and Finance-off runtime fail closed (supplier: null, no error).
+    expect(await refuses(facts('viewer', { meetingId: supMeeting }))).toBe('FORBIDDEN');
+    expect(await refuses(runtime.query('finance.supplier.brief_summary', { partyId: sup }, { actor: asUser('viewer'), orgId }))).toBe('FORBIDDEN');
     expect((await facts('branch', { meetingId: supMeeting })).supplier).toBeNull();
     expect((await facts('lan', { meetingId: supMeeting }, noCrm)).supplier).toBeNull();
 
