@@ -82,13 +82,22 @@ jobs:
           for deb in /var/cache/apt/archives/*.deb; do
             fields=$(dpkg-deb -f "$deb" Package Architecture Version 2>/dev/null || true)
             IFS='|' read -r p a v <<< "$(printf '%s\n' "$fields" | awk -F': ' '/^Package:/ { p = $2 } /^Architecture:/ { a = $2 } /^Version:/ { v = $2 } END { print p "|" a "|" v }')"
+            base=$(basename "$deb")
             want=''
-            if [ -n "$p" ] && [ -n "$a" ] && [ -n "$v" ] && [ "$(basename "$deb")" = "${p}_${v//:/%3a}_${a}.deb" ]; then
-              want=$(apt-cache show "$p:$a=$v" 2>/dev/null | awk '/^SHA256:/ { print $2; exit }' || true)
+            if [ -n "$p" ] && [ -n "$a" ] && [ -n "$v" ]; then
+              # Ubuntu 26.04 publishes some packages for an architecture variant (amd64v3): the package says amd64, the file name says amd64v3.
+              case "$base" in
+                "${p}_${v//:/%3a}_${a}.deb" | "${p}_${v//:/%3a}_${a}"v[0-9].deb)
+                  variant=${base#"${p}_${v//:/%3a}_"}
+                  variant=${variant%.deb}
+                  want=$({ apt-cache show "$p:$a=$v"; if [ "$variant" != "$a" ]; then apt-cache show "$p:$variant=$v"; fi; } 2>/dev/null | awk '/^SHA256:/ { print $2 }' || true)
+                  ;;
+              esac
             fi
             have=$(sha256sum "$deb" | awk '{ print $1 }')
-            if [ -z "$want" ] || [ "$want" != "$have" ]; then
-              echo "Dropping $deb: it is not the file the package index lists under that name"
+            if ! printf '%s\n' "$want" | grep -qx "$have"; then
+              echo "Dropping $base: it is not a file the package index lists under that name (package $p $v $a, index SHA-256 ${want:-none}, file $have)"
+              apt-cache show "$p:$a=$v" 2>&1 | grep -E '^(Architecture|Filename|SHA256):' | sed 's/^/    /' || true
               sudo rm -f "$deb"
             fi
           done
@@ -205,13 +214,22 @@ jobs:
           for deb in /var/cache/apt/archives/*.deb; do
             fields=$(dpkg-deb -f "$deb" Package Architecture Version 2>/dev/null || true)
             IFS='|' read -r p a v <<< "$(printf '%s\n' "$fields" | awk -F': ' '/^Package:/ { p = $2 } /^Architecture:/ { a = $2 } /^Version:/ { v = $2 } END { print p "|" a "|" v }')"
+            base=$(basename "$deb")
             want=''
-            if [ -n "$p" ] && [ -n "$a" ] && [ -n "$v" ] && [ "$(basename "$deb")" = "${p}_${v//:/%3a}_${a}.deb" ]; then
-              want=$(apt-cache show "$p:$a=$v" 2>/dev/null | awk '/^SHA256:/ { print $2; exit }' || true)
+            if [ -n "$p" ] && [ -n "$a" ] && [ -n "$v" ]; then
+              # Ubuntu 26.04 publishes some packages for an architecture variant (amd64v3): the package says amd64, the file name says amd64v3.
+              case "$base" in
+                "${p}_${v//:/%3a}_${a}.deb" | "${p}_${v//:/%3a}_${a}"v[0-9].deb)
+                  variant=${base#"${p}_${v//:/%3a}_"}
+                  variant=${variant%.deb}
+                  want=$({ apt-cache show "$p:$a=$v"; if [ "$variant" != "$a" ]; then apt-cache show "$p:$variant=$v"; fi; } 2>/dev/null | awk '/^SHA256:/ { print $2 }' || true)
+                  ;;
+              esac
             fi
             have=$(sha256sum "$deb" | awk '{ print $1 }')
-            if [ -z "$want" ] || [ "$want" != "$have" ]; then
-              echo "Dropping $deb: it is not the file the package index lists under that name"
+            if ! printf '%s\n' "$want" | grep -qx "$have"; then
+              echo "Dropping $base: it is not a file the package index lists under that name (package $p $v $a, index SHA-256 ${want:-none}, file $have)"
+              apt-cache show "$p:$a=$v" 2>&1 | grep -E '^(Architecture|Filename|SHA256):' | sed 's/^/    /' || true
               sudo rm -f "$deb"
             fi
           done

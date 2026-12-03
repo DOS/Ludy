@@ -122,7 +122,8 @@ describe('Playwright shards', () => {
     // apt trusts the size of a file it finds in its archive, so on a hit every cached package is checked (name and hash) against the signed index before the install.
     expect(text.match(/if: steps\.browser-cache\.outputs\.cache-hit == 'true'/g)).toHaveLength(2);
     expect(text.match(/sha256sum "\$deb"/g)).toHaveLength(2);
-    expect(text.match(/"\$\(basename "\$deb"\)" = "\$\{p\}_\$\{v\/\/:\/%3a\}_\$\{a\}\.deb"/g)).toHaveLength(2);
+    // The name is `<package>_<version, : as %3a>_<arch>.deb`, or with an architecture variant after the arch (amd64v3 on Ubuntu 26.04).
+    expect(text.match(/"\$\{p\}_\$\{v\/\/:\/%3a\}_\$\{a\}\.deb" \| "\$\{p\}_\$\{v\/\/:\/%3a\}_\$\{a\}"v\[0-9\]\.deb\)/g)).toHaveLength(2);
     expect(text).not.toContain('restore-keys');
     expect(text).not.toMatch(/allow-unauthenticated|AllowUnauthenticated|--force-yes/);
     // In each job: the version (the key), the chown of only the apt archives, the restore, the check, the install, then the save.
