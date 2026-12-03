@@ -60,6 +60,7 @@ export type ModelFeature =
   | 'meetings.sales_insight'
   | 'meetings.label_suggest'
   | 'meetings.followup_note'
+  | 'meetings.followup_reply'
   | 'meetings.deal_update'
   | 'projects.tasks_from_note'
   | 'projects.tasks_from_source'

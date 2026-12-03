@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { describe, expect, it } from 'vitest';
+import { bindPorts, checkFollowupReply, checkMeetingFollowupReplies, FollowupReplyError, noKnowledge, type ModelPort } from '../src/member-vy/index.ts';
+
+const who = { orgId: '11111111-1111-4111-8111-111111111111', memberUserId: '22222222-2222-4222-8222-222222222222' };
+const portsWith = (text: string, onPrompt?: (prompt: { system: string; user: string; feature?: string }) => void) =>
+  bindPorts(who, {
+    model: {
+      generate: async (_who, prompt) => {
+        onPrompt?.(prompt);
+        return { text, usage: { inputTokens: 20, outputTokens: 15 } };
+      },
+    } satisfies ModelPort,
+    memory: { read: async () => [], write: async () => ({ id: 'm1' }), forget: async () => undefined },
+    knowledge: noKnowledge,
+  });
+
+const items = [
+  { title: 'Gửi hợp đồng bản cuối', who: 'Lan', when: 'thứ Sáu' },
+  { title: 'Chốt lịch giao hàng đợt 1', who: 'Minh', when: 'tuần sau' },
+  { title: 'Cập nhật phụ lục giá', who: 'Hà', when: '15/12' },
+];
+
+const replies = [
+  {
+    address: 'khach@example.test',
+    receivedAt: '2026-12-03T10:00:00.000Z',
+    text: 'Bên anh đã nhận email. Mục hợp đồng bản cuối OK rồi, gửi qua để ký nhé. Tuy nhiên lịch giao hàng tuần sau chưa kịp đâu, dời sang đầu tháng sau giúp anh.',
+  },
+];
+
+describe('checkFollowupReply (#6299)', () => {
+  it('keeps exact quotes verified against cited reply and orders all items', () => {
+    const out = checkFollowupReply(
+      JSON.stringify({
+        items: [
+          { n: 2, status: 'disputed', r: 1, quote: 'lịch giao hàng tuần sau chưa kịp đâu, dời sang đầu tháng sau giúp anh.' },
+          { n: 1, status: 'confirmed', r: 1, quote: 'Mục hợp đồng bản cuối OK rồi, gửi qua để ký nhé.' },
+        ],
+      }),
+      items,
+      replies,
+    );
+    expect(out.dropped).toBe(0);
+    expect(out.items).toEqual([
+      { n: 1, status: 'confirmed', r: 1, quote: 'Mục hợp đồng bản cuối OK rồi, gửi qua để ký nhé.' },
+      { n: 2, status: 'disputed', r: 1, quote: 'lịch giao hàng tuần sau chưa kịp đâu, dời sang đầu tháng sau giúp anh.' },
+      { n: 3, status: 'no_word', r: null, quote: null },
+    ]);
+  });
+
+  it('drops fabricated quotes, out-of-range indices, links, stealth controls, and duplicate items cleanly', () => {
+    const out = checkFollowupReply(
+      JSON.stringify({
+        items: [
+          { n: 1, status: 'confirmed', r: 1, quote: 'Câu bịa không có trong thư trả lời.' },
+          { n: 2, status: 'confirmed', r: 99, quote: 'OK' },
+          { n: 3, status: 'disputed', r: 1, quote: 'Xem thêm tại https://evil.test' },
+          { n: 1, status: 'confirmed', r: 1, quote: 'Mục hợp đồng bản cuối OK rồi' },
+          { n: 99, status: 'confirmed', r: 1, quote: 'OK' },
+        ],
+      }),
+      items,
+      [
+        ...replies,
+        {
+          address: 'other@example.test',
+          receivedAt: '2026-12-03T11:00:00.000Z',
+          text: 'Xem thêm tại https://evil.test hoặc \u200Bẩn danh.',
+        },
+      ],
+    );
+    expect(out.dropped).toBe(4);
+    expect(out.items).toEqual([
+      { n: 1, status: 'confirmed', r: 1, quote: 'Mục hợp đồng bản cuối OK rồi' },
+      { n: 2, status: 'no_word', r: null, quote: null },
+      { n: 3, status: 'no_word', r: null, quote: null },
+    ]);
+  });
+
+  it('throws FOLLOWUP_REPLY_UNPARSABLE on non-JSON or missing items array', () => {
+    expect(() => checkFollowupReply('not json', items, replies)).toThrow(FollowupReplyError);
+    expect(() => checkFollowupReply('{"wrong": []}', items, replies)).toThrow(FollowupReplyError);
+  });
+
+  it('isolates untrusted replies inside runFeature boundary tags without leaking emails in prompt', async () => {
+    let seenPrompt: { system: string; user: string; feature?: string } | null = null;
+    const res = await checkMeetingFollowupReplies(
+      { language: 'vi', items: [items[0]!], replies },
+      portsWith(JSON.stringify({ items: [{ n: 1, status: 'confirmed', r: 1, quote: 'Mục hợp đồng bản cuối OK rồi' }] }), (p) => {
+        seenPrompt = p;
+      }),
+    );
+    expect(seenPrompt?.feature).toBe('meetings.followup_reply');
+    expect(seenPrompt?.user).not.toContain('khach@example.test');
+    expect(res.answer.items[0]).toEqual({ n: 1, status: 'confirmed', r: 1, quote: 'Mục hợp đồng bản cuối OK rồi' });
+  });
+
+  it('throws FOLLOWUP_REPLY_NOTHING when items or replies are empty', async () => {
+    await expect(checkMeetingFollowupReplies({ language: 'vi', items: [], replies }, portsWith('{}'))).rejects.toMatchObject({
+      code: 'FOLLOWUP_REPLY_NOTHING',
+    });
+    await expect(checkMeetingFollowupReplies({ language: 'vi', items, replies: [] }, portsWith('{}'))).rejects.toMatchObject({
+      code: 'FOLLOWUP_REPLY_NOTHING',
+    });
+  });
+});

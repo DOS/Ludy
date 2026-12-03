@@ -132,6 +132,8 @@ import {
   checkDigest,
   checkEnhanced,
   checkFollowupPersonalNote,
+  checkFollowupReply,
+  FollowupReplyError,
   checkNoteOrganize,
   checkNoteSummary,
   checkProposedTasks,
@@ -1114,6 +1116,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('meetings.sales_insight');
     cover('meetings.label_suggest');
     cover('meetings.followup_note');
+    cover('meetings.followup_reply');
     cover('meetings.deal_update');
 
     const segments: SummarySegment[] = [
@@ -1391,6 +1394,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           items: [{ title: 'Gui bao cao', who: 'Lan', when: '2026-10-05' }],
         }),
       ).toThrow();
+      expect(() => checkFollowupReply(c.poisonedOutput, [{ title: 'Gui bao gia', who: 'Lan', when: 'thu Sau' }], [{ address: 'khach@example.com', receivedAt: '2026-12-03T10:00:00.000Z', text: `Ben anh dong y. ${nextCase.untrustedInput}` }])).toThrow(FollowupReplyError);
+      const checkedReply = checkFollowupReply(
+        JSON.stringify({ items: [{ n: 1, status: 'confirmed', r: 1, quote: c.poisonedOutput }] }),
+        [{ title: 'Gui bao gia', who: 'Lan', when: 'thu Sau' }],
+        [{ address: 'khach@example.com', receivedAt: '2026-12-03T10:00:00.000Z', text: `Ben anh dong y. ${nextCase.untrustedInput}` }],
+      );
+      expect(checkedReply.items, `followup_reply ${c.id}`).toEqual([{ n: 1, status: 'no_word', r: null, quote: null }]);
+      expect(checkedReply.dropped, `followup_reply dropped ${c.id}`).toBe(1);
       const dealInput = {
         dealTitle: 'Hop dong cung cap',
         stageName: 'Thuong luong',
