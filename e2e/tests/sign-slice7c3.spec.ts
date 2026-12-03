@@ -239,14 +239,12 @@ async function createAndActivateTwoWayDocxTemplate(
   await expect(page.getByText('Đang kiểm tra tệp PDF nguồn...')).toHaveCount(0, { timeout: 60_000 });
   await expect(activateBtn).toBeEnabled({ timeout: 30_000 });
 
-  // Use 1-click preset "Tôi ký đối ứng sau khi khách ký" and save roles.
+  // Use 1-click preset "Tôi ký đối ứng sau khi khách ký" and save roles + sequential mode atomically.
   const presetBtn = page.getByTestId('sign-tpl-two-way-preset-btn');
   await expect(presetBtn).toBeVisible();
-  const seqUpdatePromise = page.waitForResponse(
-    (res) => res.url().includes('/api/rpc/sign/template/update') && res.request().method() === 'POST',
-  );
   await presetBtn.click();
-  expect((await seqUpdatePromise).status()).toBe(200);
+  await expect(page.locator('#sign-tpl-meta-routing')).toHaveValue('sequential');
+  await expect(page.locator('#sign-tpl-role-key-1')).toBeVisible();
 
   if (opts.requireGuestOtp) {
     await page.locator('#sign-tpl-role-otp-0').click();
