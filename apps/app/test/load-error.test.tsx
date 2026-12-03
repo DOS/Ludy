@@ -29,7 +29,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => ({
   Link: ({ to, children }: { to: string; children: unknown }) => <a href={to}>{children as never}</a>,
 }));
 
-const { LoadError, retryAndRefocus } = await import('../src/components/ui.tsx');
+const { LoadError, retryFocus, retryLoad } = await import('../src/components/ui.tsx');
 const { VendorsPage } = await import('../src/routes/vendors.tsx');
 
 const render = (node: React.ReactNode, locale: 'vi' | 'en' = 'vi') =>
@@ -58,32 +58,39 @@ describe('LoadError', () => {
     expect(html).toMatch(/<button[^>]*aria-busy="true"/);
   });
 
-  it('retries by one refetch and then gives the button its focus back, also when the refetch fails', async () => {
-    const order: string[] = [];
-    await retryAndRefocus(
-      () => {
-        order.push('refetch');
-        return Promise.resolve();
-      },
-      () => order.push('focus'),
-    );
-    expect(order).toEqual(['refetch', 'focus']);
-    const failing: string[] = [];
-    await expect(
-      retryAndRefocus(
-        () => {
-          failing.push('refetch');
-          return Promise.reject(new Error('still down'));
-        },
-        () => failing.push('focus'),
-      ),
-    ).rejects.toThrow('still down');
-    expect(failing).toEqual(['refetch', 'focus']);
+  it('retries by one refetch, marks that the alert on screen afterwards takes the focus, and lets the mark lapse', async () => {
+    vi.useFakeTimers();
+    try {
+      const refetch = vi.fn(() => Promise.resolve());
+      await retryLoad(refetch, 1000);
+      expect(refetch).toHaveBeenCalledTimes(1);
+      expect(retryFocus.pending).toBe(true);
+      vi.advanceTimersByTime(1001);
+      expect(retryFocus.pending).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      retryFocus.pending = false;
+    }
+  });
+
+  it('keeps the mark, and so the focus, when the refetch itself fails', async () => {
+    vi.useFakeTimers();
+    try {
+      await expect(retryLoad(() => Promise.reject(new Error('still down')), 1000)).rejects.toThrow('still down');
+      expect(retryFocus.pending).toBe(true);
+      vi.advanceTimersByTime(1001);
+      expect(retryFocus.pending).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      retryFocus.pending = false;
+    }
   });
 });
 
 describe('a screen with a failed list load', () => {
   it('shows the worded error and the retry on the vendors list, not an empty list', () => {
+    // A query that errored with no data would be refetched on mount, which shows the skeleton: the test holds it as the screen shows it after a failed load.
+    client.current.setDefaultOptions({ queries: { retryOnMount: false } });
     const query = client.current.getQueryCache().build(client.current, { queryKey: ['parties', 'list', {}], queryFn: () => Promise.reject(new Error('Không kết nối được máy chủ. Thử lại sau ít phút.')) });
     query.setState({ ...query.state, status: 'error', fetchStatus: 'idle', error: new Error('Không kết nối được máy chủ. Thử lại sau ít phút.'), errorUpdateCount: 1 });
     const html = render(<VendorsPage />);
