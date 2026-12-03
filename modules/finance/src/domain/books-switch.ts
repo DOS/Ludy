@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// What an entity's books switch to Circular 99 looks like today (issue #1403, slice B1, extended to non-December fiscal years in #5309): the books in force, a choice for a year to come, why a switch is not offered, and the first fiscal-year start it can start
-// from. Pure, so it is tested without a database; books-regime.ts reads the facts and ludy_finance.set_books_regime() enforces the same rules, and is the one that cannot be skipped.
-import { addCalendarDays, type BooksBlocker, type BooksRegimeEntity } from '@ludy/kernel-contract';
+// What an entity's books switch between Circular 133 and Circular 99 looks like today (issue #1403 slice B1, #5309 non-December FY, #5310 switchback):
+// the books in force, a choice for a year to come, why a switch is not offered earlier, and the first fiscal-year start it can start from.
+// Pure, so it is tested without a database; books-regime.ts reads the facts and ludy_finance.set_books_regime() / revert_books_regime() enforce the same rules.
+import { addCalendarDays, type BooksBlocker, type BooksRegimeCode, type BooksRegimeEntity } from '@ludy/kernel-contract';
 
 // Circular 99 applies to fiscal years starting on or after 2026-01-01 (Art. 31(1)).
 const TT99_FIRST_YEAR = 2026;
@@ -28,7 +29,7 @@ export interface SwitchFacts {
   openingEntries: readonly OpeningEntry[];
 }
 
-export type SwitchState = Pick<BooksRegimeEntity, 'regime' | 'chartVersion' | 'since' | 'scheduled' | 'nextSwitchDate' | 'blockers'>;
+export type SwitchState = Pick<BooksRegimeEntity, 'regime' | 'chartVersion' | 'since' | 'scheduled' | 'nextSwitchDate' | 'nextSwitchRegime' | 'blockers'>;
 
 const pad = (n: number) => String(n).padStart(2, '0');
 
@@ -44,6 +45,11 @@ function fiscalYearStartMonth(fiscalYearEndMonth: number): number {
 }
 
 const isFiscalYearStart = (date: string, fiscalYearEndMonth: number) => date.slice(5) === `${pad(fiscalYearStartMonth(fiscalYearEndMonth))}-01`;
+
+function addFiscalYears(date: string, years: number): string {
+  const year = Number(date.slice(0, 4)) + years;
+  return `${year}${date.slice(4)}`;
+}
 
 // The date that picks the chart of an entry: an opening entry is under the chart of the day after it.
 export const openingChartDate = (entry: OpeningEntry) => addCalendarDays(entry.entryDate, 1);
@@ -71,26 +77,51 @@ export function switchState(facts: SwitchFacts): SwitchState {
   const regime = inForce?.regime ?? 'tt133';
   const chartVersion = inForce?.chartVersion ?? '2026.1';
   const since = inForce?.effectiveFrom ?? null;
-  const tt99 = rows.find((r) => r.regime === 'tt99');
   // Every entry counts under a date: its own, except an opening entry, which counts a day later.
   const openingDates = facts.openingEntries.map(openingChartDate);
   const lastCounted = [facts.lastOrdinaryDate, ...openingDates].filter((d): d is string => d !== null).sort().at(-1) ?? null;
-  const scheduledRow = rows.find((r) => r.regime === 'tt99' && r.effectiveFrom > facts.today);
-  const scheduled = scheduledRow ? { effectiveFrom: scheduledRow.effectiveFrom, cancellable: lastCounted === null || lastCounted < scheduledRow.effectiveFrom } : null;
-  const blockers: BooksBlocker[] = [];
-  if (tt99) blockers.push({ code: 'ALREADY_TT99', effectiveFrom: tt99.effectiveFrom });
-  if (blockers.length > 0) return { regime, chartVersion, since, scheduled, nextSwitchDate: null, blockers };
+  const scheduledRow = [...rows].reverse().find((r) => r.effectiveFrom > facts.today);
+  if (scheduledRow) {
+    const scheduledRegime: BooksRegimeCode = scheduledRow.regime === 'tt99' ? 'tt99' : 'tt133';
+    const hasPredecessor = rows.some((r) => r.effectiveFrom < scheduledRow.effectiveFrom);
+    const cancellable = (lastCounted === null || lastCounted < scheduledRow.effectiveFrom) && (scheduledRegime === 'tt99' || hasPredecessor);
+    const blockers: BooksBlocker[] = scheduledRegime === 'tt99' ? [{ code: 'ALREADY_TT99', effectiveFrom: scheduledRow.effectiveFrom }] : [];
+    return {
+      regime,
+      chartVersion,
+      since,
+      scheduled: { regime: scheduledRegime, effectiveFrom: scheduledRow.effectiveFrom, cancellable },
+      nextSwitchDate: null,
+      nextSwitchRegime: null,
+      blockers,
+    };
+  }
+  const nextSwitchRegime: BooksRegimeCode = regime === 'tt99' ? 'tt133' : 'tt99';
   const earliestStart = earliestTt99Start(facts.fiscalYearEndMonth);
-  const nextSwitchDate = firstFiscalYearStartAfter(lastCounted, facts.fiscalYearEndMonth);
-  if (lastCounted !== null && lastCounted >= earliestStart) {
+  const minPeriodStart = inForce ? addFiscalYears(inForce.effectiveFrom, 1) : null;
+  const floorDate = minPeriodStart !== null && minPeriodStart > earliestStart ? minPeriodStart : earliestStart;
+  const afterEntries = firstFiscalYearStartAfter(lastCounted, facts.fiscalYearEndMonth);
+  const nextSwitchDate = afterEntries > floorDate ? afterEntries : floorDate;
+  const blockers: BooksBlocker[] = [];
+  if (minPeriodStart !== null && inForce && afterEntries < minPeriodStart) {
+    const inForceRegime: BooksRegimeCode = inForce.regime === 'tt99' ? 'tt99' : 'tt133';
+    blockers.push({
+      code: 'MIN_PERIOD_REQUIRED',
+      regime: inForceRegime,
+      effectiveFrom: inForce.effectiveFrom,
+      earliestSwitchDate: minPeriodStart,
+      nextSwitchDate,
+    });
+  }
+  if (lastCounted !== null && lastCounted >= floorDate) {
     blockers.push({ code: 'ENTRIES_ON_OR_AFTER', lastEntryDate: lastCounted, nextSwitchDate });
   }
   // An opening entry dated the day before a fiscal-year start that no other entry reaches: the one thing that keeps that year from being chosen.
   const blocking = facts.openingEntries
-    .filter((o) => isFiscalYearStart(openingChartDate(o), facts.fiscalYearEndMonth) && openingChartDate(o) >= earliestStart && (facts.lastOrdinaryDate === null || facts.lastOrdinaryDate < openingChartDate(o)))
+    .filter((o) => isFiscalYearStart(openingChartDate(o), facts.fiscalYearEndMonth) && openingChartDate(o) >= floorDate && (facts.lastOrdinaryDate === null || facts.lastOrdinaryDate < openingChartDate(o)))
     .sort((a, b) => a.entryDate.localeCompare(b.entryDate))[0];
   if (blocking) {
     blockers.push({ code: 'OPENING_ENTRY_BLOCKS', entryId: blocking.id, entryDate: blocking.entryDate, reversed: blocking.reversed, nextSwitchDate });
   }
-  return { regime, chartVersion, since, scheduled, nextSwitchDate, blockers };
+  return { regime, chartVersion, since, scheduled: null, nextSwitchDate, nextSwitchRegime, blockers };
 }
