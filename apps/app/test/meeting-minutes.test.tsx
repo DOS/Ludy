@@ -7,12 +7,13 @@ import { describe, expect, it, vi } from 'vitest';
 import { MEETING_SUMMARY_TEMPLATES, SUMMARY_TEMPLATE_SECTIONS, sectionsToText, type ActionItemView, type MeetingResults, type MeetingSummaryTemplate, type MinutesTemplateCopy } from '@ludy/kernel-contract';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
-import { catalog } from '../src/i18n/runtime.ts';
+import { catalog, translatorFor } from '../src/i18n/runtime.ts';
+import { ApiError, describeError } from '../src/lib/errors.ts';
 import { buildMinutes, dueText, vnMoment, type MinutesMeeting } from '../src/lib/minutes.ts';
 
 // The page's own imports reach the API client; the sheet needs none of it.
 vi.mock('../src/lib/api.ts', () => ({ orpc: {}, queryClient: {}, errorMessage: String }));
-const { MinutesSheet } = await import('../src/routes/meeting-minutes.tsx');
+const { MinutesSheet, editPlace, placeSaveInput } = await import('../src/routes/meeting-minutes.tsx');
 
 const REC = 'u-rec';
 const LAN = 'u-lan';
@@ -220,5 +221,24 @@ describe('the screen words of the templates', () => {
         expect(en).toBeTruthy();
       }
     }
+  });
+});
+
+describe('meeting minutes place stale guard helpers (#6054)', () => {
+  it('pins the first loaded meeting updatedAt across subsequent keystrokes and includes basedOn on save', () => {
+    const t1 = '2026-12-03T01:00:00.000Z';
+    const t2 = '2026-12-03T01:05:00.000Z';
+    const first = editPlace(null, 'Phòng A', t1);
+    expect(first).toEqual({ text: 'Phòng A', basedOn: t1 });
+    // Even if a background refetch updates meeting.data.updatedAt (e.g. a redaction happened elsewhere), the unsaved edit keeps the stamp it loaded from so set_place catches the conflict.
+    const second = editPlace(first, 'Phòng B', t2);
+    expect(second).toEqual({ text: 'Phòng B', basedOn: t1 });
+    expect(placeSaveInput('m1', second.text, second.basedOn)).toEqual({ meetingId: 'm1', place: 'Phòng B', basedOn: t1 });
+    expect(placeSaveInput('m1', '   ', t2)).toEqual({ meetingId: 'm1', place: null, basedOn: t2 });
+    expect(enMessages.kernelErrors.codes.PLACE_STALE).toBeTruthy();
+    expect(viMessages.kernelErrors.codes.PLACE_STALE).toBeTruthy();
+    const serverEnglish = new ApiError('PLACE_STALE', 409, 'The meeting changed since you opened it; reload the page before saving the place');
+    expect(describeError(serverEnglish, translatorFor('vi'), 'vi')).toBe(viMessages.kernelErrors.codes.PLACE_STALE);
+    expect(describeError(serverEnglish, translatorFor('en'), 'en')).toBe(enMessages.kernelErrors.codes.PLACE_STALE);
   });
 });
