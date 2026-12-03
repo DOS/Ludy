@@ -217,6 +217,16 @@ export type PartyTable = Refine<
   }
 >;
 
+export const CONTACT_POINT_KINDS = ['email', 'phone'] as const;
+export type ContactPointKind = (typeof CONTACT_POINT_KINDS)[number];
+export type ContactPointTable = Refine<
+  G.KernelContactPointTable,
+  {
+    kind: ColumnType<ContactPointKind, ContactPointKind | undefined, G.NotGranted>;
+    source_trust: Generated<(typeof PARTY_SOURCE_TRUSTS)[number]>;
+  }
+>;
+
 // generation is the object version the bytes were written as (ADR-0013); null only on rows from before it.
 // A file row never changes, for every role (trigger file_guard; a move to another org is refused by RLS): ludy_tenant
 // keeps UPDATE only to lock the row (SELECT ... FOR UPDATE), so no column has an update type here.
@@ -398,7 +408,7 @@ export type MailMessageTable = Refine<
   { stream: (typeof MAIL_STREAMS)[number]; status: Generated<MailStatus> }
 >;
 export const MAIL_SUPPRESSION_SCOPES = ['all', 'marketing'] as const;
-export const MAIL_SUPPRESSION_REASONS = ['hard_bounce', 'complaint', 'unsubscribe_all', 'manual', 'provider'] as const;
+export const MAIL_SUPPRESSION_REASONS = ['hard_bounce', 'complaint', 'unsubscribe_all', 'manual', 'provider', 'erasure'] as const;
 export type MailSuppressionTable = Refine<
   G.KernelMailSuppressionTable,
   { scope: (typeof MAIL_SUPPRESSION_SCOPES)[number]; reason: (typeof MAIL_SUPPRESSION_REASONS)[number] }
@@ -1223,6 +1233,28 @@ export type EmailSenderDomainStatus = (typeof EMAIL_SENDER_DOMAIN_STATUSES)[numb
 export const EMAIL_SENDER_DOMAIN_CHECK_ERRORS = ['dns_unavailable'] as const;
 export type EmailSenderDomainCheckError = (typeof EMAIL_SENDER_DOMAIN_CHECK_ERRORS)[number];
 export type EmailSenderDomainTable = Refine<G.EmailSenderDomainTable, { status: Generated<EmailSenderDomainStatus>; check_error: EmailSenderDomainCheckError | null }>;
+// The email module (#542, email plan 3.6 and 3.12): topics, append-only consent events, derived subscriptions, and hosted signup forms.
+export const EMAIL_CONSENT_ACTIONS = ['opt_in', 'confirm', 'opt_out'] as const;
+export type EmailConsentAction = (typeof EMAIL_CONSENT_ACTIONS)[number];
+export const EMAIL_CONSENT_BASES = ['double_opt_in', 'form', 'import_attested', 'in_person', 'api', 'erasure'] as const;
+export type EmailConsentBasis = (typeof EMAIL_CONSENT_BASES)[number];
+export const EMAIL_SUBSCRIPTION_STATUSES = ['pending', 'subscribed', 'unsubscribed'] as const;
+export type EmailSubscriptionStatus = (typeof EMAIL_SUBSCRIPTION_STATUSES)[number];
+export type EmailTopicTable = G.EmailTopicTable;
+export type EmailConsentEventTable = Refine<
+  G.EmailConsentEventTable,
+  {
+    action: ColumnType<EmailConsentAction, EmailConsentAction, G.NotGranted>;
+    basis: ColumnType<EmailConsentBasis, EmailConsentBasis, G.NotGranted>;
+  }
+>;
+export type EmailSubscriptionTable = Refine<
+  G.EmailSubscriptionTable,
+  {
+    status: EmailSubscriptionStatus;
+  }
+>;
+export type EmailSignupFormTable = G.EmailSignupFormTable;
 export const EMAIL_TEMPLATE_KINDS = ['transactional', 'campaign'] as const;
 export type EmailTemplateKind = (typeof EMAIL_TEMPLATE_KINDS)[number];
 export const EMAIL_TEMPLATE_LOCALES = ['vi', 'en'] as const;
@@ -2320,9 +2352,13 @@ export type SignPlaybookRuleTable = Refine<
   }
 >;
 type Refined = Tables<{
+  'ludy_email.consent_event': EmailConsentEventTable;
   'ludy_email.sender_domain': EmailSenderDomainTable;
+  'ludy_email.signup_form': EmailSignupFormTable;
+  'ludy_email.subscription': EmailSubscriptionTable;
   'ludy_email.template': EmailTemplateTable;
   'ludy_email.template_version': EmailTemplateVersionTable;
+  'ludy_email.topic': EmailTopicTable;
   'ludy_ads.ad_account': AdsAdAccountTable;
   'ludy_ads.ad_campaign_draft': AdsAdCampaignDraftTable;
   'ludy_ads.ad_campaign_request': AdsAdCampaignRequestTable;
@@ -2457,6 +2493,7 @@ type Refined = Tables<{
   'ludy_kernel.member_invite': MemberInviteTable;
   'ludy_kernel.audit_event': AuditEventTable;
   'ludy_kernel.party': PartyTable;
+  'ludy_kernel.contact_point': ContactPointTable;
   'ludy_kernel.file': FileTable;
   'ludy_kernel.file_upload': FileUploadTable;
   'ludy_kernel.extraction': ExtractionTable;

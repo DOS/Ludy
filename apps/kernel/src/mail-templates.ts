@@ -5,6 +5,7 @@ import { bookingMailTemplate } from './booking-mail.ts';
 import { conversationReplyMailTemplate } from './conversation-reply-mail.ts';
 import { digestMailTemplate } from './digest-mail.ts';
 import { EINVOICE_NOTICE_MAIL_TEMPLATE, einvoiceNoticeMailTemplate } from './einvoice-notice-mail.ts';
+import { EMAIL_SIGNUP_CONFIRM_TEMPLATE, emailConfirmMailTemplate } from './email-confirm-mail.ts';
 import { FOLLOWUP_MAIL_TEMPLATE, followupMailTemplate } from './followup-mail.ts';
 import { MISSING_INVOICE_TEMPLATE, missingInvoiceMailTemplate } from './missing-invoice-mail.ts';
 import { notificationMailTemplate } from './notification-mail.ts';
@@ -71,6 +72,8 @@ export const MAIL_TEMPLATES: MailTemplates = {
   [PORTAL_OTP_MAIL_TEMPLATE]: portalOtpMailTemplate,
   // Public roadmap opt-in shipped changelog alerts (#4400, ADR-0057).
   [ROADMAP_SHIPPED_MAIL_TEMPLATE]: roadmapShippedMailTemplate,
+  // Email double opt-in confirmation (#542, ADR-0034).
+  [EMAIL_SIGNUP_CONFIRM_TEMPLATE]: emailConfirmMailTemplate,
   // Public eSign invitation, reminder, OTP verification, and completed document notifications (#3324).
   ...signMailTemplates,
 };

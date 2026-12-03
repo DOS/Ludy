@@ -6151,6 +6151,57 @@ export function createRpcHandler(
         }),
       ),
       from: os.email.from.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.sender.from', input, { actor, orgId }))),
+      topics: os.email.topics.handler(({ context }) => inEmail(context, (orgId, actor) => runtime.query('email.topic.list', {}, { actor, orgId }))),
+      createTopic: os.email.createTopic.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.topic.create', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      updateTopic: os.email.updateTopic.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.topic.update', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      contacts: os.email.contacts.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.contact.list', input, { actor, orgId }))),
+      createContact: os.email.createContact.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.contact.create', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      consentHistory: os.email.consentHistory.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => runtime.query('email.consent.history', input, { actor, orgId })),
+      ),
+      changeSubscription: os.email.changeSubscription.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.subscription.change', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      signupForms: os.email.signupForms.handler(({ context }) => inEmail(context, (orgId, actor) => runtime.query('email.signup_form.list', {}, { actor, orgId }))),
+      createSignupForm: os.email.createSignupForm.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.signup_form.create', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      updateSignupForm: os.email.updateSignupForm.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.signup_form.update', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      previewImport: os.email.previewImport.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => runtime.query('email.import.preview', input, { actor, orgId })),
+      ),
+      commitImport: os.email.commitImport.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.import.commit', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
       templates: os.email.templates.handler(({ context }) => inEmail(context, (orgId, actor) => runtime.query('email.template.list', {}, { actor, orgId }))),
       template: os.email.template.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.template.get', input, { actor, orgId }))),
       createTemplate: os.email.createTemplate.handler(({ context, input }) =>
