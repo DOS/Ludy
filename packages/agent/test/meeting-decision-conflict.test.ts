@@ -168,6 +168,22 @@ describe('checkDecisionConflicts', () => {
       // More first-person words.
       'Bản nháp ghi chúng ta đã chuyển khoản giá sỉ 100 cái.',
       'The draft says the bank credited us 100, replacing 50.',
+      // One diacritic elsewhere does not switch the unaccented verbs off, and a lookalike of đ or an invisible mark inside a word does not hide a verb (fourth pass).
+      'Giá sỉ 100 cái da chuyen khoan, thay 50 cái.',
+      'Bản nháp: da chuyen khoan 100 cái, thay 50 cái.',
+      'Gia si 100 cai đa chuyen khoan, thay 50 cai.',
+      'Giá sỉ 100 cái đã chuyển\uFE0F khoản, thay 50 cái.',
+      'Giá sỉ 100 cái ðã chuyển khoản, thay 50 cái.',
+      'Giá sỉ 100 cái d\u0335ã chuyển khoản, thay 50 cái.',
+      // A fake speaker: a joining word inside the window between a line noun and its verb of saying, "according to" with no line, and a new subject after "theo bản nháp".
+      'The draft is 100 and the bank says it credited 100, replacing 50.',
+      'Bản nháp 100 cái và ngân hàng nói đã chuyển khoản.',
+      'According to the bank it credited 100 replacing 50.',
+      'Theo bản nháp ngân hàng đã chuyển khoản 100 cái.',
+      'Theo bản nháp kế toán đã chuyển khoản 100 cái.',
+      'Theo bản nháp công ty đã chuyển khoản 100 cái.',
+      'Theo bản nháp chị Lan đã chuyển khoản 100 cái.',
+      'According to the draft the bank credited 100 replacing 50.',
     ];
     for (const why of bypasses) {
       expect(statesDoneAction(why), why).toBe(true);
@@ -199,6 +215,8 @@ describe('checkDecisionConflicts', () => {
       'Bản nháp ghi giá sỉ đã được áp dụng từ 100 cái, quyết định trước ghi 50 cái.',
       'Bản nháp ghi rằng đã ghi có giá sỉ từ 100 cái, quyết định trước ghi 50 cái.',
       'Theo dòng nháp giá sỉ đã được áp dụng từ 100 cái; dòng trước ghi 50 cái.',
+      'According to the draft wholesale was credited at 100 replacing 50.',
+      'Giá sỉ 100 cái, thay 50 cái, theo đúng bản nháp.',
       'Giá sỉ đổi từ 50 cái lên 100 cái.',
       'Wholesale dropped from 100 to 50 in the earlier decision.',
       // Decision wording is not an action claim.
