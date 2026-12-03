@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731):
-// verifies Slices 1 through 7b-2 coverage, bilingual group/visual parity, and DESIGN.md visual/copy rules.
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278):
+// verifies Slices 1 through 7c-5 coverage, bilingual group/visual parity, and DESIGN.md visual/copy rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -9,8 +9,8 @@ import { esignVi } from '../src/content/esign-vi';
 
 const WEB_SRC = join(import.meta.dirname, '..', 'src');
 
-describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731)', () => {
-  it('covers Slices 1 through 7b-2 capabilities and lean nav in both Vietnamese and English', () => {
+describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278)', () => {
+  it('covers Slices 1 through 7c-5 capabilities and lean nav in both Vietnamese and English', () => {
     const viText = JSON.stringify(esignVi);
     const enText = JSON.stringify(esignEn);
 
@@ -40,18 +40,28 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731)', () => {
       'VietQR',
       'CK-',
       'zero escrow',
-      '13 tính năng',
+      '16 tính năng',
       'sign.addendum_draft',
       'sign.logic_suggest',
+      'sign.post_seal_draft',
+      'sign.audit_readiness',
+      'sign.negotiation_assist',
+      'sign.vault_qa',
+      '/api/sign/audit-dossier.zip',
+      'Hỏi & Đáp',
+      'Ký đối ứng ngay',
+      '2 chiều',
       'decimal.js',
       'dependencyHash',
       'VAT(subtotal, 8)',
-      'Gia hạn, Phụ lục & Thanh lý hợp đồng 1 chạm',
+      'Gia hạn, Phụ lục, Thanh lý & Bản sửa đổi có vết 1 chạm',
       'tự động gỡ cảnh báo hết hạn',
       'theo tab',
       'SHA-256',
       'PAdES-LTV',
       '337/2025/NĐ-CP',
+      'Slice 6e',
+      '#2535',
       'Điều 301',
       'whsec_',
       'ludy.read',
@@ -88,18 +98,28 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731)', () => {
       'VietQR',
       'CK-',
       'zero escrow',
-      '13 metered',
+      '16 metered',
       'sign.addendum_draft',
       'sign.logic_suggest',
+      'sign.post_seal_draft',
+      'sign.audit_readiness',
+      'sign.negotiation_assist',
+      'sign.vault_qa',
+      '/api/sign/audit-dossier.zip',
+      'Clause Q&A',
+      'Countersign now',
+      '2-way',
       'decimal.js',
       'dependencyHash',
       'VAT(subtotal, 8)',
-      'Renewal, Addendum & Termination',
-      'auto-cleared',
+      'Renewal, Addendum, Termination & Revision',
+      'automatically clear old renewal alerts',
       'tabbed',
       'SHA-256',
       'PAdES-LTV',
       '337/2025/ND-CP',
+      'Slice 6e',
+      '#2535',
       'Article 301',
       'whsec_',
       'ludy.read',
@@ -220,15 +240,17 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731)', () => {
     expect(trustSource).toContain('sm:text-3xl');
   });
 
-  it('includes a bilingual 4-vendor x 9-row comparison section as a pure Server Component (#5209, #5677)', () => {
+  it('includes a bilingual 4-vendor x 11-row comparison section as a pure Server Component (#5209, #5677, #6278)', () => {
     expect(esignVi.comparison.vendors).toHaveLength(4);
     expect(esignEn.comparison.vendors).toHaveLength(4);
     expect(esignVi.comparison.vendors.map((v) => v.key)).toEqual(['ludy', 'documenso', 'docusign', 'misa']);
     expect(esignEn.comparison.vendors.map((v) => v.key)).toEqual(['ludy', 'documenso', 'docusign', 'misa']);
 
-    expect(esignVi.comparison.rows).toHaveLength(9);
-    expect(esignEn.comparison.rows).toHaveLength(9);
+    expect(esignVi.comparison.rows).toHaveLength(11);
+    expect(esignEn.comparison.rows).toHaveLength(11);
     expect(esignEn.comparison.rows.map((r) => r.id)).toEqual(esignVi.comparison.rows.map((r) => r.id));
+    expect(esignVi.comparison.rows.map((r) => r.id)).toContain('vault-fts-portfolio');
+    expect(esignVi.comparison.rows.map((r) => r.id)).toContain('audit-dossier-zip');
 
     for (const row of esignVi.comparison.rows) {
       expect(row.values).toHaveLength(4);
