@@ -21,7 +21,7 @@ import { DomainError, defineCommand, defineQuery, type QueryContext } from '@lud
 import { lockEmployeeErasure, MANAGERS, resolveEntity, userOf } from './employees.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
-import { resolveSelfEmployee, STAFF_ROLES } from './self-helpers.ts';
+import { assertNotSelfApprover, resolveSelfEmployee, STAFF_ROLES } from './self-helpers.ts';
 
 function formatHours(val: ReturnType<typeof money>): string {
   const fixed = val.toDecimalPlaces(2).toFixed(2);
@@ -449,6 +449,8 @@ export const compOffAdjust = defineCommand({
   handler: async (ctx, input: HrCompOffAdjust): Promise<HrCompOffEntryView> => {
     const parsed = zHrCompOffAdjust.parse(input);
     const callerUserId = userOf(ctx.actor);
+    const role = ctx.role;
+    if (!role) throw new DomainError('FORBIDDEN', 403, 'Chưa xác định vai trò trong tổ chức');
 
     await lockEmployeeErasure(ctx.trx, ctx.orgId, parsed.employeeId);
     await lockCompOffEmployee(ctx.trx, ctx.orgId, parsed.employeeId);
@@ -465,6 +467,7 @@ export const compOffAdjust = defineCommand({
     if (emp.erased_at !== null) {
       throw new DomainError('HR_EMPLOYEE_ERASED', 409, 'Hồ sơ nhân viên đã được xóa theo yêu cầu');
     }
+    await assertNotSelfApprover(ctx.trx, ctx.orgId, callerUserId, role, emp.id, true);
 
     const delta = money(parsed.hoursDelta).toDecimalPlaces(2);
     if (delta.isZero()) {

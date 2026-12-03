@@ -476,7 +476,7 @@ suite('HR Stage 9A self-service attendance corrections & OT comp-off ledger (#60
     expect(pendingBal.balanceHours).toBe('4');
     expect(pendingBal.availableLeaveDays).toBe('0.5');
 
-    await o1.exec(o1.admin, 'hr.leave.request_approve_final', { requestId: compOffLeave.requestId });
+    await o1.exec(o1.admin, 'hr.leave_request.approve_final', { requestId: compOffLeave.requestId });
 
     const selfBalAfterLeave = await o1.query<HrSelfCompOffBalanceResult>(o1.staff, 'hr.self.comp_off.balance', { limit: 20 });
     expect(selfBalAfterLeave.balanceHours).toBe('4');

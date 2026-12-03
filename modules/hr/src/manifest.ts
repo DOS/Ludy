@@ -337,16 +337,16 @@ export const hrManifest = defineModule({
   // Its entities (#1656): the records its commands name as their audit target. The employment rows are written by the commands of their employee and are never a target; their
   // table is append-only with the purge-aware guard (a closing org's purge deletes them), not reject_mutation, which is what audit: append_only stands for.
   entities: [
-    // Daily attendance logs, correction requests, comp-off ledger, and office QR config (#4447 Stage 5C, #6009 Stage 9A).
+    // Daily attendance logs, correction requests, and office QR config (#4447 Stage 5C, #6009 Stage 9A).
     { type: 'hr.attendance_correction_request', table: 'attendance_correction_request', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.attendance_log', table: 'attendance_log', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.attendance_qr_config', table: 'attendance_qr_config', legalEntityScoped: true, audit: 'command' },
-    { type: 'hr.comp_off_entry', table: 'comp_off_entry', legalEntityScoped: true, audit: 'command' },
     // Employee business trip requests and post-trip expense reimbursements (#4527 Stage 6B, #5420 Stage 8A).
     { type: 'hr.business_trip_expense', table: 'business_trip_expense', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.business_trip_request', table: 'business_trip_request', legalEntityScoped: true, audit: 'command' },
     // Lightweight recruiting candidates and job openings (#3425): edited by owners and admins, audited as commands.
     { type: 'hr.candidate', table: 'candidate', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.comp_off_entry', table: 'comp_off_entry', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.contract_addendum', table: 'contract_addendum', legalEntityScoped: true, audit: 'command' },
     // Departments per legal entity (#3412): edited and archived by commands, so it is their audit target.
     { type: 'hr.department', table: 'department', legalEntityScoped: true, audit: 'command' },
