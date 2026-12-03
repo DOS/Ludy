@@ -25,6 +25,7 @@ import {
   MAX_SOCIAL_VIDEO_MS,
   MAX_UPLOAD_BYTES,
   ORG_HEADER,
+  PORTAL_SESSION_HEADER,
   PROJECT_PORTAL_PAGE_PREFIX,
   ROADMAP_VOTER_HEADER,
   SIGN_DEPOSIT_PROOF_MAX_BYTES,
@@ -304,6 +305,7 @@ import {
 import {
   PORTAL_PUBLIC_FEEDBACK_PER_MINUTE,
   PORTAL_PUBLIC_OTP_EMAIL_REQUESTS_PER_MINUTE,
+  PORTAL_PUBLIC_OTP_EMAIL_VERIFIES_PER_MINUTE,
   PORTAL_PUBLIC_OTP_REQUESTS_PER_MINUTE,
   PORTAL_PUBLIC_OTP_VERIFIES_PER_MINUTE,
   PORTAL_PUBLIC_VIEWS_PER_MINUTE,
@@ -314,7 +316,7 @@ import {
   portalOtpRequest,
   portalOtpVerify,
   portalView,
-  verifyPortalCookieForBody,
+  verifyPortalSessionForBody,
 } from './projects-portal.ts';
 import {
   SIGN_ATTACHMENT_MAX_BYTES,
@@ -632,12 +634,13 @@ export interface HttpDeps {
     ideas: RateLimiter;
     votes: RateLimiter;
   }>;
-  // Per-client rate limiters for Projects Client Portal public routes (#5893, #5894).
+  // Per-client rate limiters for Projects Client Portal public routes (#5893, #5894, #6305).
   portalLimits?: Partial<{
     views: RateLimiter;
     otpRequest: RateLimiter;
     emailOtpRequest: RateLimiter;
     otpVerify: RateLimiter;
+    emailOtpVerify: RateLimiter;
     feedback: RateLimiter;
   }>;
   // Per-client, per-opening, and CV upload concurrency limiters for HR Stage 7F public careers routes (#5383).
@@ -3438,6 +3441,8 @@ export function createHttpApp(deps: HttpDeps) {
     const portalOtpReqLimit = deps.portalLimits?.otpRequest ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_OTP_REQUESTS_PER_MINUTE });
     const portalOtpEmailLimit = deps.portalLimits?.emailOtpRequest ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_OTP_EMAIL_REQUESTS_PER_MINUTE });
     const portalOtpVerifyLimit = deps.portalLimits?.otpVerify ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_OTP_VERIFIES_PER_MINUTE });
+    const portalOtpVerifyEmailLimit =
+      deps.portalLimits?.emailOtpVerify ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_OTP_EMAIL_VERIFIES_PER_MINUTE });
     const portalFeedbackLimit = deps.portalLimits?.feedback ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_FEEDBACK_PER_MINUTE });
 
     const setPortalSecurityHeaders = (c: Context) => {
@@ -3499,9 +3504,14 @@ export function createHttpApp(deps: HttpDeps) {
     app.post('/api/projects/portal/view', portalEdgeGuard(portalViewLimit), portalBodyLimit(2048), async (c) => {
       try {
         const rawBody = await c.req.json().catch(() => null);
-        const verifiedCookie = verifyPortalCookieForBody(rawBody, c.req.header('cookie'), portalSessionKey);
-        const view = await portalView(runtime, rawBody, verifiedCookie?.emailHash ?? null);
-        if (verifiedCookie && (!view || view.requiresEmailOtp)) {
+        const verifiedSession = verifyPortalSessionForBody(
+          rawBody,
+          c.req.header(PORTAL_SESSION_HEADER),
+          c.req.header('cookie'),
+          portalSessionKey,
+        );
+        const view = await portalView(runtime, rawBody, verifiedSession?.emailHash ?? null);
+        if (verifiedSession && (!view || view.requiresEmailOtp)) {
           c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
         }
         return view ? c.json(view) : portalOpaqueInvalid(c);
@@ -3536,8 +3546,10 @@ export function createHttpApp(deps: HttpDeps) {
           rawBody,
           clientIp(c, config.TRUSTED_PROXY_HOPS),
           portalSessionKey,
+          (bucket) => portalOtpVerifyEmailLimit.take(bucket),
         );
         if (res.status === 'not_found') return portalOpaqueInvalid(c);
+        if (res.status === 'rate_limited') return roadmapRateLimited(c, res.retryAfterSeconds);
         if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
         if (res.status === 'ok') {
           c.header(
@@ -3546,11 +3558,7 @@ export function createHttpApp(deps: HttpDeps) {
           );
           return c.json(res.result, 200);
         }
-        if (res.status === 'locked') {
-          c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
-          return c.json({ verified: false, reason: res.reason, attemptsRemaining: res.attemptsRemaining }, 423);
-        }
-        return c.json({ verified: false, reason: res.reason, attemptsRemaining: res.attemptsRemaining }, 401);
+        return c.json({ verified: false, reason: 'invalid' }, 401);
       } catch (error) {
         return problem(c, error);
       }
@@ -3564,6 +3572,7 @@ export function createHttpApp(deps: HttpDeps) {
           rawBody,
           c.req.header('cookie'),
           portalSessionKey,
+          c.req.header(PORTAL_SESSION_HEADER),
         );
         if (res.status === 'not_found') return portalOpaqueInvalid(c);
         if (res.status === 'otp_required') {

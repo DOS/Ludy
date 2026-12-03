@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import type { ProjectPortalLinkListResult, ProjectTaskCard } from '@ludy/kernel-contract';
+import { PORTAL_SESSION_HEADER, type ProjectPortalLinkListResult, type ProjectTaskCard } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
 import type { PublicPortalState } from '../src/routes/portal.$token.tsx';
 
@@ -415,7 +415,7 @@ describe('Projects Client Portal public & internal UI (#5893, #5894)', () => {
     expect(htmlNonManagerWriter).not.toContain(`portal-feedback-reply-btn-${FEEDBACK_1}`);
   });
 
-  it('sends capability token strictly in POST body with same-origin cookie handling and handles OTP/feedback errors', async () => {
+  it('sends capability token strictly in POST body with split-origin session header and handles OTP/feedback errors', async () => {
     const fetchMock = vi.fn<typeof fetch>();
     expect(await loadProjectPortalView('too-short', fetchMock)).toEqual({ kind: 'invalid' });
     expect(fetchMock).not.toHaveBeenCalled();
@@ -427,7 +427,6 @@ describe('Projects Client Portal public & internal UI (#5893, #5894)', () => {
       expect.stringContaining('/api/projects/portal/view'),
       expect.objectContaining({
         method: 'POST',
-        credentials: 'same-origin',
         referrerPolicy: 'no-referrer',
         body: JSON.stringify({ token: validToken }),
       }),
@@ -445,31 +444,50 @@ describe('Projects Client Portal public & internal UI (#5893, #5894)', () => {
     );
 
     fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify({ verified: false, reason: 'invalid', attemptsRemaining: 3 }), {
+      new Response(JSON.stringify({ verified: false, reason: 'invalid' }), {
         status: 401,
         headers: { 'content-type': 'application/json' },
       }),
     );
     expect(await verifyProjectPortalOtp(validToken, 'client@example.com', '123456', fetchMock)).toEqual({
-      kind: 'wrongCode',
-      reason: 'invalid',
-      attemptsRemaining: 3,
+      kind: 'invalidCode',
     });
 
     fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify({ verified: false, reason: 'locked', attemptsRemaining: 0 }), {
-        status: 423,
+      new Response(JSON.stringify({ verified: true, sessionToken: 'pp1.payload.sig' }), {
+        status: 200,
         headers: { 'content-type': 'application/json' },
       }),
-    );
-    expect(await verifyProjectPortalOtp(validToken, 'client@example.com', '123456', fetchMock)).toEqual({ kind: 'locked' });
-
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify({ verified: true }), { status: 200, headers: { 'content-type': 'application/json' } }),
     );
     expect(await verifyProjectPortalOtp(validToken, 'client@example.com', '654321', fetchMock)).toEqual({
       kind: 'verified',
     });
+
+    // Subsequent /view and /feedback send PORTAL_SESSION_HEADER from memory.
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          requiresEmailOtp: false,
+          org: 'Acme',
+          brand: null,
+          portalLabel: 'Acme Q4',
+          expiresAt: '2027-12-31T00:00:00.000Z',
+          showDueDate: true,
+          allowClientFeedback: true,
+          tasks: [],
+          updates: [],
+          feedback: [],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    expect(await loadProjectPortalView(validToken, fetchMock)).toMatchObject({ kind: 'ok' });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      expect.stringContaining('/api/projects/portal/view'),
+      expect.objectContaining({
+        headers: expect.objectContaining({ [PORTAL_SESSION_HEADER]: 'pp1.payload.sig' }),
+      }),
+    );
 
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ code: 'PORTAL_FEEDBACK_LIMIT', message: 'limit' }), {
@@ -483,7 +501,14 @@ describe('Projects Client Portal public & internal UI (#5893, #5894)', () => {
         fetchMock,
       ),
     ).toEqual({ kind: 'limitReached' });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      expect.stringContaining('/api/projects/portal/feedback'),
+      expect.objectContaining({
+        headers: expect.objectContaining({ [PORTAL_SESSION_HEADER]: 'pp1.payload.sig' }),
+      }),
+    );
 
+    // 401 clears stored sessionToken so subsequent /view omits PORTAL_SESSION_HEADER.
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ code: 'PORTAL_OTP_REQUIRED', message: 'otp' }), {
         status: 401,
@@ -496,6 +521,21 @@ describe('Projects Client Portal public & internal UI (#5893, #5894)', () => {
         fetchMock,
       ),
     ).toEqual({ kind: 'otpRequired' });
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          requiresEmailOtp: true,
+          org: 'Acme',
+          brand: null,
+          expiresAt: '2027-12-31T00:00:00.000Z',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    await loadProjectPortalView(validToken, fetchMock);
+    const lastViewCall = fetchMock.mock.calls.at(-1)?.[1];
+    expect((lastViewCall?.headers as Record<string, string> | undefined)?.[PORTAL_SESSION_HEADER]).toBeUndefined();
 
     expect(parsePortalAllowedEmailsText('User1@Example.com, user1@example.com\nUser2@Example.com')).toEqual({
       ok: true,
