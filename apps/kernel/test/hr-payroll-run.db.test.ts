@@ -938,6 +938,8 @@ suite('HR monthly pay run on PostgreSQL (#2531)', () => {
     const leaveEntries = await read(rt, 'hr.payroll_leave_entry', asUser(o.owner), o.orgId);
     const leaveRequests = await read(rt, 'hr.leave_request', asUser(o.owner), o.orgId);
     const attendanceLogs = await read(rt, 'hr.attendance_log', asUser(o.owner), o.orgId);
+    const attendanceCorrectionRequests = await read(rt, 'hr.attendance_correction_request', asUser(o.owner), o.orgId);
+    const compOffEntries = await read(rt, 'hr.comp_off_entry', asUser(o.owner), o.orgId);
     const onboardingSubmissions = await read(rt, 'hr.onboarding_submission', asUser(o.owner), o.orgId);
     const overtimeRequests = await read(rt, 'hr.overtime_request', asUser(o.owner), o.orgId);
     const probationReviews = await read(rt, 'hr.probation_review', asUser(o.owner), o.orgId);
@@ -967,7 +969,7 @@ suite('HR monthly pay run on PostgreSQL (#2531)', () => {
     const jobOffers = await read(rt, 'hr.job_offer', asUser(o.owner), o.orgId);
     const recordMinutes = await read(rt, 'hr.record_minutes', asUser(o.owner), o.orgId);
     const glossary = await read(rt, 'meetings.glossary_term', asUser(o.owner), o.orgId);
-    expect([departments.length, employees.length, employments.length, dependents.length, runs.length, lines.length, templates.length, leaveEntries.length, leaveRequests.length, attendanceLogs.length, onboardingSubmissions.length, overtimeRequests.length, probationReviews.length, salaryAdvanceRequests.length, payrollAdjustmentItems.length, businessTripRequests.length, businessTripExpenses.length, contractAddendums.length, assetHandovers.length, okrObjectives.length, okrKeyResults.length, shiftTemplates.length, shiftAssignments.length, shiftSwapRequests.length, payslipReceipts.length, policyAcknowledgements.length, workplaceGeofences.length, recurringAllowances.length, kpiCommissionEntries.length, offboardingTasks.length, oneOnOneNotes.length, pulseSurveys.length, openings.length, candidates.length, candidateTransitions.length, scorecards.length, jobOffers.length, recordMinutes.length, glossary.length]).toEqual([0, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    expect([departments.length, employees.length, employments.length, dependents.length, runs.length, lines.length, templates.length, leaveEntries.length, leaveRequests.length, attendanceLogs.length, attendanceCorrectionRequests.length, compOffEntries.length, onboardingSubmissions.length, overtimeRequests.length, probationReviews.length, salaryAdvanceRequests.length, payrollAdjustmentItems.length, businessTripRequests.length, businessTripExpenses.length, contractAddendums.length, assetHandovers.length, okrObjectives.length, okrKeyResults.length, shiftTemplates.length, shiftAssignments.length, shiftSwapRequests.length, payslipReceipts.length, policyAcknowledgements.length, workplaceGeofences.length, recurringAllowances.length, kpiCommissionEntries.length, offboardingTasks.length, oneOnOneNotes.length, pulseSurveys.length, openings.length, candidates.length, candidateTransitions.length, scorecards.length, jobOffers.length, recordMinutes.length, glossary.length]).toEqual([0, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     expect(runs[0]).toMatchObject({ month: '2026-06', status: 'draft' });
     expect(lines[0]).toMatchObject({ kind: 'pay', employee_id: employees[0]?.id });
     expect(employees[0]).toMatchObject({ display_name: EXPORT_NAME });

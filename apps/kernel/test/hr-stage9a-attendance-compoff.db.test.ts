@@ -503,7 +503,7 @@ suite('HR Stage 9A self-service attendance corrections & OT comp-off ledger (#60
       workDate: '2026-11-15',
       checkedInAt: '2026-11-15T08:30:00+07:00',
       checkedOutAt: '2026-11-15T16:30:00+07:00',
-      method: 'manual',
+      checkInMethod: 'manual',
       status: 'adjusted',
       note: 'Chấm công ngày trực Chủ nhật đã quy đổi nghỉ bù',
     });
@@ -528,7 +528,7 @@ suite('HR Stage 9A self-service attendance corrections & OT comp-off ledger (#60
       workDate: '2026-11-29',
       checkedInAt: '2026-11-29T08:00:00+07:00',
       checkedOutAt: '2026-11-29T12:00:00+07:00',
-      method: 'manual',
+      checkInMethod: 'manual',
       status: 'adjusted',
       note: 'Chấm công Chủ nhật 29/11',
     });
