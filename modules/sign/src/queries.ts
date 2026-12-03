@@ -53,6 +53,7 @@ import type { SignFieldForSeal, SignSignerForSeal } from './sealing.ts';
 import { SIGN_PRE_EXPIRY_REMIND_MAIL_SOURCE } from './sign-mail.ts';
 import {
   SIGN_WRITERS,
+  isDirectLinkEnvelopeInTrx,
   parseDetectedTags,
   parseFieldCondition,
   parseFieldFormula,
@@ -616,7 +617,7 @@ export const envelopeGet = defineQuery({
         allowDelegation: env.allow_delegation,
         sourceKind: env.source_kind,
         sourceId: env.source_id,
-        isDirectLink: env.direct_link_id !== null,
+        isDirectLink: await isDirectLinkEnvelopeInTrx(ctx.trx, ctx.orgId, env.id, env.direct_link_id),
         parentEnvelopeId: env.parent_envelope_id ?? null,
         relationshipKind: env.relationship_kind ?? null,
         sourceFileId: docRows[0]?.file_id ?? env.source_file_id,

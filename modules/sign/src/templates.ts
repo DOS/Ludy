@@ -64,6 +64,7 @@ import {
   assertSystemQuery,
   assertUserQuery,
   assertValidEnvelopeExpiry,
+  expireEnvelopeInTrx,
   formatSignMicroNorm,
   normalizeNormalizedFieldBoxes,
   parseDetectedTags,
@@ -3875,6 +3876,7 @@ export const templateInstantiate = defineCommand({
           id: env.id,
           title: env.title,
           source_kind: sourceKind,
+          created_by: userId,
           routing_mode: env.routing_mode,
           inspect_status: effectiveInspectStatus,
           page_count: effectivePageCount,
@@ -3987,6 +3989,8 @@ export const docxMergeComplete = defineCommand({
       'updated_at',
     ]),
     tableWrite(signManifest.tables, 'ludy_sign', 'signer', ['status', 'updated_at']),
+    tableWrite(signManifest.tables, 'ludy_sign', 'signing_token', ['revoked_at', 'revoked_by']),
+    SIGNING_OTP_INVALIDATE_WRITE,
     tableWrite(signManifest.tables, 'ludy_sign', 'envelope_page_text', ENVELOPE_PAGE_TEXT_WRITE_COLS),
     ENVELOPE_DEPOSIT_FREEZE_WRITE,
     SIGNING_EVENT_WRITE,
@@ -4179,6 +4183,7 @@ export const docxMergeComplete = defineCommand({
         templateId?: unknown;
         preMergeDetectedTags?: unknown;
         preMergeDetectedTagsByDoc?: Record<string, unknown>;
+        requiredSignerIds?: unknown;
       };
       let preMergeTemplateTags: ReturnType<typeof parseDetectedTags> = [];
       const docKey = String(targetDoc?.doc_index ?? 1);
@@ -4338,10 +4343,67 @@ export const docxMergeComplete = defineCommand({
         }
       }
 
-      if (missingTagDetected || oobFieldDetected) {
+      const shouldAutoFinalizeDirect =
+        row.direct_link_id !== null &&
+        otherPendingMergeDocs.length === 0 &&
+        siblingDocs.every((d) => d.inspect_status === 'passed');
+      const isExpiredDuringMerge =
+        row.expires_at !== null && new Date(row.expires_at).getTime() <= ctx.now.getTime();
+      let waitingSigners: Array<{
+        id: string;
+        routing_order: number;
+        signer_role: string;
+        status: string;
+        user_id: string | null;
+      }> = [];
+      let missingRequiredSigner = false;
+
+      if (!missingTagDetected && !oobFieldDetected && shouldAutoFinalizeDirect && !isExpiredDuringMerge) {
+        const requiredSignerIds = Array.isArray(createdPayload.requiredSignerIds)
+          ? createdPayload.requiredSignerIds.filter((id): id is string => typeof id === 'string')
+          : [];
+        waitingSigners = await ctx.trx
+          .selectFrom('ludy_sign.signer')
+          .select(['id', 'routing_order', 'signer_role', 'status', 'user_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('envelope_id', '=', row.id)
+          .where('signer_role', '!=', 'cc')
+          .where('status', '=', 'waiting')
+          .orderBy('routing_order', 'asc')
+          .orderBy('created_at', 'asc')
+          .orderBy('id', 'asc')
+          .forUpdate()
+          .execute();
+        const waitingIds = new Set(waitingSigners.map((s) => s.id));
+        missingRequiredSigner =
+          waitingSigners.length === 0 || requiredSignerIds.some((id) => !waitingIds.has(id));
+        if (!missingRequiredSigner) {
+          const fixedUserIds = waitingSigners.map((s) => s.user_id).filter((uid): uid is string => uid !== null);
+          if (fixedUserIds.length > 0) {
+            const writerRows = await ctx.trx
+              .selectFrom('ludy_kernel.tenant_member')
+              .select(['user_id', 'role'])
+              .where('org_id', '=', ctx.orgId)
+              .where('user_id', 'in', fixedUserIds)
+              .execute();
+            const roleByUid = new Map(writerRows.map((m) => [m.user_id, m.role]));
+            for (const uid of fixedUserIds) {
+              const role = roleByUid.get(uid);
+              if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+                missingRequiredSigner = true;
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      if (missingTagDetected || oobFieldDetected || missingRequiredSigner) {
         const failErr = missingTagDetected
           ? 'SIGN_TAG_MISSING_AFTER_MERGE: Merged document is missing signing tag anchor(s) required for field re-anchoring'
-          : `SIGN_FIELD_OUT_OF_BOUNDS: Merged document page count (${input.pageCount}) places fields out of bounds`;
+          : oobFieldDetected
+            ? `SIGN_FIELD_OUT_OF_BOUNDS: Merged document page count (${input.pageCount}) places fields out of bounds`
+            : 'SIGN_INTAKE_SIGNERS_MISSING: Required intake signers changed or erased before send';
         if (targetDoc) {
           await ctx.trx
             .updateTable('ludy_sign.envelope_document')
@@ -4382,6 +4444,9 @@ export const docxMergeComplete = defineCommand({
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', row.id)
             .execute();
+        }
+        if (missingRequiredSigner) {
+          await sql`SELECT ludy_sign.revoke_envelope_tokens(${row.id}::uuid)`.execute(ctx.trx);
         }
         await appendSigningEvent(ctx.trx, {
           orgId: ctx.orgId,
@@ -4534,49 +4599,19 @@ export const docxMergeComplete = defineCommand({
 
       // Auto-send self-serve direct-link / Public Hub intake envelopes once all packet docs pass inspection,
       // without minting a second token (r1's signing token was already minted on start).
-      if (
-        row.direct_link_id !== null &&
-        otherPendingMergeDocs.length === 0 &&
-        siblingDocs.every((d) => d.inspect_status === 'passed')
-      ) {
-        if (row.expires_at !== null && new Date(row.expires_at).getTime() <= ctx.now.getTime()) {
-          await ctx.trx
-            .updateTable('ludy_sign.envelope')
-            .set({
-              status: 'expired',
-              expired_at: ctx.now,
-              version: nextVersion + 1,
-              updated_at: ctx.now,
-            })
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', row.id)
-            .execute();
-          await appendSigningEvent(ctx.trx, {
-            orgId: ctx.orgId,
+      if (shouldAutoFinalizeDirect) {
+        if (isExpiredDuringMerge) {
+          await expireEnvelopeInTrx(ctx, {
             envelopeId: row.id,
-            eventType: 'envelope_expired',
-            actorType: 'system',
+            nextVersion: nextVersion + 1,
+            sourceSha256: input.sha256,
             actorLabel: 'system:sign-docx-merge',
-            documentSha256: input.sha256,
-            payloadJson: {
+            eventPayload: {
               directLinkId: row.direct_link_id,
               reason: 'expired_during_docx_merge',
             },
-            occurredAt: ctx.now,
           });
         } else {
-          const waitingSigners = await ctx.trx
-            .selectFrom('ludy_sign.signer')
-            .select(['id', 'routing_order', 'signer_role', 'status'])
-            .where('org_id', '=', ctx.orgId)
-            .where('envelope_id', '=', row.id)
-            .where('signer_role', '!=', 'cc')
-            .where('status', '=', 'waiting')
-            .orderBy('routing_order', 'asc')
-            .orderBy('created_at', 'asc')
-            .orderBy('id', 'asc')
-            .forUpdate()
-            .execute();
           const dueIds =
             row.routing_mode === 'sequential' && waitingSigners.length > 0
               ? waitingSigners

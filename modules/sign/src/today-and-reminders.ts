@@ -248,9 +248,14 @@ export const signToday = defineQuery({
         'updated_at',
         sql<boolean>`(${isCountersignReadyExpr})`.as('is_countersign_ready'),
       ])
-      .orderBy(sql`CASE WHEN status = 'declined' THEN 0 ELSE 1 END ASC`)
       .orderBy(
-        sql`CASE WHEN status = 'declined' THEN NULL ELSE expires_at END ASC NULLS FIRST`,
+        sql`CASE WHEN status = 'declined' THEN 0 WHEN (${isCountersignReadyExpr}) THEN 1 ELSE 2 END ASC`,
+      )
+      .orderBy(
+        sql`CASE WHEN status = 'declined' THEN NULL WHEN (${isCountersignReadyExpr}) THEN expires_at ELSE NULL END ASC NULLS LAST`,
+      )
+      .orderBy(
+        sql`CASE WHEN status = 'declined' THEN NULL WHEN (${isCountersignReadyExpr}) THEN NULL ELSE expires_at END ASC NULLS FIRST`,
       )
       .orderBy(
         sql`CASE WHEN status = 'declined' THEN COALESCE(declined_at, updated_at) ELSE NULL END DESC NULLS LAST`,

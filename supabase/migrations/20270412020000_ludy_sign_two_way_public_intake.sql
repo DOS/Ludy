@@ -2480,6 +2480,10 @@ BEGIN
         'routingMode', v_effective_routing,
         'sourceKind', 'standalone',
         'documentCount', 1,
+        'requiredSignerIds', CASE
+          WHEN v_fixed_count = 1 THEN pg_catalog.jsonb_build_array(v_signer_id::text, v_counter_signer_id::text)
+          ELSE pg_catalog.jsonb_build_array(v_signer_id::text)
+        END,
         'preMergeDetectedTags', COALESCE(v_tpl.detected_tags_json, '[]'::jsonb),
         'pendingDocxMerge', true,
         'pendingDocxMergeDocIds', pg_catalog.jsonb_build_array(v_env_doc_id::text),
@@ -2537,6 +2541,10 @@ BEGIN
         'routingMode', v_effective_routing,
         'sourceKind', 'standalone',
         'documentCount', 1,
+        'requiredSignerIds', CASE
+          WHEN v_fixed_count = 1 THEN pg_catalog.jsonb_build_array(v_signer_id::text, v_counter_signer_id::text)
+          ELSE pg_catalog.jsonb_build_array(v_signer_id::text)
+        END,
         'preMergeDetectedTags', COALESCE(v_tpl.detected_tags_json, '[]'::jsonb)
       ),
       v_ip_hash,
@@ -6837,7 +6845,14 @@ BEGIN
   IF v_env_status IS NULL OR v_env_status NOT IN ('sent', 'in_progress') THEN
     RAISE EXCEPTION 'ENVELOPE_NOT_ACTIVE' USING ERRCODE = '42501';
   END IF;
-  IF v_env_direct_link_id IS NOT NULL THEN
+  IF v_env_direct_link_id IS NOT NULL OR EXISTS (
+    SELECT 1
+    FROM ludy_sign.signing_event ge
+    WHERE ge.org_id = v_org
+      AND ge.envelope_id = p_envelope_id
+      AND ge.seq = 1
+      AND ge.actor_label = 'system:sign-direct-link'
+  ) THEN
     RAISE EXCEPTION 'SIGN_IN_PERSON_NOT_SUPPORTED' USING ERRCODE = '42501';
   END IF;
   IF v_env_expires_at IS NOT NULL AND v_env_expires_at <= v_now THEN
@@ -6961,6 +6976,1488 @@ CREATE TRIGGER template_role_active_writer_guard
   EXECUTE FUNCTION ludy_sign.template_role_active_writer_guard();
 
 -- ---------------------------------------------------------------------------
+-- 12b. Shared active-writer check across remaining token-based public_* definers
+-- ---------------------------------------------------------------------------
+
+CREATE OR REPLACE FUNCTION ludy_sign.signer_token_writer_allowed(
+  p_org_id uuid,
+  p_signer_user_id uuid
+) RETURNS boolean
+LANGUAGE sql
+STABLE
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT p_signer_user_id IS NULL OR EXISTS (
+    SELECT 1
+    FROM ludy_kernel.tenant_member m
+    JOIN ludy_kernel.user_account u
+      ON u.id = m.user_id
+    WHERE m.org_id = p_org_id
+      AND m.user_id = p_signer_user_id
+      AND m.role IN ('owner', 'admin', 'member')
+      AND u.disabled_at IS NULL
+  );
+$$;
+
+CREATE OR REPLACE FUNCTION ludy_sign.public_attachment_preflight(
+  p_token_sha256 text,
+  p_field_id uuid
+) RETURNS jsonb
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_now timestamptz := pg_catalog.now();
+  v_row record;
+  v_otp_verified boolean := false;
+  v_last_delegated_seq integer;
+  v_recent_uploads integer := 0;
+  v_hourly_uploads integer := 0;
+BEGIN
+  IF p_token_sha256 IS NULL OR p_token_sha256 !~ '^[0-9a-f]{64}$' THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT
+    tok.id AS token_id,
+    tok.org_id,
+    tok.envelope_id,
+    tok.signer_id,
+    tok.expires_at AS token_expires_at,
+    tok.used_at AS token_used_at,
+    tok.revoked_at AS token_revoked_at,
+    e.status AS envelope_status,
+    e.expires_at AS envelope_expires_at,
+    s.signer_role,
+    s.user_id AS signer_user_id,
+    s.require_email_otp,
+    s.status AS signer_status,
+    t.status AS tenant_status
+  INTO v_row
+  FROM ludy_sign.signing_token tok
+  JOIN ludy_sign.envelope e
+    ON e.org_id = tok.org_id
+   AND e.id = tok.envelope_id
+  JOIN ludy_sign.signer s
+    ON s.org_id = tok.org_id
+   AND s.id = tok.signer_id
+   AND s.envelope_id = tok.envelope_id
+  JOIN ludy_kernel.tenant t
+    ON t.org_id = tok.org_id
+  WHERE tok.token_sha256 = p_token_sha256;
+
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+
+  IF v_row.tenant_status IS DISTINCT FROM 'active'
+     OR NOT ludy_kernel.org_app_on(v_row.org_id, 'sign')
+     OR v_row.token_revoked_at IS NOT NULL
+     OR v_row.token_expires_at <= v_now
+     OR v_row.signer_role = 'cc'
+     OR NOT ludy_sign.signer_token_writer_allowed(v_row.org_id, v_row.signer_user_id)
+     OR v_row.signer_status IN ('waiting', 'voided', 'expired')
+     OR v_row.envelope_status IN ('draft', 'voided', 'expired')
+     OR (v_row.token_used_at IS NULL AND v_row.signer_status IN ('pending', 'viewed') AND v_row.envelope_expires_at IS NOT NULL AND v_row.envelope_expires_at <= v_now) THEN
+    RETURN NULL;
+  END IF;
+
+  IF v_row.token_used_at IS NOT NULL OR v_row.signer_status IN ('signed', 'declined') OR v_row.envelope_status NOT IN ('sent', 'in_progress') THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'already_used',
+      'orgId', v_row.org_id
+    );
+  END IF;
+
+  v_otp_verified := ludy_sign.public_otp_verified_at_for_token(v_row.org_id, v_row.signer_id, v_row.token_id) IS NOT NULL;
+  IF v_row.require_email_otp AND NOT v_otp_verified THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'orgId', v_row.org_id,
+      'code', 'SIGN_OTP_REQUIRED',
+      'httpStatus', 403,
+      'message', 'Email OTP verification is required before uploading attachments'
+    );
+  END IF;
+
+  IF p_field_id IS NULL OR NOT EXISTS (
+    SELECT 1
+    FROM ludy_sign.field f
+    WHERE f.org_id = v_row.org_id
+      AND f.envelope_id = v_row.envelope_id
+      AND f.signer_id = v_row.signer_id
+      AND f.id = p_field_id
+      AND f.field_type = 'attachment'
+  ) THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'orgId', v_row.org_id,
+      'code', 'SIGN_INVALID_FIELD',
+      'httpStatus', 422,
+      'message', 'Submitted field is not an attachment field assigned to this signer'
+    );
+  END IF;
+
+  SELECT ev.seq
+  INTO v_last_delegated_seq
+  FROM ludy_sign.signing_event ev
+  WHERE ev.org_id = v_row.org_id
+    AND ev.envelope_id = v_row.envelope_id
+    AND ev.signer_id = v_row.signer_id
+    AND ev.event_type = 'signer_delegated'
+  ORDER BY ev.seq DESC
+  LIMIT 1;
+
+  SELECT
+    pg_catalog.count(*) FILTER (
+      WHERE v_last_delegated_seq IS NULL OR ev.seq > v_last_delegated_seq
+    )::integer,
+    pg_catalog.count(*)::integer
+  INTO v_recent_uploads, v_hourly_uploads
+  FROM ludy_sign.signing_event ev
+  WHERE ev.org_id = v_row.org_id
+    AND ev.envelope_id = v_row.envelope_id
+    AND ev.signer_id = v_row.signer_id
+    AND ev.event_type = 'attachment_uploaded'
+    AND ev.occurred_at > v_now - interval '1 hour';
+
+  IF v_recent_uploads >= 20 OR v_hourly_uploads >= 60 THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'orgId', v_row.org_id,
+      'code', 'SIGN_ATTACHMENT_RATE_LIMITED',
+      'httpStatus', 429,
+      'message', 'Too many attachment uploads; wait before trying again'
+    );
+  END IF;
+
+  RETURN pg_catalog.jsonb_build_object(
+    'status', 'ok',
+    'orgId', v_row.org_id,
+    'envelopeId', v_row.envelope_id,
+    'signerId', v_row.signer_id,
+    'fieldId', p_field_id
+  );
+END $$;
+
+CREATE OR REPLACE FUNCTION ludy_sign.public_record_attachment(
+  p_token_sha256 text,
+  p_field_id uuid,
+  p_filename text,
+  p_content_type text,
+  p_size_bytes integer,
+  p_sha256 text,
+  p_storage_key text,
+  p_generation text,
+  p_ip_hash text DEFAULT NULL,
+  p_user_agent text DEFAULT NULL
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_now timestamptz := pg_catalog.date_trunc('milliseconds', pg_catalog.clock_timestamp());
+  v_lookup record;
+  v_env record;
+  v_signer record;
+  v_tok record;
+  v_tenant record;
+  v_field record;
+  v_existing_file record;
+  v_file_id uuid;
+  v_otp_verified boolean := false;
+  v_last_delegated_seq integer;
+  v_recent_uploads integer := 0;
+  v_hourly_uploads integer := 0;
+  v_clean_filename text := pg_catalog.left(NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(p_filename, ''), '[[:cntrl:]]+', ' ', 'g')), ''), 255);
+  v_expected_key text;
+  v_ip_hash text;
+  v_ua text := pg_catalog.left(NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(p_user_agent, ''), '[[:cntrl:]]+', ' ', 'g')), ''), 500);
+  v_actor_label text;
+BEGIN
+  IF p_token_sha256 IS NULL OR p_token_sha256 !~ '^[0-9a-f]{64}$' THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'not_found');
+  END IF;
+
+  SELECT tok.id AS token_id, tok.org_id, tok.envelope_id, tok.signer_id
+  INTO v_lookup
+  FROM ludy_sign.signing_token tok
+  WHERE tok.token_sha256 = p_token_sha256;
+
+  IF NOT FOUND THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'not_found');
+  END IF;
+
+  -- Canonical lock order: envelope -> signer -> signing_token -> field.
+  SELECT e.*
+  INTO v_env
+  FROM ludy_sign.envelope e
+  WHERE e.org_id = v_lookup.org_id
+    AND e.id = v_lookup.envelope_id
+  FOR UPDATE;
+
+  SELECT s.*
+  INTO v_signer
+  FROM ludy_sign.signer s
+  WHERE s.org_id = v_lookup.org_id
+    AND s.envelope_id = v_lookup.envelope_id
+    AND s.id = v_lookup.signer_id
+  FOR UPDATE;
+
+  SELECT tok.*
+  INTO v_tok
+  FROM ludy_sign.signing_token tok
+  WHERE tok.org_id = v_lookup.org_id
+    AND tok.id = v_lookup.token_id
+  FOR UPDATE;
+
+  SELECT t.status
+  INTO v_tenant
+  FROM ludy_kernel.tenant t
+  WHERE t.org_id = v_lookup.org_id;
+
+  v_now := pg_catalog.date_trunc('milliseconds', pg_catalog.clock_timestamp());
+
+  IF v_tenant.status IS DISTINCT FROM 'active'
+     OR NOT ludy_kernel.org_app_on(v_lookup.org_id, 'sign')
+     OR v_tok.revoked_at IS NOT NULL
+     OR v_tok.expires_at <= v_now
+     OR v_signer.signer_role = 'cc'
+     OR NOT ludy_sign.signer_token_writer_allowed(v_lookup.org_id, v_signer.user_id)
+     OR v_signer.status IN ('waiting', 'voided', 'expired')
+     OR v_env.status IN ('draft', 'voided', 'expired')
+     OR (v_tok.used_at IS NULL AND v_signer.status IN ('pending', 'viewed') AND v_env.expires_at IS NOT NULL AND v_env.expires_at <= v_now) THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'not_found');
+  END IF;
+
+  IF v_tok.used_at IS NOT NULL OR v_signer.status IN ('signed', 'declined') OR v_env.status NOT IN ('sent', 'in_progress') THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'already_used');
+  END IF;
+
+  v_otp_verified := ludy_sign.public_otp_verified_at_for_token(v_lookup.org_id, v_signer.id, v_tok.id) IS NOT NULL;
+  IF v_signer.require_email_otp AND NOT v_otp_verified THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'SIGN_OTP_REQUIRED',
+      'httpStatus', 403,
+      'message', 'Email OTP verification is required before uploading attachments'
+    );
+  END IF;
+
+  IF p_field_id IS NULL THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'SIGN_INVALID_FIELD',
+      'httpStatus', 422,
+      'message', 'Attachment fieldId is required'
+    );
+  END IF;
+
+  SELECT f.*
+  INTO v_field
+  FROM ludy_sign.field f
+  WHERE f.org_id = v_lookup.org_id
+    AND f.envelope_id = v_env.id
+    AND f.signer_id = v_signer.id
+    AND f.id = p_field_id
+  FOR UPDATE;
+
+  IF NOT FOUND OR v_field.field_type <> 'attachment' THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'SIGN_INVALID_FIELD',
+      'httpStatus', 422,
+      'message', 'Submitted field is not an attachment field assigned to this signer'
+    );
+  END IF;
+
+  v_expected_key := 'org/' || v_lookup.org_id::text || '/' || COALESCE(p_sha256, '');
+  IF v_clean_filename IS NULL
+     OR p_content_type IS NULL
+     OR p_content_type NOT IN ('application/pdf', 'image/png', 'image/jpeg')
+     OR p_size_bytes IS NULL
+     OR p_size_bytes < 1
+     OR p_size_bytes > 10485760
+     OR p_sha256 IS NULL
+     OR p_sha256 !~ '^[0-9a-f]{64}$'
+     OR p_storage_key IS DISTINCT FROM v_expected_key
+     OR p_generation IS NULL
+     OR pg_catalog.length(p_generation) > 1028
+     OR p_generation !~ '^(?:s3|gcs):[!-~]+$|^content:[0-9a-f]{64}$'
+     OR (p_generation LIKE 'content:%' AND p_generation <> ('content:' || p_sha256)) THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'VALIDATION',
+      'httpStatus', 422,
+      'message', 'Invalid attachment metadata'
+    );
+  END IF;
+
+  SELECT ev.seq
+  INTO v_last_delegated_seq
+  FROM ludy_sign.signing_event ev
+  WHERE ev.org_id = v_lookup.org_id
+    AND ev.envelope_id = v_env.id
+    AND ev.signer_id = v_signer.id
+    AND ev.event_type = 'signer_delegated'
+  ORDER BY ev.seq DESC
+  LIMIT 1;
+
+  SELECT
+    pg_catalog.count(*) FILTER (
+      WHERE v_last_delegated_seq IS NULL OR ev.seq > v_last_delegated_seq
+    )::integer,
+    pg_catalog.count(*)::integer
+  INTO v_recent_uploads, v_hourly_uploads
+  FROM ludy_sign.signing_event ev
+  WHERE ev.org_id = v_lookup.org_id
+    AND ev.envelope_id = v_env.id
+    AND ev.signer_id = v_signer.id
+    AND ev.event_type = 'attachment_uploaded'
+    AND ev.occurred_at > v_now - interval '1 hour';
+
+  IF v_recent_uploads >= 20 OR v_hourly_uploads >= 60 THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'SIGN_ATTACHMENT_RATE_LIMITED',
+      'httpStatus', 429,
+      'message', 'Too many attachment uploads; wait before trying again'
+    );
+  END IF;
+
+  INSERT INTO ludy_kernel.file (
+    org_id,
+    sha256,
+    storage_key,
+    generation,
+    filename,
+    content_type,
+    size_bytes,
+    source,
+    created_by,
+    created_at
+  )
+  VALUES (
+    v_lookup.org_id,
+    p_sha256,
+    p_storage_key,
+    p_generation,
+    v_clean_filename,
+    p_content_type,
+    p_size_bytes::bigint,
+    'sign_attachment',
+    NULL,
+    v_now
+  )
+  ON CONFLICT (org_id, sha256) DO NOTHING
+  RETURNING id INTO v_file_id;
+
+  IF v_file_id IS NULL THEN
+    SELECT fl.id, fl.source
+    INTO v_existing_file
+    FROM ludy_kernel.file fl
+    WHERE fl.org_id = v_lookup.org_id
+      AND fl.sha256 = p_sha256
+    FOR UPDATE;
+
+    IF NOT FOUND OR v_existing_file.source <> 'sign_attachment' THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'FILE_SOURCE_CONFLICT',
+        'httpStatus', 409,
+        'message', 'File already exists under a different source in this organization'
+      );
+    END IF;
+    v_file_id := v_existing_file.id;
+  END IF;
+
+  UPDATE ludy_sign.field
+  SET attachment_file_id = v_file_id,
+      attachment_filename = v_clean_filename,
+      attachment_content_type = p_content_type,
+      attachment_size_bytes = p_size_bytes,
+      attachment_sha256 = p_sha256,
+      filled_at = v_now,
+      updated_at = v_now
+  WHERE org_id = v_lookup.org_id
+    AND id = v_field.id;
+
+  v_ip_hash := ludy_sign.public_keyed_ip_hash(v_lookup.org_id, p_ip_hash);
+  v_actor_label := COALESCE(NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(v_signer.email, v_signer.name), '[[:cntrl:]]+', ' ', 'g')), ''), 'Signer');
+  v_actor_label := pg_catalog.left(v_actor_label, 254);
+
+  IF v_tok.in_person_host_user_id IS NOT NULL THEN
+    PERFORM ludy_sign.public_append_event_with_host(
+      v_lookup.org_id,
+      v_env.id,
+      v_signer.id,
+      'attachment_uploaded',
+      'signer',
+      v_actor_label,
+      v_env.source_sha256,
+      pg_catalog.jsonb_build_object(
+        'fieldId', v_field.id::text,
+        'fileId', v_file_id::text,
+        'filename', v_clean_filename,
+        'contentType', p_content_type,
+        'sizeBytes', p_size_bytes,
+        'sha256', p_sha256,
+        'hostUserId', v_tok.in_person_host_user_id::text
+      ),
+      v_ip_hash,
+      v_ua,
+      v_now,
+      v_tok.in_person_host_user_id
+    );
+  ELSE
+    PERFORM ludy_sign.public_append_event(
+      v_lookup.org_id,
+      v_env.id,
+      v_signer.id,
+      'attachment_uploaded',
+      'signer',
+      v_actor_label,
+      v_env.source_sha256,
+      pg_catalog.jsonb_build_object(
+        'fieldId', v_field.id::text,
+        'fileId', v_file_id::text,
+        'filename', v_clean_filename,
+        'contentType', p_content_type,
+        'sizeBytes', p_size_bytes,
+        'sha256', p_sha256
+      ),
+      v_ip_hash,
+      v_ua,
+      v_now
+    );
+  END IF;
+
+  RETURN pg_catalog.jsonb_build_object(
+    'status', 'ok',
+    'orgId', v_lookup.org_id,
+    'fieldId', v_field.id,
+    'fileId', v_file_id,
+    'filename', v_clean_filename,
+    'contentType', p_content_type,
+    'sizeBytes', p_size_bytes,
+    'sha256', p_sha256,
+    'uploadedAt', pg_catalog.to_char(v_now AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+  );
+END $$;
+
+CREATE OR REPLACE FUNCTION ludy_sign.public_deposit_qr_source(
+  p_token_sha256 text
+) RETURNS jsonb
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_now timestamptz := pg_catalog.date_trunc('milliseconds', pg_catalog.clock_timestamp());
+  v_row record;
+BEGIN
+  IF p_token_sha256 IS NULL OR p_token_sha256 !~ '^[0-9a-f]{64}$' THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT
+    tok.org_id,
+    tok.id AS token_id,
+    tok.revoked_at,
+    tok.expires_at AS token_expires_at,
+    tok.in_person_host_user_id,
+    e.status AS envelope_status,
+    e.source_kind,
+    s.id AS signer_id,
+    s.signer_role,
+    s.user_id AS signer_user_id,
+    s.status AS signer_status,
+    s.require_email_otp,
+    t.status AS tenant_status,
+    ed.amount_mode,
+    ed.amount,
+    ed.snapshot_frozen_at,
+    ed.snapshot_vietqr_file_id,
+    ed.snapshot_vietqr_storage_key,
+    ed.snapshot_vietqr_generation,
+    ed.snapshot_vietqr_sha256
+  INTO v_row
+  FROM ludy_sign.signing_token tok
+  JOIN ludy_sign.envelope e
+    ON e.org_id = tok.org_id AND e.id = tok.envelope_id
+  JOIN ludy_sign.signer s
+    ON s.org_id = tok.org_id AND s.id = tok.signer_id AND s.envelope_id = tok.envelope_id
+  JOIN ludy_kernel.tenant t
+    ON t.org_id = tok.org_id
+  JOIN ludy_sign.envelope_deposit ed
+    ON ed.org_id = tok.org_id AND ed.envelope_id = tok.envelope_id
+  WHERE tok.token_sha256 = p_token_sha256;
+
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+
+  IF v_row.tenant_status IS DISTINCT FROM 'active'
+     OR NOT ludy_kernel.org_app_on(v_row.org_id, 'sign')
+     OR v_row.revoked_at IS NOT NULL
+     OR v_row.token_expires_at <= v_now
+     OR v_row.in_person_host_user_id IS NOT NULL
+     OR v_row.signer_role = 'cc'
+     OR NOT ludy_sign.signer_token_writer_allowed(v_row.org_id, v_row.signer_user_id)
+     OR v_row.signer_status IS DISTINCT FROM 'signed'
+     OR v_row.envelope_status NOT IN ('sent', 'in_progress', 'completed')
+     OR v_row.source_kind IN ('hr_contract', 'meeting_minutes')
+     OR v_row.amount_mode <> 'fixed'
+     OR v_row.amount IS NULL
+     OR v_row.snapshot_frozen_at IS NULL
+     OR v_row.snapshot_vietqr_file_id IS NULL
+     OR v_row.snapshot_vietqr_storage_key IS NULL
+     OR v_row.snapshot_vietqr_generation IS NULL
+     OR v_row.snapshot_vietqr_sha256 IS NULL
+     OR ludy_sign.deposit_guard_file_error(
+          v_row.org_id,
+          v_row.snapshot_vietqr_file_id,
+          v_row.snapshot_vietqr_storage_key,
+          v_row.snapshot_vietqr_generation,
+          v_row.snapshot_vietqr_sha256
+        ) IS NOT NULL THEN
+    RETURN NULL;
+  END IF;
+
+  IF v_row.require_email_otp
+     AND ludy_sign.public_otp_verified_at_for_token(v_row.org_id, v_row.signer_id, v_row.token_id) IS NULL THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'orgId', v_row.org_id,
+      'otpRequired', true
+    );
+  END IF;
+
+  RETURN pg_catalog.jsonb_build_object(
+    'orgId', v_row.org_id,
+    'otpRequired', false,
+    'storageKey', v_row.snapshot_vietqr_storage_key,
+    'generation', v_row.snapshot_vietqr_generation,
+    'sha256', v_row.snapshot_vietqr_sha256
+  );
+END $$;
+
+CREATE OR REPLACE FUNCTION ludy_sign.public_deposit_notice_preflight(
+  p_token_sha256 text
+) RETURNS jsonb
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_now timestamptz := pg_catalog.date_trunc('milliseconds', pg_catalog.clock_timestamp());
+  v_row record;
+  v_otp_required boolean := false;
+BEGIN
+  IF p_token_sha256 IS NULL OR p_token_sha256 !~ '^[0-9a-f]{64}$' THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'not_found');
+  END IF;
+
+  SELECT
+    tok.org_id,
+    tok.id AS token_id,
+    tok.revoked_at,
+    tok.expires_at AS token_expires_at,
+    tok.in_person_host_user_id,
+    e.status AS envelope_status,
+    e.source_kind,
+    s.id AS signer_id,
+    s.signer_role,
+    s.user_id AS signer_user_id,
+    s.status AS signer_status,
+    s.require_email_otp,
+    t.status AS tenant_status,
+    ed.envelope_id,
+    ed.amount_mode,
+    ed.amount,
+    ed.snapshot_frozen_at,
+    ed.signer_notice_at
+  INTO v_row
+  FROM ludy_sign.signing_token tok
+  JOIN ludy_sign.envelope e
+    ON e.org_id = tok.org_id AND e.id = tok.envelope_id
+  JOIN ludy_sign.signer s
+    ON s.org_id = tok.org_id AND s.id = tok.signer_id AND s.envelope_id = tok.envelope_id
+  JOIN ludy_kernel.tenant t
+    ON t.org_id = tok.org_id
+  JOIN ludy_sign.envelope_deposit ed
+    ON ed.org_id = tok.org_id AND ed.envelope_id = tok.envelope_id
+  WHERE tok.token_sha256 = p_token_sha256;
+
+  IF NOT FOUND
+     OR v_row.tenant_status IS DISTINCT FROM 'active'
+     OR NOT ludy_kernel.org_app_on(v_row.org_id, 'sign')
+     OR v_row.revoked_at IS NOT NULL
+     OR v_row.token_expires_at <= v_now
+     OR v_row.in_person_host_user_id IS NOT NULL
+     OR v_row.signer_role = 'cc'
+     OR NOT ludy_sign.signer_token_writer_allowed(v_row.org_id, v_row.signer_user_id)
+     OR v_row.signer_status IS DISTINCT FROM 'signed'
+     OR v_row.envelope_status NOT IN ('sent', 'in_progress', 'completed')
+     OR v_row.source_kind IN ('hr_contract', 'meeting_minutes')
+     OR v_row.snapshot_frozen_at IS NULL
+     OR v_row.amount IS NULL
+     OR (v_row.amount_mode = 'formula' AND v_row.envelope_status <> 'completed') THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'not_found');
+  END IF;
+
+  v_otp_required := (
+    v_row.require_email_otp
+    AND ludy_sign.public_otp_verified_at_for_token(v_row.org_id, v_row.signer_id, v_row.token_id) IS NULL
+  );
+
+  IF v_otp_required THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'ok',
+      'orgId', v_row.org_id,
+      'otpRequired', true
+    );
+  END IF;
+
+  RETURN pg_catalog.jsonb_build_object(
+    'status', 'ok',
+    'orgId', v_row.org_id,
+    'otpRequired', false,
+    'alreadyNoticed', (v_row.signer_notice_at IS NOT NULL),
+    'deposit', CASE
+      WHEN v_row.signer_notice_at IS NOT NULL
+        THEN ludy_sign.deposit_public_summary_json(v_row.org_id, v_row.envelope_id)
+      ELSE NULL
+    END
+  );
+END $$;
+
+CREATE OR REPLACE FUNCTION ludy_sign.public_record_deposit_notice(
+  p_token_sha256 text,
+  p_note text DEFAULT NULL,
+  p_proof_filename text DEFAULT NULL,
+  p_proof_content_type text DEFAULT NULL,
+  p_proof_size_bytes integer DEFAULT NULL,
+  p_proof_sha256 text DEFAULT NULL,
+  p_proof_storage_key text DEFAULT NULL,
+  p_proof_generation text DEFAULT NULL,
+  p_ip_hash text DEFAULT NULL
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_now timestamptz := pg_catalog.date_trunc('milliseconds', pg_catalog.clock_timestamp());
+  v_lookup record;
+  v_env record;
+  v_signer record;
+  v_tok record;
+  v_tenant record;
+  v_deposit_row record;
+  v_otp_verified boolean := false;
+  v_has_proof boolean := false;
+  v_clean_note text;
+  v_clean_filename text;
+  v_proof_file_id uuid;
+  v_existing_file record;
+  v_ip_hash text;
+  v_actor_label text;
+BEGIN
+  IF p_token_sha256 IS NULL OR p_token_sha256 !~ '^[0-9a-f]{64}$' THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'not_found');
+  END IF;
+
+  SELECT tok.id AS token_id, tok.org_id, tok.envelope_id, tok.signer_id
+  INTO v_lookup
+  FROM ludy_sign.signing_token tok
+  WHERE tok.token_sha256 = p_token_sha256;
+
+  IF NOT FOUND THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'not_found');
+  END IF;
+
+  -- Canonical lock order: envelope -> signer -> signing_token -> envelope_deposit.
+  SELECT e.*
+  INTO v_env
+  FROM ludy_sign.envelope e
+  WHERE e.org_id = v_lookup.org_id
+    AND e.id = v_lookup.envelope_id
+  FOR UPDATE;
+
+  SELECT s.*
+  INTO v_signer
+  FROM ludy_sign.signer s
+  WHERE s.org_id = v_lookup.org_id
+    AND s.id = v_lookup.signer_id
+    AND s.envelope_id = v_lookup.envelope_id
+  FOR UPDATE;
+
+  SELECT tok.*
+  INTO v_tok
+  FROM ludy_sign.signing_token tok
+  WHERE tok.org_id = v_lookup.org_id
+    AND tok.id = v_lookup.token_id
+  FOR UPDATE;
+
+  SELECT t.status
+  INTO v_tenant
+  FROM ludy_kernel.tenant t
+  WHERE t.org_id = v_lookup.org_id;
+
+  SELECT ed.*
+  INTO v_deposit_row
+  FROM ludy_sign.envelope_deposit ed
+  WHERE ed.org_id = v_lookup.org_id
+    AND ed.envelope_id = v_env.id
+  FOR UPDATE;
+
+  v_now := pg_catalog.date_trunc('milliseconds', pg_catalog.clock_timestamp());
+
+  IF NOT FOUND
+     OR v_tenant.status IS DISTINCT FROM 'active'
+     OR NOT ludy_kernel.org_app_on(v_lookup.org_id, 'sign')
+     OR v_tok.revoked_at IS NOT NULL
+     OR v_tok.expires_at <= v_now
+     OR v_tok.in_person_host_user_id IS NOT NULL
+     OR v_signer.signer_role = 'cc'
+     OR NOT ludy_sign.signer_token_writer_allowed(v_lookup.org_id, v_signer.user_id)
+     OR v_signer.status IS DISTINCT FROM 'signed'
+     OR v_env.status NOT IN ('sent', 'in_progress', 'completed')
+     OR v_env.source_kind IN ('hr_contract', 'meeting_minutes')
+     OR v_deposit_row.snapshot_frozen_at IS NULL
+     OR v_deposit_row.amount IS NULL
+     OR (v_deposit_row.amount_mode = 'formula' AND v_env.status <> 'completed') THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'not_found');
+  END IF;
+
+  v_otp_verified := ludy_sign.public_otp_verified_at_for_token(v_lookup.org_id, v_signer.id, v_tok.id) IS NOT NULL;
+  IF v_signer.require_email_otp AND NOT v_otp_verified THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'SIGN_OTP_REQUIRED',
+      'httpStatus', 403,
+      'message', 'Email OTP verification is required before reporting transfer'
+    );
+  END IF;
+
+  IF v_deposit_row.signer_notice_at IS NOT NULL THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'ok',
+      'orgId', v_lookup.org_id,
+      'deposit', ludy_sign.deposit_public_summary_json(v_lookup.org_id, v_env.id)
+    );
+  END IF;
+
+  IF p_note IS NOT NULL THEN
+    v_clean_note := NULLIF(pg_catalog.left(pg_catalog.btrim(pg_catalog.regexp_replace(p_note, '[[:cntrl:]]+', ' ', 'g')), 300), '');
+  END IF;
+
+  v_has_proof := p_proof_sha256 IS NOT NULL OR p_proof_storage_key IS NOT NULL OR p_proof_content_type IS NOT NULL OR p_proof_size_bytes IS NOT NULL;
+  IF v_has_proof THEN
+    IF p_proof_content_type IS DISTINCT FROM 'image/png' AND p_proof_content_type IS DISTINCT FROM 'image/jpeg' THEN
+      RETURN pg_catalog.jsonb_build_object('status', 'error', 'code', 'UNSUPPORTED_TYPE', 'httpStatus', 415, 'message', 'Deposit proof must be PNG or JPEG');
+    END IF;
+    IF p_proof_size_bytes IS NULL OR p_proof_size_bytes < 1 OR p_proof_size_bytes > 2097152 THEN
+      RETURN pg_catalog.jsonb_build_object('status', 'error', 'code', 'TOO_LARGE', 'httpStatus', 413, 'message', 'Deposit proof exceeds 2 MB');
+    END IF;
+    IF p_proof_sha256 IS NULL OR p_proof_sha256 !~ '^[0-9a-f]{64}$'
+       OR p_proof_storage_key IS NULL OR pg_catalog.btrim(p_proof_storage_key) = ''
+       OR p_proof_generation IS NULL OR pg_catalog.btrim(p_proof_generation) = '' THEN
+      RETURN pg_catalog.jsonb_build_object('status', 'error', 'code', 'VALIDATION', 'httpStatus', 422, 'message', 'Invalid deposit proof metadata');
+    END IF;
+    v_clean_filename := pg_catalog.left(
+      COALESCE(
+        NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(p_proof_filename, ''), '[[:cntrl:]/\\]+', '-', 'g')), ''),
+        CASE WHEN p_proof_content_type = 'image/png' THEN 'deposit-proof.png' ELSE 'deposit-proof.jpg' END
+      ),
+      160
+    );
+
+    INSERT INTO ludy_kernel.file (
+      org_id, sha256, storage_key, generation, filename, content_type, size_bytes, source, created_by, created_at
+    )
+    VALUES (
+      v_lookup.org_id,
+      p_proof_sha256,
+      p_proof_storage_key,
+      p_proof_generation,
+      v_clean_filename,
+      p_proof_content_type,
+      p_proof_size_bytes::bigint,
+      'sign_attachment',
+      NULL,
+      v_now
+    )
+    ON CONFLICT (org_id, sha256) DO NOTHING
+    RETURNING id INTO v_proof_file_id;
+
+    IF v_proof_file_id IS NULL THEN
+      SELECT fl.id, fl.source
+      INTO v_existing_file
+      FROM ludy_kernel.file fl
+      WHERE fl.org_id = v_lookup.org_id
+        AND fl.sha256 = p_proof_sha256
+      FOR UPDATE;
+
+      IF NOT FOUND
+         OR v_existing_file.source <> 'sign_attachment'
+         OR EXISTS (
+           SELECT 1
+           FROM ludy_sign.envelope ce
+           WHERE ce.org_id = v_lookup.org_id
+             AND ce.source_kind IN ('hr_contract', 'meeting_minutes')
+             AND (
+               ce.source_file_id = v_existing_file.id
+               OR ce.sealed_file_id = v_existing_file.id
+               OR ce.certificate_file_id = v_existing_file.id
+               OR EXISTS (
+                 SELECT 1 FROM ludy_sign.ca_signing_request r
+                 WHERE r.org_id = ce.org_id
+                   AND r.envelope_id = ce.id
+                   AND r.pades_file_id = v_existing_file.id
+               )
+               OR EXISTS (
+                 SELECT 1 FROM ludy_sign.field fld
+                 WHERE fld.org_id = ce.org_id
+                   AND fld.envelope_id = ce.id
+                   AND fld.attachment_file_id = v_existing_file.id
+               )
+               OR EXISTS (
+                 SELECT 1 FROM ludy_sign.envelope_document doc
+                 WHERE doc.org_id = ce.org_id
+                   AND doc.envelope_id = ce.id
+                   AND doc.file_id = v_existing_file.id
+               )
+             )
+         ) THEN
+        RETURN pg_catalog.jsonb_build_object(
+          'status', 'error',
+          'code', 'FILE_SOURCE_CONFLICT',
+          'httpStatus', 409,
+          'message', 'File already exists under a different source in this organization'
+        );
+      END IF;
+      v_proof_file_id := v_existing_file.id;
+    END IF;
+  END IF;
+
+  v_ip_hash := ludy_sign.public_keyed_ip_hash(v_lookup.org_id, p_ip_hash);
+  PERFORM pg_catalog.set_config('ludy.sign_deposit_notice', v_env.id::text, true);
+  BEGIN
+    UPDATE ludy_sign.envelope_deposit ed
+    SET signer_notice_at = v_now,
+        signer_notice_note = v_clean_note,
+        signer_proof_file_id = v_proof_file_id,
+        signer_proof_filename = v_clean_filename,
+        signer_proof_sha256 = p_proof_sha256,
+        signer_ip_hash = v_ip_hash,
+        updated_at = v_now
+    WHERE ed.org_id = v_lookup.org_id
+      AND ed.envelope_id = v_env.id;
+  EXCEPTION WHEN OTHERS THEN
+    PERFORM pg_catalog.set_config('ludy.sign_deposit_notice', '', true);
+    RAISE;
+  END;
+  PERFORM pg_catalog.set_config('ludy.sign_deposit_notice', '', true);
+
+  v_actor_label := COALESCE(NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(v_signer.email, v_signer.name), '[[:cntrl:]]+', ' ', 'g')), ''), 'Signer');
+  v_actor_label := pg_catalog.left(v_actor_label, 254);
+
+  PERFORM ludy_sign.public_append_event(
+    v_lookup.org_id,
+    v_env.id,
+    v_signer.id,
+    'deposit_notice_recorded',
+    'signer',
+    v_actor_label,
+    v_env.source_sha256,
+    pg_catalog.jsonb_build_object(
+      'memoToken', v_deposit_row.memo_token,
+      'hasNote', (v_clean_note IS NOT NULL),
+      'hasProof', (v_proof_file_id IS NOT NULL),
+      'proofSha256', p_proof_sha256
+    ),
+    v_ip_hash,
+    NULL,
+    v_now
+  );
+
+  RETURN pg_catalog.jsonb_build_object(
+    'status', 'ok',
+    'orgId', v_lookup.org_id,
+    'deposit', ludy_sign.deposit_public_summary_json(v_lookup.org_id, v_env.id)
+  );
+END $$;
+
+CREATE OR REPLACE FUNCTION ludy_sign.public_decline(
+  p_token_sha256 text,
+  p_reason text DEFAULT NULL,
+  p_ip_hash text DEFAULT NULL,
+  p_user_agent text DEFAULT NULL
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_now timestamptz := pg_catalog.date_trunc('milliseconds', pg_catalog.clock_timestamp());
+  v_lookup record;
+  v_env record;
+  v_signer record;
+  v_tok record;
+  v_tenant record;
+  v_reason text := pg_catalog.left(NULLIF(pg_catalog.btrim(COALESCE(p_reason, '')), ''), 1000);
+  v_ip_hash text;
+  v_ua text := pg_catalog.left(NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(p_user_agent, ''), '[[:cntrl:]]+', ' ', 'g')), ''), 500);
+  v_revoked integer := 0;
+  v_actor_label text;
+BEGIN
+  IF p_token_sha256 IS NULL OR p_token_sha256 !~ '^[0-9a-f]{64}$' THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'not_found');
+  END IF;
+
+  SELECT tok.id AS token_id, tok.org_id, tok.envelope_id, tok.signer_id
+  INTO v_lookup
+  FROM ludy_sign.signing_token tok
+  WHERE tok.token_sha256 = p_token_sha256;
+
+  IF NOT FOUND THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'not_found');
+  END IF;
+
+  -- Canonical lock order: envelope -> signer (ORDER BY id) -> signing_token (ORDER BY id) -> signing_otp (ORDER BY id).
+  SELECT e.*
+  INTO v_env
+  FROM ludy_sign.envelope e
+  WHERE e.org_id = v_lookup.org_id
+    AND e.id = v_lookup.envelope_id
+  FOR UPDATE;
+
+  PERFORM 1
+  FROM ludy_sign.signer s
+  WHERE s.org_id = v_lookup.org_id
+    AND s.envelope_id = v_lookup.envelope_id
+  ORDER BY s.id
+  FOR UPDATE;
+
+  SELECT s.*
+  INTO v_signer
+  FROM ludy_sign.signer s
+  WHERE s.org_id = v_lookup.org_id
+    AND s.id = v_lookup.signer_id;
+
+  PERFORM 1
+  FROM ludy_sign.signing_token tok
+  WHERE tok.org_id = v_lookup.org_id
+    AND tok.envelope_id = v_lookup.envelope_id
+  ORDER BY tok.id
+  FOR UPDATE;
+
+  SELECT tok.*
+  INTO v_tok
+  FROM ludy_sign.signing_token tok
+  WHERE tok.org_id = v_lookup.org_id
+    AND tok.id = v_lookup.token_id;
+
+  SELECT t.status
+  INTO v_tenant
+  FROM ludy_kernel.tenant t
+  WHERE t.org_id = v_lookup.org_id;
+
+  v_now := pg_catalog.date_trunc('milliseconds', pg_catalog.clock_timestamp());
+
+  IF v_tenant.status IS DISTINCT FROM 'active'
+     OR NOT ludy_kernel.org_app_on(v_lookup.org_id, 'sign')
+     OR v_tok.revoked_at IS NOT NULL
+     OR v_tok.expires_at <= v_now
+     OR v_signer.signer_role = 'cc'
+     OR NOT ludy_sign.signer_token_writer_allowed(v_lookup.org_id, v_signer.user_id)
+     OR v_signer.status IN ('waiting', 'voided', 'expired')
+     OR v_env.status IN ('draft', 'voided', 'expired')
+     OR (v_tok.used_at IS NULL AND v_signer.status IN ('pending', 'viewed') AND v_env.expires_at IS NOT NULL AND v_env.expires_at <= v_now) THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'not_found');
+  END IF;
+
+  IF v_tok.used_at IS NOT NULL OR v_signer.status IN ('signed', 'declined') OR v_env.status NOT IN ('sent', 'in_progress') THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'already_used');
+  END IF;
+
+  IF v_signer.require_email_otp
+     AND ludy_sign.public_otp_verified_at_for_token(v_lookup.org_id, v_signer.id, v_tok.id) IS NULL THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'SIGN_OTP_REQUIRED',
+      'httpStatus', 403,
+      'message', 'Email OTP verification is required before declining'
+    );
+  END IF;
+
+  UPDATE ludy_sign.signing_token
+  SET used_at = v_now
+  WHERE org_id = v_lookup.org_id
+    AND id = v_tok.id
+    AND used_at IS NULL
+    AND revoked_at IS NULL
+    AND expires_at > v_now;
+
+  IF NOT FOUND THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'already_used');
+  END IF;
+
+  v_ip_hash := ludy_sign.public_keyed_ip_hash(v_lookup.org_id, p_ip_hash);
+
+  UPDATE ludy_sign.signer
+  SET status = 'declined',
+      declined_at = v_now,
+      decline_reason = v_reason,
+      signer_ip_hash = COALESCE(v_ip_hash, v_signer.signer_ip_hash),
+      signer_user_agent = COALESCE(v_ua, v_signer.signer_user_agent),
+      updated_at = v_now
+  WHERE org_id = v_lookup.org_id
+    AND id = v_signer.id;
+
+  UPDATE ludy_sign.envelope
+  SET status = 'declined',
+      declined_at = v_now,
+      version = v_env.version + 1,
+      updated_at = v_now
+  WHERE org_id = v_lookup.org_id
+    AND id = v_env.id;
+
+  UPDATE ludy_sign.signing_token tok
+  SET revoked_at = v_now
+  WHERE tok.org_id = v_lookup.org_id
+    AND tok.envelope_id = v_env.id
+    AND tok.revoked_at IS NULL
+    AND tok.used_at IS NULL;
+  GET DIAGNOSTICS v_revoked = ROW_COUNT;
+
+  PERFORM 1
+  FROM ludy_sign.signing_otp o
+  WHERE o.org_id = v_lookup.org_id
+    AND o.signer_id IN (
+      SELECT s2.id
+      FROM ludy_sign.signer s2
+      WHERE s2.org_id = v_lookup.org_id
+        AND s2.envelope_id = v_env.id
+    )
+    AND o.verified_at IS NULL
+    AND o.invalidated_at IS NULL
+  ORDER BY o.id
+  FOR UPDATE;
+
+  UPDATE ludy_sign.signing_otp o
+  SET invalidated_at = v_now
+  WHERE o.org_id = v_lookup.org_id
+    AND o.signer_id IN (
+      SELECT s2.id
+      FROM ludy_sign.signer s2
+      WHERE s2.org_id = v_lookup.org_id
+        AND s2.envelope_id = v_env.id
+    )
+    AND o.verified_at IS NULL
+    AND o.invalidated_at IS NULL;
+
+  v_actor_label := COALESCE(NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(v_signer.email, v_signer.name), '[[:cntrl:]]+', ' ', 'g')), ''), 'Signer');
+  v_actor_label := pg_catalog.left(v_actor_label, 254);
+
+  IF v_tok.in_person_host_user_id IS NOT NULL THEN
+    PERFORM ludy_sign.public_append_event_with_host(
+      v_lookup.org_id,
+      v_env.id,
+      v_signer.id,
+      'signer_declined',
+      'signer',
+      v_actor_label,
+      v_env.source_sha256,
+      pg_catalog.jsonb_build_object(
+        'reasonProvided', v_reason IS NOT NULL,
+        'revokedTokens', v_revoked,
+        'hostUserId', v_tok.in_person_host_user_id::text
+      ),
+      v_ip_hash,
+      v_ua,
+      v_now,
+      v_tok.in_person_host_user_id
+    );
+  ELSE
+    PERFORM ludy_sign.public_append_event(
+      v_lookup.org_id,
+      v_env.id,
+      v_signer.id,
+      'signer_declined',
+      'signer',
+      v_actor_label,
+      v_env.source_sha256,
+      pg_catalog.jsonb_build_object(
+        'reasonProvided', v_reason IS NOT NULL,
+        'revokedTokens', v_revoked
+      ),
+      v_ip_hash,
+      v_ua,
+      v_now
+    );
+  END IF;
+
+  PERFORM ludy_sign.webhook_enqueue_internal(
+    v_lookup.org_id,
+    v_env.id,
+    'sign.envelope.declined',
+    'declined',
+    v_now,
+    v_signer.id,
+    v_signer.signer_role,
+    NULL,
+    NULL,
+    NULL,
+    NULL
+  );
+
+  RETURN pg_catalog.jsonb_build_object(
+    'status', 'ok',
+    'signerId', v_signer.id,
+    'signerStatus', 'declined',
+    'envelopeStatus', 'declined',
+    'declinedAt', pg_catalog.to_char(v_now AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+  );
+END $$;
+
+CREATE OR REPLACE FUNCTION ludy_sign.public_add_comment(
+  p_token_sha256 text,
+  p_doc_index integer DEFAULT 1,
+  p_page_number integer DEFAULT 1,
+  p_quote_excerpt text DEFAULT NULL,
+  p_body text DEFAULT '',
+  p_ip_hash text DEFAULT NULL,
+  p_user_agent text DEFAULT NULL
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_now timestamptz := pg_catalog.date_trunc('milliseconds', pg_catalog.clock_timestamp());
+  v_lookup record;
+  v_env record;
+  v_signer record;
+  v_tok record;
+  v_tenant record;
+  v_otp_verified boolean := false;
+  v_doc_id uuid := NULL;
+  v_doc_count integer := 0;
+  v_doc_pages integer := 1;
+  v_doc_index integer := COALESCE(p_doc_index, 1);
+  v_page_number integer := COALESCE(p_page_number, 1);
+  v_clean_body text;
+  v_clean_quote text;
+  v_signer_count integer := 0;
+  v_env_count integer := 0;
+  v_signer_identity_hash text;
+  v_author_email_hash text;
+  v_ip_hash text;
+  v_ua text := pg_catalog.left(NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(p_user_agent, ''), '[[:cntrl:]]+', ' ', 'g')), ''), 500);
+  v_author_label text;
+  v_actor_label text;
+  v_comment_id uuid;
+  v_created_at timestamptz;
+BEGIN
+  IF p_token_sha256 IS NULL OR p_token_sha256 !~ '^[0-9a-f]{64}$' THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'not_found');
+  END IF;
+
+  SELECT tok.id AS token_id, tok.org_id, tok.envelope_id, tok.signer_id
+  INTO v_lookup
+  FROM ludy_sign.signing_token tok
+  WHERE tok.token_sha256 = p_token_sha256;
+
+  IF NOT FOUND THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'not_found');
+  END IF;
+
+  -- Canonical lock order: envelope -> signer -> signing_token.
+  SELECT e.*
+  INTO v_env
+  FROM ludy_sign.envelope e
+  WHERE e.org_id = v_lookup.org_id
+    AND e.id = v_lookup.envelope_id
+  FOR UPDATE;
+
+  SELECT s.*
+  INTO v_signer
+  FROM ludy_sign.signer s
+  WHERE s.org_id = v_lookup.org_id
+    AND s.envelope_id = v_lookup.envelope_id
+    AND s.id = v_lookup.signer_id
+  FOR UPDATE;
+
+  SELECT tok.*
+  INTO v_tok
+  FROM ludy_sign.signing_token tok
+  WHERE tok.org_id = v_lookup.org_id
+    AND tok.id = v_lookup.token_id
+  FOR UPDATE;
+
+  SELECT t.status
+  INTO v_tenant
+  FROM ludy_kernel.tenant t
+  WHERE t.org_id = v_lookup.org_id;
+
+  v_now := pg_catalog.date_trunc('milliseconds', pg_catalog.clock_timestamp());
+
+  IF v_tenant.status IS DISTINCT FROM 'active'
+     OR NOT ludy_kernel.org_app_on(v_lookup.org_id, 'sign')
+     OR v_tok.revoked_at IS NOT NULL
+     OR v_tok.expires_at <= v_now
+     OR v_tok.in_person_host_user_id IS NOT NULL
+     OR v_signer.signer_role = 'cc'
+     OR NOT ludy_sign.signer_token_writer_allowed(v_lookup.org_id, v_signer.user_id)
+     OR v_env.status NOT IN ('sent', 'in_progress')
+     OR (v_env.expires_at IS NOT NULL AND v_env.expires_at <= v_now)
+     OR v_env.source_kind IN ('hr_contract', 'meeting_minutes') THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'not_found');
+  END IF;
+
+  IF v_tok.used_at IS NOT NULL OR v_signer.status NOT IN ('pending', 'viewed') THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'already_used');
+  END IF;
+
+  v_otp_verified := ludy_sign.public_otp_verified_at_for_token(v_lookup.org_id, v_signer.id, v_tok.id) IS NOT NULL;
+  IF NOT v_signer.require_email_otp OR NOT v_otp_verified THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'SIGN_OTP_REQUIRED',
+      'httpStatus', 403,
+      'message', 'Email OTP verification is required before commenting'
+    );
+  END IF;
+
+  v_clean_body := pg_catalog.btrim(
+    pg_catalog.regexp_replace(
+      pg_catalog.replace(pg_catalog.replace(COALESCE(p_body, ''), E'\r\n', E'\n'), E'\r', E'\n'),
+      E'[\\x00-\\x09\\x0B-\\x1F\\x7F]+',
+      ' ',
+      'g'
+    )
+  );
+  IF v_clean_body IS NULL OR pg_catalog.char_length(v_clean_body) < 1 OR pg_catalog.char_length(v_clean_body) > 1000 THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'VALIDATION',
+      'httpStatus', 422,
+      'message', 'Comment body must be 1 to 1000 characters'
+    );
+  END IF;
+
+  IF p_quote_excerpt IS NOT NULL THEN
+    v_clean_quote := NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(p_quote_excerpt, '[[:cntrl:]]+', ' ', 'g')), '');
+    IF v_clean_quote IS NOT NULL AND pg_catalog.char_length(v_clean_quote) > 500 THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'VALIDATION',
+        'httpStatus', 422,
+        'message', 'Quote excerpt must not exceed 500 characters'
+      );
+    END IF;
+  END IF;
+
+  SELECT pg_catalog.count(*)::integer
+  INTO v_doc_count
+  FROM ludy_sign.envelope_document ed
+  WHERE ed.org_id = v_lookup.org_id
+    AND ed.envelope_id = v_env.id;
+
+  IF v_doc_count > 0 THEN
+    SELECT ed.id, COALESCE(ed.page_count, 1)
+    INTO v_doc_id, v_doc_pages
+    FROM ludy_sign.envelope_document ed
+    WHERE ed.org_id = v_lookup.org_id
+      AND ed.envelope_id = v_env.id
+      AND ed.doc_index = v_doc_index;
+
+    IF NOT FOUND THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'VALIDATION',
+        'httpStatus', 422,
+        'message', 'Invalid document index'
+      );
+    END IF;
+  ELSE
+    IF v_doc_index <> 1 THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'VALIDATION',
+        'httpStatus', 422,
+        'message', 'Invalid document index'
+      );
+    END IF;
+    v_doc_pages := COALESCE(v_env.page_count, 1);
+  END IF;
+
+  IF v_page_number < 1 OR v_page_number > v_doc_pages OR v_page_number > 200 THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'VALIDATION',
+      'httpStatus', 422,
+      'message', 'Page number is out of range for this document'
+    );
+  END IF;
+
+  v_signer_identity_hash := pg_catalog.encode(
+    pg_catalog.sha256(
+      pg_catalog.convert_to(
+        v_lookup.org_id::text
+          || '|' || v_signer.id::text
+          || '|' || pg_catalog.lower(pg_catalog.btrim(COALESCE(v_signer.name, '')))
+          || '|' || pg_catalog.lower(pg_catalog.btrim(COALESCE(v_signer.email, '')))
+          || '|' || v_signer.delegation_count::text,
+        'UTF8'
+      )
+    ),
+    'hex'
+  );
+
+  SELECT
+    pg_catalog.count(*) FILTER (WHERE c.signer_id = v_signer.id AND c.signer_identity_hash = v_signer_identity_hash)::integer,
+    pg_catalog.count(*)::integer
+  INTO v_signer_count, v_env_count
+  FROM ludy_sign.envelope_comment c
+  WHERE c.org_id = v_lookup.org_id
+    AND c.envelope_id = v_env.id
+    AND c.author_type = 'signer';
+
+  IF v_signer_count >= 10 THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'SIGN_COMMENT_LIMIT_REACHED',
+      'httpStatus', 429,
+      'message', 'Maximum 10 clause questions per signer reached'
+    );
+  END IF;
+
+  IF v_env_count >= 20 THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'SIGN_COMMENT_LIMIT_REACHED',
+      'httpStatus', 429,
+      'message', 'Maximum 20 clause questions per envelope reached'
+    );
+  END IF;
+
+  v_ip_hash := ludy_sign.public_keyed_ip_hash(v_lookup.org_id, p_ip_hash);
+  v_author_email_hash := CASE
+    WHEN NULLIF(pg_catalog.btrim(COALESCE(v_signer.email, '')), '') IS NOT NULL THEN
+      pg_catalog.encode(
+        pg_catalog.sha256(
+          pg_catalog.convert_to(
+            v_lookup.org_id::text || '|' || pg_catalog.lower(pg_catalog.btrim(v_signer.email)),
+            'UTF8'
+          )
+        ),
+        'hex'
+      )
+    ELSE NULL
+  END;
+  v_author_label := pg_catalog.left(
+    COALESCE(NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(v_signer.name, ''), '[[:cntrl:]]+', ' ', 'g')), ''), 'Signer'),
+    200
+  );
+
+  INSERT INTO ludy_sign.envelope_comment (
+    org_id,
+    envelope_id,
+    signer_id,
+    parent_comment_id,
+    document_id,
+    doc_index,
+    page_number,
+    quote_excerpt,
+    author_type,
+    author_user_id,
+    author_label,
+    body,
+    tainted,
+    status,
+    signer_identity_hash,
+    author_email_hash,
+    ip_hash,
+    user_agent,
+    created_at,
+    updated_at
+  )
+  VALUES (
+    v_lookup.org_id,
+    v_env.id,
+    v_signer.id,
+    NULL,
+    v_doc_id,
+    v_doc_index,
+    v_page_number,
+    v_clean_quote,
+    'signer',
+    NULL,
+    v_author_label,
+    v_clean_body,
+    true,
+    'open',
+    v_signer_identity_hash,
+    v_author_email_hash,
+    v_ip_hash,
+    v_ua,
+    v_now,
+    v_now
+  )
+  RETURNING id, created_at
+  INTO v_comment_id, v_created_at;
+
+  v_actor_label := COALESCE(NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(v_signer.email, v_signer.name), '[[:cntrl:]]+', ' ', 'g')), ''), 'Signer');
+  v_actor_label := pg_catalog.left(v_actor_label, 254);
+
+  PERFORM ludy_sign.public_append_event(
+    v_lookup.org_id,
+    v_env.id,
+    v_signer.id,
+    'comment_added',
+    'signer',
+    v_actor_label,
+    v_env.source_sha256,
+    pg_catalog.jsonb_build_object(
+      'commentId', v_comment_id,
+      'docIndex', v_doc_index,
+      'pageNumber', v_page_number
+    ),
+    v_ip_hash,
+    v_ua,
+    v_now
+  );
+
+  RETURN pg_catalog.jsonb_build_object(
+    'status', 'ok',
+    'orgId', v_lookup.org_id,
+    'comment', pg_catalog.jsonb_build_object(
+      'id', v_comment_id,
+      'parentCommentId', NULL,
+      'documentId', v_doc_id,
+      'docIndex', v_doc_index,
+      'pageNumber', v_page_number,
+      'quoteExcerpt', v_clean_quote,
+      'authorType', 'signer',
+      'authorLabel', v_author_label,
+      'body', v_clean_body,
+      'status', 'open',
+      'tainted', true,
+      'createdAt', pg_catalog.to_char(v_created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+      'resolvedAt', NULL
+    )
+  );
+END $$;
+
+-- ---------------------------------------------------------------------------
 -- 13. Least-privilege routine grants
 -- ---------------------------------------------------------------------------
 
@@ -6993,7 +8490,15 @@ REVOKE ALL ON FUNCTION
   ludy_sign.mint_signing_token(uuid, uuid, text, timestamptz),
   ludy_sign.mint_in_person_signing_token(uuid, uuid, text, timestamptz),
   ludy_sign.signer_active_writer_guard(),
-  ludy_sign.template_role_active_writer_guard()
+  ludy_sign.template_role_active_writer_guard(),
+  ludy_sign.signer_token_writer_allowed(uuid, uuid),
+  ludy_sign.public_attachment_preflight(text, uuid),
+  ludy_sign.public_record_attachment(text, uuid, text, text, integer, text, text, text, text, text),
+  ludy_sign.public_deposit_qr_source(text),
+  ludy_sign.public_deposit_notice_preflight(text),
+  ludy_sign.public_record_deposit_notice(text, text, text, text, integer, text, text, text, text),
+  ludy_sign.public_decline(text, text, text, text),
+  ludy_sign.public_add_comment(text, integer, integer, text, text, text, text)
 FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
 DO $$
@@ -7036,7 +8541,15 @@ BEGIN
       || 'ludy_sign.mint_signing_token(uuid, uuid, text, timestamptz), '
       || 'ludy_sign.mint_in_person_signing_token(uuid, uuid, text, timestamptz), '
       || 'ludy_sign.signer_active_writer_guard(), '
-      || 'ludy_sign.template_role_active_writer_guard() '
+      || 'ludy_sign.template_role_active_writer_guard(), '
+      || 'ludy_sign.signer_token_writer_allowed(uuid, uuid), '
+      || 'ludy_sign.public_attachment_preflight(text, uuid), '
+      || 'ludy_sign.public_record_attachment(text, uuid, text, text, integer, text, text, text, text, text), '
+      || 'ludy_sign.public_deposit_qr_source(text), '
+      || 'ludy_sign.public_deposit_notice_preflight(text), '
+      || 'ludy_sign.public_record_deposit_notice(text, text, text, text, integer, text, text, text, text), '
+      || 'ludy_sign.public_decline(text, text, text, text), '
+      || 'ludy_sign.public_add_comment(text, integer, integer, text, text, text, text) '
       || 'FROM %I',
       r.rolname
     );
@@ -7070,5 +8583,12 @@ GRANT EXECUTE ON FUNCTION
   ludy_sign.public_submit_evaluated(text, boolean, text, text, jsonb, text, text, text, jsonb),
   ludy_sign.public_delegate(text, text, text, text, text, text, text),
   ludy_sign.api_key_create_draft_from_template(text, uuid, text, text, text, timestamptz, boolean, jsonb, jsonb, text, text),
-  ludy_sign.personal_erase_unsealed_signers(text, text)
+  ludy_sign.personal_erase_unsealed_signers(text, text),
+  ludy_sign.public_attachment_preflight(text, uuid),
+  ludy_sign.public_record_attachment(text, uuid, text, text, integer, text, text, text, text, text),
+  ludy_sign.public_deposit_qr_source(text),
+  ludy_sign.public_deposit_notice_preflight(text),
+  ludy_sign.public_record_deposit_notice(text, text, text, text, integer, text, text, text, text),
+  ludy_sign.public_decline(text, text, text, text),
+  ludy_sign.public_add_comment(text, integer, integer, text, text, text, text)
 TO ludy_app;

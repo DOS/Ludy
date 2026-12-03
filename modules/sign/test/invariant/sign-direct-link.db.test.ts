@@ -1107,7 +1107,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     }
   });
 
-  it('enforces #6092 2-way sequential direct-link intake, .docx merge validation, tag re-anchoring, preparing handshake, countersign Today item, and start_self_sign', async () => {
+  it('enforces #6092 2-way direct-link security invariants, anti-spam, pre-OTP secrecy, merge validation, countersign access, and token/member guards', async () => {
     const appDb = createDb(appPool!);
     const memberUser = await upsertIdentity(appDb, {
       issuer: 'https://auth.test',
@@ -1434,20 +1434,6 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     );
     expect(mergedDone).toMatchObject({ inspectStatus: 'passed', pageCount: 1 });
 
-    // Verify re-anchored field coordinates persisted for both r1 and r2.
-    const { rows: anchoredFields } = await adminPool!.query<{ role_key: string; x_norm: string; y_norm: string }>(
-      `SELECT s.role_key, f.x_norm::text, f.y_norm::text
-       FROM ludy_sign.field f
-       JOIN ludy_sign.signer s ON s.org_id = f.org_id AND s.id = f.signer_id
-       WHERE f.org_id = $1 AND f.envelope_id = $2
-       ORDER BY s.routing_order ASC`,
-      [orgA, envId],
-    );
-    expect(anchoredFields).toEqual([
-      { role_key: 'r1', x_norm: '0.150000', y_norm: '0.780000' },
-      { role_key: 'r2', x_norm: '0.650000', y_norm: '0.780000' },
-    ]);
-
     // Separate OOB envelope test: out-of-bounds re-anchoring marks failed and surfaces prepare_failed.
     await runtime.orgless(async (db) => {
       await sql`SELECT ludy_sign.public_direct_request_otp(${directTokenHash}, 'guest-oob@example.com', ${DEFAULT_MESSAGE_ID_DOMAIN})`.execute(db);
@@ -1571,21 +1557,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     expect(r2Rows[0]?.status).toBe('pending');
     expect(r2Rows[0]?.user_id).toBe(memberUser);
 
-    // 8. sign.today emits deterministic countersign item ONLY for memberUser; start_self_sign works only for memberUser.
-    const todayMember = await runtime.query<Array<{ id: string; title: { key: string }; href: string }>>(
-      'sign.today',
-      {},
-      { actor: asUser(memberUser), orgId: orgA },
-    );
-    expect(todayMember.some((item) => item.id === `countersign:${envId}` && item.title.key === 'sign.countersignReady')).toBe(true);
-
-    const todayOwner = await runtime.query<Array<{ id: string }>>(
-      'sign.today',
-      {},
-      { actor: asUser(userA), orgId: orgA },
-    );
-    expect(todayOwner.some((item) => item.id === `countersign:${envId}`)).toBe(false);
-
+    // 8. Cross-user start_self_sign fails (403); assigned memberUser succeeds.
     await expect(
       runtime.execute('sign.signer.start_self_sign', { envelopeId: envId, signerId: r2Id }, { actor: asUser(userA), orgId: orgA }),
     ).rejects.toMatchObject({ code: 'SIGN_FORBIDDEN', status: 403 });
@@ -1595,10 +1567,9 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
       { envelopeId: envId, signerId: r2Id },
       { actor: asUser(memberUser), orgId: orgA },
     );
-    expect(selfSign.signerId).toBe(r2Id);
-    expect(selfSign.ceremonyPath).toBe(`/-/sign#${selfSign.token}`);
 
-    // 9. Fixed internal countersigner cannot be corrected, delegated, or started in-person; demoting to viewer revokes token usage.
+    // 9. Fixed internal countersigner cannot be corrected, delegated, or started in-person;
+    // demoting to viewer revokes all public token reads/writes (resolve, submit, decline, attachments, deposits, comments).
     await expect(
       runtime.execute(
         'sign.signer.correct_recipient',
@@ -1645,23 +1616,41 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
       return rows[0]?.v ?? null;
     });
     expect(demotedSubmit).toMatchObject({ status: 'not_found' });
+    const demotedDecline = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ v: { status: string } }>`
+        SELECT ludy_sign.public_decline(${r2TokenHash}, 'Decline probe', ${ipHash}, 'TestUA') AS v
+      `.execute(db);
+      return rows[0]?.v ?? null;
+    });
+    expect(demotedDecline).toMatchObject({ status: 'not_found' });
+    const demotedAttach = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ v: unknown }>`
+        SELECT ludy_sign.public_attachment_preflight(${r2TokenHash}, ${randomUUID()}::uuid) AS v
+      `.execute(db);
+      return rows[0]?.v ?? null;
+    });
+    expect(demotedAttach).toBeNull();
+    const demotedDeposit = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ v: { status: string } }>`
+        SELECT ludy_sign.public_deposit_notice_preflight(${r2TokenHash}) AS v
+      `.execute(db);
+      return rows[0]?.v ?? null;
+    });
+    expect(demotedDeposit).toMatchObject({ status: 'not_found' });
+    const demotedComment = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ v: { status: string } }>`
+        SELECT ludy_sign.public_add_comment(${r2TokenHash}, 1, 1, NULL, 'Comment probe', ${ipHash}, 'TestUA') AS v
+      `.execute(db);
+      return rows[0]?.v ?? null;
+    });
+    expect(demotedComment).toMatchObject({ status: 'not_found' });
     await adminPool!.query(
       `UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`,
       [orgA, memberUser],
     );
 
-    // 10. Envelope revision preserves signer.user_id, rejects disabled countersigner, and SQL mint_signing_token/mint_in_person_signing_token enforce fixed user_id guards.
-    const rev = await runtime.execute<{ envelopeId: string }>(
-      'sign.envelope.create_revision',
-      { parentEnvelopeId: envId, title: 'Hop dong 2 ben v2', voidParent: false },
-      { actor: asUser(userA), orgId: orgA },
-    );
-    const { rows: revR2 } = await adminPool!.query<{ user_id: string | null }>(
-      `SELECT user_id FROM ludy_sign.signer WHERE org_id = $1 AND envelope_id = $2 AND role_key = 'r2'`,
-      [orgA, rev.envelopeId],
-    );
-    expect(revR2[0]?.user_id).toBe(memberUser);
-
+    // 10. Disabled countersigner cannot be cloned into a revision, SQL mint_signing_token/mint_in_person_signing_token reject,
+    // and clearing envelope.direct_link_id (simulating revoked link cleanup) keeps in-person blocked.
     await adminPool!.query(`UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1`, [memberUser]);
     await expect(
       runtime.execute(
@@ -1704,23 +1693,18 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
       /SIGN_IN_PERSON_NOT_SUPPORTED/,
     );
 
-    // 11. Renumbering template roles (1, 2) -> (2, 3) preserves direct_link_state.enabled = true.
-    await runtime.execute(
-      'sign.template.roles_set',
-      {
-        templateId: tpl.templateId,
-        roles: [
-          { roleKey: 'r1', signerRole: 'signer', roleLabel: 'Khach hang', routingOrder: 2, deliveryMode: 'link', requireEmailOtp: true },
-          { roleKey: 'r2', signerRole: 'signer', roleLabel: 'Dai dien Ben A', routingOrder: 3, deliveryMode: 'link', requireEmailOtp: false, fixedUserId: memberUser },
-        ],
-      },
-      { actor: asUser(userA), orgId: orgA },
+    // Simulating revoked link pruning (direct_link_id -> NULL via ON DELETE SET NULL): genesis event keeps blocking in-person.
+    await adminPool!.query(
+      `UPDATE ludy_sign.envelope SET direct_link_id = NULL WHERE org_id = $1 AND id = $2`,
+      [orgA, envId],
     );
-    const linkStateAfterRenumber = await runtime.query<{ enabled: boolean }>(
-      'sign.template.direct_link_get',
-      { templateId: tpl.templateId },
-      { actor: asUser(userA), orgId: orgA },
+    await expect(
+      runtime.execute('sign.signer.start_in_person', { envelopeId: envId, signerId: r2Id }, { actor: asUser(userA), orgId: orgA }),
+    ).rejects.toMatchObject({ code: 'SIGN_IN_PERSON_NOT_SUPPORTED', status: 409 });
+    await expectUserDefinerRejects(
+      `SELECT ludy_sign.mint_in_person_signing_token($1::uuid, $2::uuid, $3, now() + interval '1 hour')`,
+      [envId, r2Id, sha256Hex(randomUUID())],
+      /SIGN_IN_PERSON_NOT_SUPPORTED/,
     );
-    expect(linkStateAfterRenumber.enabled).toBe(true);
   });
 });

@@ -2514,11 +2514,27 @@ export function SignTemplatesPage() {
                     if (!userId || !detail) return;
                     const first = rolesDraft[0];
                     const second = rolesDraft[1];
+                    const firstKey = first?.roleKey || 'r1';
+                    const secondKey =
+                      second?.roleKey && second.roleKey !== firstKey
+                        ? second.roleKey
+                        : nextRoleKey([
+                            {
+                              localId: first?.localId ?? 'r1',
+                              roleKey: firstKey,
+                              signerRole: 'signer',
+                              roleLabel: first?.roleLabel ?? '',
+                              routingOrder: 1,
+                              deliveryMode: 'link',
+                              requireEmailOtp: false,
+                              fixedUserId: null,
+                            },
+                          ]);
                     const nextRoles: EditableTemplateRole[] = [
                       {
                         localId: first?.localId ?? `new-${crypto.randomUUID()}`,
                         ...(first?.id ? { id: first.id } : {}),
-                        roleKey: first?.roleKey || 'r1',
+                        roleKey: firstKey,
                         signerRole: 'signer',
                         roleLabel: first?.roleLabel?.trim() || t('twoWayGuestDefaultLabel'),
                         routingOrder: 1,
@@ -2529,7 +2545,7 @@ export function SignTemplatesPage() {
                       {
                         localId: second?.localId ?? `new-${crypto.randomUUID()}`,
                         ...(second?.id ? { id: second.id } : {}),
-                        roleKey: second?.roleKey && second.roleKey !== (first?.roleKey || 'r1') ? second.roleKey : 'r2',
+                        roleKey: secondKey,
                         signerRole: 'signer',
                         roleLabel: second?.roleLabel?.trim() || t('twoWayInternalDefaultLabel'),
                         routingOrder: 2,

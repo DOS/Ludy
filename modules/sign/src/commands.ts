@@ -77,6 +77,8 @@ import {
   WEBHOOK_DELIVERY_ENQUEUE_WRITE,
   assertSignSourceFileConfidentiality,
   assertValidEnvelopeExpiry,
+  expireEnvelopeInTrx,
+  isDirectLinkEnvelopeInTrx,
   parseFieldFormula,
   requireSignSourceFile,
   resolvePrimaryEnvelopeDocMeta,
@@ -2534,21 +2536,7 @@ export const envelopeSealComplete = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('envelope_id', '=', row.id)
       .execute();
-    let isDirectLinkEnvelope = row.direct_link_id != null;
-    if (!isDirectLinkEnvelope) {
-      // Defense in depth: if a revoked template_direct_link row was pruned after retention
-      // (ON DELETE SET NULL on direct_link_id), the immutable genesis event still identifies it.
-      const originEvent = await ctx.trx
-        .selectFrom('ludy_sign.signing_event')
-        .select(['actor_label'])
-        .where('org_id', '=', ctx.orgId)
-        .where('envelope_id', '=', row.id)
-        .where('seq', '=', 1)
-        .executeTakeFirst();
-      if (originEvent?.actor_label === 'system:sign-direct-link') {
-        isDirectLinkEnvelope = true;
-      }
-    }
+    const isDirectLinkEnvelope = await isDirectLinkEnvelopeInTrx(ctx.trx, ctx.orgId, row.id, row.direct_link_id);
     const eligibleRecipients = isDirectLinkEnvelope
       ? recipientRows.filter((r) => r.delivery_mode === 'email')
       : recipientRows;
@@ -2651,44 +2639,11 @@ export const envelopeExpireSweep = defineCommand({
       .execute();
 
     for (const env of due) {
-      await ctx.trx
-        .updateTable('ludy_sign.envelope')
-        .set({
-          status: 'expired',
-          expired_at: ctx.now,
-          version: env.version + 1,
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', env.id)
-        .execute();
-
-      await ctx.trx
-        .updateTable('ludy_sign.signer')
-        .set({ status: 'expired', updated_at: ctx.now })
-        .where('org_id', '=', ctx.orgId)
-        .where('envelope_id', '=', env.id)
-        .where('status', 'in', ['waiting', 'pending', 'viewed'])
-        .execute();
-
-      await sql`SELECT ludy_sign.revoke_envelope_tokens(${env.id}::uuid)`.execute(ctx.trx);
-
-      await appendSigningEvent(ctx.trx, {
-        orgId: ctx.orgId,
+      await expireEnvelopeInTrx(ctx, {
         envelopeId: env.id,
-        eventType: 'envelope_expired',
-        actorType: 'system',
+        nextVersion: env.version + 1,
+        sourceSha256: env.source_sha256,
         actorLabel: actorLabelOf(ctx),
-        documentSha256: env.source_sha256,
-        payloadJson: {},
-        occurredAt: ctx.now,
-      });
-
-      await enqueueSignWebhookEvent(ctx, {
-        envelopeId: env.id,
-        eventType: 'sign.envelope.expired',
-        status: 'expired',
-        occurredAt: ctx.now,
       });
     }
 

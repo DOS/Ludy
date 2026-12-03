@@ -21,6 +21,7 @@ import {
   SIGNING_TOKEN_WRITE,
   SIGN_WRITERS,
   actorLabelOfCtx,
+  isDirectLinkEnvelopeInTrx,
   userIdOf,
 } from './shared.ts';
 
@@ -52,7 +53,7 @@ export const signerStartInPerson = defineCommand({
     await assertCanAccessMeetingMinutesEnvelopeRow(ctx, row);
     assertCanActOnMeetingMinutesEnvelope(ctx, row, userId);
 
-    if (row.direct_link_id !== null) {
+    if (await isDirectLinkEnvelopeInTrx(ctx.trx, ctx.orgId, row.id, row.direct_link_id)) {
       throw new DomainError(
         'SIGN_IN_PERSON_NOT_SUPPORTED',
         409,

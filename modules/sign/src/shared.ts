@@ -652,6 +652,7 @@ export async function sendDraftEnvelope(
       id: string;
       title: string;
       source_kind?: string | undefined;
+      created_by?: string | null | undefined;
       routing_mode: string;
       inspect_status: string;
       page_count: number | null;
@@ -744,10 +745,11 @@ export async function sendDraftEnvelope(
   }
 
   if (row.source_kind === 'hr_contract' || row.source_kind === 'meeting_minutes') {
+    const linkCreatorId = row.created_by ?? userId;
     const linkAssignedOthers = Array.from(
       new Set(
         activeRoleSigners
-          .filter((s) => s.user_id && s.delivery_mode !== 'email' && s.user_id !== userId)
+          .filter((s) => s.user_id && s.delivery_mode !== 'email' && s.user_id !== linkCreatorId)
           .map((s) => s.user_id!),
       ),
     );
@@ -979,4 +981,73 @@ export function rethrowSignInvalidSigner(err: unknown): never {
     );
   }
   throw err;
+}
+
+export async function isDirectLinkEnvelopeInTrx(
+  trx: CommandContext['trx'] | QueryContext['trx'],
+  orgId: string,
+  envelopeId: string,
+  directLinkId: string | null | undefined,
+): Promise<boolean> {
+  if (directLinkId != null) return true;
+  // Fall back to the immutable genesis event in case sign.org.cleanup pruned a revoked template_direct_link.
+  const originEvent = await trx
+    .selectFrom('ludy_sign.signing_event')
+    .select(['actor_label'])
+    .where('org_id', '=', orgId)
+    .where('envelope_id', '=', envelopeId)
+    .where('seq', '=', 1)
+    .executeTakeFirst();
+  return originEvent?.actor_label === 'system:sign-direct-link';
+}
+
+export async function expireEnvelopeInTrx(
+  ctx: CommandContext,
+  input: {
+    envelopeId: string;
+    nextVersion: number;
+    sourceSha256: string;
+    actorLabel: string;
+    eventPayload?: Record<string, unknown>;
+  },
+): Promise<void> {
+  await ctx.trx
+    .updateTable('ludy_sign.envelope')
+    .set({
+      status: 'expired',
+      expired_at: ctx.now,
+      version: input.nextVersion,
+      updated_at: ctx.now,
+    })
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', input.envelopeId)
+    .execute();
+
+  await ctx.trx
+    .updateTable('ludy_sign.signer')
+    .set({ status: 'expired', updated_at: ctx.now })
+    .where('org_id', '=', ctx.orgId)
+    .where('envelope_id', '=', input.envelopeId)
+    .where('status', 'in', ['waiting', 'pending', 'viewed'])
+    .execute();
+
+  await sql`SELECT ludy_sign.revoke_envelope_tokens(${input.envelopeId}::uuid)`.execute(ctx.trx);
+
+  await appendSigningEvent(ctx.trx, {
+    orgId: ctx.orgId,
+    envelopeId: input.envelopeId,
+    eventType: 'envelope_expired',
+    actorType: 'system',
+    actorLabel: input.actorLabel,
+    documentSha256: input.sourceSha256,
+    payloadJson: input.eventPayload ?? {},
+    occurredAt: ctx.now,
+  });
+
+  await enqueueSignWebhookEvent(ctx, {
+    envelopeId: input.envelopeId,
+    eventType: 'sign.envelope.expired',
+    status: 'expired',
+    occurredAt: ctx.now,
+  });
 }
