@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
-import { CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, type ConversationAttachmentView, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
+import { CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, type ConversationAttachmentView, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { NativeSelect } from '@ludy/ui/components/native-select';
@@ -89,7 +89,11 @@ export interface Member {
 
 export function canWriteDirectConversations(role: string | null | undefined, permissions: readonly string[] = []): boolean {
   if (role === 'owner' || role === 'admin') return true;
-  return role === 'member' && permissions.includes(CONVERSATION_DIRECT_READ_PERMISSION);
+  return (
+    role === 'member' &&
+    permissions.includes(CONVERSATION_DIRECT_READ_PERMISSION) &&
+    permissions.includes(CONVERSATION_DIRECT_WRITE_PERMISSION)
+  );
 }
 
 export function useMe() {
@@ -947,6 +951,7 @@ export function ConversationThread({
     );
   }
   const c = data.conversation;
+  const canWriteThread = canWrite && (c.kind === 'comment_thread' || canWriteDirect);
   const newer = seen !== null && c.lastSeq > seen;
   const showPrivateThread = !effectiveError;
   return (
@@ -980,11 +985,11 @@ export function ConversationThread({
                 {t(`status.${c.status}`)}
               </Badge>
               {/* A one-person org has no one else to hand a thread to (#3637), so the control appears with two members or more, or when the thread already has someone in charge (who can then be changed or cleared). */}
-              {canWrite && (members.length >= 2 || c.assigneeUserId !== null) && <AssignSelect conversation={c} members={members} />}
-              {canWrite && <ResolveButton conversation={c} />}
+              {canWriteThread && (members.length >= 2 || c.assigneeUserId !== null) && <AssignSelect conversation={c} members={members} />}
+              {canWriteThread && <ResolveButton conversation={c} />}
             </div>
           </header>
-          {canWrite ? <IntentBar conversation={c} paused={paused || hideThreadContent || aiState === 'pending'} aiOff={aiOff} /> : c.intent ? <IntentBadge intent={c.intent} applied /> : null}
+          {canWriteThread ? <IntentBar conversation={c} paused={paused || hideThreadContent || aiState === 'pending'} aiOff={aiOff} /> : c.intent ? <IntentBadge intent={c.intent} applied /> : null}
           {data.parentId && (
             <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted px-3 py-2 text-xs text-muted-foreground" data-testid="conversation-parent-link">
               <span>{t('fromComment')}</span>
@@ -1016,10 +1021,10 @@ export function ConversationThread({
           {c.composing.length > 0 && <ComposingNote userIds={c.composing} members={members} />}
         </>
       )}
-      {canWrite && <ReplyBox detail={data} seen={seen ?? c.lastSeq} masked={Boolean(effectiveError)} onMoved={(seq) => setSeen(seq)} />}
+      {canWriteThread && <ReplyBox detail={data} seen={seen ?? c.lastSeq} masked={Boolean(effectiveError)} onMoved={(seq) => setSeen(seq)} />}
       {showPrivateThread && (
         <>
-          <Notes detail={data} members={members} canWrite={canWrite} />
+          <Notes detail={data} members={members} canWrite={canWriteThread} />
           {showErase && isAdmin && !hideThreadContent && <PersonalDataSection detail={data} contactName={contactName(c.contact)} onErased={onErased ?? onGone} />}
         </>
       )}
@@ -1166,6 +1171,7 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
   const t = useTranslations('conversations');
   const f = useFormat();
   const mine = m.direction === 'out';
+  const canWriteThread = canWrite && (detail.conversation.kind === 'comment_thread' || canWriteDirect);
   // A customer message names its own author (in a comment thread the replies are other people's), else the thread's contact.
   const customer = m.authorName ?? (m.authorTail ? t('anonymous', { tail: m.authorTail }) : contact);
   const author = mine ? (m.authorKind === 'member' ? (m.authorUserId === userId ? t('you') : (members.find((x) => x.userId === m.authorUserId)?.displayName ?? t('member'))) : t('platformSide')) : customer;
@@ -1228,7 +1234,7 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
           {m.sendErrorCode && (m.sendState === 'failed' || m.sendState === 'unknown') && (
             <span className="text-muted-foreground">{isKnownSendError(m.sendErrorCode) ? t(`sendError.${m.sendErrorCode}`) : t(m.sendState === 'unknown' ? 'sendErrorUnknownGeneric' : 'sendErrorGeneric')}</span>
           )}
-          {canWrite && (m.sendState === 'failed' || m.sendState === 'unknown') && (
+          {canWriteThread && (m.sendState === 'failed' || m.sendState === 'unknown') && (
             <>
               {/* An unclear send that nothing can be read back for (an email, WhatsApp) is never sent again by a button: a person looks and marks it sent. */}
               {!(m.sendState === 'unknown' && !conversationCanResendUnknown(detail.conversation.channel.provider, detail.conversation.kind)) && (

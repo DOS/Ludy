@@ -20224,6 +20224,7 @@ export const en = {
       MEETING_HAS_PROJECT: 'This meeting is already linked to a project. Remove that link first.',
       PROJECT_LINK_UNAVAILABLE: 'This deployment has no projects module, so a project cannot be linked.',
       TRANSCRIPT_SEGMENT_NOT_FOUND: 'Transcript segment not found.',
+      TRANSCRIPT_CORRECTION_HAS_PERSONAL_DATA: 'Corrected text cannot add new personal data such as an email, phone number, or ID number.',
       TRANSCRIBE_OFF: 'Transcription is not turned on on this system.',
       TRANSCRIBE_NO_BROKER: 'Transcription needs the system credential key to be set. Ask the person who runs this system.',
       TRANSCRIBE_RUNNING: 'Vy is already transcribing this meeting.',
