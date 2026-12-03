@@ -51,7 +51,7 @@ const IS_PAID_SQL = sql<boolean>`(
       CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(cv.fx_settlements) AS elem
      WHERE cv.org_id = d.org_id
        AND cv.fx_settlements IS NOT NULL
-       AND pg_catalog.lower(elem ->> 'documentId')::uuid = d.id
+       AND pg_catalog.lower(elem ->> 'documentId') = d.id::text
        AND NOT EXISTS (
          SELECT 1
            FROM ludy_finance.journal_entry e
@@ -111,7 +111,7 @@ export const supplierBriefSummaryQuery = defineQuery({
 
     const { rows: recentRows } = await sql<RecentBillRow>`
       SELECT d.id::text AS id,
-             d.invoice_number,
+             coalesce(d.invoice_number, '') AS invoice_number,
              d.invoice_date::text AS invoice_date,
              (${effectiveCurrency}) AS currency,
              (${effectiveAmount})::text AS total,
