@@ -413,7 +413,12 @@ suite('HR Stage 9B BHXH claims, self-service dependents, age-18 alerts & Ly chec
       asMfa(o1.owner),
     );
     expect(feb01b.sheets[0]?.rows.length).toBe(1);
-    expect(feb01b.sheets[0]?.rows[0]).toMatchObject({ name: 'Nguyễn Thị Lan', days: '3', source: 'request' });
+    expect(feb01b.sheets[0]?.rows[0]).toMatchObject({
+      name: 'Nguyễn Thị Lan',
+      days: '3',
+      certificateNo: '998877/C65-HD',
+    });
+    expect(String(feb01b.sheets[0]?.rows[0]?.note ?? '')).not.toContain('Nhập từ bảng công/nghỉ phép');
     const mar01b = await o1.query<HrDeclarationDocument>(
       o1.owner,
       'hr.payroll.declaration.get',
@@ -421,7 +426,12 @@ suite('HR Stage 9B BHXH claims, self-service dependents, age-18 alerts & Ly chec
       asMfa(o1.owner),
     );
     expect(mar01b.sheets[0]?.rows.length).toBe(1);
-    expect(mar01b.sheets[0]?.rows[0]).toMatchObject({ name: 'Nguyễn Thị Lan', days: '2', source: 'request' });
+    expect(mar01b.sheets[0]?.rows[0]).toMatchObject({
+      name: 'Nguyễn Thị Lan',
+      days: '2',
+      certificateNo: '998877/C65-HD',
+    });
+    expect(String(mar01b.sheets[0]?.rows[0]?.note ?? '')).not.toContain('Nhập từ bảng công/nghỉ phép');
 
     // =========================================================================
     // 2. Self-Service Dependent Request + Sealed PII + Approval + 20-DK-TH-TCT
