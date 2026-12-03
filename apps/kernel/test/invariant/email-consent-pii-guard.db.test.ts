@@ -7,6 +7,9 @@
 // 3. emailSignupFormSubmit preserves SQLSTATE 54000 -> HTTP 429 and 22023 -> HTTP 422 across Runtime.orgless.
 // Self-contained under test/invariant/: imports only workspace packages, app source under test, and ./fixtures/*.
 import { randomUUID } from 'node:crypto';
+import { copyFileSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -21,6 +24,7 @@ import {
   zEmailSubscriptionChangeCall,
   type EmailContact,
   type EmailContactList,
+  type EmailSignupForm,
   type EmailTopic,
   type PersonalDataErasure,
 } from '@ludy/kernel-contract';
@@ -403,4 +407,126 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
       }),
     ).rejects.toMatchObject({ code: 'RATE_LIMITED', status: 429 });
   });
+
+  it('surfaces pre-upgrade consent_event PII as keep_record without leaking free text in find, kept, or idempotency replay', async () => {
+    const upgDbName = `ludy_test_inv_6306_upg_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${upgDbName}`);
+    await root.end();
+
+    const beforeDir = mkdtempSync(join(tmpdir(), 'ludy-inv-6306-before-'));
+    let upgAppPool: pg.Pool | undefined;
+    try {
+      const sqlNames = readdirSync(MIGRATIONS).filter((n) => n.endsWith('.sql'));
+      const guardFile = sqlNames.find((n) => n.endsWith('_ludy_email_consent_pii_guard.sql'));
+      if (!guardFile) throw new Error('Missing _ludy_email_consent_pii_guard.sql migration');
+      const cutoverVer = guardFile.slice(0, 14);
+      for (const name of sqlNames.filter((n) => n.slice(0, 14) < cutoverVer)) {
+        copyFileSync(join(MIGRATIONS, name), join(beforeDir, name));
+      }
+
+      const upgBase = new URL(ADMIN as string);
+      upgBase.pathname = `/${upgDbName}`;
+      const upgAdminUrl = upgBase.toString();
+
+      await migrate({ adminUrl: upgAdminUrl, dir: beforeDir });
+      const upgIds = await resolveDbIdentifiers(upgAdminUrl);
+      await setActiveRolePasswords(upgAdminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, upgIds);
+
+      const appU = new URL(upgAdminUrl);
+      appU.username = upgIds ? upgIds.roleName('ludy_app') : 'ludy_app';
+      appU.password = 'test-app-pw';
+      upgAppPool = createDbPool({ connectionString: appU.toString(), max: 2 }, upgIds);
+      const preDb = createDb(upgAppPool);
+      const registered = {
+        commands: [...kernelCommands, ...emailCommands],
+        queries: [...kernelQueries({ inboundDomain: null }), ...emailQueries],
+      };
+      const upgApi = new Runtime(preDb, { manifests: TEST_MANIFESTS }).register(registered);
+
+      const tag = `invupg-${randomUUID().slice(0, 8)}`;
+      const uid = await upsertIdentity(preDb, { issuer: 'test', subject: tag, email: `${tag}@example.com`, name: null });
+      const { orgId: upgOrgId } = await createOrg(upgApi, asUser(uid), 'Công ty Di trú PII', randomUUID());
+      const upgTopic = await upgApi.execute<EmailTopic>(
+        'email.topic.create',
+        { name: 'Bản tin cũ', preferenceText: 'Tin tức', isDefault: true },
+        { actor: asUser(uid), orgId: upgOrgId, idempotencyKey: randomUUID() },
+      );
+      const preForm = await upgApi.execute<EmailSignupForm>(
+        'email.signup_form.create',
+        { slug: `pre-${randomUUID().slice(0, 8)}`, title: 'Pre form', topicId: upgTopic.id, consentText: 'Agree', doubleOptIn: true, enabled: true },
+        { actor: asUser(uid), orgId: upgOrgId, idempotencyKey: randomUUID() },
+      );
+
+      // Create contact_point and consent_event purely via pre-upgrade SQL schema (before subscription.operator_note exists).
+      const upgAdmin = createDbClient({ connectionString: upgAdminUrl }, upgIds);
+      await upgAdmin.connect();
+      try {
+        await upgAdmin.query(
+          `SELECT ludy_email.signup_form_submit($1, 'legacy-pii@example.com', 'Legacy PII', $2, $3)`,
+          [preForm.slug, 'd'.repeat(64), 'e'.repeat(64)],
+        );
+        const cpRes = await upgAdmin.query<{ id: string }>(
+          `SELECT id FROM ludy_kernel.contact_point WHERE org_id = $1 AND value_norm = 'legacy-pii@example.com' LIMIT 1`,
+          [upgOrgId],
+        );
+        const cpId = cpRes.rows[0]!.id;
+        await upgAdmin.query(
+          `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
+           VALUES ($1, $2, $3, 'opt_in', 'in_person', 'legacy-pii@example.com', '{"channel":"manual","note":"Legacy note mentioning legacy-pii@example.com"}'::jsonb)`,
+          [upgOrgId, cpId, upgTopic.id],
+        );
+      } finally {
+        await upgAdmin.end();
+      }
+
+      await upgAppPool.end();
+      await migrate({ adminUrl: upgAdminUrl, dir: MIGRATIONS });
+      upgAppPool = createDbPool({ connectionString: appU.toString(), max: 2 }, upgIds);
+      const postApi = new Runtime(createDb(upgAppPool), { manifests: TEST_MANIFESTS }).register(registered);
+
+      const legacyFindKey = randomUUID();
+      const foundLegacy = await postApi.execute<{ matches: Array<{ column: string; handling: string; row: Record<string, unknown> }> }>(
+        'kernel.personal_data.find',
+        { value: 'legacy-pii@example.com' },
+        { actor: asUser(uid), orgId: upgOrgId, idempotencyKey: legacyFindKey },
+      );
+      const ceMatches = foundLegacy.matches.filter((m) => m.column === 'ludy_email.consent_event');
+      expect(ceMatches).toHaveLength(1);
+      expect(ceMatches[0]?.handling).toBe('keep_record');
+      expect(JSON.stringify(ceMatches)).not.toContain('Legacy note mentioning legacy-pii@example.com');
+      expect(JSON.stringify(ceMatches)).not.toContain('legacy-pii@example.com');
+      expect(JSON.stringify(foundLegacy)).not.toContain('Legacy note mentioning legacy-pii@example.com');
+
+      const erasedLegacy = await postApi.execute<PersonalDataErasure>(
+        'kernel.personal_data.erase',
+        { value: 'legacy-pii@example.com' },
+        { actor: asMfa(uid), orgId: upgOrgId, idempotencyKey: randomUUID() },
+      );
+      expect(erasedLegacy.kept).toContainEqual(
+        expect.objectContaining({
+          column: 'ludy_email.consent_event',
+          rows: 1,
+        }),
+      );
+
+      const replayedLegacyFind = await postApi.execute<{ matches: Array<{ column: string; handling: string; row: Record<string, unknown> }> }>(
+        'kernel.personal_data.find',
+        { value: 'legacy-pii@example.com' },
+        { actor: asUser(uid), orgId: upgOrgId, idempotencyKey: legacyFindKey },
+      );
+      const replayedCeMatches = replayedLegacyFind.matches.filter((m) => m.column === 'ludy_email.consent_event');
+      expect(JSON.stringify(replayedCeMatches)).not.toContain('Legacy note mentioning legacy-pii@example.com');
+      expect(JSON.stringify(replayedCeMatches)).not.toContain('legacy-pii@example.com');
+      expect(JSON.stringify(replayedLegacyFind)).not.toContain('Legacy note mentioning legacy-pii@example.com');
+    } finally {
+      await upgAppPool?.end();
+      rmSync(beforeDir, { recursive: true, force: true });
+      const dropRoot = new pg.Client({ connectionString: ADMIN });
+      await dropRoot.connect();
+      await dropRoot.query(`DROP DATABASE IF EXISTS ${upgDbName} WITH (FORCE)`);
+      await dropRoot.end();
+    }
+  }, 120_000);
 });

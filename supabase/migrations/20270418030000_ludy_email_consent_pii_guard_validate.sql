@@ -17,20 +17,12 @@ UPDATE ludy_email.opt_in_token ot
        consent_text_version = CASE
          WHEN ot2.consent_text_version ~ '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|pos-v[1-9][0-9]{0,3}|legacy-[0-9a-f]{16})$'
            THEN ot2.consent_text_version
-         WHEN COALESCE(f_id.consent_text_version, f_slug.consent_text_version) ~ '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|pos-v[1-9][0-9]{0,3}|legacy-[0-9a-f]{16})$'
-           THEN COALESCE(f_id.consent_text_version, f_slug.consent_text_version)
          ELSE 'legacy-' || pg_catalog.left(pg_catalog.replace(pg_catalog.gen_random_uuid()::text, '-', ''), 16)
        END
   FROM ludy_email.opt_in_token ot2
   LEFT JOIN ludy_email.signup_form f_slug
     ON f_slug.org_id = ot2.org_id
-   AND f_slug.slug = CASE WHEN pg_catalog.left(ot2.source, 5) = 'form:' THEN pg_catalog.substring(ot2.source FROM 6) END
-  LEFT JOIN ludy_email.signup_form f_id
-    ON f_id.org_id = ot2.org_id
-   AND f_id.id = CASE
-         WHEN ot2.source ~ '^form_id:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-           THEN pg_catalog.substring(ot2.source FROM 9)::uuid
-       END
+   AND f_slug.slug = CASE WHEN pg_catalog.left(ot2.source, 5) = 'form:' THEN pg_catalog.substr(ot2.source, 6) END
  WHERE ot.org_id = ot2.org_id
    AND ot.id = ot2.id
    AND (

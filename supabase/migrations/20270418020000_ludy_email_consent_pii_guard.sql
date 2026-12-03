@@ -512,7 +512,6 @@ DECLARE
   v_source text := 'double_opt_in';
   v_version text := 'v1';
   v_mapped_form_source text;
-  v_form_version text;
   c_source constant text := '^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form_id:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|unsubscribe:(?:one_click|all|preferences|preference|mailto|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$';
   c_ver constant text := '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|pos-v[1-9][0-9]{0,3}|legacy-[0-9a-f]{16})$';
 BEGIN
@@ -551,28 +550,18 @@ BEGIN
   v_source := COALESCE(v_source, 'double_opt_in');
   IF v_source !~ c_source THEN
     IF pg_catalog.left(v_source, 5) = 'form:' THEN
-      SELECT 'form_id:' || f.id::text, f.consent_text_version
-        INTO v_mapped_form_source, v_form_version
+      SELECT 'form_id:' || f.id::text
+        INTO v_mapped_form_source
         FROM ludy_email.signup_form f
        WHERE f.org_id = v_org
-         AND f.slug = pg_catalog.substring(v_source FROM 6);
+         AND f.slug = pg_catalog.substr(v_source, 6);
     END IF;
     v_source := COALESCE(v_mapped_form_source, 'double_opt_in');
-  ELSIF v_source ~ '^form_id:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
-    SELECT f.consent_text_version
-      INTO v_form_version
-      FROM ludy_email.signup_form f
-     WHERE f.org_id = v_org
-       AND f.id = pg_catalog.substring(v_source FROM 9)::uuid;
   END IF;
 
   v_version := COALESCE(v_version, 'v1');
   IF v_version !~ c_ver THEN
-    IF v_form_version IS NOT NULL AND v_form_version ~ c_ver THEN
-      v_version := v_form_version;
-    ELSE
-      v_version := 'legacy-' || pg_catalog.left(pg_catalog.replace(pg_catalog.gen_random_uuid()::text, '-', ''), 16);
-    END IF;
+    v_version := 'legacy-' || pg_catalog.left(pg_catalog.replace(pg_catalog.gen_random_uuid()::text, '-', ''), 16);
   END IF;
 
   INSERT INTO ludy_email.opt_in_token (org_id, contact_point_id, topic_id, token_sha256, source, consent_text_version, expires_at)

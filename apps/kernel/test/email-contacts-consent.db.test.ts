@@ -862,38 +862,41 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       };
 
       await upgAdmin(
-        `UPDATE ludy_email.signup_form SET consent_text_version = '2026-12' WHERE org_id = $1 AND id = $2`,
+        `UPDATE ludy_email.signup_form SET consent_text_version = 'summer-2026' WHERE org_id = $1 AND id = $2`,
         [orgId, formB.id],
       );
-      // Submit through pre-upgrade signup_form_submit so consent_event + opt_in_token carry legacy form:<formA.id> (form B's slug).
+      // Submit through pre-upgrade signup_form_submit so consent_event + opt_in_token carry legacy form:<formA.id> (form B's slug) and summer-2026.
       const tokenHash = 'b'.repeat(64);
       const metaHash = 'c'.repeat(64);
       await upgAdmin(
         `SELECT ludy_email.signup_form_submit($1, 'legacy-b@example.com', 'Legacy B', $2, $3)`,
         [formB.slug, tokenHash, metaHash],
       );
-      // Pre-upgrade consent_event with free-text PII in source and evidence.note.
-      const legacyPiiContact = await upgApi.execute<EmailContact>(
-        'email.contact.create',
-        { email: 'legacy-pii@example.com', name: 'Legacy PII', topicIds: [topic.id] },
-        { actor: asUser(uid), orgId, idempotencyKey: randomUUID() },
+      // Even if form B's version is updated to 'v2' (and form A stays on a legacy non-conforming version) before upgrade,
+      // existing tokens/events must never be rewritten to the newer 'v2' text version.
+      await upgAdmin(
+        `UPDATE ludy_email.signup_form SET consent_text_version = 'v2' WHERE org_id = $1 AND id = $2`,
+        [orgId, formB.id],
       );
       await upgAdmin(
-        `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
-         VALUES ($1, $2, $3, 'opt_in', 'in_person', 'legacy-pii@example.com', '{"channel":"manual","note":"Legacy note mentioning legacy-pii@example.com"}'::jsonb)`,
-        [orgId, legacyPiiContact.id, topic.id],
+        `UPDATE ludy_email.signup_form SET consent_text_version = '2026-12' WHERE org_id = $1 AND id = $2`,
+        [orgId, formA.id],
       );
 
       await upgAppPool.end();
       await migrate({ adminUrl: upgAdminUrl, dir: MIGRATIONS });
-      upgAppPool = createPool({ connectionString: appU.toString(), max: 2 });
-      const upgPostApi = new Runtime(createDb(upgAppPool), { manifests: TEST_MANIFESTS }).register(registered);
 
-      const [migratedForm] = await upgAdmin<{ consent_text_version: string }>(
+      const [migratedFormA] = await upgAdmin<{ consent_text_version: string }>(
+        `SELECT consent_text_version FROM ludy_email.signup_form WHERE org_id = $1 AND id = $2`,
+        [orgId, formA.id],
+      );
+      expect(migratedFormA?.consent_text_version).toMatch(/^legacy-[0-9a-f]{16}$/);
+
+      const [migratedFormB] = await upgAdmin<{ consent_text_version: string }>(
         `SELECT consent_text_version FROM ludy_email.signup_form WHERE org_id = $1 AND id = $2`,
         [orgId, formB.id],
       );
-      expect(migratedForm?.consent_text_version).toMatch(/^legacy-[0-9a-f]{16}$/);
+      expect(migratedFormB?.consent_text_version).toBe('v2');
 
       const [migratedToken] = await upgAdmin<{ source: string; consent_text_version: string; contact_point_id: string }>(
         `SELECT source, consent_text_version, contact_point_id
@@ -902,9 +905,11 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
         [orgId, tokenHash],
       );
       expect(migratedToken?.source).toBe(`form_id:${formB.id}`);
-      expect(migratedToken?.consent_text_version).toBe(migratedForm?.consent_text_version);
+      expect(migratedToken?.consent_text_version).toMatch(/^legacy-[0-9a-f]{16}$/);
+      expect(migratedToken?.consent_text_version).not.toBe('v2');
 
-      // Re-issuing an opt-in token post-upgrade from the pre-upgrade consent_event resolves form:<formA.id> (formB's slug) to form_id:<formB.id>.
+      // Re-issuing an opt-in token post-upgrade from the pre-upgrade consent_event resolves form:<formA.id> (formB's slug)
+      // to form_id:<formB.id> and keeps an opaque legacy surrogate rather than retroactively assigning formB's newer 'v2'.
       await upgWorker.execute(
         'email.opt_in_token.issue',
         { contactPointId: migratedToken!.contact_point_id, topicId: topic.id, wrapKey: 'a'.repeat(64) },
@@ -918,46 +923,9 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
           LIMIT 1`,
         [orgId, migratedToken!.contact_point_id, topic.id],
       );
-      expect(reissued).toEqual({
-        source: `form_id:${formB.id}`,
-        consent_text_version: migratedForm!.consent_text_version,
-      });
-
-      // Legacy append-only consent_event PII is surfaced in kernel.personal_data.find (without leaking text) and reported in erase.kept as keep_record.
-      const legacyFindKey = randomUUID();
-      const foundLegacy = await upgPostApi.execute<{ matches: Array<{ column: string; handling: string; row: Record<string, unknown> }> }>(
-        'kernel.personal_data.find',
-        { value: 'legacy-pii@example.com' },
-        { actor: asUser(uid), orgId, idempotencyKey: legacyFindKey },
-      );
-      expect(foundLegacy.matches).toContainEqual(
-        expect.objectContaining({
-          column: 'ludy_email.consent_event',
-          handling: 'keep_record',
-        }),
-      );
-      expect(JSON.stringify(foundLegacy)).not.toContain('Legacy note mentioning legacy-pii@example.com');
-      expect(JSON.stringify(foundLegacy)).not.toContain('legacy-pii@example.com');
-
-      const erasedLegacy = await upgPostApi.execute<PersonalDataErasure>(
-        'kernel.personal_data.erase',
-        { value: 'legacy-pii@example.com' },
-        { actor: asMfa(uid), orgId, idempotencyKey: randomUUID() },
-      );
-      expect(erasedLegacy.kept).toContainEqual(
-        expect.objectContaining({
-          column: 'ludy_email.consent_event',
-          rows: 1,
-        }),
-      );
-
-      const replayedLegacyFind = await upgPostApi.execute(
-        'kernel.personal_data.find',
-        { value: 'legacy-pii@example.com' },
-        { actor: asUser(uid), orgId, idempotencyKey: legacyFindKey },
-      );
-      expect(JSON.stringify(replayedLegacyFind)).not.toContain('Legacy note mentioning legacy-pii@example.com');
-      expect(JSON.stringify(replayedLegacyFind)).not.toContain('legacy-pii@example.com');
+      expect(reissued?.source).toBe(`form_id:${formB.id}`);
+      expect(reissued?.consent_text_version).toMatch(/^legacy-[0-9a-f]{16}$/);
+      expect(reissued?.consent_text_version).not.toBe('v2');
     } finally {
       await upgAppPool?.end();
       await upgWorkerPool?.end();

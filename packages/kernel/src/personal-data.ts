@@ -1290,6 +1290,18 @@ function legacyConsentEventMatch(probe: Probe): RawBuilder<boolean> {
   )`;
 }
 
+// Once both structured CHECK constraints on ludy_email.consent_event are VALID, pre-#6306 legacy rows cannot exist,
+// so findPersonalData and personalDataErase skip scanning ludy_email.consent_event completely.
+async function hasUnvalidatedLegacyConsentEvents(trx: QueryContext['trx']): Promise<boolean> {
+  const { rows } = await sql<{ validated_count: string }>`
+    SELECT pg_catalog.count(*)::text AS validated_count
+      FROM pg_catalog.pg_constraint
+     WHERE conrelid = 'ludy_email.consent_event'::pg_catalog.regclass
+       AND conname IN ('consent_event_source_structured_ck', 'consent_event_evidence_structured_ck')
+       AND convalidated`.execute(trx);
+  return Number(rows[0]?.validated_count ?? 0) < 2;
+}
+
 const templateTasksMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
   EXISTS (
     SELECT 1
@@ -1716,22 +1728,24 @@ async function findPersonalData(
   }
   // Pre-#6306 append-only consent_event rows could hold free-text PII in source or legacy evidence fields.
   // Surface matching legacy rows as keep_record without copying free-text fields into find results or idempotency_key.response.
-  const legacyConsentEvents = await sql<{ id: string; contact_point_id: string; topic_id: string; occurred_at: Date }>`
-    SELECT ce.id, ce.contact_point_id, ce.topic_id, ce.occurred_at
-      FROM ludy_email.consent_event ce
-     WHERE ce.org_id = ${orgId}::uuid
-       AND ${legacyConsentEventMatch(probe)}
-     ORDER BY ce.occurred_at DESC, ce.id
-     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
-  if (legacyConsentEvents.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
-  for (const row of legacyConsentEvents.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
-    matches.push({
-      column: 'ludy_email.consent_event',
-      handling: 'keep_record',
-      reason: LEGACY_CONSENT_EVENT_REASON,
-      rowId: row.id,
-      row,
-    });
+  if (await hasUnvalidatedLegacyConsentEvents(trx)) {
+    const legacyConsentEvents = await sql<{ id: string; contact_point_id: string; topic_id: string; occurred_at: Date }>`
+      SELECT ce.id, ce.contact_point_id, ce.topic_id, ce.occurred_at
+        FROM ludy_email.consent_event ce
+       WHERE ce.org_id = ${orgId}::uuid
+         AND ${legacyConsentEventMatch(probe)}
+       ORDER BY ce.occurred_at DESC, ce.id
+       LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+    if (legacyConsentEvents.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+    for (const row of legacyConsentEvents.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+      matches.push({
+        column: 'ludy_email.consent_event',
+        handling: 'keep_record',
+        reason: LEGACY_CONSENT_EVENT_REASON,
+        rowId: row.id,
+        row,
+      });
+    }
   }
   const seenDealSignalIds = new Set(
     matches.filter((m) => m.column === 'ludy_projects.roadmap_signal.account_label' && m.rowId !== null).map((m) => m.rowId!),
@@ -3723,15 +3737,17 @@ export const personalDataErase = defineCommand({
           ).rows[0]?.rows ?? 0,
         )
       : 0;
-    const legacyConsentEventCount = Number(
-      (
-        await sql<{ rows: string }>`
-          SELECT pg_catalog.count(*)::text AS rows
-            FROM ludy_email.consent_event ce
-           WHERE ce.org_id = ${ctx.orgId}::uuid
-             AND ${legacyConsentEventMatch(probe)}`.execute(ctx.trx)
-      ).rows[0]?.rows ?? 0,
-    );
+    const legacyConsentEventCount = (await hasUnvalidatedLegacyConsentEvents(ctx.trx))
+      ? Number(
+          (
+            await sql<{ rows: string }>`
+              SELECT pg_catalog.count(*)::text AS rows
+                FROM ludy_email.consent_event ce
+               WHERE ce.org_id = ${ctx.orgId}::uuid
+                 AND ${legacyConsentEventMatch(probe)}`.execute(ctx.trx)
+          ).rows[0]?.rows ?? 0,
+        )
+      : 0;
     // Grouped by column and reason: rows of one column may be kept for different reasons (the default legal entity and
     // the others).
     const kept = new Map<string, { column: string; rows: number; reason: string }>();
