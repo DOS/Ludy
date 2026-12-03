@@ -239,13 +239,14 @@ suite('speaker names suggested by the recorder\'s Vy (#3502)', () => {
     const meetingId = await seedMeeting(['lan']);
     const holder = new pg.Client({ connectionString: adminUrl });
     const probe = new pg.Client({ connectionString: adminUrl });
+    let renamePromise: Promise<{ lines: number }> | undefined;
     await holder.connect();
     await probe.connect();
     try {
       await holder.query('BEGIN');
       await holder.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR UPDATE', [orgId, meetingId]);
 
-      const renamePromise = name('recorder', meetingId, 'Người nói 1', 'Hoàng Văn Ghi');
+      renamePromise = name('recorder', meetingId, 'Người nói 1', 'Hoàng Văn Ghi');
 
       let blockedOnMeeting = false;
       for (let i = 0; i < 200; i += 1) {
@@ -283,7 +284,7 @@ suite('speaker names suggested by the recorder\'s Vy (#3502)', () => {
       ]);
     } finally {
       await holder.query('ROLLBACK').catch(() => undefined);
-      await Promise.allSettled([renamePromise]);
+      await Promise.allSettled(renamePromise ? [renamePromise] : []);
       await holder.end().catch(() => undefined);
       await probe.end().catch(() => undefined);
     }
