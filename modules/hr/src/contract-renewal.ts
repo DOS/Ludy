@@ -588,17 +588,16 @@ export const contractRenew = defineCommand({
     const isMidTermProbationConversion =
       input.mode === 'probation_conversion' &&
       input.contractType === 'fixed_term' &&
-      art20.consecutiveFixedTermCount >= 1 &&
+      art20.consecutiveFixedTermCount === 1 &&
       art20.activeFixedTermEndOn !== null &&
       input.effectiveFrom <= art20.activeFixedTermEndOn &&
       derivedInputEnd === art20.activeFixedTermEndOn &&
       (input.fixedTermSequence === undefined ||
         input.fixedTermSequence === null ||
-        input.fixedTermSequence === (art20.activeFixedTermSequence ?? art20.consecutiveFixedTermCount));
+        input.fixedTermSequence === (art20.activeFixedTermSequence ?? 1));
 
     const isDefiniteTerm = input.contractType === 'fixed_term' || input.contractType === 'none';
-    const isArt20Override =
-      !isMidTermProbationConversion && isDefiniteTerm && art20.consecutiveFixedTermCount >= 2;
+    const isArt20Override = isDefiniteTerm && art20.consecutiveFixedTermCount >= 2;
 
     if (isArt20Override) {
       if (!input.art20ExceptionCode || !input.art20ExceptionNote) {

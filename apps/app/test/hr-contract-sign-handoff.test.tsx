@@ -688,8 +688,19 @@ describe('Ludy Nhan su -> Ludy eSign labor contract handoff (#3553)', () => {
       },
     });
     const addSignerCalls = state.calls.filter((c) => c.step === 'addSigner');
-    expect(addSignerCalls).toHaveLength(2);
+    expect(addSignerCalls).toHaveLength(3);
     expect(addSignerCalls[1]?.args).toMatchObject({
+      pinnedOrg: 'acme',
+      input: {
+        envelopeId: state.createdEnvelopeId,
+        routingOrder: 1,
+        signerRole: 'signer',
+        name: 'Người sử dụng lao động',
+        deliveryMode: 'link',
+        requireEmailOtp: false,
+      },
+    });
+    expect(addSignerCalls[2]?.args).toMatchObject({
       pinnedOrg: 'acme',
       input: {
         envelopeId: state.createdEnvelopeId,
@@ -735,8 +746,17 @@ describe('Ludy Nhan su -> Ludy eSign labor contract handoff (#3553)', () => {
         sourceId: TERMS_ID,
       },
     });
-    expect(state.calls.find((c) => c.step === 'addSigner')?.args).toMatchObject({
+    const fallbackSigners = state.calls.filter((c) => c.step === 'addSigner');
+    expect(fallbackSigners).toHaveLength(2);
+    expect(fallbackSigners[0]?.args).toMatchObject({
       input: {
+        routingOrder: 1,
+        deliveryMode: 'link',
+      },
+    });
+    expect(fallbackSigners[1]?.args).toMatchObject({
+      input: {
+        routingOrder: 2,
         name: 'Nguyễn Thị Minh Ánh',
         deliveryMode: 'link',
       },

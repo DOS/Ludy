@@ -163,16 +163,15 @@ export function evaluateLocalRenewalState(
   const isMidTermProbationConversion =
     form.mode === 'probation_conversion' &&
     form.contractType === 'fixed_term' &&
+    preview.art20.consecutiveFixedTermCount === 1 &&
     preview.current?.contractType === 'fixed_term' &&
     preview.art20.activeFixedTermEndOn !== null &&
     form.effectiveFrom <= preview.art20.activeFixedTermEndOn &&
     derivedEnd === preview.art20.activeFixedTermEndOn &&
-    (form.fixedTermSequence === '' ||
-      Number(form.fixedTermSequence) === (preview.art20.activeFixedTermSequence === 2 ? 2 : 1));
+    (form.fixedTermSequence === '' || Number(form.fixedTermSequence) === 1);
 
   const isDefiniteTerm = form.contractType === 'fixed_term' || form.contractType === 'none';
-  const art20NeedsOverride =
-    !isMidTermProbationConversion && preview.art20.mustConvertToIndefinite && isDefiniteTerm;
+  const art20NeedsOverride = preview.art20.mustConvertToIndefinite && isDefiniteTerm;
   const foreignMismatch =
     art20NeedsOverride &&
     form.useArt20Exception &&
@@ -206,7 +205,7 @@ export function evaluateLocalRenewalState(
     ...(form.contractForm !== '' ? { form: form.contractForm } : {}),
     startDate: checkStartDate,
     endDate: derivedEnd,
-    termMonths: termMonthsNum,
+    termMonths: form.contractType === 'fixed_term' ? termMonthsNum : null,
     fixedTermSequence: effectiveSeq,
     ...(WAGE_RE.test(contractualWage) ? { contractWage: contractualWage } : {}),
     probation: null,
@@ -485,6 +484,7 @@ export function HrContractRenewalDrawer({
               : '2';
       } else if (patch.contractType === 'none') {
         next.termMonths = '';
+        next.contractEndOn = '';
         next.fixedTermSequence = '';
       }
       if (

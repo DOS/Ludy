@@ -217,6 +217,8 @@ export interface HrContractSignHandoffAttempt {
   pendingCreate?: boolean;
   priorEnvelopeId?: string | null;
   envelopeId?: string;
+  employerAddKey?: string;
+  employerAdded?: boolean;
   signerAddKey: string;
   signerAdded?: boolean;
 }
@@ -226,6 +228,7 @@ export function createHrContractSignHandoffAttempt(
 ): HrContractSignHandoffAttempt {
   return {
     envelopeCreateKey: crypto.randomUUID(),
+    employerAddKey: crypto.randomUUID(),
     signerAddKey: crypto.randomUUID(),
     priorEnvelopeId,
   };
@@ -236,6 +239,7 @@ export interface HrContractSignHandoffDeps {
   slug: string;
   envelopeTitle: string;
   signerRoleLabel: string;
+  employerRoleLabel?: string;
   navigate: (opts: { to: '/o/$slug/sign/envelopes/$id'; params: { slug: string; id: string } }) => unknown;
   attempt?: HrContractSignHandoffAttempt;
   onCreated?: (envelopeId: string) => void;
@@ -268,6 +272,7 @@ export async function performHrContractSignHandoff({
   slug,
   envelopeTitle,
   signerRoleLabel,
+  employerRoleLabel,
   navigate,
   attempt: givenAttempt,
   onCreated,
@@ -346,6 +351,26 @@ export async function performHrContractSignHandoff({
       attempt.pendingCreate = false;
     }
 
+    attempt.employerAddKey ??= crypto.randomUUID();
+    if (!attempt.employerAdded) {
+      assertSameOrgActive(pinnedOrg);
+      attemptedCreateOrSigner = true;
+      const resolvedEmployerRole = (employerRoleLabel ?? '').trim() || 'Người sử dụng lao động';
+      const resolvedEmployerName =
+        (source.employer?.name ?? '').trim().slice(0, 200) || resolvedEmployerRole;
+      await orgClient.sign.signer.add({
+        envelopeId: attempt.envelopeId,
+        routingOrder: 1,
+        signerRole: 'signer',
+        roleLabel: resolvedEmployerRole,
+        name: resolvedEmployerName,
+        deliveryMode: 'link',
+        requireEmailOtp: false,
+        idempotencyKey: attempt.employerAddKey,
+      });
+      attempt.employerAdded = true;
+    }
+
     if (!attempt.signerAdded) {
       assertSameOrgActive(pinnedOrg);
       attemptedCreateOrSigner = true;
@@ -355,20 +380,20 @@ export async function performHrContractSignHandoff({
           : source;
       const contact = await resolveHrEmployeeContact(enrichedSource, orgClient);
       assertSameOrgActive(pinnedOrg);
-      if (contact.name) {
-        await orgClient.sign.signer.add({
-          envelopeId: attempt.envelopeId,
-          routingOrder: 2,
-          signerRole: 'signer',
-          roleLabel: signerRoleLabel,
-          name: contact.name,
-          ...(contact.email ? { email: contact.email } : {}),
-          ...(contact.phone ? { phone: contact.phone } : {}),
-          deliveryMode: contact.email ? 'email' : 'link',
-          requireEmailOtp: false,
-          idempotencyKey: attempt.signerAddKey,
-        });
-      }
+      const resolvedEmployeeName =
+        contact.name || source.employee.displayName.trim().slice(0, 200) || signerRoleLabel;
+      await orgClient.sign.signer.add({
+        envelopeId: attempt.envelopeId,
+        routingOrder: 2,
+        signerRole: 'signer',
+        roleLabel: signerRoleLabel,
+        name: resolvedEmployeeName,
+        ...(contact.email ? { email: contact.email } : {}),
+        ...(contact.phone ? { phone: contact.phone } : {}),
+        deliveryMode: contact.email ? 'email' : 'link',
+        requireEmailOtp: false,
+        idempotencyKey: attempt.signerAddKey,
+      });
       attempt.signerAdded = true;
     }
   } finally {

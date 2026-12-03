@@ -659,12 +659,12 @@ export function evaluateContractRenewalCompleteness(
   const isMidTermProbationConversion =
     input.mode === 'probation_conversion' &&
     input.contractType === 'fixed_term' &&
+    input.consecutiveFixedTermCount === 1 &&
     input.previousContractType === 'fixed_term' &&
     input.previousContractEndOn !== null &&
     input.effectiveFrom <= input.previousContractEndOn &&
     input.contractEndOn === input.previousContractEndOn &&
-    (input.fixedTermSequence === null ||
-      input.fixedTermSequence === (input.consecutiveFixedTermCount === 2 ? 2 : 1));
+    (input.fixedTermSequence === null || input.fixedTermSequence === 1);
 
   const checkStartDate =
     isMidTermProbationConversion && input.activeContractStartDate
@@ -679,12 +679,10 @@ export function evaluateContractRenewalCompleteness(
     termMonths: input.termMonths,
     fixedTermSequence:
       input.contractType === 'fixed_term'
-        ? input.consecutiveFixedTermCount >= 2 && input.art20ExceptionCode !== null && !isMidTermProbationConversion
+        ? input.consecutiveFixedTermCount >= 2 && input.art20ExceptionCode !== null
           ? 2
           : isMidTermProbationConversion
-            ? input.consecutiveFixedTermCount === 2
-              ? 2
-              : 1
+            ? 1
             : (input.fixedTermSequence ?? (input.consecutiveFixedTermCount === 0 ? 1 : input.consecutiveFixedTermCount === 1 ? 2 : null))
         : input.fixedTermSequence,
     contractWage: input.newPayRate,
@@ -745,7 +743,7 @@ export function evaluateContractRenewalCompleteness(
     });
   }
 
-  const mustConvert = !isMidTermProbationConversion && input.consecutiveFixedTermCount >= 2;
+  const mustConvert = input.consecutiveFixedTermCount >= 2;
   const isDefiniteTerm = input.contractType === 'fixed_term' || input.contractType === 'none';
   let art20Status: ContractRenewalArt20Status;
   if (input.contractType === 'indefinite') {

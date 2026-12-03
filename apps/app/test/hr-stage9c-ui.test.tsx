@@ -332,6 +332,22 @@ describe('Stage 9C probation conversion & Art. 20 contract renewal UI (#6011)', 
     expect(shortBlocked.art20Blocked).toBe(true);
     expect(shortBlocked.valid).toBe(false);
 
+    // Mid-term probation_conversion after 2 consecutive contracts MUST NOT bypass Art. 20(2).
+    const probationBypassEval = evaluateLocalRenewalState(
+      {
+        ...form,
+        mode: 'probation_conversion',
+        effectiveFrom: '2026-06-01',
+        contractType: 'fixed_term',
+        termMonths: '12',
+        contractEndOn: '2026-12-31',
+        fixedTermSequence: '2',
+      },
+      blockedPreview,
+    );
+    expect(probationBypassEval.art20Blocked).toBe(true);
+    expect(probationBypassEval.valid).toBe(false);
+
     // Preserves non-zero baseWage when renewing hourly or piece_rate contracts.
     const hourlyPayload = buildRenewCommandInput(EMP_ID, {
       ...form,

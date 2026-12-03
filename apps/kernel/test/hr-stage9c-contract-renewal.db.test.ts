@@ -466,6 +466,24 @@ suite('HR Stage 9C probation conversion & Art. 20 contract renewal (#6011)', () 
       }),
     ).rejects.toMatchObject({ code: 'HR_ART20_INDEFINITE_REQUIRED', status: 422 });
 
+    // Mid-term probation_conversion matching contract #2 endDate & sequence MUST NOT bypass Art. 20(2).
+    await expect(
+      o.exec(o.owner, 'hr.contract.renew', {
+        employeeId: empId,
+        mode: 'probation_conversion',
+        effectiveFrom: '2027-06-01',
+        contractType: 'fixed_term',
+        termMonths: 12,
+        contractEndOn: '2027-12-31',
+        fixedTermSequence: 2,
+        region: 'I',
+        payFunction: 'admin',
+        payBasis: 'monthly',
+        baseWage: '24000000',
+        taxResident: true,
+      }),
+    ).rejects.toMatchObject({ code: 'HR_ART20_INDEFINITE_REQUIRED', status: 422 });
+
     await expect(
       o.exec(o.owner, 'hr.payroll.employment.add', {
         employeeId: empId,

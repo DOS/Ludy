@@ -304,6 +304,22 @@ describe('hr.addendum_check renewal/probation conversion mode (#6011 Stage 9C)',
     expect(thirdBlocked.art20Status).toBe('indefinite_required');
     expect(thirdBlocked.findings.map((f) => f.code)).toContain('must_convert_to_indefinite');
 
+    // Mid-term probation_conversion after 2 consecutive contracts MUST NOT bypass Art. 20(2).
+    const probationBypassBlocked = evaluateContractRenewalCompleteness(
+      sampleRenewalInput({
+        mode: 'probation_conversion',
+        consecutiveFixedTermCount: 2,
+        activeContractStartDate: '2027-01-01',
+        previousEffectiveFrom: '2027-01-01',
+        previousContractEndOn: '2027-12-31',
+        effectiveFrom: '2027-06-01',
+        contractEndOn: '2027-12-31',
+        fixedTermSequence: 2,
+      }),
+    );
+    expect(probationBypassBlocked.readyToRenew).toBe(false);
+    expect(probationBypassBlocked.art20Status).toBe('indefinite_required');
+
     const thirdWithOverride = evaluateContractRenewalCompleteness(
       sampleRenewalInput({
         consecutiveFixedTermCount: 2,
