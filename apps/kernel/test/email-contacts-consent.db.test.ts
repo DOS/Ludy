@@ -680,30 +680,8 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
     );
     expect(secondaryAfter.contacts[0]?.subscriptions[0]?.operatorNote).toBeNull();
 
-    // 3. Database CHECK constraints reject free-text source, user form:<slug>, or note/attestedSource/unknown evidence keys directly at SQL level.
-    await expect(
-      admin(
-        `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
-         VALUES ($1, $2, $3, 'opt_in', 'in_person', 'lan@example.com', '{"channel":"manual"}'::jsonb)`,
-        [a.orgId, secondary.id, topic.id],
-      ),
-    ).rejects.toThrow(/consent_event_source_structured_ck/);
-    await expect(
-      admin(
-        `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
-         VALUES ($1, $2, $3, 'opt_in', 'form', 'form:nguyen-van-a', '{"channel":"web_form"}'::jsonb)`,
-        [a.orgId, secondary.id, topic.id],
-      ),
-    ).rejects.toThrow(/consent_event_source_structured_ck/);
-    await expect(
-      admin(
-        `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
-         VALUES ($1, $2, $3, 'opt_in', 'in_person', 'origin:front_desk', '{"channel":"manual","note":"secret@example.com"}'::jsonb)`,
-        [a.orgId, secondary.id, topic.id],
-      ),
-    ).rejects.toThrow(/consent_event_evidence_structured_ck/);
-
-    // 4. Hosted signup form submission records system form:<id> (UUID), and maps SQL 22023 -> HTTP 422 and SQL 54000 -> HTTP 429 through Runtime.orgless.
+    // 3. Hosted signup form submission records system form_id:<id> (UUID), and maps SQL 22023 -> HTTP 422 and SQL 54000 -> HTTP 429 through Runtime.orgless.
+    //    (SQL-level CHECK constraint invariants live in apps/kernel/test/invariant/email-consent-pii-guard.db.test.ts.)
     const slug = `limit-${randomUUID().slice(0, 8)}`;
     const limitForm = await api.execute<EmailSignupForm>(
       'email.signup_form.create',

@@ -69,9 +69,9 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS consent_event_legacy_unstructured_idx
       AND (
         pg_catalog.jsonb_typeof(evidence -> 'consentTextVersion') <> 'string'
         OR NOT (
-          (COALESCE(evidence ->> 'consentTextVersion', '') ~ '^v[1-9][0-9]{0,5}' AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(evidence ->> 'consentTextVersion', ''), 2), '0123456789') = '')
-          OR (COALESCE(evidence ->> 'consentTextVersion', '') ~ '^import-attestation-v[1-9][0-9]{0,3}' AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(evidence ->> 'consentTextVersion', ''), 21), '0123456789') = '')
-          OR (COALESCE(evidence ->> 'consentTextVersion', '') ~ '^pos-v[1-9][0-9]{0,3}' AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(evidence ->> 'consentTextVersion', ''), 6), '0123456789') = '')
+          (COALESCE(evidence ->> 'consentTextVersion', '') ~ '^v[1-9][0-9]{0,5}' AND pg_catalog.length(COALESCE(evidence ->> 'consentTextVersion', '')) BETWEEN 2 AND 7 AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(evidence ->> 'consentTextVersion', ''), 2), '0123456789') = '')
+          OR (COALESCE(evidence ->> 'consentTextVersion', '') ~ '^import-attestation-v[1-9][0-9]{0,3}' AND pg_catalog.length(COALESCE(evidence ->> 'consentTextVersion', '')) BETWEEN 21 AND 24 AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(evidence ->> 'consentTextVersion', ''), 21), '0123456789') = '')
+          OR (COALESCE(evidence ->> 'consentTextVersion', '') ~ '^pos-v[1-9][0-9]{0,3}' AND pg_catalog.length(COALESCE(evidence ->> 'consentTextVersion', '')) BETWEEN 6 AND 9 AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(evidence ->> 'consentTextVersion', ''), 6), '0123456789') = '')
           OR (COALESCE(evidence ->> 'consentTextVersion', '') ~ '^legacy-[0-9a-f]{16}' AND pg_catalog.length(COALESCE(evidence ->> 'consentTextVersion', '')) = 23)
         )
       )
@@ -124,16 +124,26 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS consent_event_legacy_unstructured_idx
       evidence ? 'consentedAt'
       AND (
         pg_catalog.jsonb_typeof(evidence -> 'consentedAt') <> 'string'
-        OR COALESCE(evidence ->> 'consentedAt', '') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
+        OR COALESCE(evidence ->> 'consentedAt', '') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})'
         OR COALESCE(evidence ->> 'consentedAt', '') ~ '[^0-9TZ:.+-]'
+        OR pg_catalog.regexp_replace(pg_catalog.substr(COALESCE(evidence ->> 'consentedAt', ''), 20), '[^Z+-]', '', 'g') NOT IN ('Z', '+', '-')
+        OR (
+          pg_catalog.right(COALESCE(evidence ->> 'consentedAt', ''), 1) <> 'Z'
+          AND pg_catalog.right(COALESCE(evidence ->> 'consentedAt', ''), 6) !~ '^[+-][0-9]{2}:[0-9]{2}'
+        )
       )
     )
     OR (
       evidence ? 'erasedAt'
       AND (
         pg_catalog.jsonb_typeof(evidence -> 'erasedAt') <> 'string'
-        OR COALESCE(evidence ->> 'erasedAt', '') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
+        OR COALESCE(evidence ->> 'erasedAt', '') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})'
         OR COALESCE(evidence ->> 'erasedAt', '') ~ '[^0-9TZ:.+-]'
+        OR pg_catalog.regexp_replace(pg_catalog.substr(COALESCE(evidence ->> 'erasedAt', ''), 20), '[^Z+-]', '', 'g') NOT IN ('Z', '+', '-')
+        OR (
+          pg_catalog.right(COALESCE(evidence ->> 'erasedAt', ''), 1) <> 'Z'
+          AND pg_catalog.right(COALESCE(evidence ->> 'erasedAt', ''), 6) !~ '^[+-][0-9]{2}:[0-9]{2}'
+        )
       )
     )
     OR (

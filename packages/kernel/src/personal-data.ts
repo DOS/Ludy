@@ -1365,9 +1365,9 @@ function legacyConsentEventMatch(probe: Probe, cpIds: readonly string[] | null):
       AND (
         pg_catalog.jsonb_typeof(ce.evidence -> 'consentTextVersion') <> 'string'
         OR NOT (
-          (COALESCE(ce.evidence ->> 'consentTextVersion', '') ~ '^v[1-9][0-9]{0,5}' AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(ce.evidence ->> 'consentTextVersion', ''), 2), '0123456789') = '')
-          OR (COALESCE(ce.evidence ->> 'consentTextVersion', '') ~ '^import-attestation-v[1-9][0-9]{0,3}' AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(ce.evidence ->> 'consentTextVersion', ''), 21), '0123456789') = '')
-          OR (COALESCE(ce.evidence ->> 'consentTextVersion', '') ~ '^pos-v[1-9][0-9]{0,3}' AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(ce.evidence ->> 'consentTextVersion', ''), 6), '0123456789') = '')
+          (COALESCE(ce.evidence ->> 'consentTextVersion', '') ~ '^v[1-9][0-9]{0,5}' AND pg_catalog.length(COALESCE(ce.evidence ->> 'consentTextVersion', '')) BETWEEN 2 AND 7 AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(ce.evidence ->> 'consentTextVersion', ''), 2), '0123456789') = '')
+          OR (COALESCE(ce.evidence ->> 'consentTextVersion', '') ~ '^import-attestation-v[1-9][0-9]{0,3}' AND pg_catalog.length(COALESCE(ce.evidence ->> 'consentTextVersion', '')) BETWEEN 21 AND 24 AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(ce.evidence ->> 'consentTextVersion', ''), 21), '0123456789') = '')
+          OR (COALESCE(ce.evidence ->> 'consentTextVersion', '') ~ '^pos-v[1-9][0-9]{0,3}' AND pg_catalog.length(COALESCE(ce.evidence ->> 'consentTextVersion', '')) BETWEEN 6 AND 9 AND pg_catalog.ltrim(pg_catalog.substr(COALESCE(ce.evidence ->> 'consentTextVersion', ''), 6), '0123456789') = '')
           OR (COALESCE(ce.evidence ->> 'consentTextVersion', '') ~ '^legacy-[0-9a-f]{16}' AND pg_catalog.length(COALESCE(ce.evidence ->> 'consentTextVersion', '')) = 23)
         )
       )
@@ -1420,16 +1420,26 @@ function legacyConsentEventMatch(probe: Probe, cpIds: readonly string[] | null):
       ce.evidence ? 'consentedAt'
       AND (
         pg_catalog.jsonb_typeof(ce.evidence -> 'consentedAt') <> 'string'
-        OR COALESCE(ce.evidence ->> 'consentedAt', '') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
+        OR COALESCE(ce.evidence ->> 'consentedAt', '') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})'
         OR COALESCE(ce.evidence ->> 'consentedAt', '') ~ '[^0-9TZ:.+-]'
+        OR pg_catalog.regexp_replace(pg_catalog.substr(COALESCE(ce.evidence ->> 'consentedAt', ''), 20), '[^Z+-]', '', 'g') NOT IN ('Z', '+', '-')
+        OR (
+          pg_catalog.right(COALESCE(ce.evidence ->> 'consentedAt', ''), 1) <> 'Z'
+          AND pg_catalog.right(COALESCE(ce.evidence ->> 'consentedAt', ''), 6) !~ '^[+-][0-9]{2}:[0-9]{2}'
+        )
       )
     )
     OR (
       ce.evidence ? 'erasedAt'
       AND (
         pg_catalog.jsonb_typeof(ce.evidence -> 'erasedAt') <> 'string'
-        OR COALESCE(ce.evidence ->> 'erasedAt', '') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
+        OR COALESCE(ce.evidence ->> 'erasedAt', '') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})'
         OR COALESCE(ce.evidence ->> 'erasedAt', '') ~ '[^0-9TZ:.+-]'
+        OR pg_catalog.regexp_replace(pg_catalog.substr(COALESCE(ce.evidence ->> 'erasedAt', ''), 20), '[^Z+-]', '', 'g') NOT IN ('Z', '+', '-')
+        OR (
+          pg_catalog.right(COALESCE(ce.evidence ->> 'erasedAt', ''), 1) <> 'Z'
+          AND pg_catalog.right(COALESCE(ce.evidence ->> 'erasedAt', ''), 6) !~ '^[+-][0-9]{2}:[0-9]{2}'
+        )
       )
     )
     OR (
@@ -1800,14 +1810,30 @@ async function findPersonalData(
       : entry.jsonbSteps
         ? sql`(SELECT coalesce(pg_catalog.string_agg(s.step ->> 'text', ' | '), '') FROM pg_catalog.jsonb_array_elements(${ref}) AS s(step))`
         : ref;
+    const cpMatchExpr =
+      key === 'ludy_kernel.contact_point.value_norm'
+        ? probe.kind === 'email'
+          ? (() => {
+              const em = columnMatch('email', probe, expr);
+              return em ? sql<boolean>`(t.kind = 'email' AND ${em})` : null;
+            })()
+          : probe.kind === 'digits'
+            ? (() => {
+                const pm = columnMatch('phone', probe, expr);
+                return pm ? sql<boolean>`(t.kind = 'phone' AND ${pm})` : null;
+              })()
+            : null
+        : null;
     const match =
-      key === 'ludy_projects.project.template_tasks'
-        ? templateTasksMatch(probe, ref)
-        : key === 'ludy_hr.record_minutes.decisions'
-          ? recordMinutesDecisionsMatch(probe, ref)
-          : key === 'ludy_hr.record_minutes.action_items'
-            ? recordMinutesActionItemsMatch(probe, ref)
-            : columnMatch(entry.kind, probe, expr);
+      key === 'ludy_kernel.contact_point.value_norm'
+        ? cpMatchExpr
+        : key === 'ludy_projects.project.template_tasks'
+          ? templateTasksMatch(probe, ref)
+          : key === 'ludy_hr.record_minutes.decisions'
+            ? recordMinutesDecisionsMatch(probe, ref)
+            : key === 'ludy_hr.record_minutes.action_items'
+              ? recordMinutesActionItemsMatch(probe, ref)
+              : columnMatch(entry.kind, probe, expr);
     if (!match) continue;
     // Row security already hides other members' private notes; the finder's own private ones are counted below too,
     // not listed, so every author's are reported alike.
