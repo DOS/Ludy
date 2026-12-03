@@ -83,7 +83,7 @@ export const meetingImportTranscriptFile = defineCommand({
     const seconds = Math.ceil(Math.max(...parsed.segments.map((s) => s.endSeconds)));
     await sql`
       UPDATE ludy_meetings.meeting
-      SET ended_at = LEAST(started_at + (${seconds}::int * interval '1 second'), ${ctx.now}::timestamptz), updated_at = ${ctx.now}::timestamptz
+      SET ended_at = GREATEST(started_at, LEAST(started_at + (${seconds}::int * interval '1 second'), ${ctx.now}::timestamptz)), updated_at = ${ctx.now}::timestamptz
       WHERE org_id = ${ctx.orgId}::uuid AND id = ${meetingId}::uuid AND ended_at IS NULL AND started_at IS NOT NULL`.execute(ctx.trx);
     ctx.audit({
       meetingId,

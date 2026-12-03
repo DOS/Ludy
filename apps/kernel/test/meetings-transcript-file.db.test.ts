@@ -141,13 +141,13 @@ suite('meetings.import.transcript_file (#6177)', () => {
   it('keeps a tainted line tainted and its source fixed: neither can be changed afterwards', async () => {
     const made = await runtime.execute<{ meetingId: string }>('meetings.import.transcript_file', { ...base, title: 'Dòng không đổi nhãn' }, { actor: asUser(recorderId), orgId });
     // The guard of the table refuses, whatever role writes, a change of source, and a line cannot be born untainted with a source that is not Ludy's.
-    await expect(adminPool!.query(`UPDATE ludy_meetings.transcript_segment SET source = 'ludy' WHERE org_id = $1::uuid AND meeting_id = $2::uuid`, [orgId, made.meetingId])).rejects.toThrow();
+    await expect(adminPool!.query(`UPDATE ludy_meetings.transcript_segment SET source = 'ludy' WHERE org_id = $1::uuid AND meeting_id = $2::uuid`, [orgId, made.meetingId])).rejects.toMatchObject({ code: '42501' });
     await expect(
       adminPool!.query(
         `INSERT INTO ludy_meetings.transcript_segment (org_id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage, tainted, source) VALUES ($1::uuid, $2::uuid, 0, 1, 'x', 'y', 'draft', false, 'file')`,
         [orgId, made.meetingId],
       ),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ code: '42501' });
   });
 
   it('refuses a file that is not a transcript with TRANSCRIPT_FILE_INVALID and its reason, and leaves no meeting behind', async () => {

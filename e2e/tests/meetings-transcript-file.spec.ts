@@ -38,21 +38,27 @@ test('a transcript file is imported with the consent step and its lines are stor
     await expect(dialog.getByTestId('transcript-file-ready')).toHaveCount(0);
     await fileInput.setInputFiles({ name: 'ghi-chu.docx', mimeType: 'application/octet-stream', buffer: Buffer.from('x') });
     await expect(dialog.getByText('Chỉ nhận tệp .vtt, .srt hoặc .txt.')).toBeVisible();
+    // With the consent step done, a refused file still blocks the form: it must never make a meeting with no transcript.
+    await dialog.getByLabel('Hình thức thông báo').selectOption('told_at_start');
+    await dialog.getByRole('checkbox', { name: /Tôi xác nhận đã thông báo/ }).click();
+    await dialog.getByLabel('Tiêu đề cuộc họp').fill('Cuộc họp không được tạo');
+    await expect(dialog.getByRole('button', { name: 'Tạo cuộc họp và mã hóa tệp' })).toBeDisabled();
+    await expect(fileInput).toHaveAttribute('aria-invalid', 'true');
   });
 
   await test.step('a good file is read, the title fills from its name and the recording inputs turn off', async () => {
     await fileInput.setInputFiles({ name: 'hop_giao_ban.vtt', mimeType: 'text/vtt', buffer: Buffer.from(VTT, 'utf8') });
     await expect(dialog.getByTestId('transcript-file-ready')).toContainText('Đọc được 3 lượt nói');
-    await expect(dialog.getByLabel('Tiêu đề cuộc họp')).toHaveValue('hop giao ban');
+    // The title the person typed is theirs: the file name fills it only when it is empty.
+    await expect(dialog.getByLabel('Tiêu đề cuộc họp')).toHaveValue('Cuộc họp không được tạo');
+    await dialog.getByLabel('Tiêu đề cuộc họp').fill('hop giao ban');
+    await expect(fileInput).not.toHaveAttribute('aria-invalid', 'true');
     await expect(dialog.getByLabel(/Tệp âm thanh/)).toBeDisabled();
     await expect(dialog.getByLabel('Tiêu đề cuộc họp')).toBeEnabled();
   });
 
-  await test.step('the upload consent step is still needed, then the meeting is made', async () => {
+  await test.step('the consent step was done, so the form can be sent and the meeting is made', async () => {
     const submit = dialog.getByRole('button', { name: 'Tạo cuộc họp và mã hóa tệp' });
-    await expect(submit).toBeDisabled();
-    await dialog.getByLabel('Hình thức thông báo').selectOption('told_at_start');
-    await dialog.getByRole('checkbox', { name: /Tôi xác nhận đã thông báo/ }).click();
     await expect(submit).toBeEnabled();
     await submit.click();
     await expect(page).toHaveURL(/\/meetings\/[0-9a-f-]{36}$/, { timeout: 60_000 });

@@ -68,6 +68,8 @@ export interface ParsedTranscriptFile {
 }
 
 const INVISIBLE_RE = new RegExp(INVISIBLE_PATTERN, 'gu');
+// The controls that separate words (a tab, line and vertical breaks, the next line mark, the line and paragraph separators) become a space before the invisible class goes, so two words are never glued.
+const SEPARATOR_RE = new RegExp('[\\t\\n\\v\\f\\r\\u0085\\u2028\\u2029]', 'g');
 const BAD_TEXT_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]|\u{fffd}/u;
 // h:mm:ss, mm:ss, with a . or , and up to three digits of a second. Digits are bounded so a number cannot be huge.
 const TIME_RE = /^(?:(\d{1,3}):)?(\d{1,2}):(\d{2})(?:[.,](\d{1,3}))?$/;
@@ -112,7 +114,7 @@ function linesOf(raw: string): string[] {
 
 // One line or label as clean text: tabs to spaces, the invisible class gone, NFC, one space between words.
 function clean(value: string): string {
-  return value.replace(/\t/g, ' ').replace(INVISIBLE_RE, '').normalize('NFC').replace(/\s+/g, ' ').trim();
+  return value.replace(SEPARATOR_RE, ' ').replace(INVISIBLE_RE, '').normalize('NFC').replace(/\s+/g, ' ').trim();
 }
 
 function decodeEntities(value: string): string {
@@ -140,6 +142,14 @@ function pieces(text: string): string[] {
   }
   if (rest !== '') out.push(rest);
   return out.filter((p) => p !== '');
+}
+
+// A speaker label cut to the length a line stores, never inside a surrogate pair and never ending in a space.
+function cutLabel(label: string): string {
+  let cut = label.slice(0, TRANSCRIPT_SPEAKER_MAX);
+  const last = cut.charCodeAt(cut.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
+  return cut.trim();
 }
 
 interface Draft {
@@ -182,7 +192,7 @@ function settle(drafts: Draft[], defaultSpeaker: string): { rows: Array<{ start:
       text = g.text;
       labelled = true;
     }
-    return { start: d.start, end: d.end, text, label: label.slice(0, TRANSCRIPT_SPEAKER_MAX) };
+    return { start: d.start, end: d.end, text, label: cutLabel(label) || defaultSpeaker };
   });
   return { rows, labelled };
 }
@@ -191,11 +201,13 @@ function cueText(rawLines: string[], line: number): { text: string; label: strin
   const joined = rawLines.join(' ');
   if (joined.length > TRANSCRIPT_FILE_LINE_MAX) throw new TranscriptFileError('LINE_TOO_LONG', line);
   const voice = VOICE_RE.exec(joined);
-  const label = voice === null ? null : clean(decodeEntities(voice[1] as string));
-  if (label !== null && MARKUP_LEFT_RE.test(label)) throw new TranscriptFileError('MARKUP');
-  const stripped = joined.replace(CUE_TAG_RE, '');
+  // The markup check runs on the cleaned text, with the invisible characters gone and the entities not yet decoded: a tag cannot hide behind a zero-width character or a control, and an escaped tag stays text.
+  const rawLabel = voice === null ? '' : clean(voice[1] as string);
+  if (MARKUP_LEFT_RE.test(rawLabel)) throw new TranscriptFileError('MARKUP');
+  const stripped = clean(joined.replace(CUE_TAG_RE, ''));
   if (MARKUP_LEFT_RE.test(stripped)) throw new TranscriptFileError('MARKUP');
-  return { text: clean(decodeEntities(stripped)), label: label === '' ? null : label };
+  const label = clean(decodeEntities(rawLabel));
+  return { text: clean(decodeEntities(stripped)), label: label === '' ? null : cutLabel(label) };
 }
 
 // WebVTT and SubRip: blocks split by blank lines, a block holds an optional id, the timing line and the text. Blocks with no timing line (a NOTE, a STYLE, a REGION, a stray line) are skipped.
@@ -245,7 +257,8 @@ function txtDrafts(lines: string[]): { drafts: Draft[]; estimated: boolean } {
   let estimated = false;
   let cursor = 0;
   for (let i = 0; i < lines.length; i += 1) {
-    const raw = (lines[i] as string).trim();
+    // The separators become spaces first, so a time stamp is found whatever control sits after it (a dot matches no line separator).
+    const raw = (lines[i] as string).replace(SEPARATOR_RE, ' ').trim();
     if (raw === '') continue;
     const m = TXT_TIME_RE.exec(raw);
     let start: number | null = null;
@@ -254,8 +267,9 @@ function txtDrafts(lines: string[]): { drafts: Draft[]; estimated: boolean } {
       start = timeOf(m[1] as string, i + 1);
       body = m[2] as string;
     }
-    if (MARKUP_LEFT_RE.test(body)) throw new TranscriptFileError('MARKUP', i + 1);
-    const text = clean(decodeEntities(body));
+    const cleaned = clean(body);
+    if (MARKUP_LEFT_RE.test(cleaned)) throw new TranscriptFileError('MARKUP', i + 1);
+    const text = clean(decodeEntities(cleaned));
     if (text === '') continue;
     if (start === null) {
       start = cursor;

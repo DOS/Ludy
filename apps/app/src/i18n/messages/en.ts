@@ -6598,7 +6598,10 @@ export const en = {
       transcriptFileHint: 'Use it when you already have a transcript from Zoom, Google Meet, Teams or a recording app. Ludy reads only the text of the file, does not keep the file and uses no AI to import it. In a .txt file each line is one turn of speech, with an optional time at the start such as [00:01:02] and a speaker such as "Lan: ...". Up to about 800 KB. If you choose a transcript file, do not choose a recording.',
       transcriptFileReady: '{count, plural, one {Found # turn of speech.} other {Found # turns of speech.}}',
       transcriptFileEstimated: 'The file has no times, so Ludy estimates them from the length of what is said.',
+      transcriptFileReading: 'The transcript file is still being read. Wait a moment.',
+      transcriptFileOff: 'Remove the recording you chose to import a transcript file instead.',
       transcriptProblem: {
+        read: 'The file could not be read. Choose it again.',
         type: 'Only .vtt, .srt and .txt files are accepted.',
         size: 'The file is larger than 800 KB. Split it into smaller parts.',
         EMPTY: 'The file is empty.',

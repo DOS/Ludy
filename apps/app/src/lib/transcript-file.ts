@@ -3,7 +3,7 @@
 // The server parses the same text again and is the one that decides; nothing here is trusted.
 import { TRANSCRIPT_FILE_BODY_MAX, TRANSCRIPT_FILE_BYTES_MAX, TranscriptFileError, parseTranscriptFile, type TranscriptFileErrorCode, type TranscriptFileFormat } from '@ludy/kernel-contract';
 
-export type TranscriptFileProblem = 'type' | 'size' | TranscriptFileErrorCode;
+export type TranscriptFileProblem = 'type' | 'size' | 'read' | TranscriptFileErrorCode;
 
 export interface PickedTranscriptFile {
   name: string;
