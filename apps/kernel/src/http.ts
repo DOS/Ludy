@@ -4083,8 +4083,20 @@ export function createHttpApp(deps: HttpDeps) {
     }
     return null;
   };
+  const previewOriginOrNull = (raw: string | undefined): string | null => {
+    if (!raw) return null;
+    try {
+      return new URL(raw).origin;
+    } catch {
+      return null;
+    }
+  };
   const previewFrameAncestors = [
-    ...new Set(["'self'", new URL(appUrl(config)).origin, new URL(config.PUBLIC_URL).origin, ...config.CORS_ALLOWED_ORIGINS]),
+    ...new Set(
+      ["'self'", previewOriginOrNull(appUrl(config)), previewOriginOrNull(config.PUBLIC_URL), ...config.CORS_ALLOWED_ORIGINS].filter(
+        (origin): origin is string => Boolean(origin),
+      ),
+    ),
   ];
   const emailPreviewCsp = `sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; base-uri 'none'; form-action 'none'; frame-ancestors ${previewFrameAncestors.join(' ')}`;
   app.get('/api/email/preview', async (c) => {
