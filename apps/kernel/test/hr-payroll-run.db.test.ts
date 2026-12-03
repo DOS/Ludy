@@ -1334,6 +1334,7 @@ suite('HR monthly pay run on PostgreSQL (#2531)', () => {
       contract_addendum: ['INSERT', 'SELECT'],
       department: ['INSERT', 'SELECT'],
       employee_asset_handover: ['INSERT', 'SELECT'],
+      interview_booking_link: ['INSERT', 'SELECT'],
       interview_scorecard: ['INSERT', 'SELECT'],
       job_offer: ['INSERT', 'SELECT'],
       job_opening: ['INSERT', 'SELECT'],

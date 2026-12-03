@@ -706,3 +706,40 @@ export function rankInterviewSlots(input: RankInterviewSlotsInput): InterviewInt
     endIso: new Date(s.endMs).toISOString(),
   }));
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 4. Returning candidate email & phone normalization (PDPL-consented non-erased pool matching)
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** Normalizes a candidate email for deterministic case-insensitive matching; returns null when empty. */
+export function normalizeCandidateEmail(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().toLowerCase();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * Strips formatting from a candidate phone number and folds Vietnam country prefix (`+84`/`84`) to leading `0`
+ * when at least 7 digits remain; returns null for empty or <7-digit strings to prevent noisy false matches.
+ */
+export function normalizeCandidatePhone(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const digits = raw.replace(/\D+/g, '');
+  if (digits.length < 7) return null;
+  if (digits.length >= 10 && digits.startsWith('84') && /^[1-9]$/.test(digits[2] ?? '')) {
+    return `0${digits.slice(2)}`;
+  }
+  return digits;
+}
+
+/** Returns SQL lookup digit variants (`0...` and `84...`) for a normalized candidate phone. */
+export function candidatePhoneLookupVariants(normalizedPhone: string | null | undefined): string[] {
+  if (!normalizedPhone || normalizedPhone.length < 7) return [];
+  const variants = new Set<string>([normalizedPhone]);
+  if (normalizedPhone.length >= 9 && normalizedPhone.startsWith('0') && /^[1-9]$/.test(normalizedPhone[1] ?? '')) {
+    variants.add(`84${normalizedPhone.slice(1)}`);
+  } else if (normalizedPhone.length >= 10 && normalizedPhone.startsWith('84') && /^[1-9]$/.test(normalizedPhone[2] ?? '')) {
+    variants.add(`0${normalizedPhone.slice(2)}`);
+  }
+  return [...variants];
+}

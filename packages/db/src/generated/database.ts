@@ -135,6 +135,7 @@ export interface LudyHrSchema {
   'ludy_hr.contract_addendum': HrContractAddendumTable;
   'ludy_hr.department': HrDepartmentTable;
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
+  'ludy_hr.interview_booking_link': HrInterviewBookingLinkTable;
   'ludy_hr.interview_scorecard': HrInterviewScorecardTable;
   'ludy_hr.job_offer': HrJobOfferTable;
   'ludy_hr.job_opening': HrJobOpeningTable;
@@ -2361,6 +2362,30 @@ export interface HrEmployeeAssetHandoverTable {
   status: Generated<string>;
   notes: string | null;
   cleared_by: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.interview_booking_link */
+export interface HrInterviewBookingLinkTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  candidate_id: ColumnType<string, string, NotGranted>;
+  job_opening_id: ColumnType<string | null, string | null, NotGranted>;
+  interviewer_user_id: ColumnType<string | null, string | null, NotGranted>;
+  token_hash: ColumnType<string, string, NotGranted>;
+  slot_options: ColumnType<unknown, string, NotGranted>;
+  time_zone: ColumnType<string, string | undefined, NotGranted>;
+  expires_at: ColumnType<Date, Date | string, NotGranted>;
+  status: Generated<string>;
+  chosen_starts_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  chosen_ends_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  booked_event_id: ColumnType<string | null, string | null, NotGranted>;
+  booked_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  cancelled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  cancelled_by: string | null;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
