@@ -101,7 +101,7 @@ test('a new org picks its type: solo by default, or with staff', async ({ page }
   await expect(page).toHaveURL(/\/o\/[^/]+\/overview$/);
   const soloSlug = new URL(page.url()).pathname.split('/')[2] ?? '';
   const [solo] = sql<{ apps_off: string }>("SELECT array_to_string(apps_off, ',') AS apps_off FROM ludy_kernel.tenant WHERE slug = :'slug'", { slug: soloSlug });
-  expect(solo?.apps_off).toBe('ads,crm,hr,sign,social');
+  expect(solo?.apps_off).toBe('ads,crm,email,hr,sign,social');
 
   await page.goto('/onboarding');
   await page.getByLabel('Tên công ty hoặc hộ kinh doanh').fill('Công ty Có Nhân Viên');

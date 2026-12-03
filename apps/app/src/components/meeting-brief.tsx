@@ -5,7 +5,7 @@
 // those numbered facts: code checked each sentence before it got here (it must cite facts above and write no figure they do not hold), the answer lives only in this component's state and is never stored.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { briefLines, vnDateOf, type BriefAnswer, type BriefFacts, type BriefLine, type BriefTarget } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -13,6 +13,8 @@ import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { ErrorText } from './ui.tsx';
 import { askBlocked } from './meeting-ask.tsx';
+import { AiActionButton } from './ai-action-button.tsx';
+import { useAiAvailability } from '../lib/ai-availability.ts';
 import { FactNumber, OpenItemLine } from './meeting-open-item.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
@@ -95,7 +97,7 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
     <div className="space-y-3 text-sm">
       {decisions.length > 0 && (
         <section className="space-y-1" data-testid="brief-decisions">
-          <h3 className="text-xs font-medium uppercase text-muted-foreground">{t('decisions')}</h3>
+          <h3 className="text-xs font-medium text-muted-foreground">{t('decisions')}</h3>
           <ol className="space-y-1">
             {decisions.map((line, index) => (
               <li key={line.n} className="flex gap-2" data-testid="brief-fact">
@@ -108,7 +110,7 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
       )}
       {items.length > 0 && (
         <section className="space-y-1" data-testid="brief-items">
-          <h3 className="text-xs font-medium uppercase text-muted-foreground">{t('items')}</h3>
+          <h3 className="text-xs font-medium text-muted-foreground">{t('items')}</h3>
           <ol className="space-y-1">
             {items.map((line, index) => {
               const item = facts.items[index];
@@ -119,7 +121,7 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
       )}
       {deals.length > 0 && (
         <section className="space-y-1" data-testid="brief-deals">
-          <h3 className="text-xs font-medium uppercase text-muted-foreground">{facts.customer ? t('deals', { name: facts.customer.name }) : t('dealsNoName')}</h3>
+          <h3 className="text-xs font-medium text-muted-foreground">{facts.customer ? t('deals', { name: facts.customer.name }) : t('dealsNoName')}</h3>
           <ol className="space-y-1">
             {deals.map((line, index) => {
               const deal = facts.deals[index];
@@ -154,10 +156,11 @@ function VyWords({ input, lines }: { input: BriefTarget; lines: BriefLine[] }) {
   const ask = useTranslations('meetings.ask');
   const f = useFormat();
   const status = useQuery({ ...orpc.meetings.brief.status.queryOptions({ input: {} }), ...READ_ONCE });
-  const meter = useQuery({ ...orpc.ai.meter.queryOptions({ input: { module: 'meetings' } }), staleTime: 15_000 });
+  const ai = useAiAvailability('meetings');
+  const blockedId = useId();
   const write = useMutation({ mutationFn: (): Promise<BriefAnswer> => orpc.meetings.brief.write.call(input) });
   if (!status.data || lines.length === 0) return null;
-  const blocked = askBlocked(status.data, meter.data);
+  const blocked = askBlocked(status.data, ai.status);
   // With AI off the facts above are the whole brief: no button and no message about what is not there.
   if (blocked === 'off' || blocked === 'noModel') return null;
   const cost = status.data.estimate?.cost ?? null;
@@ -165,11 +168,11 @@ function VyWords({ input, lines }: { input: BriefTarget; lines: BriefLine[] }) {
   return (
     <div className="space-y-2 border-t border-border pt-3" data-testid="brief-vy">
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="outline" loading={write.isPending} disabled={blocked !== null || write.isPending} onClick={() => write.mutate()} data-testid="brief-write">
+        <AiActionButton size="sm" variant="outline" loading={write.isPending} disabled={write.isPending} blockedReason={blocked !== null ? ask(`blocked.${blocked}`) : null} blockedReasonId={blockedId} onClick={() => write.mutate()} data-testid="brief-write">
           {t('submit')}
-        </Button>
+        </AiActionButton>
         {blocked !== null && (
-          <span className="text-xs text-muted-foreground" role="status" data-testid="brief-blocked">
+          <span className="text-xs text-muted-foreground" role="status" id={blockedId} data-testid="brief-blocked">
             {ask(`blocked.${blocked}`)}
           </span>
         )}

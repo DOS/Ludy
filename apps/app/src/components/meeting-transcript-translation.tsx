@@ -5,7 +5,7 @@
 // fails; with the page closed the next click goes on from the parts already kept. The translation sits under each original line as "Bản dịch máy", never in its place, only the member who
 // asked reads it, and it is never the source of a task, mail, post, webhook, search hit or export.
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { TranscriptTranslationView, TranslationTarget } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -13,6 +13,8 @@ import { Button } from '@ludy/ui/components/button';
 import { useFormat } from '../i18n/provider.tsx';
 import { ErrorText } from './ui.tsx';
 import { TranslationTargetPicker, translateBlocked } from './meeting-translation.tsx';
+import { AiActionButton } from './ai-action-button.tsx';
+import { useAiAvailability } from '../lib/ai-availability.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { hasChoice, langTag, pickedTarget } from '../lib/translation-targets.ts';
 
@@ -64,7 +66,8 @@ export function TranscriptTranslationPanel({ meetingId, target, onTarget }: { me
   const tt = useTranslations('meetings.translationTargets');
   const f = useFormat();
   const status = useQuery({ ...orpc.meetings.translation.transcriptStatus.queryOptions({ input: { meetingId, ...(target ? { to: target } : {}) } }), refetchOnWindowFocus: false, placeholderData: keepPreviousData });
-  const meter = useQuery({ ...orpc.ai.meter.queryOptions({ input: { module: 'meetings' } }), staleTime: 15_000 });
+  const ai = useAiAvailability('meetings');
+  const blockedId = useId();
   // On while this page goes on from one batch to the next; off at the end, at a failure, at a refusal and at the member's stop.
   const [auto, setAuto] = useState(false);
   const lastRemaining = useRef<number | null>(null);
@@ -99,7 +102,7 @@ export function TranscriptTranslationPanel({ meetingId, target, onTarget }: { me
   }, [auto, translate, stop.isPending, last]);
   // Nothing to show before the server has answered; a deployment without Meetings has no status data, so no panel at all.
   if (!data) return null;
-  const blocked = translateBlocked(data, meter.data);
+  const blocked = translateBlocked(data, ai.status);
   const running = translate.isPending || auto || data.state === 'running';
   // The language shown: the member's pick at once (the status of a new pick takes a moment and the panel keeps the previous one meanwhile), else what the server answered.
   const shown = target ?? data.to;
@@ -163,11 +166,13 @@ export function TranscriptTranslationPanel({ meetingId, target, onTarget }: { me
         </p>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
-          <Button
+          <AiActionButton
             size="sm"
             variant={begun ? 'outline' : 'default'}
             loading={translate.isPending}
-            disabled={blocked !== null || translate.isPending || switching}
+            disabled={translate.isPending || switching}
+            blockedReason={blocked !== null ? t(`blocked.${blocked}`) : null}
+            blockedReasonId={blockedId}
             onClick={() => {
               stop.reset();
               translate.reset();
@@ -177,9 +182,9 @@ export function TranscriptTranslationPanel({ meetingId, target, onTarget }: { me
             }}
           >
             {begun ? t('continue') : label}
-          </Button>
+          </AiActionButton>
           {blocked !== null && (
-            <span className="text-xs text-muted-foreground" role="status" data-testid="translation-blocked">
+            <span className="text-xs text-muted-foreground" role="status" id={blockedId} data-testid="translation-blocked">
               {t(`blocked.${blocked}`)}
             </span>
           )}

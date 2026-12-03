@@ -51,7 +51,7 @@ const MACHINERY = new Set([
   'ludy_finance.marketplace_hook_notice',
   // The sealed copy of a closed ads connection's token (W2-1, #2296): read only by the revoke worker through a definer.
   'ludy_ads.ad_token_seal',
-  // #540 (Email E3, step 0): the sealed DKIM private key of a sender domain, one per domain: reached only by the dkim_key_put definer, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
+  // #540 (Email E3): the sealed DKIM private key of a sender domain, one per domain: reached only by the dkim_key_put definer, RLS enabled, no login role grant.
   'ludy_email.dkim_key',
   // #5425 (Stage 8D): per-survey HMAC participation marks, anonymous pulse eNPS responses, and per-survey HMAC secrets:
   // reached only by definers with RLS enabled and zero login role grants. Their tables landed in #5425, which removed them from PENDING_TABLES.
@@ -134,9 +134,6 @@ const MACHINERY = new Set([
 // until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
-  // #540 (Email E3, step 0): the sender domains of the Email module and their sealed DKIM keys (org_id, apply_tenant_rls; the key table is definer-only machinery).
-  'ludy_email.dkim_key',
-  'ludy_email.sender_domain',
   // Stage 9 (#6009, #6010, #6012, step 0): self-service attendance corrections, OT comp-off ledger, dependent registration drafts, and 1-time candidate interview booking links (org_id, le_scope, apply_tenant_rls).
   'ludy_hr.attendance_correction_request',
   'ludy_hr.comp_off_entry',
@@ -1618,7 +1615,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // The sealed DKIM key of such a domain (#540, step 0 of 2): definer-only, so the matrix proves its grants and its RLS; the row names a domain of its own.
+  // The sealed DKIM key of such a domain (#540): definer-only, so the matrix proves its grants and its RLS; the row names a domain of its own.
   'ludy_email.dkim_key': {
     make: (o) => {
       const domain = randomUUID();
@@ -1630,7 +1627,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // Email sender domains (#540, E3, step 0 of 2: the factory lands before the table, so PENDING_TABLES holds it until the migration of step 2): a domain the org sends from, pending until the
+  // Email sender domains (#540, E3): a domain the org sends from, pending until the
   // worker's check proves it. The row starts pending and unchecked (the guard b_sender_domain_guard refuses anything else on insert), and a tenant role updates only the check's columns
   // (a column grant): the system moves the result, a user only next_check_at, so the update probes assign updated_at to itself. A domain is unique per org; each seeded one takes a name of
   // its own, and none is verified, so the one-org-per-verified-domain index is not touched.

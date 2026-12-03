@@ -72,9 +72,9 @@ describe('translateBlocked', () => {
     expect(translateBlocked(undefined, undefined)).toBe('off');
     expect(translateBlocked({ enabled: false, reason: 'off' }, undefined)).toBe('off');
     expect(translateBlocked({ enabled: false, reason: 'nothing' }, undefined)).toBe('nothing');
-    expect(translateBlocked({ enabled: true, reason: null }, { aiOn: false, state: 'none' })).toBe('noModel');
-    expect(translateBlocked({ enabled: true, reason: null }, { aiOn: true, state: 'stop' })).toBe('budget');
-    expect(translateBlocked({ enabled: true, reason: null }, { aiOn: true, state: 'warn' })).toBeNull();
+    expect(translateBlocked({ enabled: true, reason: null }, 'off')).toBe('noModel');
+    expect(translateBlocked({ enabled: true, reason: null }, 'budgetStop')).toBe('budget');
+    expect(translateBlocked({ enabled: true, reason: null }, 'ready')).toBeNull();
     expect(translateBlocked({ enabled: true, reason: null }, undefined)).toBeNull();
   });
 });
@@ -105,7 +105,7 @@ describe('MeetingTranslation', () => {
       const html = render(opts);
       expect(html, key).toContain('data-testid="translation-blocked"');
       expect(html, key).toContain(en.meetings.results.translation.blocked[key]);
-      expect(/<button[^>]*>(?:(?!<\/button>).)*<\/button>/.exec(html)?.[0], key).toMatch(/\sdisabled(=|\s|>)/);
+      expect(/<button[^>]*>(?:(?!<\/button>).)*<\/button>/.exec(html)?.[0], key).toMatch(/\s(?:aria-)?disabled(=|\s|>)/);
       expect(html, key).not.toContain('Estimated cost');
     }
     expect(render({ meter: { state: 'stop' }, locale: 'vi' })).toContain('Chờ ngân sách AI');

@@ -87,9 +87,12 @@ import {
 import {
   createHrAddendumCheckGenerator,
   reviewAddendumDraft,
+  reviewContractRenewalDraft,
   type HrAddendumCheckGenerator,
   type HrAddendumCheckInput,
   type HrAddendumCheckOutcome,
+  type HrContractRenewalCheckInput,
+  type HrContractRenewalCheckOutcome,
   type ReviewAddendumOptions,
 } from './hr-addendum.ts';
 import {
@@ -1152,6 +1155,12 @@ export class InboxReader {
     options?: Omit<ReviewAddendumOptions, 'generate'>,
   ): Promise<HrAddendumCheckOutcome> {
     return reviewAddendumDraft(input, { ...options, generate: this.generateHrAddendumCheck });
+  }
+  hrContractRenewalCheck(
+    input: HrContractRenewalCheckInput,
+    options?: Omit<ReviewAddendumOptions, 'generate'>,
+  ): Promise<HrContractRenewalCheckOutcome> {
+    return reviewContractRenewalDraft(input, { ...options, generate: this.generateHrAddendumCheck });
   }
   hrOkrCheckinDraft(
     input: HrOkrCheckinDraftInput,
