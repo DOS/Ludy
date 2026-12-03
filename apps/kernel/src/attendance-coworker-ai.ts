@@ -47,14 +47,17 @@ export async function generateAttendanceAnomaliesBrief(
     ...(input.lang !== undefined ? { lang: input.lang } : {}),
   });
 
+  const pendingCorrections = snapshot.pendingCorrections ?? [];
+  const cleanCorrectionCount = pendingCorrections.filter((c) => c.cleanMatch).length;
   const baseInput = {
     month: snapshot.month,
     language: snapshot.lang,
     anomalies: snapshot.anomalies,
+    pendingCorrections,
   };
 
   let result;
-  if (snapshot.anomalies.length === 0) {
+  if (snapshot.anomalies.length === 0 && pendingCorrections.length === 0) {
     result = await reviewAttendanceAnomalies(baseInput, { generate: null, aiDisabledReason: 'off' });
   } else if (!ai.reader) {
     result = await reviewAttendanceAnomalies(baseInput, { generate: null, aiDisabledReason: 'off' });
@@ -89,6 +92,8 @@ export async function generateAttendanceAnomaliesBrief(
     month: snapshot.month,
     legalEntityId: snapshot.legalEntityId,
     anomalies: snapshot.anomalies,
+    pendingCorrections,
+    cleanCorrectionCount,
     summary: result.summary,
     highlights: result.highlights,
     ai: result.ai,

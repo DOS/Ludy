@@ -7,6 +7,7 @@ import { Link, useParams } from '@tanstack/react-router';
 import { useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import type {
+  HrAttendanceCorrectionKind,
   HrLeaveRequestKind,
   HrOvertimeDayType,
   HrSelfPolicyQaResult,
@@ -38,6 +39,15 @@ export interface HrSelfOvertimePrefill {
   hours: string;
   dayType: HrOvertimeDayType;
   isNight: boolean;
+  creditToCompOff: boolean;
+  reason: string;
+}
+
+export interface HrSelfCorrectionPrefill {
+  attendanceDate: string;
+  kind: HrAttendanceCorrectionKind;
+  requestedCheckIn: string;
+  requestedCheckOut: string;
   reason: string;
 }
 
@@ -45,6 +55,7 @@ export interface HrSelfCoworkerCardProps {
   linked: boolean;
   onApplyLeave: (draft: HrSelfLeavePrefill) => void;
   onApplyOvertime: (draft: HrSelfOvertimePrefill) => void;
+  onApplyCorrection?: (draft: HrSelfCorrectionPrefill) => void;
   initialDraftResult?: HrSelfRequestDraftResult | null;
   initialQaResult?: HrSelfPolicyQaResult | null;
 }
@@ -53,12 +64,14 @@ export function HrSelfCoworkerCard({
   linked,
   onApplyLeave,
   onApplyOvertime,
+  onApplyCorrection,
   initialDraftResult = null,
   initialQaResult = null,
 }: HrSelfCoworkerCardProps) {
   const t = useTranslations('hrMy.coworker');
   const tLeave = useTranslations('hrMy.leave');
   const tOt = useTranslations('hrMy.overtime');
+  const tCorr = useTranslations('hrMy.attendance.corrections');
   const f = useFormat();
   const { locale } = useLocaleSetting();
   const params = useParams({ strict: false }) as { slug?: string } | undefined;
@@ -233,6 +246,11 @@ export function HrSelfCoworkerCard({
                           })}
                         </span>
                         <Badge variant="outline">{tLeave(`kinds.${d.leaveKind}`)}</Badge>
+                        {d.leaveKind === 'comp_off' && (
+                          <Badge variant="brand" data-testid="hr-my-ly-compoff-leave-chip">
+                            {t('draft.compOffLeaveChip')}
+                          </Badge>
+                        )}
                         {d.halfDaySession && (
                           <Badge variant="secondary" data-testid="hr-my-ly-half-day-session">
                             {t(d.halfDaySession === 'morning' ? 'draft.halfDayMorning' : 'draft.halfDayAfternoon')}
@@ -280,6 +298,11 @@ export function HrSelfCoworkerCard({
                           })}
                         </span>
                         {d.isNight && <Badge variant="secondary">{t('draft.nightShiftChip')}</Badge>}
+                        {d.creditToCompOff && (
+                          <Badge variant="brand" data-testid="hr-my-ly-compoff-chip">
+                            {t('draft.compOffChip')}
+                          </Badge>
+                        )}
                       </div>
                       {d.reason && (
                         <p className="text-xs text-subtle-foreground">
@@ -296,6 +319,7 @@ export function HrSelfCoworkerCard({
                             hours: d.hours,
                             dayType: d.dayType,
                             isNight: d.isNight,
+                            creditToCompOff: d.creditToCompOff,
                             reason: d.reason,
                           });
                           setAppliedHint(true);
@@ -304,6 +328,53 @@ export function HrSelfCoworkerCard({
                       >
                         {t('draft.applyOvertime')}
                       </Button>
+                    </div>
+                  );
+                })()}
+
+                {draftResult.draft.kind === 'attendance_correction' && (() => {
+                  const d = draftResult.draft;
+                  return (
+                    <div className="space-y-2" data-testid="hr-my-ly-draft-correction">
+                      <p className="font-medium text-foreground">{t('draft.previewCorrectionTitle')}</p>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-foreground">
+                        <span>
+                          {t('draft.previewCorrectionMeta', {
+                            date: f.date(d.attendanceDate),
+                            kind: tCorr(`kinds.${d.correctionKind}`),
+                          })}
+                        </span>
+                        {(d.requestedCheckInTime || d.requestedCheckOutTime) && (
+                          <Badge variant="secondary" className="tabular-nums">
+                            {d.requestedCheckInTime ?? '--:--'} - {d.requestedCheckOutTime ?? '--:--'}
+                          </Badge>
+                        )}
+                      </div>
+                      {d.reason && (
+                        <p className="text-xs text-subtle-foreground">
+                          {t('draft.reasonLabel', { reason: d.reason })}
+                        </p>
+                      )}
+                      {onApplyCorrection && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className={PHONE_TARGET}
+                          onClick={() => {
+                            onApplyCorrection({
+                              attendanceDate: d.attendanceDate,
+                              kind: d.correctionKind,
+                              requestedCheckIn: d.requestedCheckInTime ?? '',
+                              requestedCheckOut: d.requestedCheckOutTime ?? '',
+                              reason: d.reason,
+                            });
+                            setAppliedHint(true);
+                          }}
+                          data-testid="hr-my-ly-apply-correction"
+                        >
+                          {t('draft.applyCorrection')}
+                        </Button>
+                      )}
                     </div>
                   );
                 })()}

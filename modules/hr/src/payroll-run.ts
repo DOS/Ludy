@@ -453,6 +453,7 @@ export async function loadApprovedOvertimeByEmployee(
     .where('employee_id', 'in', [...employeeIds])
     .where('month', '=', month)
     .where('status', '=', 'approved')
+    .where('credit_to_comp_off', '=', false)
     .execute();
   const bucketsByEmp = new Map<string, Map<string, { dayKind: HrOvertimeDayKind; night: boolean; hours: Decimal }>>();
   for (const row of rows) {
@@ -1912,11 +1913,45 @@ export const runSyncOvertime = defineCommand({
   },
 });
 
+function deductCompOffOvertimeFromLine(
+  currentOvertime: readonly PayrollOvertimeEntry[],
+  deduction: { dayType: 'weekend' | 'holiday'; isNight: boolean; hours: string },
+): PayrollOvertimeEntry[] {
+  const targetDayKind = OVERTIME_DAY_KIND_BY_TYPE[deduction.dayType];
+  let remaining = money(deduction.hours);
+  if (!remaining.greaterThan(0)) return [...currentOvertime];
+
+  const working = currentOvertime.map((e) => ({ ...e, hoursDec: money(e.hours) }));
+  // Deduct matching (dayKind, night) first, then overflow within the same dayKind if shift-night buckets differ.
+  for (const passNight of [deduction.isNight, !deduction.isNight]) {
+    if (!remaining.greaterThan(0)) break;
+    for (const entry of working) {
+      if (!remaining.greaterThan(0)) break;
+      if (entry.dayKind !== targetDayKind || entry.night !== passNight || !entry.hoursDec.greaterThan(0)) continue;
+      const sub = entry.hoursDec.lt(remaining) ? entry.hoursDec : remaining;
+      entry.hoursDec = entry.hoursDec.minus(sub);
+      remaining = remaining.minus(sub);
+    }
+  }
+
+  const next: PayrollOvertimeEntry[] = [];
+  for (const entry of working) {
+    if (!entry.hoursDec.greaterThan(0)) continue;
+    for (const chunk of splitOvertimeHours(entry.hoursDec)) {
+      if (money(chunk).greaterThan(0)) {
+        next.push({ dayKind: entry.dayKind, night: entry.night, hours: chunk });
+      }
+    }
+  }
+  return next;
+}
+
 export async function syncEmployeeDraftPayrollOvertime(
   ctx: Ctx,
   legalEntityId: string,
   month: string,
   employeeId: string,
+  compOffDeduction?: { dayType: 'weekend' | 'holiday'; isNight: boolean; hours: string },
 ): Promise<boolean> {
   const payRun = await ctx.trx
     .selectFrom('ludy_hr.payroll_run')
@@ -1939,12 +1974,20 @@ export async function syncEmployeeDraftPayrollOvertime(
     .executeTakeFirst();
   if (!line) return false;
   const parsed = parseInputs(line.inputs);
-  if (!shouldSyncLineOvertimeFromRequests(parsed.overtimeFromRequests, parsed.overtime)) return false;
   const people = await peopleOf(ctx, legalEntityId, month, employeeId);
   const person = people[0];
   if (!person) return false;
-  const overtimeByEmployee = await loadApprovedOvertimeByEmployee(ctx, [employeeId], month);
-  const patch = syncOvertimePatch(parsed, overtimeByEmployee.get(employeeId) ?? []);
+
+  let patch: { overtime: HrPayrollInputs['overtime']; overtimeFromRequests?: boolean | null } | null = null;
+  if (shouldSyncLineOvertimeFromRequests(parsed.overtimeFromRequests, parsed.overtime)) {
+    const overtimeByEmployee = await loadApprovedOvertimeByEmployee(ctx, [employeeId], month);
+    patch = syncOvertimePatch(parsed, overtimeByEmployee.get(employeeId) ?? []);
+  } else if (compOffDeduction) {
+    const deducted = deductCompOffOvertimeFromLine(parsed.overtime, compOffDeduction);
+    if (!sameOvertimeEntries(parsed.overtime, deducted)) {
+      patch = { overtime: deducted };
+    }
+  }
   if (!patch) return false;
   const contractTermPatch =
     person.terms.termMonths !== null && line.employment_id !== person.terms.id
