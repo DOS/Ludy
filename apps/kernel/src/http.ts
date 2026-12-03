@@ -17,6 +17,7 @@ import {
   DIRECT_UPLOAD_MAX_BYTES,
   HR_BANK_FILE_COLUMNS,
   HR_DECLARATION_KINDS,
+  HR_INTERVIEW_BOOKING_PAGE_PATH,
   MAX_IMPORT_BYTES,
   MAX_MEETING_AUDIO_BYTES,
   MAX_MEETING_VIDEO_BYTES,
@@ -224,6 +225,13 @@ import {
   runPublicCareersView,
   type CareersApplyRawInput,
 } from './hr-careers-http.ts';
+import {
+  INTERVIEW_BOOKING_BOOKS_PER_MINUTE,
+  INTERVIEW_BOOKING_JSON_MAX_BYTES,
+  INTERVIEW_BOOKING_VIEWS_PER_MINUTE,
+  runPublicInterviewBookingBook,
+  runPublicInterviewBookingView,
+} from './hr-interview-booking-http.ts';
 import { quoteLogo, quoteView, readLogoFile, QUOTE_LOGO_READS_MAX, QUOTE_VIEWS_PER_MINUTE } from './quote-link.ts';
 import { reportView, REPORT_VIEWS_PER_MINUTE } from './report-link.ts';
 import { registerSignDossierRoutes } from './sign-dossier-http.ts';
@@ -582,6 +590,8 @@ export interface HttpDeps {
     applies: RateLimiter;
     openingApplies: RateLimiter;
     cvUploads: ConcurrencyLimiter;
+    interviewBookingViews: RateLimiter;
+    interviewBookingBooks: RateLimiter;
   }>;
   // The posting calendar feed's budget per client (#862). Unset: CALENDAR_FEED_HITS_PER_MINUTE.
   calendarFeedLimit?: RateLimiter;
@@ -3378,6 +3388,10 @@ export function createHttpApp(deps: HttpDeps) {
     const careersApplyLimit = deps.careersLimits?.applies ?? new RateLimiter({ perMinute: CAREERS_PUBLIC_APPLIES_PER_MINUTE });
     const careersOpeningLimit = deps.careersLimits?.openingApplies ?? new RateLimiter({ perMinute: CAREERS_OPENING_APPLIES_PER_MINUTE });
     const careersCvUploads = deps.careersLimits?.cvUploads ?? new ConcurrencyLimiter({ total: 4, perKey: 2 });
+    const interviewBookingViewLimit =
+      deps.careersLimits?.interviewBookingViews ?? new RateLimiter({ perMinute: INTERVIEW_BOOKING_VIEWS_PER_MINUTE });
+    const interviewBookingBookLimit =
+      deps.careersLimits?.interviewBookingBooks ?? new RateLimiter({ perMinute: INTERVIEW_BOOKING_BOOKS_PER_MINUTE });
 
     const setCareersSecurityHeaders = (c: Context) => {
       c.header('referrer-policy', 'no-referrer');
@@ -3563,6 +3577,49 @@ export function createHttpApp(deps: HttpDeps) {
             );
           }
           return c.json(res.result, 201);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    // Stage 9D (#6012): 1-time candidate interview slot-picker capability endpoints (zero CAPTCHA, token in POST body only).
+    app.post(
+      '/api/hr/interview-booking/view',
+      careersEdgeGuard(interviewBookingViewLimit),
+      bodyLimit({ maxSize: INTERVIEW_BOOKING_JSON_MAX_BYTES }),
+      async (c) => {
+        try {
+          const body = await c.req.json().catch(() => null);
+          const res = await runPublicInterviewBookingView(runtime, roadmapBilling, body);
+          if (res.status === 'not_found') {
+            return c.json(
+              { code: 'HR_INTERVIEW_BOOKING_INVALID', message: 'Liên kết đặt lịch phỏng vấn không hợp lệ, đã được sử dụng hoặc đã hết hạn' },
+              404,
+            );
+          }
+          return c.json(res.view);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    app.post(
+      '/api/hr/interview-booking/book',
+      careersEdgeGuard(interviewBookingBookLimit),
+      bodyLimit({ maxSize: INTERVIEW_BOOKING_JSON_MAX_BYTES }),
+      async (c) => {
+        try {
+          const body = await c.req.json().catch(() => null);
+          const res = await runPublicInterviewBookingBook(runtime, roadmapBilling, body);
+          if (res.status === 'not_found') {
+            return c.json(
+              { code: 'HR_INTERVIEW_BOOKING_INVALID', message: 'Liên kết đặt lịch phỏng vấn không hợp lệ, đã được sử dụng hoặc đã hết hạn' },
+              404,
+            );
+          }
+          return c.json(res.result);
         } catch (error) {
           return problem(c, error);
         }
@@ -6875,9 +6932,13 @@ export function createHttpApp(deps: HttpDeps) {
         c.req.path === SIGN_DIRECT_PAGE_PATH ||
         c.req.path.startsWith(`${SIGN_DIRECT_PAGE_PATH}/`) ||
         c.req.path.startsWith(`${SIGN_PUBLIC_HUB_PAGE_PREFIX}/`);
+      const isInterviewBookingPage =
+        c.req.path === HR_INTERVIEW_BOOKING_PAGE_PATH ||
+        c.req.path.startsWith(`${HR_INTERVIEW_BOOKING_PAGE_PATH}/`);
       const isCareersPage =
         c.req.path === CAREERS_PAGE_PREFIX ||
-        c.req.path.startsWith(`${CAREERS_PAGE_PREFIX}/`);
+        c.req.path.startsWith(`${CAREERS_PAGE_PREFIX}/`) ||
+        isInterviewBookingPage;
       const isPortalPage =
         c.req.path === PROJECT_PORTAL_PAGE_PREFIX ||
         c.req.path.startsWith(`${PROJECT_PORTAL_PAGE_PREFIX}/`);
@@ -6896,7 +6957,7 @@ export function createHttpApp(deps: HttpDeps) {
         c.header('cache-control', 'no-store');
         c.header('x-content-type-options', 'nosniff');
       }
-      if (isPortalPage) {
+      if (isPortalPage || isInterviewBookingPage) {
         c.header('x-robots-tag', 'noindex, nofollow');
       }
       indexHtml ??= await readFile(indexPath, 'utf8');

@@ -28,7 +28,7 @@ import { z } from 'zod';
 import { sql } from 'kysely';
 import { BOOKING_DEAL_LIST_MAX, GOOGLE_CALENDAR_EVENTS_SCOPE, MEET_URL, freeSlots, zBookingCancel, zBookingDealLink, zBookingDealUnlink, zBookingListQuery, zBookingMove, zDealBookingsQuery, zId, zonedDate, zoneOffsetMs, type BookingDealChanged, type BookingItem, type DealBookings, type Interval, type WorkingHours } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { busyOf, createMailMessage, workingHoursOf } from '@ludy/kernel';
+import { acquireAdvisoryXactLock, busyOf, createMailMessage, hostCalendarLockKey, workingHoursOf } from '@ludy/kernel';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { openDealsFor, suggestDeals } from './booking-deals.ts';
 
@@ -42,7 +42,7 @@ type Outcome = { bookingId: string; status: 'confirmed' | 'refused' | 'pending' 
 // Takes every host's lock, in one order, so two bookings of overlapping teams cannot wait on each other.
 async function lockHosts(ctx: CommandContext, hostUserIds: readonly string[]): Promise<void> {
   for (const id of [...new Set(hostUserIds)].sort()) {
-    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_crm.booking:${ctx.orgId}:${id}`}, 0))`.execute(ctx.trx);
+    await acquireAdvisoryXactLock(ctx.trx, hostCalendarLockKey(ctx.orgId, id));
   }
 }
 
