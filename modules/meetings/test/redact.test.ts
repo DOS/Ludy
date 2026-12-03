@@ -123,6 +123,7 @@ describe('meetings redaction contracts and definitions (#4001 Slice 2)', () => {
         cancelledVyRuns: 0,
         droppedTranslations: 1,
         droppedQueuedMails: 0,
+        tasksKeepTitle: 0,
       }).success,
     ).toBe(true);
   });
