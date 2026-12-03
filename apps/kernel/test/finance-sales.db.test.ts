@@ -448,7 +448,9 @@ suite('sales e-invoices (#313)', () => {
       await c.connect();
       try {
         const where = enter ? 'as ludy_tenant' : 'as the superuser';
-        for (const account of ['511', '5113', '515', '521', '711', '3387']) expect(await outcome(c, enter, [org.orgId, saleDocument, null, account]), `${where}: sale on ${account}`).toBeNull();
+        for (const account of ['511', '5113', '515', '711', '3387']) expect(await outcome(c, enter, [org.orgId, saleDocument, null, account]), `${where}: sale on ${account}`).toBeNull();
+        // 521 is a class-5 revenue deduction account (allowed by check_line_direction on sales), absent from the TT133 chart (23503), and refused by check_line_direction on purchases (23514).
+        expect(await outcome(c, enter, [org.orgId, saleDocument, null, '521']), `${where}: TT133 sale on 521`).toBe('23503');
         for (const account of ['6422', '131', '3331', '338']) expect(await outcome(c, enter, [org.orgId, saleDocument, null, account]), `${where}: sale on ${account}`).toBe('23514');
         for (const account of ['511', '5113', '521', '711', '3387']) expect(await outcome(c, enter, [org.orgId, purchaseDocument, account, null]), `${where}: purchase on ${account}`).toBe('23514');
         expect(await outcome(c, enter, [org.orgId, purchaseDocument, '6422', null]), `${where}: purchase on 6422`).toBeNull();
