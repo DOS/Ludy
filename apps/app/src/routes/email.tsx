@@ -79,7 +79,7 @@ function DomainCard({ domain, onChecked }: { domain: EmailSenderDomain; onChecke
       </div>
       <p className="text-sm text-muted-foreground">{t(`explain.${domain.status}`)}</p>
       {domain.heldElsewhere && <ErrorText>{t('heldElsewhere')}</ErrorText>}
-      {domain.checkError && <p className="text-sm text-muted-foreground">{t('dnsUnavailable')}</p>}
+      {domain.checkError && <p className="text-sm text-muted-foreground">{t(domain.status === 'failing' ? 'dnsUnavailableFailing' : 'dnsUnavailable')}</p>}
       {domain.status === 'failing' && domain.failingSince && <ErrorText>{t('failingBody', { since: dateTime(domain.failingSince) })}</ErrorText>}
       <p className="text-xs text-subtle-foreground">{domain.checkedAt ? t('checkedAt', { at: dateTime(domain.checkedAt) }) : t('notCheckedYet')}</p>
       <div className="overflow-x-auto">
