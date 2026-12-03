@@ -348,7 +348,7 @@ export function SignerPanel({
 
         {canEdit ? (
           <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3 border-t pt-3" data-testid="add-signer-form">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('signer.addTitle')}</h3>
+            <h3 className="text-xs font-semibold text-muted-foreground">{t('signer.addTitle')}</h3>
             {formError ? <ErrorText>{formError}</ErrorText> : null}
 
             <div className="space-y-1">

@@ -316,7 +316,7 @@ suite('retention holds on evidence files (#1009)', () => {
     const detail1 = await runtime.query<{ revision: number }>('kernel.inbox.get', { id: proposalId }, { actor: asUser(owner), orgId });
     await runtime.execute(
       'kernel.proposal.edit',
-      { id: proposalId, revision: detail1.revision, lineAccounts: [{ lineNo: 3, debitAccount: '6421' }] },
+      { id: proposalId, revision: detail1.revision, lineAccounts: [{ lineNo: 3, account: '6421' }] },
       { actor: asUser(owner), orgId },
     );
     const detail2 = await runtime.query<{ revision: number }>('kernel.inbox.get', { id: proposalId }, { actor: asUser(owner), orgId });
@@ -370,7 +370,7 @@ suite('retention holds on evidence files (#1009)', () => {
     const expiredDetail1 = await runtime.query<{ revision: number }>('kernel.inbox.get', { id: expiredProposalId }, { actor: asUser(owner), orgId });
     await runtime.execute(
       'kernel.proposal.edit',
-      { id: expiredProposalId, revision: expiredDetail1.revision, lineAccounts: [{ lineNo: 3, debitAccount: '6421' }] },
+      { id: expiredProposalId, revision: expiredDetail1.revision, lineAccounts: [{ lineNo: 3, account: '6421' }] },
       { actor: asUser(owner), orgId },
     );
     const expiredDetail2 = await runtime.query<{ revision: number }>('kernel.inbox.get', { id: expiredProposalId }, { actor: asUser(owner), orgId });

@@ -4,17 +4,18 @@
 // pressed, why. Vy translates on the click; the answer is the member's alone, shown beside the original as "Bản dịch máy" and never in its place. A line the checks refused shows
 // the original with a fixed word; a line with a mark shows the translation and the mark. A translation is never shared, mailed or turned into a task from here.
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { AiMeter, Translated, TranslationSegment, TranslationStatus, TranslationTarget, Translations } from '@ludy/kernel-contract';
+import type { Translated, TranslationSegment, TranslationStatus, TranslationTarget, Translations } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { useFormat } from '../i18n/provider.tsx';
 import { ErrorText } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { hasChoice, langTag, pickedTarget } from '../lib/translation-targets.ts';
+import { AiActionButton } from './ai-action-button.tsx';
+import { useAiAvailability, type AiAvailabilityStatus } from '../lib/ai-availability.ts';
 
 type Stage = 'draft' | 'published';
 // What the screen shows of the original it translates, so the translation can sit beside it line by line.
@@ -24,13 +25,13 @@ export interface TranslationOriginal {
   items: ReadonlyArray<{ id: string; title: string }>;
 }
 
-// Why the button cannot be pressed, as a key under `meetings.results.translation`, or null when it can. The status is the server's (the switch, text to translate); the meter is the
+// Why the button cannot be pressed, as a key under `meetings.results.translation`, or null when it can. The status is the server's (the switch, text to translate); the availability is the
 // org's AI budget (aiOn false: no model on this system; state stop: a budget that covers meetings is spent). A stopped Vy is told by the refusal of the click.
-export function translateBlocked(status: Pick<TranslationStatus, 'enabled' | 'reason'> | undefined, meter: Pick<AiMeter, 'aiOn' | 'state'> | undefined): 'off' | 'nothing' | 'noModel' | 'budget' | null {
+export function translateBlocked(status: Pick<TranslationStatus, 'enabled' | 'reason'> | undefined, ai: AiAvailabilityStatus | undefined): 'off' | 'nothing' | 'noModel' | 'budget' | null {
   if (!status) return 'off';
   if (!status.enabled) return status.reason === 'nothing' ? 'nothing' : 'off';
-  if (meter && !meter.aiOn) return 'noModel';
-  if (meter && meter.state === 'stop') return 'budget';
+  if (ai === 'off') return 'noModel';
+  if (ai === 'budgetStop') return 'budget';
   return null;
 }
 
@@ -125,12 +126,13 @@ export function MeetingTranslation({ meetingId, stage, original }: { meetingId: 
   // The language the member picked; none until they do (the server then takes the other language of the pair, as before the picker).
   const [picked, setPicked] = useState<TranslationTarget | undefined>(undefined);
   const status = useQuery({ ...orpc.meetings.translation.status.queryOptions({ input: { meetingId, stage, ...(picked ? { to: picked } : {}) } }), ...READ_ONCE, placeholderData: keepPreviousData });
-  const meter = useQuery({ ...orpc.ai.meter.queryOptions({ input: { module: 'meetings' } }), staleTime: 15_000 });
+  const ai = useAiAvailability('meetings');
+  const blockedId = useId();
   const mine = useQuery({ ...orpc.meetings.translation.get.queryOptions({ input: { meetingId } }), ...READ_ONCE });
   const ask = useMutation({ mutationFn: (): Promise<Translated> => orpc.meetings.translation.translate.call({ meetingId, stage, ...(picked ? { to: picked } : {}) }), onSuccess: refresh });
   // Nothing to show before the server has answered; a deployment without Vy for meetings has no status data, so no panel at all.
   if (!status.data) return null;
-  const blocked = translateBlocked(status.data, meter.data);
+  const blocked = translateBlocked(status.data, ai.status);
   // The member's own translation into the language shown (one per stage and language).
   // The language shown: the member's pick at once (the status of a new pick takes a moment to arrive and the card keeps the previous one meanwhile), else what the server answered.
   const shown = picked ?? status.data.to;
@@ -160,11 +162,11 @@ export function MeetingTranslation({ meetingId, stage, original }: { meetingId: 
           ask.reset();
           setPicked(pickedTarget(to, status.data.targets));
         }} />}
-        <Button size="sm" variant={translation && !translation.stale ? 'outline' : 'default'} loading={ask.isPending} disabled={blocked !== null || ask.isPending || switching} onClick={() => ask.mutate()}>
+        <AiActionButton size="sm" variant={translation && !translation.stale ? 'outline' : 'default'} loading={ask.isPending} disabled={ask.isPending || switching} blockedReason={blocked !== null ? t(`blocked.${blocked}`) : null} blockedReasonId={blockedId} onClick={() => ask.mutate()}>
           {translation ? (translation.stale ? t('again') : t('againFresh')) : label}
-        </Button>
+        </AiActionButton>
         {blocked !== null && (
-          <span className="text-xs text-muted-foreground" role="status" data-testid="translation-blocked">
+          <span className="text-xs text-muted-foreground" role="status" id={blockedId} data-testid="translation-blocked">
             {t(`blocked.${blocked}`)}
           </span>
         )}

@@ -14,40 +14,40 @@ function preview(lines: PreviewLine[], vat: string) {
 
 const CASES: Array<[string, PreviewLine[], string]> = [
   ['goods with a discount', [
-    { debitAccount: '6422', amount: '1000000', vatRate: '10%' },
-    { debitAccount: '6421', amount: '1000000', vatRate: '10%' },
-    { debitAccount: '6422', amount: '-200000', vatRate: '10%' },
+    { account: '6422', amount: '1000000', vatRate: '10%' },
+    { account: '6421', amount: '1000000', vatRate: '10%' },
+    { account: '6422', amount: '-200000', vatRate: '10%' },
   ], '180000'],
-  ['adjustment invoice with negative amounts', [{ debitAccount: '6422', amount: '-1000000', vatRate: '10%' }], '-100000'],
-  ['fixed asset only', [{ debitAccount: '211', amount: '35000000', vatRate: '10%' }], '3500000'],
+  ['adjustment invoice with negative amounts', [{ account: '6422', amount: '-1000000', vatRate: '10%' }], '-100000'],
+  ['fixed asset only', [{ account: '211', amount: '35000000', vatRate: '10%' }], '3500000'],
   ['fixed asset and supplies', [
-    { debitAccount: '211', amount: '35000000', vatRate: '10%' },
-    { debitAccount: '153', amount: '1000000', vatRate: '8%' },
+    { account: '211', amount: '35000000', vatRate: '10%' },
+    { account: '153', amount: '1000000', vatRate: '8%' },
   ], '3580000'],
   ['mixed invoice with a bare, a fractional and an other rate', [
-    { debitAccount: '211', amount: '10000000', vatRate: '10' },
-    { debitAccount: '211', amount: '10000000', vatRate: '3.5%' },
-    { debitAccount: '211', amount: '10000000', vatRate: 'KHAC:5.26%' },
-    { debitAccount: '153', amount: '1000000', vatRate: 'KCT' },
+    { account: '211', amount: '10000000', vatRate: '10' },
+    { account: '211', amount: '10000000', vatRate: '3.5%' },
+    { account: '211', amount: '10000000', vatRate: 'KHAC:5.26%' },
+    { account: '153', amount: '1000000', vatRate: 'KCT' },
   ], '2000000'],
   ['rounding on a mixed invoice', [
-    { debitAccount: '211', amount: '33333333', vatRate: '8%' },
-    { debitAccount: '6422', amount: '1000001', vatRate: '10%' },
+    { account: '211', amount: '33333333', vatRate: '8%' },
+    { account: '6422', amount: '1000001', vatRate: '10%' },
   ], '2766767'],
   // Amounts past the ledger's 4 decimals (the API carries 8): summed exactly per account, rounded once, half up.
   ['fractional amounts summed before rounding', [
-    { debitAccount: '6422', amount: '100.00005', vatRate: '10%' },
-    { debitAccount: '6422', amount: '100.00005', vatRate: '10%' },
-    { debitAccount: '6421', amount: '0.33333333', vatRate: '10%' },
+    { account: '6422', amount: '100.00005', vatRate: '10%' },
+    { account: '6422', amount: '100.00005', vatRate: '10%' },
+    { account: '6421', amount: '0.33333333', vatRate: '10%' },
   ], '20.00001'],
-  ['half up away from zero on a credit', [{ debitAccount: '6422', amount: '-1000.00005', vatRate: '10%' }], '-100.00005'],
+  ['half up away from zero on a credit', [{ account: '6422', amount: '-1000.00005', vatRate: '10%' }], '-100.00005'],
   ['fractional mixed asset invoice', [
-    { debitAccount: '211', amount: '33333333.33335', vatRate: '10%' },
-    { debitAccount: '6422', amount: '1000.5', vatRate: '8%' },
+    { account: '211', amount: '33333333.33335', vatRate: '10%' },
+    { account: '6422', amount: '1000.5', vatRate: '8%' },
   ], '3333413.37'],
   ['untaxed asset line', [
-    { debitAccount: '211', amount: '40000000', vatRate: 'KCT' },
-    { debitAccount: '6422', amount: '500000', vatRate: '10%' },
+    { account: '211', amount: '40000000', vatRate: 'KCT' },
+    { account: '6422', amount: '500000', vatRate: '10%' },
   ], '50000'],
 ];
 
@@ -75,20 +75,20 @@ function salesServer(lines: PreviewLine[], vat: string, regime?: string) {
 
 const SALES_CASES: Array<[string, PreviewLine[], string]> = [
   ['a sale with a discount', [
-    { debitAccount: '511', amount: '1000000', vatRate: '10%' },
-    { debitAccount: '511', amount: '1000000', vatRate: '10%' },
-    { debitAccount: '511', amount: '-200000', vatRate: '10%' },
+    { account: '511', amount: '1000000', vatRate: '10%' },
+    { account: '511', amount: '1000000', vatRate: '10%' },
+    { account: '511', amount: '-200000', vatRate: '10%' },
   ], '180000'],
   ['revenue sub-accounts', [
-    { debitAccount: '5113', amount: '3000000', vatRate: '8%' },
-    { debitAccount: '5111', amount: '1000000', vatRate: '10%' },
+    { account: '5113', amount: '3000000', vatRate: '8%' },
+    { account: '5111', amount: '1000000', vatRate: '10%' },
   ], '340000'],
-  ['an adjustment lowering a sale', [{ debitAccount: '511', amount: '-1000000', vatRate: '10%' }], '-100000'],
+  ['an adjustment lowering a sale', [{ account: '511', amount: '-1000000', vatRate: '10%' }], '-100000'],
   ['fractional amounts summed before rounding', [
-    { debitAccount: '511', amount: '100.00005', vatRate: '10%' },
-    { debitAccount: '511', amount: '100.00005', vatRate: '10%' },
+    { account: '511', amount: '100.00005', vatRate: '10%' },
+    { account: '511', amount: '100.00005', vatRate: '10%' },
   ], '20.00001'],
-  ['no VAT', [{ debitAccount: '511', amount: '500000', vatRate: 'KCT' }], '0'],
+  ['no VAT', [{ account: '511', amount: '500000', vatRate: 'KCT' }], '0'],
 ];
 
 describe('approval preview of a sale', () => {
@@ -98,16 +98,16 @@ describe('approval preview of a sale', () => {
 
   // Circular 99 (#3712 slice 4): the net reduction of a sales-revenue account is one debit to 521, in the preview as in the entry; Circular 133 and no regime keep the revenue account.
   it.each([...SALES_CASES, ['a credit and a sale on one account, and a sub-account net below zero', [
-    { debitAccount: '5113', amount: '3000000', vatRate: '10%' },
-    { debitAccount: '5113', amount: '-500000', vatRate: '10%' },
-    { debitAccount: '5111', amount: '-400000', vatRate: '10%' },
-    { debitAccount: '5112', amount: '-100000', vatRate: '10%' },
+    { account: '5113', amount: '3000000', vatRate: '10%' },
+    { account: '5113', amount: '-500000', vatRate: '10%' },
+    { account: '5111', amount: '-400000', vatRate: '10%' },
+    { account: '5112', amount: '-100000', vatRate: '10%' },
   ], '200000'] as [string, PreviewLine[], string]])('matches the server entry under Circular 99: %s', (_name, lines, vat) => {
     expect(previewSalesJournal(lines, vat, 'tt99').map((j) => [j.accountCode, j.debit, j.credit])).toEqual(salesServer(lines, vat, 'tt99'));
   });
 
   it('shows the reduction on 521 under Circular 99 and on 511 under Circular 133', () => {
-    const lines: PreviewLine[] = [{ debitAccount: '511', amount: '-1000000', vatRate: '10%' }];
+    const lines: PreviewLine[] = [{ account: '511', amount: '-1000000', vatRate: '10%' }];
     expect(previewSalesJournal(lines, '-100000', 'tt99').map((j) => j.accountCode)).toEqual(['131', '521', '3331']);
     expect(previewSalesJournal(lines, '-100000', 'tt133').map((j) => j.accountCode)).toEqual(['131', '511', '3331']);
   });
