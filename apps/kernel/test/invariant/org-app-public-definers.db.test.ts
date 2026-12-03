@@ -154,6 +154,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     { reason: 'Step 1 of 2 pre-registration for #6080 (L4b-2, ADR-0052: the definer that records a bot session and the SHA-256 of its single-use capture grant)', expires: '2026-12-31' },
   ],
   [
+    'ludy_meetings.erase_void_minutes_envelopes(uuid[])',
+    'sealed-context definer (requires ctx_org_id and an owner of the org); reachable only after the Runtime has run the owner-only erasure command, which hands it the meetings it rewrote; it voids the unsigned minutes envelopes of those meetings and keeps the signed ones',
+    { reason: 'Step 1 of 2 pre-registration for #6110 (the personal-data erase voids the unsigned eSign minutes envelopes of the meetings it rewrote and counts the signed ones it keeps)', expires: '2026-12-31' },
+  ],
+  [
     'ludy_meetings.action_item_redact_lock(uuid,uuid[])',
     'sealed-context definer (requires ctx_org_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only redaction command; locks and returns accepted draft items only',
     { reason: 'Step 1 of 2 pre-registration for #6071 (the redaction locks an accepted draft action item, which the action_item update policy hides from the tenant role)', expires: '2026-12-31' },
