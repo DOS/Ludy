@@ -22,11 +22,22 @@ import {
   zOrgMinutesLinkList,
   zOrgMinutesLinkListInput,
 } from './meeting-minutes-link.ts';
+import {
+  zMeetingsAttachHrInput,
+  zMeetingsAttachHrResult,
+  zMeetingsDetachHrInput,
+  zMeetingsDetachHrResult,
+  zMeetingsHrLinksInput,
+  zMeetingsHrLinksResult,
+} from './hr-minutes-copy.ts';
 import { z } from 'zod';
+import { zFollowupReplies } from './meeting-followup-replies.ts';
 import { zSpeakingStyle, zSpeakingStyleInput } from './meeting-speaking-style.ts';
 import { zTranscriptExport, zTranscriptExportInput } from './meeting-transcript-export.ts';
 import { zSalesInsightAnswer, zSalesInsightStatus } from './meeting-sales-insight.ts';
 import { zCatchUpAnswer, zCatchUpStatus } from './meeting-catch-up.ts';
+import { zReminderOverdueItems } from './meeting-reminder.ts';
+import { zPayPromiseCheckOutput } from './meeting-pay-promise.ts';
 import { zNotesMinutesAnswer, zNotesMinutesApplied, zNotesMinutesApply, zNotesMinutesStatus } from './meeting-notes-minutes.ts';
 import {
   zChapters,
@@ -268,6 +279,7 @@ import { zMeetingPlaceSet, zMeetingSetPlace } from './meeting-place.ts';
 import { zCommitmentsAnswer } from './meeting-commitments.ts';
 import { zTemplateSuggestion, zTemplateVyAnswer } from './meeting-template-suggest.ts';
 import { zVoiceCueDraft, zVoiceCueDrafted } from './meeting-voice-cue.ts';
+import { zDecisionConflictAnswer } from './meeting-decision-conflict.ts';
 import { zOpenPointsAnswer } from './meeting-open-points.ts';
 import { zProcedureAnswer, zProcedureSave, zProcedureSaved } from './meeting-procedure.ts';
 import {
@@ -307,6 +319,12 @@ import {
 import { zMeetingsTodayFacts } from './meeting-today.ts';
 import { zMorningEmpty, zMorningSet, zMorningState } from './meeting-morning.ts';
 import { zWeeklyEmpty, zWeeklySet, zWeeklyState } from './meeting-weekly.ts';
+import {
+  zMeetingSampleDismissInput,
+  zMeetingSampleDismissResult,
+  zMeetingSampleStatus,
+  zMeetingSampleStatusInput,
+} from './meeting-sample.ts';
 import { zAssigneeAnswer, zAssigneeAsk, zAssigneeStatus } from './meeting-assignee.ts';
 import {
   zAdherenceAgenda,
@@ -502,10 +520,22 @@ export const meetingsContract = {
     // Vy's tainted suggestion for the recorder (L1, #2587): contacts and deals the transcript names. Nothing is linked by it.
     suggest: oc.input(zMeetingRef).output(zMeetingLinkSuggested),
   },
+  // A reminder for an overdue action item (#6055): the published items of a meeting that are still open and past their due day, for the callers who read the meeting. Nothing is stored or sent;
+  // the text is built on the screen by code from one item's title and due day and handed to the customer's reply box in Hộp thư.
+  reminder: {
+    overdueItems: oc.input(zMeetingRef).output(zReminderOverdueItems),
+  },
+  // Deterministic payment-promise pause proposal (#6098 step 1): reads published decisions/action items and
+  // proposes pausing payment reminders until the cited date when linked customers have overdue invoices.
+  payPromise: {
+    check: oc.input(zMeetingRef).output(zPayPromiseCheckOutput),
+  },
   // The follow-up email after a meeting (L3, #2590, #4292): the recorder drafts it from the published summary (or, for the recorder alone, an unpublished draft), picks either structured
   // minutes or a personal note (optionally drafted by their own member-scoped Vy), edits it and sends it, one mail per address, checked recipients. Nothing is sent without `send`.
   followup: {
     draft: oc.input(zFollowupDraftAsk).output(zFollowupDraft),
+    // Which recipients of the sent follow-up answered it (#6102): the recorder's, a verified reply and its Inbox thread, no text of the reply.
+    replies: oc.input(zMeetingRef).output(zFollowupReplies),
     wording: oc.input(zFollowupWordingAsk).output(zFollowupWording),
     noteStatus: oc.input(zMeetingRef).output(zFollowupNoteStatus),
     note: oc.input(zFollowupNoteAsk).output(zFollowupNoteAnswer),
@@ -576,6 +606,12 @@ export const meetingsContract = {
     list: oc.input(zMinutesLinkList).output(zMinutesLinkItems),
     orgList: oc.input(zOrgMinutesLinkListInput).output(zOrgMinutesLinkList),
   },
+  // ADR-0063 (#5914): attach or detach published interview/1:1 minutes to an HR record (recorder + owner/admin, id-only markers).
+  minutesHr: {
+    list: oc.input(zMeetingsHrLinksInput).output(zMeetingsHrLinksResult),
+    attach: oc.input(zMeetingsAttachHrInput).output(zMeetingsAttachHrResult),
+    detach: oc.input(zMeetingsDetachHrInput).output(zMeetingsDetachHrResult),
+  },
   // A member's own webhook for the minutes they publish (A6, #3164): the card reads `get`, `set` makes or changes it (the secret comes back once, when it is made), `rotateSecret`, `clear` and
   // `test` (a `ping` with no meeting data). The owner's `switch` (off by default) gates all of it; nothing is sent while it is off.
   hook: {
@@ -640,6 +676,12 @@ export const meetingsContract = {
   openPoints: {
     status: oc.input(zSummaryRef).output(zSummaryStatus),
     list: oc.input(zSummaryRef).output(zOpenPointsAnswer),
+  },
+  // A decision of the draft that contradicts an earlier one of the same series (#6097): `status` is the button, `check` the click (or the card's own run before publishing) that has the recorder's own Vy
+  // compare the draft's decisions with the published decisions of the series that the recorder reads. The answer goes to the browser and is stored nowhere; it never blocks the publish.
+  decisionConflict: {
+    status: oc.input(zSummaryRef).output(zSummaryStatus),
+    check: oc.input(zSummaryRef).output(zDecisionConflictAnswer),
   },
   // "Viết thành quy trình" (#5888): `status` is the button (the same answer as the chapters'), `propose` the click that has the recorder's own Vy draft, from the transcript, a title and numbered steps that each
   // cite the line they rest on (the run keeps the checked proposal in its private result and the answer names the run), and `save` the recorder's explicit second click, which names the run only: the server copies
@@ -725,6 +767,11 @@ export const meetingsContract = {
   weekly: {
     get: oc.input(zWeeklyEmpty).output(zWeeklyState),
     set: oc.input(zWeeklySet).output(zWeeklyState),
+  },
+  // Read-only sample meeting shown on first use (#6178): per-member permanent dismissal state.
+  sample: {
+    status: oc.input(zMeetingSampleStatusInput).output(zMeetingSampleStatus),
+    dismiss: oc.input(zMeetingSampleDismissInput).output(zMeetingSampleDismissResult),
   },
   // Who an action item belongs to, by Vy, when code found nobody (#3921, step 2): `status` is the button (may Vy be used now), `suggest` the click that has the member's own Vy pick one of the people they may give
   // the work to from the name said in the meeting, or nobody. The model sees names only; the answer is a number the route maps to a person; nothing is stored, and a person still picks the seat and makes the task.

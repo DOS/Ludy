@@ -17,6 +17,7 @@ import {
   DIRECT_UPLOAD_MAX_BYTES,
   HR_BANK_FILE_COLUMNS,
   HR_DECLARATION_KINDS,
+  HR_INTERVIEW_BOOKING_PAGE_PATH,
   MAX_IMPORT_BYTES,
   MAX_MEETING_AUDIO_BYTES,
   MAX_MEETING_VIDEO_BYTES,
@@ -224,6 +225,13 @@ import {
   runPublicCareersView,
   type CareersApplyRawInput,
 } from './hr-careers-http.ts';
+import {
+  INTERVIEW_BOOKING_BOOKS_PER_MINUTE,
+  INTERVIEW_BOOKING_JSON_MAX_BYTES,
+  INTERVIEW_BOOKING_VIEWS_PER_MINUTE,
+  runPublicInterviewBookingBook,
+  runPublicInterviewBookingView,
+} from './hr-interview-booking-http.ts';
 import { quoteLogo, quoteView, readLogoFile, QUOTE_LOGO_READS_MAX, QUOTE_VIEWS_PER_MINUTE } from './quote-link.ts';
 import { reportView, REPORT_VIEWS_PER_MINUTE } from './report-link.ts';
 import { registerSignDossierRoutes } from './sign-dossier-http.ts';
@@ -289,6 +297,7 @@ import {
   SIGN_ATTACHMENT_UPLOADS_MAX,
   SIGN_ATTACHMENTS_PER_MINUTE,
   SIGN_DELEGATES_PER_MINUTE,
+  SIGN_COMMENTS_PER_MINUTE,
   SIGN_DEPOSIT_NOTICE_PER_MINUTE,
   SIGN_DEPOSIT_NOTICE_UPLOADS_MAX,
   SIGN_DEPOSIT_QR_PER_MINUTE,
@@ -298,6 +307,7 @@ import {
   SIGN_PDFS_PER_MINUTE,
   SIGN_SUBMITS_PER_MINUTE,
   SIGN_TOKEN_ATTACHMENTS_PER_MINUTE,
+  SIGN_TOKEN_COMMENTS_PER_MINUTE,
   SIGN_TOKEN_DELEGATES_PER_MINUTE,
   SIGN_TOKEN_DEPOSIT_NOTICE_PER_MINUTE,
   SIGN_TOKEN_DEPOSIT_QR_PER_MINUTE,
@@ -313,6 +323,7 @@ import {
   resolvePublicDepositQr,
   resolvePublicPdf,
   runSignAttachmentUpload,
+  runSignComment,
   runSignDecline,
   runSignDelegate,
   runSignDepositNotice,
@@ -520,6 +531,8 @@ export interface HttpDeps {
     tokenSubmit: RateLimiter;
     delegate: RateLimiter;
     tokenDelegate: RateLimiter;
+    comment: RateLimiter;
+    tokenComment: RateLimiter;
     attachment: RateLimiter;
     tokenAttachment: RateLimiter;
     attachmentUploads: ConcurrencyLimiter;
@@ -577,6 +590,8 @@ export interface HttpDeps {
     applies: RateLimiter;
     openingApplies: RateLimiter;
     cvUploads: ConcurrencyLimiter;
+    interviewBookingViews: RateLimiter;
+    interviewBookingBooks: RateLimiter;
   }>;
   // The posting calendar feed's budget per client (#862). Unset: CALENDAR_FEED_HITS_PER_MINUTE.
   calendarFeedLimit?: RateLimiter;
@@ -2369,6 +2384,8 @@ export function createHttpApp(deps: HttpDeps) {
     const signTokenSubmitLimit = deps.signLimits?.tokenSubmit ?? new RateLimiter({ perMinute: SIGN_TOKEN_SUBMITS_PER_MINUTE });
     const signDelegateLimit = deps.signLimits?.delegate ?? new RateLimiter({ perMinute: SIGN_DELEGATES_PER_MINUTE });
     const signTokenDelegateLimit = deps.signLimits?.tokenDelegate ?? new RateLimiter({ perMinute: SIGN_TOKEN_DELEGATES_PER_MINUTE });
+    const signCommentLimit = deps.signLimits?.comment ?? new RateLimiter({ perMinute: SIGN_COMMENTS_PER_MINUTE });
+    const signTokenCommentLimit = deps.signLimits?.tokenComment ?? new RateLimiter({ perMinute: SIGN_TOKEN_COMMENTS_PER_MINUTE });
     const signAttachmentLimit = deps.signLimits?.attachment ?? new RateLimiter({ perMinute: SIGN_ATTACHMENTS_PER_MINUTE });
     const signTokenAttachmentLimit = deps.signLimits?.tokenAttachment ?? new RateLimiter({ perMinute: SIGN_TOKEN_ATTACHMENTS_PER_MINUTE });
     const signAttachmentUploads = deps.signLimits?.attachmentUploads ?? new ConcurrencyLimiter({ total: SIGN_ATTACHMENT_UPLOADS_MAX, perKey: SIGN_ATTACHMENT_UPLOADS_MAX });
@@ -2518,6 +2535,19 @@ export function createHttpApp(deps: HttpDeps) {
     app.post('/api/sign/delegate', signEdgeGuard(signDelegateLimit), signBodyLimit(4096), async (c) => {
       try {
         const res = await runSignDelegate(runtime, signBilling, await c.req.json().catch(() => null), signMeta(c), (hash) => signTokenDelegateLimit.take(hash));
+        if (res.status === 'not_found') return signOpaqueNotFound(c);
+        if (res.status === 'already_used') return c.json({ code: 'SIGN_ALREADY_SUBMITTED', message: 'This signing link has already been used' }, 409);
+        if (res.status === 'rate_limited') return signRateLimited(c, res.retryAfterSeconds);
+        if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+        return c.json(res.result);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/sign/comment', signEdgeGuard(signCommentLimit), signBodyLimit(16 * 1024), async (c) => {
+      try {
+        const res = await runSignComment(runtime, signBilling, await c.req.json().catch(() => null), signMeta(c), (hash) => signTokenCommentLimit.take(hash));
         if (res.status === 'not_found') return signOpaqueNotFound(c);
         if (res.status === 'already_used') return c.json({ code: 'SIGN_ALREADY_SUBMITTED', message: 'This signing link has already been used' }, 409);
         if (res.status === 'rate_limited') return signRateLimited(c, res.retryAfterSeconds);
@@ -3358,6 +3388,10 @@ export function createHttpApp(deps: HttpDeps) {
     const careersApplyLimit = deps.careersLimits?.applies ?? new RateLimiter({ perMinute: CAREERS_PUBLIC_APPLIES_PER_MINUTE });
     const careersOpeningLimit = deps.careersLimits?.openingApplies ?? new RateLimiter({ perMinute: CAREERS_OPENING_APPLIES_PER_MINUTE });
     const careersCvUploads = deps.careersLimits?.cvUploads ?? new ConcurrencyLimiter({ total: 4, perKey: 2 });
+    const interviewBookingViewLimit =
+      deps.careersLimits?.interviewBookingViews ?? new RateLimiter({ perMinute: INTERVIEW_BOOKING_VIEWS_PER_MINUTE });
+    const interviewBookingBookLimit =
+      deps.careersLimits?.interviewBookingBooks ?? new RateLimiter({ perMinute: INTERVIEW_BOOKING_BOOKS_PER_MINUTE });
 
     const setCareersSecurityHeaders = (c: Context) => {
       c.header('referrer-policy', 'no-referrer');
@@ -3543,6 +3577,49 @@ export function createHttpApp(deps: HttpDeps) {
             );
           }
           return c.json(res.result, 201);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    // Stage 9D (#6012): 1-time candidate interview slot-picker capability endpoints (zero CAPTCHA, token in POST body only).
+    app.post(
+      '/api/hr/interview-booking/view',
+      careersEdgeGuard(interviewBookingViewLimit),
+      bodyLimit({ maxSize: INTERVIEW_BOOKING_JSON_MAX_BYTES }),
+      async (c) => {
+        try {
+          const body = await c.req.json().catch(() => null);
+          const res = await runPublicInterviewBookingView(runtime, roadmapBilling, body);
+          if (res.status === 'not_found') {
+            return c.json(
+              { code: 'HR_INTERVIEW_BOOKING_INVALID', message: 'Liên kết đặt lịch phỏng vấn không hợp lệ, đã được sử dụng hoặc đã hết hạn' },
+              404,
+            );
+          }
+          return c.json(res.view);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    app.post(
+      '/api/hr/interview-booking/book',
+      careersEdgeGuard(interviewBookingBookLimit),
+      bodyLimit({ maxSize: INTERVIEW_BOOKING_JSON_MAX_BYTES }),
+      async (c) => {
+        try {
+          const body = await c.req.json().catch(() => null);
+          const res = await runPublicInterviewBookingBook(runtime, roadmapBilling, body);
+          if (res.status === 'not_found') {
+            return c.json(
+              { code: 'HR_INTERVIEW_BOOKING_INVALID', message: 'Liên kết đặt lịch phỏng vấn không hợp lệ, đã được sử dụng hoặc đã hết hạn' },
+              404,
+            );
+          }
+          return c.json(res.result);
         } catch (error) {
           return problem(c, error);
         }
@@ -6855,9 +6932,13 @@ export function createHttpApp(deps: HttpDeps) {
         c.req.path === SIGN_DIRECT_PAGE_PATH ||
         c.req.path.startsWith(`${SIGN_DIRECT_PAGE_PATH}/`) ||
         c.req.path.startsWith(`${SIGN_PUBLIC_HUB_PAGE_PREFIX}/`);
+      const isInterviewBookingPage =
+        c.req.path === HR_INTERVIEW_BOOKING_PAGE_PATH ||
+        c.req.path.startsWith(`${HR_INTERVIEW_BOOKING_PAGE_PATH}/`);
       const isCareersPage =
         c.req.path === CAREERS_PAGE_PREFIX ||
-        c.req.path.startsWith(`${CAREERS_PAGE_PREFIX}/`);
+        c.req.path.startsWith(`${CAREERS_PAGE_PREFIX}/`) ||
+        isInterviewBookingPage;
       const isPortalPage =
         c.req.path === PROJECT_PORTAL_PAGE_PREFIX ||
         c.req.path.startsWith(`${PROJECT_PORTAL_PAGE_PREFIX}/`);
@@ -6876,7 +6957,7 @@ export function createHttpApp(deps: HttpDeps) {
         c.header('cache-control', 'no-store');
         c.header('x-content-type-options', 'nosniff');
       }
-      if (isPortalPage) {
+      if (isPortalPage || isInterviewBookingPage) {
         c.header('x-robots-tag', 'noindex, nofollow');
       }
       indexHtml ??= await readFile(indexPath, 'utf8');

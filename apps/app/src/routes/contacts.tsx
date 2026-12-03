@@ -22,7 +22,7 @@ import { ContactDeals } from '../components/contact-deals.tsx';
 import { LinkedMeetings, meetingsInstalled } from '../components/linked-meetings.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { EditParty } from '../components/party-edit.tsx';
-import { DataTable, Empty, ErrorText, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { ConditionChips } from '../components/condition-chips.tsx';
 import { ViewTabs, type ViewState } from '../components/view-tabs.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -68,7 +68,7 @@ function ContactConversations({ partyId }: { partyId: string }) {
       {conversations.isLoading ? (
         <p className="text-sm text-subtle-foreground">{t('loading')}</p>
       ) : conversations.error ? (
-        <ErrorText>{errorMessage(conversations.error)}</ErrorText>
+        <LoadError error={conversations.error} refetch={conversations.refetch} isFetching={conversations.isFetching} />
       ) : (conversations.data?.length ?? 0) === 0 ? (
         <p className="text-sm text-subtle-foreground">{t('conversations.empty')}</p>
       ) : (
@@ -104,7 +104,7 @@ function ContactTimeline({ partyId }: { partyId: string }) {
       {timeline.isLoading ? (
         <p className="text-sm text-subtle-foreground">{t('loading')}</p>
       ) : timeline.error ? (
-        <ErrorText>{errorMessage(timeline.error)}</ErrorText>
+        <LoadError error={timeline.error} refetch={timeline.refetch} isFetching={timeline.isFetching} />
       ) : (timeline.data?.items.length ?? 0) === 0 ? (
         <p className="text-sm text-subtle-foreground">{t('timelineEmpty')}</p>
       ) : (
@@ -344,7 +344,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
       {contacts.isPending && displayRows.length === 0 ? (
         <TableSkeleton columns={head.length} />
       ) : contacts.error && displayRows.length === 0 ? (
-        <ErrorText>{errorMessage(contacts.error)}</ErrorText>
+        <LoadError error={contacts.error} refetch={contacts.refetch} isFetching={contacts.isFetching} />
       ) : displayRows.length === 0 ? (
         <Empty title={filtered ? (mode === 'companies' ? t('companiesNoMatch') : t('noMatch')) : mode === 'companies' ? t('companiesEmpty') : t('empty')} hint={filtered ? undefined : mode === 'companies' ? t('companiesEmptyHint') : t('emptyHint')} />
       ) : (
@@ -356,7 +356,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
           </DataTable>
           {contacts.error && (
             <div className="mt-3">
-              <ErrorText>{errorMessage(contacts.error)}</ErrorText>
+              <LoadError error={contacts.error} refetch={contacts.refetch} isFetching={contacts.isFetching} />
             </div>
           )}
           {contacts.hasNextPage && (

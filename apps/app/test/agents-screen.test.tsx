@@ -12,7 +12,7 @@ import { COWORKERS } from '../src/i18n/brand.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
-const configMock = vi.hoisted(() => ({ modules: ['kernel', 'accounting'] as string[] }));
+const configMock = vi.hoisted(() => ({ modules: ['kernel', 'accounting'] as string[], mcpEnabled: false }));
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
@@ -43,8 +43,17 @@ vi.mock('../src/components/form-dialog.tsx', async () => {
       React.createElement('form', { 'aria-label': p.title }, p.children as never, p.outside as never, React.createElement('button', { type: 'submit' }, p.submitLabel)),
   };
 });
+vi.mock('@tanstack/react-router', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useParams: () => ({ slug: 'acme' }),
+  Link: ({ to, params, children, ...rest }: { to: string; params?: Record<string, string>; children: unknown } & Record<string, unknown>) => (
+    <a href={to.replace('$slug', params?.slug ?? '')} data-testid={rest['data-testid'] as string}>
+      {children as never}
+    </a>
+  ),
+}));
 vi.mock('../src/lib/auth.ts', () => ({
-  getConfig: () => ({ modules: configMock.modules }),
+  getConfig: () => ({ modules: configMock.modules, mcpEnabled: configMock.mcpEnabled }),
   auth: {},
   authErrorText: () => '',
   authFailure: () => ({}),
@@ -102,6 +111,20 @@ describe('AgentsPage', () => {
   beforeEach(() => {
     client.current.clear();
     configMock.modules = ['kernel', 'accounting'];
+    configMock.mcpEnabled = false;
+  });
+
+  // Kết nối AI is no menu item (lean nav F8, #4798) and Settings > Kết nối shows only where finance or sign runs: the AI team links to it for every org where the deployment runs MCP.
+  it('links to the connections of other AI tools where the deployment runs MCP, for every role and with no finance or sign module', () => {
+    expect(page('owner')).not.toContain('agents-ai-connections-link');
+    configMock.mcpEnabled = true;
+    for (const role of ['owner', 'admin', 'member']) {
+      const html = page(role);
+      expect(html, role).toContain('data-testid="agents-ai-connections-link"');
+      expect(html, role).toContain('href="/o/acme/ai-connections"');
+      expect(html, role).toContain('AI connections');
+    }
+    expect(configMock.modules).toEqual(['kernel', 'accounting']);
   });
 
   it('labels the agent-held position as AI and not the member-held one', () => {

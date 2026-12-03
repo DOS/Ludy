@@ -69,8 +69,8 @@ describe('no cross-module SQL (plan §5.4)', () => {
 const KERNEL_DIRS = ['packages/kernel/src', 'packages/kernel-runtime/src', 'apps/kernel/src', 'packages/db/src'];
 // The kernel source files that name a module's schema, with the modules they name and why.
 const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why: string }> = {
-  'packages/db/src/generated/database.ts': { modules: ['ads', 'crm', 'finance', 'hr', 'meetings', 'notes', 'projects', 'sign', 'social'], why: 'Kysely types of every table crove_tenant reads, generated (pnpm db:types); types only, no SQL' },
-  'packages/db/src/schema.ts': { modules: ['ads', 'crm', 'finance', 'hr', 'meetings', 'notes', 'projects', 'sign', 'social'], why: 'refinements of the generated table types (CHECK unions, trigger-set columns); types only, no SQL' },
+  'packages/db/src/generated/database.ts': { modules: ['ads', 'crm', 'email', 'finance', 'hr', 'meetings', 'notes', 'projects', 'sign', 'social'], why: 'Kysely types of every table crove_tenant reads, generated (pnpm db:types); types only, no SQL' },
+  'packages/db/src/schema.ts': { modules: ['ads', 'crm', 'email', 'finance', 'hr', 'meetings', 'notes', 'projects', 'sign', 'social'], why: 'refinements of the generated table types (CHECK unions, trigger-set columns); types only, no SQL' },
   'packages/kernel/src/agents.ts': {
     modules: ['projects'],
     why: 'kernel.projects_roadmap.otp_cleanup prunes expired/invalidated public roadmap OTP challenges older than 24 hours through crove_projects.cleanup_roadmap_otp_org (#4399, ADR-0053, ADR-0057) whether or not projects is switched on',
@@ -96,7 +96,7 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     why: "kernel.notification.desktop_feed filters meeting-scoped desktop notifications (meetings.summary_ready, meetings.tracker_alert) only when ctx.installed('meetings') and !offApps.has('meetings') via ludy_meetings.meeting and ludy_meetings.is_meeting_reader in the member's own context, checking text_retention_date so revoked readers, demoted members, or deleted/expired meetings are not surfaced (#4886)",
   },
   'packages/kernel/src/offboarding.ts': {
-    modules: ['ads', 'crm', 'finance', 'hr', 'meetings', 'notes', 'projects', 'sign', 'social'],
+    modules: ['ads', 'crm', 'email', 'finance', 'hr', 'meetings', 'notes', 'projects', 'sign', 'social'],
     why: 'the org export lists every table of every schema (its manifest needs a part per table): a module left out exports its old rows or none, and its data stays, as ADR-0031 says; hr is read only by the owner-run people export (#2676)',
   },
   'packages/kernel/src/parties.ts': {
@@ -130,7 +130,7 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/booking-page.ts': { modules: ['crm'], why: 'public booking routes, registered only when crm is installed (http.ts)' },
   'apps/kernel/src/calendar-feed.ts': { modules: ['social'], why: 'the post calendar feed, served only when social is installed (http.ts)' },
   'apps/kernel/src/crm-worker.ts': { modules: ['crm'], why: 'the contact import staging sweep, worked and scheduled only when crm is installed (worker.ts)' },
-  'apps/kernel/src/credential-reseal.ts': { modules: ['meetings', 'social'], why: 'the chat alert targets are resealed only when social is installed; media keys are resealed only when meetings is installed; the channel credentials are kernel work' },
+  'apps/kernel/src/credential-reseal.ts': { modules: ['email', 'meetings', 'social'], why: 'the DKIM keys of sender domains are resealed only when email is installed, and counted whatever is installed; the chat alert targets are resealed only when social is installed; media keys are resealed only when meetings is installed; the channel credentials are kernel work' },
   'apps/kernel/src/marketplace-push-hook.ts': { modules: ['finance'], why: "the route's half of a marketplace push (#4346, #4315): the lookup of a hook by its key's hash and the put of the raw push, both crove_finance definers of the API login, run only when finance is installed (http.ts)" },
   'apps/kernel/src/marketplace-push-relay.ts': { modules: ['finance'], why: "the worker's relay of a marketplace's signed push (#4327, #4315): the worker-only crove_finance definers that claim and delete the waiting pushes, count a refused one and sweep the old ones, run only when finance is installed (worker.ts)" },
   'apps/kernel/src/bank-statement-retention.ts': { modules: ['finance'], why: "the nightly deletion of the staged rows of a decided bank statement (#2195): the worker-only ludy_finance definers, run only when finance is installed (worker.ts)" },
@@ -147,9 +147,14 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['hr'],
     why: 'the orgless opt-in public careers portal opening list and application routes (ludy_hr.public_careers_* definers, #5383), registered only when hr is installed (http.ts)',
   },
+  'apps/kernel/src/hr-interview-booking-http.ts': {
+    modules: ['hr'],
+    why: 'the orgless 1-time candidate interview slot picker view and confirm routes (ludy_hr.public_interview_booking_* definers, #6012), mounted only when hr is installed (http.ts)',
+  },
   'apps/kernel/src/misa-amis-callback.ts': { modules: ['finance'], why: "MISA AMIS's callback hands the signed results to a finance machinery table through one orgless definer (crove_finance.misa_amis_callback_enqueue), mounted only when finance is installed (http.ts)" },
   'apps/kernel/src/misa-amis-callback-relay.ts': { modules: ['finance'], why: 'the worker relay takes the callback results with crove_finance.misa_amis_callback_claim (worker login only) and records them through finance.misa_amis.push_record' },
   'apps/kernel/src/missing-invoice-mail.ts': { modules: ['finance'], why: 'the missing invoice reminders, timed only when finance is installed (worker.ts)' },
+  'apps/kernel/src/email-domain-check.ts': { modules: ['email'], why: 'the sender domain check sweep (email plan 3.4, #540): claims the due domains through ludy_email.domain_checks_claim and records each result, worked and scheduled only when email is installed (worker.ts)' },
   'apps/kernel/src/notes-worker.ts': { modules: ['notes'], why: 'the notes jobs, worked and scheduled only when notes is installed (worker.ts)' },
   'apps/kernel/src/projects-portal.ts': { modules: ['projects'], why: 'the orgless client portal view route (ludy_projects.portal_link_view definer, #5893, ADR-0062), registered only when projects is installed (http.ts)' },
   'apps/kernel/src/projects-public-roadmap.ts': { modules: ['projects'], why: 'the orgless public roadmap board view, OTP request/verify, idea submission, vote toggle, and unsubscribe routes (crove_projects.public_roadmap_* definers, #4399), registered only when projects is installed (http.ts)' },

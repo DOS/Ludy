@@ -6,8 +6,9 @@
 // - the worker, as the system, takes platform events in (kernel.conversation.ingest) and settles the calls a reply or a hide
 //   makes (reply_begin, reply_record, hide_begin, hide_record); the org of an event comes from the stored connection;
 // - owners, admins and members read and answer a comment thread of a channel they may use; a viewer only reads; a private
-//   message is read and answered only by owners, admins and holders of kernel.conversation.direct.read, and the channel limit
-//   (ludy_kernel.channel_access) applies to every member; an agent reads and writes none.
+//   message or email is read only by owners, admins and holders of kernel.conversation.direct.read, and written/answered only
+//   with kernel.conversation.direct.write as well, and the channel limit (ludy_kernel.channel_access) applies to every member;
+//   an agent reads and writes none.
 //
 // A reply is a message (queued) and, before the platform is called, an external_call row written by reply_begin in its own
 // transaction and committed first, so a worker that dies mid-call leaves a row that says the call may have gone through. No
@@ -225,11 +226,25 @@ interface MessageRow {
   hidden_by: string | null;
   hide_request: string | null;
   hide_attempt: number;
+  hide_error_code: string | null;
+  hide_uncertain: boolean;
+  hide_uncertain_at: Date | null;
+  hide_observed_at: Date | null;
+  hide_settled_at: Date | null;
+  hide_requested_at: Date | null;
+  hide_event_id: string | null;
+  hide_active_calls: string[];
+  hide_overlap_attempt: number | null;
+  hide_rejected: boolean;
+  hide_call_seq: number;
+  hide_contradicted: boolean;
+  hide_call_started_at: Date | null;
+  hide_settled_call_started_at: Date | null;
   platform_removed_at: Date | null;
 }
 const MESSAGE_COLUMNS = [
   'id', 'conversation_id', 'channel_connection_id', 'kind', 'seq', 'direction', 'external_message_id', 'body', 'send_state', 'send_attempt',
-  'hidden_at', 'hidden_by', 'hide_request', 'hide_attempt', 'platform_removed_at',
+  'hidden_at', 'hidden_by', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'hide_uncertain_at', 'hide_observed_at', 'hide_settled_at', 'hide_requested_at', 'hide_event_id', 'hide_active_calls', 'hide_overlap_attempt', 'hide_rejected', 'hide_call_seq', 'hide_contradicted', 'hide_call_started_at', 'hide_settled_call_started_at', 'platform_removed_at',
 ] as const;
 
 async function lockMessage(ctx: CommandContext, messageId: string): Promise<MessageRow> {
@@ -242,6 +257,15 @@ async function lockMessage(ctx: CommandContext, messageId: string): Promise<Mess
     .executeTakeFirst();
   if (!row) throw messageNotFound();
   return row as MessageRow;
+}
+
+// A member with kernel.conversation.direct.read passes WRITERS and lockConversation/lockMessage SELECT policies on direct and email
+// threads, so write commands verify conversation_access(..., true) (or the engage-write MCP company context, matching write RLS) up front.
+async function requireConversationWriteAccess(ctx: CommandContext, kind: string, channelConnectionId: string): Promise<void> {
+  const access = await sql<{ ok: boolean }>`SELECT (ludy_kernel.conversation_access(${kind}, ${channelConnectionId}::uuid, true) OR ludy_kernel.ctx_mcp_engage_write()) AS ok`.execute(ctx.trx);
+  if (!access.rows[0]?.ok) {
+    throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền thao tác trên hội thoại này');
+  }
 }
 
 interface ConnectionRow {
@@ -398,8 +422,9 @@ async function blockYoutubeQuota(ctx: CommandContext, connectionId: string, retr
   if (row?.provider !== 'youtube') return;
   const q = youtubeQuotaNow({ resetAt: row.quota_reset_at, pollUnits: row.quota_poll_units, replyUnits: row.quota_reply_units, blockedUntil: row.quota_blocked_until }, ctx.now);
   const parsed = retryAt ? new Date(retryAt) : null;
+  if (parsed && Number.isFinite(parsed.getTime()) && parsed.getTime() <= ctx.now.getTime()) return;
   const maxBlockMs = ctx.now.getTime() + 48 * HOUR_MS;
-  const target = parsed && Number.isFinite(parsed.getTime()) && parsed.getTime() > ctx.now.getTime() && parsed.getTime() <= maxBlockMs ? parsed : q.resetAt;
+  const target = parsed && Number.isFinite(parsed.getTime()) && parsed.getTime() <= maxBlockMs ? parsed : q.resetAt;
   const blockedUntil = q.blockedUntil && q.blockedUntil.getTime() > target.getTime() ? q.blockedUntil : target;
   const nextPollAt = row.comments_enabled && (!row.history_next_at || row.history_next_at.getTime() < blockedUntil.getTime()) ? blockedUntil : row.history_next_at;
   await ctx.trx
@@ -499,7 +524,7 @@ export const conversationIngest = defineCommand({
   target: (input) => ({ type: 'kernel.channel_connection', id: input.connectionId }),
   handler: async (ctx, input): Promise<ConversationIngested> => {
     requireSystem(ctx);
-    return ingestEvents(ctx, input.connectionId, input.events, input.businessConnectionId, input.receivedAt);
+    return ingestEvents(ctx, input.connectionId, input.events, input.businessConnectionId, input.receivedAt, input.observedAt);
   },
 });
 
@@ -516,13 +541,61 @@ function isoToEpochNanos(value: string): bigint | null {
   return BigInt(wholeSecondMs) * 1_000_000n + BigInt(frac);
 }
 
+function formatUtcTimestamptz(wholeSecondMs: number, microFrac: string): string {
+  const d = new Date(wholeSecondMs);
+  let year = d.getUTCFullYear();
+  const isBcYear = year < 1;
+  if (isBcYear) year = Math.abs(year) + 1;
+  const base =
+    `${String(year).padStart(4, '0')}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}` +
+    `T${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}:${String(d.getUTCSeconds()).padStart(2, '0')}`;
+  return `${base}.${microFrac}+00:00${isBcYear ? ' BC' : ''}`;
+}
+
+// Normalize ISO-8601 timestamps (including offsets beyond PostgreSQL's +/-15:59 limit and 5-digit or BC years) to UTC while preserving microsecond precision.
+function normalizeIsoUtc(value: string): string {
+  const match = ISO_DATETIME.exec(value);
+  if (!match) {
+    const ms = Date.parse(value);
+    if (!Number.isFinite(ms)) return new Date(value).toISOString();
+    const msPart = ((ms % 1000) + 1000) % 1000;
+    return formatUtcTimestamptz(ms - msPart, String(msPart * 1000).padStart(6, '0'));
+  }
+  const wholeSecondMs = Date.parse(`${match[1]}T${match[2]}${match[4]}`);
+  if (!Number.isFinite(wholeSecondMs)) {
+    const ms = Date.parse(value);
+    if (!Number.isFinite(ms)) return new Date(value).toISOString();
+    const msPart = ((ms % 1000) + 1000) % 1000;
+    return formatUtcTimestamptz(ms - msPart, String(msPart * 1000).padStart(6, '0'));
+  }
+  const microFrac = (match[3] ?? '').slice(0, 6).padEnd(6, '0');
+  return formatUtcTimestamptz(wholeSecondMs, microFrac);
+}
+
+type TimestampValue = { iso: string; nanos: bigint };
+
+function parseTimestampNanos(value: string | undefined): TimestampValue | null {
+  if (!value) return null;
+  const normalized = normalizeIsoUtc(value);
+  const nanos = isoToEpochNanos(normalized);
+  if (nanos !== null) return { iso: normalized, nanos };
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) return null;
+  const iso = normalizeIsoUtc(new Date(ms).toISOString());
+  return { iso, nanos: isoToEpochNanos(iso) ?? BigInt(ms) * 1_000_000n };
+}
+
 async function ingestEvents(
   ctx: CommandContext,
   connectionId: string,
   inputEvents: readonly ConversationEvent[],
   businessConnectionId?: string,
   receivedAt?: string,
+  observedAt?: string,
 ): Promise<ConversationIngested> {
+  const observedTs = parseTimestampNanos(observedAt);
+  const receivedTs = parseTimestampNanos(receivedAt);
+  const observedInBatch = new Set<string>();
   const out: ConversationIngested = { stored: 0, duplicates: 0, ignored: 0 };
   const reserved: MailImageSlot[] = [];
   const connection = await connectionOf(ctx, connectionId, true);
@@ -591,7 +664,7 @@ async function ingestEvents(
   const events = inputEvents
     .map((event, i) => ({ event, i, eventNanos: isoToEpochNanos(event.at) }))
     .sort((a, b) => (a.eventNanos !== null && b.eventNanos !== null ? (a.eventNanos < b.eventNanos ? -1 : a.eventNanos > b.eventNanos ? 1 : a.i - b.i) : Date.parse(a.event.at) - Date.parse(b.event.at) || a.i - b.i));
-  for (const { event, eventNanos } of events) {
+  const isEventBlocked = (event: ConversationEvent, eventNanos: bigint | null): boolean => {
     // A Telegram business thread (`b:<chat>:<business connection id>`) is stored only through the gate above, and only for the connection that gate
     // checked: a thread of that shape with no business connection, or of another one, is refused whatever the notice parser said.
     const businessThread = connection.provider === 'telegram' && event.threadId.startsWith('b:');
@@ -611,13 +684,493 @@ async function ingestEvents(
         eventNanos < notBeforeNanos ||
         receivedAtNanos < notBeforeNanos ||
         eventNanos > receivedAtNanos + WHATSAPP_CLOCK_SKEW_NANOS);
-    if (!rules.kinds.includes(event.kind) || businessMismatch || (ownerUserId !== null && event.contact.id === ownerUserId) || whatsappBlocked) {
+    return !rules.kinds.includes(event.kind) || businessMismatch || (ownerUserId !== null && event.contact.id === ownerUserId) || whatsappBlocked;
+  };
+  const msgCounts = new Map<string, number>();
+  const preloadIds = new Set<string>();
+  for (const { event } of events) {
+    msgCounts.set(event.messageId, (msgCounts.get(event.messageId) ?? 0) + 1);
+    if (event.hiddenOnly || (observedTs !== null && event.hidden !== undefined && !event.removed && !event.edited && !event.attachments?.length && !event.mailImages)) {
+      preloadIds.add(event.messageId);
+    }
+  }
+  const preloadedRows = new Map<
+    string,
+    Array<{
+      id: string;
+      direction: string;
+      platform_removed_at: Date | null;
+      hidden_at: Date | null;
+      hide_uncertain: boolean;
+      hide_request: string | null;
+      hide_contradicted: boolean;
+      hide_observed_at: Date | null;
+      hide_observed_at_iso: string | null;
+      hide_settled_at: Date | null;
+      hide_settled_at_iso: string | null;
+      author_ext_id: string | null;
+      author_erased_or_k1: boolean;
+      conv_erased_or_k1: boolean;
+    }>
+  >();
+  const priorExistingMsgIds = new Set<string>();
+  const existingMsgRowIds: string[] = [];
+  const extraAuthorExtIds: string[] = [];
+  const hashTargets = new Set<string>();
+  const extraK1Locks: string[] = [];
+  const erasedPreloadContacts = new Set<string>();
+  if (preloadIds.size > 0) {
+    const preloadContactIds = [
+      ...new Set(
+        events
+          .filter(({ event, eventNanos }) => !isEventBlocked(event, eventNanos) && preloadIds.has(event.messageId) && !TOMBSTONE_KEY_RE.test(event.contact.id))
+          .map(({ event }) => event.contact.id),
+      ),
+    ];
+    if (preloadContactIds.length > 0) {
+      const erasedContacts = await sql<{ u: string }>`
+        SELECT DISTINCT t.u
+        FROM pg_catalog.unnest(${preloadContactIds}::text[]) AS t(u)
+        JOIN ludy_kernel.conversation_identity i
+          ON i.org_id = ${ctx.orgId}::uuid
+         AND i.provider = ${connection.provider}
+         AND i.external_user_id IN (t.u, 'erased:' || ludy_kernel.conversation_identity_hash(${connection.provider}, t.u))
+        WHERE i.erased_at IS NOT NULL`.execute(ctx.trx);
+      for (const r of erasedContacts.rows) erasedPreloadContacts.add(r.u);
+    }
+    const existingRows = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_message as m')
+      .leftJoin('ludy_kernel.conversation_identity as i', (join) => join.onRef('i.org_id', '=', 'm.org_id').onRef('i.id', '=', 'm.author_identity_id'))
+      .leftJoin('ludy_kernel.conversation as c', (join) => join.onRef('c.org_id', '=', 'm.org_id').onRef('c.id', '=', 'm.conversation_id'))
+      .leftJoin('ludy_kernel.conversation_identity as ci', (join) => join.onRef('ci.org_id', '=', 'c.org_id').onRef('ci.id', '=', 'c.identity_id'))
+      .select([
+        'm.id',
+        'm.external_message_id',
+        'm.direction',
+        'm.platform_removed_at',
+        'm.hidden_at',
+        'm.hide_uncertain',
+        'm.hide_request',
+        'm.hide_contradicted',
+        'm.hide_observed_at',
+        sql<string | null>`CASE WHEN m.hide_observed_at IS NOT NULL AND pg_catalog.isfinite(m.hide_observed_at) THEN pg_catalog.to_char(m.hide_observed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') ELSE NULL END`.as('hide_observed_at_iso'),
+        'm.hide_settled_at',
+        sql<string | null>`CASE WHEN m.hide_settled_at IS NOT NULL AND pg_catalog.isfinite(m.hide_settled_at) THEN pg_catalog.to_char(m.hide_settled_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') ELSE NULL END`.as('hide_settled_at_iso'),
+        sql<string | null>`COALESCE(i.external_user_id, ci.external_user_id)`.as('author_ext_id'),
+        sql<boolean>`(i.id IS NOT NULL AND (i.erased_at IS NOT NULL OR i.external_user_id ~ ${TOMBSTONE_KEY_SQL_RE}))`.as('author_erased_or_k1'),
+        sql<boolean>`(ci.id IS NOT NULL AND (ci.erased_at IS NOT NULL OR ci.external_user_id ~ ${TOMBSTONE_KEY_SQL_RE}))`.as('conv_erased_or_k1'),
+      ])
+      .where('m.org_id', '=', ctx.orgId)
+      .where('m.channel_connection_id', '=', connectionId)
+      .where('m.external_message_id', 'in', [...preloadIds])
+      .execute();
+    for (const r of existingRows) {
+      if (!r.external_message_id) continue;
+      priorExistingMsgIds.add(r.external_message_id);
+      const list = preloadedRows.get(r.external_message_id) ?? [];
+      list.push({
+        id: r.id,
+        direction: r.direction,
+        platform_removed_at: r.platform_removed_at,
+        hidden_at: r.hidden_at,
+        hide_uncertain: r.hide_uncertain,
+        hide_request: r.hide_request,
+        hide_contradicted: r.hide_contradicted,
+        hide_observed_at: r.hide_observed_at,
+        hide_observed_at_iso: r.hide_observed_at_iso,
+        hide_settled_at: r.hide_settled_at,
+        hide_settled_at_iso: r.hide_settled_at_iso,
+        author_ext_id: r.author_ext_id,
+        author_erased_or_k1: Boolean(r.author_erased_or_k1),
+        conv_erased_or_k1: Boolean(r.conv_erased_or_k1),
+      });
+      preloadedRows.set(r.external_message_id, list);
+    }
+  }
+  const advanceObservedFalse: Array<{ id: string; event: ConversationEvent }> = [];
+  const advanceObservedTrue: Array<{ id: string; event: ConversationEvent }> = [];
+  const preloadedHandledSet = new Set<number>();
+  for (let eventIdx = 0; eventIdx < events.length; eventIdx++) {
+    const { event, eventNanos } = events[eventIdx]!;
+    if (isEventBlocked(event, eventNanos)) continue;
+    if (TOMBSTONE_KEY_RE.test(event.contact.id)) continue;
+    if (erasedPreloadContacts.has(event.contact.id)) continue;
+    const canFastBatch =
+      msgCounts.get(event.messageId) === 1 &&
+      !event.removed &&
+      !event.edited &&
+      !event.attachments?.length &&
+      !event.mailImages &&
+      preloadIds.has(event.messageId);
+    if (!canFastBatch) continue;
+    const matched = preloadedRows.get(event.messageId);
+    if (event.hiddenOnly && (!matched || matched.length === 0)) {
+      preloadedHandledSet.add(eventIdx);
+      continue;
+    }
+    if (
+      matched &&
+      matched.length > 0 &&
+      !matched.some((r) => r.author_erased_or_k1 || r.conv_erased_or_k1) &&
+      (event.hiddenOnly ? observedTs !== null : observedTs !== null && !event.deliveryFailed) &&
+      matched.every(
+        (r) =>
+          r.platform_removed_at !== null ||
+          r.direction !== 'in' ||
+          event.hidden === undefined ||
+          (!r.hide_uncertain && r.hide_request === null && !r.hide_contradicted && (r.hidden_at !== null) === event.hidden),
+      )
+    ) {
+      preloadedHandledSet.add(eventIdx);
+      // Include preloaded rows needing hide_observed_at advancement in upfront customer locks and unified ORDER BY m.id message locks.
+      let needsAdvance = false;
+      if (event.hidden !== undefined && observedTs !== null) {
+        for (const r of matched) {
+          if (r.platform_removed_at !== null || r.direction !== 'in') continue;
+          const storedObservedNanos = rowTsNanos(r.hide_observed_at_iso, r.hide_observed_at);
+          const settledNanos = rowTsNanos(r.hide_settled_at_iso, r.hide_settled_at);
+          if (
+            (storedObservedNanos === null || observedTs.nanos > storedObservedNanos) &&
+            (settledNanos === null || observedTs.nanos > settledNanos)
+          ) {
+            needsAdvance = true;
+            existingMsgRowIds.push(r.id);
+            if (r.author_ext_id) extraAuthorExtIds.push(r.author_ext_id);
+          }
+        }
+      }
+      if (needsAdvance) hashTargets.add(event.contact.id);
+    }
+  }
+  // Pre-filter unchanged duplicate redeliveries and ignored hiddenOnly/tombstone notices in PostgreSQL (without transferring
+  // message bodies to Node) before hashing or acquiring customer/thread/message locks so unchanged notices take zero locks.
+  const eligibleEvents = events
+    .map((entry, eventIdx) => ({ ...entry, eventIdx }))
+    .filter(
+      ({ event, eventNanos, eventIdx }) =>
+        !isEventBlocked(event, eventNanos) &&
+        !preloadedHandledSet.has(eventIdx) &&
+        !event.deliveryFailed &&
+        (!TOMBSTONE_KEY_RE.test(event.contact.id) || Boolean(event.removed)),
+    );
+  const eligibleEventIdxSet = new Set<number>(eligibleEvents.map((e) => e.eventIdx));
+  const needLockSet = new Set<number>();
+  const newMsgSet = new Set<number>();
+  const missingIgnoredSet = new Set<number>();
+  if (eligibleEvents.length > 0) {
+    const observedIso = observedTs ? normalizeIsoUtc(observedTs.iso) : null;
+    const receivedIso = receivedTs ? normalizeIsoUtc(receivedTs.iso) : null;
+    const incomingIso = observedIso ?? receivedIso;
+    const qIdx: number[] = [];
+    const qIds: string[] = [];
+    const qRemoved: boolean[] = [];
+    const qEdited: boolean[] = [];
+    const qTexts: string[] = [];
+    const qHiddenMode: number[] = [];
+    const qHasAttach: boolean[] = [];
+    const qHasMailImages: boolean[] = [];
+    const qHiddenOnly: boolean[] = [];
+    const qTombKey: boolean[] = [];
+    for (const { event, eventIdx } of eligibleEvents) {
+      qIdx.push(eventIdx);
+      qIds.push(event.messageId);
+      qRemoved.push(Boolean(event.removed));
+      qEdited.push(Boolean(event.edited));
+      qTexts.push(event.edited ? event.text : '');
+      qHiddenMode.push(event.hidden === undefined ? -1 : event.hidden ? 1 : 0);
+      qHasAttach.push(Boolean(event.attachments && event.attachments.length > 0));
+      qHasMailImages.push(Boolean(event.kind === 'email' && event.mailImages));
+      qHiddenOnly.push(Boolean(event.hiddenOnly));
+      qTombKey.push(TOMBSTONE_KEY_RE.test(event.contact.id));
+    }
+    const needRows = await sql<{ idx: number; msg_id: string; msg_row_id: string | null; author_ext_id: string | null; needs_lock: boolean; missing_ignored: boolean }>`
+      WITH classified AS (
+        SELECT
+          r.idx,
+          r.msg_id,
+          m.id AS msg_row_id,
+          COALESCE(i.external_user_id, ci.external_user_id) AS author_ext_id,
+          (
+            (m.id IS NULL AND NOT r.is_hidden_only AND NOT r.is_tomb_key)
+            OR (m.id IS NOT NULL AND r.is_removed AND NOT r.is_hidden_only AND m.platform_removed_at IS NULL)
+            OR (
+              m.id IS NOT NULL
+              AND NOT r.is_removed
+              AND m.platform_removed_at IS NULL
+              AND (
+                (NOT r.is_hidden_only AND NOT r.is_tomb_key AND r.is_edited AND m.direction = 'in' AND r.txt <> '' AND r.txt IS DISTINCT FROM m.body)
+                OR (
+                  NOT r.is_tomb_key
+                  AND r.hidden_mode >= 0
+                  AND m.direction = 'in'
+                  AND (
+                    (r.hidden_mode = 1 AND m.hidden_at IS NULL)
+                    OR (r.hidden_mode = 0 AND m.hidden_at IS NOT NULL)
+                    OR m.hide_uncertain
+                    OR m.hide_request IS NOT NULL
+                    OR m.hide_contradicted
+                    OR (
+                      ${incomingIso}::timestamptz IS NOT NULL
+                      AND (m.hide_observed_at IS NULL OR m.hide_observed_at < ${incomingIso}::timestamptz)
+                      AND (
+                        (${observedIso}::timestamptz IS NOT NULL AND (m.hide_settled_at IS NULL OR m.hide_settled_at < ${observedIso}::timestamptz))
+                        OR (${observedIso}::timestamptz IS NULL AND (m.hide_settled_call_started_at IS NULL OR m.hide_settled_call_started_at < ${receivedIso}::timestamptz))
+                      )
+                    )
+                  )
+                )
+                OR (NOT r.is_hidden_only AND NOT r.is_tomb_key AND r.has_attach AND m.direction = 'in')
+                OR (NOT r.is_hidden_only AND NOT r.is_tomb_key AND r.has_mail_images AND m.direction = 'in')
+              )
+            )
+          ) AS needs_lock,
+          (m.id IS NULL AND (r.is_hidden_only OR r.is_tomb_key)) AS missing_ignored
+        FROM ROWS FROM (
+          pg_catalog.unnest(${qIdx}::int[]),
+          pg_catalog.unnest(${qIds}::text[]),
+          pg_catalog.unnest(${qRemoved}::boolean[]),
+          pg_catalog.unnest(${qEdited}::boolean[]),
+          pg_catalog.unnest(${qTexts}::text[]),
+          pg_catalog.unnest(${qHiddenMode}::int[]),
+          pg_catalog.unnest(${qHasAttach}::boolean[]),
+          pg_catalog.unnest(${qHasMailImages}::boolean[]),
+          pg_catalog.unnest(${qHiddenOnly}::boolean[]),
+          pg_catalog.unnest(${qTombKey}::boolean[])
+        ) AS r(idx, msg_id, is_removed, is_edited, txt, hidden_mode, has_attach, has_mail_images, is_hidden_only, is_tomb_key)
+        LEFT JOIN ludy_kernel.conversation_message m
+          ON m.org_id = ${ctx.orgId}::uuid
+         AND m.channel_connection_id = ${connectionId}::uuid
+         AND m.external_message_id = r.msg_id
+        LEFT JOIN ludy_kernel.conversation_identity i
+          ON i.org_id = m.org_id AND i.id = m.author_identity_id
+        LEFT JOIN ludy_kernel.conversation c
+          ON c.org_id = m.org_id AND c.id = m.conversation_id
+        LEFT JOIN ludy_kernel.conversation_identity ci
+          ON ci.org_id = c.org_id AND ci.id = c.identity_id
+      )
+      SELECT idx, msg_id, msg_row_id, author_ext_id, needs_lock, missing_ignored
+      FROM classified
+      WHERE needs_lock OR missing_ignored`.execute(ctx.trx);
+    for (const r of needRows.rows) {
+      if (r.needs_lock) {
+        needLockSet.add(r.idx);
+        if (r.msg_row_id) {
+          priorExistingMsgIds.add(r.msg_id);
+          existingMsgRowIds.push(r.msg_row_id);
+          if (r.author_ext_id) extraAuthorExtIds.push(r.author_ext_id);
+        } else {
+          newMsgSet.add(r.idx);
+        }
+      } else if (r.missing_ignored) {
+        missingIgnoredSet.add(r.idx);
+      }
+    }
+  }
+  const lockEntries = eligibleEvents.filter(({ eventIdx }) => needLockSet.has(eventIdx));
+  // Acquire all customer advisory locks (including stored authors on edits/hiddenOnly/advanceObserved whose webhook omitted from.id)
+  // upfront in deterministic sorted order before locking any conversation or message row.
+  for (const { event } of lockEntries) {
+    if (TOMBSTONE_KEY_RE.test(event.contact.id)) extraK1Locks.push(event.contact.id);
+    else hashTargets.add(event.contact.id);
+  }
+  for (const authorExtId of extraAuthorExtIds) {
+    if (TOMBSTONE_KEY_RE.test(authorExtId)) extraK1Locks.push(authorExtId);
+    else hashTargets.add(authorExtId);
+  }
+  const batchContactIds = [...hashTargets];
+  const tombstoneKeyByContact = new Map<string, string>();
+  if (batchContactIds.length > 0 || extraK1Locks.length > 0) {
+    if (batchContactIds.length > 0) {
+      const hashedBatch = await sql<{ u: string; h: string }>`
+        SELECT u, 'erased:' || ludy_kernel.conversation_identity_hash(${connection.provider}, u) AS h
+        FROM pg_catalog.unnest(${batchContactIds}::text[]) AS t(u)`.execute(ctx.trx);
+      for (const row of hashedBatch.rows) tombstoneKeyByContact.set(row.u, row.h);
+    }
+    await lockCustomerKeys(ctx, connection.provider, [...batchContactIds, ...tombstoneKeyByContact.values(), ...extraK1Locks]);
+    // Pre-lock existing batch conversations only for new (not yet stored) messages in deterministic id order in a single batch query.
+    const directKeys = new Set<string>();
+    const directKinds: string[] = [];
+    const directThreads: string[] = [];
+    const threadsParentIds: string[] = [];
+    const emailRefKeys = new Set<string>();
+    const emailRefContacts: string[] = [];
+    const emailRefIds: string[] = [];
+    const sesRefKeys = new Set<string>();
+    const sesRefContacts: string[] = [];
+    const sesRefIds: string[] = [];
+    const addDirectPair = (kind: string, extId: string) => {
+      const k = `${kind}\0${extId}`;
+      if (directKeys.has(k)) return;
+      directKeys.add(k);
+      directKinds.push(kind);
+      directThreads.push(extId);
+    };
+    for (const { event, eventIdx } of lockEntries) {
+      if (!newMsgSet.has(eventIdx)) continue;
+      if (event.kind === 'email') {
+        addDirectPair('email', event.messageId);
+        if (event.verified === true && event.refs && event.refs.length > 0) {
+          for (const ref of event.refs) {
+            const rk = `${event.contact.id}\0${ref}`;
+            if (!emailRefKeys.has(rk)) {
+              emailRefKeys.add(rk);
+              emailRefContacts.push(event.contact.id);
+              emailRefIds.push(ref);
+            }
+          }
+          for (const sesId of sesProviderIdsFromRefs(event.refs)) {
+            const sk = `${event.contact.id}\0${sesId}`;
+            if (!sesRefKeys.has(sk)) {
+              sesRefKeys.add(sk);
+              sesRefContacts.push(event.contact.id);
+              sesRefIds.push(sesId);
+            }
+          }
+        }
+      } else {
+        addDirectPair(event.kind, event.threadId);
+        if (connection.provider === 'threads' && event.kind === 'comment_thread' && event.threadId !== event.messageId) {
+          threadsParentIds.push(event.threadId);
+        }
+      }
+    }
+    const uniqueThreadsParentIds = [...new Set(threadsParentIds)];
+    if (directThreads.length > 0 || uniqueThreadsParentIds.length > 0 || emailRefIds.length > 0 || sesRefIds.length > 0) {
+      await sql`
+        WITH target_convs AS (
+          SELECT c.id
+          FROM ludy_kernel.conversation c
+          JOIN ROWS FROM (pg_catalog.unnest(${directKinds}::text[]), pg_catalog.unnest(${directThreads}::text[])) AS t(kind, external_thread_id)
+            ON c.kind = t.kind AND c.external_thread_id = t.external_thread_id
+          WHERE c.org_id = ${ctx.orgId}::uuid
+            AND c.channel_connection_id = ${connectionId}::uuid
+            AND ${directThreads.length > 0}
+          UNION
+          SELECT m.conversation_id AS id
+          FROM ludy_kernel.conversation_message m
+          JOIN ludy_kernel.conversation c
+            ON c.org_id = m.org_id AND c.id = m.conversation_id AND c.kind = 'comment_thread'
+          WHERE m.org_id = ${ctx.orgId}::uuid
+            AND m.channel_connection_id = ${connectionId}::uuid
+            AND ${uniqueThreadsParentIds.length > 0}
+            AND m.external_message_id IS NOT NULL
+            AND m.external_message_id = ANY(${uniqueThreadsParentIds}::text[])
+          UNION
+          SELECT m.conversation_id AS id
+          FROM ROWS FROM (pg_catalog.unnest(${emailRefContacts}::text[]), pg_catalog.unnest(${emailRefIds}::text[])) AS r(contact_id, ref_id)
+          JOIN ludy_kernel.conversation_message m
+            ON m.org_id = ${ctx.orgId}::uuid
+           AND m.channel_connection_id = ${connectionId}::uuid
+           AND m.external_message_id = r.ref_id
+          JOIN ludy_kernel.conversation c
+            ON c.org_id = m.org_id AND c.id = m.conversation_id AND c.kind = 'email'
+          JOIN ludy_kernel.conversation_identity i
+            ON i.org_id = c.org_id AND i.id = c.identity_id AND i.external_user_id = r.contact_id
+          WHERE ${emailRefIds.length > 0}
+          UNION
+          SELECT m.conversation_id AS id
+          FROM ROWS FROM (pg_catalog.unnest(${sesRefContacts}::text[]), pg_catalog.unnest(${sesRefIds}::text[])) AS r(contact_id, ses_id)
+          JOIN ludy_kernel.mail_message mm
+            ON mm.org_id = ${ctx.orgId}::uuid
+           AND mm.provider = 'ses'
+           AND mm.source = 'kernel.conversation.reply'
+           AND mm.provider_message_id = r.ses_id
+          JOIN ludy_kernel.conversation_message m
+            ON m.org_id = mm.org_id AND m.id = mm.source_id AND m.channel_connection_id = ${connectionId}::uuid
+          JOIN ludy_kernel.conversation c
+            ON c.org_id = m.org_id AND c.id = m.conversation_id AND c.kind = 'email'
+          JOIN ludy_kernel.conversation_identity i
+            ON i.org_id = c.org_id AND i.id = c.identity_id AND i.external_user_id = r.contact_id
+          WHERE ${sesRefIds.length > 0}
+        )
+        SELECT c.id
+        FROM ludy_kernel.conversation c
+        WHERE c.org_id = ${ctx.orgId}::uuid
+          AND c.id IN (SELECT id FROM target_convs)
+        ORDER BY c.id
+        FOR UPDATE OF c`.execute(ctx.trx);
+    }
+  }
+  // Pre-lock existing mutating messages in unified id order after conversation locks so concurrent hide/edit/removal batches never invert row locks.
+  if (existingMsgRowIds.length > 0) {
+    const uniqueMsgRowIds = [...new Set(existingMsgRowIds)];
+    await sql`
+      SELECT m.id
+      FROM ludy_kernel.conversation_message m
+      WHERE m.org_id = ${ctx.orgId}::uuid
+        AND m.id = ANY(${uniqueMsgRowIds}::uuid[])
+      ORDER BY m.id
+      FOR UPDATE OF m`.execute(ctx.trx);
+  }
+  const mutatingMsgIdsSeen = new Set<string>();
+  for (let eventIdx = 0; eventIdx < events.length; eventIdx++) {
+    const { event, eventNanos } = events[eventIdx]!;
+    if (isEventBlocked(event, eventNanos)) {
       out.ignored++;
       continue;
     }
-    const result = await ingestEvent(ctx, connectionId, connection.provider, event.replyWindowHours ?? rules.windowHours, event, reserved);
+    if (preloadedHandledSet.has(eventIdx)) {
+      const matched = preloadedRows.get(event.messageId);
+      if (event.hiddenOnly && (!matched || matched.length === 0)) {
+        out.ignored++;
+        continue;
+      }
+      if (event.hidden !== undefined && observedTs !== null && matched) {
+        for (const r of matched) {
+          if (r.platform_removed_at !== null || r.direction !== 'in') continue;
+          const storedObservedNanos = rowTsNanos(r.hide_observed_at_iso, r.hide_observed_at);
+          const settledNanos = rowTsNanos(r.hide_settled_at_iso, r.hide_settled_at);
+          if (
+            (storedObservedNanos === null || observedTs.nanos > storedObservedNanos) &&
+            (settledNanos === null || observedTs.nanos > settledNanos)
+          ) {
+            (event.hidden ? advanceObservedTrue : advanceObservedFalse).push({ id: r.id, event });
+          }
+        }
+      }
+      out.duplicates++;
+      continue;
+    }
+    // Unchanged duplicate redelivery or missing hiddenOnly/tombstone notice confirmed by the batch SQL check (and not touched by an earlier
+    // event in this same batch): count directly without per-row body reads, advisory locks, or resurrection risk if erased mid-batch.
+    if (eligibleEventIdxSet.has(eventIdx) && !needLockSet.has(eventIdx) && !mutatingMsgIdsSeen.has(event.messageId)) {
+      if (missingIgnoredSet.has(eventIdx)) out.ignored++;
+      else out.duplicates++;
+      continue;
+    }
+    if (needLockSet.has(eventIdx)) mutatingMsgIdsSeen.add(event.messageId);
+    const result = await ingestEvent(ctx, connectionId, connection.provider, event.replyWindowHours ?? rules.windowHours, event, reserved, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch);
     if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
     else out[result]++;
+  }
+  if (observedTs !== null) {
+    for (const [hiddenFlag, entries] of [
+      [false, advanceObservedFalse],
+      [true, advanceObservedTrue],
+    ] as const) {
+      if (entries.length === 0) continue;
+      const ids = [...new Set(entries.map((entry) => entry.id))];
+      const updated = await sql<{ id: string }>`
+        UPDATE ludy_kernel.conversation_message
+        SET hide_observed_at = ${observedTs.iso}::timestamptz
+        WHERE org_id = ${ctx.orgId}::uuid
+          AND id = ANY (${ids}::uuid[])
+          AND NOT hide_uncertain
+          AND hide_request IS NULL
+          AND NOT hide_contradicted
+          AND (hidden_at IS NOT NULL) = ${hiddenFlag}::boolean
+          AND (hide_observed_at IS NULL OR hide_observed_at < ${observedTs.iso}::timestamptz)
+          AND (hide_settled_at IS NULL OR hide_settled_at < ${observedTs.iso}::timestamptz)
+        RETURNING id`.execute(ctx.trx);
+      const updatedIds = new Set(updated.rows.map((r) => r.id));
+      for (const entry of entries) {
+        if (updatedIds.has(entry.id)) continue;
+        out.duplicates--;
+        const result = await ingestEvent(ctx, connectionId, connection.provider, entry.event.replyWindowHours ?? rules.windowHours, entry.event, reserved, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch);
+        if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
+        else out[result]++;
+      }
+    }
   }
   // The audit row holds counts only: the reserved keys are the worker's to write and are never recorded.
   ctx.audit({ connection_id: connectionId, ...out });
@@ -720,8 +1273,36 @@ async function addAttachments(ctx: CommandContext, messageId: string, connection
     .execute();
 }
 
-const customerLock = (ctx: CommandContext, provider: string, externalUserId: string) =>
-  sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crove.conversation.customer:${ctx.orgId}:${provider}:${externalUserId}`}, 0))`.execute(ctx.trx);
+// Acquires customer advisory locks in deterministic lexicographical order in a single round-trip so batch ingest and erasure never deadlock.
+async function lockCustomerKeys(ctx: CommandContext, provider: string, keys: readonly string[]): Promise<void> {
+  const sorted = [...new Set(keys)].sort();
+  if (sorted.length === 0) return;
+  const prefix = `crove.conversation.customer:${ctx.orgId}:${provider}:`;
+  await sql`
+    SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${prefix} || s.k, 0))
+    FROM (
+      SELECT t.k
+      FROM pg_catalog.unnest(${sorted}::text[]) WITH ORDINALITY AS t(k, ord)
+      ORDER BY t.ord
+      OFFSET 0
+    ) s`.execute(ctx.trx);
+}
+
+// Acquires identity-id advisory locks in deterministic sorted order before row locks so roles that cannot read conversation_identity via RLS
+// (such as desk.agent in reply_privately) still serialize cleanly with conversationEraseContact.
+async function lockIdentityIds(ctx: CommandContext, ids: readonly string[]): Promise<void> {
+  const sorted = [...new Set(ids)].sort();
+  if (sorted.length === 0) return;
+  const prefix = `ludy.conversation.identity:${ctx.orgId}:`;
+  await sql`
+    SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${prefix} || s.id, 0))
+    FROM (
+      SELECT t.id
+      FROM pg_catalog.unnest(${sorted}::text[]) WITH ORDINALITY AS t(id, ord)
+      ORDER BY t.ord
+      OFFSET 0
+    ) s`.execute(ctx.trx);
+}
 
 // The thread an email joins (#2439): the one that holds a Message-ID the mail names in In-Reply-To or References, within this org and this
 // channel only, so an id that points at another org's conversation finds nothing and opens a thread of its own. A mail that names none opens a
@@ -745,7 +1326,8 @@ async function nestedThreadId(ctx: CommandContext, connectionId: string, provide
 
 const SES_REWRITTEN_MESSAGE_ID = /^<([^<>\s@]+)@(?:[a-z0-9-]+\.)?amazonses\.com>$/i;
 
-function sesProviderIdsFromRefs(refs: readonly string[]): string[] {
+// Exported for the meetings module (#6102): a customer's reply to a follow-up mail names the SES form of our Message-ID in its References, and the follow-up's `mail_message` holds the provider's id.
+export function sesProviderIdsFromRefs(refs: readonly string[]): string[] {
   const ids: string[] = [];
   for (const ref of refs) {
     const match = SES_REWRITTEN_MESSAGE_ID.exec(ref);
@@ -870,6 +1452,345 @@ async function applyDeliveryFailed(ctx: CommandContext, connectionId: string, ev
   return 'stored';
 }
 
+const TOMBSTONE_KEY_RE = /^erased:k1:[0-9a-f]{64}$/;
+const TOMBSTONE_KEY_SQL_RE = '^erased:k1:[0-9a-f]{64}$';
+
+interface ObservedHideRow {
+  id: string;
+  hidden_at: Date | null;
+  hide_request: 'hide' | 'unhide' | null;
+  hide_attempt: number;
+  hide_uncertain: boolean;
+  hide_uncertain_at: Date | null;
+  hide_uncertain_at_iso: string | null;
+  hide_observed_at: Date | null;
+  hide_observed_at_iso: string | null;
+  hide_settled_at: Date | null;
+  hide_settled_at_iso: string | null;
+  hide_requested_at: Date | null;
+  hide_requested_at_iso: string | null;
+  hide_call_started_at: Date | null;
+  hide_call_started_at_iso: string | null;
+  hide_settled_call_started_at: Date | null;
+  hide_settled_call_started_at_iso: string | null;
+  hide_active_calls: string[];
+  hide_overlap_attempt: number | null;
+}
+
+const OBSERVED_HIDE_COLUMNS = [
+  'id',
+  'hidden_at',
+  'hide_request',
+  'hide_attempt',
+  'hide_uncertain',
+  'hide_uncertain_at',
+  'hide_observed_at',
+  'hide_settled_at',
+  'hide_requested_at',
+  'hide_call_started_at',
+  'hide_settled_call_started_at',
+  'hide_active_calls',
+  'hide_overlap_attempt',
+] as const;
+
+function utcIsoExpr(col: 'hide_observed_at' | 'hide_settled_at' | 'hide_uncertain_at' | 'hide_requested_at' | 'hide_call_started_at' | 'hide_settled_call_started_at') {
+  return sql<string | null>`CASE WHEN ${sql.ref(col)} IS NOT NULL THEN pg_catalog.to_char(${sql.ref(col)} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') ELSE NULL END`;
+}
+
+function dbClockNow() {
+  return sql<Date>`pg_catalog.clock_timestamp()`;
+}
+
+async function dbClockNowTs(trx: CommandContext['trx']): Promise<TimestampValue> {
+  const { rows } = await sql<{ now: string }>`SELECT pg_catalog.to_char(pg_catalog.clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS now`.execute(trx);
+  const iso = rows[0]?.now ?? new Date().toISOString();
+  return { iso, nanos: isoToEpochNanos(iso) ?? BigInt(Date.now()) * 1_000_000n };
+}
+
+const OBSERVED_HIDE_SELECT = [
+  ...OBSERVED_HIDE_COLUMNS,
+  utcIsoExpr('hide_observed_at').as('hide_observed_at_iso'),
+  utcIsoExpr('hide_settled_at').as('hide_settled_at_iso'),
+  utcIsoExpr('hide_uncertain_at').as('hide_uncertain_at_iso'),
+  utcIsoExpr('hide_requested_at').as('hide_requested_at_iso'),
+  utcIsoExpr('hide_call_started_at').as('hide_call_started_at_iso'),
+  utcIsoExpr('hide_settled_call_started_at').as('hide_settled_call_started_at_iso'),
+] as const;
+
+const hideCallKey = (messageId: string, attempt: number, seq = 1): string =>
+  seq <= 1 ? `conversation.hide:${messageId}:${attempt}` : `conversation.hide:${messageId}:${attempt}:${seq}`;
+
+function callKeyAttempt(messageId: string, callKey: string): number | null {
+  const prefix = `conversation.hide:${messageId}:`;
+  if (!callKey.startsWith(prefix)) return null;
+  const parts = callKey.slice(prefix.length).split(':');
+  if (parts.length !== 1 && parts.length !== 2) return null;
+  if (!parts.every((p) => /^\d+$/.test(p) && Number(p) >= 1)) return null;
+  const attempt = Number(parts[0]);
+  return Number.isSafeInteger(attempt) ? attempt : null;
+}
+
+// Reconciles the small set of tracked in-flight hide invocation keys against ludy_kernel.external_call via exact
+// (org_id, key) lookups on external_call_key_uq, expiring dead 'started' calls past CONVERSATION_CALL_STALE_MS.
+// Must run only while the message row is locked (or after locking it) to match hide_* lock order.
+async function reconcileActiveHideCalls(
+  ctx: CommandContext,
+  tracked: readonly string[],
+  excludeKey?: string,
+  referenceMs?: number,
+): Promise<{ remainingActive: string[]; hadOverlap: boolean; expiredUntilMs: number | null }> {
+  const candidates = [...new Set(tracked)].filter((k) => k !== excludeKey && !k.startsWith('ambig:') && !k.startsWith('dir:'));
+  if (candidates.length === 0) return { remainingActive: [], hadOverlap: false, expiredUntilMs: null };
+  const calls = await ctx.trx
+    .selectFrom('ludy_kernel.external_call')
+    .select(['id', 'key', 'state', 'updated_at', 'error_code'])
+    .where('org_id', '=', ctx.orgId)
+    .where('key', 'in', candidates)
+    .execute();
+  const byKey = new Map(calls.map((c) => [c.key, c]));
+  const staleCutoffMs = ctx.now.getTime() - CONVERSATION_CALL_STALE_MS;
+  const refCutoffMs = Math.min(ctx.now.getTime(), referenceMs ?? ctx.now.getTime()) - CONVERSATION_CALL_STALE_MS;
+  const remainingActive: string[] = [];
+  const expiredIds: Array<{ id: string; errorCode: string | null }> = [];
+  let activeAtReference = false;
+  let maxActiveExpiredAtMs: number | null = null;
+  for (const key of candidates) {
+    const call = byKey.get(key);
+    if (!call || call.state !== 'started') continue;
+    const wasActiveAtRef = call.updated_at.getTime() > refCutoffMs;
+    if (wasActiveAtRef) activeAtReference = true;
+    if (call.updated_at.getTime() > staleCutoffMs) {
+      remainingActive.push(key);
+    } else {
+      expiredIds.push({ id: call.id, errorCode: call.error_code });
+      if (wasActiveAtRef) {
+        const expiredAtMs = call.updated_at.getTime() + CONVERSATION_CALL_STALE_MS;
+        if (maxActiveExpiredAtMs === null || expiredAtMs > maxActiveExpiredAtMs) {
+          maxActiveExpiredAtMs = expiredAtMs;
+        }
+      }
+    }
+  }
+  for (const expired of expiredIds) {
+    await ctx.trx
+      .updateTable('ludy_kernel.external_call')
+      .set({
+        state: 'failed',
+        error_kind: 'unknown',
+        error_code: expired.errorCode ?? 'WORKER_LOST',
+        external_ref: 'worker_lost',
+        finished_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', expired.id)
+      .where('state', '=', 'started')
+      .execute();
+  }
+  return {
+    remainingActive,
+    hadOverlap: remainingActive.length > 0 || activeAtReference,
+    expiredUntilMs: maxActiveExpiredAtMs,
+  };
+}
+
+function rowTsNanos(iso: string | null, date: Date | null): bigint | null {
+  if (iso) {
+    const parsed = isoToEpochNanos(iso);
+    if (parsed !== null) return parsed;
+  }
+  return date ? BigInt(date.getTime()) * 1_000_000n : null;
+}
+
+async function syncObservedHideState(
+  ctx: CommandContext,
+  initialRow: ObservedHideRow,
+  observedHidden: boolean,
+  observedTs: TimestampValue | null,
+  receivedTs: TimestampValue | null,
+  observedInBatch: Set<string>,
+): Promise<void> {
+  const incomingTs = observedTs ?? receivedTs ?? (await dbClockNowTs(ctx.trx));
+  const hasTimestamp = observedTs !== null || receivedTs !== null;
+
+  const trySyncOnce = async (row: ObservedHideRow, isLocked: boolean): Promise<'done' | 'retry'> => {
+    const hiddenChanged = observedHidden ? row.hidden_at === null : row.hidden_at !== null;
+    const storedObservedNanos = rowTsNanos(row.hide_observed_at_iso, row.hide_observed_at);
+    // Keep hide_settled_at (local DB commit time of hide_record('done')) for history syncs (observedTs), and keep
+    // hide_settled_call_started_at as the webhook watermark once settled (hide_request === null), so pre-call webhook
+    // notices processed after hide_record('done') cannot revert a just-completed hide/unhide even if later requests fail.
+    const settledAtNanos = rowTsNanos(row.hide_settled_at_iso, row.hide_settled_at);
+    const settledCallStartedNanos = rowTsNanos(row.hide_settled_call_started_at_iso, row.hide_settled_call_started_at);
+    const settledNanos = observedTs !== null ? settledAtNanos : settledCallStartedNanos;
+    const afterObserved =
+      storedObservedNanos === null ||
+      incomingTs.nanos > storedObservedNanos ||
+      (observedInBatch.has(row.id) && incomingTs.nanos >= storedObservedNanos);
+    const isNewerObservation = afterObserved && (settledNanos === null || incomingTs.nanos > settledNanos);
+
+    const attemptUpdate = async (
+      setHidden: boolean,
+      extraSet: { hide_error_code?: null; hide_uncertain?: boolean; hide_uncertain_at?: Date | ReturnType<typeof dbClockNow> | null; hide_overlap_attempt?: null; hide_active_calls?: string[]; hide_contradicted?: boolean; hide_uncheckable?: boolean; hide_recheck_after?: Date | null },
+      requirePending: ObservedHideRow['hide_request'],
+      requireUncertain: boolean | null,
+    ): Promise<'done' | 'retry'> => {
+      let q = ctx.trx
+        .updateTable('ludy_kernel.conversation_message')
+        .set({
+          // Preserve hidden_by when a pending 'hide' request exists so a concurrently arriving visible notice
+          // does not erase the requester before hide_record('done') commits hidden_by.
+          ...(setHidden ? { hidden_at: observedHidden ? ctx.now : null, ...(observedHidden || requirePending === 'hide' ? {} : { hidden_by: null }) } : {}),
+          hide_observed_at: incomingTs.iso,
+          ...extraSet,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', row.id)
+        .where('hide_attempt', '=', row.hide_attempt)
+        .where((eb) =>
+          row.hide_overlap_attempt === null
+            ? eb('hide_overlap_attempt', 'is', null)
+            : eb('hide_overlap_attempt', '=', row.hide_overlap_attempt),
+        )
+        .where((eb) =>
+          row.hide_observed_at_iso === null
+            ? eb('hide_observed_at', 'is', null)
+            : eb('hide_observed_at', '=', sql<Date>`${row.hide_observed_at_iso}::timestamptz`),
+        )
+        .where((eb) =>
+          row.hide_settled_at_iso === null
+            ? eb('hide_settled_at', 'is', null)
+            : eb('hide_settled_at', '=', sql<Date>`${row.hide_settled_at_iso}::timestamptz`),
+        )
+        .where((eb) =>
+          row.hide_uncertain_at_iso === null
+            ? eb('hide_uncertain_at', 'is', null)
+            : eb('hide_uncertain_at', '=', sql<Date>`${row.hide_uncertain_at_iso}::timestamptz`),
+        )
+        .where((eb) =>
+          row.hide_call_started_at_iso === null
+            ? eb('hide_call_started_at', 'is', null)
+            : eb('hide_call_started_at', '=', sql<Date>`${row.hide_call_started_at_iso}::timestamptz`),
+        )
+        .where((eb) =>
+          row.hide_settled_call_started_at_iso === null
+            ? eb('hide_settled_call_started_at', 'is', null)
+            : eb('hide_settled_call_started_at', '=', sql<Date>`${row.hide_settled_call_started_at_iso}::timestamptz`),
+        )
+        .where(sql<boolean>`hide_active_calls = ${row.hide_active_calls}::text[]`);
+      q = requirePending === null ? q.where('hide_request', 'is', null) : q.where('hide_request', '=', requirePending);
+      if (requireUncertain !== null) q = q.where('hide_uncertain', '=', requireUncertain);
+      const res = await q.executeTakeFirst();
+      if (res.numUpdatedRows === 0n) return 'retry';
+      observedInBatch.add(row.id);
+      return 'done';
+    };
+
+    const inSettledWindow =
+      observedTs === null &&
+      hiddenChanged &&
+      settledCallStartedNanos !== null &&
+      settledAtNanos !== null &&
+      incomingTs.nanos > settledCallStartedNanos &&
+      incomingTs.nanos <= settledAtNanos;
+    const settledWindowFields = inSettledWindow
+      ? {
+          hide_uncertain: true,
+          hide_uncertain_at: sql<Date>`GREATEST(pg_catalog.clock_timestamp(), ${incomingTs.iso}::timestamptz)`,
+        }
+      : {};
+
+    if (row.hide_request !== null) {
+      // Record an observed platform state change (or advance hide_observed_at on a timestamped observation) without
+      // cancelling the pending hide/unhide request, ignoring snapshots that predate the request or a newer observation.
+      const requestedAtNanos = rowTsNanos(row.hide_requested_at_iso, row.hide_requested_at) ?? 0n;
+      if (isNewerObservation && (observedTs === null || observedTs.nanos > requestedAtNanos) && (hiddenChanged || hasTimestamp)) {
+        const wantHidden = row.hide_request === 'hide';
+        const callInFlight = row.hide_active_calls.some((k) => callKeyAttempt(row.id, k) === row.hide_attempt);
+        const callStartedNanos = rowTsNanos(row.hide_call_started_at_iso, row.hide_call_started_at);
+        const compareTs = observedTs ?? receivedTs;
+        const duringCall = callInFlight && callStartedNanos !== null && (compareTs !== null ? compareTs.nanos > callStartedNanos : true);
+        const nextContradicted = duringCall ? observedHidden !== wantHidden : undefined;
+        return attemptUpdate(
+          hiddenChanged,
+          {
+            ...(nextContradicted !== undefined ? { hide_contradicted: nextContradicted } : {}),
+            ...settledWindowFields,
+          },
+          row.hide_request,
+          null,
+        );
+      }
+      return 'done';
+    }
+
+    if (!row.hide_uncertain) {
+      // Advance hide_observed_at on newer timestamped observations (history sync or webhook notice), even when
+      // hidden_at already matches, so a delayed older history sync cannot overwrite current state. If a
+      // contradicting webhook arrived between the completed call's start and settlement, flag hide_uncertain.
+      if (isNewerObservation && (hiddenChanged || hasTimestamp)) {
+        return attemptUpdate(
+          hiddenChanged,
+          inSettledWindow
+            ? { hide_error_code: null, ...settledWindowFields }
+            : hiddenChanged
+              ? { hide_error_code: null }
+              : {},
+          null,
+          false,
+        );
+      }
+      return 'done';
+    }
+
+    const uncertainSinceNanos = rowTsNanos(row.hide_uncertain_at_iso, row.hide_uncertain_at);
+    if (observedTs !== null) {
+      // A fresh history sync strictly newer than both hide_uncertain_at and hide_observed_at confirms the
+      // platform's actual state and clears hide_uncertain, unless an active hide call is still in flight.
+      if (uncertainSinceNanos !== null && observedTs.nanos > uncertainSinceNanos && isNewerObservation) {
+        // Lock conversation_message before reconciling/expiring external_call rows to keep strict lock order.
+        if (row.hide_active_calls.length > 0 && !isLocked) return 'retry';
+        const { remainingActive, hadOverlap, expiredUntilMs } = await reconcileActiveHideCalls(
+          ctx,
+          row.hide_active_calls,
+          undefined,
+          Number(observedTs.nanos / 1_000_000n),
+        );
+        const raiseUncertainAt =
+          hadOverlap && expiredUntilMs !== null && (uncertainSinceNanos === null || BigInt(expiredUntilMs) * 1_000_000n > uncertainSinceNanos)
+            ? { hide_uncertain_at: new Date(expiredUntilMs) }
+            : {};
+        return attemptUpdate(
+          true,
+          hadOverlap
+            ? { hide_active_calls: remainingActive, ...raiseUncertainAt }
+            : { hide_error_code: null, hide_uncertain: false, hide_uncertain_at: null, hide_overlap_attempt: null, hide_active_calls: [], hide_uncheckable: false, hide_recheck_after: null },
+          null,
+          true,
+        );
+      }
+      return 'done';
+    }
+
+    // A webhook notice newer than hide_uncertain_at advances hide_observed_at (and updates hidden_at if it changed)
+    // without clearing hide_uncertain (only an authoritative history sync with observedAt clears uncertainty).
+    if (receivedTs !== null && isNewerObservation && (uncertainSinceNanos === null || receivedTs.nanos > uncertainSinceNanos)) {
+      return attemptUpdate(hiddenChanged, {}, null, true);
+    }
+    return 'done';
+  };
+
+  if ((await trySyncOnce(initialRow, false)) === 'retry') {
+    const locked = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_message')
+      .select(OBSERVED_HIDE_SELECT)
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', initialRow.id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (locked) await trySyncOnce(locked, true);
+  }
+}
+
 async function ingestEvent(
   ctx: CommandContext,
   connectionId: string,
@@ -877,23 +1798,46 @@ async function ingestEvent(
   windowHours: number | null,
   original: ConversationEvent,
   reserved: MailImageSlot[],
+  tombstoneKeyByContact: ReadonlyMap<string, string>,
+  priorExistingMsgIds: ReadonlySet<string>,
+  observedTs: TimestampValue | null = null,
+  receivedTs: TimestampValue | null = null,
+  observedInBatch: Set<string> = new Set(),
 ): Promise<'stored' | 'duplicates' | 'ignored' | 'deferred'> {
   // The platform says a message of ours did not reach the customer (WhatsApp's status `failed`, #3131): it only marks the stored outbound message with that
   // platform id, and never makes a message, a thread or an identity.
   if (original.deliveryFailed) return original.direction === 'out' ? applyDeliveryFailed(ctx, connectionId, original) : 'ignored';
+  // Keys matching the k1 tombstone format are reserved for local customer-erasure tombstones: never create or update an identity or message from them,
+  // though a platform removal notice for an already-stored message still scrubs its body and attachments.
+  const isTombstoneContactKey = TOMBSTONE_KEY_RE.test(original.contact.id);
+  if (isTombstoneContactKey && !original.removed) return 'ignored';
   let event: ConversationEvent =
     original.kind === 'email'
       ? { ...original, threadId: await emailThreadId(ctx, connectionId, original) }
       : { ...original, threadId: await nestedThreadId(ctx, connectionId, provider, original) };
+  const normalizedAt = normalizeIsoUtc(original.at);
+  const sentAtSql = sql<Date>`${normalizedAt}::timestamptz`;
   const existing = await ctx.trx
     .selectFrom('ludy_kernel.conversation_message')
-    .select(['id', 'conversation_id', 'body', 'direction', 'hidden_at', 'platform_removed_at', 'author_identity_id', 'sender_verified'])
+    .select([
+      ...OBSERVED_HIDE_SELECT,
+      'conversation_id',
+      'body',
+      'direction',
+      'platform_removed_at',
+      'author_identity_id',
+      'sender_verified',
+      sql<string | null>`(SELECT i.external_user_id FROM ludy_kernel.conversation_identity i WHERE i.org_id = ludy_kernel.conversation_message.org_id AND i.id = ludy_kernel.conversation_message.author_identity_id)`.as('author_external_user_id'),
+      sql<string>`pg_catalog.to_char(sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US+00:00') || CASE WHEN sent_at < '0001-01-01 00:00:00+00'::timestamptz THEN ' BC' ELSE '' END`.as('sent_at_iso'),
+      sql<boolean>`COALESCE((SELECT i.erased_at IS NOT NULL AND (${normalizedAt}::timestamptz <= i.erased_at OR ludy_kernel.conversation_message.sent_at <= i.erased_at) FROM ludy_kernel.conversation_identity i WHERE i.org_id = ludy_kernel.conversation_message.org_id AND i.id = ludy_kernel.conversation_message.author_identity_id), false)`.as('author_erased_blocked'),
+    ])
     .where('org_id', '=', ctx.orgId)
     .where('channel_connection_id', '=', connectionId)
     .where('external_message_id', '=', event.messageId)
+    .forUpdate()
     .executeTakeFirst();
   if (existing) {
-    // The platform says it was removed: the body goes (plan section 10), once.
+    // The platform says it was removed: the body goes (plan section 10), once, even if the author or k1 tombstone carries erased_at.
     if (event.removed && !existing.platform_removed_at) {
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
@@ -906,7 +1850,48 @@ async function ingestEvent(
       // A draft Vy wrote from what the person has now removed goes stale with its text.
       await staleDrafts(ctx, existing.conversation_id);
     } else if (!event.removed && !existing.platform_removed_at) {
-      if (event.edited && existing.direction === 'in' && event.text !== '' && event.text !== existing.body) {
+      const willEdit = Boolean(event.edited && existing.direction === 'in' && event.text !== '' && event.text !== existing.body);
+      const willSyncHide = Boolean(event.hidden !== undefined && existing.direction === 'in');
+      const willAttach = Boolean(existing.direction === 'in' && event.attachments && event.attachments.length > 0);
+      const willMailImageSlots = Boolean(event.kind === 'email' && event.mailImages && existing.direction === 'in');
+      // Fast path for unchanged duplicate redeliveries: zero extra queries inside the channel lock.
+      if (!willEdit && !willSyncHide && !willAttach && !willMailImageSlots) return 'duplicates';
+      if (isTombstoneContactKey) return 'duplicates';
+      // An already-tombstoned k1 author cannot have edits/attachments/mail slots applied even if erased_at was cleared or missing.
+      if (existing.author_external_user_id && TOMBSTONE_KEY_RE.test(existing.author_external_user_id)) return 'ignored';
+      if (existing.author_erased_blocked) return 'ignored';
+      const checkKeys = [original.contact.id];
+      const rawTomb = tombstoneKeyByContact.get(original.contact.id);
+      if (rawTomb) checkKeys.push(rawTomb);
+      const authorExtId = existing.author_external_user_id;
+      const missingHashTargets: string[] = [];
+      if (!rawTomb) missingHashTargets.push(original.contact.id);
+      if (authorExtId && authorExtId !== original.contact.id && !TOMBSTONE_KEY_RE.test(authorExtId)) {
+        const authorTomb = tombstoneKeyByContact.get(authorExtId);
+        if (authorTomb) checkKeys.push(authorTomb);
+        else missingHashTargets.push(authorExtId);
+      }
+      if (missingHashTargets.length > 0) {
+        const hashes = await sql<{ h: string }>`
+          SELECT 'erased:' || ludy_kernel.conversation_identity_hash(${provider}, t.u) AS h
+          FROM pg_catalog.unnest(${missingHashTargets}::text[]) AS t(u)`.execute(ctx.trx);
+        for (const r of hashes.rows) checkKeys.push(r.h);
+      }
+      if (authorExtId) checkKeys.push(authorExtId);
+      // Check both the incoming contact id and the stored author's external_user_id / k1 tombstone (covers platform edits that omit from.id
+      // and late edits whose webhook delivery time is after erased_at even though m.sent_at preceded erasure) at full timestamptz precision.
+      const blocked = await ctx.trx
+        .selectFrom('ludy_kernel.conversation_identity')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('provider', '=', provider)
+        .where('external_user_id', 'in', [...new Set(checkKeys)])
+        .where('erased_at', 'is not', null)
+        .where(sql<boolean>`(${normalizedAt}::timestamptz <= erased_at OR ${existing.sent_at_iso}::timestamptz <= erased_at)`)
+        .limit(1)
+        .executeTakeFirst();
+      if (blocked) return 'ignored';
+      if (willEdit) {
         await ctx.trx
           .updateTable('ludy_kernel.conversation_message')
           .set({ body: event.text })
@@ -915,21 +1900,17 @@ async function ingestEvent(
           .execute();
         await staleDrafts(ctx, existing.conversation_id);
       }
-      if (event.hidden !== undefined && existing.direction === 'in' && (event.hidden ? existing.hidden_at === null : existing.hidden_at !== null)) {
-        await ctx.trx
-          .updateTable('ludy_kernel.conversation_message')
-          .set({ hidden_at: event.hidden ? ctx.now : null, ...(event.hidden ? {} : { hidden_by: null }), hide_request: null, hide_error_code: null })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', existing.id)
-          .execute();
+      if (willSyncHide && event.hidden !== undefined) {
+        await syncObservedHideState(ctx, existing, event.hidden, observedTs, receivedTs, observedInBatch);
       }
-      if (existing.direction === 'in' && event.attachments && event.attachments.length > 0) {
+      if (willAttach && event.attachments) {
         // The message was stored before its notice brought the images (the history read stores the text alone): the images are added once, when
         // the message has none, so a redelivery does not add them again.
         const has = await ctx.trx.selectFrom('ludy_kernel.conversation_attachment').select('id').where('org_id', '=', ctx.orgId).where('message_id', '=', existing.id).limit(1).executeTakeFirst();
         if (!has) await addAttachments(ctx, existing.id, connectionId, event.kind, event.attachments);
       }
     }
+    if (isTombstoneContactKey) return 'duplicates';
     // A redelivery of a mail whose worker died before it wrote every image: the rows it reserved are handed out again, so the images are not lost.
     // Only from the sender of the stored message, with the same standing: someone copied on the mail, or who learned its Message-ID, must not fill or
     // take the slots of a customer's message with their own images.
@@ -955,28 +1936,49 @@ async function ingestEvent(
     }
     return 'duplicates';
   }
+  if (isTombstoneContactKey) return 'ignored';
+  // If this message existed in needRows at batch start (for example an edit with fallback contact commenter:<threadId>) and was erased
+  // before lockCustomerKeys acquired the lock, never fall through to creating a new thread or message under the fallback contact id.
+  if (priorExistingMsgIds.has(event.messageId)) return 'ignored';
   if (event.hiddenOnly) return 'ignored';
   // An edit of a Telegram message the core does not hold stores nothing: it would be a message the org never took in (one that came before its account was
   // allowed, or that was purged with its thread), brought back by a replayed or late edit that carries the first date of the message.
   if (event.edited && provider === 'telegram') return 'ignored';
-  // One customer's intake and erasure take turns: erase_contact holds the same lock while it deletes and writes the tombstone, so a message
-  // that was in flight is checked against the tombstone after the erasure commits, not before it.
-  await customerLock(ctx, provider, event.contact.id);
+  const tombstoneKey = tombstoneKeyByContact.get(original.contact.id);
+  // If a message appeared unchanged before the batch lock step and disappeared mid-batch, retry the transaction with full batch locks
+  // instead of acquiring a new customer advisory lock while holding other customers' locks.
+  if (!tombstoneKey) {
+    throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
+  }
   // The thread is found again under the lock: a mail of this customer that was in flight at the same time (the first mail, as this one answers it) has
   // committed by now, and the first lookup may have missed it.
   if (original.kind === 'email') event = { ...original, threadId: await emailThreadId(ctx, connectionId, original) };
   else event = { ...original, threadId: await nestedThreadId(ctx, connectionId, provider, original) };
   // A customer erased at the org's request: nothing of theirs dated at or before the erasure comes back (a replayed body, a redelivery,
-  // a removal notice). The tombstone is the identity row an erasure leaves, found by the keyed hash of the platform's user id.
-  const hashed = await sql<{ h: string }>`SELECT ludy_kernel.conversation_identity_hash(${provider}, ${event.contact.id}) AS h`.execute(ctx.trx);
+  // a removal notice). Compare directly in PostgreSQL timestamptz via conversation_identity_external_uq to preserve sub-millisecond precision.
   const tomb = await ctx.trx
     .selectFrom('ludy_kernel.conversation_identity')
-    .select('erased_at')
+    .select('id')
     .where('org_id', '=', ctx.orgId)
     .where('provider', '=', provider)
-    .where('external_user_id', '=', `erased:${hashed.rows[0]?.h ?? ''}`)
+    .where('external_user_id', 'in', [tombstoneKey, event.contact.id])
+    .where('erased_at', 'is not', null)
+    .where(sql<boolean>`${normalizedAt}::timestamptz <= erased_at`)
+    .limit(1)
     .executeTakeFirst();
-  if (tomb?.erased_at && new Date(event.at).getTime() <= tomb.erased_at.getTime()) return 'ignored';
+  if (tomb) return 'ignored';
+  if (event.existingOnly) {
+    const existingThread = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connectionId)
+      .where('kind', '=', event.kind)
+      .where('external_thread_id', '=', event.threadId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existingThread) return 'ignored';
+  }
 
   // A removal of a message never seen: a blank tombstone takes the message's id, so the add that arrives later (the platform does not
   // order its notices) finds it and never stores the body.
@@ -1032,7 +2034,7 @@ async function ingestEvent(
         seq: next,
         direction: event.direction,
         external_message_id: event.messageId,
-        sent_at: new Date(event.at),
+        sent_at: sentAtSql,
         received_at: ctx.now,
         author_kind: event.direction === 'in' ? 'contact' : 'system',
         body: '',
@@ -1052,7 +2054,11 @@ async function ingestEvent(
     .onConflict((oc) =>
       oc.columns(['org_id', 'provider', 'external_user_id']).doUpdateSet({
         // A name an unverified sender wrote does not replace the one the customer's verified mail gave: the name belongs to the address, which the sender may be forging.
-        display_name: event.kind === 'email' && event.verified !== true ? sql<string | null>`ludy_kernel.conversation_identity.display_name` : sql<string | null>`COALESCE(excluded.display_name, ludy_kernel.conversation_identity.display_name)`,
+        // An existing row that still carries erased_at must also keep display_name intact for the tombstone guard.
+        display_name:
+          event.kind === 'email' && event.verified !== true
+            ? sql<string | null>`ludy_kernel.conversation_identity.display_name`
+            : sql<string | null>`CASE WHEN ludy_kernel.conversation_identity.erased_at IS NOT NULL THEN ludy_kernel.conversation_identity.display_name ELSE COALESCE(excluded.display_name, ludy_kernel.conversation_identity.display_name) END`,
         updated_at: ctx.now,
       }),
     )
@@ -1101,7 +2107,7 @@ async function ingestEvent(
         if (againPrivate) return 'duplicates';
         await ctx.trx
           .updateTable('ludy_kernel.conversation_message')
-          .set({ external_message_id: event.messageId, send_state: 'sent', send_error_code: null, sent_at: sentAt })
+          .set({ external_message_id: event.messageId, send_state: 'sent', send_error_code: null, sent_at: sentAtSql })
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', privateOurs.id)
           .execute();
@@ -1224,7 +2230,7 @@ async function ingestEvent(
     if (ours) {
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
-        .set({ external_message_id: event.messageId, send_state: 'sent', send_error_code: null, sent_at: sentAt })
+        .set({ external_message_id: event.messageId, send_state: 'sent', send_error_code: null, sent_at: sentAtSql })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', ours.id)
         .execute();
@@ -1251,13 +2257,15 @@ async function ingestEvent(
       seq,
       direction: event.direction,
       external_message_id: event.messageId,
-      sent_at: sentAt,
+      sent_at: sentAtSql,
       received_at: ctx.now,
       author_kind: event.direction === 'in' ? 'contact' : 'system',
       body: event.text,
       author_identity_id: event.direction === 'in' ? identity.id : null,
       send_state: event.direction === 'in' ? null : 'sent',
-      ...(event.direction === 'in' && event.hidden ? { hidden_at: ctx.now } : {}),
+      ...(event.direction === 'in' && event.hidden !== undefined
+        ? { ...(event.hidden ? { hidden_at: ctx.now } : {}), hide_observed_at: observedTs?.iso ?? receivedTs?.iso ?? dbClockNow() }
+        : {}),
       // A customer's text is tainted external text; the org's own message seen as an echo is its own.
       tainted: event.direction === 'in',
       email_refs: event.kind === 'email' ? [...new Set(event.refs ?? [])] : [],
@@ -1265,6 +2273,7 @@ async function ingestEvent(
     })
     .returning('id')
     .executeTakeFirstOrThrow();
+  if (event.direction === 'in' && event.hidden !== undefined) observedInBatch.add(stored.id);
   // A mail the receiving server vouched for proves its sender controls the address: the thread's mark goes.
   if (event.kind === 'email' && event.direction === 'in' && event.verified === true && conversation.sender_unverified) {
     await ctx.trx.updateTable('ludy_kernel.conversation').set({ sender_unverified: false }).where('org_id', '=', ctx.orgId).where('id', '=', conversation.id).execute();
@@ -1502,7 +2511,7 @@ export const conversationGet = defineQuery({
     if (!row) throw notFound();
     const messages = await ctx.trx
       .selectFrom('ludy_kernel.conversation_message')
-      .select(['id', 'seq', 'direction', 'author_kind', 'author_user_id', 'author_identity_id', 'external_message_id', 'body', 'attachments', 'sent_at', 'send_state', 'send_error_code', 'hidden_at', 'hide_request', 'hide_error_code', 'platform_removed_at'])
+      .select(['id', 'seq', 'direction', 'author_kind', 'author_user_id', 'author_identity_id', 'external_message_id', 'body', 'attachments', 'sent_at', 'send_state', 'send_error_code', 'hidden_at', 'hide_request', 'hide_error_code', 'hide_uncertain', 'hide_rejected', 'platform_removed_at'])
       .where('org_id', '=', ctx.orgId)
       .where('conversation_id', '=', input.conversationId)
       .orderBy('seq', 'desc')
@@ -1651,6 +2660,8 @@ export const conversationGet = defineQuery({
           hidden: m.hidden_at !== null,
           hideRequest: m.hide_request as ConversationDetail['messages'][number]['hideRequest'],
           hideErrorCode: m.hide_error_code,
+          ...(m.hide_uncertain ? { hideUncertain: true } : {}),
+          ...(m.hide_uncertain && m.hide_request === null && m.hide_error_code !== null && m.hide_rejected ? { hideRejected: true } : {}),
           removed: m.platform_removed_at !== null,
           privateReplyConversationId: m.external_message_id ? (privateReplies.get(m.external_message_id) ?? null) : null,
         })),
@@ -1714,6 +2725,7 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
       refuseUnfilledPlaceholder(input.body);
       if (await isYoutubeConversation(ctx, input.conversationId)) await lockYoutubeOrgQuota(ctx);
       const conversation = await lockConversation(ctx, input.conversationId);
+      await requireConversationWriteAccess(ctx, conversation.kind, conversation.channel_connection_id);
       const connection = await connectionOf(ctx, conversation.channel_connection_id);
       if (!connection || connection.status !== 'active') throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kênh này không còn hoạt động, hãy kết nối lại');
       const rules = conversationRules(connection.provider);
@@ -1829,12 +2841,17 @@ export const conversationReplyPrivately = defineCommand({
     const me = requireUser(ctx);
     refuseUnfilledPlaceholder(input.body);
     const initial = await ctx.trx
-      .selectFrom('ludy_kernel.conversation_message')
-      .select('conversation_id')
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.messageId)
+      .selectFrom('ludy_kernel.conversation_message as m')
+      .innerJoin('ludy_kernel.conversation as c', (join) => join.onRef('c.org_id', '=', 'm.org_id').onRef('c.id', '=', 'm.conversation_id'))
+      .select(['m.conversation_id', 'm.author_identity_id', 'c.identity_id as parent_identity_id'])
+      .where('m.org_id', '=', ctx.orgId)
+      .where('m.id', '=', input.messageId)
       .executeTakeFirst();
     if (!initial) throw messageNotFound();
+    // Acquire the identity-id advisory lock before locking conversation/identity rows so roles that cannot read conversation_identity
+    // via RLS (such as desk.agent) serialize cleanly with conversationEraseContact before any row lock or FK KEY SHARE check.
+    const identityPeekId = initial.author_identity_id ?? initial.parent_identity_id;
+    if (identityPeekId) await lockIdentityIds(ctx, [identityPeekId]);
     // Lock the parent conversation before locking the comment row to match conversationEraseContact's lock order and avoid 40P01 deadlocks.
     const parentConv = await lockConversation(ctx, initial.conversation_id);
     const comment = await ctx.trx
@@ -1846,6 +2863,9 @@ export const conversationReplyPrivately = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     if (!comment) throw messageNotFound();
+    if ((comment.author_identity_id ?? parentConv.identity_id) !== identityPeekId) {
+      throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
+    }
     if (comment.kind !== 'comment_thread' || comment.direction !== 'in' || comment.platform_removed_at !== null || !comment.external_message_id) {
       throw new DomainError('REPLY_NOT_SUPPORTED', 409, 'Chỉ có thể trả lời riêng cho bình luận của khách hàng');
     }
@@ -2235,7 +3255,7 @@ export const conversationReplyRecord = defineCommand({
         .where('kind', '=', 'direct')
         .where('external_thread_id', 'like', 'private:%')
         .executeTakeFirst();
-      if (candidate) {
+      if (candidate && !TOMBSTONE_KEY_RE.test(input.result.recipientId)) {
         const oldIdentity = candidate.identity_id
           ? await ctx.trx
               .selectFrom('ludy_kernel.conversation_identity')
@@ -2257,7 +3277,7 @@ export const conversationReplyRecord = defineCommand({
           })
           .onConflict((oc) =>
             oc.columns(['org_id', 'provider', 'external_user_id']).doUpdateSet({
-              display_name: sql<string | null>`COALESCE(ludy_kernel.conversation_identity.display_name, excluded.display_name)`,
+              display_name: sql<string | null>`CASE WHEN ludy_kernel.conversation_identity.erased_at IS NOT NULL THEN ludy_kernel.conversation_identity.display_name ELSE COALESCE(ludy_kernel.conversation_identity.display_name, excluded.display_name) END`,
               updated_at: ctx.now,
             }),
           )
@@ -2360,10 +3380,55 @@ export function conversationReplySettleCommand(options: ConversationQuotaOptions
       requireUser(ctx);
       if (input.action === 'retry' && (await isYoutubeMessage(ctx, input.messageId))) await lockYoutubeOrgQuota(ctx);
       const message = await lockMessage(ctx, input.messageId);
+      await requireConversationWriteAccess(ctx, message.kind, message.channel_connection_id);
     if (message.direction !== 'out' || (message.send_state !== 'failed' && message.send_state !== 'unknown')) {
       throw new DomainError('MESSAGE_NOT_SETTLEABLE', 409, 'Tin nhắn này không cần xử lý thêm');
     }
     if (input.action === 'mark_sent') {
+      if (message.send_state === 'failed') {
+        if (message.kind === 'email') {
+          const mail = message.external_message_id
+            ? await ctx.trx
+                .selectFrom('ludy_kernel.mail_message')
+                .select(['id', 'status'])
+                .where('org_id', '=', ctx.orgId)
+                .where('source', '=', EMAIL_REPLY_SOURCE)
+                .where('source_id', '=', message.id)
+                .where('message_id_header', '=', message.external_message_id)
+                .executeTakeFirst()
+            : undefined;
+          const sentByStatus =
+            mail !== undefined &&
+            (mail.status === 'sent' || mail.status === 'delivered' || mail.status === 'bounced' || mail.status === 'complained');
+          // A bounce/complaint webhook on an ambiguous-timed-out send marks the conversation reply 'failed' even if a
+          // later retry attempt moves mail_message.status to 'failed' due to the resulting suppression; mail_event
+          // proves the mailer actually sent the original message, whereas pre-send failures/suppressions have none.
+          const sentByEvent =
+            !sentByStatus && mail !== undefined
+              ? (await ctx.trx
+                  .selectFrom('ludy_kernel.mail_event')
+                  .select('id')
+                  .where('org_id', '=', ctx.orgId)
+                  .where('message_id', '=', mail.id)
+                  .where('kind', 'in', ['delivered', 'deferred', 'bounce_hard', 'bounce_soft', 'complaint'])
+                  .limit(1)
+                  .executeTakeFirst()) !== undefined
+              : false;
+          if (!sentByStatus && !sentByEvent) {
+            throw new DomainError('MESSAGE_NOT_SETTLEABLE', 409, 'Thư này chưa được gửi đi, hãy thử gửi lại');
+          }
+        } else {
+          const call = await ctx.trx
+            .selectFrom('ludy_kernel.external_call')
+            .select('state')
+            .where('org_id', '=', ctx.orgId)
+            .where('key', '=', replyCallKey(message.id, message.send_attempt))
+            .executeTakeFirst();
+          if (call?.state !== 'succeeded') {
+            throw new DomainError('MESSAGE_NOT_SETTLEABLE', 409, 'Tin nhắn này chưa được gửi đi, hãy thử gửi lại');
+          }
+        }
+      }
       // A person looked on the platform and settled it: the platform's id of an attempt it reported failed is no longer this message's, so a repeated status of
       // that attempt (Meta delivers at least once) cannot flip the answer back. Not for an email, whose id is its Message-ID.
       await ctx.trx
@@ -2374,7 +3439,7 @@ export function conversationReplySettleCommand(options: ConversationQuotaOptions
         .execute();
       await ctx.trx
         .updateTable('ludy_kernel.external_call')
-        .set({ state: 'succeeded', finished_at: ctx.now, updated_at: ctx.now })
+        .set({ state: 'succeeded', error_kind: null, error_code: null, finished_at: ctx.now, updated_at: ctx.now })
         .where('org_id', '=', ctx.orgId)
         .where('key', '=', replyCallKey(message.id, message.send_attempt))
         .where('state', '=', 'ambiguous')
@@ -2451,16 +3516,73 @@ export function conversationHideCommand(options: ConversationQuotaOptions = {}) 
         throw new DomainError('YOUTUBE_SCOPE_MISSING', 409, 'Kênh YouTube này chưa cấp quyền bình luận, hãy kết nối lại kênh để ẩn bình luận');
       }
       const already = input.hidden ? message.hidden_at !== null : message.hidden_at === null;
-      if (already && message.hide_request === null) return { messageId: message.id };
+      if (already && message.hide_request === null && !message.hide_uncertain) return { messageId: message.id };
       // YouTube meters the call (50 units of the project's day): refused up front while Google has said the quota is spent or the org's daily cap is reached.
       if (connection.provider === 'youtube') await refuseWhileYoutubeQuotaSpent(ctx, ctx.now, 'hide', orgBudget, message.hide_request !== null ? message.id : undefined);
+      // If replacing an active pending request whose external_call already started or ended ambiguously (including
+      // a pre-upgrade worker whose external_call is 'started' while hide_active_calls is still empty), carry
+      // hide_uncertain forward and ensure any live 'started' call key stays tracked in hide_active_calls.
+      let carryUncertain = false;
+      let oppositeAmbiguous = false;
+      let inheritOverlap = false;
+      let nextActiveCalls = message.hide_active_calls;
+      const ambigDirs = new Set<'hide' | 'unhide'>();
+      for (const k of message.hide_active_calls) {
+        if (k === 'ambig:hide') ambigDirs.add('hide');
+        else if (k === 'ambig:unhide') ambigDirs.add('unhide');
+      }
+      const wantReq = input.hidden ? 'hide' : 'unhide';
+      if (message.hide_request !== null && message.hide_attempt > 0) {
+        inheritOverlap = message.hide_overlap_attempt === message.hide_attempt && wantReq === message.hide_request;
+        const maxPriorSeq = Math.min(Math.max(message.hide_call_seq, 1), 1000);
+        const priorKeys = Array.from({ length: maxPriorSeq }, (_, i) => hideCallKey(message.id, message.hide_attempt, i + 1));
+        const priorCalls = await ctx.trx
+          .selectFrom('ludy_kernel.external_call')
+          .select(['key', 'state'])
+          .where('org_id', '=', ctx.orgId)
+          .where('key', 'in', priorKeys)
+          .execute();
+        for (const priorCall of priorCalls) {
+          if (priorCall.state === 'started') {
+            carryUncertain = true;
+            if (!nextActiveCalls.includes(priorCall.key)) nextActiveCalls = [...nextActiveCalls, priorCall.key];
+            const dirTag = `dir:${message.hide_attempt}:${message.hide_request}`;
+            if (!nextActiveCalls.includes(dirTag)) nextActiveCalls = [...nextActiveCalls, dirTag];
+          } else if (priorCall.state === 'ambiguous') {
+            if (!message.hide_uncertain) carryUncertain = true;
+            if (message.hide_request === 'hide' || message.hide_request === 'unhide') ambigDirs.add(message.hide_request);
+          }
+        }
+      }
+      if (ambigDirs.has(wantReq === 'hide' ? 'unhide' : 'hide')) oppositeAmbiguous = true;
+      for (const dir of ambigDirs) {
+        const tag = `ambig:${dir}`;
+        if (!nextActiveCalls.includes(tag)) nextActiveCalls = [...nextActiveCalls, tag];
+      }
+      const nextAttempt = message.hide_attempt + 1;
+      const hideEventId = await ctx.emit(HIDE_QUEUED, { conversationId: message.conversation_id, messageId: message.id, connectionId: message.channel_connection_id, hideAttempt: nextAttempt });
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
-        .set({ hide_request: input.hidden ? 'hide' : 'unhide', hide_attempt: message.hide_attempt + 1, hide_error_code: null, hidden_by: input.hidden ? me : message.hidden_by })
+        .set({
+          hide_request: input.hidden ? 'hide' : 'unhide',
+          hide_attempt: nextAttempt,
+          hide_requested_at: dbClockNow(),
+          hide_event_id: hideEventId,
+          hide_error_code: null,
+          hide_rejected: false,
+          hide_call_seq: 0,
+          hide_contradicted: false,
+          hide_call_started_at: null,
+          hide_overlap_attempt: oppositeAmbiguous || inheritOverlap ? nextAttempt : null,
+          hide_active_calls: nextActiveCalls,
+          hide_uncheckable: false,
+          hide_recheck_after: null,
+          hidden_by: input.hidden ? me : message.hidden_by,
+          ...(carryUncertain ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : {}),
+        })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', message.id)
         .execute();
-      await ctx.emit(HIDE_QUEUED, { conversationId: message.conversation_id, messageId: message.id, connectionId: message.channel_connection_id });
       ctx.audit({ message_id: message.id, hidden: input.hidden });
       return { messageId: message.id };
     },
@@ -2479,14 +3601,74 @@ export interface HideWork {
   hidden?: boolean;
 }
 
-const hideCallKey = (messageId: string, attempt: number): string => `conversation.hide:${messageId}:${attempt}`;
+async function refuseHideBegin(
+  ctx: CommandContext,
+  message: MessageRow,
+  call: { id: string; state: string; calls?: number } | undefined,
+  errorKind: z.infer<typeof zErrorKind>,
+  errorCode: string,
+): Promise<HideWork> {
+  const maxSeq = Math.min(Math.max(call?.calls ?? 1, message.hide_call_seq, 1), 1000);
+  const secKeys = maxSeq > 1 ? Array.from({ length: maxSeq - 1 }, (_, i) => hideCallKey(message.id, message.hide_attempt, i + 2)) : [];
+  const secRows = secKeys.length > 0
+    ? await ctx.trx
+        .selectFrom('ludy_kernel.external_call')
+        .select(['id', 'key', 'state'])
+        .where('org_id', '=', ctx.orgId)
+        .where('key', 'in', secKeys)
+        .execute()
+    : [];
+  const callStarted = call?.state === 'started' || secRows.some((r) => r.state === 'started');
+  const callAmbiguous = call?.state === 'ambiguous' || secRows.some((r) => r.state === 'ambiguous');
+  const openStartedKeys = [
+    ...(call?.state === 'started' ? [hideCallKey(message.id, message.hide_attempt)] : []),
+    ...secRows.filter((r) => r.state === 'started').map((r) => r.key),
+  ];
+  const ambigTags = message.hide_active_calls.filter((k) => k.startsWith('ambig:') || k.startsWith('dir:'));
+  const trackedWithPrior = [...new Set([...message.hide_active_calls, ...openStartedKeys])];
+  // Preserve any still-running 'started' invocation keys (base or secondary :N) in hide_active_calls while
+  // expiring stale ones, so a late platform completion cannot be missed after retry refusal.
+  const { remainingActive, hadOverlap } = await reconcileActiveHideCalls(ctx, trackedWithPrior);
+  const priorCallUncertain = hadOverlap || callStarted || callAmbiguous;
+  await ctx.trx
+    .updateTable('ludy_kernel.conversation_message')
+    .set({
+      hide_request: null,
+      hide_requested_at: null,
+      hide_event_id: null,
+      hide_error_code: errorCode,
+      hide_rejected: true,
+      hide_contradicted: false,
+      hide_call_started_at: null,
+      hide_active_calls: [...remainingActive, ...ambigTags],
+      hidden_by: message.hidden_at ? message.hidden_by : null,
+      ...(priorCallUncertain ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : {}),
+    })
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', message.id)
+    .execute();
+  const ambiguousIds = [
+    ...(call?.state === 'ambiguous' ? [call.id] : []),
+    ...secRows.filter((r) => r.state === 'ambiguous').map((r) => r.id),
+  ];
+  if (ambiguousIds.length > 0) {
+    await ctx.trx
+      .updateTable('ludy_kernel.external_call')
+      .set({ state: 'failed', error_kind: errorKind, error_code: errorCode, finished_at: ctx.now, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', ambiguousIds)
+      .where('state', '=', 'ambiguous')
+      .execute();
+  }
+  return { action: 'none' };
+}
 
 // Records the hide call as started (or, for a call made again, one more time: hiding is idempotent on the platform).
 export function conversationHideBeginCommand(options: ConversationQuotaOptions = {}) {
   const orgBudget = normalizeYoutubeOrgDailyBudget(options.youtubeOrgDailyBudget);
   return defineCommand({
     name: 'kernel.conversation.hide_begin',
-    input: z.strictObject({ messageId: zId }),
+    input: z.strictObject({ messageId: zId, hideAttempt: z.number().int().positive().optional(), eventId: zId.optional() }),
     risk: 'R2',
     sideEffect: 'external',
     access: 'system',
@@ -2495,33 +3677,125 @@ export function conversationHideBeginCommand(options: ConversationQuotaOptions =
       requireSystem(ctx);
       const message = await lockMessage(ctx, input.messageId);
       if (!message.hide_request || !message.external_message_id) return { action: 'none' };
-      const connection = await connectionOf(ctx, message.channel_connection_id);
-      if (!connection || connection.status !== 'active') {
-        await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ hide_request: null, hide_error_code: 'CHANNEL_NOT_ACTIVE', hidden_by: message.hidden_at ? message.hidden_by : null }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
-        return { action: 'none' };
+      if (input.hideAttempt !== undefined && input.hideAttempt !== message.hide_attempt) return { action: 'none' };
+      if (input.hideAttempt === undefined && input.eventId !== undefined && message.hide_event_id !== null && input.eventId !== message.hide_event_id) {
+        // Only reject when hide_event_id is proved to belong to the current hide_attempt (during rolling upgrade,
+        // an older worker/API sequence may leave a stale hide_event_id from an earlier attempt on the row).
+        const storedEvent = await ctx.trx
+          .selectFrom('ludy_kernel.outbox_event')
+          .select('payload')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', message.hide_event_id)
+          .executeTakeFirst();
+        const storedPayload = storedEvent?.payload && typeof storedEvent.payload === 'object' ? (storedEvent.payload as Record<string, unknown>) : null;
+        if (storedPayload?.hideAttempt === message.hide_attempt) return { action: 'none' };
       }
+      const callKeyBase = hideCallKey(message.id, message.hide_attempt);
+      const call = await ctx.trx.selectFrom('ludy_kernel.external_call').select(['id', 'state', 'calls', 'external_ref']).where('org_id', '=', ctx.orgId).where('key', '=', callKeyBase).executeTakeFirst();
+      const connection = await connectionOf(ctx, message.channel_connection_id);
+      if (!connection || connection.status !== 'active') return refuseHideBegin(ctx, message, call, 'token_expired', 'CHANNEL_NOT_ACTIVE');
       // Fail fast without calling YouTube when Google's quota is already blocked or the org's daily fair-share budget cannot fit 50 units (#3149).
       if (connection.provider === 'youtube') {
         const org = await youtubeOrgQuota(ctx, ctx.now);
         const check = youtubeOrgBudgetAllowed(org, ctx.now, YOUTUBE_MODERATE_UNITS, orgBudget);
-        if (!check.allowed) {
-          await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ hide_request: null, hide_error_code: 'YOUTUBE_QUOTA', hidden_by: message.hidden_at ? message.hidden_by : null }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
-          return { action: 'none' };
-        }
+        if (!check.allowed) return refuseHideBegin(ctx, message, call, 'rate_limited', 'YOUTUBE_QUOTA');
       }
-      const callKey = hideCallKey(message.id, message.hide_attempt);
-      const call = await ctx.trx.selectFrom('ludy_kernel.external_call').select(['id', 'state', 'calls']).where('org_id', '=', ctx.orgId).where('key', '=', callKey).executeTakeFirst();
+      let callKey = callKeyBase;
+      let nextCallSeq = Math.min(Math.max(call?.calls ?? 1, message.hide_call_seq, 1), 1000);
+      let secondaryStartedKeys: string[] = [];
+      let priorInFlightOrAmbiguous = false;
       if (!call) {
+        nextCallSeq = Math.min(Math.max(message.hide_call_seq, 1), 1000);
         await ctx.trx
           .insertInto('ludy_kernel.external_call')
-          .values({ org_id: ctx.orgId, key: callKey, module: 'kernel', target: connection.provider, step: 'hide', retry_safety: 'idempotent', started_at: ctx.now })
+          .values({ org_id: ctx.orgId, key: callKey, module: 'kernel', target: connection.provider, step: 'hide', retry_safety: 'idempotent', started_at: ctx.now, updated_at: ctx.now })
           .execute();
-      } else if (call.state === 'started' || call.state === 'ambiguous') {
-        // Made again: the same hide, which the platform treats as one.
+      } else if (call.state === 'ambiguous') {
+        priorInFlightOrAmbiguous = true;
+        nextCallSeq = Math.min(Math.max(call.calls, message.hide_call_seq, 1), 1000);
         await ctx.trx.updateTable('ludy_kernel.external_call').set({ state: 'started', calls: call.calls + 1, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', call.id).execute();
+      } else if (call.state === 'started') {
+        priorInFlightOrAmbiguous = true;
+        // Allocate the secondary sequence number on conversation_message (under lockMessage) so the prior
+        // external_call row's updated_at is preserved untouched and closed base rows are never mutated.
+        nextCallSeq = Math.max(call.calls, message.hide_call_seq, 1) + 1;
+        if (nextCallSeq > 1000) return refuseHideBegin(ctx, message, call, 'bad_request', 'HIDE_RETRIES_EXCEEDED');
+        callKey = hideCallKey(message.id, message.hide_attempt, nextCallSeq);
+        await ctx.trx
+          .insertInto('ludy_kernel.external_call')
+          .values({ org_id: ctx.orgId, key: callKey, module: 'kernel', target: connection.provider, step: 'hide', retry_safety: 'idempotent', started_at: ctx.now, updated_at: ctx.now })
+          .execute();
+      } else if (call.state === 'failed') {
+        // The base row may already be 'failed' (e.g. expired as worker_lost) while a secondary key (:2..:N) is
+        // still ambiguous or started and waiting to retry under this hide_attempt. Never update the closed base row.
+        const maxSeq = Math.min(Math.max(call.calls, message.hide_call_seq, 1), 1000);
+        const secKeys = maxSeq > 1
+          ? Array.from({ length: maxSeq - 1 }, (_, i) => hideCallKey(message.id, message.hide_attempt, i + 2))
+          : [];
+        const secRows = secKeys.length > 0
+          ? await ctx.trx
+              .selectFrom('ludy_kernel.external_call')
+              .select(['id', 'key', 'state', 'calls', 'external_ref'])
+              .where('org_id', '=', ctx.orgId)
+              .where('key', 'in', secKeys)
+              .execute()
+          : [];
+        if (secRows.some((r) => r.state === 'succeeded')) return { action: 'none' };
+        const secByKey = new Map(secRows.map((r) => [r.key, r]));
+        let ambigSec: (typeof secRows)[number] | undefined;
+        for (let i = secKeys.length - 1; i >= 0; i--) {
+          const row = secByKey.get(secKeys[i] as string);
+          if (row?.state === 'ambiguous') {
+            ambigSec = row;
+            break;
+          }
+        }
+        const startedSec = secRows.filter((r) => r.state === 'started');
+        const hasDefinitiveSecFailure = secRows.some((r) => r.state === 'failed' && r.external_ref !== 'worker_lost');
+        if (ambigSec) {
+          priorInFlightOrAmbiguous = true;
+          callKey = ambigSec.key;
+          nextCallSeq = maxSeq;
+          secondaryStartedKeys = startedSec.map((r) => r.key);
+          await ctx.trx.updateTable('ludy_kernel.external_call').set({ state: 'started', calls: ambigSec.calls + 1, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', ambigSec.id).execute();
+        } else if (startedSec.length > 0 || (call.external_ref === 'worker_lost' && !hasDefinitiveSecFailure)) {
+          priorInFlightOrAmbiguous = true;
+          secondaryStartedKeys = startedSec.map((r) => r.key);
+          nextCallSeq = maxSeq + 1;
+          if (nextCallSeq > 1000) return refuseHideBegin(ctx, message, call, 'bad_request', 'HIDE_RETRIES_EXCEEDED');
+          callKey = hideCallKey(message.id, message.hide_attempt, nextCallSeq);
+          await ctx.trx
+            .insertInto('ludy_kernel.external_call')
+            .values({ org_id: ctx.orgId, key: callKey, module: 'kernel', target: connection.provider, step: 'hide', retry_safety: 'idempotent', started_at: ctx.now, updated_at: ctx.now })
+            .execute();
+        } else {
+          return { action: 'none' };
+        }
       } else {
         return { action: 'none' };
       }
+      const ambigTags = message.hide_active_calls.filter((k) => k.startsWith('ambig:') || k.startsWith('dir:'));
+      const trackedWithPrior = [
+        ...message.hide_active_calls,
+        ...(call?.state === 'started' ? [callKeyBase] : []),
+        ...secondaryStartedKeys,
+      ];
+      const { remainingActive, hadOverlap } = await reconcileActiveHideCalls(ctx, trackedWithPrior, callKey);
+      const nextActive = [...remainingActive, ...ambigTags, callKey];
+      const raiseUncertain = hadOverlap || priorInFlightOrAmbiguous;
+      await ctx.trx
+        .updateTable('ludy_kernel.conversation_message')
+        .set({
+          hide_active_calls: nextActive,
+          hide_call_seq: nextCallSeq,
+          hide_contradicted: false,
+          hide_call_started_at: dbClockNow(),
+          ...(hadOverlap ? { hide_overlap_attempt: message.hide_attempt } : {}),
+          ...(raiseUncertain ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : {}),
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', message.id)
+        .execute();
       return {
         action: 'call',
         messageId: message.id,
@@ -2557,8 +3831,127 @@ export const conversationHideRecord = defineCommand({
     const ownChannel = own ? await youtubeQuotaRow(ctx, own.channel_connection_id, false) : undefined;
     if (own && ownChannel?.provider === 'youtube') await youtubeQuotaRow(ctx, own.channel_connection_id, true);
     const message = await lockMessage(ctx, input.messageId);
-    if (!message.hide_request || input.callKey !== hideCallKey(message.id, message.hide_attempt)) return { state: 'stale' };
     const { result } = input;
+    const keyAttempt = callKeyAttempt(message.id, input.callKey);
+    const callRow = keyAttempt !== null
+      ? await ctx.trx
+          .selectFrom('ludy_kernel.external_call')
+          .select(['id', 'state', 'external_ref', 'target', 'updated_at'])
+          .where('org_id', '=', ctx.orgId)
+          .where('key', '=', input.callKey)
+          .executeTakeFirst()
+      : undefined;
+    const callIsOpen = callRow !== undefined && (callRow.state === 'started' || callRow.state === 'ambiguous');
+    if (!message.hide_request || keyAttempt !== message.hide_attempt || !callIsOpen) {
+      // If an earlier, revoked (external_ref = 'worker_lost'), or superseded invocation finishes out of order,
+      // settle any still-open external_call row, record revoked late delivery once per callKey, prune it from
+      // hide_active_calls, and raise hide_uncertain on the first out-of-order completion that may have mutated state.
+      const wasActive = callIsOpen;
+      const wasRevokedStarted = callRow !== undefined && callRow.state === 'failed' && callRow.external_ref === 'worker_lost';
+      let firstLateOutcome = false;
+      let transitionedOpenCall = false;
+      if (wasActive && callRow) {
+        const updatedCall = await ctx.trx
+          .updateTable('ludy_kernel.external_call')
+          .set(
+            result.kind === 'done'
+              ? { state: 'succeeded', finished_at: ctx.now, updated_at: ctx.now }
+              : result.kind === 'rejected'
+                ? { state: 'failed', error_kind: result.error, error_code: code(result.code, result.error.toUpperCase()), finished_at: ctx.now, updated_at: ctx.now }
+                : { state: 'ambiguous', error_kind: 'unknown', error_code: code(result.code, 'unknown'), updated_at: ctx.now },
+          )
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', callRow.id)
+          .where('state', 'in', result.kind === 'unknown' ? ['started'] : ['started', 'ambiguous'])
+          .returning('state')
+          .executeTakeFirst();
+        transitionedOpenCall = updatedCall !== undefined;
+        if (updatedCall && result.kind === 'done') {
+          await countYoutubeReplyUnits(ctx, message.channel_connection_id, YOUTUBE_MODERATE_UNITS);
+        }
+        if (updatedCall && result.kind === 'rejected' && ownChannel?.provider === 'youtube' && code(result.code, result.error.toUpperCase()) === 'YOUTUBE_QUOTA') {
+          await blockYoutubeQuota(ctx, message.channel_connection_id, result.retryAt);
+        }
+      } else if (wasRevokedStarted && callRow) {
+        // Record a late outcome once per revoked (worker_lost) callKey across all channels so repeated deliveries
+        // never re-raise hide_uncertain or double-meter YouTube quota.
+        const lateMarker = await ctx.trx
+          .insertInto('ludy_kernel.external_call')
+          .values({
+            org_id: ctx.orgId,
+            key: `${input.callKey}:late`,
+            module: 'kernel',
+            target: callRow.target,
+            step: 'hide_late',
+            retry_safety: 'idempotent',
+            started_at: ctx.now,
+          })
+          .onConflict((oc) => oc.columns(['org_id', 'key']).doNothing())
+          .returning('id')
+          .executeTakeFirst();
+        if (lateMarker) {
+          firstLateOutcome = true;
+          await ctx.trx
+            .updateTable('ludy_kernel.external_call')
+            .set(
+              result.kind === 'done'
+                ? { state: 'succeeded', finished_at: ctx.now, updated_at: ctx.now }
+                : result.kind === 'rejected'
+                  ? { state: 'failed', error_kind: result.error, error_code: code(result.code, result.error.toUpperCase()), finished_at: ctx.now, updated_at: ctx.now }
+                  : { state: 'failed', error_kind: 'unknown', error_code: code(result.code, 'unknown'), finished_at: ctx.now, updated_at: ctx.now },
+            )
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', lateMarker.id)
+            .execute();
+          if (result.kind === 'done' && ownChannel?.provider === 'youtube') {
+            await countYoutubeReplyUnits(ctx, message.channel_connection_id, YOUTUBE_MODERATE_UNITS);
+          }
+          if (result.kind === 'rejected' && ownChannel?.provider === 'youtube' && code(result.code, result.error.toUpperCase()) === 'YOUTUBE_QUOTA') {
+            await blockYoutubeQuota(ctx, message.channel_connection_id, result.retryAt);
+          }
+        }
+      }
+      let nextActive = keyAttempt !== null ? message.hide_active_calls.filter((k) => k !== input.callKey) : message.hide_active_calls;
+      const raiseUncertain = ((wasActive && transitionedOpenCall) || (wasRevokedStarted && firstLateOutcome)) && result.kind !== 'rejected';
+      if (keyAttempt !== null) {
+        const dirPrefix = `dir:${keyAttempt}:`;
+        const hasOtherAttemptCalls = nextActive.some((k) => callKeyAttempt(message.id, k) === keyAttempt);
+        const dirEntry = message.hide_active_calls.find((k) => k.startsWith(dirPrefix));
+        if (!hasOtherAttemptCalls && dirEntry) {
+          nextActive = nextActive.filter((k) => k !== dirEntry);
+        }
+        if (raiseUncertain && result.kind === 'unknown' && message.hide_request !== null) {
+          const resolvedDir = dirEntry?.slice(dirPrefix.length) || message.hide_request;
+          const ambigTag = `ambig:${resolvedDir}`;
+          if (!nextActive.includes(ambigTag)) nextActive = [...nextActive, ambigTag];
+        }
+      }
+      const activeChanged =
+        nextActive.length !== message.hide_active_calls.length ||
+        nextActive.some((k, idx) => k !== message.hide_active_calls[idx]);
+      const currentAttemptActive =
+        message.hide_request !== null &&
+        nextActive.some((k) => callKeyAttempt(message.id, k) === message.hide_attempt);
+      const keepOverlapForSupersededUnknown = message.hide_request !== null && result.kind === 'unknown';
+      if (activeChanged || raiseUncertain) {
+        await ctx.trx
+          .updateTable('ludy_kernel.conversation_message')
+          .set({
+            ...(activeChanged ? { hide_active_calls: nextActive } : {}),
+            ...(raiseUncertain
+              ? {
+                  hide_uncertain: true,
+                  hide_uncertain_at: dbClockNow(),
+                  ...(currentAttemptActive || keepOverlapForSupersededUnknown ? { hide_overlap_attempt: message.hide_attempt } : {}),
+                }
+              : {}),
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', message.id)
+          .execute();
+      }
+      return { state: 'stale' };
+    }
     const settle = (set: CallSet) =>
       ctx.trx
         .updateTable('ludy_kernel.external_call')
@@ -2569,27 +3962,66 @@ export const conversationHideRecord = defineCommand({
         .execute();
     if (result.kind === 'done') {
       const hide = message.hide_request === 'hide';
+      const { remainingActive, hadOverlap } = await reconcileActiveHideCalls(ctx, message.hide_active_calls, input.callKey);
+      const overlappedThisAttempt = message.hide_overlap_attempt === message.hide_attempt;
+      const keepObservedState = message.hide_contradicted;
+      const keepUncertain = hadOverlap || overlappedThisAttempt || keepObservedState;
+      const preservedAmbigTags = keepUncertain ? message.hide_active_calls.filter((k) => k.startsWith('ambig:')) : [];
+      const nextDoneActive = [...remainingActive, ...preservedAmbigTags];
+      const finalHidden = keepObservedState ? message.hidden_at !== null : hide;
+      const uncertainFloorAt =
+        keepUncertain && keepObservedState && message.hide_observed_at && message.hide_observed_at.getTime() > ctx.now.getTime()
+          ? sql<Date>`GREATEST(pg_catalog.clock_timestamp(), ${message.hide_observed_at.toISOString()}::timestamptz)`
+          : dbClockNow();
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
-        .set({ hidden_at: hide ? ctx.now : null, hidden_by: hide ? message.hidden_by : null, hide_request: null, hide_error_code: null })
+        .set({
+          hidden_at: keepObservedState ? message.hidden_at : hide ? ctx.now : null,
+          hidden_by: finalHidden ? message.hidden_by : null,
+          hide_request: null,
+          hide_requested_at: null,
+          hide_event_id: null,
+          hide_error_code: null,
+          hide_rejected: false,
+          hide_contradicted: false,
+          hide_call_started_at: null,
+          hide_settled_call_started_at: callRow ? sql<Date>`COALESCE(hide_call_started_at, ${callRow.updated_at.toISOString()}::timestamptz)` : sql<Date>`COALESCE(hide_call_started_at, pg_catalog.clock_timestamp())`,
+          hide_active_calls: nextDoneActive,
+          ...(keepUncertain
+            ? {
+                ...(hadOverlap || overlappedThisAttempt ? { hide_overlap_attempt: message.hide_attempt } : { hide_overlap_attempt: null }),
+                hide_uncertain: true,
+                hide_uncertain_at: uncertainFloorAt,
+              }
+            : { hide_overlap_attempt: null, hide_uncertain: false, hide_uncertain_at: null, hide_uncheckable: false, hide_recheck_after: null }),
+          hide_settled_at: dbClockNow(),
+        })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', message.id)
         .execute();
       await settle({ state: 'succeeded' });
       // Hiding or showing a YouTube comment cost 50 units of the project's day, counted with the replies' (a no-op for any other channel).
       await countYoutubeReplyUnits(ctx, message.channel_connection_id, YOUTUBE_MODERATE_UNITS);
-      return { state: hide ? 'hidden' : 'visible' };
+      return { state: finalHidden ? 'hidden' : 'visible' };
     }
+    const nextActive = message.hide_active_calls.filter((k) => k !== input.callKey);
     if (result.kind === 'unknown') {
+      const unknownAmbigTag = message.hide_request === 'hide' || message.hide_request === 'unhide' ? `ambig:${message.hide_request}` : null;
+      const nextUnknownActive = unknownAmbigTag && !nextActive.includes(unknownAmbigTag) ? [...nextActive, unknownAmbigTag] : nextActive;
       // Left requested: the job asks again (the same call, which is safe); after its last try a person asks again.
-      await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ hide_error_code: code(result.code, 'UNKNOWN') }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
+      await ctx.trx
+        .updateTable('ludy_kernel.conversation_message')
+        .set({ hide_error_code: code(result.code, 'UNKNOWN'), hide_rejected: false, hide_uncertain: true, hide_uncertain_at: dbClockNow(), hide_call_started_at: null, hide_active_calls: nextUnknownActive })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', message.id)
+        .execute();
       await settle({ state: 'ambiguous', error_kind: 'unknown', error_code: code(result.code, 'unknown') });
       return { state: 'unknown' };
     }
     const failure = code(result.code, result.error.toUpperCase());
     await ctx.trx
       .updateTable('ludy_kernel.conversation_message')
-      .set({ hide_request: null, hide_error_code: failure, hidden_by: message.hidden_at ? message.hidden_by : null })
+      .set({ hide_request: null, hide_requested_at: null, hide_event_id: null, hide_error_code: failure, hide_rejected: true, hide_contradicted: false, hide_call_started_at: null, hide_active_calls: nextActive, hidden_by: message.hidden_at ? message.hidden_by : null })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', message.id)
       .execute();
@@ -2599,6 +4031,102 @@ export const conversationHideRecord = defineCommand({
       await blockYoutubeQuota(ctx, message.channel_connection_id, result.retryAt);
     }
     return { state: 'failed' };
+  },
+});
+
+// Settles a hide or unhide whose worker job retries ran out (or whose worker died after hide_begin) so the thread does
+// not show "hiding" forever; a person may request the hide again.
+export const conversationHideStale = defineCommand({
+  name: 'kernel.conversation.hide_stale',
+  input: z.strictObject({
+    messageId: zId,
+    force: z.boolean().optional(),
+    hideAttempt: z.number().int().positive().optional(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.conversation_message', id: input.messageId }),
+  handler: async (ctx, input): Promise<{ settled: boolean }> => {
+    requireSystem(ctx);
+    const message = await lockMessage(ctx, input.messageId);
+    if (!message.hide_request) return { settled: false };
+    if (input.hideAttempt !== undefined && input.hideAttempt !== message.hide_attempt) return { settled: false };
+    const callKey = hideCallKey(message.id, message.hide_attempt);
+    const baseCall = await ctx.trx
+      .selectFrom('ludy_kernel.external_call')
+      .select(['id', 'state', 'calls', 'updated_at', 'error_code'])
+      .where('org_id', '=', ctx.orgId)
+      .where('key', '=', callKey)
+      .executeTakeFirst();
+    const seqKeys = Array.from({ length: Math.min(Math.max(baseCall?.calls ?? 1, message.hide_call_seq, 1), 1000) }, (_, i) => hideCallKey(message.id, message.hide_attempt, i + 1));
+    const attemptKeys = [...new Set([...seqKeys, ...message.hide_active_calls.filter((k) => callKeyAttempt(message.id, k) === message.hide_attempt)])];
+    const attemptCalls = await ctx.trx
+      .selectFrom('ludy_kernel.external_call')
+      .select(['id', 'state', 'external_ref', 'updated_at', 'error_code'])
+      .where('org_id', '=', ctx.orgId)
+      .where('key', 'in', attemptKeys)
+      .execute();
+    const openCalls = attemptCalls.filter((c) => c.state === 'started' || c.state === 'ambiguous');
+    const workerLostCalls = attemptCalls.filter((c) => c.state === 'failed' && c.external_ref === 'worker_lost');
+    const hasWorkerLostCall = workerLostCalls.length > 0;
+    if (input.force) {
+      if (input.hideAttempt === undefined || input.hideAttempt !== message.hide_attempt) return { settled: false };
+      if (attemptCalls.some((c) => c.state === 'succeeded')) return { settled: false };
+      if (attemptCalls.length > 0 && openCalls.length === 0 && !hasWorkerLostCall) return { settled: false };
+    } else {
+      if (openCalls.length === 0) {
+        if (!hasWorkerLostCall) return { settled: false };
+        const latestLostMs = Math.max(...workerLostCalls.map((c) => c.updated_at.getTime()));
+        if (ctx.now.getTime() - latestLostMs <= CONVERSATION_CALL_STALE_MS) return { settled: false };
+      } else {
+        const latestOpenMs = Math.max(...openCalls.map((c) => c.updated_at.getTime()));
+        if (ctx.now.getTime() - latestOpenMs <= CONVERSATION_CALL_STALE_MS) return { settled: false };
+      }
+    }
+    const hasStarted = openCalls.some((c) => c.state === 'started') || hasWorkerLostCall;
+    const errorCode = message.hide_error_code ?? (hasStarted ? 'WORKER_LOST' : openCalls.length > 0 ? 'UNKNOWN' : 'HIDE_FAILED');
+    const callStartedOrAmbiguous = openCalls.length > 0 || hasWorkerLostCall;
+    const staleAttemptDirPrefix = `dir:${message.hide_attempt}:`;
+    const staleBase = message.hide_active_calls.filter(
+      (k) => callKeyAttempt(message.id, k) !== message.hide_attempt && !k.startsWith(staleAttemptDirPrefix),
+    );
+    const staleAmbigTag = callStartedOrAmbiguous && !staleBase.includes(`ambig:${message.hide_request}`) ? [`ambig:${message.hide_request}`] : [];
+    const nextActive = [...staleBase, ...staleAmbigTag];
+    await ctx.trx
+      .updateTable('ludy_kernel.conversation_message')
+      .set({
+        hide_request: null,
+        hide_requested_at: null,
+        hide_event_id: null,
+        hide_error_code: errorCode,
+        hide_rejected: !callStartedOrAmbiguous,
+        hide_contradicted: false,
+        hide_call_started_at: null,
+        hide_active_calls: nextActive,
+        hidden_by: message.hidden_at ? message.hidden_by : null,
+        ...(callStartedOrAmbiguous ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : {}),
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', message.id)
+      .execute();
+    for (const attemptCall of openCalls) {
+      await ctx.trx
+        .updateTable('ludy_kernel.external_call')
+        .set({
+          state: 'failed',
+          error_kind: 'unknown',
+          error_code: attemptCall.error_code ?? errorCode,
+          ...(attemptCall.state === 'started' ? { external_ref: 'worker_lost' } : {}),
+          finished_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', attemptCall.id)
+        .where('state', 'in', ['started', 'ambiguous'])
+        .execute();
+    }
+    return { settled: true };
   },
 });
 
@@ -2613,17 +4141,18 @@ async function mayAssign(ctx: CommandContext, conversation: ConversationRow, use
   if (!member || member.role === 'viewer') return false;
   if (member.role === 'owner' || member.role === 'admin') return true;
   if (conversation.kind === 'direct' || conversation.kind === 'email') {
-    // A private message or an email is handled by a member who holds the permission to read it (the desk.agent role, CV3), through an org-wide assignment.
+    // A private message or an email is handled by a member who holds both direct-read and direct-write permissions (the desk.agent role, CV3/#2331), through an org-wide assignment.
     const held = await ctx.trx
       .selectFrom('ludy_kernel.role_assignment as a')
       .innerJoin('ludy_kernel.role_permission as p', 'p.role_key', 'a.role_key')
-      .select('a.id')
+      .select('p.permission')
       .where('a.org_id', '=', ctx.orgId)
       .where('a.user_id', '=', userId)
       .where('a.legal_entity_id', 'is', null)
-      .where('p.permission', '=', 'kernel.conversation.direct.read')
-      .executeTakeFirst();
-    if (!held) return false;
+      .where('p.permission', 'in', ['kernel.conversation.direct.read', 'kernel.conversation.direct.write'])
+      .execute();
+    const perms = new Set(held.map((r) => r.permission));
+    if (!perms.has('kernel.conversation.direct.read') || !perms.has('kernel.conversation.direct.write')) return false;
   }
   const rows = await ctx.trx.selectFrom('ludy_kernel.channel_access').select('channel_connection_id').where('org_id', '=', ctx.orgId).where('user_id', '=', userId).execute();
   return rows.length === 0 || rows.some((r) => r.channel_connection_id === conversation.channel_connection_id);
@@ -2639,6 +4168,7 @@ export const conversationAssign = defineCommand({
   handler: async (ctx, input): Promise<{ conversationId: string }> => {
     requireUser(ctx);
     const conversation = await lockConversation(ctx, input.conversationId);
+    await requireConversationWriteAccess(ctx, conversation.kind, conversation.channel_connection_id);
     if (input.assigneeUserId && !(await mayAssign(ctx, conversation, input.assigneeUserId))) {
       throw new DomainError('ASSIGNEE_NOT_ALLOWED', 422, 'Người này không xử lý được hội thoại này');
     }
@@ -2658,6 +4188,7 @@ export const conversationResolve = defineCommand({
   handler: async (ctx, input): Promise<{ conversationId: string }> => {
     const me = requireUser(ctx);
     const conversation = await lockConversation(ctx, input.conversationId);
+    await requireConversationWriteAccess(ctx, conversation.kind, conversation.channel_connection_id);
     if (conversation.status !== 'resolved') {
       await ctx.trx.updateTable('ludy_kernel.conversation').set({ status: 'resolved', resolved_at: ctx.now, resolved_by: me, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', conversation.id).execute();
     }
@@ -2676,6 +4207,7 @@ export const conversationReopen = defineCommand({
   handler: async (ctx, input): Promise<{ conversationId: string }> => {
     requireUser(ctx);
     const conversation = await lockConversation(ctx, input.conversationId);
+    await requireConversationWriteAccess(ctx, conversation.kind, conversation.channel_connection_id);
     if (conversation.status === 'resolved') {
       // New when the customer wrote last, pending when the org did.
       const last = await ctx.trx
@@ -2708,6 +4240,7 @@ export const conversationNoteAdd = defineCommand({
   handler: async (ctx, input): Promise<{ noteId: string }> => {
     const me = requireUser(ctx);
     const conversation = await lockConversation(ctx, input.conversationId);
+    await requireConversationWriteAccess(ctx, conversation.kind, conversation.channel_connection_id);
     const note = await ctx.trx
       .insertInto('ludy_kernel.conversation_note')
       .values({ org_id: ctx.orgId, conversation_id: conversation.id, author_user_id: me, body: input.body, created_at: ctx.now })
@@ -2733,6 +4266,7 @@ export const conversationFollowUp = defineCommand({
   handler: async (ctx, input): Promise<ConversationFollowedUp> => {
     requireUser(ctx);
     const conversation = await lockConversation(ctx, input.conversationId);
+    await requireConversationWriteAccess(ctx, conversation.kind, conversation.channel_connection_id);
     const created = await ctx.run<{ taskId: string }>('kernel.task.create_from_conversation', {
       conversationId: conversation.id,
       title: input.title,
@@ -2786,10 +4320,48 @@ export const conversationLinkContact = defineCommand({
   target: (input) => ({ type: 'kernel.conversation', id: input.conversationId }),
   handler: async (ctx, input): Promise<{ conversationId: string }> => {
     requireUser(ctx);
-    const conversation = await lockConversation(ctx, input.conversationId);
+    const convPeek = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select(['id', 'identity_id', 'kind', 'channel_connection_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.conversationId)
+      .executeTakeFirst();
+    if (!convPeek) throw notFound();
+    await requireConversationWriteAccess(ctx, convPeek.kind, convPeek.channel_connection_id);
     if (input.partyId) {
       const party = await ctx.trx.selectFrom('ludy_kernel.party').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.partyId).executeTakeFirst();
       if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ này');
+    }
+    // Lock the target conversation and all matching same-kind verified sibling threads in deterministic id order in PostgreSQL
+    // while returning only the target conversation row (matching erase_contact) so large histories do not transfer unbounded lists.
+    const locked = await sql<{ id: string; identity_id: string | null; kind: string; channel_connection_id: string }>`
+      WITH locked AS MATERIALIZED (
+        SELECT c.id, c.identity_id, c.kind, c.channel_connection_id
+        FROM ludy_kernel.conversation c
+        WHERE c.org_id = ${ctx.orgId}::uuid
+          AND (
+            c.id = ${convPeek.id}::uuid
+            OR (
+              ${convPeek.identity_id !== null}
+              AND c.identity_id = ${convPeek.identity_id}::uuid
+              AND c.kind = ${convPeek.kind}
+              AND c.sender_unverified = false
+            )
+          )
+        ORDER BY c.id
+        FOR UPDATE OF c
+      )
+      SELECT id, identity_id, kind, channel_connection_id
+      FROM locked
+      WHERE id = ${convPeek.id}::uuid`.execute(ctx.trx);
+    const conversation = locked.rows[0];
+    if (!conversation) throw notFound();
+    if (
+      conversation.identity_id !== convPeek.identity_id ||
+      conversation.kind !== convPeek.kind ||
+      conversation.channel_connection_id !== convPeek.channel_connection_id
+    ) {
+      throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
     }
     // A person's decision about who this is: it holds for the customer's other threads of the same kind, never across kinds.
     await ctx.trx.updateTable('ludy_kernel.conversation').set({ party_id: input.partyId, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', conversation.id).execute();
@@ -2822,6 +4394,7 @@ export const conversationSetIntent = defineCommand({
   handler: async (ctx, input): Promise<{ conversationId: string; intent: ConversationIntent | null }> => {
     const me = requireUser(ctx);
     const conversation = await lockConversation(ctx, input.conversationId);
+    await requireConversationWriteAccess(ctx, conversation.kind, conversation.channel_connection_id);
     const row = await ctx.trx.selectFrom('ludy_kernel.conversation').select('intent').where('org_id', '=', ctx.orgId).where('id', '=', conversation.id).executeTakeFirstOrThrow();
     const before = (row.intent as ConversationIntent | null) ?? null;
     if (before !== input.intent) {
@@ -3024,6 +4597,7 @@ export const conversationComposing = defineCommand({
       .where('id', '=', input.conversationId)
       .executeTakeFirst();
     if (!thread) throw notFound();
+    await requireConversationWriteAccess(ctx, thread.kind, thread.channel_connection_id);
     const current = await ctx.trx
       .selectFrom('ludy_kernel.conversation_composing')
       .select('updated_at')
@@ -3201,7 +4775,45 @@ export const conversationRetentionSet = defineCommand({
 });
 
 // Deletes threads and what hangs on them (messages, notes and read marks go with a thread by the foreign keys). Returns counts.
-async function deleteThreads(ctx: CommandContext, filter: ReturnType<typeof sql>): Promise<{ threads: number; messages: number }> {
+async function deleteThreads(
+  ctx: CommandContext,
+  filter: ReturnType<typeof sql>,
+  prelockedYtIds?: ReadonlySet<string>,
+): Promise<{ threads: number; messages: number }> {
+  // Lock only the affected YouTube connections FIRST with FOR NO KEY UPDATE (before touching mail_message / conversation /
+  // conversation_message) so our lock order matches conversationHideRecord and ingestEvents (channel_connection -> conversation_message)
+  // while remaining compatible with ingestEvents' FOR KEY SHARE and serializing hide_uncertain_pages scrubbing.
+  let ytRows: Array<{ id: string }>;
+  if (prelockedYtIds) {
+    const affectedYt = await sql<{ id: string }>`
+      SELECT DISTINCT cc.id
+      FROM ludy_kernel.channel_connection cc
+      JOIN ludy_kernel.conversation c
+        ON c.org_id = cc.org_id AND c.channel_connection_id = cc.id
+      WHERE cc.org_id = ${ctx.orgId}::uuid
+        AND cc.provider = 'youtube'
+        AND ${filter}`.execute(ctx.trx);
+    for (const r of affectedYt.rows) {
+      if (!prelockedYtIds.has(r.id)) {
+        throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
+      }
+    }
+    ytRows = affectedYt.rows;
+  } else {
+    const lockedYt = await sql<{ id: string }>`
+      SELECT cc.id
+      FROM ludy_kernel.channel_connection cc
+      WHERE cc.org_id = ${ctx.orgId}::uuid
+        AND cc.provider = 'youtube'
+        AND cc.id IN (
+          SELECT DISTINCT c.channel_connection_id
+          FROM ludy_kernel.conversation c
+          WHERE c.org_id = ${ctx.orgId}::uuid AND ${filter}
+        )
+      ORDER BY cc.id
+      FOR NO KEY UPDATE`.execute(ctx.trx);
+    ytRows = lockedYt.rows;
+  }
   // The mails the org sent in answer on an email thread (#2439) carry the customer's address, their subject and the answer's text: all three are dropped
   // with the thread (the keyed hash stays, so a bounce still suppresses the address). A mail still queued then fails at send time with no address.
   await sql`
@@ -3213,11 +4825,72 @@ async function deleteThreads(ctx: CommandContext, filter: ReturnType<typeof sql>
     WITH gone AS (DELETE FROM ludy_kernel.conversation c WHERE c.org_id = ${ctx.orgId}::uuid AND ${filter} RETURNING c.id)
     SELECT (SELECT count(*) FROM gone)::text AS threads,
            (SELECT count(*) FROM ludy_kernel.conversation_message m WHERE m.org_id = ${ctx.orgId}::uuid AND m.conversation_id IN (SELECT id FROM gone))::text AS messages`.execute(ctx.trx);
+  const threads = Number(rows[0]?.threads ?? 0);
+  const messages = Number(rows[0]?.messages ?? 0);
+  if (threads > 0 && ytRows.length > 0) {
+    const lockedIds = ytRows.map((r) => r.id);
+    await sql`
+      UPDATE ludy_kernel.channel_connection cc
+      SET hide_uncertain_pages = pg_catalog.jsonb_strip_nulls(
+        pg_catalog.jsonb_build_object(
+          'heldPageToken', cc.hide_uncertain_pages->'heldPageToken',
+          'preferTargets', cc.hide_uncertain_pages->'preferTargets',
+          'targets', CASE
+            WHEN pg_catalog.jsonb_typeof(cc.hide_uncertain_pages->'targets') = 'object' THEN (
+              SELECT NULLIF(pg_catalog.jsonb_object_agg(kv.key, pg_catalog.to_jsonb(kv.value)), '{}'::jsonb)
+              FROM pg_catalog.jsonb_each_text(cc.hide_uncertain_pages->'targets') kv
+              WHERE (
+                kv.key LIKE 'thread:%'
+                AND EXISTS (
+                  SELECT 1 FROM ludy_kernel.conversation c
+                  WHERE c.org_id = cc.org_id
+                    AND c.channel_connection_id = cc.id
+                    AND c.external_thread_id = pg_catalog.substr(kv.key, 8)
+                )
+              ) OR (
+                kv.key LIKE 'video:%'
+                AND EXISTS (
+                  SELECT 1 FROM ludy_kernel.conversation_message m
+                  JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
+                  WHERE m.org_id = cc.org_id
+                    AND m.channel_connection_id = cc.id
+                    AND m.hide_uncertain = true
+                    AND m.kind = 'comment_thread'
+                    AND m.direction = 'in'
+                    AND m.external_message_id = c.external_thread_id
+                    AND c.external_post_id = pg_catalog.substr(kv.key, 7)
+                )
+              )
+            )
+            ELSE NULL
+          END,
+          'deferredThreads', CASE
+            WHEN pg_catalog.jsonb_typeof(cc.hide_uncertain_pages->'deferredThreads') = 'array' THEN (
+              SELECT pg_catalog.jsonb_agg(elem)
+              FROM pg_catalog.jsonb_array_elements(cc.hide_uncertain_pages->'deferredThreads') elem
+              WHERE EXISTS (
+                SELECT 1 FROM ludy_kernel.conversation c
+                WHERE c.org_id = cc.org_id
+                  AND c.channel_connection_id = cc.id
+                  AND c.external_thread_id = elem->>'id'
+              )
+            )
+            ELSE NULL
+          END
+        )
+      )
+      WHERE cc.org_id = ${ctx.orgId}::uuid
+        AND cc.id = ANY (${lockedIds}::uuid[])
+        AND (
+          pg_catalog.jsonb_typeof(cc.hide_uncertain_pages->'targets') = 'object'
+          OR pg_catalog.jsonb_typeof(cc.hide_uncertain_pages->'deferredThreads') = 'array'
+        )`.execute(ctx.trx);
+  }
   // What an AI coworker proposed to send into these threads (E4 #3863: a reply, a private reply, hiding a comment) holds the thread's or the message's id and, for a reply, the text, in the proposal's payload. It goes
   // with the thread, pending or decided (a decided proposal is frozen against the tenant, so the database's definer does it). The definer runs after the delete and takes no ids: it blanks the proposals whose
   // thread or message no longer exists, so it cannot reach a live thread's, and a large purge builds no id lists (#4160).
   await eraseGoneProposals(ctx);
-  return { threads: Number(rows[0]?.threads ?? 0), messages: Number(rows[0]?.messages ?? 0) };
+  return { threads, messages };
 }
 
 // Blanks, rejects (a pending one) and audits the Engage proposals that name a conversation or a message the org no longer has; run after the deletes. Answers how many.
@@ -3250,6 +4923,27 @@ async function deleteOrphanIdentities(ctx: CommandContext): Promise<number> {
   return Number(rows[0]?.n ?? 0);
 }
 
+// Deletes all comment-thread messages authored by the target identities and marks any affected active drafts stale in one set-based statement.
+// Callers must lock affected conversation rows FOR UPDATE before calling so openDraft cannot race with the DELETE/UPDATE snapshot.
+async function deleteAuthoredMessages(ctx: CommandContext, authorIdentityIds: readonly string[]): Promise<number> {
+  if (authorIdentityIds.length === 0) return 0;
+  const { rows } = await sql<{ count: string }>`
+    WITH gone AS (
+      DELETE FROM ludy_kernel.conversation_message m
+      WHERE m.org_id = ${ctx.orgId}::uuid AND m.author_identity_id = ANY(${authorIdentityIds}::uuid[])
+      RETURNING m.conversation_id
+    ),
+    staled AS (
+      UPDATE ludy_kernel.conversation_draft d
+      SET state = 'stale', body = NULL, decided_at = ${ctx.now}::timestamptz
+      WHERE d.org_id = ${ctx.orgId}::uuid
+        AND d.conversation_id IN (SELECT DISTINCT conversation_id FROM gone)
+        AND d.state IN ('requested', 'live')
+    )
+    SELECT pg_catalog.count(*)::text AS count FROM gone`.execute(ctx.trx);
+  return Number(rows[0]?.count ?? 0);
+}
+
 // Erases one customer at the org's request (a data subject asking, or the org's own decision): every thread of the person whose
 // thread this is, with its messages, notes and read marks, and the person's identity. A comment thread that others replied in goes
 // whole, since a reply is stored with its thread, not with its author. Irreversible, so R3 (a fresh second factor), owners and
@@ -3264,8 +4958,147 @@ export const conversationEraseContact = defineCommand({
   target: (input) => ({ type: 'kernel.conversation', id: input.conversationId }),
   handler: async (ctx, input): Promise<ConversationErased> => {
     requireUser(ctx);
-    const conversation = await lockConversation(ctx, input.conversationId);
-    // The person: the thread's own customer, or the author of the message named (a customer who only replied in this thread).
+    // Peek at the conversation, optional message author, and identity before acquiring locks so the lock hierarchy stays strictly
+    // channel_connection -> lockCustomerKeys -> conversation_identity -> conversation -> conversation_message -> conversation_draft across all commands.
+    const convPeek = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select(['id', 'identity_id', 'kind'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.conversationId)
+      .executeTakeFirst();
+    if (!convPeek) throw notFound();
+    let subjectPeek = convPeek.identity_id;
+    if (input.messageId) {
+      const msgPeek = await ctx.trx
+        .selectFrom('ludy_kernel.conversation_message')
+        .select('author_identity_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('conversation_id', '=', convPeek.id)
+        .where('id', '=', input.messageId)
+        .executeTakeFirst();
+      if (!msgPeek?.author_identity_id) throw new DomainError('MESSAGE_NOT_FOUND', 404, 'Không tìm thấy tin của khách này');
+      subjectPeek = msgPeek.author_identity_id;
+    }
+    const subjectRowPeek = subjectPeek
+      ? await ctx.trx
+          .selectFrom('ludy_kernel.conversation_identity')
+          .select(['id', 'provider', 'external_user_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', subjectPeek)
+          .executeTakeFirst()
+      : undefined;
+    // Lock affected YouTube channel_connection rows BEFORE customer/identity/conversation locks so erase_contact shares
+    // channel_connection -> conversation lock order with ingestEvents, conversationEraseChannel, conversationPurgeExpired, and conversationHideRecord.
+    // Lock all YouTube connections of the org when subjectRowPeek is YouTube so a thread committed on another YouTube connection
+    // before lockCustomerKeys cannot invert channel_connection -> conversation inside deleteThreads.
+    const prelockedYtRows =
+      subjectRowPeek?.provider === 'youtube'
+        ? await sql<{ id: string }>`
+            SELECT cc.id
+            FROM ludy_kernel.channel_connection cc
+            WHERE cc.org_id = ${ctx.orgId}::uuid
+              AND cc.provider = 'youtube'
+            ORDER BY cc.id
+            FOR NO KEY UPDATE`.execute(ctx.trx)
+        : await sql<{ id: string }>`
+            SELECT cc.id
+            FROM ludy_kernel.channel_connection cc
+            WHERE cc.org_id = ${ctx.orgId}::uuid
+              AND cc.provider = 'youtube'
+              AND cc.id IN (
+                SELECT DISTINCT c.channel_connection_id
+                FROM ludy_kernel.conversation c
+                WHERE c.org_id = ${ctx.orgId}::uuid
+                  AND c.id = ${convPeek.id}::uuid
+              )
+            ORDER BY cc.id
+            FOR NO KEY UPDATE`.execute(ctx.trx);
+    const prelockedYtIds = new Set(prelockedYtRows.rows.map((r) => r.id));
+    let tombstoneKey: string | undefined;
+    let isPeekK1 = false;
+    const identityLockIds: string[] = subjectPeek ? [subjectPeek] : [];
+    if (subjectRowPeek) {
+      const lockKeys: string[] = [];
+      isPeekK1 = TOMBSTONE_KEY_RE.test(subjectRowPeek.external_user_id);
+      if (isPeekK1) {
+        tombstoneKey = subjectRowPeek.external_user_id;
+        lockKeys.push(tombstoneKey);
+      } else {
+        const h = await sql<{ h: string }>`SELECT ludy_kernel.conversation_identity_hash(${subjectRowPeek.provider}, ${subjectRowPeek.external_user_id}) AS h`.execute(ctx.trx);
+        tombstoneKey = `erased:${h.rows[0]?.h ?? ''}`;
+        lockKeys.push(tombstoneKey, subjectRowPeek.external_user_id);
+        const k1Peek = await ctx.trx
+          .selectFrom('ludy_kernel.conversation_identity')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('provider', '=', subjectRowPeek.provider)
+          .where('external_user_id', '=', tombstoneKey)
+          .executeTakeFirst();
+        if (k1Peek) identityLockIds.push(k1Peek.id);
+      }
+      await lockCustomerKeys(ctx, subjectRowPeek.provider, lockKeys);
+    }
+    if (identityLockIds.length > 0) await lockIdentityIds(ctx, identityLockIds);
+    // Lock matching identity rows via primary key or conversation_identity_external_uq (O(1)) before locking any conversation rows.
+    const lockedIdentities =
+      subjectRowPeek && tombstoneKey
+        ? isPeekK1
+          ? await ctx.trx
+              .selectFrom('ludy_kernel.conversation_identity')
+              .select(['id', 'external_user_id'])
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', subjectRowPeek.id)
+              .orderBy('id')
+              .forUpdate()
+              .execute()
+          : await ctx.trx
+              .selectFrom('ludy_kernel.conversation_identity')
+              .select(['id', 'external_user_id'])
+              .where('org_id', '=', ctx.orgId)
+              .where('provider', '=', subjectRowPeek.provider)
+              .where('external_user_id', 'in', [tombstoneKey, subjectRowPeek.external_user_id])
+              .orderBy('id')
+              .forUpdate()
+              .execute()
+        : [];
+    const k1Row = lockedIdentities.find((row) => TOMBSTONE_KEY_RE.test(row.external_user_id));
+    // Delete only the target subject's threads and authored messages (matching detail.others and personal_data_find counts),
+    // while locking any matching k1 tombstone row for safe watermark consolidation afterward.
+    const plainRow = !isPeekK1 ? lockedIdentities.find((row) => row.id === subjectRowPeek?.id && !TOMBSTONE_KEY_RE.test(row.external_user_id)) : undefined;
+    const targetIds = subjectPeek ? [subjectPeek] : [];
+    // Lock the target conversation, all customer-owned threads, and any other threads holding comments by targetIds via three indexed
+    // UNION branches before taking FOR UPDATE OF c in deterministic id order, returning only the single target conversation row.
+    const lockedConvs = await sql<ConversationRow>`
+      WITH target_convs AS (
+        SELECT ${convPeek.id}::uuid AS id
+        UNION
+        SELECT c.id
+        FROM ludy_kernel.conversation c
+        WHERE c.org_id = ${ctx.orgId}::uuid
+          AND ${targetIds.length > 0}
+          AND c.identity_id IS NOT NULL
+          AND c.identity_id = ANY(${targetIds}::uuid[])
+        UNION
+        SELECT m.conversation_id AS id
+        FROM ludy_kernel.conversation_message m
+        WHERE m.org_id = ${ctx.orgId}::uuid
+          AND ${targetIds.length > 0}
+          AND m.author_identity_id IS NOT NULL
+          AND m.author_identity_id = ANY(${targetIds}::uuid[])
+      ),
+      locked AS MATERIALIZED (
+        SELECT c.*
+        FROM ludy_kernel.conversation c
+        WHERE c.org_id = ${ctx.orgId}::uuid
+          AND c.id IN (SELECT id FROM target_convs)
+        ORDER BY c.id
+        FOR UPDATE OF c
+      )
+      SELECT ${sql.raw(CONVERSATION_COLUMNS.join(', '))}
+      FROM locked
+      WHERE id = ${convPeek.id}::uuid`.execute(ctx.trx);
+    const conversation = lockedConvs.rows[0];
+    if (!conversation) throw notFound();
     let subject = conversation.identity_id;
     if (input.messageId) {
       const m = await ctx.trx
@@ -3278,38 +5111,84 @@ export const conversationEraseContact = defineCommand({
       if (!m?.author_identity_id) throw new DomainError('MESSAGE_NOT_FOUND', 404, 'Không tìm thấy tin của khách này');
       subject = m.author_identity_id;
     }
-    // The customer's lock first: an intake of theirs in flight finishes before this reads or deletes, and one that starts later sees the tombstone.
-    const subjectRow = subject
-      ? await ctx.trx.selectFrom('ludy_kernel.conversation_identity').select(['provider', 'external_user_id']).where('org_id', '=', ctx.orgId).where('id', '=', subject).executeTakeFirst()
-      : undefined;
-    if (subjectRow) await customerLock(ctx, subjectRow.provider, subjectRow.external_user_id);
-    const filter = subject ? sql`c.identity_id = ${subject}::uuid` : sql`c.id = ${conversation.id}::uuid`;
-    const erased = await deleteThreads(ctx, filter);
+    if (subject !== subjectPeek || (subjectRowPeek && !k1Row && !plainRow)) {
+      throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
+    }
+    const erased =
+      targetIds.length > 0
+        ? await deleteThreads(ctx, sql`c.identity_id = ANY(${targetIds}::uuid[])`, prelockedYtIds)
+        : await deleteThreads(ctx, sql`c.id = ${conversation.id}::uuid`, prelockedYtIds);
     if (subject) {
       // What the customer wrote in other people's comment threads goes too, wherever it is (a reply is stored with the thread, not with
-      // its author).
-      const others = await sql<{ conversation_id: string }>`
-        DELETE FROM ludy_kernel.conversation_message m WHERE m.org_id = ${ctx.orgId}::uuid AND m.author_identity_id = ${subject}::uuid RETURNING m.conversation_id`.execute(ctx.trx);
-      erased.messages += others.rows.length;
+      // its author), and any live or requested drafts on those locked threads go stale atomically inside PostgreSQL.
+      const count = await deleteAuthoredMessages(ctx, targetIds);
+      erased.messages += count;
       // What an AI coworker proposed about those comments (a private reply to one, hiding one: E4 #3863) names them by message id, and goes with them: the definer finds what lost its message.
-      await eraseGoneProposals(ctx);
-      // A draft Vy wrote in one of those threads read what the customer wrote: it goes stale with its text.
-      await staleDrafts(ctx, [...new Set(others.rows.map((r) => r.conversation_id))]);
+      if (count > 0) await eraseGoneProposals(ctx);
       // The identity stays as a tombstone: no name, no party, and no platform id, only a keyed hash of it, so the intake still recognises
       // the customer (and refuses anything dated at or before now) while a copy of the database or the export cannot name them.
-      const who = subjectRow;
-      if (who) {
-        const h = await sql<{ h: string }>`SELECT ludy_kernel.conversation_identity_hash(${who.provider}, ${who.external_user_id}) AS h`.execute(ctx.trx);
-        const key = `erased:${h.rows[0]?.h ?? ''}`;
-        // A customer erased before, who came back and is erased again within the tombstone's 30 days: the old tombstone is replaced by
-        // this one (the key is unique), which carries the later erasure time.
-        await ctx.trx.deleteFrom('ludy_kernel.conversation_identity').where('org_id', '=', ctx.orgId).where('external_user_id', '=', key).where('id', '<>', subject).execute();
-        await ctx.trx
-          .updateTable('ludy_kernel.conversation_identity')
-          .set({ display_name: null, party_id: null, external_user_id: key, erased_at: ctx.now, updated_at: ctx.now })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', subject)
-          .execute();
+      const subjectRow = k1Row ?? plainRow;
+      if (subjectRow && tombstoneKey) {
+        if (k1Row && plainRow && k1Row.id !== plainRow.id) {
+          // Compare watermarks in PostgreSQL (and keep k1Row if still referenced by any legacy rows) so whichever row carries the
+          // later erased_at survives at full microsecond precision without tripping the deferred tombstone-delete or reference guard.
+          const cmp = await sql<{ keep_k1: boolean }>`
+            SELECT (
+              EXISTS (SELECT 1 FROM ludy_kernel.conversation c WHERE c.org_id = k.org_id AND c.identity_id = k.id)
+              OR EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m WHERE m.org_id = k.org_id AND m.author_identity_id = k.id)
+              OR (k.erased_at IS NOT NULL AND (p.erased_at IS NULL OR k.erased_at >= p.erased_at))
+            ) AS keep_k1
+            FROM ludy_kernel.conversation_identity k
+            JOIN ludy_kernel.conversation_identity p ON p.org_id = k.org_id
+            WHERE k.org_id = ${ctx.orgId}::uuid AND k.id = ${k1Row.id}::uuid AND p.id = ${plainRow.id}::uuid`.execute(ctx.trx);
+          if (cmp.rows[0]?.keep_k1) {
+            const upd = await ctx.trx
+              .updateTable('ludy_kernel.conversation_identity')
+              .set({
+                display_name: null,
+                party_id: null,
+                erased_at: sql<Date>`GREATEST(
+                  pg_catalog.clock_timestamp(),
+                  COALESCE(ludy_kernel.conversation_identity.erased_at, pg_catalog.clock_timestamp()),
+                  COALESCE(
+                    (SELECT p.erased_at FROM ludy_kernel.conversation_identity p WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ${plainRow.id}::uuid),
+                    pg_catalog.clock_timestamp()
+                  )
+                )`,
+                updated_at: ctx.now,
+              })
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', k1Row.id)
+              .executeTakeFirst();
+            if (Number(upd.numUpdatedRows) !== 1) throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
+            await ctx.trx.deleteFrom('ludy_kernel.conversation_identity').where('org_id', '=', ctx.orgId).where('id', '=', plainRow.id).execute();
+          } else {
+            await ctx.trx.deleteFrom('ludy_kernel.conversation_identity').where('org_id', '=', ctx.orgId).where('id', '=', k1Row.id).execute();
+            const upd = await ctx.trx
+              .updateTable('ludy_kernel.conversation_identity')
+              .set({ display_name: null, party_id: null, external_user_id: tombstoneKey, erased_at: sql<Date>`pg_catalog.clock_timestamp()`, updated_at: ctx.now })
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', plainRow.id)
+              .executeTakeFirst();
+            if (Number(upd.numUpdatedRows) !== 1) throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
+          }
+        } else if (k1Row) {
+          const upd = await ctx.trx
+            .updateTable('ludy_kernel.conversation_identity')
+            .set({ display_name: null, party_id: null, erased_at: sql<Date>`pg_catalog.clock_timestamp()`, updated_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', k1Row.id)
+            .executeTakeFirst();
+          if (Number(upd.numUpdatedRows) !== 1) throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
+        } else if (plainRow) {
+          const upd = await ctx.trx
+            .updateTable('ludy_kernel.conversation_identity')
+            .set({ display_name: null, party_id: null, external_user_id: tombstoneKey, erased_at: sql<Date>`pg_catalog.clock_timestamp()`, updated_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', plainRow.id)
+            .executeTakeFirst();
+          if (Number(upd.numUpdatedRows) !== 1) throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
+        }
       }
     }
     ctx.audit({ threads: erased.threads, messages: erased.messages, kind: conversation.kind });
@@ -3594,12 +5473,78 @@ export const conversationPurgeExpired = defineCommand({
       if (left > 0) ctx.audit({ threads: 0, messages: 0, identities: left, retention_months: null });
       return { threads: 0, messages: 0, identities: left, more: false };
     }
-    const { rows } = await sql<{ id: string }>`
-      SELECT c.id FROM ludy_kernel.conversation c
-      WHERE c.org_id = ${ctx.orgId}::uuid
-        AND COALESCE(c.last_message_at, c.opened_at) < ${ctx.now}::timestamptz - pg_catalog.make_interval(months => ${retention.retentionMonths}::int)
-      ORDER BY COALESCE(c.last_message_at, c.opened_at), c.id LIMIT ${input.limit}
-      FOR UPDATE SKIP LOCKED`.execute(ctx.trx);
+    // Advance across bounded candidate slices via keyset pagination whenever a front batch is completely locked,
+    // locking only YouTube connections in each slice in strictly ascending cc.id order (SKIP LOCKED) before conversation rows.
+    const cutoffSql = sql`${ctx.now}::timestamptz - pg_catalog.make_interval(months => ${retention.retentionMonths}::int)`;
+    const candidateLimit = Math.min(Math.max(input.limit * 4, 50), 1000);
+    let cursorTs: string | null = null;
+    let cursorId: string | null = null;
+    let maxLockedYtId: string | null = null;
+    const allLockedYtIds: string[] = [];
+    let rows: Array<{ id: string }> = [];
+    let exhausted = false;
+    for (let scan = 0; scan < 10 && rows.length === 0 && !exhausted; scan++) {
+      const candidates: { rows: Array<{ id: string; channel_connection_id: string; sort_ts_iso: string }> } = await sql<{
+        id: string;
+        channel_connection_id: string;
+        sort_ts_iso: string;
+      }>`
+        SELECT
+          c.id,
+          c.channel_connection_id,
+          pg_catalog.to_char(COALESCE(c.last_message_at, c.opened_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS sort_ts_iso
+        FROM ludy_kernel.conversation c
+        WHERE c.org_id = ${ctx.orgId}::uuid
+          AND COALESCE(c.last_message_at, c.opened_at) < ${cutoffSql}
+          ${cursorTs !== null && cursorId !== null
+            ? sql`AND (
+              COALESCE(c.last_message_at, c.opened_at) > ${cursorTs}::timestamptz
+              OR (COALESCE(c.last_message_at, c.opened_at) = ${cursorTs}::timestamptz AND c.id > ${cursorId}::uuid)
+            )`
+            : sql``}
+        ORDER BY COALESCE(c.last_message_at, c.opened_at), c.id
+        LIMIT ${candidateLimit}`.execute(ctx.trx);
+      if (candidates.rows.length === 0) {
+        exhausted = true;
+        break;
+      }
+      const last = candidates.rows[candidates.rows.length - 1]!;
+      cursorTs = last.sort_ts_iso;
+      cursorId = last.id;
+      if (candidates.rows.length < candidateLimit) exhausted = true;
+      const candidateConnIds = [...new Set(candidates.rows.map((r) => r.channel_connection_id))];
+      const lockedYt: { rows: Array<{ id: string }> } = await sql<{ id: string }>`
+        SELECT cc.id
+        FROM ludy_kernel.channel_connection cc
+        WHERE cc.org_id = ${ctx.orgId}::uuid
+          AND cc.provider = 'youtube'
+          AND cc.id = ANY (${candidateConnIds}::uuid[])
+          ${maxLockedYtId !== null ? sql`AND cc.id > ${maxLockedYtId}::uuid` : sql``}
+        ORDER BY cc.id
+        FOR NO KEY UPDATE SKIP LOCKED`.execute(ctx.trx);
+      for (const r of lockedYt.rows) {
+        allLockedYtIds.push(r.id);
+        if (maxLockedYtId === null || r.id > maxLockedYtId) maxLockedYtId = r.id;
+      }
+      const candidateIds = candidates.rows.map((r) => r.id);
+      const lockedRes = await sql<{ id: string }>`
+        SELECT c.id FROM ludy_kernel.conversation c
+        WHERE c.org_id = ${ctx.orgId}::uuid
+          AND c.id = ANY (${candidateIds}::uuid[])
+          AND COALESCE(c.last_message_at, c.opened_at) < ${cutoffSql}
+          AND (
+            ${allLockedYtIds.length > 0 ? sql`c.channel_connection_id = ANY (${allLockedYtIds}::uuid[]) OR ` : sql``}NOT EXISTS (
+              SELECT 1 FROM ludy_kernel.channel_connection cc
+              WHERE cc.org_id = c.org_id
+                AND cc.id = c.channel_connection_id
+                AND cc.provider = 'youtube'
+            )
+          )
+        ORDER BY COALESCE(c.last_message_at, c.opened_at), c.id
+        LIMIT ${input.limit}
+        FOR UPDATE SKIP LOCKED`.execute(ctx.trx);
+      rows = lockedRes.rows;
+    }
     if (rows.length === 0) {
       const left = await deleteOrphanIdentities(ctx);
       if (left > 0) ctx.audit({ threads: 0, messages: 0, identities: left, retention_months: retention.retentionMonths });
@@ -3608,7 +5553,7 @@ export const conversationPurgeExpired = defineCommand({
     const erased = await deleteThreads(ctx, sql`c.id = ANY (${rows.map((r) => r.id)}::uuid[])`);
     const identities = await deleteOrphanIdentities(ctx);
     ctx.audit({ threads: erased.threads, messages: erased.messages, identities, retention_months: retention.retentionMonths });
-    return { ...erased, identities, more: rows.length >= input.limit };
+    return { ...erased, identities, more: rows.length >= input.limit || !exhausted };
   },
 });
 
@@ -3617,7 +5562,24 @@ export const conversationPurgeExpired = defineCommand({
 // the identities left with no thread. Meta's data deletion callback (the worker, as the system) and a person's "delete too" choice (#3299)
 // both run it, so there is no second delete path. Idempotent: a second run finds nothing and returns zeros.
 async function eraseConnectionConversations(ctx: CommandContext, connectionId: string): Promise<{ threads: number; messages: number; identities: number }> {
+  // Lock YouTube connections BEFORE deleteThreads so channel_connection -> conversation lock order matches erase_channel,
+  // and skip updating hide_uncertain_* on non-YouTube (Meta/Zalo/etc.) connections so we never contend with erase_channel.
+  const conn = await ctx.trx
+    .selectFrom('ludy_kernel.channel_connection')
+    .select('provider')
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', connectionId)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
   const erased = await deleteThreads(ctx, sql`c.channel_connection_id = ${connectionId}::uuid`);
+  if (conn?.provider === 'youtube') {
+    await ctx.trx
+      .updateTable('ludy_kernel.channel_connection')
+      .set({ hide_uncertain_cursor: null, hide_uncertain_pages: '{}' })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', connectionId)
+      .execute();
+  }
   const identities = await deleteOrphanIdentities(ctx);
   return { ...erased, identities };
 }
@@ -3727,7 +5689,15 @@ export const conversationSyncRequest = defineCommand({
       await ctx.trx.updateTable('ludy_kernel.channel_connection').set({ history_requested_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', input.connectionId).execute();
       await ctx.emit(SYNC_QUEUED, { action: 'history', connectionId: input.connectionId });
     } else {
-      await ctx.trx.updateTable('ludy_kernel.conversation_identity').set({ profile_requested_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', input.identityId).execute();
+      const res = await ctx.trx
+        .updateTable('ludy_kernel.conversation_identity')
+        .set({ profile_requested_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.identityId)
+        .where('erased_at', 'is', null)
+        .where(sql<boolean>`external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}`)
+        .executeTakeFirst();
+      if (Number(res.numUpdatedRows) === 0) return { queued: false };
       await ctx.emit(SYNC_QUEUED, { action: 'profile', connectionId: input.connectionId, identityId: input.identityId });
     }
     ctx.audit({ action: input.action, connection_id: input.connectionId });
@@ -3735,11 +5705,173 @@ export const conversationSyncRequest = defineCommand({
   },
 });
 
+export interface HistoryDeferredThread {
+  id: string;
+  videoId: string;
+  since: string;
+}
+
+export interface HistoryUncertainPages {
+  heldPageToken?: string;
+  targets?: Record<string, string>;
+  preferTargets?: boolean;
+  deferredThreads?: HistoryDeferredThread[];
+}
+
+const UNCERTAIN_TARGET_KEY_RE = /^(thread:[A-Za-z0-9_.-]{10,160}|video:[A-Za-z0-9_-]{11})$/;
+const DEFERRED_THREAD_ID_RE = /^[A-Za-z0-9_.-]{10,160}$/;
+const DEFERRED_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+function parseUncertainPages(raw: unknown): HistoryUncertainPages {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const obj = raw as { heldPageToken?: unknown; targets?: unknown; preferTargets?: unknown; deferredThreads?: unknown };
+  const heldPageToken = typeof obj.heldPageToken === 'string' && obj.heldPageToken.length >= 1 && obj.heldPageToken.length <= 200 ? obj.heldPageToken : undefined;
+  const preferTargets = obj.preferTargets === true;
+  const targets: Record<string, string> = {};
+  if (obj.targets && typeof obj.targets === 'object' && !Array.isArray(obj.targets)) {
+    for (const [k, v] of Object.entries(obj.targets as Record<string, unknown>).slice(0, 50)) {
+      if (UNCERTAIN_TARGET_KEY_RE.test(k) && typeof v === 'string' && v.length >= 1 && v.length <= 200) {
+        targets[k] = v;
+      }
+    }
+  }
+  const deferredThreads: HistoryDeferredThread[] = [];
+  if (Array.isArray(obj.deferredThreads)) {
+    for (const item of obj.deferredThreads.slice(0, 20)) {
+      if (!item || typeof item !== 'object') continue;
+      const d = item as { id?: unknown; videoId?: unknown; since?: unknown };
+      if (
+        typeof d.id === 'string' &&
+        DEFERRED_THREAD_ID_RE.test(d.id) &&
+        typeof d.videoId === 'string' &&
+        DEFERRED_VIDEO_ID_RE.test(d.videoId) &&
+        typeof d.since === 'string' &&
+        Number.isFinite(Date.parse(d.since))
+      ) {
+        deferredThreads.push({ id: d.id, videoId: d.videoId, since: d.since });
+      }
+    }
+  }
+  return {
+    ...(heldPageToken ? { heldPageToken } : {}),
+    ...(Object.keys(targets).length > 0 ? { targets } : {}),
+    ...(preferTargets ? { preferTargets: true } : {}),
+    ...(deferredThreads.length > 0 ? { deferredThreads } : {}),
+  };
+}
+
+function hashUncertainPages(pages: HistoryUncertainPages): string {
+  const sortedTargets = pages.targets
+    ? Object.fromEntries(Object.entries(pages.targets).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+    : undefined;
+  const canonical = {
+    ...(pages.heldPageToken ? { heldPageToken: pages.heldPageToken } : {}),
+    ...(sortedTargets && Object.keys(sortedTargets).length > 0 ? { targets: sortedTargets } : {}),
+    ...(pages.preferTargets ? { preferTargets: true } : {}),
+    ...(pages.deferredThreads && pages.deferredThreads.length > 0 ? { deferredThreads: pages.deferredThreads } : {}),
+  };
+  return createHash('sha256').update(JSON.stringify(canonical)).digest('base64url').slice(0, 22);
+}
+
+function mergeUncertainPages(stored: HistoryUncertainPages, incoming: HistoryUncertainPages): HistoryUncertainPages {
+  const heldPageToken = stored.heldPageToken ?? incoming.heldPageToken;
+  const targets: Record<string, string> = { ...stored.targets };
+  for (const [k, v] of Object.entries(incoming.targets ?? {})) {
+    if (Object.keys(targets).length >= 50) break;
+    if (!(k in targets)) targets[k] = v;
+  }
+  const byThreadId = new Map<string, HistoryDeferredThread>();
+  for (const d of stored.deferredThreads ?? []) byThreadId.set(d.id, d);
+  for (const d of incoming.deferredThreads ?? []) {
+    if (byThreadId.size >= 20) break;
+    if (!byThreadId.has(d.id)) byThreadId.set(d.id, d);
+  }
+  const deferredThreads = [...byThreadId.values()];
+  return {
+    ...(heldPageToken ? { heldPageToken } : {}),
+    ...(Object.keys(targets).length > 0 ? { targets } : {}),
+    ...(stored.preferTargets ? { preferTargets: true } : {}),
+    ...(deferredThreads.length > 0 ? { deferredThreads } : {}),
+  };
+}
+
+// Removes target tokens whose messages are no longer hide_uncertain = true (manual hide/unhide or erasure) so stale targets never occupy the 50-slot cap.
+// Clamps any deferredThreads `since` to `floorMs` when provided so replays cannot reach past the 7-day history floor (#2331).
+async function pruneUncertainPages(
+  ctx: CommandContext,
+  connectionId: string,
+  pages: HistoryUncertainPages,
+  floorMs?: number,
+): Promise<{ pages: HistoryUncertainPages; changed: boolean }> {
+  let changed = false;
+  if (pages.targets && Object.keys(pages.targets).length > 0) {
+    const threadIds = Object.keys(pages.targets).filter((k) => k.startsWith('thread:')).map((k) => k.slice('thread:'.length));
+    const videoIds = Object.keys(pages.targets).filter((k) => k.startsWith('video:')).map((k) => k.slice('video:'.length));
+    const { rows } = await sql<{ reply_thread_id: string | null; top_video_id: string | null }>`
+      SELECT DISTINCT
+        CASE WHEN m.external_message_id <> c.external_thread_id THEN c.external_thread_id ELSE NULL END AS reply_thread_id,
+        CASE WHEN m.external_message_id = c.external_thread_id THEN c.external_post_id ELSE NULL END AS top_video_id
+      FROM ludy_kernel.conversation_message m
+      JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
+      WHERE m.org_id = ${ctx.orgId}::uuid
+        AND m.channel_connection_id = ${connectionId}::uuid
+        AND m.hide_uncertain = true
+        AND NOT m.hide_uncheckable
+        AND (m.hide_recheck_after IS NULL OR m.hide_recheck_after <= ${ctx.now}::timestamptz)
+        AND m.kind = 'comment_thread'
+        AND m.direction = 'in'
+        AND m.external_message_id IS NOT NULL
+        AND (
+          (${threadIds.length > 0}::boolean AND m.external_message_id <> c.external_thread_id AND c.external_thread_id = ANY (${threadIds}::text[]))
+          OR (${videoIds.length > 0}::boolean AND m.external_message_id = c.external_thread_id AND c.external_post_id = ANY (${videoIds}::text[]))
+        )`.execute(ctx.trx);
+    const activeThreads = new Set(rows.map((r) => r.reply_thread_id).filter((v): v is string => v !== null));
+    const activeVideos = new Set(rows.map((r) => r.top_video_id).filter((v): v is string => v !== null));
+    for (const k of Object.keys(pages.targets)) {
+      const keep = k.startsWith('thread:') ? activeThreads.has(k.slice('thread:'.length)) : activeVideos.has(k.slice('video:'.length));
+      if (!keep) {
+        delete pages.targets[k];
+        changed = true;
+      }
+    }
+    if (Object.keys(pages.targets).length === 0) delete pages.targets;
+  }
+  if (pages.deferredThreads && pages.deferredThreads.length > 0) {
+    const deferredIds = pages.deferredThreads.map((d) => d.id);
+    const live = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select('external_thread_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connectionId)
+      .where('external_thread_id', 'in', deferredIds)
+      .execute();
+    const liveSet = new Set(live.map((r) => r.external_thread_id));
+    const kept = pages.deferredThreads
+      .filter((d) => liveSet.has(d.id))
+      .map((d) => {
+        if (floorMs !== undefined && Date.parse(d.since) < floorMs) {
+          changed = true;
+          return { ...d, since: new Date(floorMs).toISOString() };
+        }
+        return d;
+      });
+    if (kept.length !== pages.deferredThreads.length) {
+      changed = true;
+    }
+    if (kept.length > 0) pages.deferredThreads = kept;
+    else delete pages.deferredThreads;
+  }
+  return { pages, changed };
+}
+
 export interface HistoryWork {
   action: 'call' | 'none';
   provider?: string;
   since?: string;
+  observedAt?: string;
   scopes?: string[];
+  uncertainComments?: Array<{ messageId: string; threadId: string; postId: string | null }>;
+  uncertainPages?: HistoryUncertainPages;
+  uncertainPagesVersion?: string;
 }
 
 export function conversationHistoryBeginCommand(options: ConversationQuotaOptions = {}) {
@@ -3755,7 +5887,7 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
       requireSystem(ctx);
       const row = await ctx.trx
         .selectFrom('ludy_kernel.channel_connection')
-        .select(['provider', 'status', 'scopes', 'history_synced_at', 'connected_at'])
+        .select(['provider', 'status', 'scopes', 'history_synced_at', 'connected_at', 'hide_uncertain_cursor', 'hide_uncertain_pages'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.connectionId)
         .executeTakeFirst();
@@ -3815,7 +5947,88 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
       // A YouTube poll reads back a margin before the last one ended (#3134): a comment published while the poll ran, or listed late, is dated before the
       // next `since`, and would otherwise be dropped for good. The ingest is idempotent on the comment id, so the overlap costs no extra request.
       const start = row.provider === 'youtube' && from ? new Date(from.getTime() - YOUTUBE_POLL_OVERLAP_MS) : from;
-      return { action: 'call', provider: row.provider, since: (start && start.getTime() > floor.getTime() ? start : floor).toISOString(), scopes: [...row.scopes] };
+      const observedAt = (await dbClockNowTs(ctx.trx)).iso;
+      let uncertainComments: Array<{ messageId: string; threadId: string; postId: string | null }> = [];
+      let uncertainPages: HistoryUncertainPages = {};
+      if (row.provider === 'youtube') {
+        const UNC_LIMIT = 25;
+        // Re-read pagination cursor & pages under FOR NO KEY UPDATE so concurrent erase_contact/purge cannot commit between read and prune update.
+        const lockedUncertain = await ctx.trx
+          .selectFrom('ludy_kernel.channel_connection')
+          .select(['hide_uncertain_cursor', 'hide_uncertain_pages'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', input.connectionId)
+          .forNoKeyUpdate()
+          .executeTakeFirst();
+        const cursorAnchor = lockedUncertain?.hide_uncertain_cursor ?? row.hide_uncertain_cursor;
+        uncertainPages = parseUncertainPages(lockedUncertain?.hide_uncertain_pages ?? row.hide_uncertain_pages);
+        const selectUncertain = (afterId: string | null, uptoId: string | null, limit: number) => {
+          let q = ctx.trx
+            .selectFrom('ludy_kernel.conversation_message as m')
+            .innerJoin('ludy_kernel.conversation as c', (join) =>
+              join.onRef('c.org_id', '=', 'm.org_id').onRef('c.id', '=', 'm.conversation_id'),
+            )
+            .select(['m.external_message_id as messageId', 'c.external_thread_id as threadId', 'c.external_post_id as postId'])
+            .where('m.org_id', '=', ctx.orgId)
+            .where('m.channel_connection_id', '=', input.connectionId)
+            .where('m.kind', '=', 'comment_thread')
+            .where('m.direction', '=', 'in')
+            .where('m.hide_uncertain', '=', true)
+            .where('m.hide_uncheckable', '=', false)
+            .where((eb) => eb.or([eb('m.hide_recheck_after', 'is', null), eb('m.hide_recheck_after', '<=', ctx.now)]))
+            .where('m.external_message_id', 'is not', null);
+          if (afterId !== null) q = q.where('m.id', '>', afterId);
+          if (uptoId !== null) q = q.where('m.id', '<=', uptoId);
+          return q.orderBy('m.org_id', 'asc').orderBy('m.channel_connection_id', 'asc').orderBy('m.id', 'asc').limit(limit).execute();
+        };
+        const firstBatch = await selectUncertain(cursorAnchor, null, UNC_LIMIT);
+        const wrapped =
+          firstBatch.length < UNC_LIMIT && cursorAnchor !== null
+            ? await selectUncertain(null, cursorAnchor, UNC_LIMIT - firstBatch.length)
+            : [];
+        const batch = [...firstBatch, ...wrapped];
+        if (batch.length === 0 && (cursorAnchor !== null || uncertainPages.heldPageToken !== undefined || Object.keys(uncertainPages.targets ?? {}).length > 0 || uncertainPages.preferTargets === true)) {
+          const keptDeferred =
+            uncertainPages.deferredThreads && uncertainPages.deferredThreads.length > 0
+              ? (await pruneUncertainPages(ctx, input.connectionId, { deferredThreads: uncertainPages.deferredThreads }, floor.getTime())).pages
+              : {};
+          await ctx.trx
+            .updateTable('ludy_kernel.channel_connection')
+            .set({ hide_uncertain_cursor: null, hide_uncertain_pages: JSON.stringify(keptDeferred) })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', input.connectionId)
+            .execute();
+          uncertainPages = keptDeferred;
+        } else if (batch.length > 0 || (uncertainPages.deferredThreads?.length ?? 0) > 0) {
+          const pruned = await pruneUncertainPages(ctx, input.connectionId, uncertainPages, floor.getTime());
+          uncertainPages = pruned.pages;
+          if (pruned.changed) {
+            await ctx.trx
+              .updateTable('ludy_kernel.channel_connection')
+              .set({ hide_uncertain_pages: JSON.stringify(uncertainPages) })
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', input.connectionId)
+              .execute();
+          }
+        }
+        uncertainComments = batch
+          .filter((u): u is { messageId: string; threadId: string; postId: string | null } => u.messageId !== null);
+      }
+      const hasPages =
+        uncertainPages.heldPageToken !== undefined ||
+        Object.keys(uncertainPages.targets ?? {}).length > 0 ||
+        uncertainPages.preferTargets === true ||
+        (uncertainPages.deferredThreads?.length ?? 0) > 0;
+      return {
+        action: 'call',
+        provider: row.provider,
+        since: (start && start.getTime() > floor.getTime() ? start : floor).toISOString(),
+        observedAt,
+        scopes: [...row.scopes],
+        ...(uncertainComments.length > 0 ? { uncertainComments } : {}),
+        ...(hasPages ? { uncertainPages } : {}),
+        ...(row.provider === 'youtube' ? { uncertainPagesVersion: hashUncertainPages(uncertainPages) } : {}),
+      };
     },
   });
 }
@@ -3873,19 +6086,92 @@ export function conversationHistoryRecordCommand(options: ConversationQuotaOptio
       requireSystem(ctx);
       // A YouTube pass (#3134) also counts its units against the day's budget and sets when the next poll is due; a failed pass leaves the gap and the
       // last-read time alone.
+      const uncertainPatch: { hide_uncertain_cursor?: string; hide_uncertain_pages?: string } = {};
+      let versionMatches = true;
+      let storedPages: HistoryUncertainPages = {};
+      if (input.uncertain !== undefined) {
+        // Lock connection FOR UPDATE upfront so youtubeRecord never upgrades from FOR NO KEY UPDATE after updating conversation_message.
+        const connRow = await ctx.trx
+          .selectFrom('ludy_kernel.channel_connection')
+          .select(['id', 'hide_uncertain_pages'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', input.connectionId)
+          .forUpdate()
+          .executeTakeFirst();
+        storedPages = parseUncertainPages(connRow?.hide_uncertain_pages);
+        versionMatches =
+          input.uncertain.expectedPagesVersion === undefined ||
+          hashUncertainPages(storedPages) === input.uncertain.expectedPagesVersion;
+      }
+      if (input.uncertain?.uncheckableTargets && input.uncertain.uncheckableTargets.length > 0) {
+        const checkedIso = input.uncertain.checkedAt ?? null;
+        const permanentIds = [...new Set(input.uncertain.uncheckableTargets.filter((item) => item.permanent).flatMap((item) => item.messageIds))];
+        const recheckIds = [...new Set(input.uncertain.uncheckableTargets.filter((item) => !item.permanent).flatMap((item) => item.messageIds))];
+        for (const [isPermanent, ids] of [
+          [true, permanentIds],
+          [false, recheckIds],
+        ] as const) {
+          if (ids.length === 0) continue;
+          await sql`
+            UPDATE ludy_kernel.conversation_message AS m
+            SET
+              hide_uncheckable = CASE WHEN ${isPermanent}::boolean THEN true ELSE m.hide_uncheckable END,
+              hide_recheck_after = CASE WHEN ${isPermanent}::boolean THEN m.hide_recheck_after ELSE ${ctx.now}::timestamptz + interval '24 hours' END
+            WHERE m.org_id = ${ctx.orgId}::uuid
+              AND m.channel_connection_id = ${input.connectionId}::uuid
+              AND m.hide_uncertain = true
+              AND NOT m.hide_uncheckable
+              AND m.hide_request IS NULL
+              AND m.kind = 'comment_thread'
+              AND m.direction = 'in'
+              AND m.external_message_id = ANY (${ids}::text[])
+              AND (${checkedIso === null}::boolean OR m.hide_uncertain_at IS NULL OR m.hide_uncertain_at <= ${checkedIso}::timestamptz)`.execute(ctx.trx);
+        }
+      }
+      if (versionMatches && typeof input.uncertain?.lastMessageId === 'string') {
+        const anchor = await ctx.trx
+          .selectFrom('ludy_kernel.conversation_message')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('channel_connection_id', '=', input.connectionId)
+          .where('external_message_id', '=', input.uncertain.lastMessageId)
+          .executeTakeFirst();
+        if (anchor) uncertainPatch.hide_uncertain_cursor = anchor.id;
+      }
+      if (input.uncertain?.pages !== undefined) {
+        const incomingPages = parseUncertainPages(input.uncertain.pages);
+        const candidatePages = versionMatches ? incomingPages : mergeUncertainPages(storedPages, incomingPages);
+        const { pages } = await pruneUncertainPages(ctx, input.connectionId, candidatePages);
+        uncertainPatch.hide_uncertain_pages = JSON.stringify(pages);
+      }
       const quota = input.quota ? await youtubeRecord(ctx, input.connectionId, input.quota, orgBudget) : null;
       if (input.quota && quota?.counted && input.quota.outcome !== 'ok') {
+        if (Object.keys(uncertainPatch).length > 0) {
+          await ctx.trx
+            .updateTable('ludy_kernel.channel_connection')
+            .set(uncertainPatch)
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', input.connectionId)
+            .execute();
+        }
         ctx.audit({ connection_id: input.connectionId, complete: false, outcome: input.quota.outcome, units: input.quota.units });
         return { complete: false };
       }
-      // A read that reached back everywhere leaves no gap (and clears an older one); else the period is kept for the threads to show.
+      // When main history was interrupted mid-pass by YouTube's quota (!complete && blockedUntil != null), keep the old
+      // history_synced_at cursor so the next poll after quota reset re-reads from before the missed pages while preserving ingested events.
+      const keepSyncCursor = !input.complete && input.quota?.blockedUntil != null;
       await ctx.trx
         .updateTable('ludy_kernel.channel_connection')
-        .set(
-          input.complete
+        .set({
+          ...(input.complete
             ? { history_synced_at: ctx.now, gap_from: null, gap_to: null }
-            : { history_synced_at: ctx.now, gap_from: input.gapFrom ? new Date(input.gapFrom) : null, gap_to: input.gapTo ? new Date(input.gapTo) : ctx.now },
-        )
+            : {
+                ...(keepSyncCursor ? {} : { history_synced_at: ctx.now }),
+                gap_from: input.gapFrom ? new Date(input.gapFrom) : null,
+                gap_to: input.gapTo ? new Date(input.gapTo) : ctx.now,
+              }),
+          ...uncertainPatch,
+        })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.connectionId)
         .execute();
@@ -3919,7 +6205,7 @@ export const conversationProfileBegin = defineCommand({
       .executeTakeFirst();
     const connection = await connectionOf(ctx, input.connectionId);
     // A customer erased, already named or with no live connection is not asked about.
-    if (!identity || identity.erased_at || identity.display_name || !connection || connection.status !== 'active' || connection.provider !== identity.provider) return { action: 'none' };
+    if (!identity || identity.erased_at || TOMBSTONE_KEY_RE.test(identity.external_user_id) || identity.display_name || !connection || connection.status !== 'active' || connection.provider !== identity.provider) return { action: 'none' };
     return { action: 'call', provider: identity.provider, contactId: identity.external_user_id };
   },
 });
@@ -3946,6 +6232,7 @@ export const conversationProfileApply = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.identityId)
       .where('erased_at', 'is', null)
+      .where(sql<boolean>`external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}`)
       .where('display_name', 'is', null)
       .executeTakeFirst();
     const named = !input.retry && input.displayName !== null && Number(res.numUpdatedRows) > 0;
@@ -4436,6 +6723,7 @@ export const conversationDraftRequest = defineCommand({
   handler: async (ctx, input): Promise<{ draftId: string; queued: boolean }> => {
     const me = requireUser(ctx);
     const conversation = await lockConversation(ctx, input.conversationId);
+    await requireConversationWriteAccess(ctx, conversation.kind, conversation.channel_connection_id);
     return openDraft(ctx, conversation, 'asked', me);
   },
 });
@@ -4578,8 +6866,9 @@ export const conversationDraftDiscard = defineCommand({
   target: (input) => ({ type: 'kernel.conversation_draft', id: input.draftId }),
   handler: async (ctx, input): Promise<{ discarded: boolean }> => {
     requireUser(ctx);
-    const draft = await ctx.trx.selectFrom('ludy_kernel.conversation_draft').select('state').where('org_id', '=', ctx.orgId).where('id', '=', input.draftId).forUpdate().executeTakeFirst();
+    const draft = await ctx.trx.selectFrom('ludy_kernel.conversation_draft').select(['state', 'kind', 'channel_connection_id']).where('org_id', '=', ctx.orgId).where('id', '=', input.draftId).forUpdate().executeTakeFirst();
     if (!draft) throw new DomainError('DRAFT_NOT_FOUND', 404, 'Không tìm thấy bản nháp này');
+    await requireConversationWriteAccess(ctx, draft.kind, draft.channel_connection_id);
     if (draft.state !== 'live' && draft.state !== 'requested') return { discarded: false };
     await ctx.trx.updateTable('ludy_kernel.conversation_draft').set({ state: 'discarded', body: null, decided_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', input.draftId).execute();
     ctx.audit({ draft_id: input.draftId });
@@ -4602,6 +6891,7 @@ export function buildConversationCommands(options: ConversationQuotaOptions = {}
     hasCustomBudget ? conversationHideCommand(options) : conversationHide,
     hasCustomBudget ? conversationHideBeginCommand(options) : conversationHideBegin,
     conversationHideRecord,
+    conversationHideStale,
     conversationAssign,
     conversationResolve,
     conversationReopen,

@@ -40,6 +40,9 @@ const SURFACE_ORDER: readonly RedactionSurface[] = [
   'action_item.who_drafted',
   'action_item.when_drafted',
   'meeting_chapter.title',
+  'meeting.place',
+  'meeting_note.body',
+  'meeting_label.label',
 ];
 
 const SURFACE_KEYS = {
@@ -52,6 +55,9 @@ const SURFACE_KEYS = {
   'action_item.who_drafted': 'actionWho',
   'action_item.when_drafted': 'actionWhen',
   'meeting_chapter.title': 'chapterTitle',
+  'meeting.place': 'meetingPlace',
+  'meeting_note.body': 'roughNotes',
+  'meeting_label.label': 'meetingLabel',
 } as const satisfies Record<RedactionSurface, string>;
 
 const RELOADABLE_ERROR_CODES = new Set([
@@ -63,6 +69,8 @@ const RELOADABLE_ERROR_CODES = new Set([
 
 export interface RedactionSurfaceSources {
   meetingTitle?: string | undefined;
+  // The place the recorder set (#6039). The rough notes and the labels have no source here: their candidates show the match and its mark alone.
+  place?: string | null | undefined;
   segments?: readonly TranscriptSegment[] | undefined;
   draftResult?: MeetingResults['draft'] | undefined;
   items?: readonly ActionItemView[] | undefined;
@@ -94,6 +102,18 @@ export function formatRedactionTimestamp(seconds: number): string {
   const s = whole % 60;
   const two = (n: number) => String(n).padStart(2, '0');
   return h > 0 ? `${h}:${two(m)}:${two(s)}` : `${m}:${two(s)}`;
+}
+
+/**
+ * Text of the recorder's own that the review scans and that is not a published row (#6039): the place, the rough notes and the meeting's labels. Any of them keeps the review open on a meeting that is
+ * fully published, because an old label (saved under the earlier digit rule) or a note can still hold a number that every reader, or the next minutes-from-notes run, reads back.
+ */
+export function hasRedactableOwnText(input: {
+  place?: string | null | undefined;
+  labels?: readonly unknown[] | null | undefined;
+  notesBody?: string | null | undefined;
+}): boolean {
+  return Boolean(input.place) || (input.labels?.length ?? 0) > 0 || (input.notesBody ?? '').trim().length > 0;
 }
 
 export function canQueryRedactCandidates(input: {
@@ -172,6 +192,7 @@ export function toRedactionSelections(
 
 interface CandidateSourceLookup {
   meetingTitle: string | undefined;
+  place: string | null | undefined;
   draftResult: MeetingResults['draft'] | undefined;
   getSegment: (id: string) => TranscriptSegment | undefined;
   getItem: (id: string) => ActionItemView | undefined;
@@ -185,6 +206,11 @@ function resolveFromLookup(
   switch (candidate.surface) {
     case 'meeting.title':
       return lookup.meetingTitle !== undefined ? { text: lookup.meetingTitle } : {};
+    case 'meeting.place':
+      return lookup.place ? { text: lookup.place } : {};
+    case 'meeting_note.body':
+    case 'meeting_label.label':
+      return {};
     case 'transcript_segment.text': {
       const seg = lookup.getSegment(candidate.targetId);
       return seg ? { text: seg.text, speaker: seg.speakerLabel } : {};
@@ -227,6 +253,7 @@ export function resolveCandidateSource(
 ): { text?: string; speaker?: string } {
   return resolveFromLookup(candidate, {
     meetingTitle: sources.meetingTitle,
+    place: sources.place,
     draftResult: sources.draftResult,
     getSegment: (id) => sources.segments?.find((s) => s.id === id),
     getItem: (id) => sources.items?.find((i) => i.id === id),
@@ -313,6 +340,7 @@ export function RedactionNudge({
               {lastRedacted.cancelledVyRuns > 0 && <p>{t('doneVyCancelled', { count: lastRedacted.cancelledVyRuns })}</p>}
               {lastRedacted.droppedTranslations > 0 && <p>{t('doneTranslations', { count: lastRedacted.droppedTranslations })}</p>}
               {lastRedacted.droppedQueuedMails > 0 && <p>{t('doneMails', { count: lastRedacted.droppedQueuedMails })}</p>}
+              {lastRedacted.tasksKeepTitle > 0 && <p>{t('doneTasks', { count: lastRedacted.tasksKeepTitle })}</p>}
               <p className="text-muted-foreground" data-testid="redaction-export-note">{t('doneExport')}</p>
             </div>
           </Notice>
@@ -437,6 +465,7 @@ export function RedactionReviewContent({
     const chaptersById = new Map((sources.draftChapters ?? []).map((c) => [c.id, c]));
     const lookup: CandidateSourceLookup = {
       meetingTitle: sources.meetingTitle,
+      place: sources.place,
       draftResult: sources.draftResult,
       getSegment: (id) => segmentsById.get(id),
       getItem: (id) => itemsById.get(id),
@@ -476,7 +505,7 @@ export function RedactionReviewContent({
     });
 
     return { grouped: groups, preparedKeys: keys };
-  }, [candidates, sources.meetingTitle, sources.segments, sources.draftResult, sources.items, sources.draftChapters]);
+  }, [candidates, sources.meetingTitle, sources.place, sources.segments, sources.draftResult, sources.items, sources.draftChapters]);
 
   const selectedCount = useMemo(
     () => preparedKeys.reduce((acc, key) => (selectedKeys.has(key) ? acc + 1 : acc), 0),
@@ -495,6 +524,7 @@ export function RedactionReviewContent({
           <li>{t('disclosureDropsCopies')}</li>
           <li>{t('disclosureMedia')}</li>
           <li>{t('disclosureCodeOnly')}</li>
+          <li>{t('disclosureNotScanned')}</li>
         </ul>
       </div>
 

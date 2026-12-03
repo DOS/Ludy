@@ -306,6 +306,11 @@ describe('HR labor contract PDF renderer (#3548)', () => {
     expect(shortWithTags).toContain('{{date, r1}}');
     expect(shortWithTags).toContain('{{signature, r2}}');
     expect(shortWithTags).toContain('{{date, r2}}');
+    // r1 belongs to Bên A (Employer) on the left and r2 belongs to Bên B (Employee) on the right.
+    expect(shortWithTags.indexOf('ĐẠI DIỆN NGƯỜI SỬ DỤNG LAO ĐỘNG')).toBeLessThan(
+      shortWithTags.indexOf('NGƯỜI LAO ĐỘNG (BÊN B)'),
+    );
+    expect(shortWithTags.indexOf('{{signature, r1}}')).toBeLessThan(shortWithTags.indexOf('{{signature, r2}}'));
     // Both Điều 1 and the wrapped two-column signature block must preserve the full company & employee names without truncation.
     expect(shortWithTags.split('Ánh Dương Việt Nam').length - 1).toBeGreaterThanOrEqual(2);
     expect(shortWithTags.split('Phương Trang Anh Thư').length - 1).toBeGreaterThanOrEqual(2);

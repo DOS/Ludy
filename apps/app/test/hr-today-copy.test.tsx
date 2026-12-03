@@ -38,6 +38,8 @@ vi.mock('../src/lib/org-modules.ts', () => ({ installedModules: () => ['hr'], us
 
 const { TodayList } = await import('../src/components/today-list.tsx');
 
+const titleEntry = (key: string, params: Record<string, string | number>) => ({ key, params });
+
 const TITLES: Array<{ key: string; params: Record<string, string | number> }> = [
   { key: 'hr.probationEnding', params: { count: 2 } },
   { key: 'hr.contractsExpiring', params: { count: 3 } },
@@ -52,6 +54,9 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'hr.payrollAdjustmentsPending', params: { count: 3 } },
   { key: 'hr.deptSalaryAdvances', params: { count: 2 } },
   { key: 'hr.deptBusinessTrips', params: { count: 1 } },
+  titleEntry('hr.dependentApprovalsPending', { count: 2 }),
+  titleEntry('hr.dependentsTurning18', { count: 1 }),
+  titleEntry('hr.dependentsTurned18', { count: 1 }),
   { key: 'hr.teamBirthdays', params: { count: 2, date: '02/12' } },
   { key: 'hr.teamAnniversaries', params: { count: 1, date: '05/12' } },
 ];
@@ -159,7 +164,7 @@ describe('HR Home Today copy', () => {
         </I18nProvider>,
       );
 
-      expect(html).toContain('href="/o/acme/hr/employees"');
+      expect(html).toContain('href="/o/acme/hr/employees?focus=expiring"');
       expect(html).toContain('href="/o/acme/hr/declarations"');
       expect(html).toContain('href="/o/acme/hr/my"');
       if (locale === 'vi') {

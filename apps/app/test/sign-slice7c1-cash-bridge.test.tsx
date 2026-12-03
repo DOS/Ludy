@@ -14,6 +14,7 @@ import { activeLocale, setActiveLocale } from '../src/i18n/runtime.ts';
 import {
   buildSalesInvoiceAcceptanceSearch,
   buildSalesInvoiceEnvelopeSearch,
+  normalizeSalesInvoiceSearchVatRate,
   parseSalesInvoiceHandoffSearch,
 } from '../src/lib/project-acceptance-pdf.ts';
 import { buildSalesOrderFilename, buildSalesOrderPdfBytes } from '../src/lib/sales-order-pdf.ts';
@@ -162,6 +163,33 @@ describe('SalesInvoiceHandoffSearch & prefill helpers (#5964)', () => {
     expect(invalid.unitPrice).toBeUndefined();
     expect(invalid.buyerTaxCode).toBeUndefined();
     expect(invalid.vatRate).toBeUndefined();
+  });
+
+  it('normalizes and validates custom KHAC:x% VAT rates while rejecting invalid KHAC inputs (#6128)', () => {
+    expect(normalizeSalesInvoiceSearchVatRate('KHAC:7.5%')).toBe('KHAC:7.5%');
+    expect(normalizeSalesInvoiceSearchVatRate('KHAC:5.26%')).toBe('KHAC:5.26%');
+    expect(normalizeSalesInvoiceSearchVatRate('KHAC:100%')).toBe('KHAC:100%');
+    expect(normalizeSalesInvoiceSearchVatRate('khac:7.50%')).toBe('KHAC:7.5%');
+    expect(normalizeSalesInvoiceSearchVatRate('KHAC:3.5')).toBe('KHAC:3.5%');
+
+    expect(parseSalesInvoiceHandoffSearch({ vatRate: 'KHAC:7.5%' }).vatRate).toBe('KHAC:7.5%');
+    expect(parseSalesInvoiceHandoffSearch({ vatRate: 'KHAC:5.26%' }).vatRate).toBe('KHAC:5.26%');
+    expect(parseSalesInvoiceHandoffSearch({ vatRate: 'KHAC:100%' }).vatRate).toBe('KHAC:100%');
+    expect(parseSalesInvoiceHandoffSearch({ vatRate: 'khac:7.50%' }).vatRate).toBe('KHAC:7.5%');
+    expect(parseSalesInvoiceHandoffSearch({ vatRate: 'KHAC:3.5' }).vatRate).toBe('KHAC:3.5%');
+
+    const builtCustom = buildSalesInvoiceEnvelopeSearch({
+      title: 'Hop dong tu van',
+      envelopeId: '01900000-0000-7000-8000-000000000013',
+      amount: '1000000',
+      vatRate: 'khac:7.50%',
+    });
+    expect(builtCustom.vatRate).toBe('KHAC:7.5%');
+
+    for (const rejected of ['KHAC', 'KHAC:0%', 'KHAC:0.00%', 'KHAC:100.1%', 'KHAC:150%', '99%']) {
+      expect(normalizeSalesInvoiceSearchVatRate(rejected), rejected).toBeUndefined();
+      expect(parseSalesInvoiceHandoffSearch({ vatRate: rejected }).vatRate, rejected).toBeUndefined();
+    }
   });
 });
 

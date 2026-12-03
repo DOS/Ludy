@@ -270,9 +270,9 @@ suite('the original XML after the PDF on PostgreSQL (#2269)', () => {
     const pdf = await readPdf('5010');
     const seen = await rt.query<{ revision: number }>('kernel.inbox.get', { id: pdf.proposalId }, { actor: asUser(users.owner), orgId });
     // The account the person picks for line 1: the other of the two the reading could have chosen, so the edit changes something.
-    const first = ((await proposals('5010'))[0] as unknown as { payload: { lines: Array<{ debitAccount: string }> } }).payload.lines[0]?.debitAccount;
+    const first = ((await proposals('5010'))[0] as unknown as { payload: { lines: Array<{ account: string }> } }).payload.lines[0]?.account;
     const picked = first === '6421' ? '6422' : '6421';
-    await rt.execute('kernel.proposal.edit', { id: pdf.proposalId, revision: seen.revision, lineAccounts: [{ lineNo: 1, debitAccount: picked }] }, { actor: asUser(users.owner), orgId });
+    await rt.execute('kernel.proposal.edit', { id: pdf.proposalId, revision: seen.revision, lineAccounts: [{ lineNo: 1, account: picked }] }, { actor: asUser(users.owner), orgId });
     const xml = await readXml('5010');
     expect(xml.proposalId).not.toBe(pdf.proposalId);
     const all = await proposals('5010');

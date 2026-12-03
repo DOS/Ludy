@@ -29,7 +29,7 @@ import {
   type ProjectPortalTaskRemoveResult,
   type ProjectPortalTaskReorderResult,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { projectsManifest } from './manifest.ts';
 
 type PortalTaskStatus = NonNullable<ProjectPortalTaskItem['taskStatus']>;
@@ -56,6 +56,34 @@ const portalLinkNotFound = () =>
   new DomainError('PORTAL_LINK_NOT_FOUND', 404, 'Không tìm thấy liên kết cổng khách hàng');
 const portalTaskNotFound = () =>
   new DomainError('PORTAL_TASK_NOT_FOUND', 404, 'Không tìm thấy công việc trong cổng khách hàng');
+
+// A task made from a meeting (a source_ref of type meetings.*, set by kernel code, never by a caller) carries a title written from what was said in a meeting whose audience is not the client's. The public
+// view shows such a task only under the title the member wrote for the client (#6107), so adding it, or editing it later, needs one.
+const taskFromMeeting = (sourceRef: unknown): boolean => {
+  if (typeof sourceRef !== 'object' || sourceRef === null) return false;
+  // Directly (a meetings.* type), or as an occurrence of a recurring series whose origin was one (`via`, kept by projects.recurring.advance).
+  const { type, via } = sourceRef as { type?: unknown; via?: unknown };
+  return (typeof type === 'string' && type.startsWith('meetings.')) || (typeof via === 'string' && via.startsWith('meetings.'));
+};
+const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+// The same rule as the public view (portal_link_view, #6123): a task made from a meeting, directly or through a recurring series (`via`), or made from a roadmap item that a meeting signal supports.
+async function needsClientTitle(trx: CommandContext['trx'], orgId: string, sourceRef: unknown): Promise<boolean> {
+  if (taskFromMeeting(sourceRef)) return true;
+  if (typeof sourceRef !== 'object' || sourceRef === null) return false;
+  const { type, id } = sourceRef as { type?: unknown; id?: unknown };
+  if (type !== 'projects.roadmap_item' || typeof id !== 'string' || !UUID_TEXT.test(id)) return false;
+  const signal = await trx
+    .selectFrom('ludy_projects.roadmap_signal')
+    .select('id')
+    .where('org_id', '=', orgId)
+    .where('roadmap_item_id', '=', id)
+    .where('source_type', '=', 'meetings.meeting')
+    .limit(1)
+    .executeTakeFirst();
+  return signal !== undefined;
+}
+const clientTitleRequired = () =>
+  new DomainError('PORTAL_CLIENT_TITLE_REQUIRED', 422, 'Công việc này được tạo từ một cuộc họp: hãy viết tiêu đề dành cho khách trước khi chia sẻ');
 
 function toIso(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
@@ -325,11 +353,41 @@ export const projectPortalLinkList = defineQuery({
       );
     });
 
+    // The same rule as the public view and the add/update commands, for the tasks of this project (read under the caller's row security).
+    const required = await sql<{ id: string }>`
+      SELECT t.id
+      FROM ludy_projects.project_task pjt
+      JOIN ludy_kernel.task t ON t.org_id = pjt.org_id AND t.id = pjt.task_id
+      WHERE pjt.org_id = ${ctx.orgId}::uuid
+        AND pjt.project_id = ${project.id}::uuid
+        AND COALESCE(
+          pg_catalog.jsonb_typeof(t.source_ref) = 'object'
+          AND (
+            pg_catalog.left(t.source_ref ->> 'type', 9) = 'meetings.'
+            OR pg_catalog.left(t.source_ref ->> 'via', 9) = 'meetings.'
+            OR (
+              t.source_ref ->> 'type' = 'projects.roadmap_item'
+              AND EXISTS (
+                SELECT 1 FROM ludy_projects.roadmap_signal rs
+                WHERE rs.org_id = t.org_id
+                  AND rs.roadmap_item_id = CASE
+                    WHEN t.source_ref ->> 'id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (t.source_ref ->> 'id')::uuid
+                  END
+                  AND rs.source_type = 'meetings.meeting'
+              )
+            )
+          ),
+          false
+        )
+      ORDER BY t.id
+      LIMIT 1000`.execute(ctx.trx);
+
     return {
       projectId: project.id,
       canWrite: canWriteProject(ctx.role, project.status),
       canManage: canManageProj,
       links,
+      clientTitleRequiredTaskIds: required.rows.map((r) => r.id),
     };
   },
 });
@@ -716,11 +774,12 @@ export const projectPortalTaskAdd = defineCommand({
     // Reads ludy_kernel.task under caller RLS (le_scope + private_project_scope).
     const taskRow = await ctx.trx
       .selectFrom('ludy_kernel.task')
-      .select(['id', 'title', 'status', 'due'])
+      .select(['id', 'title', 'status', 'due', 'source_ref'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.taskId)
       .executeTakeFirst();
     if (!taskRow) throw taskNotFound();
+    if (!input.clientTitle?.trim() && (await needsClientTitle(ctx.trx, ctx.orgId, taskRow.source_ref))) throw clientTitleRequired();
 
     const existingRows = await ctx.trx
       .selectFrom('ludy_projects.portal_task')
@@ -847,7 +906,7 @@ export const projectPortalTaskUpdate = defineCommand({
 
     const taskRow = await ctx.trx
       .selectFrom('ludy_kernel.task')
-      .select(['id', 'title', 'status', 'due'])
+      .select(['id', 'title', 'status', 'due', 'source_ref'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', existing.task_id)
       .executeTakeFirst();
@@ -859,6 +918,7 @@ export const projectPortalTaskUpdate = defineCommand({
         : input.clientTitle === null
           ? null
           : input.clientTitle.trim();
+    if ((nextClientTitle === null || nextClientTitle === '') && (await needsClientTitle(ctx.trx, ctx.orgId, taskRow.source_ref))) throw clientTitleRequired();
     const nextClientSummary =
       input.clientSummary === undefined ? existing.client_summary : descriptionOf(input.clientSummary);
 

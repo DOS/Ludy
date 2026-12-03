@@ -1,6 +1,7 @@
 export * from './identity.ts';
 export * from './commands.ts';
 export * from './queries.ts';
+export { buildHrMinutesAttachCommands, buildHrMinutesAttachQueries, readHrMinutesAttach } from './hr-minutes-attach.ts';
 export * from './overview.ts';
 export * from './signals.ts';
 export * from './today.ts';
@@ -44,7 +45,7 @@ export { isArchiveType } from './files.ts';
 export * from './proposal-resubmit.ts';
 export { normalizeEntityName } from './legal-entities.ts';
 export { busyOf, workingHoursOf } from './calendar.ts';
-export { acquireAdvisoryXactLock, acquireAdvisoryXactLockShared, acquireNoteVyLock, advisoryLockKey, noteVyLockKey } from './advisory-lock.ts';
+export { acquireAdvisoryXactLock, acquireAdvisoryXactLockShared, acquireNoteVyLock, advisoryLockKey, hostCalendarLockKey, noteVyLockKey } from './advisory-lock.ts';
 export { LIVE_CONNECTION_PER_MINUTE, LIVE_ORG_PER_MINUTE, busyPieces, caldavUrlHashes, cutOut, writeBackBackoffMs, writeBackEventId, writeBackHash, type SealedCalendarCredential, type WriteBackAction } from './calendar-connections.ts';
 export { captureCallKey, setMeetingPlatformVideoImport, zMeetingPlatformConnect, type MeetingPlatformImportOpen, type MeetingPlatformSyncDue, type SealedMeetingPlatformCredential } from './meeting-platform.ts';
 export * from './numbering.ts';

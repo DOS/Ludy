@@ -234,4 +234,59 @@ suite('speaker names suggested by the recorder\'s Vy (#3502)', () => {
     setSummaryEnabled(false);
     expect(await refuses(runMeetingSummary(deps(), orgId, asUser('recorder'), meetingId))).toBe('SUMMARY_OFF');
   });
+
+  it('acquires the meeting row lock before locking or updating draft transcript segments (#6200)', async () => {
+    const meetingId = await seedMeeting(['lan']);
+    const holder = new pg.Client({ connectionString: adminUrl });
+    const probe = new pg.Client({ connectionString: adminUrl });
+    let renamePromise: Promise<{ lines: number }> | undefined;
+    await holder.connect();
+    await probe.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR UPDATE', [orgId, meetingId]);
+
+      renamePromise = name('recorder', meetingId, 'Người nói 1', 'Hoàng Văn Ghi');
+
+      let blockedOnMeeting = false;
+      for (let i = 0; i < 200; i += 1) {
+        const res = await probe.query<{ waiting: number }>(
+          `SELECT count(*)::int AS waiting
+             FROM pg_catalog.pg_stat_activity
+            WHERE datname = $1 AND state = 'active' AND wait_event_type = 'Lock' AND wait_event = 'transactionid'`,
+          [dbName],
+        );
+        if ((res.rows[0]?.waiting ?? 0) > 0) {
+          blockedOnMeeting = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect(blockedOnMeeting).toBe(true);
+
+      // While meetings.speaker.name waits on the meeting row lock, it holds zero locks on transcript_segment.
+      const segs = await probe.query<{ id: string }>(
+        `SELECT id
+           FROM ludy_meetings.transcript_segment
+          WHERE org_id = $1 AND meeting_id = $2 AND stage = 'draft' AND speaker_label = 'Người nói 1'
+          ORDER BY id
+          FOR UPDATE NOWAIT`,
+        [orgId, meetingId],
+      );
+      expect(segs.rows).toHaveLength(2);
+
+      await holder.query('COMMIT');
+      expect(await renamePromise).toMatchObject({ lines: 2 });
+      expect(await labels(meetingId)).toEqual([
+        '0.000|draft|Hoàng Văn Ghi|corrected',
+        '10.000|draft|Người nói 2|as stored',
+        '20.000|draft|Hoàng Văn Ghi|corrected',
+      ]);
+    } finally {
+      await holder.query('ROLLBACK').catch(() => undefined);
+      await Promise.allSettled(renamePromise ? [renamePromise] : []);
+      await holder.end().catch(() => undefined);
+      await probe.end().catch(() => undefined);
+    }
+  });
 });

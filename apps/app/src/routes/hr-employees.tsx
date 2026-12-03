@@ -23,6 +23,7 @@ import {
   vietnamToday,
   type HrContractAlert,
   type HrContractForm,
+  type HrContractRenewalMode,
   type HrContractType,
   type HrDepartmentView,
   type HrEmployee,
@@ -54,13 +55,16 @@ import { HrApprovalPeekSheet } from '../components/hr-approval-peek.tsx';
 import { HrEmployeeBulkModal } from '../components/hr-employee-bulk-modal.tsx';
 import { HrIdOcrAutofill } from '../components/hr-id-ocr-autofill.tsx';
 import { HrContractNd337Notice, HrContractSignHandoff } from '../components/hr-contract-sign-handoff.tsx';
+import { HrContractRenewalDrawer } from '../components/hr-contract-renewal-drawer.tsx';
 import { LeaveBalancePanel } from '../components/hr-leave-panel.tsx';
 import { HrProbationPanel } from '../components/hr-probation-panel.tsx';
 import { HrOkrPanel } from '../components/hr-okr-panel.tsx';
 import { HrOffboardingPanel, HrOneOnOnePanel, HrPulseAdminPanel } from '../components/hr-stage8d-panels.tsx';
+import { HrRecordMinutesPanel } from '../components/hr-record-minutes-panel.tsx';
 import { SeveranceCalculatorPanel } from '../components/hr-severance-panel.tsx';
 import { HrAddendumPanel, HrAssetsPanel, HrCareerTimelinePanel, countUnreturnedAssets } from '../components/hr-stage6c-panels.tsx';
 import { HrOnboardingReviewQueue, HrOvertimeReviewQueue } from '../components/hr-stage5b-queues.tsx';
+import { DependentRequestQueue, childAge18Status } from '../components/hr-dependents-cards.tsx';
 import { HrStage6bApprovalQueues } from '../components/hr-stage6b-cards.tsx';
 import { HrTeamDirectoryWorkspace, HrTeammateOverlapAlert } from '../components/hr-team-directory-panel.tsx';
 import { signEnvelopePollMs, useSignAppEnabled } from '../components/quote-sign-handoff.tsx';
@@ -1840,6 +1844,7 @@ export function Detail({
   orgName,
   orgTaxCode,
   orgAddress,
+  onOpenRenewal,
 }: {
   employeeId: string;
   owner: boolean;
@@ -1850,6 +1855,7 @@ export function Detail({
   orgName?: string | null;
   orgTaxCode?: string | null;
   orgAddress?: string | null;
+  onOpenRenewal?: (employeeId: string, mode?: HrContractRenewalMode) => void;
 }) {
   const t = useTranslations('hrEmployees');
   const f = useFormat();
@@ -1888,7 +1894,14 @@ export function Detail({
   const activeDepartments = (departments ?? deptQuery.data ?? []).filter((d) => d.archivedAt === null);
   const [shown, setShown] = useState(false);
   const [terms, setTerms] = useState(blankTerms);
-  const [dep, setDep] = useState<{ name: string; relation: HrRelation; registeredOn: string }>({ name: '', relation: 'child', registeredOn: vietnamToday() });
+  const [dep, setDep] = useState<{
+    name: string;
+    relation: HrRelation;
+    registeredOn: string;
+    birthDate: string;
+    identityNumber: string;
+    taxCode: string;
+  }>({ name: '', relation: 'child', registeredOn: vietnamToday(), birthDate: '', identityNumber: '', taxCode: '' });
   const [endedOn, setEndedOn] = useState(vietnamToday());
   const [assetOverrideNote, setAssetOverrideNote] = useState('');
   const [edit, setEdit] = useState<EditEmployeeDraft | null>(null);
@@ -1900,6 +1913,14 @@ export function Detail({
   const [timelineOpen, setTimelineOpen] = useState(false);
   const [assetsOpen, setAssetsOpen] = useState(false);
   const [offboardingOpen, setOffboardingOpen] = useState(false);
+  const [localRenewal, setLocalRenewal] = useState<{ employeeId: string; mode?: HrContractRenewalMode } | null>(null);
+  const triggerRenewal = (targetId: string, mode?: HrContractRenewalMode) => {
+    if (onOpenRenewal) {
+      onOpenRenewal(targetId, mode);
+    } else {
+      setLocalRenewal(mode ? { employeeId: targetId, mode } : { employeeId: targetId });
+    }
+  };
   const t8 = useTranslations('hrStage8d.offboarding');
   const run = <V,>(fn: (v: V) => Promise<unknown>, after?: () => void) => ({
     mutationFn: fn,
@@ -1918,8 +1939,17 @@ export function Detail({
   const contractErrors = previewContractCheck(terms).filter((item) => item.severity === 'error');
   const addDependent = useMutation(
     run(
-      () => client.hr.payroll.dependents.add({ employeeId, displayName: dep.name.trim(), relation: dep.relation, registeredOn: dep.registeredOn }),
-      () => setDep((s) => ({ ...s, name: '' })),
+      () =>
+        client.hr.payroll.dependents.add({
+          employeeId,
+          displayName: dep.name.trim(),
+          relation: dep.relation,
+          registeredOn: dep.registeredOn,
+          ...(dep.birthDate.trim() ? { birthDate: dep.birthDate.trim() } : {}),
+          ...(dep.identityNumber.trim() ? { identityNumber: dep.identityNumber.trim() } : {}),
+          ...(dep.taxCode.trim() ? { taxCode: dep.taxCode.trim() } : {}),
+        }),
+      () => setDep((s) => ({ ...s, name: '', birthDate: '', identityNumber: '', taxCode: '' })),
     ),
   );
   const endDependent = useMutation(run((dependentId: string) => client.hr.payroll.dependents.end({ dependentId, endedOn: vietnamToday() })));
@@ -2105,7 +2135,28 @@ export function Detail({
         </div>
       )}
 
-      <h3 className="mt-5 text-sm font-medium text-foreground">{t('termsTitle')}</h3>
+      <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-medium text-foreground">{t('termsTitle')}</h3>
+        {active && e.employments.length > 0 && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="max-md:min-h-11"
+            onClick={() =>
+              triggerRenewal(
+                e.id,
+                e.current?.probationEndOn || e.contractAlerts.some((a) => a.code === 'probation_ending_soon')
+                  ? 'probation_conversion'
+                  : 'contract_renewal',
+              )
+            }
+            data-testid="hr-detail-renew-contract"
+          >
+            {t('renewal.openBtn')}
+          </Button>
+        )}
+      </div>
       {!e.erased && signEnabled && e.employments.some((row) => row.contractType !== 'none') ? (
         <HrContractNd337Notice signEnabled={signEnabled} />
       ) : null}
@@ -2216,27 +2267,41 @@ export function Detail({
         <p className="mt-1 text-sm text-subtle-foreground">{t('dependentsEmpty')}</p>
       ) : (
         <DataTable stacked head={[t('name'), t('relation'), t('registeredOn'), '']}>
-          {e.dependents.map((d) => (
-            <TableRow key={d.id} data-testid="hr-dependent-row">
-              <TableCell data-label={t('name')}>{d.displayName}</TableCell>
-              <TableCell data-label={t('relation')}>{t(`relations.${d.relation}`)}</TableCell>
-              <TableCell data-label={t('registeredOn')} className="tabular-nums">
-                {f.date(d.registeredOn)}
-                {d.endedOn && (
-                  <Badge className="ml-2" variant="secondary">
-                    {t('dependentEnded', { date: f.date(d.endedOn) })}
-                  </Badge>
-                )}
-              </TableCell>
-              <TableCell className="text-right">
-                {active && d.endedOn === null && (
-                  <Button variant="ghost" size="sm" loading={endDependent.isPending && endDependent.variables === d.id} onClick={() => endDependent.mutate(d.id)}>
-                    {t('endDependent')}
-                  </Button>
-                )}
-              </TableCell>
-            </TableRow>
-          ))}
+          {e.dependents.map((d) => {
+            const ageStatus = d.relation === 'child' && d.endedOn === null ? childAge18Status(d.birthDate, vietnamToday()) : null;
+            return (
+              <TableRow key={d.id} data-testid="hr-dependent-row">
+                <TableCell data-label={t('name')}>
+                  <div className="space-y-0.5">
+                    <span>{d.displayName}</span>
+                    <div className="flex flex-wrap gap-1 text-xs">
+                      {d.birthDate && <span className="text-subtle-foreground tabular-nums">{f.date(d.birthDate)}</span>}
+                      {d.hasIdentityNumber && <Badge variant="outline">{t('dependentQueue.hasIdBadge')}</Badge>}
+                      {d.hasTaxCode && <Badge variant="outline">{t('dependentQueue.hasTaxBadge')}</Badge>}
+                      {ageStatus === 'turned18' && <Badge variant="destructive">{t('dependentQueue.age18Ended')}</Badge>}
+                      {ageStatus === 'turning18Soon' && <Badge variant="secondary">{t('dependentQueue.age18Soon')}</Badge>}
+                    </div>
+                  </div>
+                </TableCell>
+                <TableCell data-label={t('relation')}>{t(`relations.${d.relation}`)}</TableCell>
+                <TableCell data-label={t('registeredOn')} className="tabular-nums">
+                  {f.date(d.registeredOn)}
+                  {d.endedOn && (
+                    <Badge className="ml-2" variant="secondary">
+                      {t('dependentEnded', { date: f.date(d.endedOn) })}
+                    </Badge>
+                  )}
+                </TableCell>
+                <TableCell className="text-right">
+                  {active && d.endedOn === null && (
+                    <Button variant="ghost" size="sm" loading={endDependent.isPending && endDependent.variables === d.id} onClick={() => endDependent.mutate(d.id)}>
+                      {t('endDependent')}
+                    </Button>
+                  )}
+                </TableCell>
+              </TableRow>
+            );
+          })}
         </DataTable>
       )}
       {active && (
@@ -2259,7 +2324,19 @@ export function Detail({
             <Label htmlFor="hr-dep-from">{t('registeredOn')}</Label>
             <Input id="hr-dep-from" type="date" value={dep.registeredOn} onChange={(ev) => setDep({ ...dep, registeredOn: ev.target.value })} />
           </div>
-          <div className="flex items-end">
+          <div className="space-y-1">
+            <Label htmlFor="hr-dep-dob">{t('dependentQueue.birthDate')}</Label>
+            <Input id="hr-dep-dob" type="date" value={dep.birthDate} onChange={(ev) => setDep({ ...dep, birthDate: ev.target.value })} />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="hr-dep-id">{t('dependentQueue.identityNumber')}</Label>
+            <Input id="hr-dep-id" value={dep.identityNumber} maxLength={32} onChange={(ev) => setDep({ ...dep, identityNumber: ev.target.value })} />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="hr-dep-tax">{t('dependentQueue.taxCode')}</Label>
+            <Input id="hr-dep-tax" value={dep.taxCode} maxLength={32} onChange={(ev) => setDep({ ...dep, taxCode: ev.target.value })} />
+          </div>
+          <div className="flex items-end sm:col-span-2">
             <Button loading={addDependent.isPending} disabled={dep.name.trim() === ''} onClick={() => addDependent.mutate()} data-testid="hr-dependent-add">
               {t('addDependent')}
             </Button>
@@ -2325,7 +2402,13 @@ export function Detail({
           </div>
           {leaveOpen && <LeaveBalancePanel employeeId={e.id} />}
           {severanceOpen && <SeveranceCalculatorPanel employeeId={e.id} employeeEndedOn={e.endedOn} />}
-          {probationOpen && <HrProbationPanel employeeId={e.id} />}
+          {probationOpen && (
+            <HrProbationPanel
+              employeeId={e.id}
+              employments={e.employments}
+              onConvertToOfficial={() => triggerRenewal(e.id, 'probation_conversion')}
+            />
+          )}
           {addendumOpen && (() => {
             const addendumEmployerEntity = entities?.find((ent) => ent.id === e.legalEntityId);
             return (
@@ -2388,6 +2471,8 @@ export function Detail({
       )}
       {endEmployee.error && <ErrorText>{errorMessage(endEmployee.error)}</ErrorText>}
 
+      <HrRecordMinutesPanel employeeId={e.id} />
+
       {owner && e.status === 'ended' && !e.erased && (
         <div className="mt-5 border-t pt-4">
           <p className="text-xs text-subtle-foreground">{t('eraseHint')}</p>
@@ -2415,6 +2500,19 @@ export function Detail({
               <ErrorText>{errorMessage(erase.error)}</ErrorText>
             ))}
         </div>
+      )}
+      {!onOpenRenewal && localRenewal !== null && (
+        <HrContractRenewalDrawer
+          open={true}
+          employeeId={localRenewal.employeeId}
+          {...(localRenewal.mode ? { initialMode: localRenewal.mode } : {})}
+          signEnabled={signEnabled}
+          {...(entities ? { entities } : {})}
+          orgName={orgName ?? null}
+          orgTaxCode={orgTaxCode ?? null}
+          orgAddress={orgAddress ?? null}
+          onClose={() => setLocalRenewal(null)}
+        />
       )}
     </Card>
   );
@@ -2539,6 +2637,16 @@ export function LeaveApprovalQueue() {
                     {t('peek.inspect')}
                   </Button>
                 </div>
+                {(r.hospitalDischargeOn || r.bhxhCertificateNo) && (
+                  <p className="text-xs text-subtle-foreground tabular-nums">
+                    {[
+                      r.hospitalDischargeOn ? tm('leave.hospitalDischargeMeta', { date: f.date(r.hospitalDischargeOn) }) : null,
+                      r.bhxhCertificateNo ? tm('leave.bhxhCertificateMeta', { code: r.bhxhCertificateNo }) : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                )}
                 {r.reason && <p className="text-xs text-subtle-foreground">{r.reason}</p>}
                 <HrTeammateOverlapAlert overlaps={r.teammateOverlaps} />
                 {(r.l1ApproverName || r.finalActedByName || r.decisionNote) && (
@@ -2636,6 +2744,12 @@ export function LeaveApprovalQueue() {
                   days: activeRow.days,
                 })}`,
               },
+              ...(activeRow.hospitalDischargeOn
+                ? [{ label: tm('leave.hospitalDischargeOn'), value: f.date(activeRow.hospitalDischargeOn) }]
+                : []),
+              ...(activeRow.bhxhCertificateNo
+                ? [{ label: tm('leave.bhxhCertificateNo'), value: activeRow.bhxhCertificateNo }]
+                : []),
               ...(activeRow.reason ? [{ label: t('peek.reason'), value: activeRow.reason, span2: true }] : []),
               ...(activeRow.teammateOverlaps?.length
                 ? [
@@ -2706,9 +2820,52 @@ export function LeaveApprovalQueue() {
   );
 }
 
+type HrEmployeesFocus = '' | 'probation' | 'expiring';
+
+function readInitialFocus(): HrEmployeesFocus {
+  if (typeof window === 'undefined') return '';
+  const focus = new URLSearchParams(window.location.search).get('focus');
+  return focus === 'probation' || focus === 'expiring' ? focus : '';
+}
+
+function hasRenewalAlert(row: Pick<HrEmployeeSummary, 'status' | 'current' | 'contractAlerts'>): boolean {
+  if (row.status !== 'active' || row.current === null) return false;
+  return row.contractAlerts.some(
+    (a) =>
+      a.code === 'probation_ending_soon' ||
+      a.code === 'must_convert_to_indefinite' ||
+      (row.current?.contractType === 'fixed_term' &&
+        (a.code === 'contract_expiring_soon' || a.code === 'contract_expired')),
+  );
+}
+
+function matchesFocusFilter(row: HrEmployeeSummary, focus: HrEmployeesFocus): boolean {
+  if (focus === '') return true;
+  if (row.status !== 'active' || row.current === null) return false;
+  if (focus === 'probation') {
+    return row.contractAlerts.some(
+      (a) =>
+        a.code === 'probation_ending_soon' &&
+        a.daysRemaining !== null &&
+        a.daysRemaining >= 0 &&
+        a.daysRemaining <= 7,
+    );
+  }
+  if (row.current.contractType !== 'fixed_term') return false;
+  return row.contractAlerts.some(
+    (a) =>
+      (a.code === 'contract_expiring_soon' &&
+        a.daysRemaining !== null &&
+        a.daysRemaining >= 0 &&
+        a.daysRemaining <= 30) ||
+      a.code === 'contract_expired',
+  );
+}
+
 export function HrEmployeesPage() {
   const t = useTranslations('hrEmployees');
   const f = useFormat();
+  const signEnabled = useSignAppEnabled();
   const org = useQuery(orpc.org.get.queryOptions());
   const owner = org.data?.role === 'owner';
   const manager = owner || org.data?.role === 'admin';
@@ -2716,6 +2873,8 @@ export function HrEmployeesPage() {
   const [showEnded, setShowEnded] = useState(false);
   const [showArchivedDepartments, setShowArchivedDepartments] = useState(false);
   const [departmentFilter, setDepartmentFilter] = useState('');
+  const [focusFilter, setFocusFilter] = useState<HrEmployeesFocus>(readInitialFocus);
+  const [renewalTarget, setRenewalTarget] = useState<{ employeeId: string; mode?: HrContractRenewalMode } | null>(null);
   const deptList = useQuery({
     ...orpc.hr.departments.list.queryOptions({ input: { includeArchived: showArchivedDepartments } }),
     ...ONCE,
@@ -2728,8 +2887,9 @@ export function HrEmployeesPage() {
   const list = useQuery({
     ...orpc.hr.payroll.employees.list.queryOptions({
       input: {
-        status: showEnded ? 'all' : 'active',
+        status: focusFilter ? 'active' : showEnded ? 'all' : 'active',
         ...(visibleDepartmentFilter ? { departmentId: visibleDepartmentFilter } : {}),
+        ...(focusFilter ? { focus: focusFilter } : {}),
         limit: 200,
       },
     }),
@@ -2738,7 +2898,12 @@ export function HrEmployeesPage() {
   const [adding, setAdding] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
-  const rows: readonly HrEmployeeSummary[] = list.data ?? [];
+  const allRows: readonly HrEmployeeSummary[] = list.data ?? [];
+  const rows = allRows.filter((row) => matchesFocusFilter(row, focusFilter));
+  const lifecycleCount = allRows.filter((row) => hasRenewalAlert(row)).length;
+  const openRenewal = (employeeId: string, mode?: HrContractRenewalMode) => {
+    setRenewalTarget(mode ? { employeeId, mode } : { employeeId });
+  };
   return (
     <>
       <PageHeader
@@ -2788,8 +2953,57 @@ export function HrEmployeesPage() {
           orgName={org.data?.name ?? null}
           orgTaxCode={org.data?.taxCode ?? null}
           orgAddress={org.data?.address ?? null}
+          onOpenRenewal={openRenewal}
           onClose={() => setOpen(null)}
         />
+      )}
+      {(focusFilter !== '' || lifecycleCount > 0) && (
+        <div
+          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 px-3 py-2 text-xs"
+          data-testid="hr-employees-focus-banner"
+        >
+          <span className="text-foreground">
+            {focusFilter === 'probation'
+              ? t('renewal.focusProbationActive')
+              : focusFilter === 'expiring'
+                ? t('renewal.focusExpiringActive')
+                : t('renewal.lifecycleAlertBanner', { count: String(lifecycleCount) })}
+          </span>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              size="xs"
+              variant={focusFilter === 'probation' ? 'default' : 'outline'}
+              className="max-md:min-h-11"
+              onClick={() => setFocusFilter((cur) => (cur === 'probation' ? '' : 'probation'))}
+              data-testid="hr-employees-filter-probation"
+            >
+              {t('renewal.filterProbationBtn')}
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={focusFilter === 'expiring' ? 'default' : 'outline'}
+              className="max-md:min-h-11"
+              onClick={() => setFocusFilter((cur) => (cur === 'expiring' ? '' : 'expiring'))}
+              data-testid="hr-employees-filter-expiring"
+            >
+              {t('renewal.filterExpiringBtn')}
+            </Button>
+            {focusFilter !== '' && (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                className="max-md:min-h-11"
+                onClick={() => setFocusFilter('')}
+                data-testid="hr-employees-filter-clear"
+              >
+                {t('renewal.filterClearBtn')}
+              </Button>
+            )}
+          </div>
+        </div>
       )}
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
@@ -2825,6 +3039,10 @@ export function HrEmployeesPage() {
         <DataTable stacked head={[t('name'), t('departmentAndTitle'), t('contractType'), t('region'), t('baseWage'), '']} numeric={[4]}>
           {rows.map((r) => {
             const deptLabel = [r.departmentName, r.jobTitle].filter(Boolean).join(' - ');
+            const showQuickRenew = hasRenewalAlert(r);
+            const quickMode: HrContractRenewalMode = r.contractAlerts.some((a) => a.code === 'probation_ending_soon')
+              ? 'probation_conversion'
+              : 'contract_renewal';
             return (
               <TableRow key={r.id} data-testid="hr-employee-row">
                 <TableCell data-label={t('name')}>
@@ -2843,14 +3061,41 @@ export function HrEmployeesPage() {
                 <TableCell data-label={t('region')}>{r.current ? t('regionOption', { region: r.current.region }) : '-'}</TableCell>
                 <TableCell data-label={t('baseWage')} className={NUM}>{r.current ? formatPaySummary(t, f, r.current) : '-'}</TableCell>
                 <TableCell className="text-right">
-                  <Button variant="ghost" size="sm" onClick={() => setOpen(r.id)} data-testid="hr-employee-open">
-                    {t('open')}
-                  </Button>
+                  <div className="inline-flex flex-wrap items-center justify-end gap-1">
+                    {showQuickRenew && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="max-md:min-h-11"
+                        onClick={() => openRenewal(r.id, quickMode)}
+                        data-testid="hr-employee-quick-renew"
+                      >
+                        {t('renewal.quickBtn')}
+                      </Button>
+                    )}
+                    <Button variant="ghost" size="sm" onClick={() => setOpen(r.id)} data-testid="hr-employee-open">
+                      {t('open')}
+                    </Button>
+                  </div>
                 </TableCell>
               </TableRow>
             );
           })}
         </DataTable>
+      )}
+      {renewalTarget !== null && (
+        <HrContractRenewalDrawer
+          open={true}
+          employeeId={renewalTarget.employeeId}
+          {...(renewalTarget.mode ? { initialMode: renewalTarget.mode } : {})}
+          signEnabled={signEnabled}
+          entities={entities}
+          orgName={org.data?.name ?? null}
+          orgTaxCode={org.data?.taxCode ?? null}
+          orgAddress={org.data?.address ?? null}
+          onClose={() => setRenewalTarget(null)}
+        />
       )}
       {manager && (
         <>
@@ -2859,6 +3104,7 @@ export function HrEmployeesPage() {
           <HrOneOnOnePanel mode="manager" />
           <HrPulseAdminPanel departments={activeDepartments} />
           <LeaveApprovalQueue />
+          <DependentRequestQueue />
           <HrOnboardingReviewQueue />
           <HrOvertimeReviewQueue />
           <HrStage6bApprovalQueues entities={entities} />

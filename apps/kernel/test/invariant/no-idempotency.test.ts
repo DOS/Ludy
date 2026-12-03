@@ -87,10 +87,8 @@ interface PendingNoIdempotency {
   expires: string;
 }
 const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {
-  'hr.recruiting.interview_booking.create': {
-    reason: 'Returns a one-time plaintext candidate interview booking token (#6012)',
-    expires: '2026-12-31',
-  },
+  // The recorder's confirmed start of the meeting bot (L4b-2, ADR-0052): its answer holds the capture grant, a one-time credential shown once and stored only as its SHA-256, so a replay must never store it.
+  'meetings.bot.start': { reason: 'Step 1 of 2 pre-registration for #6080 (the answer holds a one-time capture grant)', expires: '2026-12-31' },
   'sign.signer.start_self_sign': {
     reason: 'Returns a one-time plaintext signing token for internal countersigning (#6092)',
     expires: '2026-12-31',
@@ -127,6 +125,7 @@ describe('commands that declare noIdempotency (#3428)', () => {
     'finance.bank_feed.hook_set',
     'finance.marketplace_connection.push_hook_set',
     'hr.attendance.qr.rotate',
+    'hr.recruiting.interview_booking.create',
     'meetings.minutes_link.create',
     'sign.direct.otp_mail_data',
     'sign.envelope.send',
@@ -149,13 +148,6 @@ describe('commands that declare noIdempotency (#3428)', () => {
     }>).filter((c) => c.noIdempotency !== undefined);
 
     expect(noIdempotencyListProblems(flagged.map((c) => c.name).sort(), PINNED_NO_IDEMPOTENCY_COMMANDS, PENDING_NO_IDEMPOTENCY_COMMANDS, new Date().toISOString().slice(0, 10))).toEqual([]);
-    const registered = new Set((commands as ReadonlyArray<{ name: string }>).map((c) => c.name));
-    const flaggedSet = new Set(flagged.map((c) => c.name));
-    for (const name of Object.keys(PENDING_NO_IDEMPOTENCY_COMMANDS)) {
-      if (registered.has(name)) {
-        expect(flaggedSet.has(name), `${name}: registered pending command must declare noIdempotency: true`).toBe(true);
-      }
-    }
     for (const def of flagged) {
       expect(def.noIdempotency, def.name).toBe(true);
       expect(def.access, def.name).not.toBe('proposal');

@@ -53,7 +53,7 @@ class MemoryStore implements BlobStore {
 }
 
 type Role = 'owner' | 'admin' | 'member' | 'viewer';
-type Line = { lineNo: number; account?: string; debitAccount?: string };
+type Line = { lineNo: number; account: string };
 type Detail = { revision: number; status: string; canApprove: boolean; approveReason: string; payload: { lines: Line[] } };
 type Refusal = { code: string | undefined; status: number | undefined; message: string | undefined; details: unknown };
 
@@ -134,7 +134,7 @@ suite('proposal gate follow-ups on PostgreSQL (#161)', () => {
   async function editAs(orgId: string, userId: string, id: string): Promise<number> {
     const detail = await view(orgId, userId, id);
     const line = detail.payload.lines[0] as Line;
-    const lineAccounts = [{ lineNo: line.lineNo, debitAccount: (line.account ?? line.debitAccount) === '6421' ? '6422' : '6421' }];
+    const lineAccounts = [{ lineNo: line.lineNo, account: line.account === '6421' ? '6422' : '6421' }];
     const { revision } = await runtime.execute<{ revision: number }>(
       'kernel.proposal.edit',
       { id, revision: detail.revision, lineAccounts },
@@ -245,7 +245,7 @@ suite('proposal gate follow-ups on PostgreSQL (#161)', () => {
     const foreign = await proposeIn(other.orgId, other.owner);
     const { payload } = await view(orgId, owner, id);
     const line = payload.lines[0] as Line;
-    const reviserInput = { payload, lineAccounts: [{ lineNo: line.lineNo, debitAccount: (line.account ?? line.debitAccount) === '6421' ? '6422' : '6421' }] };
+    const reviserInput = { payload, lineAccounts: [{ lineNo: line.lineNo, account: line.account === '6421' ? '6422' : '6421' }] };
 
     // A command with a bug: it runs the reviser on a pending proposal it does not edit.
     const rogue = defineCommand({
@@ -326,7 +326,7 @@ suite('proposal gate follow-ups on PostgreSQL (#161)', () => {
     const id = await proposeIn(orgId, owner);
     const { payload } = await view(orgId, owner, id);
     const line = payload.lines[0] as Line;
-    const reviserInput = { payload, lineAccounts: [{ lineNo: line.lineNo, debitAccount: (line.account ?? line.debitAccount) === '6421' ? '6422' : '6421' }] };
+    const reviserInput = { payload, lineAccounts: [{ lineNo: line.lineNo, account: line.account === '6421' ? '6422' : '6421' }] };
     const realEdit: CommandDef<any, any> | undefined = kernelCommands.find((c) => c.name === EDIT);
     if (!realEdit) throw new Error(`${EDIT} is not a kernel command`);
     const input = z.object({ proposalId: z.uuid() });
@@ -385,7 +385,7 @@ suite('proposal gate follow-ups on PostgreSQL (#161)', () => {
         ctx.run(input.command, { payload: input.command === 'finance.purchase.record' ? purchase : reversal, acceptFailedChecks: true }, { proposalId: input.proposalId }),
     });
     const gated = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...financeCommands, rogue] });
-    const lineAccounts = [{ lineNo: 1, debitAccount: '6421' }];
+    const lineAccounts = [{ lineNo: 1, account: '6421' }];
     const owner = a.owner;
     // The refusal an unknown id gets from each, pinned so an attempt that starts failing for another reason (input,
     // step-up) cannot pass by refusing every id alike. The proposal commands and the query find no row (404); the
@@ -442,7 +442,7 @@ suite('proposal gate follow-ups on PostgreSQL (#161)', () => {
     expect(await view(orgId, admin, id)).toMatchObject({ status: 'expired', canApprove: false, approveReason: 'not_pending', canEdit: false, canReject: false });
     await expect(approveAs(orgId, admin, id, 1)).rejects.toMatchObject(expired);
     await expect(
-      runtime.execute('kernel.proposal.edit', { id, revision: 1, lineAccounts: [{ lineNo: 1, debitAccount: '6422' }] }, { actor: asUser(admin), orgId }),
+      runtime.execute('kernel.proposal.edit', { id, revision: 1, lineAccounts: [{ lineNo: 1, account: '6422' }] }, { actor: asUser(admin), orgId }),
     ).rejects.toMatchObject(expired);
     await expect(runtime.execute('kernel.proposal.reject', { id }, { actor: asUser(admin), orgId })).rejects.toMatchObject(expired);
     // In a bulk approval only the expired item is refused; the other one is approved.
