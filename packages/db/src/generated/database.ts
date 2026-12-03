@@ -3266,6 +3266,8 @@ export interface KernelChannelConnectionTable {
   refresh_failures: Generated<number>;
   refresh_last_error: string | null;
   refresh_next_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  hide_uncertain_cursor: string | null;
+  hide_uncertain_pages: ColumnType<unknown, string | undefined, string>;
 }
 
 /** ludy_kernel.conversation_attachment */
@@ -3368,6 +3370,21 @@ export interface KernelConversationMessageTable {
   author_identity_id: ColumnType<string | null, string | null, NotGranted>;
   email_refs: ColumnType<string[], string[] | undefined, NotGranted>;
   sender_verified: ColumnType<boolean | null, boolean | null, NotGranted>;
+  hide_uncertain: Generated<boolean>;
+  hide_uncertain_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  hide_observed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  hide_settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  hide_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  hide_event_id: string | null;
+  hide_active_calls: Generated<string[]>;
+  hide_overlap_attempt: number | null;
+  hide_rejected: Generated<boolean>;
+  hide_call_seq: Generated<number>;
+  hide_contradicted: Generated<boolean>;
+  hide_call_started_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  hide_settled_call_started_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  hide_uncheckable: Generated<boolean>;
+  hide_recheck_after: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_kernel.conversation_note */
