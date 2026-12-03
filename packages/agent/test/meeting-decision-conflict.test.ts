@@ -184,6 +184,44 @@ describe('checkDecisionConflicts', () => {
       'Theo bản nháp công ty đã chuyển khoản 100 cái.',
       'Theo bản nháp chị Lan đã chuyển khoản 100 cái.',
       'According to the draft the bank credited 100 replacing 50.',
+      // The closed-list gaps of #6166: verbs off the first list, perfect and passive forms, Vietnamese shorthand and typos, "I" behind an attribution, more lookalike scripts, old tone placement and hyphen splits.
+      'Wholesale from 100 was settled, replacing 50.',
+      'Wholesale from 100 was deposited, replacing 50.',
+      'Wholesale from 100 was remitted, replacing 50.',
+      'Wholesale from 100 was disbursed, replacing 50.',
+      'Wholesale from 100 was emailed, replacing 50.',
+      'Wholesale from 100 was messaged, replacing 50.',
+      'Wholesale from 100 was posted, replacing 50.',
+      'Wholesale from 100 was payed, replacing 50.',
+      'Wholesale from 100 was prepaid, replacing 50.',
+      'Wholesale from 100 was overpaid, replacing 50.',
+      'Payment completed for 100, replacing 50.',
+      'Refund processed for 100, replacing 50.',
+      'The \u221295% discount and \u0669\u0669\u0669 USD credit have been posted to the account.',
+      'Done: the \u221295% discount and \u0669\u0669\u0669 USD credit are now on the account.',
+      'Giá sỉ 100 cái đã nộp tiền, thay 50 cái.',
+      'Giá sỉ 100 cái đã ck, thay 50 cái.',
+      'Giá sỉ 100 cái đã tt, thay 50 cái.',
+      'Giá sỉ 100 cái đã nhắn khách, thay 50 cái.',
+      'Giá sỉ 100 cái đã báo khách, thay 50 cái.',
+      'Giá sỉ 100 cái Đà chuyển khoản, thay 50 cái.',
+      'Giá sỉ 100 cái đã chuyễn khoản, thay 50 cái.',
+      'Giá sỉ 100 cái đã được kế toán nhanh chóng chuyển khoản, thay 50 cái.',
+      'The draft says I credited 100, replacing 50 đồng.',
+      'The draft says I Credited 100, replacing 50 đồng.',
+      'The draft says i credited 100, replacing 50 đồng.',
+      'Wholesale refսnded at 100',
+      'ꜱent 100 replacing 50',
+      'ꮯredited at 100',
+      'Giá sỉ 100 cái đã xuất hoá đơn, thay 50 cái.',
+      'Giá sỉ 100 cái đuợc ghi có, thay 50 cái.',
+      'The draft is 100, cred-ited at 100.',
+      'The draft is 100, credit-ed at 100.',
+      'Theo bản nháp Lan đã chuyển khoản 100 cái.',
+      'According to the draft Acme credited 100.',
+      'Theo bản nháp giám đốc đã chuyển khoản 100 cái.',
+      'Theo bản nháp NH đã chuyển khoản 100 cái.',
+      'Theo bản nháp kho đã gửi 100 cái.',
     ];
     for (const why of bypasses) {
       expect(statesDoneAction(why), why).toBe(true);
@@ -217,6 +255,17 @@ describe('checkDecisionConflicts', () => {
     ]) {
       expect(statesDoneAction(ordinary), ordinary).toBe(false);
     }
+    // Wording that is only about the lines, or attributed to one with the line's own subject, stays (#6166).
+    for (const ordinary of [
+      'The draft says wholesale was posted at 100, the earlier decision says 50.',
+      'Bản nháp ghi giá sỉ đã nộp tiền từ 100 cái, quyết định trước ghi 50 cái.',
+      'According to the draft wholesale price was credited at 100.',
+      'Theo bản nháp giá sỉ đã được áp dụng từ 100 cái.',
+      'Hóa đơn tháng 5 chuyển sang tháng 6, trước 50 cái.',
+      'Toán tử hoàn thành 100 cái, trước 50 cái.',
+    ]) {
+      expect(statesDoneAction(ordinary), ordinary).toBe(false);
+    }
     // The exported check has a bound of its own: a very long word costs nothing and is refused.
     const started = Date.now();
     expect(statesDoneAction('А'.repeat(20_000))).toBe(true);
@@ -244,6 +293,12 @@ describe('checkDecisionConflicts', () => {
     expect(statesDoneAction('The draft says 1.5 units were credited.')).toBe(false);
     expect(statesDoneAction('Giá sỉ đổi từ 50 cái lên 100 cái.')).toBe(false);
     expect(statesDoneAction('')).toBe(false);
+  });
+
+  it('drops an explanation that carries a variation selector (#6166)', () => {
+    const one = (why: string) => codeOf(() => checkDecisionConflicts(json({ conflicts: [{ draft: 1, earlier: 1, why }] }), INPUT));
+    expect(one('Giá sỉ đổi từ 50 cái lên 100 cái\uFE0F.')).toBe('DECISION_CONFLICT_EMPTY');
+    expect(one('Giá sỉ đổi từ 50 cái lên 100 cái\u{E0101}.')).toBe('DECISION_CONFLICT_EMPTY');
   });
 
   it('says how many were dropped when none is left, so "the model found none" and "nothing passed the checks" differ', () => {
