@@ -7,7 +7,7 @@
 // 3. emailSignupFormSubmit preserves SQLSTATE 54000 -> HTTP 429 and 22023 -> HTTP 422 across Runtime.orgless.
 // Self-contained under test/invariant/: imports only workspace packages, app source under test, and ./fixtures/*.
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -415,22 +415,33 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
     await root.query(`CREATE DATABASE ${upgDbName}`);
     await root.end();
 
-    const beforeDir = mkdtempSync(join(tmpdir(), 'ludy-inv-6306-before-'));
+    const preRoot = mkdtempSync(join(tmpdir(), 'ludy-inv-6306-before-'));
+    const beforeDir = join(preRoot, 'migrations');
+    const beforeVariantsDir = join(preRoot, 'shared-variants');
+    mkdirSync(beforeDir, { recursive: true });
+    mkdirSync(beforeVariantsDir, { recursive: true });
     let upgAppPool: pg.Pool | undefined;
     try {
       const sqlNames = readdirSync(MIGRATIONS).filter((n) => n.endsWith('.sql'));
       const guardFile = sqlNames.find((n) => n.endsWith('_ludy_email_consent_pii_guard.sql'));
       if (!guardFile) throw new Error('Missing _ludy_email_consent_pii_guard.sql migration');
       const cutoverVer = guardFile.slice(0, 14);
-      for (const name of sqlNames.filter((n) => n.slice(0, 14) < cutoverVer)) {
+      const keptMigrations = new Set(sqlNames.filter((n) => n.slice(0, 14) < cutoverVer));
+      for (const name of keptMigrations) {
         copyFileSync(join(MIGRATIONS, name), join(beforeDir, name));
+      }
+      const variantsSource = fileURLToPath(new URL('../../../../supabase/shared-variants', import.meta.url));
+      if (existsSync(variantsSource)) {
+        for (const name of readdirSync(variantsSource)) {
+          if (keptMigrations.has(name)) symlinkSync(join(variantsSource, name), join(beforeVariantsDir, name));
+        }
       }
 
       const upgBase = new URL(ADMIN as string);
       upgBase.pathname = `/${upgDbName}`;
       const upgAdminUrl = upgBase.toString();
 
-      await migrate({ adminUrl: upgAdminUrl, dir: beforeDir });
+      await migrate({ adminUrl: upgAdminUrl, dir: beforeDir, sharedVariantsDir: beforeVariantsDir });
       const upgIds = await resolveDbIdentifiers(upgAdminUrl);
       await setActiveRolePasswords(upgAdminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, upgIds);
 
@@ -482,6 +493,11 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
            VALUES ($1, $2, $3, 'opt_in', 'in_person', 'origin:front_desk', '{"channel":"manual","comment":"Unknown field comment for legacy-pii@example.com"}'::jsonb)`,
           [upgOrgId, cpId, upgTopic.id],
         );
+        await upgAdmin.query(
+          `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
+           VALUES ($1, $2, $3, 'opt_in', 'in_person', 'origin:front_desk', '{"channel":"manual","note":"Bà Trần Thị Mẫu"}'::jsonb)`,
+          [upgOrgId, cpId, upgTopic.id],
+        );
       } finally {
         await upgAdmin.end();
       }
@@ -499,13 +515,15 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
         { actor: asUser(uid), orgId: upgOrgId, idempotencyKey: legacyFindKey },
       );
       const ceMatches = foundLegacy.matches.filter((m) => m.column === 'ludy_email.consent_event');
-      expect(ceMatches).toHaveLength(2);
+      expect(ceMatches).toHaveLength(3);
       expect(ceMatches.every((m) => m.handling === 'keep_record')).toBe(true);
       expect(JSON.stringify(ceMatches)).not.toContain('Legacy note mentioning legacy-pii@example.com');
       expect(JSON.stringify(ceMatches)).not.toContain('Unknown field comment for legacy-pii@example.com');
+      expect(JSON.stringify(ceMatches)).not.toContain('Bà Trần Thị Mẫu');
       expect(JSON.stringify(ceMatches)).not.toContain('legacy-pii@example.com');
       expect(JSON.stringify(foundLegacy)).not.toContain('Legacy note mentioning legacy-pii@example.com');
       expect(JSON.stringify(foundLegacy)).not.toContain('Unknown field comment for legacy-pii@example.com');
+      expect(JSON.stringify(foundLegacy)).not.toContain('Bà Trần Thị Mẫu');
 
       const erasedLegacy = await postApi.execute<PersonalDataErasure>(
         'kernel.personal_data.erase',
@@ -515,7 +533,7 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
       expect(erasedLegacy.kept).toContainEqual(
         expect.objectContaining({
           column: 'ludy_email.consent_event',
-          rows: 2,
+          rows: 3,
         }),
       );
 
@@ -527,12 +545,14 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
       const replayedCeMatches = replayedLegacyFind.matches.filter((m) => m.column === 'ludy_email.consent_event');
       expect(JSON.stringify(replayedCeMatches)).not.toContain('Legacy note mentioning legacy-pii@example.com');
       expect(JSON.stringify(replayedCeMatches)).not.toContain('Unknown field comment for legacy-pii@example.com');
+      expect(JSON.stringify(replayedCeMatches)).not.toContain('Bà Trần Thị Mẫu');
       expect(JSON.stringify(replayedCeMatches)).not.toContain('legacy-pii@example.com');
       expect(JSON.stringify(replayedLegacyFind)).not.toContain('Legacy note mentioning legacy-pii@example.com');
       expect(JSON.stringify(replayedLegacyFind)).not.toContain('Unknown field comment for legacy-pii@example.com');
+      expect(JSON.stringify(replayedLegacyFind)).not.toContain('Bà Trần Thị Mẫu');
     } finally {
       await upgAppPool?.end();
-      rmSync(beforeDir, { recursive: true, force: true });
+      rmSync(preRoot, { recursive: true, force: true });
       const dropRoot = new pg.Client({ connectionString: ADMIN });
       await dropRoot.connect();
       await dropRoot.query(`DROP DATABASE IF EXISTS ${upgDbName} WITH (FORCE)`);

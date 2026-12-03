@@ -5,7 +5,7 @@
 // CSV import preview + commit (double opt-in and legally attested modes), and PDPL erasure keeping suppression hashes.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL.
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -802,7 +802,11 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
     await root.query(`CREATE DATABASE ${upgDbName}`);
     await root.end();
 
-    const beforeDir = mkdtempSync(join(tmpdir(), 'ludy-email-6306-before-'));
+    const preRoot = mkdtempSync(join(tmpdir(), 'ludy-email-6306-before-'));
+    const beforeDir = join(preRoot, 'migrations');
+    const beforeVariantsDir = join(preRoot, 'shared-variants');
+    mkdirSync(beforeDir, { recursive: true });
+    mkdirSync(beforeVariantsDir, { recursive: true });
     let upgAppPool: pg.Pool | undefined;
     let upgWorkerPool: pg.Pool | undefined;
     try {
@@ -810,14 +814,21 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       const guardFile = sqlNames.find((n) => n.endsWith('_ludy_email_consent_pii_guard.sql'));
       if (!guardFile) throw new Error('Missing _ludy_email_consent_pii_guard.sql migration');
       const cutoverVer = guardFile.slice(0, 14);
-      for (const name of sqlNames.filter((n) => n.slice(0, 14) < cutoverVer)) {
+      const keptMigrations = new Set(sqlNames.filter((n) => n.slice(0, 14) < cutoverVer));
+      for (const name of keptMigrations) {
         copyFileSync(join(MIGRATIONS, name), join(beforeDir, name));
+      }
+      const variantsSource = fileURLToPath(new URL('../../../supabase/shared-variants', import.meta.url));
+      if (existsSync(variantsSource)) {
+        for (const name of readdirSync(variantsSource)) {
+          if (keptMigrations.has(name)) symlinkSync(join(variantsSource, name), join(beforeVariantsDir, name));
+        }
       }
       const upgBase = new URL(ADMIN as string);
       upgBase.pathname = `/${upgDbName}`;
       const upgAdminUrl = upgBase.toString();
 
-      await migrate({ adminUrl: upgAdminUrl, dir: beforeDir });
+      await migrate({ adminUrl: upgAdminUrl, dir: beforeDir, sharedVariantsDir: beforeVariantsDir });
       await setRolePasswords(upgAdminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
 
       const appU = new URL(upgAdminUrl);
@@ -890,6 +901,28 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
 
       await upgAppPool.end();
       upgAppPool = undefined;
+
+      // Step 1 (guard DDL migration only, before backfill/validate migration runs):
+      // submitting an un-backfilled form ('2026-12') and confirming a pre-upgrade token ('form:<slug>', 'summer-2026') both succeed.
+      copyFileSync(join(MIGRATIONS, guardFile), join(beforeDir, guardFile));
+      await migrate({ adminUrl: upgAdminUrl, dir: beforeDir, sharedVariantsDir: beforeVariantsDir });
+
+      await expect(
+        upgAdmin(`SELECT ludy_email.signup_form_submit($1, 'mid-a@example.com', 'Mid A', $2, $3)`, [formA.slug, 'e'.repeat(64), metaHash]),
+      ).resolves.toHaveLength(1);
+      await expect(upgAdmin(`SELECT ludy_email.signup_form_confirm($1)`, [tokenHash])).resolves.toHaveLength(1);
+      const [midConfirmEvent] = await upgAdmin<{ source: string; version: string }>(
+        `SELECT ce.source, ce.evidence ->> 'consentTextVersion' AS version
+           FROM ludy_email.consent_event ce
+          WHERE ce.org_id = $1 AND ce.action = 'confirm'
+          ORDER BY ce.created_at DESC
+          LIMIT 1`,
+        [orgId],
+      );
+      expect(midConfirmEvent?.source).toBe(`form_id:${formB.id}`);
+      expect(midConfirmEvent?.version).toMatch(/^legacy-[0-9a-f]{16}$/);
+
+      // Step 2 (backfill + validate migration): finishes normalizing remaining un-consumed tokens and forms consistently.
       await migrate({ adminUrl: upgAdminUrl, dir: MIGRATIONS });
 
       const [migratedFormA] = await upgAdmin<{ consent_text_version: string }>(
@@ -910,23 +943,23 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
           WHERE org_id = $1 AND token_sha256 = $2`,
         [orgId, tokenHash],
       );
-      const [migratedToken2] = await upgAdmin<{ source: string; consent_text_version: string }>(
-        `SELECT source, consent_text_version
+      const [migratedToken2] = await upgAdmin<{ source: string; consent_text_version: string; contact_point_id: string }>(
+        `SELECT source, consent_text_version, contact_point_id
            FROM ludy_email.opt_in_token
           WHERE org_id = $1 AND token_sha256 = $2`,
         [orgId, tokenHash2],
       );
       expect(migratedToken?.source).toBe(`form_id:${formB.id}`);
-      expect(migratedToken?.consent_text_version).toMatch(/^legacy-[0-9a-f]{16}$/);
-      expect(migratedToken?.consent_text_version).not.toBe('v2');
+      expect(migratedToken?.consent_text_version).toBe(midConfirmEvent?.version);
       expect(migratedToken2?.source).toBe(`form_id:${formB.id}`);
-      expect(migratedToken2?.consent_text_version).toBe(migratedToken?.consent_text_version);
+      expect(migratedToken2?.consent_text_version).toBe(midConfirmEvent?.version);
+      expect(migratedToken2?.consent_text_version).not.toBe('v2');
 
       // Re-issuing an opt-in token post-upgrade from the pre-upgrade consent_event resolves form:<formA.id> (formB's slug)
-      // to form_id:<formB.id> and produces the exact same org-scoped keyed surrogate as migratedToken.
+      // to form_id:<formB.id> and produces the exact same org-scoped keyed surrogate as midConfirmEvent and migratedToken2.
       await upgWorker.execute(
         'email.opt_in_token.issue',
-        { contactPointId: migratedToken!.contact_point_id, topicId: topic.id, wrapKey: 'a'.repeat(64) },
+        { contactPointId: migratedToken2!.contact_point_id, topicId: topic.id, wrapKey: 'a'.repeat(64) },
         { actor: SYSTEM, orgId, idempotencyKey: randomUUID() },
       );
       const [reissued] = await upgAdmin<{ source: string; consent_text_version: string }>(
@@ -935,14 +968,14 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
           WHERE org_id = $1 AND contact_point_id = $2 AND topic_id = $3
           ORDER BY created_at DESC
           LIMIT 1`,
-        [orgId, migratedToken!.contact_point_id, topic.id],
+        [orgId, migratedToken2!.contact_point_id, topic.id],
       );
       expect(reissued?.source).toBe(`form_id:${formB.id}`);
-      expect(reissued?.consent_text_version).toBe(migratedToken?.consent_text_version);
+      expect(reissued?.consent_text_version).toBe(migratedToken2?.consent_text_version);
     } finally {
       await upgAppPool?.end();
       await upgWorkerPool?.end();
-      rmSync(beforeDir, { recursive: true, force: true });
+      rmSync(preRoot, { recursive: true, force: true });
       const dropRoot = new pg.Client({ connectionString: ADMIN });
       await dropRoot.connect();
       await dropRoot.query(`DROP DATABASE IF EXISTS ${upgDbName} WITH (FORCE)`);

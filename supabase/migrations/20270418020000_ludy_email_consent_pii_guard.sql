@@ -236,8 +236,69 @@ BEGIN
 END $$;
 
 -- ---------------------------------------------------------------------------
--- 4. Update ludy_email.signup_form_submit (system form_id:<id>) and opt_in_token_put (normalize legacy events)
+-- 4. Normalize helpers and update signup_form_submit, signup_form_confirm, opt_in_token_put
 -- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION ludy_email.normalize_consent_text_version(
+  p_org_id uuid,
+  p_version text
+)
+RETURNS text
+LANGUAGE plpgsql
+STABLE
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_ver text := COALESCE(NULLIF(pg_catalog.btrim(p_version), ''), 'v1');
+  c_ver constant text := '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|pos-v[1-9][0-9]{0,3}|legacy-[0-9a-f]{16})$';
+BEGIN
+  IF v_ver ~ c_ver THEN
+    RETURN v_ver;
+  END IF;
+  RETURN 'legacy-' || pg_catalog.left(
+    ludy_kernel.mail_address_hash(
+      'consent-ver:' || p_org_id::text || ':' || pg_catalog.encode(pg_catalog.convert_to(v_ver, 'UTF8'), 'hex')
+    ),
+    16
+  );
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_email.normalize_consent_text_version(uuid, text)
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+GRANT EXECUTE ON FUNCTION ludy_email.normalize_consent_text_version(uuid, text)
+  TO ludy_tenant;
+
+CREATE OR REPLACE FUNCTION ludy_email.normalize_consent_source(
+  p_org_id uuid,
+  p_source text
+)
+RETURNS text
+LANGUAGE plpgsql
+STABLE
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_src text := COALESCE(p_source, 'double_opt_in');
+  v_mapped text;
+  c_source constant text := '^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form_id:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|unsubscribe:(?:one_click|all|preferences|preference|mailto|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$';
+BEGIN
+  IF v_src ~ c_source THEN
+    RETURN v_src;
+  END IF;
+  IF pg_catalog.left(v_src, 5) = 'form:' THEN
+    SELECT 'form_id:' || f.id::text
+      INTO v_mapped
+      FROM ludy_email.signup_form f
+     WHERE f.org_id = p_org_id
+       AND f.slug = pg_catalog.substr(v_src, 6);
+  END IF;
+  RETURN COALESCE(v_mapped, 'double_opt_in');
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_email.normalize_consent_source(uuid, text)
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+GRANT EXECUTE ON FUNCTION ludy_email.normalize_consent_source(uuid, text)
+  TO ludy_tenant;
+
 CREATE OR REPLACE FUNCTION ludy_email.signup_form_submit(
   p_slug text,
   p_email text,
@@ -266,6 +327,7 @@ DECLARE
   v_msg_hdr text;
   v_expires_at timestamptz;
   v_source text;
+  v_version text;
   v_evidence jsonb;
   v_now timestamptz := pg_catalog.now();
 BEGIN
@@ -414,7 +476,8 @@ BEGIN
     );
   END IF;
 
-  v_evidence := pg_catalog.jsonb_build_object('consentTextVersion', v_form.consent_text_version);
+  v_version := ludy_email.normalize_consent_text_version(v_form.org_id, v_form.consent_text_version);
+  v_evidence := pg_catalog.jsonb_build_object('consentTextVersion', v_version);
   IF p_meta_hash IS NOT NULL THEN
     v_evidence := v_evidence || pg_catalog.jsonb_build_object('metaHash', p_meta_hash);
   END IF;
@@ -438,7 +501,7 @@ BEGIN
     v_expires_at := v_now + interval '24 hours';
     v_token_id := ludy_kernel.uuid_v7();
     INSERT INTO ludy_email.opt_in_token (org_id, id, contact_point_id, topic_id, token_sha256, source, consent_text_version, expires_at, created_at)
-    VALUES (v_form.org_id, v_token_id, v_cp_id, v_form.topic_id, p_token_sha256, v_source, v_form.consent_text_version, v_expires_at, v_now);
+    VALUES (v_form.org_id, v_token_id, v_cp_id, v_form.topic_id, p_token_sha256, v_source, v_version, v_expires_at, v_now);
 
     v_msg_id := ludy_kernel.uuid_v7();
     v_msg_hdr := '<' || v_msg_id::text || '@ludy.local>';
@@ -455,7 +518,7 @@ BEGIN
         'preferenceText', v_form.preference_text,
         'formTitle', v_form.title,
         'source', v_source,
-        'consentTextVersion', v_form.consent_text_version
+        'consentTextVersion', v_version
       ),
       v_msg_hdr, 'sending', v_now, v_now
     );
@@ -494,6 +557,116 @@ BEGIN
   );
 END $$;
 
+CREATE OR REPLACE FUNCTION ludy_email.signup_form_confirm(p_token_sha256 text)
+RETURNS jsonb
+LANGUAGE plpgsql
+VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_tok record;
+  v_hash text;
+  v_source text;
+  v_version text;
+  v_event_id uuid;
+  v_sub_id uuid;
+  v_now timestamptz := pg_catalog.now();
+BEGIN
+  IF p_token_sha256 IS NULL OR p_token_sha256 !~ '^[0-9a-f]{64}$' THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT ot.org_id, ot.id, ot.contact_point_id, ot.topic_id, ot.source, ot.consent_text_version,
+         ot.expires_at, ot.consumed_at, cp.value_norm, cp.erased_at,
+         t.name AS org_name, tp.name AS topic_name, tp.preference_text, tp.archived_at
+    INTO v_tok
+    FROM ludy_email.opt_in_token ot
+    JOIN ludy_kernel.contact_point cp ON cp.org_id = ot.org_id AND cp.id = ot.contact_point_id
+    JOIN ludy_email.topic tp ON tp.org_id = ot.org_id AND tp.id = ot.topic_id
+    JOIN ludy_kernel.tenant t ON t.org_id = ot.org_id AND t.status = 'active'
+   WHERE ot.token_sha256 = p_token_sha256
+     AND ludy_kernel.org_app_on(t.org_id, 'email')
+   FOR UPDATE OF ot;
+
+  IF NOT FOUND
+     OR v_tok.consumed_at IS NOT NULL
+     OR v_tok.expires_at <= v_now
+     OR v_tok.erased_at IS NOT NULL
+     OR v_tok.value_norm IS NULL
+     OR v_tok.archived_at IS NOT NULL THEN
+    RETURN NULL;
+  END IF;
+
+  v_hash := ludy_kernel.mail_address_hash(v_tok.value_norm);
+  IF EXISTS (
+    SELECT 1
+      FROM ludy_kernel.mail_suppression ms
+     WHERE ms.org_id = v_tok.org_id
+       AND ms.to_hash = v_hash
+       AND ms.lifted_at IS NULL
+       AND ms.scope = 'marketing'
+       AND ms.reason = 'erasure'
+  ) THEN
+    RETURN NULL;
+  END IF;
+
+  v_source := ludy_email.normalize_consent_source(v_tok.org_id, v_tok.source);
+  v_version := ludy_email.normalize_consent_text_version(v_tok.org_id, v_tok.consent_text_version);
+
+  UPDATE ludy_email.opt_in_token
+     SET consumed_at = v_now
+   WHERE org_id = v_tok.org_id AND id = v_tok.id;
+
+  UPDATE ludy_kernel.contact_point
+     SET verified_at = COALESCE(verified_at, v_now),
+         updated_at = v_now
+   WHERE org_id = v_tok.org_id AND id = v_tok.contact_point_id;
+
+  INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence, occurred_at)
+  VALUES (
+    v_tok.org_id,
+    v_tok.contact_point_id,
+    v_tok.topic_id,
+    'confirm',
+    'double_opt_in',
+    v_source,
+    pg_catalog.jsonb_build_object('consentTextVersion', v_version, 'tokenId', v_tok.id),
+    v_now
+  )
+  RETURNING id INTO v_event_id;
+
+  SELECT s.id INTO v_sub_id
+    FROM ludy_email.subscription s
+   WHERE s.org_id = v_tok.org_id
+     AND s.contact_point_id = v_tok.contact_point_id
+     AND s.topic_id = v_tok.topic_id
+   FOR UPDATE;
+
+  IF v_sub_id IS NULL THEN
+    INSERT INTO ludy_email.subscription (org_id, contact_point_id, topic_id, status, latest_event_id, created_at, updated_at)
+    VALUES (v_tok.org_id, v_tok.contact_point_id, v_tok.topic_id, 'subscribed', v_event_id, v_now, v_now);
+  ELSE
+    UPDATE ludy_email.subscription
+       SET status = 'subscribed', latest_event_id = v_event_id, updated_at = v_now
+     WHERE org_id = v_tok.org_id AND id = v_sub_id;
+  END IF;
+
+  UPDATE ludy_kernel.mail_suppression
+     SET lifted_at = v_now,
+         lift_reason = 'double_opt_in'
+   WHERE org_id = v_tok.org_id
+     AND to_hash = v_hash
+     AND scope = 'marketing'
+     AND lifted_at IS NULL
+     AND reason IN ('unsubscribe_all', 'complaint');
+
+  RETURN pg_catalog.jsonb_build_object(
+    'orgName', v_tok.org_name,
+    'topicName', v_tok.topic_name,
+    'preferenceText', v_tok.preference_text
+  );
+END $$;
+
 CREATE OR REPLACE FUNCTION ludy_email.opt_in_token_put(
   p_contact_point_id uuid,
   p_topic_id uuid,
@@ -511,9 +684,6 @@ DECLARE
   v_user uuid := ludy_kernel.ctx_user_id();
   v_source text := 'double_opt_in';
   v_version text := 'v1';
-  v_mapped_form_source text;
-  c_source constant text := '^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form_id:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|unsubscribe:(?:one_click|all|preferences|preference|mailto|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$';
-  c_ver constant text := '^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|pos-v[1-9][0-9]{0,3}|legacy-[0-9a-f]{16})$';
 BEGIN
   IF v_org IS NULL THEN
     RAISE EXCEPTION 'NO_CONTEXT' USING ERRCODE = '42501';
@@ -547,27 +717,8 @@ BEGIN
    ORDER BY ce.created_at DESC, ce.id DESC
    LIMIT 1;
 
-  v_source := COALESCE(v_source, 'double_opt_in');
-  IF v_source !~ c_source THEN
-    IF pg_catalog.left(v_source, 5) = 'form:' THEN
-      SELECT 'form_id:' || f.id::text
-        INTO v_mapped_form_source
-        FROM ludy_email.signup_form f
-       WHERE f.org_id = v_org
-         AND f.slug = pg_catalog.substr(v_source, 6);
-    END IF;
-    v_source := COALESCE(v_mapped_form_source, 'double_opt_in');
-  END IF;
-
-  v_version := COALESCE(v_version, 'v1');
-  IF v_version !~ c_ver THEN
-    v_version := 'legacy-' || pg_catalog.left(
-      ludy_kernel.mail_address_hash(
-        'consent-ver:' || v_org::text || ':' || pg_catalog.encode(pg_catalog.convert_to(v_version, 'UTF8'), 'hex')
-      ),
-      16
-    );
-  END IF;
+  v_source := ludy_email.normalize_consent_source(v_org, v_source);
+  v_version := ludy_email.normalize_consent_text_version(v_org, v_version);
 
   INSERT INTO ludy_email.opt_in_token (org_id, contact_point_id, topic_id, token_sha256, source, consent_text_version, expires_at)
   VALUES (v_org, p_contact_point_id, p_topic_id, p_token_sha256, v_source, v_version, p_expires_at);

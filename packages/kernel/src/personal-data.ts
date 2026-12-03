@@ -1274,13 +1274,19 @@ const LEGACY_CONSENT_EVENT_REASON =
 const LEGACY_CONSENT_EVENT_SOURCE_RE =
   '^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form_id:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|unsubscribe:(?:one_click|all|preferences|preference|mailto|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$';
 
-function legacyConsentEventMatch(probe: Probe): RawBuilder<boolean> {
-  return sql<boolean>`(
+function legacyConsentEventMatch(probe: Probe, cpIds: readonly string[]): RawBuilder<boolean> {
+  const cpMatch =
+    cpIds.length > 0 ? sql<boolean>`ce.contact_point_id = ANY(${cpIds}::uuid[])` : sql<boolean>`false`;
+  const textMatch = sql<boolean>`(
     (ce.source !~ ${LEGACY_CONSENT_EVENT_SOURCE_RE} AND coalesce(${freeTextMatch(probe, sql.ref('ce.source'))}, false))
     OR (
       ludy_email.consent_event_evidence_ok(ce.evidence) IS NOT TRUE
       AND coalesce(${freeTextMatch(probe, sql`ce.evidence::text`)}, false)
     )
+  )`;
+  return sql<boolean>`(
+    (ce.source !~ ${LEGACY_CONSENT_EVENT_SOURCE_RE} OR ludy_email.consent_event_evidence_ok(ce.evidence) IS NOT TRUE)
+    AND (${cpMatch} OR ${textMatch})
   )`;
 }
 
@@ -1721,13 +1727,30 @@ async function findPersonalData(
     });
   }
   // Pre-#6306 append-only consent_event rows could hold free-text PII in source or legacy evidence fields.
-  // Surface matching legacy rows as keep_record without copying free-text fields into find results or idempotency_key.response.
+  // Surface matching legacy rows (by contact_point_id or free-text mention) as keep_record without copying free-text
+  // fields into find results or idempotency_key.response.
   if (await hasUnvalidatedLegacyConsentEvents(trx)) {
+    const neverCp = sql<boolean>`false`;
+    const cpPartyMatch = sql<boolean>`(${columnMatch('email', probe, sql.ref('p.email')) ?? neverCp} OR ${columnMatch('phone', probe, sql.ref('p.phone')) ?? neverCp} OR ${columnMatch('tax_code', probe, sql.ref('p.tax_code')) ?? neverCp})`;
+    const cpDirectMatch =
+      probe.kind === 'email'
+        ? sql<boolean>`(cp.kind = 'email' AND pg_catalog.lower(cp.value_norm) = ${probe.email})`
+        : probe.kind === 'phone'
+          ? sql<boolean>`(cp.kind = 'phone' AND ${columnMatch('phone', probe, sql.ref('cp.value_norm')) ?? neverCp})`
+          : neverCp;
+    const { rows: cpRows } = await sql<{ id: string }>`
+      SELECT cp.id
+        FROM ludy_kernel.contact_point cp
+        LEFT JOIN ludy_kernel.party p ON p.org_id = cp.org_id AND p.id = cp.party_id
+       WHERE cp.org_id = ${orgId}::uuid
+         AND cp.erased_at IS NULL
+         AND (${cpDirectMatch} OR (p.id IS NOT NULL AND ${cpPartyMatch}))`.execute(trx);
+    const matchedCpIds = cpRows.map((r) => r.id);
     const legacyConsentEvents = await sql<{ id: string; contact_point_id: string; topic_id: string; occurred_at: Date }>`
       SELECT ce.id, ce.contact_point_id, ce.topic_id, ce.occurred_at
         FROM ludy_email.consent_event ce
        WHERE ce.org_id = ${orgId}::uuid
-         AND ${legacyConsentEventMatch(probe)}
+         AND ${legacyConsentEventMatch(probe, matchedCpIds)}
        ORDER BY ce.occurred_at DESC, ce.id
        LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
     if (legacyConsentEvents.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
@@ -3731,6 +3754,7 @@ export const personalDataErase = defineCommand({
           ).rows[0]?.rows ?? 0,
         )
       : 0;
+    const erasedCpIds = contactPoints.map((c) => c.id);
     const legacyConsentEventCount = (await hasUnvalidatedLegacyConsentEvents(ctx.trx))
       ? Number(
           (
@@ -3738,7 +3762,7 @@ export const personalDataErase = defineCommand({
               SELECT pg_catalog.count(*)::text AS rows
                 FROM ludy_email.consent_event ce
                WHERE ce.org_id = ${ctx.orgId}::uuid
-                 AND ${legacyConsentEventMatch(probe)}`.execute(ctx.trx)
+                 AND ${legacyConsentEventMatch(probe, erasedCpIds)}`.execute(ctx.trx)
           ).rows[0]?.rows ?? 0,
         )
       : 0;
