@@ -5,8 +5,8 @@
 //   proposal, as for the period unlock. It says the tax authority has been told (taxAuthorityNotified, only `true` is accepted); Ludy sends nothing to it, the audit row, which cannot be edited, keeps the
 //   acknowledgement. The database does the work and the checks in ludy_finance.set_books_regime (20270403080000), the one write path to the books rows.
 // - finance.books.cancel_regime: owner or admin, R3, deletes a Circular 99 row while no entry falls under it (ludy_finance.cancel_books_regime).
-// - finance.books.regime_state: every member reads, under their own entity scope and the row security of the entries, what is in force, a choice for a year to come, why a switch is not offered, and the first 1
-//   January it can start from (domain/books-switch.ts holds the rules, the database enforces the same ones).
+// - finance.books.regime_state: every member reads, under their own entity scope and the row security of the entries, what is in force, a choice for a year to come, why a switch is not offered, and the first fiscal-year
+//   start it can start from (domain/books-switch.ts holds the rules, the database enforces the same ones).
 // Nothing moves a balance: an entity that switches opens its Circular 99 books from the first day of the year, and the converting of the balances it carried is a later step.
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
@@ -51,11 +51,9 @@ function booksRefusal(error: unknown): never {
   const detail = pg ? detailOf(pg) : {};
   switch (pg?.message) {
     case 'BOOKS_DATE_INVALID':
-      throw new DomainError('BOOKS_DATE_INVALID', 422, 'Chế độ kế toán chỉ đổi được từ ngày 1 tháng 1 của một năm tài chính, và không sớm hơn ngày 01/01/2026', detail);
+      throw new DomainError('BOOKS_DATE_INVALID', 422, 'Chế độ kế toán chỉ đổi được từ ngày đầu của một năm tài chính, và không sớm hơn ngày 01/01/2026', detail);
     case 'BOOKS_NOT_FISCAL_YEAR_START':
       throw new DomainError('BOOKS_DATE_INVALID', 422, 'Chế độ kế toán chỉ đổi được từ ngày đầu của một năm tài chính', detail);
-    case 'BOOKS_FISCAL_YEAR_UNSUPPORTED':
-      throw new DomainError('BOOKS_FISCAL_YEAR_UNSUPPORTED', 422, 'Năm tài chính của tổ chức không kết thúc vào tháng 12 nên chưa chuyển sang Thông tư 99 được', detail);
     case 'BOOKS_ALREADY_TT99':
       throw new DomainError('BOOKS_ALREADY_TT99', 409, 'Sổ của pháp nhân đã dùng Thông tư 99; chưa chuyển ngược lại được', detail);
     case 'BOOKS_LATER_ROW':
@@ -144,14 +142,22 @@ export const booksRegimeState = defineQuery({
   handler: async (ctx): Promise<BooksRegimeState> => {
     const entities = await ctx.trx
       .selectFrom('ludy_kernel.legal_entity')
-      .select(['id', 'name', 'is_default'])
+      .select(['id', 'name', 'is_default', 'kind'])
       .where('org_id', '=', ctx.orgId)
       .orderBy('is_default', 'desc')
       .orderBy('name')
       .orderBy('id')
       .execute();
     const today = await databaseToday(ctx.trx);
-    const profile = await ctx.trx.selectFrom('ludy_kernel.tax_profile').select('fiscal_year_end_month').where('org_id', '=', ctx.orgId).executeTakeFirst();
+    const profile = await ctx.trx
+      .selectFrom('ludy_kernel.tax_profile')
+      .select('fiscal_year_end_month')
+      .where('org_id', '=', ctx.orgId)
+      .orderBy('created_at')
+      .orderBy('id')
+      .limit(1)
+      .executeTakeFirst();
+    const profileFiscalYearEndMonth = profile?.fiscal_year_end_month ?? 12;
     const out: BooksRegimeState['entities'] = [];
     for (const entity of entities) {
       const rows = await ctx.trx
@@ -186,9 +192,10 @@ export const booksRegimeState = defineQuery({
         .orderBy('e.entry_date')
         .limit(50)
         .execute();
+      const fiscalYearEndMonth = entity.kind === 'household' ? 12 : profileFiscalYearEndMonth;
       const state = switchState({
         today,
-        fiscalYearEndMonth: profile?.fiscal_year_end_month ?? 12,
+        fiscalYearEndMonth,
         rows: rows.map((r) => ({ regime: r.regime, chartVersion: r.chart_version, effectiveFrom: r.effective_from })),
         lastOrdinaryDate: last?.entry_date ?? null,
         openingEntries: openings.map((o) => ({ id: o.id, entryDate: o.entry_date, reversed: o.reversed === true })),

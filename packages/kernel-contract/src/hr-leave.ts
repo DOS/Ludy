@@ -11,10 +11,10 @@ import { HR_RUN_STATUSES, zHrMonth, zHrRuleRef } from './hr-payroll.ts';
 import { zHrAbsenceOverlap } from './hr-team.ts';
 import { zId, zLocalDate } from './schemas.ts';
 
-export const HR_LEAVE_ENTRY_KINDS = ['opening_balance', 'annual_leave', 'personal_paid', 'unpaid_leave', 'sickness_bhxh', 'maternity_bhxh'] as const;
+export const HR_LEAVE_ENTRY_KINDS = ['opening_balance', 'annual_leave', 'personal_paid', 'unpaid_leave', 'sickness_bhxh', 'maternity_bhxh', 'comp_off'] as const;
 export type HrLeaveEntryKind = (typeof HR_LEAVE_ENTRY_KINDS)[number];
 
-export const HR_LEAVE_REQUEST_KINDS = ['annual_leave', 'personal_paid', 'unpaid_leave', 'sickness_bhxh', 'maternity_bhxh'] as const;
+export const HR_LEAVE_REQUEST_KINDS = ['annual_leave', 'personal_paid', 'unpaid_leave', 'sickness_bhxh', 'maternity_bhxh', 'comp_off'] as const;
 export type HrLeaveRequestKind = (typeof HR_LEAVE_REQUEST_KINDS)[number];
 
 export const HR_LEAVE_REQUEST_STATUSES = ['pending_l1', 'pending_final', 'approved', 'rejected', 'cancelled'] as const;

@@ -42,13 +42,19 @@ export const zHrOvertimeHours = z
 
 export const zHrOvertimeNote = z.string().trim().min(1).max(2000).refine(noNul, 'no NUL character');
 
-export const zHrSelfOvertimeSubmit = z.strictObject({
-  workDate: zLocalDate,
-  hours: zHrOvertimeHours,
-  dayType: z.enum(HR_OVERTIME_DAY_TYPES),
-  isNight: z.boolean().default(false),
-  reason: zHrOvertimeNote.optional(),
-});
+export const zHrSelfOvertimeSubmit = z
+  .strictObject({
+    workDate: zLocalDate,
+    hours: zHrOvertimeHours,
+    dayType: z.enum(HR_OVERTIME_DAY_TYPES),
+    isNight: z.boolean().default(false),
+    creditToCompOff: z.boolean().default(false),
+    reason: zHrOvertimeNote.optional(),
+  })
+  .refine((v) => !v.creditToCompOff || v.dayType === 'weekend' || v.dayType === 'holiday', {
+    message: 'creditToCompOff is only available for weekend or holiday overtime',
+    path: ['creditToCompOff'],
+  });
 export type HrSelfOvertimeSubmit = z.input<typeof zHrSelfOvertimeSubmit>;
 
 export const zHrSelfOvertimeSubmitResult = z.object({
@@ -79,6 +85,7 @@ export const zHrOvertimeRequestView = z.object({
   hours: z.string(),
   dayType: z.enum(HR_OVERTIME_DAY_TYPES),
   isNight: z.boolean(),
+  creditToCompOff: z.boolean(),
   multiplierPercent: z.number().int(),
   ruleStatus: z.literal('commentary'),
   ruleId: z.string(),
@@ -124,6 +131,7 @@ export type HrOvertimeList = z.input<typeof zHrOvertimeList>;
 export const zHrOvertimeDecide = z.strictObject({
   requestId: zId,
   note: zHrOvertimeNote.optional(),
+  creditToCompOff: z.boolean().optional(),
 });
 export type HrOvertimeDecide = z.input<typeof zHrOvertimeDecide>;
 
@@ -131,6 +139,7 @@ export const zHrOvertimeActionResult = z.object({
   requestId: zId,
   status: z.enum(HR_OVERTIME_STATUSES),
   payrollRunUpdated: z.boolean(),
+  creditToCompOff: z.boolean().optional(),
   monthHoursTotal: z.string().optional(),
   exceedsMonthlyCap: z.boolean().optional(),
   dayHoursTotal: z.string().optional(),

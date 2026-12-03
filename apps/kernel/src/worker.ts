@@ -26,6 +26,7 @@ import { backfillImageSizes, IMAGE_SIZE_SWEEP_MS } from './image-size-backfill.t
 import { EVIDENCE_HOLD_SWEEP_MS, runEvidenceHolds } from './evidence-hold.ts';
 import { PROJECTS_RECURRING_SWEEP_MS, sweepProjectsRecurring } from './projects-recurring-worker.ts';
 import { ROADMAP_ANNOUNCEMENT_NOTIFY_EVENT, dispatchRoadmapAnnouncementNotifications, sweepRoadmapOtpCleanup } from './projects-roadmap-worker.ts';
+import { sweepPortalOtpCleanup } from './projects-portal-worker.ts';
 import {
   PROJECTS_GITHUB_OUTBOUND_RETRY_LIMIT,
   PROJECTS_GITHUB_OUTBOUND_SWEEP_CRON,
@@ -1553,6 +1554,13 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           })
           .catch((error: unknown) => {
             opsAlert('[projects-roadmap-cleanup] ALERT the nightly roadmap OTP cleanup failed; the error is in the worker log', error);
+          });
+        await sweepPortalOtpCleanup({ runtime: deps.runtime, workerDb: deps.workerDb })
+          .then((res) => {
+            if (res.deleted > 0) console.log(`[projects-portal-cleanup] orgs=${res.orgs} otps=${res.deleted}`);
+          })
+          .catch((error: unknown) => {
+            opsAlert('[projects-portal-cleanup] ALERT the nightly client portal OTP cleanup failed; the error is in the worker log', error);
           });
       }
       if (deps.runtime.installed('ads')) {

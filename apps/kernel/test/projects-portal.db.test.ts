@@ -9,22 +9,34 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity, type ExportBatch } from '@ludy/kernel';
+import { createOrg, DEFAULT_MESSAGE_ID_DOMAIN, kernelCommands, kernelQueries, upsertIdentity, type ExportBatch } from '@ludy/kernel';
 import {
   PROJECT_PORTAL_PAGE_PREFIX,
+  type ProjectPortalFeedbackListResult,
+  type ProjectPortalFeedbackReplyResult,
   type ProjectPortalLinkCreateResult,
   type ProjectPortalLinkListResult,
   type ProjectPortalLinkMutateResult,
   type ProjectPortalPublicView,
+  type ProjectPortalUpdateDeleteResult,
+  type ProjectPortalUpdateMutateResult,
 } from '@ludy/kernel-contract';
 import { contentGeneration, Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
+import { InboxReader, type AiUsage } from '@ludy/agent';
+import type { MailProvider, OutboundMail } from '@ludy/mail';
 import { notesCommands, notesQueries } from '@ludy/mod-notes';
-import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
+import { projectsCommands, projectsQueries, type ProjectPortalStatusDraftSource } from '@ludy/mod-projects';
+import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
+import { runMailJob } from '../src/mail-queue.ts';
+import { MAIL_TEMPLATES } from '../src/mail-templates.ts';
 import { orgPurgeCommand, purgeOrg } from '../src/org-purge.ts';
+import { preparePortalStatusDraft, projectPortalAi } from '../src/project-portal-ai.ts';
 import { portalView } from '../src/projects-portal.ts';
+import { sweepPortalOtpCleanup } from '../src/projects-portal-worker.ts';
+import { RateLimiter } from '../src/rate-limit.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 function makeMemoryBlobStore(): BlobStore {
@@ -56,6 +68,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
   let appPool: pg.Pool;
   let workerPool: pg.Pool;
   let db: ReturnType<typeof createDb>;
+  let workerDb: ReturnType<typeof createDb>;
   let runtime: Runtime;
   let workerRuntime: Runtime;
 
@@ -155,12 +168,13 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     pools.push(workerPool);
 
     db = createDb(appPool);
+    workerDb = createDb(workerPool);
     const registry = {
       commands: [...kernelCommands, ...notesCommands, ...projectsCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...notesQueries, ...projectsQueries],
     };
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register(registry);
-    workerRuntime = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS })
+    workerRuntime = new Runtime(workerDb, { manifests: TEST_MANIFESTS })
       .register(registry)
       .register({ commands: [orgPurgeCommand({ store })] });
 
@@ -465,11 +479,13 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
 
   it('never shows a meeting-derived task under its own title: a client title is required to add or keep one, and a row without it stays off the public page (#6107)', async () => {
     const MEETING_TITLE = 'TIÊU ĐỀ CUỘC HỌP BÍ MẬT KHÁCH HÀNG NỢ 77000000';
-    const fromMeeting = async (type: string, number: number, extra: Record<string, string> = {}): Promise<string> => {
+    // The note of a deal update after a meeting is the description of its task (#6037): it is not the client's to read either.
+    const NOTE_CANARY = 'GHI CHÚ SAU CUỘC HỌP BÍ MẬT GÓI THỬ 12000000';
+    const fromMeeting = async (type: string, number: number, extra: Record<string, string> = {}, description: string | null = null): Promise<string> => {
       const task = await sqlAdmin<{ id: string }>(
-        `INSERT INTO ludy_kernel.task (org_id, title, source, source_ref, created_by_type, created_by_id)
-         VALUES ($1, $2, 'human', $3::jsonb, 'user', $4) RETURNING id`,
-        [orgId, `${MEETING_TITLE} ${number}`, JSON.stringify({ type, id: randomUUID(), ...extra }), users.member],
+        `INSERT INTO ludy_kernel.task (org_id, title, description, source, source_ref, created_by_type, created_by_id)
+         VALUES ($1, $2, $5, 'human', $3::jsonb, 'user', $4) RETURNING id`,
+        [orgId, `${MEETING_TITLE} ${number}`, JSON.stringify({ type, id: randomUUID(), ...extra }), users.member, description],
       );
       const id = task.rows[0]!.id;
       await sqlAdmin(
@@ -479,7 +495,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
       return id;
     };
     const itemTask = await fromMeeting('meetings.action_item', 301);
-    const sourceTask = await fromMeeting('meetings.meeting', 302);
+    const sourceTask = await fromMeeting('meetings.meeting', 302, {}, NOTE_CANARY);
     const legacyTask = await fromMeeting('meetings.action_item', 303);
     // An occurrence of a recurring series that copied a meeting task keeps the meeting type of its origin in `via`.
     const recurringTask = await fromMeeting('projects.recurring', 304, { via: 'meetings.action_item' });
@@ -524,6 +540,13 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     expect(viaPage.tasks.map((t) => t.title)).toContain('Lịch lặp hằng tuần cho khách');
     expect(JSON.stringify(viaPage)).not.toContain('TIÊU ĐỀ CUỘC HỌP');
     expect(JSON.stringify(after)).not.toContain('TIÊU ĐỀ CUỘC HỌP');
+
+    // A task made from a meeting that holds a deal-update note as its description, shown with a client title and a client summary: the page has those two and never the note.
+    await exec('member', 'projects.portal.task.add', { portalLinkId: link.link.id, taskId: sourceTask, clientTitle: 'Cập nhật bước tiếp theo cho khách', clientSummary: 'Hai bên đã thống nhất bước tiếp theo' });
+    const notePage = (await portalView(runtime, { token: link.token })) as { tasks: Array<{ title: string }> };
+    expect(notePage.tasks.map((t) => t.title)).toContain('Cập nhật bước tiếp theo cho khách');
+    expect(JSON.stringify(notePage)).not.toContain('GHI CHÚ SAU CUỘC HỌP');
+    expect(JSON.stringify(notePage)).not.toContain('12000000');
   });
 
   it('backfills the meeting origin of recurring occurrences made before #6121, and never touches a series of anything else (#6123)', async () => {
@@ -834,10 +857,548 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     expect((await post(entitledApp, { token: linkByGone.token })).body).toEqual(expectedInvalid.body);
   });
 
+  it('runs Slice 2 email OTP, tainted feedback, team replies, published updates, Vy drafting, and cleanup (#5894)', async () => {
+    const allowedEmail = 'client-s2@acme.test';
+    const suppressedEmail = 'suppressed-s2@acme.test';
+    const otpLink = await createLink('member', {
+      projectId,
+      label: 'Cổng OTP Acme',
+      allowedEmails: [allowedEmail, suppressedEmail],
+      allowClientFeedback: true,
+      showDueDate: true,
+    });
+    const addedTask = await exec<{ portalTask: { id: string } }>('member', 'projects.portal.task.add', {
+      portalLinkId: otpLink.link.id,
+      taskId: taskAId,
+      clientTitle: 'Bàn giao giao diện Q4',
+      clientSummary: 'Kiểm thử thiết bị di động xong',
+    });
+
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
+       VALUES ($1, ludy_kernel.mail_address_hash($2), 'all', 'hard_bounce')`,
+      [orgId, suppressedEmail],
+    );
+
+    const config = loadConfig({
+      DATABASE_URL: adminUrl,
+      AUTH_JWT_SECRET: 'test-portal-s2-jwt-secret-0123456789abcdef',
+      AUTH_ISSUER: 'ludy-auth',
+      AUTH_SESSION_CHECK: 'off',
+      MIGRATIONS_DIR: MIGRATIONS,
+      WEB_DIST: '/nonexistent',
+      PUBLIC_URL: 'http://localhost:8080/',
+    });
+    const edgeApp = createHttpApp({
+      config,
+      runtime: new Runtime(db, { manifests: TEST_MANIFESTS, entitlements: async () => ['projects'] }).register({
+        commands: [...kernelCommands, ...projectsCommands],
+        queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
+      }),
+      store,
+      authenticate: createAuthenticator(config, db),
+      pool: appPool,
+      aiEnabled: false,
+      portalLimits: {
+        views: new RateLimiter({ perMinute: 100 }),
+        otpRequest: new RateLimiter({ perMinute: 20 }),
+        emailOtpRequest: new RateLimiter({ perMinute: 20 }),
+        otpVerify: new RateLimiter({ perMinute: 100 }),
+        feedback: new RateLimiter({ perMinute: 50 }),
+      },
+    });
+
+    const postPortal = async (
+      path: string,
+      body: unknown,
+      opts: { cookie?: string; https?: boolean } = {},
+    ) => {
+      const headers: Record<string, string> = { 'content-type': 'application/json' };
+      if (opts.cookie) headers.cookie = opts.cookie;
+      if (opts.https) headers['x-forwarded-proto'] = 'https';
+      return edgeApp.request(`/api/projects/portal${path}`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+      });
+    };
+
+    const sentMails: OutboundMail[] = [];
+    const mailer: MailProvider = {
+      name: 'test_portal_smtp',
+      enabled: true,
+      sendRetrySafety: 'idempotent',
+      async send(mail) {
+        sentMails.push(mail);
+        return { status: 'accepted', providerMessageId: randomUUID() };
+      },
+      parseWebhook: () => [],
+    };
+    const drainMails = async () => {
+      const queued = await sqlAdmin<{ id: string }>(
+        `SELECT id FROM ludy_kernel.mail_message WHERE org_id = $1 AND status = 'queued' ORDER BY created_at ASC`,
+        [orgId],
+      );
+      for (const row of queued.rows) {
+        await runMailJob(
+          {
+            workerDb,
+            runtime: workerRuntime,
+            mailer,
+            templates: MAIL_TEMPLATES,
+            store,
+            publicUrl: 'https://portal.example.test',
+            bounceDomain: DEFAULT_MESSAGE_ID_DOMAIN,
+          },
+          { orgId, messageId: row.id },
+        );
+      }
+    };
+
+    // Unauthenticated view fails closed to OTP prompt + all 5 portal security headers.
+    const gatedView = await postPortal('/view', { token: otpLink.token });
+    expect(gatedView.status).toBe(200);
+    expect(gatedView.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    expect(gatedView.headers.get('x-robots-tag')).toBe('noindex, nofollow');
+    expect(await gatedView.json()).toMatchObject({ requiresEmailOtp: true, org: 'Công ty Cổng Khách Hàng' });
+
+    // Unauthenticated feedback submission fails closed with 401 PORTAL_OTP_REQUIRED.
+    const unauthFb = await postPortal('/feedback', {
+      token: otpLink.token,
+      portalTaskId: addedTask.portalTask.id,
+      verdict: 'approved',
+      authorName: 'Bypass Attempt',
+    });
+    expect(unauthFb.status).toBe(401);
+    expect(await unauthFb.json()).toMatchObject({ code: 'PORTAL_OTP_REQUIRED' });
+
+    // Anti-enumeration: unlisted & suppressed emails return identical { sent: true }, enqueue zero mail_message rows.
+    const unlistedOtp = await postPortal('/otp/request', { token: otpLink.token, email: 'unlisted@evil.test' });
+    expect(unlistedOtp.status).toBe(200);
+    expect(await unlistedOtp.json()).toEqual({ sent: true });
+
+    const supOtp = await postPortal('/otp/request', { token: otpLink.token, email: suppressedEmail });
+    expect(supOtp.status).toBe(200);
+    expect(await supOtp.json()).toEqual({ sent: true });
+    await drainMails();
+    expect(sentMails).toHaveLength(0);
+
+    // Allowed email queues ADR-0034 mail_message with NULL otp_sha256 before worker mints at send time.
+    const validReq = await postPortal('/otp/request', { token: otpLink.token, email: allowedEmail });
+    expect(validReq.status).toBe(200);
+    expect(await validReq.json()).toEqual({ sent: true });
+    const preWorkerOtp = await sqlAdmin<{ otp_sha256: string | null }>(
+      `SELECT otp_sha256 FROM ludy_projects.portal_otp WHERE org_id = $1 AND portal_link_id = $2 ORDER BY created_at DESC LIMIT 1`,
+      [orgId, otpLink.link.id],
+    );
+    expect(preWorkerOtp.rows[0]?.otp_sha256).toBeNull();
+    const preWorkerMail = await sqlAdmin<{ payload: Record<string, unknown> }>(
+      `SELECT payload FROM ludy_kernel.mail_message WHERE org_id = $1 AND template_key = 'projects.portal_otp' AND status = 'queued' ORDER BY created_at DESC LIMIT 1`,
+      [orgId],
+    );
+    expect(JSON.stringify(preWorkerMail.rows[0]?.payload)).not.toContain(allowedEmail);
+
+    await drainMails();
+    expect(sentMails).toHaveLength(1);
+    expect(sentMails[0]?.to).toBe(allowedEmail);
+    const code1 = /\b(\d{6})\b/.exec(sentMails[0]!.text)?.[1];
+    expect(code1).toMatch(/^\d{6}$/);
+
+    // Constant-time hash matcher must accumulate via bitwise OR (never XOR cancellation across indices).
+    const sameHash = 'ab'.repeat(32);
+    const xorCancelA = `aa${'0'.repeat(62)}`;
+    const xorCancelB = `bb${'0'.repeat(62)}`;
+    const hashChecks = await sqlAdmin<{ eq: boolean; xor_diff: boolean; single_diff: boolean }>(
+      `SELECT ludy_projects.portal_hash_matches($1, $1) AS eq,
+              ludy_projects.portal_hash_matches($2, $3) AS xor_diff,
+              ludy_projects.portal_hash_matches($1, $2) AS single_diff`,
+      [sameHash, xorCancelA, xorCancelB],
+    );
+    expect(hashChecks.rows[0]).toEqual({ eq: true, xor_diff: false, single_diff: false });
+
+    // 5 failed verify attempts lock the OTP cleanly.
+    const wrongCode = code1 === '000000' ? '111111' : '000000';
+    for (const expectedRemaining of [4, 3, 2, 1]) {
+      const bad = await postPortal('/otp/verify', {
+        token: otpLink.token,
+        email: allowedEmail,
+        code: wrongCode,
+      });
+      expect(bad.status).toBe(401);
+      expect(await bad.json()).toEqual({
+        verified: false,
+        reason: 'invalid',
+        attemptsRemaining: expectedRemaining,
+      });
+    }
+    const lockRes = await postPortal('/otp/verify', {
+      token: otpLink.token,
+      email: allowedEmail,
+      code: wrongCode,
+    });
+    expect(lockRes.status).toBe(423);
+    expect(await lockRes.json()).toEqual({ verified: false, reason: 'locked', attemptsRemaining: 0 });
+    // Even real code fails once locked.
+    const postLockReal = await postPortal('/otp/verify', {
+      token: otpLink.token,
+      email: allowedEmail,
+      code: code1,
+    });
+    expect(postLockReal.status).toBe(423);
+
+    // Issue fresh OTP, verify over HTTPS, receive HttpOnly Secure SameSite=Lax cookie scoped to /api/projects/portal.
+    expect((await postPortal('/otp/request', { token: otpLink.token, email: allowedEmail })).status).toBe(200);
+    await drainMails();
+    expect(sentMails).toHaveLength(2);
+    const code2Match = /\b(\d{6})\b/.exec(sentMails[1]?.text ?? '');
+    expect(code2Match?.[1]).toMatch(/^\d{6}$/);
+    const code2 = code2Match?.[1] ?? '';
+    const okVerify = await postPortal(
+      '/otp/verify',
+      { token: otpLink.token, email: allowedEmail, code: code2 },
+      { https: true },
+    );
+    expect(okVerify.status).toBe(200);
+    expect(await okVerify.json()).toEqual({ verified: true });
+    const setCookieHeader = okVerify.headers.get('set-cookie') ?? '';
+    expect(setCookieHeader).toContain('ludy_portal_session=');
+    expect(setCookieHeader).toContain('Path=/api/projects/portal');
+    expect(setCookieHeader).toContain('HttpOnly');
+    expect(setCookieHeader).toContain('SameSite=Lax');
+    expect(setCookieHeader).toContain('Secure');
+    const cookiePair = setCookieHeader.split(';')[0]!;
+
+    // Cookie unlocks view + feedback, and never mutates ludy_kernel.task.status or task_comment.
+    const unlockedView = await postPortal('/view', { token: otpLink.token }, { cookie: cookiePair });
+    expect(unlockedView.status).toBe(200);
+    expect(await unlockedView.json()).toMatchObject({
+      requiresEmailOtp: false,
+      portalLabel: 'Cổng OTP Acme',
+      allowClientFeedback: true,
+    });
+
+    const commentsBefore = await sqlAdmin<{ cnt: number }>(
+      `SELECT count(*)::int AS cnt FROM ludy_kernel.task_comment WHERE org_id = $1 AND task_id = $2`,
+      [orgId, taskAId],
+    );
+
+    const fbRes = await postPortal(
+      '/feedback',
+      {
+        token: otpLink.token,
+        portalTaskId: addedTask.portalTask.id,
+        verdict: 'changes_requested',
+        authorName: 'Khách hàng Acme',
+        body: 'Nhờ chỉnh lại màu nút xác nhận giúp dễ nhìn hơn.',
+      },
+      { cookie: cookiePair },
+    );
+    expect(fbRes.status).toBe(201);
+    const fbJson = (await fbRes.json()) as { feedback: { id: string; tainted: boolean; verdict: string } };
+    expect(fbJson.feedback.tainted).toBe(true);
+    expect(fbJson.feedback.verdict).toBe('changes_requested');
+
+    const taskStatusAfter = await sqlAdmin<{ status: string }>(
+      `SELECT status FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`,
+      [orgId, taskAId],
+    );
+    expect(taskStatusAfter.rows[0]?.status).toBe('todo');
+    const commentsAfter = await sqlAdmin<{ cnt: number }>(
+      `SELECT count(*)::int AS cnt FROM ludy_kernel.task_comment WHERE org_id = $1 AND task_id = $2`,
+      [orgId, taskAId],
+    );
+    expect(commentsAfter.rows[0]?.cnt).toBe(commentsBefore.rows[0]?.cnt);
+
+    // Team reply + list + human-only update lifecycle (draft hidden -> publish shown -> delete removed).
+    const fbList = await ask<ProjectPortalFeedbackListResult>('member', 'projects.portal.feedback.list', {
+      portalLinkId: otpLink.link.id,
+    });
+    expect(fbList.feedback).toHaveLength(1);
+    const replied = await exec<ProjectPortalFeedbackReplyResult>('member', 'projects.portal.feedback.reply', {
+      feedbackId: fbJson.feedback.id,
+      replyBody: 'Đã ghi nhận và chuyển đội thiết kế xử lý trong hôm nay.',
+    });
+    expect(replied.feedback.replyBody).toContain('Đã ghi nhận');
+
+    const draftUpdate = await exec<ProjectPortalUpdateMutateResult>('member', 'projects.portal.update.save_draft', {
+      portalLinkId: otpLink.link.id,
+      title: 'Bản nháp cập nhật tuần 1',
+      bodyMd: '- Đang rà soát phản hồi giao diện Q4.',
+      aiAssisted: false,
+    });
+    const viewWithDraft = (await (
+      await postPortal('/view', { token: otpLink.token }, { cookie: cookiePair })
+    ).json()) as Extract<ProjectPortalPublicView, { requiresEmailOtp: false }>;
+    expect(viewWithDraft.updates).toHaveLength(0);
+    expect(viewWithDraft.feedback[0]?.replyBody).toContain('Đã ghi nhận');
+
+    // Vy status update draft: off parity, bounded curated source (zero internal task.description/hiddenTask), and grounded AI draft.
+    const aiSource = await ask<ProjectPortalStatusDraftSource>('member', 'projects.portal.status_draft_source', {
+      portalLinkId: otpLink.link.id,
+    });
+    expect(JSON.stringify(aiSource)).not.toContain('5000000 VND');
+    expect(JSON.stringify(aiSource)).not.toContain('VIỆC NỘI BỘ BÍ MẬT');
+    expect(aiSource.tasks).toHaveLength(1);
+    expect(aiSource.feedback).toHaveLength(1);
+
+    const budget = new DraftBudget();
+    const aiOff = await preparePortalStatusDraft(projectPortalAi(null, budget), orgId, users.member!, aiSource, 'vi');
+    expect(aiOff).toEqual({ ai: 'off', title: null, bodyMd: null });
+
+    const zeroUsage: AiUsage = { inputTokens: 80, outputTokens: 40 };
+    const stubReader = new InboxReader(
+      { baseURL: 'http://127.0.0.1:0/v1', apiKey: 'test', model: 'test-model' },
+      {
+        portalStatusDraft: async () => ({
+          output: {
+            title: 'Cập nhật Cổng OTP Acme',
+            bodyMd: 'Tiến độ dự án có 1 hạng mục:\n- Bàn giao giao diện Q4 đang xử lý phản hồi màu nút.',
+          },
+          usage: zeroUsage,
+        }),
+      },
+    );
+    const aiDraft = await preparePortalStatusDraft(projectPortalAi(stubReader, budget), orgId, users.member!, aiSource, 'vi');
+    expect(aiDraft.ai).toBe('used');
+    expect(aiDraft.title).toContain('Cập nhật');
+
+    // Still not public until explicit human publish!
+    const publishedUpdate = await exec<ProjectPortalUpdateMutateResult>('member', 'projects.portal.update.publish', {
+      updateId: draftUpdate.update.id,
+    });
+    expect(publishedUpdate.update.status).toBe('published');
+    const viewWithPublished = (await (
+      await postPortal('/view', { token: otpLink.token }, { cookie: cookiePair })
+    ).json()) as Extract<ProjectPortalPublicView, { requiresEmailOtp: false }>;
+    expect(viewWithPublished.updates).toHaveLength(1);
+    expect(viewWithPublished.updates[0]?.title).toBe('Bản nháp cập nhật tuần 1');
+
+    const delUpdate = await exec<ProjectPortalUpdateDeleteResult>('member', 'projects.portal.update.delete', {
+      updateId: draftUpdate.update.id,
+    });
+    expect(delUpdate.deleted).toBe(true);
+
+    // #6107 / #6123: meeting-derived tasks (direct meetings.* or via: meetings.* recurring) MUST NEVER fall back to
+    // internal task.title on portal_link_open (OTP view) or Vy status_draft_source; omitted when client_title is null.
+    const insertMeetingTask = async (title: string, sourceRef: Record<string, string>, taskNumber: number): Promise<string> => {
+      const ins = await sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_kernel.task
+           (org_id, title, source, source_ref, created_by_type, created_by_id, legal_entity_id)
+         VALUES ($1, $2, 'human', $3::jsonb, 'user', $4, $5)
+         RETURNING id`,
+        [orgId, title, JSON.stringify(sourceRef), users.member, leAId],
+      );
+      const tid = ins.rows[0]!.id;
+      await sqlAdmin(
+        `INSERT INTO ludy_projects.project_task (org_id, project_id, task_id, task_number, added_by)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [orgId, projectId, tid, taskNumber, users.member],
+      );
+      return tid;
+    };
+    const meetDirectTaskId = await insertMeetingTask(
+      'Họp nội bộ lương thưởng bí mật #1',
+      { type: 'meetings.action_item', id: randomUUID() },
+      201,
+    );
+    const meetViaTaskId = await insertMeetingTask(
+      'Việc lặp lại từ họp ban giám đốc #2',
+      { type: 'projects.recurring', via: 'meetings.action_item', id: randomUUID() },
+      202,
+    );
+    const meetLabeledTaskId = await insertMeetingTask(
+      'Tiêu đề cuộc họp riêng tư #3',
+      { type: 'meetings.meeting', id: randomUUID() },
+      203,
+    );
+    const meetBoard = await sqlAdmin<{ id: string }>(
+      `INSERT INTO ludy_projects.roadmap_board (org_id, slug, title, enabled, project_id, created_by)
+       VALUES ($1, $2, 'Lộ trình OTP', false, $3, $4) RETURNING id`,
+      [orgId, `otp-gap-${randomUUID().slice(0, 8)}`, projectId, users.member],
+    );
+    const meetRoadmapItem = await sqlAdmin<{ id: string }>(
+      `INSERT INTO ludy_projects.roadmap_item (org_id, board_id, source, public_title)
+       VALUES ($1, $2, 'internal', 'Mục lộ trình nhạy cảm #4') RETURNING id`,
+      [orgId, meetBoard.rows[0]!.id],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_projects.roadmap_signal (org_id, board_id, roadmap_item_id, source_type, source_id, created_by)
+       VALUES ($1, $2, $3, 'meetings.meeting', $4, $5)`,
+      [orgId, meetBoard.rows[0]!.id, meetRoadmapItem.rows[0]!.id, randomUUID(), users.member],
+    );
+    const meetRoadmapTaskId = await insertMeetingTask(
+      'Đề xuất lộ trình từ cuộc họp riêng #4',
+      { type: 'projects.roadmap_item', id: meetRoadmapItem.rows[0]!.id },
+      204,
+    );
+    const insertLegacyUnlabeledPortalTask = async (taskId: string, sortOrder: number): Promise<string> => {
+      // Bypass projects.portal.task.add so legacy client_title = NULL rows can be tested whether or not
+      // #6121 rejects new unlabeled meeting-derived portal tasks at insert time.
+      const ptIns = await sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_projects.portal_task
+           (org_id, portal_link_id, project_id, task_id, client_title, sort_order, added_by)
+         VALUES ($1, $2, $3, $4, NULL, $5, $6)
+         RETURNING id`,
+        [orgId, otpLink.link.id, projectId, taskId, sortOrder, users.member],
+      );
+      return ptIns.rows[0]!.id;
+    };
+    const ptMeetDirectId = await insertLegacyUnlabeledPortalTask(meetDirectTaskId, 201);
+    const ptMeetViaId = await insertLegacyUnlabeledPortalTask(meetViaTaskId, 202);
+    const ptMeetRoadmapId = await insertLegacyUnlabeledPortalTask(meetRoadmapTaskId, 204);
+    const ptMeetLabeled = await exec<{ portalTask: { id: string } }>('member', 'projects.portal.task.add', {
+      portalLinkId: otpLink.link.id,
+      taskId: meetLabeledTaskId,
+      clientTitle: 'Mốc bàn giao đã biên tập cho khách',
+    });
+
+    const meetOpenRes = await postPortal('/view', { token: otpLink.token }, { cookie: cookiePair });
+    expect(meetOpenRes.status).toBe(200);
+    const meetOpenBody = (await meetOpenRes.json()) as Extract<ProjectPortalPublicView, { requiresEmailOtp: false }>;
+    expect(meetOpenBody.tasks.map((t) => t.title)).toEqual([
+      'Bàn giao giao diện Q4',
+      'Mốc bàn giao đã biên tập cho khách',
+    ]);
+    const meetOpenSerialized = JSON.stringify(meetOpenBody);
+    expect(meetOpenSerialized).not.toContain('Họp nội bộ lương thưởng bí mật #1');
+    expect(meetOpenSerialized).not.toContain('Việc lặp lại từ họp ban giám đốc #2');
+    expect(meetOpenSerialized).not.toContain('Tiêu đề cuộc họp riêng tư #3');
+    expect(meetOpenSerialized).not.toContain('Đề xuất lộ trình từ cuộc họp riêng #4');
+
+    // Submitting feedback referencing an unlabeled meeting-derived portal task also returns 404 (no probing).
+    for (const hiddenPortalTaskId of [ptMeetDirectId, ptMeetRoadmapId]) {
+      const hiddenMeetFbRes = await postPortal(
+        '/feedback',
+        {
+          token: otpLink.token,
+          portalTaskId: hiddenPortalTaskId,
+          verdict: 'comment',
+          authorName: 'Probe',
+          body: 'Trying hidden task',
+        },
+        { cookie: cookiePair },
+      );
+      expect(hiddenMeetFbRes.status).toBe(404);
+    }
+
+    const meetAiSource = await ask<ProjectPortalStatusDraftSource>('member', 'projects.portal.status_draft_source', {
+      portalLinkId: otpLink.link.id,
+    });
+    expect(meetAiSource.tasks.map((t) => t.title)).toEqual([
+      'Bàn giao giao diện Q4',
+      'Mốc bàn giao đã biên tập cho khách',
+    ]);
+    const meetAiSerialized = JSON.stringify(meetAiSource);
+    expect(meetAiSerialized).not.toContain('Họp nội bộ lương thưởng bí mật #1');
+    expect(meetAiSerialized).not.toContain('Việc lặp lại từ họp ban giám đốc #2');
+    expect(meetAiSerialized).not.toContain('Tiêu đề cuộc họp riêng tư #3');
+    expect(meetAiSerialized).not.toContain('Đề xuất lộ trình từ cuộc họp riêng #4');
+
+    const capturedFacts: string[] = [];
+    const meetStubReader = new InboxReader(
+      { baseURL: 'http://127.0.0.1:0/v1', apiKey: 'test', model: 'test-model' },
+      {
+        portalStatusDraft: async ({ prompt }) => {
+          capturedFacts.push(prompt);
+          return {
+            output: {
+              title: 'Cập nhật Cổng OTP Acme',
+              bodyMd: 'Tiến độ dự án có 2 hạng mục:\n- Bàn giao giao diện Q4\n- Mốc bàn giao đã biên tập cho khách',
+            },
+            usage: zeroUsage,
+          };
+        },
+      },
+    );
+    const meetAiDraft = await preparePortalStatusDraft(
+      projectPortalAi(meetStubReader, budget),
+      orgId,
+      users.member!,
+      meetAiSource,
+      'vi',
+    );
+    expect(meetAiDraft.ai).toBe('used');
+    expect(capturedFacts[0]).toContain('Mốc bàn giao đã biên tập cho khách');
+    expect(capturedFacts[0]).not.toContain('Họp nội bộ lương thưởng bí mật #1');
+    expect(capturedFacts[0]).not.toContain('Việc lặp lại từ họp ban giám đốc #2');
+    expect(capturedFacts[0]).not.toContain('Tiêu đề cuộc họp riêng tư #3');
+    expect(capturedFacts[0]).not.toContain('Đề xuất lộ trình từ cuộc họp riêng #4');
+
+    for (const portalTaskId of [ptMeetDirectId, ptMeetViaId, ptMeetRoadmapId, ptMeetLabeled.portalTask.id]) {
+      await exec('member', 'projects.portal.task.remove', { portalTaskId });
+    }
+
+    // Removing email from allowed_emails IMMEDIATELY revokes the verified cookie on view and feedback!
+    await exec('member', 'projects.portal.link.update', {
+      portalLinkId: otpLink.link.id,
+      allowedEmails: ['other-client@acme.test'],
+    });
+    const revokedCookieView = await postPortal('/view', { token: otpLink.token }, { cookie: cookiePair });
+    expect(revokedCookieView.status).toBe(200);
+    expect(revokedCookieView.headers.get('set-cookie')).toContain('Max-Age=0');
+    expect(await revokedCookieView.json()).toMatchObject({ requiresEmailOtp: true });
+
+    const revokedCookieFb = await postPortal(
+      '/feedback',
+      { token: otpLink.token, verdict: 'approved', authorName: 'Old Cookie' },
+      { cookie: cookiePair },
+    );
+    expect(revokedCookieFb.status).toBe(401);
+    expect(revokedCookieFb.headers.get('set-cookie')).toContain('Max-Age=0');
+
+    // Anti-spam feedback cap <= 200 per link -> 429 PORTAL_FEEDBACK_LIMIT.
+    const capLink = await createLink('member', {
+      projectId,
+      label: 'Cổng giới hạn 200',
+      allowClientFeedback: true,
+    });
+    await sqlAdmin(
+      `INSERT INTO ludy_projects.portal_feedback
+         (org_id, portal_link_id, project_id, verdict, author_name, body, tainted)
+       SELECT $1, $2, $3, 'comment', 'Seed Client', 'Seed comment ' || g, true
+       FROM generate_series(1, 199) AS g`,
+      [orgId, capLink.link.id, projectId],
+    );
+    const fb200 = await postPortal('/feedback', {
+      token: capLink.token,
+      verdict: 'approved',
+      authorName: 'Final 200th Client',
+    });
+    expect(fb200.status).toBe(201);
+    const fb201 = await postPortal('/feedback', {
+      token: capLink.token,
+      verdict: 'approved',
+      authorName: 'Overflow Client',
+    });
+    expect(fb201.status).toBe(429);
+    expect(await fb201.json()).toMatchObject({ code: 'PORTAL_FEEDBACK_LIMIT' });
+
+    // Nightly keeping cleanup prunes old (>24h) portal_otp rows even when `projects` is toggled off.
+    await sqlAdmin(
+      `UPDATE ludy_projects.portal_otp SET created_at = now() - interval '3 days', expires_at = now() - interval '2 days'
+       WHERE org_id = $1 AND portal_link_id = $2`,
+      [orgId, otpLink.link.id],
+    );
+    await sqlAdmin(`UPDATE ludy_kernel.tenant SET apps_off = ARRAY['projects']::text[] WHERE org_id = $1`, [orgId]);
+    try {
+      const cleanupRes = await sweepPortalOtpCleanup({ workerDb, runtime: workerRuntime });
+      expect(cleanupRes.deleted).toBeGreaterThanOrEqual(2);
+    } finally {
+      await sqlAdmin(`UPDATE ludy_kernel.tenant SET apps_off = '{}'::text[] WHERE org_id = $1`, [orgId]);
+    }
+
+    await exec('member', 'projects.portal.link.revoke', { portalLinkId: otpLink.link.id });
+    await exec('member', 'projects.portal.link.revoke', { portalLinkId: capLink.link.id });
+  });
+
   it('pins public definer grants to ludy_app, omits token_hash in offboarding export, erases PDPL PII, and runs org_purge cleanly', async () => {
     for (const fn of [
       'ludy_projects.public_page_org(text,text)',
       'ludy_projects.portal_link_view(text)',
+      'ludy_projects.portal_link_open(text,text)',
+      'ludy_projects.portal_otp_request(text,text,text,text,text)',
+      'ludy_projects.portal_otp_verify(text,text,text,text)',
+      'ludy_projects.portal_feedback_submit(text,uuid,text,text,text,text,text)',
     ]) {
       for (const role of ['public', 'ludy_tenant', 'ludy_worker', 'ludy_definer_tenant']) {
         const res = await sqlAdmin<{ ok: boolean }>(
@@ -853,33 +1414,82 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
       expect(appPriv.rows[0]?.ok, `ludy_app executes ${fn}`).toBe(true);
     }
 
+    for (const workerFn of [
+      'ludy_projects.portal_otp_issue(uuid,timestamp with time zone,timestamp with time zone)',
+      'ludy_projects.cleanup_portal_otp_due_orgs(timestamp with time zone,integer)',
+      'ludy_projects.cleanup_portal_otp_org(timestamp with time zone)',
+    ]) {
+      for (const role of ['public', 'ludy_tenant', 'ludy_app', 'ludy_definer_tenant']) {
+        const res = await sqlAdmin<{ ok: boolean }>(
+          `SELECT has_function_privilege($1, $2, 'EXECUTE') AS ok`,
+          [role, workerFn],
+        );
+        expect(res.rows[0]?.ok, `${role} must not execute ${workerFn}`).toBe(false);
+      }
+      const workerPriv = await sqlAdmin<{ ok: boolean }>(
+        `SELECT has_function_privilege('ludy_worker', $1, 'EXECUTE') AS ok`,
+        [workerFn],
+      );
+      expect(workerPriv.rows[0]?.ok, `ludy_worker executes ${workerFn}`).toBe(true);
+    }
+
+    // portal_otp MACHINERY table has zero privileges for app/tenant/worker/definer roles.
+    const appOtpCheck = await appPool.connect();
+    try {
+      await expect(appOtpCheck.query('SELECT count(*) FROM ludy_projects.portal_otp')).rejects.toThrow();
+    } finally {
+      appOtpCheck.release();
+    }
+
     const linkForPdpl = await createLink('owner', {
       projectId,
       label: 'Cổng cho alice@client.test',
       allowedEmails: ['alice@client.test'],
+      allowClientFeedback: true,
     });
-    await exec('owner', 'projects.portal.task.add', {
+    const addedPdplTask = await exec<{ portalTask: { id: string } }>('owner', 'projects.portal.task.add', {
       portalLinkId: linkForPdpl.link.id,
       taskId: taskAId,
       clientTitle: 'Hồ sơ của alice@client.test',
       clientSummary: 'Liên hệ alice@client.test để duyệt',
     });
-
-    // Offboarding export omits token_hash while keeping allowed_emails.
-    const exportedLines: string[] = [];
-    await workerRuntime.stream(
-      'kernel.org.export.snapshot',
-      { table: 'projects.portal_link' },
-      { actor: { type: 'system', component: 'test.export' }, orgId },
-      async (batch) => {
-        exportedLines.push(...(batch as ExportBatch).lines);
-      },
+    await exec('owner', 'projects.portal.update.save_draft', {
+      portalLinkId: linkForPdpl.link.id,
+      title: 'Cập nhật cho alice@client.test',
+      bodyMd: 'Tiến độ của alice@client.test đang hoàn tất.',
+    });
+    const pdplFbRes = await sqlAdmin<{ id: string }>(
+      `INSERT INTO ludy_projects.portal_feedback
+         (org_id, portal_link_id, project_id, portal_task_id, verdict, author_name, submitter_email_hash, body, reply_body, replied_by, replied_at, tainted)
+       VALUES ($1, $2, $3, $4, 'comment', 'alice@client.test', $5, 'Ghi chú từ alice@client.test', 'Đã trả lời alice@client.test', $6, now(), true)
+       RETURNING id`,
+      [orgId, linkForPdpl.link.id, projectId, addedPdplTask.portalTask.id, 'f'.repeat(64), users.owner],
     );
+    await sqlAdmin(
+      `INSERT INTO ludy_projects.portal_otp (org_id, portal_link_id, email, email_hash, ip_hash, otp_sha256, expires_at)
+       VALUES ($1, $2, 'alice@client.test', $3, $4, NULL, now() + interval '10 minutes')`,
+      [orgId, linkForPdpl.link.id, sha256Hex('alice@client.test'), sha256Hex('127.0.0.1')],
+    );
+
+    // Offboarding export omits token_hash & submitter_email_hash while keeping allowed_emails and updates.
+    const exportedLines: string[] = [];
+    for (const exportTable of ['projects.portal_link', 'projects.portal_feedback', 'projects.portal_update']) {
+      await workerRuntime.stream(
+        'kernel.org.export.snapshot',
+        { table: exportTable },
+        { actor: { type: 'system', component: 'test.export' }, orgId },
+        async (batch) => {
+          exportedLines.push(...(batch as ExportBatch).lines);
+        },
+      );
+    }
     const exportedJson = exportedLines.join('\n');
     expect(exportedJson).not.toContain(tokenSha256(linkForPdpl.token));
+    expect(exportedJson).not.toContain('f'.repeat(64));
     expect(exportedJson).toContain('alice@client.test');
+    expect(exportedJson).toContain('Cập nhật cho alice@client.test');
 
-    // PDPL erasure redacts label/clientTitle/clientSummary and revokes link when erasing sole allowed email.
+    // PDPL erasure redacts label/clientTitle/clientSummary/feedback/update, erases MACHINERY portal_otp, and revokes link.
     await runtime.execute(
       'kernel.personal_data.erase',
       { value: 'alice@client.test' },
@@ -900,6 +1510,27 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     );
     expect(afterEraseTask.rows[0]?.client_title).not.toContain('alice@client.test');
     expect(afterEraseTask.rows[0]?.client_summary).not.toContain('alice@client.test');
+
+    const afterEraseFb = await sqlAdmin<{ author_name: string; body: string | null; reply_body: string | null }>(
+      `SELECT author_name, body, reply_body FROM ludy_projects.portal_feedback WHERE org_id = $1 AND id = $2`,
+      [orgId, pdplFbRes.rows[0]!.id],
+    );
+    expect(afterEraseFb.rows[0]?.author_name).not.toContain('alice@client.test');
+    expect(afterEraseFb.rows[0]?.body).not.toContain('alice@client.test');
+    expect(afterEraseFb.rows[0]?.reply_body).not.toContain('alice@client.test');
+
+    const afterEraseUpdate = await sqlAdmin<{ title: string; body_md: string }>(
+      `SELECT title, body_md FROM ludy_projects.portal_update WHERE org_id = $1 AND portal_link_id = $2`,
+      [orgId, linkForPdpl.link.id],
+    );
+    expect(afterEraseUpdate.rows[0]?.title).not.toContain('alice@client.test');
+    expect(afterEraseUpdate.rows[0]?.body_md).not.toContain('alice@client.test');
+
+    const afterEraseOtp = await sqlAdmin<{ cnt: number }>(
+      `SELECT count(*)::int AS cnt FROM ludy_projects.portal_otp WHERE org_id = $1 AND portal_link_id = $2`,
+      [orgId, linkForPdpl.link.id],
+    );
+    expect(afterEraseOtp.rows[0]?.cnt).toBe(0);
 
     // Archived project rejects link creation/update/rotation/task edits (PROJECT_ARCHIVED) while keeping revoke as an emergency kill-switch.
     const liveBeforeArchive = await createLink('owner', {
@@ -927,7 +1558,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     });
     expect(revokedOnArchived.link.state).toBe('revoked');
 
-    // Offboarding + org_purge cleans up portal_task and portal_link cleanly.
+    // Offboarding + org_purge cleans up all 5 Client Portal tables cleanly.
     const dayMs = 24 * 60 * 60 * 1000;
     const c = new pg.Client({ connectionString: adminUrl });
     await c.connect();
@@ -956,7 +1587,13 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
 
     const purged = await purgeOrg(workerRuntime, 30, { ref: orgId, reason: 'Client portal purge check' });
     expect(purged.kind).toBe('purged');
-    for (const tbl of ['ludy_projects.portal_task', 'ludy_projects.portal_link']) {
+    for (const tbl of [
+      'ludy_projects.portal_otp',
+      'ludy_projects.portal_feedback',
+      'ludy_projects.portal_update',
+      'ludy_projects.portal_task',
+      'ludy_projects.portal_link',
+    ]) {
       const cnt = await sqlAdmin<{ cnt: number }>(`SELECT count(*)::int AS cnt FROM ${tbl} WHERE org_id = $1`, [orgId]);
       expect(cnt.rows[0]?.cnt).toBe(0);
     }

@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BooksRegimeEntity, BooksRegimeState } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { catalog } from '../src/i18n/runtime.ts';
+import { formatDate } from '../src/lib/format.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 
@@ -166,22 +167,32 @@ describe('BooksRegimeCard', () => {
           nextSwitchDate: null,
           blockers: [
             { code: 'FISCAL_YEAR_UNSUPPORTED', fiscalYearEndMonth: 3 },
+            { code: 'ALREADY_TT99', effectiveFrom: '2027-04-01' },
             { code: 'ENTRIES_ON_OR_AFTER', lastEntryDate: '2026-11-20' },
-            { code: 'OPENING_ENTRY_BLOCKS', entryDate: '2026-12-31', entryId: idA, reversed: false },
-            { code: 'PENDING_PROPOSALS', proposalIds: [idA, idB], nextSwitchDate: '2027-01-01' },
+            { code: 'OPENING_ENTRY_BLOCKS', entryDate: '2026-03-31', entryId: idA, reversed: false },
+            { code: 'PENDING_PROPOSALS', proposalIds: [idA, idB], nextSwitchDate: '2027-04-01' },
           ],
         }),
       ],
       'owner',
     );
     expect(html).toContain(b.notOffered);
-    for (const code of ['FISCAL_YEAR_UNSUPPORTED', 'ENTRIES_ON_OR_AFTER', 'OPENING_ENTRY_BLOCKS', 'PENDING_PROPOSALS']) expect(html, code).toContain(`data-testid="books-blocker-${code}"`);
+    for (const code of ['FISCAL_YEAR_UNSUPPORTED', 'ALREADY_TT99', 'ENTRIES_ON_OR_AFTER', 'OPENING_ENTRY_BLOCKS', 'PENDING_PROPOSALS']) {
+      expect(html, code).toContain(`data-testid="books-blocker-${code}"`);
+    }
     expect(html).toContain(b.blockers.FISCAL_YEAR_UNSUPPORTED);
     expect(html).toContain('2 posting proposals are not finished');
     expect(html).toContain('Open proposal 1');
     expect(html).toContain('Open proposal 2');
     // Nothing to choose while no date is offered.
     expect(html).not.toContain(prefix(b.choose));
+  });
+
+  it('offers a non-December fiscal year start date when provided by the state', () => {
+    const html = render([entity({ nextSwitchDate: '2026-04-01' })], 'owner');
+    const dateText = formatDate('2026-04-01', 'en');
+    expect(html).toContain(b.offered.replace('{date}', dateText));
+    expect(html).toContain(b.choose.replace('{date}', dateText));
   });
 
   it('shows the entity name only when there are several, and one block each', () => {

@@ -1,7 +1,7 @@
 // The tax calendar rules (issue #921): each obligation's periods and due dates across year boundaries, the weekend
 // rule, a fiscal year that is not the calendar year, the periods a rule covers, and what the profile turns on.
 import { describe, expect, it } from 'vitest';
-import { TAX_OBLIGATIONS, TAX_RULES, taxDues, type TaxProfileSettings } from '../src/tax-calendar.ts';
+import { TAX_OBLIGATIONS, TAX_RULES, addCalendarDays, archiveLockEnd, fiscalYearBounds, fiscalYearMonths, fiscalYearOfDate, taxDues, type TaxProfileSettings } from '../src/tax-calendar.ts';
 
 const profile = (over: Partial<TaxProfileSettings> = {}): TaxProfileSettings => ({
   obligations: [],
@@ -124,5 +124,57 @@ describe('tax calendar rules', () => {
       expect(rule.legalBasis.length).toBeGreaterThan(10);
       expect(rule.confirmed).toBe(false);
     }
+  });
+});
+
+describe('fiscal year bounds and numbering', () => {
+  it('matches the calendar year when ending in December, and spans two calendar years otherwise', () => {
+    expect(fiscalYearBounds(2026)).toEqual({ from: '2026-01-01', to: '2026-12-31' });
+    expect(fiscalYearBounds(2026, 3)).toEqual({ from: '2025-04-01', to: '2026-03-31' });
+    expect(fiscalYearBounds(2026, 6)).toEqual({ from: '2025-07-01', to: '2026-06-30' });
+    expect(fiscalYearBounds(2026, 9)).toEqual({ from: '2025-10-01', to: '2026-09-30' });
+    expect(fiscalYearBounds(2026, 1)).toEqual({ from: '2025-02-01', to: '2026-01-31' });
+    // Leap-year February end month.
+    expect(fiscalYearBounds(2024, 2)).toEqual({ from: '2023-03-01', to: '2024-02-29' });
+    expect(fiscalYearBounds(2025, 2)).toEqual({ from: '2024-03-01', to: '2025-02-28' });
+  });
+
+  it('names the fiscal year by the calendar year it ends in', () => {
+    expect(fiscalYearOfDate('2025-03-31', 3)).toBe(2025);
+    expect(fiscalYearOfDate('2025-04-01', 3)).toBe(2026);
+    expect(fiscalYearOfDate('2026-03-31', 3)).toBe(2026);
+    expect(fiscalYearOfDate('2026-04-01', 3)).toBe(2027);
+    expect(fiscalYearOfDate('2026-12-31', 12)).toBe(2026);
+  });
+
+  it('lists the twelve YYYY-MM months of a fiscal year in order', () => {
+    expect(fiscalYearMonths(2026, 3)).toEqual([
+      '2025-04', '2025-05', '2025-06', '2025-07', '2025-08', '2025-09',
+      '2025-10', '2025-11', '2025-12', '2026-01', '2026-02', '2026-03',
+    ]);
+    expect(fiscalYearMonths(2026, 12)).toHaveLength(12);
+    expect(fiscalYearMonths(2026, 12)[0]).toBe('2026-01');
+    expect(fiscalYearMonths(2026, 12)[11]).toBe('2026-12');
+  });
+
+  it('rejects invalid months, years, or dates', () => {
+    expect(() => fiscalYearBounds(2026, 0)).toThrow(/not a month/);
+    expect(() => fiscalYearBounds(2026, 13)).toThrow(/not a month/);
+    expect(() => fiscalYearOfDate('2026-02-30', 3)).toThrow(/not a calendar date/);
+  });
+
+  it('requires locking through the final calendar VAT quarter when filing quarterly', () => {
+    expect(archiveLockEnd(2026, 2, 'month')).toBe('2026-02-28');
+    expect(archiveLockEnd(2026, 2, null)).toBe('2026-02-28');
+    expect(archiveLockEnd(2026, 2, 'quarter')).toBe('2026-03-31');
+    expect(archiveLockEnd(2024, 2, 'quarter')).toBe('2024-03-31');
+    expect(archiveLockEnd(2026, 3, 'quarter')).toBe('2026-03-31');
+    expect(archiveLockEnd(2026, 4, 'quarter')).toBe('2026-06-30');
+    expect(archiveLockEnd(2026, 12, 'quarter')).toBe('2026-12-31');
+  });
+
+  it('shifts calendar days cleanly', () => {
+    expect(addCalendarDays('2026-02-28', 1)).toBe('2026-03-01');
+    expect(addCalendarDays('2024-02-29', 1)).toBe('2024-03-01');
   });
 });

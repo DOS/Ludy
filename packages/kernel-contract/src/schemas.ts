@@ -676,6 +676,55 @@ export const zVoucherAmount = z
   .regex(/^\d{1,15}$/, 'whole VND amount')
   .refine((v) => /[1-9]/.test(v), 'amount above zero');
 
+// A whole number of VND, at most 15 digits; 0 allowed.
+export const zJournalAmount = z.string().regex(/^\d{1,15}$/, 'whole VND amount');
+
+// ISO 4217 minor units matching ludy_kernel.currency (#963). VND, JPY and KRW have none.
+export const CURRENCY_MINOR_UNITS: Readonly<Record<string, number>> = {
+  VND: 0,
+  JPY: 0,
+  KRW: 0,
+  USD: 2,
+  EUR: 2,
+  GBP: 2,
+  CNY: 2,
+  SGD: 2,
+  THB: 2,
+  KWD: 3,
+  BHD: 3,
+  CLF: 4,
+};
+
+// Positive foreign-currency amount, up to 4 decimals (numeric(20,4)).
+export const zForeignAmount = z
+  .string()
+  .regex(/^\d{1,16}(\.\d{1,4})?$/, 'positive foreign decimal string')
+  .refine((v) => /[1-9]/.test(v), 'positive');
+
+// Request details when a voucher line settles a foreign-currency invoice (#963).
+export const zVoucherFxSettlementRequest = z.object({
+  documentId: zId,
+  foreignAmount: zForeignAmount,
+  exchangeRate: zExchangeRate,
+});
+export type VoucherFxSettlementRequest = z.infer<typeof zVoucherFxSettlementRequest>;
+
+// Server-computed snapshot of a foreign-currency settlement line stored on the proposal and voucher view (#963).
+export const zVoucherFxSettlement = z.object({
+  documentId: zId,
+  invoiceSeries: z.string().max(50),
+  invoiceNumber: z.string().max(50),
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  foreignAmount: zForeignAmount,
+  bookRate: zExchangeRate,
+  settlementRate: zExchangeRate,
+  bookVnd: zVoucherAmount,
+  paidVnd: zVoucherAmount,
+  fxDiffAccount: z.enum(['515', '635']).nullable(),
+  fxDiffVnd: zJournalAmount,
+});
+export type VoucherFxSettlement = z.infer<typeof zVoucherFxSettlement>;
+
 // One line of the voucher: the account the money settles (131 a customer's debt, 331 a vendor's, 6422 an expense, ...)
 // and how much of the voucher's total goes to it.
 export const zVoucherLine = z.object({
@@ -685,6 +734,18 @@ export const zVoucherLine = z.object({
   memo: z.string().trim().max(300).optional(),
 });
 export type VoucherLine = z.infer<typeof zVoucherLine>;
+
+// A request line may optionally settle a foreign-currency invoice (#963).
+export const zVoucherLineRequest = zVoucherLine.extend({
+  fxSettlement: zVoucherFxSettlementRequest.optional(),
+});
+export type VoucherLineRequest = z.infer<typeof zVoucherLineRequest>;
+
+// A proposal line carries the server-verified FX settlement snapshot (#963).
+export const zVoucherProposalLine = zVoucherLine.extend({
+  fxSettlement: zVoucherFxSettlement.optional(),
+});
+export type VoucherProposalLine = z.infer<typeof zVoucherProposalLine>;
 
 // Why a party is suggested for a statement line, strongest first (finance domain/bank-match.ts): its tax code is in the
 // description; an invoice of the line's amount is named there; its name is there; its open balance equals the amount.
@@ -740,7 +801,7 @@ export const zCashVoucherProposal = z.object({
   party: z.object({ id: zId, name: z.string().max(500), taxCode: z.string().max(20).nullable() }).nullable(),
   personName: z.string().max(200).nullable(),
   description: z.string().min(1).max(300),
-  lines: z.array(zVoucherLine).min(1).max(VOUCHER_MAX_LINES),
+  lines: z.array(zVoucherProposalLine).min(1).max(VOUCHER_MAX_LINES),
   total: zVoucherAmount,
   // The bank statement line the voucher settles (#326); absent on vouchers entered by hand.
   bankLineId: zId.optional(),
@@ -762,7 +823,6 @@ export type CashVoucherProposal = z.infer<typeof zCashVoucherProposal>;
 
 // General journal vouchers (issue #888; journal-voucher.ts has the rest). A whole number of VND, at most 15 digits; 0
 // on the side a line does not use.
-export const zJournalAmount = z.string().regex(/^\d{1,15}$/, 'whole VND amount');
 export const JOURNAL_VOUCHER_MAX_LINES = 50;
 // A single month of a marketplace settlement writes at most 8 lines (131, 521, 511, 33311, plus withheld VAT and PIT for a household). The combined settlement proposal carries every month's lines
 // across the calendar range the marketplace importers accept (2000-01 to 2100-12 = 1,212 months) while each posted voucher stays at most 8 lines (#4341).
@@ -1565,9 +1625,9 @@ export const zBooksRegimeSetInput = z.object({ legalEntityId: zId.optional(), ef
 export const zBooksRegimeCancelInput = z.object({ legalEntityId: zId.optional(), effectiveFrom: zLocalDate });
 export const zBooksRegimeResult = z.object({ legalEntityId: zId, regime: z.string(), chartVersion: z.string(), effectiveFrom: zLocalDate });
 export type BooksRegimeResult = z.infer<typeof zBooksRegimeResult>;
-// Why a switch is not offered, or only from a later year. FISCAL_YEAR_UNSUPPORTED: the org's fiscal year does not end in December. ALREADY_TT99: a Circular 99 row exists (in force or for a year to
-// come); effectiveFrom is its date. ENTRIES_ON_OR_AFTER: the entity has entries up to lastEntryDate, so only a year starting after it can be chosen (nextSwitchDate). OPENING_ENTRY_BLOCKS: an opening entry dated
-// the day before a 1 January (reversed or not) keeps that year on the old chart; entryId, entryDate and reversed name it, nextSwitchDate is the earliest 1 January that can be chosen.
+// Why a switch is not offered, or only from a later year. FISCAL_YEAR_UNSUPPORTED: kept in the contract for older-server rollback compatibility; current servers support any fiscal year. ALREADY_TT99: a Circular 99 row exists (in force or for a year to
+// come); effectiveFrom is its date. ENTRIES_ON_OR_AFTER: the entity has entries up to lastEntryDate, so only a fiscal year starting after it can be chosen (nextSwitchDate). OPENING_ENTRY_BLOCKS: an opening entry dated
+// the day before a fiscal year start (reversed or not) keeps that year on the old chart; entryId, entryDate and reversed name it, nextSwitchDate is the earliest fiscal year start that can be chosen.
 export const BOOKS_SWITCH_BLOCKERS = ['FISCAL_YEAR_UNSUPPORTED', 'ALREADY_TT99', 'ENTRIES_ON_OR_AFTER', 'OPENING_ENTRY_BLOCKS', 'PENDING_PROPOSALS'] as const;
 export const zBooksBlocker = z.object({
   code: z.enum(BOOKS_SWITCH_BLOCKERS),
@@ -1592,7 +1652,7 @@ export const zBooksRegimeEntity = z.object({
   since: zLocalDate.nullable(),
   // A Circular 99 row for a year to come, and whether it can still be taken back (no entry falls under it yet).
   scheduled: z.object({ effectiveFrom: zLocalDate, cancellable: z.boolean() }).nullable(),
-  // The first 1 January a switch can start from, null when none is offered (see the blockers).
+  // The first day of a fiscal year a switch can start from, null when none is offered (see the blockers).
   nextSwitchDate: zLocalDate.nullable(),
   blockers: z.array(zBooksBlocker),
 });
@@ -1600,8 +1660,9 @@ export type BooksRegimeEntity = z.infer<typeof zBooksRegimeEntity>;
 export const zBooksRegimeState = z.object({ entities: z.array(zBooksRegimeEntity) });
 export type BooksRegimeState = z.infer<typeof zBooksRegimeState>;
 
-// A fiscal year's archive package (issue #922, plan §7.9). The fiscal year is the calendar year. Owners ask for it once
-// every month of the year is locked; the worker builds it once, and it is kept for the legal retention period.
+// A fiscal year's archive package (issue #922, plan §7.9). The fiscal year follows tax_profile.fiscal_year_end_month
+// (12: calendar year). Owners ask for it once every month of the fiscal year is locked; the worker builds it once,
+// and it is kept for the legal retention period.
 export const zArchiveYear = z.number().int().min(2000).max(2100);
 export const ARCHIVE_PART_KINDS = ['journal', 'ledger', 'statements', 'vat_working', 'vat_xml', 'manifest'] as const;
 const zArchiveSha256 = z.string().regex(/^[0-9a-f]{64}$/);
@@ -1617,8 +1678,10 @@ export const zYearArchive = z.object({
 });
 export type YearArchive = z.infer<typeof zYearArchive>;
 export const zYearArchives = z.object({
-  // Every month up to this date is locked: years up to its year (when it is the 31st of December) can be archived.
+  // Every month up to this date is locked: fiscal years whose last day (and final VAT quarter when filing quarterly) is on or before it can be archived.
   lockedThrough: zLocalDate.nullable(),
+  fiscalYearEndMonth: z.number().int().min(1).max(12).optional(),
+  vatFilingPeriod: z.enum(['month', 'quarter']).nullable().optional(),
   archives: z.array(zYearArchive),
 });
 export type YearArchives = z.infer<typeof zYearArchives>;
@@ -1646,12 +1709,47 @@ const zColumnAmounts = z.record(z.string(), zMoney);
 const zComparedPeriod = z.object({ period: zLedgerPeriod, from: zLocalDate, to: zLocalDate, amounts: zColumnAmounts, unmapped: z.number().int().nonnegative() });
 // `regime` is the chart the income statement (B02) is read under, the entity's books on the period's last day (#5187; TT133 when left out), and `mixedCharts` says a part of the period or of a comparison column was booked under the other chart.
 // B01 keeps the TT133 layout under both until the TT99 B01-DN map exists (#5204).
+const zB03Statement = z.object({
+  method: z.enum(['direct']),
+  from: zLocalDate,
+  to: zLocalDate,
+  lines: z.array(zStatementLine),
+  lastYear: z.object({ period: zLedgerPeriod, from: zLocalDate, to: zLocalDate, amounts: zColumnAmounts }).nullable(),
+});
+const zB09AccountLine = z.object({ accountCode: z.string(), label: z.string(), opening: zMoney, increase: zMoney, decrease: zMoney, closing: zMoney });
+const zB09MovementTotal = z.object({ opening: zMoney, increase: zMoney, decrease: zMoney, closing: zMoney });
+const zB09PartyLine = z.object({
+  partyId: zId.nullable(),
+  partyName: z.string().nullable(),
+  partyTaxCode: z.string().nullable(),
+  openingDebit: zMoney,
+  openingCredit: zMoney,
+  debit: zMoney,
+  credit: zMoney,
+  closingDebit: zMoney,
+  closingCredit: zMoney,
+});
+const zB09PartyTotal = z.object({ openingDebit: zMoney, openingCredit: zMoney, debit: zMoney, credit: zMoney, closingDebit: zMoney, closingCredit: zMoney });
+const zB09Notes = z.object({
+  cash: z.object({ rows: z.array(zB09AccountLine), total: zB09MovementTotal }),
+  receivables: z.object({ rows: z.array(zB09PartyLine), total: zB09PartyTotal }),
+  inventories: z.object({ rows: z.array(zB09AccountLine), total: zB09MovementTotal }),
+  fixedAssets: z.object({
+    cost: zB09AccountLine,
+    accumulatedDepreciation: zB09AccountLine,
+    netBookValue: z.object({ opening: zMoney, closing: zMoney }),
+  }),
+  payables: z.object({ rows: z.array(zB09PartyLine), total: zB09PartyTotal }),
+  equity: z.object({ rows: z.array(zB09AccountLine), total: zB09MovementTotal }),
+});
 export const zFinancialStatements = z.object({
   period: zLedgerPeriodRange,
   regime: z.enum(['tt133', 'tt99']).optional(),
   mixedCharts: z.boolean().optional(),
   b01: z.object({ asOf: zLocalDate, lines: z.array(zStatementLine), unmapped: z.array(zUnmappedRow), balanced: z.boolean() }),
   b02: z.object({ from: zLocalDate, to: zLocalDate, lines: z.array(zStatementLine), unmapped: z.array(zUnmappedRow) }),
+  b03: zB03Statement.optional(),
+  b09: zB09Notes.optional(),
   comparison: z.object({
     startOfYear: z.object({ asOf: zLocalDate, amounts: zColumnAmounts, balanced: z.boolean(), unmapped: z.number().int().nonnegative() }).nullable(),
     lastYear: zComparedPeriod.nullable(),

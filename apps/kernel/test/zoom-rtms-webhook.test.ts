@@ -66,10 +66,9 @@ describe('the Zoom webhook doorbell for the meeting bot (#6079)', () => {
     const response = await signed(started());
     expect(response.status).toBe(200);
     expect(await bodyOf(response)).toEqual({ ok: true });
-    expect(seen).toEqual([{ kind: 'rtms', event: 'meeting.rtms_started', uuid: 'uuid-rtms-1', streamId: 'stream-1', eventTs: '1764676800000' }]);
-    // No database statement ran, and the stream's address is in nothing that was handed on or logged.
+    expect(seen).toEqual([{ kind: 'rtms', event: 'meeting.rtms_started', uuid: 'uuid-rtms-1', streamId: 'stream-1', eventTs: '1764676800000', serverUrls: ['wss://rtms.example.invalid/never-called'] }]);
+    // No database statement ran, and the stream's address is handed on to the handler only, never logged.
     expect(calls).toEqual([]);
-    expect(JSON.stringify(seen)).not.toContain('never-called');
     expect(logs.join('\n')).not.toMatch(/never-called|uuid-rtms-1/);
     // The answer of a notice the route has no use for is the same.
     expect(await bodyOf(await signed(JSON.stringify({ event: 'meeting.ended', payload: {} })))).toEqual({ ok: true });

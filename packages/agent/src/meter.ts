@@ -156,6 +156,8 @@ export const AI_FEATURES = {
   // The recorder's Vy listing what a meeting left open (#4768): one call over the transcript, the recorder waiting for it, through their own meter.
   'meetings.open_points': 'meetings',
   'meetings.decision_conflict': 'meetings',
+  // The recorder's Vy reading published decisions and action items of a meeting linked to overdue invoices to propose pausing payment reminders (#6098): one foreground call, counts only stored, through their own meter.
+  'meetings.pay_promise': 'meetings',
   // The recorder's Vy drafting a written procedure (a title and cited steps) from a meeting's transcript (#5888): one call over the transcript, the recorder waiting for it, through their own meter.
   'meetings.procedure': 'meetings',
   // A member's Vy catching them up in a few cited lines on published minutes they missed (#5130): one call over published minutes only, through their own meter.
@@ -178,6 +180,8 @@ export const AI_FEATURES = {
   'projects.roadmap_dedupe': 'projects',
   // Vy's release-note draft for shipped roadmap items (#4400): reads shipped item titles/summaries only, checked by summaryNumbersOutside, human edits & publishes.
   'projects.roadmap_changelog_draft': 'projects',
+  // Vy's client portal status update draft (#5894, parent #2603, ADR-0062): reads curated portal tasks and bounded tainted=true feedback inside <<< >>> fences; human edits & publishes.
+  'projects.portal_status_draft': 'projects',
   // Vy's omnichannel roadmap signal match suggestions (#4492): suggests up to 3 existing items or 1 tainted new-idea draft, never writes signals.
   'projects.roadmap_signal_match': 'projects',
   // Vy's triage proposal for one triage inbox item (#4493, ADR-0058): proposes priority, seat, cycle, or duplicate from allowlisted candidate IDs only; human accepts/merges/declines.

@@ -11,6 +11,8 @@ export const PAY_PROMISE_PARTIES_MAX = 20;
 export const PAY_PROMISE_PAUSE_MAX_DAYS = 730;
 // Covers RESULT_DECISION_MAX (500) cleanly without truncating a date at the boundary.
 export const PAY_PROMISE_CITED_LINE_MAX = 600;
+// The most published lines passed to the member-Vy pay-promise check (#6098 step 2).
+export const PAY_PROMISE_LINES_MAX = 40;
 
 export const zPayPromiseParty = z.strictObject({
   partyId: zId,
@@ -37,6 +39,35 @@ export const zPayPromiseCheckOutput = z.strictObject({
   proposal: zPayPromiseProposal.nullable(),
 });
 export type PayPromiseCheckOutput = z.infer<typeof zPayPromiseCheckOutput>;
+
+export const zPayPromiseFactsLine = z.strictObject({
+  sourceKind: zPayPromiseSourceKind,
+  sourceIndex: z.number().int().min(0).nullable(),
+  itemId: zId.nullable(),
+  text: z.string(),
+  whenDrafted: z.string().nullable().optional(),
+});
+export type PayPromiseFactsLine = z.infer<typeof zPayPromiseFactsLine>;
+
+export const zPayPromiseFacts = z.strictObject({
+  meetingDay: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u),
+  today: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u),
+  maxDay: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u),
+  language: z.enum(['vi', 'en']),
+  overdueInvoiceCount: z.number().int().min(0),
+  lines: z.array(zPayPromiseFactsLine).max(PAY_PROMISE_LINES_MAX),
+  parties: z.array(zPayPromiseParty).max(PAY_PROMISE_PARTIES_MAX),
+});
+export type PayPromiseFacts = z.infer<typeof zPayPromiseFacts>;
+
+export const zPayPromiseVyAnswer = z.strictObject({
+  state: z.enum(['found', 'none', 'failed']),
+  errorCode: z.string().nullable(),
+  proposal: zPayPromiseProposal.nullable(),
+  parties: z.array(zPayPromiseParty).max(PAY_PROMISE_PARTIES_MAX),
+  dropped: z.number().int().min(0).max(1000),
+});
+export type PayPromiseVyAnswer = z.infer<typeof zPayPromiseVyAnswer>;
 
 export interface PayPromiseLineInput {
   sourceKind: PayPromiseSourceKind;

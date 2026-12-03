@@ -109,6 +109,8 @@ function createStubRuntime() {
         text = JSON.stringify({ points: [{ kind: 'question', text: 'Ai se gui bao cao truoc thu Sau?', second: 0 }] });
       } else if (feature === 'meetings.decision_conflict') {
         text = JSON.stringify({ conflicts: [{ draft: 1, earlier: 1, why: 'Gia si doi tu 50 cai len 100 cai.' }] });
+      } else if (feature === 'meetings.pay_promise') {
+        text = JSON.stringify({ proposal: { n: 1, date: '2026-12-11' } });
       } else if (feature === 'meetings.procedure') {
         text = JSON.stringify({ title: 'Quy trinh gui bao cao', steps: [{ text: 'Gui bao cao truoc thu Sau.', who: null, cites: [0] }] });
       } else if (feature === 'meetings.catch_up') {
@@ -367,6 +369,17 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    portalStatusDraft: async () => ({
+      output: {
+        title: 'Cap nhat tien do Cong khach hang Acme 2026-09-23',
+        bodyMd: [
+          'Du an Web Ban Hang da hoan thanh 1 hang muc trong cong khach hang:',
+          '- Hoan thanh: Trang chu Web Ban Hang (2026-09-30).',
+          '- Da ghi nhan 1 phan hoi tu khach hang de nhom theo doi.',
+        ].join('\n'),
+      },
+      usage: zeroUsage,
+    }),
     recruitingBrief: async () => ({
       output: {
         summary: 'Ung vien C1 co 3 nam kinh nghiem ke toan va khop 1 trong 2 ky nang yeu cau.',
@@ -418,6 +431,11 @@ function createStubRuntime() {
         hours: null,
         dayType: null,
         isNight: null,
+        creditToCompOff: null,
+        correctionKind: null,
+        attendanceDate: null,
+        requestedCheckInTime: null,
+        requestedCheckOutTime: null,
         destination: null,
         reason: 'Nghi phep chieu thu 6.',
       },

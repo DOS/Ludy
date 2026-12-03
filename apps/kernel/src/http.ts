@@ -62,6 +62,7 @@ import {
   type StockCard,
   type StockReportRow,
   type UploadPurpose,
+  zEmailPreviewTicketInput,
   zMeetingTranscriptImport,
 } from '@ludy/kernel-contract';
 import {
@@ -168,6 +169,15 @@ import { assembleLivePieces } from './meetings-live-assemble.ts';
 import { extractAudioFromVideo, mediaAudioExtractorFor, type MediaAudioExtractor } from './meetings-extract.ts';
 import { decryptedWindows, mediaMeasurerFor, unavailable as mediaProbeUnavailable, type MediaMeasurer } from './meetings-measure.ts';
 import { MEDIA_TICKET_KEY_LABEL, MEDIA_TICKET_MAX_TTL_SECONDS, MEDIA_TICKET_PURPOSE, peekMediaTicketKeyId, signMediaTicket, verifyMediaTicket, wellFormedMediaTicket } from './media-ticket.ts';
+import {
+  EMAIL_PREVIEW_TICKET_KEY_LABEL,
+  EMAIL_PREVIEW_TICKET_MAX_TTL_SECONDS,
+  EMAIL_PREVIEW_TICKET_PURPOSE,
+  emailPreviewTicketKey,
+  signEmailPreviewTicket,
+  verifyEmailPreviewTicket,
+  wellFormedEmailPreviewTicket,
+} from './email-preview-ticket.ts';
 import { BODY_STALL_TIMEOUT_MS } from './upload-timeouts.ts';
 import { logEvent, runWithLogContext, setLogContext } from './log.ts';
 import { appUrl, publicAuthUrl, type Config } from './config.ts';
@@ -291,7 +301,21 @@ import {
   runPublicRoadmapVote,
   verifyRoadmapVoterClaim,
 } from './projects-public-roadmap.ts';
-import { PORTAL_PUBLIC_VIEWS_PER_MINUTE, portalView } from './projects-portal.ts';
+import {
+  PORTAL_PUBLIC_FEEDBACK_PER_MINUTE,
+  PORTAL_PUBLIC_OTP_EMAIL_REQUESTS_PER_MINUTE,
+  PORTAL_PUBLIC_OTP_REQUESTS_PER_MINUTE,
+  PORTAL_PUBLIC_OTP_VERIFIES_PER_MINUTE,
+  PORTAL_PUBLIC_VIEWS_PER_MINUTE,
+  derivePortalSessionKey,
+  formatClearPortalSessionCookie,
+  formatPortalSessionSetCookie,
+  portalFeedbackSubmit,
+  portalOtpRequest,
+  portalOtpVerify,
+  portalView,
+  verifyPortalCookieForBody,
+} from './projects-portal.ts';
 import {
   SIGN_ATTACHMENT_MAX_BYTES,
   SIGN_ATTACHMENT_UPLOADS_MAX,
@@ -337,6 +361,20 @@ import {
 import { bookingFeed, renderBookingFeedIcs } from './booking-feed.ts';
 import { CALENDAR_FEED_HITS_PER_MINUTE, calendarFeed, renderIcs } from './calendar-feed.ts';
 import { BIO_HITS_PER_MINUTE, BIO_PAGE_CSP, bioGo, bioImage, bioView, renderBioPage } from './bio-page.ts';
+import {
+  EMAIL_SIGNUP_PER_FORM_PER_MINUTE,
+  EMAIL_SIGNUP_SUBMITS_PER_MINUTE,
+  EMAIL_SIGNUP_VIEWS_PER_MINUTE,
+  emailSignupConfirmCommit,
+  emailSignupConfirmView,
+  emailSignupFormSubmit,
+  emailSignupFormView,
+  emailSignupPageCsp,
+  renderSignupConfirmPromptPage,
+  renderSignupConfirmResultPage,
+  renderSignupFormPage,
+  requestMetaSha256,
+} from './email-signup.ts';
 import { createTurnstileVerifier, type TurnstileVerifier } from './turnstile.ts';
 import {
   BOOKING_POLLS_PER_MINUTE,
@@ -580,9 +618,13 @@ export interface HttpDeps {
     ideas: RateLimiter;
     votes: RateLimiter;
   }>;
-  // Per-client rate limiter for Projects Client Portal public routes (#5893).
+  // Per-client rate limiters for Projects Client Portal public routes (#5893, #5894).
   portalLimits?: Partial<{
     views: RateLimiter;
+    otpRequest: RateLimiter;
+    emailOtpRequest: RateLimiter;
+    otpVerify: RateLimiter;
+    feedback: RateLimiter;
   }>;
   // Per-client, per-opening, and CV upload concurrency limiters for HR Stage 7F public careers routes (#5383).
   careersLimits?: Partial<{
@@ -1078,6 +1120,7 @@ export function contentSecurityPolicy(
   connectOrigin: string | null = null,
   frameAncestors: readonly string[] | null = null,
   googlePicker = false,
+  previewOrigin: string | null = null,
 ): string {
   // Hosted Supabase Auth lives on another origin; the bundled one is proxied under /auth/v1. With presigned
   // transfers the app also posts uploads to, and fetches downloads from, the bucket's origin.
@@ -1091,6 +1134,11 @@ export function contentSecurityPolicy(
   // createScript, so the HTML and script sinks still refuse every string. With Turnstile keys set (#1353), the booking
   // page loads Turnstile's script from its origin through a second fixed-URL policy, ludy-turnstile, and the widget
   // runs in an iframe of that origin; without them, nothing of Cloudflare's is allowed.
+  const previewFrameSources = [
+    ...(turnstile ? [TURNSTILE_ORIGIN] : []),
+    ...(googlePicker ? GOOGLE_PICKER_FRAME_SRC : []),
+    ...(previewOrigin ? [previewOrigin] : apiOrigin ? [apiOrigin] : []),
+  ];
   return [
     "default-src 'self'",
     `script-src 'self'${turnstile ? ` ${TURNSTILE_ORIGIN}` : ''}${googlePicker ? ` ${GOOGLE_PICKER_SCRIPT_SRC.join(' ')}` : ''}`,
@@ -1100,7 +1148,7 @@ export function contentSecurityPolicy(
     // would otherwise fall back to default-src, which refuses blob: and, apart from the API, the API's origin.
     `media-src 'self' blob:${apiOrigin ? ` ${apiOrigin}` : ''}`,
     `connect-src 'self' ${[...new Set([authOrigin, ...(storageOrigin ? [storageOrigin] : []), ...(connectOrigin ? [connectOrigin] : []), ...(googlePicker ? GOOGLE_PICKER_CONNECT_SRC : [])])].join(' ')}`,
-    ...(turnstile || googlePicker ? [`frame-src ${[...(turnstile ? [TURNSTILE_ORIGIN] : []), ...(googlePicker ? GOOGLE_PICKER_FRAME_SRC : [])].join(' ')}`] : []),
+    ...(previewFrameSources.length > 0 ? [`frame-src ${[...new Set(previewFrameSources)].join(' ')}`] : []),
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",
@@ -1168,6 +1216,10 @@ export function createHttpApp(deps: HttpDeps) {
   // Google Identity Services opens its consent window with window.open and reads the answer through window.opener, which Hono's default Cross-Origin-Opener-Policy `same-origin` cuts (#3174). Only a deployment that
   // set the Picker's keys relaxes it, to `same-origin-allow-popups` (the page still cannot be reached by a window that opened it). secureHeaders writes its headers after the handler, so it has to be set here, not per page.
   const googlePickerOn = Boolean(config.MEETINGS_GOOGLE_PICKER_API_KEY && config.MEETINGS_GOOGLE_PICKER_APP_ID);
+  app.use('/api/email/preview', async (c, next) => {
+    await next();
+    c.res.headers.delete('x-frame-options');
+  });
   app.use('*', secureHeaders({ crossOriginResourcePolicy: 'same-site', ...(googlePickerOn ? { crossOriginOpenerPolicy: 'same-origin-allow-popups' } : {}) }));
   // A web app on another origin (APP_URL, #2261) calls this API cross-origin: the allowlisted origins get CORS headers and
   // their preflights are answered here, before the rate limit and the session check (a preflight carries no token).
@@ -1284,6 +1336,8 @@ export function createHttpApp(deps: HttpDeps) {
       partyTaxLookup: Boolean(deps.partyTaxLookup),
       // The reconciliation screen offers "Lấy danh sách từ cổng thuế" only when the deployment turned it on (issue #325).
       taxPortalSync: Boolean(deps.portalSync),
+      // Dedicated user-content origin for sandboxed email template previews (#541); null falls back to the API origin.
+      userContentUrl: config.USER_CONTENT_URL ?? null,
       // The SPA shows the menus of these modules only (plan Decision 12).
       modules: runtime.modules(),
       // The app subscribes to /api/stream and polls only while it is down (issue #69).
@@ -2452,6 +2506,12 @@ export function createHttpApp(deps: HttpDeps) {
         if (lookup.status === 'otp_required') {
           return c.json({ code: 'OTP_REQUIRED', message: 'Email OTP verification is required before viewing document' }, 403);
         }
+        if (lookup.status === 'preparing') {
+          return c.json({ code: 'SIGN_DOCUMENT_PREPARING', message: 'Document is still preparing; retry shortly' }, 409);
+        }
+        if (lookup.status === 'prepare_failed') {
+          return c.json({ code: 'SIGN_INSPECT_FAILED', message: 'Document preparation failed' }, 409);
+        }
         const release = tryAcquirePublicSignPdfSlot(c, 'sign-pdf');
         if (!release) {
           c.header('retry-after', '2');
@@ -2788,6 +2848,12 @@ export function createHttpApp(deps: HttpDeps) {
         if (lookup.status === 'otp_required') {
           return c.json({ code: 'OTP_REQUIRED', message: 'Email OTP verification is required before viewing document' }, 403);
         }
+        if (lookup.status === 'preparing') {
+          return c.json({ code: 'SIGN_DOCUMENT_PREPARING', message: 'Document is still preparing; retry shortly' }, 409);
+        }
+        if (lookup.status === 'prepare_failed') {
+          return c.json({ code: 'SIGN_INSPECT_FAILED', message: 'Document preparation failed' }, 409);
+        }
         const release = tryAcquirePublicSignPdfSlot(c, 'sign-pdf');
         if (!release) {
           c.header('retry-after', '2');
@@ -2849,7 +2915,7 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
 
-    app.post('/api/sign/direct/start', signEdgeGuard(signDirectStartLimit), signBodyLimit(4096), async (c) => {
+    app.post('/api/sign/direct/start', signEdgeGuard(signDirectStartLimit), signBodyLimit(64 * 1024), async (c) => {
       try {
         const res = await runSignDirectStart(runtime, signBilling, await c.req.json().catch(() => null), signMeta(c), (hash) => signDirectTokenStartLimit.take(hash));
         if (res.status === 'not_found') return signOpaqueNotFound(c);
@@ -2876,7 +2942,7 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
 
-    app.post('/api/sign/public-hub/:orgSlug', signEdgeGuard(signPublicHubActionLimit), signBodyLimit(4096), async (c) => {
+    app.post('/api/sign/public-hub/:orgSlug', signEdgeGuard(signPublicHubActionLimit), signBodyLimit(64 * 1024), async (c) => {
       try {
         const orgSlug = c.req.param('orgSlug');
         const rawBody = await c.req.json().catch(() => null);
@@ -2886,6 +2952,12 @@ export function createHttpApp(deps: HttpDeps) {
           if (lookup.status === 'rate_limited') return signRateLimited(c, lookup.retryAfterSeconds);
           if (lookup.status === 'otp_required') {
             return c.json({ code: 'OTP_REQUIRED', message: 'Email OTP verification is required before viewing document' }, 403);
+          }
+          if (lookup.status === 'preparing') {
+            return c.json({ code: 'SIGN_DOCUMENT_PREPARING', message: 'Document is still preparing; retry shortly' }, 409);
+          }
+          if (lookup.status === 'prepare_failed') {
+            return c.json({ code: 'SIGN_INSPECT_FAILED', message: 'Document preparation failed' }, 409);
           }
           const release = tryAcquirePublicSignPdfSlot(c, 'sign-pdf');
           if (!release) {
@@ -3343,14 +3415,49 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
 
-    // Orgless public Projects Client Portal view (#5893, ADR-0062, ADR-0053):
-    // 43-char capability token in POST JSON body only, SHA-256 lookup, uniform 404, 60/min IP rate limit,
-    // 2 KB body cap, and no-store/no-referrer/noindex headers.
+    // Orgless public Projects Client Portal routes (#5893 Slice 1, #5894 Slice 2, ADR-0062, ADR-0053):
+    // 43-char capability token in POST JSON body only, SHA-256 lookup, uniform 404, optional email OTP
+    // HttpOnly signed session cookie, opt-in tainted feedback, per-IP/email rate limits,
+    // 2 KB / 8 KB body caps, and all 5 no-store/no-referrer/nosniff/noindex/frame-ancestors 'none' headers.
+    const portalSessionKey = derivePortalSessionKey(roadmapBroker, config.AUTH_JWT_SECRET);
     const portalViewLimit = deps.portalLimits?.views ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_VIEWS_PER_MINUTE });
-    app.post('/api/projects/portal/view', roadmapBodyLimit(2048), async (c) => {
+    const portalOtpReqLimit = deps.portalLimits?.otpRequest ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_OTP_REQUESTS_PER_MINUTE });
+    const portalOtpEmailLimit = deps.portalLimits?.emailOtpRequest ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_OTP_EMAIL_REQUESTS_PER_MINUTE });
+    const portalOtpVerifyLimit = deps.portalLimits?.otpVerify ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_OTP_VERIFIES_PER_MINUTE });
+    const portalFeedbackLimit = deps.portalLimits?.feedback ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_FEEDBACK_PER_MINUTE });
+
+    const setPortalSecurityHeaders = (c: Context) => {
       setRoadmapSecurityHeaders(c);
       c.header('x-robots-tag', 'noindex, nofollow');
-      const decision = portalViewLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      c.header('content-security-policy', "default-src 'none'; frame-ancestors 'none'");
+    };
+
+    const isPortalHttpsRequest = (c: Context): boolean => {
+      const forwarded = c.req.header('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+      if (forwarded === 'https') return true;
+      if (forwarded === 'http') return false;
+      try {
+        return new URL(c.req.url).protocol === 'https:';
+      } catch {
+        return config.PUBLIC_URL.startsWith('https://');
+      }
+    };
+
+    const portalBodyLimit = (maxSize: number) =>
+      bodyLimit({
+        maxSize,
+        onError: (c) => {
+          setPortalSecurityHeaders(c);
+          return c.text('Payload Too Large', 413);
+        },
+      });
+
+    const portalEdgeGuard = (ipLimit: RateLimiter): MiddlewareHandler => async (c, next) => {
+      setPortalSecurityHeaders(c);
+      if (c.req.query('token') !== undefined) {
+        return c.json({ code: 'PORTAL_QUERY_TOKEN_FORBIDDEN', message: 'Credentials must not be passed in URL query parameters' }, 400);
+      }
+      const decision = ipLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
       if (!decision.allowed) {
         warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
         c.header('retry-after', String(decision.retryAfterSeconds));
@@ -3363,17 +3470,97 @@ export function createHttpApp(deps: HttpDeps) {
           429,
         );
       }
+      await next();
+    };
+
+    const portalOpaqueInvalid = (c: Context) =>
+      c.json(
+        {
+          code: 'PORTAL_LINK_INVALID',
+          message: 'Liên kết cổng khách hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn',
+        },
+        404,
+      );
+
+    app.post('/api/projects/portal/view', portalEdgeGuard(portalViewLimit), portalBodyLimit(2048), async (c) => {
       try {
-        const view = await portalView(runtime, await c.req.json().catch(() => null));
-        return view
-          ? c.json(view)
-          : c.json(
-              {
-                code: 'PORTAL_LINK_INVALID',
-                message: 'Liên kết cổng khách hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn',
-              },
-              404,
-            );
+        const rawBody = await c.req.json().catch(() => null);
+        const verifiedCookie = verifyPortalCookieForBody(rawBody, c.req.header('cookie'), portalSessionKey);
+        const view = await portalView(runtime, rawBody, verifiedCookie?.emailHash ?? null);
+        if (verifiedCookie && (!view || view.requiresEmailOtp)) {
+          c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+        }
+        return view ? c.json(view) : portalOpaqueInvalid(c);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/projects/portal/otp/request', portalEdgeGuard(portalOtpReqLimit), portalBodyLimit(2048), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await portalOtpRequest(
+          runtime,
+          rawBody,
+          clientIp(c, config.TRUSTED_PROXY_HOPS),
+          (bucket) => portalOtpEmailLimit.take(bucket),
+        );
+        if (res.status === 'not_found') return portalOpaqueInvalid(c);
+        if (res.status === 'rate_limited') return roadmapRateLimited(c, res.retryAfterSeconds);
+        if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+        return c.json(res.result);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/projects/portal/otp/verify', portalEdgeGuard(portalOtpVerifyLimit), portalBodyLimit(2048), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await portalOtpVerify(
+          runtime,
+          rawBody,
+          clientIp(c, config.TRUSTED_PROXY_HOPS),
+          portalSessionKey,
+        );
+        if (res.status === 'not_found') return portalOpaqueInvalid(c);
+        if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+        if (res.status === 'ok') {
+          c.header(
+            'set-cookie',
+            formatPortalSessionSetCookie(res.cookie.value, res.cookie.maxAgeSeconds, isPortalHttpsRequest(c)),
+          );
+          return c.json(res.result, 200);
+        }
+        if (res.status === 'locked') {
+          c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+          return c.json({ verified: false, reason: res.reason, attemptsRemaining: res.attemptsRemaining }, 423);
+        }
+        return c.json({ verified: false, reason: res.reason, attemptsRemaining: res.attemptsRemaining }, 401);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/projects/portal/feedback', portalEdgeGuard(portalFeedbackLimit), portalBodyLimit(8192), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await portalFeedbackSubmit(
+          runtime,
+          rawBody,
+          c.req.header('cookie'),
+          portalSessionKey,
+        );
+        if (res.status === 'not_found') return portalOpaqueInvalid(c);
+        if (res.status === 'otp_required') {
+          c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+          return c.json({ code: 'PORTAL_OTP_REQUIRED', message: res.message }, 401);
+        }
+        if (res.status === 'forbidden') return c.json({ code: 'PORTAL_FEEDBACK_DISABLED', message: res.message }, 403);
+        if (res.status === 'task_not_found') return c.json({ code: 'PORTAL_TASK_NOT_FOUND', message: res.message }, 404);
+        if (res.status === 'feedback_limit') return c.json({ code: 'PORTAL_FEEDBACK_LIMIT', message: res.message }, 429);
+        if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+        return c.json(res.result, 201);
       } catch (error) {
         return problem(c, error);
       }
@@ -3630,6 +3817,164 @@ export function createHttpApp(deps: HttpDeps) {
   // The client review page (#589): no account, the link's token is the only credential. It comes in the body, never the
   // URL, so it stays out of access logs; each client address has a small budget, and an unknown, revoked or expired
   // link answers like a malformed one.
+  // Hosted Email signup forms (/-/f/:form) and double opt-in confirmation (/-/f/confirm/:token) (#542, Email E5).
+  if (runtime.installed('email')) {
+    const emailViews = new RateLimiter({ perMinute: EMAIL_SIGNUP_VIEWS_PER_MINUTE });
+    const emailSubmits = new RateLimiter({ perMinute: EMAIL_SIGNUP_SUBMITS_PER_MINUTE });
+    const emailPerForm = new RateLimiter({ perMinute: EMAIL_SIGNUP_PER_FORM_PER_MINUTE });
+    const emailTurnstile = deps.turnstile !== undefined ? deps.turnstile : config.TURNSTILE_SECRET ? createTurnstileVerifier(config.TURNSTILE_SECRET) : null;
+    const emailTurnstileSiteKey = emailTurnstile ? (config.TURNSTILE_SITE_KEY ?? null) : null;
+    const emailBudget = (c: Context, bucket: RateLimiter, key = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS))) => {
+      const decision = bucket.take(key);
+      if (decision.allowed) return null;
+      warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+      c.header('retry-after', String(decision.retryAfterSeconds));
+      return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+    };
+    const emailNotFound = (c: Context) =>
+      c.text('Không tìm thấy trang này', 404, {
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'referrer-policy': 'no-referrer',
+        'x-robots-tag': 'noindex',
+      });
+    const emailPageHeaders = (withTurnstile: boolean) => ({
+      'content-security-policy': emailSignupPageCsp(withTurnstile),
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
+      'x-robots-tag': 'noindex',
+    });
+
+    app.get('/-/f/confirm/:token', async (c) => {
+      const limited = emailBudget(c, emailViews);
+      if (limited) return limited;
+      try {
+        const token = c.req.param('token');
+        const valid = await emailSignupConfirmView(runtime, token);
+        if (!valid) return emailNotFound(c);
+        return c.html(renderSignupConfirmPromptPage({ token, brand: config.BRAND_NAME }), 200, emailPageHeaders(false));
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/-/f/confirm/:token', bodyLimit({ maxSize: 1024 }), async (c) => {
+      const limited = emailBudget(c, emailSubmits);
+      if (limited) return limited;
+      c.header('cache-control', 'no-store');
+      try {
+        const result = await emailSignupConfirmCommit(runtime, c.req.param('token'));
+        if (!result) return emailNotFound(c);
+        const wantsJson = c.req.header('accept')?.includes('application/json');
+        if (wantsJson) {
+          return c.json(result, result.confirmed ? 200 : 409);
+        }
+        return c.html(
+          renderSignupConfirmResultPage({
+            confirmed: result.confirmed,
+            topicName: result.topic_name,
+            orgName: result.org_name,
+            brand: config.BRAND_NAME,
+          }),
+          result.confirmed ? 200 : 409,
+          emailPageHeaders(false),
+        );
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.get('/-/f/:form', async (c) => {
+      const limited = emailBudget(c, emailViews);
+      if (limited) return limited;
+      try {
+        const form = await emailSignupFormView(runtime, c.req.param('form'));
+        if (!form) return emailNotFound(c);
+        return c.html(
+          renderSignupFormPage({ form, brand: config.BRAND_NAME, turnstileSiteKey: emailTurnstileSiteKey }),
+          200,
+          emailPageHeaders(Boolean(emailTurnstileSiteKey)),
+        );
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/-/f/:form', bodyLimit({ maxSize: 4096 }), async (c) => {
+      const slug = c.req.param('form');
+      const limited = emailBudget(c, emailSubmits) ?? emailBudget(c, emailPerForm, `form:${slug}`);
+      if (limited) return limited;
+      c.header('cache-control', 'no-store');
+      const contentType = c.req.header('content-type') ?? '';
+      const isJson = contentType.includes('application/json');
+      try {
+        let email = '';
+        let name: string | null = null;
+        let turnstileToken: unknown;
+        if (isJson) {
+          const body: unknown = await c.req.json().catch(() => null);
+          if (body && typeof body === 'object') {
+            const obj = body as Record<string, unknown>;
+            if (typeof obj.email === 'string') email = obj.email;
+            if (typeof obj.name === 'string') name = obj.name;
+            turnstileToken = obj.turnstile;
+          }
+        } else {
+          const body = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
+          if (typeof body.email === 'string') email = body.email;
+          if (typeof body.name === 'string') name = body.name;
+          turnstileToken = body['cf-turnstile-response'] ?? body.turnstile;
+        }
+        if (emailTurnstile) {
+          const ip = clientIp(c, config.TRUSTED_PROXY_HOPS);
+          if (typeof turnstileToken !== 'string' || !(await emailTurnstile(turnstileToken, ip))) {
+            if (isJson) {
+              return c.json({ code: 'SIGNUP_CHECK_FAILED', message: 'Chưa xác minh được bạn không phải máy, hãy thử lại' }, 403);
+            }
+            return c.text('Chưa xác minh được bạn không phải máy, hãy thử lại.', 403, emailPageHeaders(false));
+          }
+        }
+        const metaSha256 = requestMetaSha256(clientIp(c, config.TRUSTED_PROXY_HOPS), c.req.header('user-agent'));
+        const submitted = await emailSignupFormSubmit(runtime, {
+          slug,
+          email,
+          name,
+          metaSha256,
+          mailer: deps.mailer,
+          publicUrl: appUrl(config),
+        });
+        if (!submitted) return emailNotFound(c);
+        if (isJson) {
+          return c.json({ status: submitted.status, doubleOptIn: submitted.doubleOptIn }, submitted.doubleOptIn ? 202 : 200);
+        }
+        const form = await emailSignupFormView(runtime, slug);
+        if (!form) return emailNotFound(c);
+        return c.html(
+          renderSignupFormPage({ form, brand: config.BRAND_NAME, submitted: { status: submitted.status, doubleOptIn: submitted.doubleOptIn } }),
+          submitted.doubleOptIn ? 202 : 200,
+          emailPageHeaders(false),
+        );
+      } catch (error) {
+        if (!isJson && error instanceof DomainError && error.code === 'INVALID_EMAIL') {
+          const form = await emailSignupFormView(runtime, slug);
+          if (!form) return emailNotFound(c);
+          return c.html(
+            renderSignupFormPage({
+              form,
+              brand: config.BRAND_NAME,
+              turnstileSiteKey: emailTurnstileSiteKey,
+              errorMessage: error.message,
+            }),
+            422,
+            emailPageHeaders(Boolean(emailTurnstileSiteKey)),
+          );
+        }
+        return problem(c, error);
+      }
+    });
+  }
+
   if (runtime.installed('social')) {
     const reviewLimits = deps.reviewLimits ?? { views: new RateLimiter({ perMinute: REVIEW_VIEWS_PER_MINUTE }), answers: new RateLimiter({ perMinute: REVIEW_ANSWERS_PER_MINUTE }) };
     const reviewBudget = (c: Context, bucket: RateLimiter) => {
@@ -4037,6 +4382,103 @@ export function createHttpApp(deps: HttpDeps) {
     });
   }
 
+  // Sandboxed email template preview by short-lived HMAC ticket (#541, Email E4).
+  // Runs before the bearer middleware because an <iframe sandbox=""> cannot carry custom headers; every GET verifies
+  // the HMAC ticket, re-checks the live session (kernel.stream.check), and invokes email.template.preview_html as the
+  // ticket's user. Served with `sandbox` CSP (no scripts, no same-origin) so template HTML cannot run JS or read cookies.
+  const emailPreviewFailures = new RateLimiter({ perMinute: STREAM_REDEEM_FAILURES_PER_MINUTE });
+  const trimTrailingSlashes = (raw: string): string => {
+    let end = raw.length;
+    while (end > 0 && raw.charCodeAt(end - 1) === 47) end -= 1;
+    return end === raw.length ? raw : raw.slice(0, end);
+  };
+  const derivePreviewTicketKey = (): Buffer | null => {
+    try {
+      const broker = deps.broker ?? createCredentialBroker(config);
+      if (broker.id !== 'none' && broker.derive) {
+        return broker.derive(EMAIL_PREVIEW_TICKET_KEY_LABEL);
+      }
+    } catch {
+      // Fall through to AUTH_JWT_SECRET check below.
+    }
+    if (typeof config.AUTH_JWT_SECRET === 'string' && config.AUTH_JWT_SECRET.length > 0) {
+      return emailPreviewTicketKey(config.AUTH_JWT_SECRET);
+    }
+    return null;
+  };
+  const previewOriginOrNull = (raw: string | undefined): string | null => {
+    if (!raw) return null;
+    try {
+      return new URL(raw).origin;
+    } catch {
+      return null;
+    }
+  };
+  const previewFrameAncestors = [
+    ...new Set(
+      ["'self'", previewOriginOrNull(appUrl(config)), previewOriginOrNull(config.PUBLIC_URL), ...config.CORS_ALLOWED_ORIGINS].filter(
+        (origin): origin is string => Boolean(origin),
+      ),
+    ),
+  ];
+  const emailPreviewCsp = `sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; base-uri 'none'; form-action 'none'; frame-ancestors ${previewFrameAncestors.join(' ')}`;
+  app.get('/api/email/preview', async (c) => {
+    if (!runtime.installed('email')) return c.notFound();
+    const client = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+    const budget = emailPreviewFailures.take(client);
+    if (!budget.allowed) {
+      c.header('retry-after', String(budget.retryAfterSeconds));
+      return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: budget.retryAfterSeconds }, 429);
+    }
+    const outcome = { refused: false };
+    try {
+      const refused = () => {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        outcome.refused = true;
+        return c.json({ code: 'EMAIL_PREVIEW_TICKET_INVALID' }, 401);
+      };
+      const ticket = c.req.query('ticket');
+      if (!wellFormedEmailPreviewTicket(ticket)) return refused();
+      const key = derivePreviewTicketKey();
+      if (!key) return refused();
+      const payload = verifyEmailPreviewTicket(ticket, key, Math.floor(Date.now() / 1000));
+      key.fill(0);
+      if (!payload || payload.purpose !== EMAIL_PREVIEW_TICKET_PURPOSE) return refused();
+      const decision = limiter?.take(payload.userId);
+      if (decision && !decision.allowed) {
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      setLogContext({ orgId: payload.orgId });
+      const actor: UserActor = { type: 'user', userId: payload.userId, aal: payload.aal, sessionId: payload.sessionId, mfaAt: payload.mfaAt };
+      let rendered: { subject: string; html: string; text: string };
+      try {
+        await runtime.query(STREAM_CHECK_QUERY, {}, { actor, orgId: payload.orgId });
+        rendered = await runtime.query<{ subject: string; html: string; text: string }>(
+          'email.template.preview_html',
+          { target: payload.target, brandName: config.BRAND_NAME, publicUrl: appUrl(config) },
+          { actor, orgId: payload.orgId },
+        );
+      } catch (error) {
+        if (error instanceof DomainError && error.status >= 400 && error.status < 500) return refused();
+        return problem(c, error);
+      }
+      return new Response(rendered.html, {
+        status: 200,
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'content-security-policy': emailPreviewCsp,
+          'referrer-policy': 'no-referrer',
+          'cache-control': 'private, no-store',
+          'x-content-type-options': 'nosniff',
+          'content-disposition': 'inline',
+        },
+      });
+    } finally {
+      if (!outcome.refused) emailPreviewFailures.refund(client);
+    }
+  });
+
   const rateLimited = (c: Context, retryAfterSeconds: number) => {
     c.header('retry-after', String(retryAfterSeconds));
     return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds }, 429);
@@ -4245,6 +4687,50 @@ export function createHttpApp(deps: HttpDeps) {
       });
       key.fill(0);
       return c.json({ ticket, expiresInSeconds: exp - nowSeconds });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  // Short-lived ticket for GET /api/email/preview (#541, Email E4), behind bearer check.
+  app.post('/api/email/preview/ticket', bodyLimit({ maxSize: 2048 }), async (c) => {
+    c.header('cache-control', 'no-store');
+    try {
+      if (!runtime.installed('email')) return c.notFound();
+      const user = c.get('user');
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const tokenExp = user.tokenExp;
+      if (tokenExp === undefined) throw new DomainError('EMAIL_PREVIEW_UNAVAILABLE', 503, 'Không thể cấp vé xem trước email lúc này');
+      if (tokenExp <= nowSeconds) throw new DomainError('UNAUTHENTICATED', 401, 'Phiên đăng nhập không hợp lệ hoặc đã hết hạn');
+      const body = await c.req.json().catch(() => null);
+      const parsed = zEmailPreviewTicketInput.safeParse(body);
+      if (!parsed.success) throw new DomainError('VALIDATION', 422, 'Yêu cầu xem trước email không hợp lệ');
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      await runtime.query(
+        'email.template.preview_html',
+        { target: parsed.data, brandName: config.BRAND_NAME, publicUrl: appUrl(config) },
+        { actor: actorOf(user), orgId },
+      );
+      const exp = Math.min(nowSeconds + EMAIL_PREVIEW_TICKET_MAX_TTL_SECONDS, tokenExp);
+      const key = derivePreviewTicketKey();
+      if (!key) throw new DomainError('EMAIL_PREVIEW_UNAVAILABLE', 503, 'Không thể cấp vé xem trước email lúc này');
+      const ticket = signEmailPreviewTicket(key, {
+        orgId,
+        userId: user.userId,
+        sessionId: user.sessionId,
+        aal: user.aal,
+        mfaAt: user.mfaAt,
+        target: parsed.data,
+        purpose: EMAIL_PREVIEW_TICKET_PURPOSE,
+        iat: nowSeconds,
+        exp,
+      });
+      key.fill(0);
+      const previewOrigin = trimTrailingSlashes(config.USER_CONTENT_URL ?? config.PUBLIC_URL);
+      return c.json({
+        previewUrl: `${previewOrigin}/api/email/preview?ticket=${encodeURIComponent(ticket)}`,
+        expiresInSeconds: exp - nowSeconds,
+      });
     } catch (error) {
       return problem(c, error);
     }
@@ -6922,7 +7408,8 @@ export function createHttpApp(deps: HttpDeps) {
     const authOriginUrl = publicAuthUrl(config);
     const directOrigin = store.direct ? directTransferOrigin(config) : null;
     const hostedOrigin = hostedLoginTokenOrigin(config);
-    const csp = contentSecurityPolicy(authOriginUrl, directOrigin, Boolean(config.TURNSTILE_SITE_KEY), null, hostedOrigin, null, googlePickerOn);
+    const previewOrigin = config.USER_CONTENT_URL ? new URL(config.USER_CONTENT_URL).origin : "'self'";
+    const csp = contentSecurityPolicy(authOriginUrl, directOrigin, Boolean(config.TURNSTILE_SITE_KEY), null, hostedOrigin, null, googlePickerOn, previewOrigin);
     const signCsp = contentSecurityPolicy(authOriginUrl, directOrigin, false, null, hostedOrigin);
     let indexHtml: string | null = null;
     app.get('*', async (c) => {

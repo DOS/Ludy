@@ -40,6 +40,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   // Credentials: sealed or hashed, useless outside this deployment.
   'ludy_ads.ad_token_seal': 'sealed ad platform tokens: a credential',
   'ludy_email.dkim_key': 'sealed DKIM private keys: a credential, definer-only',
+  'ludy_email.opt_in_token': 'single-use hashed double opt-in confirmation tokens (token_sha256 only): definer-only machinery',
   'ludy_social.calendar_feed': "a calendar feed's token (hash): a credential, the row says nothing without it",
   'ludy_social.chat_alert_target': 'the sealed address of a chat alert: a credential',
   'ludy_meetings.chat_channel_target': 'the sealed address of a meeting chat channel: a credential',
@@ -53,6 +54,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_sign.signing_otp': 'email signing OTP hashes: short-lived credentials',
   'ludy_sign.template_direct_link': 'template direct signing link token hashes: credentials',
   'ludy_projects.roadmap_otp': 'public roadmap email OTP challenges and session claims: ephemeral credentials, definer-only',
+  'ludy_projects.portal_otp': 'client portal email OTP challenges and attempt counters: ephemeral credentials, definer-only',
   'ludy_projects.roadmap_subscriber': 'sealed public roadmap voter emails and unsubscribe token hashes: definer-only privacy boundary',
   'ludy_projects.github_webhook_hook': 'per-connection PAT GitHub webhook SHA-256 secret hashes and refusal counters: definer-only credential metadata',
   'ludy_projects.github_webhook_notice': 'transient raw GitHub webhook buffers deleted on worker claim and 10-minute sweep: definer-only machinery',
@@ -74,6 +76,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_meetings.meeting_brief_draft': "private to its member: pre-meeting facts drafts readable and writable only by that member",
   'ludy_meetings.morning_brief_lines': "private to its member: short-lived 36h Vy daily briefing prep lines readable only by that member and inside the render-time member_briefing context",
   'ludy_meetings.morning_notice': "private to its member: a member's own setting for the morning notice of the day's meetings (a time of day, a time zone, a language)",
+  'ludy_meetings.next_meeting_block': "the meeting's recorder only: per-meeting link to manual calendar blocks (#6239, which are exported via kernel.calendar_event); the system context is refused by RLS",
   'ludy_meetings.weekly_notice': "private to its member: a member's own setting for the weekly notice of the week's meetings (a Monday time of day, a time zone, a language)",
   'ludy_meetings.sample_dismissal': "private to its member: a member's own write-once dismissal of the first-use sample meeting (#6178), read by that member in a user context; the system context is refused by RLS",
   'ludy_meetings.minutes_hr_link': "id-only marker on an attendees-only meeting that published minutes were attached to HR (#5914, ADR-0063): readable only by the meeting's recorder, owners and admins in a user context (the system context reads none), and the HR copy itself is exported via hr.record_minutes",

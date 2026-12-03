@@ -8,6 +8,7 @@ import {
   HR_LEAVE_REQUEST_KINDS,
   HR_UNPAID_LEAVE_PRECISION_RE,
   vietnamToday,
+  type HrAttendanceLogView,
   type HrLeaveRequestKind,
   type HrLeaveRequestStatus,
   type HrLeaveRequestView,
@@ -29,7 +30,12 @@ import { HrApprovalPeekSheet } from '../components/hr-approval-peek.tsx';
 import { normalizeLeaveDaysInput } from '../components/hr-leave-panel.tsx';
 import { HrSelfOnboardingCard, HrSelfOvertimeCard, type HrOvertimeCardPrefill } from '../components/hr-onboarding-ot-card.tsx';
 import { HrSelfAdvanceTripCards } from '../components/hr-stage6b-cards.tsx';
-import { HrSelfCoworkerCard, type HrSelfLeavePrefill, type HrSelfOvertimePrefill } from '../components/hr-self-coworker-card.tsx';
+import {
+  HrSelfCoworkerCard,
+  type HrSelfCorrectionPrefill,
+  type HrSelfLeavePrefill,
+  type HrSelfOvertimePrefill,
+} from '../components/hr-self-coworker-card.tsx';
 import { HrSelfAssetsCard } from '../components/hr-stage6c-panels.tsx';
 import { HrSelfDependentsCard } from '../components/hr-dependents-cards.tsx';
 import { HrSelfPayslipReceiptBar, HrSelfPoliciesCard, receiptStatusVariant } from '../components/hr-stage7e-self-cards.tsx';
@@ -37,7 +43,11 @@ import { HrSelfCompensationCard } from '../components/hr-stage8c-panels.tsx';
 import { HrOkrPanel } from '../components/hr-okr-panel.tsx';
 import { HrOneOnOnePanel, HrSelfPulseCard } from '../components/hr-stage8d-panels.tsx';
 import { DataTable, Empty, ErrorText, PageHeader, TableSkeleton } from '../components/ui.tsx';
-import { HrAttendanceCheckinCard } from '../components/hr-attendance-checkin-card.tsx';
+import { formatVietnamTime, HrAttendanceCheckinCard } from '../components/hr-attendance-checkin-card.tsx';
+import {
+  HrAttendanceCorrectionCard,
+  type HrAttendanceCorrectionPrefill,
+} from '../components/hr-attendance-correction-card.tsx';
 import { HrSelfShiftsCard } from '../components/hr-self-shifts-card.tsx';
 import { HrTeamDirectoryWorkspace, HrTeammateOverlapAlert } from '../components/hr-team-directory-panel.tsx';
 import { expenseReimbursementOf, splitBonusAndRetroPay } from '../lib/hr-payslip.ts';
@@ -269,6 +279,7 @@ export function HrSelfServicePage() {
   const [bhxhCertificateNo, setBhxhCertificateNo] = useState('');
   const [leaveAiDrafted, setLeaveAiDrafted] = useState(false);
   const [otPrefill, setOtPrefill] = useState<HrOvertimeCardPrefill | null>(null);
+  const [correctionPrefill, setCorrectionPrefill] = useState<HrAttendanceCorrectionPrefill | null>(null);
   const [lastSubmit, setLastSubmit] = useState<HrSelfLeaveSubmitResult | null>(null);
   const [teamNotes, setTeamNotes] = useState<Record<string, string>>({});
   const [openLineId, setOpenLineId] = useState<string | null>(null);
@@ -288,6 +299,11 @@ export function HrSelfServicePage() {
     ...orpc.hr.self.leave.balance.queryOptions({ input: { year } }),
     ...ONCE,
     enabled: linked && /^\d{4}$/.test(year),
+  });
+  const compOffBalanceQ = useQuery({
+    ...orpc.hr.self.compOff.balance.queryOptions({ input: { limit: 20 } }),
+    ...ONCE,
+    enabled: linked,
   });
   const requestsQ = useQuery({
     ...orpc.hr.self.leave.requests.queryOptions({ input: { scope: 'all' } }),
@@ -383,6 +399,38 @@ export function HrSelfServicePage() {
     }
   };
 
+  const handleApplyCorrectionDraft = (draft: HrSelfCorrectionPrefill) => {
+    setCorrectionPrefill((prev) => ({
+      version: (prev?.version ?? 0) + 1,
+      ...draft,
+      aiDrafted: true,
+    }));
+    if (typeof document !== 'undefined') {
+      document.getElementById('hr-my-correction-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  };
+
+  const handleRowCorrectionPrefill = (row: HrAttendanceLogView) => {
+    const inferredKind =
+      row.checkedInAt === null && row.checkedOutAt !== null
+        ? 'missed_checkin'
+        : row.checkedOutAt === null
+          ? 'missed_checkout'
+          : 'time_adjustment';
+    setCorrectionPrefill((prev) => ({
+      version: (prev?.version ?? 0) + 1,
+      attendanceDate: row.workDate,
+      kind: inferredKind,
+      requestedCheckIn: formatVietnamTime(row.checkedInAt) || '08:30',
+      requestedCheckOut: formatVietnamTime(row.checkedOutAt) || '17:30',
+      reason: row.note ?? '',
+      aiDrafted: false,
+    }));
+    if (typeof document !== 'undefined') {
+      document.getElementById('hr-my-correction-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  };
+
   const allRequests: readonly HrLeaveRequestView[] = requestsQ.data ?? [];
   const managedDeptIds = new Set((profile?.managedDepartments ?? []).map((d) => d.id));
   const myRequests = profile?.employeeId ? allRequests.filter((r) => r.employeeId === profile.employeeId) : [];
@@ -431,6 +479,7 @@ export function HrSelfServicePage() {
           linked={linked}
           onApplyLeave={handleApplyLeaveDraft}
           onApplyOvertime={handleApplyOvertimeDraft}
+          onApplyCorrection={handleApplyCorrectionDraft}
         />
       )}
 
@@ -471,7 +520,7 @@ export function HrSelfServicePage() {
             </dl>
           </Card>
 
-          <HrAttendanceCheckinCard enabled={linked} />
+          <HrAttendanceCheckinCard enabled={linked} onPrefillCorrection={handleRowCorrectionPrefill} />
           <HrSelfShiftsCard enabled={linked} />
 
           <Card className="mb-6 block space-y-4 p-4" data-testid="hr-my-leave-card">
@@ -496,7 +545,7 @@ export function HrSelfServicePage() {
               <p className="text-sm text-subtle-foreground">{t('leave.noEmploymentHint')}</p>
             )}
             {balanceQ.data?.balance && (
-              <dl className="grid gap-3 rounded-md border p-3 text-sm sm:grid-cols-4" data-testid="hr-my-leave-balance">
+              <dl className="grid gap-3 rounded-md border p-3 text-sm sm:grid-cols-5" data-testid="hr-my-leave-balance">
                 <div>
                   <dt className="text-xs text-subtle-foreground">{t('leave.totalEntitlement')}</dt>
                   <dd className="font-medium tabular-nums">{balanceQ.data.balance.totalEntitlementDays}</dd>
@@ -515,6 +564,17 @@ export function HrSelfServicePage() {
                   <dt className="text-xs text-subtle-foreground">{t('leave.personalPaid')}</dt>
                   <dd className="tabular-nums">{balanceQ.data.balance.personalPaidDays}</dd>
                 </div>
+                {compOffBalanceQ.data && (
+                  <div data-testid="hr-my-compoff-balance">
+                    <dt className="text-xs text-subtle-foreground">{t('leave.compOffBalance')}</dt>
+                    <dd className="font-semibold tabular-nums">
+                      {t('leave.compOffBalanceUnit', {
+                        days: compOffBalanceQ.data.availableLeaveDays,
+                        hours: compOffBalanceQ.data.balanceHours,
+                      })}
+                    </dd>
+                  </div>
+                )}
                 {Number(balanceQ.data.balance.sicknessBhxhDays) > 0 && (
                   <div>
                     <dt className="text-xs text-subtle-foreground">{t('leave.kinds.sickness_bhxh')}</dt>
@@ -642,6 +702,14 @@ export function HrSelfServicePage() {
                   {t('leave.submit')}
                 </Button>
               </div>
+              {kind === 'comp_off' &&
+                compOffBalanceQ.data &&
+                Number(days || '0') * Number(compOffBalanceQ.data.scheduledHoursPerDay || '8') >
+                  Number(compOffBalanceQ.data.balanceHours || '0') && (
+                  <p className="rounded border border-warning/40 bg-warning/10 px-2 py-1 text-xs text-foreground" data-testid="hr-my-compoff-insufficient-hint">
+                    {t('leave.compOffInsufficientHint')}
+                  </p>
+                )}
               {submitMut.error && <ErrorText>{errorMessage(submitMut.error)}</ErrorText>}
               {lastSubmit && (
                 <div className="space-y-1 text-xs" data-testid="hr-my-submit-feedback">
@@ -962,6 +1030,7 @@ export function HrSelfServicePage() {
       {profile && linked && <HrSelfPoliciesCard />}
 
       {profile && linked && <HrSelfOnboardingCard />}
+      {profile && (linked || managesTeam) && <HrAttendanceCorrectionCard linked={linked} managesTeam={managesTeam} prefill={correctionPrefill} />}
       {profile && linked && <HrSelfDependentsCard linked={linked} />}
       {profile && (linked || managesTeam) && <HrSelfOvertimeCard linked={linked} prefill={otPrefill} />}
       {profile && (linked || managesTeam) && <HrSelfAdvanceTripCards linked={linked} />}

@@ -152,21 +152,12 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.topic',
   // #543 (Email E6, step 1): hashed unsubscribe token revocation markers (MACHINERY, definer-only).
   'ludy_email.unsubscribe_revocation',
-  // Stage 9 (#6009, step 0): self-service attendance corrections and OT comp-off ledger (org_id, le_scope, apply_tenant_rls).
-  'ludy_hr.attendance_correction_request',
-  'ludy_hr.comp_off_entry',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #6080 (L4b-2, ADR-0052): the session of a meeting bot (recorder, one meeting, expiry, status) and the hash of its single-use capture grant (org_id, apply_tenant_rls; definer-only machinery).
   'ludy_meetings.bot_session',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
-  // #6239 (Step 1/Step 0): per-meeting link from a meeting to the manual calendar block added by its recorder.
-  'ludy_meetings.next_meeting_block',
-  // #2603 / #5892 Step 0 (Projects Client Portals, ADR-0062): Slice 1 (#5893) landed portal_link and portal_task; Slice 2 (#5894) adds portal_feedback, portal_update, and MACHINERY portal_otp.
-  'ludy_projects.portal_feedback',
-  'ludy_projects.portal_otp',
-  'ludy_projects.portal_update',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -4714,8 +4705,8 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       row: { org_id: o.id, id: randomUUID(), user_id: o.owner, send_minute: 420, time_zone: 'Asia/Ho_Chi_Minh', language: 'vi' },
     }),
   },
-  // #6239: per-meeting link from a meeting to the manual calendar block added by its recorder. Read, inserted and deleted by the meeting's recorder alone in a user context;
-  // UPDATE revoked from ludy_tenant; system and agent contexts read none. Lands in PENDING_TABLES before its migration.
+  // #6239 (Step 2): per-meeting link from a meeting to the manual calendar block added by its recorder. Read, inserted and deleted by the meeting's recorder alone in a user context;
+  // UPDATE revoked from ludy_tenant; system and agent contexts read none. Its table landed in #6239 (step 2), which removed it from PENDING_TABLES.
   'ludy_meetings.next_meeting_block': {
     make: (o) => {
       const meeting = meetingsMeetingRow(o);
