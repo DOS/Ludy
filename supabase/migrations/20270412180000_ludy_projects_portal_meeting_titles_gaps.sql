@@ -2,11 +2,12 @@
 -- Ludy Projects (issue #6123, follow-up of #6107 and #6121): two gaps in the Client Portal's meeting-title rule. Idempotent; applied files stay untouched.
 --
 -- 1) Recurring occurrences made before #6121 carry no `via` (the meeting type of their series origin), so the portal still showed their own title. An occurrence's source_ref is
---    {type: 'projects.recurring', id: <the occurrence it was copied from>}. A read-time walk up the chain would have to run for every recurring task on every public page view (a non-meeting series is proven
---    non-meeting only by reaching its root, and the chain grows with each occurrence), so the existing unmarked occurrences of a series with a meeting origin are stamped once here with the same `via` code now
+--    {type: 'projects.recurring', id: <the task it was copied from>}: recurring.ts copies from the series' root task, so a series is a star (every occurrence names the root) and the walk below is one hop; a chain (an
+--    occurrence copied from an earlier occurrence) is followed to its origin as well. A read-time walk would have to run for every recurring task on every public page view (a non-meeting series is proven
+--    non-meeting only by looking at its origin, for every recurring task, in a definer anyone with the link reaches), so the existing unmarked occurrences of a series with a meeting origin are stamped once here with the same `via` code now
 --    writes. A meeting origin is a meetings.* task, an occurrence already marked with a meetings.* via, or a task made from a roadmap item that a meeting signal supports (an org-scoped roadmap_signal row of
 --    source type meetings.meeting; recurring.ts stamps the same via on new occurrences of such a task). The task table has no index on source_ref ->> 'id', so a walk down from the origins would rescan the
---    occurrences once per level (depth times occurrences). The walk therefore goes UP the chain from its tails (an unmarked occurrence that no other unmarked occurrence names as its predecessor), once per
+--    occurrences once per level (depth times occurrences). The walk therefore goes UP from its tails (an unmarked occurrence that no other unmarked occurrence names as its predecessor), once per
 --    series: every step is a primary-key lookup of one task, the path of each tail is visited once, and the cost is the number of occurrences times a log factor (a series that forks is walked once per tail). The
 --    origin found at the top of a path decides the via of every unmarked occurrence on it. There is no depth cap: the walk is a recursive UNION, which drops a repeated row, so a loop terminates (and a loop with no
 --    tail is never entered). Every hop joins on org_id, so a chain never leaves its organization; a source_ref that is not an object is never read. Only `source_ref.via` is added (the rest of source_ref is
@@ -67,7 +68,9 @@ WITH RECURSIVE occurrence AS MATERIALIZED (
         AND EXISTS (
           SELECT 1 FROM ludy_projects.roadmap_signal rs
           WHERE rs.org_id = e.org_id
-            AND rs.roadmap_item_id = (e.source_ref ->> 'id')::uuid
+            AND rs.roadmap_item_id = CASE
+              WHEN e.source_ref ->> 'id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (e.source_ref ->> 'id')::uuid
+            END
             AND rs.source_type = 'meetings.meeting'
         )
       )
