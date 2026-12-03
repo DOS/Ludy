@@ -806,7 +806,11 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
     let upgAppPool: pg.Pool | undefined;
     let upgWorkerPool: pg.Pool | undefined;
     try {
-      for (const name of readdirSync(MIGRATIONS).filter((n) => n.endsWith('.sql') && n.slice(0, 14) < '20270417110000')) {
+      const sqlNames = readdirSync(MIGRATIONS).filter((n) => n.endsWith('.sql'));
+      const guardFile = sqlNames.find((n) => n.endsWith('_ludy_email_consent_pii_guard.sql'));
+      if (!guardFile) throw new Error('Missing _ludy_email_consent_pii_guard.sql migration');
+      const cutoverVer = guardFile.slice(0, 14);
+      for (const name of sqlNames.filter((n) => n.slice(0, 14) < cutoverVer)) {
         copyFileSync(join(MIGRATIONS, name), join(beforeDir, name));
       }
       const upgBase = new URL(ADMIN as string);
