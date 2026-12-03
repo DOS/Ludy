@@ -30,9 +30,14 @@ import {
   PROJECT_CYCLE_NAME_MAX,
   PROJECT_DESCRIPTION_MAX,
   PROJECT_NAME_MAX,
+  PROJECT_PORTAL_FEEDBACK_AUTHOR_MAX,
+  PROJECT_PORTAL_FEEDBACK_BODY_MAX,
   PROJECT_PORTAL_LABEL_MAX,
   PROJECT_PORTAL_TASK_SUMMARY_MAX,
   PROJECT_PORTAL_TASK_TITLE_MAX,
+  PROJECT_PORTAL_UPDATE_BODY_MAX,
+  PROJECT_PORTAL_UPDATE_TITLE_MAX,
+  PORTAL_OTP_MAIL_SOURCE,
   PROJECT_TASK_TITLE_MAX,
   PROJECT_TEMPLATE_TASK_DESCRIPTION_MAX,
   PROJECT_TIME_NOTE_MAX,
@@ -783,6 +788,48 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'Optional client-facing deliverable summary on a portal task; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.portal_feedback.author_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Client display name on project client portal feedback; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.portal_feedback.submitter_email_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Server-keyed HMAC-SHA256 hash when OTP-verified on client portal feedback without storing an address',
+  },
+  'ludy_projects.portal_feedback.body': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Client note text on project client portal feedback; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.portal_feedback.reply_body': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Internal team reply text on project client portal feedback; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.portal_update.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Client portal status update headline; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.portal_update.body_md': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Client portal status update Markdown body; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.portal_otp.email': {
+    kind: 'email',
+    handling: 'erase',
+    machinery: true,
+    reason: 'Ephemeral client portal OTP challenge address; erased by ludy_projects.personal_erase_portal_machinery and swept nightly',
+  },
+  'ludy_projects.portal_otp.email_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    machinery: true,
+    reason: 'Keyed SHA-256 hash on ephemeral client portal OTP row; row is deleted together with portal_otp.email on erasure',
   },
   'ludy_projects.roadmap_board.title': {
     kind: 'free_text',
@@ -1618,7 +1665,7 @@ async function findPersonalData(
     SELECT m.id, m.org_id, m.source, m.source_id, m.status, m.subject, m.created_at
       FROM ludy_kernel.mail_message m
      WHERE m.org_id = ${orgId}::uuid
-       AND m.source IN (${PROJECT_WEEKLY_STATUS_MAIL_SOURCE}, ${ROADMAP_SHIPPED_MAIL_SOURCE})
+       AND m.source IN (${PROJECT_WEEKLY_STATUS_MAIL_SOURCE}, ${ROADMAP_SHIPPED_MAIL_SOURCE}, ${PORTAL_OTP_MAIL_SOURCE})
        AND (m.payload IS NOT NULL OR m.subject IS NOT NULL)
        AND (${freeTextMatch(probe, sql.ref('m.subject'))} OR ${freeTextMatch(probe, sql.ref('m.payload'))})
      ORDER BY m.created_at DESC, m.id
@@ -1838,6 +1885,11 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.portal_link.label',
   'ludy_projects.portal_task.client_title',
   'ludy_projects.portal_task.client_summary',
+  'ludy_projects.portal_feedback.author_name',
+  'ludy_projects.portal_feedback.body',
+  'ludy_projects.portal_feedback.reply_body',
+  'ludy_projects.portal_update.title',
+  'ludy_projects.portal_update.body_md',
   'ludy_finance.cash_forecast_item.label',
   'ludy_projects.roadmap_board.title',
   'ludy_projects.roadmap_board.description',
@@ -2403,6 +2455,10 @@ export const personalDataErase = defineCommand({
         SELECT ludy_projects.personal_erase_roadmap_machinery(${probe.email}) AS counts`.execute(ctx.trx);
       add('ludy_projects.roadmap_otp.email', Number(roadmapMachinery[0]?.counts?.otps ?? 0));
       add('ludy_projects.roadmap_subscriber.email_sealed', Number(roadmapMachinery[0]?.counts?.subscribers ?? 0));
+
+      const { rows: portalMachinery } = await sql<{ counts: { otps: number } }>`
+        SELECT ludy_projects.personal_erase_portal_machinery(${probe.email}) AS counts`.execute(ctx.trx);
+      add('ludy_projects.portal_otp.email', Number(portalMachinery[0]?.counts?.otps ?? 0));
     }
 
     // The raw body of a bank feed notice that waits for the worker (#4203): a notice whose text mentions the value is deleted (it is only a hint to pull and is deleted, not redacted, so the short-number guard below does not apply to it: a short number can only delete a hint that is rebuilt by the next notice). Through the owner-only definer: the table has no login role grant.
@@ -2944,7 +3000,7 @@ export const personalDataErase = defineCommand({
         UPDATE ludy_kernel.mail_message m
            SET payload = NULL, subject = NULL
          WHERE m.org_id = ${ctx.orgId}::uuid
-           AND m.source IN (${PROJECT_WEEKLY_STATUS_MAIL_SOURCE}, ${ROADMAP_SHIPPED_MAIL_SOURCE})
+           AND m.source IN (${PROJECT_WEEKLY_STATUS_MAIL_SOURCE}, ${ROADMAP_SHIPPED_MAIL_SOURCE}, ${PORTAL_OTP_MAIL_SOURCE})
            AND (m.payload IS NOT NULL OR m.subject IS NOT NULL)
            AND (
              ${freeTextMatch(probe, sql.ref('m.subject'))}
@@ -3018,6 +3074,77 @@ export const personalDataErase = defineCommand({
          RETURNING ${freeTextMatch(probe, sql.ref('o.title'))} AS title, coalesce(${freeTextMatch(probe, sql.ref('o.description'))}, false) AS description`.execute(ctx.trx);
       add('ludy_projects.roadmap_board.title', roadmapBoards.filter((r) => r.title).length);
       add('ludy_projects.roadmap_board.description', roadmapBoards.filter((r) => r.description).length);
+
+      // Client portal feedback, updates, tasks, and links (#5893, #5894, ADR-0062) BEFORE projects: preserves child-before-parent lock order.
+      const portalFbAuthorMatch = freeTextMatch(probe, sql.ref('pf.author_name'));
+      const portalFbBodyMatch = freeTextMatch(probe, sql.ref('pf.body'));
+      const portalFbReplyMatch = freeTextMatch(probe, sql.ref('pf.reply_body'));
+      const { rows: portalFeedbackRows } = await sql<{ author_name: boolean; body: boolean; reply_body: boolean }>`
+        UPDATE ludy_projects.portal_feedback pf
+           SET author_name = CASE
+                               WHEN ${portalFbAuthorMatch}
+                                 THEN COALESCE(
+                                   NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pf.author_name'), REDACTED_MARK)}, ${PROJECT_PORTAL_FEEDBACK_AUTHOR_MAX}::int)), ''),
+                                   ${REDACTED_MARK}
+                                 )
+                               ELSE pf.author_name
+                             END,
+               body = CASE
+                        WHEN pf.body IS NOT NULL AND ${portalFbBodyMatch}
+                          THEN COALESCE(
+                            NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pf.body'), REDACTED_MARK)}, ${PROJECT_PORTAL_FEEDBACK_BODY_MAX}::int)), ''),
+                            ${REDACTED_MARK}
+                          )
+                        ELSE pf.body
+                      END,
+               reply_body = CASE
+                              WHEN pf.reply_body IS NOT NULL AND ${portalFbReplyMatch}
+                                THEN COALESCE(
+                                  NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pf.reply_body'), REDACTED_MARK)}, ${PROJECT_PORTAL_FEEDBACK_BODY_MAX}::int)), ''),
+                                  ${REDACTED_MARK}
+                                )
+                              ELSE pf.reply_body
+                            END
+          FROM ludy_projects.portal_feedback o
+         WHERE o.org_id = pf.org_id AND o.id = pf.id AND pf.org_id = ${ctx.orgId}::uuid
+           AND (${portalFbAuthorMatch}
+             OR (pf.body IS NOT NULL AND coalesce(${portalFbBodyMatch}, false))
+             OR (pf.reply_body IS NOT NULL AND coalesce(${portalFbReplyMatch}, false)))
+         RETURNING ${freeTextMatch(probe, sql.ref('o.author_name'))} AS author_name,
+                   (o.body IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.body'))}, false)) AS body,
+                   (o.reply_body IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.reply_body'))}, false)) AS reply_body`.execute(ctx.trx);
+      add('ludy_projects.portal_feedback.author_name', portalFeedbackRows.filter((r) => r.author_name).length);
+      add('ludy_projects.portal_feedback.body', portalFeedbackRows.filter((r) => r.body).length);
+      add('ludy_projects.portal_feedback.reply_body', portalFeedbackRows.filter((r) => r.reply_body).length);
+
+      const portalUpdateTitleMatch = freeTextMatch(probe, sql.ref('pu.title'));
+      const portalUpdateBodyMatch = freeTextMatch(probe, sql.ref('pu.body_md'));
+      const { rows: portalUpdateRows } = await sql<{ title: boolean; body_md: boolean }>`
+        UPDATE ludy_projects.portal_update pu
+           SET title = CASE
+                         WHEN ${portalUpdateTitleMatch}
+                           THEN COALESCE(
+                             NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pu.title'), REDACTED_MARK)}, ${PROJECT_PORTAL_UPDATE_TITLE_MAX}::int)), ''),
+                             ${REDACTED_MARK}
+                           )
+                         ELSE pu.title
+                       END,
+               body_md = CASE
+                           WHEN ${portalUpdateBodyMatch}
+                             THEN COALESCE(
+                               NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pu.body_md'), REDACTED_MARK)}, ${PROJECT_PORTAL_UPDATE_BODY_MAX}::int)), ''),
+                               ${REDACTED_MARK}
+                             )
+                           ELSE pu.body_md
+                         END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.portal_update o
+         WHERE o.org_id = pu.org_id AND o.id = pu.id AND pu.org_id = ${ctx.orgId}::uuid
+           AND (${portalUpdateTitleMatch} OR ${portalUpdateBodyMatch})
+         RETURNING ${freeTextMatch(probe, sql.ref('o.title'))} AS title,
+                   ${freeTextMatch(probe, sql.ref('o.body_md'))} AS body_md`.execute(ctx.trx);
+      add('ludy_projects.portal_update.title', portalUpdateRows.filter((r) => r.title).length);
+      add('ludy_projects.portal_update.body_md', portalUpdateRows.filter((r) => r.body_md).length);
 
       // Client portal tasks and links (#5893, ADR-0062) BEFORE projects: preserves child-before-parent lock order.
       const portalTaskTitleMatch = freeTextMatch(probe, sql.ref('pt.client_title'));

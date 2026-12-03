@@ -154,10 +154,6 @@ const PENDING_TABLES = new Set<string>([
   'ludy_meetings.bot_session',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
-  // #2603 / #5892 Step 0 (Projects Client Portals, ADR-0062): Slice 1 (#5893) landed portal_link and portal_task; Slice 2 (#5894) adds portal_feedback, portal_update, and MACHINERY portal_otp.
-  'ludy_projects.portal_feedback',
-  'ludy_projects.portal_otp',
-  'ludy_projects.portal_update',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
