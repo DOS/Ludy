@@ -361,6 +361,20 @@ import {
 import { bookingFeed, renderBookingFeedIcs } from './booking-feed.ts';
 import { CALENDAR_FEED_HITS_PER_MINUTE, calendarFeed, renderIcs } from './calendar-feed.ts';
 import { BIO_HITS_PER_MINUTE, BIO_PAGE_CSP, bioGo, bioImage, bioView, renderBioPage } from './bio-page.ts';
+import {
+  EMAIL_SIGNUP_PER_FORM_PER_MINUTE,
+  EMAIL_SIGNUP_SUBMITS_PER_MINUTE,
+  EMAIL_SIGNUP_VIEWS_PER_MINUTE,
+  emailSignupConfirmCommit,
+  emailSignupConfirmView,
+  emailSignupFormSubmit,
+  emailSignupFormView,
+  emailSignupPageCsp,
+  renderSignupConfirmPromptPage,
+  renderSignupConfirmResultPage,
+  renderSignupFormPage,
+  requestMetaSha256,
+} from './email-signup.ts';
 import { createTurnstileVerifier, type TurnstileVerifier } from './turnstile.ts';
 import {
   BOOKING_POLLS_PER_MINUTE,
@@ -3803,6 +3817,164 @@ export function createHttpApp(deps: HttpDeps) {
   // The client review page (#589): no account, the link's token is the only credential. It comes in the body, never the
   // URL, so it stays out of access logs; each client address has a small budget, and an unknown, revoked or expired
   // link answers like a malformed one.
+  // Hosted Email signup forms (/-/f/:form) and double opt-in confirmation (/-/f/confirm/:token) (#542, Email E5).
+  if (runtime.installed('email')) {
+    const emailViews = new RateLimiter({ perMinute: EMAIL_SIGNUP_VIEWS_PER_MINUTE });
+    const emailSubmits = new RateLimiter({ perMinute: EMAIL_SIGNUP_SUBMITS_PER_MINUTE });
+    const emailPerForm = new RateLimiter({ perMinute: EMAIL_SIGNUP_PER_FORM_PER_MINUTE });
+    const emailTurnstile = deps.turnstile !== undefined ? deps.turnstile : config.TURNSTILE_SECRET ? createTurnstileVerifier(config.TURNSTILE_SECRET) : null;
+    const emailTurnstileSiteKey = emailTurnstile ? (config.TURNSTILE_SITE_KEY ?? null) : null;
+    const emailBudget = (c: Context, bucket: RateLimiter, key = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS))) => {
+      const decision = bucket.take(key);
+      if (decision.allowed) return null;
+      warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+      c.header('retry-after', String(decision.retryAfterSeconds));
+      return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+    };
+    const emailNotFound = (c: Context) =>
+      c.text('Không tìm thấy trang này', 404, {
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'referrer-policy': 'no-referrer',
+        'x-robots-tag': 'noindex',
+      });
+    const emailPageHeaders = (withTurnstile: boolean) => ({
+      'content-security-policy': emailSignupPageCsp(withTurnstile),
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
+      'x-robots-tag': 'noindex',
+    });
+
+    app.get('/-/f/confirm/:token', async (c) => {
+      const limited = emailBudget(c, emailViews);
+      if (limited) return limited;
+      try {
+        const token = c.req.param('token');
+        const valid = await emailSignupConfirmView(runtime, token);
+        if (!valid) return emailNotFound(c);
+        return c.html(renderSignupConfirmPromptPage({ token, brand: config.BRAND_NAME }), 200, emailPageHeaders(false));
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/-/f/confirm/:token', bodyLimit({ maxSize: 1024 }), async (c) => {
+      const limited = emailBudget(c, emailSubmits);
+      if (limited) return limited;
+      c.header('cache-control', 'no-store');
+      try {
+        const result = await emailSignupConfirmCommit(runtime, c.req.param('token'));
+        if (!result) return emailNotFound(c);
+        const wantsJson = c.req.header('accept')?.includes('application/json');
+        if (wantsJson) {
+          return c.json(result, result.confirmed ? 200 : 409);
+        }
+        return c.html(
+          renderSignupConfirmResultPage({
+            confirmed: result.confirmed,
+            topicName: result.topic_name,
+            orgName: result.org_name,
+            brand: config.BRAND_NAME,
+          }),
+          result.confirmed ? 200 : 409,
+          emailPageHeaders(false),
+        );
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.get('/-/f/:form', async (c) => {
+      const limited = emailBudget(c, emailViews);
+      if (limited) return limited;
+      try {
+        const form = await emailSignupFormView(runtime, c.req.param('form'));
+        if (!form) return emailNotFound(c);
+        return c.html(
+          renderSignupFormPage({ form, brand: config.BRAND_NAME, turnstileSiteKey: emailTurnstileSiteKey }),
+          200,
+          emailPageHeaders(Boolean(emailTurnstileSiteKey)),
+        );
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/-/f/:form', bodyLimit({ maxSize: 4096 }), async (c) => {
+      const slug = c.req.param('form');
+      const limited = emailBudget(c, emailSubmits) ?? emailBudget(c, emailPerForm, `form:${slug}`);
+      if (limited) return limited;
+      c.header('cache-control', 'no-store');
+      const contentType = c.req.header('content-type') ?? '';
+      const isJson = contentType.includes('application/json');
+      try {
+        let email = '';
+        let name: string | null = null;
+        let turnstileToken: unknown;
+        if (isJson) {
+          const body: unknown = await c.req.json().catch(() => null);
+          if (body && typeof body === 'object') {
+            const obj = body as Record<string, unknown>;
+            if (typeof obj.email === 'string') email = obj.email;
+            if (typeof obj.name === 'string') name = obj.name;
+            turnstileToken = obj.turnstile;
+          }
+        } else {
+          const body = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
+          if (typeof body.email === 'string') email = body.email;
+          if (typeof body.name === 'string') name = body.name;
+          turnstileToken = body['cf-turnstile-response'] ?? body.turnstile;
+        }
+        if (emailTurnstile) {
+          const ip = clientIp(c, config.TRUSTED_PROXY_HOPS);
+          if (typeof turnstileToken !== 'string' || !(await emailTurnstile(turnstileToken, ip))) {
+            if (isJson) {
+              return c.json({ code: 'SIGNUP_CHECK_FAILED', message: 'Chưa xác minh được bạn không phải máy, hãy thử lại' }, 403);
+            }
+            return c.text('Chưa xác minh được bạn không phải máy, hãy thử lại.', 403, emailPageHeaders(false));
+          }
+        }
+        const metaSha256 = requestMetaSha256(clientIp(c, config.TRUSTED_PROXY_HOPS), c.req.header('user-agent'));
+        const submitted = await emailSignupFormSubmit(runtime, {
+          slug,
+          email,
+          name,
+          metaSha256,
+          mailer: deps.mailer,
+          publicUrl: appUrl(config),
+        });
+        if (!submitted) return emailNotFound(c);
+        if (isJson) {
+          return c.json({ status: submitted.status, doubleOptIn: submitted.doubleOptIn }, submitted.doubleOptIn ? 202 : 200);
+        }
+        const form = await emailSignupFormView(runtime, slug);
+        if (!form) return emailNotFound(c);
+        return c.html(
+          renderSignupFormPage({ form, brand: config.BRAND_NAME, submitted: { status: submitted.status, doubleOptIn: submitted.doubleOptIn } }),
+          submitted.doubleOptIn ? 202 : 200,
+          emailPageHeaders(false),
+        );
+      } catch (error) {
+        if (!isJson && error instanceof DomainError && error.code === 'INVALID_EMAIL') {
+          const form = await emailSignupFormView(runtime, slug);
+          if (!form) return emailNotFound(c);
+          return c.html(
+            renderSignupFormPage({
+              form,
+              brand: config.BRAND_NAME,
+              turnstileSiteKey: emailTurnstileSiteKey,
+              errorMessage: error.message,
+            }),
+            422,
+            emailPageHeaders(Boolean(emailTurnstileSiteKey)),
+          );
+        }
+        return problem(c, error);
+      }
+    });
+  }
+
   if (runtime.installed('social')) {
     const reviewLimits = deps.reviewLimits ?? { views: new RateLimiter({ perMinute: REVIEW_VIEWS_PER_MINUTE }), answers: new RateLimiter({ perMinute: REVIEW_ANSWERS_PER_MINUTE }) };
     const reviewBudget = (c: Context, bucket: RateLimiter) => {
