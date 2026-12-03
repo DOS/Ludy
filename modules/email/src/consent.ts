@@ -239,7 +239,6 @@ async function appendConsentAndSyncSubscription(
       source: params.source,
       evidence: JSON.stringify(params.evidence),
       occurred_at: occurredAt,
-      created_at: ctx.now,
     })
     .returning('id')
     .executeTakeFirstOrThrow();
@@ -603,7 +602,7 @@ export const emailContactCreate = defineCommand({
   writes: [
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'party', ['org_id', 'id', 'kind', 'name', 'email', 'source_trust', 'created_at', 'updated_at']),
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'contact_point', ['org_id', 'party_id', 'kind', 'value_norm', 'source_trust', 'created_by', 'created_at', 'updated_at']),
-    tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at', 'created_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at']),
   ],
   handler: async (ctx, input): Promise<EmailContact> => {
@@ -736,7 +735,7 @@ export const emailConsentHistory = defineQuery({
       ])
       .where('ce.org_id', '=', ctx.orgId)
       .where('ce.contact_point_id', '=', input.contactPointId)
-      .orderBy('ce.occurred_at', 'desc')
+      .orderBy('ce.created_at', 'desc')
       .orderBy('ce.id', 'desc')
       .limit(limit)
       .execute();
@@ -765,7 +764,7 @@ export const emailSubscriptionChange = defineCommand({
   sideEffect: 'internal',
   access: MEMBERS,
   writes: [
-    tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at', 'created_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at']),
   ],
   handler: async (ctx, input): Promise<EmailSubscriptionSummary> => {
@@ -1243,7 +1242,7 @@ export const emailImportCommit = defineCommand({
   writes: [
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'party', ['org_id', 'id', 'kind', 'name', 'email', 'source_trust', 'created_at', 'updated_at']),
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'contact_point', ['org_id', 'id', 'party_id', 'kind', 'value_norm', 'source_trust', 'created_by', 'created_at', 'updated_at']),
-    tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at', 'created_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at']),
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'mail_message', [
       'org_id',
@@ -1442,7 +1441,6 @@ export const emailImportCommit = defineCommand({
 
       const eventValues: Array<{
         org_id: string;
-        id: string;
         contact_point_id: string;
         topic_id: string;
         action: EmailConsentAction;
@@ -1450,17 +1448,11 @@ export const emailImportCommit = defineCommand({
         source: string;
         evidence: string;
         occurred_at: Date;
-        created_at: Date;
       }> = [];
-      const subValues: Array<{
-        org_id: string;
-        id: string;
-        contact_point_id: string;
-        topic_id: string;
+      const pendingSubs: Array<{
+        contactPointId: string;
+        topicId: string;
         status: EmailSubscriptionStatus;
-        latest_event_id: string;
-        created_at: Date;
-        updated_at: Date;
       }> = [];
       const mailBatch: Parameters<typeof batchCreateMailMessages>[1][number][] = [];
 
@@ -1469,11 +1461,9 @@ export const emailImportCommit = defineCommand({
         if (item.existingCpId && !aliveExistingCpIds.has(item.existingCpId)) {
           throw new DomainError('CONTACT_POINT_NOT_FOUND', 404, 'Không tìm thấy điểm liên hệ hoặc đã bị xóa theo PDPL');
         }
-        const eventId = randomUUID();
         if (input.consentMode === 'import_attested' && att) {
           eventValues.push({
             org_id: ctx.orgId,
-            id: eventId,
             contact_point_id: item.cpId,
             topic_id: topic.id,
             action: 'opt_in',
@@ -1488,23 +1478,16 @@ export const emailImportCommit = defineCommand({
               importedBy: actorUserId,
             }),
             occurred_at: ctx.now,
-            created_at: ctx.now,
           });
-          subValues.push({
-            org_id: ctx.orgId,
-            id: randomUUID(),
-            contact_point_id: item.cpId,
-            topic_id: topic.id,
+          pendingSubs.push({
+            contactPointId: item.cpId,
+            topicId: topic.id,
             status: 'subscribed',
-            latest_event_id: eventId,
-            created_at: ctx.now,
-            updated_at: ctx.now,
           });
           subscribedCount += 1;
         } else {
           eventValues.push({
             org_id: ctx.orgId,
-            id: eventId,
             contact_point_id: item.cpId,
             topic_id: topic.id,
             action: 'opt_in',
@@ -1517,17 +1500,11 @@ export const emailImportCommit = defineCommand({
               importedBy: actorUserId,
             }),
             occurred_at: ctx.now,
-            created_at: ctx.now,
           });
-          subValues.push({
-            org_id: ctx.orgId,
-            id: randomUUID(),
-            contact_point_id: item.cpId,
-            topic_id: topic.id,
+          pendingSubs.push({
+            contactPointId: item.cpId,
+            topicId: topic.id,
             status: 'pending',
-            latest_event_id: eventId,
-            created_at: ctx.now,
-            updated_at: ctx.now,
           });
           mailBatch.push({
             stream: 'transactional',
@@ -1552,9 +1529,22 @@ export const emailImportCommit = defineCommand({
       }
 
       if (eventValues.length > 0) {
-        await ctx.trx.insertInto('ludy_email.consent_event').values(eventValues).execute();
-      }
-      if (subValues.length > 0) {
+        const insertedEvents = await ctx.trx
+          .insertInto('ludy_email.consent_event')
+          .values(eventValues)
+          .returning(['id', 'contact_point_id'])
+          .execute();
+        const eventIdByCp = new Map(insertedEvents.map((ev) => [ev.contact_point_id, ev.id]));
+        const subValues = pendingSubs.map((sub) => ({
+          org_id: ctx.orgId,
+          id: randomUUID(),
+          contact_point_id: sub.contactPointId,
+          topic_id: sub.topicId,
+          status: sub.status,
+          latest_event_id: eventIdByCp.get(sub.contactPointId)!,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        }));
         await ctx.trx
           .insertInto('ludy_email.subscription')
           .values(subValues)

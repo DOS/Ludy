@@ -43,14 +43,14 @@ CREATE TABLE IF NOT EXISTS ludy_email.consent_event (
   -- Legal text version shown and (for hosted forms) SHA-256 hash of request metadata. Never raw PII/IP.
   evidence jsonb NOT NULL CHECK (pg_catalog.jsonb_typeof(evidence) = 'object'),
   occurred_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
-  created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
+  created_at timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp(),
   PRIMARY KEY (org_id, id),
   CONSTRAINT consent_event_contact_point_fk FOREIGN KEY (org_id, contact_point_id) REFERENCES ludy_kernel.contact_point (org_id, id),
   CONSTRAINT consent_event_topic_fk FOREIGN KEY (org_id, topic_id) REFERENCES ludy_email.topic (org_id, id)
 );
 
 CREATE INDEX IF NOT EXISTS consent_event_contact_topic_idx
-  ON ludy_email.consent_event (org_id, contact_point_id, topic_id, occurred_at DESC, id DESC);
+  ON ludy_email.consent_event (org_id, contact_point_id, topic_id, created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS consent_event_topic_idx
   ON ludy_email.consent_event (org_id, topic_id);
 CREATE INDEX IF NOT EXISTS consent_event_source_created_idx
@@ -126,7 +126,7 @@ BEGIN
    WHERE ce.org_id = NEW.org_id
      AND ce.contact_point_id = NEW.contact_point_id
      AND ce.topic_id = NEW.topic_id
-   ORDER BY ce.occurred_at DESC, ce.id DESC
+   ORDER BY ce.created_at DESC, ce.id DESC
    LIMIT 1;
   IF NOT FOUND OR v_latest_id IS DISTINCT FROM NEW.latest_event_id THEN
     RAISE EXCEPTION 'SUBSCRIPTION_EVENT_REQUIRED' USING ERRCODE = '23514';
@@ -483,9 +483,9 @@ BEGIN
       RAISE EXCEPTION 'VALIDATION' USING ERRCODE = '22023';
     END IF;
 
-    v_event_id := ludy_kernel.uuid_v7();
-    INSERT INTO ludy_email.consent_event (org_id, id, contact_point_id, topic_id, action, basis, source, evidence, occurred_at, created_at)
-    VALUES (v_form.org_id, v_event_id, v_cp_id, v_form.topic_id, 'opt_in', 'double_opt_in', v_source, v_evidence, v_now, v_now);
+    INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence, occurred_at)
+    VALUES (v_form.org_id, v_cp_id, v_form.topic_id, 'opt_in', 'double_opt_in', v_source, v_evidence, v_now)
+    RETURNING id INTO v_event_id;
 
     INSERT INTO ludy_email.subscription (org_id, contact_point_id, topic_id, status, latest_event_id, created_at, updated_at)
     VALUES (v_form.org_id, v_cp_id, v_form.topic_id, 'pending', v_event_id, v_now, v_now)
@@ -534,9 +534,9 @@ BEGIN
     );
   END IF;
 
-  v_event_id := ludy_kernel.uuid_v7();
-  INSERT INTO ludy_email.consent_event (org_id, id, contact_point_id, topic_id, action, basis, source, evidence, occurred_at, created_at)
-  VALUES (v_form.org_id, v_event_id, v_cp_id, v_form.topic_id, 'opt_in', 'form', v_source, v_evidence, v_now, v_now);
+  INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence, occurred_at)
+  VALUES (v_form.org_id, v_cp_id, v_form.topic_id, 'opt_in', 'form', v_source, v_evidence, v_now)
+  RETURNING id INTO v_event_id;
 
   INSERT INTO ludy_email.subscription (org_id, contact_point_id, topic_id, status, latest_event_id, created_at, updated_at)
   VALUES (v_form.org_id, v_cp_id, v_form.topic_id, 'subscribed', v_event_id, v_now, v_now)
@@ -616,20 +616,18 @@ BEGIN
          updated_at = v_now
    WHERE org_id = v_tok.org_id AND id = v_tok.contact_point_id;
 
-  v_event_id := ludy_kernel.uuid_v7();
-  INSERT INTO ludy_email.consent_event (org_id, id, contact_point_id, topic_id, action, basis, source, evidence, occurred_at, created_at)
+  INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence, occurred_at)
   VALUES (
     v_tok.org_id,
-    v_event_id,
     v_tok.contact_point_id,
     v_tok.topic_id,
     'confirm',
     'double_opt_in',
     v_tok.source,
     pg_catalog.jsonb_build_object('consentTextVersion', v_tok.consent_text_version, 'tokenId', v_tok.id),
-    v_now,
     v_now
-  );
+  )
+  RETURNING id INTO v_event_id;
 
   SELECT s.id INTO v_sub_id
     FROM ludy_email.subscription s
@@ -716,7 +714,7 @@ BEGIN
     INTO v_source, v_version
     FROM ludy_email.consent_event ce
    WHERE ce.org_id = v_org AND ce.contact_point_id = p_contact_point_id AND ce.topic_id = p_topic_id
-   ORDER BY ce.occurred_at DESC, ce.id DESC
+   ORDER BY ce.created_at DESC, ce.id DESC
    LIMIT 1;
   v_source := COALESCE(v_source, 'double_opt_in');
   v_version := COALESCE(v_version, 'v1');

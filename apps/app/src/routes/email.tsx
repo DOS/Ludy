@@ -104,7 +104,7 @@ function parseEmailCsv(raw: string): EmailImportRowInput[] {
     const email = cells[eIdx] ?? '';
     const name = nIdx >= 0 ? (cells[nIdx] || null) : null;
     const rawBasis = bIdx >= 0 ? (cells[bIdx]?.toLowerCase() ?? '') : '';
-    const basis = CSV_BASES.has(rawBasis) ? (rawBasis as EmailImportRowInput['basis']) : undefined;
+    const basis = bIdx >= 0 ? (CSV_BASES.has(rawBasis) ? (rawBasis as EmailImportRowInput['basis']) : ('none' as const)) : undefined;
     if (email) rows.push({ email, ...(name ? { name } : {}), ...(basis ? { basis } : {}) });
   }
   return rows;

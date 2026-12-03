@@ -2193,7 +2193,6 @@ export const personalDataErase = defineCommand({
             source: 'erasure:pdpl',
             evidence: JSON.stringify({ erasedAt: ctx.now.toISOString() }),
             occurred_at: ctx.now,
-            created_at: ctx.now,
           })
           .returning('id')
           .executeTakeFirstOrThrow();

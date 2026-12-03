@@ -7,7 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { ERASED_PARTY_NAME, createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -491,5 +491,48 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
     await api.execute('kernel.personal_data.erase', { value: 'cp-only@example.com' }, { actor: asMfa(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() });
     const cpOnlyPartyRows = await admin<{ name: string }>('SELECT name FROM ludy_kernel.party WHERE org_id = $1 AND id = $2', [a.orgId, cpOnlyPartyId]);
     expect(cpOnlyPartyRows[0]?.name).toBe(ERASED_PARTY_NAME);
+
+    // 6. CSV import followed immediately (same mocked ctx.now timestamp) by opt_out and PDPL erase succeeds without 23514 SUBSCRIPTION_EVENT_REQUIRED,
+    // and opt_out/erase with ctx.now lagging PostgreSQL now() also succeeds (clock_timestamp ordering).
+    const frozenNow = new Date();
+    vi.useFakeTimers({ now: frozenNow, toFake: ['Date'] });
+    try {
+      const sameTsCommit = await api.execute<EmailImportCommitResult>(
+        'email.import.commit',
+        {
+          topicId: topic.id,
+          consentMode: 'import_attested',
+          attestation: {
+            source: 'clock-test',
+            basis: 'in_person',
+            consentedAt: frozenNow.toISOString(),
+            legalConfirmed: true,
+          },
+          rows: [
+            { email: 'same-ts-optout@example.com', name: 'Same TS OptOut' },
+            { email: 'same-ts-erase@example.com', name: 'Same TS Erase' },
+          ],
+        },
+        { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+      );
+      expect(sameTsCommit.subscribedCount).toBe(2);
+
+      const optOutList = await api.query<EmailContactList>('email.contact.list', { query: 'same-ts-optout@example.com' }, { actor: asUser(a.userId), orgId: a.orgId });
+      const optOutRes = await api.execute(
+        'email.subscription.change',
+        { contactPointId: optOutList.contacts[0]!.id, topicId: topic.id, action: 'opt_out', basis: 'in_person' },
+        { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+      );
+      expect(optOutRes).toMatchObject({ status: 'unsubscribed' });
+
+      const eraseRes = await api.execute<PersonalDataErasure>(
+        'kernel.personal_data.erase',
+        { value: 'same-ts-erase@example.com' },
+        { actor: asMfa(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+      );
+      expect(eraseRes.erased).toContainEqual({ column: 'ludy_kernel.contact_point.value_norm', rows: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
