@@ -116,11 +116,6 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
 ];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   [
-    'ludy_meetings.redact_drop_private_results(uuid)',
-    'sealed-context definer (requires ctx_org_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only redaction command',
-    { reason: '#6038 the redaction drops every member\'s private Vy results of the meeting it rewrote', expires: '2026-12-31' },
-  ],
-  [
     'ludy_meetings.action_item_redact_lock(uuid,uuid[])',
     'sealed-context definer (requires ctx_org_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only redaction command; locks and returns accepted draft items only',
     { reason: 'Step 1 of 2 pre-registration for #6071 (the redaction locks an accepted draft action item, which the action_item update policy hides from the tenant role)', expires: '2026-12-31' },
@@ -151,6 +146,30 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'sealed-context definer (requires ctx_org_id and system actor); only reachable after Runtime enforces MODULE_OFF and entitlement',
     {
       reason: 'Step 1 of 2 pre-registration for #540 (Email E3 cross-org sender domain uniqueness check definer, granted to ludy_tenant)',
+      expires: '2026-12-31',
+    },
+  ],
+  [
+    'ludy_hr.attendance_correction_employee_name(uuid,uuid)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
+    {
+      reason: 'Two-step pre-registration for #6009 (Stage 9A attendance correction employee display name lookup, granted to ludy_tenant)',
+      expires: '2026-12-31',
+    },
+  ],
+  [
+    'ludy_hr.employee_scheduled_hours_per_day(uuid,uuid,date)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
+    {
+      reason: 'Two-step pre-registration for #6009 (Stage 9A self/manager scheduled hours lookup without exposing salary columns, granted to ludy_tenant)',
+      expires: '2026-12-31',
+    },
+  ],
+  [
+    'ludy_hr.self_payroll_dependents(uuid)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
+    {
+      reason: 'Two-step pre-registration for #6010 (Stage 9B self-service dependent list without sealed ID/tax values, granted to ludy_tenant)',
       expires: '2026-12-31',
     },
   ],
@@ -554,6 +573,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_meetings.personal_notice_items(text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.personal_row_ids(text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.procedure_notes_erase(uuid)', 'sealed-context definer (requires ctx_org_id and a user actor and refuses unless the context is the meeting\'s recorder); only reachable after Runtime enforces MODULE_OFF and entitlement, called only by the recorder\'s meetings.transcript.redact to erase the notes made from the transcript it redacts'],
+  ['ludy_meetings.redact_drop_private_results(uuid)', 'sealed-context definer (requires ctx_org_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only redaction command (#6038)'],
   ['ludy_meetings.search_segment_ids(text,integer,integer)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.transcript_publish(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_notes.private_counts()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],

@@ -312,6 +312,35 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'survey_id'],
         { hmac_key: 'sensitive' },
       ),
+      // Frozen HR copy of published meeting minutes on a candidate or employee record with its own consent metadata (#5914, ADR-0063): owners and admins only.
+      record_minutes: columns(
+        [
+          'org_id',
+          'id',
+          'legal_entity_id',
+          'kind',
+          'candidate_id',
+          'employee_id',
+          'meeting_id',
+          'language',
+          'minutes_key',
+          'feature',
+          'consent_method',
+          'consent_confirmed_by',
+          'consent_confirmed_at',
+          'consent_notice_version',
+          'erased_at',
+          'created_by',
+          'created_at',
+          'updated_at',
+        ],
+        {
+          summary: 'pii',
+          decisions: 'pii',
+          action_items: 'pii',
+          consent_subject_name: 'pii',
+        },
+      ),
       // Recurring monthly contract allowances split between PIT-exempt and taxable parts (#5424 Stage 8C).
       // `amount` and `tax_exempt_amount` stay out of `ctx.audit` so monetary figures never enter WORM `audit_event`; custom `label` and `note` are redacted on PDPL employee erase.
       recurring_allowance: columns(
@@ -388,6 +417,7 @@ export const hrManifest = defineModule({
     { type: 'hr.policy_acknowledgement', table: 'policy_acknowledgement', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.probation_review', table: 'probation_review', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.pulse_survey', table: 'pulse_survey', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.record_minutes', table: 'record_minutes', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.recurring_allowance', table: 'recurring_allowance', legalEntityScoped: true, audit: 'command' },
     // Employee salary advance requests (#4527 Stage 6B).
     { type: 'hr.salary_advance_request', table: 'salary_advance_request', legalEntityScoped: true, audit: 'command' },

@@ -1664,6 +1664,25 @@ export type HrPulseSurveyTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_RECORD_MINUTES_KINDS = ['interview', 'one_on_one'] as const;
+export type HrRecordMinutesKind = (typeof HR_RECORD_MINUTES_KINDS)[number];
+export const HR_RECORD_MINUTES_LANGUAGES = ['vi', 'en'] as const;
+export type HrRecordMinutesLanguage = (typeof HR_RECORD_MINUTES_LANGUAGES)[number];
+export const HR_RECORD_MINUTES_FEATURES = ['manual', 'meetings.summary', 'meetings.live_notes'] as const;
+export type HrRecordMinutesFeature = (typeof HR_RECORD_MINUTES_FEATURES)[number];
+export const HR_RECORD_MINUTES_CONSENT_METHODS = ['told_at_start', 'in_invite', 'in_writing', 'in_call_chat'] as const;
+export type HrRecordMinutesConsentMethod = (typeof HR_RECORD_MINUTES_CONSENT_METHODS)[number];
+export type HrRecordMinutesTable = Refine<
+  G.HrRecordMinutesTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    kind: ColumnType<HrRecordMinutesKind, HrRecordMinutesKind, G.NotGranted>;
+    language: ColumnType<HrRecordMinutesLanguage, HrRecordMinutesLanguage, G.NotGranted>;
+    feature: ColumnType<HrRecordMinutesFeature, HrRecordMinutesFeature, G.NotGranted>;
+    consent_method: ColumnType<HrRecordMinutesConsentMethod, HrRecordMinutesConsentMethod, G.NotGranted>;
+  },
+  'legal_entity_id'
+>;
 export type HrPayrollRunTable = Refine<G.HrPayrollRunTable, { status: Generated<(typeof HR_RUN_STATUSES)[number]> }>;
 export type HrPayrollLineTable = Refine<
   G.HrPayrollLineTable,
@@ -2259,6 +2278,7 @@ type Refined = Tables<{
   'ludy_hr.policy_acknowledgement': HrPolicyAcknowledgementTable;
   'ludy_hr.probation_review': HrProbationReviewTable;
   'ludy_hr.pulse_survey': HrPulseSurveyTable;
+  'ludy_hr.record_minutes': HrRecordMinutesTable;
   'ludy_hr.recurring_allowance': HrRecurringAllowanceTable;
   'ludy_hr.salary_advance_request': HrSalaryAdvanceRequestTable;
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;
