@@ -252,7 +252,7 @@ async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMa
             },
             keyRing,
           );
-          return clickTok ? campaignClickUrl(clickTok, unsubBaseUrl) : null;
+          return clickTok ? campaignClickUrl(clickTok, apiBaseUrl) : null;
         }
       : undefined;
   let content: Awaited<ReturnType<MailTemplate['render']>>;

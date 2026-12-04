@@ -86,10 +86,7 @@ interface PendingNoIdempotency {
   // yyyy-mm-dd; the test fails on any later day.
   expires: string;
 }
-const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {
-  // The recorder's confirmed start of the meeting bot (L4b-2, ADR-0052): its answer holds the capture grant, a one-time credential shown once and stored only as its SHA-256, so a replay must never store it.
-  'meetings.bot.start': { reason: 'Step 1 of 2 pre-registration for #6080 (the answer holds a one-time capture grant)', expires: '2026-12-31' },
-};
+const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {};
 
 // What is wrong between the commands that declare noIdempotency and the two lists, one line each.
 function noIdempotencyListProblems(
@@ -122,6 +119,7 @@ describe('commands that declare noIdempotency (#3428)', () => {
     'finance.marketplace_connection.push_hook_set',
     'hr.attendance.qr.rotate',
     'hr.recruiting.interview_booking.create',
+    'meetings.bot.start',
     'meetings.minutes_link.create',
     'sign.bulk.mint_link',
     'sign.direct.otp_mail_data',
