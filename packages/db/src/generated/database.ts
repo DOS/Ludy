@@ -1124,8 +1124,8 @@ export interface EmailMarketingSettingTable {
   max_daily_cap: ColumnType<number, number | undefined, NotGranted>;
   guard_paused_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   guard_pause_reason: string | null;
-  guard_complaint_rate: string | null;
-  guard_bounce_rate: string | null;
+  guard_complaint_rate: ColumnType<string | null, string | null, NotGranted>;
+  guard_bounce_rate: ColumnType<string | null, string | null, NotGranted>;
   guard_resumed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   guard_resumed_by: string | null;
   guard_resume_reason: string | null;
