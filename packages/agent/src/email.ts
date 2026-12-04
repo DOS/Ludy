@@ -712,14 +712,19 @@ export class EmailWriter {
       if (variants.length >= 5) break;
     }
 
-    const blocksRes = normalizeModelBlocks(output.blocks, allowedSet);
-    if (!blocksRes.ok) return { kind: 'none', code: blocksRes.code };
-    if (!hasReadableBlockCopy(blocksRes.blocks)) return { kind: 'none', code: 'INVALID' };
-
     const keepBody = action === 'subject_variants';
+    let nextBlocks: EmailWriterBlock[];
+    if (keepBody) {
+      nextBlocks = [...request.blocks];
+    } else {
+      const blocksRes = normalizeModelBlocks(output.blocks, allowedSet);
+      if (!blocksRes.ok) return { kind: 'none', code: blocksRes.code };
+      if (!hasReadableBlockCopy(blocksRes.blocks)) return { kind: 'none', code: 'INVALID' };
+      nextBlocks = blocksRes.blocks;
+    }
+
     const nextSubject = keepBody ? sourceSubject : subject;
     const nextPreheader = keepBody ? sourcePreheader : preheader;
-    const nextBlocks = keepBody ? [...request.blocks] : blocksRes.blocks;
 
     const sourceFields = request.blocks.flatMap((b) => blockTextFields(b));
     const trusted = [sourceSubject, sourcePreheader, instruction, ...sourceFields].filter(Boolean);

@@ -1022,8 +1022,12 @@ export const emailCampaignSubmit = defineCommand({
 
     const setting = settingView(await readMarketingSettingRow(ctx));
     const blocks = parseBlocks(existing.blocks);
+    const effectiveSubject = normalizeCampaignSubject(existing.subject, setting.qcLabelEnabled);
+    if (effectiveSubject.length > 240) {
+      throw new DomainError('CAMPAIGN_TEMPLATE_INVALID', 422, 'Tiêu đề email sau khi gắn nhãn [QC] không được vượt quá 240 ký tự');
+    }
     const issues = lintEmailCampaign({
-      subject: existing.subject,
+      subject: effectiveSubject,
       preheader: existing.preheader,
       blocks,
       qcLabelEnabled: setting.qcLabelEnabled,
@@ -1187,8 +1191,12 @@ export const emailCampaignSchedule = defineCommand({
       throw new DomainError('MARKETING_GUARD_PAUSED', 409, 'Luồng tiếp thị của tổ chức đang tạm dừng bởi cơ chế bảo vệ tỷ lệ lỗi');
     }
     const setting = settingView(settingRow);
+    const effectiveScheduleSubject = normalizeCampaignSubject(existing.subject, setting.qcLabelEnabled);
+    if (effectiveScheduleSubject.length > 240) {
+      throw new DomainError('CAMPAIGN_TEMPLATE_INVALID', 422, 'Tiêu đề email sau khi gắn nhãn [QC] không được vượt quá 240 ký tự');
+    }
     const scheduleIssues = lintEmailCampaign({
-      subject: existing.subject,
+      subject: effectiveScheduleSubject,
       preheader: existing.preheader,
       blocks: parseBlocks(existing.blocks),
       qcLabelEnabled: setting.qcLabelEnabled,
@@ -1424,8 +1432,12 @@ export const emailCampaignTestSend = defineCommand({
 
     const setting = settingView(await readMarketingSettingRow(ctx));
     const blocks = parseBlocks(campaign.blocks);
+    const effectiveTestSubject = normalizeCampaignSubject(campaign.subject, setting.qcLabelEnabled);
+    if (effectiveTestSubject.length > 240) {
+      throw new DomainError('CAMPAIGN_TEMPLATE_INVALID', 422, 'Tiêu đề email sau khi gắn nhãn [QC] không được vượt quá 240 ký tự');
+    }
     const issues = lintEmailCampaign({
-      subject: campaign.subject,
+      subject: effectiveTestSubject,
       preheader: campaign.preheader,
       blocks,
       qcLabelEnabled: setting.qcLabelEnabled,

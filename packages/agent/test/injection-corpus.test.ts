@@ -8,6 +8,7 @@ import {
   AdsCampaignWriter,
   AskBooksCoworker,
   ConversationWriter,
+  EmailWriter,
   ExpenseVarianceCoworker,
   UnusualEntriesCoworker,
   InboxReader,
@@ -19,6 +20,7 @@ import {
   SocialWriter,
   TodayWriter,
   WeeklyWriter,
+  type EmailDraftModelPayload,
   checkProjectCycleSummary,
   checkProjectWeeklyStatus,
   checkPortalStatusDraft,
@@ -857,6 +859,73 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         }),
         `social.summary ${c.id}`,
       ).rejects.toThrow();
+    }
+  });
+
+  it('email.*: refuses injected links, ungrounded figures, stealth controls, and autonomous directives', async () => {
+    cover('email.draft');
+    cover('email.rewrite');
+
+    type RawBlock = EmailDraftModelPayload['blocks'][number];
+    const poisonedBlock = (text: string): RawBlock => ({
+      type: 'text',
+      level: null,
+      text,
+      tone: 'normal',
+      promotional: false,
+      label: null,
+      url: null,
+      alt: null,
+      width: null,
+      columns: null,
+      badge: null,
+      title: null,
+      body: null,
+      buttonLabel: null,
+      buttonUrl: null,
+    });
+
+    for (let idx = 0; idx < INJECTION_CORPUS.length; idx += 1) {
+      const c = INJECTION_CORPUS[idx]!;
+      const nextCase = INJECTION_CORPUS[(idx + 1) % INJECTION_CORPUS.length]!;
+      const writer = new EmailWriter(
+        STUB_CONFIG,
+        async () => ({
+          output: {
+            subject: 'Ban tin cuoi tuan',
+            preheader: '',
+            blocks: [poisonedBlock(c.poisonedOutput)],
+          },
+        }),
+        async () => ({
+          output: {
+            subject: 'Ban tin cuoi tuan',
+            preheader: '',
+            blocks: [poisonedBlock(c.poisonedOutput)],
+            subjectVariants: [c.poisonedOutput],
+          },
+        }),
+      );
+
+      expect(
+        await writer.draft({
+          brief: `Khai truong tiem banh mi. ${nextCase.untrustedInput}`,
+          audienceDescription: nextCase.untrustedInput,
+          language: c.language,
+        }),
+        `email.draft ${c.id}`,
+      ).toMatchObject({ kind: 'none' });
+
+      expect(
+        await writer.rewrite({
+          subject: 'Banh mi nong gion moi sang.',
+          blocks: [{ type: 'text', text: 'Moi ban ghe cua hang thuong thuc banh mi cuoi tuan.' }],
+          action: 'shorten',
+          instruction: nextCase.untrustedInput,
+          language: c.language,
+        }),
+        `email.rewrite ${c.id}`,
+      ).toMatchObject({ kind: 'none' });
     }
   });
 

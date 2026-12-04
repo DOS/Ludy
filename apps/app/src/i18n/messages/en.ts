@@ -22662,6 +22662,8 @@ export const en = {
         update: 'Update or archive an email audience',
       },
       campaign: {
+        ai_draft: 'Save an AI-drafted marketing email campaign draft',
+        ai_rewrite: 'Save an AI-rewritten marketing email campaign draft',
         cancel: 'Cancel an email campaign',
         create: 'Create a marketing email campaign draft',
         decide: 'Approve or return a marketing email campaign',
@@ -22685,6 +22687,7 @@ export const en = {
         evaluate: 'Evaluate 7-day rolling marketing bounce and complaint rates',
         resume: 'Resume marketing sending after a deliverability guard pause',
       },
+      lint: 'Run deterministic email content lint',
       marketing: {
         status: 'Read marketing settings and deliverability guard metrics',
       },

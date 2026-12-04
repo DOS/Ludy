@@ -299,6 +299,7 @@ export function lintEmailContent(input: {
   blocks: readonly EmailBlock[];
   qcLabelEnabled?: boolean;
   textBody?: string;
+  campaignDeliveryChecks?: boolean;
 }): EmailTemplateLintIssue[] {
   const issues: EmailTemplateLintIssue[] = [];
   const allowed = new Set(allowedMergeFieldsFor(input.kind, input.slot));
@@ -338,7 +339,7 @@ export function lintEmailContent(input: {
     scanShortenersInText(input.preheader, 'preheader', issues);
   }
 
-  if (isImageOnlyBlocks(input.blocks)) {
+  if (input.campaignDeliveryChecks && isImageOnlyBlocks(input.blocks)) {
     issues.push({
       code: 'IMAGE_ONLY_BODY',
       severity: 'warning',
@@ -479,6 +480,7 @@ export function lintEmailCampaignContent(input: {
     subject: input.subject,
     preheader: input.preheader,
     blocks: input.blocks,
+    campaignDeliveryChecks: true,
     ...(input.qcLabelEnabled !== undefined ? { qcLabelEnabled: input.qcLabelEnabled } : {}),
     ...(input.textBody !== undefined ? { textBody: input.textBody } : {}),
   });

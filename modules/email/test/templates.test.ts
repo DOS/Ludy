@@ -4,6 +4,7 @@ import { EMAIL_TEMPLATE_SLOTS, zEmailBlock } from '@ludy/kernel-contract';
 import {
   allBuiltinTemplates,
   builtinTemplateFor,
+  lintEmailCampaign,
   lintEmailTemplate,
   renderEmailTemplate,
 } from '../src/domain/index.ts';

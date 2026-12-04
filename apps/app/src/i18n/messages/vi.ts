@@ -22666,6 +22666,8 @@ export const vi = {
         update: 'Cập nhật hoặc lưu trữ tệp người nhận email',
       },
       campaign: {
+        ai_draft: 'Lưu bản nháp chiến dịch email do AI soạn',
+        ai_rewrite: 'Lưu bản nháp chiến dịch email do AI viết lại',
         cancel: 'Hủy chiến dịch email',
         create: 'Tạo bản nháp chiến dịch email tiếp thị',
         decide: 'Phê duyệt hoặc trả lại bản nháp chiến dịch email',
@@ -22689,6 +22691,7 @@ export const vi = {
         evaluate: 'Đánh giá tỷ lệ báo rác và trả lại trong 7 ngày trượt',
         resume: 'Mở lại luồng gửi tiếp thị sau khi bộ bảo vệ tạm dừng',
       },
+      lint: 'Chạy kiểm tra nội dung email tự động',
       marketing: {
         status: 'Xem cài đặt tiếp thị và chỉ số bộ bảo vệ gửi thư',
       },
