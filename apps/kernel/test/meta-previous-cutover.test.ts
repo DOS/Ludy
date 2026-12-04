@@ -15,6 +15,7 @@ import { checkEnv } from '../src/pilot-check.ts';
 const BASE = { DATABASE_URL: 'postgres://localhost/x', AUTH_JWT_SECRET: 'unit-test-jwt-secret-0123456789abcdef', AUTH_ISSUER: 'ludy-auth', WEB_DIST: '/nonexistent' };
 const PAGES_CUR = 'pages-current-secret-0123456789ab';
 const PAGES_PREV = 'pages-previous-secret-0123456789a';
+const IG_CUR = 'ig-current-secret-0123456789abcdef';
 const THREADS_PREV = 'threads-previous-secret-012345678';
 const WA_PREV = 'whatsapp-previous-secret-01234567';
 
@@ -31,6 +32,10 @@ describe('CHANNEL_META_PREVIOUS_SIGNATURES config, compose wiring, and pilot-che
   it('validates per-app cutover flags, ISO-8601 expiry timestamps, and shared Meta app ID consistency', () => {
     const cfg = loadConfig({
       ...BASE,
+      CHANNEL_META_APP_ID: '100001',
+      CHANNEL_META_APP_SECRET: PAGES_CUR,
+      CHANNEL_INSTAGRAM_APP_ID: '100002',
+      CHANNEL_INSTAGRAM_APP_SECRET: IG_CUR,
       CHANNEL_META_PREVIOUS_SIGNATURES: 'false',
       CHANNEL_META_PREVIOUS_SIGNATURES_UNTIL: '2026-12-05T12:00:00Z',
       CHANNEL_META_APP_PREVIOUS_SIGNATURES: 'false',
@@ -50,6 +55,26 @@ describe('CHANNEL_META_PREVIOUS_SIGNATURES config, compose wiring, and pilot-che
     expect(cfg.CHANNEL_WHATSAPP_APP_PREVIOUS_SIGNATURES).toBe('false');
     expect(cfg.CHANNEL_META_ADS_APP_PREVIOUS_SIGNATURES).toBe('false');
     expect(cfg.CHANNEL_META_ADS_WRITE_APP_PREVIOUS_SIGNATURES).toBe('true');
+
+    // When Pages is unset, mismatched Pages vs Instagram cutover or expiry settings must throw.
+    expect(() =>
+      loadConfig({
+        ...BASE,
+        CHANNEL_INSTAGRAM_APP_ID: '100002',
+        CHANNEL_INSTAGRAM_APP_SECRET: IG_CUR,
+        CHANNEL_META_APP_PREVIOUS_SIGNATURES: 'false',
+        CHANNEL_INSTAGRAM_APP_PREVIOUS_SIGNATURES: 'true',
+      }),
+    ).toThrow(/CHANNEL_META_APP_PREVIOUS_SIGNATURES is not CHANNEL_INSTAGRAM_APP_PREVIOUS_SIGNATURES/);
+    expect(() =>
+      loadConfig({
+        ...BASE,
+        CHANNEL_INSTAGRAM_APP_ID: '100002',
+        CHANNEL_INSTAGRAM_APP_SECRET: IG_CUR,
+        CHANNEL_META_APP_PREVIOUS_SIGNATURES_UNTIL: '2026-12-06T00:00:00Z',
+        CHANNEL_INSTAGRAM_APP_PREVIOUS_SIGNATURES_UNTIL: '2026-12-07T00:00:00Z',
+      }),
+    ).toThrow(/CHANNEL_META_APP_PREVIOUS_SIGNATURES_UNTIL is not CHANNEL_INSTAGRAM_APP_PREVIOUS_SIGNATURES_UNTIL/);
 
     // Malformed timestamps (missing offset, invalid calendar date, non-date) must throw.
     for (const bad of ['2026-12-05T12:00:00', '2026-02-30T00:00:00Z', 'tomorrow', '2026-12-05']) {
