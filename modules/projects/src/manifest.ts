@@ -265,6 +265,10 @@ export const projectsManifest = defineModule({
         ['org_id', 'id', 'project_id', 'target_on', 'status', 'sort_key', 'created_by', 'created_at', 'updated_at'],
         { name: 'pii', description: 'pii' },
       ),
+      project_saved_view: columns(
+        ['org_id', 'id', 'project_id', 'user_id', 'view_mode', 'sort', 'shared', 'created_at', 'updated_at'],
+        { name: 'pii', filters: 'pii' },
+      ),
       project_task: columns([
         'org_id',
         'id',
