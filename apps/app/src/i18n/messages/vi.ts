@@ -22857,6 +22857,7 @@ export const vi = {
       SIGN_INVALID_ROLE: 'Vai trò người nhận được chọn không hợp lệ trên mẫu tài liệu.',
       SIGN_MISSING_MERGE_VARIABLE: 'Thiếu giá trị biến trộn bắt buộc cho một số người nhận.',
       SIGN_TEMPLATE_NOT_ELIGIBLE: 'Mẫu tài liệu này chưa đủ điều kiện để gửi hàng loạt.',
+      SIGN_TEMPLATE_VERSION_MISMATCH: 'Mẫu tài liệu vừa được cập nhật lên phiên bản mới. Vui lòng xem lại thông tin và xác nhận lại trước khi gửi.',
       ENVELOPE_APPROVAL_LOCKED: 'Hồ sơ nháp đang khóa để duyệt nội bộ hoặc đã được duyệt. Hãy rút lại hoặc mở lại nháp để chỉnh sửa.',
       SIGN_APPROVAL_APPROVERS_REQUIRED: 'Cần chọn ít nhất một người duyệt nội bộ trước khi gửi yêu cầu duyệt.',
       SIGN_APPROVAL_DUPLICATE_APPROVER: 'Mỗi người duyệt chỉ được xuất hiện một lần trong luồng duyệt.',
