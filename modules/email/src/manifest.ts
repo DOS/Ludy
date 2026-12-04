@@ -37,7 +37,7 @@ export const emailManifest = defineModule({
         'guard_resumed_at', 'guard_resumed_by', 'guard_resume_reason', 'created_at', 'updated_at',
       ]),
       // Single-use SHA-256 hashes of pending double opt-in confirmation tokens: definer-only machinery (signup_form_* and opt_in_token_put), never raw tokens.
-      opt_in_token: columns(['org_id', 'id', 'contact_point_id', 'topic_id', 'mail_id', 'token_sha256', 'source', 'consent_text_version', 'expires_at', 'consumed_at', 'created_at']),
+      opt_in_token: columns(['org_id', 'id', 'contact_point_id', 'topic_id', 'consent_event_id', 'mail_id', 'token_sha256', 'source', 'consent_text_version', 'expires_at', 'consumed_at', 'created_at']),
       // A domain an org sends from and what the last DNS check found. verify_token is the value of the proof-of-control TXT record, published in
       // DNS by design, so internal.
       sender_domain: columns([

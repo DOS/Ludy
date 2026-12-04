@@ -128,26 +128,17 @@ export async function emailSignupFormSubmit(
   const rawToken = randomBytes(32).toString('base64url');
   const tokenHash = sha256Hex(rawToken);
   const cleanName = sanitizeContactText(opts.name, 200);
-  const checkVersion = opts.expectedFormVersion !== undefined && opts.expectedFormVersion !== null;
+  const expectedVerConfig =
+    opts.expectedFormVersion === undefined || opts.expectedFormVersion === null
+      ? ''
+      : opts.expectedFormVersion || '__MISSING__';
 
   const result = await runtime.orgless((db) =>
     db.transaction().execute(async (trx) => {
-      if (checkVersion) {
-        const { rows: viewRows } = await sql<{ form: EmailSignupFormPublicView | null }>`
-          SELECT ludy_email.signup_form_view(${opts.slug}) AS form
-        `.execute(trx);
-        const beforeForm = viewRows[0]?.form ?? null;
-        if (!beforeForm) return null;
-        if (computeSignupFormVersion(beforeForm) !== opts.expectedFormVersion) {
-          throw new DomainError(
-            'SIGNUP_FORM_VERSION_CHANGED',
-            409,
-            'Nội dung đồng ý hoặc cấu hình biểu mẫu vừa được cập nhật, vui lòng kiểm tra lại và gửi lại',
-          );
-        }
-      }
+      await sql`
+        SELECT pg_catalog.set_config('ludy_email.expected_form_version', ${expectedVerConfig}, true)
+      `.execute(trx);
 
-      let submitRow: SqlSubmitResult | null;
       try {
         const { rows } = await sql<{ result: SqlSubmitResult | null }>`
           SELECT ludy_email.signup_form_submit(
@@ -158,30 +149,21 @@ export async function emailSignupFormSubmit(
             ${opts.metaSha256}
           ) AS result
         `.execute(trx);
-        submitRow = rows[0]?.result ?? null;
+        return rows[0]?.result ?? null;
       } catch (error: unknown) {
-        // Catch inside orgless before Runtime.orgless wraps SQLSTATE 54000/22023 into an INTERNAL DomainError.
-        const code = (error as { code?: string }).code;
-        if (code === '54000') throw new DomainError('RATE_LIMITED', 429, 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau');
-        if (code === '22023') throw new DomainError('VALIDATION', 422, 'Thông tin đăng ký không hợp lệ');
-        throw error;
-      }
-      if (!submitRow) return null;
-
-      if (checkVersion) {
-        const { rows: afterRows } = await sql<{ form: EmailSignupFormPublicView | null }>`
-          SELECT ludy_email.signup_form_view(${opts.slug}) AS form
-        `.execute(trx);
-        const afterForm = afterRows[0]?.form ?? null;
-        if (!afterForm || computeSignupFormVersion(afterForm) !== opts.expectedFormVersion) {
+        // Catch inside orgless before Runtime.orgless wraps SQLSTATE 54000/22023/P0001 into an INTERNAL DomainError.
+        const err = error as { code?: string; message?: string };
+        if (err.message?.includes('SIGNUP_FORM_VERSION_CHANGED')) {
           throw new DomainError(
             'SIGNUP_FORM_VERSION_CHANGED',
             409,
             'Nội dung đồng ý hoặc cấu hình biểu mẫu vừa được cập nhật, vui lòng kiểm tra lại và gửi lại',
           );
         }
+        if (err.code === '54000') throw new DomainError('RATE_LIMITED', 429, 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau');
+        if (err.code === '22023') throw new DomainError('VALIDATION', 422, 'Thông tin đăng ký không hợp lệ');
+        throw error;
       }
-      return submitRow;
     }),
   );
   if (!result) return null;

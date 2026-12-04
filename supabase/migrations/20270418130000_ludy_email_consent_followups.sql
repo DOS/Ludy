@@ -8,6 +8,9 @@
 SET LOCAL lock_timeout = '2s';
 
 ALTER TABLE ludy_email.opt_in_token
+  ADD COLUMN IF NOT EXISTS consent_event_id uuid;
+
+ALTER TABLE ludy_email.opt_in_token
   ADD COLUMN IF NOT EXISTS mail_id uuid;
 
 CREATE INDEX IF NOT EXISTS opt_in_token_pending_lookup_idx
@@ -156,14 +159,17 @@ DECLARE
   v_expires_at timestamptz;
   v_source text;
   v_version text;
+  v_expected_form_version text;
+  v_actual_form_version text;
   v_evidence jsonb;
   v_now timestamptz := pg_catalog.now();
+  v_token_ts timestamptz;
 BEGIN
   IF p_slug IS NULL OR p_slug !~ '^[a-z0-9]([a-z0-9-]{0,58}[a-z0-9])?$' THEN
     RETURN NULL;
   END IF;
 
-  SELECT f.org_id, f.id, f.slug, f.title, f.topic_id, f.consent_text_version, f.double_opt_in,
+  SELECT f.org_id, f.id, f.slug, f.title, f.topic_id, f.consent_text, f.consent_text_version, f.double_opt_in,
          t.name AS org_name, tp.name AS topic_name, tp.preference_text
     INTO v_form
     FROM ludy_email.signup_form f
@@ -174,6 +180,28 @@ BEGIN
      AND ludy_kernel.org_app_on(t.org_id, 'email');
   IF NOT FOUND THEN
     RETURN NULL;
+  END IF;
+
+  v_expected_form_version := NULLIF(pg_catalog.current_setting('ludy_email.expected_form_version', true), '');
+  IF v_expected_form_version IS NOT NULL THEN
+    v_actual_form_version := pg_catalog.left(
+      pg_catalog.encode(
+        pg_catalog.sha256(
+          pg_catalog.convert_to(v_form.slug, 'UTF8')
+          || '\x00'::bytea || pg_catalog.convert_to(v_form.topic_id::text, 'UTF8')
+          || '\x00'::bytea || pg_catalog.convert_to(v_form.topic_name, 'UTF8')
+          || '\x00'::bytea || pg_catalog.convert_to(v_form.preference_text, 'UTF8')
+          || '\x00'::bytea || pg_catalog.convert_to(v_form.consent_text_version, 'UTF8')
+          || '\x00'::bytea || pg_catalog.convert_to(v_form.consent_text, 'UTF8')
+          || '\x00'::bytea || pg_catalog.convert_to(CASE WHEN v_form.double_opt_in THEN '1' ELSE '0' END, 'UTF8')
+        ),
+        'hex'
+      ),
+      32
+    );
+    IF v_actual_form_version IS DISTINCT FROM v_expected_form_version THEN
+      RAISE EXCEPTION 'SIGNUP_FORM_VERSION_CHANGED' USING ERRCODE = 'P0001';
+    END IF;
   END IF;
 
   IF pg_catalog.length(v_email) NOT BETWEEN 3 AND 254 OR v_email !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' THEN
@@ -351,10 +379,11 @@ BEGIN
        AND topic_id = v_form.topic_id
        AND consumed_at IS NULL;
 
-    v_expires_at := v_now + interval '24 hours';
+    v_token_ts := pg_catalog.clock_timestamp();
+    v_expires_at := v_token_ts + interval '24 hours';
     v_token_id := ludy_kernel.uuid_v7();
-    INSERT INTO ludy_email.opt_in_token (org_id, id, contact_point_id, topic_id, token_sha256, source, consent_text_version, expires_at, created_at)
-    VALUES (v_form.org_id, v_token_id, v_cp_id, v_form.topic_id, p_token_sha256, v_source, v_version, v_expires_at, v_now);
+    INSERT INTO ludy_email.opt_in_token (org_id, id, contact_point_id, topic_id, consent_event_id, token_sha256, source, consent_text_version, expires_at, created_at)
+    VALUES (v_form.org_id, v_token_id, v_cp_id, v_form.topic_id, v_event_id, p_token_sha256, v_source, v_version, v_expires_at, v_token_ts);
 
     v_msg_id := ludy_kernel.uuid_v7();
     v_msg_hdr := '<' || v_msg_id::text || '@ludy.local>';
@@ -439,6 +468,8 @@ DECLARE
   v_version text;
   v_event_id uuid;
   v_sub_id uuid;
+  v_origin_at timestamptz;
+  v_lift_sup_ids uuid[];
   v_now timestamptz := pg_catalog.now();
 BEGIN
   IF p_token_sha256 IS NULL OR p_token_sha256 !~ '^[0-9a-f]{64}$' THEN
@@ -460,7 +491,7 @@ BEGIN
      AND cp.id = v_tok_cp_id
      FOR UPDATE;
 
-  SELECT ot.org_id, ot.id, ot.contact_point_id, ot.topic_id, ot.mail_id, ot.source, ot.consent_text_version,
+  SELECT ot.org_id, ot.id, ot.contact_point_id, ot.topic_id, ot.consent_event_id, ot.mail_id, ot.source, ot.consent_text_version,
          ot.expires_at, ot.consumed_at, ot.created_at, cp.value_norm, cp.erased_at,
          t.name AS org_name, tp.name AS topic_name, tp.preference_text, tp.archived_at
     INTO v_tok
@@ -481,6 +512,28 @@ BEGIN
     RETURN NULL;
   END IF;
 
+  IF v_tok.consent_event_id IS NOT NULL THEN
+    SELECT ce.created_at
+      INTO v_origin_at
+      FROM ludy_email.consent_event ce
+     WHERE ce.org_id = v_tok.org_id
+       AND ce.id = v_tok.consent_event_id;
+  END IF;
+  IF v_origin_at IS NULL THEN
+    SELECT ce.created_at
+      INTO v_origin_at
+      FROM ludy_email.consent_event ce
+     WHERE ce.org_id = v_tok.org_id
+       AND ce.contact_point_id = v_tok.contact_point_id
+       AND ce.topic_id = v_tok.topic_id
+       AND ce.action = 'opt_in'
+       AND ce.basis = 'double_opt_in'
+       AND ce.created_at <= v_tok.created_at
+     ORDER BY ce.created_at DESC, ce.id DESC
+     LIMIT 1;
+  END IF;
+  v_origin_at := COALESCE(v_origin_at, v_tok.created_at);
+
   IF EXISTS (
     SELECT 1
       FROM ludy_email.opt_in_token ot2
@@ -500,7 +553,8 @@ BEGIN
      WHERE ce.org_id = v_tok.org_id
        AND ce.contact_point_id = v_tok.contact_point_id
        AND ce.topic_id = v_tok.topic_id
-       AND ce.created_at > v_tok.created_at
+       AND ce.id IS DISTINCT FROM v_tok.consent_event_id
+       AND (ce.created_at, ce.id) > (v_origin_at, COALESCE(v_tok.consent_event_id, v_tok.id))
        AND (
          ce.action IN ('opt_out', 'confirm')
          OR (ce.action = 'opt_in' AND ce.basis <> 'double_opt_in')
@@ -531,11 +585,28 @@ BEGIN
        AND (
          ms.scope = 'all'
          OR ms.reason IN ('erasure', 'hard_bounce', 'provider', 'manual')
-         OR ms.created_at >= v_tok.created_at
+         OR ms.created_at >= v_origin_at
        )
   ) THEN
     RETURN NULL;
   END IF;
+
+  -- Lock only the specific eligible marketing suppressions checked before v_origin_at so a concurrent
+  -- complaint cannot be lifted under READ COMMITTED.
+  SELECT COALESCE(pg_catalog.array_agg(ms.id), ARRAY[]::uuid[])
+    INTO v_lift_sup_ids
+    FROM (
+      SELECT ms.id
+        FROM ludy_kernel.mail_suppression ms
+       WHERE ms.org_id = v_tok.org_id
+         AND ms.to_hash = v_hash
+         AND ms.lifted_at IS NULL
+         AND ms.scope = 'marketing'
+         AND ms.reason IN ('unsubscribe_all', 'complaint')
+         AND ms.created_at < v_origin_at
+       ORDER BY ms.id
+       FOR UPDATE
+    ) ms;
 
   v_source := ludy_email.normalize_consent_source(v_tok.org_id, v_tok.source);
   v_version := ludy_email.normalize_consent_text_version(v_tok.org_id, v_tok.consent_text_version);
@@ -588,14 +659,14 @@ BEGIN
      WHERE org_id = v_tok.org_id AND id = v_sub_id;
   END IF;
 
-  UPDATE ludy_kernel.mail_suppression
-     SET lifted_at = v_now,
-         lift_reason = 'double_opt_in'
-   WHERE org_id = v_tok.org_id
-     AND to_hash = v_hash
-     AND scope = 'marketing'
-     AND lifted_at IS NULL
-     AND reason IN ('unsubscribe_all', 'complaint');
+  IF pg_catalog.cardinality(v_lift_sup_ids) > 0 THEN
+    UPDATE ludy_kernel.mail_suppression
+       SET lifted_at = v_now,
+           lift_reason = 'double_opt_in'
+     WHERE org_id = v_tok.org_id
+       AND id = ANY (v_lift_sup_ids)
+       AND lifted_at IS NULL;
+  END IF;
 
   RETURN pg_catalog.jsonb_build_object(
     'orgName', v_tok.org_name,
@@ -627,10 +698,15 @@ DECLARE
   v_actor_type text := ludy_kernel.ctx_actor_type();
   v_user uuid := ludy_kernel.ctx_user_id();
   v_mail_id uuid := NULLIF(pg_catalog.current_setting('ludy_email.opt_in_mail_id', true), '')::uuid;
+  v_cp_email text;
+  v_cp_hash text;
+  v_latest_event_id uuid;
   v_latest_action text;
+  v_latest_created_at timestamptz;
+  v_superseded_by_suppression boolean := false;
   v_source text := 'double_opt_in';
   v_version text := 'v1';
-  v_now timestamptz := pg_catalog.now();
+  v_now timestamptz := pg_catalog.clock_timestamp();
 BEGIN
   IF v_org IS NULL THEN
     RAISE EXCEPTION 'NO_CONTEXT' USING ERRCODE = '42501';
@@ -644,7 +720,8 @@ BEGIN
   IF p_token_sha256 IS NULL OR p_token_sha256 !~ '^[0-9a-f]{64}$' OR p_expires_at IS NULL THEN
     RAISE EXCEPTION 'VALIDATION' USING ERRCODE = '22023';
   END IF;
-  PERFORM 1
+  SELECT cp.value_norm
+    INTO v_cp_email
     FROM ludy_kernel.contact_point cp
    WHERE cp.org_id = v_org AND cp.id = p_contact_point_id AND cp.erased_at IS NULL
      FOR UPDATE;
@@ -658,15 +735,32 @@ BEGIN
     RAISE EXCEPTION 'TOPIC_NOT_FOUND' USING ERRCODE = 'P0002';
   END IF;
 
-  SELECT ce.action, ce.source, COALESCE(NULLIF(pg_catalog.btrim(ce.evidence ->> 'consentTextVersion'), ''), 'v1')
-    INTO v_latest_action, v_source, v_version
+  SELECT ce.id, ce.action, ce.source, COALESCE(NULLIF(pg_catalog.btrim(ce.evidence ->> 'consentTextVersion'), ''), 'v1'), ce.created_at
+    INTO v_latest_event_id, v_latest_action, v_source, v_version, v_latest_created_at
     FROM ludy_email.consent_event ce
    WHERE ce.org_id = v_org AND ce.contact_point_id = p_contact_point_id AND ce.topic_id = p_topic_id
    ORDER BY ce.created_at DESC, ce.id DESC
    LIMIT 1;
 
+  IF v_cp_email IS NOT NULL THEN
+    v_cp_hash := ludy_kernel.mail_address_hash(v_cp_email);
+    SELECT EXISTS (
+      SELECT 1
+        FROM ludy_kernel.mail_suppression ms
+       WHERE ms.org_id = v_org
+         AND ms.to_hash = v_cp_hash
+         AND ms.lifted_at IS NULL
+         AND (
+           ms.scope = 'all'
+           OR ms.reason IN ('erasure', 'hard_bounce', 'provider', 'manual')
+           OR (v_latest_created_at IS NOT NULL AND ms.created_at >= v_latest_created_at)
+         )
+    ) INTO v_superseded_by_suppression;
+  END IF;
+
   v_source := ludy_email.normalize_consent_source(v_org, v_source);
   v_version := ludy_email.normalize_consent_text_version(v_org, v_version);
+  v_now := pg_catalog.clock_timestamp();
 
   UPDATE ludy_email.opt_in_token
      SET consumed_at = v_now
@@ -676,17 +770,19 @@ BEGIN
      AND consumed_at IS NULL
      AND (v_mail_id IS NULL OR mail_id IS DISTINCT FROM v_mail_id);
 
-  INSERT INTO ludy_email.opt_in_token (org_id, contact_point_id, topic_id, mail_id, token_sha256, source, consent_text_version, expires_at, consumed_at)
+  INSERT INTO ludy_email.opt_in_token (org_id, contact_point_id, topic_id, consent_event_id, mail_id, token_sha256, source, consent_text_version, expires_at, created_at, consumed_at)
   VALUES (
     v_org,
     p_contact_point_id,
     p_topic_id,
+    v_latest_event_id,
     v_mail_id,
     p_token_sha256,
     v_source,
     v_version,
     p_expires_at,
-    CASE WHEN v_latest_action = 'opt_out' THEN v_now ELSE NULL END
+    v_now,
+    CASE WHEN v_latest_action = 'opt_out' OR v_superseded_by_suppression THEN v_now ELSE NULL END
   );
 END $$;
 
@@ -856,14 +952,18 @@ BEGIN
 
     UPDATE ludy_email.opt_in_token ot
        SET consumed_at = v_now
-      FROM ludy_kernel.contact_point cp2
      WHERE ot.org_id = p_org_id
        AND ot.consumed_at IS NULL
-       AND cp2.org_id = ot.org_id
-       AND cp2.id = ot.contact_point_id
-       AND cp2.kind = 'email'
-       AND cp2.value_norm IS NOT NULL
-       AND ludy_kernel.mail_address_hash(cp2.value_norm) = v_to_hash;
+       AND (
+         ot.contact_point_id = p_contact_point_id
+         OR ot.contact_point_id IN (
+           SELECT cp2.id
+             FROM ludy_kernel.contact_point cp2
+            WHERE cp2.org_id = p_org_id
+              AND cp2.kind = 'email'
+              AND cp2.value_norm = v_email_norm
+         )
+       );
 
     INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason, source_message_id)
     VALUES (p_org_id, v_to_hash, 'marketing', 'unsubscribe_all', p_mail_id)

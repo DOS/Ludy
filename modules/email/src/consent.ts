@@ -1681,16 +1681,19 @@ export const emailOptInTokenIssue = defineCommand({
   sideEffect: 'internal',
   access: 'system',
   sealedInput: ['wrapKey'],
-  writes: [tableWrite(emailManifest.tables, 'ludy_email', 'opt_in_token', ['org_id', 'contact_point_id', 'topic_id', 'mail_id', 'token_sha256', 'source', 'consent_text_version', 'expires_at'])],
+  writes: [tableWrite(emailManifest.tables, 'ludy_email', 'opt_in_token', ['org_id', 'contact_point_id', 'topic_id', 'consent_event_id', 'mail_id', 'token_sha256', 'source', 'consent_text_version', 'expires_at'])],
   handler: async (ctx, input): Promise<{ sealedToken: string }> => {
-    await ctx.trx
+    const lockedCp = await ctx.trx
       .selectFrom('ludy_kernel.contact_point')
-      .select('id')
+      .select(['id', 'value_norm'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.contactPointId)
       .where('erased_at', 'is', null)
       .forUpdate()
       .executeTakeFirst();
+    if (!lockedCp || !lockedCp.value_norm) {
+      throw new DomainError('CONTACT_POINT_NOT_FOUND', 404, 'Không tìm thấy điểm liên hệ hoặc đã bị xóa theo PDPL');
+    }
     const latestEvent = await ctx.trx
       .selectFrom('ludy_email.consent_event')
       .select(['id', 'action', 'basis', 'source', 'created_at'])
@@ -1711,15 +1714,49 @@ export const emailOptInTokenIssue = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.messageId)
         .executeTakeFirst();
+      const windowStart = mailRow ? new Date(mailRow.created_at.getTime() - 1000) : null;
+      const nearbyDoiCount = windowStart
+        ? await ctx.trx
+            .selectFrom('ludy_email.consent_event')
+            .select(sql<number>`count(*)::int`.as('n'))
+            .where('org_id', '=', ctx.orgId)
+            .where('contact_point_id', '=', input.contactPointId)
+            .where('topic_id', '=', input.topicId)
+            .where('action', '=', 'opt_in')
+            .where('basis', '=', 'double_opt_in')
+            .where('created_at', '>=', windowStart)
+            .executeTakeFirst()
+        : null;
       if (
         !mailRow ||
         latestEvent.action !== 'opt_in' ||
         latestEvent.basis !== 'double_opt_in' ||
         !latestEvent.source.startsWith('import:') ||
-        latestEvent.created_at.getTime() > mailRow.created_at.getTime() + 10_000
+        Number(nearbyDoiCount?.n ?? 0) !== 1
       ) {
         throw new DomainError('OPT_IN_SUPERSEDED', 409, 'Yêu cầu xác nhận đã hết hiệu lực hoặc bị thay thế');
       }
+    }
+    const emailHash = await mailAddressHash(ctx, lockedCp.value_norm);
+    const liveSups = await ctx.trx
+      .selectFrom('ludy_kernel.mail_suppression')
+      .select(['scope', 'reason', 'created_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('to_hash', '=', emailHash)
+      .where('lifted_at', 'is', null)
+      .execute();
+    if (
+      liveSups.some(
+        (s) =>
+          s.scope === 'all' ||
+          s.reason === 'erasure' ||
+          s.reason === 'hard_bounce' ||
+          s.reason === 'provider' ||
+          s.reason === 'manual' ||
+          s.created_at.getTime() >= latestEvent.created_at.getTime(),
+      )
+    ) {
+      throw new DomainError('OPT_IN_SUPERSEDED', 409, 'Yêu cầu xác nhận đã bị chặn bởi trạng thái hủy hoặc khiếu nại mới hơn');
     }
     const rawToken = randomBytes(32).toString('base64url');
     const tokenHash = createHash('sha256').update(rawToken).digest('hex');
