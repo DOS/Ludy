@@ -335,9 +335,10 @@ describe('SalesInvoicesPage Wave 44 Slice 3 (MTT + non-coded UI)', () => {
     expect(dateInput?.value).toBe(vietnamToday().split('-').reverse().join('/'));
     expect(seriesSelect?.value).toBe('ser-m-default');
 
-    // Badge and Circular 91 Art. 10(1)(c) notice are visible for the selected M series.
+    // Badge and Circular 91 Art. 10(1)(c) notice are visible for the selected M series, plus quick-retail banner naming Ly.
     const formBadge = container.querySelector('[data-testid="invoice-form-series-badge"]');
     expect(formBadge?.textContent).toBe('Máy tính tiền');
+    expect(container.querySelector('[data-testid="invoice-quick-retail-banner"]')?.textContent).toContain('Ly');
     expect(container.querySelector('[data-testid="invoice-cash-register-notice"]')?.textContent).toContain('Thông tư 91');
     expect(container.querySelector('[data-testid="invoice-non-coded-notice"]')).toBeNull();
 

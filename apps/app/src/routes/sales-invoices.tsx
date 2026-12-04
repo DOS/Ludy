@@ -380,7 +380,7 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
       {quickRetail && (
         <Alert className="mt-2" data-testid="invoice-quick-retail-banner">
           <AlertDescription className="text-xs">
-            <p>{t('quickRetailBanner')}</p>
+            <p>{t('ai.quickRetailBanner')}</p>
             {missingCashSeries && <p className="mt-1 text-subtle-foreground" data-testid="invoice-quick-retail-no-cash-series">{t('quickRetailNoCashSeries')}</p>}
           </AlertDescription>
         </Alert>

@@ -5731,7 +5731,6 @@ export const en = {
     subtitle: 'Draft and check the e-invoices of your sales. Nothing is issued at this step.',
     new: 'New draft',
     quickRetail: 'Quick retail (cash register)',
-    quickRetailBanner: 'Quick retail draft (cash register): defaults to Consumer buyer, today, and the legal entity\'s cash-register series. You can ask {finance} to draft from an order message or enter lines manually when AI is off.',
     quickRetailNoCashSeries: 'This legal entity has no cash-register series (M) configured yet. You can still draft with the selected series or sync an M series in Settings -> Integrations.',
     newTitle: 'New draft',
     editTitle: 'Edit draft',
@@ -5827,6 +5826,7 @@ export const en = {
     issueSent: 'Approved. The invoice is being sent to the provider.',
     // The finance coworker on a draft (#2505): lines, the VAT rate the text states and the buyer, proposed from a text a person typed or pasted.
     ai: {
+      quickRetailBanner: 'Quick retail draft (cash register): defaults to Consumer buyer, today, and the legal entity\'s cash-register series. You can ask {finance} to draft from an order message or enter lines manually when AI is off.',
       rateCoworker: '{finance} explains',
       reasonWhy: '{finance} proposes this reason because: {why} You can change it before the draft is made.',
       label: 'Ask {finance} to draft from a sales message',

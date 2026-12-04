@@ -5732,7 +5732,6 @@ export const vi = {
     subtitle: 'Soạn và kiểm tra bản nháp hóa đơn điện tử bán hàng. Ở bước này chưa phát hành hóa đơn nào.',
     new: 'Tạo bản nháp',
     quickRetail: 'Bán lẻ nhanh (MTT)',
-    quickRetailBanner: 'Đang mở bản nháp bán lẻ nhanh (MTT): mặc định Người tiêu dùng, ngày hôm nay và ký hiệu máy tính tiền của pháp nhân. Bạn có thể nhờ {finance} soạn nhanh từ tin nhắn đơn hàng hoặc nhập tay khi AI tắt.',
     quickRetailNoCashSeries: 'Pháp nhân này chưa có ký hiệu máy tính tiền (chữ thứ 4 là M). Bạn vẫn có thể lưu bản nháp với ký hiệu đang chọn hoặc đồng bộ ký hiệu M ở Cài đặt -> Tích hợp.',
     newTitle: 'Bản nháp mới',
     editTitle: 'Sửa bản nháp',
@@ -5828,6 +5827,7 @@ export const vi = {
     issueSent: 'Đã duyệt. Hóa đơn đang được gửi tới nhà cung cấp.',
     // The finance coworker on a draft (#2505): lines, the VAT rate the text states and the buyer, proposed from a text a person typed or pasted.
     ai: {
+      quickRetailBanner: 'Đang mở bản nháp bán lẻ nhanh (MTT): mặc định Người tiêu dùng, ngày hôm nay và ký hiệu máy tính tiền của pháp nhân. Bạn có thể nhờ {finance} soạn nhanh từ tin nhắn đơn hàng hoặc nhập tay khi AI tắt.',
       rateCoworker: '{finance} giải thích',
       reasonWhy: '{finance} gợi ý lý do này vì: {why} Bạn có thể đổi lý do trước khi lập bản nháp.',
       label: 'Nhờ {finance} soạn từ lời nhắn bán hàng',
