@@ -169,7 +169,7 @@ function assertSaveConstraints(input: {
 // AI mark (`aiDrafted`) set by the caller and never by the input. A template starts unpublished either way: publishing is a person's own command.
 export async function insertTemplateDraftRow(
   ctx: CommandContext,
-  input: { kind: EmailTemplateKind; slot?: EmailTemplateSlot | null; locale: EmailTemplateLocale; name: string; subject: string; preheader: string; blocks: readonly EmailBlock[] },
+  input: { kind: EmailTemplateKind; slot?: EmailTemplateSlot | null | undefined; locale: EmailTemplateLocale; name: string; subject: string; preheader: string; blocks: readonly EmailBlock[] },
   aiDrafted: boolean,
 ): Promise<EmailTemplateSummary> {
   if (ctx.actor.type !== 'user') {

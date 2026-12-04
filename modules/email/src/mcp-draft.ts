@@ -60,7 +60,7 @@ export const mcpEmailTemplateDraftSave = defineCommand({
   writes: [
     tableWrite(emailManifest.tables, 'ludy_email', 'template', ['kind', 'slot', 'locale', 'name', 'subject', 'preheader', 'blocks', 'ai_drafted', 'created_by']),
   ],
-  target: () => ({ type: 'email.template' }),
+  target: () => null,
   handler: (ctx, input): Promise<EmailTemplateSummary> => insertTemplateDraftRow(ctx, { ...input, kind: 'campaign', slot: null }, true),
 });
 
