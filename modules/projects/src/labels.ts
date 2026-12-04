@@ -357,6 +357,8 @@ export const projectLabelDelete = defineCommand({
   writes: [
     tableWrite(TABLES, 'ludy_projects', 'project_label', ['org_id', 'project_id', 'id']),
     tableWrite(TABLES, 'ludy_projects', 'project_task_label', ['org_id', 'project_id', 'label_id']),
+    // AFTER DELETE trigger project_label_prune_issue_templates removes deleted label IDs from project_issue_template.default_label_ids.
+    tableWrite(TABLES, 'ludy_projects', 'project_issue_template', ['default_label_ids', 'updated_at']),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectLabelDeleteResult> => {

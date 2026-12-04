@@ -570,6 +570,8 @@ export const projectTaskRemove = defineCommand({
     tableWrite(TABLES, 'ludy_projects', 'github_task_link', ['org_id', 'project_id', 'task_id']),
     tableWrite(TABLES, 'ludy_projects', 'project_task_label', ['org_id', 'project_id', 'project_task_id']),
     tableWrite(TABLES, 'ludy_projects', 'task_attachment', ['org_id', 'project_id', 'project_task_id']),
+    // Cascading DELETE on task_attachment fires task_attachment_enqueue_cleanup into task_attachment_blob_cleanup.
+    tableWrite(TABLES, 'ludy_projects', 'task_attachment_blob_cleanup', ['org_id', 'storage_key', 'queued_at', 'not_before']),
     // Removing a task from a project clears task_id via ON DELETE SET NULL (task_id) on ludy_projects.time_entry.
     tableWrite(TABLES, 'ludy_projects', 'time_entry', ['task_id']),
   ],

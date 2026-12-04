@@ -15,7 +15,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import { PROJECT_TASK_ATTACHMENT_MAX_BYTES, type ProjectBoard, type ProjectTaskAttachment } from '@ludy/kernel-contract';
 import { Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
-import { hashExtensionSecret, newExtensionToken } from '../src/auth-extension.ts';
+import { newExtensionToken } from '../src/auth-extension.ts';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
@@ -131,7 +131,7 @@ suite('project task attachments HTTP edge, BlobStore isolation, and cleanup swee
   }
 
   beforeAll(async () => {
-    const root = new pg.Client({ connectionString: ADMIN as string, max: 1 });
+    const root = new pg.Client({ connectionString: ADMIN as string });
     await root.connect();
     await root.query(`CREATE DATABASE ${dbName}`);
     await root.end();
@@ -263,18 +263,18 @@ suite('project task attachments HTTP edge, BlobStore isolation, and cleanup swee
     // Extension token refused 403 on both upload and download
     const ext = newExtensionToken();
     await rows(
-      `INSERT INTO ludy_kernel.extension_token (id, org_id, user_id, label, scopes, token_sha256, expires_at)
-       VALUES ($1, $2, $3, 'ext', ARRAY['notes.write']::text[], $4, now() + interval '1 day')`,
-      [randomUUID(), o1.orgId, o1.member.id, hashExtensionSecret(ext.secret)],
+      `INSERT INTO ludy_kernel.extension_token (org_id, id, user_id, token_hash, device_name, scopes, created_at, expires_at, created_by)
+       VALUES ($1, $2, $3, $4, 'Test device', ARRAY['meetings']::text[], now(), now() + interval '1 day', $3)`,
+      [o1.orgId, randomUUID(), o1.member.id, ext.hash],
     );
     const extPost = await app.request(`/api/projects/${projectId}/tasks/${projectTaskId}/attachments`, {
       method: 'POST',
       body: new Uint8Array([1, 2, 3]),
-      headers: { authorization: `Bearer ${ext.bearer}`, 'content-type': 'application/octet-stream' },
+      headers: { authorization: `Bearer ${ext.value}`, 'content-type': 'application/octet-stream' },
     });
     expect(extPost.status).toBe(403);
     const extGet = await app.request(`/api/projects/attachments/${attPng.id}`, {
-      headers: { authorization: `Bearer ${ext.bearer}` },
+      headers: { authorization: `Bearer ${ext.value}` },
     });
     expect(extGet.status).toBe(403);
 

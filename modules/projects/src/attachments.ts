@@ -301,7 +301,11 @@ export const projectTaskAttachmentDelete = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
-  writes: [tableWrite(TABLES, 'ludy_projects', 'task_attachment', ['org_id', 'project_id', 'id'])],
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'task_attachment', ['org_id', 'project_id', 'id']),
+    // AFTER DELETE trigger task_attachment_enqueue_cleanup enqueues the doomed storage_key for async worker cleanup.
+    tableWrite(TABLES, 'ludy_projects', 'task_attachment_blob_cleanup', ['org_id', 'storage_key', 'queued_at', 'not_before']),
+  ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectTaskAttachmentDeleteResult> => {
     userOf(ctx.actor);

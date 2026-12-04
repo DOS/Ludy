@@ -312,10 +312,15 @@ suite('Projects Software Core Slice 2 (#6340, ADR-0064)', () => {
 
     // SQL trigger directly rejects depth-2 on project_task even outside Runtime.execute()
     await withAdmin(async (c) => {
+      const topSiblingRow = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_projects.project_task WHERE org_id = $1 AND project_id = $2 AND task_id = $3`,
+        [org.orgId, projectId, topSiblingId],
+      );
+      const topSiblingProjectTaskId = topSiblingRow.rows[0]!.id;
       await expect(
         c.query(
           `UPDATE ludy_projects.project_task SET parent_project_task_id = $1 WHERE org_id = $2 AND project_id = $3 AND id = $4`,
-          [sub1.parentProjectTaskId ? sub2.projectTaskId : sub2.projectTaskId, org.orgId, projectId, sub1.parentProjectTaskId],
+          [topSiblingProjectTaskId, org.orgId, projectId, sub1.parentProjectTaskId],
         ),
       ).rejects.toThrow(/PARENT_HAS_SUB_ISSUES/);
 
@@ -569,9 +574,9 @@ suite('Projects Software Core Slice 2 (#6340, ADR-0064)', () => {
     let branchEntityId = '';
     await withAdmin(async (c) => {
       const { rows: leRows } = await c.query<{ id: string }>(
-        `INSERT INTO ludy_kernel.legal_entity (org_id, name, tax_code, is_default)
-         VALUES ($1, 'Chi nhánh A', '0312345699', false) RETURNING id`,
-        [org.orgId],
+        `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+         VALUES ($1, 'Chi nhánh A', 'branch', $2) RETURNING id`,
+        [org.orgId, owner.userId],
       );
       branchEntityId = leRows[0]!.id;
       await c.query(`UPDATE ludy_kernel.tenant_member SET le_scope = ARRAY[$1]::text[] WHERE org_id = $2 AND user_id = $3`, [
