@@ -489,4 +489,19 @@ suite('stock from document lines (#2512)', () => {
     const item = await makeItem(o, { legalEntityId: other });
     await expect(execute(o, 'finance.stock.assign', { documentId: posted.documentId, lineNo: 1, itemId: item })).rejects.toMatchObject({ code: 'STOCK_ITEM_ENTITY_MISMATCH' });
   });
+
+  it("refuses in the database, whatever writes it, a move of a document line for an item of another legal entity than the document's (#2618 L1)", async () => {
+    const o = await org();
+    // An invoice posted without a taught name: line 1 has no move yet, so the insert below is the line's first attempt.
+    const posted = await post(o, invoice('7013'), '156');
+    const other = (await rows<{ id: string }>("INSERT INTO ludy_kernel.legal_entity (org_id, name, created_by) VALUES ($1, 'Pháp nhân phụ', $2) RETURNING id", [o.orgId, o.owner]))[0]?.id;
+    const item = await makeItem(o, { legalEntityId: other });
+    // The command refuses first (above); this writes the row straight into the table as the database owner, so only the trigger stands in the way. The move's own entity is left out: the
+    // table fills it from the item, so the entity of the item is the other one and the document's is the org's default.
+    await expect(
+      rows("INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, document_id, line_no, line_attempt) VALUES ($1, $2, current_date, 1, 'document_line', $3, 1, 1)", [o.orgId, item, posted.documentId]),
+    ).rejects.toMatchObject({ code: '23514', message: expect.stringContaining('STOCK_LINE_ENTITY') });
+    // Nothing was written: the item holds no move.
+    expect(await moves(o, item)).toEqual([]);
+  });
 });

@@ -51,6 +51,30 @@ import {
   projectMilestoneUpdate,
 } from './milestones.ts';
 import {
+  projectIssueTemplateCommands,
+  projectIssueTemplateCreate,
+  projectIssueTemplateDelete,
+  projectIssueTemplateList,
+  projectIssueTemplateQueries,
+  projectIssueTemplateUpdate,
+} from './issue-templates.ts';
+import {
+  projectSubIssueCommands,
+  projectSubIssueQueries,
+  projectTaskCreateSubIssue,
+  projectTaskListSubIssues,
+  projectTaskSetParent,
+} from './sub-issues.ts';
+import {
+  projectTaskAttachmentCommands,
+  projectTaskAttachmentCreate,
+  projectTaskAttachmentDelete,
+  projectTaskAttachmentDownloadMeta,
+  projectTaskAttachmentList,
+  projectTaskAttachmentQueries,
+  type ProjectTaskAttachmentDownloadMeta,
+} from './attachments.ts';
+import {
   projectTimeDelete,
   projectTimeExportCsv,
   projectTimeLog,
@@ -375,6 +399,18 @@ export {
   projectMilestoneDelete,
   projectMilestoneList,
   projectMilestoneUpdate,
+  projectIssueTemplateCreate,
+  projectIssueTemplateDelete,
+  projectIssueTemplateList,
+  projectIssueTemplateUpdate,
+  projectTaskCreateSubIssue,
+  projectTaskListSubIssues,
+  projectTaskSetParent,
+  projectTaskAttachmentCreate,
+  projectTaskAttachmentDelete,
+  projectTaskAttachmentDownloadMeta,
+  projectTaskAttachmentList,
+  type ProjectTaskAttachmentDownloadMeta,
 };
 export {
   projectArchive,
@@ -421,6 +457,9 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectCycleCommands,
   ...projectLabelCommands,
   ...projectMilestoneCommands,
+  ...projectIssueTemplateCommands,
+  ...projectSubIssueCommands,
+  ...projectTaskAttachmentCommands,
   ...roadmapCommands,
   ...projectTriageCommands,
   ...roadmapSignalCommands,
@@ -455,6 +494,9 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectCycleQueries,
   ...projectLabelQueries,
   ...projectMilestoneQueries,
+  ...projectIssueTemplateQueries,
+  ...projectSubIssueQueries,
+  ...projectTaskAttachmentQueries,
   ...roadmapQueries,
   ...roadmapMcpQueries,
   ...projectTriageQueries,

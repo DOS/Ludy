@@ -71,16 +71,29 @@ describe('the days each rule reads', () => {
 });
 
 describe('the public holidays of a month', () => {
+  // #6385: the control asks a person to look, so it reads the WIDE list: the shared calendar (the fixed days and the Tết and Hùng Kings table) together with every day the year's days-off file lists, whatever its kind.
   it('lists the fixed holidays and the lunar ones of the shared calendar for the years it carries', () => {
-    expect(holidaysIn('2026-09')).toEqual(['2026-09-02']);
-    expect(holidaysIn('2026-04')).toEqual(['2026-04-26', '2026-04-30']);
+    expect(holidaysIn('2026-09')).toEqual(['2026-09-01', '2026-09-02']);
     expect(holidaysIn('2026-05')).toEqual(['2026-05-01']);
-    expect(holidaysIn('2027-02')).toEqual(['2027-02-05', '2027-02-06', '2027-02-07', '2027-02-08', '2027-02-09']);
     expect(holidaysIn('2027-01')).toEqual(['2027-01-01']);
     expect(holidaysIn('2026-03')).toEqual([]);
   });
 
-  it('carries only the fixed holidays beyond the lunar table, so Tết is not in it', () => {
+  it('adds the days the 2026 notices list and the table lacks: the make-up day after Hùng Kings, the swapped day, the adjacent National Day and the one-off day', () => {
+    expect(holidaysIn('2026-04')).toEqual(['2026-04-26', '2026-04-27', '2026-04-30']);
+    expect(holidaysIn('2026-08')).toEqual(['2026-08-31']);
+    expect(holidaysIn('2026-11')).toEqual(['2026-11-24']);
+  });
+
+  it('lists Tết 2027 as the notice gives it (4 to 10 February), which holds the table days 5 to 9 and two more', () => {
+    expect(holidaysIn('2027-02')).toEqual(['2027-02-04', '2027-02-05', '2027-02-06', '2027-02-07', '2027-02-08', '2027-02-09', '2027-02-10']);
+    expect(holidaysIn('2027-09')).toEqual(['2027-09-02', '2027-09-03']);
+  });
+
+  it('keeps the table guess for a year with no file, and carries only the fixed holidays beyond the table', () => {
+    // 2028 has no file (its notice comes around October 2027): the table's Tết and Hùng Kings days are still flagged here, unlike for a deadline or an invoice cut-off.
+    expect(holidaysIn('2028-01')).toEqual(['2028-01-01', '2028-01-25', '2028-01-26', '2028-01-27', '2028-01-28', '2028-01-29']);
+    expect(holidaysIn('2028-04')).toEqual(['2028-04-04', '2028-04-30']);
     expect(holidaysIn('2029-02')).toEqual([]);
     expect(holidaysIn('2029-09')).toEqual(['2029-09-02']);
   });
