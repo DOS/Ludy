@@ -1,34 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The compensatory days off of the public holidays that fall on a Saturday or a Sunday (Labor Code 45/2019/QH14, Article 111(3)), and that the holiday list the calendar reads is unchanged by them.
+// The fixed holidays the tax deadline rule reads (issue #2143), and that the holiday list the calendar, booking, attendance and the e-invoice draft read is unchanged.
 import { describe, expect, it } from 'vitest';
-import { isCompensatoryDayOff, isVietnamHoliday, vietnamCompensatoryDays } from '../src/holidays.ts';
+import { isFixedHoliday, isVietnamHoliday, vietnamHolidays } from '../src/holidays.ts';
 
-describe('vietnamCompensatoryDays', () => {
-  it('gives the next working day after each holiday on a Saturday or a Sunday, in date order', () => {
-    // 2026: only the Hùng Kings day (Sunday 26 April).
-    expect(vietnamCompensatoryDays(2026)).toEqual(['2026-04-27']);
-    // 2027: Tết has two days on the weekend (Saturday 6 and Sunday 7 February), and 1 May is a Saturday.
-    expect(vietnamCompensatoryDays(2027)).toEqual(['2027-02-10', '2027-02-11', '2027-05-03']);
-    // 2028: 1 January, the fifth day of Tết (29 January) and 2 September are Saturdays, and 30 April is a Sunday (1 May is itself a holiday, so the next working day is Tuesday 2 May).
-    expect(vietnamCompensatoryDays(2028)).toEqual(['2028-01-03', '2028-01-31', '2028-05-02', '2028-09-04']);
-  });
-
-  it('skips a weekend and a day that is a holiday or already a compensatory day', () => {
-    // 2027-02-10 follows the Tết days, so 2027-02-11 is the second one, not the 10th again.
-    expect(new Set(vietnamCompensatoryDays(2027)).size).toBe(3);
-    expect(vietnamCompensatoryDays(2025).every((d) => !isVietnamHoliday(d))).toBe(true);
+describe('isFixedHoliday', () => {
+  it('is true for 1 January, 30 April, 1 May and 2 September of any year, and for nothing else', () => {
+    for (const year of [2026, 2028, 2035]) {
+      for (const monthDay of ['01-01', '04-30', '05-01', '09-02']) expect(isFixedHoliday(`${year}-${monthDay}`), `${year}-${monthDay}`).toBe(true);
+    }
+    // Tết, the Hùng Kings day and a make-up day are not fixed.
+    for (const day of ['2027-02-06', '2026-04-26', '2027-05-03', '2026-09-01', '2026-11-24']) expect(isFixedHoliday(day), day).toBe(false);
   });
 });
 
-describe('isCompensatoryDayOff', () => {
-  it('is true on a compensatory day and false on any other day', () => {
-    expect(isCompensatoryDayOff('2027-05-03')).toBe(true);
-    expect(isCompensatoryDayOff('2027-05-04')).toBe(false);
-    expect(isCompensatoryDayOff('2027-05-01')).toBe(false);
-  });
-
-  it('does not change the public holidays the calendar reads', () => {
-    expect(isVietnamHoliday('2027-05-03')).toBe(false);
+describe('the shared holiday list', () => {
+  it('is unchanged by the deadline rule: it still carries the table default for Tết and the Hùng Kings day, and no make-up day', () => {
     expect(isVietnamHoliday('2027-05-01')).toBe(true);
+    expect(isVietnamHoliday('2027-05-03')).toBe(false);
+    expect(isVietnamHoliday('2027-02-06')).toBe(true);
+    expect(vietnamHolidays(2035).map((h) => h.date)).toEqual(['2035-01-01', '2035-04-30', '2035-05-01', '2035-09-02']);
   });
 });
