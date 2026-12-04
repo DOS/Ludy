@@ -6,6 +6,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import { tableWrite, zId } from '@ludy/kernel-contract';
 import { defineCommand } from '@ludy/kernel-runtime';
+import { readSignMailBranding, type SignMailBranding } from './branding.ts';
 import { signManifest } from './manifest.ts';
 import { assertSystemCommand } from './shared.ts';
 
@@ -23,7 +24,7 @@ export const directOtpMailData = defineCommand({
   // Returns transient 6-digit OTP code strictly to the worker mail dispatcher; never cache in idempotency_key.
   noIdempotency: true,
   writes: [tableWrite(signManifest.tables, 'ludy_sign', 'signing_otp', ['otp_sha256', 'expires_at'])],
-  handler: async (ctx, input): Promise<{ code: string; docTitle: string; expiresAt: string } | null> => {
+  handler: async (ctx, input): Promise<{ code: string; docTitle: string; expiresAt: string; branding: SignMailBranding | null } | null> => {
     assertSystemCommand(ctx);
     const minExp = new Date(Math.max(ctx.now.getTime(), Date.now()) + OTP_TTL_MS);
 
@@ -49,11 +50,13 @@ export const directOtpMailData = defineCommand({
     if (!data || data.directLinkId !== input.directLinkId) {
       return null;
     }
+    const branding = await readSignMailBranding(ctx.trx, ctx.orgId);
     ctx.audit({ templateId: data.templateId, directLinkId: data.directLinkId, otpId: data.otpId });
     return {
       code: data.code,
       docTitle: data.title,
       expiresAt: data.expiresAt,
+      branding,
     };
   },
 });

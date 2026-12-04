@@ -86,7 +86,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import type { FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectCycleSummarySource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectCycleSummarySource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -115,6 +115,11 @@ import {
   summarizePulseSurveyThemes,
   type HrStage8dPorts,
 } from './hr-stage8d-ai.ts';
+import {
+  hrCertificatesAi,
+  summarizeEmployeeCertificates,
+  type HrCertificatesPorts,
+} from './hr-certificates-ai.ts';
 import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
@@ -152,6 +157,7 @@ import type {
 import type {
   HrAddendumCheckSource,
   HrCandidateCvMeta,
+  HrCertificateComplianceSource,
   HrContractRenewalCheckSource,
   HrExecutiveDigestSource,
   HrInviteDraftContext,
@@ -179,6 +185,7 @@ import { prepareProjectCycleSummary, projectCycleSummaryAi } from './project-cyc
 import { preparePortalStatusDraft, projectPortalAi } from './project-portal-ai.ts';
 import { prepareRoadmapChangelogDraft, prepareRoadmapDedupe, prepareRoadmapSignalMatch, projectRoadmapAi } from './project-roadmap-ai.ts';
 import { prepareProjectTriageAssist, projectTriageAi } from './project-triage-ai.ts';
+import { prepareProjectIssueTriageSuggest, projectIssueTriageAi } from './project-issue-triage-ai.ts';
 import { prepareProjectGithubIssueMatch, prepareProjectGithubPrSummary, projectGithubAi } from './project-github-ai.ts';
 import { prepareProjectWorkloadRebalanceAssist, projectWorkloadAi } from './project-workload-ai.ts';
 import { quoteAi, suggestQuoteForDeal } from './quote-ai.ts';
@@ -190,6 +197,7 @@ import {
   compareSignPdfVersions,
   draftSignCommentReply,
   draftEnvelopePostSealSummary,
+  draftSignInviteMessage,
   evaluateEnvelopePlaybook,
   generateSignApprovalBrief,
   prefillSignTemplateVariables,
@@ -922,6 +930,14 @@ export function createRpcHandler(
     suggestionBudget(),
     suggestionBudget(),
   );
+  const certificatesAi = hrCertificatesAi(
+    conversationReader?.hrCertificateComplianceSummary
+      ? {
+          hrCertificateComplianceSummary: conversationReader.hrCertificateComplianceSummary.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -996,6 +1012,12 @@ export function createRpcHandler(
   );
   const projectTriageCoworker = projectTriageAi(
     conversationReader?.projectTriageAssist ? { projectTriageAssist: conversationReader.projectTriageAssist.bind(conversationReader) } : null,
+    suggestionBudget(),
+  );
+  const projectIssueTriageCoworker = projectIssueTriageAi(
+    conversationReader?.projectIssueTriageSuggest
+      ? { projectIssueTriageSuggest: conversationReader.projectIssueTriageSuggest.bind(conversationReader) }
+      : null,
     suggestionBudget(),
   );
   const projectGithubCoworker = projectGithubAi(
@@ -1299,6 +1321,11 @@ export function createRpcHandler(
     recordOneOnOneAudit: (input) => runtime.execute('hr.one_on_one.draft_audit', input, { actor, orgId }),
     readPulseSource: (input) => runtime.query<HrPulseThemeAiSource>('hr.pulse.survey.ai_source', input, { actor, orgId }),
     recordPulseAudit: (input) => runtime.execute('hr.pulse.survey.theme_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrCertificatesPorts = (orgId: string, actor: UserActor): HrCertificatesPorts => ({
+    readSource: (input) => runtime.query<HrCertificateComplianceSource>('hr.certificates.compliance_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.certificates.compliance_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -1897,6 +1924,9 @@ export function createRpcHandler(
         assets: {
           list: os.hr.self.assets.list.handler(hrQuery('hr.self.assets.list')),
         },
+        certificates: {
+          list: os.hr.self.certificates.list.handler(hrQuery('hr.self.certificates.list')),
+        },
         shifts: {
           list: os.hr.self.shifts.list.handler(hrQuery('hr.self.shifts.list')),
           swapSubmit: os.hr.self.shifts.swapSubmit.handler(hrCommand('hr.self.shift_swap.submit')),
@@ -2077,6 +2107,27 @@ export function createRpcHandler(
         list: os.hr.assets.list.handler(hrQuery('hr.assets.list')),
         assign: os.hr.assets.assign.handler(hrCommand('hr.assets.assign')),
         updateStatus: os.hr.assets.updateStatus.handler(hrCommand('hr.assets.update_status')),
+      },
+      certificates: {
+        list: os.hr.certificates.list.handler(hrQuery('hr.certificates.list')),
+        create: os.hr.certificates.create.handler(hrCommand('hr.certificates.create')),
+        update: os.hr.certificates.update.handler(hrCommand('hr.certificates.update')),
+        renew: os.hr.certificates.renew.handler(hrCommand('hr.certificates.renew')),
+        revoke: os.hr.certificates.revoke.handler(hrCommand('hr.certificates.revoke')),
+        complianceSummary: os.hr.certificates.complianceSummary.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            summarizeEmployeeCertificates(
+              certificatesAi,
+              hrCertificatesPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+              aiPrice ? { price: aiPrice } : undefined,
+            ),
+          ),
+        ),
       },
       okr: {
         tree: os.hr.okr.tree.handler(hrQuery('hr.okr.tree')),
@@ -6975,6 +7026,40 @@ export function createRpcHandler(
       exportWorkloadCsv: os.projects.exportWorkloadCsv.handler(projectsQuery('projects.workload.export_csv')),
       task: {
         setMetadata: os.projects.task.setMetadata.handler(projectsCommand('projects.task.set_metadata')),
+        listSubIssues: os.projects.task.listSubIssues.handler(projectsQuery('projects.task.list_sub_issues')),
+        createSubIssue: os.projects.task.createSubIssue.handler(projectsCommand('projects.task.create_sub_issue')),
+        setParent: os.projects.task.setParent.handler(projectsCommand('projects.task.set_parent')),
+        attachmentsList: os.projects.task.attachmentsList.handler(projectsQuery('projects.task.attachment.list')),
+        attachmentsDelete: os.projects.task.attachmentsDelete.handler(projectsCommand('projects.task.attachment.delete')),
+      },
+      issue: {
+        triageSuggest: os.projects.issue.triageSuggest.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectIssueTriageSuggestSource>(
+              'projects.issue.triage_suggest_source',
+              {
+                projectId: input.projectId,
+                ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
+                ...(input.title === undefined ? {} : { title: input.title }),
+                ...(input.description === undefined ? {} : { description: input.description }),
+              },
+              { actor, orgId },
+            );
+            return prepareProjectIssueTriageSuggest(
+              projectIssueTriageCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.language ?? 'vi',
+            );
+          }),
+        ),
+      },
+      issueTemplates: {
+        list: os.projects.issueTemplates.list.handler(projectsQuery('projects.issue_template.list')),
+        create: os.projects.issueTemplates.create.handler(projectsCommand('projects.issue_template.create')),
+        update: os.projects.issueTemplates.update.handler(projectsCommand('projects.issue_template.update')),
+        delete: os.projects.issueTemplates.delete.handler(projectsCommand('projects.issue_template.delete')),
       },
       labels: {
         list: os.projects.labels.list.handler(projectsQuery('projects.label.list')),
@@ -7852,6 +7937,19 @@ export function createRpcHandler(
             }),
           ),
         ),
+        draft_invite: os.sign.ai.draft_invite.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            draftSignInviteMessage({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
       },
       acceptance: {
         draft_summary: os.sign.acceptance.draft_summary.handler(({ context, input }) =>
@@ -8342,6 +8440,13 @@ export function createRpcHandler(
           }),
         ),
         clear: os.sign.depositProfile.clear.handler(signNoIdempotencyCommand('sign.deposit_profile.clear')),
+      },
+      branding: {
+        get: os.sign.branding.get.handler(({ context }) =>
+          inSign(context, (orgId, actor) => runtime.query('sign.branding.get', {}, { actor, orgId })),
+        ),
+        save: os.sign.branding.save.handler(signCommand('sign.branding.save')),
+        reset: os.sign.branding.reset.handler(signCommand('sign.branding.reset')),
       },
       deposit: {
         set: os.sign.deposit.set.handler(signNoIdempotencyCommand('sign.envelope.deposit.set')),

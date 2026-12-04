@@ -52,6 +52,7 @@ import { SignerPanel, type AddSignerFormInput } from '../components/sign/signer-
 import { SignQrModal } from '../components/sign/sign-qr-modal.tsx';
 import { SignZaloHandoffPanel } from '../components/sign/sign-zalo-handoff-panel.tsx';
 import { VyClauseSheet, VyClauseTrigger } from '../components/sign/vy-clause-panel.tsx';
+import { VyInviteComposer } from '../components/sign/vy-invite-composer.tsx';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { ErrorText, isEmailAddress, ListSkeleton, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -2219,6 +2220,20 @@ export function SignEnvelopeDetailPage() {
                     }}
                   />
                 </div>
+                <VyInviteComposer
+                  envelopeId={id}
+                  docTitle={titleInput.trim() || envelope?.title}
+                  recipientRoleLabel={signers.find((s) => s.signerRole !== 'cc')?.roleLabel}
+                  recipientName={signers.find((s) => s.signerRole !== 'cc')?.name}
+                  triggerTestId="sign-env-vy-invite-btn"
+                  testIdPrefix="sign-env-vy-invite"
+                  onApply={({ subject, message }) => {
+                    setSubjectInput(subject);
+                    setMessageInput(message);
+                    markMetaFieldDirty('subject');
+                    markMetaFieldDirty('message');
+                  }}
+                />
                 <div className="space-y-1">
                   <div className="flex items-center justify-between gap-2">
                     <Label htmlFor="env-expires-at-input" className="text-xs">

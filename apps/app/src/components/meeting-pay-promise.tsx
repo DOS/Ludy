@@ -30,6 +30,28 @@ export const payPromiseRunCodeOf = (code: string | null): (typeof RUN_CODES)[num
 
 export const payPromiseNoneKey = (dropped: number): 'vyNone' | 'vyUnchecked' => (dropped > 0 ? 'vyUnchecked' : 'vyNone');
 
+const dayText = (day: string): string => day.split('-').reverse().join('/');
+
+export const buildPayPromisePauseInput = (partyId: string, promisedOn: string) => ({
+  partyId,
+  pausedUntil: promisedOn,
+  keepLongerPausedUntil: true,
+});
+
+export const resolvePayPromiseNotice = (
+  partyName: string,
+  requestedPausedUntil: string | null | undefined,
+  savedPausedUntil: string | null,
+): { partyName: string; date: string; alreadyLonger: boolean } | null => {
+  const effectivePausedUntil = savedPausedUntil ?? requestedPausedUntil;
+  if (!effectivePausedUntil) return null;
+  return {
+    partyName,
+    date: dayText(effectivePausedUntil),
+    alreadyLonger: Boolean(requestedPausedUntil && savedPausedUntil && savedPausedUntil > requestedPausedUntil),
+  };
+};
+
 const installed = (): boolean => {
   try {
     const modules = installedModules();
@@ -38,8 +60,6 @@ const installed = (): boolean => {
     return false;
   }
 };
-
-const dayText = (day: string): string => day.split('-').reverse().join('/');
 
 export function MeetingPayPromise({ meetingId }: { meetingId: string }) {
   useModulesVersion();
@@ -126,7 +146,7 @@ function PayPromiseCard({
   const t = useTranslations('meetings.payPromise');
   const partyFieldId = useId();
   const [pickedPartyId, setPickedPartyId] = useState<string>('');
-  const [savedNotice, setSavedNotice] = useState<{ partyName: string; date: string } | null>(null);
+  const [savedNotice, setSavedNotice] = useState<{ partyName: string; date: string; alreadyLonger: boolean } | null>(null);
 
   const party = parties.length === 1 ? parties[0] : parties.find((p) => p.partyId === pickedPartyId);
   const promisedLabel = dayText(proposal.promisedOn);
@@ -134,10 +154,10 @@ function PayPromiseCard({
 
   const pauseMutation = useMutation(
     orpc.paymentReminders.customer.set.mutationOptions({
-      onSuccess: (_res, vars) => {
+      onSuccess: (res, vars) => {
         const matched = parties.find((p) => p.partyId === vars.partyId);
-        if (matched && vars.pausedUntil) {
-          setSavedNotice({ partyName: matched.name, date: dayText(vars.pausedUntil) });
+        if (matched) {
+          setSavedNotice(resolvePayPromiseNotice(matched.name, vars.pausedUntil, res.pausedUntil));
         }
         void queryClient.invalidateQueries({ queryKey: orpc.meetings.payPromise.check.key({ input: { meetingId } }) });
         void queryClient.invalidateQueries({ queryKey: orpc.paymentReminders.customer.get.key({ input: { partyId: vars.partyId } }) });
@@ -153,7 +173,7 @@ function PayPromiseCard({
   const apply = () => {
     if (!canApply || !party) return;
     setSavedNotice(null);
-    pauseMutation.mutate({ partyId: party.partyId, pausedUntil: proposal.promisedOn });
+    pauseMutation.mutate(buildPayPromisePauseInput(party.partyId, proposal.promisedOn));
   };
 
   return (
@@ -204,8 +224,12 @@ function PayPromiseCard({
         </p>
       )}
       {savedNotice && (
-        <p className="text-xs text-foreground" role="status" data-testid="meeting-pay-promise-saved">
-          {t('saved', { name: savedNotice.partyName, date: savedNotice.date })}
+        <p
+          className={savedNotice.alreadyLonger ? 'text-xs text-muted-foreground' : 'text-xs text-foreground'}
+          role="status"
+          data-testid={savedNotice.alreadyLonger ? 'meeting-pay-promise-already-paused' : 'meeting-pay-promise-saved'}
+        >
+          {t(savedNotice.alreadyLonger ? 'alreadyPaused' : 'saved', { name: savedNotice.partyName, date: savedNotice.date })}
         </p>
       )}
       {pauseMutation.isError && <ErrorText>{errorMessage(pauseMutation.error)}</ErrorText>}

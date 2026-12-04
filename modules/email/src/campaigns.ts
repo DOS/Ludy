@@ -492,20 +492,18 @@ async function enforceMarketingGuardInTx(
   let evaluated = await computeGuardMetrics(ctx, current, now);
 
   if (row.guard_paused_at === null && evaluated.breached && evaluated.pauseReason) {
-    const complaintRateFixed = Number(evaluated.metrics.complaintRate.toFixed(5));
-    const bounceRateFixed = Number(evaluated.metrics.hardBounceRate.toFixed(5));
-    const updatedRow = (await ctx.trx
-      .updateTable('ludy_email.marketing_setting')
-      .set({
-        guard_paused_at: now,
-        guard_pause_reason: evaluated.pauseReason,
-        guard_complaint_rate: String(complaintRateFixed),
-        guard_bounce_rate: String(bounceRateFixed),
-        updated_at: now,
-      })
-      .where('org_id', '=', ctx.orgId)
-      .returning([...SETTING_COLS])
-      .executeTakeFirstOrThrow()) as MarketingSettingRow;
+    const complaintRateFixed = Math.min(1, Math.max(0, Number(evaluated.metrics.complaintRate.toFixed(5))));
+    const bounceRateFixed = Math.min(1, Math.max(0, Number(evaluated.metrics.hardBounceRate.toFixed(5))));
+    await sql`SELECT ludy_email.marketing_guard_pause(
+      ${now.toISOString()}::timestamptz,
+      ${evaluated.pauseReason},
+      ${String(complaintRateFixed)}::numeric,
+      ${String(bounceRateFixed)}::numeric
+    )`.execute(ctx.trx);
+    const updatedRow = await readMarketingSettingRow(ctx);
+    if (!updatedRow) {
+      throw new Error(`Missing ludy_email.marketing_setting row for org ${ctx.orgId}`);
+    }
 
     await ctx.trx
       .updateTable('ludy_email.campaign')

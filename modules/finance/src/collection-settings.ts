@@ -249,7 +249,13 @@ export const customerCollectionSet = defineCommand({
     const before = await readCustomer(ctx, kept);
     const userId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
     const termsDays = input.termsDays === undefined ? before.termsDays : input.termsDays;
-    const pausedUntil = input.pausedUntil === undefined ? before.pausedUntil : input.pausedUntil;
+    const requestedPausedUntil = input.pausedUntil === undefined ? before.pausedUntil : input.pausedUntil;
+    const pausedUntil =
+      input.keepLongerPausedUntil === true &&
+      before.pausedUntil !== null &&
+      (requestedPausedUntil === null || before.pausedUntil >= requestedPausedUntil)
+        ? before.pausedUntil
+        : requestedPausedUntil;
     // Nothing to keep and nothing kept, or the same values again: no row is made or touched (who set it and when stay as they were).
     if (termsDays === before.termsDays && pausedUntil === before.pausedUntil) {
       // Rebind the synchronous target(input) (evaluated post-handler) so audit_event.target_id matches kept and detail.partyId.

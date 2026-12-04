@@ -361,6 +361,16 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectIssueTriageSuggest: async () => ({
+      output: {
+        issueType: 'feature',
+        priority: 'high',
+        labelIds: ['label-1'],
+        possibleDuplicateTaskIds: ['task-1'],
+        reason: 'Cong viec nay co cung chu de Xuat bao cao Excel voi WEB-1.',
+      },
+      usage: zeroUsage,
+    }),
     projectGithubPrSummary: async () => ({
       output: {
         summary: 'Cong viec dang gan 1 lien ket GitHub: PR #42 tren kho acme/web dang mo va cho duyet.',
@@ -617,6 +627,17 @@ function createStubRuntime() {
       output: {
         summary: 'Khảo sát quý 2026-Q4 ghi nhận 6 phản hồi ẩn danh với chỉ số eNPS đạt 50 và điểm trung bình 8.5/10.',
         themes: ['Phối hợp nội bộ giữa các bộ phận thuận lợi và rõ ràng.'],
+      },
+      usage: zeroUsage,
+    }),
+    hrCertificateComplianceSummary: async () => ({
+      output: {
+        summary:
+          'Đang theo dõi 10 chứng chỉ còn hiệu lực của 12 nhân sự, trong đó có 1 chứng chỉ đã quá hạn, 2 sắp hết hạn trong 30 ngày và 3 trong 60 ngày.',
+        checklist: [
+          'Ưu tiên gia hạn chứng chỉ An toàn lao động nhóm 3 của E1 đã hết hạn ngày 2026-12-01.',
+          'Lên lịch huấn luyện bổ sung cho 2 chứng chỉ sắp hết hạn trong 30 ngày.',
+        ],
       },
       usage: zeroUsage,
     }),
@@ -899,6 +920,14 @@ function createStubRuntime() {
               recommendation: 'Bo sung hoac lien ket bien ban nghiem thu truoc khi xuat ho so kiem toan.',
             },
           ],
+        },
+        usage: zeroUsage,
+      }),
+      inviteDraft: async () => ({
+        output: {
+          subject: 'Moi ky tai lieu: Hop dong cung cap dich vu phan mem',
+          message:
+            'Kinh gui Tran Van Nam, Cong ty TNHH Minh Anh moi ban xem xet va ky tai lieu voi vai tro Giam doc Ben B.',
         },
         usage: zeroUsage,
       }),

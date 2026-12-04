@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The yearly days-off files (issue #2143): every file holds to the schema, cites its sources, and the registry gives nothing for a year with no file.
 import { describe, expect, it } from 'vitest';
-import { DAYS_OFF_YEARS, daysOffOfYear, isListedDayOff, isWorkedWeekendDay, zDaysOffYear, type DaysOffYear } from '../src/days-off/index.ts';
+import { DAYS_OFF_YEARS, daysOffOfYear, isListedDayOff, isListedDayOfPolicy, isWorkedWeekendDay, zDaysOffYear, type DaysOffYear } from '../src/days-off/index.ts';
 
 const base = (): DaysOffYear => ({
   year: 2030,
@@ -34,6 +34,23 @@ describe('the days-off files', () => {
       const paired = new Set(file.workDays.map((w) => w.swappedFor));
       for (const day of file.days.filter((d) => d.kind === 'swapped')) expect(paired.has(day.date), `${file.year} ${day.date}`).toBe(true);
     }
+  });
+
+  // #6385: the named policies. The tax deadline counts every listed day; the invoice cut-off only the ones that bind every business.
+  it('counts every listed day under everyListedDay and only the `statutory` ones under statutoryOnly', () => {
+    for (const date of ['2026-02-18', '2026-04-26', '2026-09-01', '2027-02-05', '2027-02-08', '2027-09-03']) {
+      expect(isListedDayOfPolicy(date, 'statutoryOnly'), `${date} statutoryOnly`).toBe(true);
+      expect(isListedDayOfPolicy(date, 'everyListedDay'), `${date} everyListedDay`).toBe(true);
+    }
+    // compensatory (26 April 2026's make-up day; the Tết 2027 days whose split is an inference), swapped and extra: listed, never statutory.
+    for (const date of ['2026-04-27', '2026-08-31', '2026-11-24', '2027-02-04', '2027-02-09', '2027-02-10']) {
+      expect(isListedDayOfPolicy(date, 'statutoryOnly'), `${date} statutoryOnly`).toBe(false);
+      expect(isListedDayOfPolicy(date, 'everyListedDay'), `${date} everyListedDay`).toBe(true);
+      expect(isListedDayOff(date), `${date} isListedDayOff`).toBe(true);
+    }
+    // A year with no file lists nothing under either policy.
+    expect(isListedDayOfPolicy('2028-01-26', 'statutoryOnly')).toBe(false);
+    expect(isListedDayOfPolicy('2028-01-26', 'everyListedDay')).toBe(false);
   });
 
   it('give the two years announced so far: Tết 2027 as the span of the Government dispatch (7 days from Thursday 4 February), and none for 2028', () => {
