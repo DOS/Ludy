@@ -30,7 +30,7 @@ export const DAYS_OFF_2027: DaysOffYear = {
     },
   ],
   days: [
-    { date: '2027-02-04', kind: 'statutory', name: 'Tết Nguyên đán', source: '10065/VPCP-KGVX', note: 'First day of the 7-day break (28 tháng Chạp). The dispatch gives the 7 days; the dates are from notice 11483/TB-BNV.' },
+    { date: '2027-02-04', kind: 'compensatory', name: 'Tết Nguyên đán', source: '10065/VPCP-KGVX', note: 'First day of the 7-day break (28 tháng Chạp), dates from notice 11483/TB-BNV. Kept `compensatory` on purpose (#6385): which five of the seven days are the Labor Code Tết days is an inference (4 to 8 or 5 to 9 February), so only 5 to 8 February are `statutory`. A tax deadline counts every listed day.' },
     { date: '2027-02-05', kind: 'statutory', name: 'Tết Nguyên đán', source: '10065/VPCP-KGVX' },
     { date: '2027-02-06', kind: 'statutory', name: 'Tết Nguyên đán', source: '10065/VPCP-KGVX', note: 'A Saturday.' },
     { date: '2027-02-07', kind: 'statutory', name: 'Tết Nguyên đán', source: '10065/VPCP-KGVX', note: 'A Sunday.' },

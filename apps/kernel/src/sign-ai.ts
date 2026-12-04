@@ -14,6 +14,7 @@ import {
   SIGN_AI_PROMPT_VERSION,
   SIGN_PLAYBOOK_CHECK_PROMPT_VERSION,
   buildDeterministicPostSealDraft,
+  buildDeterministicSignInviteDraft,
   deterministicPrefillTemplateVariables,
   evaluateDeterministicBulkList,
   withAiScope,
@@ -61,6 +62,8 @@ import {
   type SignFieldFormula,
   type SignFollowupDraftAiInput,
   type SignFollowupDraftAiResult,
+  type SignInviteDraftInput,
+  type SignInviteDraftResult,
   type SignEnvelopePlaybookCheckRecord,
   type SignKycAiOutcomeContract,
   type SignKycAnalyzeResult,
@@ -101,6 +104,7 @@ import {
   type SignCommentDraftSource,
   type SignDiffSourceResult,
   type SignFollowupAiSourceResult,
+  type SignInviteDraftSource,
   type SignKycSource,
   type SignLogicSuggestSource,
   type SignObligationSource,
@@ -130,6 +134,7 @@ export type SignAiReaderPort = Pick<SignAiReader, 'proposeFields' | 'summarizeRi
       | 'draftNegotiationReply'
       | 'checkBulkList'
       | 'checkApprovalBrief'
+      | 'draftInvite'
     >
   >;
 
@@ -2899,6 +2904,116 @@ export async function generateSignApprovalBrief(params: {
     }
     console.error('[sign-ai] approval brief failed', error instanceof Error ? error.name : typeof error);
     return buildResult('failed', null, [], false, null, null);
+  } finally {
+    ticket.release();
+  }
+}
+
+export async function draftSignInviteMessage(params: {
+  ai: SignAi;
+  runtime: Pick<Runtime, 'query'>;
+  orgId: string;
+  actor: Actor;
+  input: SignInviteDraftInput;
+  meter: 'runtime' | AiMeter;
+  meterOptions?: Parameters<typeof memberMeter>[2];
+}): Promise<SignInviteDraftResult> {
+  const { ai, runtime, orgId, actor, input } = params;
+  if (actor.type !== 'user') {
+    throw new DomainError('FORBIDDEN', 403, 'Workspace user context required');
+  }
+
+  const source = await runtime.query<SignInviteDraftSource>(
+    'sign.ai.invite_draft_source',
+    input.envelopeId ? { envelopeId: input.envelopeId } : {},
+    { actor, orgId },
+  );
+
+  const tone = input.tone ?? 'formal';
+  const language = input.language ?? 'vi';
+  const docTitle = input.docTitle ?? source.docTitle ?? '';
+  if (!docTitle.trim()) {
+    throw new DomainError('VALIDATION', 422, 'Either envelopeId or docTitle is required');
+  }
+  const recipientRoleLabel =
+    input.recipientRoleLabel ?? source.defaultRoleLabel ?? (language === 'en' ? 'Signer' : 'Người ký');
+  const request = {
+    orgName: source.orgName,
+    docTitle,
+    recipientRoleLabel,
+    ...(input.recipientName ? { recipientName: input.recipientName } : {}),
+    tone,
+    language,
+    isReminder: Boolean(input.isReminder),
+  };
+  const fallback = buildDeterministicSignInviteDraft(request);
+
+  const buildResult = (
+    aiStatus: SignInviteDraftResult['ai'],
+    subject = fallback.subject,
+    message = fallback.message,
+  ): SignInviteDraftResult => ({
+    ai: aiStatus,
+    tainted: true,
+    subject,
+    message,
+    tone,
+    language,
+  });
+
+  if (!ai.reader?.draftInvite || source.aiStopped) {
+    return buildResult('off');
+  }
+
+  const ticket = ai.budget.take(orgId, actorRateKey(actor));
+  if (!ticket.allowed) {
+    return buildResult('busy');
+  }
+
+  const isAiStopped = async (): Promise<boolean> => {
+    const latest = await runtime.query<SignInviteDraftSource>(
+      'sign.ai.invite_draft_source',
+      {},
+      { actor, orgId },
+    );
+    return latest.aiStopped;
+  };
+
+  const baseMeter =
+    params.meter === 'runtime'
+      ? memberMeter(runtime as Runtime, actor, params.meterOptions ?? {})
+      : params.meter;
+  const guardedMeter = guardAiMeter(baseMeter, {
+    isStopped: isAiStopped,
+    stoppedError: () => new SignAiStoppedError(),
+  });
+
+  try {
+    const runDraftInvite = ai.reader.draftInvite.bind(ai.reader);
+    const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () => runDraftInvite(request));
+
+    if (await isAiStopped()) {
+      return buildResult('off');
+    }
+    if (aiRes.kind === 'none' || !aiRes.subject || !aiRes.message) {
+      return buildResult('failed');
+    }
+    return buildResult('used', aiRes.subject, aiRes.message);
+  } catch (error: unknown) {
+    if (error instanceof SignAiStoppedError) {
+      return buildResult('off');
+    }
+    if (error instanceof AiBudgetExhaustedError) {
+      return buildResult('budget');
+    }
+    if (error instanceof AiMeterMissingError) {
+      throw error;
+    }
+    if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {
+      throw error;
+    }
+    console.error('[sign-ai] invite draft failed', error instanceof Error ? error.name : typeof error);
+    return buildResult('failed');
   } finally {
     ticket.release();
   }

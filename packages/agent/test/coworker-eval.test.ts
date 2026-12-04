@@ -902,6 +902,14 @@ function createStubRuntime() {
         },
         usage: zeroUsage,
       }),
+      inviteDraft: async () => ({
+        output: {
+          subject: 'Moi ky tai lieu: Hop dong cung cap dich vu phan mem',
+          message:
+            'Kinh gui Tran Van Nam, Cong ty TNHH Minh Anh moi ban xem xet va ky tai lieu voi vai tro Giam doc Ben B.',
+        },
+        usage: zeroUsage,
+      }),
     }),
     signAcceptance: new SignAcceptanceReader(STUB_CONFIG, async () => ({
       output: { bullets: [{ text: 'Ban giao ma nguon trang chu cho Du an Website.', taskIds: ['task-1'] }] },

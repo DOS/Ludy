@@ -61,6 +61,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_projects.github_webhook_hook': 'per-connection PAT GitHub webhook SHA-256 secret hashes and refusal counters: definer-only credential metadata',
   'ludy_projects.github_webhook_notice': 'transient raw GitHub webhook buffers deleted on worker claim and 10-minute sweep: definer-only machinery',
   'ludy_projects.github_sync_delivery': 'idempotent inbound/outbound GitHub sync delivery metadata ledger: definer-only operational machinery',
+  'ludy_projects.task_attachment_blob_cleanup': 'async BlobStore deletion sweep queue for deleted project task attachments (#6340): definer-only machinery',
   'ludy_hr.attendance_qr_config': 'office attendance QR check-in SHA-256 secret hashes: operational credential config',
   'ludy_hr.interview_booking_link': '1-time candidate interview slot-picker token hashes: credentials',
   'ludy_hr.pulse_participation': 'keyed HMAC participation tokens preventing duplicate pulse eNPS submissions: definer-only privacy machinery',

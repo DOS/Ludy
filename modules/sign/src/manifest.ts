@@ -226,6 +226,21 @@ export const SIGN_ORG_STAMP_TABLE = columns([
   'updated_at',
 ]);
 
+export const SIGN_BRAND_SETTINGS_TABLE = columns([
+  'org_id',
+  'id',
+  'display_name',
+  'logo_data_url',
+  'accent_color',
+  'footer_text',
+  'default_email_greeting',
+  'hide_ludy_badge',
+  'version',
+  'updated_by',
+  'created_at',
+  'updated_at',
+]);
+
 export const SIGN_EVENT_TABLE = columns(
   [
     'org_id',
@@ -457,6 +472,7 @@ export const signManifest = defineModule({
         { key_sha256: 'sensitive' },
       ),
       blob_doomed: columns(['storage_key', 'queued_at', 'not_before', 'claimed_until', 'attempts']),
+      brand_settings: SIGN_BRAND_SETTINGS_TABLE,
       bulk_send: SIGN_BULK_SEND_TABLE,
       bulk_send_recipient: SIGN_BULK_SEND_RECIPIENT_TABLE,
       ca_connection: columns(

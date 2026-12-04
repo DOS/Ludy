@@ -595,6 +595,8 @@ services:
     memswap_limit: ${BOT_MEM_LIMIT:-128m}
     cpus: 0.5
     pids_limit: 64
+    environment:
+      BOT_KERNEL_URL: ${BOT_KERNEL_URL:-http://ludy:8080}
     networks:
       bot:
 

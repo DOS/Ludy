@@ -190,6 +190,7 @@ import {
   compareSignPdfVersions,
   draftSignCommentReply,
   draftEnvelopePostSealSummary,
+  draftSignInviteMessage,
   evaluateEnvelopePlaybook,
   generateSignApprovalBrief,
   prefillSignTemplateVariables,
@@ -2530,6 +2531,12 @@ export function createRpcHandler(
       liveStart: os.meetings.liveStart.handler(meetingsCommand('meetings.live.start')),
       liveTick: os.meetings.liveTick.handler(meetingsCommand('meetings.live.tick')),
       liveStop: os.meetings.liveStop.handler(meetingsCommand('meetings.live.stop')),
+      // Meeting bot consent, status, and one-click stop and delete (ADR-0052 L4b-5, #6083).
+      bot: {
+        status: os.meetings.bot.status.handler(meetingsQuery('meetings.bot.status')),
+        confirmNotice: os.meetings.bot.confirmNotice.handler(meetingsCommand('meetings.bot.confirm_notice')),
+        stop: os.meetings.bot.stop.handler(meetingsCommand('meetings.bot.stop')),
+      },
       // The running notes, from the new lines and the previous notes only (the same stage A shape as the summary, see member-vy-ports.ts).
       liveNotes: os.meetings.liveNotes.handler(({ context, input }) =>
         inOrg(context, (orgId, actor) => runLiveNotes({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input.meetingId)),
@@ -6969,6 +6976,17 @@ export function createRpcHandler(
       exportWorkloadCsv: os.projects.exportWorkloadCsv.handler(projectsQuery('projects.workload.export_csv')),
       task: {
         setMetadata: os.projects.task.setMetadata.handler(projectsCommand('projects.task.set_metadata')),
+        listSubIssues: os.projects.task.listSubIssues.handler(projectsQuery('projects.task.list_sub_issues')),
+        createSubIssue: os.projects.task.createSubIssue.handler(projectsCommand('projects.task.create_sub_issue')),
+        setParent: os.projects.task.setParent.handler(projectsCommand('projects.task.set_parent')),
+        attachmentsList: os.projects.task.attachmentsList.handler(projectsQuery('projects.task.attachment.list')),
+        attachmentsDelete: os.projects.task.attachmentsDelete.handler(projectsCommand('projects.task.attachment.delete')),
+      },
+      issueTemplates: {
+        list: os.projects.issueTemplates.list.handler(projectsQuery('projects.issue_template.list')),
+        create: os.projects.issueTemplates.create.handler(projectsCommand('projects.issue_template.create')),
+        update: os.projects.issueTemplates.update.handler(projectsCommand('projects.issue_template.update')),
+        delete: os.projects.issueTemplates.delete.handler(projectsCommand('projects.issue_template.delete')),
       },
       labels: {
         list: os.projects.labels.list.handler(projectsQuery('projects.label.list')),
@@ -7846,6 +7864,19 @@ export function createRpcHandler(
             }),
           ),
         ),
+        draft_invite: os.sign.ai.draft_invite.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            draftSignInviteMessage({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
       },
       acceptance: {
         draft_summary: os.sign.acceptance.draft_summary.handler(({ context, input }) =>
@@ -8336,6 +8367,13 @@ export function createRpcHandler(
           }),
         ),
         clear: os.sign.depositProfile.clear.handler(signNoIdempotencyCommand('sign.deposit_profile.clear')),
+      },
+      branding: {
+        get: os.sign.branding.get.handler(({ context }) =>
+          inSign(context, (orgId, actor) => runtime.query('sign.branding.get', {}, { actor, orgId })),
+        ),
+        save: os.sign.branding.save.handler(signCommand('sign.branding.save')),
+        reset: os.sign.branding.reset.handler(signCommand('sign.branding.reset')),
       },
       deposit: {
         set: os.sign.deposit.set.handler(signNoIdempotencyCommand('sign.envelope.deposit.set')),

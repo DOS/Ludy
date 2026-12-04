@@ -132,6 +132,8 @@ export interface ConversationDeferredThread {
   id: string;
   videoId: string;
   since: string;
+  // Where the thread's replies stopped (#3143): the next page of the replies list, read first at the next poll.
+  pageToken?: string;
 }
 
 // Pagination cursor state carried across polls for adapters whose moderation status checks span multiple pages (YouTube, #2331).

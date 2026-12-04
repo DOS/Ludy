@@ -25,3 +25,67 @@ export const zBotStarted = z.strictObject({
   grant: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
 });
 export type BotStarted = z.infer<typeof zBotStarted>;
+
+// Confirming the in-call notice (ADR-0052 L4b-5, #6083): no audio is stored by the bot until the recorder confirms participants have been told.
+export const zBotConfirmNotice = z.strictObject({
+  meetingId: zId,
+  confirmed: z.literal(true),
+});
+export type BotConfirmNotice = z.infer<typeof zBotConfirmNotice>;
+
+export const zBotNoticeConfirmed = z.strictObject({
+  sessionId: zId,
+  meetingId: zId,
+  noticeConfirmedAt: z.string(),
+});
+export type BotNoticeConfirmed = z.infer<typeof zBotNoticeConfirmed>;
+
+// One-click stop and delete (#6083): ends the session and capture, shreds live keys, and discards unfinalized live pieces and preview lines.
+export const zBotStop = z.strictObject({
+  meetingId: zId,
+});
+export type BotStop = z.infer<typeof zBotStop>;
+
+export const zBotStopped = z.strictObject({
+  meetingId: zId,
+  sessionId: zId.nullable(),
+  stopped: z.boolean(),
+  chunksDiscarded: z.number().int().min(0),
+  liveLinesDeleted: z.number().int().min(0),
+});
+export type BotStopped = z.infer<typeof zBotStopped>;
+
+export const zBotSessionStatus = z.strictObject({
+  sessionId: zId,
+  status: z.enum(BOT_SESSION_STATUSES),
+  createdAt: z.string(),
+  expiresAt: z.string(),
+  claimedAt: z.string().nullable(),
+  noticeConfirmedAt: z.string().nullable(),
+  endedAt: z.string().nullable(),
+  captureOpen: z.boolean(),
+  captureLost: z.boolean(),
+  chunkCount: z.number().int().min(0),
+});
+export type BotSessionStatusView = z.infer<typeof zBotSessionStatus>;
+
+export const zBotStatus = z.strictObject({
+  enabled: z.boolean(),
+  session: zBotSessionStatus.nullable(),
+});
+export type BotStatus = z.infer<typeof zBotStatus>;
+
+// System-only stream-ended notification (#6083): ends the bot session and closes its capture as 'lost' or 'stopped'.
+export const zBotStreamEnded = z.strictObject({
+  sessionId: zId,
+  meetingId: zId,
+  reason: z.enum(['lost', 'stopped']),
+});
+export type BotStreamEnded = z.infer<typeof zBotStreamEnded>;
+
+export const zBotStreamEndedDone = z.strictObject({
+  sessionId: zId,
+  meetingId: zId,
+  ended: z.boolean(),
+});
+export type BotStreamEndedDone = z.infer<typeof zBotStreamEndedDone>;

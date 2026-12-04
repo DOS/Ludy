@@ -91,6 +91,7 @@ export type SignBulkRecipientInput = z.infer<typeof zSignBulkRecipientInput>;
 
 export const zSignBulkCreateInput = z.strictObject({
   templateId: zId,
+  expectedTemplateVersion: z.number().int().min(1).optional(),
   title: z.string().trim().min(1).max(300),
   subject: z.string().trim().max(300).nullable().optional(),
   message: z.string().trim().max(5000).nullable().optional(),

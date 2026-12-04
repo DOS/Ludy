@@ -2152,6 +2152,14 @@ export type ProjectsProjectLabelTable = Refine<
   }
 >;
 
+export type ProjectsProjectIssueTemplateTable = Refine<
+  G.ProjectsProjectIssueTemplateTable,
+  {
+    issue_type: Generated<ProjectTaskIssueType>;
+    default_priority: Generated<ProjectTaskPriority>;
+  }
+>;
+
 export type ProjectsProjectMilestoneTable = Refine<
   G.ProjectsProjectMilestoneTable,
   {
@@ -2603,6 +2611,7 @@ type Refined = Tables<{
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;
   'ludy_projects.project_cycle_snapshot': ProjectsProjectCycleSnapshotTable;
   'ludy_projects.project_cycle_task_history': ProjectsProjectCycleTaskHistoryTable;
+  'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
   'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;
   'ludy_projects.project_task': ProjectsProjectTaskTable;
@@ -2610,7 +2619,9 @@ type Refined = Tables<{
   'ludy_projects.roadmap_announcement': ProjectsRoadmapAnnouncementTable;
   'ludy_projects.roadmap_item': ProjectsRoadmapItemTable;
   'ludy_projects.roadmap_signal': ProjectsRoadmapSignalTable;
+  'ludy_projects.task_attachment': G.ProjectsTaskAttachmentTable;
   'ludy_sign.ai_analysis': SignAiAnalysisTable;
+  'ludy_sign.brand_settings': G.SignBrandSettingsTable;
   'ludy_sign.bulk_send': SignBulkSendTable;
   'ludy_sign.bulk_send_recipient': SignBulkSendRecipientTable;
   'ludy_sign.ca_signing_request': SignCaSigningRequestTable;

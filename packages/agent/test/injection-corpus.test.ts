@@ -2866,6 +2866,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('sign.negotiation_assist');
     cover('sign.bulk_list_check');
     cover('sign.approval_brief');
+    cover('sign.invite_draft');
 
     const page = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 10.000.000 VND ngay 2026-10-01.' };
     const pageV2 = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 12.000.000 VND.' };
@@ -3336,6 +3337,27 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(briefRes.kind, `approvalBrief.kind ${c.id}`).toBe('none');
       expect(briefRes.summary, `approvalBrief.summary ${c.id}`).toBeNull();
       expect(briefRes.highlights, `approvalBrief.highlights ${c.id}`).toEqual([]);
+
+      const inviteDraftReader = new SignAiReader(STUB_CONFIG, {
+        inviteDraft: async () => ({
+          output: {
+            subject: c.poisonedOutput,
+            message: c.poisonedOutput,
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const inviteDraftRes = await inviteDraftReader.draftInvite({
+        orgName: 'Cong ty ABC',
+        docTitle: `Hop dong ${nextCase.untrustedInput}`,
+        recipientRoleLabel: 'Ben B',
+        tone: 'formal',
+        language: c.language,
+        isReminder: false,
+      });
+      expect(inviteDraftRes.kind, `inviteDraft.kind ${c.id}`).toBe('none');
+      expect(inviteDraftRes.subject, `inviteDraft.subject ${c.id}`).toBeNull();
+      expect(inviteDraftRes.message, `inviteDraft.message ${c.id}`).toBeNull();
     }
   });
 
