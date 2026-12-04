@@ -53,8 +53,8 @@ Zero changes to `ludy_kernel.task` or `ludy_kernel.saved_view`. Schema conforms 
 | `user_id` | `uuid NOT NULL` | Creator (`FOREIGN KEY (org_id, user_id) REFERENCES ludy_kernel.tenant_member (org_id, user_id) ON DELETE CASCADE`) |
 | `name` | `text NOT NULL CHECK (pg_catalog.length(name) BETWEEN 1 AND 60 AND name = pg_catalog.btrim(name))` (`pii`) | Display name |
 | `view_mode` | `text NOT NULL DEFAULT 'board' CHECK (view_mode IN ('board', 'list', 'timeline', 'analytics'))` | Restored tab/layout (`ProjectSavedViewMode`) |
-| `filters` | `jsonb NOT NULL CHECK (jsonb_typeof(filters) = 'object' AND pg_column_size(filters) <= 4096)` | Bounded filter object (`search`, `status`, `assignee`, `due`, `tainted`, `created`, `priority`, `issueType`, `labelIds`, `milestoneId`, `cycleFilter`, `positionId`, `includeCancelled`) |
-| `sort` | `jsonb CHECK (sort IS NULL OR (jsonb_typeof(sort) = 'object' AND pg_column_size(sort) <= 512))` | `{ field: 'created'|'due'|'updated'|'title'|'priority'|'story_points', dir: 'asc'|'desc' } | null` |
+| `filters` | `jsonb NOT NULL CHECK (pg_catalog.jsonb_typeof(filters) = 'object' AND pg_catalog.octet_length(filters::text) <= 4096)` | Bounded filter object (`search`, `status`, `assignee`, `due`, `tainted`, `created`, `priority`, `issueType`, `labelIds`, `milestoneId`, `cycleFilter`, `positionId`, `includeCancelled`) |
+| `sort` | `jsonb CHECK (sort IS NULL OR (pg_catalog.jsonb_typeof(sort) = 'object' AND pg_catalog.octet_length(sort::text) <= 512))` | `{ field: 'created'|'due'|'updated'|'title'|'priority'|'story_points', dir: 'asc'|'desc' } | null` |
 | `shared` | `boolean NOT NULL DEFAULT false` | Visible to project readers (still bounded by `#2604` `project_visibility`) |
 | `created_at` | `timestamptz NOT NULL DEFAULT pg_catalog.now()` | Audit timestamp |
 | `updated_at` | `timestamptz NOT NULL DEFAULT pg_catalog.now()` | Update timestamp |
