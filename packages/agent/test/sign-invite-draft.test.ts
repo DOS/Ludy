@@ -36,15 +36,12 @@ function createSpyMeter(allow = true): AiMeter & { calls: AiCall[]; usages: AiUs
   return {
     calls,
     usages,
-    async reserve(call) {
+    async admit(call) {
       calls.push(call);
-      if (!allow) throw new AiBudgetExhaustedError(call.feature);
-      return {
-        async record(usage) {
-          usages.push(usage);
-        },
-        async release() {},
-      };
+      if (!allow) throw new AiBudgetExhaustedError('org', null);
+    },
+    async record(_call, usage) {
+      usages.push(usage);
     },
   };
 }

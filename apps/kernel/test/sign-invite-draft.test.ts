@@ -15,12 +15,8 @@ const ACTOR: UserActor = { type: 'user', userId: USER_ID, aal: 'aal1' };
 const STUB_CONFIG = { baseURL: 'http://model.invalid/v1', apiKey: null, model: 'test', maxRetries: 0 };
 
 const NOOP_METER: AiMeter = {
-  async reserve() {
-    return {
-      async record() {},
-      async release() {},
-    };
-  },
+  async admit() {},
+  async record() {},
 };
 
 function makeRuntime(options: {
@@ -150,13 +146,14 @@ describe('draftSignInviteMessage (#6410)', () => {
     expect(failedRes.message).not.toContain('evil.example');
 
     const budgetMeter: AiMeter = {
-      async reserve() {
-        throw new AiBudgetExhaustedError('sign.invite_draft');
+      async admit() {
+        throw new AiBudgetExhaustedError('org', null);
       },
+      async record() {},
     };
     const throwingReader = new SignAiReader(STUB_CONFIG, {
       inviteDraft: async () => {
-        throw new AiBudgetExhaustedError('sign.invite_draft');
+        throw new AiBudgetExhaustedError('org', null);
       },
     });
     const budgetRes = await draftSignInviteMessage({
