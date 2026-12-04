@@ -368,6 +368,10 @@ export const EXPORT_TABLES = {
     from: '(SELECT e.* FROM ludy_sign.envelope e WHERE ludy_sign.is_exportable_envelope_id(e.org_id, e.id))',
     omit: [],
   },
+  'sign.envelope_approval_step': {
+    from: '(SELECT eas.* FROM ludy_sign.envelope_approval_step eas WHERE ludy_sign.is_exportable_envelope_id(eas.org_id, eas.envelope_id))',
+    omit: [],
+  },
   'sign.envelope_comment': {
     from: '(SELECT ec.* FROM ludy_sign.envelope_comment ec WHERE ludy_sign.is_exportable_envelope_id(ec.org_id, ec.envelope_id))',
     omit: ['ip_hash', 'signer_identity_hash', 'author_email_hash'],
@@ -411,6 +415,7 @@ export const EXPORT_TABLES = {
   'sign.template': { from: 'ludy_sign.template', omit: [] },
   'sign.template_document': { from: 'ludy_sign.template_document', omit: [] },
   'sign.template_role': { from: 'ludy_sign.template_role', omit: [] },
+  'sign.template_approver': { from: 'ludy_sign.template_approver', omit: [] },
   'sign.template_field': { from: 'ludy_sign.template_field', omit: [] },
   'sign.bulk_send': { from: 'ludy_sign.bulk_send', omit: [] },
   'sign.bulk_send_recipient': { from: 'ludy_sign.bulk_send_recipient', omit: [] },

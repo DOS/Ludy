@@ -191,6 +191,7 @@ import {
   draftSignCommentReply,
   draftEnvelopePostSealSummary,
   evaluateEnvelopePlaybook,
+  generateSignApprovalBrief,
   prefillSignTemplateVariables,
   proposeEnvelopeAnalysis,
   proposeEnvelopeKycCheck,
@@ -202,7 +203,7 @@ import {
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
-import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck } from './member-vy-ports.ts';
+import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
@@ -2668,7 +2669,12 @@ export function createRpcHandler(
         detach: os.meetings.minutesHr.detach.handler(meetingsCommand('meetings.minutes.detach_hr')),
       },
       search: os.meetings.search.handler(meetingsQuery('meetings.search')),
-      decisions: { list: os.meetings.decisions.list.handler(meetingsQuery('meetings.decisions.list')) },
+      decisions: {
+        list: os.meetings.decisions.list.handler(meetingsQuery('meetings.decisions.list')),
+        ask: os.meetings.decisions.ask.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => runMeetingDecisionsAsk({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: asks, price: aiPrice }, orgId, actor, input)),
+        ),
+      },
       speakingStyle: { get: os.meetings.speakingStyle.get.handler(meetingsQuery('meetings.speaking_style.get')) },
       transcript: {
         get: os.meetings.transcript.get.handler(meetingsQuery('meetings.transcript.get')),
@@ -7744,6 +7750,28 @@ export function createRpcHandler(
           remove: os.sign.envelope.document.remove.handler(signCommand('sign.envelope.document.remove')),
           reorder: os.sign.envelope.document.reorder.handler(signCommand('sign.envelope.document.reorder')),
         },
+        approval: {
+          configure: os.sign.envelope.approval.configure.handler(signNoIdempotencyCommand('sign.envelope.approval.configure')),
+          request: os.sign.envelope.approval.request.handler(signNoIdempotencyCommand('sign.envelope.approval.request')),
+          decide: os.sign.envelope.approval.decide.handler(signNoIdempotencyCommand('sign.envelope.approval.decide')),
+          withdraw: os.sign.envelope.approval.withdraw.handler(signNoIdempotencyCommand('sign.envelope.approval.withdraw')),
+          reopen: os.sign.envelope.approval.reopen.handler(signNoIdempotencyCommand('sign.envelope.approval.reopen')),
+          list: os.sign.envelope.approval.list.handler(signQuery('sign.envelope.approval.list')),
+          brief: os.sign.envelope.approval.brief.handler(({ context, input }) =>
+            inSign(context, (orgId, actor) =>
+              generateSignApprovalBrief({
+                ai: signCoworker,
+                runtime,
+                orgId,
+                actor,
+                envelopeId: input.envelopeId,
+                ...(input.language ? { language: input.language } : {}),
+                meter: aiMeter ? aiMeter(actor) : 'runtime',
+                ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+              }),
+            ),
+          ),
+        },
       },
       packet: {
         consistency_check: os.sign.packet.consistency_check.handler(({ context, input }) =>
@@ -7900,6 +7928,7 @@ export function createRpcHandler(
         roles_set: os.sign.template.roles_set.handler(signCommand('sign.template.roles_set')),
         fields_set: os.sign.template.fields_set.handler(signCommand('sign.template.fields_set')),
         archive: os.sign.template.archive.handler(signCommand('sign.template.archive')),
+        approvers_set: os.sign.template.approvers_set.handler(signNoIdempotencyCommand('sign.template.approvers_set')),
         instantiate: os.sign.template.instantiate.handler(signNoIdempotencyCommand('sign.template.instantiate')),
         prefill: os.sign.template.prefill.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>

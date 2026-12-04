@@ -603,10 +603,10 @@ suite('Projects Software Core Slice 1 (#6339, ADR-0064)', () => {
     expect(exportedJson).toContain(leLabel.id);
 
     // PDPL find + collision-safe erase
-    const found = await rt.query<{ matches: Array<{ column: string }> }>(
+    const found = await rt.execute<{ matches: Array<{ column: string }> }>(
       'kernel.personal_data.find',
       { value: 'alice@sw.test' },
-      { actor: asMfa(owner.userId), orgId: org.orgId },
+      { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
     const cols = found.matches.map((m) => m.column);
     expect(cols).toEqual(

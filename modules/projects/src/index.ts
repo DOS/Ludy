@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import type { CommandDef, QueryDef } from '@ludy/kernel-runtime';
 import {
   projectBoard,
   projectBoardSnapshots,
@@ -396,7 +397,7 @@ export {
   projectUpdate,
 } from './projects.ts';
 
-export const projectsCommands = [
+export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...baseProjectsCommands,
   projectColumnInitDefaults,
   projectColumnCreate,
@@ -431,9 +432,9 @@ export const projectsCommands = [
   projectTimeDelete,
   ...projectsWorkloadCommands,
   ...projectPortalCommands,
-];
+] as unknown as CommandDef<unknown, unknown>[];
 
-export const projectsQueries = [
+export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectList,
   projectBoardSnapshots,
   projectMemberCompletedTasks,
@@ -463,4 +464,4 @@ export const projectsQueries = [
   projectTimeExportCsv,
   ...projectsWorkloadQueries,
   ...projectPortalQueries,
-];
+] as unknown as QueryDef<unknown, unknown>[];

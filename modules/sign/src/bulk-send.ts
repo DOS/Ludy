@@ -357,6 +357,21 @@ async function resolveBulkTemplateEligibility(
     throw new DomainError('SIGN_DOCUMENT_NOT_INSPECTED', 409, 'Template PDF must pass inspection before bulk send');
   }
 
+  const defaultApprover = await ctx.trx
+    .selectFrom('ludy_sign.template_approver')
+    .select(['id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('template_id', '=', tpl.id)
+    .limit(1)
+    .executeTakeFirst();
+  if (defaultApprover) {
+    throw new DomainError(
+      'SIGN_BULK_TEMPLATE_REQUIRES_APPROVAL',
+      422,
+      'Templates with pre-send internal approvers cannot be used for bulk send',
+    );
+  }
+
   const tdRows = await ctx.trx
     .selectFrom('ludy_sign.template_document as td')
     .leftJoin('ludy_kernel.file as f', (join) =>

@@ -226,6 +226,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_email_campaigns.sql',
       // #545 (Email E8): org_purge restates the full table list with ludy_email.campaign_link added.
       'ludy_kernel_org_purge_email_analytics.sql',
+      // #6346 (eSign Slice 9a pre-send internal approvals): org_purge restates the full table list with ludy_sign.envelope_approval_step and ludy_sign.template_approver added.
+      'ludy_kernel_org_purge_sign_approval.sql',
       // #6339 (Wave 11 Slice 1): org_purge restates the full table list with ludy_projects.project_task_label, ludy_projects.project_label, and ludy_projects.project_milestone added.
       'ludy_kernel_org_purge_projects_software_core_slice1.sql',
     ]);
