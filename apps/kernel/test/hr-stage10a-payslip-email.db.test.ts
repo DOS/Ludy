@@ -354,7 +354,7 @@ suite('HR Stage 10A payslip email delivery (#2539 S10-1)', () => {
     expect(rowA.recipientHint).not.toBe(o.staffAEmail);
 
     // 3. Deliver empB with failure, verify resendFailed=false skips it, resendFailed=true re-queues it, and success settles sent.
-    const failMailer = mockMailer([{ status: 'rejected', error: 'transient', code: 'smtp_550' }]);
+    const failMailer = mockMailer([{ status: 'rejected', error: 'bad_request', code: 'smtp_550' }]);
     expect(await runEmail(o.orgId, rowB.mailMessageId!, failMailer.mailer)).toMatchObject({
       action: 'recorded',
       outcome: 'failed',
