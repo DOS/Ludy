@@ -541,8 +541,8 @@ export const conversationMerge = defineCommand({
   handler: async (ctx, input): Promise<{ merged: boolean; messages: number; notes: number }> => {
     requireSystem(ctx);
     const done = await mergeConversationInto(ctx, input.sourceConversationId, input.targetConversationId, true);
-    ctx.audit(done ? { source_conversation_id: done.sourceConversationId, target_conversation_id: done.targetConversationId, message_count: done.messages, note_count: done.notes } : { source_conversation_id: input.sourceConversationId, target_conversation_id: input.targetConversationId, merged: false });
-    return { merged: done !== null, messages: done?.messages ?? 0, notes: done?.notes ?? 0 };
+    ctx.audit(done ? { source_conversation_id: done.sourceConversationId, target_conversation_id: done.targetConversationId, message_count: done.messageCount, note_count: done.noteCount } : { source_conversation_id: input.sourceConversationId, target_conversation_id: input.targetConversationId, merged: false });
+    return { merged: done !== null, messages: done?.messageCount ?? 0, notes: done?.noteCount ?? 0 };
   },
 });
 
@@ -1192,7 +1192,7 @@ async function ingestEvents(
   }
   // The audit row holds counts only: the reserved keys are the worker's to write and are never recorded.
   const merged = mergesOfIngest.get(ctx);
-  ctx.audit({ connection_id: connectionId, ...out, ...(merged ? { merged_conversations: merged.map((m) => ({ source: m.sourceConversationId, target: m.targetConversationId, message_count: m.messages, note_count: m.notes })) } : {}) });
+  ctx.audit({ connection_id: connectionId, ...out, ...(merged ? { merged_conversations: merged.map((m) => ({ source: m.sourceConversationId, target: m.targetConversationId, message_count: m.messageCount, note_count: m.noteCount })) } : {}) });
   return reserved.length > 0 ? { ...out, images: reserved } : out;
 }
 
@@ -1347,8 +1347,8 @@ async function nestedThreadId(ctx: CommandContext, connectionId: string, provide
 interface ConversationMergeDone {
   sourceConversationId: string;
   targetConversationId: string;
-  messages: number;
-  notes: number;
+  messageCount: number;
+  noteCount: number;
 }
 // The merges one ingest made, so its single audit row names them (a notice can carry several events, and each may fold a thread).
 const mergesOfIngest = new WeakMap<object, ConversationMergeDone[]>();
@@ -1456,7 +1456,7 @@ async function mergeConversationInto(ctx: CommandContext, sourceId: string, targ
   const left = await ctx.trx.selectFrom('ludy_kernel.conversation_message').select('id').where('org_id', '=', ctx.orgId).where('conversation_id', '=', source.id).limit(1).executeTakeFirst();
   if (left) throw new DomainError('CONVERSATION_MERGE_INCOMPLETE', 409, 'Hội thoại gốc vẫn còn tin nhắn, không xóa được');
   await ctx.trx.deleteFrom('ludy_kernel.conversation').where('org_id', '=', ctx.orgId).where('id', '=', source.id).execute();
-  return { sourceConversationId: source.id, targetConversationId: target.id, messages: moved.length, notes: notes.length };
+  return { sourceConversationId: source.id, targetConversationId: target.id, messageCount: moved.length, noteCount: notes.length };
 }
 
 // Threads (#3139): a reply names its direct parent, and a reply whose parent has not been stored opens a thread named by that parent's id. When the parent

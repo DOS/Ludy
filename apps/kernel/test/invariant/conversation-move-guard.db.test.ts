@@ -153,7 +153,9 @@ suite('conversation move guard on PostgreSQL (#3139)', () => {
 
     for (const [label, text, params] of moves(o)) {
       for (const ctx of [person(o, o.member, 'member'), person(o, o.owner, 'owner'), agent(o), system(other.orgId)]) {
-        await expect(bypass(ctx, text, [...params]), `${label} by ${(ctx as { actor: string }).actor}`).rejects.toThrow(FORBIDDEN);
+        // An agent context is refused by the agent write allowlist before the guard runs; every other context meets the guard itself.
+        const refusal = (ctx as { actor: string }).actor === 'agent' ? /CONVERSATION_MOVE_FORBIDDEN|AGENT_FORBIDDEN/ : FORBIDDEN;
+        await expect(bypass(ctx, text, [...params]), `${label} by ${(ctx as { actor: string }).actor}`).rejects.toThrow(refusal);
       }
       // A transaction that entered a context and cleared its GUCs still holds the context advisory lock.
       await expect(bypass(null, text, [...params], (c) => c.query('SELECT ludy_kernel.context_reentry_guard()'))).rejects.toThrow(FORBIDDEN);
