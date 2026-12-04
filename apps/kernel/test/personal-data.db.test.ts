@@ -1539,4 +1539,161 @@ suite('finding a person in the org (#923)', () => {
       expect(serializedAudit).not.toContain(secret);
     }
   });
+  // The invoice reads (#6389): the read of an uploaded invoice, the proposal raised from it and the name of its file copy the seller and the buyer. Counted per column and handling, never listed or changed.
+  describe('invoice reads that copy the value (#6389)', () => {
+    // Long and distinctive, so a search of the JSON and the audit for them cannot hit by chance inside a random UUID (issue #6381).
+    const TAX = '0316524870001';
+    const MAIL = 'bao.cao.rare@invoice-read.test';
+    const ACCOUNT = '19036524870012';
+    const SELLER = 'Công ty Bảo Cao Hiếm';
+    const party = (name: string, extra: Record<string, unknown>) => ({ name, taxCode: null, address: 'Số 9 phố Hiếm', email: null, phone: null, ...extra });
+    const inv = (seller: Record<string, unknown>, buyer: Record<string, unknown>) => ({ source: 'einvoice_xml', series: 'C26TAB', number: '90', seller, buyer, lines: [] });
+    const ids = { postedFile: randomUUID(), plainFile: randomUUID(), otherFile: randomUUID(), postedProposal: randomUUID(), pendingProposal: randomUUID() };
+    const counts = (r: PersonalDataResult) => (r.documentReads ?? []).map((d) => `${d.column} ${d.handling} ${d.rows}`).sort();
+
+    beforeAll(async () => {
+      await admin(async (c) => {
+        await c.query('BEGIN');
+        await c.query("SET LOCAL session_replication_role = 'replica'");
+        const entity = (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`, [org.orgId])).rows[0]?.id;
+        const sha = (n: string) => randomUUID().replaceAll('-', '').padEnd(64, n);
+        // The storage key is the content address of the file (file_storage_key_content_address).
+        const file = (orgId: string, id: string, name: string, held: string | null) => {
+          const digest = sha('5');
+          return c.query(
+            `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, generation, filename, content_type, size_bytes, source, held_until) VALUES ($1, $2, $3, $4, 's3:v1', $5, 'application/pdf', 1, 'upload', $6)`,
+            [orgId, id, digest, `org/${orgId}/${digest}`, name, held],
+          );
+        };
+        // A posted invoice: its file is held, a purchase document with a journal entry names it, its proposal is executed.
+        await file(org.orgId, ids.postedFile, `hoa-don-${TAX}.pdf`, '2036-11-20T00:00:00.000Z');
+        await c.query(
+          `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, source_file_id, legal_entity_id) VALUES ($1, $2, 'finance.purchase_document.record', 'finance.purchase_document.record', 'executed', 'HĐ 90', $3::jsonb, $4, $5)`,
+          [org.orgId, ids.postedProposal, JSON.stringify({ invoice: {}, seller: party(SELLER, { taxCode: TAX, email: MAIL }), buyer: party('Người mua', {}) }), ids.postedFile, entity],
+        );
+        const doc = await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.purchase_document (org_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total, source_file_id, proposal_id) VALUES ($1, $4, 'C26TAB', '90', '2026-09-05', 100, 10, 110, $2, $3) RETURNING id`,
+          [org.orgId, ids.postedFile, ids.postedProposal, randomUUID()],
+        );
+        await c.query(`INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id) VALUES ($1, '2026-09-05', 'HĐ 90', 'finance.purchase_document', $2)`, [org.orgId, doc.rows[0]?.id]);
+        await c.query(
+          `INSERT INTO ludy_kernel.extraction (org_id, file_id, method, status, version, result, completed_at) VALUES ($1, $2, 'einvoice_xml', 'done', 1, $3::jsonb, now())`,
+          [org.orgId, ids.postedFile, JSON.stringify(inv(party(SELLER, { taxCode: TAX, email: MAIL }), party('Người mua', {})))],
+        );
+        // An unposted invoice: nothing holds its file, its proposal is pending, its read names the value as the BUYER, and holds the account number on the seller.
+        await file(org.orgId, ids.plainFile, `scan-${TAX}.pdf`, null);
+        await c.query(
+          `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, source_file_id, legal_entity_id, eligible_approvers, authors) VALUES ($1, $2, 'finance.purchase_document.record', 'finance.purchase_document.record', 'pending', 'HĐ 91', $3::jsonb, $4, $5, ARRAY[]::uuid[], '[]'::jsonb)`,
+          [org.orgId, ids.pendingProposal, JSON.stringify({ invoice: {}, seller: party('Người bán', {}), buyer: party(SELLER, { taxCode: TAX }) }), ids.plainFile, entity],
+        );
+        await c.query(
+          `INSERT INTO ludy_kernel.extraction (org_id, file_id, method, status, version, result, completed_at) VALUES ($1, $2, 'pdf_text_ai', 'done', 1, $3::jsonb, now())`,
+          [org.orgId, ids.plainFile, JSON.stringify(inv(party('Người bán', { bankAccount: ACCOUNT }), party(SELLER, { taxCode: TAX })))],
+        );
+        // Not invoices: a held file with no invoice behind it and a proposal with no invoice in its payload, both naming the value: never counted.
+        await file(org.orgId, randomUUID(), `sao-ke-${TAX}.xlsx`, '2036-11-20T00:00:00.000Z');
+        await c.query(
+          `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, legal_entity_id, eligible_approvers, authors) VALUES ($1, $2, 'other.thing', 'other.thing', 'pending', 'Khác', $3::jsonb, $4, ARRAY[]::uuid[], '[]'::jsonb)`,
+          [org.orgId, randomUUID(), JSON.stringify({ seller: party('Không phải hóa đơn', { taxCode: TAX }) }), entity],
+        );
+        // The same value in ANOTHER org's unposted read, proposal and file name: never found here.
+        await file(other.orgId, ids.otherFile, `scan-${TAX}.pdf`, null);
+        await c.query(
+          `INSERT INTO ludy_kernel.extraction (org_id, file_id, method, status, version, result, completed_at) VALUES ($1, $2, 'pdf_text_ai', 'done', 1, $3::jsonb, now())`,
+          [other.orgId, ids.otherFile, JSON.stringify(inv(party(SELLER, { taxCode: TAX, email: MAIL }), party('Người mua', {})))],
+        );
+        await c.query('COMMIT');
+      });
+    });
+
+    const audits = async (command: string) =>
+      (await admin((c) => c.query<{ detail: unknown }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = $2 AND outcome = 'ok'`, [org.orgId, command]))).rows.map((r) => r.detail);
+
+    it('counts a posted and an unposted read, proposal and file name that hold a tax code, as kept by law or as a record, and never lists them', async () => {
+      const found = await find(TAX);
+      expect(counts(found)).toEqual([
+        'ludy_kernel.extraction.result keep_legal 1',
+        'ludy_kernel.extraction.result keep_record 1',
+        'ludy_kernel.file.filename keep_legal 1',
+        'ludy_kernel.file.filename keep_record 1',
+        'ludy_kernel.proposal.payload keep_legal 1',
+        'ludy_kernel.proposal.payload keep_record 1',
+      ]);
+      expect(found.documentReadsSkipped).toBeUndefined();
+      // Counts and reasons only: no row, no value, no name.
+      expect(found.matches.some((m) => m.column.startsWith('ludy_kernel.extraction') || m.column.startsWith('ludy_kernel.proposal') || m.column === 'ludy_kernel.file.filename')).toBe(false);
+      const shown = JSON.stringify(found.documentReads);
+      for (const secret of [TAX, MAIL, ACCOUNT, SELLER]) expect(shown).not.toContain(secret);
+      expect(found.documentReads?.find((d) => d.handling === 'keep_legal')?.reason).toContain('Accounting Law 88/2015');
+      expect(found.documentReads?.find((d) => d.handling === 'keep_record')?.reason).toContain('#61');
+    });
+
+    it('finds by an email, a bank account number or a tax code, on the seller or the buyer, and never by a name', async () => {
+      // The email is on the posted seller only (the read and its proposal); the other org holds it too.
+      expect(counts(await find(MAIL))).toEqual(['ludy_kernel.extraction.result keep_legal 1', 'ludy_kernel.proposal.payload keep_legal 1']);
+      // The bank account is on the unposted read's seller only.
+      expect(counts(await find(ACCOUNT))).toEqual(['ludy_kernel.extraction.result keep_record 1']);
+      // A name is no probe: refused as any other value that is no email, phone or code.
+      await expect(find(SELLER)).rejects.toMatchObject({ code: 'PERSONAL_DATA_QUERY' });
+    });
+
+    it("never counts another org's reads: the other org's owner finds its own, and this org's value finds nothing there that is not its own", async () => {
+      const theirs = await find(MAIL, other.owner, other.orgId);
+      expect(counts(theirs)).toEqual(['ludy_kernel.extraction.result keep_record 1']);
+      expect((await find(MAIL)).documentReads?.every((d) => d.handling === 'keep_legal')).toBe(true);
+    });
+
+    it('says so when the scan is stopped by the statement timeout, and never reports the reads as empty', async () => {
+      const slow = new URL(adminUrl);
+      slow.username = 'ludy_app';
+      slow.password = 'test-app-pw';
+      const fastPool = createPool({ connectionString: slow.toString(), max: 2, statementTimeoutMs: 400 });
+      const quick = new Runtime(createDb(fastPool), { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
+      const blocker = new pg.Client({ connectionString: adminUrl });
+      await blocker.connect();
+      try {
+        // A lock on the reads makes the scan wait until the timeout stops it.
+        await blocker.query('BEGIN');
+        await blocker.query('LOCK TABLE ludy_kernel.extraction IN ACCESS EXCLUSIVE MODE');
+        const found = await quick.execute<PersonalDataResult>('kernel.personal_data.find', { value: TAX }, { actor: asUser(org.owner), orgId: org.orgId });
+        expect(found.documentReadsSkipped).toBe(true);
+        expect(found.documentReads).toBeUndefined();
+        const erased = await quick.execute<PersonalDataErasure>('kernel.personal_data.erase', { value: TAX }, { actor: asMfa(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() });
+        expect(erased.kept).toContainEqual({ column: 'ludy_kernel.extraction.result', rows: 0, reason: expect.stringContaining('too large to search in time') });
+      } finally {
+        await blocker.query('ROLLBACK').catch(() => undefined);
+        await blocker.end();
+        await fastPool.end();
+      }
+    });
+
+    it('lists them as kept on an erasure, removes none, and leaves no value or hash in the answer or the audit trail', async () => {
+      const before = await admin((c) =>
+        c.query<{ n: string }>(
+          `SELECT (SELECT count(*) FROM ludy_kernel.extraction WHERE org_id = $1) + (SELECT count(*) FROM ludy_kernel.proposal WHERE org_id = $1) + (SELECT count(*) FROM ludy_kernel.file WHERE org_id = $1) AS n`,
+          [org.orgId],
+        ),
+      );
+      const erased = await erase(TAX);
+      for (const column of ['ludy_kernel.extraction.result', 'ludy_kernel.proposal.payload', 'ludy_kernel.file.filename']) {
+        expect(erased.kept).toContainEqual({ column, rows: 1, reason: expect.stringContaining('Accounting Law 88/2015') });
+        expect(erased.kept).toContainEqual({ column, rows: 1, reason: expect.stringContaining('#61') });
+        expect(erased.erased.some((e) => e.column === column)).toBe(false);
+      }
+      const after = await admin((c) =>
+        c.query<{ n: string }>(
+          `SELECT (SELECT count(*) FROM ludy_kernel.extraction WHERE org_id = $1) + (SELECT count(*) FROM ludy_kernel.proposal WHERE org_id = $1) + (SELECT count(*) FROM ludy_kernel.file WHERE org_id = $1) AS n`,
+          [org.orgId],
+        ),
+      );
+      expect(after.rows[0]?.n).toBe(before.rows[0]?.n);
+      const everything = JSON.stringify([erased, await audits('kernel.personal_data.erase'), await audits('kernel.personal_data.find')]);
+      for (const secret of [TAX, MAIL, ACCOUNT, SELLER]) expect(everything).not.toContain(secret);
+    });
+
+    it('stays for owners and admins only (a member cannot search)', async () => {
+      await expect(find(TAX, org.member)).rejects.toMatchObject({ status: 403 });
+      expect(counts(await find(TAX, org.admin)).length).toBeGreaterThan(0);
+    });
+  });
 });

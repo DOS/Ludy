@@ -29,8 +29,11 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_cycle',
       'project_cycle_snapshot',
       'project_cycle_task_history',
+      'project_label',
       'project_member',
+      'project_milestone',
       'project_task',
+      'project_task_label',
       'project_triage_item',
       'roadmap_announcement',
       'roadmap_board',
@@ -82,6 +85,16 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.project_task.cycle_id).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_task.story_points).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_task.recurrence).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_task.priority).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_task.issue_type).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_task.milestone_id).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_label.name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_label.color_token).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_label.description).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_milestone.name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_milestone.description).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_milestone.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_task_label.label_id).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.task_dependency.blocker_task_id).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.task_dependency.blocked_task_id).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.time_entry.note).toBe('pii');
@@ -110,7 +123,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 92 commands and 50 queries with consistent module prefix', () => {
+  it('exports all 99 commands and 52 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.capacity.upsert',
       'projects.column.create',
@@ -136,8 +149,14 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.github.record_outbound',
       'projects.github.repo.bind',
       'projects.github.repo.unbind',
+      'projects.label.create',
+      'projects.label.delete',
+      'projects.label.update',
       'projects.member.add',
       'projects.member.remove',
+      'projects.milestone.create',
+      'projects.milestone.delete',
+      'projects.milestone.update',
       'projects.portal.feedback.reply',
       'projects.portal.link.create',
       'projects.portal.link.revoke',
@@ -183,6 +202,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.task.set_cycle',
       'projects.task.set_dates',
       'projects.task.set_estimate',
+      'projects.task.set_metadata',
       'projects.task.set_points',
       'projects.tasks_from_note.confirm',
       'projects.tasks_from_note.start',
@@ -220,10 +240,12 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.github.outbound_context',
       'projects.github.sync_log',
       'projects.github.task_links',
+      'projects.label.list',
       'projects.mcp.roadmap_demand_summary',
       'projects.mcp.roadmap_ideas',
       'projects.mcp.triage_summary',
       'projects.member_completed_tasks',
+      'projects.milestone.list',
       'projects.portal.feedback.list',
       'projects.portal.link.list',
       'projects.portal.status_draft_source',

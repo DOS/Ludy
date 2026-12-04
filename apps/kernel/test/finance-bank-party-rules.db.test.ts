@@ -464,4 +464,62 @@ suite('learned bank line rules (#2402)', () => {
       expect(hit, value).toMatchObject({ handling: 'keep_legal', row: { bank_ref: ref } });
     }
   });
+  it('removes the learned account rule when an owner erases by the account number, without a party matching it and without a digit or a hash in the audit trail (#2484)', async () => {
+    const mu = randomUUID();
+    const nu = randomUUID();
+    // Long and distinctive, so a search of the audit JSON cannot hit it by chance inside a random UUID (issue #6381).
+    const spaced = '7311 4820 6659 3017 2284';
+    const digits = '73114820665930172284';
+    const short = '9988776';
+    const branch = await admin(async (c) => {
+      await c.query(`INSERT INTO ludy_kernel.party (org_id, id, name) VALUES ($1, $2, 'Công ty Mu Trade'), ($1, $3, 'Công ty Nu Trade')`, [org.orgId, mu, nu]);
+      return (await c.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh Mu', 'branch', $2) RETURNING id`, [org.orgId, ownerId])).rows[0]!.id;
+    });
+    expect(
+      (await importLines(org.slug, member, [row('05/12/2026', '1.110.000', 'RE1', 'GD 51', spaced), row('05/12/2026', '1.120.000', 'RE2', 'GD 52', short)], 'sao-ke-xoa-tai-khoan.xlsx')).status,
+    ).toBe(200);
+    await refresh();
+    // Learned through the real path: the finance learner hashes the key, the party is never named by the account.
+    await matchByHand('RE1', '2026-12-05', mu, '1110000', { kind: 'manual' });
+    await matchByHand('RE2', '2026-12-05', nu, '1120000', { kind: 'manual' });
+    const learned = (await rules()).filter((r) => r.party_id === mu || r.party_id === nu);
+    expect(learned.map((r) => `${r.party_id === mu ? 'mu' : 'nu'}:${r.kind}`).sort()).toEqual(['mu:account', 'nu:account']);
+    const hashOfMu = learned.find((r) => r.party_id === mu)!.key_hash as string;
+    const others = async () => admin(async (c) => (await c.query<{ n: string }>('SELECT count(*) AS n FROM ludy_finance.bank_party_rule WHERE org_id <> $1', [org.orgId])).rows[0]!.n);
+    const othersBefore = await others();
+
+    // An owner cannot be limited to some entities: a role limited to one entity leaves their scope whole-org (enter_context gives an owner and an admin '*'), so no rule is hidden from this delete.
+    await admin(async (c) => {
+      await c.query(`INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [org.orgId, ownerId, branch, ownerId]);
+    });
+    const actor = { type: 'user' as const, userId: ownerId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) };
+    const entities = await runtime.query<Array<{ id: string }>>('finance.legal_entities.list', {}, { actor, orgId: org.orgId });
+    expect(entities.length).toBeGreaterThanOrEqual(2);
+    expect(entities.map((e) => e.id)).toContain(branch);
+
+    // A value of 7 digits is no probe (the finder's own gate): refused, and the rule of that account stays.
+    await expect(runtime.execute('kernel.personal_data.erase', { value: short }, { actor, orgId: org.orgId, idempotencyKey: randomUUID() })).rejects.toMatchObject({ code: 'PERSONAL_DATA_QUERY' });
+    expect((await rules()).some((r) => r.party_id === nu)).toBe(true);
+
+    // The account number of 20 digits, typed with spaces, removes exactly the rule learned from it: the erase and the learner build the same key.
+    const erased = await runtime.execute<{ erased: Array<{ column: string; rows: number }> }>('kernel.personal_data.erase', { value: spaced }, { actor, orgId: org.orgId, idempotencyKey: randomUUID() });
+    expect(erased.erased).toEqual(expect.arrayContaining([{ column: 'ludy_finance.bank_party_rule.key_hash', rows: 1 }]));
+    expect((await rules()).some((r) => r.party_id === mu)).toBe(false);
+    expect((await rules()).some((r) => r.party_id === nu)).toBe(true);
+    expect(await others()).toBe(othersBefore);
+    // The books keep the voucher the rule was learned from, and the line with its account number as evidence.
+    expect(await admin(async (c) => (await c.query(`SELECT 1 FROM ludy_finance.cash_voucher WHERE party_id = $1`, [mu])).rowCount)).toBe(1);
+    expect(await admin(async (c) => (await c.query<{ a: string }>(`SELECT counterparty_account AS a FROM ludy_finance.bank_line WHERE bank_ref = 'RE1'`)).rows[0]?.a)).toBe(digits);
+    // The answer and the audit trail of the erasure carry no digit of the number and no hash.
+    expect(JSON.stringify(erased)).not.toContain(digits);
+    expect(JSON.stringify(erased)).not.toContain(hashOfMu);
+    const audit = await admin(async (c) => (await c.query<{ detail: unknown }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.personal_data.erase'`, [org.orgId])).rows);
+    expect(audit.length).toBeGreaterThan(0);
+    expect(JSON.stringify(audit)).not.toContain(digits);
+    expect(JSON.stringify(audit)).not.toContain(spaced);
+    expect(JSON.stringify(audit)).not.toContain(hashOfMu);
+    // Erasing the same number again finds no rule and says nothing about one.
+    const again = await runtime.execute<{ erased: Array<{ column: string; rows: number }> }>('kernel.personal_data.erase', { value: digits }, { actor, orgId: org.orgId, idempotencyKey: randomUUID() });
+    expect(again.erased.some((e) => e.column === 'ludy_finance.bank_party_rule.key_hash')).toBe(false);
+  });
 });

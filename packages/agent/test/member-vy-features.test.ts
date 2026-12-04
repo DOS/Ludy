@@ -33,6 +33,7 @@ describe('member-Vy features (agent side)', () => {
       'meetings.label_suggest': { module: 'meetings', expiryMinutes: 30 },
       'meetings.followup_note': { module: 'meetings', expiryMinutes: 30 },
       'meetings.followup_reply': { module: 'meetings', expiryMinutes: 30 },
+      'meetings.quote_check': { module: 'meetings', expiryMinutes: 30 },
       'meetings.deal_update': { module: 'meetings', expiryMinutes: 30 },
       'meetings.digest': { module: 'meetings', expiryMinutes: 30 },
       'meetings.assignee': { module: 'meetings', expiryMinutes: 30 },

@@ -90,7 +90,7 @@ const MACHINERY = new Set([
   'ludy_kernel.subject_key',
   // The wrapped data key of a meeting's media (ADR-0047 point 4): definer-only, no login role grant.
   'ludy_meetings.media_key',
-  // #6080 (L4b-2, ADR-0052): the session of a meeting bot and the SHA-256 of its capture grant (never the grant): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
+  // #6080 (L4b-2, ADR-0052): the session of a meeting bot and the SHA-256 of its capture grant (never the grant): reached only by definers, RLS enabled, no login role grant. Its table landed in #6089, which removed it from PENDING_TABLES.
   'ludy_meetings.bot_session',
   // #3164 (meetings integrations A6): a member's own webhook for the minutes they publish (address and sealed secret) and its deliveries, a body that is wiped when the delivery settles:
   // reached only by definers, no login role grant. Land before their tables (PENDING_TABLES).
@@ -143,8 +143,6 @@ const MACHINERY = new Set([
 // until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
-  // #545 (Email E8, step 1 of 2): campaign recorded clickable links and click counts (zero PII, system-inserted, definer-incremented, tenant-SELECTable).
-  'ludy_email.campaign_link',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -155,26 +153,24 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
+  // Stage 10 HR (#2539, #6406, #6408, Step 0): payslip email delivery log, multi-run salary advance installment schedule, and employee training/certificate expiry log (org_id, le_scope, apply_tenant_rls).
+  'ludy_hr.employee_certificate',
+  'ludy_hr.payslip_email_delivery',
+  'ludy_hr.salary_advance_installment',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
-  // #6080 (L4b-2, ADR-0052): the session of a meeting bot (recorder, one meeting, expiry, status) and the hash of its single-use capture grant (org_id, apply_tenant_rls; definer-only machinery).
-  'ludy_meetings.bot_session',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
-  // #6290 / #6338 Step 0 (Projects Software Core, ADR-0064): Slice 1 (#6339) adds project_label, project_milestone, project_task_label;
+  // #6290 / #6338 Step 0 (Projects Software Core, ADR-0064): Slice 1 (#6339) tables landed;
   // Slice 2 (#6340) adds project_issue_template, task_attachment, and MACHINERY task_attachment_blob_cleanup.
   'ludy_projects.project_issue_template',
-  'ludy_projects.project_label',
-  'ludy_projects.project_milestone',
-  'ludy_projects.project_task_label',
   'ludy_projects.task_attachment',
   'ludy_projects.task_attachment_blob_cleanup',
+  // #6410 (eSign Slice 10a, step 0): per-org custom branding settings for signing pages and invite emails. Lands before its table.
+  'ludy_sign.brand_settings',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
-  // #6346 (eSign Slice 9a, step 0): pre-send internal approval steps on draft envelopes and default internal approvers on templates. Lands before their tables.
-  'ludy_sign.envelope_approval_step',
-  'ludy_sign.template_approver',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -235,6 +231,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.department', () => 'false'], // HR, as above.
   ['ludy_hr.dependent_request', () => 'false'], // HR, as above.
   ['ludy_hr.employee_asset_handover', () => 'false'], // HR, as above.
+  ['ludy_hr.employee_certificate', () => 'false'], // HR, as above.
   ['ludy_hr.interview_booking_link', () => 'false'], // HR, as above.
   ['ludy_hr.interview_scorecard', () => 'false'], // HR, as above.
   ['ludy_hr.job_offer', () => 'false'], // HR, as above.
@@ -255,12 +252,14 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.payroll_leave_entry', () => 'false'], // HR, as above.
   ['ludy_hr.payroll_line', () => 'false'], // HR, as above.
   ['ludy_hr.payroll_run', () => 'false'], // HR, as above.
+  ['ludy_hr.payslip_email_delivery', () => 'false'], // HR, as above.
   ['ludy_hr.payslip_receipt', () => 'false'], // HR, as above.
   ['ludy_hr.policy_acknowledgement', () => 'false'], // HR, as above.
   ['ludy_hr.probation_review', () => 'false'], // HR, as above.
   ['ludy_hr.pulse_survey', () => 'false'], // HR, as above.
   ['ludy_hr.record_minutes', () => 'false'], // HR, as above (#5914, ADR-0063).
   ['ludy_hr.recurring_allowance', () => 'false'], // HR, as above.
+  ['ludy_hr.salary_advance_installment', () => 'false'], // HR, as above.
   ['ludy_hr.salary_advance_request', () => 'false'], // HR, as above.
   ['ludy_hr.shift_assignment', () => 'false'], // HR, as above.
   ['ludy_hr.shift_swap_request', () => 'false'], // HR, as above.
@@ -349,6 +348,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_milestone', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_task_label', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.task_attachment', () => 'false'], // Projects Software Core (#6290 / #6338 / #6340, ADR-0064); read in user and system contexts only, agent contexts read none.
+  ['ludy_sign.brand_settings', () => 'false'], // Per-org custom branding settings for signing pages and invite emails (#6410 Slice 10a); user or system context only, agent reads none.
   ['ludy_sign.bulk_send', () => 'false'], // Bulk send batch header from one template (#6296 Slice 8a); user or system context only, agent reads none.
   ['ludy_sign.bulk_send_recipient', () => 'false'], // Bulk send per-recipient fan-out rows (#6296 Slice 8a); user or system context only, agent reads none.
   ['ludy_sign.deposit_profile', () => 'false'], // Org deposit VietQR bank settings (#4723); user or system context only, agent reads none.
@@ -423,6 +423,7 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.department', 'false'],
   ['ludy_hr.dependent_request', 'false'],
   ['ludy_hr.employee_asset_handover', 'false'],
+  ['ludy_hr.employee_certificate', 'false'],
   ['ludy_hr.interview_booking_link', 'false'],
   ['ludy_hr.interview_scorecard', 'false'],
   ['ludy_hr.job_offer', 'false'],
@@ -445,12 +446,14 @@ const AUTHOR_ONLY = new Map<string, string>([
   // The pay runs and their lines (#2531): owners and admins alone, as the people they pay.
   ['ludy_hr.payroll_line', 'false'],
   ['ludy_hr.payroll_run', 'false'],
+  ['ludy_hr.payslip_email_delivery', 'false'],
   ['ludy_hr.payslip_receipt', 'false'],
   ['ludy_hr.policy_acknowledgement', 'false'],
   ['ludy_hr.probation_review', 'false'],
   ['ludy_hr.pulse_survey', 'false'],
   ['ludy_hr.record_minutes', 'false'],
   ['ludy_hr.recurring_allowance', 'false'],
+  ['ludy_hr.salary_advance_installment', 'false'],
   ['ludy_hr.salary_advance_request', 'false'],
   ['ludy_hr.shift_assignment', 'false'],
   ['ludy_hr.shift_swap_request', 'false'],
@@ -3276,6 +3279,24 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #6408 (Stage 10D, Step 0): employee training course and mandatory certificate/license expiry log (owner/admin management and linked employee read in a user context; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.employee_certificate': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          employee_id: employee,
+          title: 'RLS matrix safety certificate',
+          issued_on: '2026-11-01',
+          status: 'valid',
+        },
+      };
+    },
+  },
   // #6012 (Stage 9D): 1-time time-limited candidate interview slot-picker capability link storing only SHA-256 token_hash
   // (owners and admins in a user context for creation, listing and cancellation; public candidate slot lookup and atomic single-use consume run through narrow SECURITY DEFINER RPCs; system and agent contexts read and write none).
   'ludy_hr.interview_booking_link': {
@@ -3577,6 +3598,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     update: { set: 'working_days = working_days' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), month: payrollMonth(), working_days: '26' } }),
   },
+  // #2539 (Stage 10A, Step 0): verified Email E1-E4 payslip and 03/TNCN tax notice delivery log per employee (owner/admin write and linked employee read in a user context; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.payslip_email_delivery': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      const run = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } },
+          { table: 'ludy_hr.payroll_run', values: { org_id: o.id, id: run, month: payrollMonth(), working_days: '26' } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), run_id: run, employee_id: employee, status: 'queued' },
+      };
+    },
+  },
   // #5382 (Stage 7E): internal payslip publishing receipt per finalized pay run and employee (owner/admin and linked self-employee in a user context; system and agent contexts read and write none).
   'ludy_hr.payslip_receipt': {
     update: { set: 'updated_at = updated_at' },
@@ -3696,6 +3732,41 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: { org_id: o.id, id: randomUUID(), employee_id: employee, code: 'lunch', label: 'RLS matrix lunch', amount: '730000', tax_exempt_amount: '730000', active: 'false' },
+      };
+    },
+  },
+  // #6406 (Stage 10B, Step 0): multi-run salary advance offset deduction installment schedule (mirrors salary_advance_request RLS: owner/admin, linked employee, and L1 department manager in a user context; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.salary_advance_installment': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      const request = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } },
+          {
+            table: 'ludy_hr.salary_advance_request',
+            values: {
+              org_id: o.id,
+              id: request,
+              employee_id: employee,
+              month: payrollMonth(),
+              amount: '1000000',
+              reason: 'RLS matrix',
+              status: 'pending_final',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          request_id: request,
+          employee_id: employee,
+          installment_no: 1,
+          month: payrollMonth(),
+          amount: '500000',
+          status: 'scheduled',
+        },
       };
     },
   },
@@ -5902,6 +5973,19 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         key_sha256: hex64(),
         scopes: '{sign:read}',
         created_by: o.owner,
+      },
+    }),
+  },
+  // eSign Slice 10a (#6410, step 0): per-org custom branding settings for signing pages and invite emails (UNIQUE (org_id)); user or system context only, agent reads none.
+  'ludy_sign.brand_settings': {
+    noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it, through its command',
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        display_name: 'Brand Test',
+        accent_color: '#0f766e',
+        updated_by: o.owner,
       },
     }),
   },
@@ -8478,6 +8562,46 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             }
           } finally {
             await replicaDeleteRows([...setupRows, ...agentSetupRows], 'campaign_link guard test');
+          }
+        });
+      }
+
+      if (table === 'ludy_email.marketing_setting') {
+        it('refuses system actors from initializing click_tracking_enabled = true and refuses non-manager updates to click_tracking_enabled', async () => {
+          const systemActor = actors.find((a) => a.system);
+          expect(systemActor, 'system actor in actors').toBeTruthy();
+          const { actor: orgAgentActor, setupRows: agentSetupRows } = makeOrgAgentActor('RLS matrix marketing_setting click tracking guard');
+          await adminTx(agentSetupRows);
+          try {
+            expect(
+              await probe(systemActor!, (c) =>
+                c.query(
+                  `INSERT INTO ${table} (org_id, id, click_tracking_enabled) VALUES ($1::uuid, $2::uuid, true)`,
+                  [orgs.A.id, randomUUID()],
+                ),
+              ),
+              `system inserting ${table} with click_tracking_enabled = true must be refused`,
+            ).toMatchObject({ ok: false, code: '42501' });
+
+            for (const [who, actor] of [['member', plainMember], ['viewer', viewerPerson], ['org-chart agent', orgAgentActor]] as const) {
+              expect(
+                await probe(actor, (c) =>
+                  c.query(
+                    `INSERT INTO ${table} (org_id, id, click_tracking_enabled) VALUES ($1::uuid, $2::uuid, true)`,
+                    [orgs.A.id, randomUUID()],
+                  ),
+                ),
+                `${who} inserting ${table} with click_tracking_enabled = true must be refused`,
+              ).toMatchObject({ ok: false, code: '42501' });
+              expect(
+                await probe(actor, (c) =>
+                  c.query(`UPDATE ${table} SET click_tracking_enabled = true WHERE org_id = $1`, [orgs.A.id]),
+                ),
+                `${who} updating click_tracking_enabled on ${table} must be refused`,
+              ).toMatchObject({ ok: false, code: '42501' });
+            }
+          } finally {
+            await replicaDeleteRows(agentSetupRows, 'marketing_setting click tracking guard');
           }
         });
       }

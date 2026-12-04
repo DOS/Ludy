@@ -120,6 +120,10 @@ test('an owner composes, approves, sends a marketing campaign to Mailpit, and th
   await test.step('compose campaign with [QC] prefix, submit, approve R2, and send immediately', async () => {
     await page.getByRole('tab', { name: 'Chiến dịch' }).click();
     await expect(page.getByTestId('qc-locked-prefix')).toHaveText('[QC]');
+    const guardCard = page.getByTestId('email-marketing-guard-card');
+    const clickToggle = guardCard.getByRole('checkbox', { name: /Đếm lượt nhấp liên kết/ });
+    await expect(clickToggle).not.toBeChecked();
+    await expect(guardCard.getByText(/PDPL/)).toBeVisible();
 
     await page.getByLabel('Tên chiến dịch').fill('Ưu đãi cuối năm');
     await page.getByLabel('Chủ đề tiếp thị').selectOption({ label: 'Bản tin tháng' });
@@ -135,6 +139,8 @@ test('an owner composes, approves, sends a marketing campaign to Mailpit, and th
 
     const campaignDetail = page.getByTestId('email-campaign-detail');
     await expect(campaignDetail).toBeVisible();
+    await expect(campaignDetail.getByTestId('email-campaign-analytics')).toBeVisible();
+    await expect(campaignDetail.getByText(/Đang tắt đếm lượt nhấp liên kết/)).toBeVisible();
 
     await campaignDetail.getByRole('button', { name: 'Gửi duyệt' }).click();
     await expect(page.getByText('Đã gửi chiến dịch chờ duyệt')).toBeVisible();

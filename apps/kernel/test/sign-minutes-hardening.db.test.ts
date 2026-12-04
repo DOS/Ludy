@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDb, createPool } from '@ludy/db';
+import { createDb, createPool, type Db } from '@ludy/db';
 import { hardeningViolations, migrate, setRolePasswords } from '@ludy/db/migrate';
 import {
   DEFAULT_MESSAGE_ID_DOMAIN,
@@ -24,7 +24,15 @@ import {
   kernelQueries,
   upsertIdentity,
 } from '@ludy/kernel';
-import { contentGeneration, fileKey, mintContextToken, Runtime, sha256Hex } from '@ludy/kernel-runtime';
+import {
+  contentGeneration,
+  fileKey,
+  mintContextToken,
+  Runtime,
+  sha256Hex,
+  type BlobDeleteOptions,
+  type BlobStore,
+} from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import {
   generateCertificateCode,
@@ -36,6 +44,7 @@ import {
   verifyEventChain,
   type SigningEventChainRow,
 } from '@ludy/mod-sign';
+import { sweepSignBlobs } from '../src/sign-worker.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -90,6 +99,7 @@ suite('eSign meeting_minutes hardening & offboarding export follow-ups (#4641)',
   let adminPool: pg.Pool | undefined;
   let appPool: pg.Pool | undefined;
   let workerPool: pg.Pool | undefined;
+  let workerDb: Db;
   let runtime: Runtime;
   let workerRuntime: Runtime;
 
@@ -428,7 +438,7 @@ suite('eSign meeting_minutes hardening & offboarding export follow-ups (#4641)',
     workerPool = createPool({ connectionString: loginUrl('ludy_worker', 'mtg-hard-worker-pw'), max: 3 });
 
     const appDb = createDb(appPool);
-    const workerDb = createDb(workerPool);
+    workerDb = createDb(workerPool);
 
     runtime = new Runtime(appDb, { manifests: TEST_MANIFESTS })
       .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
@@ -973,11 +983,19 @@ suite('eSign meeting_minutes hardening & offboarding export follow-ups (#4641)',
     expect(await isExportableSignFileAsOwner(crossSrc.fileId)).toBe(true);
 
     // Simulate a legacy cross-source source_file_id reference on erased meeting A without touching meeting B.
+    const crossSrcMeta = (
+      await adminPool!.query<{ storage_key: string; generation: string }>(
+        'SELECT storage_key, generation FROM ludy_kernel.file WHERE org_id = $1::uuid AND id = $2::uuid',
+        [orgId, crossSrc.fileId],
+      )
+    ).rows[0]!;
     await adminPool!.query(
       `UPDATE ludy_sign.envelope
-          SET source_file_id = $3::uuid
+          SET source_file_id = $3::uuid,
+              source_storage_key = $4::text,
+              source_generation = $5::text
         WHERE org_id = $1::uuid AND id = $2::uuid`,
-      [orgId, crossAUns.envelopeId, crossSrc.fileId],
+      [orgId, crossAUns.envelopeId, crossSrc.fileId, crossSrcMeta.storage_key, crossSrcMeta.generation],
     );
 
     expect(await isExportableSignFileAsOwner(sharedOrgSrc.fileId)).toBe(true);
@@ -1265,10 +1283,10 @@ suite('eSign meeting_minutes hardening & offboarding export follow-ups (#4641)',
     // An envelope of a meeting the erasure did not touch, and one of another org, are left as they were.
     expect((await state(other.envelopeId)).status).toBe('draft');
     expect(await state(foreign!.envelopeId, orgB)).toEqual(foreignBefore);
-    // The answer says what was kept and why: the signed envelopes (2), and the original file of each erased envelope (2); the audit row holds counts only.
+    // The answer says what was kept and why: the signed envelopes (2); the unreferenced files of erased unsigned envelopes are deleted (#6129), while audit keeps counts only.
     expect(out.kept.find((k) => k.column === 'ludy_sign.envelope')).toMatchObject({ rows: 2 });
     expect(out.kept.find((k) => k.column === 'ludy_sign.envelope')?.reason).toMatch(/signed/i);
-    expect(out.kept.find((k) => k.column === 'ludy_kernel.file')).toMatchObject({ rows: 2 });
+    expect(out.kept.find((k) => k.column === 'ludy_kernel.file')).toBeUndefined();
     const audit = await adminPool!.query<{ detail: Record<string, unknown> }>(
       "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.personal_data.erase' ORDER BY id DESC LIMIT 1",
       [orgId],
@@ -1353,14 +1371,14 @@ suite('eSign meeting_minutes hardening & offboarding export follow-ups (#4641)',
       await runtime.execute('meetings.meeting.delete', { meetingId }, { actor: asUser(recorderId), orgId });
     };
 
-    // The template clauses. Without any sharing the erased file is refused to everyone (the refusal is active); with a legacy template on it the refusal does not fire and the file reads as the same template on a live envelope does.
+    // The template clauses. Without any sharing the erased file is purged; with a legacy template created before the erasure the file stays in ludy_kernel.file and reads as the same template on a live envelope does.
     const plain = await pair('legacy-plain');
     const withTemplate = await pair('legacy-template');
+    await legacyTemplate(withTemplate.erased.sourceFileId);
+    await legacyTemplate(withTemplate.live.sourceFileId);
     await erase(plain.erasedMeeting);
     await erase(withTemplate.erasedMeeting);
     expect(await readsOf(plain.erased.sourceFileId)).toEqual([false, false, false]);
-    await legacyTemplate(withTemplate.erased.sourceFileId);
-    await legacyTemplate(withTemplate.live.sourceFileId);
     const templateErased = await readsOf(withTemplate.erased.sourceFileId);
     const templateControl = await readsOf(withTemplate.live.sourceFileId);
     expect(templateErased).toEqual(templateControl);
@@ -1368,8 +1386,6 @@ suite('eSign meeting_minutes hardening & offboarding export follow-ups (#4641)',
 
     // The template document clauses: the template's own source is another file and the erased file is its second document.
     const withDocument = await pair('legacy-document');
-    await erase(withDocument.erasedMeeting);
-    expect(await readsOf(withDocument.erased.sourceFileId)).toEqual([false, false, false]);
     const otherErased = (await ingestSignFile(asUser(recorderId), `legacy-doc-first-erased-${randomUUID()}`)).fileId;
     const otherLive = (await ingestSignFile(asUser(recorderId), `legacy-doc-first-live-${randomUUID()}`)).fileId;
     await legacyTemplate(withDocument.erased.sourceFileId, [
@@ -1380,9 +1396,619 @@ suite('eSign meeting_minutes hardening & offboarding export follow-ups (#4641)',
       { fileId: otherLive, docIndex: 1 },
       { fileId: withDocument.live.sourceFileId, docIndex: 2 },
     ]);
+    await erase(withDocument.erasedMeeting);
     const documentErased = await readsOf(withDocument.erased.sourceFileId);
     const documentControl = await readsOf(withDocument.live.sourceFileId);
     expect(documentErased).toEqual(documentControl);
     expect(documentControl.some(Boolean)).toBe(true);
+  });
+
+  it('enforces le_scope and direct definer caller gating for meeting_minutes pre-send approvers (#6346)', async () => {
+    const appDb = createDb(appPool!);
+    const branchMemberId = await upsertIdentity(appDb, {
+      issuer: 'mtg-hard',
+      subject: `branch-${randomUUID()}`,
+      email: `branch-${randomUUID()}@mtg-hard.test`,
+      name: 'Branch Scoped Member',
+    });
+    const viewerMemberId = await upsertIdentity(appDb, {
+      issuer: 'mtg-hard',
+      subject: `viewer-${randomUUID()}`,
+      email: `viewer-${randomUUID()}@mtg-hard.test`,
+      name: 'Viewer Member',
+    });
+
+    const leRow = await adminPool!.query<{ id: string }>(
+      'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1::uuid ORDER BY created_at ASC LIMIT 1',
+      [orgId],
+    );
+    const legalEntityId = leRow.rows[0]!.id;
+
+    await adminPool!.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1::uuid, $2::uuid, 'member'),
+              ($1::uuid, $3::uuid, 'viewer')`,
+      [orgId, branchMemberId, viewerMemberId],
+    );
+    await adminPool!.query(
+      `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+       VALUES ($1::uuid, $2::uuid, 'external_accountant', $3::uuid, $4::uuid)`,
+      [orgId, branchMemberId, legalEntityId, ownerId],
+    );
+
+    const orgMtgId = await createSharedMeeting({ visibility: 'org', tag: `s9a-org-${randomUUID()}` });
+    const attMtgId = await createSharedMeeting({ visibility: 'attendees', tag: `s9a-att-${randomUUID()}` });
+
+    const { envelopeId: orgEnvId } = await createUnsignedMinutesEnvelope(orgMtgId, `s9a-env-${randomUUID()}`);
+    await workerRuntime.execute(
+      'sign.envelope.inspect_complete',
+      {
+        envelopeId: orgEnvId,
+        outcome: 'passed',
+        pageCount: 1,
+        pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
+      },
+      { actor: asSystem('sign-pdf-inspect'), orgId },
+    );
+    const { signerId } = await runtime.execute<{ signerId: string }>(
+      'sign.signer.add',
+      {
+        envelopeId: orgEnvId,
+        signerRole: 'signer',
+        roleLabel: 'Nguoi ky',
+        name: 'External Signer',
+        email: 'external-signer@example.com',
+        deliveryMode: 'link',
+      },
+      { actor: asUser(recorderId), orgId },
+    );
+    await runtime.execute(
+      'sign.field.set',
+      {
+        envelopeId: orgEnvId,
+        fields: [{ signerId, fieldType: 'signature', pageNumber: 1, xNorm: 0.1, yNorm: 0.7, wNorm: 0.25, hNorm: 0.08, required: true }],
+      },
+      { actor: asUser(recorderId), orgId },
+    );
+
+    // Branch-scoped member lacks org-wide '*' le_scope and explicit meeting_reader grant, so approval request refuses them.
+    await expect(
+      runtime.execute(
+        'sign.envelope.approval.request',
+        {
+          envelopeId: orgEnvId,
+          approvalMode: 'sequential',
+          approvers: [{ userId: branchMemberId, stepOrder: 1 }],
+        },
+        { actor: asUser(recorderId), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_APPROVAL_INVALID_APPROVER', status: 422 });
+
+    // Owner (unrestricted org scope) is accepted cleanly as pre-send approver.
+    const approvedReq = await runtime.execute<{ approvalStatus: string }>(
+      'sign.envelope.approval.request',
+      {
+        envelopeId: orgEnvId,
+        approvalMode: 'sequential',
+        approvers: [{ userId: ownerId, stepOrder: 1 }],
+      },
+      { actor: asUser(recorderId), orgId },
+    );
+    expect(approvedReq.approvalStatus).toBe('pending');
+
+    const probeReader = async (callerUserId: string, meetingId: string, targetUserId: string) => {
+      const client = await appPool!.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
+          orgId,
+          makeContextToken(callerUserId),
+        ]);
+        const res = await client.query<{ ok: boolean }>(
+          'SELECT ludy_sign.is_meeting_minutes_reader_for_user($1::uuid, $2::uuid, $3::uuid) AS ok',
+          [orgId, meetingId, targetUserId],
+        );
+        await client.query('ROLLBACK');
+        return res.rows[0]?.ok ?? false;
+      } finally {
+        client.release();
+      }
+    };
+
+    // Viewer / non-reader caller probing directly receives false (zero existence oracle).
+    expect(await probeReader(viewerMemberId, orgMtgId, ownerId)).toBe(false);
+    expect(await probeReader(branchMemberId, attMtgId, ownerId)).toBe(false);
+    // Authorized recorder reads true for owner and false for branch-scoped member on org-visible meeting.
+    expect(await probeReader(recorderId, orgMtgId, ownerId)).toBe(true);
+    expect(await probeReader(recorderId, orgMtgId, branchMemberId)).toBe(false);
+  });
+
+  it('nulls erased source columns while preserving source_sha256 and hash chain, and enforces CHECK and envelope_guard invariants (#6129 Item 1)', async () => {
+    const meetingDeleteId = await createSharedMeeting({ visibility: 'org', tag: 'null-col-del' });
+    const envDel = await createUnsignedMinutesEnvelope(meetingDeleteId, 'null-col-del', { send: true });
+    const shaDel = (
+      await adminPool!.query<{ source_sha256: string }>(
+        'SELECT source_sha256 FROM ludy_sign.envelope WHERE org_id = $1::uuid AND id = $2::uuid',
+        [orgId, envDel.envelopeId],
+      )
+    ).rows[0]!.source_sha256;
+
+    await runtime.execute('meetings.meeting.delete', { meetingId: meetingDeleteId }, { actor: asUser(recorderId), orgId });
+
+    const delRow = (
+      await adminPool!.query<{
+        status: string;
+        title: string;
+        source_file_id: string | null;
+        source_storage_key: string | null;
+        source_generation: string | null;
+        source_sha256: string;
+      }>(
+        `SELECT status, title, source_file_id, source_storage_key, source_generation, source_sha256
+           FROM ludy_sign.envelope
+          WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgId, envDel.envelopeId],
+      )
+    ).rows[0]!;
+    expect(delRow).toEqual({
+      status: 'voided',
+      title: '[Erased meeting minutes]',
+      source_file_id: null,
+      source_storage_key: null,
+      source_generation: null,
+      source_sha256: shaDel,
+    });
+
+    const delEvents = await adminPool!.query<SigningEventChainRow>(
+      'SELECT * FROM ludy_sign.signing_event WHERE org_id = $1::uuid AND envelope_id = $2::uuid ORDER BY seq ASC',
+      [orgId, envDel.envelopeId],
+    );
+    expect(verifyEventChain(delEvents.rows)).toMatchObject({ valid: true });
+    expect(delEvents.rows.at(-1)?.event_type).toBe('envelope_voided');
+
+    // sign.envelope.list and sign.envelope.get hide/404 erased unsigned meeting_minutes envelopes cleanly after source columns become NULL.
+    const userList = await runtime.query<{ items: Array<{ id: string }> }>('sign.envelope.list', {}, { actor: asUser(ownerId), orgId });
+    expect(userList.items.some((item) => item.id === envDel.envelopeId)).toBe(false);
+    await expect(
+      runtime.query('sign.envelope.get', { envelopeId: envDel.envelopeId }, { actor: asUser(ownerId), orgId }),
+    ).rejects.toMatchObject({ code: 'SIGN_ENVELOPE_NOT_FOUND', status: 404 });
+
+    const recorderList = await runtime.query<{ items: Array<{ id: string }> }>('sign.envelope.list', { limit: 100 }, { actor: asUser(recorderId), orgId });
+    expect(recorderList.items.some((item) => item.id === envDel.envelopeId)).toBe(false);
+    await expect(
+      runtime.query('sign.envelope.get', { envelopeId: envDel.envelopeId }, { actor: asUser(recorderId), orgId }),
+    ).rejects.toMatchObject({ code: 'SIGN_ENVELOPE_NOT_FOUND', status: 404 });
+
+    // CHECK constraints and envelope_guard reject null source_* on non-erased rows and direct clearing attempts.
+    const liveFile = await ingestSignFile(asUser(recorderId), `guard-ck-${randomUUID()}`);
+    const standalone = await runtime.execute<{ envelopeId: string }>(
+      'sign.envelope.create',
+      { title: 'Guard Check Envelope', sourceFileId: liveFile.fileId },
+      { actor: asUser(recorderId), orgId },
+    );
+
+    const appClient = await appPool!.connect();
+    try {
+      await appClient.query('BEGIN');
+      await appClient.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
+        orgId,
+        makeContextToken(ownerId),
+      ]);
+
+      await appClient.query('SAVEPOINT sp_null_insert');
+      await expect(
+        appClient.query(
+          `INSERT INTO ludy_sign.envelope (
+             org_id, title, status, routing_mode, source_kind,
+             source_file_id, source_storage_key, source_generation, source_sha256, inspect_status, created_by
+           ) VALUES ($1::uuid, 'Null insert', 'draft', 'parallel', 'standalone', NULL, NULL, NULL, $2, 'pending', $3::uuid)`,
+          [orgId, liveFile.sha256, ownerId],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await appClient.query('ROLLBACK TO SAVEPOINT sp_null_insert');
+
+      await appClient.query('SAVEPOINT sp_direct_clear');
+      await expect(
+        appClient.query(
+          `UPDATE ludy_sign.envelope
+              SET source_file_id = NULL,
+                  source_storage_key = NULL,
+                  source_generation = NULL
+            WHERE org_id = $1::uuid AND id = $2::uuid`,
+          [orgId, standalone.envelopeId],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await appClient.query('ROLLBACK TO SAVEPOINT sp_direct_clear');
+
+      await appClient.query('SAVEPOINT sp_spoof_guc');
+      await appClient.query(`SELECT pg_catalog.set_config('ludy.sign_meeting_cleanup', $1::text, true)`, [orgId]);
+      await expect(
+        appClient.query(
+          `UPDATE ludy_sign.envelope
+              SET source_file_id = NULL,
+                  source_storage_key = NULL,
+                  source_generation = NULL
+            WHERE org_id = $1::uuid AND id = $2::uuid`,
+          [orgId, standalone.envelopeId],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await appClient.query('ROLLBACK TO SAVEPOINT sp_spoof_guc');
+      await appClient.query('ROLLBACK');
+    } finally {
+      appClient.release();
+    }
+
+    const adminClient = await adminPool!.connect();
+    try {
+      await adminClient.query('BEGIN');
+      await adminClient.query('SET LOCAL session_replication_role = replica');
+
+      await adminClient.query('SAVEPOINT sp_ck_partial');
+      await expect(
+        adminClient.query(
+          `UPDATE ludy_sign.envelope
+              SET source_storage_key = NULL
+            WHERE org_id = $1::uuid AND id = $2::uuid`,
+          [orgId, standalone.envelopeId],
+        ),
+      ).rejects.toMatchObject({ code: '23514' });
+      await adminClient.query('ROLLBACK TO SAVEPOINT sp_ck_partial');
+
+      await adminClient.query('SAVEPOINT sp_ck_non_erased');
+      await expect(
+        adminClient.query(
+          `UPDATE ludy_sign.envelope
+              SET source_file_id = NULL,
+                  source_storage_key = NULL,
+                  source_generation = NULL
+            WHERE org_id = $1::uuid AND id = $2::uuid`,
+          [orgId, standalone.envelopeId],
+        ),
+      ).rejects.toMatchObject({ code: '23514' });
+      await adminClient.query('ROLLBACK TO SAVEPOINT sp_ck_non_erased');
+
+      await adminClient.query('ROLLBACK');
+    } finally {
+      adminClient.release();
+    }
+  });
+
+  it('purges all unreferenced files of multi-doc unsigned minutes envelopes (source, envelope_document, attachment, KYC, CA PAdES) on delete and personal_data.erase, while keeping shared, held, non-FK, and signed files (#6129 Item 2, #6175)', async () => {
+    const createRichMultiDocEnvelope = async (meetingId: string, tag: string, opts: { sharedDoc1Id?: string } = {}) => {
+      const doc1File = opts.sharedDoc1Id
+        ? { fileId: opts.sharedDoc1Id, sha256: '' }
+        : await ingestSignFile(asUser(recorderId), `multi-doc1-${tag}`);
+      const doc2File = await ingestSignFile(asUser(recorderId), `multi-doc2-${tag}`);
+      const padesFile = await ingestSignFile(asSystem('sign-pdf-seal'), `multi-pades-${tag}`, 'sign_sealed');
+
+      const { envelopeId } = await runtime.execute<{ envelopeId: string }>(
+        'sign.envelope.create',
+        {
+          title: `MultiDoc ${tag}`,
+          sourceKind: 'meeting_minutes',
+          sourceId: meetingId,
+          sourceFileId: doc1File.fileId,
+        },
+        { actor: asUser(recorderId), orgId },
+      );
+      await runtime.execute(
+        'sign.envelope.document.add',
+        { envelopeId, sourceFileId: doc2File.fileId, title: `Extra Doc ${tag}` },
+        { actor: asUser(recorderId), orgId },
+      );
+
+      const { signerId } = await runtime.execute<{ signerId: string }>(
+        'sign.signer.add',
+        {
+          envelopeId,
+          signerRole: 'signer',
+          roleLabel: 'Nguoi ky',
+          name: `Signer ${tag}`,
+          email: `multi-${tag}@example.com`,
+          deliveryMode: 'link',
+        },
+        { actor: asUser(recorderId), orgId },
+      );
+      const { fieldIds } = await runtime.execute<{ fieldIds: string[] }>(
+        'sign.field.set',
+        {
+          envelopeId,
+          fields: [
+            { signerId, fieldType: 'signature', pageNumber: 1, xNorm: 0.1, yNorm: 0.7, wNorm: 0.25, hNorm: 0.08, required: true },
+            { signerId, fieldType: 'attachment', pageNumber: 1, xNorm: 0.4, yNorm: 0.7, wNorm: 0.25, hNorm: 0.08, label: 'Dinh kem', required: true },
+          ],
+        },
+        { actor: asUser(recorderId), orgId },
+      );
+
+      const docRows = await adminPool!.query<{ id: string }>(
+        'SELECT id FROM ludy_sign.envelope_document WHERE org_id = $1::uuid AND envelope_id = $2::uuid ORDER BY doc_index ASC',
+        [orgId, envelopeId],
+      );
+      for (const d of docRows.rows) {
+        await workerRuntime.execute(
+          'sign.envelope.inspect_complete',
+          {
+            envelopeId,
+            documentId: d.id,
+            outcome: 'passed',
+            pageCount: 1,
+            pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
+          },
+          { actor: asSystem('sign-pdf-inspect'), orgId },
+        );
+      }
+
+      const sent = await runtime.execute<{ links: Array<{ signerId: string; token: string }> }>(
+        'sign.envelope.send',
+        { envelopeId },
+        { actor: asUser(recorderId), orgId },
+      );
+      const tokenSha = hashSigningToken(sent.links[0]!.token);
+
+      const attBytes = Uint8Array.from(Buffer.from(`%PDF-1.4\n% multi-att-${tag}\n%%EOF\n`, 'utf8'));
+      const attSha = sha256Hex(attBytes);
+      const attRes = await appPool!.query<{ v: { status: string; fileId?: string } }>(
+        `SELECT ludy_sign.public_record_attachment(
+           $1, $2::uuid, $3, 'application/pdf', $4, $5, $6, $7, $8, 'HardeningTest/1.0'
+         ) AS v`,
+        [tokenSha, fieldIds[1]!, `att-${tag}.pdf`, attBytes.byteLength, attSha, fileKey(orgId, attSha), contentGeneration(attSha), ipHash],
+      );
+      expect(attRes.rows[0]?.v.status).toBe('ok');
+      const attFileId = attRes.rows[0]!.v.fileId!;
+
+      // Seed KYC check + CA PAdES request pointing to attachment + PAdES file.
+      const kycBytes = Uint8Array.from(Buffer.from(`%PDF-1.4\n% multi-kyc-${tag}\n%%EOF\n`, 'utf8'));
+      const kycSha = sha256Hex(kycBytes);
+      const kycFile = await workerRuntime.execute<{ fileId: string }>(
+        'kernel.file.ingest',
+        {
+          filename: `kyc-${tag}.pdf`,
+          contentType: 'application/pdf',
+          sizeBytes: kycBytes.byteLength,
+          sha256: kycSha,
+          storageKey: fileKey(orgId, kycSha),
+          generation: contentGeneration(kycSha),
+          source: 'sign_attachment',
+        },
+        { actor: asSystem('sign-kyc'), orgId },
+      );
+
+      const caConnId = randomUUID();
+      await adminPool!.query(
+        `INSERT INTO ludy_sign.ca_connection (org_id, id, provider, label, key_id, secret_envelope, created_by)
+         VALUES ($1::uuid, $2::uuid, 'sandbox', $3, 'k1', 'sealed', $4::uuid)`,
+        [orgId, caConnId, `CA ${tag}`, ownerId],
+      );
+      const padesMeta = (
+        await adminPool!.query<{ storage_key: string; generation: string; sha256: string }>(
+          'SELECT storage_key, generation, sha256 FROM ludy_kernel.file WHERE org_id = $1::uuid AND id = $2::uuid',
+          [orgId, padesFile.fileId],
+        )
+      ).rows[0]!;
+      await adminPool!.query(
+        `INSERT INTO ludy_sign.kyc_check (org_id, envelope_id, field_id, file_id, file_sha256, status, mode)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, 'matched', 'manual')`,
+        [orgId, envelopeId, fieldIds[1]!, kycFile.fileId, kycSha],
+      );
+      await adminPool!.query(
+        `INSERT INTO ludy_sign.ca_signing_request (
+           org_id, envelope_id, signer_id, ca_connection_id, provider, idempotency_key,
+           digest_sha256, status, pades_file_id, pades_storage_key, pades_generation, pades_sha256, created_by
+         ) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'sandbox', $5::uuid, $6, 'signed', $7::uuid, $8, $9, $10, $11::uuid)`,
+        [orgId, envelopeId, signerId, caConnId, randomUUID(), sha256Hex(`digest-${tag}`), padesFile.fileId, padesMeta.storage_key, padesMeta.generation, padesMeta.sha256, ownerId],
+      );
+
+      return {
+        envelopeId,
+        doc1FileId: doc1File.fileId,
+        doc2FileId: doc2File.fileId,
+        attFileId,
+        kycFileId: kycFile.fileId,
+        padesFileId: padesFile.fileId,
+      };
+    };
+
+    const getFileKeys = async (ids: string[]) =>
+      (
+        await adminPool!.query<{ id: string; storage_key: string }>(
+          'SELECT id, storage_key FROM ludy_kernel.file WHERE org_id = $1::uuid AND id = ANY ($2::uuid[])',
+          [orgId, ids],
+        )
+      ).rows;
+
+    // 1. Delete meeting with multi-doc unsigned envelope -> all 5 files deleted & queued in blob_doomed.
+    const mtgDel = await createSharedMeeting({ visibility: 'org', tag: 'multi-del' });
+    const richDel = await createRichMultiDocEnvelope(mtgDel, 'multi-del');
+    const delIds = [richDel.doc1FileId, richDel.doc2FileId, richDel.attFileId, richDel.kycFileId, richDel.padesFileId];
+    const delKeyMap = new Map((await getFileKeys(delIds)).map((r) => [r.id, r.storage_key]));
+    expect(delKeyMap.size).toBe(5);
+
+    await runtime.execute('meetings.meeting.delete', { meetingId: mtgDel }, { actor: asUser(recorderId), orgId });
+
+    expect(await getFileKeys(delIds)).toEqual([]);
+    const doomedAfterDel = (
+      await adminPool!.query<{ storage_key: string }>(
+        'SELECT storage_key FROM ludy_sign.blob_doomed WHERE storage_key = ANY ($1::text[]) ORDER BY storage_key',
+        [[...delKeyMap.values()]],
+      )
+    ).rows.map((r) => r.storage_key);
+    expect(doomedAfterDel).toEqual([...delKeyMap.values()].sort());
+
+    // 2. Protected files: shared with completed envelope, held_until IS NOT NULL, non-FK proposal.source_file_id -> NOT deleted, NOT doomed.
+    const mtgProt = await createSharedMeeting({ visibility: 'org', tag: 'multi-prot' });
+    const sharedComp = await createCompletedMinutesEnvelope(mtgProt, 'prot-comp');
+    const richProt = await createRichMultiDocEnvelope(mtgProt, 'multi-prot', { sharedDoc1Id: sharedComp.sourceFileId });
+    // Put held_until on attFileId and a non-FK proposal reference on kycFileId.
+    const holdClient = await adminPool!.connect();
+    try {
+      await holdClient.query('BEGIN');
+      await holdClient.query('SET LOCAL session_replication_role = replica');
+      await holdClient.query(
+        `UPDATE ludy_kernel.file SET held_until = now() + interval '10 years' WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgId, richProt.attFileId],
+      );
+      await holdClient.query('COMMIT');
+    } catch (err) {
+      await holdClient.query('ROLLBACK');
+      throw err;
+    } finally {
+      holdClient.release();
+    }
+    await adminPool!.query(
+      `INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload, source_file_id, eligible_approvers, authors)
+       VALUES ($1::uuid, 'test', 'finance.invoice.ingest', 'pending', 'Non-FK protect', '{}'::jsonb, $2::uuid, ARRAY[$3::uuid], '[]'::jsonb)`,
+      [orgId, richProt.kycFileId, ownerId],
+    );
+
+    const protKeepIds = [sharedComp.sourceFileId, richProt.attFileId, richProt.kycFileId];
+    const protPurgeIds = [richProt.doc2FileId, richProt.padesFileId];
+    const protKeepKeys = new Map((await getFileKeys(protKeepIds)).map((r) => [r.id, r.storage_key]));
+    const protPurgeKeys = new Map((await getFileKeys(protPurgeIds)).map((r) => [r.id, r.storage_key]));
+
+    await runtime.execute('meetings.meeting.delete', { meetingId: mtgProt }, { actor: asUser(recorderId), orgId });
+
+    // Shared, held, and non-FK files remain in ludy_kernel.file and are NOT in blob_doomed; unreferenced doc2 + pades ARE deleted and doomed.
+    expect((await getFileKeys(protKeepIds)).map((r) => r.id).sort()).toEqual([...protKeepIds].sort());
+    expect(await getFileKeys(protPurgeIds)).toEqual([]);
+    const doomedKeep = await adminPool!.query<{ storage_key: string }>(
+      'SELECT storage_key FROM ludy_sign.blob_doomed WHERE storage_key = ANY ($1::text[])',
+      [[...protKeepKeys.values()]],
+    );
+    expect(doomedKeep.rows).toEqual([]);
+    const doomedPurge = await adminPool!.query<{ storage_key: string }>(
+      'SELECT storage_key FROM ludy_sign.blob_doomed WHERE storage_key = ANY ($1::text[]) ORDER BY storage_key',
+      [[...protPurgeKeys.values()]],
+    );
+    expect(doomedPurge.rows.map((r) => r.storage_key)).toEqual([...protPurgeKeys.values()].sort());
+
+    // 3. Personal-data erase on multi-doc unsigned envelope purges its files while keeping signed/completed files intact.
+    const eraseVal = 'multi.erase.6129@erase.test';
+    const mtgErase = await createSharedMeeting({ visibility: 'org', tag: 'multi-erase' });
+    await adminPool!.query(
+      `INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, 1, 5, 'Minh', $4, 'published')`,
+      [orgId, randomUUID(), mtgErase, `Noi dung can xoa ${eraseVal}`],
+    );
+    const richErase = await createRichMultiDocEnvelope(mtgErase, 'multi-erase');
+    const signedKeep = await createCompletedMinutesEnvelope(mtgErase, 'multi-erase-comp', { withAttachment: true });
+    const eraseIds = [richErase.doc1FileId, richErase.doc2FileId, richErase.attFileId, richErase.kycFileId, richErase.padesFileId];
+    const eraseKeys = new Map((await getFileKeys(eraseIds)).map((r) => [r.id, r.storage_key]));
+
+    await runtime.execute(
+      'kernel.personal_data.erase',
+      { value: eraseVal },
+      { actor: { ...asMfa(ownerId), sessionId: randomUUID() }, orgId, idempotencyKey: randomUUID() },
+    );
+
+    expect(await getFileKeys(eraseIds)).toEqual([]);
+    expect((await getFileKeys([signedKeep.sourceFileId, signedKeep.sealedFileId, signedKeep.certFileId, signedKeep.attachmentFileId!])).length).toBe(4);
+    const doomedErase = await adminPool!.query<{ storage_key: string }>(
+      'SELECT storage_key FROM ludy_sign.blob_doomed WHERE storage_key = ANY ($1::text[]) ORDER BY storage_key',
+      [[...eraseKeys.values()]],
+    );
+    expect(doomedErase.rows.map((r) => r.storage_key)).toEqual([...eraseKeys.values()].sort());
+  });
+
+  it('enforces privilege matrix on blob_doomed/blob_claim/blob_done/sign_purge_unreferenced_files and sweeps blobs safely via sweepSignBlobs (#6129 Item 2)', async () => {
+    // 1. Direct access to ludy_sign.blob_doomed, worker functions, and kernel purge helper refused for wrong roles/contexts.
+    const appClient = await appPool!.connect();
+    try {
+      await expect(appClient.query('SELECT * FROM ludy_sign.blob_doomed')).rejects.toMatchObject({ code: '42501' });
+      await expect(appClient.query('SELECT * FROM ludy_sign.blob_claim(10)')).rejects.toMatchObject({ code: '42501' });
+      await expect(appClient.query('SELECT ludy_sign.blob_done($1::text[])', [['x']])).rejects.toMatchObject({ code: '42501' });
+      await expect(
+        appClient.query('SELECT * FROM ludy_kernel.sign_purge_unreferenced_files($1::uuid, $2::uuid[])', [orgId, [randomUUID()]]),
+      ).rejects.toMatchObject({ code: '42501' });
+
+      await appClient.query('BEGIN');
+      await appClient.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, makeContextToken(ownerId)]);
+      await appClient.query('SAVEPOINT sp_app_user_doomed');
+      await expect(appClient.query('SELECT * FROM ludy_sign.blob_doomed')).rejects.toMatchObject({ code: '42501' });
+      await appClient.query('ROLLBACK TO SAVEPOINT sp_app_user_doomed');
+      await appClient.query('ROLLBACK');
+    } finally {
+      appClient.release();
+    }
+
+    const wClient = await workerPool!.connect();
+    try {
+      await expect(wClient.query('SELECT * FROM ludy_sign.blob_doomed')).rejects.toMatchObject({ code: '42501' });
+      await expect(
+        wClient.query('SELECT * FROM ludy_kernel.sign_purge_unreferenced_files($1::uuid, $2::uuid[])', [orgId, [randomUUID()]]),
+      ).rejects.toMatchObject({ code: '42501' });
+
+      await wClient.query('BEGIN');
+      await wClient.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
+      await wClient.query('SAVEPOINT sp_worker_org_claim');
+      await expect(wClient.query('SELECT * FROM ludy_sign.blob_claim(10)')).rejects.toMatchObject({ message: 'SIGN_WORKER_ONLY' });
+      await wClient.query('ROLLBACK TO SAVEPOINT sp_worker_org_claim');
+      await wClient.query('SAVEPOINT sp_worker_org_done');
+      await expect(wClient.query('SELECT ludy_sign.blob_done($1::text[])', [['x']])).rejects.toMatchObject({ message: 'SIGN_WORKER_ONLY' });
+      await wClient.query('ROLLBACK TO SAVEPOINT sp_worker_org_done');
+      await wClient.query('ROLLBACK');
+    } finally {
+      wClient.release();
+    }
+
+    // 2. Drain any prior doomed rows, then verify sweepSignBlobs behavior across unreferenced, org_referenced_blobs, and failing deletes.
+    await adminPool!.query('DELETE FROM ludy_sign.blob_doomed');
+
+    const unrefKey = fileKey(orgId, sha256Hex(`sweep-unref-${randomUUID()}`));
+    const hrRefFile = await ingestSignFile(asUser(recorderId), `sweep-hr-ref-${randomUUID()}`);
+    const hrRefKey = fileKey(orgId, hrRefFile.sha256);
+    const failKey = fileKey(orgId, sha256Hex(`sweep-fail-${randomUUID()}`));
+
+    // Reference hrRefKey via a surviving ludy_kernel.file row (so org_referenced_blobs returns it).
+    await adminPool!.query(
+      `INSERT INTO ludy_sign.blob_doomed (storage_key, not_before)
+       VALUES ($1, now() - interval '1 minute'), ($2, now() - interval '1 minute'), ($3, now() - interval '1 minute')`,
+      [unrefKey, hrRefKey, failKey],
+    );
+
+    const deletedCalls: Array<{ key: string; options: BlobDeleteOptions | undefined }> = [];
+    const present = new Set<string>([unrefKey, hrRefKey, failKey]);
+    const failing = new Set<string>([failKey]);
+    const store: BlobStore = {
+      async put() {
+        return 'content:stub';
+      },
+      async get() {
+        return new Uint8Array();
+      },
+      async delete(key: string, options?: BlobDeleteOptions) {
+        deletedCalls.push({ key, options });
+        if (failing.has(key)) throw new Error('simulated storage error');
+        present.delete(key);
+      },
+    };
+
+    const count = await sweepSignBlobs({ workerDb, store, force: true });
+    expect(count).toBe(1);
+    expect(deletedCalls).toEqual([
+      { key: unrefKey, options: { retention: 'expire' } },
+      { key: failKey, options: { retention: 'expire' } },
+    ]);
+    expect(present.has(unrefKey)).toBe(false);
+    expect(present.has(hrRefKey)).toBe(true);
+    expect(present.has(failKey)).toBe(true);
+
+    // unrefKey and hrRefKey were acked via blob_done; failKey remains leased (claimed_until > now(), attempts = 1).
+    const remaining = await adminPool!.query<{ storage_key: string; attempts: number; leased: boolean }>(
+      `SELECT storage_key, attempts, (claimed_until > now()) AS leased
+         FROM ludy_sign.blob_doomed
+        ORDER BY storage_key`,
+    );
+    expect(remaining.rows).toEqual([{ storage_key: failKey, attempts: 1, leased: true }]);
+
+    // While leased, another sweep skips failKey.
+    expect(await sweepSignBlobs({ workerDb, store, force: true })).toBe(0);
+
+    // Once lease expires and storage stops failing, sweepSignBlobs deletes failKey and drains blob_doomed.
+    failing.delete(failKey);
+    await adminPool!.query(`UPDATE ludy_sign.blob_doomed SET claimed_until = now() - interval '1 minute' WHERE storage_key = $1`, [failKey]);
+    expect(await sweepSignBlobs({ workerDb, store, force: true })).toBe(1);
+    expect(present.has(failKey)).toBe(false);
+    expect((await adminPool!.query('SELECT storage_key FROM ludy_sign.blob_doomed')).rows).toEqual([]);
   });
 });

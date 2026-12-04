@@ -472,4 +472,191 @@ suite('sign-bulk-worker recovery DB tests (#6322)', () => {
     );
     expect(offRes).toEqual({ status: 'skipped_app_off', processed: 0, failed: 0 });
   });
+
+  it('passes expectedEnvelopeId on mark_recipient_failed and leaves a concurrently retried envelope untouched', async () => {
+    const { templateId, docxSha } = await createActiveDocxTemplate('concurrent-retry-guard');
+
+    async function setupFailingDraftBatch(tag: string) {
+      const batch = await runtime.execute<{ bulkSendId: string }>(
+        'sign.bulk.create',
+        {
+          templateId,
+          title: `Worker Concurrent Retry Guard ${tag}`,
+          deliveryMode: 'email',
+          confirmedCount: 1,
+          recipients: [{ name: `Corp ${tag}`, email: `${tag}@worker-recovery.test`, mergeValues: { company_name: `Cty ${tag}` } }],
+        },
+        { actor: asUser(ownerA), orgId: orgA },
+      );
+      await runSignBulkDispatchJob(
+        { runtime: workerRuntime },
+        { orgId: orgA, kind: 'batch', bulkSendId: batch.bulkSendId },
+      );
+      const pending = await workerRuntime.query<{
+        recipients: Array<{ recipientId: string; envelopeId: string | null }>;
+      }>(
+        'sign.bulk.pending_recipients',
+        { bulkSendId: batch.bulkSendId },
+        { actor: asSystem('sign-bulk-worker'), orgId: orgA },
+      );
+      const recipientId = pending.recipients[0]!.recipientId;
+      const envelopeId = pending.recipients[0]!.envelopeId!;
+      await completeDocxMergePassed(envelopeId, docxSha, `${tag}-env1`);
+      await adminPool!.query('DELETE FROM ludy_sign.field WHERE org_id = $1 AND envelope_id = $2', [orgA, envelopeId]);
+      return { bulkSendId: batch.bulkSendId, recipientId, envelopeId };
+    }
+
+    function createConcurrentRetrySpy(bulkSendId: string, recipientId: string, oldEnvelopeId: string) {
+      let retriedEnvelopeId = '';
+      let injected = false;
+      const payloads: unknown[] = [];
+      const spyRuntime: Pick<Runtime, 'execute' | 'query' | 'appOn'> = {
+        appOn: (orgId, moduleName, opts) => workerRuntime.appOn(orgId, moduleName, opts),
+        query: <O = unknown>(name: string, rawInput: unknown, options: Parameters<Runtime['query']>[2]) =>
+          workerRuntime.query<O>(name, rawInput, options),
+        execute: async <O = unknown>(name: string, rawInput: unknown, options: Parameters<Runtime['execute']>[2]) => {
+          if (name === 'sign.bulk.mark_recipient_failed') {
+            payloads.push(rawInput);
+            if (!injected) {
+              injected = true;
+              await workerRuntime.execute(
+                'sign.bulk.mark_recipient_failed',
+                {
+                  bulkSendId,
+                  recipientId,
+                  errorCode: 'SIGN_BULK_DISPATCH_FAILED',
+                  expectedEnvelopeId: oldEnvelopeId,
+                },
+                { actor: asSystem('sign-bulk-worker-peer'), orgId: orgA },
+              );
+              await runtime.execute(
+                'sign.bulk.retry_failed',
+                { bulkSendId },
+                { actor: asUser(ownerA), orgId: orgA },
+              );
+              const retriedProc = await workerRuntime.execute<{ envelopeId: string }>(
+                'sign.bulk.process_recipient',
+                { bulkSendId, recipientId },
+                { actor: asSystem('sign-bulk-worker-peer'), orgId: orgA },
+              );
+              retriedEnvelopeId = retriedProc.envelopeId;
+            }
+          }
+          return workerRuntime.execute<O>(name, rawInput, options);
+        },
+      };
+      return { spyRuntime, payloads, getRetriedEnvelopeId: () => retriedEnvelopeId };
+    }
+
+    // 1. recipient_ready path: stale failure with expectedEnvelopeId = env1 is a no-op after concurrent retry_failed -> env1Retry.
+    const case1 = await setupFailingDraftBatch('race1');
+    const spy1 = createConcurrentRetrySpy(case1.bulkSendId, case1.recipientId, case1.envelopeId);
+    const res1 = await runSignBulkDispatchJob(
+      { runtime: spy1.spyRuntime },
+      { orgId: orgA, kind: 'recipient_ready', bulkSendId: case1.bulkSendId, envelopeId: case1.envelopeId, outcome: 'passed' },
+    );
+    expect(res1).toEqual({ status: 'completed', processed: 0, failed: 0 });
+    expect(spy1.payloads).toEqual([
+      {
+        bulkSendId: case1.bulkSendId,
+        recipientId: case1.recipientId,
+        errorCode: 'SIGN_BULK_DISPATCH_FAILED',
+        expectedEnvelopeId: case1.envelopeId,
+      },
+    ]);
+    const env1Retry = spy1.getRetriedEnvelopeId();
+    expect(env1Retry).toBeTruthy();
+    expect(env1Retry).not.toBe(case1.envelopeId);
+
+    const env1RetryRow = await adminPool!.query<{ status: string; void_reason: string | null }>(
+      'SELECT status, void_reason FROM ludy_sign.envelope WHERE org_id = $1 AND id = $2',
+      [orgA, env1Retry],
+    );
+    expect(env1RetryRow.rows[0]).toEqual({ status: 'draft', void_reason: null });
+
+    const detail1 = await runtime.query<{
+      batch: { status: string; failedCount: number };
+      recipients: Array<{ status: string; envelopeId: string | null }>;
+    }>(
+      'sign.bulk.get',
+      { bulkSendId: case1.bulkSendId },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(detail1.batch).toMatchObject({ status: 'processing', failedCount: 0 });
+    expect(detail1.recipients[0]).toMatchObject({ status: 'merging', envelopeId: env1Retry });
+
+    // 2. batch path: merging recovery with expectedEnvelopeId = env2a is a no-op after concurrent retry_failed -> env2b.
+    const case2 = await setupFailingDraftBatch('race2');
+    const spy2 = createConcurrentRetrySpy(case2.bulkSendId, case2.recipientId, case2.envelopeId);
+    const res2 = await runSignBulkDispatchJob(
+      { runtime: spy2.spyRuntime },
+      { orgId: orgA, kind: 'batch', bulkSendId: case2.bulkSendId },
+    );
+    expect(res2).toEqual({ status: 'completed', processed: 0, failed: 0 });
+    expect(spy2.payloads).toEqual([
+      {
+        bulkSendId: case2.bulkSendId,
+        recipientId: case2.recipientId,
+        errorCode: 'SIGN_BULK_DISPATCH_FAILED',
+        expectedEnvelopeId: case2.envelopeId,
+      },
+    ]);
+    const env2b = spy2.getRetriedEnvelopeId();
+    expect(env2b).toBeTruthy();
+    expect(env2b).not.toBe(case2.envelopeId);
+
+    const env2bRow = await adminPool!.query<{ status: string; void_reason: string | null }>(
+      'SELECT status, void_reason FROM ludy_sign.envelope WHERE org_id = $1 AND id = $2',
+      [orgA, env2b],
+    );
+    expect(env2bRow.rows[0]).toEqual({ status: 'draft', void_reason: null });
+
+    // 3. batch queued path: process_recipient failure passes expectedEnvelopeId = null and is a no-op if a concurrent worker already created env3.
+    const batch3 = await runtime.execute<{ bulkSendId: string }>(
+      'sign.bulk.create',
+      {
+        templateId,
+        title: 'Worker Concurrent Retry Guard 3',
+        deliveryMode: 'email',
+        confirmedCount: 1,
+        recipients: [{ name: 'Corp Race 3', email: 'race3@worker-recovery.test', mergeValues: { company_name: 'Cty Race 3' } }],
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    let env3 = '';
+    const payloads3: unknown[] = [];
+    const spy3: Pick<Runtime, 'execute' | 'query' | 'appOn'> = {
+      appOn: (orgId, moduleName, opts) => workerRuntime.appOn(orgId, moduleName, opts),
+      query: <O = unknown>(name: string, rawInput: unknown, options: Parameters<Runtime['query']>[2]) =>
+        workerRuntime.query<O>(name, rawInput, options),
+      execute: async <O = unknown>(name: string, rawInput: unknown, options: Parameters<Runtime['execute']>[2]) => {
+        if (name === 'sign.bulk.process_recipient') {
+          const procRes = await workerRuntime.execute<{ envelopeId: string }>(name, rawInput, options);
+          env3 = procRes.envelopeId;
+          throw new DomainError('SIGN_DOCX_MERGE_FAILED', 500, 'Simulated worker error after concurrent commit');
+        }
+        if (name === 'sign.bulk.mark_recipient_failed') {
+          payloads3.push(rawInput);
+        }
+        return workerRuntime.execute<O>(name, rawInput, options);
+      },
+    };
+    const res3 = await runSignBulkDispatchJob(
+      { runtime: spy3 },
+      { orgId: orgA, kind: 'batch', bulkSendId: batch3.bulkSendId },
+    );
+    expect(res3).toEqual({ status: 'completed', processed: 0, failed: 0 });
+    expect(payloads3).toHaveLength(1);
+    expect(payloads3[0]).toMatchObject({
+      bulkSendId: batch3.bulkSendId,
+      errorCode: 'SIGN_DOCX_MERGE_FAILED',
+      expectedEnvelopeId: null,
+    });
+    expect(env3).toBeTruthy();
+    const env3Row = await adminPool!.query<{ status: string; void_reason: string | null }>(
+      'SELECT status, void_reason FROM ludy_sign.envelope WHERE org_id = $1 AND id = $2',
+      [orgA, env3],
+    );
+    expect(env3Row.rows[0]).toEqual({ status: 'draft', void_reason: null });
+  });
 });

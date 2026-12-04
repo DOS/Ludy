@@ -71,6 +71,7 @@ import { hookCommands, hookQueries } from './hook.ts';
 import { liveNotesCommands } from './live-notes.ts';
 import { liveRunCommands, liveRunQueries } from './live-run.ts';
 import { liveCommands } from './live.ts';
+import { botCommands } from './bot.ts';
 import { captureCommands, captureQueries, endCapture, openCapture } from './capture.ts';
 import { liveAssembleCommands, liveAssembleQueries } from './live-assemble.ts';
 import { lockMeetingMedia, recordSealedMedia } from './media-record.ts';
@@ -85,6 +86,7 @@ import { dealUpdateCommands, dealUpdateQueries } from './deal-update.ts';
 import { nextMeetingCommands, nextMeetingQueries } from './next-meeting.ts';
 import { followupCommands, followupQueries } from './followup.ts';
 import { followupReplyCommands, followupReplyQueries } from './followup-replies.ts';
+import { quoteCheckCommands, quoteCheckQueries } from './quote-check.ts';
 import {
   dayText,
   meetingMediaDiscard,
@@ -1291,10 +1293,12 @@ export const meetingsCommands = [
   ...linkCommands,
   ...followupCommands,
   ...followupReplyCommands,
+  ...quoteCheckCommands,
   ...dealUpdateCommands,
   ...nextMeetingCommands,
   ...liveCommands,
   ...captureCommands,
+  ...botCommands,
   ...liveAssembleCommands,
   ...liveRunCommands,
   ...liveNotesCommands,
@@ -1371,6 +1375,7 @@ export const meetingsQueries = [
   ...reminderQueries,
   ...followupQueries,
   ...followupReplyQueries,
+  ...quoteCheckQueries,
   ...dealUpdateQueries,
   ...nextMeetingQueries,
   ...liveRunQueries,

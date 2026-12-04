@@ -224,6 +224,16 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_sign_bulk.sql',
       // #544 (Email E7): org_purge restates the full table list with ludy_email E7 campaign/audience/marketing_setting tables added.
       'ludy_kernel_org_purge_email_campaigns.sql',
+      // #545 (Email E8): org_purge restates the full table list with ludy_email.campaign_link added.
+      'ludy_kernel_org_purge_email_analytics.sql',
+      // #6346 (eSign Slice 9a pre-send internal approvals): org_purge restates the full table list with ludy_sign.envelope_approval_step and ludy_sign.template_approver added.
+      'ludy_kernel_org_purge_sign_approval.sql',
+      // #6080 (meeting bot session): the purge restatement that adds ludy_meetings.bot_session restates the whole list, the translation table included; its body is the previous one.
+      'ludy_kernel_org_purge_bot_session.sql',
+      // #6272 (finance reversal proposals): org_purge restates the full table list with the executed finance.journal.reverse proposal of a reversal entry kept, and the proposals a kept one resubmits.
+      'ludy_kernel_org_purge_reversal_proposal.sql',
+      // #6339 (Wave 11 Slice 1): org_purge restates the full table list with ludy_projects.project_task_label, ludy_projects.project_label, and ludy_projects.project_milestone added.
+      'ludy_kernel_org_purge_projects_software_core_slice1.sql',
     ]);
   });
 });

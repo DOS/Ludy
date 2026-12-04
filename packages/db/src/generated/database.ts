@@ -52,6 +52,7 @@ export interface LudyEmailSchema {
   'ludy_email.audience_member': EmailAudienceMemberTable;
   'ludy_email.campaign': EmailCampaignTable;
   'ludy_email.campaign_approval': EmailCampaignApprovalTable;
+  'ludy_email.campaign_link': EmailCampaignLinkTable;
   'ludy_email.campaign_recipient': EmailCampaignRecipientTable;
   'ludy_email.consent_event': EmailConsentEventTable;
   'ludy_email.marketing_setting': EmailMarketingSettingTable;
@@ -331,8 +332,11 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;
   'ludy_projects.project_cycle_snapshot': ProjectsProjectCycleSnapshotTable;
   'ludy_projects.project_cycle_task_history': ProjectsProjectCycleTaskHistoryTable;
+  'ludy_projects.project_label': ProjectsProjectLabelTable;
   'ludy_projects.project_member': ProjectsProjectMemberTable;
+  'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;
   'ludy_projects.project_task': ProjectsProjectTaskTable;
+  'ludy_projects.project_task_label': ProjectsProjectTaskLabelTable;
   'ludy_projects.project_triage_item': ProjectsProjectTriageItemTable;
   'ludy_projects.roadmap_announcement': ProjectsRoadmapAnnouncementTable;
   'ludy_projects.roadmap_board': ProjectsRoadmapBoardTable;
@@ -350,6 +354,7 @@ export interface LudySignSchema {
   'ludy_sign.ca_signing_request': SignCaSigningRequestTable;
   'ludy_sign.deposit_profile': SignDepositProfileTable;
   'ludy_sign.envelope': SignEnvelopeTable;
+  'ludy_sign.envelope_approval_step': SignEnvelopeApprovalStepTable;
   'ludy_sign.envelope_comment': SignEnvelopeCommentTable;
   'ludy_sign.envelope_deposit': SignEnvelopeDepositTable;
   'ludy_sign.envelope_document': SignEnvelopeDocumentTable;
@@ -364,6 +369,7 @@ export interface LudySignSchema {
   'ludy_sign.signer': SignSignerTable;
   'ludy_sign.signing_event': SignSigningEventTable;
   'ludy_sign.template': SignTemplateTable;
+  'ludy_sign.template_approver': SignTemplateApproverTable;
   'ludy_sign.template_document': SignTemplateDocumentTable;
   'ludy_sign.template_field': SignTemplateFieldTable;
   'ludy_sign.template_role': SignTemplateRoleTable;
@@ -1050,6 +1056,20 @@ export interface EmailCampaignApprovalTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
+/** ludy_email.campaign_link */
+export interface EmailCampaignLinkTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  campaign_id: ColumnType<string, string, NotGranted>;
+  revision: ColumnType<number, number, NotGranted>;
+  url_sha256: ColumnType<string, string, NotGranted>;
+  target_url: ColumnType<string, string, NotGranted>;
+  click_count: ColumnType<number, number | undefined, NotGranted>;
+  last_clicked_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
 /** ludy_email.campaign_recipient */
 export interface EmailCampaignRecipientTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -1131,6 +1151,7 @@ export interface EmailMarketingSettingTable {
   guard_resume_reason: string | null;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  click_tracking_enabled: Generated<boolean>;
 }
 
 /** ludy_email.sender_domain */
@@ -3958,6 +3979,8 @@ export interface KernelMailSuppressionTable {
   lifted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   lifted_by: string | null;
   lift_reason: string | null;
+  last_unsubscribed_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  last_blocked_at: ColumnType<Date | null, Date | string | null, NotGranted>;
 }
 
 /** ludy_kernel.mcp_member_table */
@@ -5396,6 +5419,17 @@ export interface ProjectsProjectCycleTaskHistoryTable {
   left_reason: string | null;
 }
 
+/** ludy_projects.project_label */
+export interface ProjectsProjectLabelTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  name: string;
+  color_token: Generated<string>;
+  description: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_projects.project_member */
 export interface ProjectsProjectMemberTable {
   org_id: string;
@@ -5403,6 +5437,21 @@ export interface ProjectsProjectMemberTable {
   project_id: string;
   user_id: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_milestone */
+export interface ProjectsProjectMilestoneTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  name: string;
+  description: string | null;
+  target_on: string | null;
+  status: Generated<string>;
+  sort_key: string;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_projects.project */
@@ -5422,6 +5471,16 @@ export interface ProjectsProjectTable {
   cycle_duration_weeks: Generated<number>;
   points_enabled: Generated<boolean>;
   visibility: Generated<string>;
+}
+
+/** ludy_projects.project_task_label */
+export interface ProjectsProjectTaskLabelTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  project_id: ColumnType<string, string, NotGranted>;
+  project_task_id: ColumnType<string, string, NotGranted>;
+  label_id: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_projects.project_task */
@@ -5444,6 +5503,9 @@ export interface ProjectsProjectTaskTable {
   story_points: number | null;
   task_number: number | null;
   estimated_minutes: number | null;
+  priority: Generated<string>;
+  issue_type: Generated<string>;
+  milestone_id: string | null;
 }
 
 /** ludy_projects.project_triage_item */
@@ -5699,6 +5761,22 @@ export interface SignDepositProfileTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_sign.envelope_approval_step */
+export interface SignEnvelopeApprovalStepTable {
+  org_id: string;
+  id: Generated<string>;
+  envelope_id: string;
+  round: number;
+  step_order: number;
+  approver_user_id: string;
+  status: string;
+  decision_note: string | null;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  decided_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_sign.envelope_comment */
 export interface SignEnvelopeCommentTable {
   org_id: string;
@@ -5836,9 +5914,9 @@ export interface SignEnvelopeTable {
   routing_mode: Generated<string>;
   source_kind: Generated<string>;
   source_id: string | null;
-  source_file_id: string;
-  source_storage_key: string;
-  source_generation: string;
+  source_file_id: string | null;
+  source_storage_key: string | null;
+  source_generation: string | null;
   source_sha256: string;
   inspect_status: Generated<string>;
   inspect_error: string | null;
@@ -5881,6 +5959,13 @@ export interface SignEnvelopeTable {
   parent_envelope_id: string | null;
   relationship_kind: string | null;
   bulk_send_id: string | null;
+  approval_mode: Generated<string>;
+  approval_status: Generated<string>;
+  approval_round: Generated<number>;
+  approval_content_hash: string | null;
+  approval_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  approval_requested_by: string | null;
+  approval_decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_sign.field */
@@ -6054,6 +6139,17 @@ export interface SignSigningEventTable {
   host_user_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
+/** ludy_sign.template_approver */
+export interface SignTemplateApproverTable {
+  org_id: string;
+  id: Generated<string>;
+  template_id: string;
+  step_order: number;
+  approver_user_id: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_sign.template_document */
 export interface SignTemplateDocumentTable {
   org_id: string;
@@ -6153,6 +6249,7 @@ export interface SignTemplateTable {
   source_docx_generation: string | null;
   source_docx_sha256: string | null;
   merge_variables_json: ColumnType<unknown, string | undefined, string>;
+  approval_mode: Generated<string>;
 }
 
 /** ludy_social.account_snapshot */

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
-import { DECISIONS_OFFSET_MAX, DECISIONS_PAGE_MAX, zDecisionRegister, zDecisionRegisterInput } from '../src/meeting-decisions.ts';
+import { ASK_HITS_MAX, ASK_LINES_MAX, ASK_QUESTION_MAX, ASK_QUESTION_MIN, ASK_SENTENCES_MAX } from '../src/meeting-ask.ts';
+import { DECISIONS_OFFSET_MAX, DECISIONS_PAGE_MAX, zDecisionAskAnswer, zDecisionAskInput, zDecisionAskLines, zDecisionRegister, zDecisionRegisterInput } from '../src/meeting-decisions.ts';
 
 const id = '0198a1b2-3c4d-7e5f-8a9b-0c1d2e3f4a5b';
 
@@ -44,5 +45,74 @@ describe('the decision register answer (#6257)', () => {
     expect(zDecisionRegister.safeParse({ rows: [{ ...row, extra: 1 }], hasMore: false, series: [], deals: [], projects: [] }).success).toBe(false);
     expect(zDecisionRegister.safeParse({ rows: [{ ...row, position: 0 }], hasMore: false, series: [], deals: [], projects: [] }).success).toBe(false);
     expect(zDecisionRegister.safeParse({ rows: [{ ...row, text: 'x'.repeat(501) }], hasMore: false, series: [], deals: [], projects: [] }).success).toBe(false);
+  });
+});
+
+describe('ask Vy about decisions (#6257 slice 2)', () => {
+  const row = { meetingId: id, meetingTitle: 'Họp', heldAt: '2026-12-01T02:00:00.000Z', heldOn: '2026-12-01', seriesId: null, position: 1, text: 'Tăng giá 5%' };
+
+  it('validates question bounds, NUL, strict keys, and scope filters on zDecisionAskInput', () => {
+    expect(zDecisionAskInput.safeParse({ question: 'Chiết khấu bao nhiêu?' }).success).toBe(true);
+    expect(zDecisionAskInput.parse({ question: '  Chiết khấu bao nhiêu?  ' }).question).toBe('Chiết khấu bao nhiêu?');
+    expect(
+      zDecisionAskInput.safeParse({
+        question: 'Chiết khấu bao nhiêu?',
+        seriesId: id,
+        dealId: id,
+        projectId: id,
+        from: '2026-12-01',
+        to: '2026-12-31',
+      }).success,
+    ).toBe(true);
+    expect(zDecisionAskInput.safeParse({ question: 'a'.repeat(ASK_QUESTION_MIN - 1) }).success).toBe(false);
+    expect(zDecisionAskInput.safeParse({ question: 'a'.repeat(ASK_QUESTION_MAX + 1) }).success).toBe(false);
+    expect(zDecisionAskInput.safeParse({ question: 'Hỏi\u0000quyết định' }).success).toBe(false);
+    expect(zDecisionAskInput.safeParse({ question: 'Chiết khấu bao nhiêu?', from: '2026-12-10', to: '2026-12-01' }).success).toBe(false);
+    expect(zDecisionAskInput.safeParse({ question: 'Chiết khấu bao nhiêu?', extra: 1 }).success).toBe(false);
+  });
+
+  it('validates zDecisionAskLines and zDecisionAskAnswer citing DecisionRegisterRow', () => {
+    expect(zDecisionAskLines.safeParse({ lines: [row] }).success).toBe(true);
+    expect(zDecisionAskLines.safeParse({ lines: Array.from({ length: ASK_LINES_MAX + 1 }, () => row) }).success).toBe(false);
+    expect(
+      zDecisionAskAnswer.safeParse({
+        state: 'answered',
+        errorCode: null,
+        sentences: [{ text: 'Tăng giá 5%.', sources: [0] }],
+        sources: [row],
+        hits: [],
+        dropped: 0,
+      }).success,
+    ).toBe(true);
+    expect(
+      zDecisionAskAnswer.safeParse({
+        state: 'failed',
+        errorCode: 'ASK_TIMEOUT',
+        sentences: [],
+        sources: [],
+        hits: Array.from({ length: ASK_HITS_MAX }, () => row),
+        dropped: 0,
+      }).success,
+    ).toBe(true);
+    expect(
+      zDecisionAskAnswer.safeParse({
+        state: 'answered',
+        errorCode: null,
+        sentences: Array.from({ length: ASK_SENTENCES_MAX + 1 }, () => ({ text: 'Tăng giá 5%.', sources: [0] })),
+        sources: [row],
+        hits: [],
+        dropped: 0,
+      }).success,
+    ).toBe(false);
+    expect(
+      zDecisionAskAnswer.safeParse({
+        state: 'failed',
+        errorCode: 'bad-code',
+        sentences: [],
+        sources: [],
+        hits: [],
+        dropped: 0,
+      }).success,
+    ).toBe(false);
   });
 });

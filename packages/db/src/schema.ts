@@ -1296,6 +1296,7 @@ export type EmailCampaignApprovalTable = Refine<
   G.EmailCampaignApprovalTable,
   { decision: ColumnType<EmailCampaignApprovalDecision, EmailCampaignApprovalDecision, G.NotGranted> }
 >;
+export type EmailCampaignLinkTable = G.EmailCampaignLinkTable;
 export type EmailCampaignRecipientTable = Refine<
   G.EmailCampaignRecipientTable,
   {
@@ -1987,8 +1988,8 @@ export type MeetingChatPostState = (typeof MEETING_CHAT_POST_STATES)[number];
 export type MeetingsChatChannelTable = Refine<G.MeetingsChatChannelTable, { kind: MeetingChatKind }>;
 export type MeetingsChatPostTable = Refine<G.MeetingsChatPostTable, { state: Generated<MeetingChatPostState> }>;
 
-// The capture session of a call (ADR-0055 slice 1, #4123; desktop kind added in slice 3, #4516): which kind of client holds a capture, and why a finished one ended.
-export const MEETING_CAPTURE_KINDS = ['extension', 'app', 'desktop'] as const;
+// The capture session of a call (ADR-0055 slice 1, #4123; desktop kind added in slice 3, #4516; bot kind in #6080): which kind of client holds a capture, and why a finished one ended.
+export const MEETING_CAPTURE_KINDS = ['extension', 'app', 'desktop', 'bot'] as const;
 export type MeetingCaptureKind = (typeof MEETING_CAPTURE_KINDS)[number];
 export const MEETING_CAPTURE_ENDED_REASONS = ['media', 'stopped', 'lost'] as const;
 export type MeetingCaptureEndedReason = (typeof MEETING_CAPTURE_ENDED_REASONS)[number];
@@ -2116,6 +2117,55 @@ export type ProjectTriageStatus = (typeof PROJECT_TRIAGE_STATUSES)[number];
 
 export const PROJECT_TRIAGE_PRIORITIES = ['urgent', 'high', 'medium', 'low', 'none'] as const;
 export type ProjectTriagePriority = (typeof PROJECT_TRIAGE_PRIORITIES)[number];
+
+export const PROJECT_TASK_PRIORITIES = ['none', 'low', 'medium', 'high', 'urgent'] as const;
+export type ProjectTaskPriority = (typeof PROJECT_TASK_PRIORITIES)[number];
+
+export const PROJECT_TASK_ISSUE_TYPES = ['task', 'bug', 'feature', 'improvement'] as const;
+export type ProjectTaskIssueType = (typeof PROJECT_TASK_ISSUE_TYPES)[number];
+
+export const PROJECT_LABEL_COLOR_TOKENS = [
+  'neutral',
+  'primary',
+  'warning',
+  'proposal',
+  'success',
+  'destructive',
+  'label-red',
+  'label-orange',
+  'label-yellow',
+  'label-green',
+  'label-teal',
+  'label-blue',
+  'label-purple',
+  'label-pink',
+] as const;
+export type ProjectLabelColorToken = (typeof PROJECT_LABEL_COLOR_TOKENS)[number];
+
+export const PROJECT_MILESTONE_STATUSES = ['open', 'completed', 'archived'] as const;
+export type ProjectMilestoneStatus = (typeof PROJECT_MILESTONE_STATUSES)[number];
+
+export type ProjectsProjectLabelTable = Refine<
+  G.ProjectsProjectLabelTable,
+  {
+    color_token: Generated<ProjectLabelColorToken>;
+  }
+>;
+
+export type ProjectsProjectMilestoneTable = Refine<
+  G.ProjectsProjectMilestoneTable,
+  {
+    status: Generated<ProjectMilestoneStatus>;
+  }
+>;
+
+export type ProjectsProjectTaskTable = Refine<
+  G.ProjectsProjectTaskTable,
+  {
+    priority: Generated<ProjectTaskPriority>;
+    issue_type: Generated<ProjectTaskIssueType>;
+  }
+>;
 
 export type ProjectsProjectTriageItemTable = Refine<
   G.ProjectsProjectTriageItemTable,
@@ -2286,6 +2336,20 @@ export const SIGN_COMMENT_STATUSES = ['open', 'answered', 'resolved'] as const;
 export type SignCommentStatus = (typeof SIGN_COMMENT_STATUSES)[number];
 export const SIGN_DEPOSIT_AMOUNT_MODES = ['fixed', 'formula'] as const;
 export type SignDepositAmountMode = (typeof SIGN_DEPOSIT_AMOUNT_MODES)[number];
+export const SIGN_APPROVAL_MODES = ['sequential', 'all', 'any'] as const;
+export type SignApprovalMode = (typeof SIGN_APPROVAL_MODES)[number];
+export const SIGN_APPROVAL_STATUSES = ['none', 'pending', 'approved', 'changes_requested'] as const;
+export type SignApprovalStatus = (typeof SIGN_APPROVAL_STATUSES)[number];
+export const SIGN_APPROVAL_STEP_STATUSES = [
+  'configured',
+  'waiting',
+  'pending',
+  'approved',
+  'changes_requested',
+  'skipped',
+  'withdrawn',
+] as const;
+export type SignApprovalStepStatus = (typeof SIGN_APPROVAL_STEP_STATUSES)[number];
 
 export type SignEnvelopeTable = Refine<
   G.SignEnvelopeTable,
@@ -2296,6 +2360,15 @@ export type SignEnvelopeTable = Refine<
     inspect_status: Generated<SignInspectStatus>;
     seal_status: SignSealStatus | null;
     relationship_kind: SignRelationshipKind | null;
+    approval_mode: Generated<SignApprovalMode>;
+    approval_status: Generated<SignApprovalStatus>;
+  }
+>;
+
+export type SignEnvelopeApprovalStepTable = Refine<
+  G.SignEnvelopeApprovalStepTable,
+  {
+    status: SignApprovalStepStatus;
   }
 >;
 
@@ -2347,8 +2420,10 @@ export type SignTemplateTable = Refine<
     routing_mode: Generated<SignRoutingMode>;
     inspect_status: Generated<SignInspectStatus>;
     status: Generated<SignTemplateStatus>;
+    approval_mode: Generated<SignApprovalMode>;
   }
 >;
+export type SignTemplateApproverTable = G.SignTemplateApproverTable;
 export type SignTemplateDocumentTable = Refine<
   G.SignTemplateDocumentTable,
   { inspect_status: Generated<SignInspectStatus> }
@@ -2424,6 +2499,7 @@ type Refined = Tables<{
   'ludy_email.audience_member': EmailAudienceMemberTable;
   'ludy_email.campaign': EmailCampaignTable;
   'ludy_email.campaign_approval': EmailCampaignApprovalTable;
+  'ludy_email.campaign_link': EmailCampaignLinkTable;
   'ludy_email.campaign_recipient': EmailCampaignRecipientTable;
   'ludy_email.consent_event': EmailConsentEventTable;
   'ludy_email.marketing_setting': EmailMarketingSettingTable;
@@ -2527,6 +2603,9 @@ type Refined = Tables<{
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;
   'ludy_projects.project_cycle_snapshot': ProjectsProjectCycleSnapshotTable;
   'ludy_projects.project_cycle_task_history': ProjectsProjectCycleTaskHistoryTable;
+  'ludy_projects.project_label': ProjectsProjectLabelTable;
+  'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;
+  'ludy_projects.project_task': ProjectsProjectTaskTable;
   'ludy_projects.project_triage_item': ProjectsProjectTriageItemTable;
   'ludy_projects.roadmap_announcement': ProjectsRoadmapAnnouncementTable;
   'ludy_projects.roadmap_item': ProjectsRoadmapItemTable;
@@ -2537,6 +2616,7 @@ type Refined = Tables<{
   'ludy_sign.ca_signing_request': SignCaSigningRequestTable;
   'ludy_sign.deposit_profile': G.SignDepositProfileTable;
   'ludy_sign.envelope': SignEnvelopeTable;
+  'ludy_sign.envelope_approval_step': SignEnvelopeApprovalStepTable;
   'ludy_sign.envelope_comment': SignEnvelopeCommentTable;
   'ludy_sign.envelope_deposit': SignEnvelopeDepositTable;
   'ludy_sign.envelope_document': SignEnvelopeDocumentTable;
@@ -2551,6 +2631,7 @@ type Refined = Tables<{
   'ludy_sign.signer': SignSignerTable;
   'ludy_sign.signing_event': SignSigningEventTable;
   'ludy_sign.template': SignTemplateTable;
+  'ludy_sign.template_approver': SignTemplateApproverTable;
   'ludy_sign.template_document': SignTemplateDocumentTable;
   'ludy_sign.template_field': SignTemplateFieldTable;
   'ludy_sign.template_role': SignTemplateRoleTable;

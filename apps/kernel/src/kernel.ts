@@ -113,7 +113,7 @@ import { createGithubClient } from '@ludy/github';
 import { githubTransport } from './github-transport.ts';
 import { adsBusy, adsCommands, adsManifest, adsQueries } from '@ludy/mod-ads';
 import { configureEmail, emailCommands, emailManifest, emailQueries } from '@ludy/mod-email';
-import { meetingsBusy, meetingsCommands, meetingsManifest, meetingsQueries, setMeetingVideoImport, setSummaryEnabled, setTranscribeBroker, setTranscribeEnabled, setTranslationTargets } from '@ludy/mod-meetings';
+import { meetingsBusy, meetingsCommands, meetingsManifest, meetingsQueries, setBotEnabled, setMeetingVideoImport, setSummaryEnabled, setTranscribeBroker, setTranscribeEnabled, setTranslationTargets } from '@ludy/mod-meetings';
 import {
   setSignCaBrokerAvailable,
   setSignLiveCaEnabled,
@@ -154,6 +154,7 @@ import { runUserDisable } from './user-disable.ts';
 import { ConcurrencyLimiter, Semaphore } from './concurrency.ts';
 import { createOauthServer } from './oauth-server.ts';
 import { createHttpApp, type StreamDeps } from './http.ts';
+import { mergeAppPreviousCutover, resolveMetaPreviousPolicies } from './meta-previous-signatures.ts';
 import { createDnsTxtReader } from '@ludy/mail';
 import { createLogProvider, createMailer, messageIdDomain, type MailProvider } from './mail.ts';
 import { MAIL_TEMPLATES } from './mail-templates.ts';
@@ -326,6 +327,11 @@ export function transcribeEnabled(config: Pick<Config, 'MEETINGS_TRANSCRIBE' | '
   return config.MEETINGS_TRANSCRIBE === 'on' && Boolean(config.TRANSCRIBE_BASE_URL) && Boolean(config.TRANSCRIBE_MODEL);
 }
 
+// The meeting bot may be started only with MEETINGS_BOT=on (ADR-0052 L4b, #6080); off by default.
+export function botEnabled(config: Pick<Config, 'MEETINGS_BOT'>): boolean {
+  return config.MEETINGS_BOT === 'on';
+}
+
 // The recorder's Vy may summarize a meeting only with MEETINGS_SUMMARY=on (#2580, M6); the module works with it off.
 export function summaryEnabled(config: Pick<Config, 'MEETINGS_SUMMARY'>): boolean {
   return config.MEETINGS_SUMMARY === 'on';
@@ -357,11 +363,14 @@ export function moduleDefinitions(
   // The worker takes a transcription job only with the credential key (a broker); without it the start is refused with its own code instead of queueing a job nobody works (#2863).
   setTranscribeBroker(Boolean(config.CREDENTIAL_KEY ?? config.CREDENTIAL_KEY_FILE));
   setSummaryEnabled(summaryEnabled(config));
+  // The meeting bot (ADR-0052 L4b, #6080): meetings.bot.start refuses unless MEETINGS_BOT=on.
+  setBotEnabled(botEnabled(config));
   // The sending provider's SPF include and the default sender, for the Email module's sender domains (email plan 3.4, #540).
   configureEmail({
     spfInclude: config.MAIL_SPF_INCLUDE,
     deploymentFrom: config.SMTP_FROM,
     complaintsSupported: config.MAIL_PROVIDER === 'resend' || config.MAIL_PROVIDER === 'ses',
+    brandName: config.BRAND_NAME,
   });
   // The translation languages besides vi and en this deployment offers (#3186): none unless MEETINGS_TRANSLATION_LANGUAGES names them.
   setTranslationTargets(config.MEETINGS_TRANSLATION_LANGUAGES);
@@ -1160,7 +1169,15 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
         const conversationSecrets = metaConversationSecrets(config);
         const threadsWebhookSecret = config.CHANNEL_THREADS_APP_ID && config.CHANNEL_THREADS_APP_SECRET ? config.CHANNEL_THREADS_APP_SECRET : undefined;
         const threadsWebhookSecretPrevious = threadsWebhookSecret ? config.CHANNEL_THREADS_APP_SECRET_PREVIOUS : undefined;
-        const verifyPreviousSignatures = config.CHANNEL_META_PREVIOUS_SIGNATURES !== 'false';
+        const metaPreviousPolicies = resolveMetaPreviousPolicies(config);
+        const primaryConversationPolicy =
+          config.CHANNEL_META_APP_ID && config.CHANNEL_META_APP_SECRET ? metaPreviousPolicies.pages : metaPreviousPolicies.instagram;
+        const adsCutover = mergeAppPreviousCutover(undefined, undefined, undefined, undefined, metaPreviousPolicies.ads);
+        const adsWriteCutover = mergeAppPreviousCutover(undefined, undefined, undefined, undefined, metaPreviousPolicies.adsWrite);
+        const pagesCutover = mergeAppPreviousCutover(undefined, undefined, undefined, undefined, primaryConversationPolicy);
+        const instagramCutover = mergeAppPreviousCutover(undefined, undefined, undefined, undefined, metaPreviousPolicies.instagram);
+        const threadsCutover = mergeAppPreviousCutover(undefined, undefined, undefined, undefined, metaPreviousPolicies.threads);
+        const whatsappCutover = mergeAppPreviousCutover(undefined, undefined, undefined, undefined, metaPreviousPolicies.whatsapp);
         // The MCP endpoint's authorization server (ADR-0051 decision 2, #2975), only when the deployment turned it on (OAUTH_SERVER=on, keys and cookie secrets checked at load).
         const oauth = config.OAUTH_SERVER === 'on' ? await createOauthServer(config, (fn) => runtime.orgless(fn)) : null;
         const app = createHttpApp({
@@ -1193,7 +1210,8 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
                 adsDeletion: {
                   appSecret: config.CHANNEL_META_ADS_APP_SECRET,
                   ...(config.CHANNEL_META_ADS_APP_SECRET_PREVIOUS ? { appSecretPrevious: config.CHANNEL_META_ADS_APP_SECRET_PREVIOUS } : {}),
-                  ...(verifyPreviousSignatures ? {} : { verifyPreviousSignatures: false }),
+                  ...(adsCutover.verifyPrevious !== undefined ? { verifyPreviousSignatures: adsCutover.verifyPrevious } : {}),
+                  ...(adsCutover.verifyPreviousUntil !== undefined ? { verifyPreviousUntil: adsCutover.verifyPreviousUntil } : {}),
                 },
               }
             : {}),
@@ -1202,7 +1220,8 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
                 adsWriteDeletion: {
                   appSecret: config.CHANNEL_META_ADS_WRITE_APP_SECRET,
                   ...(config.CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS ? { appSecretPrevious: config.CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS } : {}),
-                  ...(verifyPreviousSignatures ? {} : { verifyPreviousSignatures: false }),
+                  ...(adsWriteCutover.verifyPrevious !== undefined ? { verifyPreviousSignatures: adsWriteCutover.verifyPrevious } : {}),
+                  ...(adsWriteCutover.verifyPreviousUntil !== undefined ? { verifyPreviousUntil: adsWriteCutover.verifyPreviousUntil } : {}),
                 },
               }
             : {}),
@@ -1215,7 +1234,12 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
                   ...(conversationSecrets?.instagramPrevious ? { instagramAppSecretPrevious: conversationSecrets.instagramPrevious } : {}),
                   ...(threadsWebhookSecret ? { threadsAppSecret: threadsWebhookSecret } : {}),
                   ...(threadsWebhookSecretPrevious ? { threadsAppSecretPrevious: threadsWebhookSecretPrevious } : {}),
-                  ...(verifyPreviousSignatures ? {} : { verifyPreviousSignatures: false }),
+                  ...(pagesCutover.verifyPrevious !== undefined ? { pagesVerifyPrevious: pagesCutover.verifyPrevious } : {}),
+                  ...(pagesCutover.verifyPreviousUntil !== undefined ? { pagesVerifyPreviousUntil: pagesCutover.verifyPreviousUntil } : {}),
+                  ...(instagramCutover.verifyPrevious !== undefined ? { instagramVerifyPrevious: instagramCutover.verifyPrevious } : {}),
+                  ...(instagramCutover.verifyPreviousUntil !== undefined ? { instagramVerifyPreviousUntil: instagramCutover.verifyPreviousUntil } : {}),
+                  ...(threadsCutover.verifyPrevious !== undefined ? { threadsVerifyPrevious: threadsCutover.verifyPrevious } : {}),
+                  ...(threadsCutover.verifyPreviousUntil !== undefined ? { threadsVerifyPreviousUntil: threadsCutover.verifyPreviousUntil } : {}),
                 },
               }
             : {}),
@@ -1238,7 +1262,12 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
                   ...(threadsWebhookSecretPrevious ? { threadsAppSecretPrevious: threadsWebhookSecretPrevious } : {}),
                   appSecretPrevious: conversationSecrets?.primaryPrevious ?? config.CHANNEL_META_APP_SECRET_PREVIOUS,
                   verifyToken: config.CHANNEL_META_WEBHOOK_VERIFY_TOKEN,
-                  ...(verifyPreviousSignatures ? {} : { verifyPreviousSignatures: false }),
+                  ...(pagesCutover.verifyPrevious !== undefined ? { pagesVerifyPrevious: pagesCutover.verifyPrevious } : {}),
+                  ...(pagesCutover.verifyPreviousUntil !== undefined ? { pagesVerifyPreviousUntil: pagesCutover.verifyPreviousUntil } : {}),
+                  ...(instagramCutover.verifyPrevious !== undefined ? { instagramVerifyPrevious: instagramCutover.verifyPrevious } : {}),
+                  ...(instagramCutover.verifyPreviousUntil !== undefined ? { instagramVerifyPreviousUntil: instagramCutover.verifyPreviousUntil } : {}),
+                  ...(threadsCutover.verifyPrevious !== undefined ? { threadsVerifyPrevious: threadsCutover.verifyPrevious } : {}),
+                  ...(threadsCutover.verifyPreviousUntil !== undefined ? { threadsVerifyPreviousUntil: threadsCutover.verifyPreviousUntil } : {}),
                 },
               }
             : {}),
@@ -1249,7 +1278,8 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
                   appSecret: config.CHANNEL_WHATSAPP_APP_SECRET,
                   appSecretPrevious: config.CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS,
                   verifyToken: config.CHANNEL_WHATSAPP_VERIFY_TOKEN,
-                  ...(verifyPreviousSignatures ? {} : { verifyPreviousSignatures: false }),
+                  ...(whatsappCutover.verifyPrevious !== undefined ? { verifyPreviousSignatures: whatsappCutover.verifyPrevious } : {}),
+                  ...(whatsappCutover.verifyPreviousUntil !== undefined ? { verifyPreviousUntil: whatsappCutover.verifyPreviousUntil } : {}),
                 },
               }
             : {}),

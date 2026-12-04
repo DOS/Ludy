@@ -11,7 +11,7 @@ import { crmCommands } from '@ludy/mod-crm';
 import { emailCommands } from '@ludy/mod-email';
 import { meetingsCommands } from '@ludy/mod-meetings';
 import { projectsCommands } from '@ludy/mod-projects';
-import { signCommands } from '@ludy/mod-sign';
+import { signCommands, SIGN_NOTIFYING_EVENTS } from '@ludy/mod-sign';
 import { FINANCE_NOTIFYING_EVENTS, financeCommands } from '@ludy/mod-finance';
 import { CHAT_ALERTING_EVENTS, CHAT_ALERT_TEST_EVENT, NOTIFYING_EVENTS, socialCommands } from '@ludy/mod-social';
 import { MAIL_QUEUES, QUEUES, SOCIAL_PUBLISH_QUEUES, TENANT_HOSTED_PROVIDERS, queueEgress, socialPublishQueue, type JobEgress } from '../../src/jobs-schema.ts';
@@ -20,7 +20,7 @@ import { numberReseedCommand } from '../../src/restore-report.ts';
 import { DEPS_REACH, PENDING_DEPS, Sources, depsCoverage, emittersOf, otherSendCoverage, otherSendKey, otherSendKeys, reachOf, sendSites, workSites, type DynamicRuns, type Known, type OtherSendWhy, type SendSite, type WorkSite } from './job-egress.ts';
 
 const known: Known = {
-  imports: { CHAT_ALERTING_EVENTS, CHAT_ALERT_TEST_EVENT, NOTIFYING_EVENTS, KERNEL_NOTIFYING_EVENTS, FINANCE_NOTIFYING_EVENTS },
+  imports: { CHAT_ALERTING_EVENTS, CHAT_ALERT_TEST_EVENT, NOTIFYING_EVENTS, KERNEL_NOTIFYING_EVENTS, FINANCE_NOTIFYING_EVENTS, SIGN_NOTIFYING_EVENTS },
   calls: { socialPublishQueue: SOCIAL_PUBLISH_QUEUES },
 };
 const ALL_QUEUES = [...Object.values(QUEUES), ...SOCIAL_PUBLISH_QUEUES, ...MAIL_QUEUES];
@@ -63,8 +63,26 @@ function workProblems(sites: readonly WorkSite[]): string[] {
 }
 
 const RANK = { R0: 0, R1: 1, R2: 2, R3: 3 } as const;
-const all = (): Array<CommandDef<unknown, unknown>> =>
-  [...kernelCommands, orgPurgeCommand({ store: {} as never }), numberReseedCommand(), ...financeCommands, ...socialCommands, ...crmCommands, ...adsCommands, ...emailCommands, ...meetingsCommands, ...projectsCommands, ...signCommands] as Array<CommandDef<unknown, unknown>>;
+const all = (): Array<CommandDef<unknown, unknown>> => {
+  const list: Array<CommandDef<unknown, unknown>> = [];
+  for (const defs of [
+    kernelCommands,
+    [orgPurgeCommand({ store: {} as never }), numberReseedCommand()],
+    financeCommands,
+    socialCommands,
+    crmCommands,
+    adsCommands,
+    emailCommands,
+    meetingsCommands,
+    projectsCommands,
+    signCommands,
+  ]) {
+    for (const def of defs as ReadonlyArray<CommandDef<unknown, unknown>>) {
+      list.push(def);
+    }
+  }
+  return list;
+};
 
 // Commands below R2 whose handlers emit an event that feeds a queue with egress, themselves or through a nested
 // command they run (ctx.run or ctx.tryRun, followed transitively). None since #1662 and #1698 (coordinator decision):

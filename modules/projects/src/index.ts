@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import type { CommandDef, QueryDef } from '@ludy/kernel-runtime';
 import {
   projectBoard,
   projectBoardSnapshots,
@@ -32,6 +33,23 @@ import {
 import { projectDependencyAdd, projectDependencyList, projectDependencyRemove } from './dependencies.ts';
 import { projectTaskSetDates, projectTimeline } from './timeline.ts';
 import { projectCycleCommands, projectCycleQueries } from './cycles.ts';
+import {
+  projectLabelCommands,
+  projectLabelCreate,
+  projectLabelDelete,
+  projectLabelList,
+  projectLabelQueries,
+  projectLabelUpdate,
+  projectTaskSetMetadata,
+} from './labels.ts';
+import {
+  projectMilestoneCommands,
+  projectMilestoneCreate,
+  projectMilestoneDelete,
+  projectMilestoneList,
+  projectMilestoneQueries,
+  projectMilestoneUpdate,
+} from './milestones.ts';
 import {
   projectTimeDelete,
   projectTimeExportCsv,
@@ -348,6 +366,17 @@ export {
   type ProjectPortalStatusDraftSource,
 };
 export {
+  projectLabelCreate,
+  projectLabelDelete,
+  projectLabelList,
+  projectLabelUpdate,
+  projectTaskSetMetadata,
+  projectMilestoneCreate,
+  projectMilestoneDelete,
+  projectMilestoneList,
+  projectMilestoneUpdate,
+};
+export {
   projectArchive,
   projectBoard,
   projectBoardSnapshots,
@@ -368,7 +397,7 @@ export {
   projectUpdate,
 } from './projects.ts';
 
-export const projectsCommands = [
+export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...baseProjectsCommands,
   projectColumnInitDefaults,
   projectColumnCreate,
@@ -390,6 +419,8 @@ export const projectsCommands = [
   projectDependencyRemove,
   projectTaskSetDates,
   ...projectCycleCommands,
+  ...projectLabelCommands,
+  ...projectMilestoneCommands,
   ...roadmapCommands,
   ...projectTriageCommands,
   ...roadmapSignalCommands,
@@ -401,9 +432,9 @@ export const projectsCommands = [
   projectTimeDelete,
   ...projectsWorkloadCommands,
   ...projectPortalCommands,
-];
+] as unknown as CommandDef<unknown, unknown>[];
 
-export const projectsQueries = [
+export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectList,
   projectBoardSnapshots,
   projectMemberCompletedTasks,
@@ -422,6 +453,8 @@ export const projectsQueries = [
   projectDependencyList,
   projectTimeline,
   ...projectCycleQueries,
+  ...projectLabelQueries,
+  ...projectMilestoneQueries,
   ...roadmapQueries,
   ...roadmapMcpQueries,
   ...projectTriageQueries,
@@ -431,4 +464,4 @@ export const projectsQueries = [
   projectTimeExportCsv,
   ...projectsWorkloadQueries,
   ...projectPortalQueries,
-];
+] as unknown as QueryDef<unknown, unknown>[];

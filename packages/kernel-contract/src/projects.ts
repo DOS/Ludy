@@ -41,6 +41,77 @@ export const PROJECT_WORKLOAD_MAX_ACTIVE_TASKS = 50;
 export const PROJECT_TASK_ESTIMATE_MIN_MINUTES = 15;
 export const PROJECT_TASK_ESTIMATE_MAX_MINUTES = 60000;
 export const PROJECT_WORKLOAD_TASKS_LIMIT = 2000;
+export const PROJECT_LABEL_NAME_MAX = 50;
+export const PROJECT_LABEL_DESCRIPTION_MAX = 300;
+export const PROJECT_LABELS_MAX = 50;
+export const PROJECT_TASK_LABELS_MAX = 10;
+export const PROJECT_MILESTONE_NAME_MAX = 120;
+export const PROJECT_MILESTONE_DESCRIPTION_MAX = 2000;
+export const PROJECT_MILESTONES_ACTIVE_MAX = 50;
+
+export const PROJECT_TASK_PRIORITIES = ['none', 'low', 'medium', 'high', 'urgent'] as const;
+export type ProjectTaskPriority = (typeof PROJECT_TASK_PRIORITIES)[number];
+export const zProjectTaskPriority = z.enum(PROJECT_TASK_PRIORITIES);
+
+export const PROJECT_TASK_ISSUE_TYPES = ['task', 'bug', 'feature', 'improvement'] as const;
+export type ProjectTaskIssueType = (typeof PROJECT_TASK_ISSUE_TYPES)[number];
+export const zProjectTaskIssueType = z.enum(PROJECT_TASK_ISSUE_TYPES);
+
+export const PROJECT_LABEL_COLOR_TOKENS = [
+  'neutral',
+  'primary',
+  'warning',
+  'proposal',
+  'success',
+  'destructive',
+  'label-red',
+  'label-orange',
+  'label-yellow',
+  'label-green',
+  'label-teal',
+  'label-blue',
+  'label-purple',
+  'label-pink',
+] as const;
+export type ProjectLabelColorToken = (typeof PROJECT_LABEL_COLOR_TOKENS)[number];
+export const zProjectLabelColorToken = z.enum(PROJECT_LABEL_COLOR_TOKENS);
+
+export const PROJECT_MILESTONE_STATUSES = ['open', 'completed', 'archived'] as const;
+export type ProjectMilestoneStatus = (typeof PROJECT_MILESTONE_STATUSES)[number];
+export const zProjectMilestoneStatus = z.enum(PROJECT_MILESTONE_STATUSES);
+
+export const zProjectLabelSummary = z.object({
+  id: zId,
+  name: z.string(),
+  colorToken: zProjectLabelColorToken,
+});
+export type ProjectLabelSummary = z.infer<typeof zProjectLabelSummary>;
+
+export const zProjectLabel = z.object({
+  id: zId,
+  projectId: zId,
+  name: z.string(),
+  colorToken: zProjectLabelColorToken,
+  description: z.string().nullable(),
+  createdAt: z.string(),
+  taskCount: z.number().int().nonnegative().optional(),
+});
+export type ProjectLabel = z.infer<typeof zProjectLabel>;
+
+export const zProjectMilestone = z.object({
+  id: zId,
+  projectId: zId,
+  name: z.string(),
+  description: z.string().nullable(),
+  targetOn: zLocalDate.nullable(),
+  status: zProjectMilestoneStatus,
+  sortKey: z.string(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  taskCount: z.number().int().nonnegative(),
+  doneTaskCount: z.number().int().nonnegative(),
+});
+export type ProjectMilestone = z.infer<typeof zProjectMilestone>;
 export const PROJECT_WORKLOAD_HORIZONS = ['1w', '2w', '4w'] as const;
 export type ProjectWorkloadHorizon = (typeof PROJECT_WORKLOAD_HORIZONS)[number];
 export const zProjectWorkloadHorizon = z.enum(PROJECT_WORKLOAD_HORIZONS);
@@ -345,6 +416,10 @@ export const zProjectTaskCreate = z.strictObject({
   cycleId: zId.nullable().optional(),
   storyPoints: zProjectStoryPoints.nullable().optional(),
   estimatedMinutes: zProjectTaskEstimatedMinutes.nullable().optional(),
+  priority: zProjectTaskPriority.optional(),
+  issueType: zProjectTaskIssueType.optional(),
+  milestoneId: zId.nullable().optional(),
+  labelIds: z.array(zId).max(PROJECT_TASK_LABELS_MAX).optional(),
 });
 export type ProjectTaskCreateInput = z.infer<typeof zProjectTaskCreate>;
 
@@ -441,6 +516,11 @@ export const zProjectTaskCard = z.object({
   taskNumber: z.number().int().positive().nullable().optional(),
   taskKey: z.string().nullable().optional(),
   githubLinkCount: z.number().int().nonnegative().optional(),
+  priority: zProjectTaskPriority.optional(),
+  issueType: zProjectTaskIssueType.optional(),
+  milestoneId: zId.nullable().optional(),
+  milestoneName: z.string().nullable().optional(),
+  labels: z.array(zProjectLabelSummary).optional(),
 });
 export type ProjectTaskCard = z.infer<typeof zProjectTaskCard>;
 
@@ -534,6 +614,10 @@ export const zProjectBoardInput = z.strictObject({
   status: z.array(zTaskStatus).max(6).optional(),
   includeCancelled: z.boolean().optional(),
   cycleFilter: zProjectCycleFilter.optional(),
+  priority: z.array(zProjectTaskPriority).max(5).optional(),
+  issueType: z.array(zProjectTaskIssueType).max(4).optional(),
+  labelId: zId.optional(),
+  milestoneId: zId.optional(),
   filters: zFilterAstShape.optional(),
   sort: zSavedViewSortShape.nullable().optional(),
 });
@@ -546,6 +630,8 @@ export const zProjectBoard = z.object({
   isTeamOrg: z.boolean(),
   viewerHasSeat: z.boolean(),
   columns: z.array(zProjectColumn).optional(),
+  labels: z.array(zProjectLabel).optional(),
+  milestones: z.array(zProjectMilestone).optional(),
   tasks: z.array(zProjectTaskCard),
   activeCycle: zProjectCycle.nullable().optional(),
   totalVisible: z.number().int().nonnegative(),
@@ -1910,5 +1996,164 @@ export const zProjectWorkloadExportCsvResult = z.object({
   truncated: z.boolean(),
 });
 export type ProjectWorkloadExportCsvResult = z.infer<typeof zProjectWorkloadExportCsvResult>;
+
+// Wave 11 Slice 1 (#6339, parent #6290, ADR-0064): Priority, Issue Type, Project Labels & Milestones.
+export const zProjectLabelsListInput = z.strictObject({
+  projectId: zId,
+});
+export type ProjectLabelsListInput = z.infer<typeof zProjectLabelsListInput>;
+
+export const zProjectLabelsListResult = z.object({
+  projectId: zId,
+  labels: z.array(zProjectLabel),
+});
+export type ProjectLabelsListResult = z.infer<typeof zProjectLabelsListResult>;
+
+export const zProjectLabelCreateInput = z.strictObject({
+  projectId: zId,
+  name: z.string().trim().min(1).max(PROJECT_LABEL_NAME_MAX),
+  colorToken: zProjectLabelColorToken.default('neutral'),
+  description: z.string().trim().max(PROJECT_LABEL_DESCRIPTION_MAX).nullable().optional(),
+});
+export type ProjectLabelCreateInput = z.input<typeof zProjectLabelCreateInput>;
+
+export const zProjectLabelUpdateFields = z.strictObject({
+  projectId: zId,
+  labelId: zId,
+  name: z.string().trim().min(1).max(PROJECT_LABEL_NAME_MAX).optional(),
+  colorToken: zProjectLabelColorToken.optional(),
+  description: z.string().trim().max(PROJECT_LABEL_DESCRIPTION_MAX).nullable().optional(),
+});
+export const validLabelUpdateInput = (v: {
+  name?: string | undefined;
+  colorToken?: ProjectLabelColorToken | undefined;
+  description?: string | null | undefined;
+}): boolean => v.name !== undefined || v.colorToken !== undefined || v.description !== undefined;
+export const PROJECT_LABEL_UPDATE_ISSUE = {
+  message: 'Provide at least one field to update (name, colorToken, or description)',
+  path: ['name'],
+};
+export const zProjectLabelUpdateInput = zProjectLabelUpdateFields.refine(validLabelUpdateInput, PROJECT_LABEL_UPDATE_ISSUE);
+export type ProjectLabelUpdateInput = z.infer<typeof zProjectLabelUpdateInput>;
+
+export const zProjectLabelMutateResult = z.object({
+  label: zProjectLabel,
+});
+export type ProjectLabelMutateResult = z.infer<typeof zProjectLabelMutateResult>;
+
+export const zProjectLabelDeleteInput = z.strictObject({
+  projectId: zId,
+  labelId: zId,
+});
+export type ProjectLabelDeleteInput = z.infer<typeof zProjectLabelDeleteInput>;
+
+export const zProjectLabelDeleteResult = z.object({
+  projectId: zId,
+  labelId: zId,
+  deleted: z.boolean(),
+});
+export type ProjectLabelDeleteResult = z.infer<typeof zProjectLabelDeleteResult>;
+
+export const zProjectMilestonesListInput = z.strictObject({
+  projectId: zId,
+  includeArchived: z.boolean().optional(),
+});
+export type ProjectMilestonesListInput = z.infer<typeof zProjectMilestonesListInput>;
+
+export const zProjectMilestonesListResult = z.object({
+  projectId: zId,
+  milestones: z.array(zProjectMilestone),
+});
+export type ProjectMilestonesListResult = z.infer<typeof zProjectMilestonesListResult>;
+
+export const zProjectMilestoneCreateInput = z.strictObject({
+  projectId: zId,
+  name: z.string().trim().min(1).max(PROJECT_MILESTONE_NAME_MAX),
+  description: z.string().trim().max(PROJECT_MILESTONE_DESCRIPTION_MAX).nullable().optional(),
+  targetOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable().optional(),
+});
+export type ProjectMilestoneCreateInput = z.input<typeof zProjectMilestoneCreateInput>;
+
+export const zProjectMilestoneUpdateFields = z.strictObject({
+  projectId: zId,
+  milestoneId: zId,
+  name: z.string().trim().min(1).max(PROJECT_MILESTONE_NAME_MAX).optional(),
+  description: z.string().trim().max(PROJECT_MILESTONE_DESCRIPTION_MAX).nullable().optional(),
+  targetOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable().optional(),
+  status: zProjectMilestoneStatus.optional(),
+});
+export const validMilestoneUpdateInput = (v: {
+  name?: string | undefined;
+  description?: string | null | undefined;
+  targetOn?: string | null | undefined;
+  status?: ProjectMilestoneStatus | undefined;
+}): boolean =>
+  v.name !== undefined || v.description !== undefined || v.targetOn !== undefined || v.status !== undefined;
+export const PROJECT_MILESTONE_UPDATE_ISSUE = {
+  message: 'Provide at least one field to update (name, description, targetOn, or status)',
+  path: ['name'],
+};
+export const zProjectMilestoneUpdateInput = zProjectMilestoneUpdateFields.refine(
+  validMilestoneUpdateInput,
+  PROJECT_MILESTONE_UPDATE_ISSUE,
+);
+export type ProjectMilestoneUpdateInput = z.infer<typeof zProjectMilestoneUpdateInput>;
+
+export const zProjectMilestoneMutateResult = z.object({
+  milestone: zProjectMilestone,
+});
+export type ProjectMilestoneMutateResult = z.infer<typeof zProjectMilestoneMutateResult>;
+
+export const zProjectMilestoneDeleteInput = z.strictObject({
+  projectId: zId,
+  milestoneId: zId,
+});
+export type ProjectMilestoneDeleteInput = z.infer<typeof zProjectMilestoneDeleteInput>;
+
+export const zProjectMilestoneDeleteResult = z.object({
+  projectId: zId,
+  milestoneId: zId,
+  deleted: z.boolean(),
+});
+export type ProjectMilestoneDeleteResult = z.infer<typeof zProjectMilestoneDeleteResult>;
+
+export const zProjectTaskSetMetadataFields = z.strictObject({
+  projectId: zId,
+  taskId: zId,
+  priority: zProjectTaskPriority.optional(),
+  issueType: zProjectTaskIssueType.optional(),
+  milestoneId: zId.nullable().optional(),
+  labelIds: z.array(zId).max(PROJECT_TASK_LABELS_MAX).optional(),
+});
+export const validTaskSetMetadataInput = (v: {
+  priority?: ProjectTaskPriority | undefined;
+  issueType?: ProjectTaskIssueType | undefined;
+  milestoneId?: string | null | undefined;
+  labelIds?: string[] | undefined;
+}): boolean =>
+  v.priority !== undefined ||
+  v.issueType !== undefined ||
+  v.milestoneId !== undefined ||
+  v.labelIds !== undefined;
+export const PROJECT_TASK_SET_METADATA_ISSUE = {
+  message: 'Provide at least one task metadata field to update (priority, issueType, milestoneId, or labelIds)',
+  path: ['priority'],
+};
+export const zProjectTaskSetMetadataInput = zProjectTaskSetMetadataFields.refine(
+  validTaskSetMetadataInput,
+  PROJECT_TASK_SET_METADATA_ISSUE,
+);
+export type ProjectTaskSetMetadataInput = z.infer<typeof zProjectTaskSetMetadataInput>;
+
+export const zProjectTaskSetMetadataResult = z.object({
+  projectId: zId,
+  taskId: zId,
+  priority: zProjectTaskPriority,
+  issueType: zProjectTaskIssueType,
+  milestoneId: zId.nullable(),
+  milestoneName: z.string().nullable(),
+  labels: z.array(zProjectLabelSummary),
+});
+export type ProjectTaskSetMetadataResult = z.infer<typeof zProjectTaskSetMetadataResult>;
 
 export * from './projects-portal.ts';

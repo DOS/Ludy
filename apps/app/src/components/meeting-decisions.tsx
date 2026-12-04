@@ -14,6 +14,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { Empty, ErrorText, ListSkeleton, LoadError } from './ui.tsx';
+import { MeetingDecisionsAsk } from './meeting-decisions-ask.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import { NO_FILTERS, decisionInput, type Filters } from '../lib/decision-filters.ts';
@@ -112,6 +113,8 @@ export function MeetingDecisions({ slug }: { slug: string }) {
         </h2>
         <p className="text-sm text-muted-foreground">{t('hint')}</p>
       </div>
+
+      <MeetingDecisionsAsk slug={slug} filters={filters} />
 
       <form className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3" onSubmit={submit} role="search">
         <div className="space-y-1 sm:col-span-2 lg:col-span-3">

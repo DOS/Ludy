@@ -277,7 +277,7 @@ import {
   zAskMeetingLinesInput,
   zAskStatus,
 } from './meeting-ask.ts';
-import { zDecisionRegister, zDecisionRegisterInput } from './meeting-decisions.ts';
+import { zDecisionAskAnswer, zDecisionAskInput, zDecisionRegister, zDecisionRegisterInput } from './meeting-decisions.ts';
 import {
   zBriefAnswer,
   zBriefEmpty,
@@ -373,6 +373,11 @@ import {
   zDealUpdateConfirmed,
   zDealUpdateStatus,
 } from './meeting-deal-update.ts';
+import {
+  zQuoteCheckAnswer,
+  zQuoteCheckInput,
+  zQuoteCheckStatus,
+} from './meeting-quote-check.ts';
 import {
   zFollowupDraft,
   zFollowupDraftAsk,
@@ -651,9 +656,10 @@ export const meetingsContract = {
   },
   // Search across the transcript lines the caller reads (L2, #2589): plain folded text search, no model call.
   search: oc.input(zMeetingSearchInput).output(zMeetingSearchResult),
-  // Sổ quyết định (#6257): the decisions of the published minutes the caller reads, as a read with filters; nothing is stored (no model).
+  // Sổ quyết định (#6257): the decisions of the published minutes the caller reads, as a read with filters (list) and Vy's grounded answer across them (ask, reusing meetings.ask status).
   decisions: {
     list: oc.input(zDecisionRegisterInput).output(zDecisionRegister),
+    ask: oc.input(zDecisionAskInput).output(zDecisionAskAnswer),
   },
   // How each speaker spoke (#4919): pace, filler words and the longest stretch without a pause, counted by code from the lines the caller reads. Counts and words of a fixed list only.
   speakingStyle: { get: oc.input(zSpeakingStyleInput).output(zSpeakingStyle) },
@@ -915,5 +921,10 @@ export const meetingsContract = {
   readers: {
     add: oc.input(zMeetingReaderAdd).output(zMeetingReaderResult),
     remove: oc.input(zMeetingReaderRemove).output(zMeetingReaderResult),
+  },
+  // Vy checking a draft quote against the published minutes of the deal's meetings before sending (#6337, Proposal 3 on #932).
+  quoteCheck: {
+    status: oc.input(zQuoteCheckInput).output(zQuoteCheckStatus),
+    check: oc.input(zQuoteCheckInput).output(zQuoteCheckAnswer),
   },
 };

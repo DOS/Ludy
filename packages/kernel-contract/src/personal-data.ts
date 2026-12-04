@@ -25,6 +25,11 @@ export function personalDataProbe(value: string): Probe | null {
   return null;
 }
 
+// (Not the version of the ledger-account rule in finance's bank-account-rules.ts, a different key.) The learned bank-line rule that points a counterparty account number at a party (#2402, #2484) holds only a keyed hash of "<version>:<digits>". The version and the
+// shape of that key live here, so the finance module that learns a rule and the erasure that removes it by the digits of a searched account number build the same key.
+export const BANK_PARTY_ACCOUNT_KEY_VERSION = 1;
+export const bankAccountRuleKey = (digits: string): string => `${BANK_PARTY_ACCOUNT_KEY_VERSION}:${digits}`;
+
 export const zPersonalDataMatch = z.object({
   // schema.table.column where the value was found.
   column: z.string(),
@@ -54,6 +59,16 @@ export const zMeetingTextCount = z.object({
 });
 export type MeetingTextCount = z.infer<typeof zMeetingTextCount>;
 
+// Invoice reads that hold the value (#6389): the columns that copy an invoice's seller and buyer (the read of an uploaded invoice, the proposal raised from it, the name of its file), counted and never listed:
+// a row is kept by law (keep_legal) when its invoice is posted or its original file is under an evidence hold, and kept as a record otherwise. Counts and a reason only, never a value.
+export const zPersonalDataReadCount = z.object({
+  column: z.string(),
+  handling: z.enum(['keep_legal', 'keep_record']),
+  rows: z.number().int(),
+  reason: z.string(),
+});
+export type PersonalDataReadCount = z.infer<typeof zPersonalDataReadCount>;
+
 export const zPersonalDataResult = z.object({
   kind: z.enum(['email', 'digits']),
   matches: z.array(zPersonalDataMatch),
@@ -67,6 +82,10 @@ export const zPersonalDataResult = z.object({
   // Note attachments still awaiting text extraction (#5127): their extracted text could not be searched yet.
   // Present only when at least one pending attachment exists in the caller's scope (`private` is null for an admin).
   pendingNoteAttachments: z.object({ shared: z.number().int(), private: z.number().int().nullable() }).optional(),
+  // Invoice reads, proposals and file names that hold the value, counted per column and handling (#6389): present only when there are some.
+  documentReads: z.array(zPersonalDataReadCount).optional(),
+  // The invoice reads of the organization could not be searched in time: the other rows are still here, and nothing here says the reads hold no match (#6389).
+  documentReadsSkipped: z.boolean().optional(),
   // A column had more matching rows than the finder returns.
   truncated: z.boolean(),
 });

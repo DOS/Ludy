@@ -22,6 +22,7 @@ import {
   zSignBulkCreateInput,
   zSignBulkGetInput,
   zSignBulkListInput,
+  zSignBulkMarkRecipientFailedInput,
   zSignBulkMintLinkInput,
   zSignBulkRetryFailedInput,
   zSignFieldType,
@@ -355,6 +356,21 @@ async function resolveBulkTemplateEligibility(
   }
   if (tpl.inspect_status !== 'passed' || tpl.page_count === null) {
     throw new DomainError('SIGN_DOCUMENT_NOT_INSPECTED', 409, 'Template PDF must pass inspection before bulk send');
+  }
+
+  const defaultApprover = await ctx.trx
+    .selectFrom('ludy_sign.template_approver')
+    .select(['id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('template_id', '=', tpl.id)
+    .limit(1)
+    .executeTakeFirst();
+  if (defaultApprover) {
+    throw new DomainError(
+      'SIGN_BULK_TEMPLATE_REQUIRES_APPROVAL',
+      422,
+      'Templates with pre-send internal approvers cannot be used for bulk send',
+    );
   }
 
   const tdRows = await ctx.trx
@@ -2541,11 +2557,7 @@ export const bulkSendSendMergedRecipient = defineCommand({
 
 export const bulkSendMarkRecipientFailed = defineCommand({
   name: 'sign.bulk.mark_recipient_failed',
-  input: z.strictObject({
-    bulkSendId: zId,
-    recipientId: zId,
-    errorCode: z.string().regex(/^[A-Z0-9_]{1,64}$/),
-  }),
+  input: zSignBulkMarkRecipientFailedInput,
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
@@ -2607,6 +2619,14 @@ export const bulkSendMarkRecipientFailed = defineCommand({
 
     if (recipient.status === 'sent' || recipient.status === 'cancelled') {
       return { bulkSendId: batch.id, recipientId: recipient.id, status: recipient.status, alreadyHandled: true };
+    }
+    if (input.expectedEnvelopeId !== undefined && recipient.envelope_id !== input.expectedEnvelopeId) {
+      return {
+        bulkSendId: batch.id,
+        recipientId: recipient.id,
+        status: recipient.status,
+        alreadyHandled: true,
+      } as const;
     }
 
     if (recipient.envelope_id !== null) {

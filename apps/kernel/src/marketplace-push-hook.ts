@@ -66,6 +66,11 @@ export async function acceptMarketplacePush(
   if (typeof authorization !== 'string' || authorization.length < 1 || authorization.length > 256 || hasControlCharacter(authorization) || request.body.length < 1 || request.body.length > MAX_MARKETPLACE_PUSH_BYTES) {
     return { status: 200 };
   }
+  // The verifier reads the signature case-insensitively (sameSignature), so a hex-case variant of one push must not get a second dedupe key and a second notice: key and store the lower-case form, as the app route does.
+  // Lower-casing can lengthen a string (a few Unicode code points expand), so the cap is checked again on the form that is stored, and before the lookup so such a request costs no database work either. A header that came
+  // over HTTP never expands (it is ISO-8859-1); this guards a direct caller of this function.
+  const signature = authorization.toLowerCase();
+  if (signature.length > 256) return { status: 200 };
   const hash = marketplaceHookKeyHash(request.key);
   const hook = await runtime.orgless(async (db) => {
     const { rows } = await sql<{ hook_id: string; standing: string }>`SELECT hook_id, standing FROM ludy_finance.marketplace_hook_lookup(${adapter}, ${hash})`.execute(db);
@@ -78,8 +83,6 @@ export async function acceptMarketplacePush(
   // Over its budget the hook drops the push and still answers a success: a 429 would count against the platform's success rate.
   if (!budget.take(hook.hookId).allowed) return { status: 200 };
   const requestUrl = adapter === 'shopee' ? marketplaceHookAddress(publicUrl, adapter, request.key) : null;
-  // The verifier reads the signature case-insensitively (sameSignature), so a hex-case variant of one push must not get a second dedupe key and a second notice: key and store the lower-case form, as the app route does.
-  const signature = authorization.toLowerCase();
   const dedupe = marketplacePushDedupeKey(signature, request.body);
   const body = Buffer.from(request.body.buffer, request.body.byteOffset, request.body.byteLength);
   const put = await runtime.orgless(async (db) => {

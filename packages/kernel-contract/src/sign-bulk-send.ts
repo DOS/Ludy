@@ -152,6 +152,14 @@ export const zSignBulkMintLinkInput = z.strictObject({
 });
 export type SignBulkMintLinkInput = z.infer<typeof zSignBulkMintLinkInput>;
 
+export const zSignBulkMarkRecipientFailedInput = z.strictObject({
+  bulkSendId: zId,
+  recipientId: zId,
+  errorCode: z.string().regex(/^[A-Z0-9_]{1,64}$/),
+  expectedEnvelopeId: zId.nullable().optional(),
+});
+export type SignBulkMarkRecipientFailedInput = z.infer<typeof zSignBulkMarkRecipientFailedInput>;
+
 export const zSignBulkMintLinkResult = z.strictObject({
   bulkSendId: zId,
   recipientId: zId,

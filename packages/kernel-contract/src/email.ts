@@ -119,7 +119,7 @@ export const zEmailSenderDomainAdd = z.strictObject({
   credential: z.strictObject({ keyId: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/), envelope: z.string().regex(/^[A-Za-z0-9+/]+={0,2}$/).max(90_000) }),
 });
 
-// What the worker's check read, recorded by the system.
+// What the worker's check read, recorded by the system. Optional *Checked flags distinguish a confirmed negative read from a resolver timeout.
 export const zEmailSenderDomainRecordCheck = z.strictObject({
   id: zId,
   txtOk: z.boolean(),
@@ -127,6 +127,10 @@ export const zEmailSenderDomainRecordCheck = z.strictObject({
   dkimOk: z.boolean(),
   dmarcPresent: z.boolean(),
   unavailable: z.boolean(),
+  txtChecked: z.boolean().optional(),
+  spfChecked: z.boolean().optional(),
+  dkimChecked: z.boolean().optional(),
+  dmarcChecked: z.boolean().optional(),
 });
 
 export const zEmailDnsRecord = z.strictObject({
@@ -920,6 +924,29 @@ export const zEmailCampaignRecipientView = z.strictObject({
 });
 export type EmailCampaignRecipientView = z.infer<typeof zEmailCampaignRecipientView>;
 
+export const zEmailCampaignLinkAnalytics = z.strictObject({
+  id: zId,
+  revision: z.number().int().min(1),
+  targetUrl: z.string(),
+  clickCount: z.number().int().min(0),
+  lastClickedAt: z.iso.datetime({ offset: true }).nullable(),
+});
+export type EmailCampaignLinkAnalytics = z.infer<typeof zEmailCampaignLinkAnalytics>;
+
+export const zEmailCampaignAnalytics = z.strictObject({
+  sentCount: z.number().int().min(0),
+  deliveredCount: z.number().int().min(0),
+  bouncedCount: z.number().int().min(0),
+  hardBouncedCount: z.number().int().min(0),
+  softBouncedCount: z.number().int().min(0),
+  complainedCount: z.number().int().min(0),
+  unsubscribedCount: z.number().int().min(0),
+  clickTrackingEnabled: z.boolean(),
+  totalClicks: z.number().int().min(0),
+  links: z.array(zEmailCampaignLinkAnalytics),
+});
+export type EmailCampaignAnalytics = z.infer<typeof zEmailCampaignAnalytics>;
+
 export const zEmailCampaignDetail = z.strictObject({
   campaign: zEmailCampaign,
   estimatedEligibleCount: z.number().int().min(0),
@@ -927,6 +954,7 @@ export const zEmailCampaignDetail = z.strictObject({
   approvals: z.array(zEmailCampaignApprovalView),
   counts: zEmailCampaignCounts,
   recipients: z.array(zEmailCampaignRecipientView),
+  analytics: zEmailCampaignAnalytics,
 });
 export type EmailCampaignDetail = z.infer<typeof zEmailCampaignDetail>;
 
@@ -1010,6 +1038,7 @@ export const zEmailMarketingSetting = z.strictObject({
   qcLabelEnabled: z.boolean(),
   fourEyesEnabled: z.boolean(),
   fourEyesAbove: z.number().int().min(0).max(1_000_000),
+  clickTrackingEnabled: z.boolean(),
   warmupDailyCap: z.number().int().min(1).max(1_000_000),
   maxDailyCap: z.number().int().min(1).max(1_000_000),
   guardPausedAt: z.iso.datetime({ offset: true }).nullable(),
@@ -1042,6 +1071,7 @@ export const zEmailMarketingSettingUpdateCall = z.strictObject({
   qcLabelEnabled: z.boolean().optional(),
   fourEyesEnabled: z.boolean().optional(),
   fourEyesAbove: z.number().int().min(0).max(1_000_000).optional(),
+  clickTrackingEnabled: z.boolean().optional(),
   idempotencyKey: zId,
 });
 export type EmailMarketingSettingUpdateCall = z.infer<typeof zEmailMarketingSettingUpdateCall>;
