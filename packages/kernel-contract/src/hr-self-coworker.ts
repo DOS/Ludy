@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { HR_ATTENDANCE_CORRECTION_KINDS } from './hr-attendance.ts';
 import { HR_LEAVE_REQUEST_KINDS, zHrLeaveRequestDays } from './hr-leave.ts';
 import { HR_OVERTIME_DAY_TYPES, zHrOvertimeHours } from './hr-overtime.ts';
+import { zHrMonth } from './hr-payroll.ts';
+import { HR_SALARY_ADVANCE_REASON_KINDS, zHrPositiveMoney } from './hr-stage6b.ts';
 import { zId, zLocalDate } from './schemas.ts';
 
 const noNul = (value: string): boolean => !value.includes('\0');
@@ -12,6 +14,7 @@ export const HR_SELF_REQUEST_DRAFT_KINDS = [
   'leave',
   'overtime',
   'attendance_correction',
+  'salary_advance',
   'business_trip_unsupported',
   'unknown',
 ] as const;
@@ -81,6 +84,16 @@ export const zHrSelfAttendanceCorrectionDraftPayload = z.object({
 });
 export type HrSelfAttendanceCorrectionDraftPayload = z.infer<typeof zHrSelfAttendanceCorrectionDraftPayload>;
 
+export const zHrSelfSalaryAdvanceDraftPayload = z.object({
+  kind: z.literal('salary_advance'),
+  month: zHrMonth,
+  amount: zHrPositiveMoney,
+  installmentMonths: z.number().int().min(1).max(12).default(1),
+  advanceReasonKind: z.enum(HR_SALARY_ADVANCE_REASON_KINDS).default('general'),
+  reason: z.string().max(300),
+});
+export type HrSelfSalaryAdvanceDraftPayload = z.infer<typeof zHrSelfSalaryAdvanceDraftPayload>;
+
 export const zHrSelfBusinessTripDraftPayload = z.object({
   kind: z.literal('business_trip_unsupported'),
   startOn: zLocalDate.nullable(),
@@ -102,6 +115,7 @@ export const zHrSelfRequestDraftPayload = z.discriminatedUnion('kind', [
   zHrSelfLeaveDraftPayload,
   zHrSelfOvertimeDraftPayload,
   zHrSelfAttendanceCorrectionDraftPayload,
+  zHrSelfSalaryAdvanceDraftPayload,
   zHrSelfBusinessTripDraftPayload,
   zHrSelfUnknownDraftPayload,
 ]);

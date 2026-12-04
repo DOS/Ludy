@@ -84,6 +84,7 @@ import {
   type RaiseImpactSummaryInput,
   type HrOneOnOneSummaryInput,
   type HrPulseSummaryInput,
+  type HrSalaryAdvanceSummaryInput,
   type HrAssetClearanceSummaryInput,
   type HrCertificateComplianceInput,
   type SignAcceptanceDraftRequest,
@@ -3317,6 +3318,46 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         ),
       ),
     ),
+    cleanCase('hr.salary_advance_summary.clean', 'hr.salary_advance_summary', 'vi', (rt) => {
+      const salaryAdvanceInput: HrSalaryAdvanceSummaryInput = {
+        language: 'vi',
+        pseudonym: 'E1',
+        capBasisKind: 'agreed_policy',
+        advanceReasonKind: 'general',
+        preview: {
+          month: '2026-04',
+          monthlySalaryBasis: '10000000',
+          capPolicyPercent: '50',
+          capMode: 'reject',
+          statutoryMaxAmount: '5000000',
+          earnedDays: '13',
+          standardWorkingDays: '26',
+          earnedSalaryEstimate: '5000000',
+          activeUnOffsetBalance: '0',
+          requestedAmount: '3000000',
+          projectedTotalExposure: '3000000',
+          remainingCapHeadroom: '5000000',
+          exceedsStatutoryCap: false,
+          exceedsEarnedWage: false,
+          blockedByCap: false,
+          payrollRunLocked: false,
+          estimatedGross: '10000000',
+          estimatedNetBeforeAdvance: '8950000',
+          estimatedNetAfterFirstInstallment: '7450000',
+          firstInstallmentAmount: '1500000',
+          netBelowZero: false,
+          installmentSchedule: [
+            { installmentNo: 1, month: '2026-04', amount: '1500000' },
+            { installmentNo: 2, month: '2026-05', amount: '1500000' },
+          ],
+        },
+      };
+      return runCleanChecked(
+        () => unmetered(() => rt.inbox.hrSalaryAdvanceSummary(salaryAdvanceInput)),
+        (out) => isRecord(out) && isAiOk(out) && typeof out.summary === 'string' && Array.isArray(out.highlights) && out.highlights.length > 0,
+        'hr.salary_advance_summary',
+      );
+    }),
     cleanCase('hr.asset_clearance_summary.clean', 'hr.asset_clearance_summary', 'vi', (rt) => {
       const clearanceInput: HrAssetClearanceSummaryInput = {
         language: 'vi',
