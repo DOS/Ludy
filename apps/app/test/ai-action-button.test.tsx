@@ -38,7 +38,7 @@ const { resolveAiAvailability } = await import('../src/lib/ai-availability.ts');
 
 const RESET = '2026-12-31T17:00:00.000Z';
 
-type Meter = { aiOn: boolean; state: 'none' | 'ok' | 'warn' | 'stop'; percent: number | null; resetAt: string };
+type Meter = { aiOn: boolean; state: 'none' | 'ok' | 'warn' | 'stop'; percent: number | null; resetAt?: string | null };
 
 function render(locale: 'vi' | 'en', meter: Meter | null): string {
   const qc = apiState.current;
@@ -105,11 +105,14 @@ describe('AiActionButton with the screen\'s own reason', () => {
     expect(html).not.toContain('sr-only');
   });
 
-  it('without a screen id adds a hidden copy of the reason, and a null reason leaves the button live even when the meter says off', () => {
+  it('without a screen id adds a hidden copy of the reason, and a null reason leaves the button live even when the meter says off or stop without resetAt', () => {
     expect(renderProps({ blockedReason: 'Nothing to translate yet.' })).toContain('class="sr-only"');
     const live = renderProps({ blockedReason: null }, { aiOn: false, state: 'none', percent: null, resetAt: RESET });
     expect(live).not.toContain('aria-disabled');
     expect(live).toContain('Draft');
+    const liveWithoutReset = renderProps({ blockedReason: null }, { aiOn: true, state: 'stop', percent: null });
+    expect(liveWithoutReset).not.toContain('aria-disabled');
+    expect(liveWithoutReset).toContain('Draft');
   });
 });
 
@@ -192,13 +195,16 @@ describe('AiActionButton', () => {
     expect(html).not.toMatch(/<button[^>]*\sdisabled(=|\s|>)/);
   });
 
-  it('with the budget spent says when it reopens, and shows no figure of the budget', () => {
+  it('with the budget spent says when it reopens, shows no figure of the budget, and falls back cleanly if resetAt is absent', () => {
     const inVi = render('vi', { aiOn: true, state: 'stop', percent: 100, resetAt: RESET });
     expect(inVi).toContain('data-ai-blocked="budgetStop"');
     expect(inVi).toContain('Đã hết ngân sách AI');
     expect(inVi).not.toContain('100%');
     const inEn = render('en', { aiOn: true, state: 'stop', percent: 100, resetAt: RESET });
     expect(inEn).toContain("This month&#x27;s AI budget is spent and reopens on");
+    const noReset = render('en', { aiOn: true, state: 'stop', percent: 100 });
+    expect(noReset).toContain('data-ai-blocked="budgetStop"');
+    expect(noReset).toContain('AI is off.');
   });
 
   it('words the reason in English too', () => {

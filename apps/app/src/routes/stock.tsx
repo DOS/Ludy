@@ -21,7 +21,7 @@ import { MarketplaceOrders, MarketplaceUnassigned } from '../components/marketpl
 import { LowStock, SuggestBar, SuggestionChip, lineKey, useLineSuggestions, type Suggestion } from '../components/stock-ai.tsx';
 import { StockCounts } from '../components/stock-counts.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
-import { DataTable, Empty, ErrorText, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, getCurrentOrg, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
@@ -141,7 +141,7 @@ function MovesPanel({ item, canWrite, onClose }: { item: StockItem; canWrite: bo
       {moves.isPending ? (
         <TableSkeleton columns={4} />
       ) : moves.error ? (
-        <ErrorText>{errorMessage(moves.error)}</ErrorText>
+        <LoadError error={moves.error} refetch={moves.refetch} isFetching={moves.isFetching} />
       ) : moves.data.length === 0 ? (
         <p className="mt-3 text-sm text-subtle-foreground">{t('movesEmpty')}</p>
       ) : (
@@ -270,7 +270,7 @@ function CardPanel({ item, month, legalEntityId, onClose }: { item: { id: string
       {card.isPending ? (
         <TableSkeleton columns={5} />
       ) : card.error ? (
-        <ErrorText>{errorMessage(card.error)}</ErrorText>
+        <LoadError error={card.error} refetch={card.refetch} isFetching={card.isFetching} />
       ) : (
         <>
           <p className="mt-2 text-sm text-subtle-foreground">
@@ -450,7 +450,7 @@ function ReportSection({ legalEntityId, ready, canWrite }: { legalEntityId: stri
       {!valid ? null : report.isPending ? (
         <TableSkeleton columns={12} />
       ) : report.error ? (
-        <ErrorText>{errorMessage(report.error)}</ErrorText>
+        <LoadError error={report.error} refetch={report.refetch} isFetching={report.isFetching} />
       ) : report.data.length === 0 ? (
         <p className="text-sm text-subtle-foreground">{t('reportEmpty')}</p>
       ) : (

@@ -1721,6 +1721,24 @@ async function resolveLegacySyncedLineIds(
   return syncedLineIds;
 }
 
+/** Resolves the target BHXH leave days and provenance flag for draft payroll sync, preserving manual overrides. */
+function resolveBhxhTarget(
+  ledgerDays: string | undefined,
+  currentDays: string,
+  currentFromLedger: boolean | null,
+): { days: string; fromLedger: boolean | null } {
+  if (currentFromLedger === false) {
+    return { days: currentDays, fromLedger: false };
+  }
+  if (ledgerDays !== undefined) {
+    return { days: ledgerDays, fromLedger: true };
+  }
+  if (currentFromLedger === true) {
+    return { days: '0', fromLedger: null };
+  }
+  return { days: currentDays, fromLedger: currentFromLedger };
+}
+
 export const runSyncLeave = defineCommand({
   name: 'hr.payroll.run.sync_leave',
   input: zHrRunRef,
@@ -1780,22 +1798,6 @@ export const runSyncLeave = defineCommand({
       payRun.created_at,
       legacyCandidates,
     );
-    const resolveBhxhTarget = (
-      ledgerDays: string | undefined,
-      currentDays: string,
-      currentFromLedger: boolean | null,
-    ): { days: string; fromLedger: boolean | null } => {
-      if (currentFromLedger === false) {
-        return { days: currentDays, fromLedger: false };
-      }
-      if (ledgerDays !== undefined) {
-        return { days: ledgerDays, fromLedger: true };
-      }
-      if (currentFromLedger === true) {
-        return { days: '0', fromLedger: null };
-      }
-      return { days: currentDays, fromLedger: currentFromLedger };
-    };
     const updates: { lineId: string; employmentId: string; inputs: HrPayrollInputs; figures: LineFigures }[] = [];
     for (const row of locked) {
       if (!people.has(row.employee_id)) continue;
@@ -2064,8 +2066,8 @@ export async function syncEmployeeDraftPayrollLeave(
 
   const existing = parseInputs(line.inputs);
   const nextUnpaid = resolveSyncedField(ledgerUnpaid, existing.unpaidLeaveDays, existing.unpaidLeaveFromLedger);
-  const nextSickness = resolveSyncedField(ledgerSickness, existing.sicknessBhxhDays, existing.sicknessBhxhFromLedger);
-  const nextMaternity = resolveSyncedField(ledgerMaternity, existing.maternityBhxhDays, existing.maternityBhxhFromLedger);
+  const nextSickness = resolveBhxhTarget(ledgerSickness, existing.sicknessBhxhDays, existing.sicknessBhxhFromLedger);
+  const nextMaternity = resolveBhxhTarget(ledgerMaternity, existing.maternityBhxhDays, existing.maternityBhxhFromLedger);
 
   if (
     nextUnpaid.days === existing.unpaidLeaveDays &&

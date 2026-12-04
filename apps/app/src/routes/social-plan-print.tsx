@@ -9,10 +9,10 @@ import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
-import { ErrorText, Logo, ScreenTitle, Spinner } from '../components/ui.tsx';
+import { ErrorText, LoadError, Logo, ScreenTitle, Spinner } from '../components/ui.tsx';
 import { AccentRule, BrandMark, MadeWithLudy, accentStyle } from '../components/social-report-branding.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { client, errorMessage, orpc } from '../lib/api.ts';
+import { client, orpc } from '../lib/api.ts';
 import { usePrintInLight } from '../lib/print.ts';
 import { PLAN_EXPORT_MAX_ROWS, planRange, type PlanFilter } from '../lib/social-plan-export.ts';
 import { providerName, VARIANT_TONE, type VariantStatus } from '../lib/social.ts';
@@ -79,7 +79,7 @@ export function SocialPlanPrintPage() {
         ) : plan.isLoading ? (
           <Spinner />
         ) : plan.error ? (
-          <ErrorText>{errorMessage(plan.error)}</ErrorText>
+          <LoadError error={plan.error} refetch={plan.refetch} isFetching={plan.isFetching} />
         ) : plan.data ? (
           <>
             <AccentRule brand={brand} />

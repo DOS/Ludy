@@ -8,7 +8,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { cn } from '@ludy/ui/lib/utils';
-import { Empty, ErrorText, PageHeader, Spinner } from '../components/ui.tsx';
+import { Empty, ErrorText, LoadError, PageHeader, Spinner } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { providerName } from '../lib/social.ts';
@@ -184,7 +184,7 @@ export function SocialNotificationsPage() {
       {list.isLoading ? (
         <Spinner />
       ) : list.error ? (
-        <ErrorText>{errorMessage(list.error)}</ErrorText>
+        <LoadError error={list.error} refetch={list.refetch} isFetching={list.isFetching} />
       ) : items.length === 0 ? (
         <Empty title={t('empty')} hint={t('emptyHint')} />
       ) : (

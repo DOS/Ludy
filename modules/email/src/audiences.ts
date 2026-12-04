@@ -25,6 +25,14 @@ import { emailManifest } from './manifest.ts';
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const MAX_ACTIVE_AUDIENCES_PER_ORG = 200;
 
+function isHumanUser<T extends Pick<QueryContext, 'actor' | 'agent' | 'memberVy'>>(
+  ctx: T,
+): ctx is T & {
+  actor: { type: 'user'; userId: string };
+} {
+  return ctx.actor.type === 'user' && !ctx.actor.mcp && !ctx.actor.extension && !ctx.agent && !ctx.memberVy;
+}
+
 export interface AudienceRow {
   id: string;
   kind: EmailAudienceKind;
@@ -352,10 +360,10 @@ export const emailAudienceCreate = defineCommand({
     ]),
   ],
   handler: async (ctx, input): Promise<EmailAudience> => {
-    const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
-    if (!actorUserId) {
-      throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên đang đăng nhập mới tạo được tệp người nhận');
+    if (!isHumanUser(ctx)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên là con người mới tạo được tệp người nhận');
     }
+    const actorUserId = ctx.actor.userId;
 
     const activeCountRow = await ctx.trx
       .selectFrom('ludy_email.audience')
@@ -410,6 +418,9 @@ export const emailAudienceUpdate = defineCommand({
   access: MEMBERS,
   writes: [tableWrite(emailManifest.tables, 'ludy_email', 'audience', ['name', 'description', 'filter', 'archived_at', 'updated_at'])],
   handler: async (ctx, input): Promise<EmailAudience> => {
+    if (!isHumanUser(ctx)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên là con người mới sửa được tệp người nhận');
+    }
     const existing = (await ctx.trx
       .selectFrom('ludy_email.audience')
       .select([...AUDIENCE_COLS])
@@ -468,10 +479,10 @@ export const emailAudienceMembersAdd = defineCommand({
   access: MEMBERS,
   writes: [tableWrite(emailManifest.tables, 'ludy_email', 'audience_member', ['audience_id', 'contact_point_id', 'added_by'])],
   handler: async (ctx, input): Promise<{ added: number; alreadyPresent: number }> => {
-    const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
-    if (!actorUserId) {
-      throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên đang đăng nhập mới thêm người vào danh sách');
+    if (!isHumanUser(ctx)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên là con người mới thêm người vào danh sách');
     }
+    const actorUserId = ctx.actor.userId;
 
     const audience = await loadAudienceRow(ctx, input.audienceId);
     if (audience.archived_at !== null) {
@@ -526,6 +537,9 @@ export const emailAudienceMembersRemove = defineCommand({
   access: MEMBERS,
   writes: [tableWrite(emailManifest.tables, 'ludy_email', 'audience_member', ['audience_id', 'contact_point_id'])],
   handler: async (ctx, input): Promise<{ removed: number }> => {
+    if (!isHumanUser(ctx)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên là con người mới gỡ người khỏi danh sách');
+    }
     const audience = await loadAudienceRow(ctx, input.audienceId);
     if (audience.kind !== 'list') {
       throw new DomainError('AUDIENCE_LIST_REQUIRED', 422, 'Chỉ xóa từng liên hệ khỏi danh sách tĩnh');

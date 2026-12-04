@@ -216,6 +216,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.import.start',
       'meetings.import.discard_empty',
       'meetings.import.take_transcript',
+      'meetings.import.transcript_file',
       'meetings.sample.dismiss',
     ]);
 
@@ -251,6 +252,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.transcript.word_lookalikes_status',
       'meetings.transcript.redact_candidates',
       'meetings.search',
+      'meetings.decisions.list',
       'meetings.transcript.status',
       'meetings.result.get',
       'meetings.action_item.source',

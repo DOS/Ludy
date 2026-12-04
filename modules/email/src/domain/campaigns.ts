@@ -5,12 +5,12 @@ import { createHash } from 'node:crypto';
 import {
   EMAIL_GUARD_MAX_COMPLAINT_RATE,
   EMAIL_GUARD_MAX_HARD_BOUNCE_RATE,
+  lintEmailCampaignContent,
   type EmailBlock,
   type EmailGuardPauseReason,
   type EmailTemplateLintIssue,
   type EmailTemplateLocale,
 } from '@ludy/kernel-contract';
-import { lintEmailTemplate } from './blocks.ts';
 import { safeRenderedUrl, substituteFields } from './render.ts';
 
 export function stripQcPrefix(subject: string): string {
@@ -57,14 +57,10 @@ export function lintEmailCampaign(input: {
   subject: string;
   preheader: string;
   blocks: readonly EmailBlock[];
+  qcLabelEnabled?: boolean;
+  textBody?: string;
 }): EmailTemplateLintIssue[] {
-  return lintEmailTemplate({
-    kind: 'campaign',
-    slot: null,
-    subject: input.subject,
-    preheader: input.preheader,
-    blocks: input.blocks,
-  });
+  return lintEmailCampaignContent(input);
 }
 
 export function nextWarmupCap(currentWarmupCap: number, maxDailyCap: number): number {

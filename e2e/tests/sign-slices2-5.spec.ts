@@ -378,11 +378,12 @@ test.describe('eSign Slices 2-5 E2E', () => {
     await expect(page.getByTestId('playbook-findings-list')).toContainText('Custom Exclusivity Check');
     await expect(page.getByTestId('playbook-run-rule-btn')).toBeEnabled({ timeout: 20_000 });
 
-    // Verify AI check gracefully surfaces notice when AI endpoint is disabled in E2E stack,
-    // and wait for mutation/invalidation to settle so override uses the current check revision.
-    await page.getByTestId('playbook-run-ai-btn').click();
-    await expect(page.getByTestId('playbook-ai-notice')).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByTestId('playbook-run-ai-btn')).toBeEnabled({ timeout: 20_000 });
+    // AI off in the E2E stack (#6170): the AI check button says so before the click (disabled with its reason), so
+    // there is no after-click notice; the deterministic check above already settled the current check revision.
+    const playbookAi = page.getByTestId('playbook-run-ai-btn');
+    await expect(playbookAi).toHaveAttribute('aria-disabled', 'true');
+    await expect(playbookAi).toHaveAttribute('data-ai-blocked', 'off');
+    await expect(page.getByTestId('playbook-ai-notice')).toHaveCount(0);
 
     // Apply a manual override on the first finding row and assert persisted badge.
     const overrideSelect = page.locator('[data-testid^="playbook-override-select-"]').first();

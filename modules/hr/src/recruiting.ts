@@ -1842,6 +1842,7 @@ export const candidateScheduleInterview = defineCommand({
   writes: [
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'calendar_event', CALENDAR_EVENT_COLUMNS),
     tableWrite(hrManifest.tables, 'ludy_hr', 'candidate', ['interview_event_id', 'interview_starts_at', 'interview_ends_at', 'stage', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'interview_booking_link', BOOKING_LINK_CANCEL_COLUMNS),
     CANDIDATE_STAGE_TRANSITION_WRITE,
   ],
   handler: async (ctx, input): Promise<HrCandidateInterviewScheduled> => {
@@ -1949,6 +1950,26 @@ export const candidateScheduleInterview = defineCommand({
       .where('id', '=', existing.id)
       .execute();
 
+    // Cancel any active, non-expired 1-time self-booking links for this candidate in the same transaction
+    // so an older link cannot overwrite or conflict with the manually scheduled interview while preserving expired history.
+    const cancelledBookingLinks = await ctx.trx
+      .updateTable('ludy_hr.interview_booking_link')
+      .set({
+        status: 'cancelled',
+        cancelled_at: ctx.now,
+        cancelled_by: actorUserId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', existing.legal_entity_id)
+      .where('candidate_id', '=', existing.id)
+      .where('status', '=', 'active')
+      .where('expires_at', '>', ctx.now)
+      .returning('id')
+      .execute();
+    const cancelledBookingLinkCount = cancelledBookingLinks.length;
+    const cancelledBookingLinkIds = cancelledBookingLinks.map((row) => row.id);
+
     if (nextStage !== existing.stage) {
       await recordCandidateStageTransition(ctx, {
         legalEntityId: existing.legal_entity_id,
@@ -1965,6 +1986,8 @@ export const candidateScheduleInterview = defineCommand({
       eventId,
       interviewerUserId,
       cancelledPreviousEventId,
+      cancelledBookingLinkCount,
+      cancelledBookingLinkIds,
       fromStage: existing.stage,
       toStage: nextStage,
       startsAt: startsAt.toISOString(),

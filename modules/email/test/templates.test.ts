@@ -4,6 +4,7 @@ import { EMAIL_TEMPLATE_SLOTS, zEmailBlock } from '@ludy/kernel-contract';
 import {
   allBuiltinTemplates,
   builtinTemplateFor,
+  lintEmailCampaign,
   lintEmailTemplate,
   renderEmailTemplate,
 } from '../src/domain/index.ts';
@@ -233,5 +234,157 @@ describe('email block templates and renderer (#541)', () => {
       { org_name: 'ACME' },
     );
     expect(rendered.html).not.toContain('<img');
+  });
+});
+
+describe('deterministic email content lint (E9)', () => {
+  it('flags MISSING_TEXT_PART as error when plain-text rendering or textBody is empty', () => {
+    const emptyBlocksIssues = lintEmailTemplate({
+      kind: 'campaign',
+      slot: null,
+      subject: 'Hello',
+      preheader: 'Summary',
+      blocks: [{ type: 'divider' }],
+    });
+    expect(emptyBlocksIssues.some((i) => i.code === 'MISSING_TEXT_PART' && i.severity === 'error')).toBe(true);
+
+    const blankTextBodyIssues = lintEmailCampaign({
+      subject: 'Hello',
+      preheader: 'Summary',
+      blocks: [{ type: 'text', text: 'Valid content here' }],
+      textBody: '   \n\t ',
+    });
+    expect(blankTextBodyIssues.some((i) => i.code === 'MISSING_TEXT_PART' && i.severity === 'error')).toBe(true);
+  });
+
+  it('flags IMAGE_ONLY_BODY as warning when body has only images and dividers', () => {
+    const issues = lintEmailCampaign({
+      subject: 'New collection',
+      preheader: 'Autumn items',
+      blocks: [
+        { type: 'image', url: 'https://cdn.example.com/banner.png', alt: 'Banner' },
+        { type: 'divider' },
+      ],
+    });
+    expect(issues.some((i) => i.code === 'IMAGE_ONLY_BODY' && i.severity === 'warning')).toBe(true);
+    expect(issues.some((i) => i.code === 'MISSING_TEXT_PART')).toBe(false);
+  });
+
+  it('flags ALL_CAPS_SUBJECT for English and Vietnamese subjects while ignoring [QC] prefix', () => {
+    const capsIssues = lintEmailCampaign({
+      subject: '[QC] KHUYẾN MÃI ĐẶC BIỆT HÔM NAY',
+      preheader: 'Check inside',
+      blocks: [{ type: 'text', text: 'Details here.' }],
+      qcLabelEnabled: true,
+    });
+    expect(capsIssues.some((i) => i.code === 'ALL_CAPS_SUBJECT' && i.severity === 'warning')).toBe(true);
+
+    const normalIssues = lintEmailCampaign({
+      subject: '[QC] Thông báo cập nhật dịch vụ',
+      preheader: 'Check inside',
+      blocks: [{ type: 'text', text: 'Details here.' }],
+      qcLabelEnabled: true,
+    });
+    expect(normalIssues.some((i) => i.code === 'ALL_CAPS_SUBJECT')).toBe(false);
+  });
+
+  it('flags LINK_SHORTENER in CTA, promo, and inline text URLs', () => {
+    const issues = lintEmailCampaign({
+      subject: 'Product update',
+      preheader: 'Read more',
+      blocks: [
+        { type: 'text', text: 'See notes at https://bit.ly/ludy-update today.' },
+        { type: 'button', label: 'Open', url: 'https://tinyurl.com/abc123' },
+        {
+          type: 'promo',
+          title: 'Update',
+          body: 'Visit our release page',
+          buttonLabel: 'Details',
+          buttonUrl: 'https://t.co/xyz',
+        },
+      ],
+    });
+    const shorteners = issues.filter((i) => i.code === 'LINK_SHORTENER');
+    expect(shorteners.length).toBe(3);
+    expect(shorteners.every((i) => i.severity === 'warning')).toBe(true);
+  });
+
+  it('requires [QC] prefix only when qcLabelEnabled is true on marketing campaigns', () => {
+    const missingQc = lintEmailCampaign({
+      subject: 'October newsletter',
+      preheader: 'News',
+      blocks: [{ type: 'text', text: 'Monthly update for customers.' }],
+      qcLabelEnabled: true,
+    });
+    expect(missingQc.some((i) => i.code === 'MISSING_QC_LABEL' && i.severity === 'error')).toBe(true);
+
+    const hasQc = lintEmailCampaign({
+      subject: '[QC] October newsletter',
+      preheader: 'News',
+      blocks: [{ type: 'text', text: 'Monthly update for customers.' }],
+      qcLabelEnabled: true,
+    });
+    expect(hasQc.some((i) => i.code === 'MISSING_QC_LABEL')).toBe(false);
+
+    const transactional = lintEmailTemplate({
+      kind: 'transactional',
+      slot: 'finance.payment_reminder',
+      subject: 'Invoice {{invoice_number}}',
+      preheader: 'Your invoice',
+      blocks: [{ type: 'text', text: 'Invoice {{invoice_number}} for {{customer_name}} is ready.' }],
+      qcLabelEnabled: true,
+    });
+    expect(transactional.some((i) => i.code === 'MISSING_QC_LABEL')).toBe(false);
+  });
+
+  it('blocks promotional blocks or flags in transactional templates and warns on promo copy/links', () => {
+    const promoBlock = lintEmailTemplate({
+      kind: 'transactional',
+      slot: 'finance.payment_reminder',
+      subject: 'Invoice {{invoice_number}}',
+      preheader: 'Summary',
+      blocks: [
+        { type: 'text', text: 'Total due {{amount_due}}.' },
+        { type: 'promo', title: '20% off', body: 'Upgrade now', buttonLabel: 'Claim', buttonUrl: 'https://ludy.vn/promo' },
+      ],
+    });
+    expect(promoBlock.some((i) => i.code === 'PROMOTIONAL_IN_TRANSACTIONAL' && i.severity === 'error')).toBe(true);
+
+    const promoFlag = lintEmailTemplate({
+      kind: 'transactional',
+      slot: 'finance.payment_reminder',
+      subject: 'Invoice {{invoice_number}}',
+      preheader: 'Summary',
+      blocks: [
+        { type: 'text', text: 'Total due {{amount_due}}.', promotional: true },
+      ],
+    });
+    expect(promoFlag.some((i) => i.code === 'PROMOTIONAL_IN_TRANSACTIONAL' && i.severity === 'error')).toBe(true);
+
+    const promoCopy = lintEmailTemplate({
+      kind: 'transactional',
+      slot: 'finance.payment_reminder',
+      subject: 'Invoice {{invoice_number}} - special offer inside',
+      preheader: 'Thanks',
+      blocks: [
+        { type: 'text', text: 'Payment reminder for {{invoice_number}}.' },
+        { type: 'button', label: 'Shop now', url: 'https://ludy.vn/pricing?utm_campaign=promo' },
+      ],
+    });
+    expect(promoCopy.some((i) => i.code === 'PROMOTIONAL_IN_TRANSACTIONAL' && i.severity === 'warning')).toBe(true);
+  });
+
+  it('passes clean campaign content without warnings or errors', () => {
+    const issues = lintEmailCampaign({
+      subject: '[QC] October product notes',
+      preheader: 'Three improvements shipped this week',
+      blocks: [
+        { type: 'heading', level: 2, text: 'Hello {{recipient_name}}' },
+        { type: 'text', text: 'We improved invoice exports and calendar reminders.' },
+        { type: 'button', label: 'Read release notes', url: 'https://ludy.vn/releases/october' },
+      ],
+      qcLabelEnabled: true,
+    });
+    expect(issues).toEqual([]);
   });
 });

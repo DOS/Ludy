@@ -309,6 +309,10 @@ import {
   zEmailAudienceUpdateCall,
   zEmailCampaign,
   zEmailCampaignAnalytics,
+  zEmailCampaignAiDraftCall,
+  zEmailCampaignAiDraftResult,
+  zEmailCampaignAiRewriteCall,
+  zEmailCampaignAiRewriteResult,
   zEmailCampaignCreateCall,
   zEmailCampaignDecideCall,
   zEmailCampaignDetail,
@@ -333,6 +337,8 @@ import {
   zEmailImportCommitResult,
   zEmailImportPreviewCall,
   zEmailImportPreviewResult,
+  zEmailLintInput,
+  zEmailLintResult,
   zEmailMarketingSetting,
   zEmailMarketingSettingUpdateCall,
   zEmailMarketingStatus,
@@ -621,6 +627,9 @@ export const emailContract = {
   marketingStatus: oc.output(zEmailMarketingStatus),
   updateMarketingSetting: oc.input(zEmailMarketingSettingUpdateCall).output(zEmailMarketingSetting),
   resumeMarketingGuard: oc.input(zEmailGuardResumeCall).output(zEmailMarketingStatus),
+  lint: oc.input(zEmailLintInput).output(zEmailLintResult),
+  draftCampaignWithAi: oc.input(zEmailCampaignAiDraftCall).output(zEmailCampaignAiDraftResult),
+  rewriteCampaignWithAi: oc.input(zEmailCampaignAiRewriteCall).output(zEmailCampaignAiRewriteResult),
 };
 
   // Ads (ADR-0040, #2217): the org's ad accounts and the daily spend and results their platforms report, read only. Every
