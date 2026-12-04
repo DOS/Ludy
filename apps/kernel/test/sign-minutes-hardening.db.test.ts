@@ -1385,4 +1385,124 @@ suite('eSign meeting_minutes hardening & offboarding export follow-ups (#4641)',
     expect(documentErased).toEqual(documentControl);
     expect(documentControl.some(Boolean)).toBe(true);
   });
+
+  it('enforces le_scope and direct definer caller gating for meeting_minutes pre-send approvers (#6346)', async () => {
+    const appDb = createDb(appPool!);
+    const branchMemberId = await upsertIdentity(appDb, {
+      issuer: 'mtg-hard',
+      subject: `branch-${randomUUID()}`,
+      email: `branch-${randomUUID()}@mtg-hard.test`,
+      name: 'Branch Scoped Member',
+    });
+    const viewerMemberId = await upsertIdentity(appDb, {
+      issuer: 'mtg-hard',
+      subject: `viewer-${randomUUID()}`,
+      email: `viewer-${randomUUID()}@mtg-hard.test`,
+      name: 'Viewer Member',
+    });
+
+    const leRow = await adminPool!.query<{ id: string }>(
+      'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1::uuid ORDER BY created_at ASC LIMIT 1',
+      [orgId],
+    );
+    const legalEntityId = leRow.rows[0]!.id;
+
+    await adminPool!.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1::uuid, $2::uuid, 'member'),
+              ($1::uuid, $3::uuid, 'viewer')`,
+      [orgId, branchMemberId, viewerMemberId],
+    );
+    await adminPool!.query(
+      `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+       VALUES ($1::uuid, $2::uuid, 'external_accountant', $3::uuid, $4::uuid)`,
+      [orgId, branchMemberId, legalEntityId, ownerId],
+    );
+
+    const orgMtgId = await createSharedMeeting({ visibility: 'org', tag: `s9a-org-${randomUUID()}` });
+    const attMtgId = await createSharedMeeting({ visibility: 'attendees', tag: `s9a-att-${randomUUID()}` });
+
+    const { envelopeId: orgEnvId } = await createUnsignedMinutesEnvelope(orgMtgId, `s9a-env-${randomUUID()}`);
+    await workerRuntime.execute(
+      'sign.envelope.inspect_complete',
+      {
+        envelopeId: orgEnvId,
+        outcome: 'passed',
+        pageCount: 1,
+        pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
+      },
+      { actor: asSystem('sign-pdf-inspect'), orgId },
+    );
+    const { signerId } = await runtime.execute<{ signerId: string }>(
+      'sign.signer.add',
+      {
+        envelopeId: orgEnvId,
+        signerRole: 'signer',
+        roleLabel: 'Nguoi ky',
+        name: 'External Signer',
+        email: 'external-signer@example.com',
+        deliveryMode: 'link',
+      },
+      { actor: asUser(recorderId), orgId },
+    );
+    await runtime.execute(
+      'sign.field.set',
+      {
+        envelopeId: orgEnvId,
+        fields: [{ signerId, fieldType: 'signature', pageNumber: 1, xNorm: 0.1, yNorm: 0.7, wNorm: 0.25, hNorm: 0.08, required: true }],
+      },
+      { actor: asUser(recorderId), orgId },
+    );
+
+    // Branch-scoped member lacks org-wide '*' le_scope and explicit meeting_reader grant, so approval request refuses them.
+    await expect(
+      runtime.execute(
+        'sign.envelope.approval.request',
+        {
+          envelopeId: orgEnvId,
+          approvalMode: 'sequential',
+          approvers: [{ userId: branchMemberId, stepOrder: 1 }],
+        },
+        { actor: asUser(recorderId), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_APPROVAL_INVALID_APPROVER', status: 422 });
+
+    // Owner (unrestricted org scope) is accepted cleanly as pre-send approver.
+    const approvedReq = await runtime.execute<{ approvalStatus: string }>(
+      'sign.envelope.approval.request',
+      {
+        envelopeId: orgEnvId,
+        approvalMode: 'sequential',
+        approvers: [{ userId: ownerId, stepOrder: 1 }],
+      },
+      { actor: asUser(recorderId), orgId },
+    );
+    expect(approvedReq.approvalStatus).toBe('pending');
+
+    const probeReader = async (callerUserId: string, meetingId: string, targetUserId: string) => {
+      const client = await appPool!.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
+          orgId,
+          makeContextToken(callerUserId),
+        ]);
+        const res = await client.query<{ ok: boolean }>(
+          'SELECT ludy_sign.is_meeting_minutes_reader_for_user($1::uuid, $2::uuid, $3::uuid) AS ok',
+          [orgId, meetingId, targetUserId],
+        );
+        await client.query('ROLLBACK');
+        return res.rows[0]?.ok ?? false;
+      } finally {
+        client.release();
+      }
+    };
+
+    // Viewer / non-reader caller probing directly receives false (zero existence oracle).
+    expect(await probeReader(viewerMemberId, orgMtgId, ownerId)).toBe(false);
+    expect(await probeReader(branchMemberId, attMtgId, ownerId)).toBe(false);
+    // Authorized recorder reads true for owner and false for branch-scoped member on org-visible meeting.
+    expect(await probeReader(recorderId, orgMtgId, ownerId)).toBe(true);
+    expect(await probeReader(recorderId, orgMtgId, branchMemberId)).toBe(false);
+  });
 });

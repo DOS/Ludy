@@ -103,7 +103,11 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
       return { ok: true };
     } catch (error) {
       const err = error as { code?: string; message?: string };
-      return { ok: false, code: err.code, message: String(err.message ?? error) };
+      return {
+        ok: false,
+        ...(err.code !== undefined ? { code: err.code } : {}),
+        message: String(err.message ?? error),
+      };
     } finally {
       await client.query('ROLLBACK').catch(() => {});
       client.release();
