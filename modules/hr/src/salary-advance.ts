@@ -63,6 +63,8 @@ import {
 
 const advanceNotFound = () =>
   new DomainError('HR_SALARY_ADVANCE_NOT_FOUND', 404, 'Không tìm thấy đơn tạm ứng lương này');
+
+type MoneyDecimal = ReturnType<typeof money>;
 const invalidAdvanceState = (msg: string) =>
   new DomainError('HR_SALARY_ADVANCE_INVALID_STATE', 409, msg);
 const invalidSchedule = (msg: string) =>
@@ -362,7 +364,7 @@ async function loadEmployeeAdvanceBasis(
   };
 }
 
-function computeMonthlySalaryBasis(basis: RawAdvanceBasisRow | null): Decimal {
+function computeMonthlySalaryBasis(basis: RawAdvanceBasisRow | null): MoneyDecimal {
   if (!basis || basis.base_wage === null) return money('0');
   const payBasis = basis.pay_basis ?? 'monthly';
   if (payBasis === 'hourly') {
@@ -379,7 +381,7 @@ async function loadActiveUnOffsetBalance(
   orgId: string,
   employeeId: string,
   excludeRequestId?: string,
-): Promise<{ totalActive: Decimal; scheduledForMonth: (targetMonth: string) => Decimal }> {
+): Promise<{ totalActive: MoneyDecimal; scheduledForMonth: (targetMonth: string) => MoneyDecimal }> {
   let instQ = trx
     .selectFrom('ludy_hr.salary_advance_installment as i')
     .innerJoin('ludy_hr.salary_advance_request as r', (j) =>
@@ -416,7 +418,7 @@ async function loadActiveUnOffsetBalance(
   const legacyRows = await legacyQ.execute();
 
   let total = money('0');
-  const byMonth = new Map<string, Decimal>();
+  const byMonth = new Map<string, MoneyDecimal>();
   for (const row of [...instRows, ...legacyRows]) {
     const amt = money(row.amount);
     total = total.plus(amt);
@@ -718,7 +720,7 @@ export const selfSalaryAdvanceAiSource = defineQuery({
     const callerUserId = userOf(ctx.actor);
     const emp = await resolveSelfEmployee(ctx.trx, ctx.orgId, callerUserId);
     if (!emp) throw selfNotLinked();
-    const [evaluation, userRow, tenantRow, entityRow] = await Promise.all([
+    const [evaluation, memberRes, tenantRow, entityRow] = await Promise.all([
       evaluateSalaryAdvance(
         ctx.trx,
         ctx.orgId,
@@ -732,11 +734,10 @@ export const selfSalaryAdvanceAiSource = defineQuery({
         },
         { callerUserId },
       ),
-      ctx.trx
-        .selectFrom('ludy_kernel.app_user')
-        .select(['name', 'email'])
-        .where('id', '=', callerUserId)
-        .executeTakeFirst(),
+      sql<{ email: string | null; display_name: string | null }>`
+        SELECT email, display_name
+          FROM ludy_kernel.member_profiles(${[callerUserId]}::uuid[])
+      `.execute(ctx.trx),
       ctx.trx
         .selectFrom('ludy_kernel.tenant')
         .select(['name'])
@@ -749,10 +750,11 @@ export const selfSalaryAdvanceAiSource = defineQuery({
         .where('id', '=', emp.legal_entity_id)
         .executeTakeFirst(),
     ]);
+    const memberRow = memberRes.rows[0];
     const forbiddenNames = [
       emp.display_name,
-      userRow?.name ?? null,
-      userRow?.email ?? null,
+      memberRow?.display_name ?? null,
+      memberRow?.email ?? null,
       tenantRow?.name ?? null,
       entityRow?.name ?? null,
     ].filter((value): value is string => typeof value === 'string' && value.trim().length > 0);
@@ -1283,7 +1285,7 @@ export const salaryAdvanceApproveFinal = defineCommand({
   target: (input: { requestId: string }) => ({ type: 'hr.salary_advance_request', id: input.requestId }),
   writes: [
     tableWrite(hrManifest.tables, 'ludy_hr', 'salary_advance_request', [
-      'status', 'final_acted_by', 'final_acted_at', 'decision_note', 'payroll_run_id', 'cap_warning', 'updated_at',
+      'status', 'final_acted_by', 'final_acted_at', 'decision_note', 'payroll_run_id', 'updated_at',
     ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'salary_advance_installment', ['payroll_run_id', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_adjustment_item', ['payroll_run_id', 'updated_at']),
@@ -1379,7 +1381,6 @@ export const salaryAdvanceApproveFinal = defineCommand({
         status: 'approved',
         final_acted_by: callerUserId,
         final_acted_at: ctx.now,
-        cap_warning: evaluation.preview.exceedsStatutoryCap,
         ...(input.note !== undefined ? { decision_note: input.note } : {}),
         updated_at: ctx.now,
       })
