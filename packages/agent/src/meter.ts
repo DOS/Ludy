@@ -272,6 +272,8 @@ export const AI_FEATURES = {
   'sign.negotiation_assist': 'sign',
   // Vy (the general manager) checking a bulk-send recipient list and suggesting header mappings to template {{var_key}} placeholders (#6296, Slice 8a): zero tools, PII-masked <= 5 sample rows fenced in <<< >>>, deterministic validator authoritative, all AI suggestions tainted.
   'sign.bulk_list_check': 'sign',
+  // Vy (the general manager) preparing a pre-send internal approval readiness brief (#6346, Slice 9a): zero tools, <= 24,000 chars of PDF text fenced in <<< >>>, deterministic checks authoritative, verbatim quote + amount/date/currency grounding required.
+  'sign.approval_brief': 'sign',
   // Member-scoped Vy summarizing one readable note (notes N8, #1677, ADR-0049): stores a private member_vy_result until the author explicitly accepts it.
   'notes.summary': 'notes',
   // Member-scoped Vy suggesting personal to-dos from one readable note (notes N8, #1677, ADR-0049): stores private suggestions until the reader explicitly confirms them.

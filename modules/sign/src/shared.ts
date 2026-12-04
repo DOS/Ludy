@@ -29,7 +29,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { ENVELOPE_DEPOSIT_FREEZE_WRITE, freezeEnvelopeDepositSnapshot } from './deposit.ts';
-import { appendSigningEvent } from './events.ts';
+import { appendSigningEvent, canonicalJson, sha256Hex } from './events.ts';
 import { signManifest } from './manifest.ts';
 import { generateRawSigningToken, hashSigningToken } from './sealing.ts';
 import { SIGN_INVITE_MAIL_SOURCE, SIGN_INVITE_MAIL_TEMPLATE, queueSignInviteEmail } from './sign-mail.ts';
@@ -41,6 +41,195 @@ export const SIGN_WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 export const SIGN_READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 export const SIGN_MAX_LINK_HOURS = 30 * 24;
 export const SIGN_MAX_LINK_TTL_MS = SIGN_MAX_LINK_HOURS * 3_600_000;
+
+export function assertEnvelopeDraftUnlocked(row: {
+  status: string;
+  approval_status?: string | null | undefined;
+}): void {
+  if (row.status !== 'draft') {
+    throw new DomainError('SIGN_ENVELOPE_NOT_DRAFT', 409, 'Envelope can no longer be edited once sent');
+  }
+  if (row.approval_status === 'pending' || row.approval_status === 'approved') {
+    throw new DomainError(
+      'ENVELOPE_APPROVAL_LOCKED',
+      409,
+      'Draft envelope is locked while internal approval is pending or approved',
+    );
+  }
+}
+
+export async function computeEnvelopeApprovalContentHash(
+  trx: CommandContext['trx'] | QueryContext['trx'],
+  orgId: string,
+  envelopeId: string,
+): Promise<string> {
+  const env = await trx
+    .selectFrom('ludy_sign.envelope')
+    .select([
+      'title',
+      'subject',
+      'message',
+      'routing_mode',
+      'allow_delegation',
+      'expires_at',
+      'auto_remind_before_expiry',
+      'share_summary_with_signers',
+      'shared_summary_json',
+      'source_file_id',
+      'source_sha256',
+      'parent_envelope_id',
+      'relationship_kind',
+    ])
+    .where('org_id', '=', orgId)
+    .where('id', '=', envelopeId)
+    .executeTakeFirstOrThrow();
+
+  const documents = await trx
+    .selectFrom('ludy_sign.envelope_document')
+    .select(['id', 'doc_index', 'title', 'file_id', 'source_sha256'])
+    .where('org_id', '=', orgId)
+    .where('envelope_id', '=', envelopeId)
+    .orderBy('doc_index', 'asc')
+    .orderBy('id', 'asc')
+    .execute();
+
+  const signers = await trx
+    .selectFrom('ludy_sign.signer')
+    .select([
+      'id',
+      'role_key',
+      'routing_order',
+      'signer_role',
+      'role_label',
+      'name',
+      'email',
+      'phone',
+      'delivery_mode',
+      'require_email_otp',
+      'user_id',
+    ])
+    .where('org_id', '=', orgId)
+    .where('envelope_id', '=', envelopeId)
+    .orderBy('routing_order', 'asc')
+    .orderBy('created_at', 'asc')
+    .orderBy('id', 'asc')
+    .execute();
+
+  const fields = await trx
+    .selectFrom('ludy_sign.field')
+    .select([
+      'id',
+      'document_id',
+      'signer_id',
+      'field_key',
+      'field_type',
+      'page_number',
+      'x_norm',
+      'y_norm',
+      'w_norm',
+      'h_norm',
+      'label',
+      'required',
+      'font_size_pt',
+      'options_json',
+      'condition_json',
+      'formula_json',
+    ])
+    .where('org_id', '=', orgId)
+    .where('envelope_id', '=', envelopeId)
+    .orderBy('document_id', 'asc')
+    .orderBy('page_number', 'asc')
+    .orderBy('id', 'asc')
+    .execute();
+
+  const deposit = await trx
+    .selectFrom('ludy_sign.envelope_deposit')
+    .select([
+      'amount_mode',
+      'amount',
+      'formula_field_key',
+      'deposit_percent',
+      'currency',
+      'memo_token',
+      'due_days',
+      'deposit_profile_id',
+      'note',
+    ])
+    .where('org_id', '=', orgId)
+    .where('envelope_id', '=', envelopeId)
+    .executeTakeFirst();
+
+  return sha256Hex(
+    canonicalJson({
+      envelope: {
+        title: env.title,
+        subject: env.subject,
+        message: env.message,
+        routing_mode: env.routing_mode,
+        allow_delegation: Boolean(env.allow_delegation),
+        expires_at: env.expires_at ? new Date(env.expires_at).toISOString() : null,
+        auto_remind_before_expiry: Boolean(env.auto_remind_before_expiry),
+        share_summary_with_signers: Boolean(env.share_summary_with_signers),
+        shared_summary_json: env.shared_summary_json,
+        source_file_id: env.source_file_id,
+        source_sha256: env.source_sha256,
+        parent_envelope_id: env.parent_envelope_id,
+        relationship_kind: env.relationship_kind,
+      },
+      documents: documents.map((d) => ({
+        id: d.id,
+        doc_index: d.doc_index,
+        title: d.title,
+        file_id: d.file_id,
+        source_sha256: d.source_sha256,
+      })),
+      signers: signers.map((s) => ({
+        id: s.id,
+        role_key: s.role_key,
+        routing_order: s.routing_order,
+        signer_role: s.signer_role,
+        role_label: s.role_label,
+        name: s.name,
+        email: s.email,
+        phone: s.phone,
+        delivery_mode: s.delivery_mode,
+        require_email_otp: Boolean(s.require_email_otp),
+        user_id: s.user_id,
+      })),
+      fields: fields.map((f) => ({
+        id: f.id,
+        document_id: f.document_id,
+        signer_id: f.signer_id,
+        field_key: f.field_key,
+        field_type: f.field_type,
+        page_number: f.page_number,
+        x_norm: Number(f.x_norm),
+        y_norm: Number(f.y_norm),
+        w_norm: Number(f.w_norm),
+        h_norm: Number(f.h_norm),
+        label: f.label,
+        required: Boolean(f.required),
+        font_size_pt: f.font_size_pt,
+        options_json: f.options_json,
+        condition_json: f.condition_json,
+        formula_json: f.formula_json,
+      })),
+      deposit: deposit
+        ? {
+            amount_mode: deposit.amount_mode,
+            amount: deposit.amount,
+            formula_field_key: deposit.formula_field_key,
+            deposit_percent: deposit.deposit_percent,
+            currency: deposit.currency,
+            memo_token: deposit.memo_token,
+            due_days: deposit.due_days,
+            deposit_profile_id: deposit.deposit_profile_id,
+            note: deposit.note,
+          }
+        : null,
+    }),
+  );
+}
 
 export function assertValidEnvelopeExpiry(expiresAt: Date | null, now: Date): void {
   if (expiresAt === null) return;
@@ -909,6 +1098,48 @@ export async function sendDraftEnvelope(
   const minOrder = sortedActive[0]!.routing_order;
   const dueNow = row.routing_mode === 'parallel' ? sortedActive : sortedActive.filter((s) => s.routing_order === minOrder);
   const dueIds = dueNow.map((s) => s.id);
+
+  const approvalMeta = await ctx.trx
+    .selectFrom('ludy_sign.envelope')
+    .select(['approval_status', 'approval_content_hash'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', row.id)
+    .executeTakeFirstOrThrow();
+
+  if (approvalMeta.approval_status === 'pending' || approvalMeta.approval_status === 'changes_requested') {
+    throw new DomainError(
+      'SIGN_APPROVAL_NOT_APPROVED',
+      409,
+      'Envelope must finish internal approval before sending',
+    );
+  }
+  if (approvalMeta.approval_status === 'none') {
+    const configuredStep = await ctx.trx
+      .selectFrom('ludy_sign.envelope_approval_step')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', row.id)
+      .where('round', '=', 0)
+      .where('status', '=', 'configured')
+      .limit(1)
+      .executeTakeFirst();
+    if (configuredStep) {
+      throw new DomainError(
+        'SIGN_APPROVAL_NOT_APPROVED',
+        409,
+        'Configured pre-send approvers must approve this envelope before sending',
+      );
+    }
+  } else if (approvalMeta.approval_status === 'approved') {
+    const currentHash = await computeEnvelopeApprovalContentHash(ctx.trx, ctx.orgId, row.id);
+    if (!approvalMeta.approval_content_hash || approvalMeta.approval_content_hash !== currentHash) {
+      throw new DomainError(
+        'SIGN_APPROVAL_STALE',
+        409,
+        'Envelope content changed after approval; re-request internal approval before sending',
+      );
+    }
+  }
 
   const nextVersion = row.version + 1;
   await ctx.trx

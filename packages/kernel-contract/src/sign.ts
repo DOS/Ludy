@@ -7,6 +7,12 @@ import { normalizeAccountCode } from './accounts.ts';
 import { zMcpWakeUrl } from './mcp.ts';
 import { zAccountCode, zId } from './schemas.ts';
 import {
+  zSignApprovalMode,
+  zSignApprovalStatus,
+  zSignApprovalStepRecord,
+  zSignTemplateApproverRecord,
+} from './sign-approval.ts';
+import {
   SIGN_UNCONDITIONAL_FIELD_TYPES,
   zSignFieldCondition,
   zSignFieldFormula,
@@ -587,6 +593,12 @@ export const SIGN_EVENT_TYPES = [
   'ca_requested',
   'ca_completed',
   'ca_failed',
+  'approval_requested',
+  'approval_step_approved',
+  'approval_approved',
+  'approval_changes_requested',
+  'approval_withdrawn',
+  'approval_reopened',
 ] as const;
 export type SignEventType = (typeof SIGN_EVENT_TYPES)[number];
 export const SIGN_MAX_PAGES = 200;
@@ -822,6 +834,10 @@ export const zSignEnvelopeSummary = z.strictObject({
   createdAt: z.string(),
   updatedAt: z.string(),
   signerSummary: zSignEnvelopeSignerSummary,
+  approvalMode: zSignApprovalMode.optional(),
+  approvalStatus: zSignApprovalStatus.optional(),
+  approvalRound: z.number().int().nonnegative().optional(),
+  waitingForMyApproval: z.boolean().optional(),
 });
 
 export const SIGN_BY_SOURCE_MAX = 50;
@@ -1112,6 +1128,14 @@ export const zSignEnvelopeDetail = z.strictObject({
     createdBy: zId,
     createdAt: z.string(),
     updatedAt: z.string(),
+    approvalMode: zSignApprovalMode.optional(),
+    approvalStatus: zSignApprovalStatus.optional(),
+    approvalRound: z.number().int().nonnegative().optional(),
+    approvalContentHash: z.string().nullable().optional(),
+    approvalRequestedAt: z.string().nullable().optional(),
+    approvalRequestedBy: zId.nullable().optional(),
+    approvalDecidedAt: z.string().nullable().optional(),
+    approvalSteps: z.array(zSignApprovalStepRecord).optional(),
   }),
   signers: z.array(
     z.strictObject({
@@ -1686,6 +1710,8 @@ export const zSignTemplateSummary = z.strictObject({
   archivedAt: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  approvalMode: zSignApprovalMode.optional(),
+  approverCount: z.number().int().nonnegative().optional(),
 });
 
 export const zSignTemplateListInput = z.strictObject({
@@ -1726,10 +1752,12 @@ export const zSignTemplateDetail = z.strictObject({
     createdBy: zId,
     createdAt: z.string(),
     updatedAt: z.string(),
+    approvalMode: zSignApprovalMode.optional(),
   }),
   documents: z.array(zSignTemplateDocumentSummary).optional(),
   roles: z.array(zSignTemplateRoleRecord),
   fields: z.array(zSignTemplateFieldRecord),
+  approvers: z.array(zSignTemplateApproverRecord).optional(),
   directLink: zSignTemplateDirectLinkDetail.nullable(),
 });
 

@@ -1195,6 +1195,31 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Per-recipient template merge values staged for bulk .docx rendering; cleared to NULL on personal data erasure and after 30 days on abandoned or failed rows',
   },
+  'ludy_sign.envelope.approval_requested_by': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Internal org member user_account UUID foreign key recording who requested pre-send approval on the draft envelope',
+  },
+  'ludy_sign.envelope_approval_step.approver_user_id': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Internal org member user_account UUID foreign key assigning a pre-send internal approver',
+  },
+  'ludy_sign.envelope_approval_step.decided_by': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Internal org member user_account UUID foreign key recording which approver decided the pre-send approval step',
+  },
+  'ludy_sign.envelope_approval_step.decision_note': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Internal pre-send approver decision note retained on executed or sealed envelopes; cleared on unsealed envelopes via ludy_sign.personal_erase_unsealed_signers',
+  },
+  'ludy_sign.template_approver.approver_user_id': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Internal org member user_account UUID foreign key configuring a default pre-send approver on a template; removed on email erasure via ludy_sign.personal_erase_unsealed_signers',
+  },
   'ludy_email.campaign.recipient_snapshot_done': {
     kind: 'other',
     handling: 'not_personal',
@@ -2983,6 +3008,8 @@ export const personalDataErase = defineCommand({
         delegationReasons?: number;
         comments?: number;
         fixedRoles?: number;
+        templateApprovers?: number;
+        approvalDecisionNotes?: number;
         bulkRecipientNames?: number;
         bulkRecipientEmails?: number;
         bulkRecipientPhones?: number;
@@ -3005,6 +3032,8 @@ export const personalDataErase = defineCommand({
       add('ludy_sign.signer.delegation_reason', erasedSign.delegationReasons ?? 0);
       add('ludy_sign.envelope_comment.body', erasedSign.comments ?? 0);
       add('ludy_sign.template_role.fixed_user_id', erasedSign.fixedRoles ?? 0);
+      add('ludy_sign.template_approver.approver_user_id', erasedSign.templateApprovers ?? 0);
+      add('ludy_sign.envelope_approval_step.decision_note', erasedSign.approvalDecisionNotes ?? 0);
       add('ludy_sign.bulk_send_recipient.recipient_name', erasedSign.bulkRecipientNames ?? 0);
       add('ludy_sign.bulk_send_recipient.recipient_email', erasedSign.bulkRecipientEmails ?? 0);
       add('ludy_sign.bulk_send_recipient.recipient_phone', erasedSign.bulkRecipientPhones ?? 0);
