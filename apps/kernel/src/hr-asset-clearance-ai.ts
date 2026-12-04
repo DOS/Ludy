@@ -186,5 +186,7 @@ export async function summarizeEmployeeAssetClearance(
       return finish('failed', null);
     }
     throw error;
+  } finally {
+    ticket.release();
   }
 }
