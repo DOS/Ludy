@@ -60,6 +60,15 @@ import {
 } from './issue-templates.ts';
 import { projectIssueTriageSuggestSource, type ProjectIssueTriageSuggestSource } from './issue-triage.ts';
 import {
+  percentileHours,
+  projectDeliveryAnalytics,
+  projectDeliveryAnalyticsQueries,
+  projectDeliveryInsightsSource,
+  type ProjectDeliveryInsightsSource,
+  type ProjectDeliveryInsightsSourceStalledPr,
+  type ProjectDeliveryInsightsSourceTaskSample,
+} from './delivery-analytics.ts';
+import {
   projectSubIssueCommands,
   projectSubIssueQueries,
   projectTaskCreateSubIssue,
@@ -176,6 +185,14 @@ export {
   projectWeeklyStatusSource,
   type ProjectWeeklyStatusSource,
 } from './weekly-status.ts';
+export {
+  percentileHours,
+  projectDeliveryAnalytics,
+  projectDeliveryInsightsSource,
+  type ProjectDeliveryInsightsSource,
+  type ProjectDeliveryInsightsSourceStalledPr,
+  type ProjectDeliveryInsightsSourceTaskSample,
+};
 export {
   computeCycleBurndown,
   projectCycleComplete,
@@ -509,4 +526,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectTimeExportCsv,
   ...projectsWorkloadQueries,
   ...projectPortalQueries,
+  ...projectDeliveryAnalyticsQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

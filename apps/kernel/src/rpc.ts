@@ -86,7 +86,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import type { FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectCycleSummarySource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -202,6 +202,7 @@ import { prepareProjectTriageAssist, projectTriageAi } from './project-triage-ai
 import { prepareProjectIssueTriageSuggest, projectIssueTriageAi } from './project-issue-triage-ai.ts';
 import { prepareProjectGithubIssueMatch, prepareProjectGithubPrSummary, projectGithubAi } from './project-github-ai.ts';
 import { prepareProjectWorkloadRebalanceAssist, projectWorkloadAi } from './project-workload-ai.ts';
+import { prepareProjectDeliveryInsights, projectDeliveryInsightsAi } from './project-delivery-insights-ai.ts';
 import { quoteAi, suggestQuoteForDeal } from './quote-ai.ts';
 import {
   analyzeSignAuditReadiness,
@@ -1068,6 +1069,12 @@ export function createRpcHandler(
   const projectWorkloadCoworker = projectWorkloadAi(
     conversationReader?.projectWorkloadRebalanceAssist
       ? { projectWorkloadRebalanceAssist: conversationReader.projectWorkloadRebalanceAssist.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const projectDeliveryInsightsCoworker = projectDeliveryInsightsAi(
+    conversationReader?.projectDeliveryInsights
+      ? { projectDeliveryInsights: conversationReader.projectDeliveryInsights.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -7904,6 +7911,29 @@ export function createRpcHandler(
               source,
               input.language ?? 'vi',
               input.periodLabel,
+            );
+          }),
+        ),
+      },
+      deliveryAnalytics: os.projects.deliveryAnalytics.handler(projectsQuery('projects.project.delivery_analytics')),
+      delivery: {
+        insights: os.projects.delivery.insights.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectDeliveryInsightsSource>(
+              'projects.project.delivery_insights_source',
+              {
+                projectId: input.projectId,
+                ...(input.cycleId === undefined ? {} : { cycleId: input.cycleId }),
+                ...(input.windowCycles === undefined ? {} : { windowCycles: input.windowCycles }),
+              },
+              { actor, orgId },
+            );
+            return prepareProjectDeliveryInsights(
+              projectDeliveryInsightsCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.language ?? 'vi',
             );
           }),
         ),
