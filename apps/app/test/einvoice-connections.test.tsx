@@ -10,7 +10,7 @@ import type { EInvoiceConnection, EInvoiceProviderInfo, EInvoiceSeries, LegalEnt
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
-import { decodeSymbol, fieldIsSecret, seriesOf, templateWord } from '../src/lib/einvoice-connections.ts';
+import { decodeSymbol, defaultCashRegisterSeries, fieldIsSecret, quickRetailPresetSeriesId, SERIES_KIND_VARIANTS, seriesKindOf, seriesOf, templateWord } from '../src/lib/einvoice-connections.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 
@@ -179,6 +179,38 @@ describe('EInvoiceConnectionsCard', () => {
     expect(html).not.toContain('C26TXX');
   });
 
+  it('shows standard_coded, non_coded, and cash_register badges plus Circular 94 and Circular 91 notices when synced', () => {
+    const rows = [
+      series('s1', '1', 'C26TSB', true),
+      series('s2', '1', 'K26TAB', false),
+      series('s3', '1', 'C26MSB', false),
+    ];
+    const htmlVi = card('owner', { locale: 'vi', series: rows });
+    expect(htmlVi).toContain('data-series-kind="standard_coded"');
+    expect(htmlVi).toContain('>Có mã CQT<');
+    expect(htmlVi).toContain('data-series-kind="non_coded"');
+    expect(htmlVi).toContain('>Không có mã<');
+    expect(htmlVi).toContain('data-series-kind="cash_register"');
+    expect(htmlVi).toContain('>Máy tính tiền<');
+    expect(htmlVi).toContain('data-testid="einvoice-non-coded-notice"');
+    expect(htmlVi).toContain('Thông tư 94/2026/TT-BTC');
+    expect(htmlVi).toContain('data-testid="einvoice-cash-register-notice"');
+    expect(htmlVi).toContain('Thông tư 91/2026/TT-BTC');
+
+    const htmlEn = card('owner', { locale: 'en', series: rows });
+    expect(htmlEn).toContain('>Coded (CQT)<');
+    expect(htmlEn).toContain('>Non-coded<');
+    expect(htmlEn).toContain('>Cash register<');
+    expect(htmlEn).toContain('Circular 94/2026/TT-BTC');
+    expect(htmlEn).toContain('Circular 91/2026/TT-BTC');
+
+    // Only standard coded series: neither Circular 94 non-coded nor Circular 91 cash-register notice is shown.
+    const standardOnly = card('owner', { locale: 'vi', series: [series('s1', '1', 'C26TSB', true)] });
+    expect(standardOnly).toContain('>Có mã CQT<');
+    expect(standardOnly).not.toContain('data-testid="einvoice-non-coded-notice"');
+    expect(standardOnly).not.toContain('data-testid="einvoice-cash-register-notice"');
+  });
+
   it('asks for the entity when the org has several, and for the seller tax code when the chosen entity has none', () => {
     const several = card('owner', { entities: [entity('e1', 'Công ty TNHH Mẫu', true), entity('e2', 'Chi nhánh Hà Nội', false, null)] });
     expect(controlByLabel(several, en.einvoiceConnections.entity)).toContain('<select');
@@ -238,6 +270,24 @@ describe('the helpers of the card', () => {
   it('takes the series of the connection\'s entity and provider', () => {
     const rows = [series('s1', '1', 'C26TSB', true), series('s2', '1', 'C26TXX', true, 'e2'), { ...series('s3', '1', 'C26TYY', false), provider: 'misa' }];
     expect(seriesOf(rows, { legalEntityId: 'e1', provider: 'sandbox' }).map((s) => s.id)).toEqual(['s1']);
+  });
+  it('classifies series kinds and resolves the quick-retail cash-register preset', () => {
+    expect(seriesKindOf('C26TSB')).toBe('standard_coded');
+    expect(seriesKindOf('K26TSB')).toBe('non_coded');
+    expect(seriesKindOf('C26MSB')).toBe('cash_register');
+    expect(seriesKindOf('1K26MAB')).toBe('cash_register');
+    expect(seriesKindOf('')).toBeNull();
+    expect(seriesKindOf('invalid')).toBeNull();
+    expect(SERIES_KIND_VARIANTS).toEqual({ standard_coded: 'secondary', non_coded: 'outline', cash_register: 'brand' });
+
+    const withM = [series('s1', '1', 'C26TSB', true), series('s2', '1', 'C26MSB', false), series('s3', '1', 'K26MAB', true)];
+    expect(defaultCashRegisterSeries(withM)?.id).toBe('s3');
+    expect(quickRetailPresetSeriesId(withM)).toBe('s3');
+
+    const withoutM = [series('s1', '1', 'C26TSB', false), series('s2', '1', 'K26TAB', true)];
+    expect(defaultCashRegisterSeries(withoutM)).toBeUndefined();
+    expect(quickRetailPresetSeriesId(withoutM)).toBe('s2');
+    expect(quickRetailPresetSeriesId([])).toBe('');
   });
 });
 

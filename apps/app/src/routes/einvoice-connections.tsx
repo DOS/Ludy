@@ -13,10 +13,11 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { EInvoiceSeriesBadge } from '../components/einvoice-series-badge.tsx';
 import { ErrorText, RowsSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { decodeSymbol, einvoiceCardShown, fieldIsSecret, seriesOf, STATE_KEYS, templateWord } from '../lib/einvoice-connections.ts';
+import { decodeSymbol, einvoiceCardShown, fieldIsSecret, seriesKindOf, seriesOf, STATE_KEYS, templateWord } from '../lib/einvoice-connections.ts';
 import type { Role } from '../lib/members.ts';
 
 const refresh = async () => {
@@ -35,6 +36,7 @@ function SeriesRow({ series, canManage }: { series: EInvoiceSeries; canManage: b
   return (
     <li data-testid="einvoice-series" className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm">
       <span className="font-medium tabular-nums">{t('seriesLine', { template: series.templateNo, symbol: series.symbol })}</span>
+      <EInvoiceSeriesBadge symbol={series.symbol} />
       <span className="text-muted-foreground">
         {word ? t(word) : t('templateOther', { template: series.templateNo })}
         {parts && ` · ${parts.coded ? t('symbolCoded') : t('symbolUncoded')} · ${t('symbolYear', { year: parts.year })} · ${t('symbolType', { letter: parts.typeLetter })}`}
@@ -55,12 +57,15 @@ function SeriesRow({ series, canManage }: { series: EInvoiceSeries; canManage: b
 
 function ConnectionItem({ connection, series, entities, canManage }: { connection: EInvoiceConnection; series: readonly EInvoiceSeries[]; entities: readonly LegalEntity[]; canManage: boolean }) {
   const t = useTranslations('einvoiceConnections');
+  const tSeries = useTranslations('einvoiceSeries');
   const f = useFormat();
   const [confirming, setConfirming] = useState(false);
   const test = useMutation(orpc.einvoice.connections.test.mutationOptions({ onSuccess: refresh }));
   const disconnect = useMutation(orpc.einvoice.connections.disconnect.mutationOptions({ onSuccess: refresh }));
   const entity = entities.length > 1 ? entities.find((e) => e.id === connection.legalEntityId) : undefined;
   const rows = seriesOf(series, connection);
+  const hasNonCoded = rows.some((s) => seriesKindOf(s.symbol) === 'non_coded');
+  const hasCashRegister = rows.some((s) => seriesKindOf(s.symbol) === 'cash_register');
   const ownerLeft = connection.statusReason === 'owner_left';
   const live = connection.status === 'active' && !ownerLeft;
   const badgeKey = ownerLeft ? 'status.owner_left' : STATUS_KEYS[connection.status];
@@ -114,11 +119,23 @@ function ConnectionItem({ connection, series, entities, canManage }: { connectio
       {rows.length === 0 ? (
         <p className="mt-1 text-sm text-subtle-foreground">{t('noSeries')}</p>
       ) : (
-        <ul className="divide-y">
-          {rows.map((s) => (
-            <SeriesRow key={s.id} series={s} canManage={canManage && live} />
-          ))}
-        </ul>
+        <>
+          <ul className="divide-y">
+            {rows.map((s) => (
+              <SeriesRow key={s.id} series={s} canManage={canManage && live} />
+            ))}
+          </ul>
+          {hasNonCoded && (
+            <p data-testid="einvoice-non-coded-notice" className="mt-2 text-xs text-muted-foreground">
+              {tSeries('circular94Notice')}
+            </p>
+          )}
+          {hasCashRegister && (
+            <p data-testid="einvoice-cash-register-notice" className="mt-2 text-xs text-muted-foreground">
+              {tSeries('circular91CashRegisterNotice')}
+            </p>
+          )}
+        </>
       )}
     </li>
   );

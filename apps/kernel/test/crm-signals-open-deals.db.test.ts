@@ -18,7 +18,8 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
 // A title and a party name that name a person: neither may reach the answer.
-const SECRET_TITLE = 'Hợp đồng bí mật của anh Bình 4242';
+// The number in the title carries a letter that is not hex: a random UUIDv7 id in the answer can contain 4242 but never ZZ4242 (#6476).
+const SECRET_TITLE = 'Hợp đồng bí mật của anh Bình ZZ4242';
 const SECRET_PARTY = 'Công ty bí mật của chị Lan';
 
 suite('crm.signals.open_deals on PostgreSQL (#2969)', () => {
@@ -120,9 +121,12 @@ suite('crm.signals.open_deals on PostgreSQL (#2969)', () => {
     const list = await o.signals(o.owner);
     const text = JSON.stringify(list);
     expect(text).not.toContain('bí mật');
-    expect(text).not.toContain('4242');
-    expect(text).not.toContain('987654321');
-    for (const row of list) expect(Object.keys(row).sort()).toEqual(['dealId', 'partyId']);
+    expect(text).not.toContain('ZZ4242');
+    // The amount cannot be searched for as digits (an id is hex and can contain any run of digits): the fields are exactly the contract's, each an id.
+    for (const row of list) {
+      expect(Object.keys(row).sort()).toEqual(['dealId', 'partyId']);
+      for (const value of Object.values(row)) expect(value).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    }
   });
 
   it('lists at most 500 deals', async () => {

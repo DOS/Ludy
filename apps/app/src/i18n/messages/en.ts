@@ -5825,9 +5825,12 @@ export const en = {
       rateError: 'The proposed VAT rate could not be worked out. Try again.',
       rateConfirm: 'I have read and confirm how the VAT rate is worked out',
       noCancel: 'An issued invoice cannot be cancelled, only adjusted or replaced.',
+      cashRegisterReplaceOnly: 'Cash-register e-invoice (Circular 91 Art. 10(1)(c)): errors can only be corrected with a replacement invoice, never an adjustment invoice.',
     },
     subtitle: 'Draft and check the e-invoices of your sales. Nothing is issued at this step.',
     new: 'New draft',
+    quickRetail: 'Quick retail (cash register)',
+    quickRetailNoCashSeries: 'This legal entity has no cash-register series (M) configured yet. You can still draft with the selected series or sync an M series in Settings -> Integrations.',
     newTitle: 'New draft',
     editTitle: 'Edit draft',
     formTitle: 'Sales invoice draft',
@@ -5922,6 +5925,7 @@ export const en = {
     issueSent: 'Approved. The invoice is being sent to the provider.',
     // The finance coworker on a draft (#2505): lines, the VAT rate the text states and the buyer, proposed from a text a person typed or pasted.
     ai: {
+      quickRetailBanner: 'Quick retail draft (cash register): defaults to Consumer buyer, today, and the legal entity\'s cash-register series. You can ask {finance} to draft from an order message or enter lines manually when AI is off.',
       rateCoworker: '{finance} explains',
       reasonWhy: '{finance} proposes this reason because: {why} You can change it before the draft is made.',
       label: 'Ask {finance} to draft from a sales message',
@@ -10919,6 +10923,17 @@ export const en = {
     symbolType: 'type {letter}',
     registrationNotice:
       '{brand} cannot see your business\'s e-invoice registration at this provider. Ask the provider, or check with the tax authority, whether you are registered. Registration and any change to it (form 01/ĐKTĐ-HĐĐT) are made through the provider or the tax system.',
+  },
+  einvoiceSeries: {
+    kinds: {
+      standard_coded: 'Coded (CQT)',
+      non_coded: 'Non-coded',
+      cash_register: 'Cash register',
+    },
+    circular94Notice:
+      'Circular 94/2026/TT-BTC notice: high-risk taxpayers must use tax-coded e-invoices (C series) and may not issue non-coded invoices (K series).',
+    circular91CashRegisterNotice:
+      'Cash-register e-invoice (M series, Circular 91/2026/TT-BTC Art. 10(1)(c)): errors can only be corrected with a replacement invoice (never an adjustment invoice), and data is transmitted to the tax authority by end of day.',
   },
   marketplaceVatRate: {
     title: 'Marketplaces: VAT on your sales',
