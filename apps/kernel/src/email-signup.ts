@@ -120,20 +120,6 @@ export async function emailSignupFormSubmit(
 ): Promise<{ status: string; doubleOptIn: boolean } | null> {
   if (!SLUG.test(opts.slug)) return null;
   if (!(await publicPageAllowed(runtime, { module: 'email', kind: 'signup_form' }, opts.slug))) return null;
-  if (opts.expectedFormVersion !== undefined && opts.expectedFormVersion !== null) {
-    const currentForm = await runtime.orgless(async (db) => {
-      const { rows } = await sql<{ form: EmailSignupFormPublicView | null }>`SELECT ludy_email.signup_form_view(${opts.slug}) AS form`.execute(db);
-      return rows[0]?.form ?? null;
-    });
-    if (!currentForm) return null;
-    if (computeSignupFormVersion(currentForm) !== opts.expectedFormVersion) {
-      throw new DomainError(
-        'SIGNUP_FORM_VERSION_CHANGED',
-        409,
-        'Nội dung đồng ý hoặc cấu hình biểu mẫu vừa được cập nhật, vui lòng kiểm tra lại và gửi lại',
-      );
-    }
-  }
   const emailNorm = normalizeContactEmail(opts.email);
   if (!emailNorm) {
     throw new DomainError('INVALID_EMAIL', 422, 'Địa chỉ email không hợp lệ');
@@ -142,27 +128,62 @@ export async function emailSignupFormSubmit(
   const rawToken = randomBytes(32).toString('base64url');
   const tokenHash = sha256Hex(rawToken);
   const cleanName = sanitizeContactText(opts.name, 200);
+  const checkVersion = opts.expectedFormVersion !== undefined && opts.expectedFormVersion !== null;
 
-  const result = await runtime.orgless(async (db) => {
-    try {
-      const { rows } = await sql<{ result: SqlSubmitResult | null }>`
-        SELECT ludy_email.signup_form_submit(
-          ${opts.slug},
-          ${emailNorm},
-          ${cleanName},
-          ${tokenHash},
-          ${opts.metaSha256}
-        ) AS result
-      `.execute(db);
-      return rows[0]?.result ?? null;
-    } catch (error: unknown) {
-      // Catch inside orgless before Runtime.orgless wraps SQLSTATE 54000/22023 into an INTERNAL DomainError.
-      const code = (error as { code?: string }).code;
-      if (code === '54000') throw new DomainError('RATE_LIMITED', 429, 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau');
-      if (code === '22023') throw new DomainError('VALIDATION', 422, 'Thông tin đăng ký không hợp lệ');
-      throw error;
-    }
-  });
+  const result = await runtime.orgless((db) =>
+    db.transaction().execute(async (trx) => {
+      if (checkVersion) {
+        const { rows: viewRows } = await sql<{ form: EmailSignupFormPublicView | null }>`
+          SELECT ludy_email.signup_form_view(${opts.slug}) AS form
+        `.execute(trx);
+        const beforeForm = viewRows[0]?.form ?? null;
+        if (!beforeForm) return null;
+        if (computeSignupFormVersion(beforeForm) !== opts.expectedFormVersion) {
+          throw new DomainError(
+            'SIGNUP_FORM_VERSION_CHANGED',
+            409,
+            'Nội dung đồng ý hoặc cấu hình biểu mẫu vừa được cập nhật, vui lòng kiểm tra lại và gửi lại',
+          );
+        }
+      }
+
+      let submitRow: SqlSubmitResult | null;
+      try {
+        const { rows } = await sql<{ result: SqlSubmitResult | null }>`
+          SELECT ludy_email.signup_form_submit(
+            ${opts.slug},
+            ${emailNorm},
+            ${cleanName},
+            ${tokenHash},
+            ${opts.metaSha256}
+          ) AS result
+        `.execute(trx);
+        submitRow = rows[0]?.result ?? null;
+      } catch (error: unknown) {
+        // Catch inside orgless before Runtime.orgless wraps SQLSTATE 54000/22023 into an INTERNAL DomainError.
+        const code = (error as { code?: string }).code;
+        if (code === '54000') throw new DomainError('RATE_LIMITED', 429, 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau');
+        if (code === '22023') throw new DomainError('VALIDATION', 422, 'Thông tin đăng ký không hợp lệ');
+        throw error;
+      }
+      if (!submitRow) return null;
+
+      if (checkVersion) {
+        const { rows: afterRows } = await sql<{ form: EmailSignupFormPublicView | null }>`
+          SELECT ludy_email.signup_form_view(${opts.slug}) AS form
+        `.execute(trx);
+        const afterForm = afterRows[0]?.form ?? null;
+        if (!afterForm || computeSignupFormVersion(afterForm) !== opts.expectedFormVersion) {
+          throw new DomainError(
+            'SIGNUP_FORM_VERSION_CHANGED',
+            409,
+            'Nội dung đồng ý hoặc cấu hình biểu mẫu vừa được cập nhật, vui lòng kiểm tra lại và gửi lại',
+          );
+        }
+      }
+      return submitRow;
+    }),
+  );
   if (!result) return null;
 
   if (result.sendConfirmation && result.messageId && result.orgName && result.topicName) {

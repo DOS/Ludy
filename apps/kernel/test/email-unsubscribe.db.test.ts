@@ -604,6 +604,60 @@ SUITE('email one-click unsubscribe and preference page (#543)', () => {
     });
     expect(unsubPostAgain.status).toBe(200);
     expect(await emailSignupConfirmCommit(api, unredeemedTok)).toBeNull();
+
+    // Shared-address unsubscribe_all supersedes unconsumed opt_in_token rows on sibling contact_point_ids (#6327).
+    const sharedP1 = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Shared One', email: 'shared-unsub@example.com' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const sharedP2 = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Shared Two', email: 'shared-unsub@example.com' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const sharedCp1 = await api.execute<EmailContact>(
+      'email.contact.create',
+      { partyId: sharedP1.partyId, email: 'shared-unsub@example.com', topicIds: [topicA.id], consentBasis: 'in_person' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const sharedCp2 = await api.execute<EmailContact>(
+      'email.contact.create',
+      { partyId: sharedP2.partyId, email: 'shared-unsub@example.com' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    expect(sharedCp1.id).not.toBe(sharedCp2.id);
+    const sharedMail = await api.execute<{ id: string }>(
+      'email.test_marketing.enqueue',
+      { to: 'shared-unsub@example.com', contactPointId: sharedCp1.id, topicId: topicA.id, subject: 'Shared' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const sharedTokHash = 'c'.repeat(64);
+    await admin(
+      `INSERT INTO ludy_email.opt_in_token (org_id, contact_point_id, topic_id, token_sha256, source, consent_text_version, expires_at, created_at)
+       VALUES ($1, $2, $3, $4, 'double_opt_in', 'v1', now() + interval '1 day', now() - interval '1 minute')`,
+      [owner.orgId, sharedCp2.id, topicA.id, sharedTokHash],
+    );
+    const sharedUnsubTok = signUnsubscribeToken(
+      { orgId: owner.orgId, contactPointId: sharedCp1.id, topicId: topicA.id, mailId: sharedMail.id },
+      ring,
+    )!;
+    const sharedAllRes = await app.request(`http://api.ludy-test.example/-/u/${sharedUnsubTok}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'action=unsubscribe_all',
+    });
+    expect(sharedAllRes.status).toBe(200);
+    const sharedTokenRows = await admin<{ consumed_at: Date | null }>(
+      `SELECT consumed_at FROM ludy_email.opt_in_token WHERE org_id = $1 AND token_sha256 = $2`,
+      [owner.orgId, sharedTokHash],
+    );
+    expect(sharedTokenRows[0]?.consumed_at).not.toBeNull();
+    const confirmShared = await admin<{ res: unknown }>(
+      `SELECT ludy_email.signup_form_confirm($1) AS res`,
+      [sharedTokHash],
+    );
+    expect(confirmShared[0]?.res).toBeNull();
   });
 
   it('handles 200-topic preference submissions within UNSUBSCRIBE_PREFS_MAX_BODY (#6327)', async () => {

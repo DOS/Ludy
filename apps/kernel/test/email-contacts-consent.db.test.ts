@@ -1030,12 +1030,41 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
     );
     expect(csvDoiCommit.pendingConfirmCount).toBe(1);
     const workerCp = (await api.query<EmailContactList>('email.contact.list', { query: 'worker-supersede@example.com' }, { actor: asUser(a.userId), orgId: a.orgId })).contacts[0]!;
-    const issuedFirst = await worker.execute<{ sealedToken: string }>(
-      'email.opt_in_token.issue',
-      { contactPointId: workerCp.id, topicId: topic.id, wrapKey: 'b'.repeat(64) },
-      { actor: SYSTEM, orgId: a.orgId, idempotencyKey: randomUUID() },
+    const workerMail = (
+      await admin<{ id: string; payload: Record<string, unknown>; subject: string }>(
+        "SELECT id, payload, subject FROM ludy_kernel.mail_message WHERE org_id = $1 AND template_key = 'email.signup_confirm' AND to_address = 'worker-supersede@example.com' ORDER BY created_at DESC LIMIT 1",
+        [a.orgId],
+      )
+    )[0]!;
+    // Retrying render/delivery of the same queued messageId keeps attempt 1's token valid alongside attempt 2's.
+    const retryRender1 = await emailConfirmMailTemplate.render({
+      orgId: a.orgId,
+      messageId: workerMail.id,
+      subject: workerMail.subject,
+      payload: workerMail.payload,
+      publicUrl: 'https://ludy.test',
+      inboundAddress: null,
+      brand: 'Ludy',
+      execute: (cmd, inp) => worker.execute(cmd, inp, { actor: SYSTEM, orgId: a.orgId }),
+    });
+    const retryRender2 = await emailConfirmMailTemplate.render({
+      orgId: a.orgId,
+      messageId: workerMail.id,
+      subject: workerMail.subject,
+      payload: workerMail.payload,
+      publicUrl: 'https://ludy.test',
+      inboundAddress: null,
+      brand: 'Ludy',
+      execute: (cmd, inp) => worker.execute(cmd, inp, { actor: SYSTEM, orgId: a.orgId }),
+    });
+    expect(retryRender1).not.toBeNull();
+    expect(retryRender2).not.toBeNull();
+    const unconsumedRetries = await admin<{ n: string }>(
+      `SELECT count(*)::text AS n FROM ludy_email.opt_in_token WHERE org_id = $1 AND contact_point_id = $2 AND mail_id = $3 AND consumed_at IS NULL`,
+      [a.orgId, workerCp.id, workerMail.id],
     );
-    expect(issuedFirst.sealedToken).toMatch(/^gcm1\./);
+    expect(unconsumedRetries[0]?.n).toBe('2');
+
     await api.execute(
       'email.subscription.change',
       { contactPointId: workerCp.id, topicId: topic.id, action: 'opt_out', basis: 'in_person' },
@@ -1044,10 +1073,12 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
     await expect(
       worker.execute(
         'email.opt_in_token.issue',
-        { contactPointId: workerCp.id, topicId: topic.id, wrapKey: 'c'.repeat(64) },
+        { contactPointId: workerCp.id, topicId: topic.id, messageId: workerMail.id, wrapKey: 'c'.repeat(64) },
         { actor: SYSTEM, orgId: a.orgId, idempotencyKey: randomUUID() },
       ),
     ).rejects.toMatchObject({ code: 'OPT_IN_SUPERSEDED', status: 409 });
+    const retryTok1 = /\/-\/f\/confirm\/([A-Za-z0-9_-]+)/.exec(retryRender1!.text)![1]!;
+    expect(await emailSignupConfirmCommit(api, retryTok1)).toBeNull();
     const unconsumedAfterOptOut = await admin<{ n: string }>(
       `SELECT count(*)::text AS n FROM ludy_email.opt_in_token WHERE org_id = $1 AND contact_point_id = $2 AND consumed_at IS NULL`,
       [a.orgId, workerCp.id],

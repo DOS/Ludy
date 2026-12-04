@@ -1673,6 +1673,7 @@ export const emailOptInTokenIssue = defineCommand({
   input: z.strictObject({
     contactPointId: zId,
     topicId: zId,
+    messageId: zId.optional(),
     expectedEventId: zId.optional(),
     wrapKey: z.string().regex(/^[a-p]{64}$/),
   }),
@@ -1680,7 +1681,7 @@ export const emailOptInTokenIssue = defineCommand({
   sideEffect: 'internal',
   access: 'system',
   sealedInput: ['wrapKey'],
-  writes: [tableWrite(emailManifest.tables, 'ludy_email', 'opt_in_token', ['org_id', 'contact_point_id', 'topic_id', 'token_sha256', 'source', 'consent_text_version', 'expires_at'])],
+  writes: [tableWrite(emailManifest.tables, 'ludy_email', 'opt_in_token', ['org_id', 'contact_point_id', 'topic_id', 'mail_id', 'token_sha256', 'source', 'consent_text_version', 'expires_at'])],
   handler: async (ctx, input): Promise<{ sealedToken: string }> => {
     await ctx.trx
       .selectFrom('ludy_kernel.contact_point')
@@ -1688,11 +1689,11 @@ export const emailOptInTokenIssue = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.contactPointId)
       .where('erased_at', 'is', null)
-      .forNoKeyUpdate()
+      .forUpdate()
       .executeTakeFirst();
     const latestEvent = await ctx.trx
       .selectFrom('ludy_email.consent_event')
-      .select(['id', 'action'])
+      .select(['id', 'action', 'basis', 'source', 'created_at'])
       .where('org_id', '=', ctx.orgId)
       .where('contact_point_id', '=', input.contactPointId)
       .where('topic_id', '=', input.topicId)
@@ -1703,9 +1704,29 @@ export const emailOptInTokenIssue = defineCommand({
     if (!latestEvent || latestEvent.action === 'opt_out' || (input.expectedEventId && latestEvent.id !== input.expectedEventId)) {
       throw new DomainError('OPT_IN_SUPERSEDED', 409, 'Yêu cầu xác nhận đã hết hiệu lực hoặc bị thay thế');
     }
+    if (!input.expectedEventId && input.messageId) {
+      const mailRow = await ctx.trx
+        .selectFrom('ludy_kernel.mail_message')
+        .select(['created_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.messageId)
+        .executeTakeFirst();
+      if (
+        !mailRow ||
+        latestEvent.action !== 'opt_in' ||
+        latestEvent.basis !== 'double_opt_in' ||
+        !latestEvent.source.startsWith('import:') ||
+        latestEvent.created_at.getTime() > mailRow.created_at.getTime() + 10_000
+      ) {
+        throw new DomainError('OPT_IN_SUPERSEDED', 409, 'Yêu cầu xác nhận đã hết hiệu lực hoặc bị thay thế');
+      }
+    }
     const rawToken = randomBytes(32).toString('base64url');
     const tokenHash = createHash('sha256').update(rawToken).digest('hex');
     const expiresAt = new Date(ctx.now.getTime() + EMAIL_OPT_IN_TOKEN_TTL_DAYS * 86_400_000);
+    await sql`
+      SELECT pg_catalog.set_config('ludy_email.opt_in_mail_id', ${input.messageId ?? ''}, true)
+    `.execute(ctx.trx);
     await sql`
       SELECT ludy_email.opt_in_token_put(${input.contactPointId}::uuid, ${input.topicId}::uuid, ${tokenHash}, ${expiresAt})
     `.execute(ctx.trx);
