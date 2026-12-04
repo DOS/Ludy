@@ -2311,6 +2311,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.raise_impact_summary');
     cover('hr.one_on_one_summary');
     cover('hr.pulse_summary');
+    cover('hr.payslip_delivery_summary');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',

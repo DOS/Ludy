@@ -324,6 +324,11 @@ export const payslipEmailSend = defineCommand({
     if (run.status === 'draft') {
       throw new DomainError('HR_RUN_NOT_APPROVED', 409, 'Chỉ gửi thông báo phiếu lương cho bảng lương đã duyệt');
     }
+    await sql`
+      SELECT pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtext(${ctx.orgId} || ':' || ${run.id} || ':payslip_email')
+      )
+    `.execute(ctx.trx);
 
     const [tenant, legalEntity] = await Promise.all([
       ctx.trx
@@ -481,7 +486,11 @@ export const payslipEmailSend = defineCommand({
               status: 'skipped_no_email',
               mail_message_id: null,
               recipient_hint: null,
+              provider_message_id: null,
               error_code: 'MISSING_EMAIL',
+              queued_at: null,
+              sent_at: null,
+              failed_at: null,
               sent_by: callerUserId,
               updated_at: ctx.now,
             })
@@ -632,14 +641,20 @@ export const payslipDeliveryAiSource = defineQuery({
   target: (input) => ({ type: 'hr.payroll_run', id: input.runId }),
   handler: async (ctx, input): Promise<HrPayslipDeliveryAiSource> => {
     const state = await loadPayslipEmailRunState(ctx, input.runId);
-    const [killRow, tenantRow, leRow] = await Promise.all([
-      ctx.trx
-        .selectFrom('ludy_kernel.kill_switch')
-        .select('active')
-        .where('org_id', '=', ctx.orgId)
-        .where('scope', '=', 'ai')
-        .where('active', '=', true)
-        .executeTakeFirst(),
+    const [aiStatusRows, tenantRow, leRow] = await Promise.all([
+      sql<{ ai_stopped: boolean; budget_spent: boolean }>`
+        SELECT
+          (
+            ludy_kernel.global_kill_switch_on('ai')
+            OR EXISTS (
+              SELECT 1 FROM ludy_kernel.kill_switch k
+               WHERE k.org_id = ${ctx.orgId}::uuid
+                 AND k.released_at IS NULL
+                 AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'hr'))
+            )
+          ) AS ai_stopped,
+          ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'hr', NULL::uuid) AS budget_spent
+      `.execute(ctx.trx),
       ctx.trx
         .selectFrom('ludy_kernel.tenant')
         .select('name')
@@ -679,8 +694,8 @@ export const payslipDeliveryAiSource = defineQuery({
         errorCode: r.errorCode,
       })),
       forbiddenNames: [...forbiddenSet],
-      aiStopped: Boolean(killRow?.active),
-      aiBudgetSpent: false,
+      aiStopped: aiStatusRows.rows[0]?.ai_stopped === true,
+      aiBudgetSpent: aiStatusRows.rows[0]?.budget_spent === true,
     };
   },
 });

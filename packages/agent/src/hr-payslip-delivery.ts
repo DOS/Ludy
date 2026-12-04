@@ -272,8 +272,17 @@ export async function summarizePayslipDeliveryReadiness(
     });
     if (usage) options.onUsage?.(usage);
 
-    const raw = sanitizeNoEmDash(plainLine(output?.summary ?? '', PAYSLIP_DELIVERY_SUMMARY_MAX_CHARS + 10));
+    const rawText = output?.summary ?? '';
+    if (hasInvisibleFormat(rawText)) {
+      return { aiState: 'failed', summary: deterministicSummary, deterministicSummary, usage: usage ?? null };
+    }
+    const raw = sanitizeNoEmDash(plainLine(rawText, PAYSLIP_DELIVERY_SUMMARY_MAX_CHARS + 10));
     if (!raw || raw.length > PAYSLIP_DELIVERY_SUMMARY_MAX_CHARS) {
+      return { aiState: 'failed', summary: deterministicSummary, deterministicSummary, usage: usage ?? null };
+    }
+    const allowedAliases = new Set(input.rows.map((r) => r.alias.toUpperCase()));
+    const statedAliases = raw.match(/(?<![\p{L}\p{N}])P\d+(?![\p{L}\p{N}])/giu) ?? [];
+    if (statedAliases.some((a) => !allowedAliases.has(a.toUpperCase()))) {
       return { aiState: 'failed', summary: deterministicSummary, deterministicSummary, usage: usage ?? null };
     }
     const withoutAliases = raw.replace(/(?<![\p{L}\p{N}])P\d+(?![\p{L}\p{N}])/giu, ' ');
@@ -283,7 +292,6 @@ export async function summarizePayslipDeliveryReadiness(
       hasRecruitingAddress(raw) ||
       hasMarkdownNoise(raw) ||
       hasAutonomousActionDirective(raw) ||
-      hasInvisibleFormat(raw) ||
       hasObfuscatedContactOrLink(raw) ||
       hasPromptMarkupLeak(raw) ||
       statedFiguresProblem(withoutAliases, allowedFacts) !== null

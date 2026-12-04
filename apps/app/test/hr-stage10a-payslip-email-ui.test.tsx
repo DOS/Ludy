@@ -4,6 +4,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  COWORKER_ROSTER,
   HR_PAYSLIP_DELIVERY_AI_STATES,
   type HrPayslipDeliverySummaryResult,
   type HrPayslipEmailListResult,
@@ -62,6 +63,8 @@ const LE_ID = '00000000-0000-7000-8000-000000000902';
 const EMP_1 = '00000000-0000-7000-8000-000000000903';
 const EMP_2 = '00000000-0000-7000-8000-000000000904';
 const EMP_3 = '00000000-0000-7000-8000-000000000905';
+const EMP_4 = '00000000-0000-7000-8000-000000000906';
+const EMP_5 = '00000000-0000-7000-8000-000000000907';
 
 const wrap = (node: React.ReactNode, locale: 'vi' | 'en') => {
   setActiveLocale(locale);
@@ -75,20 +78,54 @@ const wrap = (node: React.ReactNode, locale: 'vi' | 'en') => {
 describe('HR Stage 10A payslip email UI (#2539)', () => {
   beforeEach(() => cache.current.clear());
 
-  it('renders Send payslip notifications button, PHONE_TARGET, and sent/failed/missing_email status rows in vi and en', () => {
+  it('renders Send payslip notifications button, PHONE_TARGET, and ready/queued/sent/failed/missing_email status rows in vi and en', () => {
     const listResult: HrPayslipEmailListResult = {
       runId: RUN_ID,
       month: '2026-11',
       runStatus: 'approved',
       summary: {
-        totalEligible: 3,
-        readyToSend: 0,
-        queued: 0,
+        totalEligible: 5,
+        readyToSend: 1,
+        queued: 1,
         sent: 1,
         failed: 1,
         skippedNoEmail: 1,
       },
       rows: [
+        {
+          id: null,
+          legalEntityId: LE_ID,
+          runId: RUN_ID,
+          employeeId: EMP_4,
+          employeeName: 'Phạm Thị Dung',
+          noticeKind: 'payslip',
+          status: 'ready',
+          mailMessageId: null,
+          recipientHint: 'du***@company.vn',
+          providerMessageId: null,
+          errorCode: null,
+          queuedAt: null,
+          sentAt: null,
+          failedAt: null,
+          updatedAt: null,
+        },
+        {
+          id: '00000000-0000-7000-8000-000000000914',
+          legalEntityId: LE_ID,
+          runId: RUN_ID,
+          employeeId: EMP_5,
+          employeeName: 'Hoàng Văn Em',
+          noticeKind: 'payslip',
+          status: 'queued',
+          mailMessageId: '00000000-0000-7000-8000-000000000924',
+          recipientHint: 'em***@company.vn',
+          providerMessageId: null,
+          errorCode: null,
+          queuedAt: '2026-11-30T08:05:00.000Z',
+          sentAt: null,
+          failedAt: null,
+          updatedAt: '2026-11-30T08:05:00.000Z',
+        },
         {
           id: '00000000-0000-7000-8000-000000000911',
           legalEntityId: LE_ID,
@@ -150,6 +187,8 @@ describe('HR Stage 10A payslip email UI (#2539)', () => {
     expect(htmlVi).toContain('data-testid="hr-payslip-email-resend-btn"');
     expect(htmlVi).toContain('min-h-11');
     expect(htmlVi).toContain(viMessages.hrPayroll.payslipEmail.sendBtn);
+    expect(htmlVi).toContain(viMessages.hrPayroll.payslipEmail.status.ready);
+    expect(htmlVi).toContain(viMessages.hrPayroll.payslipEmail.status.queued);
     expect(htmlVi).toContain(viMessages.hrPayroll.payslipEmail.status.sent);
     expect(htmlVi).toContain(viMessages.hrPayroll.payslipEmail.status.failed);
     expect(htmlVi).toContain(viMessages.hrPayroll.payslipEmail.status.skipped_no_email);
@@ -158,6 +197,8 @@ describe('HR Stage 10A payslip email UI (#2539)', () => {
 
     const htmlEn = wrap(<HrPayslipEmailPanel runId={RUN_ID} />, 'en');
     expect(htmlEn).toContain(enMessages.hrPayroll.payslipEmail.sendBtn);
+    expect(htmlEn).toContain(enMessages.hrPayroll.payslipEmail.status.ready);
+    expect(htmlEn).toContain(enMessages.hrPayroll.payslipEmail.status.queued);
     expect(htmlEn).toContain(enMessages.hrPayroll.payslipEmail.status.sent);
     expect(htmlEn).toContain(enMessages.hrPayroll.payslipEmail.status.failed);
     expect(htmlEn).toContain(enMessages.hrPayroll.payslipEmail.status.skipped_no_email);
@@ -178,14 +219,14 @@ describe('HR Stage 10A payslip email UI (#2539)', () => {
       const htmlVi = wrap(<PayslipDeliveryLyCard result={sample} />, 'vi');
       const expectedVi = viMessages.hrPayroll.payslipEmail.aiStates[aiState].replace(
         '{finance}',
-        viMessages.common.coworkerFinance,
+        COWORKER_ROSTER.finance,
       );
       expect(htmlVi).toContain(expectedVi);
 
       const htmlEn = wrap(<PayslipDeliveryLyCard result={sample} />, 'en');
       const expectedEn = enMessages.hrPayroll.payslipEmail.aiStates[aiState].replace(
         '{finance}',
-        enMessages.common.coworkerFinance,
+        COWORKER_ROSTER.finance,
       );
       expect(htmlEn).toContain(expectedEn);
     }

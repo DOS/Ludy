@@ -2,7 +2,7 @@
 // HR Stage 10A (#2539 S10-1): link-only PDPL-safe payslip email notification panel + Ly delivery-readiness summary.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { useLocale, useTranslations } from 'use-intl';
+import { useTranslations } from 'use-intl';
 import {
   HR_PAYSLIP_EMAIL_NOTICE_KINDS,
   type HrPayslipDeliverySummaryResult,
@@ -17,7 +17,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DataTable, Empty, ErrorText, TableSkeleton } from './ui.tsx';
-import { useFormat } from '../i18n/provider.tsx';
+import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
@@ -35,7 +35,6 @@ function deliveryBadgeVariant(
 
 export function PayslipDeliveryLyCard({ result }: { result: HrPayslipDeliverySummaryResult }) {
   const t = useTranslations('hrPayroll');
-  const tf = useTranslations('common');
   return (
     <div
       className="space-y-1.5 rounded-md border bg-muted/30 p-3 text-xs"
@@ -43,10 +42,10 @@ export function PayslipDeliveryLyCard({ result }: { result: HrPayslipDeliverySum
     >
       <div className="flex flex-wrap items-center gap-2">
         <Badge variant="outline" data-testid="hr-payslip-email-ly-badge">
-          {t('payslipEmail.lyBadge', { finance: tf('coworkerFinance') })}
+          {t('payslipEmail.lyBadge')}
         </Badge>
         <span className="text-subtle-foreground" data-testid="hr-payslip-email-ly-state">
-          {t(`payslipEmail.aiStates.${result.aiState}`, { finance: tf('coworkerFinance') })}
+          {t(`payslipEmail.aiStates.${result.aiState}`)}
         </span>
       </div>
       <p className="text-foreground" data-testid="hr-payslip-email-ly-text">
@@ -58,9 +57,9 @@ export function PayslipDeliveryLyCard({ result }: { result: HrPayslipDeliverySum
 
 export function HrPayslipEmailPanel({ runId }: { runId: string }) {
   const t = useTranslations('hrPayroll');
-  const tf = useTranslations('common');
   const f = useFormat();
-  const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const { locale: activeLocale } = useLocaleSetting();
+  const locale = activeLocale === 'en' ? 'en' : 'vi';
   const [noticeKind, setNoticeKind] = useState<HrPayslipEmailNoticeKind>('payslip');
   const [lastSend, setLastSend] = useState<HrPayslipEmailSendResult | null>(null);
 
@@ -132,7 +131,7 @@ export function HrPayslipEmailPanel({ runId }: { runId: string }) {
             onClick={() => lySummaryMut.mutate()}
             data-testid="hr-payslip-email-ly-btn"
           >
-            {t('payslipEmail.askLyBtn', { finance: tf('coworkerFinance') })}
+            {t('payslipEmail.askLyBtn')}
           </Button>
 
           <Button
@@ -200,7 +199,7 @@ export function HrPayslipEmailPanel({ runId }: { runId: string }) {
       {lySummaryMut.data && <PayslipDeliveryLyCard result={lySummaryMut.data} />}
 
       {listQ.isPending ? (
-        <TableSkeleton columns={4} rows={2} />
+        <TableSkeleton columns={5} rows={2} />
       ) : listQ.error ? (
         <ErrorText>{errorMessage(listQ.error)}</ErrorText>
       ) : rows.length === 0 ? (

@@ -105,6 +105,9 @@ export async function summarizePayslipDelivery(
   if (!ask || source.aiStopped || (await ports.isAiStopped())) {
     return finish('off');
   }
+  if (source.aiBudgetSpent) {
+    return finish('budget');
+  }
 
   const ticket = ai.budget.take(orgId, actor.userId);
   if (!ticket.allowed) {

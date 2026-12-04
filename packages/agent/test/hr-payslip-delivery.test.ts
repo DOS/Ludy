@@ -116,6 +116,20 @@ describe('hr.payslip_delivery_summary (#2539 S10-1)', () => {
       }),
     });
     expect(refusedInventedNumber.aiState).toBe('failed');
+
+    const refusedUnknownAlias = await summarizePayslipDeliveryReadiness(base, {
+      generate: async () => ({
+        output: { summary: 'Kỳ 2026-11 có nhân sự P99 cần kiểm tra lại.' },
+      }),
+    });
+    expect(refusedUnknownAlias.aiState).toBe('failed');
+
+    const refusedInvisible = await summarizePayslipDeliveryReadiness(base, {
+      generate: async () => ({
+        output: { summary: 'Kỳ 2026-11 đã sẵn sàng\u200B để gửi.' },
+      }),
+    });
+    expect(refusedInvisible.aiState).toBe('failed');
   });
 
   it('meters hr.payslip_delivery_summary through InboxReader and admits/records usage', async () => {

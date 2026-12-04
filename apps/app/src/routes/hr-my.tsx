@@ -458,16 +458,18 @@ export function HrSelfServicePage() {
   );
   const deepLinkedRunId =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('runId') : null;
+  const deepLinkedRunHandledRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!deepLinkedRunId || openLineId !== null || payslips.length === 0) return;
+    if (!deepLinkedRunId || deepLinkedRunHandledRef.current === deepLinkedRunId || payslips.length === 0) return;
     const matched = payslips.find((p) => p.runId === deepLinkedRunId);
     if (matched) {
+      deepLinkedRunHandledRef.current = deepLinkedRunId;
       setOpenLineId(matched.lineId);
       if (typeof document !== 'undefined') {
         document.getElementById('hr-my-payslips-section')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }
     }
-  }, [deepLinkedRunId, openLineId, payslips]);
+  }, [deepLinkedRunId, payslips]);
   const openPayslip = openLineId ? payslips.find((p) => p.lineId === openLineId) : undefined;
   const openReceipt = openPayslip ? (receiptsByRunId.get(openPayslip.runId) ?? null) : null;
 
