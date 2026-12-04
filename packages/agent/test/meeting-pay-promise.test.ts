@@ -76,6 +76,10 @@ describe('extractGroundedPayDates (#6098 step 2)', () => {
   it('rejects past week or conflicting week modifiers', () => {
     expect(extractGroundedPayDates('Thứ Sáu tuần trước đã hẹn thanh toán.', '2026-12-03')).toEqual({ dates: [], invalid: true });
     expect(extractGroundedPayDates('Thứ Hai tuần này hoặc thứ Sáu tuần sau thanh toán.', '2026-12-03')).toEqual({ dates: [], invalid: true });
+    expect(extractGroundedPayDates('Khách hẹn thứ Hai ngày 11/12/2026 chuyển khoản.', '2026-12-03')).toEqual({ dates: [], invalid: true });
+    expect(extractGroundedPayDates('Khách hẹn thứ Sáu tuần sau 04/12/2026 chuyển khoản.', '2026-12-03')).toEqual({ dates: [], invalid: true });
+    expect(extractGroundedPayDates('Khách hẹn cuối tháng này 15/12/2026 thanh toán.', '2026-12-03')).toEqual({ dates: [], invalid: true });
+    expect(extractGroundedPayDates('Khách hẹn cuối tháng này 31/12/2026 thanh toán.', '2026-12-03')).toEqual({ dates: ['2026-12-31'], invalid: false });
   });
 });
 
@@ -190,6 +194,21 @@ describe('checkMeetingPayPromise (#6098 step 2)', () => {
     );
     expect(conflictingLines.code).toBe('PAY_PROMISE_EMPTY');
     expect(conflictingLines.dropped).toBe(1);
+
+    for (const reminderLine of [
+      'Nhắc khách thứ Sáu tuần sau chuyển khoản.',
+      'Remind customer to pay next Friday.',
+      'Follow up on customer payment at the end of this month.',
+    ]) {
+      const reminderErr = capture(() =>
+        checkMeetingPayPromise(JSON.stringify({ proposal: { n: 1, date: '2026-12-11' } }), {
+          ...BASE,
+          lines: [line(reminderLine)],
+        }),
+      );
+      expect(reminderErr.code, reminderLine).toBe('PAY_PROMISE_EMPTY');
+      expect(reminderErr.dropped, reminderLine).toBe(1);
+    }
   });
 
   it('rejects unparsable output and stealth control characters', () => {

@@ -23,6 +23,7 @@ import {
   zSummaryStart,
   zSummaryStarted,
   zSummaryStatus,
+  type CustomerCollectionPausesOutput,
   type PartyInvoiceSummaryOutput,
   type PayPromiseCheckOutput,
   type PayPromiseFacts,
@@ -161,23 +162,27 @@ async function loadLinkedOverdueParties(
   const overdueParties = keptList.filter((p) => overdueSet.has(p.partyId));
   if (overdueParties.length === 0) return { parties: [], overdueInvoiceCount: 0 };
 
-  const parties: PayPromiseParty[] = [];
-  for (const party of overdueParties) {
-    let pausedUntil: string | null = null;
-    try {
-      const colRes = await ctx.query<{ partyId: string; pausedUntil: string | null }>('finance.customer_collection.get', {
-        partyId: party.partyId,
-      });
-      if (colRes.status === 'ok') {
-        pausedUntil = colRes.value.pausedUntil;
-      }
-    } catch (error) {
-      if (!(error instanceof DomainError && (error.code === 'PARTY_NOT_FOUND' || error.code === 'FORBIDDEN'))) {
-        throw error;
+  const pausedByParty = new Map<string, string | null>();
+  try {
+    const colRes = await ctx.query<CustomerCollectionPausesOutput>('finance.customer_collection.pauses', {
+      partyIds: overdueParties.map((p) => p.partyId),
+    });
+    if (colRes.status === 'ok') {
+      for (const item of colRes.value.items) {
+        pausedByParty.set(item.partyId, item.pausedUntil);
       }
     }
-    parties.push({ partyId: party.partyId, name: party.name, pausedUntil });
+  } catch (error) {
+    if (!(error instanceof DomainError && (error.code === 'PARTY_NOT_FOUND' || error.code === 'FORBIDDEN'))) {
+      throw error;
+    }
   }
+
+  const parties: PayPromiseParty[] = overdueParties.map((party) => ({
+    partyId: party.partyId,
+    name: party.name,
+    pausedUntil: pausedByParty.get(party.partyId) ?? null,
+  }));
 
   return { parties, overdueInvoiceCount };
 }
