@@ -9742,6 +9742,7 @@ export const vi = {
         QUOTE_CHECK_TIMEOUT: 'Vy xử lý quá thời gian cho phép; hãy thử lại.',
         QUOTE_CHECK_FAILED: 'Vy chưa đối chiếu được lần này; hãy thử lại sau.',
         QUOTE_CHECK_UNPARSABLE: 'Câu trả lời của Vy chưa đúng định dạng; hãy thử lại.',
+        QUOTE_CHECK_UNGROUNDED: 'Các điểm Vy nêu chưa đủ căn cứ trích dẫn từ báo giá và biên bản nên đã bị ẩn.',
         QUOTE_CHECK_TOO_LONG: 'Báo giá hoặc biên bản quá dài so với giới hạn một lần đối chiếu.',
         QUOTE_CHECK_NO_MINUTES: 'Cơ hội này chưa có biên bản họp đã công bố mà bạn có quyền đọc.',
         QUOTE_CHECK_AUTO_DRAFT_OFF: 'Công ty đang tắt chế độ cho AI đọc nội dung khách hàng.',

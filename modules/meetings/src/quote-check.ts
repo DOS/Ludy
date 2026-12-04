@@ -30,8 +30,8 @@ import { userOf } from './transcript.ts';
 
 const QUOTE_CHECK_FEATURE = 'meetings.quote_check';
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
-// Look through up to 20 newest readable linked meetings to find up to 3 that have published minutes.
-const LINKED_MEETINGS_SCAN_MAX = 20;
+// Fixed UTF-8 byte overhead of the system instruction + nonce wrapper tags in `checkQuoteAgainstMinutes` (~1550 bytes).
+const PROMPT_OVERHEAD_BYTES = 1600;
 
 function clip(value: string, max: number): string {
   const cleaned = value.replace(/[\p{Cc}\p{Cf}]+/gu, ' ').replace(/\s+/gu, ' ').trim();
@@ -73,6 +73,20 @@ type DealMeetingsResult =
   | { reason: null; meetings: QuoteCheckMeeting[]; language: 'vi' | 'en' };
 
 async function loadDealPublishedMeetings(ctx: Pick<QueryContext, 'trx' | 'orgId'>, dealId: string): Promise<DealMeetingsResult> {
+  const today = vnDay(new Date());
+  const anyLinked = await ctx.trx
+    .selectFrom('ludy_meetings.meeting_link as l')
+    .select('l.id')
+    .where('l.org_id', '=', ctx.orgId)
+    .where('l.deal_id', '=', dealId)
+    .limit(1)
+    .executeTakeFirst();
+
+  if (!anyLinked) {
+    return { reason: 'no_meetings', meetings: [], language: 'vi' };
+  }
+
+  // Filter eligible published content (non-expired, non-empty published decisions or non-contact published items) BEFORE taking the newest 3.
   const linked = await ctx.trx
     .selectFrom('ludy_meetings.meeting_link as l')
     .innerJoin('ludy_meetings.meeting as m', (join) => join.onRef('m.org_id', '=', 'l.org_id').onRef('m.id', '=', 'l.meeting_id'))
@@ -83,14 +97,40 @@ async function loadDealPublishedMeetings(ctx: Pick<QueryContext, 'trx' | 'orgId'
     ])
     .where('l.org_id', '=', ctx.orgId)
     .where('l.deal_id', '=', dealId)
-    .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', vnDay(new Date()))]))
+    .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', today)]))
+    .where(
+      sql<boolean>`(
+        EXISTS (
+          SELECT 1
+          FROM ludy_meetings.meeting_result mr
+          WHERE mr.org_id = m.org_id
+            AND mr.meeting_id = m.id
+            AND mr.stage = 'published'
+            AND pg_catalog.jsonb_typeof(mr.decisions) = 'array'
+            AND EXISTS (
+              SELECT 1
+              FROM pg_catalog.jsonb_array_elements_text(mr.decisions) AS d(val)
+              WHERE pg_catalog.btrim(d.val) <> ''
+            )
+        )
+        OR EXISTS (
+          SELECT 1
+          FROM ludy_meetings.action_item ai
+          WHERE ai.org_id = m.org_id
+            AND ai.meeting_id = m.id
+            AND ai.stage = 'published'
+            AND NOT pg_catalog.jsonb_exists(ai.flags, 'contact_in_title')
+            AND pg_catalog.btrim(ai.title) <> ''
+        )
+      )`,
+    )
     .orderBy(sql`coalesce(m.started_at, m.created_at)`, 'desc')
     .orderBy('m.id', 'desc')
-    .limit(LINKED_MEETINGS_SCAN_MAX)
+    .limit(QUOTE_CHECK_MEETINGS_MAX)
     .execute();
 
   if (linked.length === 0) {
-    return { reason: 'no_meetings', meetings: [], language: 'vi' };
+    return { reason: 'no_minutes', meetings: [], language: 'vi' };
   }
 
   const ids = linked.map((m) => m.id);
@@ -164,21 +204,28 @@ async function loadDealPublishedMeetings(ctx: Pick<QueryContext, 'trx' | 'orgId'
 }
 
 function estimateTokens(quote: Quote, meetings: readonly QuoteCheckMeeting[]): { inputTokens: number; outputTokens: number } {
-  const quoteText = [
-    quote.validUntil,
-    quote.subtotal,
-    quote.vatAmount,
-    quote.total,
-    quote.notes ?? '',
-    quote.terms ?? '',
-    ...quote.lines.map((l) => `${l.description} ${l.unit ?? ''} ${l.quantity ?? ''} ${l.unitPrice ?? ''} ${l.discountPercent} ${l.vatRate ?? ''} ${l.amount}`),
+  // Mirror `serializeQuoteCheckSubject` line labels + `buildInstruction` overhead so pre-click estimates match metered projection.
+  const quoteLines = quote.lines.map(
+    (l) =>
+      `  - lineNo=${l.lineNo} | kind=${l.kind} | description=${l.description} | qty=${l.quantity ?? '(none)'} | unit=${l.unit ?? '(none)'} | unitPrice=${l.unitPrice ?? '(none)'} | discountPercent=${l.discountPercent} | vatRate=${l.vatRate ?? '(none)'} | amount=${l.amount}`,
+  );
+  const quoteBlock = [
+    `validUntil: ${quote.validUntil}`,
+    `subtotal: ${quote.subtotal} | vatAmount: ${quote.vatAmount} | total: ${quote.total}`,
+    `notes: ${quote.notes ?? '(none)'}`,
+    `terms: ${quote.terms ?? '(none)'}`,
+    `lines:\n${quoteLines.length > 0 ? quoteLines.join('\n') : '  (none)'}`,
   ].join('\n');
-  const minutesText = meetings
-    .flatMap((m) => [m.heldOn, ...m.decisions.map((d) => d.text), ...m.items.map((i) => `${i.title} ${i.who} ${i.when}`)])
+  const minutesBlock = meetings
+    .flatMap((m) => [
+      `Meeting held on ${m.heldOn}:`,
+      ...m.decisions.map((d, idx) => `  [D${idx + 1}] Decision: ${d.text}`),
+      ...m.items.map((i, idx) => `  [I${idx + 1}] Action item: ${i.title} (who: ${i.who}, when: ${i.when})`),
+    ])
     .join('\n');
-  const bytes = Buffer.byteLength(quoteText, 'utf8') + Buffer.byteLength(minutesText, 'utf8');
+  const promptBytes = PROMPT_OVERHEAD_BYTES + Buffer.byteLength(quoteBlock, 'utf8') + Buffer.byteLength(minutesBlock, 'utf8');
   return {
-    inputTokens: Math.max(400, Math.ceil(bytes / 2) + 400),
+    inputTokens: Math.max(400, Math.ceil(promptBytes / 2)),
     outputTokens: QUOTE_CHECK_OUTPUT_TOKENS,
   };
 }

@@ -85,7 +85,7 @@ suite('Vy checking a draft quote against published meeting minutes (#6337)', () 
     model,
     meter: () => meter,
     budget: new DraftBudget({ perUserPerMinute: 100, perOrgPerMinute: 100 }),
-    price: { inputPerMillion: 1.5, outputPerMillion: 6 },
+    price: { inputPerMTok: '1.5', outputPerMTok: '6' },
     timeoutMs: 2000,
   });
 
@@ -148,7 +148,6 @@ suite('Vy checking a draft quote against published meeting minutes (#6337)', () 
   }): Promise<string> {
     const recorderKey = opts.recorder ?? 'recorder';
     const meetingId = randomUUID();
-    const retentionSql = opts.retentionDays === undefined ? 'current_date + 365' : `current_date + (${Math.trunc(opts.retentionDays)})`;
     await sqlAdmin(
       `INSERT INTO ludy_meetings.meeting (
          org_id, id, title, language, started_at, ended_at, length_seconds,
@@ -156,7 +155,7 @@ suite('Vy checking a draft quote against published meeting minutes (#6337)', () 
          consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date
        )
        VALUES ($1, $2, $3, 'vi', $4::timestamptz, $4::timestamptz + interval '30 minutes', 1800,
-               $5, $6, 'ready', 'told_at_start', $5, now(), '1.0', current_date + 30, ${retentionSql})`,
+               $5, $6, 'ready', 'told_at_start', $5, now(), '1.0', current_date + 30, current_date + 365)`,
       [
         orgId,
         meetingId,
@@ -172,7 +171,7 @@ suite('Vy checking a draft quote against published meeting minutes (#6337)', () 
       [orgId, randomUUID(), meetingId, opts.transcriptText ?? CANARY_TRANSCRIPT],
     );
     await sqlAdmin(
-      `INSERT INTO ludy_meetings.meeting_notes (org_id, meeting_id, body) VALUES ($1, $2, $3)`,
+      `INSERT INTO ludy_meetings.meeting_note (org_id, meeting_id, body) VALUES ($1, $2, $3)`,
       [orgId, meetingId, opts.notesText ?? CANARY_NOTES],
     );
     await exec(recorderKey, 'meetings.summary.save', {
@@ -185,7 +184,7 @@ suite('Vy checking a draft quote against published meeting minutes (#6337)', () 
       const flags = item.contactInTitle ? ['contact_in_title'] : [];
       await sqlAdmin(
         `INSERT INTO ludy_meetings.action_item (
-           org_id, id, meeting_id, title, who, when_text, stage, flags
+           org_id, id, meeting_id, title, who_drafted, when_drafted, stage, flags
          )
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)`,
         [
@@ -205,6 +204,13 @@ suite('Vy checking a draft quote against published meeting minutes (#6337)', () 
     }
     if (opts.dealId) {
       await exec(recorderKey, 'meetings.link.add', { meetingId, kind: 'deal', targetId: opts.dealId });
+    }
+    if (opts.retentionDays !== undefined) {
+      // Update text_retention_date AFTER saving/publishing/linking because openMeeting enforces active retention during creation.
+      await sqlAdmin(
+        `UPDATE ludy_meetings.meeting SET text_retention_date = current_date + ($3::int) WHERE org_id = $1 AND id = $2`,
+        [orgId, meetingId, Math.trunc(opts.retentionDays)],
+      );
     }
     return meetingId;
   }
@@ -559,5 +565,50 @@ suite('Vy checking a draft quote against published meeting minutes (#6337)', () 
     const logBlob = logged.join('\n');
     expect(logBlob).not.toContain('Gói CRM tiêu chuẩn');
     expect(logBlob).not.toContain('Chốt giảm giá 10%');
+
+    // When all discrepancies are dropped by grounding checks, return QUOTE_CHECK_UNGROUNDED instead of 'none'.
+    answer = JSON.stringify({
+      discrepancies: [
+        {
+          field: 'terms',
+          lineNo: null,
+          ref: 'D2',
+          why: 'Điều khoản có mức phạt 88% chưa có trong dữ liệu.',
+        },
+      ],
+    });
+    const allDroppedOut = await runMeetingQuoteCheck(deps(), orgId, asUser('seller'), quote.id);
+    expect(allDroppedOut).toEqual({
+      state: 'failed',
+      errorCode: 'QUOTE_CHECK_UNGROUNDED',
+      discrepancies: [],
+      dropped: 1,
+    });
+  });
+
+  it('finds an eligible published meeting even past 20 newer drafts (#6337)', async () => {
+    const { deal, quote } = await seedDealAndQuote('Khách Nhiều Nháp');
+    const publishedId = await seedMeeting({
+      dealId: deal.id,
+      visibility: 'org',
+      startedAt: '2026-10-01T03:00:00Z',
+      decisions: ['Chốt giá 10.000.000 cho gói cơ bản.'],
+    });
+    for (let i = 1; i <= 21; i += 1) {
+      const day = String(i).padStart(2, '0');
+      await seedMeeting({
+        dealId: deal.id,
+        visibility: 'org',
+        publish: false,
+        startedAt: `2026-11-${day}T03:00:00Z`,
+        decisions: [`Nháp ${i}`],
+      });
+    }
+    const status = await quoteCheckStatusOf(deps(), orgId, asUser('seller'), quote.id);
+    expect(status.available).toBe(true);
+    expect(status.enabled).toBe(true);
+    expect(status.meetingCount).toBe(1);
+    const facts = await runtime.query<QuoteCheckFacts>('meetings.quote_check.facts', { quoteId: quote.id }, { actor: asUser('seller'), orgId });
+    expect(facts.meetings.map((m) => m.meetingId)).toEqual([publishedId]);
   });
 });

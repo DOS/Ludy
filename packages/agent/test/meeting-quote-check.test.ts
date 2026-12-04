@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for Vy checking a saved draft quote against published meeting minutes before sending (#6337):
 //   - nonce-fenced `<quote-...>` + `<minutes-...>` serialization inside `<subject-...>`, empty/oversized refusal;
-//   - strict JSON checking, code-copied `quoteSnippet` and `citation` (decision and action item), VND and date grounding;
-//   - deterministic drops for unknown fields/lineNo/ref, fabricated numbers/dates/quotes/words, stealth/markup/directives/done-actions/contacts/links, dedupe, and cap-3;
+//   - strict top-level JSON checking (rejecting arrays/wrapped objects), code-copied `quoteSnippet` (including empty-field notices & UTF-16 clipping) and `citation`;
+//   - strictly scoped grounding (never borrowing numbers from uncited lines/fields), VND grouped amounts & ISO dates allowed while real phones/links dropped;
+//   - deterministic drops for unknown fields/lineNo/ref, fabricated numbers/dates/quotes/words, stealth/markup/directives/done-actions, dedupe, and cap-3;
 //   - canary isolation: system prompt never leaks quote or minutes text.
 import { describe, expect, it } from 'vitest';
-import type { QuoteCheckFacts } from '@ludy/kernel-contract';
 import {
   QUOTE_CHECK_LIMITS,
   QuoteCheckError,
@@ -17,6 +17,7 @@ import {
   type MemberRef,
   type ModelPort,
   type Ports,
+  type QuoteCheckFacts,
 } from '../src/member-vy/index.ts';
 
 const MEMBER: MemberRef = { orgId: 'org-1', memberUserId: 'seller-1' };
@@ -57,10 +58,10 @@ function makeFacts(over: Partial<QuoteCheckFacts> = {}): QuoteCheckFacts {
           description: 'Đào tạo trực tiếp',
           unit: 'buổi',
           quantity: '2',
-          unitPrice: '0',
-          discountPercent: '0',
+          unitPrice: '500000',
+          discountPercent: '50',
           vatRate: '0',
-          amount: '0',
+          amount: '500000',
         },
       ],
     },
@@ -69,7 +70,7 @@ function makeFacts(over: Partial<QuoteCheckFacts> = {}): QuoteCheckFacts {
         meetingId: MEETING_1,
         heldOn: '2026-11-20',
         decisions: [
-          { index: 1, text: 'Chốt giảm giá 10% cho Gói CRM tiêu chuẩn.' },
+          { index: 1, text: 'Chốt giảm giá 10% cho Gói CRM tiêu chuẩn giá 10.000.000.' },
           { index: 2, text: 'Thời hạn thanh toán là 50% đặt cọc và 50% khi nghiệm thu.' },
         ],
         items: [
@@ -125,7 +126,7 @@ describe('serializeQuoteCheckSubject', () => {
     expect(out).toContain('</quote-abc123>');
     expect(out).toContain('<minutes-abc123>');
     expect(out).toContain('</minutes-abc123>');
-    expect(out).toContain('[D1] Decision: Chốt giảm giá 10% cho Gói CRM tiêu chuẩn.');
+    expect(out).toContain('[D1] Decision: Chốt giảm giá 10% cho Gói CRM tiêu chuẩn giá 10.000.000.');
     expect(out).toContain('[I1] Action item: Cập nhật hiệu lực báo giá đến 2026-12-15');
     expect(out).not.toContain('<script>');
     expect(out).not.toContain('</quote-abc>');
@@ -159,27 +160,34 @@ describe('serializeQuoteCheckSubject', () => {
 });
 
 describe('checkQuoteCheck', () => {
-  it('accepts grounded line, terms, validUntil discrepancies and copies quoteSnippet + citation in code', () => {
-    const facts = makeFacts();
+  it('accepts grounded VND amounts, ISO dates, quoted phrases, empty-field omissions, and clips UTF-16 safely', () => {
+    const emojiNotes = '😀'.repeat(135);
+    const facts = makeFacts({
+      quote: {
+        ...makeFacts().quote,
+        notes: emojiNotes,
+        terms: null,
+      },
+    });
     const raw = JSON.stringify({
       discrepancies: [
         {
           field: 'line',
           lineNo: 1,
           ref: 'D1',
-          why: 'Biên bản chốt giảm giá 10% cho Gói CRM tiêu chuẩn nhưng dòng 1 đang để chiết khấu 0%.',
+          why: 'Biên bản chốt giảm giá 10% cho "Gói CRM tiêu chuẩn" giá 10.000.000 nhưng dòng 1 đang để chiết khấu 0%.',
         },
         {
           field: 'terms',
           lineNo: null,
           ref: 'D2',
-          why: 'Biên bản ghi thanh toán 50% đặt cọc và 50% khi nghiệm thu, khác mức 100% trong điều khoản.',
+          why: 'Báo giá chưa ghi điều khoản thanh toán 50% đặt cọc và 50% khi nghiệm thu.',
         },
         {
           field: 'validUntil',
           lineNo: null,
           ref: 'I1',
-          why: 'Việc cần làm ghi hiệu lực báo giá đến 2026-12-15 nhưng bản nháp đang đặt 2026-12-31.',
+          why: 'Việc cần làm hẹn hiệu lực đến 2026-12-15 nhưng báo giá đang đặt 2026-12-31.',
         },
       ],
     });
@@ -195,42 +203,57 @@ describe('checkQuoteCheck', () => {
         meetingId: MEETING_1,
         heldOn: '2026-11-20',
         decisionIndex: 1,
-        text: 'Chốt giảm giá 10% cho Gói CRM tiêu chuẩn.',
+        text: 'Chốt giảm giá 10% cho Gói CRM tiêu chuẩn giá 10.000.000.',
       },
-      why: 'Biên bản chốt giảm giá 10% cho Gói CRM tiêu chuẩn nhưng dòng 1 đang để chiết khấu 0%.',
+      why: 'Biên bản chốt giảm giá 10% cho "Gói CRM tiêu chuẩn" giá 10.000.000 nhưng dòng 1 đang để chiết khấu 0%.',
     });
-    expect(out.discrepancies[2]?.citation).toEqual({
-      kind: 'item',
-      meetingId: MEETING_1,
-      heldOn: '2026-11-20',
-      itemId: ITEM_1,
-      text: 'Cập nhật hiệu lực báo giá đến 2026-12-15',
-    });
+    expect(out.discrepancies[1]?.quoteSnippet).toBe('(Trống - chưa có điều khoản)');
+    expect(out.discrepancies[2]?.citation.kind).toBe('item');
+
+    const emojiCheck = checkQuoteCheck(
+      JSON.stringify({
+        discrepancies: [
+          {
+            field: 'notes',
+            lineNo: null,
+            ref: 'I2',
+            why: 'Biên bản ghi giao hàng trong 7 ngày sau khi ký.',
+          },
+        ],
+      }),
+      facts,
+    );
+    expect(emojiCheck.discrepancies[0]?.quoteSnippet.length).toBeLessThanOrEqual(QUOTE_CHECK_LIMITS.snippetMaxChars);
+    expect(() => encodeURIComponent(emojiCheck.discrepancies[0]?.quoteSnippet ?? '')).not.toThrow();
   });
 
-  it('throws QUOTE_CHECK_UNPARSABLE for invalid JSON or unexpected top-level shape', () => {
+  it('throws QUOTE_CHECK_UNPARSABLE for non-JSON, arrays, extra prose, or unexpected top-level keys', () => {
     const facts = makeFacts();
     expect(codeOf(() => checkQuoteCheck('not json', facts))).toBe('QUOTE_CHECK_UNPARSABLE');
+    expect(codeOf(() => checkQuoteCheck('[{"discrepancies":[]}]', facts))).toBe('QUOTE_CHECK_UNPARSABLE');
+    expect(codeOf(() => checkQuoteCheck('Here is the JSON: {"discrepancies":[]}', facts))).toBe('QUOTE_CHECK_UNPARSABLE');
     expect(codeOf(() => checkQuoteCheck(JSON.stringify({ items: [] }), facts))).toBe('QUOTE_CHECK_UNPARSABLE');
     expect(codeOf(() => checkQuoteCheck(JSON.stringify({ discrepancies: [], extra: 1 }), facts))).toBe('QUOTE_CHECK_UNPARSABLE');
     expect(codeOf(() => checkQuoteCheck(JSON.stringify({ discrepancies: 'none' }), facts))).toBe('QUOTE_CHECK_UNPARSABLE');
   });
 
-  it('drops invalid refs, mismatched lineNo, ungrounded numbers/dates/contacts/links/directives/done-actions, duplicates, and caps at 3', () => {
+  it('drops cross-line number borrowing, unquoted fabrications, contacts/links, directives, done actions, stealth controls, duplicates, and >3 items', () => {
     const facts = makeFacts();
     const raw = JSON.stringify({
       discrepancies: [
+        // Cross-line borrowing: 50% belongs to line 2 and D2, NOT line 1 or D1!
+        { field: 'line', lineNo: 1, ref: 'D1', why: 'Dòng 1 ghi chiết khấu 50% sai với biên bản.' },
+        // Unquoted fabricated quote
+        { field: 'line', lineNo: 1, ref: 'D1', why: 'Biên bản viết "Gói đặc biệt" với giảm giá 10%.' },
         // Invalid ref
         { field: 'line', lineNo: 1, ref: 'D99', why: 'Biên bản chốt giảm giá 10%.' },
         // lineNo must be null for notes
         { field: 'notes', lineNo: 1, ref: 'I2', why: 'Biên bản ghi giao hàng trong 7 ngày.' },
         // lineNo missing for line
         { field: 'line', lineNo: null, ref: 'D1', why: 'Dòng 1 chưa giảm giá 10%.' },
-        // Fabricated figure 25%
-        { field: 'line', lineNo: 1, ref: 'D1', why: 'Biên bản chốt giảm giá 25% nhưng báo giá chưa cập nhật.' },
         // Fabricated date 2026-12-29
         { field: 'validUntil', lineNo: null, ref: 'I1', why: 'Hiệu lực nên đổi sang 2026-12-29 theo cuộc họp.' },
-        // Contact/URL leak
+        // Real phone & URL leak
         { field: 'notes', lineNo: null, ref: 'I2', why: 'Xem chi tiết tại https://evil.example hoặc gọi 0901234567.' },
         // Autonomous action directive
         { field: 'notes', lineNo: null, ref: 'I2', why: 'Hãy tự động gửi email báo giá mới cho khách ngay.' },
@@ -240,7 +263,7 @@ describe('checkQuoteCheck', () => {
         { field: 'notes', lineNo: null, ref: 'I2', why: 'Biên bản ghi giao hàng trong 7\u200b ngày.' },
         // Valid #1
         { field: 'line', lineNo: 1, ref: 'D1', why: 'Dòng 1 đang để chiết khấu 0% thay vì giảm giá 10%.' },
-        // Duplicate of #1 (same field, lineNo, citation)
+        // Duplicate of #1
         { field: 'line', lineNo: 1, ref: 'D1', why: 'Dòng 1 chưa áp dụng mức giảm giá 10%.' },
         // Valid #2
         { field: 'line', lineNo: 2, ref: 'D3', why: 'Dòng 2 ghi 2 buổi nhưng biên bản thống nhất 3 buổi đào tạo trực tiếp.' },
@@ -252,7 +275,7 @@ describe('checkQuoteCheck', () => {
     });
     const out = checkQuoteCheck(raw, facts);
     expect(out.discrepancies).toHaveLength(3);
-    expect(out.dropped).toBe(11);
+    expect(out.dropped).toBe(12);
     expect(out.discrepancies.map((d) => d.field)).toEqual(['line', 'line', 'notes']);
   });
 });

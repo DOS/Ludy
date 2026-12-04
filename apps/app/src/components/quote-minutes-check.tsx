@@ -10,7 +10,7 @@ import type { QuoteCheckAnswer, QuoteCheckDiscrepancy, QuoteCheckStatus } from '
 import { Badge } from '@ludy/ui/components/badge';
 import { useFormat } from '../i18n/provider.tsx';
 import { useAiAvailability, type AiAvailabilityStatus } from '../lib/ai-availability.ts';
-import { errorMessage, orpc } from '../lib/api.ts';
+import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { AiActionButton } from './ai-action-button.tsx';
 import { ErrorText } from './ui.tsx';
 
@@ -22,6 +22,7 @@ const KNOWN_FAILURES = [
   'QUOTE_CHECK_TIMEOUT',
   'QUOTE_CHECK_FAILED',
   'QUOTE_CHECK_UNPARSABLE',
+  'QUOTE_CHECK_UNGROUNDED',
   'QUOTE_CHECK_TOO_LONG',
   'QUOTE_CHECK_NO_MINUTES',
   'QUOTE_CHECK_AUTO_DRAFT_OFF',
@@ -56,6 +57,11 @@ export function QuoteMinutesCheck({ quoteId, dirty }: { quoteId: string; dirty: 
   const ai = useAiAvailability('meetings');
   const check = useMutation({
     mutationFn: (): Promise<QuoteCheckAnswer> => orpc.meetings.quoteCheck.check.call({ quoteId }),
+    onSuccess: (answer) => {
+      if (answer.errorCode === 'QUOTE_CHECK_NO_MINUTES') {
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.quoteCheck.status.key({ input: { quoteId } }) });
+      }
+    },
   });
 
   const data = status.data;
@@ -120,7 +126,7 @@ export function QuoteMinutesCheck({ quoteId, dirty }: { quoteId: string; dirty: 
           </p>
         )}
         {check.error && <ErrorText>{errorMessage(check.error)}</ErrorText>}
-        {check.data && (
+        {!dirty && check.data && (
           <QuoteMinutesCheckResult answer={check.data} meetingCount={data.meetingCount} slug={slug} />
         )}
       </div>

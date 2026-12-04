@@ -146,7 +146,13 @@ describe('QuoteMinutesCheck', () => {
       'vi',
     );
     expect(failedVi).toContain('quá thời gian');
+    const ungroundedEn = render(
+      <QuoteMinutesCheckResult answer={{ state: 'failed', errorCode: 'QUOTE_CHECK_UNGROUNDED', discrepancies: [], dropped: 2 }} meetingCount={2} slug="cong-ty-mau" />,
+      'en',
+    );
+    expect(ungroundedEn).toContain('none had grounded backing');
     expect(quoteCheckFailureKey('QUOTE_CHECK_TIMEOUT')).toBe('QUOTE_CHECK_TIMEOUT');
+    expect(quoteCheckFailureKey('QUOTE_CHECK_UNGROUNDED')).toBe('QUOTE_CHECK_UNGROUNDED');
     expect(quoteCheckFailureKey('UNKNOWN')).toBe('default');
   });
 });

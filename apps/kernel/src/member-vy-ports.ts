@@ -4528,7 +4528,7 @@ export async function quoteCheckStatusOf(
     return { ...status, enabled: false, reason: 'off', estimate: null };
   }
   if (!status.enabled || status.estimate === null) return { ...status, estimate: null };
-  const priced = deps.price && deps.price.inputPerMillion + deps.price.outputPerMillion > 0;
+  const priced = deps.price !== undefined && (isPositivePrice(deps.price.inputPerMTok) || isPositivePrice(deps.price.outputPerMTok));
   return {
     ...status,
     estimate: {
@@ -4549,8 +4549,7 @@ export async function runMeetingQuoteCheck(
   const timeoutMs = deps.timeoutMs ?? QUOTE_CHECK_TIMEOUT_MS;
   const model = deps.model;
   const meter = deps.meter(actor);
-  const none = (dropped = 0): QuoteCheckAnswer => ({ state: 'none', errorCode: null, discrepancies: [], dropped });
-  const failed = (errorCode: string): QuoteCheckAnswer => ({ state: 'failed', errorCode, discrepancies: [], dropped: 0 });
+  const failed = (errorCode: string, dropped = 0): QuoteCheckAnswer => ({ state: 'failed', errorCode, discrepancies: [], dropped });
 
   const status = await deps.runtime.query<QuoteCheckStatus>('meetings.quote_check.status', { quoteId }, as);
   if (!status.enabled) {
@@ -4591,40 +4590,25 @@ export async function runMeetingQuoteCheck(
     }
 
     const runId = started.runId;
-    const fail = async (errorCode: string): Promise<QuoteCheckAnswer> => {
+    const fail = async (errorCode: string, dropped = 0): Promise<QuoteCheckAnswer> => {
       try {
         await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
       } catch (storeError: unknown) {
         console.error(`[meetings-quote-check] failed result not stored: ${quoteCheckCodeOf(storeError)}`);
       }
       console.error(`[meetings-quote-check] run failed: ${errorCode}`);
-      return failed(errorCode);
+      return failed(errorCode, dropped);
     };
 
     let facts: QuoteCheckFacts;
     try {
       facts = await deps.runtime.query<QuoteCheckFacts>('meetings.quote_check.facts', { quoteId }, as);
-      // Pre-flight serialization before calling the model so oversized/empty facts refund the ticket and never bill a run.
+      // Pre-flight serialization before calling the model so oversized or vanished minutes refund the ticket and never bill a run.
       serializeQuoteCheckSubject(facts, 'preflight');
     } catch (error: unknown) {
       ticket.refund?.();
       if (error instanceof QuoteCheckError && error.code === 'QUOTE_CHECK_NO_FACTS') {
-        try {
-          await deps.runtime.execute(
-            'kernel.member_vy.result.store',
-            {
-              runId,
-              outcome: {
-                status: 'ready',
-                body: JSON.stringify({ meetingCount: 0, lineCount: 0, discrepanciesCount: 0, dropped: 0 }),
-              },
-            },
-            as,
-          );
-        } catch (storeError: unknown) {
-          console.error(`[meetings-quote-check] empty result not stored: ${quoteCheckCodeOf(storeError)}`);
-        }
-        return none();
+        return await fail('QUOTE_CHECK_NO_MINUTES');
       }
       return await fail(quoteCheckCodeOf(error));
     }
@@ -4644,6 +4628,23 @@ export async function runMeetingQuoteCheck(
       return await fail(quoteCheckCodeOf(error));
     }
 
+    const allDropped = result.answer.discrepancies.length === 0 && result.answer.dropped > 0;
+    let parsedAnswer: QuoteCheckAnswer;
+    try {
+      parsedAnswer = zQuoteCheckAnswer.parse({
+        state: result.answer.discrepancies.length > 0 ? 'checked' : allDropped ? 'failed' : 'none',
+        errorCode: allDropped ? 'QUOTE_CHECK_UNGROUNDED' : null,
+        discrepancies: result.answer.discrepancies,
+        dropped: result.answer.dropped,
+      });
+    } catch {
+      return await fail('QUOTE_CHECK_UNPARSABLE');
+    }
+
+    if (allDropped) {
+      return await fail('QUOTE_CHECK_UNGROUNDED', parsedAnswer.dropped);
+    }
+
     let stored: { stored: boolean; status: 'ready' | 'failed' };
     try {
       stored = await deps.runtime.execute<{ stored: boolean; status: 'ready' | 'failed' }>(
@@ -4655,8 +4656,8 @@ export async function runMeetingQuoteCheck(
             body: JSON.stringify({
               meetingCount: facts.meetings.length,
               lineCount: facts.quote.lines.length,
-              discrepanciesCount: result.answer.discrepancies.length,
-              dropped: result.answer.dropped,
+              discrepanciesCount: parsedAnswer.discrepancies.length,
+              dropped: parsedAnswer.dropped,
             }),
           },
         },
@@ -4671,12 +4672,7 @@ export async function runMeetingQuoteCheck(
       return failed('AI_STOPPED');
     }
 
-    return zQuoteCheckAnswer.parse({
-      state: result.answer.discrepancies.length > 0 ? 'checked' : 'none',
-      errorCode: null,
-      discrepancies: result.answer.discrepancies,
-      dropped: result.answer.dropped,
-    });
+    return parsedAnswer;
   } finally {
     ticket.release();
   }

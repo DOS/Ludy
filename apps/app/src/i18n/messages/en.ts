@@ -9741,6 +9741,7 @@ export const en = {
         QUOTE_CHECK_TIMEOUT: 'Vy timed out while checking; try again.',
         QUOTE_CHECK_FAILED: 'Vy could not check the quote this time; try again later.',
         QUOTE_CHECK_UNPARSABLE: 'Vy answered in an unexpected format; try again.',
+        QUOTE_CHECK_UNGROUNDED: 'Vy found possible issues, but none had grounded backing in the quote and minutes.',
         QUOTE_CHECK_TOO_LONG: 'The quote or meeting minutes exceed the single-check size limit.',
         QUOTE_CHECK_NO_MINUTES: 'This deal has no readable published meeting minutes yet.',
         QUOTE_CHECK_AUTO_DRAFT_OFF: 'AI reading customer records is turned off for this organization.',
