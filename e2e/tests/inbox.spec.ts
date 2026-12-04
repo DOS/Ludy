@@ -220,7 +220,8 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
     await expect(page.getByText('Từ 01/09/2026 đến 30/09/2026, theo ngày hạch toán')).toBeVisible();
 
     // Trial balance: 331 owes the invoice total, 1331 holds its VAT and rolls up into 133.
-    const account = (code: string) => page.getByRole('row').filter({ has: page.getByRole('cell', { name: code, exact: true }) });
+    // Account cells render a drill-down button whose aria-label includes the action, so match the cell by textContent.
+    const account = (code: string) => page.getByRole('row').filter({ has: page.getByRole('cell').filter({ hasText: new RegExp(`^${code}$`) }) });
     await expect(account('331').getByRole('cell')).toHaveText(['331', 'Phải trả cho người bán', /^0/, /^0/, /^0/, /^1\.980\.000/, /^0/, /^1\.980\.000/]);
     await expect(account('1331').getByRole('cell')).toHaveText(['1331', /^Thuế GTGT được khấu trừ của hàng hóa/, /^0/, /^0/, /^180\.000/, /^0/, /^180\.000/, /^0/]);
     await expect(account('133').getByRole('cell')).toHaveText(['133', 'Thuế GTGT được khấu trừ', /^0/, /^0/, /^180\.000/, /^0/, /^180\.000/, /^0/]);
