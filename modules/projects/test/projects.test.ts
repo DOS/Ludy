@@ -314,6 +314,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       }
       if (
         command.name === 'projects.task.create' ||
+        command.name === 'projects.task.create_sub_issue' ||
         command.name === 'projects.task.move_column' ||
         command.name === 'projects.column.delete' ||
         command.name === 'projects.project.create_from_template' ||

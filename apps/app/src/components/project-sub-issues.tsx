@@ -32,8 +32,8 @@ export function filterLinkableSubIssueCandidates(
     (candidate) =>
       candidate.id !== taskId &&
       !linkedIds.has(candidate.id) &&
-      candidate.parentTaskId === undefined &&
-      candidate.parentProjectTaskId === undefined &&
+      !candidate.parentTaskId &&
+      !candidate.parentProjectTaskId &&
       (candidate.subIssueCount ?? 0) === 0 &&
       candidate.status !== 'cancelled',
   );
@@ -78,19 +78,10 @@ export function ProjectSubIssuesPanel({
   const [newTitle, setNewTitle] = useState('');
   const [selectedCandidateId, setSelectedCandidateId] = useState('');
 
-  // Account for tasks whose `parentTaskId` field is explicitly null vs undefined cleanly.
-  const candidates = useMemo(() => {
-    const linkedIds = new Set(subIssues.map((item) => item.taskId));
-    return projectTasks.filter(
-      (candidate) =>
-        candidate.id !== taskId &&
-        !linkedIds.has(candidate.id) &&
-        !candidate.parentTaskId &&
-        !candidate.parentProjectTaskId &&
-        (candidate.subIssueCount ?? 0) === 0 &&
-        candidate.status !== 'cancelled',
-    );
-  }, [projectTasks, taskId, subIssues]);
+  const candidates = useMemo(
+    () => filterLinkableSubIssueCandidates(projectTasks, taskId, subIssues),
+    [projectTasks, taskId, subIssues],
+  );
 
   const effectiveCandidateId = candidates.some((c) => c.id === selectedCandidateId) ? selectedCandidateId : '';
   const atLimit = subIssues.length >= PROJECT_TASK_SUB_ISSUES_MAX;

@@ -258,17 +258,18 @@ describe('Wave 11 Slice 2 pure helpers (#6340)', () => {
   it('filters linkable sub-issue candidates to top-level tasks without children or parents', () => {
     const selfTask = makeCard({ id: 'task-self' });
     const validTop = makeCard({ id: 'task-valid' });
+    const validExplicitNull = makeCard({ id: 'task-null-parent', parentTaskId: null, parentProjectTaskId: null });
     const alreadySub = makeCard({ id: 'task-child', parentTaskId: 'other-parent' });
     const hasKids = makeCard({ id: 'task-parent', subIssueCount: 2 });
     const alreadyLinked = makeCard({ id: 'task-linked' });
     const cancelled = makeCard({ id: 'task-cancelled', status: 'cancelled' });
 
     const candidates = filterLinkableSubIssueCandidates(
-      [selfTask, validTop, alreadySub, hasKids, alreadyLinked, cancelled],
+      [selfTask, validTop, validExplicitNull, alreadySub, hasKids, alreadyLinked, cancelled],
       'task-self',
       [makeSubIssue(1, { taskId: 'task-linked' })],
     );
-    expect(candidates.map((c) => c.id)).toEqual(['task-valid']);
+    expect(candidates.map((c) => c.id)).toEqual(['task-valid', 'task-null-parent']);
   });
 });
 
