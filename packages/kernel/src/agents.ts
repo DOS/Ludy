@@ -683,6 +683,14 @@ export const createTask = defineCommand({
 
 // A task a person gives, from kernel.task.create or from a module's helper below. source_ref is never the caller's
 // input: kernel.task.get attaches the proposal a `kernel.proposal` reference names, so only kernel code chooses it.
+function stripNoteFromSource(sourceRef: unknown): Record<string, unknown> | null {
+  if (typeof sourceRef !== 'object' || sourceRef === null || Array.isArray(sourceRef)) return null;
+  const obj = sourceRef as Record<string, unknown>;
+  if (!('noteFromSource' in obj)) return obj;
+  const { noteFromSource: _omitted, ...rest } = obj;
+  return rest;
+}
+
 async function insertHumanTask(
   ctx: CommandContext,
   input: {
@@ -691,7 +699,7 @@ async function insertHumanTask(
     assigneePositionId: string | null;
     due: string | null;
     checklist?: readonly TaskChecklistStep[];
-    sourceRef: { type: string; id: string } | null;
+    sourceRef: Record<string, unknown> | null;
     tainted: boolean;
   },
 ): Promise<{ taskId: string }> {
@@ -886,12 +894,13 @@ export const createTaskFromSource = defineCommand({
         .executeTakeFirst();
       if (!thread) throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy hội thoại này');
     }
+    const hasSourceNote = typeof input.description === 'string' && input.description.length > 0;
     const created = await insertHumanTask(ctx, {
       title: input.title,
       description: input.description ?? null,
       assigneePositionId: input.positionId,
       due: input.due,
-      sourceRef: { type: input.sourceType, id: input.sourceId },
+      sourceRef: { type: input.sourceType, id: input.sourceId, ...(hasSourceNote ? { noteFromSource: true } : {}) },
       tainted: true,
     });
     ctx.audit({ taskId: created.taskId, sourceType: input.sourceType, sourceId: input.sourceId, positionId: input.positionId });
@@ -1105,6 +1114,14 @@ export const updateTask = defineCommand({
     }
     const nextTitle = input.title !== undefined ? input.title : before.title;
     const nextDescription = input.description !== undefined ? input.description : before.description;
+    const descriptionChanged = nextDescription !== before.description;
+    const beforeSourceRef =
+      typeof before.source_ref === 'object' && before.source_ref !== null && !Array.isArray(before.source_ref)
+        ? (before.source_ref as Record<string, unknown>)
+        : null;
+    // Once a person edits a task's description, it becomes their own text rather than a raw meeting note (#6245).
+    const clearNoteFromSource = descriptionChanged && beforeSourceRef?.noteFromSource === true;
+    const nextSourceRef = clearNoteFromSource ? stripNoteFromSource(beforeSourceRef) : null;
     const nextDue = input.due !== undefined ? input.due : before.due?.toISOString() ?? null;
     const beforeDue = before.due?.toISOString() ?? null;
     const beforeChecklist = parseTaskChecklist(before.checklist);
@@ -1113,7 +1130,7 @@ export const updateTask = defineCommand({
     const nextChecklistJson = serializeTaskChecklist(nextChecklist);
     const changed = [
       ...(nextTitle !== before.title ? ['title'] : []),
-      ...(nextDescription !== before.description ? ['description'] : []),
+      ...(descriptionChanged ? ['description'] : []),
       ...(seatChanged ? ['assigneePositionId'] : []),
       ...(nextDue !== beforeDue ? ['due'] : []),
       ...(beforeChecklistJson !== nextChecklistJson ? ['checklist'] : []),
@@ -1128,6 +1145,7 @@ export const updateTask = defineCommand({
           assignee_position_id: nextPositionId,
           due: nextDue,
           checklist: nextChecklistJson,
+          ...(clearNoteFromSource ? { source_ref: JSON.stringify(nextSourceRef) } : {}),
           // A stale lease left after its run expired is cleared when the seat moves.
           ...(seatChanged ? { checkout_run_id: null, lock_expires_at: null } : {}),
         })
@@ -1471,7 +1489,7 @@ export const escalateTask = defineCommand({
         assignee_position_id: target,
         parent_task_id: parent.id,
         source: parent.source,
-        source_ref: parent.source_ref === null ? null : JSON.stringify(parent.source_ref),
+        source_ref: parent.source_ref === null ? null : JSON.stringify(stripNoteFromSource(parent.source_ref) ?? parent.source_ref),
         created_by_type: 'agent',
       })
       .returning(['id', 'tainted', 'request_depth'])
@@ -1529,7 +1547,7 @@ export const delegateTask = defineCommand({
         assignee_position_id: input.assigneePositionId,
         parent_task_id: parent.id,
         source: parent.source,
-        source_ref: parent.source_ref === null ? null : JSON.stringify(parent.source_ref),
+        source_ref: parent.source_ref === null ? null : JSON.stringify(stripNoteFromSource(parent.source_ref) ?? parent.source_ref),
         created_by_type: 'agent',
       })
       .returning(['id', 'tainted', 'request_depth'])

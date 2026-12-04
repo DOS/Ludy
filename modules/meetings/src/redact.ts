@@ -929,8 +929,8 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
     // a procedure again from the redacted transcript, and a reader may save the summary again.
     await sql`SELECT ludy_meetings.procedure_notes_erase(${input.meetingId}::uuid)`.execute(ctx.trx);
 
-    // The quote of a roadmap signal and the title and description of a triage item made from this meeting's text (#6037) go with the redaction too: a value redacted here would stay in them. The recorder's
-    // own definer clears them (the signal and the item stay, with their votes, statuses and counts) and says how many rows it changed, never what they held.
+    // The quote of a roadmap signal, the title and description of a triage item (#6037), and the unedited deal-update note kept as a task description (#6245) made from this meeting's text go with the redaction too: a value redacted here would stay in them. The recorder's
+    // own definer clears them (the signal and the item stay, with their votes, statuses and counts; the task keeps its title and status) and says how many rows it changed, never what they held.
     const clearedCopies = Number((await sql<{ n: number }>`SELECT ludy_meetings.meeting_copies_clear(${input.meetingId}::uuid) AS n`.execute(ctx.trx)).rows[0]?.n ?? 0);
 
     // The recorder's live transcript preview (live_line, #4557) is not a surface they review or select from, so no candidate is listed for it, yet it is the model's transcription of the same audio and it
