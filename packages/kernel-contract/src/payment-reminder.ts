@@ -190,16 +190,3 @@ export const zCustomerCollectionSet = z.object({
   pausedUntil: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   keepLongerPausedUntil: z.boolean().optional(),
 });
-
-export const zCustomerCollectionPausesInput = z.object({
-  partyIds: z.array(zId).max(CUSTOMER_COLLECTION_MAX),
-});
-export const zCustomerCollectionPausesOutput = z.object({
-  items: z.array(
-    z.object({
-      partyId: zId,
-      pausedUntil: z.string().nullable(),
-    }),
-  ),
-});
-export type CustomerCollectionPausesOutput = z.infer<typeof zCustomerCollectionPausesOutput>;

@@ -23,7 +23,6 @@ import {
   zSummaryStart,
   zSummaryStarted,
   zSummaryStatus,
-  type CustomerCollectionPausesOutput,
   type PartyInvoiceSummaryOutput,
   type PayPromiseCheckOutput,
   type PayPromiseFacts,
@@ -162,19 +161,27 @@ async function loadLinkedOverdueParties(
   const overdueParties = keptList.filter((p) => overdueSet.has(p.partyId));
   if (overdueParties.length === 0) return { parties: [], overdueInvoiceCount: 0 };
 
+  const COLLECTION_GET_CONCURRENCY = 5;
   const pausedByParty = new Map<string, string | null>();
-  try {
-    const colRes = await ctx.query<CustomerCollectionPausesOutput>('finance.customer_collection.pauses', {
-      partyIds: overdueParties.map((p) => p.partyId),
-    });
-    if (colRes.status === 'ok') {
-      for (const item of colRes.value.items) {
-        pausedByParty.set(item.partyId, item.pausedUntil);
-      }
-    }
-  } catch (error) {
-    if (!(error instanceof DomainError && (error.code === 'PARTY_NOT_FOUND' || error.code === 'FORBIDDEN'))) {
-      throw error;
+  for (let offset = 0; offset < overdueParties.length; offset += COLLECTION_GET_CONCURRENCY) {
+    const batch = overdueParties.slice(offset, offset + COLLECTION_GET_CONCURRENCY);
+    const settled = await Promise.all(
+      batch.map(async (party) => {
+        try {
+          const colRes = await ctx.query<{ partyId: string; pausedUntil: string | null }>('finance.customer_collection.get', {
+            partyId: party.partyId,
+          });
+          return [party.partyId, colRes.status === 'ok' ? colRes.value.pausedUntil : null] as const;
+        } catch (error) {
+          if (error instanceof DomainError && (error.code === 'PARTY_NOT_FOUND' || error.code === 'FORBIDDEN')) {
+            return [party.partyId, null] as const;
+          }
+          throw error;
+        }
+      }),
+    );
+    for (const [partyId, pausedUntil] of settled) {
+      pausedByParty.set(partyId, pausedUntil);
     }
   }
 

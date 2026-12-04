@@ -11,16 +11,7 @@
 // never a name.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import {
-  CUSTOMER_COLLECTION_MAX,
-  zCustomerCollectionPausesInput,
-  zCustomerCollectionSet,
-  zId,
-  zTermsDays,
-  type CustomerCollectionList,
-  type CustomerCollectionPausesOutput,
-  type CustomerCollectionSummary,
-} from '@ludy/kernel-contract';
+import { CUSTOMER_COLLECTION_MAX, zCustomerCollectionSet, zId, zTermsDays, type CustomerCollectionList, type CustomerCollectionSummary } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { isCollectionPaused } from './domain/payment-reminder.ts';
@@ -229,50 +220,6 @@ export const customerCollectionGet = defineQuery({
   handler: async (ctx, input): Promise<CustomerCollection> => readCustomer(ctx, input.partyId.toLowerCase()),
 });
 
-export const customerCollectionPauses = defineQuery({
-  name: 'finance.customer_collection.pauses',
-  input: zCustomerCollectionPausesInput,
-  access: ALL,
-  handler: async (ctx, input): Promise<CustomerCollectionPausesOutput> => {
-    const uniqueAsked = [...new Set(input.partyIds.map((id) => id.toLowerCase()))];
-    if (uniqueAsked.length === 0) return { items: [] };
-
-    const { rows: askedRows } = await sql<{ id: string; kept: string }>`
-      SELECT a.id, COALESCE(a.duplicate_of, a.id) AS kept
-      FROM ludy_kernel.party a
-      WHERE a.org_id = ${ctx.orgId}::uuid
-        AND a.id = ANY(${sql.val(uniqueAsked)}::uuid[])
-    `.execute(ctx.trx);
-    if (askedRows.length === 0) return { items: [] };
-
-    const keptIds = [...new Set(askedRows.map((r) => r.kept.toLowerCase()))];
-    const keptExpr = sql<string>`coalesce(x.duplicate_of, x.id)`;
-    const rows = await ctx.trx
-      .selectFrom('ludy_finance.customer_collection as c')
-      .innerJoin('ludy_kernel.party as x', (join) => join.onRef('x.org_id', '=', 'c.org_id').onRef('x.id', '=', 'c.party_id'))
-      .select([keptExpr.as('group_id'), 'c.party_id', 'c.terms_days', 'c.paused_until'])
-      .where('c.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`coalesce(x.duplicate_of, x.id) = ANY(${sql.val(keptIds)}::uuid[])`)
-      .orderBy('c.party_id')
-      .execute();
-
-    const byGroup = new Map<string, Array<{ party_id: string; terms_days: number | null; paused_until: string | null }>>();
-    for (const r of rows) {
-      const gid = r.group_id.toLowerCase();
-      const list = byGroup.get(gid);
-      if (list) list.push(r);
-      else byGroup.set(gid, [r]);
-    }
-
-    return {
-      items: keptIds.map((id) => ({
-        partyId: id,
-        pausedUntil: mergeGroupRows(byGroup.get(id) ?? [], id)?.paused_until ?? null,
-      })),
-    };
-  },
-});
-
 export const customerCollectionSet = defineCommand({
   name: 'finance.customer_collection.set',
   // pausedUntil: the last day with no reminder (YYYY-MM-DD), or null.
@@ -337,4 +284,4 @@ export const customerCollectionSet = defineCommand({
 });
 
 export const collectionSettingCommands = [collectionSettingSet, customerCollectionSet];
-export const collectionSettingQueries = [collectionSettingGet, customerCollectionGet, customerCollectionList, customerCollectionPauses];
+export const collectionSettingQueries = [collectionSettingGet, customerCollectionGet, customerCollectionList];

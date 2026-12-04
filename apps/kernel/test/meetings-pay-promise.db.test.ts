@@ -503,7 +503,7 @@ suite('promise-to-pay pause proposal (#6098 step 1)', () => {
     }
   });
 
-  it('guards against concurrent pausedUntil shortening, batches pause reads across duplicates, and filters reminder/conflicting lines (#6275)', async () => {
+  it('guards against concurrent pausedUntil shortening, reads pauses concurrently across batches/duplicates, and filters reminder/conflicting lines (#6275)', async () => {
     const today = zonedDate(VN, Date.now());
     const promiseDay = addDays(today, 10);
     const longerPause = addDays(today, 25);
@@ -513,9 +513,11 @@ suite('promise-to-pay pause proposal (#6098 step 1)', () => {
     const p2Kept = await createParty('Công ty Trùng Lặp');
     const p2Dup = await createParty('Công ty Trùng Lặp (cũ)', p2Kept);
     const p3 = await createParty('Công ty Chưa Dừng');
-    const otherOrgParty = await createParty('Khách Tổ Chức Khác', null, otherOrgId);
+    const p4 = await createParty('Công ty Bốn');
+    const p5 = await createParty('Công ty Năm');
+    const p6 = await createParty('Công ty Sáu');
 
-    for (const [idx, pid] of [p1, p2Kept, p3].entries()) {
+    for (const [idx, pid] of [p1, p2Kept, p3, p4, p5, p6].entries()) {
       await overdueSale(pid, `HD-30${idx + 1}`, '1500000');
     }
 
@@ -555,31 +557,9 @@ suite('promise-to-pay pause proposal (#6098 step 1)', () => {
     );
     expect(shortened).toMatchObject({ partyId: p1, termsDays: 40, pausedUntil: shorterPause });
 
-    // Batch pauses query deduplicates kept parties, merges duplicate pauses, and omits foreign-org parties.
-    const emptyPauses = await runtime.query<{ items: Array<{ partyId: string; pausedUntil: string | null }> }>(
-      'finance.customer_collection.pauses',
-      { partyIds: [] },
-      { actor: asUser('rec'), orgId },
-    );
-    expect(emptyPauses).toEqual({ items: [] });
-
-    const batchPauses = await runtime.query<{ items: Array<{ partyId: string; pausedUntil: string | null }> }>(
-      'finance.customer_collection.pauses',
-      { partyIds: [p1.toUpperCase(), p2Dup, p2Kept, p3, otherOrgParty] },
-      { actor: asUser('rec'), orgId },
-    );
-    expect(batchPauses.items).toEqual(
-      expect.arrayContaining([
-        { partyId: p1, pausedUntil: shorterPause },
-        { partyId: p2Kept, pausedUntil: promiseDay },
-        { partyId: p3, pausedUntil: null },
-      ]),
-    );
-    expect(batchPauses.items).toHaveLength(3);
-
-    // End-to-end meetings.pay_promise.check uses batch pauses and rejects internal reminders / explicit-relative conflicts.
+    // End-to-end meetings.pay_promise.check runs bounded concurrent customer_collection.get reads (6 > concurrency 5) and rejects internal reminders / explicit-relative conflicts.
     const m = await seedMeeting('rec', []);
-    for (const pid of [p1, p2Dup, p3]) await linkParty(m, pid);
+    for (const pid of [p1, p2Dup, p3, p4, p5, p6]) await linkParty(m, pid);
     await addActionItem(m, `Nhắc khách thanh toán vào ${addDays(today, 15)}`, { stage: 'published', status: 'accepted' });
     await addResult(m, { stage: 'published', decisions: [`Khách hẹn thanh toán vào ${promiseDay}`] });
 
@@ -590,6 +570,9 @@ suite('promise-to-pay pause proposal (#6098 step 1)', () => {
         { partyId: p1, name: 'Công ty Đồng Thời', pausedUntil: shorterPause },
         { partyId: p2Kept, name: 'Công ty Trùng Lặp', pausedUntil: promiseDay },
         { partyId: p3, name: 'Công ty Chưa Dừng', pausedUntil: null },
+        { partyId: p4, name: 'Công ty Bốn', pausedUntil: null },
+        { partyId: p5, name: 'Công ty Năm', pausedUntil: null },
+        { partyId: p6, name: 'Công ty Sáu', pausedUntil: null },
       ],
       proposal: {
         promisedOn: promiseDay,
