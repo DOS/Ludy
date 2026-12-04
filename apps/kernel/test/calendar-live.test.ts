@@ -246,62 +246,74 @@ describe('the budget of live calls (a public page can trigger them; kept in the 
 describe('the guard over every org\'s live calls in a worker process (#2172)', () => {
   const team: Target = { ...target, hostUserIds: [HOST_A, HOST_B] };
   const connB: Conn = { connectionId: CONN_B, userId: HOST_B, provider: 'google', expiresAt: live, updatedAt: 'v1' };
-  const guarded = (rt: Runtime, a: CalendarAdapter, guard: ReturnType<typeof createLiveGuard>) =>
-    runLiveCheck({ runtime: rt, broker: vault, adapters: { google_calendar: a }, now: () => NOW, guard }, { orgId: ORG, bookingId: BOOKING });
+  const OTHER_ORG = '77777777-7777-4777-8777-777777777777';
+  const guarded = (rt: Runtime, a: CalendarAdapter, guard: ReturnType<typeof createLiveGuard>, orgId = ORG) =>
+    runLiveCheck({ runtime: rt, broker: vault, adapters: { google_calendar: a }, now: () => NOW, guard }, { orgId, bookingId: BOOKING });
 
-  it('allows at most its budget of calls in a minute, then lets the stored blocks decide without spending an org budget', async () => {
+  it('allows at most its budget of calls in a minute, then lets the stored blocks decide', async () => {
     const { runtime, calls } = fakeRuntime(team, [connA, connB]);
     const a = adapter(async () => ({ busy: [] }));
     expect(await guarded(runtime, a, createLiveGuard({ perMinute: 1 }))).toEqual({ asked: 1, busy: 0, limited: 1 });
     expect(a.asked).toHaveLength(1);
-    // The call the guard refused did not take from the org's budget either.
     expect(taken(calls)).toEqual([CONN_A]);
   });
 
-  it('opens after a run of provider failures, makes no call while open, and closes again after its time', () => {
-    const guard = createLiveGuard({ failures: 2, openMs: 1_000 });
-    expect(guard.allow('google', 0)).toBe(true);
-    guard.record('google', false, 0);
-    expect(guard.allow('google', 1)).toBe(true);
-    guard.record('google', false, 1);
-    expect(guard.allow('google', 500)).toBe(false);
-    expect(guard.allow('google', 1_001)).toBe(true);
-    // Half open: one more failure opens it again; a success closes it.
-    guard.record('google', false, 1_001);
-    expect(guard.allow('google', 1_500)).toBe(false);
-    expect(guard.allow('google', 2_100)).toBe(true);
-    guard.record('google', true, 2_100);
-    guard.record('google', false, 2_101);
-    expect(guard.allow('google', 2_102)).toBe(true);
+  it('takes a deployment slot only after the org\'s own budget allowed the call, so an org over its budget starves nobody', async () => {
+    const guard = createLiveGuard({ perMinute: 1 });
+    const over = fakeRuntime(team, [connA, connB], { take: () => ({ allowed: false, limit: 'org' }) });
+    expect(await guarded(over.runtime, adapter(async () => ({ busy: [] })), guard)).toEqual({ asked: 0, busy: 0, limited: 2 });
+    // The slot is still free for another org.
+    const a = adapter(async () => ({ busy: [] }));
+    expect(await guarded(fakeRuntime(target, [connA]).runtime, a, guard, OTHER_ORG)).toEqual({ asked: 1, busy: 0 });
+    expect(a.asked).toHaveLength(1);
   });
 
-  it('keeps a breaker per provider and never guards a tenant\'s own CalDAV server, so one tenant cannot stop the others', () => {
-    const guard = createLiveGuard({ failures: 2, openMs: 60_000, perMinute: 2 });
-    for (let i = 0; i < 10; i += 1) {
-      expect(guard.allow('caldav', i)).toBe(true);
-      guard.record('caldav', false, i);
+  it('opens only on provider-wide failures from different orgs, makes no call while open, and needs a new run after it', () => {
+    const guard = createLiveGuard({ failures: 2, orgs: 2, openMs: 1_000 });
+    // One org failing again and again never opens it for the others.
+    for (let i = 0; i < 6; i += 1) {
+      expect(guard.blocked('google', i)).toBe(false);
+      guard.record('google', ORG, false, i);
     }
-    expect(guard.allow('google', 20)).toBe(true);
-    guard.record('google', false, 20);
-    guard.record('google', false, 21);
-    expect(guard.allow('google', 22)).toBe(false);
-    // Another provider is not stopped, and CalDAV still is not.
-    expect(guard.allow('microsoft', 22)).toBe(true);
-    expect(guard.allow('caldav', 22)).toBe(true);
-    // The minute budget is per provider too.
-    expect(guard.allow('microsoft', 23)).toBe(true);
-    expect(guard.allow('microsoft', 24)).toBe(false);
+    expect(guard.blocked('google', 10)).toBe(false);
+    guard.record('google', OTHER_ORG, false, 11);
+    expect(guard.blocked('google', 12)).toBe(true);
+    expect(guard.take('google', 12)).toBe(false);
+    expect(guard.blocked('google', 1_012)).toBe(false);
+    // After it closes, a new run is needed; a success clears the run.
+    guard.record('google', ORG, false, 1_013);
+    expect(guard.blocked('google', 1_014)).toBe(false);
+    guard.record('google', ORG, true, 1_015);
+    guard.record('google', OTHER_ORG, false, 1_016);
+    expect(guard.blocked('google', 1_017)).toBe(false);
   });
 
-  it('counts a slow or failing provider toward the breaker, but not a refused token', async () => {
-    const guard = createLiveGuard({ failures: 2, openMs: 60_000 });
-    const refused = adapter(async () => ({ refused: 'invalid_token' }));
-    for (let i = 0; i < 3; i += 1) await guarded(fakeRuntime(target, [connA]).runtime, refused, guard);
-    expect(refused.asked).toHaveLength(3);
-    const failing = adapter(async () => ({ failed: 'UNAVAILABLE' }));
-    for (let i = 0; i < 2; i += 1) await guarded(fakeRuntime(target, [connA]).runtime, failing, guard);
-    expect(failing.asked).toHaveLength(2);
-    // Open now: the next check makes no call and reports it limited.
+  it('keeps a breaker per provider and never guards a tenant\'s own CalDAV server', () => {
+    const guard = createLiveGuard({ failures: 1, orgs: 1, openMs: 60_000, perMinute: 2 });
+    for (let i = 0; i < 10; i += 1) {
+      expect(guard.take('caldav', i)).toBe(true);
+      guard.record('caldav', ORG, false, i);
+    }
+    expect(guard.blocked('caldav', 11)).toBe(false);
+    guard.record('google', ORG, false, 20);
+    expect(guard.blocked('google', 22)).toBe(true);
+    expect(guard.blocked('microsoft', 22)).toBe(false);
+    // The minute budget is per provider too.
+    expect(guard.take('microsoft', 23)).toBe(true);
+    expect(guard.take('microsoft', 24)).toBe(true);
+    expect(guard.take('microsoft', 25)).toBe(false);
+  });
+
+  it('counts timeouts and server errors toward the breaker, but not a refused token or a failure one tenant controls', async () => {
+    const guard = createLiveGuard({ failures: 2, orgs: 1, openMs: 60_000 });
+    for (const answer of [{ refused: 'invalid_token' }, { failed: 'accessNotConfigured' }, { failed: 'NO_FREEBUSY' }, { failed: 'TOO_MANY_EVENTS' }, { failed: 'notFound' }]) {
+      const a = adapter(async () => answer);
+      await guarded(fakeRuntime(target, [connA]).runtime, a, guard);
+      expect(a.asked).toHaveLength(1);
+    }
+    expect(guard.blocked('google', NOW.getTime())).toBe(false);
+    for (const failed of ['503', 'NETWORK']) await guarded(fakeRuntime(target, [connA]).runtime, adapter(async () => ({ failed })), guard);
+    // Open now: the next check makes no call and reports it limited, without a take from the org's budget.
     const { runtime, calls } = fakeRuntime(target, [connA]);
     const next = adapter(async () => ({ busy: [] }));
     expect(await guarded(runtime, next, guard)).toEqual({ asked: 0, busy: 0, limited: 1 });
