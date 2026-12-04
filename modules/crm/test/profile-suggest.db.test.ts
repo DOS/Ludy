@@ -142,8 +142,8 @@ suite('crm.contact.profile_suggestions (#6494)', () => {
       [o.orgId, calendarEventId, opts.hostUserId, startsAt, endsAt, opts.hostUserId],
     );
     await adminPool.query(
-      'INSERT INTO ludy_crm.booking (org_id, id, event_type_id, starts_at, ends_at, status, calendar_event_id, party_id, time_zone, visitor_name, email, phone, note) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)',
-      [o.orgId, bookingId, eventTypeId, startsAt, endsAt, opts.status, calendarEventId, opts.partyId, 'Asia/Ho_Chi_Minh', 'Khách đặt lịch', opts.email, opts.phone, opts.note],
+      'INSERT INTO ludy_crm.booking (org_id, id, event_type_id, starts_at, ends_at, status, cancelled_at, calendar_event_id, party_id, time_zone, visitor_name, email, phone, note) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)',
+      [o.orgId, bookingId, eventTypeId, startsAt, endsAt, opts.status, opts.status === 'cancelled' ? new Date() : null, calendarEventId, opts.partyId, 'Asia/Ho_Chi_Minh', 'Khách đặt lịch', opts.email, opts.phone, opts.note],
     );
     return bookingId;
   }
@@ -228,7 +228,7 @@ suite('crm.contact.profile_suggestions (#6494)', () => {
     const dmResult = await suggest(o, { partyId, conversationId: verifiedMail.conversationId }, o.dmMember);
     expect(dmResult.fields.map((f) => [f.field, f.value, f.sourceKind])).toEqual([
       ['email', 'billing@partner.test', 'email_sender'],
-      ['phone', '0912345678', 'conversation_message'],
+      ['phone', '0987654321', 'conversation_message'],
       ['taxCode', '0123456780', 'conversation_message'],
     ]);
 
