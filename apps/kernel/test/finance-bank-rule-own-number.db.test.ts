@@ -182,7 +182,7 @@ suite('the org\'s own account numbers and the learned bank rules (#2484)', () =>
 
   it('stops matching a rule learned for a number that is recorded afterwards as the org\'s own, and keeps matching the number of another party', async () => {
     const own = '7788991122';
-    const other = '5566332211';
+    const other = '5566332212';
     // The words say nothing (every token has a digit, so no `text` key): only the account number is the same.
     expect(
       (
