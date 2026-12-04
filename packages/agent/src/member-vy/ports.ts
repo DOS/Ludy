@@ -63,6 +63,7 @@ export type ModelFeature =
   | 'meetings.followup_note'
   | 'meetings.followup_reply'
   | 'meetings.deal_update'
+  | 'meetings.quote_check'
   | 'projects.tasks_from_note'
   | 'projects.tasks_from_source'
   | 'notes.summary'

@@ -85,6 +85,7 @@ import { dealUpdateCommands, dealUpdateQueries } from './deal-update.ts';
 import { nextMeetingCommands, nextMeetingQueries } from './next-meeting.ts';
 import { followupCommands, followupQueries } from './followup.ts';
 import { followupReplyCommands, followupReplyQueries } from './followup-replies.ts';
+import { quoteCheckCommands, quoteCheckQueries } from './quote-check.ts';
 import {
   dayText,
   meetingMediaDiscard,
@@ -1291,6 +1292,7 @@ export const meetingsCommands = [
   ...linkCommands,
   ...followupCommands,
   ...followupReplyCommands,
+  ...quoteCheckCommands,
   ...dealUpdateCommands,
   ...nextMeetingCommands,
   ...liveCommands,
@@ -1371,6 +1373,7 @@ export const meetingsQueries = [
   ...reminderQueries,
   ...followupQueries,
   ...followupReplyQueries,
+  ...quoteCheckQueries,
   ...dealUpdateQueries,
   ...nextMeetingQueries,
   ...liveRunQueries,
