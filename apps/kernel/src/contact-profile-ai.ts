@@ -106,11 +106,15 @@ export async function extractContactProfileWithDy(
       messages: source.messages,
       missing: source.missing,
       verifiedDomains: source.verifiedDomains,
+      ...(source.excludedDomains ? { excludedDomains: source.excludedDomains } : {}),
     });
     messagesCount = result.messagesCount;
     sourceChars = result.sourceChars;
 
     if (result.kind === 'extracted') {
+      if (result.messagesCount === 0) {
+        ticket.refund?.();
+      }
       aiState = 'ok';
       const items: ContactProfileSuggestionItem[] = [];
       if (result.fields.jobTitle && result.citations.jobTitle) {

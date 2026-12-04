@@ -161,5 +161,22 @@ describe('extractContactProfileWithDy (#6496)', () => {
     });
     const failed = await runWith(contactProfileExtractAi(failedReader, new DraftBudget()));
     expect(failed.out.ai).toBe('failed');
+
+    // Empty-after-HTML-strip messages skip model call and refund DraftBudget ticket.
+    const refundBudget = new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 1 });
+    let calledOnEmpty = false;
+    const emptyReader = makeReader(async () => {
+      calledOnEmpty = true;
+      return { output: null, usage: { inputTokens: 0, outputTokens: 0 } };
+    });
+    const htmlOnly = await runWith(contactProfileExtractAi(emptyReader, refundBudget), {
+      messages: [{ id: MSG_ID, conversationId: CONV_ID, body: '<!-- hidden --><script>alert(1)</script>' }],
+    });
+    expect(htmlOnly.out.ai).toBe('ok');
+    expect(calledOnEmpty).toBe(false);
+    // Refunded ticket allows immediate next take without hitting perUserPerMinute=1 limit.
+    const nextTicket = refundBudget.take('org-1', 'user-1');
+    expect(nextTicket.allowed).toBe(true);
+    if (nextTicket.allowed) nextTicket.release();
   });
 });

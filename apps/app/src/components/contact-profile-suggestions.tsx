@@ -78,11 +78,20 @@ export function ContactProfileSuggestions({
 }) {
   const t = useTranslations('contacts.profileSuggestions');
   const headingId = useId();
+  const [prevPartyId, setPrevPartyId] = useState(partyId);
   const [dismissedKeys, setDismissedKeys] = useState<string[]>(() => dismissedProfileSuggestions());
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [dyResult, setDyResult] = useState<ContactProfileExtractOutput | null>(null);
   const [dyError, setDyError] = useState<string | null>(null);
+
+  if (prevPartyId !== partyId) {
+    setPrevPartyId(partyId);
+    setStatusMessage(null);
+    setPendingKey(null);
+    setDyResult(null);
+    setDyError(null);
+  }
 
   const suggestions = useQuery({
     ...orpc.crm.contacts.profileSuggestions.queryOptions({
@@ -133,10 +142,12 @@ export function ContactProfileSuggestions({
   const data = suggestions.data;
   if (!data) return null;
 
+  const currentDyResult = dyResult?.partyId === partyId ? dyResult : null;
   const activeParty =
-    dyResult && dyResult.currentParty.version > data.currentParty.version
-      ? dyResult.currentParty
+    currentDyResult && currentDyResult.currentParty.version > data.currentParty.version
+      ? currentDyResult.currentParty
       : data.currentParty;
+  const partyHasCompany = hasCompany || activeParty.hasCompany === true;
 
   const visibleFields: ContactProfileSuggestionItem[] = [];
   const seenFields = new Set<ProfileSuggestionField>();
@@ -146,7 +157,7 @@ export function ContactProfileSuggestions({
     seenFields.add(item.field);
     visibleFields.push(item);
   }
-  for (const item of dyResult?.fields ?? []) {
+  for (const item of currentDyResult?.fields ?? []) {
     if (seenFields.has(item.field)) continue;
     if (!isFieldMissing(activeParty, item.field)) continue;
     if (dismissedKeys.includes(profileSuggestionDismissKey(partyId, item.field, item.value))) continue;
@@ -158,15 +169,15 @@ export function ContactProfileSuggestions({
     isEmpty(activeParty.jobTitle) ||
     isEmpty(activeParty.website) ||
     isEmpty(activeParty.phone) ||
-    (activeParty.kind === 'person' && !hasCompany);
+    (activeParty.kind === 'person' && !partyHasCompany);
 
-  const companyHint = activeParty.kind === 'person' && !hasCompany ? (dyResult?.companyHint ?? null) : null;
+  const companyHint = activeParty.kind === 'person' && !partyHasCompany ? (currentDyResult?.companyHint ?? null) : null;
   const dyNotice =
-    dyResult === null
+    currentDyResult === null
       ? null
-      : dyResult.ai !== 'ok'
-        ? t(`dyStates.${dyResult.ai}`)
-        : dyResult.fields.length === 0 && !companyHint
+      : currentDyResult.ai !== 'ok'
+        ? t(`dyStates.${currentDyResult.ai}`)
+        : currentDyResult.fields.length === 0 && !companyHint
           ? t('dyEmpty')
           : null;
 

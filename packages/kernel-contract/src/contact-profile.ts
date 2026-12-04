@@ -39,6 +39,7 @@ export const zContactProfileCurrentParty = z.strictObject({
   taxCode: z.string().nullable(),
   jobTitle: z.string().nullable(),
   website: z.string().nullable(),
+  hasCompany: z.boolean().optional(),
   version: z.number().int().min(1),
 });
 export type ContactProfileCurrentParty = z.infer<typeof zContactProfileCurrentParty>;
@@ -108,6 +109,7 @@ export const zContactProfileExtractSourceOutput = z.strictObject({
     companyName: z.boolean(),
   }),
   verifiedDomains: z.array(z.string().max(255)).max(20),
+  excludedDomains: z.array(z.string().max(255)).max(10).optional(),
   messages: z.array(zContactProfileExtractSourceMessage).max(PROFILE_EXTRACT_MESSAGES_MAX),
 });
 export type ContactProfileExtractSourceOutput = z.infer<typeof zContactProfileExtractSourceOutput>;

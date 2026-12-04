@@ -47,6 +47,7 @@ export interface ProfileSuggestParty {
   taxCode: string | null;
   jobTitle?: string | null;
   website?: string | null;
+  hasCompany?: boolean;
   version: number;
 }
 
@@ -326,6 +327,7 @@ export function extractDeterministicProfileCandidates(input: ExtractProfileCandi
     taxCode: party.taxCode,
     jobTitle: party.jobTitle ?? null,
     website: party.website ?? null,
+    ...(party.hasCompany !== undefined ? { hasCompany: party.hasCompany } : {}),
     version: party.version,
   };
   const needEmail = isEmpty(currentParty.email);
@@ -563,9 +565,10 @@ export const contactProfileSuggestions = defineQuery({
       tax_code: string | null;
       job_title: string | null;
       website: string | null;
+      company_id: string | null;
       version: number;
     }>`
-      SELECT p.id, p.kind, p.name, p.address, p.email, p.phone, p.tax_code, p.job_title, p.website, p.version
+      SELECT p.id, p.kind, p.name, p.address, p.email, p.phone, p.tax_code, p.job_title, p.website, p.company_id, p.version
       FROM ludy_kernel.party p
       WHERE p.org_id = ${ctx.orgId}::uuid
         AND p.id = ${input.partyId}::uuid
@@ -584,6 +587,7 @@ export const contactProfileSuggestions = defineQuery({
       taxCode: row.tax_code,
       jobTitle: row.job_title,
       website: row.website,
+      hasCompany: row.company_id !== null,
       version: row.version,
     };
 
@@ -759,6 +763,7 @@ export const contactProfileExtractSource = defineQuery({
       taxCode: row.tax_code,
       jobTitle: row.job_title,
       website: row.website,
+      hasCompany: row.company_id !== null,
       version: row.version,
     };
 
@@ -797,6 +802,7 @@ export const contactProfileExtractSource = defineQuery({
         currentParty,
         missing,
         verifiedDomains: [],
+        excludedDomains: [],
         messages: [],
       });
     }
@@ -874,6 +880,7 @@ export const contactProfileExtractSource = defineQuery({
       currentParty,
       missing,
       verifiedDomains,
+      excludedDomains: ownDomain ? [ownDomain] : [],
       messages: messageRows.rows.map((m) => ({
         id: m.id,
         conversationId: m.conversation_id,

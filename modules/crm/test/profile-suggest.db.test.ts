@@ -337,7 +337,7 @@ suite('crm.contact.profile_suggestions (#6494)', () => {
       status: 'confirmed',
       email: 'booking-only@client.test',
       phone: '0900000004',
-      note: 'Xuất VAT MST 0312345670',
+      note: 'Xuất VAT MST 0312345670 - https://client.test',
     });
     expect((await suggest(o, { partyId: bookedCompany.partyId }, o.member)).fields).toEqual([]);
     expect((await suggest(o, { partyId: bookedCompany.partyId }, o.owner)).fields.map((f) => [f.field, f.value, f.sourceKind])).toEqual([

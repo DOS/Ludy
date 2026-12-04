@@ -39,6 +39,7 @@ export interface ContactProfileExtractInput {
   messages: readonly ContactProfileSourceMessage[];
   missing: ContactProfileMissingFlags;
   verifiedDomains?: readonly string[];
+  excludedDomains?: readonly string[];
 }
 
 export type ContactProfileExtractRejectCode = 'EMPTY' | 'TAINT' | 'INVALID_FIELD' | 'NOT_VERBATIM';
@@ -102,6 +103,7 @@ export interface PreparedContactProfileInput {
   messages: readonly PreparedContactProfileMessage[];
   missing: ContactProfileMissingFlags;
   verifiedDomains: readonly string[];
+  excludedDomains: readonly string[];
 }
 
 const HIDDEN_BLOCKS = ['script', 'style', 'noscript', 'template', 'svg', 'iframe', 'object', 'embed'] as const;
@@ -260,10 +262,15 @@ export function prepareContactProfileInput(input: ContactProfileExtractInput): P
     .map((d) => plainLine(d, 253).toLowerCase())
     .filter((d) => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d))
     .slice(0, 20);
+  const excludedDomains = (input.excludedDomains ?? [])
+    .map((d) => plainLine(d, 253).toLowerCase().replace(/^www\./, ''))
+    .filter((d) => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d))
+    .slice(0, 10);
   return {
     messages,
     missing: input.missing,
     verifiedDomains,
+    excludedDomains,
   };
 }
 
@@ -465,6 +472,58 @@ interface SourceEntry {
   lower: string;
 }
 
+function isDomainBoundaryPrefix(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 97 && code <= 122) ||
+    (code >= 48 && code <= 57) ||
+    ch === '-' ||
+    ch === '.' ||
+    ch === '@' ||
+    ch === '_'
+  );
+}
+
+function isDomainBoundarySuffix(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || ch === '-' || ch === '.';
+}
+
+function findVerbatimWebsiteMatch(
+  bareHost: string,
+  pathAndQuery: string,
+  entries: readonly SourceEntry[],
+): ContactProfileCitation | null {
+  const needle = (bareHost + pathAndQuery).toLowerCase();
+  if (needle === '') return null;
+  for (const entry of entries) {
+    let cursor = 0;
+    while (cursor < entry.lower.length) {
+      const idx = entry.lower.indexOf(needle, cursor);
+      if (idx < 0) break;
+      cursor = idx + 1;
+      const beforeChar = idx > 0 ? entry.lower[idx - 1]! : '';
+      const hasWwwPrefix = idx >= 4 && entry.lower.slice(idx - 4, idx) === 'www.';
+      const beforeWwwChar = idx > 4 ? entry.lower[idx - 5]! : '';
+      const validLeft = hasWwwPrefix
+        ? idx === 4 || !isDomainBoundaryPrefix(beforeWwwChar)
+        : idx === 0 || !isDomainBoundaryPrefix(beforeChar);
+      if (!validLeft) continue;
+      const end = idx + needle.length;
+      const afterChar = end < entry.lower.length ? entry.lower[end]! : '';
+      const validRight = pathAndQuery !== ''
+        ? afterChar === '' || !isDomainBoundarySuffix(afterChar)
+        : afterChar === '' || (!isDomainBoundarySuffix(afterChar) && afterChar !== '@');
+      if (!validRight) continue;
+      return {
+        sourceId: entry.id,
+        excerpt: snippetAround(entry.collapsed, idx, needle.length),
+      };
+    }
+  }
+  return null;
+}
+
 function findVerbatimMatch(needle: string, entries: readonly SourceEntry[]): ContactProfileCitation | null {
   const needleLower = collapseWs(needle).toLowerCase();
   if (needleLower === '') return null;
@@ -547,6 +606,7 @@ export function verifyExtractedProfile(
   let jobTitle: string | null = null;
   let jobTitleCitation: ContactProfileCitation | null = null;
   if (prepared.missing.jobTitle && output.jobTitle !== null && output.jobTitle.trim() !== '') {
+    if (/[\r\n]/.test(output.jobTitle)) return reject('INVALID_FIELD');
     const normalized = normalizeJobTitle(output.jobTitle);
     if (!normalized || normalized.includes('@') || /:\/\/|www\./i.test(normalized) || hasObfuscatedContactOrLink(normalized, [])) {
       return reject('INVALID_FIELD');
@@ -599,9 +659,9 @@ export function verifyExtractedProfile(
     if (!normalized) return reject('INVALID_FIELD');
     const parsed = new URL(normalized);
     const bareHost = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    if (prepared.excludedDomains.includes(bareHost)) return reject('INVALID_FIELD');
     const pathAndQuery = (parsed.pathname === '/' ? '' : parsed.pathname) + parsed.search + parsed.hash;
-    const needle = (bareHost + pathAndQuery).toLowerCase();
-    const match = findVerbatimMatch(needle, entries);
+    const match = findVerbatimWebsiteMatch(bareHost, pathAndQuery, entries);
     if (match) {
       website = normalized;
       websiteCitation = match;

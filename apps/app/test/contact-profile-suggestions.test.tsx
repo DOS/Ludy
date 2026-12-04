@@ -419,6 +419,40 @@ describe('ContactProfileSuggestions (#6494)', () => {
     await waitUntil(() => root.querySelector('[data-testid="profile-suggestions-dy-notice"]') !== null, 'budget notice shown');
     expect(root.querySelector('[data-testid="profile-suggestions-dy-notice"]')?.textContent).toContain('hạn mức AI');
     expect(root.querySelector('[data-testid="profile-suggestion-phone"]')).not.toBeNull();
+
+    // Switching to another party resets Dy state and never leaks Contact A's fields/version into Contact B.
+    const PARTY_B = '00000000-0000-4000-8000-000000000099';
+    const partyBSuggestions = makeSuggestions({
+      partyId: PARTY_B,
+      currentParty: {
+        id: PARTY_B,
+        kind: 'organization',
+        name: 'Công ty B',
+        address: null,
+        email: null,
+        phone: null,
+        taxCode: null,
+        jobTitle: null,
+        website: null,
+        version: 1,
+      },
+      fields: [],
+    });
+    testState.suggestions = partyBSuggestions;
+    testState.queryClient.setQueryData(['crm', 'contacts', 'profileSuggestions', { partyId: PARTY_B, conversationId: CONV_ID }], partyBSuggestions);
+
+    await act(async () => {
+      domHarness.mountedRoot?.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <ContactProfileSuggestions partyId={PARTY_B} conversationId={CONV_ID} canEdit />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+    expect(root.querySelector('[data-testid="profile-suggestions-dy-notice"]')).toBeNull();
+    expect(root.querySelector('[data-testid="profile-suggestion-jobTitle"]')).toBeNull();
+    expect(root.querySelector('[data-testid="profile-suggestions-company-hint"]')).toBeNull();
   });
 
   it('dismisses a suggestion into localStorage and keeps it hidden across remounts', async () => {

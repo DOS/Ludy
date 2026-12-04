@@ -269,7 +269,54 @@ describe('contactProfile extraction & ADR-0018 verifier (#6496)', () => {
       }),
     ).toMatchObject({ kind: 'none', code: 'INVALID_FIELD' });
 
-    // 6. 12-digit CCCD or MST preceded by tax cue in message -> refused
+    // 6. Domain-boundary & excludedDomains checks: email local/host substring or org own domain must not pass
+    const domainBoundaryInput = prepareContactProfileInput({
+      messages: [
+        {
+          id: 'm-dom',
+          conversationId: 'c1',
+          body: `Liên hệ ${['an', 'gmail.com'].join('@')} hoặc https://evilacme.test và https://ourshop.test`,
+        },
+      ],
+      missing: { phone: false, jobTitle: false, website: true, companyName: false },
+      excludedDomains: ['ourshop.test'],
+    });
+    expect(
+      verifyExtractedProfile(domainBoundaryInput, {
+        jobTitle: null,
+        companyName: null,
+        phone: null,
+        website: `https://${'gmail.com'}`,
+      }),
+    ).toMatchObject({ kind: 'none', code: 'NOT_VERBATIM' });
+    expect(
+      verifyExtractedProfile(domainBoundaryInput, {
+        jobTitle: null,
+        companyName: null,
+        phone: null,
+        website: 'https://acme.test',
+      }),
+    ).toMatchObject({ kind: 'none', code: 'NOT_VERBATIM' });
+    expect(
+      verifyExtractedProfile(domainBoundaryInput, {
+        jobTitle: null,
+        companyName: null,
+        phone: null,
+        website: 'https://ourshop.test',
+      }),
+    ).toMatchObject({ kind: 'none', code: 'INVALID_FIELD' });
+
+    // 7. Multiline jobTitle -> INVALID_FIELD
+    expect(
+      verifyExtractedProfile(prepared, {
+        jobTitle: 'Trưởng phòng\nKinh doanh',
+        companyName: null,
+        phone: null,
+        website: null,
+      }),
+    ).toMatchObject({ kind: 'none', code: 'INVALID_FIELD' });
+
+    // 8. 12-digit CCCD or MST preceded by tax cue in message -> refused
     const cccdAndMst = prepareContactProfileInput({
       messages: [
         {
