@@ -312,6 +312,9 @@ BEGIN
     IF OLD.status <> 'draft' THEN
       RAISE EXCEPTION 'ENVELOPE_FROZEN' USING ERRCODE = '42501', DETAIL = 'only a draft envelope can be deleted';
     END IF;
+    IF OLD.approval_status IN ('pending', 'approved') THEN
+      RAISE EXCEPTION 'ENVELOPE_APPROVAL_LOCKED' USING ERRCODE = '42501', DETAIL = 'draft envelope cannot be deleted while internal approval is pending or approved';
+    END IF;
     RETURN OLD;
   END IF;
   IF TG_OP = 'INSERT' THEN
@@ -323,6 +326,13 @@ BEGIN
     END IF;
     IF NEW.bulk_send_id IS NOT NULL AND NEW.source_kind <> 'standalone' THEN
       RAISE EXCEPTION 'SIGN_FORBIDDEN' USING ERRCODE = '42501', DETAIL = 'bulk_send_id requires standalone source_kind';
+    END IF;
+    IF NEW.approval_status <> 'none' OR NEW.approval_round <> 0
+       OR NEW.approval_content_hash IS NOT NULL
+       OR NEW.approval_requested_at IS NOT NULL
+       OR NEW.approval_requested_by IS NOT NULL
+       OR NEW.approval_decided_at IS NOT NULL THEN
+      RAISE EXCEPTION 'ENVELOPE_FORBIDDEN' USING ERRCODE = '42501', DETAIL = 'a new envelope starts without an active pre-send approval round';
     END IF;
     IF NEW.status <> 'draft' OR NEW.inspect_status <> 'pending' OR NEW.inspect_error IS NOT NULL
        OR NEW.direct_link_id IS NOT NULL
@@ -527,9 +537,119 @@ BEGIN
          IS DISTINCT FROM (OLD.sent_at, OLD.voided_at, OLD.voided_by, OLD.void_reason, OLD.decline_acknowledged_at, OLD.decline_acknowledged_by) THEN
         RAISE EXCEPTION 'ENVELOPE_SYSTEM_ONLY' USING ERRCODE = '42501', DETAIL = 'lifecycle timestamps cannot be modified on a draft';
       END IF;
+      IF OLD.approval_status IN ('pending', 'approved') THEN
+        IF (NEW.title, NEW.subject, NEW.message, NEW.routing_mode, NEW.allow_delegation,
+            NEW.expires_at, NEW.auto_remind_before_expiry,
+            NEW.share_summary_with_signers, NEW.shared_summary_json, NEW.approval_mode)
+           IS DISTINCT FROM (OLD.title, OLD.subject, OLD.message, OLD.routing_mode, OLD.allow_delegation,
+            OLD.expires_at, OLD.auto_remind_before_expiry,
+            OLD.share_summary_with_signers, OLD.shared_summary_json, OLD.approval_mode) THEN
+          RAISE EXCEPTION 'ENVELOPE_APPROVAL_LOCKED' USING ERRCODE = '42501', DETAIL = 'draft envelope content is locked while internal approval is pending or approved';
+        END IF;
+      END IF;
+      IF (NEW.approval_status, NEW.approval_round, NEW.approval_content_hash,
+          NEW.approval_requested_at, NEW.approval_requested_by, NEW.approval_decided_at)
+         IS DISTINCT FROM (OLD.approval_status, OLD.approval_round, OLD.approval_content_hash,
+          OLD.approval_requested_at, OLD.approval_requested_by, OLD.approval_decided_at) THEN
+        IF OLD.approval_status IN ('none', 'changes_requested') AND NEW.approval_status = 'pending' THEN
+          IF NEW.approval_round IS DISTINCT FROM (OLD.approval_round + 1)
+             OR NEW.approval_content_hash IS NULL
+             OR NEW.approval_requested_at IS NULL
+             OR NEW.approval_requested_by IS DISTINCT FROM ludy_kernel.ctx_user_id()
+             OR NEW.approval_decided_at IS NOT NULL THEN
+            RAISE EXCEPTION 'SIGN_APPROVAL_INVALID_TRANSITION' USING ERRCODE = '42501', DETAIL = 'starting an approval round must advance approval_round and record content hash and requester';
+          END IF;
+          IF NOT EXISTS (
+            SELECT 1 FROM ludy_sign.envelope_approval_step st
+            WHERE st.org_id = NEW.org_id
+              AND st.envelope_id = NEW.id
+              AND st.round = NEW.approval_round
+              AND st.status = 'pending'
+          ) THEN
+            RAISE EXCEPTION 'SIGN_APPROVAL_INVALID_TRANSITION' USING ERRCODE = '42501', DETAIL = 'approval round requires at least one pending approver step';
+          END IF;
+          IF EXISTS (
+            SELECT 1 FROM ludy_sign.envelope_approval_step st
+            WHERE st.org_id = NEW.org_id
+              AND st.envelope_id = NEW.id
+              AND st.round = NEW.approval_round
+              AND st.approver_user_id = NEW.approval_requested_by
+          ) THEN
+            RAISE EXCEPTION 'SIGN_APPROVAL_SELF_FORBIDDEN' USING ERRCODE = '42501', DETAIL = 'requester cannot be an approver in the requested round';
+          END IF;
+        ELSIF OLD.approval_status = 'pending' AND NEW.approval_status IN ('approved', 'changes_requested') THEN
+          IF NEW.approval_round IS DISTINCT FROM OLD.approval_round
+             OR NEW.approval_content_hash IS DISTINCT FROM OLD.approval_content_hash
+             OR NEW.approval_requested_at IS DISTINCT FROM OLD.approval_requested_at
+             OR NEW.approval_requested_by IS DISTINCT FROM OLD.approval_requested_by
+             OR NEW.approval_decided_at IS NULL THEN
+            RAISE EXCEPTION 'SIGN_APPROVAL_INVALID_TRANSITION' USING ERRCODE = '42501', DETAIL = 'completing approval cannot mutate round metadata';
+          END IF;
+          IF NEW.approval_status = 'approved' THEN
+            IF NOT EXISTS (
+              SELECT 1 FROM ludy_sign.envelope_approval_step st
+              WHERE st.org_id = NEW.org_id
+                AND st.envelope_id = NEW.id
+                AND st.round = NEW.approval_round
+                AND st.status = 'approved'
+            ) OR EXISTS (
+              SELECT 1 FROM ludy_sign.envelope_approval_step st
+              WHERE st.org_id = NEW.org_id
+                AND st.envelope_id = NEW.id
+                AND st.round = NEW.approval_round
+                AND st.status IN ('waiting', 'pending', 'changes_requested')
+            ) OR (
+              NEW.approval_mode IN ('all', 'sequential')
+              AND EXISTS (
+                SELECT 1 FROM ludy_sign.envelope_approval_step st
+                WHERE st.org_id = NEW.org_id
+                  AND st.envelope_id = NEW.id
+                  AND st.round = NEW.approval_round
+                  AND st.status <> 'approved'
+              )
+            ) THEN
+              RAISE EXCEPTION 'SIGN_APPROVAL_INVALID_TRANSITION' USING ERRCODE = '42501', DETAIL = 'envelope approval status requires all required round steps approved';
+            END IF;
+          ELSIF NOT EXISTS (
+            SELECT 1 FROM ludy_sign.envelope_approval_step st
+            WHERE st.org_id = NEW.org_id
+              AND st.envelope_id = NEW.id
+              AND st.round = NEW.approval_round
+              AND st.status = 'changes_requested'
+          ) THEN
+            RAISE EXCEPTION 'SIGN_APPROVAL_INVALID_TRANSITION' USING ERRCODE = '42501', DETAIL = 'envelope approval status requires matching step outcome';
+          END IF;
+        ELSIF OLD.approval_status = 'pending' AND NEW.approval_status = 'none' THEN
+          IF NEW.approval_round IS DISTINCT FROM OLD.approval_round
+             OR NEW.approval_content_hash IS NOT NULL
+             OR NEW.approval_decided_at IS NULL THEN
+            RAISE EXCEPTION 'SIGN_APPROVAL_INVALID_TRANSITION' USING ERRCODE = '42501', DETAIL = 'withdrawing approval must clear content hash and record timestamp';
+          END IF;
+        ELSIF OLD.approval_status = 'approved' AND NEW.approval_status = 'none' THEN
+          IF NEW.approval_round IS DISTINCT FROM OLD.approval_round
+             OR NEW.approval_content_hash IS NOT NULL
+             OR NEW.approval_decided_at IS NOT NULL THEN
+            RAISE EXCEPTION 'SIGN_APPROVAL_INVALID_TRANSITION' USING ERRCODE = '42501', DETAIL = 'reopening an approved draft must clear approval content hash and decision timestamp';
+          END IF;
+        ELSE
+          RAISE EXCEPTION 'SIGN_APPROVAL_INVALID_TRANSITION' USING ERRCODE = '42501', DETAIL = 'invalid pre-send approval status transition';
+        END IF;
+      END IF;
       RETURN NEW;
     END IF;
     IF NEW.status = 'sent' THEN
+      IF OLD.approval_status IN ('pending', 'changes_requested') THEN
+        RAISE EXCEPTION 'SIGN_APPROVAL_NOT_APPROVED' USING ERRCODE = '42501', DETAIL = 'envelope requires completed internal approval before sending';
+      END IF;
+      IF OLD.approval_status = 'none' AND EXISTS (
+        SELECT 1 FROM ludy_sign.envelope_approval_step st
+        WHERE st.org_id = NEW.org_id
+          AND st.envelope_id = NEW.id
+          AND st.round = 0
+          AND st.status = 'configured'
+      ) THEN
+        RAISE EXCEPTION 'SIGN_APPROVAL_NOT_APPROVED' USING ERRCODE = '42501', DETAIL = 'configured pre-send approvers must approve before sending';
+      END IF;
       IF OLD.inspect_status <> 'passed' THEN
         RAISE EXCEPTION 'ENVELOPE_NOT_INSPECTED' USING ERRCODE = '42501', DETAIL = 'source PDF must pass inspection before sending';
       END IF;
