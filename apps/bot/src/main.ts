@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// crove-bot's entry (L4b-4, #6082, ADR-0052): reads one grant from standard input, runs one stream and exits. It listens on no port and has no health endpoint: its only input is the grant, and the process ends with
-// the stream (the worker that started it reads the exit code). Nothing of the grant, an address or an id is printed; only a fixed word.
+// crove-bot's entry (L4b-4, #6082, ADR-0052): reads one grant from standard input, exchanges its grant token for a session bearer token with the kernel, runs one stream and exits. It listens on no port and has no health
+// endpoint: its only input is the grant, and the process ends with the stream (the worker that started it reads the exit code). Nothing of the grant, an address, a token or an id is printed; only a fixed word.
 //
 // Exit codes: 0 the stream ended or ran its length; 10 the grant was refused by the sink (spent, revoked or the meeting closed); 11 the stream was lost; 12 the handshake or an address was refused; 13 the sink failed or
-// could not keep up; 64 the grant is not valid (malformed, expired or an address that is not allowed); 78 no chunk endpoint is wired in this build (#6081: the kernel's chunk endpoint is a later slice).
-import { AllowlistError, GrantError, MAX_GRANT_BYTES, parseAllowedHosts, parseGrant, type BotGrant } from './grant.ts';
+// could not keep up; 64 the grant or configuration is not valid (malformed, expired, an address that is not allowed, or invalid BOT_KERNEL_URL); 78 BOT_KERNEL_URL is not configured.
+import { AllowlistError, GrantError, KernelUrlError, MAX_GRANT_BYTES, parseAllowedHosts, parseGrant, parseKernelUrl, type BotGrant } from './grant.ts';
 import { realSocket, runSession, type EndReason } from './session.ts';
-import { createSink } from './sink.ts';
+import { createHttpSink, exchangeGrant } from './sink.ts';
 
 const EXIT: Record<EndReason, number> = {
   STREAM_ENDED: 0,
@@ -46,6 +46,13 @@ async function main(): Promise<number> {
     console.error(error instanceof AllowlistError ? error.message : 'ALLOWLIST_INVALID');
     return 64;
   }
+  let kernelUrl: URL | null;
+  try {
+    kernelUrl = parseKernelUrl(process.env.BOT_KERNEL_URL);
+  } catch (error) {
+    console.error(error instanceof KernelUrlError ? error.code : 'KERNEL_URL_INVALID');
+    return 64;
+  }
   let grant: BotGrant;
   try {
     grant = parseGrant(await Promise.race([readGrant(), new Promise<string>((resolve) => setTimeout(() => resolve(''), GRANT_READ_MS))]), Date.now(), allowed);
@@ -53,12 +60,20 @@ async function main(): Promise<number> {
     console.error(error instanceof GrantError ? error.code : 'GRANT_MALFORMED');
     return 64;
   }
-  // The chunk endpoint (#6081) is not built yet: until a sink is wired the bot must not read a stream it cannot hand anywhere, so it stops before it connects.
-  const sink = createSink(grant);
-  if (!sink) {
+  if (kernelUrl === null) {
     console.error('SINK_NOT_WIRED');
     return 78;
   }
+  if (!grant.meetingId) {
+    console.error('GRANT_MALFORMED');
+    return 64;
+  }
+  const exchanged = await exchangeGrant(grant, kernelUrl);
+  if (!exchanged.ok) {
+    console.error(exchanged.reason);
+    return EXIT[exchanged.reason];
+  }
+  const sink = createHttpSink({ kernelUrl, token: exchanged.token });
   const abort = new AbortController();
   process.once('SIGTERM', () => abort.abort());
   const result = await runSession(grant, { connect: realSocket, sink, allowedHosts: allowed, signal: abort.signal, log: (event, value) => console.error(value === undefined ? event : `${event} ${value}`) });
