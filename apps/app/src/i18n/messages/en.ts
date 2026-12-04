@@ -22853,6 +22853,7 @@ export const en = {
       SIGN_INVALID_ROLE: 'Selected signer role is invalid for this template.',
       SIGN_MISSING_MERGE_VARIABLE: 'Required merge variables are missing for one or more recipients.',
       SIGN_TEMPLATE_NOT_ELIGIBLE: 'This template is not eligible for bulk send.',
+      SIGN_TEMPLATE_VERSION_MISMATCH: 'The selected template was updated to a newer version. Review the batch and re-confirm before launching.',
       ENVELOPE_APPROVAL_LOCKED: 'This draft envelope is locked during internal approval or after approval. Withdraw or reopen it to edit.',
       SIGN_APPROVAL_APPROVERS_REQUIRED: 'Add at least one internal approver before requesting approval.',
       SIGN_APPROVAL_DUPLICATE_APPROVER: 'Each approver can appear only once in an approval flow.',

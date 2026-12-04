@@ -1228,4 +1228,71 @@ suite('eSign Slice 8a bulk send from one template on PostgreSQL 17 (#6296)', () 
     );
     expect(auditCountAfter.rows[0]?.cnt).toBe(auditCountBefore.rows[0]?.cnt);
   });
+
+  it('rejects stale expectedTemplateVersion with 409 SIGN_TEMPLATE_VERSION_MISMATCH without inserting batch rows and accepts matching version (#6333)', async () => {
+    const tplId = await createActivePdfTemplate({ title: 'Version Guarded Template' });
+    const initialDetail = await runtime.query<{ template: { version: number } }>(
+      'sign.template.get',
+      { templateId: tplId },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const initialVersion = initialDetail.template.version;
+
+    const updated = await runtime.execute<{ version: number }>(
+      'sign.template.update',
+      { templateId: tplId, title: 'Version Guarded Template vNext' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(updated.version).toBeGreaterThan(initialVersion);
+
+    await expect(
+      runtime.execute(
+        'sign.bulk.create',
+        {
+          templateId: tplId,
+          expectedTemplateVersion: initialVersion,
+          title: 'Stale Version Batch',
+          deliveryMode: 'email',
+          confirmedCount: 1,
+          recipients: [{ name: 'Stale Recipient', email: 'stale@version-guard.test' }],
+        },
+        { actor: asUser(ownerA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_TEMPLATE_VERSION_MISMATCH', status: 409 });
+
+    const batchesAfterReject = await adminPool!.query<{ id: string }>(
+      'SELECT id FROM ludy_sign.bulk_send WHERE org_id = $1 AND template_id = $2',
+      [orgA, tplId],
+    );
+    expect(batchesAfterReject.rows).toHaveLength(0);
+
+    const recipientsAfterReject = await adminPool!.query<{ id: string }>(
+      `SELECT r.id
+       FROM ludy_sign.bulk_send_recipient r
+       JOIN ludy_sign.bulk_send b ON b.org_id = r.org_id AND b.id = r.bulk_send_id
+       WHERE b.org_id = $1 AND b.template_id = $2`,
+      [orgA, tplId],
+    );
+    expect(recipientsAfterReject.rows).toHaveLength(0);
+
+    const created = await runtime.execute<{ bulkSendId: string; status: string; recipientCount: number }>(
+      'sign.bulk.create',
+      {
+        templateId: tplId,
+        expectedTemplateVersion: updated.version,
+        title: 'Matching Version Batch',
+        deliveryMode: 'email',
+        confirmedCount: 1,
+        recipients: [{ name: 'Fresh Recipient', email: 'fresh@version-guard.test' }],
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(created).toMatchObject({ status: 'queued', recipientCount: 1 });
+
+    await runtime.execute(
+      'sign.bulk.cancel',
+      { bulkSendId: created.bulkSendId },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+  });
 });
