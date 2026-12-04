@@ -6847,6 +6847,7 @@ export function createRpcHandler(
       // Campaign drafts (W1, #2295): built and checked here, nothing leaves Ludy; asking for approval is requestChange (campaign_launch).
       campaignDrafts: os.ads.campaignDrafts.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.query('ads.campaign.drafts', input, { actor, orgId }))),
       campaignDraft: os.ads.campaignDraft.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.query('ads.campaign.draft', input, { actor, orgId }))),
+      flights: os.ads.flights.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.query('ads.flights', input, { actor, orgId }))),
       saveCampaignDraft: os.ads.saveCampaignDraft.handler(({ context, input }) =>
         inAds(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;

@@ -20058,6 +20058,20 @@ export const vi = {
       copy: 'Sao chép',
       copied: 'Đã sao chép',
     },
+    calendarFlights: {
+      ad: 'Quảng cáo: {name}',
+      period: '{from} đến {to}',
+      budget: '{amount} mỗi ngày',
+      state: {
+        draft: 'bản nháp',
+        aiDraft: 'Do {marketing} soạn, chờ bạn xem',
+        waiting: 'chờ duyệt',
+        queued: 'đã duyệt, chờ chạy',
+        launching: 'đang tạo',
+        live: 'đang chạy',
+        needs_attention: 'cần xem lại',
+      },
+    },
     calendarNotes: {
       add: 'Thêm ghi chú',
       edit: 'Sửa ghi chú',

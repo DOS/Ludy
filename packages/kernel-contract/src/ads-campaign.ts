@@ -208,6 +208,37 @@ export const zAdsCampaignDraftView = z.object({
 });
 export type AdsCampaignDraftView = z.infer<typeof zAdsCampaignDraftView>;
 
+// ---- Ad flights on the Social calendar (W5, #6491): read only, no plan text, no targeting, no platform id ----
+
+// Where a flight stands: a draft being built, a draft whose request waits for approval, or the state of its launch while that is still going or running.
+// A cancelled, failed or stopped launch and a discarded draft are no flight.
+export const ADS_FLIGHT_STATES = ['draft', 'waiting', 'queued', 'launching', 'live', 'needs_attention'] as const;
+export type AdsFlightState = (typeof ADS_FLIGHT_STATES)[number];
+// The longest range one read covers (a month view with its edge weeks is 42 days).
+export const ADS_FLIGHTS_RANGE_DAYS = 62;
+const dayNumber = (d: string): number => Date.parse(`${d}T00:00:00Z`) / 86_400_000;
+export const zAdsFlightsInput = z
+  .strictObject({ from: zLocalDate, to: zLocalDate })
+  .refine((v) => v.to >= v.from && dayNumber(v.to) - dayNumber(v.from) < ADS_FLIGHTS_RANGE_DAYS, `to is not before from, and the range is at most ${ADS_FLIGHTS_RANGE_DAYS} days`);
+export const zAdsFlightView = z.object({
+  draftId: zId,
+  // The launch row once the draft was approved; null for a draft and for one waiting for approval.
+  launchId: zId.nullable(),
+  state: z.enum(ADS_FLIGHT_STATES),
+  // The org's own name for the campaign, as the Campaigns screen shows it.
+  name: z.string(),
+  objective: z.enum(ADS_OBJECTIVES),
+  startOn: zLocalDate,
+  endOn: zLocalDate,
+  // A decimal string in the account's own currency, never a number; null while a draft has no budget or its account no currency yet.
+  dailyBudget: z.string().nullable(),
+  currency: zCurrency.nullable(),
+  // Whether a person or the AI coworker drafted it.
+  origin: z.enum(ADS_DRAFT_ORIGINS),
+  sourcePostId: zId.nullable(),
+});
+export type AdsFlightView = z.infer<typeof zAdsFlightView>;
+
 // ---- The proposal: what is stored when a plan is submitted, and what the approval card shows ----
 
 export const ADS_CAMPAIGN_LAUNCH_COMMAND = 'ads.campaign.launch';

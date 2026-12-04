@@ -3,6 +3,7 @@ import { accountCommands, accountQueries } from './accounts.ts';
 import { flagSettingCommands, flagSettingQueries } from './flag-settings.ts';
 import { boostCommands, boostQueries } from './boost.ts';
 import { campaignCommands, campaignQueries } from './campaign-draft.ts';
+import { flightQueries } from './flights.ts';
 import { mcpAdsDraftCommands } from './mcp-draft.ts';
 import { campaignRequestCommands, campaignRequestQueries } from './campaign-request.ts';
 import { launchActivateCommands } from './launch-activate.ts';
@@ -57,5 +58,5 @@ export * from './weekly-note.ts';
 export * from './write.ts';
 
 export const adsCommands = [...adsEngageProposalCommands, ...accountCommands, ...syncCommands, ...writeConnectionCommands, ...tokenRevokeCommands, ...writeCommands, ...flagSettingCommands, ...campaignCommands, ...boostCommands, ...campaignRequestCommands, ...launchRunCommands, ...launchPauseCommands, ...launchActivateCommands, ...objectStateCommands, ...stateReadPruneCommands, ...manageCommands, ...mcpAdsDraftCommands];
-export const adsQueries = [...accountQueries, ...syncQueries, ...summaryQueries, ...flagQueries, ...flagSettingQueries, ...todayQueries, ...weeklyNoteQueries, ...campaignQueries, ...boostQueries, ...campaignRequestQueries, ...writeConnectionQueries, ...writeQueries, ...committedQueries, ...launchPauseQueries, ...objectStateQueries, ...manageQueries, ...mcpAdsQueries];
+export const adsQueries = [...accountQueries, ...syncQueries, ...summaryQueries, ...flagQueries, ...flagSettingQueries, ...todayQueries, ...weeklyNoteQueries, ...campaignQueries, ...flightQueries, ...boostQueries, ...campaignRequestQueries, ...writeConnectionQueries, ...writeQueries, ...committedQueries, ...launchPauseQueries, ...objectStateQueries, ...manageQueries, ...mcpAdsQueries];
 export { adsManifest } from './manifest.ts';
