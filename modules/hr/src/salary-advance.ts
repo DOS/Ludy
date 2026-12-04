@@ -948,7 +948,6 @@ export const selfSalaryAdvanceSubmit = defineCommand({
       status: inserted.status,
       installmentMonths: schedule.length,
       advanceReasonKind,
-      capWarning: evaluation.preview.exceedsStatutoryCap,
     });
     return {
       requestId: inserted.id,
