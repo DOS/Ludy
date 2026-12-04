@@ -383,13 +383,13 @@ suite('HR Stage 10C Assigned Assets Handoff Ledger on PostgreSQL 17 (#6407)', ()
 
     // 4. Ly unreturned-asset clearance summary (AI-off deterministic + metered P1 pseudonymized)
     const ports: HrAssetClearancePorts = {
-      readSource: (inp) => o.query<HrAssetClearanceAiSource>('hr.assets.clearance_ai_source', inp),
-      recordAudit: (inp) => o.exec('hr.assets.clearance_audit', inp),
+      readSource: (inp) => o.query<HrAssetClearanceAiSource>(o.admin, 'hr.assets.clearance_ai_source', inp),
+      recordAudit: (inp) => o.exec(o.admin, 'hr.assets.clearance_audit', inp),
       isAiStopped: async () => false,
     };
 
     const offSummary = await summarizeEmployeeAssetClearance(
-      hrAssetClearanceAi(null, new DraftBudget(10)),
+      hrAssetClearanceAi(null, new DraftBudget()),
       ports,
       rt,
       o.orgId,
@@ -406,8 +406,8 @@ suite('HR Stage 10C Assigned Assets Handoff Ledger on PostgreSQL 17 (#6407)', ()
     const meterCalls: number[] = [];
     const customMeter: AiMeter = {
       admit: async () => {},
-      record: async (call) => {
-        meterCalls.push(call.inputTokens + call.outputTokens);
+      record: async (_call, usage) => {
+        meterCalls.push(usage.inputTokens + usage.outputTokens);
       },
     };
     const fakeReader = {
@@ -433,7 +433,7 @@ suite('HR Stage 10C Assigned Assets Handoff Ledger on PostgreSQL 17 (#6407)', ()
     const aiSummary: HrAssetClearanceSummaryResult = await summarizeEmployeeAssetClearance(
       hrAssetClearanceAi(
         fakeReader as unknown as Parameters<typeof hrAssetClearanceAi>[0],
-        new DraftBudget(10),
+        new DraftBudget(),
       ),
       ports,
       rt,
