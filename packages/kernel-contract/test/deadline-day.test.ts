@@ -31,22 +31,49 @@ describe('onOrAfterWorkingDay', () => {
     expect(onOrAfterWorkingDay('2026-02-20')).toBe('2026-02-23');
     // 30 April and 1 May 2026 are a Thursday and a Friday, then the weekend.
     expect(onOrAfterWorkingDay('2026-04-30')).toBe('2026-05-04');
-    // 30 April 2027 is a Friday, 1 May a Saturday: Monday 3 May is the compensatory day (Labor Code Art. 111(3)), so Tuesday 4 May.
-    expect(onOrAfterWorkingDay('2027-04-30')).toBe('2027-05-04');
+    // 30 April 2027 is a Friday, 1 May a Saturday: Monday 3 May. Its make-up day (Labor Code Art. 111(3)) is a day off only once a notice gives it.
+    expect(onOrAfterWorkingDay('2027-04-30')).toBe('2027-05-03');
+    expect(isDayOff('2027-05-03')).toBe(false);
   });
 
-  it('moves a deadline on a compensatory day off to the next working day', () => {
-    expect(isDayOff('2027-05-03')).toBe(true);
-    expect(isDayOff('2027-05-04')).toBe(false);
-    expect(onOrAfterWorkingDay('2027-05-01')).toBe('2027-05-04');
-    expect(onOrAfterWorkingDay('2027-05-03')).toBe('2027-05-04');
-    // The Hùng Kings day, 26 April 2026, is a Sunday: Monday 27 April is off.
+  it('counts the days of a year file with a notice: 2026 (the Hùng Kings make-up day, the swapped day, 1 September, Ngày Văn hóa)', () => {
+    // The Hùng Kings day, 26 April 2026, is a Sunday and Monday 27 April is its make-up day (3383/BNV-CVL).
     expect(isDayOff('2026-04-27')).toBe(true);
     expect(onOrAfterWorkingDay('2026-04-26')).toBe('2026-04-28');
-    // Tết 2027 runs from Friday 5 to Tuesday 9 February, two of them on the weekend: Wednesday 10 and Thursday 11 are off.
-    expect(onOrAfterWorkingDay('2027-02-05')).toBe('2027-02-12');
-    // 1 January 2028 is a Saturday: Monday 3 January is off.
-    expect(onOrAfterWorkingDay('2028-01-01')).toBe('2028-01-04');
+    // Monday 31 August is swapped for Saturday 22 August, then 1 and 2 September (2 September is fixed): Thursday 3 September.
+    expect(onOrAfterWorkingDay('2026-08-31')).toBe('2026-09-03');
+    // Ngày Văn hóa Việt Nam, Tuesday 24 November 2026 (10065/VPCP-KGVX).
+    expect(onOrAfterWorkingDay('2026-11-24')).toBe('2026-11-25');
+  });
+
+  it('counts a Saturday worked in exchange for a day off as a working day, so a deadline on it is not moved (the safe side)', () => {
+    expect(isDayOff('2026-08-22')).toBe(false);
+    expect(onOrAfterWorkingDay('2026-08-22')).toBe('2026-08-22');
+    // Another Saturday stays a day off.
+    expect(isDayOff('2026-08-29')).toBe(true);
+  });
+
+  it('gives Tết 2027 as the notice does, 4 to 10 February, and Thursday 11 February as a working day (issue #2143)', () => {
+    expect(isDayOff('2027-02-03')).toBe(false); // Wednesday before
+    for (const day of ['2027-02-04', '2027-02-05', '2027-02-08', '2027-02-09', '2027-02-10']) expect(isDayOff(day), day).toBe(true);
+    expect(isDayOff('2027-02-11')).toBe(false);
+    expect(onOrAfterWorkingDay('2027-02-04')).toBe('2027-02-11');
+    expect(onOrAfterWorkingDay('2027-02-10')).toBe('2027-02-11');
+    // A due date on Thursday 11 February 2027 stays there: the earlier table treated it as a make-up day off and showed Friday 12 February.
+    expect(onOrAfterWorkingDay('2027-02-11')).toBe('2027-02-11');
+    // Quốc khánh 2027: 2 September (fixed) and 3 September, then the weekend.
+    expect(onOrAfterWorkingDay('2027-09-02')).toBe('2027-09-06');
+  });
+
+  it('uses only the fixed holidays and the weekend for a year with no file: no guessed Tết, no guessed make-up day', () => {
+    // 2028 has no file (the notice comes around October 2027). Tết 2028 begins on Wednesday 26 January; none of its days is a day off here.
+    for (const day of ['2028-01-24', '2028-01-25', '2028-01-26', '2028-01-27', '2028-01-28', '2028-01-31']) expect(isDayOff(day), day).toBe(false);
+    // 1 January 2028 is a Saturday: Monday 3 January is a working day (no make-up day without a notice).
+    expect(onOrAfterWorkingDay('2028-01-01')).toBe('2028-01-03');
+    // 30 April 2028 is a Sunday and 1 May a Monday holiday: Tuesday 2 May.
+    expect(onOrAfterWorkingDay('2028-04-30')).toBe('2028-05-02');
+    // A fixed holiday still counts in any year.
+    expect(onOrAfterWorkingDay('2029-01-01')).toBe('2029-01-02');
   });
 
   it('refuses a date that is not a calendar date', () => {

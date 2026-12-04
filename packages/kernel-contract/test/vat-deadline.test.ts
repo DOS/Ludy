@@ -49,8 +49,8 @@ describe('nextVatDeadline, quarterly returns', () => {
     // 2027-01-31 is a Sunday.
     expect(nextVatDeadline('quarter', '2026-11-03')).toEqual({ period: '2026-Q4', dueDate: '2027-02-01', daysLeft: 90 });
     expect(nextVatDeadline('quarter', '2027-01-15')).toEqual({ period: '2026-Q4', dueDate: '2027-02-01', daysLeft: 17 });
-    // 2027-04-30 is a Friday and a public holiday, 1 May is a Saturday and Monday 3 May its compensatory day off (Labor Code Art. 111(3)): Tuesday 2027-05-04.
-    expect(nextVatDeadline('quarter', '2027-02-02')).toEqual({ period: '2027-Q1', dueDate: '2027-05-04', daysLeft: 91 });
+    // 2027-04-30 is a Friday and a public holiday and 1 May a Saturday: Monday 2027-05-03. The make-up Monday for 1 May is not a day off until a notice lists it (issue #2143).
+    expect(nextVatDeadline('quarter', '2027-02-02')).toEqual({ period: '2027-Q1', dueDate: '2027-05-03', daysLeft: 90 });
   });
 
   it('refuses a date that is not a calendar date', () => {

@@ -35,6 +35,7 @@ import {
   type PendingCreatedDocxNotice,
 } from '../lib/sign-docx-notices.ts';
 import { EnvelopeCommentsCard } from '../components/sign/envelope-comments-card.tsx';
+import { EnvelopeApprovalCard } from '../components/sign/envelope-approval-card.tsx';
 import { EnvelopeKycCard } from '../components/sign/envelope-kyc-card.tsx';
 import { EnvelopeLineageCard } from '../components/sign/envelope-lineage-card.tsx';
 import { EnvelopeObligationsCard } from '../components/sign/envelope-obligations-card.tsx';
@@ -68,7 +69,12 @@ import {
   readVerifiedSession,
   signApi,
   subscribeSignAuthStateChange,
+  useEnvelopeApprovalState,
+  useReopenEnvelopeApprovalMutation,
+  useRequestEnvelopeApprovalMutation,
+  useWithdrawEnvelopeApprovalMutation,
   type SignAiAnalysis,
+  type SignApprovalMode,
   type SignDocxToPdfWarning,
   type SignEnvelopeDocumentSummary,
   type SignFieldRecord,
@@ -587,6 +593,29 @@ export function SignEnvelopeDetailPage() {
   });
 
   const envelope = detailQuery.data?.envelope ?? null;
+  const approvalQuery = useEnvelopeApprovalState(id, {
+    enabled: Boolean(id) && Boolean(envelope),
+  });
+  const [pendingApprovalConfig, setPendingApprovalConfig] = useState<{
+    approvalMode: SignApprovalMode;
+    approvers: Array<{ userId: string; stepOrder: number }>;
+  } | null>(null);
+  const approvalStatus = approvalQuery.data?.approvalStatus ?? envelope?.approvalStatus ?? 'none';
+  const savedApproverSteps =
+    approvalQuery.data?.configuredApprovers ??
+    envelope?.approvalSteps?.filter((s) => s.round === 0) ??
+    [];
+  const configuredApproversCount = pendingApprovalConfig
+    ? pendingApprovalConfig.approvers.length
+    : savedApproverSteps.length;
+  const currentUserIdForApproval = meQuery.data?.userId ?? null;
+  const headerHasSelfApprover = Boolean(
+    currentUserIdForApproval &&
+      (pendingApprovalConfig
+        ? pendingApprovalConfig.approvers.some((a) => a.userId === currentUserIdForApproval)
+        : savedApproverSteps.some((s) => s.approverUserId === currentUserIdForApproval)),
+  );
+  const approvalContentStale = Boolean(approvalQuery.data?.contentChangedSinceApproval);
   const documents = useMemo<readonly SignEnvelopeDocumentSummary[]>(() => {
     const rawDocs = detailQuery.data?.documents;
     if (rawDocs && rawDocs.length > 0) return rawDocs;
@@ -658,7 +687,8 @@ export function SignEnvelopeDetailPage() {
       : false;
   // The draft of a meeting-minutes envelope is read by every reader of the meeting but changed and sent only by its creator, an owner or an admin (#4530); the server refuses the others with 403.
   const canChangeDraft = envelope?.sourceKind !== 'meeting_minutes' || canManageLinks;
-  const canEditDraft = isDraft && canChangeDraft;
+  const isApprovalLocked = isDraft && (approvalStatus === 'pending' || approvalStatus === 'approved');
+  const canEditDraft = isDraft && canChangeDraft && !isApprovalLocked;
   // Reminding the signers and starting an in-person session follow the same rule on a meeting-minutes envelope (#4530).
   const canRemind =
     canChangeDraft &&
@@ -686,6 +716,7 @@ export function SignEnvelopeDetailPage() {
     setMintedLinks([]);
     setQrModalTarget(null);
     setInPersonQrOpen(false);
+    setPendingApprovalConfig(null);
     detailDocxRetryCountRef.current = 0;
   }, [id]);
 
@@ -930,6 +961,13 @@ export function SignEnvelopeDetailPage() {
 
   const invalidateAll = async () => {
     await queryClient.invalidateQueries({ queryKey: ['sign', 'envelope', id] });
+    await queryClient.invalidateQueries({ queryKey: ['sign', 'envelope-approval', id] });
+    const approvalListKey = (
+      orpc as { sign?: { envelope?: { approval?: { list?: { key?: (args: { input: { envelopeId: string } }) => readonly unknown[] } } } } }
+    ).sign?.envelope?.approval?.list?.key?.({ input: { envelopeId: id } });
+    if (approvalListKey) {
+      await queryClient.invalidateQueries({ queryKey: approvalListKey });
+    }
     await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
     await queryClient.invalidateQueries({ queryKey: ['sign', 'events', id] });
     await queryClient.invalidateQueries({ queryKey: ['sign', 'verify', id] });
@@ -1133,6 +1171,50 @@ export function SignEnvelopeDetailPage() {
     onError: (err) => toast(errorMessage(err), 'error'),
   });
 
+  const headerRequestApprovalMutation = useRequestEnvelopeApprovalMutation();
+  const headerWithdrawApprovalMutation = useWithdrawEnvelopeApprovalMutation();
+  const headerReopenApprovalMutation = useReopenEnvelopeApprovalMutation();
+
+  const handleHeaderRequestApproval = async () => {
+    try {
+      await saveUnsavedDraftChanges();
+      await headerRequestApprovalMutation.mutateAsync({
+        envelopeId: id,
+        ...(pendingApprovalConfig && pendingApprovalConfig.approvers.length > 0
+          ? {
+              approvalMode: pendingApprovalConfig.approvalMode,
+              approvers: pendingApprovalConfig.approvers,
+            }
+          : {}),
+      });
+      setPendingApprovalConfig(null);
+      toast(t('approval.toasts.requested'));
+      await invalidateAll();
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    }
+  };
+
+  const handleHeaderWithdrawApproval = async () => {
+    try {
+      await headerWithdrawApprovalMutation.mutateAsync({ envelopeId: id });
+      toast(t('approval.toasts.withdrawn'));
+      await invalidateAll();
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    }
+  };
+
+  const handleHeaderReopenApproval = async () => {
+    try {
+      await headerReopenApprovalMutation.mutateAsync({ envelopeId: id });
+      toast(t('approval.toasts.reopened'));
+      await invalidateAll();
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    }
+  };
+
   const prepareRevisionMutation = useMutation({
     mutationFn: saveUnsavedDraftChanges,
     onSuccess: () => setRevisionOpen(true),
@@ -1151,7 +1233,7 @@ export function SignEnvelopeDetailPage() {
   });
 
   const canEditSharedSummary = useMemo(() => {
-    if (!envelope) return false;
+    if (!envelope || isApprovalLocked) return false;
     if (envelope.status !== 'draft' && envelope.status !== 'sent' && envelope.status !== 'in_progress') {
       return false;
     }
@@ -1161,7 +1243,7 @@ export function SignEnvelopeDetailPage() {
     if (!orgSummary) return false;
     if (orgSummary.role === 'owner' || orgSummary.role === 'admin') return true;
     return orgSummary.role === 'member' && envelope.createdBy !== null && me.userId === envelope.createdBy;
-  }, [envelope, meQuery.data, slug]);
+  }, [envelope, isApprovalLocked, meQuery.data, slug]);
 
   const sharedSummaryMutation = useMutation({
     mutationFn: (payload: { shareSummaryWithSigners: boolean; sharedSummary: SignSharedSummary | null }) =>
@@ -1349,6 +1431,16 @@ export function SignEnvelopeDetailPage() {
         fields: draftFields,
       })
     : 'NOT_INSPECTED';
+
+  const hasAllSignerSignatures = useMemo(() => {
+    if (assignableSigners.length === 0) return false;
+    const sigSignerIds = new Set(
+      draftFields
+        .filter((fItem) => fItem.fieldType === 'signature' || fItem.fieldType === 'stamp')
+        .map((fItem) => fItem.signerId),
+    );
+    return assignableSigners.every((s) => s.signerRole !== 'signer' || sigSignerIds.has(s.id));
+  }, [assignableSigners, draftFields]);
 
   const handleSelectDocument = (documentId: string | null, _docIndex: number, targetPage = 1) => {
     setActiveDocKey(documentId ?? 'doc-1');
@@ -1722,7 +1814,7 @@ export function SignEnvelopeDetailPage() {
   );
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Link to="/o/$slug/sign/envelopes" params={{ slug }} className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
           {t('actions.backToList')}
@@ -1764,14 +1856,70 @@ export function SignEnvelopeDetailPage() {
                 >
                   {t('actions.saveFields')}
                 </Button>
+                {configuredApproversCount === 0 && approvalStatus === 'none' ? (
+                  <Button
+                    type="button"
+                    className="max-md:min-h-11"
+                    disabled={readinessIssue !== null}
+                    onClick={() => setSendDialogOpen(true)}
+                    data-testid="sign-send-open-btn"
+                  >
+                    {t('actions.send')}
+                  </Button>
+                ) : configuredApproversCount > 0 &&
+                  (approvalStatus === 'none' || approvalStatus === 'changes_requested') ? (
+                  <Button
+                    type="button"
+                    className="max-md:min-h-11"
+                    disabled={readinessIssue !== null || headerHasSelfApprover || headerRequestApprovalMutation.isPending}
+                    loading={headerRequestApprovalMutation.isPending}
+                    onClick={() => void handleHeaderRequestApproval()}
+                    data-testid="sign-approval-header-request-btn"
+                  >
+                    {approvalStatus === 'changes_requested'
+                      ? t('approval.actions.resubmitForApproval')
+                      : t('approval.actions.submitForApproval')}
+                  </Button>
+                ) : null}
+              </>
+            ) : null}
+            {isDraft && canChangeDraft && canManageLinks && approvalStatus === 'pending' ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="max-md:min-h-11"
+                loading={headerWithdrawApprovalMutation.isPending}
+                onClick={() => void handleHeaderWithdrawApproval()}
+                data-testid="sign-approval-header-withdraw-btn"
+              >
+                {t('approval.actions.withdraw')}
+              </Button>
+            ) : null}
+            {isDraft && canChangeDraft && canManageLinks && approvalStatus === 'approved' ? (
+              <>
                 <Button
                   type="button"
-                  disabled={readinessIssue !== null}
-                  onClick={() => setSendDialogOpen(true)}
-                  data-testid="sign-send-open-btn"
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  loading={headerReopenApprovalMutation.isPending}
+                  disabled={sendMutation.isPending}
+                  onClick={() => void handleHeaderReopenApproval()}
+                  data-testid="sign-approval-header-reopen-btn"
                 >
-                  {t('actions.send')}
+                  {t('approval.actions.reopen')}
                 </Button>
+                {!approvalContentStale ? (
+                  <Button
+                    type="button"
+                    className="max-md:min-h-11"
+                    loading={sendMutation.isPending}
+                    disabled={readinessIssue !== null || sendMutation.isPending}
+                    onClick={() => void sendMutation.mutate()}
+                    data-testid="sign-send-now-approved-btn"
+                  >
+                    {t('approval.actions.sendNow')}
+                  </Button>
+                ) : null}
               </>
             ) : null}
             {canVoid && (envelope.status === 'sent' || envelope.status === 'in_progress') ? (
@@ -1894,6 +2042,57 @@ export function SignEnvelopeDetailPage() {
         </p>
       ) : null}
 
+      {isDraft && (approvalStatus !== 'none' || configuredApproversCount > 0) ? (
+        <Alert
+          variant={
+            approvalStatus === 'changes_requested' || approvalContentStale ? 'destructive' : 'default'
+          }
+          data-testid="sign-approval-status-banner"
+        >
+          <AlertTitle>{t(`approval.banners.${approvalStatus}.title`)}</AlertTitle>
+          <AlertDescription>
+            {approvalContentStale && approvalStatus === 'approved'
+              ? t('approval.staleAlertBody')
+              : t(`approval.banners.${approvalStatus}.body`)}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      <EnvelopeApprovalCard
+        envelopeId={envelope.id}
+        envelopeTitle={envelope.title}
+        envelopeStatus={envelope.status}
+        sourceKind={envelope.sourceKind}
+        createdBy={envelope.createdBy}
+        currentUserId={currentUserId}
+        currentUserRole={roleHere}
+        inspectStatus={envelope.inspectStatus}
+        documentCount={documents.length}
+        signerCount={assignableSigners.length}
+        fieldCount={draftFields.length}
+        hasAllSignerSignatures={hasAllSignerSignatures}
+        expiresAt={envelope.expiresAt}
+        deposit={detailQuery.data?.deposit ?? null}
+        readinessIssue={readinessIssue}
+        members={orgQuery.data?.members ?? []}
+        approvalState={approvalQuery.data}
+        approvalLoading={approvalQuery.isLoading}
+        onBeforeRequestApproval={saveUnsavedDraftChanges}
+        onPendingConfigChange={setPendingApprovalConfig}
+        onApprovalChanged={invalidateAll}
+        onJumpToPage={(targetDocIndex, targetPage) => {
+          const targetDoc = documents.find((d) => d.docIndex === targetDocIndex) ?? documents[0];
+          const targetPages = Math.max(1, targetDoc?.pageCount ?? envelope.pageCount ?? effectivePageCount);
+          setActiveDocKey(targetDoc?.id ?? doc1Id ?? 'doc-1');
+          setPageNumber(Math.min(targetPages, Math.max(1, targetPage)));
+        }}
+        {...(isDraft && canChangeDraft && canManageLinks && approvalStatus === 'approved' && !approvalContentStale
+          ? { onSendApprovedEnvelope: () => void sendMutation.mutate() }
+          : {})}
+        sendPending={sendMutation.isPending}
+        sendDisabledReason={readinessIssue ? t(`sendConfirm.readyHints.${readinessIssue}`) : null}
+      />
+
       <MintedZaloLinksCard
         mintedLinks={mintedLinks}
         signers={signers}
@@ -1904,7 +2103,7 @@ export function SignEnvelopeDetailPage() {
       />
 
       <div className="grid gap-4 lg:grid-cols-[280px_minmax(0,1fr)_300px]">
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           <SignPacketManager
             envelopeId={envelope.id}
             canEditDraft={canEditDraft}
@@ -1923,7 +2122,7 @@ export function SignEnvelopeDetailPage() {
 
           <SignerPanel
             envelopeStatus={envelope.status}
-            canEditDraft={canChangeDraft}
+            canEditDraft={canEditDraft}
             routingMode={envelope.routingMode}
             signers={signers}
             activeSignerId={activeSignerId}
@@ -2348,7 +2547,7 @@ export function SignEnvelopeDetailPage() {
           />
         </div>
 
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           <SignDepositConfigCard
             slug={slug}
             envelopeId={envelope.id}

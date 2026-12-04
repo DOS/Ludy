@@ -1,9 +1,10 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Wave 11 Slice 1 (#6339, parent #6290, ADR-0064):
--- Restate ludy_kernel.org_purge verbatim from 20270420050000_ludy_kernel_org_purge_bot_session.sql
+-- Restate ludy_kernel.org_purge verbatim from 20270421000000_ludy_kernel_org_purge_reversal_proposal.sql
 -- adding ludy_projects.project_task_label, ludy_projects.project_label, and
 -- ludy_projects.project_milestone in FK-safe order ahead of project_task and project.
 SET LOCAL lock_timeout = '2s';
+
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -211,14 +212,28 @@ BEGIN
   PERFORM pg_catalog.set_config('ludy.org_purge', '', true);
 
   v_keep_proposal := ARRAY(
-    SELECT d.proposal_id FROM ludy_finance.purchase_document d WHERE d.org_id = v_org AND d.proposal_id IS NOT NULL
-    UNION
-    SELECT c.proposal_id FROM ludy_finance.cash_voucher c WHERE c.org_id = v_org AND c.proposal_id IS NOT NULL
-    UNION
-    SELECT j.proposal_id FROM ludy_finance.journal_voucher j WHERE j.org_id = v_org AND j.proposal_id IS NOT NULL
-    UNION
-    SELECT e.source_id FROM ludy_finance.journal_entry e
-    WHERE e.org_id = v_org AND e.source_type = 'kernel.proposal' AND e.source_id IS NOT NULL);
+    WITH RECURSIVE k(id) AS (
+      SELECT d.proposal_id FROM ludy_finance.purchase_document d WHERE d.org_id = v_org AND d.proposal_id IS NOT NULL
+      UNION
+      SELECT c.proposal_id FROM ludy_finance.cash_voucher c WHERE c.org_id = v_org AND c.proposal_id IS NOT NULL
+      UNION
+      SELECT j.proposal_id FROM ludy_finance.journal_voucher j WHERE j.org_id = v_org AND j.proposal_id IS NOT NULL
+      UNION
+      SELECT e.source_id FROM ludy_finance.journal_entry e
+      WHERE e.org_id = v_org AND e.source_type = 'kernel.proposal' AND e.source_id IS NOT NULL
+      UNION
+      -- An executed reversal (finance.journal.reverse): its entry is posted with source_type 'reversal' and names the ORIGINAL entry, never the proposal, so the proposal is found by
+      -- the entry it reversed (payload.entryId, lower-cased and compared as text: no cast of a payload value, so a malformed one cannot stop the purge). One reversal per entry
+      -- (journal_entry_reverses_uq).
+      SELECT p.id FROM ludy_kernel.proposal p
+      WHERE p.org_id = v_org AND p.command = 'finance.journal.reverse' AND p.status = 'executed'
+        AND EXISTS (SELECT 1 FROM ludy_finance.journal_entry e
+                    WHERE e.org_id = v_org AND e.source_type = 'reversal' AND e.reverses_entry_id::pg_catalog.text = pg_catalog.lower(p.payload ->> 'entryId'))
+      UNION
+      -- The earlier request a kept proposal resubmits (an expired one, then resubmitted and approved): proposal.resubmitted_from references it with no delete action, so the
+      -- parent is kept with its child, along the whole chain, or the DELETE below would stop on the foreign key and the purge could never finish.
+      SELECT r.resubmitted_from FROM ludy_kernel.proposal r JOIN k ON r.org_id = v_org AND r.id = k.id WHERE r.resubmitted_from IS NOT NULL
+    ) SELECT id FROM k);
 
   v_keep_task := ARRAY(
     WITH RECURSIVE k(id) AS (
