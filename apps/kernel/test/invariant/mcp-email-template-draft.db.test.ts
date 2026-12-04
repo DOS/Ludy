@@ -92,8 +92,13 @@ suite('the sealed engage write context and an Email template (#6441)', () => {
 
   it('keeps the AI mark of a template for good: the table\'s own guard refuses to change it, even for a superuser', async () => {
     const c = client as pg.Client;
+    // A tenant normally commits only with its audit row (a deferred constraint trigger); this test makes one raw, in a transaction that switches the ordinary triggers off, to have an org to hold the templates. The
+    // template guard under test is `ENABLE ALWAYS`, so it still fires.
+    await c.query('BEGIN');
+    await c.query(`SET LOCAL session_replication_role = replica`);
     const owner = (await c.query<{ id: string }>(`INSERT INTO ludy_kernel.user_account (issuer, subject, email) VALUES ('email-template-draft', $1, $2) RETURNING id`, [randomUUID(), `${randomUUID()}@template-draft.test`])).rows[0]!.id;
     const org = (await c.query<{ org_id: string }>(`INSERT INTO ludy_kernel.tenant (slug, name, created_by) VALUES ($1, 'T', $2) RETURNING org_id`, [`t-${randomUUID().slice(0, 12)}`, owner])).rows[0]!.org_id;
+    await c.query('COMMIT');
     const made = await c.query<{ id: string }>(
       `INSERT INTO ludy_email.template (org_id, kind, locale, name, subject, blocks, created_by, ai_drafted)
        VALUES ($1, 'campaign', 'vi', 'Mẫu AI', 'Tiêu đề', '[{"type":"text","text":"x"}]'::jsonb, $2, true) RETURNING id`,
