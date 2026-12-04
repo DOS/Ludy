@@ -54,3 +54,7 @@ If the webhook never rings: check that the URL is the API's and reachable from t
 ## Meeting bot doorbell (L4b, not for operators yet)
 
 `MEETINGS_BOT_ZOOM_RTMS` is a switch for the meeting bot's first slice (issue #6079, ADR-0052). Leave it `off` (the default). With it off the webhook above ignores Realtime Media Streams notices (`meeting.rtms_started` and the like) and answers them like any other event; with it `on` (which needs `ZOOM_WEBHOOK_SECRET_TOKEN`), a verified notice is only handed to a handler that the bot's later slices add. Nothing is stored, no media is read and no Zoom address is called.
+
+## The meeting bot stays off for now (#6080, #6081)
+
+The server side of the bot exists (the start command, the capture grant, the exchange of the grant for a session token, and the route that takes its audio pieces), but the grant does not yet carry the stream addresses of the Zoom call, checked against a fixed Zoom host list and signed by the kernel (the slice that mints the grant from the doorbell, #6091). Until that slice is built, keep `MEETINGS_BOT=off` and `MEETINGS_BOT_ZOOM_RTMS=off` on every deployment, the pilot included. The server refuses to start with `MEETINGS_BOT=on` unless `MEETINGS_BOT_ZOOM_RTMS=on` is set too, so the bot cannot be switched on by a single mistake. With the switch off, `meetings.bot.start` answers `BOT_OFF` and both bot routes answer `404`.

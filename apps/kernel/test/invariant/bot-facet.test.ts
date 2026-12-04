@@ -41,17 +41,8 @@ const MEETING_ID = '01900000-0000-7000-8000-0000000000c1';
 const BOT_COMMANDS = ['meetings.bot.chunk'] as const;
 const BOT_QUERIES: readonly string[] = [];
 
-// The facet is not in the actor type until step 2, so the probe actor is built without naming a type that does not exist.
 const PLAIN: UserActor = { type: 'user', userId: USER_ID, aal: 'aal1' };
-const BOT = { ...PLAIN, bot: { sessionId: BOT_SESSION_ID, meetingId: MEETING_ID } } as unknown as UserActor;
-
-// Listed for a limited time so the two steps can land apart. While the runtime has no `bot` facet, the probes of an actor
-// carrying one are accepted unrefused, up to the day written here (a fixed date, not computed). The expiry and the issue
-// number are checked; step 3 removes this entry and the branch that reads it.
-const PENDING_BOT_FACET = {
-  reason: 'Step 1 of 2 pre-registration for #6081 (the bot facet of the recorder\'s user actor is not in the runtime yet)',
-  expires: '2026-12-31',
-};
+const BOT: UserActor = { ...PLAIN, bot: { sessionId: BOT_SESSION_ID, meetingId: MEETING_ID } };
 
 function fakeDb(role: string): Db {
   const connection: DatabaseConnection = {
@@ -87,15 +78,6 @@ function fakeDb(role: string): Db {
       createQueryCompiler: () => new PostgresQueryCompiler(),
     },
   });
-}
-
-// What is wrong with the pending entry on this day, one line each (an expired entry, a reason that names no issue).
-function pendingProblems(pending: { reason: string; expires: string }, today: string): string[] {
-  const out: string[] = [];
-  if (!/#\d+/.test(pending.reason)) out.push('the pending reason names no issue (#<number>)');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(pending.expires)) out.push('the pending expiry date is not a yyyy-mm-dd date');
-  else if (today > pending.expires) out.push(`the pending entry expired on ${pending.expires} (${pending.reason}); the runtime facet must exist and this branch be removed`);
-  return out;
 }
 
 // Whether the runtime refused with the facet's rule; any other outcome (a result, or another refusal) is "not refused by the facet".
@@ -161,20 +143,7 @@ describe('the meeting bot facet (L4b-3, #6081)', () => {
 
     const commandRefused = await refusedByFacet(() => runtime.execute('probe.bot.command', {}, { actor: BOT, orgId: ORG }));
     const queryRefused = await refusedByFacet(() => runtime.query('probe.bot.query', {}, { actor: BOT, orgId: ORG }));
-    // The facet covers commands and queries together: one refused and the other not is a half-built facet, never accepted.
-    expect(queryRefused, 'the facet refuses a command but not a query, or the reverse').toBe(commandRefused);
-    if (!commandRefused) {
-      // The runtime has no facet yet: accepted only while the pending entry is current.
-      expect(pendingProblems(PENDING_BOT_FACET, new Date().toISOString().slice(0, 10))).toEqual([]);
-    }
-  });
-
-  it('reports an expired pending entry, a reason with no issue and a bad date', () => {
-    const pending = { reason: 'the facet (#1)', expires: '2030-01-01' };
-    expect(pendingProblems(pending, '2029-12-31')).toEqual([]);
-    expect(pendingProblems(pending, '2030-01-01')).toEqual([]);
-    expect(pendingProblems(pending, '2030-01-02')).toEqual(['the pending entry expired on 2030-01-01 (the facet (#1)); the runtime facet must exist and this branch be removed']);
-    expect(pendingProblems({ reason: 'no issue', expires: '2030-01-01' }, '2029-12-31')).toEqual(['the pending reason names no issue (#<number>)']);
-    expect(pendingProblems({ reason: 'bad (#2)', expires: 'soon' }, '2029-12-31')).toEqual(['the pending expiry date is not a yyyy-mm-dd date']);
+    expect(commandRefused).toBe(true);
+    expect(queryRefused).toBe(true);
   });
 });

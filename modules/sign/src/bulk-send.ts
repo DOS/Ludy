@@ -22,6 +22,7 @@ import {
   zSignBulkCreateInput,
   zSignBulkGetInput,
   zSignBulkListInput,
+  zSignBulkMarkRecipientFailedInput,
   zSignBulkMintLinkInput,
   zSignBulkRetryFailedInput,
   zSignFieldType,
@@ -2556,11 +2557,7 @@ export const bulkSendSendMergedRecipient = defineCommand({
 
 export const bulkSendMarkRecipientFailed = defineCommand({
   name: 'sign.bulk.mark_recipient_failed',
-  input: z.strictObject({
-    bulkSendId: zId,
-    recipientId: zId,
-    errorCode: z.string().regex(/^[A-Z0-9_]{1,64}$/),
-  }),
+  input: zSignBulkMarkRecipientFailedInput,
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
@@ -2622,6 +2619,14 @@ export const bulkSendMarkRecipientFailed = defineCommand({
 
     if (recipient.status === 'sent' || recipient.status === 'cancelled') {
       return { bulkSendId: batch.id, recipientId: recipient.id, status: recipient.status, alreadyHandled: true };
+    }
+    if (input.expectedEnvelopeId !== undefined && recipient.envelope_id !== input.expectedEnvelopeId) {
+      return {
+        bulkSendId: batch.id,
+        recipientId: recipient.id,
+        status: recipient.status,
+        alreadyHandled: true,
+      } as const;
     }
 
     if (recipient.envelope_id !== null) {
