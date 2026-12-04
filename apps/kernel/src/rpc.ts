@@ -121,6 +121,11 @@ import {
   type HrAssetClearancePorts,
 } from './hr-asset-clearance-ai.ts';
 import {
+  hrCertificatesAi,
+  summarizeEmployeeCertificates,
+  type HrCertificatesPorts,
+} from './hr-certificates-ai.ts';
+import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
@@ -158,6 +163,7 @@ import type {
   HrAddendumCheckSource,
   HrAssetClearanceAiSource,
   HrCandidateCvMeta,
+  HrCertificateComplianceSource,
   HrContractRenewalCheckSource,
   HrExecutiveDigestSource,
   HrInviteDraftContext,
@@ -196,6 +202,7 @@ import {
   compareSignPdfVersions,
   draftSignCommentReply,
   draftEnvelopePostSealSummary,
+  draftSignInviteMessage,
   evaluateEnvelopePlaybook,
   generateSignApprovalBrief,
   prefillSignTemplateVariables,
@@ -934,6 +941,14 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const certificatesAi = hrCertificatesAi(
+    conversationReader?.hrCertificateComplianceSummary
+      ? {
+          hrCertificateComplianceSummary: conversationReader.hrCertificateComplianceSummary.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1316,6 +1331,11 @@ export function createRpcHandler(
   const hrAssetClearancePorts = (orgId: string, actor: UserActor): HrAssetClearancePorts => ({
     readSource: (input) => runtime.query<HrAssetClearanceAiSource>('hr.assets.clearance_ai_source', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.assets.clearance_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrCertificatesPorts = (orgId: string, actor: UserActor): HrCertificatesPorts => ({
+    readSource: (input) => runtime.query<HrCertificateComplianceSource>('hr.certificates.compliance_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.certificates.compliance_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -1915,6 +1935,9 @@ export function createRpcHandler(
           list: os.hr.self.assets.list.handler(hrQuery('hr.self.assets.list')),
           acknowledge: os.hr.self.assets.acknowledge.handler(hrCommand('hr.self.assets.acknowledge')),
         },
+        certificates: {
+          list: os.hr.self.certificates.list.handler(hrQuery('hr.self.certificates.list')),
+        },
         shifts: {
           list: os.hr.self.shifts.list.handler(hrQuery('hr.self.shifts.list')),
           swapSubmit: os.hr.self.shifts.swapSubmit.handler(hrCommand('hr.self.shift_swap.submit')),
@@ -2101,6 +2124,27 @@ export function createRpcHandler(
             summarizeEmployeeAssetClearance(
               assetClearanceAi,
               hrAssetClearancePorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+              aiPrice ? { price: aiPrice } : undefined,
+            ),
+          ),
+        ),
+      },
+      certificates: {
+        list: os.hr.certificates.list.handler(hrQuery('hr.certificates.list')),
+        create: os.hr.certificates.create.handler(hrCommand('hr.certificates.create')),
+        update: os.hr.certificates.update.handler(hrCommand('hr.certificates.update')),
+        renew: os.hr.certificates.renew.handler(hrCommand('hr.certificates.renew')),
+        revoke: os.hr.certificates.revoke.handler(hrCommand('hr.certificates.revoke')),
+        complianceSummary: os.hr.certificates.complianceSummary.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            summarizeEmployeeCertificates(
+              certificatesAi,
+              hrCertificatesPorts(orgId, actor),
               runtime,
               orgId,
               actor,
@@ -2563,6 +2607,12 @@ export function createRpcHandler(
       liveStart: os.meetings.liveStart.handler(meetingsCommand('meetings.live.start')),
       liveTick: os.meetings.liveTick.handler(meetingsCommand('meetings.live.tick')),
       liveStop: os.meetings.liveStop.handler(meetingsCommand('meetings.live.stop')),
+      // Meeting bot consent, status, and one-click stop and delete (ADR-0052 L4b-5, #6083).
+      bot: {
+        status: os.meetings.bot.status.handler(meetingsQuery('meetings.bot.status')),
+        confirmNotice: os.meetings.bot.confirmNotice.handler(meetingsCommand('meetings.bot.confirm_notice')),
+        stop: os.meetings.bot.stop.handler(meetingsCommand('meetings.bot.stop')),
+      },
       // The running notes, from the new lines and the previous notes only (the same stage A shape as the summary, see member-vy-ports.ts).
       liveNotes: os.meetings.liveNotes.handler(({ context, input }) =>
         inOrg(context, (orgId, actor) => runLiveNotes({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input.meetingId)),
@@ -7002,6 +7052,17 @@ export function createRpcHandler(
       exportWorkloadCsv: os.projects.exportWorkloadCsv.handler(projectsQuery('projects.workload.export_csv')),
       task: {
         setMetadata: os.projects.task.setMetadata.handler(projectsCommand('projects.task.set_metadata')),
+        listSubIssues: os.projects.task.listSubIssues.handler(projectsQuery('projects.task.list_sub_issues')),
+        createSubIssue: os.projects.task.createSubIssue.handler(projectsCommand('projects.task.create_sub_issue')),
+        setParent: os.projects.task.setParent.handler(projectsCommand('projects.task.set_parent')),
+        attachmentsList: os.projects.task.attachmentsList.handler(projectsQuery('projects.task.attachment.list')),
+        attachmentsDelete: os.projects.task.attachmentsDelete.handler(projectsCommand('projects.task.attachment.delete')),
+      },
+      issueTemplates: {
+        list: os.projects.issueTemplates.list.handler(projectsQuery('projects.issue_template.list')),
+        create: os.projects.issueTemplates.create.handler(projectsCommand('projects.issue_template.create')),
+        update: os.projects.issueTemplates.update.handler(projectsCommand('projects.issue_template.update')),
+        delete: os.projects.issueTemplates.delete.handler(projectsCommand('projects.issue_template.delete')),
       },
       labels: {
         list: os.projects.labels.list.handler(projectsQuery('projects.label.list')),
@@ -7879,6 +7940,19 @@ export function createRpcHandler(
             }),
           ),
         ),
+        draft_invite: os.sign.ai.draft_invite.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            draftSignInviteMessage({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
       },
       acceptance: {
         draft_summary: os.sign.acceptance.draft_summary.handler(({ context, input }) =>
@@ -8369,6 +8443,13 @@ export function createRpcHandler(
           }),
         ),
         clear: os.sign.depositProfile.clear.handler(signNoIdempotencyCommand('sign.deposit_profile.clear')),
+      },
+      branding: {
+        get: os.sign.branding.get.handler(({ context }) =>
+          inSign(context, (orgId, actor) => runtime.query('sign.branding.get', {}, { actor, orgId })),
+        ),
+        save: os.sign.branding.save.handler(signCommand('sign.branding.save')),
+        reset: os.sign.branding.reset.handler(signCommand('sign.branding.reset')),
       },
       deposit: {
         set: os.sign.deposit.set.handler(signNoIdempotencyCommand('sign.envelope.deposit.set')),

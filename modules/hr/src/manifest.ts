@@ -136,6 +136,11 @@ export const hrManifest = defineModule({
         ],
         { serial_number: 'pii', notes: 'pii', acknowledged_note: 'pii' },
       ),
+      // Employee training courses and mandatory certificate/license expiry tracking (#6408 Stage 10D S10-4): owners/admins manage, linked employee reads own items.
+      employee_certificate: columns(
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'category', 'issued_on', 'expires_on', 'renewal_reminder_days', 'status', 'renewed_from_id', 'revoked_at', 'revoked_by', 'created_by', 'created_at', 'updated_at'],
+        { title: 'pii', issuer: 'pii', certificate_no: 'pii', note: 'pii', revoke_reason: 'pii' },
+      ),
       // Standardized 3-to-5-criterion interview scorecards (#5383 Stage 7F): owners/admins only; notes cleared on candidate PDPL erase.
       interview_booking_link: columns(
         [
@@ -442,6 +447,7 @@ export const hrManifest = defineModule({
     { type: 'hr.department', table: 'department', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.dependent_request', table: 'dependent_request', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_asset_handover', table: 'employee_asset_handover', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.employee_certificate', table: 'employee_certificate', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.interview_booking_link', table: 'interview_booking_link', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.interview_scorecard', table: 'interview_scorecard', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.job_offer', table: 'job_offer', legalEntityScoped: true, audit: 'command' },

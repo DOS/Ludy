@@ -6,6 +6,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import { tableWrite, zId, type SignPageDimension } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
+import { readSignMailBranding, type SignMailBranding } from './branding.ts';
 import { signManifest } from './manifest.ts';
 import { generateRawSigningToken, hashSigningToken } from './sealing.ts';
 import { SIGN_MAX_LINK_TTL_MS } from './shared.ts';
@@ -82,7 +83,10 @@ export const publicOtpMailData = defineCommand({
   // Returns transient 6-digit OTP code strictly to the worker mail dispatcher; never cache in idempotency_key.
   noIdempotency: true,
   writes: [tableWrite(signManifest.tables, 'ludy_sign', 'signing_otp', ['otp_sha256', 'expires_at'])],
-  handler: async (ctx, input): Promise<{ code: string; signerName: string; docTitle: string; expiresAt: string } | null> => {
+  handler: async (
+    ctx,
+    input,
+  ): Promise<{ code: string; signerName: string; docTitle: string; expiresAt: string; branding: SignMailBranding | null } | null> => {
     assertSystem(ctx);
     const minExp = new Date(Math.max(ctx.now.getTime(), Date.now()) + OTP_TTL_MS);
 
@@ -108,12 +112,14 @@ export const publicOtpMailData = defineCommand({
     if (!data || data.signerId !== input.signerId) {
       return null;
     }
+    const branding = await readSignMailBranding(ctx.trx, ctx.orgId);
     ctx.audit({ envelopeId: data.envelopeId, signerId: data.signerId, otpId: data.otpId });
     return {
       code: data.code,
       signerName: data.signerName,
       docTitle: data.title,
       expiresAt: data.expiresAt,
+      branding,
     };
   },
 });
@@ -143,6 +149,7 @@ export const signerMailData = defineCommand({
     signerRole: 'signer' | 'approver';
     message: string | null;
     expiresAt: string;
+    branding: SignMailBranding | null;
   } | null> => {
     assertSystem(ctx);
     if (input.messageId) {
@@ -170,13 +177,16 @@ export const signerMailData = defineCommand({
       if (!data) {
         return null;
       }
-      const signerRow = await ctx.trx
-        .selectFrom('ludy_sign.signer')
-        .select(['signer_role'])
-        .where('org_id', '=', ctx.orgId)
-        .where('envelope_id', '=', input.envelopeId)
-        .where('id', '=', input.signerId)
-        .executeTakeFirst();
+      const [signerRow, branding] = await Promise.all([
+        ctx.trx
+          .selectFrom('ludy_sign.signer')
+          .select(['signer_role'])
+          .where('org_id', '=', ctx.orgId)
+          .where('envelope_id', '=', input.envelopeId)
+          .where('id', '=', input.signerId)
+          .executeTakeFirst(),
+        readSignMailBranding(ctx.trx, ctx.orgId),
+      ]);
       ctx.audit({
         envelopeId: input.envelopeId,
         signerId: input.signerId,
@@ -189,6 +199,7 @@ export const signerMailData = defineCommand({
         signerRole: signerRow?.signer_role === 'approver' ? 'approver' : 'signer',
         message: data.message,
         expiresAt: data.expiresAt,
+        branding,
       };
     }
 
@@ -245,6 +256,7 @@ export const signerMailData = defineCommand({
     if (!rows[0]?.id) {
       return null;
     }
+    const branding = await readSignMailBranding(ctx.trx, ctx.orgId);
     ctx.audit({ envelopeId: envelope.id, signerId: signer.id, tokenId: rows[0].id });
     return {
       token: rawToken,
@@ -252,6 +264,7 @@ export const signerMailData = defineCommand({
       signerRole: signer.signer_role === 'approver' ? 'approver' : 'signer',
       message: envelope.message,
       expiresAt: tokenExpiresAt.toISOString(),
+      branding,
     };
   },
 });
@@ -279,25 +292,29 @@ export const envelopeCompletedMailData = defineCommand({
     completedAtIso: string;
     sealedFile: SignCompletedMailFileRef | null;
     certificateFile: SignCompletedMailFileRef | null;
+    branding: SignMailBranding | null;
   } | null> => {
     assertSystem(ctx);
-    const envelope = await ctx.trx
-      .selectFrom('ludy_sign.envelope')
-      .select([
-        'status',
-        'seal_status',
-        'certificate_code',
-        'sealed_sha256',
-        'sealed_storage_key',
-        'sealed_generation',
-        'certificate_storage_key',
-        'certificate_generation',
-        'certificate_sha256',
-        'completed_at',
-      ])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.envelopeId)
-      .executeTakeFirst();
+    const [envelope, branding] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_sign.envelope')
+        .select([
+          'status',
+          'seal_status',
+          'certificate_code',
+          'sealed_sha256',
+          'sealed_storage_key',
+          'sealed_generation',
+          'certificate_storage_key',
+          'certificate_generation',
+          'certificate_sha256',
+          'completed_at',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.envelopeId)
+        .executeTakeFirst(),
+      readSignMailBranding(ctx.trx, ctx.orgId),
+    ]);
 
     if (
       !envelope ||
@@ -331,6 +348,7 @@ export const envelopeCompletedMailData = defineCommand({
       completedAtIso: new Date(envelope.completed_at).toISOString(),
       sealedFile,
       certificateFile,
+      branding,
     };
   },
 });
@@ -354,9 +372,10 @@ export const signerDelegatedMailData = defineCommand({
     delegateName: string;
     delegateEmail: string;
     reason: string | null;
+    branding: SignMailBranding | null;
   } | null> => {
     assertSystem(ctx);
-    const [tenant, signer] = await Promise.all([
+    const [tenant, signer, branding] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_kernel.tenant')
         .select(['slug'])
@@ -369,6 +388,7 @@ export const signerDelegatedMailData = defineCommand({
         .where('envelope_id', '=', input.envelopeId)
         .where('id', '=', input.signerId)
         .executeTakeFirst(),
+      readSignMailBranding(ctx.trx, ctx.orgId),
     ]);
     if (!tenant || !signer || !signer.delegated_from_name || !signer.email) {
       return null;
@@ -380,6 +400,7 @@ export const signerDelegatedMailData = defineCommand({
       delegateName: signer.name,
       delegateEmail: signer.email,
       reason: signer.delegation_reason,
+      branding,
     };
   },
 });

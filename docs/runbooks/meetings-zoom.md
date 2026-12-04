@@ -57,9 +57,16 @@ If the webhook never rings: check that the URL is the API's and reachable from t
 
 ## The meeting bot stays off for now (#6080, #6081, #6083, #6084)
 
-The server side of the bot (the start command, the capture grant, the exchange of the grant for a session token, the route that takes its audio pieces, and the doorbell-to-grant wiring of #6152) is in place, but **the meeting bot remains off by default (`MEETINGS_BOT=off`)** until the remaining enable gates are closed:
+The server side of the bot (the start command, the capture grant, the exchange of the grant for a session token, the route that takes its audio pieces, the in-call notice confirmation that unlocks piece storage, one-click stop and delete, dropped-stream capture end, and the doorbell-to-grant wiring of #6152) is in place, but **the meeting bot remains off by default (`MEETINGS_BOT=off`)** until the remaining enable gates are closed:
 
-- **#6083**: confirm Zoom's in-call notice and participant disclosure behavior on a real Zoom call before storing bot audio.
-- **#6084**: complete Zoom Marketplace app review and Q7 billing/payer confirmation in writing.
+- **#6083 / Q8 (`#62`):** confirm Zoom's in-call notice and participant disclosure behavior on a real Zoom call and obtain the lawyer's answer on Q8 (`#62`) before enabling `MEETINGS_BOT=on`.
+- **#6084:** complete Zoom Marketplace app review and Q7 billing/payer confirmation in writing.
 
-Until those gates pass, keep `MEETINGS_BOT=off` and `MEETINGS_BOT_ZOOM_RTMS=off` on every deployment, the pilot included. The server refuses to start with `MEETINGS_BOT=on` unless `MEETINGS_BOT_ZOOM_RTMS=on` is set too, so the bot cannot be switched on by a single mistake. With `MEETINGS_BOT=off`, `meetings.bot.start` answers `BOT_OFF` and both bot routes answer `404`.
+Until those gates pass, keep `MEETINGS_BOT=off` and `MEETINGS_BOT_ZOOM_RTMS=off` on every deployment, the pilot included. The server refuses to start with `MEETINGS_BOT=on` unless `MEETINGS_BOT_ZOOM_RTMS=on` is set too, so the bot cannot be switched on by a single mistake. With `MEETINGS_BOT=off`, `meetings.bot.start`, `meetings.bot.confirm_notice`, and `meetings.bot.stop` answer `BOT_OFF`, `meetings.bot.status` reports `enabled: false`, and both bot routes answer `404`.
+
+### Zoom host controls and in-call disclosure (ADR-0052, #6083)
+
+- **What everyone in the call sees:** Zoom displays its in-meeting banner (*"The content of this meeting is being sent to one or more apps"*, or *"this webinar"*). Every participant can open **View apps** (Active App Notifier) to see the app name, the participant whose app it is, and its *sharing* status. The banner does not name the app or what data it reads, so the recorder also gets Ludy's EN/VI notice text to say or paste into the call chat, and no audio piece is stored until the recorder confirms that notice (`meetings.bot.confirm_notice`).
+- **What the Zoom host and account admin control:** The host approves or denies each app request and can toggle content sharing on or off (showing *"Host disabled your app from sharing content"*). Account admins configure the sharing toggle at account, group, or user level and choose per app between **Always ask** and **Always allow**. Only the participant whose app it is can start, pause, or stop it in Zoom.
+- **What Zoom does NOT provide:** Zoom's RTMS documentation describes **no** host or admin action to remove an app from a meeting or delete it from the list, and no separate admin stop button. In Ludy, the recorder uses the one-click **Stop and delete** button (`meetings.bot.stop`), which ends the bot session and token immediately, closes the capture, shreds live piece keys, and deletes unfinalized live pieces and preview lines.
+- **Q8 lawyer gate (`#62` / `#2585`) before `MEETINGS_BOT=on`:** Code for `#6083` ships behind `MEETINGS_BOT=off` (with draft notice text marked `reviewed: false`). Before switching `MEETINGS_BOT=on` in pilot or production, confirm on a real Zoom call how Zoom renders the disclosure banner and obtain the lawyer's answer on Q8 (`#62`: whether an in-call notice is sufficient or per-participant explicit consent is required).

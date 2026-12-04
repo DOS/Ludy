@@ -154,6 +154,25 @@ import {
   zProjectMilestonesListResult,
   zProjectTaskSetMetadataFields,
   zProjectTaskSetMetadataResult,
+  validIssueTemplateUpdateInput,
+  PROJECT_ISSUE_TEMPLATE_UPDATE_ISSUE,
+  zProjectIssueTemplatesListInput,
+  zProjectIssueTemplatesListResult,
+  zProjectIssueTemplateCreateInput,
+  zProjectIssueTemplateUpdateFields,
+  zProjectIssueTemplateMutateResult,
+  zProjectIssueTemplateDeleteInput,
+  zProjectIssueTemplateDeleteResult,
+  zProjectTaskListSubIssuesInput,
+  zProjectTaskListSubIssuesResult,
+  zProjectTaskCreateSubIssueInput,
+  zProjectTaskCreateSubIssueResult,
+  zProjectTaskSetParentInput,
+  zProjectTaskSetParentResult,
+  zProjectTaskAttachmentListInput,
+  zProjectTaskAttachmentListResult,
+  zProjectTaskAttachmentDeleteInput,
+  zProjectTaskAttachmentDeleteResult,
   zProjectUpdate,
   zProjectWeeklyStatus,
   zProjectWeeklyStatusInput,
@@ -594,6 +613,13 @@ import {
   zSignTemplateDocumentRemoveResult,
   zSignTemplateDocumentReorderInput,
   zSignTemplateDocumentReorderResult,
+  zSignBrandingGetResult,
+  zSignBrandingResetInput,
+  zSignBrandingResetResult,
+  zSignBrandingSaveInput,
+  zSignBrandingSaveResult,
+  zSignInviteDraftInput,
+  zSignInviteDraftResult,
 } from './sign.ts';
 import {
   zSignBulkCancelInput,
@@ -856,6 +882,29 @@ export const projectsContract = {
           .refine(validTaskSetMetadataInput, PROJECT_TASK_SET_METADATA_ISSUE),
       )
       .output(zProjectTaskSetMetadataResult),
+    listSubIssues: oc.input(zProjectTaskListSubIssuesInput).output(zProjectTaskListSubIssuesResult),
+    createSubIssue: oc
+      .input(zProjectTaskCreateSubIssueInput.extend({ idempotencyKey: zId }))
+      .output(zProjectTaskCreateSubIssueResult),
+    setParent: oc
+      .input(zProjectTaskSetParentInput.extend({ idempotencyKey: zId }))
+      .output(zProjectTaskSetParentResult),
+    attachmentsList: oc.input(zProjectTaskAttachmentListInput).output(zProjectTaskAttachmentListResult),
+    attachmentsDelete: oc
+      .input(zProjectTaskAttachmentDeleteInput.extend({ idempotencyKey: zId }))
+      .output(zProjectTaskAttachmentDeleteResult),
+  },
+  issueTemplates: {
+    list: oc.input(zProjectIssueTemplatesListInput).output(zProjectIssueTemplatesListResult),
+    create: oc.input(zProjectIssueTemplateCreateInput.extend({ idempotencyKey: zId })).output(zProjectIssueTemplateMutateResult),
+    update: oc
+      .input(
+        zProjectIssueTemplateUpdateFields
+          .extend({ idempotencyKey: zId })
+          .refine(validIssueTemplateUpdateInput, PROJECT_ISSUE_TEMPLATE_UPDATE_ISSUE),
+      )
+      .output(zProjectIssueTemplateMutateResult),
+    delete: oc.input(zProjectIssueTemplateDeleteInput.extend({ idempotencyKey: zId })).output(zProjectIssueTemplateDeleteResult),
   },
   labels: {
     list: oc.input(zProjectLabelsListInput).output(zProjectLabelsListResult),
@@ -1104,6 +1153,7 @@ export const signContract = {
     get: oc.input(z.strictObject({ envelopeId: zId })).output(zSignAiAnalysisRecord.nullable()),
     suggest_logic: oc.input(zSignAiSuggestLogicInput).output(zSignAiSuggestLogicResult),
     post_seal_draft: oc.input(zSignPostSealDraftInput).output(zSignPostSealDraftResult),
+    draft_invite: oc.input(zSignInviteDraftInput).output(zSignInviteDraftResult),
   },
   acceptance: {
     draft_summary: oc.input(zSignAcceptanceDraftInput).output(zSignAcceptanceDraftResult),
@@ -1201,6 +1251,11 @@ export const signContract = {
     get: oc.output(zSignDepositProfileGetResult),
     upsert: oc.input(zSignDepositProfileUpsertInput).output(zSignDepositProfile),
     clear: oc.input(zSignDepositProfileClearInput).output(zSignDepositProfileClearResult),
+  },
+  branding: {
+    get: oc.output(zSignBrandingGetResult),
+    save: oc.input(zSignBrandingSaveInput).output(zSignBrandingSaveResult),
+    reset: oc.input(zSignBrandingResetInput).output(zSignBrandingResetResult),
   },
   deposit: {
     set: oc.input(zSignEnvelopeDepositSetInput).output(zSignEnvelopeDepositRecord),

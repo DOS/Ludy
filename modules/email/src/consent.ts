@@ -1597,13 +1597,15 @@ export const emailImportCommit = defineCommand({
           if (!aliveExistingCpIds.has(item.existingCpId)) {
             throw new DomainError('CONTACT_POINT_NOT_FOUND', 404, 'Không tìm thấy điểm liên hệ hoặc đã bị xóa theo PDPL');
           }
-          if (!item.contactOnly && existingSubStatusByCp.get(item.existingCpId) === 'subscribed') {
-            continue;
-          }
         }
         const itemHash = allHashMap.get(item.emailNorm);
+        // A live suppression is counted before the idempotent "already subscribed" skip, so a subscribed contact whose address is
+        // suppressed shows up in skippedSuppressed instead of vanishing from the summary (#6399).
         if (itemHash && liveSuppressedHashes.has(itemHash)) {
           skippedSuppressed += 1;
+          continue;
+        }
+        if (item.existingCpId && !item.contactOnly && existingSubStatusByCp.get(item.existingCpId) === 'subscribed') {
           continue;
         }
         if (!item.contactOnly && input.consentMode === 'import_attested' && att) {

@@ -17,6 +17,7 @@ import {
 import { sql } from 'kysely';
 import { legalEntityScopeSql, workPermitAlertsFor } from './employees.ts';
 import { isoDate } from './payroll-dates.ts';
+import { addDaysLocalDate } from './shifts.ts';
 import { loadUpcomingCelebrations } from './team-directory.ts';
 
 /**
@@ -34,6 +35,7 @@ export const HR_WORK_PERMIT_NOTICE_DAYS = 60;
 export const HR_01PLI_WINDOW_DAYS = 30;
 export const HR_CELEBRATION_NOTICE_DAYS = 7;
 export const HR_DEPENDENT_AGE18_NOTICE_DAYS = 30;
+export const HR_CERTIFICATE_NOTICE_DAYS = 60;
 
 const HR_DUE_TIME = 'T23:59:59+07:00';
 const ALL = ['owner', 'admin', 'member', 'viewer'] as const;
@@ -420,6 +422,72 @@ export async function hrTodayItemsForManager(ctx: QueryContext, todayVn: string)
     });
   }
 
+  if (activeEmployees.length > 0 && parseIsoCalendarDate(todayVn) !== null) {
+    const todayCal = parseIsoCalendarDate(todayVn)!;
+    const horizonIso = addDaysLocalDate(todayVn, HR_CERTIFICATE_NOTICE_DAYS);
+    const certRows = await ctx.trx
+      .selectFrom('ludy_hr.employee_certificate as c')
+      .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+        join.onRef('e.org_id', '=', 'c.org_id').onRef('e.id', '=', 'c.employee_id'),
+      )
+      .select(['c.expires_on', 'c.renewal_reminder_days'])
+      .where('c.org_id', '=', ctx.orgId)
+      .where('c.status', '=', 'valid')
+      .where('c.expires_on', 'is not', null)
+      .where('c.expires_on', '<=', horizonIso)
+      .where('e.erased_at', 'is', null)
+      .where('e.status', '=', 'active')
+      .where(legalEntityScopeSql('c.legal_entity_id'))
+      .orderBy('c.expires_on', 'asc')
+      .limit(500)
+      .execute();
+
+    let certExpiringCount = 0;
+    let certExpiringEarliest: string | null = null;
+    let certExpiredCount = 0;
+
+    for (const cert of certRows) {
+      if (cert.expires_on === null) continue;
+      const expIso = isoDate(cert.expires_on);
+      if (expIso < todayVn) {
+        certExpiredCount += 1;
+        continue;
+      }
+      const expCal = parseIsoCalendarDate(expIso);
+      if (expCal === null) continue;
+      const daysRemaining = diffCalendarDays(todayCal, expCal);
+      const noticeWindow = Math.min(HR_CERTIFICATE_NOTICE_DAYS, Math.max(1, cert.renewal_reminder_days));
+      if (daysRemaining >= 0 && daysRemaining <= noticeWindow) {
+        certExpiringCount += 1;
+        certExpiringEarliest = minDate(certExpiringEarliest, expIso);
+      }
+    }
+
+    if (certExpiringCount > 0 && certExpiringEarliest !== null) {
+      items.push({
+        app: 'hr',
+        kind: 'deadline',
+        id: 'certificates-expiring',
+        title: hrTitle('certificatesExpiring', { count: certExpiringCount }),
+        count: certExpiringCount,
+        dueAt: `${certExpiringEarliest}${HR_DUE_TIME}`,
+        severity: 'warn',
+        href: '/hr/employees',
+      });
+    }
+    if (certExpiredCount > 0) {
+      items.push({
+        app: 'hr',
+        kind: 'flag',
+        id: 'certificates-expired',
+        title: hrTitle('certificatesExpired', { count: certExpiredCount }),
+        count: certExpiredCount,
+        severity: 'block',
+        href: '/hr/employees',
+      });
+    }
+  }
+
   const pliWindow = labor01PliWindowFor(todayVn);
   if (pliWindow !== null && (await hasLaborIn01PliPeriod(ctx, activeEmployees.length > 0, pliWindow.windowStart))) {
     items.push({
@@ -762,6 +830,79 @@ export async function hrTodayItemsForL1Manager(ctx: QueryContext): Promise<Today
 
 // Not `sensitive: true`: `kernel.today` invokes this via `ctx.query(...)`, which rejects `sensitive: true` queries,
 // and every alert returned here carries only counts, dates, and periods with zero employee PII or salaries.
+async function hrTodaySelfCertificateItems(ctx: QueryContext, todayVn: string): Promise<TodayItem[]> {
+  const userId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+  const todayCal = parseIsoCalendarDate(todayVn);
+  if (userId === null || todayCal === null) return [];
+
+  const horizonIso = addDaysLocalDate(todayVn, HR_CERTIFICATE_NOTICE_DAYS);
+  const certRows = await ctx.trx
+    .selectFrom('ludy_hr.employee_certificate as c')
+    .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+      join.onRef('e.org_id', '=', 'c.org_id').onRef('e.id', '=', 'c.employee_id'),
+    )
+    .select(['c.expires_on', 'c.renewal_reminder_days'])
+    .where('c.org_id', '=', ctx.orgId)
+    .where('c.status', '=', 'valid')
+    .where('c.expires_on', 'is not', null)
+    .where('c.expires_on', '<=', horizonIso)
+    .where('e.org_id', '=', ctx.orgId)
+    .where('e.user_id', '=', userId)
+    .where('e.erased_at', 'is', null)
+    .where('e.status', '=', 'active')
+    .where(legalEntityScopeSql('c.legal_entity_id'))
+    .orderBy('c.expires_on', 'asc')
+    .limit(500)
+    .execute();
+
+  let expiringCount = 0;
+  let expiringEarliest: string | null = null;
+  let expiredCount = 0;
+
+  for (const cert of certRows) {
+    if (cert.expires_on === null) continue;
+    const expIso = isoDate(cert.expires_on);
+    if (expIso < todayVn) {
+      expiredCount += 1;
+      continue;
+    }
+    const expCal = parseIsoCalendarDate(expIso);
+    if (expCal === null) continue;
+    const daysRemaining = diffCalendarDays(todayCal, expCal);
+    const noticeWindow = Math.min(HR_CERTIFICATE_NOTICE_DAYS, Math.max(1, cert.renewal_reminder_days));
+    if (daysRemaining >= 0 && daysRemaining <= noticeWindow) {
+      expiringCount += 1;
+      expiringEarliest = minDate(expiringEarliest, expIso);
+    }
+  }
+
+  const out: TodayItem[] = [];
+  if (expiringCount > 0 && expiringEarliest !== null) {
+    out.push({
+      app: 'hr',
+      kind: 'deadline',
+      id: 'self-certificates-expiring',
+      title: hrTitle('selfCertificatesExpiring', { count: expiringCount }),
+      count: expiringCount,
+      dueAt: `${expiringEarliest}${HR_DUE_TIME}`,
+      severity: 'warn',
+      href: '/hr/my',
+    });
+  }
+  if (expiredCount > 0) {
+    out.push({
+      app: 'hr',
+      kind: 'flag',
+      id: 'self-certificates-expired',
+      title: hrTitle('selfCertificatesExpired', { count: expiredCount }),
+      count: expiredCount,
+      severity: 'block',
+      href: '/hr/my',
+    });
+  }
+  return out;
+}
+
 export const hrToday = defineQuery({
   name: 'hr.today',
   input: zHrTodayAsk,
@@ -791,11 +932,12 @@ export const hrToday = defineQuery({
     if (ctx.role === 'member') {
       const now = input.now ? new Date(input.now) : new Date();
       const todayVn = vietnamToday(now);
-      const [l1Items, celebrationItems] = await Promise.all([
+      const [l1Items, celebrationItems, selfCertItems] = await Promise.all([
         hrTodayItemsForL1Manager(ctx),
         hrTodayCelebrationItems(ctx, todayVn, '/hr/my'),
+        hrTodaySelfCertificateItems(ctx, todayVn),
       ]);
-      return zTodayItems.parse(sortTodayItems([...l1Items, ...celebrationItems]));
+      return zTodayItems.parse(sortTodayItems([...l1Items, ...celebrationItems, ...selfCertItems]));
     }
 
     return [];
