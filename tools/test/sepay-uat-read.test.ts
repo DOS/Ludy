@@ -96,6 +96,17 @@ describe('sepay-uat-read', () => {
     expect(results[1]?.held).toBeNull();
   });
 
+  it('reports a failed account list on every check asked for, none vanishing', async () => {
+    // Check 0 is not asked for, so the wrong token only shows when the shared account read fails.
+    const { run } = setup({ token: 'not-the-sandbox-token-at-all-0123456789', checks: [1, 2, 3] });
+    const results = await run();
+    expect(results.map((r: { id: number }) => r.id)).toEqual([1, 2, 3]);
+    for (const r of results) {
+      expect(r).toMatchObject({ held: false });
+      expect(r.words).toContain('the account list failed: credentials');
+    }
+  });
+
   it('adds check 5 only on request: a burst from two adapters meets the 429 and the pause recovers', async () => {
     const plain = await setup().run();
     expect(plain.some((r: { id: number }) => r.id === 5)).toBe(false);

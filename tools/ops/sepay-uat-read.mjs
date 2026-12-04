@@ -21,6 +21,7 @@ export const TOKEN_VARIABLE = 'SEPAY_UAT_TOKEN';
 // A made-up token for the "a wrong token is refused" probe: it is not anyone's secret.
 const WRONG_TOKEN = 'uat-probe-not-a-real-token-0000000000';
 const MAX_ACCOUNTS_READ = 3;
+const CHECKS_ON_ACCOUNTS = [[1, 'Reference facts'], [2, 'Account ids'], [3, 'Shape, paging, order']];
 const MAX_PULLS = 20;
 const LIMIT_CALLS_PER_ADAPTER = 5;
 const UUID_LIKE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -118,11 +119,12 @@ export async function runChecks({ token, fetchImpl = fetch, now = () => new Date
       list = await readAccounts();
     } catch (error) {
       listFailed = true;
-      results.push({ id: want(1) ? 1 : want(2) ? 2 : 3, title: 'Accounts', held: false, words: `the account list failed: ${kindOf(error)}` });
+      // The one shared read failed, so every check asked for reports it (none may vanish from the output).
+      for (const [id, title] of CHECKS_ON_ACCOUNTS) if (want(id)) results.push({ id, title, held: false, words: `the account list failed: ${kindOf(error)}` });
     }
     // With no active account there is nothing to read: say so for each check asked, instead of printing nothing.
     if (!listFailed && list.length === 0) {
-      for (const [id, title] of [[1, 'Reference facts'], [2, 'Account ids'], [3, 'Shape, paging, order']]) {
+      for (const [id, title] of CHECKS_ON_ACCOUNTS) {
         if (want(id)) results.push({ id, title, held: null, words: 'skipped: the token reaches no active bank account, so there is nothing to read' });
       }
     }
