@@ -47,7 +47,7 @@ function makeRuntime(options: {
 
 describe('draftSignInviteMessage (#6410)', () => {
   it('returns deterministic tainted vi/en templates with ai: off when AI reader is disabled or kill-switched', async () => {
-    const aiOff: SignAi = { budget: new DraftBudget() };
+    const aiOff: SignAi = { reader: null, budget: new DraftBudget() };
     const offRes = await draftSignInviteMessage({
       ai: aiOff,
       runtime: makeRuntime(),
