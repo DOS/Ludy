@@ -33,7 +33,7 @@ export function assertSandboxHost(host) {
 // All but the last four digits hidden.
 export const maskNumber = (digits) => (typeof digits === 'string' && digits.length >= 4 ? `****${digits.slice(-4)}` : '****');
 
-// Output made safe to print: the token (and its trimmed form) is replaced, then any run of 8 or more digits keeps its last four.
+// Output made safe to print: the token is replaced (the run trims it first), then any run of 8 or more digits keeps its last four.
 export function scrub(text, token) {
   let out = String(text);
   if (token) out = out.split(token).join('[token]');
@@ -47,7 +47,8 @@ const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 function recordingFetch(inner, seen) {
   return async (input, init) => {
     const response = await inner(input, init);
-    seen.push({ status: response.status, retryAfter: response.headers.has('retry-after') });
+    const asked = Number(response.headers.get('retry-after'));
+    seen.push({ status: response.status, retryAfter: response.headers.has('retry-after'), retryAfterSeconds: Number.isFinite(asked) ? asked : 0 });
     return response;
   };
 }
@@ -112,10 +113,18 @@ export async function runChecks({ token, fetchImpl = fetch, now = () => new Date
 
   if (want(1) || want(2) || want(3)) {
     let list = [];
+    let listFailed = false;
     try {
       list = await readAccounts();
     } catch (error) {
+      listFailed = true;
       results.push({ id: want(1) ? 1 : want(2) ? 2 : 3, title: 'Accounts', held: false, words: `the account list failed: ${kindOf(error)}` });
+    }
+    // With no active account there is nothing to read: say so for each check asked, instead of printing nothing.
+    if (!listFailed && list.length === 0) {
+      for (const [id, title] of [[1, 'Reference facts'], [2, 'Account ids'], [3, 'Shape, paging, order']]) {
+        if (want(id)) results.push({ id, title, held: null, words: 'skipped: the token reaches no active bank account, so there is nothing to read' });
+      }
     }
 
     if (want(1) && list.length > 0) {
@@ -126,9 +135,11 @@ export async function runChecks({ token, fetchImpl = fetch, now = () => new Date
           const refs = lines.map((l) => l.reference);
           const idLike = refs.filter((r) => UUID_LIKE.test(r)).length;
           const lengths = refs.map((r) => r.length);
+          const shortest = lengths.reduce((a, b) => Math.min(a, b), Infinity);
+          const longest = lengths.reduce((a, b) => Math.max(a, b), 0);
           parts.push(
             `${maskNumber(account.accountNumber)}: ${plural(lines.length, 'line')} over the 31 days read, ${idLike} of them with a reference that looks like SePay's own id (reference_number empty)` +
-              (lengths.length > 0 ? `, reference length ${Math.min(...lengths)} to ${Math.max(...lengths)}` : ''),
+              (lengths.length > 0 ? `, reference length ${shortest} to ${longest}` : ''),
           );
         } catch (error) {
           parts.push(`${maskNumber(account.accountNumber)}: reading failed (${kindOf(error)})`);
@@ -182,6 +193,8 @@ export async function runChecks({ token, fetchImpl = fetch, now = () => new Date
 
   if (limits) {
     const burst = [];
+    // Let the one-second window of the calls above end first, so the burst measures the limit and not the checks before it.
+    if (checks.length > 0) await sleep(1100);
     const mark = seen.length;
     const one = async () => {
       const bare = adapter(0);
@@ -197,7 +210,9 @@ export async function runChecks({ token, fetchImpl = fetch, now = () => new Date
     await Promise.all([one(), one()]);
     const during = seen.slice(mark);
     const limited = during.filter((s) => s.status === 429);
-    await sleep(2000);
+    // At least 2 seconds, longer when SePay asked for longer (at most 30).
+    const pause = Math.min(30_000, Math.max(2000, ...limited.map((s) => s.retryAfterSeconds * 1000)));
+    await sleep(pause);
     let recovered = true;
     try {
       await shared.check(secret);
@@ -210,7 +225,7 @@ export async function runChecks({ token, fetchImpl = fetch, now = () => new Date
       held: !recovered ? false : limited.length === 0 ? null : limited.every((s) => s.retryAfter) ? true : null,
       words:
         `${plural(burst.length, 'call')} from two adapters at once: ${limited.length === 0 ? 'no 429 answered (the limit was not reached)' : `${plural(limited.length, 'answer')} 429, Retry-After ${limited.every((s) => s.retryAfter) ? 'sent' : 'not always sent'}`}; ` +
-        `a call after a 2 second pause ${recovered ? 'succeeded' : 'failed'}`,
+        `a call after a ${pause / 1000} second pause ${recovered ? 'succeeded' : 'failed'}`,
     });
   }
 
@@ -254,8 +269,9 @@ export function parseArgs(argv) {
     if (arg === '--limits') options.limits = true;
     else if (arg === '--checks') {
       const value = argv[++i] ?? '';
-      const ids = value.split(',').map((x) => Number(x.trim()));
-      if (ids.length === 0 || ids.some((n) => ![0, 1, 2, 3].includes(n))) throw new Error('--checks takes a list of 0, 1, 2 and 3 (check 5 is --limits)');
+      const parts = value.split(',').map((x) => x.trim());
+      const ids = parts.map(Number);
+      if (parts.some((x) => x === '') || ids.some((n) => ![0, 1, 2, 3].includes(n))) throw new Error('--checks takes a list of 0, 1, 2 and 3 (check 5 is --limits)');
       options.checks = [...new Set(ids)];
     } else throw new Error(`unknown option: ${arg}`);
   }
@@ -263,7 +279,8 @@ export function parseArgs(argv) {
 }
 
 async function main() {
-  const token = process.env[TOKEN_VARIABLE];
+  // A trailing newline or space from the way the variable was set is not part of the token.
+  const token = process.env[TOKEN_VARIABLE]?.trim();
   try {
     const options = parseArgs(process.argv.slice(2));
     assertSandboxHost(process.env.SEPAY_UAT_HOST);

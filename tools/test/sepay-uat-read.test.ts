@@ -88,6 +88,14 @@ describe('sepay-uat-read', () => {
     expect((results.find((r: { id: number }) => r.id === 1) as { words: string } | undefined)?.words).toContain('2 lines over the 31 days read, 1 of them with a reference that looks like SePay\'s own id');
   });
 
+  it('says it skipped checks 1 to 3 when the token reaches no active account', async () => {
+    const { run } = setup({ accounts: [] });
+    const results = await run();
+    expect(results.map((r: { id: number }) => r.id)).toEqual([0, 1, 2, 3]);
+    expect(results[1]?.words).toContain('skipped: the token reaches no active bank account');
+    expect(results[1]?.held).toBeNull();
+  });
+
   it('adds check 5 only on request: a burst from two adapters meets the 429 and the pause recovers', async () => {
     const plain = await setup().run();
     expect(plain.some((r: { id: number }) => r.id === 5)).toBe(false);
@@ -135,6 +143,9 @@ describe('sepay-uat-read', () => {
     expect(parseArgs([])).toEqual({ checks: [0, 1, 2, 3], limits: false });
     expect(parseArgs(['--checks', '0,2', '--limits'])).toEqual({ checks: [0, 2], limits: true });
     expect(() => parseArgs(['--checks', '4'])).toThrow(/check 5 is --limits/);
+    expect(() => parseArgs(['--checks', ''])).toThrow(/check 5 is --limits/);
+    expect(() => parseArgs(['--checks', '0,,1'])).toThrow(/check 5 is --limits/);
+    expect(() => parseArgs(['--checks'])).toThrow(/check 5 is --limits/);
     expect(() => parseArgs(['--token', 'abc'])).toThrow(/unknown option/);
   });
 
