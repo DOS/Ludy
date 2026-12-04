@@ -190,6 +190,7 @@ import {
   compareSignPdfVersions,
   draftSignCommentReply,
   draftEnvelopePostSealSummary,
+  draftSignInviteMessage,
   evaluateEnvelopePlaybook,
   generateSignApprovalBrief,
   prefillSignTemplateVariables,
@@ -7863,6 +7864,19 @@ export function createRpcHandler(
             }),
           ),
         ),
+        draft_invite: os.sign.ai.draft_invite.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            draftSignInviteMessage({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
       },
       acceptance: {
         draft_summary: os.sign.acceptance.draft_summary.handler(({ context, input }) =>
@@ -8353,6 +8367,13 @@ export function createRpcHandler(
           }),
         ),
         clear: os.sign.depositProfile.clear.handler(signNoIdempotencyCommand('sign.deposit_profile.clear')),
+      },
+      branding: {
+        get: os.sign.branding.get.handler(({ context }) =>
+          inSign(context, (orgId, actor) => runtime.query('sign.branding.get', {}, { actor, orgId })),
+        ),
+        save: os.sign.branding.save.handler(signCommand('sign.branding.save')),
+        reset: os.sign.branding.reset.handler(signCommand('sign.branding.reset')),
       },
       deposit: {
         set: os.sign.deposit.set.handler(signNoIdempotencyCommand('sign.envelope.deposit.set')),

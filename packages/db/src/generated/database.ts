@@ -351,6 +351,7 @@ export interface LudyProjectsSchema {
 
 export interface LudySignSchema {
   'ludy_sign.ai_analysis': SignAiAnalysisTable;
+  'ludy_sign.brand_settings': SignBrandSettingsTable;
   'ludy_sign.bulk_send': SignBulkSendTable;
   'ludy_sign.bulk_send_recipient': SignBulkSendRecipientTable;
   'ludy_sign.ca_signing_request': SignCaSigningRequestTable;
@@ -5694,6 +5695,22 @@ export interface SignAiAnalysisTable {
   prompt_version: Generated<string>;
   completed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_sign.brand_settings */
+export interface SignBrandSettingsTable {
+  org_id: string;
+  id: Generated<string>;
+  display_name: string | null;
+  logo_data_url: string | null;
+  accent_color: string | null;
+  footer_text: string | null;
+  default_email_greeting: string | null;
+  hide_ludy_badge: Generated<boolean>;
+  version: Generated<number>;
+  updated_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_sign.bulk_send_recipient */

@@ -358,3 +358,19 @@ export {
   signApprovalQueries,
   type SignApprovalBriefSource,
 } from './approval.ts';
+export {
+  checkSignBrandLogoDataUrl,
+  normalizeSignBrandAccent,
+  normalizeSignBrandText,
+  readSignMailBranding,
+  signBrandContrastOnWhite,
+  signBrandingCommands,
+  signBrandingGet,
+  signBrandingQueries,
+  signBrandingReset,
+  signBrandingSave,
+  type SignBrandLogoCheck,
+  type SignBrandLogoType,
+  type SignMailBranding,
+} from './branding.ts';
+export type { SignInviteDraftSource } from './queries.ts';
