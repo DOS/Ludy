@@ -491,7 +491,7 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
       title: 'Gửi hợp đồng',
       who: 'Recorder',
       whoUserId: users.recorder,
-      when: null,
+      when: 'thứ sáu',
       whenDate: null,
       transcriptSeconds: 30,
     });
