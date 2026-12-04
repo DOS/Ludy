@@ -5703,7 +5703,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           name: `RLS view ${tag()}`,
           view_mode: 'board',
           filters: '{}',
-          shared: true,
+          shared: 'true',
         },
       };
     },
@@ -9023,10 +9023,15 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               `uninvited plain member reads only org-visible row of ${table} (hiding all private project rows)`,
             ).toEqual([orgRowId]);
 
+            const appCols = columnsToUpdate(table, 'ludy_app');
             const requiredAppOps = USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS.get(table);
             expect(requiredAppOps, `${table} must declare required ludy_app operations`).toBeDefined();
             for (const op of requiredAppOps!) {
-              expect(can(table, 'ludy_app', op), `ludy_app must hold ${op} on ${table}`).toBe(true);
+              const held =
+                op === 'UPDATE' && USER_OWNED_WRITE_TABLES.has(table)
+                  ? can(table, 'ludy_app', op) || appCols.length > 0
+                  : can(table, 'ludy_app', op);
+              expect(held, `ludy_app must hold ${op} on ${table}`).toBe(true);
             }
 
             const writeLabelId = ownedPriv ? undefined : extraPrivLabel?.id;
@@ -9042,13 +9047,23 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               RLS_DENIED,
               `invited plain member inserting into uninvited private project on ${table}`,
             );
+            if (USER_OWNED_WRITE_TABLES.has(table)) {
+              const spoofedInsert = insertSql({
+                table,
+                values: { ...nextPrivRow(priv, invitedProjectMemberUser, writeLabelId), user_id: orgs.A.owner },
+              });
+              expectDenied(
+                await probe(invitedProjectMember, (c) => c.query(spoofedInsert.text, spoofedInsert.values)),
+                RLS_DENIED,
+                `invited plain member spoofing another user_id when inserting into ${table}`,
+              );
+            }
             const allowedPrivInsert = insertSql({ table, values: nextPrivRow(writePriv, invitedProjectMemberUser, writeLabelId) });
             expect(
               await probe(invitedProjectMember, (c) => c.query(allowedPrivInsert.text, allowedPrivInsert.values)),
               `authorized project writer inserting into private project on ${table}`,
             ).toMatchObject({ ok: true, rowCount: 1 });
 
-            const appCols = columnsToUpdate(table, 'ludy_app');
             if (requiredAppOps!.includes('UPDATE')) {
               expect(appCols.length, `ludy_app must have updatable columns on ${table}`).toBeGreaterThan(0);
             }
@@ -9075,6 +9090,28 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
                 await probe(invitedProjectMember, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, otherPriv.rowId])),
                 `invited plain member updating uninvited private project row on ${table}`,
               ).toMatchObject({ ok: true, rowCount: 0 });
+              if (USER_OWNED_WRITE_TABLES.has(table)) {
+                expect(
+                  await blindUntouchedIds(plainMember, table, appBlind.sql, appBlind.params, [orgRowId, ...privateIds]),
+                  `plain member blind-updating ${table} without WHERE leaves another owner's org-visible and private rows untouched`,
+                ).toEqual([orgRowId, ...privateIds].sort());
+                expect(
+                  await blindUntouchedIds(invitedProjectMember, table, appBlind.sql, appBlind.params, [orgRowId, writePriv.rowId, priv.rowId, otherPriv.rowId]),
+                  `invited plain member blind-updating ${table} without WHERE updates only own row and leaves other owners' shared rows untouched`,
+                ).toEqual([orgRowId, priv.rowId, otherPriv.rowId].sort());
+                expect(
+                  await probe(plainMember, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, orgRowId])),
+                  `plain member updating another owner's org-visible shared row on ${table}`,
+                ).toMatchObject({ ok: true, rowCount: 0 });
+                expect(
+                  await probe(invitedProjectMember, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, orgRowId])),
+                  `invited plain member updating another owner's org-visible shared row on ${table}`,
+                ).toMatchObject({ ok: true, rowCount: 0 });
+                expect(
+                  await probe(invitedProjectMember, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, priv.rowId])),
+                  `invited plain member updating another owner's invited private shared row on ${table}`,
+                ).toMatchObject({ ok: true, rowCount: 0 });
+              }
             } else {
               expect(can(table, 'ludy_app', 'UPDATE'), `ludy_app must not hold table UPDATE on ${table} without updatable columns`).toBe(false);
               expectDenied(
@@ -9092,6 +9129,16 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               await blindUntouchedIds(invitedProjectMember, table, `DELETE FROM ${table}`, [], [writePriv.rowId, otherPriv.rowId]),
               `authorized project writer blind-deleting ${table} without WHERE deletes permitted private row and leaves other private project untouched`,
             ).toEqual([otherPriv.rowId]);
+            if (USER_OWNED_WRITE_TABLES.has(table)) {
+              expect(
+                await blindUntouchedIds(plainMember, table, `DELETE FROM ${table}`, [], [orgRowId, ...privateIds]),
+                `plain member blind-deleting ${table} without WHERE leaves another owner's org-visible and private rows untouched`,
+              ).toEqual([orgRowId, ...privateIds].sort());
+              expect(
+                await blindUntouchedIds(invitedProjectMember, table, `DELETE FROM ${table}`, [], [orgRowId, writePriv.rowId, priv.rowId, otherPriv.rowId]),
+                `invited plain member blind-deleting ${table} without WHERE deletes only own row and leaves other owners' shared rows untouched`,
+              ).toEqual([orgRowId, priv.rowId, otherPriv.rowId].sort());
+            }
             expect(
               await probe(plainMember, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, writePriv.rowId])),
               `uninvited plain member deleting private project row on ${table}`,
@@ -9104,6 +9151,20 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               await probe(invitedProjectMember, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, otherPriv.rowId])),
               `invited plain member deleting uninvited private project row on ${table}`,
             ).toMatchObject({ ok: true, rowCount: 0 });
+            if (USER_OWNED_WRITE_TABLES.has(table)) {
+              expect(
+                await probe(plainMember, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, orgRowId])),
+                `plain member deleting another owner's org-visible shared row on ${table}`,
+              ).toMatchObject({ ok: true, rowCount: 0 });
+              expect(
+                await probe(invitedProjectMember, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, orgRowId])),
+                `invited plain member deleting another owner's org-visible shared row on ${table}`,
+              ).toMatchObject({ ok: true, rowCount: 0 });
+              expect(
+                await probe(invitedProjectMember, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, priv.rowId])),
+                `invited plain member deleting another owner's invited private shared row on ${table}`,
+              ).toMatchObject({ ok: true, rowCount: 0 });
+            }
 
             const agentReadAll = expectRows(
               await probe(orgAgentActor, (c) => c.query(`SELECT id::text AS org FROM ${table}`)),
