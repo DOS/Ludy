@@ -421,5 +421,27 @@ suite('the aging and the ranking of parties (#5338)', () => {
       await aging(o, { side: 'payable' });
       expect(await rows()).toBe(before);
     });
+
+    it('ranks annual sales and purchases across a non-calendar fiscal year (#1404)', async () => {
+      const o = await org();
+      await rt.execute(
+        'kernel.tax_profile.save',
+        { obligations: ['financial_statements'], pitFilingPeriod: null, fiscalYearEndMonth: 3 },
+        { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+      );
+      const a = await party(o, 'Khách FY3 A');
+      const b = await party(o, 'Khách FY3 B');
+      // Outside FY 2026 (2025-04-01..2026-03-31) vs inside FY 2026.
+      await sale(o, a, '1', '2025-03-25', '9000');
+      await sale(o, a, '2', '2025-04-05', '1200');
+      await sale(o, b, '3', '2026-03-30', '2500');
+      await sale(o, b, '4', '2026-04-02', '8000');
+      const r = await ranking(o, { side: 'sales', period: '2026' });
+      expect(r).toMatchObject({ side: 'sales', period: '2026', from: '2025-04-01', to: '2026-03-31', total: '3700', partyCount: 2 });
+      expect(r.parties).toEqual([
+        { name: 'Khách FY3 B', amount: '2500' },
+        { name: 'Khách FY3 A', amount: '1200' },
+      ]);
+    });
   });
 });

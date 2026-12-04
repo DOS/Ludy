@@ -84,9 +84,15 @@ function declinedTitle(days: number): TodayTitle {
  */
 export function signTodayItemsOf(
   rows: readonly SignTodayEnvelopeRow[],
-  options: { userId: string; role: MemberRole | null; now: Date; totalCount?: number | undefined },
+  options: {
+    userId: string;
+    role: MemberRole | null;
+    now: Date;
+    totalCount?: number | undefined;
+    countersignEnvelopeIds?: ReadonlySet<string> | undefined;
+  },
 ): TodayItem[] {
-  const { userId, role, now } = options;
+  const { userId, role, now, countersignEnvelopeIds } = options;
   if (role === null || role === 'viewer') return [];
 
   const nowMs = now.getTime();
@@ -104,6 +110,21 @@ export function signTodayItemsOf(
     if (!canAccessEnvelopeRow(visibilityCtx, row)) continue;
 
     const href = `/sign/envelopes/${row.id}`;
+
+    if (countersignEnvelopeIds?.has(row.id) && (row.status === 'sent' || row.status === 'in_progress')) {
+      prioritized.push({
+        priority: 0,
+        sortMs: 0,
+        envelopeId: row.id,
+        item: {
+          kind: 'proposal',
+          app: 'sign',
+          id: `countersign:${row.id}`,
+          title: { key: 'sign.countersignReady', params: {} },
+          href,
+        },
+      });
+    }
 
     if (row.status === 'declined') {
       if (row.decline_acknowledged_at !== undefined && row.decline_acknowledged_at !== null) continue;
@@ -205,11 +226,12 @@ export const signToday = defineQuery({
 
     const isDeclinedRecentExpr = sql<boolean>`status = 'declined' AND decline_acknowledged_at IS NULL AND COALESCE(declined_at, updated_at) >= ${declinedCutoff}`;
     const isExpiringSoonExpr = sql<boolean>`status IN ('sent', 'in_progress') AND expires_at IS NOT NULL AND expires_at > ${now} AND expires_at <= ${expiringUntil}`;
+    const isCountersignReadyExpr = sql<boolean>`status IN ('sent', 'in_progress') AND inspect_status = 'passed' AND (expires_at IS NULL OR expires_at > ${now}) AND EXISTS (SELECT 1 FROM ludy_sign.signer s WHERE s.org_id = ludy_sign.envelope.org_id AND s.envelope_id = ludy_sign.envelope.id AND s.user_id = ${ctx.actor.userId}::uuid AND s.status IN ('pending', 'viewed') AND s.signer_role IN ('signer', 'approver'))`;
 
     let base = ctx.trx
       .selectFrom('ludy_sign.envelope')
       .where('org_id', '=', ctx.orgId)
-      .where(sql<boolean>`((${isDeclinedRecentExpr}) OR (${isExpiringSoonExpr}))`);
+      .where(sql<boolean>`((${isDeclinedRecentExpr}) OR (${isExpiringSoonExpr}) OR (${isCountersignReadyExpr}))`);
     base = applyEnvelopeVisibilityFilter(base, ctx);
     base = applyMeetingMinutesVisibilityFilter(base, ctx);
 
@@ -224,10 +246,16 @@ export const signToday = defineQuery({
         'declined_at',
         'decline_acknowledged_at',
         'updated_at',
+        sql<boolean>`(${isCountersignReadyExpr})`.as('is_countersign_ready'),
       ])
-      .orderBy(sql`CASE WHEN status = 'declined' THEN 0 ELSE 1 END ASC`)
       .orderBy(
-        sql`CASE WHEN status = 'declined' THEN NULL ELSE expires_at END ASC NULLS FIRST`,
+        sql`CASE WHEN status = 'declined' THEN 0 WHEN (${isCountersignReadyExpr}) THEN 1 ELSE 2 END ASC`,
+      )
+      .orderBy(
+        sql`CASE WHEN status = 'declined' THEN NULL WHEN (${isCountersignReadyExpr}) THEN expires_at ELSE NULL END ASC NULLS LAST`,
+      )
+      .orderBy(
+        sql`CASE WHEN status = 'declined' THEN NULL WHEN (${isCountersignReadyExpr}) THEN NULL ELSE expires_at END ASC NULLS FIRST`,
       )
       .orderBy(
         sql`CASE WHEN status = 'declined' THEN COALESCE(declined_at, updated_at) ELSE NULL END DESC NULLS LAST`,
@@ -235,6 +263,8 @@ export const signToday = defineQuery({
       .orderBy('id', 'asc')
       .limit(SIGN_TODAY_ROW_LIMIT)
       .execute();
+
+    const countersignSet = new Set(rows.filter((r) => r.is_countersign_ready).map((r) => r.id));
 
     let totalCount: number | undefined;
     if (rows.length === SIGN_TODAY_ROW_LIMIT) {
@@ -246,6 +276,7 @@ export const signToday = defineQuery({
       userId: ctx.actor.userId,
       role: ctx.role,
       now,
+      ...(countersignSet.size > 0 ? { countersignEnvelopeIds: countersignSet } : {}),
       ...(totalCount === undefined ? {} : { totalCount }),
     });
   },

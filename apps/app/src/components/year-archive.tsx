@@ -55,7 +55,7 @@ function OwnerYearArchive() {
   if (list.error) return <ErrorText>{errorMessage(list.error)}</ErrorText>;
   const data = list.data;
   if (!data) return null;
-  const years = archivableYears(data.lockedThrough, data.archives, Date.now());
+  const years = archivableYears(data.lockedThrough, data.archives, Date.now(), data.fiscalYearEndMonth ?? 12, data.vatFilingPeriod ?? null);
   const year = picked !== null && years.includes(picked) ? picked : years[0];
   const stepUp = isStepUpRequired(build.error);
 

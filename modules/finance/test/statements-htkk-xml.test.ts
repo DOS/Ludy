@@ -6,7 +6,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { B01_CODES, B02_CODES, F01_ACCOUNTS, HTKK_BCTC, buildStatementsXml, f01Values, statementValues, type BctcInput, type BctcTaxpayer } from '../src/domain/statements-htkk-xml.ts';
+import { B01_CODES, B02_CODES, B03_DIRECT_CODES, F01_ACCOUNTS, HTKK_BCTC, buildStatementsXml, f01Values, statementValues, type BctcInput, type BctcTaxpayer } from '../src/domain/statements-htkk-xml.ts';
 import { trialBalance, type ChartAccount, type PeriodLine } from '../src/domain/ledger-reports.ts';
 import { B01_LINES, B02_LINES, type ReportLine } from '../src/domain/tt133-reports.ts';
 import { HtkkAmountError } from '../src/domain/vat-01gtgt-xml.ts';
@@ -233,6 +233,16 @@ describe('buildStatementsXml', () => {
     expect(text.get(`${PL}/PL_CDTK/SoDuCuoiKy/Co/tongCong`)).toBe('100200000');
   });
 
+  it('writes fiscal year boundary dates when fiscalYearEndMonth is not December', () => {
+    const xml = build('fiscal-march', input({ year: 2026, fiscalYearEndMonth: 3 }));
+    const { text } = read(xml);
+    expect(text.get(`${TK}/KyKKhaiThue/kieuKy`)).toBe('Y');
+    expect(text.get(`${TK}/KyKKhaiThue/kyKKhai`)).toBe('2026');
+    expect(text.get(`${TK}/KyKKhaiThue/kyKKhaiTuNgay`)).toBe('01/04/2025');
+    expect(text.get(`${TK}/KyKKhaiThue/kyKKhaiDenNgay`)).toBe('31/03/2026');
+    expect(() => buildStatementsXml(input({ year: 2026, fiscalYearEndMonth: 2 }), taxpayer, { today: '2026-04-15' })).toThrow(/quarter boundary/);
+  });
+
   it('escapes the org name and keeps it and the address on one line', () => {
     const xml = build('escape', input(), { taxCode: '0101234564', name: 'A & B <"Ludy">\n  Demo', address: null });
     const { text } = read(xml);
@@ -244,5 +254,48 @@ describe('buildStatementsXml', () => {
     expect(() => buildStatementsXml(input(), { ...taxpayer, taxCode: '123' }, { today: '2027-03-15' })).toThrow(/tax code/);
     expect(() => buildStatementsXml(input(), taxpayer, { today: '15/03/2027' })).toThrow(/not a date/);
     expect(() => buildStatementsXml(input({ year: 1999 }), taxpayer, { today: '2027-03-15' })).toThrow(/not a year/);
+  });
+
+  it('emits optional PL_LCTTTT between PL_KQHDSXKD and PL_CDTK when cashFlowMethod is direct (#967)', () => {
+    const base = input();
+    const xml = build('with-b03-direct', {
+      ...base,
+      cashFlowMethod: 'direct',
+      current: {
+        ...base.current,
+        b03: [line('01', '200000000'), line('02', '-80000000'), line('60', '100000000')],
+      },
+      previous: {
+        ...base.previous,
+        b03: [line('01', '100000000'), line('60', '0')],
+      },
+    });
+    const { paths, text } = read(xml);
+    const kqIndex = paths.indexOf(`${PL}/PL_KQHDSXKD`);
+    const b03Index = paths.indexOf(`${PL}/PL_LCTTTT`);
+    const cdtkIndex = paths.indexOf(`${PL}/PL_CDTK`);
+    expect(kqIndex).toBeGreaterThan(-1);
+    expect(b03Index).toBeGreaterThan(kqIndex);
+    expect(cdtkIndex).toBeGreaterThan(b03Index);
+
+    const b03Start = paths.indexOf(`${PL}/PL_LCTTTT`);
+    const b03Slice = paths.slice(b03Start, cdtkIndex);
+    expect(b03Slice).toEqual([
+      `${PL}/PL_LCTTTT`,
+      `${PL}/PL_LCTTTT/ThuyetMinh`,
+      ...ct(`${PL}/PL_LCTTTT/ThuyetMinh`, B03_DIRECT_CODES),
+      `${PL}/PL_LCTTTT/NamNay`,
+      ...ct(`${PL}/PL_LCTTTT/NamNay`, B03_DIRECT_CODES),
+      `${PL}/PL_LCTTTT/NamTruoc`,
+      ...ct(`${PL}/PL_LCTTTT/NamTruoc`, B03_DIRECT_CODES),
+    ]);
+
+    expect(text.get(`${PL}/PL_LCTTTT/NamNay/ct01`)).toBe('200000000');
+    expect(text.get(`${PL}/PL_LCTTTT/NamNay/ct02`)).toBe('-80000000');
+    expect(text.get(`${PL}/PL_LCTTTT/NamNay/ct20`)).toBe('120000000');
+    expect(text.get(`${PL}/PL_LCTTTT/NamNay/ct50`)).toBe('120000000');
+    expect(text.get(`${PL}/PL_LCTTTT/NamNay/ct60`)).toBe('100000000');
+    expect(text.get(`${PL}/PL_LCTTTT/NamNay/ct70`)).toBe('220000000');
+    expect(text.get(`${PL}/PL_LCTTTT/NamTruoc/ct70`)).toBe('100000000');
   });
 });

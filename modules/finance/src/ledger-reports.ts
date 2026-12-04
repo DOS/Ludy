@@ -10,6 +10,7 @@ import type { MemberRole } from '@ludy/db';
 import { zAccountCode, zId, zLedgerPeriod } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { mergeChart, type OrgAccountRow, type Tt133AccountRow } from './accounts.ts';
+import { fiscalYearEndMonthForPeriod, readFiscalYearEndMonth } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import {
   PAYABLE_ACCOUNT,
@@ -85,8 +86,8 @@ const periodTooLarge = () => new DomainError('PERIOD_TOO_LARGE', 422, `Kỳ này
 // in none (four statements could show a reversal in the period without the entry it undoes in the opening balance).
 // The parts are typed Kysely queries; the statement around them only aggregates each into a JSON array. The lines are
 // those of one legal entity (#1280); the chart and the parties are the org's.
-async function loadLedgerData(ctx: QueryContext, periodText: string, legalEntityId: string): Promise<LedgerData> {
-  const period = ledgerPeriod(periodText);
+async function loadLedgerData(ctx: QueryContext, periodText: string, legalEntityId: string, fiscalYearEndMonth?: number): Promise<LedgerData> {
+  const period = ledgerPeriod(periodText, fiscalYearEndMonth ?? (await fiscalYearEndMonthForPeriod(ctx, periodText, legalEntityId)));
   // The org's whole chart (#319): the TT133 accounts and the org's sub-accounts, inactive ones included (posted lines
   // may name them). A sub-account's parent is its parent_code, so it rolls up into its parent like a TT133 account.
   const tt133 = ctx.trx.selectFrom('ludy_finance.account').select(['code', 'name', 'parent_code']);
@@ -212,13 +213,14 @@ async function loadLedgerData(ctx: QueryContext, periodText: string, legalEntity
   };
 }
 
-// The trial balance of a calendar year, for the HTKK statements (#920). A year can hold more lines than the reports
+// The trial balance of a fiscal year, for the HTKK statements (#920). A year can hold more lines than the reports
 // load (LEDGER_LINE_LIMIT), and a filing cannot choose a shorter period, so the year's lines are summed per account
 // and party in SQL instead: trialBalance only adds debits and credits up and nets them per party, so one summed row
 // per (account, party) gives the same balance as every line. The chart, the opening balance and the sums are read in
 // ONE statement, as in loadLedgerData (#365).
-export async function yearTrialBalance(ctx: QueryContext, year: number, legalEntityId: string): Promise<TrialBalance> {
-  const period = ledgerPeriod(String(year));
+export async function yearTrialBalance(ctx: QueryContext, year: number, legalEntityId: string, fiscalYearEndMonth?: number): Promise<TrialBalance> {
+  const fyEndMonth = fiscalYearEndMonth ?? (await readFiscalYearEndMonth(ctx, legalEntityId));
+  const period = ledgerPeriod(String(year), fyEndMonth);
   const tt133 = ctx.trx.selectFrom('ludy_finance.account').select(['code', 'name', 'parent_code']);
   const own = ctx.trx.selectFrom('ludy_finance.org_account').select(['code', 'name', 'parent_code', 'root_code', 'active']).where('org_id', '=', ctx.orgId);
   const kept = sql<string | null>`COALESCE(dp.duplicate_of, l.party_id)`;
@@ -331,10 +333,13 @@ export const ledgerAccountQuery = defineQuery({
 // The whole workbook's content in one read: read by the Excel export only, so it is not in the oRPC contract.
 export const ledgerBookQuery = defineQuery({
   name: 'finance.ledger.book',
-  input: zLedgerPeriodInput,
+  input: zLedgerPeriodInput.extend({ fiscalYearEndMonth: z.number().int().min(1).max(12).optional() }),
   access: ALL,
   handler: async (ctx, input): Promise<LedgerBook> => {
-    const data = await loadLedgerData(ctx, input.period, await resolveLegalEntity(ctx, input.legalEntityId));
+    if (input.fiscalYearEndMonth !== undefined && ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Không thể tự chọn tháng kết thúc năm tài chính');
+    }
+    const data = await loadLedgerData(ctx, input.period, await resolveLegalEntity(ctx, input.legalEntityId), input.fiscalYearEndMonth);
     const base = report(data);
     const ledgers = base.trialBalance.rows.filter((row) => row.level === 0).map((row) => ledgerView(data, row.accountCode));
     return { ...base, ledgers, lines: data.lines.length };

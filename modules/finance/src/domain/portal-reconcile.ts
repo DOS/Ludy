@@ -27,7 +27,8 @@
 // the Ludy side), and in the period it was posted in it is reported as declared_late, so both periods agree with the
 // VAT working instead of one of them silently disagreeing.
 import { PORTAL_INVOICE_STATUSES, RECONCILE_DIFFERENCES, RECONCILE_OUTCOMES, type PortalInvoiceStatus, type ReconcileDifference, type ReconcileOutcome } from '@ludy/kernel-contract';
-import { approxEqual, normalizeNumber, normalizeSeries, type Money } from '@ludy/l10n-vn';
+import { Decimal, approxEqual, normalizeNumber, normalizeSeries, type Money } from '@ludy/l10n-vn';
+import { CURRENCY_MINOR_UNITS } from './money.ts';
 
 export { PORTAL_INVOICE_STATUSES, RECONCILE_DIFFERENCES, RECONCILE_OUTCOMES, type PortalInvoiceStatus, type ReconcileDifference, type ReconcileOutcome };
 
@@ -73,6 +74,8 @@ export interface LudyInvoice {
   sourceFileId: string | null;
   // A recorded document's posting date (its journal entry's date), which picks its VAT period; null for a proposal.
   postingDate: string | null;
+  // True when a foreign-currency invoice lacks stored original foreign amounts (#963).
+  foreignAmountsMissing?: boolean;
 }
 
 // The outcomes (RECONCILE_OUTCOMES, shared with the API contract):
@@ -139,12 +142,23 @@ const looseKeyOf = (series: string, number: string) => `${series}|${normalizeNum
 
 const templatesAgree = (a: string | null, b: string | null) => a === null || b === null || a === b;
 
+function currencyTolerance(currency: string): string {
+  const units = CURRENCY_MINOR_UNITS[currency.toUpperCase()];
+  if (units === undefined) return '0.01';
+  return units === 0 ? '1' : new Decimal(10).pow(-units).toFixed();
+}
+
 function differences(portal: PortalRow, ludy: LudyInvoice): ReconcileDifference[] {
   const out: ReconcileDifference[] = [];
-  if (portal.currency !== ludy.currency) out.push('currency');
-  // Invoices round per line; one dong either way is the same amount.
-  if (portal.total !== null && !approxEqual(portal.total, ludy.total)) out.push('total');
-  if (portal.vatAmount !== null && !approxEqual(portal.vatAmount, ludy.vatAmount)) out.push('vat');
+  if (portal.currency !== ludy.currency || ludy.foreignAmountsMissing) {
+    out.push('currency');
+    // Do not compare raw numbers across different currencies or compare VND book figures against foreign portal numbers.
+    return out;
+  }
+  const tolerance = currencyTolerance(ludy.currency);
+  // Invoices round per line; one minor unit (1 dong for VND, 0.01 for USD) either way is the same amount.
+  if (portal.total !== null && !approxEqual(portal.total, ludy.total, tolerance)) out.push('total');
+  if (portal.vatAmount !== null && !approxEqual(portal.vatAmount, ludy.vatAmount, tolerance)) out.push('vat');
   return out;
 }
 

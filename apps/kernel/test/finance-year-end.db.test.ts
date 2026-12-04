@@ -254,4 +254,63 @@ suite('the year-end checklist', () => {
     await expect(rt.query('finance.year_end', { year: 1999 }, { actor: asUser(o.owner), orgId: o.orgId })).rejects.toBeDefined();
     await expect(rt.query('finance.year_end', { year: 2024, legalEntityId: defaultEntity }, { actor: asUser(other.owner), orgId: other.orgId })).rejects.toBeDefined();
   });
+
+  it('reads balances, depreciation, stock count, lock, and returns by the org fiscal year end (#1404)', async () => {
+    const fyOwner = await person('fy3');
+    const { orgId } = await createOrg(rt, asUser(fyOwner), `Org FY3 ${randomUUID().slice(0, 6)}`);
+    const entity = String((await admin((c) => c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId]))).rows[0]?.id);
+    await rt.execute(
+      'kernel.tax_profile.save',
+      { obligations: ['financial_statements', 'cit_finalization', 'pit_finalization'], pitFilingPeriod: null, fiscalYearEndMonth: 3 },
+      { actor: asUser(fyOwner), orgId, idempotencyKey: randomUUID() },
+    );
+
+    const pId = randomUUID();
+    await admin((c) => c.query("INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'Khách FY3')", [orgId, pId]));
+    // 131 credit in FY 2026 (2026-02-10) and another 331 debit after FY 2026 ends (2026-04-05) -> only 1 balance in FY 2026.
+    const postFyEntry = async (date: string, lines: Array<{ account: string; debit?: string; credit?: string; party?: string | null }>) => {
+      await admin(async (c) => {
+        await c.query('BEGIN');
+        const id = randomUUID();
+        await c.query(`INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, $3, 'fy3', 'finance.journal_voucher', $4, $5)`, [orgId, id, date, randomUUID(), entity]);
+        let n = 1;
+        for (const l of lines) {
+          await c.query(`INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [orgId, id, n++, l.account, l.debit ?? '0', l.credit ?? '0', l.party ?? null, entity]);
+        }
+        await c.query('COMMIT');
+      });
+    };
+    await postFyEntry('2026-02-10', [{ account: '112', debit: '500000' }, { account: '131', credit: '500000', party: pId }]);
+    await postFyEntry('2026-04-05', [{ account: '331', debit: '200000', party: pId }, { account: '112', credit: '200000' }]);
+
+    // Asset starting April 2025 (12 months -> all 12 in FY 2026).
+    const asset = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.fixed_asset (org_id, id, kind, name, cost, asset_account, accumulated_account, expense_account, start_month, months, legal_entity_id)
+         VALUES ($1, $2, 'fixed_asset', 'Máy chủ', 1200000, '211', '214', '6422', '2025-04-01', 12, $3)`,
+        [orgId, asset, entity],
+      ),
+    );
+    // Stock item with confirmed count in March 2026 (the last month of FY 2026).
+    await admin((c) => c.query("INSERT INTO ludy_finance.stock_item (org_id, legal_entity_id, code, name, unit, stock_account) VALUES ($1, $2, 'HH2', 'Hàng 2', 'cái', '156')", [orgId, entity]));
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query("SET LOCAL session_replication_role = 'replica'");
+      await c.query("INSERT INTO ludy_finance.stock_count (org_id, legal_entity_id, count_date, status, confirmed_at, confirmed_by, created_by) VALUES ($1, $2, '2026-03-31', 'confirmed', now(), $3, $3)", [orgId, entity, fyOwner]);
+      await c.query('COMMIT');
+    });
+    // Lock through March 2026.
+    await rt.execute('finance.period.lock', { month: '2026-03' }, { actor: asMfa(fyOwner), orgId });
+
+    const view = await yearEnd(2026, fyOwner, orgId, entity);
+    expect(view.over).toBe(true);
+    expect(item(view, 'balances')).toEqual({ key: 'balances', state: 'open', waiting: false, count: 1, due: null });
+    expect(item(view, 'depreciation')).toEqual({ key: 'depreciation', state: 'open', waiting: false, count: 12, due: null });
+    expect(item(view, 'stock_count')).toEqual({ key: 'stock_count', state: 'done', waiting: false, count: 0, due: null });
+    expect(item(view, 'months_locked')).toEqual({ key: 'months_locked', state: 'done', waiting: false, count: 0, due: null });
+    expect(item(view, 'statements')).toEqual({ key: 'statements', state: 'open', waiting: false, count: 1, due: '2026-06-29' });
+    expect(item(view, 'cit')).toEqual({ key: 'cit', state: 'open', waiting: false, count: 1, due: '2026-06-30' });
+    expect(item(view, 'pit')).toMatchObject({ key: 'pit', state: 'open', due: '2027-03-31' });
+  });
 });
