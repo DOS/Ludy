@@ -215,7 +215,7 @@ describe('checkQuoteCheck', () => {
     expect(out.discrepancies[0]).toEqual({
       field: 'line',
       lineNo: 1,
-      quoteSnippet: '#1: Gói CRM tiêu chuẩn | 1 gói | @10000000 | =10000000',
+      quoteSnippet: '#1: Gói CRM tiêu chuẩn | 1 gói | x 10000000 | =10000000',
       citation: {
         kind: 'decision',
         meetingId: MEETING_1,

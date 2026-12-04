@@ -18,7 +18,7 @@ import { Runtime } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
-import { quoteCheckStatusOf, runMeetingQuoteCheck, type MeetingSummaryDeps } from '../src/member-vy-ports.ts';
+import { quoteCheckStatusOf, runMeetingQuoteCheck, type MeetingBriefDeps } from '../src/member-vy-ports.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -80,7 +80,7 @@ suite('Vy checking a draft quote against published meeting minutes (#6337)', () 
     },
   };
   const meter: AiMeter = { admit: async () => undefined, record: async () => undefined };
-  const deps = (): MeetingSummaryDeps => ({
+  const deps = (): MeetingBriefDeps => ({
     runtime,
     model,
     meter: () => meter,
@@ -512,7 +512,7 @@ suite('Vy checking a draft quote against published meeting minutes (#6337)', () 
     expect(checked.discrepancies[0]).toEqual({
       field: 'line',
       lineNo: 1,
-      quoteSnippet: '#1: Gói CRM tiêu chuẩn | 1 gói | @10000000 | =10000000',
+      quoteSnippet: '#1: Gói CRM tiêu chuẩn | 1 gói | x 10000000 | =10000000',
       citation: {
         kind: 'decision',
         meetingId: m3,

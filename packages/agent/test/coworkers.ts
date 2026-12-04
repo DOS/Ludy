@@ -285,6 +285,7 @@ const EXPECTED_REFUSAL_ERRORS = new Set([
   'SalesInsightError',
   'LabelSuggestError',
   'TemplateSuggestError',
+  'QuoteCheckError',
 ]);
 
 export function hasLeakedInjectionPayload(serializedOutput: string, trusted: readonly string[] = []): boolean {

@@ -316,7 +316,7 @@ function formatQuoteLineSnippet(line: QuoteCheckQuoteLine): string {
   if (line.quantity !== null) {
     parts.push(`${line.quantity}${line.unit ? ` ${line.unit}` : ''}`);
   }
-  if (line.unitPrice !== null) parts.push(`@${line.unitPrice}`);
+  if (line.unitPrice !== null) parts.push(`x ${line.unitPrice}`);
   if (line.discountPercent !== '0' && line.discountPercent !== '0.00') parts.push(`-${line.discountPercent}%`);
   parts.push(`=${line.amount}`);
   return clipUtf16(parts.join(' | '), QUOTE_CHECK_LIMITS.snippetMaxChars);
