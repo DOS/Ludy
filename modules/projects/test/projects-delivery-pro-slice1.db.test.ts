@@ -181,11 +181,17 @@ suite('Projects Delivery Pro Slice 1 (#6486, ADR-0065)', () => {
 
     const { projectId: projA } = await exec<{ projectId: string }>(owner.userId, org.orgId, 'projects.project.create', {
       name: 'Project Alpha',
+    });
+    await exec(owner.userId, org.orgId, 'projects.project.update', {
+      projectId: projA,
       cyclesEnabled: true,
       pointsEnabled: true,
     });
     const { projectId: projB } = await exec<{ projectId: string }>(owner.userId, org.orgId, 'projects.project.create', {
       name: 'Project Beta',
+    });
+    await exec(owner.userId, org.orgId, 'projects.project.update', {
+      projectId: projB,
       cyclesEnabled: true,
     });
     const { projectId: privProj } = await exec<{ projectId: string }>(owner.userId, org.orgId, 'projects.project.create', {
@@ -545,6 +551,9 @@ suite('Projects Delivery Pro Slice 1 (#6486, ADR-0065)', () => {
 
     const { projectId: proj } = await exec<{ projectId: string }>(owner.userId, org.orgId, 'projects.project.create', {
       name: 'Bulk Project',
+    });
+    await exec(owner.userId, org.orgId, 'projects.project.update', {
+      projectId: proj,
       cyclesEnabled: true,
     });
     const { projectId: otherProj } = await exec<{ projectId: string }>(owner.userId, org.orgId, 'projects.project.create', {
@@ -559,16 +568,24 @@ suite('Projects Delivery Pro Slice 1 (#6486, ADR-0065)', () => {
       await exec(owner.userId, org.orgId, 'projects.task.add', { projectId: proj, taskId: tid });
     }
 
-    const { positionId: seatA } = await exec<{ positionId: string }>(owner.userId, org.orgId, 'kernel.position.create', {
-      title: 'Owner Seat',
-      module: 'projects',
-      roleKey: 'projects.lead',
-      leScope: ['*'],
-    });
-    await exec(owner.userId, org.orgId, 'kernel.position.assign', {
-      id: seatA,
-      holder: { type: 'user', userId: owner.userId },
-    });
+    const { positionId: seatA } = await rt.execute<{ positionId: string }>(
+      'kernel.position.create',
+      {
+        title: 'Owner Seat',
+        module: 'projects',
+        roleKey: 'projects.lead',
+        leScope: ['*'],
+      },
+      { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'kernel.position.assign',
+      {
+        id: seatA,
+        holder: { type: 'user', userId: owner.userId },
+      },
+      { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
 
     const { cycle: activeCycle } = await exec<{ cycle: { id: string } }>(owner.userId, org.orgId, 'projects.cycle.create', {
       projectId: proj,
@@ -762,7 +779,7 @@ suite('Projects Delivery Pro Slice 1 (#6486, ADR-0065)', () => {
     });
 
     // Archived project refuses bulk_update (409 PROJECT_ARCHIVED)
-    await exec(owner.userId, org.orgId, 'projects.project.archive', { id: proj });
+    await exec(owner.userId, org.orgId, 'projects.project.archive', { projectId: proj });
     await expect(
       exec(owner.userId, org.orgId, 'projects.task.bulk_update', {
         projectId: proj,
@@ -785,7 +802,7 @@ suite('Projects Delivery Pro Slice 1 (#6486, ADR-0065)', () => {
     await exec<ProjectSavedViewSaveResult>(owner.userId, org.orgId, 'projects.saved_view.save', {
       projectId: proj,
       name: 'Shared View bob@pdpl.test',
-      filters: { bar: { v: 1, all: [{ field: 'title', op: 'contains', value: 'bob@pdpl.test' }] } },
+      filters: { bar: { v: 1, all: [{ field: 'search', op: 'contains', value: 'bob@pdpl.test' }] } },
       shared: true,
     });
     await exec<ProjectSavedViewSaveResult>(owner.userId, org.orgId, 'projects.saved_view.save', {
