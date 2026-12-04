@@ -326,7 +326,7 @@ export function EmailCampaignsPanel({
   const openPreview = async (target: EmailPreviewTicketInput) => {
     setPreviewLoading(true);
     setPreviewError(null);
-    setPreviewImagesBlocked(target.source === 'campaign' && detail?.campaign.id === target.campaignId && detail.campaign.aiDrafted);
+    setPreviewImagesBlocked(target.source === 'campaign' && detail !== undefined && detail.campaign.id === target.campaignId && detail.campaign.aiDrafted);
     try {
       const ticket = await fetchEmailPreviewTicket(target);
       setPreviewUrl(ticket.previewUrl);
