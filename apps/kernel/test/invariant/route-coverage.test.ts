@@ -143,16 +143,16 @@ const PUBLIC: Record<string, string> = {
     'sandboxed email template preview (#541, Email E4, email plan section 3.5): ticket-authenticated HTML preview served only for sandboxed iframe embedding (no allow-scripts, no allow-same-origin, strict CSP, nosniff, private no-store, no-referrer); ticket minted behind authenticate() for org managers with email app on, re-checks session standing on every GET',
   '/-/c/:token':
     'public Email campaign click-count and safe-redirect endpoint (#545, Email E8, ADR-0034): GET only verifies the HMAC-SHA256 token against the dedicated click/unsubscribe key ring (zero PII in the token), gates via publicPageAllowed (org_app_on + billing entitlement), resolves target_url and revision strictly from ludy_email.campaign_link in the database so no open redirect is possible, refuses tampered, unknown, expired, or off-org tokens with a generic 404 without mutating state or redirecting, sets strict CSP, no-store, no-referrer, and noindex headers, and increments click_count only when marketing_setting.click_tracking_enabled is true',
+  '/api/bot/exchange':
+    'meeting bot grant exchange (#6081, L4b-3, ADR-0052): not behind a browser session; the bot proves itself with the single-use capture grant of #6089 (stored only as a hash, spent once under a row lock, one meeting, short expiry) and gets a short-lived session token stored only as a hash; behind the MEETINGS_BOT flag, org_app_on + entitlement checks, a per-IP rate limit and a small body cap, one refusal for every reason with no hint',
+  '/api/bot/chunk':
+    'meeting bot audio piece (#6081, L4b-3, ADR-0052): not behind a browser session; authenticated by the session token the exchange issued (checked against its stored hash in the same transaction: claimed, unexpired, capture open, recorder still an active member, meetings app on + entitled), the actor is the recorder with the bot facet and reaches only meetings.bot.chunk; 401 with no hint for every reason, piece size, count and rate caps, behind the MEETINGS_BOT flag',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/api/bot/exchange':
-    'meeting bot grant exchange (#6081, L4b-3, ADR-0052): not behind a browser session; the bot proves itself with the single-use capture grant of #6089 (stored only as a hash, spent once under a row lock, one meeting, short expiry) and gets a short-lived session token stored only as a hash; behind the MEETINGS_BOT flag, a per-IP rate limit and a small body cap, one refusal for every reason with no hint',
-  '/api/bot/chunk':
-    'meeting bot audio piece (#6081, L4b-3, ADR-0052): not behind a browser session; authenticated by the session token the exchange issued (checked against its stored hash in the same transaction: claimed, unexpired, capture open, recorder still an active member), the actor is the recorder with the bot facet and reaches only meetings.bot.chunk; 401 with no hint for every reason, piece size, count and rate caps, behind the MEETINGS_BOT flag',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

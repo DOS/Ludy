@@ -66,9 +66,26 @@ function monthRange(month: string): { start: string; end: string } {
   return { start: `${month}-01`, end: `${month}-${String(lastDay).padStart(2, '0')}` };
 }
 
+const MAX_ATTENDANCE_PAIR_SPAN_MS = 24 * 60 * 60 * 1000;
+
 function elapsedMinutes(checkedInAt: Date, checkedOutAt: Date): number {
   const diff = Math.floor((checkedOutAt.getTime() - checkedInAt.getTime()) / 60_000);
   return Math.min(1440, Math.max(0, diff));
+}
+
+function assertValidCheckPair(checkIn: Date | null, checkOut: Date | null): void {
+  if (!checkIn || !checkOut) return;
+  const spanMs = checkOut.getTime() - checkIn.getTime();
+  if (spanMs < 0) {
+    throw new DomainError('HR_ATTENDANCE_TIME_INVALID', 422, 'Giờ check-out không thể sớm hơn giờ check-in');
+  }
+  if (spanMs > MAX_ATTENDANCE_PAIR_SPAN_MS) {
+    throw new DomainError(
+      'HR_ATTENDANCE_TIME_INVALID',
+      422,
+      'Khoảng thời gian giữa giờ check-in và giờ check-out không được vượt quá 24 giờ',
+    );
+  }
 }
 
 async function computeShiftTripMatchSets(
@@ -359,11 +376,18 @@ export const selfAttendanceCorrectionSubmit = defineCommand({
 
     const existingLog = await ctx.trx
       .selectFrom('ludy_hr.attendance_log')
-      .select(['id'])
+      .select(['id', 'checked_in_at', 'checked_out_at'])
       .where('org_id', '=', ctx.orgId)
       .where('employee_id', '=', emp.id)
       .where('work_date', '=', parsed.attendanceDate)
       .executeTakeFirst();
+
+    const requestedCheckIn = parsed.requestedCheckIn ? new Date(parsed.requestedCheckIn) : null;
+    const requestedCheckOut = parsed.requestedCheckOut ? new Date(parsed.requestedCheckOut) : null;
+    assertValidCheckPair(
+      requestedCheckIn ?? existingLog?.checked_in_at ?? null,
+      requestedCheckOut ?? existingLog?.checked_out_at ?? null,
+    );
 
     let initialStatus: 'pending_l1' | 'pending_final' = 'pending_final';
     if (lockedEmp.department_id !== null) {
@@ -400,8 +424,8 @@ export const selfAttendanceCorrectionSubmit = defineCommand({
         attendance_log_id: existingLog?.id ?? null,
         kind: parsed.kind,
         attendance_date: parsed.attendanceDate,
-        requested_check_in: parsed.requestedCheckIn ? new Date(parsed.requestedCheckIn) : null,
-        requested_check_out: parsed.requestedCheckOut ? new Date(parsed.requestedCheckOut) : null,
+        requested_check_in: requestedCheckIn,
+        requested_check_out: requestedCheckOut,
         reason: parsed.reason,
         status: initialStatus,
         created_by: callerUserId,
@@ -695,9 +719,7 @@ export const attendanceCorrectionApproveFinal = defineCommand({
 
     const nextCheckIn = existing.requested_check_in ?? logRow?.checked_in_at ?? null;
     const nextCheckOut = existing.requested_check_out ?? logRow?.checked_out_at ?? null;
-    if (nextCheckIn && nextCheckOut && nextCheckOut.getTime() < nextCheckIn.getTime()) {
-      throw new DomainError('HR_ATTENDANCE_TIME_INVALID', 422, 'Giờ check-out không thể sớm hơn giờ check-in');
-    }
+    assertValidCheckPair(nextCheckIn, nextCheckOut);
 
     const workedMinutes =
       nextCheckIn && nextCheckOut ? elapsedMinutes(nextCheckIn, nextCheckOut) : logRow?.worked_minutes ?? null;

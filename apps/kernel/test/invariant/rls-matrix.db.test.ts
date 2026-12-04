@@ -153,6 +153,10 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
+  // Stage 10 HR (#2539, #6406, #6408, Step 0): payslip email delivery log, multi-run salary advance installment schedule, and employee training/certificate expiry log (org_id, le_scope, apply_tenant_rls).
+  'ludy_hr.employee_certificate',
+  'ludy_hr.payslip_email_delivery',
+  'ludy_hr.salary_advance_installment',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
@@ -225,6 +229,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.department', () => 'false'], // HR, as above.
   ['ludy_hr.dependent_request', () => 'false'], // HR, as above.
   ['ludy_hr.employee_asset_handover', () => 'false'], // HR, as above.
+  ['ludy_hr.employee_certificate', () => 'false'], // HR, as above.
   ['ludy_hr.interview_booking_link', () => 'false'], // HR, as above.
   ['ludy_hr.interview_scorecard', () => 'false'], // HR, as above.
   ['ludy_hr.job_offer', () => 'false'], // HR, as above.
@@ -245,12 +250,14 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.payroll_leave_entry', () => 'false'], // HR, as above.
   ['ludy_hr.payroll_line', () => 'false'], // HR, as above.
   ['ludy_hr.payroll_run', () => 'false'], // HR, as above.
+  ['ludy_hr.payslip_email_delivery', () => 'false'], // HR, as above.
   ['ludy_hr.payslip_receipt', () => 'false'], // HR, as above.
   ['ludy_hr.policy_acknowledgement', () => 'false'], // HR, as above.
   ['ludy_hr.probation_review', () => 'false'], // HR, as above.
   ['ludy_hr.pulse_survey', () => 'false'], // HR, as above.
   ['ludy_hr.record_minutes', () => 'false'], // HR, as above (#5914, ADR-0063).
   ['ludy_hr.recurring_allowance', () => 'false'], // HR, as above.
+  ['ludy_hr.salary_advance_installment', () => 'false'], // HR, as above.
   ['ludy_hr.salary_advance_request', () => 'false'], // HR, as above.
   ['ludy_hr.shift_assignment', () => 'false'], // HR, as above.
   ['ludy_hr.shift_swap_request', () => 'false'], // HR, as above.
@@ -413,6 +420,7 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.department', 'false'],
   ['ludy_hr.dependent_request', 'false'],
   ['ludy_hr.employee_asset_handover', 'false'],
+  ['ludy_hr.employee_certificate', 'false'],
   ['ludy_hr.interview_booking_link', 'false'],
   ['ludy_hr.interview_scorecard', 'false'],
   ['ludy_hr.job_offer', 'false'],
@@ -435,12 +443,14 @@ const AUTHOR_ONLY = new Map<string, string>([
   // The pay runs and their lines (#2531): owners and admins alone, as the people they pay.
   ['ludy_hr.payroll_line', 'false'],
   ['ludy_hr.payroll_run', 'false'],
+  ['ludy_hr.payslip_email_delivery', 'false'],
   ['ludy_hr.payslip_receipt', 'false'],
   ['ludy_hr.policy_acknowledgement', 'false'],
   ['ludy_hr.probation_review', 'false'],
   ['ludy_hr.pulse_survey', 'false'],
   ['ludy_hr.record_minutes', 'false'],
   ['ludy_hr.recurring_allowance', 'false'],
+  ['ludy_hr.salary_advance_installment', 'false'],
   ['ludy_hr.salary_advance_request', 'false'],
   ['ludy_hr.shift_assignment', 'false'],
   ['ludy_hr.shift_swap_request', 'false'],
@@ -3266,6 +3276,24 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #6408 (Stage 10D, Step 0): employee training course and mandatory certificate/license expiry log (owner/admin management and linked employee read in a user context; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.employee_certificate': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          employee_id: employee,
+          title: 'RLS matrix safety certificate',
+          issued_on: '2026-11-01',
+          status: 'valid',
+        },
+      };
+    },
+  },
   // #6012 (Stage 9D): 1-time time-limited candidate interview slot-picker capability link storing only SHA-256 token_hash
   // (owners and admins in a user context for creation, listing and cancellation; public candidate slot lookup and atomic single-use consume run through narrow SECURITY DEFINER RPCs; system and agent contexts read and write none).
   'ludy_hr.interview_booking_link': {
@@ -3567,6 +3595,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     update: { set: 'working_days = working_days' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), month: payrollMonth(), working_days: '26' } }),
   },
+  // #2539 (Stage 10A, Step 0): verified Email E1-E4 payslip and 03/TNCN tax notice delivery log per employee (owner/admin write and linked employee read in a user context; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.payslip_email_delivery': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      const run = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } },
+          { table: 'ludy_hr.payroll_run', values: { org_id: o.id, id: run, month: payrollMonth(), working_days: '26' } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), run_id: run, employee_id: employee, status: 'queued' },
+      };
+    },
+  },
   // #5382 (Stage 7E): internal payslip publishing receipt per finalized pay run and employee (owner/admin and linked self-employee in a user context; system and agent contexts read and write none).
   'ludy_hr.payslip_receipt': {
     update: { set: 'updated_at = updated_at' },
@@ -3686,6 +3729,41 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: { org_id: o.id, id: randomUUID(), employee_id: employee, code: 'lunch', label: 'RLS matrix lunch', amount: '730000', tax_exempt_amount: '730000', active: 'false' },
+      };
+    },
+  },
+  // #6406 (Stage 10B, Step 0): multi-run salary advance offset deduction installment schedule (mirrors salary_advance_request RLS: owner/admin, linked employee, and L1 department manager in a user context; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.salary_advance_installment': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      const request = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } },
+          {
+            table: 'ludy_hr.salary_advance_request',
+            values: {
+              org_id: o.id,
+              id: request,
+              employee_id: employee,
+              month: payrollMonth(),
+              amount: '1000000',
+              reason: 'RLS matrix',
+              status: 'pending_final',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          request_id: request,
+          employee_id: employee,
+          installment_no: 1,
+          month: payrollMonth(),
+          amount: '500000',
+          status: 'scheduled',
+        },
       };
     },
   },

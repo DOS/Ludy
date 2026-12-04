@@ -690,4 +690,159 @@ suite('HR Stage 9A self-service attendance corrections & OT comp-off ledger (#60
       expect(left, tbl).toBe('0');
     }
   });
+
+  it('enforces the 24h paired span bound on single-sided attendance corrections at submit and final approval (#6311)', async () => {
+    const o = await setupOrg();
+
+    // 1. Submit rejects single-sided requestedCheckOut > 24h after existing attendance_log.checked_in_at.
+    await o.exec(o.admin, 'hr.attendance.adjust', {
+      employeeId: o.staffEmp,
+      workDate: '2026-11-05',
+      checkedInAt: '2026-11-05T08:00:00+07:00',
+      checkedOutAt: null,
+      checkInMethod: 'manual',
+      status: 'adjusted',
+      note: 'Seed check-in for submit 24h checkout guard',
+    });
+    await expect(
+      o.exec(o.staff, 'hr.self.attendance.corrections.submit', {
+        attendanceDate: '2026-11-05',
+        kind: 'missed_checkout',
+        requestedCheckOut: '2026-11-06T10:00:00+07:00',
+        reason: 'Bổ sung giờ ra vượt quá 24 giờ',
+      }),
+    ).rejects.toMatchObject({ code: 'HR_ATTENDANCE_TIME_INVALID', status: 422 });
+
+    const logAfterOutSubmitFail = (
+      await adminPool.query<{ checked_out_at: Date | null; worked_minutes: number | null; status: string }>(
+        `SELECT checked_out_at, worked_minutes, status FROM ludy_hr.attendance_log WHERE org_id = $1 AND employee_id = $2 AND work_date = $3`,
+        [o.orgId, o.staffEmp, '2026-11-05'],
+      )
+    ).rows[0]!;
+    expect(logAfterOutSubmitFail.checked_out_at).toBeNull();
+    expect(logAfterOutSubmitFail.worked_minutes).toBeNull();
+    expect(logAfterOutSubmitFail.status).toBe('adjusted');
+
+    // 2. Submit rejects single-sided requestedCheckIn > 24h before existing attendance_log.checked_out_at.
+    await o.exec(o.admin, 'hr.attendance.adjust', {
+      employeeId: o.staffEmp,
+      workDate: '2026-11-06',
+      checkedInAt: null,
+      checkedOutAt: '2026-11-07T10:00:00+07:00',
+      checkInMethod: 'manual',
+      status: 'adjusted',
+      note: 'Seed check-out for submit 24h checkin guard',
+    });
+    await expect(
+      o.exec(o.staff, 'hr.self.attendance.corrections.submit', {
+        attendanceDate: '2026-11-06',
+        kind: 'missed_checkin',
+        requestedCheckIn: '2026-11-06T08:00:00+07:00',
+        reason: 'Bổ sung giờ vào cách giờ ra quá 24 giờ',
+      }),
+    ).rejects.toMatchObject({ code: 'HR_ATTENDANCE_TIME_INVALID', status: 422 });
+
+    const logAfterInSubmitFail = (
+      await adminPool.query<{ checked_in_at: Date | null; checked_out_at: Date | null }>(
+        `SELECT checked_in_at, checked_out_at FROM ludy_hr.attendance_log WHERE org_id = $1 AND employee_id = $2 AND work_date = $3`,
+        [o.orgId, o.staffEmp, '2026-11-06'],
+      )
+    ).rows[0]!;
+    expect(logAfterInSubmitFail.checked_in_at).toBeNull();
+    expect(logAfterInSubmitFail.checked_out_at?.toISOString()).toBe(new Date('2026-11-07T10:00:00+07:00').toISOString());
+
+    // 3. Final approval rejects single-sided requestedCheckOut > 24h when attendance_log gains checked_in_at before approve_final.
+    const outCorr = await o.exec<HrAttendanceCorrectionActionResult>(o.staff, 'hr.self.attendance.corrections.submit', {
+      attendanceDate: '2026-11-10',
+      kind: 'missed_checkout',
+      requestedCheckOut: '2026-11-11T10:00:00+07:00',
+      reason: 'Quên chấm công ra ca đêm',
+    });
+    await o.exec(o.admin, 'hr.attendance.adjust', {
+      employeeId: o.staffEmp,
+      workDate: '2026-11-10',
+      checkedInAt: '2026-11-10T08:00:00+07:00',
+      checkedOutAt: null,
+      checkInMethod: 'manual',
+      status: 'adjusted',
+      note: 'Check-in added after correction submit',
+    });
+    await o.exec(o.manager, 'hr.attendance.corrections.approve_l1', { requestId: outCorr.requestId });
+    await expect(
+      o.exec(o.admin, 'hr.attendance.corrections.approve_final', { requestId: outCorr.requestId }),
+    ).rejects.toMatchObject({ code: 'HR_ATTENDANCE_TIME_INVALID', status: 422 });
+
+    const logAfterOutApproveFail = (
+      await adminPool.query<{ checked_out_at: Date | null; worked_minutes: number | null }>(
+        `SELECT checked_out_at, worked_minutes FROM ludy_hr.attendance_log WHERE org_id = $1 AND employee_id = $2 AND work_date = $3`,
+        [o.orgId, o.staffEmp, '2026-11-10'],
+      )
+    ).rows[0]!;
+    expect(logAfterOutApproveFail.checked_out_at).toBeNull();
+    expect(logAfterOutApproveFail.worked_minutes).toBeNull();
+
+    // 4. Final approval rejects single-sided requestedCheckIn > 24h when attendance_log gains checked_out_at before approve_final.
+    const inCorr = await o.exec<HrAttendanceCorrectionActionResult>(o.staff, 'hr.self.attendance.corrections.submit', {
+      attendanceDate: '2026-11-11',
+      kind: 'missed_checkin',
+      requestedCheckIn: '2026-11-11T08:00:00+07:00',
+      reason: 'Quên chấm công vào ca',
+    });
+    await o.exec(o.admin, 'hr.attendance.adjust', {
+      employeeId: o.staffEmp,
+      workDate: '2026-11-11',
+      checkedInAt: null,
+      checkedOutAt: '2026-11-12T10:00:00+07:00',
+      checkInMethod: 'manual',
+      status: 'adjusted',
+      note: 'Check-out added after correction submit',
+    });
+    await o.exec(o.manager, 'hr.attendance.corrections.approve_l1', { requestId: inCorr.requestId });
+    await expect(
+      o.exec(o.admin, 'hr.attendance.corrections.approve_final', { requestId: inCorr.requestId }),
+    ).rejects.toMatchObject({ code: 'HR_ATTENDANCE_TIME_INVALID', status: 422 });
+
+    const logAfterInApproveFail = (
+      await adminPool.query<{ checked_in_at: Date | null; checked_out_at: Date | null }>(
+        `SELECT checked_in_at, checked_out_at FROM ludy_hr.attendance_log WHERE org_id = $1 AND employee_id = $2 AND work_date = $3`,
+        [o.orgId, o.staffEmp, '2026-11-11'],
+      )
+    ).rows[0]!;
+    expect(logAfterInApproveFail.checked_in_at).toBeNull();
+    expect(logAfterInApproveFail.checked_out_at?.toISOString()).toBe(new Date('2026-11-12T10:00:00+07:00').toISOString());
+
+    // 5. Exact 24h overnight pair (nextCheckOut - nextCheckIn === 24h) succeeds with worked_minutes = 1440.
+    await o.exec(o.admin, 'hr.attendance.adjust', {
+      employeeId: o.staffEmp,
+      workDate: '2026-11-04',
+      checkedInAt: '2026-11-04T08:00:00+07:00',
+      checkedOutAt: null,
+      checkInMethod: 'manual',
+      status: 'adjusted',
+      note: 'Seed check-in for exact 24h overnight pair',
+    });
+    const exact24hCorr = await o.exec<HrAttendanceCorrectionActionResult>(o.staff, 'hr.self.attendance.corrections.submit', {
+      attendanceDate: '2026-11-04',
+      kind: 'missed_checkout',
+      requestedCheckOut: '2026-11-05T08:00:00+07:00',
+      reason: 'Trực đủ 24 giờ qua đêm',
+    });
+    await o.exec(o.manager, 'hr.attendance.corrections.approve_l1', { requestId: exact24hCorr.requestId });
+    const exact24hApproved = await o.exec<HrAttendanceCorrectionActionResult>(
+      o.admin,
+      'hr.attendance.corrections.approve_final',
+      { requestId: exact24hCorr.requestId },
+    );
+    expect(exact24hApproved.status).toBe('approved');
+    expect(exact24hApproved.attendanceLogId).toBeTruthy();
+
+    const exact24hLog = (
+      await adminPool.query<{ worked_minutes: number | null; status: string }>(
+        `SELECT worked_minutes, status FROM ludy_hr.attendance_log WHERE org_id = $1 AND id = $2`,
+        [o.orgId, exact24hApproved.attendanceLogId],
+      )
+    ).rows[0]!;
+    expect(exact24hLog.worked_minutes).toBe(1440);
+    expect(exact24hLog.status).toBe('adjusted');
+  });
 });
