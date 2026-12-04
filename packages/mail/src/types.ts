@@ -22,8 +22,18 @@ export interface OutboundMail {
   // The name shown as the sender (the org's own name, #2439), the address staying the deployment's; a control character or an
   // angle bracket in it is dropped by the provider.
   fromName?: string;
+  // Verified org sender email address resolved from ludy_email.sender_domain (#540, #544). When unset, providers use their configured default.
+  fromAddress?: string;
   // Files sent with the mail: text (#1319: a booking's .ics event) or bytes (#2695: a quote's PDF).
   attachments?: readonly MailAttachment[];
+  // RFC 2369 / RFC 8058 unsubscribe targets for marketing mail (#543): signed HTTPS URL and optional mailto:.
+  listUnsubscribe?: readonly string[];
+  listUnsubscribePost?: boolean;
+  // RFC 2919 mailing list identifier (e.g. "<topic-id.domain>") and Gmail Feedback-ID for bulk campaign mail (#544).
+  listId?: string;
+  feedbackId?: string;
+  // Optional org DKIM key for direct SMTP signing (#540, #544); never logged.
+  dkim?: { domainName: string; keySelector: string; privateKey: string };
 }
 
 export interface MailAttachment {

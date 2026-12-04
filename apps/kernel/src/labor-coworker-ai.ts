@@ -37,6 +37,9 @@ export async function checkLaborReadiness(
     asOf: snapshot.asOf,
     language,
     employees: snapshot.employees,
+    ...(snapshot.pendingDependentRequests !== undefined
+      ? { pendingDependentRequests: snapshot.pendingDependentRequests }
+      : {}),
   };
   const displayNames = new Map(snapshot.names.map((n) => [n.employeeId, n.displayName]));
 

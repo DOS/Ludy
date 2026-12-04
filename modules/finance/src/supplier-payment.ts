@@ -30,6 +30,7 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { sql } from 'kysely';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
+import { settledFxAmountsByDocument, lockFxDocument } from './fx-settlement.ts';
 import { lockSupplierBank } from './supplier-bank-account.ts';
 import { money } from '@ludy/l10n-vn';
 
@@ -101,7 +102,11 @@ export const supplierPaymentPrepare = defineCommand({
   handler: async (ctx, input) => {
     const invoiceId = input.purchaseDocumentId.toLowerCase();
     await refuseDuplicate(ctx, invoiceId);
+    await lockFxDocument(ctx, invoiceId);
     const doc = await loadInvoice(ctx.trx, ctx.orgId, invoiceId);
+    if ((await settledFxAmountsByDocument(ctx, [invoiceId])).has(invoiceId)) {
+      throw new DomainError('SUPPLIER_PAYMENT_EXISTS', 409, 'Hóa đơn này đã được thanh toán qua chứng từ ngoại tệ');
+    }
     // Serialize with supplier bank erasure before reading the active account so an erase cannot commit without seeing this proposal.
     await lockSupplierBank(ctx.trx, ctx.orgId, doc.party_id);
     const account = await activeAccount(ctx.trx, ctx.orgId, doc.party_id);
@@ -142,16 +147,21 @@ export const supplierPaymentRecord = defineCommand({
     if (typeof mfaAt !== 'number' || !Number.isFinite(mfaAt)) throw new DomainError('STEP_UP_REQUIRED', 401, 'Cần xác thực hai lớp gần đây để thực hiện việc này');
     const invoiceId = payload.purchaseDocumentId.toLowerCase();
     await refuseDuplicate(ctx, invoiceId);
+    await lockFxDocument(ctx, invoiceId);
     const doc = await loadInvoice(ctx.trx, ctx.orgId, invoiceId);
+    if ((await settledFxAmountsByDocument(ctx, [invoiceId])).has(invoiceId)) {
+      throw new DomainError('SUPPLIER_PAYMENT_EXISTS', 409, 'Hóa đơn này đã được thanh toán qua chứng từ ngoại tệ');
+    }
     const account = await activeAccount(ctx.trx, ctx.orgId, doc.party_id);
     // "Approve what you saw": the request showed this account (by its row, its last four digits and the day it was added), this supplier and this amount.
     const proposal = await ctx.trx.selectFrom('ludy_kernel.proposal').select('legal_entity_id').where('org_id', '=', ctx.orgId).where('id', '=', ctx.proposalId).executeTakeFirst();
+    const amount = money(doc.total).toFixed();
     if (
       doc.party_id !== payload.partyId.toLowerCase() ||
       account.id !== payload.accountId.toLowerCase() ||
       account.last4 !== payload.last4 ||
       day(account.created_at) !== payload.accountAddedOn ||
-      !money(doc.total).equals(money(payload.amount)) ||
+      !money(amount).equals(money(payload.amount)) ||
       doc.currency !== payload.currency ||
       proposal?.legal_entity_id !== doc.legal_entity_id
     ) {

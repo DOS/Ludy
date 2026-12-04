@@ -87,10 +87,8 @@ interface PendingNoIdempotency {
   expires: string;
 }
 const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {
-  'sign.signer.start_self_sign': {
-    reason: 'Returns a one-time plaintext signing token for internal countersigning (#6092)',
-    expires: '2026-12-31',
-  },
+  // The recorder's confirmed start of the meeting bot (L4b-2, ADR-0052): its answer holds the capture grant, a one-time credential shown once and stored only as its SHA-256, so a replay must never store it.
+  'meetings.bot.start': { reason: 'Step 1 of 2 pre-registration for #6080 (the answer holds a one-time capture grant)', expires: '2026-12-31' },
 };
 
 // What is wrong between the commands that declare noIdempotency and the two lists, one line each.
@@ -125,6 +123,7 @@ describe('commands that declare noIdempotency (#3428)', () => {
     'hr.attendance.qr.rotate',
     'hr.recruiting.interview_booking.create',
     'meetings.minutes_link.create',
+    'sign.bulk.mint_link',
     'sign.direct.otp_mail_data',
     'sign.envelope.send',
     'sign.public.otp_mail_data',
@@ -132,6 +131,7 @@ describe('commands that declare noIdempotency (#3428)', () => {
     'sign.signer.create_link',
     'sign.signer.mail_data',
     'sign.signer.start_in_person',
+    'sign.signer.start_self_sign',
     'sign.template.direct_link_rotate',
     'sign.template.direct_link_set',
     'sign.template.instantiate',

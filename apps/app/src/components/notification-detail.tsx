@@ -142,6 +142,8 @@ export function useNotificationLine(wantsTrackerWords = false) {
         return n.detail.level === 'stop' ? t('text.ai_budget_stop') : t('text.ai_budget_warn', { percent: n.detail.percent ?? '' });
       case 'kernel.mcp_engage_reads':
         return t(n.detail.grants === 'member' ? 'text.mcp_engage_reads_member' : n.detail.grants === 'both' ? 'text.mcp_engage_reads_both' : 'text.mcp_engage_reads');
+      case 'email.guard_paused':
+        return t('text.email_guard_paused');
       case 'kernel.personal_data_notice':
         return [
           Number(n.detail.notes ?? 0) + Number(n.detail.todos ?? 0) > 0
@@ -191,6 +193,8 @@ export function useNotificationTitle() {
         return titles('kernel_telegram_chat_displaced');
       case 'kernel.mcp_engage_reads':
         return titles('kernel_mcp_engage_reads');
+      case 'email.guard_paused':
+        return titles('email_guard_paused');
       case 'kernel.personal_data_notice':
         return titles('kernel_personal_data_notice');
       case 'finance.bank_attention':
@@ -340,6 +344,12 @@ export function NotificationTargetLink({
     case 'channels':
       return (
         <Link to="/o/$slug/social/channels" params={{ slug }} {...shared}>
+          {children}
+        </Link>
+      );
+    case 'email':
+      return (
+        <Link to="/o/$slug/email" params={{ slug }} {...shared}>
           {children}
         </Link>
       );
