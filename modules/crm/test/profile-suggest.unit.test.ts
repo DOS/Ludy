@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for extractDeterministicProfileCandidates (#6494, Phase 1a of #6362).
+// Synthetic tax codes and phone numbers below intentionally fail the VN MST check digit.
+import { describe, expect, it } from 'vitest';
+import { extractDeterministicProfileCandidates, type ProfileSuggestParty } from '../src/index.ts';
+
+function baseParty(overrides: Partial<ProfileSuggestParty> = {}): ProfileSuggestParty {
+  return {
+    id: '00000000-0000-4000-8000-000000000001',
+    kind: 'person',
+    name: 'Nguyễn Văn An',
+    address: null,
+    email: null,
+    phone: null,
+    taxCode: null,
+    version: 1,
+    ...overrides,
+  };
+}
+
+describe('extractDeterministicProfileCandidates (#6494)', () => {
+  it('extracts email, Vietnamese mobile / +84 phone, and never proposes taxCode for a person', () => {
+    const result = extractDeterministicProfileCandidates({
+      party: baseParty({ kind: 'person' }),
+      messages: [
+        {
+          id: 'm1',
+          conversationId: 'c1',
+          head: 'Chào shop, email của tôi là An.Nguyen@CongTy.VN, số điện thoại +84 912 345 678. Công ty tôi có MST 0123456780.',
+          tail: '',
+        },
+      ],
+    });
+
+    expect(result.ai).toBe('off');
+    expect(result.fields).toEqual([
+      {
+        field: 'email',
+        value: 'an.nguyen@congty.vn',
+        sourceKind: 'conversation_message',
+        sourceId: 'm1',
+        excerpt: expect.stringContaining('An.Nguyen@CongTy.VN'),
+        tainted: true,
+      },
+      {
+        field: 'phone',
+        value: '0912345678',
+        sourceKind: 'conversation_message',
+        sourceId: 'm1',
+        excerpt: expect.stringContaining('+84 912 345 678'),
+        tainted: true,
+      },
+    ]);
+  });
+
+  it('extracts 10-digit and branch 10-3 tax codes for an organization and rejects 12-digit CCCD and mobile numbers', () => {
+    const cccdOnly = extractDeterministicProfileCandidates({
+      party: baseParty({ kind: 'organization', name: 'Công ty Anh Dương' }),
+      messages: [
+        {
+          id: 'm1',
+          conversationId: 'c1',
+          head: 'CCCD đại diện là 079099001234, gọi số 0912345678 hoặc 0381234560 giúp nhé.',
+          tail: '',
+        },
+      ],
+    });
+    expect(cccdOnly.fields.find((f) => f.field === 'taxCode')).toBeUndefined();
+    expect(cccdOnly.fields.find((f) => f.field === 'phone')?.value).toBe('0912345678');
+
+    const withMst = extractDeterministicProfileCandidates({
+      party: baseParty({ kind: 'organization', name: 'Công ty Anh Dương' }),
+      messages: [
+        {
+          id: 'm2',
+          conversationId: 'c1',
+          head: 'Xuất hóa đơn cho công ty theo MST 0312345670-001 và SĐT 0987.654.321.',
+          tail: '',
+        },
+      ],
+    });
+    expect(withMst.fields).toEqual([
+      {
+        field: 'phone',
+        value: '0987654321',
+        sourceKind: 'conversation_message',
+        sourceId: 'm2',
+        excerpt: expect.stringContaining('0987.654.321'),
+        tainted: true,
+      },
+      {
+        field: 'taxCode',
+        value: '0312345670-001',
+        sourceKind: 'conversation_message',
+        sourceId: 'm2',
+        excerpt: expect.stringContaining('0312345670-001'),
+        tainted: true,
+      },
+    ]);
+  });
+
+  it('reads signature tail past 2,000 characters and strips control chars and truncates excerpt to 160 chars', () => {
+    const padding = 'Nội dung trao đổi bình thường. '.repeat(90);
+    const result = extractDeterministicProfileCandidates({
+      party: baseParty({ kind: 'organization', name: 'Công ty Hoa Mai' }),
+      messages: [
+        {
+          id: 'm-long',
+          conversationId: 'c1',
+          head: padding.slice(0, 2000),
+          tail: `\n\u0007--\nTrân trọng,\nPhòng Kế toán\nEmail: ke.toan@hoamai.vn\nTel: 0901 234 567\nMST: 0101234564\n${'Ghi chú dài '.repeat(20)}`,
+        },
+      ],
+    });
+
+    expect(result.fields.map((f) => [f.field, f.value])).toEqual([
+      ['email', 'ke.toan@hoamai.vn'],
+      ['phone', '0901234567'],
+      ['taxCode', '0101234564'],
+    ]);
+    for (const field of result.fields) {
+      expect(field.excerpt.length).toBeLessThanOrEqual(160);
+      expect(field.excerpt).not.toMatch(/\p{Cc}/u);
+    }
+  });
+
+  it('never proposes already populated fields', () => {
+    const result = extractDeterministicProfileCandidates({
+      party: baseParty({
+        kind: 'organization',
+        name: 'Công ty Đủ Thông Tin',
+        email: 'existing@congty.vn',
+        phone: '0902223334',
+        taxCode: '0123456780',
+      }),
+      channelIdentities: [
+        { conversationId: 'c1', sourceKind: 'email_sender', value: 'other@congty.vn' },
+        { conversationId: 'c2', sourceKind: 'whatsapp_sender', value: '84911223344' },
+      ],
+      bookings: [{ id: 'b1', title: 'Tư vấn', email: 'book@congty.vn', phone: '0987654321', note: 'MST 0312345670' }],
+      messages: [{ id: 'm1', conversationId: 'c1', head: 'Email new@congty.vn MST 0101234564', tail: '' }],
+    });
+
+    expect(result.fields).toEqual([]);
+  });
+
+  it('applies priority: verified channel identity > confirmed booking > newest inbound message, and prioritizes preferredConversationId', () => {
+    const result = extractDeterministicProfileCandidates({
+      party: baseParty({ kind: 'organization', name: 'Công ty Ưu Tiên' }),
+      preferredConversationId: 'c-selected',
+      channelIdentities: [
+        { conversationId: 'c-other', sourceKind: 'email_sender', value: 'other-thread@acme.vn' },
+        { conversationId: 'c-selected', sourceKind: 'email_sender', value: 'selected-thread@acme.vn' },
+        { conversationId: 'c-wa', sourceKind: 'whatsapp_sender', value: '84912345678' },
+      ],
+      bookings: [
+        { id: 'b1', title: 'Hẹn demo', email: 'booking@acme.vn', phone: '0987654321', note: 'MST 0123456780' },
+      ],
+      messages: [
+        { id: 'm-new', conversationId: 'c-other', head: 'Email msg@acme.vn MST 0312345670', tail: '' },
+        { id: 'm-selected', conversationId: 'c-selected', head: 'MST 0101234564', tail: '' },
+      ],
+    });
+
+    expect(result.fields).toEqual([
+      {
+        field: 'email',
+        value: 'selected-thread@acme.vn',
+        sourceKind: 'email_sender',
+        sourceId: 'c-selected',
+        excerpt: 'selected-thread@acme.vn',
+        tainted: true,
+      },
+      {
+        field: 'phone',
+        value: '0912345678',
+        sourceKind: 'whatsapp_sender',
+        sourceId: 'c-wa',
+        excerpt: '84912345678',
+        tainted: true,
+      },
+      {
+        field: 'taxCode',
+        value: '0123456780',
+        sourceKind: 'booking',
+        sourceId: 'b1',
+        excerpt: expect.stringContaining('0123456780'),
+        tainted: true,
+      },
+    ]);
+  });
+
+  it('excludes org own contact domain and inbound tokens from email suggestions', () => {
+    const result = extractDeterministicProfileCandidates({
+      party: baseParty({ kind: 'person' }),
+      excludedEmails: ['support@ourshop.vn'],
+      excludedDomains: ['ourshop.vn'],
+      excludedLocalTokens: ['convtoken123'],
+      messages: [
+        {
+          id: 'm1',
+          conversationId: 'c1',
+          head: 'Trả lời tới support@ourshop.vn hoặc convtoken123+reply@in.ludy.test. Email của tôi là khach@client.vn.',
+          tail: '',
+        },
+      ],
+    });
+
+    expect(result.fields.find((f) => f.field === 'email')?.value).toBe('khach@client.vn');
+  });
+});
