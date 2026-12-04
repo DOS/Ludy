@@ -411,19 +411,19 @@ suite('eSign Slice 9a pre-send internal approval workflow on PostgreSQL 17 (#634
     ).rejects.toMatchObject({ code: 'ENVELOPE_APPROVAL_LOCKED', status: 409 });
 
     // Only active step 1 (member1A) appears in sign.today with sign.approvalWaiting; waiting step 2 (adminA) does not.
-    const todayM1 = await runtime.query<{ items: Array<{ id: string; title: { key: string } }> }>(
+    const todayM1 = await runtime.query<Array<{ id: string; title: { key: string } }>>(
       'sign.today',
       {},
       { actor: asUser(member1A), orgId: orgA },
     );
-    expect(todayM1.items.some((i) => i.title.key === 'sign.approvalWaiting')).toBe(true);
+    expect(todayM1.some((i) => i.title.key === 'sign.approvalWaiting')).toBe(true);
 
-    const todayAdminBefore = await runtime.query<{ items: Array<{ id: string; title: { key: string } }> }>(
+    const todayAdminBefore = await runtime.query<Array<{ id: string; title: { key: string } }>>(
       'sign.today',
       {},
       { actor: asUser(adminA), orgId: orgA },
     );
-    expect(todayAdminBefore.items.some((i) => i.id === `approval-waiting:${envelopeId}`)).toBe(false);
+    expect(todayAdminBefore.some((i) => i.id === `approval-waiting:${envelopeId}`)).toBe(false);
 
     // Outbox notification dispatches zero free text ({ round: '1' }) to member1A only.
     expect(await dispatchSignOutboxForOrg()).toBe(1);
@@ -454,12 +454,12 @@ suite('eSign Slice 9a pre-send internal approval workflow on PostgreSQL 17 (#634
     );
     expect(chg.approvalStatus).toBe('changes_requested');
 
-    const todayRequesterChg = await runtime.query<{ items: Array<{ title: { key: string }; id: string }> }>(
+    const todayRequesterChg = await runtime.query<Array<{ title: { key: string }; id: string }>>(
       'sign.today',
       {},
       { actor: asUser(member2A), orgId: orgA },
     );
-    expect(todayRequesterChg.items.some((i) => i.id === `approval-changes:${envelopeId}` && i.title.key === 'sign.approvalChangesRequested')).toBe(true);
+    expect(todayRequesterChg.some((i) => i.id === `approval-changes:${envelopeId}` && i.title.key === 'sign.approvalChangesRequested')).toBe(true);
 
     // Requester edits draft after changes requested, then requests Round 2.
     await runtime.execute(
@@ -493,12 +493,12 @@ suite('eSign Slice 9a pre-send internal approval workflow on PostgreSQL 17 (#634
     expect(d2.approvalStatus).toBe('approved');
     expect(d2.approvalDecidedAt).toBeTruthy();
 
-    const todayReady = await runtime.query<{ items: Array<{ title: { key: string }; id: string }> }>(
+    const todayReady = await runtime.query<Array<{ title: { key: string }; id: string }>>(
       'sign.today',
       {},
       { actor: asUser(member2A), orgId: orgA },
     );
-    expect(todayReady.items.some((i) => i.id === `approval-ready:${envelopeId}` && i.title.key === 'sign.approvalReadyToSend')).toBe(true);
+    expect(todayReady.some((i) => i.id === `approval-ready:${envelopeId}` && i.title.key === 'sign.approvalReadyToSend')).toBe(true);
 
     // Reopen unlocks draft, then re-request round 3 and withdraw also works cleanly.
     const reopened = await runtime.execute<{ approvalStatus: string }>(
