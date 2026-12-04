@@ -4,8 +4,12 @@ import {
   PROJECT_TASK_STORY_POINTS_MAX,
   PROJECT_TASK_STORY_POINTS_MIN,
   type ProjectColumn,
+  type ProjectLabel,
+  type ProjectMilestone,
   type ProjectSeat,
   type ProjectTaskCard,
+  type ProjectTaskIssueType,
+  type ProjectTaskPriority,
   type TaskChecklistStep,
 } from '@ludy/kernel-contract';
 import { Link } from '@tanstack/react-router';
@@ -19,6 +23,7 @@ import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput } from './date-input.tsx';
+import { ProjectTaskLabelsSelector } from './project-labels-dialog.tsx';
 import { TaskChecklistBadge, TaskChecklistEditor, hasBlankChecklistStep, normalizeChecklistSteps } from './task-checklist.tsx';
 import { Empty } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -26,6 +31,14 @@ import { TASK_STATUSES, taskDueFromDay, type TaskStatus } from '../lib/agents.ts
 import { browserTimeZone } from '../lib/my-work.ts';
 import {
   COLUMN_COLOR_DOT_CLASS,
+  ISSUE_TYPE_BADGE_VARIANT,
+  ISSUE_TYPE_ICON_NAME,
+  PRIORITY_BADGE_VARIANT,
+  PRIORITY_ICON_NAME,
+  PROJECT_LABEL_SWATCH,
+  PROJECT_LABEL_TONE,
+  PROJECT_TASK_ISSUE_TYPES,
+  PROJECT_TASK_PRIORITIES,
   groupBoardTasksByColumn,
   isTaskOverdue,
   resolveBoardColumnId,
@@ -74,15 +87,30 @@ function QuickAddTask({
   status,
   columnId,
   seats,
+  labels = [],
+  milestones = [],
   busy,
   onCreate,
 }: {
   status: BoardColumnStatus;
   columnId?: string | undefined;
   seats: readonly ProjectSeat[];
+  labels?: readonly ProjectLabel[] | undefined;
+  milestones?: readonly ProjectMilestone[] | undefined;
   busy: boolean;
   onCreate: (
-    input: { title: string; assigneePositionId: string | null; due?: string; checklist?: TaskChecklistStep[]; status: BoardColumnStatus; columnId?: string },
+    input: {
+      title: string;
+      assigneePositionId: string | null;
+      due?: string;
+      checklist?: TaskChecklistStep[];
+      status: BoardColumnStatus;
+      columnId?: string;
+      priority?: ProjectTaskPriority;
+      issueType?: ProjectTaskIssueType;
+      milestoneId?: string | null;
+      labelIds?: string[];
+    },
     done: () => void,
   ) => void;
 }) {
@@ -92,6 +120,10 @@ function QuickAddTask({
   const [title, setTitle] = useState('');
   const [assignee, setAssignee] = useState('');
   const [dueOn, setDueOn] = useState('');
+  const [priority, setPriority] = useState<ProjectTaskPriority>('none');
+  const [issueType, setIssueType] = useState<ProjectTaskIssueType>('task');
+  const [milestoneId, setMilestoneId] = useState('');
+  const [labelIds, setLabelIds] = useState<string[]>([]);
   const [checklist, setChecklist] = useState<TaskChecklistStep[]>([]);
   const [stepError, setStepError] = useState(false);
   const [resetCount, setResetCount] = useState(0);
@@ -103,6 +135,10 @@ function QuickAddTask({
     setTitle('');
     setAssignee('');
     setDueOn('');
+    setPriority('none');
+    setIssueType('task');
+    setMilestoneId('');
+    setLabelIds([]);
     setChecklist([]);
     setStepError(false);
     setResetCount((n) => n + 1);
@@ -127,6 +163,10 @@ function QuickAddTask({
         assigneePositionId: assignee || null,
         ...(due ? { due } : {}),
         ...(nextChecklist.length > 0 ? { checklist: nextChecklist } : {}),
+        ...(priority !== 'none' ? { priority } : {}),
+        ...(issueType !== 'task' ? { issueType } : {}),
+        ...(milestoneId ? { milestoneId } : {}),
+        ...(labelIds.length > 0 ? { labelIds } : {}),
         status,
         ...(columnId ? { columnId } : {}),
       },
@@ -134,6 +174,10 @@ function QuickAddTask({
         setTitle('');
         setDueOn('');
         setAssignee('');
+        setPriority('none');
+        setIssueType('task');
+        setMilestoneId('');
+        setLabelIds([]);
         setChecklist([]);
         setStepError(false);
         setResetCount((n) => n + 1);
@@ -205,6 +249,55 @@ function QuickAddTask({
             aria-label={t('board.quickAddDue')}
             className="text-xs"
           />
+          <div className="grid grid-cols-2 gap-1.5">
+            <NativeSelect
+              aria-label={t('softwareMeta.priorityLabel')}
+              value={priority}
+              onChange={(e) => setPriority(e.target.value as ProjectTaskPriority)}
+              className="w-full text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
+            >
+              {PROJECT_TASK_PRIORITIES.map((p) => (
+                <NativeSelectOption key={p} value={p}>
+                  {t(`softwareMeta.priorities.${p}`)}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+            <NativeSelect
+              aria-label={t('softwareMeta.issueTypeLabel')}
+              value={issueType}
+              onChange={(e) => setIssueType(e.target.value as ProjectTaskIssueType)}
+              className="w-full text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
+            >
+              {PROJECT_TASK_ISSUE_TYPES.map((kind) => (
+                <NativeSelectOption key={kind} value={kind}>
+                  {t(`softwareMeta.issueTypes.${kind}`)}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+          {milestones.length > 0 && (
+            <NativeSelect
+              aria-label={t('softwareMeta.milestonesLabel')}
+              value={milestoneId}
+              onChange={(e) => setMilestoneId(e.target.value)}
+              className="w-full text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
+            >
+              <NativeSelectOption value="">{t('softwareMeta.milestoneOptionNone')}</NativeSelectOption>
+              {milestones.map((ms) => (
+                <NativeSelectOption key={ms.id} value={ms.id}>
+                  {ms.name}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          )}
+          {labels.length > 0 && (
+            <ProjectTaskLabelsSelector
+              compact
+              labels={labels}
+              selectedIds={labelIds}
+              onChange={setLabelIds}
+            />
+          )}
           <TaskChecklistEditor
             key={resetCount}
             idPrefix={columnId ? `quick-add-${columnId}` : `quick-add-${status}`}
@@ -388,6 +481,81 @@ function StoryPointsChip({
   );
 }
 
+function TaskSoftwareMetaBadges({ task }: { task: ProjectTaskCard }) {
+  const t = useTranslations('projects');
+  const priority = task.priority ?? 'none';
+  const issueType = task.issueType ?? 'task';
+  const labels = task.labels ?? [];
+  const visibleLabels = labels.slice(0, 3);
+  const overflowCount = Math.max(0, labels.length - 3);
+  const hasMilestone = Boolean(task.milestoneName);
+
+  if (priority === 'none' && issueType === 'task' && !hasMilestone && labels.length === 0) {
+    return null;
+  }
+
+  return (
+    <>
+      {priority !== 'none' && (
+        <Badge
+          variant={PRIORITY_BADGE_VARIANT[priority]}
+          className="h-5 gap-1 px-1.5 text-[11px]"
+          aria-label={`${t('softwareMeta.priorityLabel')}: ${t(`softwareMeta.priorities.${priority}`)}`}
+          data-testid="task-priority-badge"
+        >
+          <ProjectIcon name={PRIORITY_ICON_NAME[priority]} className="size-3" />
+          <span>{t(`softwareMeta.priorities.${priority}`)}</span>
+        </Badge>
+      )}
+      {issueType !== 'task' && (
+        <Badge
+          variant={ISSUE_TYPE_BADGE_VARIANT[issueType]}
+          className="h-5 gap-1 px-1.5 text-[11px]"
+          aria-label={`${t('softwareMeta.issueTypeLabel')}: ${t(`softwareMeta.issueTypes.${issueType}`)}`}
+          data-testid="task-issue-type-badge"
+        >
+          <ProjectIcon name={ISSUE_TYPE_ICON_NAME[issueType]} className="size-3" />
+          <span>{t(`softwareMeta.issueTypes.${issueType}`)}</span>
+        </Badge>
+      )}
+      {task.milestoneName && (
+        <Badge
+          variant="outline"
+          className="h-5 max-w-36 gap-1 px-1.5 text-[11px]"
+          title={task.milestoneName}
+          data-testid="task-milestone-badge"
+        >
+          <ProjectIcon name="target" className="size-3 shrink-0" />
+          <span className="truncate">{task.milestoneName}</span>
+        </Badge>
+      )}
+      {visibleLabels.map((lbl) => (
+        <span
+          key={lbl.id}
+          data-testid="task-label-chip"
+          className={`inline-flex h-5 max-w-32 items-center gap-1 rounded-full border px-2 text-[11px] font-medium ${PROJECT_LABEL_TONE[lbl.colorToken]}`}
+        >
+          <span className={`size-1.5 shrink-0 rounded-full ${PROJECT_LABEL_SWATCH[lbl.colorToken]}`} aria-hidden="true" />
+          <span className="truncate">{lbl.name}</span>
+        </span>
+      ))}
+      {overflowCount > 0 && (
+        <Badge
+          variant="outline"
+          className="h-5 px-1.5 text-[11px] tabular-nums"
+          title={labels
+            .slice(3)
+            .map((l) => l.name)
+            .join(', ')}
+          data-testid="task-label-overflow-badge"
+        >
+          {t('softwareMeta.labelsOverflow', { count: String(overflowCount) })}
+        </Badge>
+      )}
+    </>
+  );
+}
+
 function TaskMetaBadges({
   task,
   seats,
@@ -419,6 +587,7 @@ function TaskMetaBadges({
         {seat.isAgent ? <ProjectIcon name="bot" className="size-3 text-primary" /> : <ProjectIcon name="user" className="size-3 text-muted-foreground" />}
         <span className="truncate">{seat.label}</span>
       </span>
+      <TaskSoftwareMetaBadges task={task} />
       {cyclesEnabled && cycleName && (
         <Badge variant="outline" className="h-5 px-1.5 text-[11px]" data-testid="task-cycle-badge">
           {cycleName}
@@ -628,7 +797,7 @@ function TaskBoardCard({
                   aria-label={t('task.moveUpOf', { title: taskTitleText(task) })}
                   title={customSortActive ? t('task.reorderDisabledBySort') : t('task.moveUp')}
                   data-testid="move-task-up"
-                  className="grid size-7 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40"
+                  className="grid size-11 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40 md:size-7"
                 >
                   <ProjectIcon name="arrowUp" className="size-3.5" />
                 </button>
@@ -642,7 +811,7 @@ function TaskBoardCard({
                   aria-label={t('task.moveDownOf', { title: taskTitleText(task) })}
                   title={customSortActive ? t('task.reorderDisabledBySort') : t('task.moveDown')}
                   data-testid="move-task-down"
-                  className="grid size-7 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40"
+                  className="grid size-11 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40 md:size-7"
                 >
                   <ProjectIcon name="arrowDown" className="size-3.5" />
                 </button>
@@ -652,7 +821,7 @@ function TaskBoardCard({
               type="button"
               onClick={() => onEdit(task)}
               aria-label={t('task.editTaskOf', { title: taskTitleText(task) })}
-              className="grid size-7 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              className="grid size-11 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7"
             >
               <ProjectIcon name="edit" className="size-3.5" />
             </button>
@@ -660,7 +829,7 @@ function TaskBoardCard({
               type="button"
               onClick={() => onRemove(task)}
               aria-label={t('task.removeFromProjectOf', { title: taskTitleText(task) })}
-              className="grid size-7 place-items-center rounded text-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              className="grid size-11 place-items-center rounded text-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7"
             >
               <ProjectIcon name="unlink" className="size-3.5" />
             </button>
@@ -744,6 +913,8 @@ export function ProjectBoardView({
   tasks,
   seats,
   columns: customColumnsProp,
+  labels = [],
+  milestones = [],
   canEdit,
   includeCancelled,
   creatingTask,
@@ -765,6 +936,8 @@ export function ProjectBoardView({
   tasks: readonly ProjectTaskCard[];
   seats: readonly ProjectSeat[];
   columns?: readonly ProjectColumn[] | undefined;
+  labels?: readonly ProjectLabel[] | undefined;
+  milestones?: readonly ProjectMilestone[] | undefined;
   canEdit: boolean;
   includeCancelled: boolean;
   creatingTask: boolean;
@@ -778,7 +951,18 @@ export function ProjectBoardView({
   onMoveColumn?: ((taskId: string, column: ProjectColumn, placement?: TaskPlacement) => void) | undefined;
   onReorderTask?: (taskId: string, placement: TaskPlacement) => void;
   onCreateTask: (
-    input: { title: string; assigneePositionId: string | null; due?: string; checklist?: TaskChecklistStep[]; status: BoardColumnStatus; columnId?: string },
+    input: {
+      title: string;
+      assigneePositionId: string | null;
+      due?: string;
+      checklist?: TaskChecklistStep[];
+      status: BoardColumnStatus;
+      columnId?: string;
+      priority?: ProjectTaskPriority;
+      issueType?: ProjectTaskIssueType;
+      milestoneId?: string | null;
+      labelIds?: string[];
+    },
     done: () => void,
   ) => void;
   onEditTask: (task: ProjectTaskCard) => void;
@@ -1101,6 +1285,8 @@ export function ProjectBoardView({
                       status={quickAddStatus}
                       columnId={quickAddColumnId}
                       seats={seats}
+                      labels={labels}
+                      milestones={milestones}
                       busy={creatingTask}
                       onCreate={onCreateTask}
                     />
@@ -1114,7 +1300,14 @@ export function ProjectBoardView({
         <div className="space-y-3" data-testid="project-list">
           {canEdit && (
             <div className="rounded-xl border border-border bg-muted/35 p-2">
-              <QuickAddTask status="todo" seats={seats} busy={creatingTask} onCreate={onCreateTask} />
+              <QuickAddTask
+                status="todo"
+                seats={seats}
+                labels={labels}
+                milestones={milestones}
+                busy={creatingTask}
+                onCreate={onCreateTask}
+              />
             </div>
           )}
 
@@ -1188,6 +1381,7 @@ export function ProjectBoardView({
                             {cycleNamesById.get(task.cycleId)}
                           </Badge>
                         )}
+                        <TaskSoftwareMetaBadges task={task} />
                         <StoryPointsChip
                           task={task}
                           pointsEnabled={pointsEnabled}
