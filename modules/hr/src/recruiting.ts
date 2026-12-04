@@ -1961,6 +1961,7 @@ export const candidateScheduleInterview = defineCommand({
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', existing.legal_entity_id)
       .where('candidate_id', '=', existing.id)
       .where('status', '=', 'active')
       .where('expires_at', '>', ctx.now)
