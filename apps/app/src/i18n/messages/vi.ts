@@ -11778,7 +11778,7 @@ export const vi = {
         cancelled: 'Đã hủy',
       },
       aiDraftBadge: 'AI soạn nháp',
-      detailAiNote: 'Bản nháp do trợ lý AI soạn: hãy đọc kỹ nội dung, hộp thư gửi đi và địa chỉ nhận phản hồi trước khi gửi duyệt hoặc duyệt.',
+      detailAiNote: 'Bản nháp do ứng dụng AI soạn: hãy đọc kỹ nội dung, hộp thư gửi đi và địa chỉ nhận phản hồi trước khi gửi duyệt hoặc duyệt.',
       detailFromLabel: 'Hộp thư gửi đi',
       detailReplyToLabel: 'Địa chỉ nhận phản hồi',
       detailReplyToNone: 'Không có (người nhận không phản hồi được)',

@@ -593,11 +593,11 @@ describe('Email E4 UI panels (#541)', () => {
     expect(ai).toContain('Reply-to address');
     expect(ai).toContain('help@shop.example');
     expect(ai).toContain('AI draft');
-    expect(ai).toContain('An AI assistant wrote this draft');
+    expect(ai).toContain('An AI app wrote this draft');
     const person = renderWithIntl('vi', <CampaignSenderSummary campaign={{ fromLocalPart: 'no-reply', replyTo: null, aiDrafted: false }} />);
     expect(person).toContain('Hộp thư gửi đi');
     expect(person).toContain('no-reply');
     expect(person).toContain('Không có (người nhận không phản hồi được)');
-    expect(person).not.toContain('Bản nháp do trợ lý AI soạn');
+    expect(person).not.toContain('Bản nháp do ứng dụng AI soạn');
   });
 });

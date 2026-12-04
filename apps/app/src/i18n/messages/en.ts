@@ -11777,7 +11777,7 @@ export const en = {
         cancelled: 'Cancelled',
       },
       aiDraftBadge: 'AI draft',
-      detailAiNote: 'An AI assistant wrote this draft: read the content, the sender mailbox and the reply-to address carefully before you submit or approve it.',
+      detailAiNote: 'An AI app wrote this draft: read the content, the sender mailbox and the reply-to address carefully before you submit or approve it.',
       detailFromLabel: 'From mailbox',
       detailReplyToLabel: 'Reply-to address',
       detailReplyToNone: 'None (recipients cannot reply)',

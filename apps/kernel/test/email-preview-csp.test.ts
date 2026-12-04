@@ -10,7 +10,8 @@ describe('emailPreviewCsp', () => {
   it('lets an AI draft show inline (data:) images only', () => {
     const csp = emailPreviewCsp(ancestors, true);
     expect(csp).toContain('img-src data:;');
-    expect(csp).not.toContain('https:');
+    // Only the img-src directive is looked at: a frame ancestor is an https origin.
+    expect(csp).not.toMatch(/img-src[^;]*https:/);
   });
 
   it('keeps https images for any other preview', () => {
