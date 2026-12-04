@@ -102,8 +102,13 @@ export interface DomainEvaluation {
   spfOk: boolean;
   dkimOk: boolean;
   dmarcPresent: boolean;
-  // A lookup that decides the status (the proof, SPF or DKIM) the resolver did not answer: the other fields are not to be trusted, and the status does not move.
+  // A lookup that decides the status (the proof, SPF or DKIM) the resolver did not answer: the status is indeterminate and does not move.
   unavailable: boolean;
+  // Which of the four lookups the resolver answered (true) vs failed to answer (false).
+  txtChecked?: boolean;
+  spfChecked?: boolean;
+  dkimChecked?: boolean;
+  dmarcChecked?: boolean;
 }
 
 const tagsOf = (record: string): Map<string, string> => {
@@ -116,7 +121,7 @@ const tagsOf = (record: string): Map<string, string> => {
 };
 
 const SPF_ALL = /^[+?~-]?all$/;
-const SPF_ALLOW_MECHANISM = /^(?:ip4:|ip6:|include:|a(?:[:/]|$)|mx(?:[:/]|$)|ptr(?:[:/]|$)|exists:|redirect=)/;
+const SPF_ALLOW_MECHANISM = /^(?:\+?(?:ip4:.+|ip6:.+|include:.+|a(?:[:/]|$)|mx(?:[:/]|$)|ptr(?:[:/]|$)|exists:.+)|redirect=.+)/;
 const DMARC_POLICIES = new Set(['none', 'quarantine', 'reject']);
 
 function isSpfValid(records: readonly string[], include: string | null): boolean {
@@ -126,7 +131,14 @@ function isSpfValid(records: readonly string[], include: string | null): boolean
   if (tokens.some((t) => t === 'all' || t === '+all')) return false;
   const allAt = tokens.findIndex((t) => SPF_ALL.test(t));
   const active = allAt >= 0 ? tokens.slice(0, allAt) : tokens;
-  if (include !== null) return active.includes(`include:${include}`);
+  if (include !== null) {
+    const target = include.toLowerCase();
+    for (const token of active) {
+      if (token === `include:${target}` || token === `+include:${target}`) return true;
+      if (token === `-include:${target}` || token === `~include:${target}` || token === `?include:${target}`) return false;
+    }
+    return false;
+  }
   return active.some((t) => SPF_ALLOW_MECHANISM.test(t));
 }
 
@@ -139,8 +151,8 @@ function isDmarcValid(records: readonly string[]): boolean {
 
 // Judges what the four lookups found. Each field is a plain yes or no: the proof of control is present, there is exactly one SPF record, it names the
 // deployment's include (when there is one) before any `all` directive and does not allow everyone (`+all` or a bare `all`), the DKIM record carries Ludy's
-// public key, and a single valid DMARC policy record exists. When answered lookups already disprove the domain (missing TXT proof, or both SPF and DKIM
-// answered negative), the status must still advance instead of freezing on an unrelated lookup timeout.
+// public key, and a single valid DMARC policy record exists. When answered lookups already prove (TXT + SPF or TXT + DKIM) or disprove (missing TXT proof,
+// or both SPF and DKIM answered negative) the domain, the status must still advance instead of freezing on an unrelated lookup timeout.
 export function evaluateReads(reads: DomainReads, facts: DomainFacts, include: string | null = spfInclude): DomainEvaluation {
   const values = (a: TxtAnswer): readonly string[] => (a.ok ? a.values : []);
   const txtOk = reads.verify.ok && values(reads.verify).some((v) => v.trim() === `ludy-verify=${facts.verifyToken}`);
@@ -152,10 +164,21 @@ export function evaluateReads(reads: DomainReads, facts: DomainFacts, include: s
       return tags.get('p') === facts.dkimPublicKey && (tags.get('v') === undefined || tags.get('v')!.toUpperCase() === 'DKIM1');
     });
   const dmarcPresent = reads.dmarc.ok && isDmarcValid(values(reads.dmarc));
+  const provenTrue = txtOk && (spfOk || dkimOk);
   const provenFalse = (reads.verify.ok && !txtOk) || (reads.spf.ok && !spfOk && reads.dkim.ok && !dkimOk);
   // DMARC does not decide the status, so a DMARC lookup the resolver could not answer reads as "no record" (marketing stays off) and never freezes the others.
-  const unavailable = !provenFalse && (!reads.verify.ok || !reads.spf.ok || !reads.dkim.ok);
-  return { txtOk, spfOk, dkimOk, dmarcPresent, unavailable };
+  const unavailable = !provenTrue && !provenFalse;
+  return {
+    txtOk,
+    spfOk,
+    dkimOk,
+    dmarcPresent,
+    unavailable,
+    txtChecked: reads.verify.ok,
+    spfChecked: reads.spf.ok,
+    dkimChecked: reads.dkim.ok,
+    dmarcChecked: reads.dmarc.ok,
+  };
 }
 
 // Whether the evidence proves the org controls the domain and has set it up to send: the proof of control, and SPF or DKIM.
