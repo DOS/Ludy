@@ -850,28 +850,6 @@ export function HrAssetsLedgerPanel({
   );
 }
 
-function renderAssetAiState(
-  tAi: ReturnType<typeof useTranslations<'hrEmployees.assets.aiStates'>>,
-  status: HrAssetClearanceSummaryResult['status'],
-): string {
-  switch (status) {
-    case 'used':
-      return tAi('used', { finance: 'Ly' });
-    case 'busy':
-      return tAi('busy', { finance: 'Ly' });
-    case 'failed':
-      return tAi('failed', { finance: 'Ly' });
-    case 'locked':
-      return tAi('locked', { finance: 'Ly' });
-    case 'off':
-      return tAi('off');
-    case 'budget':
-      return tAi('budget');
-    case 'no_data':
-      return tAi('no_data');
-  }
-}
-
 export function HrAssetsPanel({
   employeeId,
   active,
@@ -1031,7 +1009,7 @@ export function HrAssetsPanel({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-medium text-foreground">{t('lySummaryTitle')}</span>
             <Badge variant={clearanceSummary.status === 'used' ? 'proposal' : 'outline'}>
-              {renderAssetAiState(tAi, clearanceSummary.status)}
+              {tAi(clearanceSummary.status)}
             </Badge>
           </div>
           <p className="text-foreground">{clearanceSummary.summary}</p>

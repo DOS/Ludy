@@ -77,12 +77,32 @@ describe('Stage 10C Ly asset clearance coworker (#6407)', () => {
       }),
     ).resolves.toMatchObject({ ai: { ok: true, reason: 'ok' } });
 
-    const leakedInput: HrAssetClearanceSummaryInput = {
+    let scrubbedPrompt = '';
+    const scrubbedInput: HrAssetClearanceSummaryInput = {
       ...sampleInput(),
       unreturnedItems: [
         {
           ...sampleInput().unreturnedItems[0]!,
           conditionOnIssue: 'Giao cho Nguyễn Văn An ngày 15/01',
+        },
+      ],
+    };
+    const scrubbedRes = await summarizeAssetClearance(scrubbedInput, {
+      forbidden: ['Nguyễn Văn An'],
+      generate: async ({ prompt }) => {
+        scrubbedPrompt = prompt;
+        return { output: { summary: 'P1 còn 2 tài sản.' } };
+      },
+    });
+    expect(scrubbedRes.ai).toEqual({ ok: true, reason: 'ok' });
+    expect(scrubbedPrompt).not.toContain('Nguyễn Văn An');
+
+    const leakedInput: HrAssetClearanceSummaryInput = {
+      ...sampleInput(),
+      unreturnedItems: [
+        {
+          ...sampleInput().unreturnedItems[0]!,
+          returnDueOn: 'Nguyễn Văn An',
         },
       ],
     };

@@ -620,6 +620,12 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrAssetClearanceSummary: async () => ({
+      output: {
+        summary: 'P1 còn 1 tài sản chưa thu hồi quá hạn (TS-MBP-10 MacBook Pro 14), nhân sự cần xác nhận trước khi chốt nghỉ việc.',
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {

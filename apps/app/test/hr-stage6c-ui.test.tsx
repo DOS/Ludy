@@ -517,6 +517,9 @@ describe('HR Stage 6C UI components (#4528)', () => {
         );
         expect(htmlWithAi).toContain('data-testid="hr-assets-ly-summary-box"');
         expect(htmlWithAi).toContain(`Clearance summary for ${status}`);
+        if (status === 'used') {
+          expect(htmlWithAi).toContain(locale === 'vi' ? 'Ly tóm tắt' : 'Ly drafted summary');
+        }
       }
     }
 
