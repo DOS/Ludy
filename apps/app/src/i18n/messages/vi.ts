@@ -11208,6 +11208,7 @@ export const vi = {
       attestedOriginPlaceholder: 'Chọn nguồn thu thập...',
       attestedBasis: 'Hình thức đồng ý ban đầu',
       attestedDate: 'Ngày đã thu thập đồng ý',
+      attestedTime: 'Giờ đồng ý (tùy chọn)',
       attestedLegal: 'Tôi xác nhận danh sách này có căn cứ đồng ý rõ ràng, đáp ứng Nghị định 91/2020/NĐ-CP và Luật Bảo vệ dữ liệu cá nhân, và chịu trách nhiệm khi bị khiếu nại thư rác.',
       reviewExisting: 'Cũng gắn điểm liên hệ mới cho đối tác đã có trùng email trong CRM',
       previewButton: 'Xem trước dữ liệu',

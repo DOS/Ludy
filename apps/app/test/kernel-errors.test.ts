@@ -151,9 +151,12 @@ const NOT_SHOWN: Record<string, string> = {
   MEDIA_REPLACED: 'meetings',
   // The public minutes link (#4822): POST /api/minutes/view answers 404 for a token that is wrong, revoked or expired; the viewer page reads that as its own "link not valid" state, in its own words, and shows no kernel error.
   MINUTES_LINK_INVALID: 'public minutes viewer',
-  // Email worker internal wrap-key check and unauthenticated hosted signup form failure (#542).
+  // Email worker internal wrap-key/token checks and unauthenticated hosted signup/unsubscribe failures (#542, #6327).
   INVALID_WRAP_KEY: 'email worker',
+  OPT_IN_SUPERSEDED: 'email worker',
   SIGNUP_CHECK_FAILED: 'public email signup',
+  SIGNUP_FORM_VERSION_CHANGED: 'public email signup',
+  PREFS_VERSION_CHANGED: 'public email unsubscribe',
 };
 
 function sources(dir: string): string[] {

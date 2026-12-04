@@ -32,7 +32,8 @@ import type { MailProvider, OutboundMail } from '@ludy/mail';
 import { emailCommands, emailQueries } from '@ludy/mod-email';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
-import { EMAIL_UNSUBSCRIBE_HEADERS } from '../src/email-unsubscribe.ts';
+import { computePreferencesVersion, emailUnsubscribeApply, EMAIL_UNSUBSCRIBE_HEADERS, UNSUBSCRIBE_PREFS_MAX_BODY } from '../src/email-unsubscribe.ts';
+import { emailSignupConfirmCommit, emailSignupFormSubmit } from '../src/email-signup.ts';
 import {
   parseUnsubscribeKeyRing,
   signUnsubscribeMailtoToken,
@@ -408,7 +409,7 @@ SUITE('email one-click unsubscribe and preference page (#543)', () => {
     expect(sent).toHaveLength(1);
 
     // Stale or missing prefsVersion re-renders the current preference form with a notice and applies no changes.
-    const prefsVersion = /name="prefsVersion" value="([0-9a-f]{32})"/.exec(getHtml)?.[1];
+    let prefsVersion = /name="prefsVersion" value="([0-9a-f]{32})"/.exec(getHtml)?.[1];
     expect(prefsVersion).toMatch(/^[0-9a-f]{32}$/);
     for (const badPrefBody of [
       `action=preferences&prefsVersion=stale-version&shownTopics=${encodeURIComponent(topicB.id)}`,
@@ -456,6 +457,32 @@ SUITE('email one-click unsubscribe and preference page (#543)', () => {
     );
     expect(auditRows.length).toBeGreaterThanOrEqual(2);
     expect(auditRows[0]).toMatchObject({ command: 'email.unsubscribe.apply', actor_type: 'system', target_id: contact.id });
+
+    // Renaming a topic changes computePreferencesVersion so stale prefsVersion is rejected while canResubscribe is true (#6327).
+    const beforeRenameRes = await app.request(`http://api.ludy-test.example/-/u/${token}`);
+    const beforeRenameVer = /name="prefsVersion" value="([0-9a-f]{32})"/.exec(await beforeRenameRes.text())?.[1];
+    expect(beforeRenameVer).toMatch(/^[0-9a-f]{32}$/);
+    await api.execute(
+      'email.topic.update',
+      { id: topicB.id, name: 'Sản phẩm mới (Đổi tên)' },
+      { actor: asUser(owner.userId), orgId: owner.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(
+      computePreferencesVersion([
+        { id: topicA.id, name: topicA.name, preferenceText: topicA.preferenceText, subscribed: false },
+        { id: topicB.id, name: 'Sản phẩm mới (Đổi tên)', preferenceText: topicB.preferenceText, subscribed: true },
+      ]),
+    ).not.toBe(beforeRenameVer);
+    const staleRenamePost = await app.request(`http://api.ludy-test.example/-/u/${token}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: `action=preferences&prefsVersion=${beforeRenameVer}&topics=${encodeURIComponent(topicB.id)}`,
+    });
+    expect(staleRenamePost.status).toBe(200);
+    const staleRenameHtml = await staleRenamePost.text();
+    expect(staleRenameHtml).toContain('Topic options changed');
+    prefsVersion = /name="prefsVersion" value="([0-9a-f]{32})"/.exec(staleRenameHtml)?.[1];
+    expect(prefsVersion).toMatch(/^[0-9a-f]{32}$/);
 
     // A contact without a 'subscribed' row for the topic is also suppressed at send time (requires status === 'subscribed').
     const unsubContact = await api.execute<EmailContact>(
@@ -543,6 +570,411 @@ SUITE('email one-click unsubscribe and preference page (#543)', () => {
       [owner.orgId, contact.id, topicB.id],
     );
     expect(stillUnsub[0]?.status).toBe('unsubscribed');
+
+    // Re-subscribe topicA via DOI then verify unsubscribe_apply supersedes an unredeemed opt_in_token (#6327).
+    const doiSent: OutboundMail[] = [];
+    const doiMailer: MailProvider = {
+      name: 'smtp',
+      enabled: true,
+      sendRetrySafety: 'idempotent',
+      async send(m) {
+        doiSent.push(m);
+        return { status: 'accepted' };
+      },
+    };
+    const slugUnsub = `unsub-sup-${randomUUID().slice(0, 6)}`;
+    await api.execute(
+      'email.signup_form.create',
+      { slug: slugUnsub, title: 'Form Unsub', topicId: topicA.id, consentText: 'Đồng ý', doubleOptIn: true, enabled: true },
+      { actor: asUser(owner.userId), orgId: owner.orgId, idempotencyKey: randomUUID() },
+    );
+    await emailSignupFormSubmit(api, {
+      slug: slugUnsub,
+      email: 'nguoinhan@example.com',
+      name: 'Nguyễn Văn Nhận',
+      metaSha256: 'e'.repeat(64),
+      mailer: doiMailer,
+      publicUrl: 'https://api.ludy-test.example',
+    });
+    const unredeemedTok = /\/-\/f\/confirm\/([A-Za-z0-9_-]+)/.exec(doiSent[0]!.text)![1]!;
+    const unsubPostAgain = await app.request(`http://api.ludy-test.example/-/u/${token}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'List-Unsubscribe=One-Click',
+    });
+    expect(unsubPostAgain.status).toBe(200);
+    expect(await emailSignupConfirmCommit(api, unredeemedTok)).toBeNull();
+
+    // Shared-address unsubscribe_all supersedes unconsumed opt_in_token rows on sibling contact_point_ids (#6327).
+    const sharedP1 = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Shared One', email: 'shared-unsub@example.com' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const sharedP2 = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Shared Two', email: 'shared-unsub@example.com' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const sharedCp1 = await api.execute<EmailContact>(
+      'email.contact.create',
+      { partyId: sharedP1.partyId, email: 'shared-unsub@example.com', topicIds: [topicA.id], consentBasis: 'in_person' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const sharedCp2 = await api.execute<EmailContact>(
+      'email.contact.create',
+      { partyId: sharedP2.partyId, email: 'shared-unsub@example.com' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    expect(sharedCp1.id).not.toBe(sharedCp2.id);
+    const sharedMail = await api.execute<{ id: string }>(
+      'email.test_marketing.enqueue',
+      { to: 'shared-unsub@example.com', contactPointId: sharedCp1.id, topicId: topicA.id, subject: 'Shared' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const sharedTokHash = 'c'.repeat(64);
+    await admin(
+      `INSERT INTO ludy_email.opt_in_token (org_id, contact_point_id, topic_id, token_sha256, source, consent_text_version, expires_at, created_at)
+       VALUES ($1, $2, $3, $4, 'double_opt_in', 'v1', now() + interval '1 day', now() - interval '1 minute')`,
+      [owner.orgId, sharedCp2.id, topicA.id, sharedTokHash],
+    );
+    const sharedUnsubTok = signUnsubscribeToken(
+      { orgId: owner.orgId, contactPointId: sharedCp1.id, topicId: topicA.id, mailId: sharedMail.id },
+      ring,
+    )!;
+    const sharedAllRes = await app.request(`http://api.ludy-test.example/-/u/${sharedUnsubTok}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'action=unsubscribe_all',
+    });
+    expect(sharedAllRes.status).toBe(200);
+    const sharedTokenRows = await admin<{ consumed_at: Date | null }>(
+      `SELECT consumed_at FROM ludy_email.opt_in_token WHERE org_id = $1 AND token_sha256 = $2`,
+      [owner.orgId, sharedTokHash],
+    );
+    expect(sharedTokenRows[0]?.consumed_at).not.toBeNull();
+    const confirmShared = await admin<{ res: unknown }>(
+      `SELECT ludy_email.signup_form_confirm($1) AS res`,
+      [sharedTokHash],
+    );
+    expect(confirmShared[0]?.res).toBeNull();
+
+    // Alias variants (+tag sharing mail_address_hash) must also invalidate
+    // pending opt_in_tokens when unsubscribe_all fires repeatedly after a variant requested DOI.
+    const aliasBaseParty = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Alias Base', email: 'alias-unsub@example.com' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const aliasTagParty = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Alias Tag', email: 'alias-unsub+promo@example.com' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const aliasBaseCp = await api.execute<EmailContact>(
+      'email.contact.create',
+      { partyId: aliasBaseParty.partyId, email: 'alias-unsub@example.com', topicIds: [topicA.id], consentBasis: 'in_person' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const aliasTagCp = await api.execute<EmailContact>(
+      'email.contact.create',
+      { partyId: aliasTagParty.partyId, email: 'alias-unsub+promo@example.com' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const aliasMail = await api.execute<{ id: string }>(
+      'email.test_marketing.enqueue',
+      { to: 'alias-unsub@example.com', contactPointId: aliasBaseCp.id, topicId: topicA.id, subject: 'Alias Unsub' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const aliasUnsubTok = signUnsubscribeToken(
+      { orgId: owner.orgId, contactPointId: aliasBaseCp.id, topicId: topicA.id, mailId: aliasMail.id },
+      ring,
+    )!;
+    // First unsubscribe_all creates the marketing suppression row.
+    expect(
+      (
+        await app.request(`http://api.ludy-test.example/-/u/${aliasUnsubTok}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: 'action=unsubscribe_all',
+        })
+      ).status,
+    ).toBe(200);
+    // Variant requests DOI after the first unsubscribe_all, issuing an unconsumed token.
+    const aliasDoiEventId = randomUUID();
+    const aliasTokHash = 'e'.repeat(64);
+    await admin(
+      `INSERT INTO ludy_email.consent_event (org_id, id, contact_point_id, topic_id, action, basis, source, evidence)
+       VALUES ($1, $2, $3, $4, 'opt_in', 'double_opt_in', 'double_opt_in', '{"consentTextVersion":"v1"}'::jsonb)`,
+      [owner.orgId, aliasDoiEventId, aliasTagCp.id, topicA.id],
+    );
+    await admin(
+      `INSERT INTO ludy_email.opt_in_token (org_id, contact_point_id, topic_id, consent_event_id, to_hash, token_sha256, source, consent_text_version, expires_at)
+       VALUES ($1, $2, $3, $4, ludy_kernel.mail_address_hash('alias-unsub+promo@example.com'), $5, 'double_opt_in', 'v1', now() + interval '1 day')`,
+      [owner.orgId, aliasTagCp.id, topicA.id, aliasDoiEventId, aliasTokHash],
+    );
+    // Second unsubscribe_all on the base address invalidates the +tag variant's pending token too.
+    expect(
+      (
+        await app.request(`http://api.ludy-test.example/-/u/${aliasUnsubTok}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: 'action=unsubscribe_all',
+        })
+      ).status,
+    ).toBe(200);
+    const aliasTokenAfter = await admin<{ consumed_at: Date | null }>(
+      `SELECT consumed_at FROM ludy_email.opt_in_token WHERE org_id = $1 AND token_sha256 = $2`,
+      [owner.orgId, aliasTokHash],
+    );
+    expect(aliasTokenAfter[0]?.consumed_at).not.toBeNull();
+    const confirmAliasAfter = await admin<{ res: unknown }>(
+      `SELECT ludy_email.signup_form_confirm($1) AS res`,
+      [aliasTokHash],
+    );
+    expect(confirmAliasAfter[0]?.res).toBeNull();
+
+    // Queued CSV DOI mail on a secondary alias before unsubscribe_all must remain blocked even after
+    // another topic later confirms DOI and lifts the marketing mail_suppression row.
+    const liftedBaseParty = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Lifted Base', email: 'lifted-alias@example.com' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const liftedTagParty = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Lifted Tag', email: 'lifted-alias+csv@example.com' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const liftedBaseCp = await api.execute<EmailContact>(
+      'email.contact.create',
+      { partyId: liftedBaseParty.partyId, email: 'lifted-alias@example.com', topicIds: [topicA.id], consentBasis: 'in_person' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const liftedTagCp = await api.execute<EmailContact>(
+      'email.contact.create',
+      { partyId: liftedTagParty.partyId, email: 'lifted-alias+csv@example.com' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    await api.execute(
+      'email.import.commit',
+      {
+        topicId: topicA.id,
+        consentMode: 'double_opt_in',
+        rows: [{ email: 'lifted-alias+csv@example.com', name: 'Lifted Tag' }],
+      },
+      { actor: asUser(owner.userId), orgId: owner.orgId, idempotencyKey: randomUUID() },
+    );
+    const queuedAliasCsvMail = (
+      await admin<{ id: string }>(
+        `SELECT id FROM ludy_kernel.mail_message
+          WHERE org_id = $1 AND source = 'email.import.commit' AND to_address = 'lifted-alias+csv@example.com'
+          ORDER BY created_at DESC LIMIT 1`,
+        [owner.orgId],
+      )
+    )[0]!;
+    const liftedBaseMail = await api.execute<{ id: string }>(
+      'email.test_marketing.enqueue',
+      { to: 'lifted-alias@example.com', contactPointId: liftedBaseCp.id, topicId: topicA.id, subject: 'Lifted Base' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const liftedBaseUnsubTok = signUnsubscribeToken(
+      { orgId: owner.orgId, contactPointId: liftedBaseCp.id, topicId: topicA.id, mailId: liftedBaseMail.id },
+      ring,
+    )!;
+    expect(
+      (
+        await app.request(`http://api.ludy-test.example/-/u/${liftedBaseUnsubTok}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: 'action=unsubscribe_all',
+        })
+      ).status,
+    ).toBe(200);
+    // Primary contact confirms DOI on topicB, lifting the marketing suppression row.
+    const liftedSlug = `lifted-doi-${randomUUID().slice(0, 8)}`;
+    await api.execute(
+      'email.signup_form.create',
+      {
+        slug: liftedSlug,
+        title: 'Lifted DOI',
+        topicId: topicB.id,
+        consentText: 'Đồng ý nhận tin',
+        doubleOptIn: true,
+        enabled: true,
+      },
+      { actor: asUser(owner.userId), orgId: owner.orgId, idempotencyKey: randomUUID() },
+    );
+    const liftedSent: OutboundMail[] = [];
+    const liftedMailer: MailProvider = {
+      name: 'smtp',
+      enabled: true,
+      sendRetrySafety: 'idempotent',
+      send: async (mail) => {
+        liftedSent.push(mail);
+        return { status: 'accepted', providerMessageId: `lifted-${liftedSent.length}` };
+      },
+    };
+    await emailSignupFormSubmit(api, {
+      slug: liftedSlug,
+      email: 'lifted-alias@example.com',
+      name: 'Lifted Base',
+      metaSha256: 'a'.repeat(64),
+      mailer: liftedMailer,
+      publicUrl: 'https://ludy.test',
+    });
+    const liftedConfirmTok = /\/-\/f\/confirm\/([A-Za-z0-9_-]+)/.exec(liftedSent[0]!.text)![1]!;
+    expect(await emailSignupConfirmCommit(api, liftedConfirmTok)).toMatchObject({ confirmed: true });
+    // Old queued CSV mail from before unsubscribe_all must still be rejected by opt_in_token_put.
+    await expect(
+      worker.execute(
+        'email.opt_in_token.issue',
+        { contactPointId: liftedTagCp.id, topicId: topicA.id, messageId: queuedAliasCsvMail.id, wrapKey: 'b'.repeat(64) },
+        { actor: { type: 'system', component: 'email' }, orgId: owner.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'OPT_IN_SUPERSEDED', status: 409 });
+
+    // Even when a manual suppression held the live row during unsubscribe_all and is later lifted,
+    // last_unsubscribed_at preserves the unsubscribe timestamp and blocks pre-unsubscribe CSV mail.
+    const manualParty = await api.execute<{ partyId: string; id: string }>(
+      'email.contact.create',
+      { email: 'manual-alias@example.com', name: 'Manual Base' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const manualTagCp = await api.execute<{ id: string }>(
+      'email.contact.create',
+      { partyId: manualParty.partyId, email: 'manual-alias+csv@example.com' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    await api.execute(
+      'email.import.commit',
+      {
+        topicId: topicA.id,
+        consentMode: 'double_opt_in',
+        rows: [{ email: 'manual-alias+csv@example.com', name: 'Manual Tag' }],
+      },
+      { actor: asUser(owner.userId), orgId: owner.orgId, idempotencyKey: randomUUID() },
+    );
+    const manualQueuedCsvMail = (
+      await admin<{ id: string }>(
+        `SELECT id FROM ludy_kernel.mail_message
+          WHERE org_id = $1 AND source = 'email.import.commit' AND to_address = 'manual-alias+csv@example.com'
+          ORDER BY created_at DESC LIMIT 1`,
+        [owner.orgId],
+      )
+    )[0]!;
+    await admin(
+      `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
+       VALUES ($1, ludy_kernel.mail_address_hash('manual-alias@example.com'), 'marketing', 'manual')`,
+      [owner.orgId],
+    );
+    const manualBaseMail = await api.execute<{ id: string }>(
+      'email.test_marketing.enqueue',
+      { to: 'manual-alias@example.com', contactPointId: manualParty.id, topicId: topicA.id, subject: 'Manual Base' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const manualUnsubTok = signUnsubscribeToken(
+      { orgId: owner.orgId, contactPointId: manualParty.id, topicId: topicA.id, mailId: manualBaseMail.id },
+      ring,
+    )!;
+    expect(
+      (
+        await app.request(`http://api.ludy-test.example/-/u/${manualUnsubTok}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: 'action=unsubscribe_all',
+        })
+      ).status,
+    ).toBe(200);
+    await admin(
+      `UPDATE ludy_kernel.mail_suppression
+          SET lifted_at = now(), lifted_by = $2, lift_reason = 'manual_cleared'
+        WHERE org_id = $1 AND to_hash = ludy_kernel.mail_address_hash('manual-alias@example.com') AND lifted_at IS NULL`,
+      [owner.orgId, owner.userId],
+    );
+    await expect(
+      worker.execute(
+        'email.opt_in_token.issue',
+        { contactPointId: manualTagCp.id, topicId: topicA.id, messageId: manualQueuedCsvMail.id, wrapKey: 'b'.repeat(64) },
+        { actor: { type: 'system', component: 'email' }, orgId: owner.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'OPT_IN_SUPERSEDED', status: 409 });
+  });
+
+  it('handles 200-topic preference submissions within UNSUBSCRIBE_PREFS_MAX_BODY (#6327)', async () => {
+    expect(UNSUBSCRIBE_PREFS_MAX_BODY).toBeGreaterThanOrEqual(32 * 1024);
+    const owner = await seedOwner('E6 200 Topics');
+    const topicIds: string[] = [];
+    for (let i = 0; i < 200; i += 1) {
+      const tp = await api.execute<EmailTopic>(
+        'email.topic.create',
+        { name: `Topic ${String(i).padStart(3, '0')}`, preferenceText: `Preference ${i}`, isDefault: i === 0 },
+        { actor: asUser(owner.userId), orgId: owner.orgId, idempotencyKey: randomUUID() },
+      );
+      topicIds.push(tp.id);
+    }
+    const contact = await api.execute<EmailContact>(
+      'email.contact.create',
+      { email: 'many-topics@example.com', topicIds: [topicIds[0]!], consentBasis: 'in_person' },
+      { actor: asUser(owner.userId), orgId: owner.orgId, idempotencyKey: randomUUID() },
+    );
+    const mail = await api.execute<{ id: string }>(
+      'email.test_marketing.enqueue',
+      { to: 'many-topics@example.com', contactPointId: contact.id, topicId: topicIds[0]!, subject: '200 topics' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const { app, ring } = buildAppAndKeyRing({ key: currentKey });
+    const token = signUnsubscribeToken(
+      { orgId: owner.orgId, contactPointId: contact.id, topicId: topicIds[0]!, mailId: mail.id },
+      ring,
+    )!;
+    const getRes = await app.request(`http://api.ludy-test.example/-/u/${token}`);
+    expect(getRes.status).toBe(200);
+    const getHtml = await getRes.text();
+    const prefsVersion = /name="prefsVersion" value="([0-9a-f]{32})"/.exec(getHtml)![1]!;
+    const shownTopics = /name="shownTopics" value="([^"]+)"/.exec(getHtml)![1]!;
+    const params = new URLSearchParams();
+    params.set('action', 'preferences');
+    params.set('prefsVersion', prefsVersion);
+    params.set('shownTopics', shownTopics);
+    for (const id of topicIds) params.append('topics', id);
+    const body = params.toString();
+    expect(Buffer.byteLength(body, 'utf8')).toBeGreaterThan(16_384);
+    expect(Buffer.byteLength(body, 'utf8')).toBeLessThan(UNSUBSCRIBE_PREFS_MAX_BODY);
+
+    const postRes = await app.request(`http://api.ludy-test.example/-/u/${token}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body,
+    });
+    expect(postRes.status).toBe(200);
+    const subCount = await admin<{ n: string }>(
+      `SELECT count(*)::text AS n FROM ludy_email.subscription WHERE org_id = $1 AND contact_point_id = $2 AND status = 'subscribed'`,
+      [owner.orgId, contact.id],
+    );
+    expect(subCount[0]?.n).toBe('200');
+
+    // SQL-level PREFS_VERSION_CHANGED enforcement rejects stale prefsVersion inside unsubscribe_apply tx.
+    await api.execute(
+      'email.topic.update',
+      { id: topicIds[1]!, name: 'Topic 001 Updated' },
+      { actor: asUser(owner.userId), orgId: owner.orgId, idempotencyKey: randomUUID() },
+    );
+    await expect(
+      emailUnsubscribeApply(api, {
+        rawToken: token,
+        keyRing: ring,
+        action: 'preferences',
+        optInTopicIds: topicIds.slice(0, 2),
+        optOutTopicIds: topicIds.slice(2),
+        expectedPrefsVersion: prefsVersion,
+      }),
+    ).rejects.toMatchObject({ code: 'PREFS_VERSION_CHANGED', status: 409 });
+    const subAfterStaleSql = await admin<{ n: string }>(
+      `SELECT count(*)::text AS n FROM ludy_email.subscription WHERE org_id = $1 AND contact_point_id = $2 AND status = 'subscribed'`,
+      [owner.orgId, contact.id],
+    );
+    expect(subAfterStaleSql[0]?.n).toBe('200');
   });
 
   it('supports 12-month key rotation overlap, RPC token revocation, and PDPL erasure', async () => {

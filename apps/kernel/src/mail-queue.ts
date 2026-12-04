@@ -7,7 +7,7 @@
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
 import type { QueuedMailBegin } from '@ludy/kernel';
-import { memberBriefingRuntime, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
+import { memberBriefingRuntime, DomainError, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import type { DnsTxtReader, MailAttachment, MailErrorKind, MailProvider, OutboundMail, SendResult } from '@ludy/mail';
 import { EMAIL_DKIM_PROVIDER } from '@ludy/mod-email';
 import { bounceAddress } from './invite-mail.ts';
@@ -284,7 +284,10 @@ async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMa
           }
         : {}),
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof DomainError && error.code === 'OPT_IN_SUPERSEDED') {
+      return { outcome: 'failed', code: error.code };
+    }
     content = null;
   }
   if (!content) return { outcome: 'failed', code: 'TEMPLATE_DATA' };

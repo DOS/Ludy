@@ -262,6 +262,14 @@ const BANK_FEED_FLAGS = [
   { name: 'Tingee', on: 'BANK_FEED_TINGEE', test: 'BANK_FEED_TINGEE_UAT' },
 ] as const;
 
+// The MISA products a deployment can connect (config.ts, kernel.ts): the ClientID and the push switch of each, and the sandbox check that comes before its push is turned on.
+const MISA_PRODUCTS = [
+  { name: 'AMIS', id: 'MISA_AMIS_CLIENT_ID', push: 'MISA_AMIS_PUSH', runbook: 'docs/runbooks/misa-amis-sandbox-check.md', issue: '#3854' },
+  { name: 'ASP', id: 'MISA_ASP_CLIENT_ID', push: 'MISA_ASP_PUSH', runbook: 'docs/runbooks/misa-asp-sandbox-check.md', issue: '#4103' },
+] as const;
+// The shape config.ts accepts for a MISA ClientID.
+const MISA_CLIENT_ID_SHAPE = /^[0-9A-Za-z._-]{8,128}$/;
+
 const baseUrlOf = (raw: string | undefined): string | null => (raw !== undefined && URL.canParse(raw) ? raw.replace(/\/+$/, '') : null);
 
 export function checkIntegrations(env: Env): CheckResult[] {
@@ -365,6 +373,51 @@ export function checkIntegrations(env: Env): CheckResult[] {
         message: 'SePay is on for a public deployment: confirm the sandbox check passed (docs/runbooks/sepay-uat-check.md) and SePay\'s written answer on a seller handing its token to third-party software is on issue #5492 before offering it to a real company',
       });
     }
+  }
+
+  // MISA AMIS and MISA ASP (issue #3854, #4103): each product has its own ClientID (a secret) and its own push switch (`on` or `off`), and the push is on only with both
+  // (kernel.ts: `Boolean(config.MISA_AMIS_CLIENT_ID) && config.MISA_AMIS_PUSH === 'on'`, so a switch without its ClientID is silently off). One callback route, POST /api/webhooks/misa-amis, takes
+  // the results of both products; MISA is told the deployment's public base URL plus that path. Only names and set or unset are read here: a ClientID is never put into a message.
+  const misaCallbackAddress = publicBase === null ? null : `${publicBase}/api/webhooks/misa-amis`;
+  let misaConnected = false;
+  for (const product of MISA_PRODUCTS) {
+    const item = `MISA ${product.name}`;
+    const clientId = value(env, product.id);
+    const switchRaw = value(env, product.push);
+    if (switchRaw !== undefined && switchRaw !== 'on' && switchRaw !== 'off') {
+      results.push({ item, status: 'fail', message: `${product.push} has a value other than on or off (the server refuses to start). Cần làm: đặt ${product.push} là on hoặc off, hoặc để trống.` });
+      continue;
+    }
+    if (clientId !== undefined && !MISA_CLIENT_ID_SHAPE.test(clientId)) {
+      results.push({ item, status: 'fail', message: `${product.id} is not in the shape of a ClientID: 8 to 128 letters, digits, dots, underscores or hyphens (the server refuses to start). Cần làm: nhập lại ClientID do MISA cấp, qua quy trình bí mật.` });
+      continue;
+    }
+    if (clientId === undefined) {
+      if (switchRaw === 'on') {
+        results.push({ item, status: 'fail', message: `${product.push}=on but ${product.id} is not set: the push is silently off. Cần làm: đặt ${product.id} qua quy trình bí mật, hoặc bỏ ${product.push}.` });
+      }
+      continue;
+    }
+    misaConnected = true;
+    results.push({
+      item,
+      status: 'manual',
+      message:
+        switchRaw === 'on'
+          ? `${product.push}=on: vouchers are pushed to MISA ${product.name} for every org that connects it. Confirm the sandbox check (${product.runbook}) is written on ${product.issue} for this deployment before real vouchers go; only the coordinator sets this switch`
+          : `${product.id} is set and ${product.push} is not on: no voucher is pushed to MISA ${product.name}. The coordinator turns it on only after the sandbox check (${product.runbook}) is written on ${product.issue}`,
+    });
+  }
+  if (misaConnected) {
+    results.push(
+      misaCallbackAddress === null
+        ? { item: 'MISA callback', status: 'fail', message: 'PUBLIC_URL is unset or not a URL: the callback address MISA must be told cannot be built. Cần làm: đặt PUBLIC_URL là địa chỉ https công khai của Ludy.' }
+        : {
+            item: 'MISA callback',
+            status: 'manual',
+            message: `tell MISA the callback address ${misaCallbackAddress} (one route for AMIS and ASP). The callback body carries the ClientID in clear (app_id, also the signing key): never log or capture the body of POST /api/webhooks/misa-amis in the TLS terminator, reverse proxy, load balancer, WAF or ingress access logs, since anyone who reads one logged body can forge callbacks (docs/runbooks/misa-amis-sandbox-check.md, item 16)`,
+          },
+    );
   }
   return results;
 }

@@ -92,8 +92,41 @@ function parseCsvLine(line: string): string[] {
 }
 
 const CSV_BASES = new Set(['none', 'form', 'in_person', 'api']);
+const CSV_EMAIL_LIKE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-function parseEmailCsv(raw: string): EmailImportRowInput[] {
+function localDateInputValue(d: Date): string {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function localDateStartIso(dateStr: string, timeStr?: string): string | null {
+  const trimmedDate = dateStr.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmedDate)) return null;
+  const [y, m, d] = trimmedDate.split('-').map(Number);
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d) || m! < 1 || m! > 12 || d! < 1 || d! > 31) {
+    return null;
+  }
+  const trimmedTime = timeStr?.trim();
+  let hh = 0;
+  let mm = 0;
+  let ss = 0;
+  if (trimmedTime) {
+    if (!/^\d{2}:\d{2}(:\d{2})?$/.test(trimmedTime)) return null;
+    [hh, mm, ss = 0] = trimmedTime.split(':').map(Number) as [number, number, number?];
+    if (!Number.isInteger(hh) || !Number.isInteger(mm) || !Number.isInteger(ss) || hh > 23 || mm > 59 || ss > 59) {
+      return null;
+    }
+  }
+  const dt = new Date(y!, m! - 1, d!, hh, mm, ss, 0);
+  if (Number.isNaN(dt.getTime()) || dt.getFullYear() !== y || dt.getMonth() !== m! - 1 || dt.getDate() !== d) {
+    return null;
+  }
+  return dt.toISOString();
+}
+
+export function parseEmailCsv(raw: string): EmailImportRowInput[] {
   const clean = raw.replace(/^\uFEFF/, '');
   const lines = clean
     .split(/\r?\n/)
@@ -101,10 +134,13 @@ function parseEmailCsv(raw: string): EmailImportRowInput[] {
     .filter(Boolean);
   if (lines.length === 0) return [];
   const first = parseCsvLine(lines[0]!).map((c) => c.toLowerCase());
-  const emailCol = first.findIndex((h) => h === 'email' || h === 'e-mail' || h === 'mail');
-  const nameCol = first.findIndex((h) => h === 'name' || h === 'full_name' || h === 'fullname' || h === 'ten' || h === 'họ tên' || h === 'ho ten');
-  const basisCol = first.findIndex((h) => h === 'basis' || h === 'consent_basis' || h === 'can_cu' || h === 'căn cứ');
-  const hasHeader = emailCol !== -1 || first.includes('name') || basisCol !== -1;
+  const firstHasEmailCell = first.some((c) => CSV_EMAIL_LIKE.test(c));
+  const emailCol = firstHasEmailCell ? -1 : first.findIndex((h) => h === 'email' || h === 'e-mail' || h === 'mail');
+  const nameCol = firstHasEmailCell
+    ? -1
+    : first.findIndex((h) => h === 'name' || h === 'full_name' || h === 'fullname' || h === 'ten' || h === 'họ tên' || h === 'ho ten');
+  const basisCol = firstHasEmailCell ? -1 : first.findIndex((h) => h === 'basis' || h === 'consent_basis' || h === 'can_cu' || h === 'căn cứ');
+  const hasHeader = !firstHasEmailCell && (emailCol !== -1 || nameCol !== -1 || basisCol !== -1);
   const startIdx = hasHeader ? 1 : 0;
   const eIdx = emailCol !== -1 ? emailCol : 0;
   const nIdx = nameCol !== -1 ? nameCol : hasHeader ? -1 : 1;
@@ -762,7 +798,8 @@ export function CsvImportTab({
   const [consentMode, setConsentMode] = useState<EmailImportConsentMode>(initialConsentMode);
   const [attestedSource, setAttestedSource] = useState<'' | EmailConsentOrigin>('');
   const [attestedBasis, setAttestedBasis] = useState<'form' | 'in_person' | 'api'>('form');
-  const [attestedDate, setAttestedDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [attestedDate, setAttestedDate] = useState(() => localDateInputValue(new Date()));
+  const [attestedTime, setAttestedTime] = useState('');
   const [legalConfirmed, setLegalConfirmed] = useState(false);
   const [reviewExistingChanges, setReviewExistingChanges] = useState(false);
   const [preview, setPreview] = useState<EmailImportPreviewResult | null>(null);
@@ -831,7 +868,8 @@ export function CsvImportTab({
       setLocalError(t('emptyRowsError'));
       return;
     }
-    if (consentMode === 'import_attested' && (!attestedSource || !attestedDate || !legalConfirmed)) {
+    const consentedAt = consentMode === 'import_attested' ? localDateStartIso(attestedDate, attestedTime) : null;
+    if (consentMode === 'import_attested' && (!attestedSource || !consentedAt || !legalConfirmed)) {
       setLocalError(t('needAttestationError'));
       return;
     }
@@ -840,12 +878,12 @@ export function CsvImportTab({
       ...(targetTopicId ? { topicId: targetTopicId } : {}),
       consentMode,
       rows,
-      ...(consentMode === 'import_attested' && attestedSource
+      ...(consentMode === 'import_attested' && attestedSource && consentedAt
         ? {
             attestation: {
               source: attestedSource,
               basis: attestedBasis,
-              consentedAt: new Date(`${attestedDate}T00:00:00.000Z`).toISOString(),
+              consentedAt,
               legalConfirmed: true as const,
             },
           }
@@ -941,6 +979,9 @@ export function CsvImportTab({
             </div>
             <Field label={t('attestedDate')}>
               {(control) => <Input {...control} type="date" value={attestedDate} onChange={(e) => setAttestedDate(e.target.value)} />}
+            </Field>
+            <Field label={t('attestedTime')}>
+              {(control) => <Input {...control} type="time" value={attestedTime} onChange={(e) => setAttestedTime(e.target.value)} />}
             </Field>
           </div>
           <label className="flex min-h-[44px] items-start gap-2 text-sm text-foreground cursor-pointer">

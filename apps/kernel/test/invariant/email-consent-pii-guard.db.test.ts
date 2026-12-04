@@ -24,6 +24,7 @@ import {
   zEmailSubscriptionChangeCall,
   type EmailContact,
   type EmailContactList,
+  type EmailImportCommitResult,
   type EmailSignupForm,
   type EmailTopic,
   type PersonalDataErasure,
@@ -465,6 +466,99 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
         publicUrl: 'https://ludy.test',
       }),
     ).rejects.toMatchObject({ code: 'RATE_LIMITED', status: 429 });
+  });
+
+  it('binds email.opt_in_token.issue strictly to the recipient mail_message (#6327)', async () => {
+    const topic = await api.execute<EmailTopic>(
+      'email.topic.create',
+      { name: `Bind Inv ${randomUUID().slice(0, 6)}`, preferenceText: 'Binding checks', isDefault: false },
+      { actor: asUser(userId), orgId, idempotencyKey: randomUUID() },
+    );
+    await api.execute<EmailImportCommitResult>(
+      'email.import.commit',
+      {
+        topicId: topic.id,
+        consentMode: 'double_opt_in',
+        rows: [
+          { email: 'bind-alice-inv@example.com', name: 'Alice Inv' },
+          { email: 'bind-alice-inv+promo@example.com', name: 'Alice Plus Inv' },
+          { email: 'bind-bob-inv@example.com', name: 'Bob Inv' },
+        ],
+      },
+      { actor: asUser(userId), orgId, idempotencyKey: randomUUID() },
+    );
+    const contacts = await api.query<EmailContactList>('email.contact.list', { query: '-inv' }, { actor: asUser(userId), orgId });
+    const aliceCp = contacts.contacts.find((c) => c.valueNorm === 'bind-alice-inv@example.com')!;
+    const alicePlusCp = contacts.contacts.find((c) => c.valueNorm === 'bind-alice-inv+promo@example.com')!;
+    const bobCp = contacts.contacts.find((c) => c.valueNorm === 'bind-bob-inv@example.com')!;
+    expect(aliceCp.id).toBeTruthy();
+    expect(alicePlusCp.id).toBeTruthy();
+    expect(bobCp.id).toBeTruthy();
+
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
+    await admin.connect();
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    const workerPool = createDbPool({ connectionString: workerUrl.toString(), max: 2 }, dbIds);
+    try {
+      const worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
+        commands: [...kernelCommands, ...emailCommands],
+        queries: [...kernelQueries({ inboundDomain: null }), ...emailQueries],
+      });
+      const mails = (
+        await admin.query<{ id: string; to_address: string }>(
+          `SELECT id, to_address FROM ludy_kernel.mail_message
+            WHERE org_id = $1 AND source = 'email.import.commit' AND to_address IN ('bind-alice-inv@example.com', 'bind-bob-inv@example.com')`,
+          [orgId],
+        )
+      ).rows;
+      const aliceMailId = mails.find((m) => m.to_address === 'bind-alice-inv@example.com')!.id;
+      const bobMailId = mails.find((m) => m.to_address === 'bind-bob-inv@example.com')!.id;
+      const sysActor = { type: 'system' as const, component: 'email' };
+
+      await expect(
+        worker.execute(
+          'email.opt_in_token.issue',
+          { contactPointId: aliceCp.id, topicId: topic.id, messageId: aliceMailId, wrapKey: 'a'.repeat(64) },
+          { actor: sysActor, orgId, idempotencyKey: randomUUID() },
+        ),
+      ).resolves.toMatchObject({ sealedToken: expect.any(String) });
+      await expect(
+        worker.execute(
+          'email.opt_in_token.issue',
+          { contactPointId: bobCp.id, topicId: topic.id, messageId: bobMailId, wrapKey: 'a'.repeat(64) },
+          { actor: sysActor, orgId, idempotencyKey: randomUUID() },
+        ),
+      ).resolves.toMatchObject({ sealedToken: expect.any(String) });
+
+      await expect(
+        worker.execute(
+          'email.opt_in_token.issue',
+          { contactPointId: bobCp.id, topicId: topic.id, messageId: aliceMailId, wrapKey: 'a'.repeat(64) },
+          { actor: sysActor, orgId, idempotencyKey: randomUUID() },
+        ),
+      ).rejects.toMatchObject({ code: 'OPT_IN_SUPERSEDED', status: 409 });
+      await expect(
+        worker.execute(
+          'email.opt_in_token.issue',
+          { contactPointId: aliceCp.id, topicId: topic.id, messageId: bobMailId, wrapKey: 'a'.repeat(64) },
+          { actor: sysActor, orgId, idempotencyKey: randomUUID() },
+        ),
+      ).rejects.toMatchObject({ code: 'OPT_IN_SUPERSEDED', status: 409 });
+
+      // Same to_hash via +tag aliasing still fails closed when exact recipient address differs from contact_point.value_norm.
+      await expect(
+        worker.execute(
+          'email.opt_in_token.issue',
+          { contactPointId: alicePlusCp.id, topicId: topic.id, messageId: aliceMailId, wrapKey: 'a'.repeat(64) },
+          { actor: sysActor, orgId, idempotencyKey: randomUUID() },
+        ),
+      ).rejects.toMatchObject({ code: 'OPT_IN_SUPERSEDED', status: 409 });
+    } finally {
+      await workerPool.end();
+      await admin.end();
+    }
   });
 
   it('surfaces pre-upgrade consent_event PII as keep_record without leaking free text in find, kept, or idempotency replay', async () => {

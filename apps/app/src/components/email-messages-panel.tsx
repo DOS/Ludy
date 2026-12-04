@@ -10,6 +10,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { CardSkeleton, Empty, ErrorText, Field } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
+import { useDebounced } from '../lib/use-debounced.ts';
 
 const STATUS_BADGE_VARIANT: Record<EmailMessageStatus, 'outline' | 'secondary' | 'destructive'> = {
   queued: 'outline',
@@ -30,7 +31,7 @@ export function EmailMessagesPanel() {
   const [status, setStatus] = useState<EmailMessageStatus | ''>('');
   const [stream, setStream] = useState<EmailStream | ''>('');
 
-  const trimmedRecipient = recipient.trim();
+  const trimmedRecipient = useDebounced(recipient.trim(), 300);
   const messages = useQuery(
     orpc.email.messages.queryOptions({
       input: {

@@ -11,9 +11,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { TranscriptRedactCandidates } from '@ludy/kernel-contract';
+import type { Deal, DealUpdateConfirmed, DealUpdateStatus, TranscriptRedactCandidates } from '@ludy/kernel-contract';
 import { Runtime, mintContextToken, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
+import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import { orgPurgeCommand, runOrgPurge } from '../src/org-purge.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -54,6 +56,7 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
   let workerPool: pg.Pool;
   let orgId = '';
   let otherOrgId = '';
+  let foreignOrgId = '';
   let boardId = '';
   let projectId = '';
   let otherBoardId = '';
@@ -151,7 +154,10 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
     appPool = createPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 });
     workerPool = createPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 4 });
     pools.push(appPool, workerPool);
-    const registry = { commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] };
+    const registry = {
+      commands: [...kernelCommands, ...crmCommands, ...projectsCommands, ...meetingsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...projectsQueries, ...meetingsQueries],
+    };
     runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(registry);
     worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(registry);
     for (const key of ['owner', 'owner2', 'admin', 'recorder', 'attendee']) {
@@ -159,7 +165,10 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
     }
     orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Bản sao')).orgId;
     otherOrgId = (await createOrg(runtime, asUser('owner2'), 'Công ty Khác')).orgId;
+    foreignOrgId = (await createOrg(runtime, asUser('owner2'), 'Công ty Ngoại Lai')).orgId;
     await sqlAdmin("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'admin')", [orgId, users.recorder, users.attendee, users.admin]);
+    await exec('recorder', 'crm.pipeline.setup', {});
+    await runtime.execute('crm.pipeline.setup', {}, { actor: asUser('owner2'), orgId: foreignOrgId });
     for (const [org, owner, slug] of [[orgId, users.owner, 'bang-a'], [otherOrgId, users.owner2, 'bang-b']] as const) {
       const board = (await sqlAdmin<{ id: string }>('INSERT INTO ludy_projects.roadmap_board (org_id, slug, title, created_by) VALUES ($1, $2, $3, $4) RETURNING id', [org, slug, `Bảng ${slug}`, owner]))[0]?.id as string;
       const project = (await sqlAdmin<{ id: string }>("INSERT INTO ludy_projects.project (org_id, name, visibility, owner_user_id, created_by) VALUES ($1, $2, 'org', $3, $3) RETURNING id", [org, `Dự án ${slug}`, owner]))[0]?.id as string;
@@ -402,5 +411,242 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
       await sqlAdmin('DROP FUNCTION IF EXISTS public.copies_clear_probe_fn()');
       await sqlAdmin('DROP TABLE IF EXISTS public.copies_clear_probe');
     }
+  });
+
+  // #6245: deal-update note (ludy_kernel.task.description) clear + recurring copy skip.
+  const seedDealUpdateTask = async (
+    meetingId: string,
+    opts: { org?: string; recorder?: string; note?: string; step?: string } = {},
+  ): Promise<string> => {
+    counter += 1;
+    const targetOrg = opts.org ?? orgId;
+    const who = opts.recorder ?? 'recorder';
+    let status = await runtime.query<DealUpdateStatus>('meetings.deal_update.status', { meetingId }, { actor: asUser(who), orgId: targetOrg });
+    if (!status.deal || !status.minutesKey) {
+      const partyId = (
+        await sqlAdmin<{ id: string }>(
+          "INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, $2, 'organization') RETURNING id",
+          [targetOrg, `Khách ${counter}`],
+        )
+      )[0]?.id as string;
+      const deal = await runtime.execute<Deal>(
+        'crm.deal.create',
+        { partyId, title: `Cơ hội ${counter}`, amount: '5000000', expectedClose: '2026-12-31' },
+        { actor: asUser(who), orgId: targetOrg },
+      );
+      await runtime.execute('meetings.link.add', { meetingId, kind: 'deal', targetId: deal.id }, { actor: asUser(who), orgId: targetOrg });
+      await runtime.execute(
+        'meetings.summary.save',
+        { meetingId, summary: `Tóm tắt ${counter}`, decisions: ['Giữ tiến độ'] },
+        { actor: asUser(who), orgId: targetOrg },
+      );
+      await runtime.execute('meetings.result.publish', { meetingId, confirmed: true }, { actor: asUser(who), orgId: targetOrg });
+      status = await runtime.query<DealUpdateStatus>('meetings.deal_update.status', { meetingId }, { actor: asUser(who), orgId: targetOrg });
+    }
+    const confirmed = await runtime.execute<DealUpdateConfirmed>(
+      'meetings.deal_update.confirm',
+      {
+        meetingId,
+        dealId: status.deal!.id,
+        minutesKey: status.minutesKey as string,
+        nextStep: { text: opts.step ?? `Bước tiếp theo ${counter}`, dueOn: null },
+        note: opts.note ?? `${CANARY} ghi chú cơ hội ${counter}`,
+        orgVisibleAck: true,
+      },
+      { actor: asUser(who), orgId: targetOrg, idempotencyKey: randomUUID() },
+    );
+    return confirmed.taskId;
+  };
+  const taskRow = (id: string, org = orgId) =>
+    sqlAdmin<{ id: string; description: string | null; source_ref: Record<string, unknown> | null; revision: number }>(
+      'SELECT id, description, source_ref, revision FROM ludy_kernel.task WHERE org_id = $1 AND id = $2',
+      [org, id],
+    ).then((r) => r[0]);
+
+  it('delete clears unedited deal-update note (even after status change) and keeps edited, action-item, triage-accepted, other-meeting, and other-org tasks (#6245)', async () => {
+    const gone = await seedMeeting();
+    const other = await seedMeeting();
+    const dealTask = await seedDealUpdateTask(gone);
+    const editedTask = await seedDealUpdateTask(gone);
+    const otherDealTask = await seedDealUpdateTask(other);
+    const foreignMeeting = await seedMeeting('owner2', foreignOrgId);
+    const foreignDealTask = await seedDealUpdateTask(foreignMeeting, { org: foreignOrgId, recorder: 'owner2' });
+
+    // Moving status to done bumps revision without editing description; noteFromSource stays and the note still clears on delete.
+    expect((await taskRow(dealTask))?.source_ref).toEqual({ type: 'meetings.meeting', id: gone, noteFromSource: true });
+    await exec('recorder', 'kernel.task.set_status', { id: dealTask, status: 'done' });
+    expect((await taskRow(dealTask))?.revision).toBe(2);
+    expect((await taskRow(dealTask))?.source_ref).toEqual({ type: 'meetings.meeting', id: gone, noteFromSource: true });
+
+    // Editing the description strips noteFromSource so human-authored text survives delete/redaction/shred.
+    const EDITED_NOTE = 'Ghi chú đã được người dùng chỉnh sửa riêng';
+    await exec('recorder', 'kernel.task.update', { id: editedTask, description: EDITED_NOTE });
+    expect((await taskRow(editedTask))?.source_ref).toEqual({ type: 'meetings.meeting', id: gone });
+
+    // An accepted action item ("type A", source_ref.type = 'meetings.action_item') with a human description keeps its text.
+    const seatId = randomUUID();
+    await sqlAdmin(`INSERT INTO ludy_kernel.position (org_id, id, title, module, role_key, holder_user_id) VALUES ($1, $2, 'Kinh doanh', 'kernel', 'member', $3)`, [orgId, seatId, users.recorder]);
+    const { itemId } = await exec<{ itemId: string }>('recorder', 'meetings.action_item.create', {
+      meetingId: gone,
+      title: 'Gửi hợp đồng',
+      who: 'Recorder',
+      whoUserId: users.recorder,
+      when: 'thứ sáu',
+      whenDate: null,
+      transcriptSeconds: 30,
+    });
+    await exec('recorder', 'meetings.result.publish', { meetingId: gone, confirmed: true });
+    const accepted = await exec<{ taskId: string }>('recorder', 'meetings.action_item.accept', {
+      itemId,
+      confirmed: true,
+      title: 'Gửi hợp đồng',
+      due: null,
+      positionId: seatId,
+    });
+    const ACTION_NOTE = 'Mô tả do người phụ trách tự thêm cho việc cần làm';
+    await exec('recorder', 'kernel.task.update', { id: accepted.taskId, description: ACTION_NOTE });
+
+    // A triage item accepted from the same meeting ("type A", source_ref.type = 'meetings.meeting' via create_from_triage) keeps its task description.
+    const triageId = (
+      await sqlAdmin<{ id: string }>(
+        "INSERT INTO ludy_projects.project_triage_item (org_id, project_id, source_type, source_id, status, priority, title, description, created_by) VALUES ($1, $2, 'meetings.meeting', $3, 'pending', 'medium', 'Việc từ phân loại', 'Mô tả phân loại đã nhận', $4) RETURNING id",
+        [orgId, projectId, gone, users.owner],
+      )
+    )[0]?.id as string;
+    const triaged = await exec<{ taskId: string }>('owner', 'projects.triage.accept', { itemId: triageId });
+    expect((await taskRow(triaged.taskId))?.source_ref).toEqual({ type: 'meetings.meeting', id: gone });
+
+    await exec('recorder', 'meetings.meeting.delete', { meetingId: gone });
+
+    expect(await taskRow(dealTask)).toMatchObject({ description: null, source_ref: { type: 'meetings.meeting', id: gone } });
+    expect((await taskRow(dealTask))?.source_ref).not.toHaveProperty('noteFromSource');
+    expect((await taskRow(editedTask))?.description).toBe(EDITED_NOTE);
+    expect((await taskRow(accepted.taskId))?.description).toBe(ACTION_NOTE);
+    expect((await taskRow(triaged.taskId))?.description).toBe('Mô tả phân loại đã nhận');
+    expect((await taskRow(otherDealTask))?.description).toContain(CANARY);
+    expect((await taskRow(foreignDealTask, foreignOrgId))?.description).toContain(CANARY);
+    await noCanaryInAudit();
+  });
+
+  it('owner delete, redaction, text shred, draft shred, and archive replay each clear the deal-update note and audit counts only (#6245)', async () => {
+    // 1) Owner's compliance delete (not the recorder).
+    const byAttendee = await seedMeeting('attendee');
+    const ownerDelTask = await seedDealUpdateTask(byAttendee, { recorder: 'attendee' });
+    await runtime.execute(
+      'meetings.meeting.owner_delete',
+      { meetingId: byAttendee },
+      { actor: { ...asUser('owner'), aal: 'aal2' as const, mfaAt: Math.floor(Date.now() / 1000) }, orgId },
+    );
+    expect((await taskRow(ownerDelTask))?.description).toBeNull();
+
+    // 2) Recorder's redaction on a draft after publishing & confirming the deal update.
+    const redacted = await seedMeeting();
+    const redactTask = await seedDealUpdateTask(redacted);
+    const phone = '0987 654 321';
+    await exec('recorder', 'meetings.summary.save', { meetingId: redacted, summary: `Gọi ${phone} để chốt lại.`, decisions: ['Giữ giá cũ'] });
+    const scan = await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId: redacted });
+    expect(scan.candidates.length).toBeGreaterThanOrEqual(1);
+    await exec('recorder', 'meetings.transcript.redact', {
+      meetingId: redacted,
+      confirmed: true,
+      items: scan.candidates.map((c) => ({ surface: c.surface, targetId: c.targetId, decisionIndex: c.decisionIndex, kind: c.kind, startPos: c.startPos, version: c.version })),
+    });
+    expect((await taskRow(redactTask))?.description).toBeNull();
+    const redactAudit = await audit('meetings.transcript.redact', redacted);
+    expect(redactAudit[0]?.detail).toMatchObject({ meetingId: redacted, clearedCopies: 1 });
+    expect(JSON.stringify(redactAudit[0]?.detail)).not.toContain(CANARY);
+    expect(JSON.stringify(redactAudit[0]?.detail)).not.toContain(phone);
+
+    // 3) Draft retention purge (kind: 'draft').
+    const draftDue = await seedMeeting();
+    const draftTask = await seedDealUpdateTask(draftDue);
+    await exec('recorder', 'meetings.summary.save', { meetingId: draftDue, summary: 'Bản nháp quá hạn sau khi cập nhật.', decisions: ['Chốt'] });
+    await sqlAdmin("UPDATE ludy_meetings.meeting_result SET created_at = now() - interval '31 days' WHERE org_id = $1 AND meeting_id = $2 AND stage = 'draft'", [orgId, draftDue]);
+    expect(await worker.execute('meetings.retention.shred', { meetingId: draftDue, kind: 'draft' }, { actor: SYSTEM, orgId })).toMatchObject({ applied: true });
+    expect((await taskRow(draftTask))?.description).toBeNull();
+    expect((await audit('meetings.retention.shred', draftDue))[0]?.detail).toMatchObject({ applied: true, clearedCopies: 1 });
+
+    // 4) Text retention purge (kind: 'text').
+    const textDue = await seedMeeting();
+    const textTask = await seedDealUpdateTask(textDue);
+    await sqlAdmin('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2', [orgId, textDue]);
+    expect(await worker.execute('meetings.retention.shred', { meetingId: textDue, kind: 'text' }, { actor: SYSTEM, orgId })).toMatchObject({ applied: true });
+    expect((await taskRow(textTask))?.description).toBeNull();
+
+    // 5) Archive replay of a shred.
+    const replayed = await seedMeeting();
+    const replayTask = await seedDealUpdateTask(replayed);
+    expect(await worker.execute('meetings.shred.replay', { meetingId: replayed }, { actor: SYSTEM, orgId })).toMatchObject({ deleted: true });
+    expect((await taskRow(replayTask))?.description).toBeNull();
+    await noCanaryInAudit();
+  });
+
+  it('recurring occurrence of a deal-update task does not copy its description (#6245)', async () => {
+    const meeting = await seedMeeting();
+    const dealTask = await seedDealUpdateTask(meeting);
+    await exec('owner', 'projects.task.add', { projectId, taskId: dealTask });
+    await exec('owner', 'projects.task.recurrence.set', {
+      projectId,
+      taskId: dealTask,
+      recurrence: { cadence: 'weekly', interval: 1, weekday: 1, timeZone: 'Asia/Ho_Chi_Minh' },
+    });
+    await exec('owner', 'kernel.task.set_status', { id: dealTask, status: 'done' });
+    await sqlAdmin("UPDATE ludy_projects.project_task SET recurrence_next_at = now() - interval '1 hour' WHERE org_id = $1 AND project_id = $2 AND task_id = $3", [orgId, projectId, dealTask]);
+    const advanced = await worker.execute<{ createdTaskId: string | null; reason: string }>(
+      'projects.recurring.advance',
+      { projectId, taskId: dealTask },
+      { actor: SYSTEM, orgId },
+    );
+    expect(advanced.reason).toBe('advanced');
+    expect(advanced.createdTaskId).toBeTruthy();
+    const copy = await taskRow(advanced.createdTaskId as string);
+    expect(copy?.description).toBeNull();
+    expect(copy?.source_ref).toEqual({ type: 'projects.recurring', id: dealTask, via: 'meetings.meeting' });
+
+    // Deleting the meeting still clears the source deal-update task even after recurrence ran.
+    await exec('recorder', 'meetings.meeting.delete', { meetingId: meeting });
+    expect((await taskRow(dealTask))?.description).toBeNull();
+  });
+
+  it('the #6245 backfill clears deal-update notes of meetings deleted before (marked and legacy) and keeps live, edited, and triage tasks', async () => {
+    const live = await seedMeeting();
+    const liveTask = await seedDealUpdateTask(live);
+    const goneId = randomUUID();
+    const insertTask = (org: string, desc: string, sourceRef: Record<string, unknown>) =>
+      sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_kernel.task (org_id, title, description, source, source_ref, created_by_type)
+         VALUES ($1, 'Bước tiếp theo', $2, 'human', $3::jsonb, 'user') RETURNING id`,
+        [org, desc, JSON.stringify(sourceRef)],
+      ).then((r) => r[0]?.id as string);
+
+    const goneMarked = await insertTask(orgId, `${CANARY} marked`, { type: 'meetings.meeting', id: goneId, noteFromSource: true });
+    const goneLegacy = await insertTask(orgId, `${CANARY} legacy`, { type: 'meetings.meeting', id: goneId });
+    const goneEdited = await insertTask(orgId, 'Người dùng đã sửa', { type: 'meetings.meeting', id: goneId });
+    await exec('owner', 'kernel.task.update', { id: goneEdited, description: 'Người dùng đã sửa bản 2' });
+    const foreignGone = await insertTask(foreignOrgId, `${CANARY} foreign`, { type: 'meetings.meeting', id: goneId, noteFromSource: true });
+
+    const triageGoneId = (
+      await sqlAdmin<{ id: string }>(
+        "INSERT INTO ludy_projects.project_triage_item (org_id, project_id, source_type, source_id, status, priority, title, description, created_by) VALUES ($1, $2, 'meetings.meeting', $3, 'pending', 'medium', 'Triage cũ', 'Ghi chú phân loại cũ', $4) RETURNING id",
+        [orgId, projectId, goneId, users.owner],
+      )
+    )[0]?.id as string;
+    const goneTriaged = await exec<{ taskId: string }>('owner', 'projects.triage.accept', { itemId: triageGoneId });
+
+    const { readFileSync } = await import('node:fs');
+    const file = readFileSync(fileURLToPath(new URL('../../../supabase/migrations/20270421110000_ludy_meetings_deal_update_note_clear.sql', import.meta.url)), 'utf8');
+    const backfill = file.slice(file.indexOf('-- The backfill:'));
+    await admin((c) => c.query(backfill));
+
+    expect((await taskRow(goneMarked))?.description).toBeNull();
+    expect((await taskRow(goneLegacy))?.description).toBeNull();
+    expect((await taskRow(foreignGone, foreignOrgId))?.description).toBeNull();
+    expect((await taskRow(liveTask))?.description).toContain(CANARY);
+    expect((await taskRow(goneEdited))?.description).toBe('Người dùng đã sửa bản 2');
+    expect((await taskRow(goneTriaged.taskId))?.description).toBe('Ghi chú phân loại cũ');
+
+    // Second run changes nothing.
+    await admin((c) => c.query(backfill));
+    expect((await taskRow(liveTask))?.description).toContain(CANARY);
   });
 });

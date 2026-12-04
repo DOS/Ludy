@@ -52,7 +52,12 @@ export async function learnedParties(
         SELECT 1 FROM ludy_finance.journal_entry j
         JOIN ludy_finance.journal_entry x ON x.org_id = j.org_id AND x.reverses_entry_id = j.id
         WHERE j.org_id = r.org_id AND j.source_id = r.source_voucher_id AND j.source_type = ${VOUCHER_SOURCE} AND j.reverses_entry_id IS NULL)`.execute(ctx.trx);
-  return { text: rows.filter((r) => r.kind === 'text').map((r) => r.party_id), account: rows.filter((r) => r.kind === 'account').map((r) => r.party_id) };
+  const accountHits = rows.filter((r) => r.kind === 'account').map((r) => r.party_id);
+  // The org's own number says nothing about the other side (a bank prints the holder's own account on fees and interest), so an `account` rule never speaks for it, however it was
+  // learned: a rule made before the number was recorded in Settings stops matching (#2484). The `text` rule of the line's words still applies. Asked only when an `account` rule hit,
+  // so a line costs no extra query otherwise, and under the caller's own scope, as learnFromVoucher asks it.
+  const own = accountHits.length > 0 && account !== null && (await mappedAccounts(ctx, account)).length > 0;
+  return { text: rows.filter((r) => r.kind === 'text').map((r) => r.party_id), account: own ? [] : accountHits };
 }
 
 // Writes the rules a user's own choice of party teaches, inside finance.voucher.record: one for the line's words and one for its
