@@ -38,10 +38,18 @@ interface PendingRecipientRow {
   envelopeInspectStatus: string | null;
 }
 
+function bulkWorkerErrorLabel(error: unknown): string {
+  return error instanceof DomainError ? error.code : error instanceof Error ? error.name : typeof error;
+}
+
 export async function runSignBulkDispatchJob(
-  deps: { runtime: Pick<Runtime, 'execute' | 'query' | 'appOn'> },
+  deps: {
+    runtime: Pick<Runtime, 'execute' | 'query' | 'appOn'>;
+    log?: Pick<Console, 'warn' | 'error'>;
+  },
   job: SignBulkDispatchJob,
 ): Promise<{ status: 'skipped_app_off' | 'completed'; processed: number; failed: number }> {
+  const log = deps.log ?? console;
   if (!(await deps.runtime.appOn(job.orgId, 'sign', { fresh: true }))) {
     return { status: 'skipped_app_off', processed: 0, failed: 0 };
   }
@@ -67,17 +75,32 @@ export async function runSignBulkDispatchJob(
         if (error.code === 'MODULE_OFF') {
           return { status: 'skipped_app_off', processed: 0, failed: 0 };
         }
-        if (error.code === 'FORBIDDEN' || error.status === 404) {
+        if (error.code === 'FORBIDDEN' || error.code === 'SIGN_BULK_NOT_FOUND') {
           return { status: 'completed', processed: 0, failed: 0 };
         }
-        const pendingRows = await deps.runtime
-          .query<{ recipients: PendingRecipientRow[] }>(
+        let pendingRows: { recipients: PendingRecipientRow[] };
+        try {
+          pendingRows = await deps.runtime.query<{ recipients: PendingRecipientRow[] }>(
             'sign.bulk.pending_recipients',
             { bulkSendId: job.bulkSendId },
             { actor: SIGN_BULK_ACTOR, orgId: job.orgId },
-          )
-          .catch(() => null);
-        const matched = pendingRows?.recipients.find((row) => row.envelopeId === job.envelopeId);
+          );
+        } catch (queryError: unknown) {
+          if (queryError instanceof DomainError) {
+            if (queryError.code === 'MODULE_OFF') {
+              return { status: 'skipped_app_off', processed: 0, failed: 0 };
+            }
+            if (queryError.code === 'FORBIDDEN') {
+              return { status: 'completed', processed: 0, failed: 0 };
+            }
+          }
+          log.warn(
+            `[sign-bulk] pending_recipients recovery lookup failed for batch ${job.bulkSendId.slice(0, 8)}`,
+            bulkWorkerErrorLabel(queryError),
+          );
+          throw queryError;
+        }
+        const matched = pendingRows.recipients.find((row) => row.envelopeId === job.envelopeId);
         if (matched) {
           await deps.runtime.execute(
             'sign.bulk.mark_recipient_failed',
@@ -142,7 +165,7 @@ export async function runSignBulkDispatchJob(
             if (error.code === 'MODULE_OFF') {
               return { status: 'skipped_app_off', processed, failed };
             }
-            if (error.code === 'FORBIDDEN' || error.status === 404) {
+            if (error.code === 'FORBIDDEN' || error.code === 'SIGN_BULK_NOT_FOUND') {
               continue;
             }
             await deps.runtime.execute(
@@ -281,7 +304,7 @@ export async function sweepSignPendingBulkWork(deps: {
       } catch (error: unknown) {
         log.error(
           `[sign-bulk-pending-work] org ${row.org_id.slice(0, 8)} failed`,
-          error instanceof Error ? error.name : typeof error,
+          bulkWorkerErrorLabel(error),
         );
       }
     }
