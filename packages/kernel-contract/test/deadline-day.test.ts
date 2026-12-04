@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The day-off rule of a tax deadline (Decree 252/2026/NĐ-CP, Article 3(7)): a last day that is a Saturday, a Sunday or a public holiday is the next working day.
 import { describe, expect, it } from 'vitest';
-import { isDayOff, onOrAfterWorkingDay } from '../src/deadline-day.ts';
+import { isDayOff, isStatutoryDayOff, nextStatutoryWorkingDay, onOrAfterWorkingDay } from '../src/deadline-day.ts';
 
 describe('isDayOff', () => {
   it('is true for a weekend and a public holiday of the shared calendar, false for a working day', () => {
@@ -79,5 +79,43 @@ describe('onOrAfterWorkingDay', () => {
   it('refuses a date that is not a calendar date', () => {
     expect(() => onOrAfterWorkingDay('2026-02-30')).toThrow(/not a calendar date/);
     expect(() => onOrAfterWorkingDay('30/04/2026')).toThrow(/not a calendar date/);
+  });
+});
+
+// The invoice cut-off (#6385) counts a day off only when it binds every business: the weekend, a fixed holiday, a day the file lists as `statutory`.
+describe('isStatutoryDayOff', () => {
+  it('counts the weekend, the fixed holidays and the listed statutory days', () => {
+    expect(isStatutoryDayOff('2026-09-19')).toBe(true); // Saturday
+    expect(isStatutoryDayOff('2026-04-30')).toBe(true); // fixed
+    expect(isStatutoryDayOff('2026-02-18')).toBe(true); // Tết 2026, statutory
+    expect(isStatutoryDayOff('2026-09-01')).toBe(true); // the adjacent National Day, statutory in the notice
+    expect(isStatutoryDayOff('2027-02-04')).toBe(true); // first day of the Tết block 2027
+    expect(isStatutoryDayOff('2026-10-20')).toBe(false);
+  });
+
+  it('leaves out the days a notice adds for state offices, which a tax deadline counts and a business may work', () => {
+    for (const date of ['2026-04-27', '2026-08-31', '2026-11-24', '2027-02-09', '2027-02-10']) {
+      expect(isDayOff(date), `${date} is a day off for a tax deadline`).toBe(true);
+      expect(isStatutoryDayOff(date), `${date} is not binding on a business`).toBe(false);
+    }
+  });
+
+  it('counts a Saturday worked in exchange as a working day, and a year with no file as having no listed day', () => {
+    expect(isStatutoryDayOff('2026-08-22')).toBe(false); // Saturday worked in exchange for Monday 31 August
+    expect(isStatutoryDayOff('2028-01-26')).toBe(false); // Tết 2028 is only a table guess, no file
+    expect(isStatutoryDayOff('2029-01-01')).toBe(true); // a fixed holiday counts in any year (a Monday)
+  });
+});
+
+describe('nextStatutoryWorkingDay', () => {
+  it('is the first day after the date that is not a statutory day off', () => {
+    expect(nextStatutoryWorkingDay('2026-11-23')).toBe('2026-11-24');
+    expect(nextStatutoryWorkingDay('2026-08-21')).toBe('2026-08-22');
+    expect(nextStatutoryWorkingDay('2027-02-03')).toBe('2027-02-09');
+    expect(nextStatutoryWorkingDay('2026-12-31')).toBe('2027-01-04');
+  });
+
+  it('refuses a date that is not a calendar date', () => {
+    expect(() => nextStatutoryWorkingDay('2026-02-30')).toThrow(/not a calendar date/);
   });
 });

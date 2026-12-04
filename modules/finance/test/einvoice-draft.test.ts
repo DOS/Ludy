@@ -96,7 +96,8 @@ describe('checkDraft', () => {
 });
 
 // #3535: a sale invoiced after its next working day is a late invoice: it needs the person's reason, and it stays in the VAT period of its sale.
-// The 2027 cases below pin calendar.ts's 2027 table, which is uncertain until the accountant confirms it (#2520, #4387): if that table changes, update these cases with it.
+// #6385: the cut-off reads the fixed holidays and the days the yearly days-off files list as `statutory`, never the shared calendar's table, and never a day a notice adds only for state offices
+// (compensatory, swapped, extra): a day counted off wrongly moves the cut-off LATER than the law allows. The cases below pin the dates where the two lists differ.
 describe('nextWorkingDay', () => {
   it('is the next day on a weekday, and Monday after a Friday or a weekend', () => {
     expect(nextWorkingDay('2026-11-02')).toBe('2026-11-03'); // Monday
@@ -113,19 +114,38 @@ describe('nextWorkingDay', () => {
     expect(nextWorkingDay('2026-09-01')).toBe('2026-09-03'); // 2 September 2026 is a Wednesday
   });
 
-  it('skips the lunar holidays of a year in the table: Tết and the Hùng Kings day', () => {
+  it('skips the statutory days of a year with a days-off file: Tết, the Hùng Kings day and the day next to National Day', () => {
     expect(nextWorkingDay('2026-02-13')).toBe('2026-02-23'); // Friday before 16 to 20 February, then the weekend
     expect(nextWorkingDay('2026-04-24')).toBe('2026-04-27'); // Friday, then the weekend and Hùng Kings on Sunday 26 April
-    expect(nextWorkingDay('2027-02-04')).toBe('2027-02-10'); // Tết 5 to 9 February 2027, a Friday to a Tuesday
+    // The notice's 1 September 2026 is statutory (the second National Day), the table does not have it.
+    expect(nextWorkingDay('2026-08-31')).toBe('2026-09-03');
+    // Tết 2027: the file has 4 to 8 February as statutory (the table had 5 to 9), so Tuesday 9 February is the first working day, one day sooner than the table gave.
+    expect(nextWorkingDay('2027-02-03')).toBe('2027-02-09');
+    expect(nextWorkingDay('2027-02-04')).toBe('2027-02-09');
+    expect(nextWorkingDay('2027-09-02')).toBe('2027-09-06'); // 3 September 2027 is statutory and a Friday, then the weekend
+  });
+
+  it('does not count a day a notice adds only for state offices, so the cut-off is never later than the law allows', () => {
+    expect(nextWorkingDay('2026-11-23')).toBe('2026-11-24'); // 24 November 2026 is `extra` in the file: a working day here
+    expect(nextWorkingDay('2026-08-28')).toBe('2026-08-31'); // 31 August 2026 is `swapped`: a working day here (the table, which has no 31 August, agrees)
+    expect(nextWorkingDay('2026-04-24')).toBe('2026-04-27'); // 27 April 2026 is `compensatory` (the day after Hùng Kings on a Sunday): a working day here
+    expect(nextWorkingDay('2027-02-08')).toBe('2027-02-09'); // 9 and 10 February 2027 are `compensatory` additions to the Tết block: working days here
+  });
+
+  it('counts a Saturday worked in exchange as a working day, so the cut-off is sooner', () => {
+    expect(nextWorkingDay('2026-08-21')).toBe('2026-08-22'); // Friday; Saturday 22 August 2026 is worked in exchange for Monday 31 August
+    expect(nextWorkingDay('2026-08-14')).toBe('2026-08-17'); // an ordinary Saturday that is not worked in exchange is still a day off: Friday 14 August, then the weekend
   });
 
   it('skips a holiday that falls next to a weekend', () => {
     expect(nextWorkingDay('2027-04-15')).toBe('2027-04-19'); // Thursday; Hùng Kings Friday 16 April, then the weekend
   });
 
-  it('knows only the fixed holidays and weekends in a year beyond the lunar table', () => {
-    expect(nextWorkingDay('2030-01-31')).toBe('2030-02-01'); // Tết 2030 is not in the table: a Friday is a working day
+  it('knows only the fixed holidays and weekends in a year with no file, so a Tết not yet announced is not a day off', () => {
+    expect(nextWorkingDay('2030-01-31')).toBe('2030-02-01'); // Tết 2030: a Friday is a working day
     expect(nextWorkingDay('2029-12-31')).toBe('2030-01-02'); // 1 January 2030 is fixed
+    // 2028 has a table guess for Tết (25 to 29 January) and no file: the guess is not used.
+    expect(nextWorkingDay('2028-01-24')).toBe('2028-01-25');
   });
 });
 
@@ -139,9 +159,9 @@ describe('isLateSale', () => {
   });
 
   it('does not flag an invoice issued on the next real working day after a holiday, and flags the day after', () => {
-    expect(isLateSale('2027-02-04', '2027-02-10')).toBe(false); // the working day before Tết, invoiced on the first working day after it
-    expect(isLateSale('2027-02-04', '2027-02-11')).toBe(true);
-    expect(isLateSale('2027-02-04', '2027-02-05')).toBe(false); // invoiced earlier, in the holiday
+    expect(isLateSale('2027-02-03', '2027-02-09')).toBe(false); // the working day before Tết, invoiced on the first working day after it (9 February 2027)
+    expect(isLateSale('2027-02-03', '2027-02-10')).toBe(true);
+    expect(isLateSale('2027-02-03', '2027-02-05')).toBe(false); // invoiced earlier, in the holiday
     expect(isLateSale('2026-12-31', '2027-01-04')).toBe(false); // a New Year's sale, invoiced after the holiday weekend
     expect(isLateSale('2026-12-31', '2027-01-05')).toBe(true);
   });

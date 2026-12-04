@@ -35,3 +35,18 @@ export function isListedDayOff(date: string): boolean {
 export function isWorkedWeekendDay(date: string): boolean {
   return setsOf(Number(date.slice(0, 4))).worked.has(date);
 }
+
+const statutory = new Map<number, Set<string>>();
+/**
+ * True when the year's file lists the day (YYYY-MM-DD) with the kind `statutory`: a holiday of Labor Code Article 112(1) on the date a notice gives, which binds every employer. A `compensatory`, `swapped` or
+ * `extra` day is left out: a notice adds those for state offices, and a business may work them (#6385). The tax deadline rule counts every listed day (isListedDayOff), because the tax authority is closed on all of them.
+ */
+export function isListedStatutoryDay(date: string): boolean {
+  const year = Number(date.slice(0, 4));
+  let days = statutory.get(year);
+  if (!days) {
+    days = new Set(daysOffOfYear(year)?.days.filter((d) => d.kind === 'statutory').map((d) => d.date));
+    statutory.set(year, days);
+  }
+  return days.has(date);
+}

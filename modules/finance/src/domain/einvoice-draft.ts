@@ -2,7 +2,7 @@
 // The deterministic part of a sales e-invoice draft (#2500, plan einvoice-issue.md section 8 step 2): the amounts of a draft from
 // its lines (decimal arithmetic, never a typed total) and the checks Decree 254 Art. 10 and the provider's rules ask of it. Pure:
 // no database, no provider. A failed check is a code on a field; nothing is sent either way.
-import { isVietnamHoliday, type BuyerIdentityKind, type BuyerKind, type DraftIssue, type DraftIssueCode } from '@ludy/kernel-contract';
+import { nextStatutoryWorkingDay, type BuyerIdentityKind, type BuyerKind, type DraftIssue, type DraftIssueCode } from '@ludy/kernel-contract';
 import { computeLineTotals, isCalendarDate, money, normalizeVatRate, parseTaxCode, reducedRateApplies, sumLineTotals } from '@ludy/l10n-vn';
 
 export { normalizeVatRate };
@@ -65,19 +65,12 @@ export function computeDraft(lines: readonly DraftLineInput[]): ComputedDraft {
   return { lines: computed, ...sumLineTotals(computed) };
 }
 
-// The day after `date` that is a working day (YYYY-MM-DD): not a Saturday, a Sunday or a Vietnamese public holiday of the shared calendar (packages/kernel-contract calendar.ts: the fixed
-// dates every year and the Tết and Hùng Kings days of the years in its lunar table; a year beyond the table has the fixed ones only). The government also moves days off and sets
-// compensation days by decision each year, and the calendar does not carry them, so the answer is exact only where the calendar is. A day the calendar lacks counts as a working day
-// and an invoice that was in time can be flagged late (the person gives a reason); a day it lists wrongly lets a truly late invoice pass. The table for 2027 is uncertain until the
-// accountant confirms it (#2520).
+// The day after `date` that is a working day (YYYY-MM-DD), for the cut-off of an invoice (#6385): not a Saturday or a Sunday (unless a notice has the Saturday worked in exchange), a fixed statutory holiday, or a day
+// the yearly days-off files list as `statutory` (packages/kernel-contract days-off/, each day with its source). The days a notice adds only for state offices (compensatory, swapped, a one-off extra day) are NOT counted, and a
+// year with no file has no Tết or Hùng Kings day: a business may work those days, and a day counted off wrongly moves the cut-off later and lets a truly late invoice pass (the fine is heavy), while a day counted working wrongly
+// only flags an invoice that was in time, which the person answers with a reason. So the date is never later than the law allows. The accountant (#61) is asked to confirm which listed days bind a business.
 export function nextWorkingDay(date: string): string {
-  const next = new Date(`${date}T00:00:00Z`);
-  let day: string;
-  do {
-    next.setUTCDate(next.getUTCDate() + 1);
-    day = next.toISOString().slice(0, 10);
-  } while (next.getUTCDay() === 0 || next.getUTCDay() === 6 || isVietnamHoliday(day));
-  return day;
+  return nextStatutoryWorkingDay(date);
 }
 
 // A sale invoiced after its next working day is a late invoice. The invoice date is the Art. 9 moment of the sale, and signing and sending for the code may follow it by the next working day at the latest
