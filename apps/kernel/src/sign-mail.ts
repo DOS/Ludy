@@ -21,11 +21,16 @@ import {
   zSignDirectOtpMailPayload,
   zSignInviteMailPayload,
   zSignOtpMailPayload,
+  type SignMailBranding,
 } from '@ludy/mod-sign';
 import type { MailTemplate, MailTemplates } from './mail-queue.ts';
 import { opsAlert } from './ops-alert.ts';
 
 const MAX_SIGN_COMPLETED_ATTACHMENT_BYTES = 18 * 1024 * 1024;
+
+function cleanFromName(value: string): string {
+  return value.replace(/\p{Cf}+/gu, '').replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').trim().slice(0, 200);
+}
 
 function logCompletedBlobReadFailure(kind: 'certificate' | 'sealed', error: unknown): void {
   if (error instanceof BlobIntegrityError) {
@@ -49,6 +54,7 @@ const signInviteTemplate = (isReminder: boolean): MailTemplate => ({
       signerName: string;
       signerRole?: 'signer' | 'approver';
       message: string | null;
+      branding?: SignMailBranding | null;
     } | null>('sign.signer.mail_data', {
       envelopeId: parsed.envelopeId,
       signerId: parsed.signerId,
@@ -59,6 +65,7 @@ const signInviteTemplate = (isReminder: boolean): MailTemplate => ({
     const rendered = renderSignInviteMail(parsed, {
       publicUrl: input.publicUrl,
       brand: input.brand,
+      branding: data.branding ?? null,
       token: data.token,
       signerName: data.signerName,
       signerRole,
@@ -73,7 +80,8 @@ const signInviteTemplate = (isReminder: boolean): MailTemplate => ({
         subject = `Nhac duyet: ${subject.slice('Nhac ky: '.length)}`.slice(0, 300);
       }
     }
-    return { subject, ...rendered };
+    const fromName = cleanFromName(data.branding?.displayName ?? parsed.orgName);
+    return { subject, ...(fromName ? { fromName } : {}), ...rendered };
   },
 });
 
@@ -84,6 +92,7 @@ const signOtpTemplate: MailTemplate = {
     const data = await input.execute<{
       code: string;
       signerName: string;
+      branding?: SignMailBranding | null;
     } | null>('sign.public.otp_mail_data', {
       signerId: parsed.signerId,
       otpId: parsed.otpId,
@@ -91,10 +100,12 @@ const signOtpTemplate: MailTemplate = {
     if (!data) return null;
     const rendered = renderSignOtpMail(parsed, {
       brand: input.brand,
+      branding: data.branding ?? null,
       code: data.code,
       signerName: data.signerName,
     });
-    return { subject: input.subject, ...rendered };
+    const fromName = cleanFromName(data.branding?.displayName ?? parsed.orgName);
+    return { subject: input.subject, ...(fromName ? { fromName } : {}), ...rendered };
   },
 };
 
@@ -108,6 +119,7 @@ const signCompletedTemplate: MailTemplate = {
       completedAtIso: string;
       sealedFile: { key: string; generation: string; sha256: string } | null;
       certificateFile: { key: string; generation: string; sha256: string } | null;
+      branding?: SignMailBranding | null;
     } | null>('sign.envelope.completed_mail_data', {
       envelopeId: parsed.envelopeId,
     });
@@ -168,6 +180,7 @@ const signCompletedTemplate: MailTemplate = {
       {
         publicUrl: input.publicUrl,
         brand: input.brand,
+        branding: verified.branding ?? null,
         ...(pdfAttached !== undefined ? { pdfAttached, certAttached } : {}),
       },
     );
@@ -184,8 +197,10 @@ const signCompletedTemplate: MailTemplate = {
       html = injected !== rendered.html ? injected : `${rendered.html}${noticeHtml}`;
     }
 
+    const fromName = cleanFromName(verified.branding?.displayName ?? parsed.orgName);
     return {
       subject: input.subject,
+      ...(fromName ? { fromName } : {}),
       text,
       html,
       ...(attachments.length > 0 ? { attachments } : {}),
@@ -201,6 +216,7 @@ const signDirectOtpTemplate: MailTemplate = {
       code: string;
       docTitle: string;
       expiresAt: string;
+      branding?: SignMailBranding | null;
     } | null>('sign.direct.otp_mail_data', {
       directLinkId: parsed.directLinkId,
       otpId: parsed.otpId,
@@ -208,9 +224,11 @@ const signDirectOtpTemplate: MailTemplate = {
     if (!data) return null;
     const rendered = renderSignDirectOtpMail(parsed, {
       brand: input.brand,
+      branding: data.branding ?? null,
       code: data.code,
     });
-    return { subject: input.subject, ...rendered };
+    const fromName = cleanFromName(data.branding?.displayName ?? parsed.orgName);
+    return { subject: input.subject, ...(fromName ? { fromName } : {}), ...rendered };
   },
 };
 
@@ -225,6 +243,7 @@ const signDelegatedTemplate: MailTemplate = {
       delegateName: string;
       delegateEmail: string;
       reason: string | null;
+      branding?: SignMailBranding | null;
     } | null>('sign.signer.delegated_mail_data', {
       envelopeId: parsed.envelopeId,
       signerId: parsed.signerId,
@@ -233,6 +252,7 @@ const signDelegatedTemplate: MailTemplate = {
     const rendered = renderSignDelegatedMail(parsed, {
       publicUrl: input.publicUrl,
       brand: input.brand,
+      branding: data.branding ?? null,
       orgSlug: data.orgSlug,
       fromName: data.fromName,
       fromEmail: data.fromEmail,
@@ -240,7 +260,8 @@ const signDelegatedTemplate: MailTemplate = {
       delegateEmail: data.delegateEmail,
       reason: data.reason,
     });
-    return { subject: input.subject, ...rendered };
+    const senderName = cleanFromName(data.branding?.displayName ?? parsed.orgName);
+    return { subject: input.subject, ...(senderName ? { fromName: senderName } : {}), ...rendered };
   },
 };
 

@@ -1174,6 +1174,16 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'keep_org',
     reason: "Organization's own bank account holder name configured to receive eSign post-sign deposits; deleted with the profile or org",
   },
+  'ludy_sign.brand_settings.display_name': {
+    kind: 'name',
+    handling: 'keep_org',
+    reason: "Organization's own public eSign branding display name (#6410); deleted on reset or org purge",
+  },
+  'ludy_sign.brand_settings.default_email_greeting': {
+    kind: 'free_text',
+    handling: 'keep_org',
+    reason: "Organization's own default eSign email greeting template (#6410); deleted on reset or org purge",
+  },
   'ludy_sign.envelope_deposit.snapshot_bank_code': {
     kind: 'other',
     handling: 'keep_record',

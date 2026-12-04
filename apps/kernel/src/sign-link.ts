@@ -26,6 +26,7 @@ import {
   zSignPublicSubmitInput,
   zSignPublicVerifyInput,
   zSignPublicViewInput,
+  zSignPublicBranding,
   zSignToken,
   type SignAttachmentContentType,
   type SignDependencyFieldValue,
@@ -34,6 +35,7 @@ import {
   type SignFieldCondition,
   type SignFieldFormula,
   type SignPublicAttachmentUploadResult,
+  type SignPublicBranding,
   type SignPublicCommentItem,
   type SignPublicCommentResult,
   type SignPublicDeclineResult,
@@ -176,6 +178,7 @@ export type SignTokenLimiterFn = (tokenHash: string) => SignTokenLimitDecision;
 export interface SignResolvedToken {
   orgId: string;
   orgName: string;
+  branding?: SignPublicBranding | null;
   tokenId: string;
   envelopeId: string;
   signerId: string;
@@ -228,6 +231,20 @@ function tokenHashOf(rawToken: string): string {
 async function isEntitled(billing: SignBilling, orgId: string): Promise<boolean> {
   const entitlements = await billing.entitlements(orgId);
   return entitledTo(entitlements, 'sign');
+}
+
+const RASTER_DATA_URL_PREFIX = /^data:image\/(?:png|webp|jpeg);base64,/i;
+
+export function parsePublicBranding(raw: unknown): SignPublicBranding | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  const parsed = zSignPublicBranding.safeParse(raw);
+  if (!parsed.success) return null;
+  const { logoDataUrl } = parsed.data;
+  if (logoDataUrl !== null && !RASTER_DATA_URL_PREFIX.test(logoDataUrl)) {
+    return { ...parsed.data, logoDataUrl: null };
+  }
+  return parsed.data;
 }
 
 export async function resolvePublicToken(
@@ -343,6 +360,8 @@ export async function runSignView(
     return rows[0]?.view ?? null;
   });
   if (!view) return { status: 'not_found' };
+  const branding = parsePublicBranding(resolved.branding);
+  const brandingProp = branding !== undefined ? { branding } : {};
   const inPerson = Boolean(('inPerson' in view && view.inPerson) || resolved.inPerson);
   if (view.state === 'ready') {
     const sharedSummary = parseSharedSummary(view.sharedSummary ?? null, view.pageCount);
@@ -356,6 +375,7 @@ export async function runSignView(
       status: 'ok',
       view: {
         ...view,
+        ...brandingProp,
         signerRole: view.signerRole === 'approver' || resolved.signerRole === 'approver' ? 'approver' : 'signer',
         pageDimensions: normalizeSignPageDimensions(view.pageDimensions),
         ...(normalizedDocs ? { documents: normalizedDocs } : {}),
@@ -372,6 +392,7 @@ export async function runSignView(
       view: {
         state: view.state,
         orgName: view.orgName,
+        ...brandingProp,
         title: view.title,
       },
     };
@@ -382,6 +403,7 @@ export async function runSignView(
       status: 'ok',
       view: {
         state: 'already_completed',
+        ...brandingProp,
         title: view.title,
         status: view.status,
         signerRole: view.signerRole === 'approver' || resolved.signerRole === 'approver' ? 'approver' : 'signer',
@@ -394,6 +416,7 @@ export async function runSignView(
     view: {
       state: 'otp_required',
       orgName: view.orgName,
+      ...brandingProp,
       title: view.title,
       maskedEmail: view.maskedEmail,
       ...(inPerson ? { inPerson: true } : {}),

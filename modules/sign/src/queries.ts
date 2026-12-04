@@ -23,6 +23,7 @@ import {
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { isSignAiStoppedOnTrx } from './ai.ts';
 import { listEnvelopeApprovalStepsWithNames, signApprovalQueries } from './approval.ts';
+import { signBrandingQueries } from './branding.ts';
 import { signSignalQueries } from './signals.ts';
 import { signApiKeyQueries } from './api-keys.ts';
 import {
@@ -1632,6 +1633,76 @@ export const signDrafterRenderFollowupPdf = defineQuery({
   },
 });
 
+export interface SignInviteDraftSource {
+  aiStopped: boolean;
+  orgName: string;
+  docTitle: string | null;
+  defaultRoleLabel: string | null;
+}
+
+export const signAiInviteDraftSource = defineQuery({
+  name: 'sign.ai.invite_draft_source',
+  input: z.strictObject({
+    envelopeId: zId.optional(),
+  }),
+  access: SIGN_WRITERS,
+  handler: async (ctx, input): Promise<SignInviteDraftSource> => {
+    assertUser(ctx);
+    const [aiStopped, tenant, brand] = await Promise.all([
+      isSignAiStoppedOnTrx(ctx.trx, ctx.orgId),
+      ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select(['name'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_sign.brand_settings')
+        .select(['display_name'])
+        .where('org_id', '=', ctx.orgId)
+        .orderBy('created_at')
+        .orderBy('id')
+        .executeTakeFirst(),
+    ]);
+    const orgName = brand?.display_name?.trim() || tenant?.name?.trim() || 'Ludy';
+    if (!input.envelopeId) {
+      return {
+        aiStopped,
+        orgName,
+        docTitle: null,
+        defaultRoleLabel: null,
+      };
+    }
+    const envelope = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId)
+      .executeTakeFirst();
+    if (!envelope) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    assertCanAccessEnvelopeRow(ctx, envelope);
+    await assertCanAccessMeetingMinutesEnvelopeRow(ctx, envelope);
+
+    const firstSigner = await ctx.trx
+      .selectFrom('ludy_sign.signer')
+      .select(['role_label'])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', envelope.id)
+      .where('signer_role', '<>', 'cc')
+      .orderBy('routing_order', 'asc')
+      .orderBy('created_at', 'asc')
+      .executeTakeFirst();
+
+    return {
+      aiStopped,
+      orgName,
+      docTitle: envelope.title,
+      defaultRoleLabel: firstSigner?.role_label ?? null,
+    };
+  },
+});
+
 export const signQueries = [
   envelopeList,
   envelopeBySource,
@@ -1647,6 +1718,7 @@ export const signQueries = [
   signDrafterFollowupSource,
   signDrafterRenderPdf,
   signDrafterRenderFollowupPdf,
+  signAiInviteDraftSource,
   ...signTemplateQueries,
   ...signAcceptanceQueries,
   ...signCaQueries,
@@ -1667,4 +1739,5 @@ export const signQueries = [
   ...signCommentQueries,
   ...signBulkQueries,
   ...signApprovalQueries,
+  ...signBrandingQueries,
 ];
