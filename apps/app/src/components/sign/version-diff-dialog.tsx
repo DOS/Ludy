@@ -3,7 +3,7 @@
 // compares two uploaded or org-stored PDFs deterministically (100% AI-off parity) and optionally requests
 // Vy's metered commercial risk delta summary ('sign.version_diff') with verbatim quote verification.
 import { useMutation } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { MAX_UPLOAD_BYTES } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -13,6 +13,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { useAiBlock } from '../ai-action-button.tsx';
 import { AiMeter } from '../ai-meter.tsx';
 import { ErrorText } from '../ui.tsx';
 import { errorMessage } from '../../lib/api.ts';
@@ -60,6 +61,11 @@ export function VersionDiffDialog({
   const [fileV1, setFileV1] = useState<File | null>(null);
   const [fileV2, setFileV2] = useState<File | null>(null);
   const [includeAi, setIncludeAi] = useState(true);
+  // With AI off or the budget spent the comparison still runs without the AI part: the box that asks for it says why it is off.
+  const aiBlock = useAiBlock('sign');
+  const aiBlocked = aiBlock.reason !== null;
+  const includeAiNow = includeAi && !aiBlocked;
+  const aiReasonId = useId();
   const [changesOnly, setChangesOnly] = useState(true);
   const [formError, setFormError] = useState<string | null>(null);
   const [result, setResult] = useState<SignDiffCompareResult | null>(null);
@@ -128,7 +134,7 @@ export function VersionDiffDialog({
         ...(env2 ? { fileIdV2: env2.sourceFileId } : {}),
         pagesV1,
         pagesV2,
-        includeAi,
+        includeAi: includeAiNow,
       });
 
       setResolvedV2Source({
@@ -264,7 +270,9 @@ export function VersionDiffDialog({
             <label htmlFor="sign-diff-include-ai" className="flex min-h-11 cursor-pointer items-center gap-2">
               <Checkbox
                 id="sign-diff-include-ai"
-                checked={includeAi}
+                checked={includeAiNow}
+                disabled={aiBlocked}
+                aria-describedby={aiBlocked ? aiReasonId : undefined}
                 onCheckedChange={(checked) => setIncludeAi(Boolean(checked))}
                 data-testid="sign-diff-include-ai-checkbox"
               />
@@ -280,6 +288,11 @@ export function VersionDiffDialog({
               {compareMutation.isPending ? t('comparingButton') : t('compareButton')}
             </Button>
           </div>
+          {aiBlock.reason !== null ? (
+            <p id={aiReasonId} className="text-xs text-muted-foreground" data-testid="sign-diff-ai-blocked">
+              {aiBlock.reason}
+            </p>
+          ) : null}
 
           {result ? (
             <div className="space-y-3 border-t pt-3" data-testid="sign-diff-results">
@@ -300,7 +313,7 @@ export function VersionDiffDialog({
                 </label>
               </div>
 
-              {includeAi && (result.ai === 'off' || result.ai === 'budget') ? (
+              {includeAiNow && (result.ai === 'off' || result.ai === 'budget') ? (
                 <p className="rounded-md border bg-muted/40 p-2.5 text-muted-foreground" data-testid="sign-diff-ai-off-notice">
                   {t('vyAiOffNotice')}
                 </p>

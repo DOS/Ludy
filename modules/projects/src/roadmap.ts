@@ -1165,12 +1165,23 @@ export const roadmapItemConvertToTask = defineCommand({
     const preview = await assertPublicProjectAllowed(ctx.trx, ctx.orgId, targetProjectId, false);
     assertNotArchived(preview);
 
+    // A meeting signal on the item (an org-scoped roadmap_signal row of source type meetings.meeting) makes the task a meeting-derived one: it keeps that origin in source_ref.via, so the Client Portal holds its
+    // title back even if the signals change later (an item merge, a deleted signal or item, #6173).
+    const meetingSignal = await ctx.trx
+      .selectFrom('ludy_projects.roadmap_signal')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('roadmap_item_id', '=', item.id)
+      .where('source_type', '=', 'meetings.meeting')
+      .limit(1)
+      .executeTakeFirst();
     const { taskId } = await ctx.run<{ taskId: string }>('kernel.task.create_from_roadmap', {
       itemId: item.id,
       title: input.title ?? item.public_title,
       description: item.public_summary,
       positionId: input.assigneePositionId ?? null,
       tainted: true,
+      ...(meetingSignal === undefined ? {} : { via: 'meetings.meeting' as const }),
     });
 
     const project = await assertPublicProjectAllowed(ctx.trx, ctx.orgId, targetProjectId, true);

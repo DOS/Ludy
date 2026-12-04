@@ -301,15 +301,15 @@ function CountCard({ count, canWrite, slug }: { count: StockCount; canWrite: boo
         <p className="text-xs text-subtle-foreground">{t('normShort', { norm: count.lossNormPercent })}</p>
       </div>
       {count.note && <p className="mt-1 text-sm text-subtle-foreground">{count.note}</p>}
-      <DataTable head={[t('code'), t('name'), t('book'), t('counted'), t('difference'), t('value')]} numeric={[2, 3, 4, 5]}>
+      <DataTable stacked head={[t('code'), t('name'), t('book'), t('counted'), t('difference'), t('value')]} numeric={[2, 3, 4, 5]}>
         {count.lines.map((l) => (
           <TableRow key={l.itemId} data-testid="stock-count-line">
-            <TableCell>{l.code}</TableCell>
+            <TableCell data-label={t('code')}>{l.code}</TableCell>
             <TableCell>{l.name}</TableCell>
-            <TableCell className={NUM}>{l.bookQuantity}</TableCell>
-            <TableCell className={NUM}>{l.countedQuantity}</TableCell>
-            <TableCell className={NUM}>{isZero(l.difference) ? '' : l.difference}</TableCell>
-            <TableCell className={NUM}>{isZero(l.value) ? '' : f.money(l.value, 'VND')}</TableCell>
+            <TableCell data-label={t('book')} className={NUM}>{l.bookQuantity}</TableCell>
+            <TableCell data-label={t('counted')} className={NUM}>{l.countedQuantity}</TableCell>
+            <TableCell data-label={t('difference')} className={NUM}>{isZero(l.difference) ? '' : l.difference}</TableCell>
+            <TableCell data-label={t('value')} className={NUM}>{isZero(l.value) ? '' : f.money(l.value, 'VND')}</TableCell>
           </TableRow>
         ))}
       </DataTable>

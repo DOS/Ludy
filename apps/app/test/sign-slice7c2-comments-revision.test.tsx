@@ -57,7 +57,7 @@ vi.mock('@ludy/ui/components/sheet', async () => {
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   return {
-    orpc: {},
+    orpc: { ai: { meter: { queryOptions: () => ({ queryKey: ['ai', 'meter'], queryFn: () => Promise.reject(new Error('not fetched')) }) } } },
     queryClient: new QC(),
     client: {},
     errorMessage: (e: unknown) => String(e),
@@ -212,6 +212,20 @@ describe('eSign Slice 7c-2 Clause Q&A & Revision UI (#6022)', () => {
     expect(cardHtml).toContain(`data-testid="envelope-comment-vy-draft-${rootId}"`);
     expect(cardHtml).toContain(`data-testid="envelope-comment-resolve-${rootId}"`);
     expect(cardHtml).toContain(`data-testid="envelope-comment-reply-submit-${rootId}"`);
+
+    const aiOffQc = new QueryClient();
+    aiOffQc.setQueryData(['sign', 'comments', envId], { comments: records });
+    aiOffQc.setQueryData(['ai', 'meter'], { aiOn: false, state: 'none', percent: null, scope: null, resetAt: null });
+    const aiOffCardHtml = renderLocale(
+      'vi',
+      <EnvelopeCommentsCard envelopeId={envId} canWrite onJumpToPage={vi.fn()} />,
+      aiOffQc,
+    );
+    const vyBtn = new RegExp(`<button(?=[^>]*data-testid="envelope-comment-vy-draft-${rootId}")[^>]*>`).exec(aiOffCardHtml)?.[0] ?? '';
+    expect(vyBtn).toContain('aria-disabled="true"');
+    expect(vyBtn).toContain('data-ai-blocked="off"');
+    const resolveBtn = new RegExp(`<button(?=[^>]*data-testid="envelope-comment-resolve-${rootId}")[^>]*>`).exec(aiOffCardHtml)?.[0] ?? '';
+    expect(resolveBtn).not.toContain('aria-disabled');
 
     const staleQc = new QueryClient();
     staleQc.setQueryData(['sign', 'comments', envId], {

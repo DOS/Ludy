@@ -136,6 +136,16 @@ suite('the overdue-item reminder read (#6055)', () => {
     expect(await refuses(query('rec', { meetingId: m, extra: 1 }))).not.toBeNull();
   });
 
+  // The access of the wording route (#6055 step 2): the same roles as the read of the items, checked before a ticket is taken or the model is asked; it reads nothing.
+  it('lets the roles that read the items reach the wording route and refuses a viewer, the system and an extra key', async () => {
+    const words = (who: string) => runtime.query('meetings.reminder.words_access', {}, { actor: asUser(who), orgId });
+    expect(await words('rec')).toEqual({ ok: true });
+    expect(await words('reader')).toEqual({ ok: true });
+    expect(await refuses(words('viewer'))).toBe('FORBIDDEN');
+    expect(await refuses(runtime.query('meetings.reminder.words_access', {}, { actor: { type: 'system', component: 'test' }, orgId }))).not.toBeNull();
+    expect(await refuses(runtime.query('meetings.reminder.words_access', { meetingId: randomUUID() }, { actor: asUser('rec'), orgId }))).not.toBeNull();
+  });
+
   it('leaves an audit row that names the meeting and holds no item text, and writes nothing else', async () => {
     const m = await meeting(['reader']);
     await item(m, 'Nhắc khách Hưng Phát gửi bảng lương tháng 11', { parsed: '2020-01-10' });
