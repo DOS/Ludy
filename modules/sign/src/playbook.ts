@@ -43,7 +43,7 @@ import { isSignAiStoppedOnTrx } from './ai.ts';
 import { assertCanAccessEnvelopeRow } from './hr-visibility.ts';
 import { signManifest } from './manifest.ts';
 import { assertCanAccessMeetingMinutesEnvelopeRow } from './meeting-visibility.ts';
-import { resolvePrimaryEnvelopeDocMeta } from './shared.ts';
+import { assertEnvelopeTakesAiRead, resolvePrimaryEnvelopeDocMeta } from './shared.ts';
 
 const PLAYBOOK_ADMINS: readonly MemberRole[] = ['owner', 'admin'];
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -1877,6 +1877,7 @@ export const playbookSource = defineQuery({
         'source_storage_key',
         'source_generation',
         'title',
+        'sealed_file_id',
         'page_count',
       ])
       .where('org_id', '=', ctx.orgId)
@@ -1887,6 +1888,7 @@ export const playbookSource = defineQuery({
     }
     assertCanAccessEnvelopeRow(ctx, env, 'Signing envelope not found');
     await assertCanAccessMeetingMinutesEnvelopeRow(ctx, env, 'Signing envelope not found');
+    assertEnvelopeTakesAiRead(env, 'Playbook checks are not available for a voided envelope');
 
     const [aiStopped, effectiveRules] = await Promise.all([
       isSignAiStoppedOnTrx(ctx.trx, ctx.orgId),
@@ -2170,7 +2172,7 @@ export const playbookRecordCheck = defineCommand({
 
     const env = await ctx.trx
       .selectFrom('ludy_sign.envelope')
-      .select(['id', 'status', 'source_kind', 'source_id', 'created_by', 'retained_org_visible', 'retained_reader_ids', 'source_sha256', 'page_count'])
+      .select(['id', 'status', 'source_kind', 'source_id', 'created_by', 'retained_org_visible', 'retained_reader_ids', 'source_sha256', 'page_count', 'title', 'sealed_file_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.envelopeId)
       .executeTakeFirst();
@@ -2179,6 +2181,7 @@ export const playbookRecordCheck = defineCommand({
     }
     assertCanAccessEnvelopeRow(ctx, env, 'Signing envelope not found');
     await assertCanAccessMeetingMinutesEnvelopeRow(ctx, env, 'Signing envelope not found');
+    assertEnvelopeTakesAiRead(env, 'A playbook check cannot be saved for a voided envelope');
 
     const primary = await resolvePrimaryEnvelopeDocMeta(ctx.trx, ctx.orgId, env);
     if (primary.sourceSha256 !== input.sourceSha256) {
