@@ -24,14 +24,15 @@ export const kernelManifest = defineModule({
       auth_session_org: columns(['org_id', 'user_id', 'session_id', 'status', 'first_seen_at', 'last_seen_at', 'revoked_at', 'revoked_by', 'reason']),
       availability_rule: columns(['org_id', 'id', 'user_id', 'weekday', 'start_minute', 'end_minute', 'time_zone', 'created_by', 'created_at']),
       budget_policy: columns(['org_id', 'id', 'scope', 'target', 'monthly_limit', 'warn_percent', 'hard_stop', 'updated_by', 'updated_at']),
-      calendar_connection: columns(['org_id', 'id', 'user_id', 'provider', 'scopes', 'status', 'status_reason', 'expires_at', 'last_synced_at', 'write_back', 'read_events', 'connected_at', 'updated_at'], { external_account: 'contact', display_name: 'contact' }),
+      calendar_connection: columns(['org_id', 'id', 'user_id', 'provider', 'scopes', 'status', 'status_reason', 'expires_at', 'last_synced_at', 'write_back', 'read_events', 'connected_at', 'updated_at'], { external_account: 'contact', display_name: 'contact', url_hash: 'sensitive' }),
       calendar_credential: columns(['org_id', 'id', 'key_id', 'created_at', 'sealed_at'], { envelope: 'sensitive' }),
       calendar_event: columns(['org_id', 'id', 'user_id', 'starts_at', 'ends_at', 'time_zone', 'title', 'kind', 'status', 'created_by', 'created_at', 'cancelled_by', 'cancelled_at', 'source_id', 'external_id', 'conference']),
       calendar_event_link: columns(['org_id', 'id', 'connection_id', 'event_id', 'user_id', 'external_id', 'state', 'synced_hash', 'attempts', 'last_error', 'updated_at']),
       channel_access: columns(['org_id', 'id', 'user_id', 'channel_connection_id', 'created_by', 'created_at']),
       // chat_hook (#3132) is the capability half of a Telegram webhook's address: sensitive, so an export never carries it. chat_business (#3191) holds
       // the business accounts the bot is connected to (each account's Telegram user id and name): personal data of the org's own people.
-      channel_connection: columns(['org_id', 'id', 'provider', 'scopes', 'status', 'status_reason', 'connected_by', 'expires_at', 'connected_at', 'updated_at', 'history_synced_at', 'gap_from', 'gap_to', 'history_requested_at', 'chat_state', 'chat_error', 'chat_bot_id', 'chat_changed_at', 'chat_hook_key_id', 'chat_displace_pending', 'chat_hook_rekey_after', 'chat_business_order', 'comments_enabled', 'quota_reset_at', 'quota_poll_units', 'quota_reply_units', 'quota_blocked_until', 'history_next_at', 'history_idle_polls', 'refresh_failures', 'refresh_last_error', 'refresh_next_at'], { external_account_id: 'pii', display_name: 'pii', granted_by_hash: 'sensitive', chat_hook: 'sensitive', chat_hook_next: 'sensitive', chat_business: 'pii' }),
+      channel_connection: columns(['org_id', 'id', 'provider', 'scopes', 'status', 'status_reason', 'connected_by', 'expires_at', 'connected_at', 'updated_at', 'history_synced_at', 'gap_from', 'gap_to', 'history_requested_at', 'chat_state', 'chat_error', 'chat_bot_id', 'chat_changed_at', 'chat_hook_key_id', 'chat_displace_pending', 'chat_hook_rekey_after', 'chat_business_order', 'comments_enabled', 'quota_reset_at', 'quota_poll_units', 'quota_reply_units', 'quota_blocked_until', 'history_next_at', 'history_idle_polls', 'refresh_failures', 'refresh_last_error', 'refresh_next_at', 'hide_uncertain_cursor'], { external_account_id: 'pii', display_name: 'pii', granted_by_hash: 'sensitive', chat_hook: 'sensitive', chat_hook_next: 'sensitive', chat_business: 'pii', hide_uncertain_pages: 'pii' }),
+      contact_point: columns(['org_id', 'id', 'party_id', 'kind', 'source_trust', 'verified_at', 'erased_at', 'created_by', 'created_at', 'updated_at'], { value_norm: 'contact' }),
       context_key: columns(['id', 'created_at'], { k_ipad: 'sensitive', k_opad: 'sensitive' }),
       context_token_key: columns(['slot', 'installed_at'], { k_ipad: 'sensitive', k_opad: 'sensitive' }),
       conversation: columns(['org_id', 'id', 'channel_connection_id', 'kind', 'parent_conversation_id', 'identity_id', 'party_id', 'sender_unverified', 'status', 'assignee_user_id', 'last_seq', 'last_inbound_at', 'last_message_at', 'reply_window_until', 'opened_at', 'resolved_at', 'resolved_by', 'intent', 'intent_set_by', 'intent_set_at', 'created_at', 'updated_at'], { external_thread_id: 'pii', external_post_id: 'pii', subject: 'pii' }),
@@ -49,7 +50,7 @@ export const kernelManifest = defineModule({
         { body: 'pii' },
       ),
       conversation_identity: columns(['org_id', 'id', 'provider', 'party_id', 'created_at', 'updated_at', 'erased_at', 'profile_checked_at', 'profile_requested_at'], { external_user_id: 'contact', display_name: 'pii' }),
-      conversation_message: columns(['org_id', 'id', 'conversation_id', 'channel_connection_id', 'kind', 'seq', 'direction', 'sent_at', 'received_at', 'author_kind', 'author_user_id', 'attachments', 'author_identity_id', 'send_state', 'send_attempt', 'send_error_code', 'hidden_at', 'hidden_by', 'hide_request', 'hide_attempt', 'hide_error_code', 'platform_removed_at', 'tainted', 'sender_verified'], { external_message_id: 'pii', body: 'pii', email_refs: 'pii' }),
+      conversation_message: columns(['org_id', 'id', 'conversation_id', 'channel_connection_id', 'kind', 'seq', 'direction', 'sent_at', 'received_at', 'author_kind', 'author_user_id', 'attachments', 'author_identity_id', 'send_state', 'send_attempt', 'send_error_code', 'hidden_at', 'hidden_by', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'hide_uncertain_at', 'hide_observed_at', 'hide_settled_at', 'hide_requested_at', 'hide_event_id', 'hide_active_calls', 'hide_overlap_attempt', 'hide_rejected', 'hide_uncheckable', 'hide_recheck_after', 'hide_call_seq', 'hide_contradicted', 'hide_call_started_at', 'hide_settled_call_started_at', 'platform_removed_at', 'tainted', 'sender_verified'], { external_message_id: 'pii', body: 'pii', email_refs: 'pii' }),
       conversation_note: columns(['org_id', 'id', 'conversation_id', 'author_user_id', 'created_at', 'actor_origin', 'tainted'], { body: 'pii' }),
       conversation_read: columns(['org_id', 'id', 'conversation_id', 'user_id', 'last_read_seq', 'updated_at']),
       conversation_setting: columns(['org_id', 'id', 'retention_months', 'auto_draft', 'wake_unanswered_hours', 'wake_reply_window_hours', 'wake_quote_days', 'set_by', 'created_at', 'updated_at']),
@@ -57,7 +58,7 @@ export const kernelManifest = defineModule({
       currency: columns(['code', 'minor_units']),
       ddl_event: columns(['id', 'occurred_at', 'session_role', 'set_role', 'command_tag', 'object_type', 'schema_name', 'object_identity', 'backend_pid', 'backend_start', 'alerted_at'], { client_addr: 'pii' }),
       external_call: columns(['org_id', 'id', 'key', 'module', 'target', 'step', 'retry_safety', 'request_hash', 'state', 'calls', 'external_ref', 'error_kind', 'error_code', 'started_at', 'finished_at', 'updated_at']),
-      extraction: columns(['org_id', 'id', 'file_id', 'method', 'status', 'checks', 'error', 'tainted', 'created_at', 'version', 'requested_by', 'completed_at', 'entry_count', 'legal_entity_id', 'original_of_proposal_id', 'original_differs'], { result: 'pii' }),
+      extraction: columns(['org_id', 'id', 'file_id', 'method', 'status', 'checks', 'error', 'tainted', 'created_at', 'version', 'requested_by', 'completed_at', 'entry_count', 'legal_entity_id', 'original_of_proposal_id', 'original_differs', 'recorded_by_system'], { result: 'pii' }),
       file: columns(['org_id', 'id', 'sha256', 'storage_key', 'filename', 'content_type', 'size_bytes', 'source', 'created_by', 'created_at', 'generation', 'duration_ms', 'image_width', 'image_height', 'held_until', 'hold_attempted_at', 'hold_attempts', 'hold_error', 'upload_entity_id', 'inbound_message_id', 'original_deleted_at']),
       file_upload: columns(['org_id', 'id', 'staging_key', 'created_by', 'max_bytes', 'created_at', 'expires_at', 'used_at', 'purpose']),
       idempotency_key: columns(['org_id', 'actor_key', 'key', 'command', 'request_sha256', 'created_at'], { response: 'pii' }),
@@ -87,6 +88,7 @@ export const kernelManifest = defineModule({
       ),
       member_availability: columns(['org_id', 'id', 'user_id', 'status', 'until', 'updated_at']),
       member_briefing_table: columns(['table_name', 'mode', 'adr']),
+      member_coworker_thread: columns(['org_id', 'id', 'member_user_id', 'coworker_key', 'external_agent_id', 'external_session_id', 'archived_at', 'created_at', 'updated_at'], { title: 'pii' }),
       member_home_layout: columns(['org_id', 'id', 'user_id', 'layout_json', 'updated_at']),
       member_invite: columns(['org_id', 'id', 'role', 'token_sha256', 'status', 'invited_by', 'created_at', 'expires_at', 'accepted_at', 'accepted_by', 'revoked_at', 'revoked_by', 'legal_entity_ids', 'role_key', 'role_scope'], { email: 'contact' }),
       member_permission_override: columns(['org_id', 'id', 'user_id', 'permission', 'allowed', 'set_by', 'set_by_owner', 'set_at']),
@@ -103,6 +105,7 @@ export const kernelManifest = defineModule({
       number_series_policy: columns(['org_id', 'id', 'legal_entity_id', 'doc_type', 'reset', 'updated_by', 'updated_at', 'schedule']),
       number_void: columns(['org_id', 'id', 'allocation_id', 'legal_entity_id', 'reason', 'voided_by', 'voided_at']),
       oauth_state: columns(['org_id', 'id', 'user_id', 'provider', 'state_hash', 'created_at', 'expires_at', 'consumed_at'], { code_verifier: 'sensitive' }),
+      org_coworker_entitlement: columns(['org_id', 'id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'updated_at', 'updated_by']),
       org_usage: columns(['org_id', 'id', 'metric', 'amount', 'created_at', 'feature', 'module', 'agent_id', 'input_tokens', 'output_tokens']),
       outbox_archive: columns(['org_id', 'day', 'object_key', 'sha256', 'row_count', 'archived_at', 'purged_at', 'purged_rows']),
       outbox_event: columns(['org_id', 'id', 'type', 'actor_id', 'command_id', 'created_at', 'actor_type', 'agent_id', 'agent_run'], { payload: 'pii' }),
@@ -123,7 +126,8 @@ export const kernelManifest = defineModule({
       role_permission: columns(['role_key', 'permission']),
       // An org's saved reply (#2310): its own text for a common answer, written by its members.
       saved_reply: columns(['org_id', 'id', 'title', 'body', 'keywords', 'use_count', 'created_by', 'created_at', 'updated_at']),
-      saved_view: columns(['org_id', 'id', 'user_id', 'scope', 'name', 'sort', 'shared', 'created_at', 'updated_at'], { filters: 'pii' }),
+      // Free text a member writes that may name a person (#2250); never written to audit rows.
+      saved_view: columns(['org_id', 'id', 'user_id', 'scope', 'sort', 'shared', 'created_at', 'updated_at'], { name: 'pii', filters: 'pii' }),
       security_event: columns(['id', 'window_start', 'caller', 'command', 'code', 'target_org', 'overflow', 'refusals', 'first_at', 'last_at']),
       security_signal_seen: columns(['signal', 'subject', 'alerted_at']),
       // The wrapped data key of one subject (ADR-0017, #2640): definer-only, no login role reads it. The ref names an id or a keyed hash, never a value.
@@ -134,7 +138,7 @@ export const kernelManifest = defineModule({
       tax_obligation_done: columns(['org_id', 'id', 'obligation', 'period', 'done_by', 'done_at', 'legal_entity_id']),
       tax_profile: columns(['org_id', 'id', 'obligations', 'pit_filing_period', 'fiscal_year_end_month', 'updated_by', 'created_at', 'updated_at']),
       telegram_webhook_lock: columns(['lock_key', 'owner_id', 'locked_until']),
-      tenant: columns(['org_id', 'slug', 'name', 'status', 'base_currency', 'created_by', 'created_at', 'vat_filing_period', 'missing_invoice_reminder_day', 'approval_preset', 'approval_policy_version', 'meeting_audio_retention_days', 'meeting_video_retention_days', 'meeting_text_retention_days', 'meeting_consent_policy', 'meeting_hooks', 'meeting_minutes_esign', 'meeting_minutes_link', 'hr_overtime_require_l1', 'mcp_member_grants', 'apps_off', 'apps_version', 'tax_lookup_enabled'], { inbound_token: 'sensitive', conversation_token: 'sensitive', tax_code: 'national_id_if_individual', address: 'contact', contact_email: 'contact' }),
+      tenant: columns(['org_id', 'slug', 'name', 'status', 'base_currency', 'created_by', 'created_at', 'vat_filing_period', 'missing_invoice_reminder_day', 'approval_preset', 'approval_policy_version', 'meeting_audio_retention_days', 'meeting_video_retention_days', 'meeting_text_retention_days', 'meeting_consent_policy', 'meeting_hooks', 'meeting_minutes_esign', 'meeting_minutes_link', 'hr_overtime_require_l1', 'hr_minutes_attach', 'mcp_member_grants', 'apps_off', 'apps_version', 'tax_lookup_enabled', 'marketplace_confirmed_profiles'], { inbound_token: 'sensitive', conversation_token: 'sensitive', tax_code: 'national_id_if_individual', address: 'contact', contact_email: 'contact' }),
       tenant_member: columns(['org_id', 'user_id', 'role', 'created_at']),
       // The members who opted in to the daily brief by email (#2406); last_sent_day is the Vietnam day of the last mail.
       today_mail: columns(['org_id', 'id', 'user_id', 'created_at', 'last_sent_day', 'language']),
@@ -164,6 +168,7 @@ export const kernelManifest = defineModule({
   // for desk.agent: owners, admins and the holders of that role read private messages, other members and viewers never.
   permissions: [
     { key: 'kernel.conversation.direct.read', risk: 'R1', defaultRoles: ['desk.agent'] },
+    { key: 'kernel.conversation.direct.write', risk: 'R1', defaultRoles: ['desk.agent'] },
     // "Làm việc với Vy" (ADR-0049 decision 10): the base roles owner, admin and member hold it by default; these are the preset roles that grant it.
     { key: 'vy.use', risk: 'R1', defaultRoles: ['crm.sales', 'desk.agent', 'external_accountant', 'finance.accountant', 'finance.chief_accountant', 'hr.manager', 'social.marketer'] },
   ],
@@ -174,6 +179,7 @@ export const kernelManifest = defineModule({
     { type: 'kernel.ai_run', table: 'ai_run', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.calendar_connection', table: 'calendar_connection', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.channel_connection', table: 'channel_connection', legalEntityScoped: false, audit: 'command' },
+    { type: 'kernel.contact_point', table: 'contact_point', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.conversation', table: 'conversation', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.conversation_attachment', table: 'conversation_attachment', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.conversation_draft', table: 'conversation_draft', legalEntityScoped: false, audit: 'command' },
@@ -183,6 +189,7 @@ export const kernelManifest = defineModule({
     { type: 'kernel.file_upload', table: 'file_upload', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.inbox_item', table: 'inbox_item', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.kill_switch', table: 'kill_switch', legalEntityScoped: false, audit: 'command' },
+    { type: 'kernel.legal_entity', table: 'legal_entity', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.meeting_platform_connection', table: 'meeting_platform_connection', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.meeting_platform_recording', table: 'meeting_platform_recording', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.member_invite', table: 'member_invite', legalEntityScoped: false, audit: 'command' },

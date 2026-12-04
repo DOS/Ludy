@@ -10,7 +10,7 @@ import { Card } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
-import { CardSkeleton, DataTable, Empty, ErrorText, ListSkeleton, PageHeader } from '../components/ui.tsx';
+import { CardSkeleton, DataTable, Empty, ErrorText, ListSkeleton, LoadError, PageHeader } from '../components/ui.tsx';
 import { PortalSyncPanel } from '../components/portal-sync.tsx';
 import { getConfig } from '../lib/auth.ts';
 import { keepEntity } from '../lib/legal-entity-choice.ts';
@@ -54,7 +54,15 @@ function ItemRow({ item, slug, direction }: { item: ReconcileItem; slug: string;
   if (item.withoutTaxCode && direction !== 'sale') notes.push(t('notes.withoutTaxCode'));
   if (item.duplicateInLudy) notes.push(t('notes.duplicateInLudy'));
   if (item.duplicateRows > 0) notes.push(t('notes.duplicateRows', { count: item.duplicateRows }));
-  for (const d of item.differences) notes.push(t(`differences.${d}`));
+  for (const d of item.differences) {
+    if (d === 'currency' && item.ludy?.foreignAmountsMissing) {
+      notes.push(t('differences.foreignAmountsMissing'));
+    } else if (d === 'currency' && item.portal && item.ludy) {
+      notes.push(t('differences.currencyMismatch', { portal: item.portal.currency, ludy: item.ludy.currency }));
+    } else {
+      notes.push(t(`differences.${d}`));
+    }
+  }
   return (
     <TableRow>
       <TableCell className="text-muted-foreground tabular-nums">{f.date(invoice.issueDate)}</TableCell>
@@ -66,7 +74,9 @@ function ItemRow({ item, slug, direction }: { item: ReconcileItem; slug: string;
       <TableCell className="text-right text-foreground tabular-nums">
         {item.portal?.total != null ? f.money(item.portal.total, item.portal.currency) : <span className="text-subtle-foreground">{t('noAmount')}</span>}
       </TableCell>
-      <TableCell className="text-right text-foreground tabular-nums">{item.ludy ? f.money(item.ludy.total, item.ludy.currency) : '-'}</TableCell>
+      <TableCell className="text-right text-foreground tabular-nums">
+        {item.ludy ? f.money(item.ludy.total, item.ludy.foreignAmountsMissing ? 'VND' : item.ludy.currency) : '-'}
+      </TableCell>
       <TableCell>
         <div className="flex flex-wrap items-center gap-1">
           {item.portal?.statusLabel && <Badge variant={item.portal.status === 'cancelled' || item.portal.status === 'replaced' ? 'destructive' : 'outline'}>{item.portal.statusLabel}</Badge>}
@@ -142,7 +152,7 @@ function MissingInvoiceRequest({ period, missing, editor, canManage, slug, legal
   const reminder = useMutation(orpc.missingInvoices.setReminder.mutationOptions({ onSettled: refresh }));
   const data = status.data;
   if (status.isLoading) return <CardSkeleton />;
-  if (status.error) return <ErrorText>{errorMessage(status.error)}</ErrorText>;
+  if (status.error) return <LoadError error={status.error} refetch={status.refetch} isFetching={status.isFetching} />;
   if (!data) return null;
   const contact = data.contactEmail;
   return (
@@ -255,12 +265,13 @@ export function PortalListPage() {
   const entity = useChosenEntity();
   const pendingEntity = !entity.ready && search.legalEntityId ? { legalEntityId: search.legalEntityId } : {};
   const setChoice = (next: PeriodChoice) => void navigate({ to: '/o/$slug/portal-invoices', params: { slug }, search: { ...portalSearch(periodKey(next), fallbackKey, direction), ...pendingEntity } });
-  const activeEntityId = search.legalEntityId ?? entity.legalEntityId;
+  const searchEntityValid = Boolean(search.legalEntityId && entity.entities?.some((e) => e.id === search.legalEntityId));
+  const activeEntityId = searchEntityValid ? search.legalEntityId : entity.legalEntityId;
   useEffect(() => {
     if (!entity.ready || !search.legalEntityId) return;
-    keepEntity(slug, search.legalEntityId);
+    if (searchEntityValid) keepEntity(slug, search.legalEntityId);
     void navigate({ to: '/o/$slug/portal-invoices', params: { slug }, search: portalSearch(period, fallbackKey, direction), replace: true });
-  }, [entity.ready, search.legalEntityId, slug, navigate, period, fallbackKey, direction]);
+  }, [entity.ready, search.legalEntityId, searchEntityValid, slug, navigate, period, fallbackKey, direction]);
   const sales = direction === 'sale';
   const sx = sales ? 'sale.' : '';
   const report = useQuery({
@@ -340,7 +351,7 @@ export function PortalListPage() {
               importList.reset();
               setProblem(null);
               setSyncOpen(false);
-              void navigate({ to: '/o/$slug/portal-invoices', params: { slug }, search: { ...portalSearch(period, periodKey(fallback), d), ...pendingEntity } });
+              void navigate({ to: '/o/$slug/portal-invoices', params: { slug }, search: { ...portalSearch(period, fallbackKey, d), ...pendingEntity } });
             }}
           >
             {t(`tabs.${d}`)}

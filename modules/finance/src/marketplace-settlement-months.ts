@@ -72,12 +72,23 @@ export function assertSettlementMonthsSameBooks(
     }
   }
   if (mismatched.length === 0) return;
-  const monthList = mismatched.map((m) => m.month).join(', ');
-  const otherRegimes = [...new Set(mismatched.map((m) => m.books.regime))].filter((r) => r !== periodBooks.regime);
-  const message =
-    otherRegimes.length > 0
-      ? `Kỳ đối soát này có tháng giao hàng thuộc chế độ kế toán khác với cuối kỳ (${regimeLabel(periodBooks.regime)}): ${monthList} thuộc ${otherRegimes.map(regimeLabel).join(', ')}. Hãy tách kỳ đối soát qua ngày chuyển chế độ kế toán trước khi hạch toán`
-      : `Kỳ đối soát này có tháng giao hàng dùng phiên bản hệ thống tài khoản khác với cuối kỳ (${regimeLabel(periodBooks.regime)}): ${monthList}. Hãy tách kỳ đối soát qua ngày đổi hệ thống tài khoản trước khi hạch toán`;
+  const otherRegimeMonths = mismatched.filter((m) => m.books.regime !== periodBooks.regime);
+  const sameRegimeVersionMonths = mismatched.filter((m) => m.books.regime === periodBooks.regime);
+  const otherRegimes = [...new Set(otherRegimeMonths.map((m) => m.books.regime))];
+  const periodLabel = regimeLabel(periodBooks.regime);
+  const formatRegimePart = () =>
+    otherRegimes
+      .map((r) => `${otherRegimeMonths.filter((m) => m.books.regime === r).map((m) => m.month).join(', ')} thuộc ${regimeLabel(r)}`)
+      .join('; ');
+  const formatVersionPart = () => sameRegimeVersionMonths.map((m) => m.month).join(', ');
+  let message: string;
+  if (otherRegimeMonths.length > 0 && sameRegimeVersionMonths.length > 0) {
+    message = `Kỳ đối soát này có tháng giao hàng thuộc chế độ kế toán khác với cuối kỳ (${periodLabel}): ${formatRegimePart()}; và tháng cùng chế độ dùng phiên bản hệ thống tài khoản khác: ${formatVersionPart()}. Hãy tách kỳ đối soát qua ngày chuyển chế độ kế toán và ngày đổi hệ thống tài khoản trước khi hạch toán`;
+  } else if (otherRegimeMonths.length > 0) {
+    message = `Kỳ đối soát này có tháng giao hàng thuộc chế độ kế toán khác với cuối kỳ (${periodLabel}): ${formatRegimePart()}. Hãy tách kỳ đối soát qua ngày chuyển chế độ kế toán trước khi hạch toán`;
+  } else {
+    message = `Kỳ đối soát này có tháng giao hàng dùng phiên bản hệ thống tài khoản khác với cuối kỳ (${periodLabel}): ${formatVersionPart()}. Hãy tách kỳ đối soát qua ngày đổi hệ thống tài khoản trước khi hạch toán`;
+  }
   throw new DomainError('MARKETPLACE_SETTLEMENT_SPANS_BOOKS_SWITCH', 422, message, {
     periodTo,
     periodRegime: periodBooks.regime,
@@ -179,11 +190,13 @@ export async function postingsOf(ctx: Ctx, settlementIds: readonly string[]): Pr
 }
 
 // Whether the settlement's posting stands. All the months of a settlement are posted together by one proposal in one transaction. When an earlier posting was reversed in full and the settlement was
-// re-posted (#3106), the older reversed vouchers remain in the append-only table alongside the new live vouchers: it is posted when at least one voucher stands and no reversed month lacks a live
-// replacement (a whole-settlement voucher has `month === null` and only one voucher; one month reversed without a live replacement means the settlement is half reversed and the payout waits).
+// re-posted (#3106), the older reversed vouchers remain in the append-only table alongside the new live vouchers: it is posted when at least one voucher stands (an unreversed whole-settlement voucher
+// with `month === null` stands for the whole settlement, and otherwise no reversed month lacks a live replacement; one month reversed without a live replacement means the settlement is half reversed and
+// the payout waits).
 export const settlementPosted = (postings: readonly SettlementPostings[]): boolean => {
   const live = postings.filter((p) => !p.reversed);
   if (live.length === 0) return false;
+  if (live.some((p) => p.month === null)) return true;
   const liveMonths = new Set(live.map((p) => p.month));
   return postings.every((p) => !p.reversed || p.month === null || liveMonths.has(p.month));
 };

@@ -11,8 +11,8 @@ import { YouTubePublisher, type ConversationAdapter, type Fetch } from '@ludy/ch
 import { metered, type AiUsage, type ReplyDraftRequest, type ReplyDraftResult } from '@ludy/agent';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { CONVERSATION_PROVIDER_RULES, YOUTUBE_COMMENT_SCOPE, YOUTUBE_POLL_BUDGET_UNITS, YOUTUBE_POLL_MAX_UNITS, type ConversationDetail, type ConversationListed, type YoutubeCommentsStatus } from '@ludy/kernel-contract';
+import { buildKernelCommands, createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { CONVERSATION_PROVIDER_RULES, YOUTUBE_COMMENT_SCOPE, YOUTUBE_ORG_DAILY_BUDGET_UNITS, YOUTUBE_POLL_BUDGET_UNITS, YOUTUBE_POLL_MAX_UNITS, type ConversationDetail, type ConversationListed, type YoutubeCommentsStatus } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime } from '@ludy/kernel-runtime';
 import { dueConversationSync, runConversationDraft, runConversationJob, runConversationSync } from '../src/conversations-worker.ts';
 import { systemMeter } from '../src/ai-meter.ts';
@@ -366,20 +366,38 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
     expect(await message()).toMatchObject({ hidden: false, hideRequest: null });
     expect(await units()).toBe(100);
 
-    // A refusal (the quota spent on YouTube's side) leaves the comment as it was, shows the code, and spends no unit of ours.
+    // A refusal (the quota spent on YouTube's side) leaves the comment as it was, shows the code, spends no unit of ours,
+    // and sets quota_blocked_until automatically so the next hide is refused up front without another call (#3149).
     answer = { status: 403, body: { error: { code: 403, message: 'refused', errors: [{ reason: 'quotaExceeded' }] } } };
     await rt.execute('kernel.conversation.hide', { messageId, hidden: true }, asOwner);
     expect(await runConversationJob(deps, job)).toBe('rejected');
     expect(await message()).toMatchObject({ hidden: false, hideRequest: null, hideErrorCode: 'YOUTUBE_QUOTA' });
     expect(await units()).toBe(100);
     expect((await calls()).at(-1)).toMatchObject({ state: 'failed' });
+    const blockedAfterHide = (await rt.query<YoutubeCommentsStatus[]>('kernel.conversation.youtube_comments', {}, asOwner)).find((s) => s.connectionId === connectionId);
+    expect(blockedAfterHide?.blockedUntil).not.toBeNull();
     answer = { status: 204 };
 
     // While the quota is known to be spent the command is refused up front with the reason, and no call is made.
-    await admin((c) => c.query("UPDATE ludy_kernel.channel_connection SET quota_blocked_until = now() + interval '2 hours' WHERE org_id = $1 AND id = $2", [orgId, connectionId]));
     const before = platform.length;
     await expect(rt.execute('kernel.conversation.hide', { messageId, hidden: true }, asOwner)).rejects.toMatchObject({ code: 'YOUTUBE_QUOTA_SPENT' });
     expect(platform).toHaveLength(before);
+    await admin((c) => c.query('UPDATE ludy_kernel.channel_connection SET quota_blocked_until = NULL WHERE org_id = $1 AND id = $2', [orgId, connectionId]));
+
+    // A late YOUTUBE_QUOTA rejection arriving after its started external_call was closed as worker_lost still blocks
+    // quota_blocked_until without cancelling the active hide request.
+    await rt.execute('kernel.conversation.hide', { messageId, hidden: true }, asOwner);
+    const lateQuotaBegin = await worker.execute<{ action: string; callKey?: string }>('kernel.conversation.hide_begin', { messageId }, { actor: SYSTEM, orgId });
+    expect(lateQuotaBegin).toMatchObject({ action: 'call' });
+    await admin((c) => c.query("UPDATE ludy_kernel.external_call SET state = 'failed', error_kind = 'unknown', error_code = 'WORKER_LOST', external_ref = 'worker_lost', finished_at = now() WHERE org_id = $1 AND key = $2", [orgId, lateQuotaBegin.callKey]));
+    expect(await worker.execute('kernel.conversation.hide_record', { messageId, callKey: lateQuotaBegin.callKey as string, result: { kind: 'rejected', error: 'rate_limited', code: 'YOUTUBE_QUOTA' } }, { actor: SYSTEM, orgId })).toEqual({ state: 'stale' });
+    expect(await message()).toMatchObject({ hidden: false, hideRequest: 'hide' });
+    const blockedAfterLateRevoked = (await rt.query<YoutubeCommentsStatus[]>('kernel.conversation.youtube_comments', {}, asOwner)).find((s) => s.connectionId === connectionId);
+    expect(blockedAfterLateRevoked?.blockedUntil).not.toBeNull();
+    const lateAttempt = (await admin((c) => c.query<{ hide_attempt: number }>('SELECT hide_attempt FROM ludy_kernel.conversation_message WHERE org_id = $1 AND id = $2', [orgId, messageId]))).rows[0]!.hide_attempt;
+    expect(await worker.execute('kernel.conversation.hide_stale', { messageId, force: true, hideAttempt: lateAttempt }, { actor: SYSTEM, orgId })).toEqual({ settled: true });
+    expect(await message()).toMatchObject({ hidden: false, hideRequest: null, hideUncertain: true });
+    expect((await message()).hideRejected).toBeUndefined();
     await admin((c) => c.query('UPDATE ludy_kernel.channel_connection SET quota_blocked_until = NULL WHERE org_id = $1 AND id = $2', [orgId, connectionId]));
 
     // A grant without the comment scope (narrowed by the owner after the comments came in): no button (hideAllowed false) and the command is refused.
@@ -396,5 +414,868 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
     }
     const audited = await admin((c) => c.query<{ n: string }>("SELECT count(*) AS n FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.conversation.hide' AND outcome = 'ok'", [orgId]));
     expect(Number(audited.rows[0]?.n)).toBeGreaterThanOrEqual(3);
+  });
+
+  it('enforces the per-org daily Google quota fair share across channels, replies, hides, in-flight sends, and revoked channels (#3149)', async () => {
+    const orgBudget = 120;
+    const cappedReg = {
+      commands: buildKernelCommands({ youtubeOrgDailyBudget: orgBudget }),
+      queries: kernelQueries({ inboundDomain: null, youtubeOrgDailyBudget: orgBudget }),
+    };
+    const cappedRt = new Runtime(db, { manifests: TEST_MANIFESTS }).register(cappedReg);
+    const cappedWorker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(cappedReg);
+
+    const owner = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `owner-${randomUUID().slice(0, 8)}@yt-cap.test`, name: null });
+    const { orgId } = await createOrg(cappedRt, asUser(owner), `YouTube Cap ${randomUUID().slice(0, 6)}`);
+    const asOwner = { actor: asUser(owner), orgId };
+    const connect = (accountId: string, name: string) => {
+      const sealed = broker.seal(JSON.stringify({ accessToken: 'ya29.token-1', refreshToken: '1//refresh-1' }), { orgId, provider: 'youtube', externalAccountId: accountId });
+      return cappedRt.execute<{ connectionId: string }>(
+        'kernel.channel.connect',
+        { provider: 'youtube', externalAccountId: accountId, displayName: name, scopes: SCOPES, expiresAt: null, credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') } },
+        asOwner,
+      );
+    };
+    const chA = (await connect(CHANNEL, 'Kênh A')).connectionId;
+    const chB = (await connect(OTHER_CHANNEL, 'Kênh B')).connectionId;
+    await cappedRt.execute('kernel.conversation.youtube_comments_set', { connectionId: chA, enabled: true }, asOwner);
+    await cappedRt.execute('kernel.conversation.youtube_comments_set', { connectionId: chB, enabled: true }, asOwner);
+
+    const at = new Date().toISOString();
+    await cappedWorker.execute(
+      'kernel.conversation.ingest',
+      { connectionId: chA, events: [{ kind: 'comment_thread', threadId: THREAD, postId: VIDEO, messageId: THREAD, direction: 'in', contact: { id: CUSTOMER }, text: 'Hỏi giá kênh A', at }] },
+      { actor: SYSTEM, orgId },
+    );
+    await cappedWorker.execute(
+      'kernel.conversation.ingest',
+      { connectionId: chB, events: [{ kind: 'comment_thread', threadId: SECOND, postId: VIDEO, messageId: SECOND, direction: 'in', contact: { id: CUSTOMER }, text: 'Hỏi giá kênh B', at }] },
+      { actor: SYSTEM, orgId },
+    );
+    const convs = (await cappedRt.query<ConversationListed>('kernel.conversation.list', {}, asOwner)).conversations;
+    const convA = convs.find((c) => c.channel.connectionId === chA)!.id;
+    const convB = convs.find((c) => c.channel.connectionId === chB)!.id;
+    const msgAId = (await cappedRt.query<ConversationDetail>('kernel.conversation.get', { conversationId: convA }, asOwner)).messages[0]!.id;
+
+    let replySeq = 0;
+    let pollCalls = 0;
+    const adapter: ConversationAdapter = {
+      provider: 'youtube',
+      reply: async () => ({ kind: 'accepted', externalId: `${THREAD}.r${++replySeq}abcdefghi` }),
+      hide: async () => ({ kind: 'done' }),
+      history: async () => {
+        pollCalls++;
+        return { kind: 'ok', events: [], complete: true, oldest: null, units: YOUTUBE_POLL_MAX_UNITS };
+      },
+    };
+    const deps = { runtime: cappedWorker, broker, adapter: (p: string) => (p === 'youtube' ? adapter : undefined) };
+    const statusOf = async (id: string) => (await cappedRt.query<YoutubeCommentsStatus[]>('kernel.conversation.youtube_comments', {}, asOwner)).find((s) => s.connectionId === id)!;
+
+    // Reply 1 on Channel A (50 units): accepted and counted in orgUnitsUsed.
+    const r1 = await cappedRt.execute<{ messageId: string }>('kernel.conversation.reply', { conversationId: convA, body: 'Trả lời 1', lastSeenSeq: 1 }, asOwner);
+    expect(await runConversationJob(deps, { orgId, connectionId: chA, messageId: r1.messageId, action: 'reply' })).toBe('accepted');
+    expect(await statusOf(chA)).toMatchObject({ replyUnitsUsed: 50, orgUnitsUsed: 50, orgBudget });
+    expect(await statusOf(chB)).toMatchObject({ replyUnitsUsed: 0, orgUnitsUsed: 50, orgBudget });
+
+    // Reply 2 queued on Channel B reserves 50 in-flight units (50 + 50 = 100 <= 120).
+    const r2 = await cappedRt.execute<{ messageId: string }>('kernel.conversation.reply', { conversationId: convB, body: 'Trả lời 2', lastSeenSeq: 1 }, asOwner);
+    // While Reply 2 is still queued, a 3rd reply on Channel A (50 spent + 50 in-flight + 50 = 150 > 120) is refused up front.
+    await expect(cappedRt.execute('kernel.conversation.reply', { conversationId: convA, body: 'Trả lời 3', lastSeenSeq: 2 }, asOwner)).rejects.toMatchObject({ code: 'YOUTUBE_ORG_QUOTA_SPENT' });
+    // And a hide on Channel A (50 units) is also refused up front while org cap cannot fit 50 more units.
+    await expect(cappedRt.execute('kernel.conversation.hide', { messageId: msgAId, hidden: true }, asOwner)).rejects.toMatchObject({ code: 'YOUTUBE_ORG_QUOTA_SPENT' });
+
+    // Finish Reply 2 -> orgUnitsUsed is now 100 (50 on A + 50 on B).
+    expect(await runConversationJob(deps, { orgId, connectionId: chB, messageId: r2.messageId, action: 'reply' })).toBe('accepted');
+    expect(await statusOf(chA)).toMatchObject({ orgUnitsUsed: 100, orgBudget });
+
+    // Polls (8 units max each): 2 polls fit (100 + 8 = 108, 108 + 8 = 116), the 3rd poll (116 + 8 = 124 > 120) is held until reset.
+    expect(await runConversationSync(deps, { action: 'history', orgId, connectionId: chA })).toBe('complete');
+    expect(await runConversationSync(deps, { action: 'history', orgId, connectionId: chB })).toBe('complete');
+    expect(pollCalls).toBe(2);
+    expect(await statusOf(chA)).toMatchObject({ pollUnitsUsed: 8, orgUnitsUsed: 116, orgBudget });
+    expect(await runConversationSync(deps, { action: 'history', orgId, connectionId: chA })).toBe('none');
+    expect(pollCalls).toBe(2);
+    const heldA = await statusOf(chA);
+    expect(Date.parse(heldA.nextPollAt as string)).toBeGreaterThanOrEqual(Date.parse(heldA.resetAt) - 1);
+
+    // Disconnecting Channel B does NOT erase its 58 units from today's org total (cannot bypass fair share by reconnecting).
+    await cappedRt.execute('kernel.channel.disconnect', { connectionId: chB }, asOwner);
+    expect(await statusOf(chA)).toMatchObject({ orgUnitsUsed: 116, orgBudget });
+    expect(await runConversationSync(deps, { action: 'history', orgId, connectionId: chA })).toBe('none');
+    expect(pollCalls).toBe(2);
+
+    // After Pacific midnight reset, orgUnitsUsed drops to 0 and polling + replying resume.
+    const resetMs = Date.parse(heldA.resetAt);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(resetMs + 1000));
+      expect(await statusOf(chA)).toMatchObject({ pollUnitsUsed: 0, replyUnitsUsed: 0, orgUnitsUsed: 0, orgBudget });
+      expect(await runConversationSync(deps, { action: 'history', orgId, connectionId: chA })).toBe('complete');
+      expect(pollCalls).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('sets quota_blocked_until when a reply is refused for Google quota, failing already-queued replies fast and holding all org channels (#3149)', async () => {
+    const owner = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `owner-${randomUUID().slice(0, 8)}@yt-qblock.test`, name: null });
+    const { orgId } = await createOrg(rt, asUser(owner), `YouTube Block ${randomUUID().slice(0, 6)}`);
+    const asOwner = { actor: asUser(owner), orgId };
+    const connect = (accountId: string, name: string) => {
+      const sealed = broker.seal(JSON.stringify({ accessToken: 'ya29.token-1', refreshToken: '1//refresh-1' }), { orgId, provider: 'youtube', externalAccountId: accountId });
+      return rt.execute<{ connectionId: string }>(
+        'kernel.channel.connect',
+        { provider: 'youtube', externalAccountId: accountId, displayName: name, scopes: SCOPES, expiresAt: null, credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') } },
+        asOwner,
+      );
+    };
+    const chA = (await connect(CHANNEL, 'Kênh Chính')).connectionId;
+    const chB = (await connect(OTHER_CHANNEL, 'Kênh Phụ')).connectionId;
+    await rt.execute('kernel.conversation.youtube_comments_set', { connectionId: chA, enabled: true }, asOwner);
+    await rt.execute('kernel.conversation.youtube_comments_set', { connectionId: chB, enabled: true }, asOwner);
+    const at = new Date().toISOString();
+    await worker.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId: chA,
+        events: [
+          { kind: 'comment_thread', threadId: THREAD, postId: VIDEO, messageId: THREAD, direction: 'in', contact: { id: CUSTOMER }, text: 'Bình luận 1', at },
+          { kind: 'comment_thread', threadId: SECOND, postId: VIDEO, messageId: SECOND, direction: 'in', contact: { id: CUSTOMER }, text: 'Bình luận 2', at },
+        ],
+      },
+      { actor: SYSTEM, orgId },
+    );
+    await worker.execute(
+      'kernel.conversation.ingest',
+      { connectionId: chB, events: [{ kind: 'comment_thread', threadId: 'UgxCCCCCCCCCCCCCCCCCCCCCCCC', postId: VIDEO, messageId: 'UgxCCCCCCCCCCCCCCCCCCCCCCCC', direction: 'in', contact: { id: CUSTOMER }, text: 'Bình luận kênh B', at }] },
+      { actor: SYSTEM, orgId },
+    );
+    const convs = (await rt.query<ConversationListed>('kernel.conversation.list', {}, asOwner)).conversations;
+    const [convA1, convA2] = convs.filter((c) => c.channel.connectionId === chA).map((c) => c.id) as [string, string];
+    const convB = convs.find((c) => c.channel.connectionId === chB)!.id;
+
+    // Queue two replies on Channel A before Google reports quotaExceeded.
+    const r1 = await rt.execute<{ messageId: string }>('kernel.conversation.reply', { conversationId: convA1, body: 'Trả lời A1', lastSeenSeq: 1 }, asOwner);
+    const r2 = await rt.execute<{ messageId: string }>('kernel.conversation.reply', { conversationId: convA2, body: 'Trả lời A2', lastSeenSeq: 1 }, asOwner);
+
+    const platformCalls: string[] = [];
+    const fetchImpl: Fetch = async (input, init) => {
+      const url = new URL(input);
+      platformCalls.push(`${init?.method ?? 'GET'} ${url.pathname}`);
+      return new Response(JSON.stringify({ error: { code: 403, message: 'quotaExceeded', errors: [{ reason: 'quotaExceeded' }] } }), { status: 403 });
+    };
+    const deps = { runtime: worker, broker, adapter: (p: string) => (p === 'youtube' ? new YouTubePublisher(APP, fetchImpl).conversations : undefined) };
+
+    // First reply hits Google quotaExceeded -> rejected and sets quota_blocked_until + history_next_at.
+    expect(await runConversationJob(deps, { orgId, connectionId: chA, messageId: r1.messageId, action: 'reply' })).toBe('rejected');
+    expect(platformCalls).toEqual(['POST /youtube/v3/comments']);
+    const statuses = await rt.query<YoutubeCommentsStatus[]>('kernel.conversation.youtube_comments', {}, asOwner);
+    const statusA = statuses.find((s) => s.connectionId === chA)!;
+    const statusB = statuses.find((s) => s.connectionId === chB)!;
+    expect(statusA.blockedUntil).not.toBeNull();
+    expect(statusB.blockedUntil).toBe(statusA.blockedUntil);
+    expect(Date.parse(statusA.nextPollAt as string)).toBeGreaterThanOrEqual(Date.parse(statusA.blockedUntil as string) - 1);
+
+    // Second already-queued reply fails fast inside reply_begin WITHOUT calling Google.
+    expect(await runConversationJob(deps, { orgId, connectionId: chA, messageId: r2.messageId, action: 'reply' })).toBe('quota_blocked');
+    expect(platformCalls).toHaveLength(1);
+    const detailA2 = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: convA2 }, asOwner);
+    expect(detailA2.messages.at(-1)).toMatchObject({ sendState: 'failed', sendErrorCode: 'YOUTUBE_QUOTA' });
+
+    // New replies, retries, hides, and polls on Channel B are also held up front with zero API calls.
+    await expect(rt.execute('kernel.conversation.reply', { conversationId: convB, body: 'Trả lời B', lastSeenSeq: 1 }, asOwner)).rejects.toMatchObject({ code: 'YOUTUBE_QUOTA_SPENT' });
+    await expect(rt.execute('kernel.conversation.reply_settle', { messageId: r1.messageId, action: 'retry' }, asOwner)).rejects.toMatchObject({ code: 'YOUTUBE_QUOTA_SPENT' });
+    expect(await runConversationSync(deps, { action: 'history', orgId, connectionId: chB })).toBe('none');
+    expect(platformCalls).toHaveLength(1);
+  });
+
+  it('uses the injected clock in youtube_comments and aligns viewer access and channel_access scoping with channel list queries (#3149)', async () => {
+    let clock = new Date('2026-11-13T12:00:00Z');
+    const clockedRt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands],
+      queries: [...kernelQueries({ inboundDomain: null, now: () => clock })],
+    });
+    const owner = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `owner-${randomUUID().slice(0, 8)}@yt-view.test`, name: null });
+    const viewer = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `viewer-${randomUUID().slice(0, 8)}@yt-view.test`, name: null });
+    const scopedViewer = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `scoped-${randomUUID().slice(0, 8)}@yt-view.test`, name: null });
+    const { orgId } = await createOrg(clockedRt, asUser(owner), `YouTube View ${randomUUID().slice(0, 6)}`);
+    await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'viewer'), ($1, $3, 'viewer')", [orgId, viewer, scopedViewer]));
+    const asOwner = { actor: asUser(owner), orgId };
+    const asViewer = { actor: asUser(viewer), orgId };
+    const asScopedViewer = { actor: asUser(scopedViewer), orgId };
+    const connect = (accountId: string, name: string) => {
+      const sealed = broker.seal(JSON.stringify({ accessToken: 'ya29.token-1', refreshToken: '1//refresh-1' }), { orgId, provider: 'youtube', externalAccountId: accountId });
+      return clockedRt.execute<{ connectionId: string }>(
+        'kernel.channel.connect',
+        { provider: 'youtube', externalAccountId: accountId, displayName: name, scopes: SCOPES, expiresAt: null, credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') } },
+        asOwner,
+      );
+    };
+    const chA = (await connect(CHANNEL, 'Kênh Công Khai A')).connectionId;
+    const chB = (await connect(OTHER_CHANNEL, 'Kênh Công Khai B')).connectionId;
+    await admin((c) => c.query('INSERT INTO ludy_kernel.channel_access (org_id, user_id, channel_connection_id, created_by) VALUES ($1, $2, $3, $4)', [orgId, scopedViewer, chA, owner]));
+
+    // Seed live counters expiring at 2026-11-14T08:01:00Z (Pacific midnight reset for 2026-11-13T12:00:00Z).
+    const resetAt = '2026-11-14T08:01:00.000Z';
+    await admin((c) =>
+      c.query('UPDATE ludy_kernel.channel_connection SET comments_enabled = true, quota_reset_at = $3, quota_poll_units = 10, quota_reply_units = 50, quota_blocked_until = $3 WHERE org_id = $1 AND id = $2', [
+        orgId,
+        chA,
+        resetAt,
+      ]),
+    );
+    await admin((c) =>
+      c.query('UPDATE ludy_kernel.channel_connection SET comments_enabled = true, quota_reset_at = $3, quota_poll_units = 5, quota_reply_units = 100 WHERE org_id = $1 AND id = $2', [
+        orgId,
+        chB,
+        resetAt,
+      ]),
+    );
+
+    // Unscoped viewer matches kernel.channel.list (sees displayName and operational usage counters for all active YouTube channels, cannot mutate).
+    const listedChannels = await clockedRt.query<Array<{ id: string; displayName: string }>>('kernel.channel.list', {}, asViewer);
+    expect(listedChannels.map((c) => c.displayName).sort()).toEqual(['Kênh Công Khai A', 'Kênh Công Khai B']);
+    const viewerRows = await clockedRt.query<YoutubeCommentsStatus[]>('kernel.conversation.youtube_comments', {}, asViewer);
+    expect(viewerRows).toHaveLength(2);
+    expect(viewerRows.find((r) => r.connectionId === chA)).toMatchObject({
+      displayName: 'Kênh Công Khai A',
+      pollUnitsUsed: 10,
+      replyUnitsUsed: 50,
+      orgUnitsUsed: 165,
+      orgBudget: YOUTUBE_ORG_DAILY_BUDGET_UNITS,
+      resetAt,
+      blockedUntil: resetAt,
+    });
+    await expect(clockedRt.execute('kernel.conversation.youtube_comments_set', { connectionId: chA, enabled: false }, asViewer)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // Channel-scoped viewer sees only their permitted channel (matching social.channel.waiting and conversation.list).
+    const scopedRows = await clockedRt.query<YoutubeCommentsStatus[]>('kernel.conversation.youtube_comments', {}, asScopedViewer);
+    expect(scopedRows.map((r) => r.connectionId)).toEqual([chA]);
+    expect(scopedRows[0]).toMatchObject({ displayName: 'Kênh Công Khai A', orgUnitsUsed: 165, orgBudget: YOUTUBE_ORG_DAILY_BUDGET_UNITS });
+
+    // Advancing the injected clock past resetAt rolls counters and blockedUntil over without relying on wall clock or fake timers.
+    clock = new Date('2026-11-14T08:01:01.000Z');
+    const afterReset = await clockedRt.query<YoutubeCommentsStatus[]>('kernel.conversation.youtube_comments', {}, asViewer);
+    expect(afterReset.find((r) => r.connectionId === chA)).toMatchObject({
+      pollUnitsUsed: 0,
+      replyUnitsUsed: 0,
+      orgUnitsUsed: 0,
+      blockedUntil: null,
+      resetAt: '2026-11-15T08:01:00.000Z',
+    });
+  });
+
+  it('rotates hide_uncertain_cursor by actually-checked items across <=25 and >25 batches, resumes uncertain page tokens, and preserves events on mid-pass quota (#2331)', async () => {
+    const owner = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `owner-${randomUUID().slice(0, 8)}@yt-rot.test`, name: null });
+    const { orgId } = await createOrg(rt, asUser(owner), `YouTube rot ${randomUUID().slice(0, 6)}`);
+    const asOwner = { actor: asUser(owner), orgId };
+    const sealed = broker.seal(JSON.stringify({ accessToken: 'ya29.token-1', refreshToken: '1//refresh-1' }), { orgId, provider: 'youtube', externalAccountId: CHANNEL });
+    const { connectionId } = await rt.execute<{ connectionId: string }>(
+      'kernel.channel.connect',
+      { provider: 'youtube', externalAccountId: CHANNEL, displayName: 'Kênh Xoay', scopes: SCOPES, expiresAt: null, credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') } },
+      asOwner,
+    );
+    await rt.execute('kernel.conversation.youtube_comments_set', { connectionId, enabled: true }, asOwner);
+
+    // 25 uncertain comments across 25 distinct videos (0..23 deleted/missing on platform, 24 live on page 1 of its video).
+    // Each poll spends 3 main pages + 1 heldForReview = 4 units, leaving only 4 targeted units (< 25 batch size).
+    const total25 = 25;
+    const videoOf = (i: number) => `vid${String(i).padStart(2, '0')}xxxxxx`.slice(0, 11);
+    const idOf = (i: number) => `UgxROT${String(i).padStart(2, '0')}AAAAAAAAAAAAAAAAAAAA`;
+    const events25 = Array.from({ length: total25 }, (_, i) => ({
+      kind: 'comment_thread' as const,
+      threadId: idOf(i),
+      postId: videoOf(i),
+      messageId: idOf(i),
+      direction: 'in' as const,
+      contact: { id: `${CUSTOMER}-${i}` },
+      text: `Bình luận ${i}`,
+      at: new Date(Date.now() - (total25 - i) * 1000).toISOString(),
+    }));
+    await worker.execute('kernel.conversation.ingest', { connectionId, events: events25 }, { actor: SYSTEM, orgId });
+    await admin((c) => c.query("UPDATE ludy_kernel.conversation_message SET hide_uncertain = true, hide_uncertain_at = now() - interval '1 hour' WHERE org_id = $1 AND channel_connection_id = $2", [orgId, connectionId]));
+
+    let pageCounter = 0;
+    const checkedOrder: string[] = [];
+    const fetch25: Fetch = async (input) => {
+      const url = new URL(input);
+      if (url.pathname === '/youtube/v3/commentThreads') {
+        const videoId = url.searchParams.get('videoId');
+        const mod = url.searchParams.get('moderationStatus');
+        if (videoId) {
+          checkedOrder.push(videoId);
+          if (videoId === videoOf(24)) {
+            return new Response(JSON.stringify({
+              items: [{ id: idOf(24), snippet: { videoId, channelId: CHANNEL, totalReplyCount: 0, topLevelComment: { ...comment(idOf(24), 'Live 24', new Date().toISOString()), snippet: { ...comment(idOf(24), 'Live 24', new Date().toISOString()).snippet, moderationStatus: 'published' } } } }],
+            }), { status: 200 });
+          }
+          // Missing from page 1 of published comments (buried on an older page) without returning 404 commentNotFound so cursor rotation is tested across all 25 rows.
+          return new Response(JSON.stringify({ items: [] }), { status: 200 });
+        }
+        if (mod === 'heldForReview') {
+          return new Response(JSON.stringify({ items: [] }), { status: 200 });
+        }
+        pageCounter += 1;
+        const pageMod = pageCounter % 3;
+        return new Response(JSON.stringify({ items: [], ...(pageMod !== 0 ? { nextPageToken: `MP_${pageMod}` } : {}) }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    };
+    const deps25 = { runtime: worker, broker, adapter: (p: string) => (p === 'youtube' ? new YouTubePublisher(APP, fetch25).conversations : undefined) };
+    // 7 polls * 4 targeted units = 28 slots, so item 24 (the 25th row) MUST be reached and resolved without getting starved by 0..23.
+    for (let pass = 0; pass < 7; pass++) {
+      expect(await runConversationSync(deps25, { action: 'history', orgId, connectionId })).toBe('complete');
+    }
+    expect(checkedOrder).toContain(videoOf(24));
+    const tailRow = await admin((c) =>
+      c.query<{ hide_uncertain: boolean; hidden_at: Date | null }>(
+        'SELECT hide_uncertain, hidden_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = $3',
+        [orgId, connectionId, idOf(24)],
+      ),
+    );
+    expect(tailRow.rows[0]).toMatchObject({ hide_uncertain: false, hidden_at: null });
+
+    // Multi-page videoId token persistence + mid-pass quota preservation across 2 polls on the remaining buried comment (0).
+    await admin((c) =>
+      c.query("UPDATE ludy_kernel.conversation_message SET hide_uncertain = (external_message_id = $3), hide_uncheckable = false, hide_recheck_after = NULL WHERE org_id = $1 AND channel_connection_id = $2", [orgId, connectionId, idOf(0)]),
+    );
+    await admin((c) => c.query('UPDATE ludy_kernel.channel_connection SET hide_uncertain_cursor = NULL, hide_uncertain_pages = \'{}\'::jsonb, quota_poll_units = 0, quota_blocked_until = NULL WHERE org_id = $1 AND id = $2', [orgId, connectionId]));
+
+    const tFresh = 'UgxFRESHEVENTTTTTTTTTTTTTTTT';
+    let quotaHit = false;
+    const vidTokensSeen: Array<string | null> = [];
+    const fetchPaged: Fetch = async (input) => {
+      const url = new URL(input);
+      if (url.pathname === '/youtube/v3/commentThreads') {
+        const videoId = url.searchParams.get('videoId');
+        const mod = url.searchParams.get('moderationStatus');
+        const pt = url.searchParams.get('pageToken');
+        if (mod === 'heldForReview') return new Response(JSON.stringify({ items: [] }), { status: 200 });
+        if (videoId === videoOf(0)) {
+          vidTokensSeen.push(pt);
+          if (!pt) {
+            return new Response(JSON.stringify({ items: [], nextPageToken: 'PAGE_2_TOKEN' }), { status: 200 });
+          }
+          if (!quotaHit) {
+            quotaHit = true;
+            return new Response(JSON.stringify({ error: { code: 403, errors: [{ reason: 'quotaExceeded' }] } }), { status: 403 });
+          }
+          return new Response(JSON.stringify({
+            items: [{ id: idOf(0), snippet: { videoId, channelId: CHANNEL, totalReplyCount: 0, topLevelComment: { ...comment(idOf(0), 'Buried 0', new Date().toISOString()), snippet: { ...comment(idOf(0), 'Buried 0', new Date().toISOString()).snippet, moderationStatus: 'heldForReview' } } } }],
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({
+          items: [{ id: tFresh, snippet: { videoId: VIDEO, channelId: CHANNEL, totalReplyCount: 0, topLevelComment: comment(tFresh, 'Fresh on page 1', new Date().toISOString()) } }],
+        }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    };
+    const depsPaged = { runtime: worker, broker, adapter: (p: string) => (p === 'youtube' ? new YouTubePublisher(APP, fetchPaged).conversations : undefined) };
+    // Poll 1: ingests tFresh, fetches video0 page 1 -> saves PAGE_2_TOKEN, then video0 page 2 hits quotaExceeded.
+    // Must STILL persist tFresh, PAGE_2_TOKEN, and quota_blocked_until!
+    expect(await runConversationSync(depsPaged, { action: 'history', orgId, connectionId })).toBe('complete');
+    const freshRow = await admin((c) =>
+      c.query('SELECT external_message_id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = $3', [orgId, connectionId, tFresh]),
+    );
+    expect(freshRow.rows).toHaveLength(1);
+    const connAfterQuota = await admin((c) =>
+      c.query<{ quota_blocked_until: Date | null; hide_uncertain_pages: { targets?: Record<string, string> } }>(
+        'SELECT quota_blocked_until, hide_uncertain_pages FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2',
+        [orgId, connectionId],
+      ),
+    );
+    expect(connAfterQuota.rows[0]?.quota_blocked_until).not.toBeNull();
+    expect(connAfterQuota.rows[0]?.hide_uncertain_pages?.targets?.[`video:${videoOf(0)}`]).toBe('PAGE_2_TOKEN');
+
+    // Clear quota hold for Poll 2: resumes directly from PAGE_2_TOKEN and confirms idOf(0) hidden_at != null!
+    await admin((c) => c.query('UPDATE ludy_kernel.channel_connection SET quota_blocked_until = NULL, quota_poll_units = 0 WHERE org_id = $1 AND id = $2', [orgId, connectionId]));
+    expect(await runConversationSync(depsPaged, { action: 'history', orgId, connectionId })).toBe('complete');
+    expect(vidTokensSeen).toEqual([null, 'PAGE_2_TOKEN', 'PAGE_2_TOKEN']);
+    const zeroRow = await admin((c) =>
+      c.query<{ hide_uncertain: boolean; hidden_at: Date | null }>(
+        'SELECT hide_uncertain, hidden_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = $3',
+        [orgId, connectionId, idOf(0)],
+      ),
+    );
+    expect(zeroRow.rows[0]?.hide_uncertain).toBe(false);
+    expect(zeroRow.rows[0]?.hidden_at).not.toBeNull();
+
+    // When main history hits quota mid-pagination (page 1 has events, page 2 throws quotaExceeded), page 1's events ARE saved
+    // AND history_synced_at is preserved (NOT moved to now) so the next poll after quota reset still re-reads missed pages.
+    const tPage1BeforeQuota = 'UgxPAGEONEBEFOREQUOTAAAAAAAA';
+    const beforeSyncedRow = await admin((c) =>
+      c.query<{ history_synced_at: Date }>(
+        'SELECT history_synced_at FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2',
+        [orgId, connectionId],
+      ),
+    );
+    const prevSyncedAt = beforeSyncedRow.rows[0]?.history_synced_at;
+    let mainPageCall = 0;
+    const fetchMidPageQuota: Fetch = async (input) => {
+      const url = new URL(input);
+      if (url.pathname === '/youtube/v3/commentThreads') {
+        mainPageCall += 1;
+        if (mainPageCall === 1) {
+          return new Response(
+            JSON.stringify({
+              items: [{ id: tPage1BeforeQuota, snippet: { videoId: VIDEO, channelId: CHANNEL, totalReplyCount: 0, topLevelComment: comment(tPage1BeforeQuota, 'Saved before p2 quota', new Date().toISOString()) } }],
+              nextPageToken: 'MAIN_P2',
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ error: { code: 403, errors: [{ reason: 'quotaExceeded' }] } }), { status: 403 });
+      }
+      return new Response('{}', { status: 404 });
+    };
+    const depsMidQuota = { runtime: worker, broker, adapter: (p: string) => (p === 'youtube' ? new YouTubePublisher(APP, fetchMidPageQuota).conversations : undefined) };
+    expect(await runConversationSync(depsMidQuota, { action: 'history', orgId, connectionId })).toBe('gap');
+    const savedPage1 = await admin((c) =>
+      c.query('SELECT external_message_id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = $3', [orgId, connectionId, tPage1BeforeQuota]),
+    );
+    expect(savedPage1.rows).toHaveLength(1);
+    const afterMidQuota = await admin((c) =>
+      c.query<{ history_synced_at: Date; quota_blocked_until: Date | null }>(
+        'SELECT history_synced_at, quota_blocked_until FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2',
+        [orgId, connectionId],
+      ),
+    );
+    expect(afterMidQuota.rows[0]?.history_synced_at.getTime()).toBe(prevSyncedAt?.getTime());
+    expect(afterMidQuota.rows[0]?.quota_blocked_until).not.toBeNull();
+    // Clear the quota hold before subsequent sub-tests that exercise history_begin on this connection.
+    await admin((c) => c.query('UPDATE ludy_kernel.channel_connection SET quota_blocked_until = NULL, quota_poll_units = 0, history_next_at = NULL WHERE org_id = $1 AND id = $2', [orgId, connectionId]));
+
+    // Erasing a customer strips their thread:<external_thread_id> target from hide_uncertain_pages (while keeping live uncertain targets),
+    // and resolving top-level uncertainty reclaims video:<postId> even if a reply on the same video stays uncertain.
+    const tEraseThread = 'UgxERASETHREADDDDDDDDDDDDDDD';
+    const tEraseReply = `${tEraseThread}.R1111111111`;
+    const tLiveVideoThread = 'UgxLIVEVIDEOTHREADDDDDDDDDDD';
+    const tLiveVideoReply = `${tLiveVideoThread}.R2222222222`;
+    await worker.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId,
+        events: [
+          {
+            kind: 'comment_thread',
+            threadId: tEraseThread,
+            postId: VIDEO,
+            messageId: tEraseThread,
+            direction: 'in',
+            contact: { id: 'UCerasecontact1234567890' },
+            text: 'Xóa tôi đi',
+            at: new Date().toISOString(),
+          },
+          {
+            kind: 'comment_thread',
+            threadId: tEraseThread,
+            postId: VIDEO,
+            messageId: tEraseReply,
+            direction: 'in',
+            contact: { id: 'UCerasereply12345678901' },
+            text: 'Phản hồi trong luồng sắp xóa',
+            at: new Date().toISOString(),
+          },
+          {
+            kind: 'comment_thread',
+            threadId: tLiveVideoThread,
+            postId: VIDEO,
+            messageId: tLiveVideoThread,
+            direction: 'in',
+            contact: { id: 'UClivecontact12345678901' },
+            text: 'Còn chưa rõ',
+            at: new Date().toISOString(),
+          },
+          {
+            kind: 'comment_thread',
+            threadId: tLiveVideoThread,
+            postId: VIDEO,
+            messageId: tLiveVideoReply,
+            direction: 'in',
+            contact: { id: 'UClivereply123456789012' },
+            text: 'Phản hồi chưa rõ trên cùng video',
+            at: new Date().toISOString(),
+          },
+        ],
+      },
+      { actor: SYSTEM, orgId },
+    );
+    await admin((c) =>
+      c.query(
+        "UPDATE ludy_kernel.conversation_message SET hide_uncertain = true, hide_uncertain_at = now() - interval '1 hour' WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id IN ($3, $4, $5)",
+        [orgId, connectionId, tEraseReply, tLiveVideoThread, tLiveVideoReply],
+      ),
+    );
+    await admin((c) =>
+      c.query('UPDATE ludy_kernel.channel_connection SET hide_uncertain_pages = $1::jsonb WHERE org_id = $2 AND id = $3', [
+        JSON.stringify({ targets: { [`thread:${tEraseThread}`]: 'R_TOK', [`video:${VIDEO}`]: 'V_TOK' } }),
+        orgId,
+        connectionId,
+      ]),
+    );
+    const eraseConv = await admin((c) =>
+      c.query<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND channel_connection_id = $2 AND external_thread_id = $3', [orgId, connectionId, tEraseThread]),
+    );
+    const mfaErase = { type: 'user' as const, userId: owner, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) };
+    await rt.execute('kernel.conversation.erase_contact', { conversationId: eraseConv.rows[0]!.id, confirm: true }, { actor: mfaErase, orgId, idempotencyKey: randomUUID() });
+    const afterErase = await admin((c) =>
+      c.query<{ hide_uncertain_pages: { targets?: Record<string, string> } }>(
+        'SELECT hide_uncertain_pages FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2',
+        [orgId, connectionId],
+      ),
+    );
+    expect(afterErase.rows[0]?.hide_uncertain_pages?.targets?.[`thread:${tEraseThread}`]).toBeUndefined();
+    expect(afterErase.rows[0]?.hide_uncertain_pages?.targets?.[`video:${VIDEO}`]).toBe('V_TOK');
+
+    // Stale history_record carrying an already-erased thread:<id> cannot re-introduce it into hide_uncertain_pages,
+    // and once top-level tLiveVideoThread is no longer hide_uncertain, history_begin reclaims video:${VIDEO} even while tLiveVideoReply remains hide_uncertain.
+    await worker.execute(
+      'kernel.conversation.history_record',
+      {
+        connectionId,
+        complete: true,
+        gapFrom: null,
+        gapTo: null,
+        uncertain: { pages: { targets: { [`thread:${tEraseThread}`]: 'STALE_R_TOK', [`video:${VIDEO}`]: 'V_TOK' } } },
+      },
+      { actor: SYSTEM, orgId },
+    );
+    const afterStaleRecord = await admin((c) =>
+      c.query<{ hide_uncertain_pages: { targets?: Record<string, string> } }>(
+        'SELECT hide_uncertain_pages FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2',
+        [orgId, connectionId],
+      ),
+    );
+    expect(afterStaleRecord.rows[0]?.hide_uncertain_pages?.targets?.[`thread:${tEraseThread}`]).toBeUndefined();
+    expect(afterStaleRecord.rows[0]?.hide_uncertain_pages?.targets?.[`video:${VIDEO}`]).toBe('V_TOK');
+
+    await admin((c) =>
+      c.query('UPDATE ludy_kernel.conversation_message SET hide_uncertain = false WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = $3', [orgId, connectionId, tLiveVideoThread]),
+    );
+    await worker.execute('kernel.conversation.history_begin', { connectionId }, { actor: SYSTEM, orgId });
+    const afterReclaim = await admin((c) =>
+      c.query<{ hide_uncertain_pages: { targets?: Record<string, string> } }>(
+        'SELECT hide_uncertain_pages FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2',
+        [orgId, connectionId],
+      ),
+    );
+    expect(afterReclaim.rows[0]?.hide_uncertain_pages?.targets?.[`video:${VIDEO}`]).toBeUndefined();
+
+    // Deferred-only reply with existingOnly: true never resurrects an erased thread or creates an orphan identity,
+    // and observed hiddenOnly events skip unknown/settled rows while settling active hide_uncertain rows.
+    const existingOnlyRes = await worker.execute<{ stored: number; duplicates: number; ignored: number }>(
+      'kernel.conversation.ingest',
+      {
+        connectionId,
+        events: [
+          {
+            kind: 'comment_thread',
+            threadId: tEraseThread,
+            postId: VIDEO,
+            messageId: `${tEraseThread}.R9999999999`,
+            direction: 'in',
+            contact: { id: 'UCerasedcocommenter99999', name: 'Người bình luận khác' },
+            text: 'Bình luận mới trong luồng đã xóa',
+            at: new Date().toISOString(),
+            existingOnly: true,
+          },
+        ],
+      },
+      { actor: SYSTEM, orgId },
+    );
+    expect(existingOnlyRes).toMatchObject({ stored: 0, ignored: 1 });
+    const resurrected = await admin((c) =>
+      c.query('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND channel_connection_id = $2 AND external_thread_id = $3', [orgId, connectionId, tEraseThread]),
+    );
+    expect(resurrected.rows).toHaveLength(0);
+    const createdCocommenter = await admin((c) =>
+      c.query("SELECT id FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND provider = 'youtube' AND external_user_id = 'UCerasedcocommenter99999'", [orgId]),
+    );
+    expect(createdCocommenter.rows).toHaveLength(0);
+
+    const newerSameStateSyncAt = new Date(Date.now() + 60_000).toISOString();
+    const olderStaleSyncAt = new Date(Date.now() + 30_000).toISOString();
+    const hiddenBatchRes = await worker.execute<{ stored: number; duplicates: number; ignored: number }>(
+      'kernel.conversation.ingest',
+      {
+        connectionId,
+        observedAt: newerSameStateSyncAt,
+        events: [
+          {
+            kind: 'comment_thread',
+            threadId: 'UgxUNKNOWNSIBLINGGGGGGGGGGGG',
+            postId: VIDEO,
+            messageId: 'UgxUNKNOWNSIBLINGGGGGGGGGGGG',
+            direction: 'in',
+            contact: { id: 'UCunknownsibling12345678' },
+            text: 'x',
+            at: new Date().toISOString(),
+            hidden: false,
+            hiddenOnly: true,
+          },
+          {
+            kind: 'comment_thread',
+            threadId: tLiveVideoThread,
+            postId: VIDEO,
+            messageId: tLiveVideoThread,
+            direction: 'in',
+            contact: { id: 'UClivecontact12345678901' },
+            text: 'Còn chưa rõ',
+            at: new Date().toISOString(),
+            hidden: false,
+            hiddenOnly: true,
+          },
+          {
+            kind: 'comment_thread',
+            threadId: tLiveVideoThread,
+            postId: VIDEO,
+            messageId: tLiveVideoReply,
+            direction: 'in',
+            contact: { id: 'UClivereply123456789012' },
+            text: 'Phản hồi chưa rõ trên cùng video',
+            at: new Date().toISOString(),
+            hidden: true,
+            hiddenOnly: true,
+          },
+        ],
+      },
+      { actor: SYSTEM, orgId },
+    );
+    expect(hiddenBatchRes).toMatchObject({ stored: 0, duplicates: 2, ignored: 1 });
+    // Even though tLiveVideoThread was already visible and settled, newerSameStateSyncAt updated hide_observed_at,
+    // so an older delayed sync claiming hidden: true cannot revert it.
+    await worker.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId,
+        observedAt: olderStaleSyncAt,
+        events: [
+          {
+            kind: 'comment_thread',
+            threadId: tLiveVideoThread,
+            postId: VIDEO,
+            messageId: tLiveVideoThread,
+            direction: 'in',
+            contact: { id: 'UClivecontact12345678901' },
+            text: 'Còn chưa rõ',
+            at: new Date().toISOString(),
+            hidden: true,
+            hiddenOnly: true,
+          },
+        ],
+      },
+      { actor: SYSTEM, orgId },
+    );
+    const liveTopRow = await admin((c) =>
+      c.query<{ hidden_at: Date | null }>(
+        'SELECT hidden_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = $3',
+        [orgId, connectionId, tLiveVideoThread],
+      ),
+    );
+    expect(liveTopRow.rows[0]?.hidden_at).toBeNull();
+    const settledReplyRow = await admin((c) =>
+      c.query<{ hide_uncertain: boolean; hidden_at: Date | null }>(
+        'SELECT hide_uncertain, hidden_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = $3',
+        [orgId, connectionId, tLiveVideoReply],
+      ),
+    );
+    expect(settledReplyRow.rows[0]?.hide_uncertain).toBe(false);
+    expect(settledReplyRow.rows[0]?.hidden_at).not.toBeNull();
+
+    // Duplicate full-event batch advances hide_observed_at too, and stale expectedPagesVersion merges rather than dropping newer deferredThreads.
+    const fullSyncAt = new Date(Date.now() + 90_000).toISOString();
+    const olderAfterFullSyncAt = new Date(Date.now() + 75_000).toISOString();
+    await worker.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId,
+        observedAt: fullSyncAt,
+        events: [
+          {
+            kind: 'comment_thread',
+            threadId: tLiveVideoThread,
+            postId: VIDEO,
+            messageId: tLiveVideoThread,
+            direction: 'in',
+            contact: { id: 'UClivecontact12345678901' },
+            text: 'Còn chưa rõ',
+            at: new Date().toISOString(),
+            hidden: false,
+          },
+        ],
+      },
+      { actor: SYSTEM, orgId },
+    );
+    await worker.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId,
+        observedAt: olderAfterFullSyncAt,
+        events: [
+          {
+            kind: 'comment_thread',
+            threadId: tLiveVideoThread,
+            postId: VIDEO,
+            messageId: tLiveVideoThread,
+            direction: 'in',
+            contact: { id: 'UClivecontact12345678901' },
+            text: 'Còn chưa rõ',
+            at: new Date().toISOString(),
+            hidden: true,
+          },
+        ],
+      },
+      { actor: SYSTEM, orgId },
+    );
+    const afterFullSyncRow = await admin((c) =>
+      c.query<{ hidden_at: Date | null }>(
+        'SELECT hidden_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = $3',
+        [orgId, connectionId, tLiveVideoThread],
+      ),
+    );
+    expect(afterFullSyncRow.rows[0]?.hidden_at).toBeNull();
+
+    const newerBegin = await worker.execute<{ uncertainPagesVersion?: string }>('kernel.conversation.history_begin', { connectionId }, { actor: SYSTEM, orgId });
+    await worker.execute(
+      'kernel.conversation.history_record',
+      {
+        connectionId,
+        complete: true,
+        gapFrom: null,
+        gapTo: null,
+        uncertain: {
+          expectedPagesVersion: newerBegin.uncertainPagesVersion,
+          pages: { deferredThreads: [{ id: tLiveVideoThread, videoId: VIDEO, since: new Date().toISOString() }] },
+        },
+      },
+      { actor: SYSTEM, orgId },
+    );
+    await worker.execute(
+      'kernel.conversation.history_record',
+      {
+        connectionId,
+        complete: true,
+        gapFrom: null,
+        gapTo: null,
+        uncertain: {
+          expectedPagesVersion: 'stale-version-mismatch',
+          pages: {},
+        },
+      },
+      { actor: SYSTEM, orgId },
+    );
+    const mergedPages = await admin((c) =>
+      c.query<{ hide_uncertain_pages: { deferredThreads?: Array<{ id: string }> } }>(
+        'SELECT hide_uncertain_pages FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2',
+        [orgId, connectionId],
+      ),
+    );
+    expect(mergedPages.rows[0]?.hide_uncertain_pages?.deferredThreads?.map((d) => d.id)).toEqual([tLiveVideoThread]);
+
+    // uncheckableTargets keeps hide_uncertain = true and hidden_at unchanged, scopes permanent vs 24h backoff strictly
+    // to polled messageIds at checkedAt, and skips newer hide attempts started after checkedAt.
+    const tDeadVidThread = 'UgxDEADVIDEOTHREADDDDDDDDDDD';
+    const tNewerOnSameVid = 'UgxNEWERSAMEVIDEODDDDDDDDDDD';
+    const tTempOffThread = 'UgxTEMPOFFTHREADDDDDDDDDDDDD';
+    const DEAD_VIDEO = 'dEaDvIdEo01';
+    const TEMP_VIDEO = 'tEmPvIdEo02';
+    const beforeCheckedAt = new Date(Date.now() - 10_000).toISOString();
+    const afterCheckedAt = new Date(Date.now() + 10_000).toISOString();
+    await worker.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId,
+        events: [
+          {
+            kind: 'comment_thread',
+            threadId: tDeadVidThread,
+            postId: DEAD_VIDEO,
+            messageId: tDeadVidThread,
+            direction: 'in',
+            contact: { id: 'UCdeadvideo1234567890123' },
+            text: 'Video sắp xóa',
+            at: new Date().toISOString(),
+          },
+          {
+            kind: 'comment_thread',
+            threadId: tNewerOnSameVid,
+            postId: DEAD_VIDEO,
+            messageId: tNewerOnSameVid,
+            direction: 'in',
+            contact: { id: 'UCnewersamevid1234567890' },
+            text: 'Bình luận mới hơn trên cùng video',
+            at: new Date().toISOString(),
+          },
+          {
+            kind: 'comment_thread',
+            threadId: tTempOffThread,
+            postId: TEMP_VIDEO,
+            messageId: tTempOffThread,
+            direction: 'in',
+            contact: { id: 'UCtempoff123456789012345' },
+            text: 'Bình luận tạm tắt',
+            at: new Date().toISOString(),
+          },
+        ],
+      },
+      { actor: SYSTEM, orgId },
+    );
+    await admin((c) =>
+      c.query(
+        'UPDATE ludy_kernel.conversation_message SET hide_uncertain = true, hide_uncertain_at = $3 WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id IN ($4, $5)',
+        [orgId, connectionId, beforeCheckedAt, tDeadVidThread, tTempOffThread],
+      ),
+    );
+    await admin((c) =>
+      c.query(
+        'UPDATE ludy_kernel.conversation_message SET hide_uncertain = true, hide_uncertain_at = $3 WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = $4',
+        [orgId, connectionId, afterCheckedAt, tNewerOnSameVid],
+      ),
+    );
+    await worker.execute(
+      'kernel.conversation.history_record',
+      {
+        connectionId,
+        complete: true,
+        gapFrom: null,
+        gapTo: null,
+        uncertain: {
+          checkedAt: new Date().toISOString(),
+          uncheckableTargets: [
+            { target: `video:${DEAD_VIDEO}`, messageIds: [tDeadVidThread, tNewerOnSameVid], permanent: true },
+            { target: `video:${TEMP_VIDEO}`, messageIds: [tTempOffThread], permanent: false },
+          ],
+        },
+      },
+      { actor: SYSTEM, orgId },
+    );
+    const deadRow = await admin((c) =>
+      c.query<{ hide_uncertain: boolean; hide_uncheckable: boolean; hidden_at: Date | null }>(
+        'SELECT hide_uncertain, hide_uncheckable, hidden_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = $3',
+        [orgId, connectionId, tDeadVidThread],
+      ),
+    );
+    expect(deadRow.rows[0]).toMatchObject({ hide_uncertain: true, hide_uncheckable: true, hidden_at: null });
+    const newerRow = await admin((c) =>
+      c.query<{ hide_uncertain: boolean; hide_uncheckable: boolean }>(
+        'SELECT hide_uncertain, hide_uncheckable FROM ludy_kernel.conversation_message WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = $3',
+        [orgId, connectionId, tNewerOnSameVid],
+      ),
+    );
+    expect(newerRow.rows[0]).toMatchObject({ hide_uncertain: true, hide_uncheckable: false });
+    const tempRow = await admin((c) =>
+      c.query<{ hide_uncertain: boolean; hide_uncheckable: boolean; hide_recheck_after: Date | null }>(
+        'SELECT hide_uncertain, hide_uncheckable, hide_recheck_after FROM ludy_kernel.conversation_message WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = $3',
+        [orgId, connectionId, tTempOffThread],
+      ),
+    );
+    expect(tempRow.rows[0]?.hide_uncertain).toBe(true);
+    expect(tempRow.rows[0]?.hide_uncheckable).toBe(false);
+    expect(tempRow.rows[0]?.hide_recheck_after).not.toBeNull();
+    const afterUncheckableBegin = await worker.execute<{ uncertainComments?: Array<{ messageId: string }> }>('kernel.conversation.history_begin', { connectionId }, { actor: SYSTEM, orgId });
+    const nextIds = (afterUncheckableBegin.uncertainComments ?? []).map((u) => u.messageId);
+    expect(nextIds).not.toContain(tDeadVidThread);
+    expect(nextIds).not.toContain(tTempOffThread);
+    expect(nextIds).toContain(tNewerOnSameVid);
   });
 });

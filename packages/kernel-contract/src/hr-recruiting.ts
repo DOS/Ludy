@@ -3,6 +3,7 @@
 // and Ly screening brief (#3425, part of #3403 Stage 3 slice 3b-2).
 import { z } from 'zod';
 import { zTimeZone } from './calendar.ts';
+import { zHrRecruitingReturningDelta } from './hr-stage9d.ts';
 import {
   HR_CONTRACT_FORMS,
   HR_CONTRACT_TYPES,
@@ -93,6 +94,9 @@ export const zHrOpeningView = z.strictObject({
   budgetMinWage: zHrWage.nullable(),
   budgetMaxWage: zHrWage.nullable(),
   requiredSkills: z.array(z.string()),
+  publicEnabled: z.boolean(),
+  publicDescription: z.string().nullable(),
+  workLocation: z.string().nullable(),
   status: z.enum(HR_JOB_OPENING_STATUSES),
   closedAt: zInstant.nullable(),
   candidateCount: z.number().int().nonnegative(),
@@ -120,6 +124,9 @@ export const zHrOpeningAdd = z
     budgetMinWage: zHrWage.nullable().optional(),
     budgetMaxWage: zHrWage.nullable().optional(),
     requiredSkills: zSkills.default([]),
+    publicEnabled: z.boolean().default(false),
+    publicDescription: z.string().trim().min(1).max(8000).nullable().optional(),
+    workLocation: z.string().trim().min(1).max(200).nullable().optional(),
   })
   .refine(
     (v) =>
@@ -142,6 +149,9 @@ export const zHrOpeningEdit = z
     budgetMinWage: zHrWage.nullable().optional(),
     budgetMaxWage: zHrWage.nullable().optional(),
     requiredSkills: zSkills.optional(),
+    publicEnabled: z.boolean().optional(),
+    publicDescription: z.string().trim().min(1).max(8000).nullable().optional(),
+    workLocation: z.string().trim().min(1).max(200).nullable().optional(),
   })
   .refine(
     (v) =>
@@ -177,6 +187,13 @@ export const zHrCandidateView = z.strictObject({
   phone: z.string().nullable(),
   stage: z.enum(HR_CANDIDATE_STAGES),
   source: zHrCandidateSource,
+  referredByEmployeeId: zId.nullable(),
+  referredByEmployeeName: z.string().nullable(),
+  appliedViaCareers: z.boolean(),
+  pdplConsentedAt: zInstant.nullable(),
+  hasCv: z.boolean(),
+  cvFilename: z.string().nullable(),
+  cvSizeBytes: z.number().int().positive().nullable(),
   yearsExperience: z.number().int().nullable(),
   matchedSkills: z.array(z.string()),
   expectedWage: zHrWage.nullable(),
@@ -191,6 +208,7 @@ export const zHrCandidateView = z.strictObject({
   hiredEmployeeId: zId.nullable(),
   hiredAt: zInstant.nullable(),
   erasedAt: zInstant.nullable(),
+  returningCount: z.number().int().nonnegative().optional(),
   createdAt: zInstant,
   updatedAt: zInstant,
 });
@@ -214,6 +232,7 @@ export const zHrCandidateAdd = z.strictObject({
   legalEntityId: zId.optional(),
   openingId: zId.nullable().optional(),
   source: zHrCandidateSource.default('direct'),
+  referredByEmployeeId: zId.nullable().optional(),
   displayName: z.string().trim().min(1).max(200),
   email: zEmail.nullable().optional(),
   phone: z.string().trim().min(1).max(40).nullable().optional(),
@@ -223,6 +242,7 @@ export const zHrCandidateAdd = z.strictObject({
   agreedWage: zHrWage.nullable().optional(),
   plannedStartOn: zLocalDate.nullable().optional(),
   notes: z.string().trim().max(2000).nullable().optional(),
+  pdplConsent: z.boolean().optional(),
 });
 export type HrCandidateAdd = z.input<typeof zHrCandidateAdd>;
 
@@ -230,6 +250,7 @@ export const zHrCandidateEdit = z.strictObject({
   candidateId: zId,
   openingId: zId.nullable().optional(),
   source: zHrCandidateSource.optional(),
+  referredByEmployeeId: zId.nullable().optional(),
   displayName: z.string().trim().min(1).max(200).optional(),
   email: zEmail.nullable().optional(),
   phone: z.string().trim().min(1).max(40).nullable().optional(),
@@ -402,6 +423,8 @@ export const zHrRecruitingBriefResult = z.strictObject({
   strengths: z.array(z.string()),
   risks: z.array(z.string()),
   interviewQuestions: z.array(z.string()),
+  returningDelta: zHrRecruitingReturningDelta.nullable().optional(),
+  autoRejected: z.literal(false).optional(),
   ai: z.strictObject({
     ok: z.boolean(),
     reason: z.enum(HR_RECRUITING_BRIEF_REASONS),

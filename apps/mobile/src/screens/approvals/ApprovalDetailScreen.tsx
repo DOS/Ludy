@@ -58,6 +58,7 @@ import {
   type OrgDetail,
 } from './model.ts';
 import {
+  buildEinvoiceIssueCardView,
   pickableAccountsForMobile,
   resolveHrActionGuards,
   resolveInboxActionGuards,
@@ -309,6 +310,14 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
   const supplierPaymentPayload = inboxDetail?.supplierPayment ?? null;
   const engagePayload = inboxDetail?.engage ?? null;
   const einvoiceDetail = einvoiceRefused ? null : (einvoiceQuery.data ?? null);
+  const einvoiceCard = einvoiceDetail
+    ? buildEinvoiceIssueCardView(einvoiceDetail, {
+        locale,
+        t,
+        showAllLines,
+        initialLinesPreview: INITIAL_LINES_PREVIEW,
+      })
+    : null;
   const adsView = adsRefused ? null : (adsQuery.data ?? null);
   const adsChange = adsView?.change ?? null;
   const adsCanLaunch = adsView?.canLaunch ?? null;
@@ -407,13 +416,15 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
     }
   }
 
+  const lineAccountOf = (line: { account?: string; debitAccount?: string }) => line.account ?? line.debitAccount ?? '';
+
   async function onSaveInboxEdit() {
     if (!inboxDetail || !purchasePayload) return;
     const changedLines = purchasePayload.lines
-      .filter((line) => lineEdits[line.lineNo] && lineEdits[line.lineNo] !== line.debitAccount)
+      .filter((line) => Boolean(lineEdits[line.lineNo]) && lineEdits[line.lineNo] !== lineAccountOf(line))
       .map((line) => ({
         lineNo: line.lineNo,
-        debitAccount: lineEdits[line.lineNo] as string,
+        account: lineEdits[line.lineNo] as string,
       }));
     if (changedLines.length === 0) {
       setEditingAccounts(false);
@@ -421,7 +432,7 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
     }
     setFeedback(null);
     setBusyAction('edit');
-    const linesKey = changedLines.map((l) => `${l.lineNo}=${l.debitAccount}`).join(',');
+    const linesKey = changedLines.map((l) => `${l.lineNo}=${l.account}`).join(',');
     const slot = `edit:${inboxDetail.id}:${inboxDetail.revision}:${linesKey}`;
     try {
       const outcome = await editInboxProposal(
@@ -800,7 +811,7 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
               ? purchasePayload.lines
               : purchasePayload.lines.slice(0, INITIAL_LINES_PREVIEW)
             ).map((line) => {
-              const currentAcct = lineEdits[line.lineNo] ?? line.debitAccount;
+              const currentAcct = lineEdits[line.lineNo] ?? lineAccountOf(line);
               const accountKey =
                 invoiceDirection === 'sale'
                   ? 'approvals.detail.lineCreditAccount'
@@ -992,29 +1003,23 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
         ) : null}
 
         {/* E-Invoice Issue Request */}
-        {einvoiceDetail ? (
+        {einvoiceCard ? (
           <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
-            {einvoiceDetail.buyerName ? <Body>{einvoiceDetail.buyerName}</Body> : null}
-            {einvoiceDetail.buyerTaxCode ? (
-              <Text style={[styles.meta, { color: palette.muted }]}>
-                {`${t('approvals.detail.taxCode')}: ${einvoiceDetail.buyerTaxCode}`}
-              </Text>
+            {einvoiceCard.sellerLabel ? (
+              <Text style={[styles.meta, { color: palette.muted }]}>{einvoiceCard.sellerLabel}</Text>
             ) : null}
-            <Text style={[styles.amount, { color: palette.text }]}>
-              {formatMoney(einvoiceDetail.total, einvoiceDetail.currency, locale)}
-            </Text>
-            {(showAllLines ? einvoiceDetail.lines : einvoiceDetail.lines.slice(0, INITIAL_LINES_PREVIEW)).map(
-              (line) => (
-                <Text key={line.lineNo} style={[styles.meta, { color: palette.muted }]}>
-                  {`${line.lineNo}. ${line.description}: ${formatMoney(line.amount, einvoiceDetail.currency, locale)}`}
-                </Text>
-              ),
-            )}
-            {!showAllLines && einvoiceDetail.lines.length > INITIAL_LINES_PREVIEW ? (
-              <LinkButton
-                label={t('approvals.detail.showAllLines', { count: String(einvoiceDetail.lines.length) })}
-                onPress={() => setShowAllLines(true)}
-              />
+            {einvoiceCard.buyerName ? <Body>{einvoiceCard.buyerName}</Body> : null}
+            {einvoiceCard.buyerTaxCodeLabel ? (
+              <Text style={[styles.meta, { color: palette.muted }]}>{einvoiceCard.buyerTaxCodeLabel}</Text>
+            ) : null}
+            <Text style={[styles.amount, { color: palette.text }]}>{einvoiceCard.totalText}</Text>
+            {einvoiceCard.visibleLines.map((line) => (
+              <Text key={line.lineNo} style={[styles.meta, { color: palette.muted }]}>
+                {line.text}
+              </Text>
+            ))}
+            {einvoiceCard.showAllLinesLabel ? (
+              <LinkButton label={einvoiceCard.showAllLinesLabel} onPress={() => setShowAllLines(true)} />
             ) : null}
           </View>
         ) : null}

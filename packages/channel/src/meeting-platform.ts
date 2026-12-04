@@ -233,6 +233,29 @@ export class MeetingPlatformConsentError extends MeetingPlatformError {
 
 export const MEETING_PLATFORM_LIST_MAX = 100;
 
+// Variation selectors (U+FE00-U+FE0F and supplement U+E0100-U+E01EF): drop hidden selector runs,
+// keeping only a single U+FE0E or U+FE0F immediately after an emoji character (#4099, #6188).
+const SELECTOR_RE = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
+const SELECTOR_RUN_RE = /([^\ufe00-\ufe0f\u{e0100}-\u{e01ef}]?)([\ufe00-\ufe0f\u{e0100}-\u{e01ef}]+)/gsu;
+const EMOJI_FORM_RE = /^\p{Extended_Pictographic}$/u;
+export function dropVariationSelectors(value: string): string {
+  if (!SELECTOR_RE.test(value)) return value;
+  return value.replace(SELECTOR_RUN_RE, (_all, base: string, run: string) => {
+    const first = run.codePointAt(0);
+    const keep = base !== '' && EMOJI_FORM_RE.test(base) && (first === 0xfe0e || first === 0xfe0f) ? run.slice(0, 1) : '';
+    return base + keep;
+  });
+}
+
+// Cuts `value` at `max` UTF-16 units (the unit the listed title and name bounds count in, as the contract's `.max()` does) and never leaves half of a
+// surrogate pair: an emoji that straddles the limit is dropped whole, so the result is one unit shorter. A cut that ends in a lone high surrogate
+// is not well formed, the contract refuses the row, and the recording would vanish from the import list (#5877).
+export function cutAtUnits(value: string, max: number): string {
+  const cut = value.slice(0, max);
+  const last = cut.charCodeAt(cut.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
+}
+
 // 2 seconds of mono 8 kHz 16-bit PCM silence: a real, valid WAV (44-byte RIFF header, then 32000 bytes of zero samples).
 export function silentWav(seconds = 2, sampleRate = 8000): Uint8Array {
   const bytesPerSample = 2;
@@ -311,7 +334,7 @@ export class SandboxMeetingPlatform implements MeetingPlatformAdapter {
         const call = r.call ? normalizeMeetingPlatformCall(r.call) : r.joinUrl ? meetingPlatformCallOf(r.joinUrl) : null;
         return {
           id: r.id,
-          title: r.title.slice(0, 200),
+          title: cutAtUnits(r.title, 200),
           startedAt: r.startedAt.toISOString(),
           lengthSeconds: r.lengthSeconds,
           sizeBytes: (r.audio?.byteLength ?? 0) + (r.video?.byteLength ?? 0) || null,

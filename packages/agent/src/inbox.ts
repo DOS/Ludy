@@ -55,6 +55,14 @@ import {
   type ReviewAttendanceAnomaliesOptions,
 } from './attendance-coworker.ts';
 import {
+  createReceiptOcrGenerator,
+  proposeReceiptOcrDraft,
+  type HrReceiptOcrGenerator,
+  type HrReceiptOcrProposalDraft,
+  type HrReceiptOcrSandboxPayload,
+  type ProposeReceiptOcrDraftOptions,
+} from './hr-receipt-ocr.ts';
+import {
   createHrProbationSummaryGenerator,
   summarizeProbationEvidence,
   type HrProbationSummaryGenerator,
@@ -79,9 +87,12 @@ import {
 import {
   createHrAddendumCheckGenerator,
   reviewAddendumDraft,
+  reviewContractRenewalDraft,
   type HrAddendumCheckGenerator,
   type HrAddendumCheckInput,
   type HrAddendumCheckOutcome,
+  type HrContractRenewalCheckInput,
+  type HrContractRenewalCheckOutcome,
   type ReviewAddendumOptions,
 } from './hr-addendum.ts';
 import {
@@ -116,6 +127,42 @@ import {
   type AbsenceCoverageSummaryResult,
   type SummarizeAbsenceCoverageOptions,
 } from './absence-coworker.ts';
+import {
+  createHrJdDraftGenerator,
+  createHrScorecardSummaryGenerator,
+  draftJobDescription,
+  summarizeCandidateScorecards,
+  type DraftJobDescriptionOptions,
+  type HrJdDraftGenerator,
+  type HrJdDraftInput,
+  type HrJdDraftOutcome,
+  type HrScorecardSummaryGenerator,
+  type HrScorecardSummaryInput,
+  type HrScorecardSummaryOutcome,
+  type SummarizeScorecardsOptions,
+} from './hr-stage7f.ts';
+import {
+  createRaiseImpactGenerator,
+  generateRaiseImpactSummary,
+  type GenerateRaiseImpactOptions,
+  type RaiseImpactGenerator,
+  type RaiseImpactSummaryInput,
+  type RaiseImpactSummaryResult,
+} from './hr-raise-coworker.ts';
+import {
+  createHrOneOnOneSummaryGenerator,
+  createHrPulseSummaryGenerator,
+  summarizeOneOnOne,
+  summarizePulseThemes,
+  type HrOneOnOneSummaryGenerator,
+  type HrOneOnOneSummaryInput,
+  type HrOneOnOneSummaryOutcome,
+  type HrPulseSummaryGenerator,
+  type HrPulseSummaryInput,
+  type HrPulseSummaryOutcome,
+  type SummarizeOneOnOneOptions,
+  type SummarizePulseThemesOptions,
+} from './hr-stage8d.ts';
 import { ORDER_FIELDS } from '@ludy/l10n-vn';
 import { checkMarketplaceColumns, marketplaceColumnsHaveNews, marketplaceColumnsInstructions, marketplaceColumnsPrompt, type MarketplaceColumnFacts, type MarketplaceColumnsResult } from './marketplace-columns.ts';
 import { checkOriginalDifferenceNote, originalDifferenceNoteInstructions, originalDifferenceNotePrompt, type OriginalDifferenceNoteFacts, type OriginalDifferenceNoteResult } from './original-difference-note.ts';
@@ -171,6 +218,7 @@ import {
   type MeetingResearchResult,
 } from './meeting-research.ts';
 import { checkFollowupWords, followupInstructions, followupPrompt, type FollowupWordsRequest, type FollowupWordsResult } from './followup.ts';
+import { checkMeetingReminderWords, meetingReminderInstructions, meetingReminderPrompt, type MeetingReminderWordsRequest, type MeetingReminderWordsResult } from './meeting-reminder-words.ts';
 import { checkReminderWords, reminderInstructions, reminderPrompt, type ReminderWordsRequest, type ReminderWordsResult } from './reminder.ts';
 import {
   STOCK_MATCH_ITEMS_MAX,
@@ -212,6 +260,16 @@ import {
   projectCycleSummaryPrompt,
   type ProjectCycleSummaryFacts,
 } from './project-cycle-summary.ts';
+import {
+  checkPortalStatusDraft,
+  filterPortalStatusTasksForVy,
+  portalStatusDraftInstructions,
+  portalStatusDraftPrompt,
+  zPortalStatusDraftOut,
+  type PortalStatusDraftCheckResult,
+  type PortalStatusDraftFacts,
+  type PortalStatusDraftModelOutput,
+} from './project-portal.ts';
 import {
   checkRoadmapChangelogDraft,
   checkRoadmapDedupe,
@@ -260,6 +318,15 @@ import {
   type ProjectGithubPrSummaryFacts,
   type ProjectGithubPrSummaryGenerator,
 } from './project-github.ts';
+import {
+  checkWorkloadRebalanceAssist,
+  workloadRebalanceAssistInstructions,
+  workloadRebalanceAssistPrompt,
+  zProjectWorkloadRebalanceAssistOut,
+  type ProjectWorkloadRebalanceAssistCheckResult,
+  type ProjectWorkloadRebalanceAssistFacts,
+  type ProjectWorkloadRebalanceAssistGenerator,
+} from './project-workload.ts';
 import {
   createSignAcceptanceDraftGenerator,
   draftSignAcceptanceSummary,
@@ -317,6 +384,8 @@ const zReminderOut = z.object({
 export type IntentGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zIntentOut> | null; usage?: AiUsage }>;
 export type RankGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zRankOut> | null; usage?: AiUsage }>;
 export type FollowupGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zReminderOut> | null; usage?: AiUsage }>;
+// The greeting and the closing of the reminder for an overdue action item (#6055 step 2): the same output shape as the follow-up's lead-in and closing (lead = the greeting).
+export type MeetingReminderGenerator = FollowupGenerator;
 const zMeetingBriefOut = z.object({
   summary: z.string().describe('One to three plain sentences on where the deal stands, using only the facts given, each figure, date and name written exactly as given'),
   points: z.array(z.string()).describe('Two or three short points to raise in the meeting, each one plain sentence, using only the facts given'),
@@ -330,6 +399,7 @@ export type ProjectWeeklyStatusGenerator = (args: { system: string; prompt: stri
 export type ProjectCycleSummaryGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zProjectWeeklyStatusOut> | null; usage?: AiUsage }>;
 export type RoadmapDedupeGenerator = (args: { system: string; prompt: string }) => Promise<{ output: RoadmapDedupeModelOutput | null; usage?: AiUsage }>;
 export type RoadmapChangelogDraftGenerator = (args: { system: string; prompt: string }) => Promise<{ output: RoadmapChangelogDraftModelOutput | null; usage?: AiUsage }>;
+export type PortalStatusDraftGenerator = (args: { system: string; prompt: string }) => Promise<{ output: PortalStatusDraftModelOutput | null; usage?: AiUsage }>;
 export type RoadmapSignalMatchGenerator = (args: { system: string; prompt: string }) => Promise<{ output: RoadmapSignalMatchModelOutput | null; usage?: AiUsage }>;
 export type CrmFollowupGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zReminderOut> | null; usage?: AiUsage }>;
 export type ReminderGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zReminderOut> | null; usage?: AiUsage }>;
@@ -520,6 +590,7 @@ export class InboxReader {
   private readonly generateCompanyRank: CompanyRankGenerator;
   private readonly generateReminder: ReminderGenerator;
   private readonly generateFollowup: FollowupGenerator;
+  private readonly generateMeetingReminder: MeetingReminderGenerator;
   private readonly generateCrmFollowup: CrmFollowupGenerator;
   private readonly generateMeetingBrief: MeetingBriefGenerator;
   private readonly generateMeetingResearch: MeetingResearchGenerator;
@@ -553,10 +624,12 @@ export class InboxReader {
   private readonly generateProjectCycleSummary: ProjectCycleSummaryGenerator;
   private readonly generateRoadmapDedupe: RoadmapDedupeGenerator;
   private readonly generateRoadmapChangelogDraft: RoadmapChangelogDraftGenerator;
+  private readonly generatePortalStatusDraft: PortalStatusDraftGenerator;
   private readonly generateRoadmapSignalMatch: RoadmapSignalMatchGenerator;
   private readonly generateProjectTriageAssist: ProjectTriageAssistGenerator;
   private readonly generateProjectGithubPrSummary: ProjectGithubPrSummaryGenerator;
   private readonly generateProjectGithubIssueMatch: ProjectGithubIssueMatchGenerator;
+  private readonly generateProjectWorkloadRebalanceAssist: ProjectWorkloadRebalanceAssistGenerator;
   private readonly generateLaborCheck: LaborComplianceGenerator;
   private readonly generateRecruitingBrief: RecruitingBriefGenerator;
   private readonly generateAttendanceAnomalies: AttendanceAnomalyGenerator;
@@ -569,6 +642,12 @@ export class InboxReader {
   private readonly generateShiftCoverageSuggest: ShiftCoverageGenerator;
   private readonly generateExecutiveDigest: ExecutiveDigestGenerator;
   private readonly generateAbsenceCoverageSummary: AbsenceCoverageGenerator;
+  private readonly generateHrJdDraft: HrJdDraftGenerator;
+  private readonly generateHrScorecardSummary: HrScorecardSummaryGenerator;
+  private readonly generateReceiptOcr: HrReceiptOcrGenerator;
+  private readonly generateRaiseImpactSummary: RaiseImpactGenerator;
+  private readonly generateHrOneOnOneSummary: HrOneOnOneSummaryGenerator;
+  private readonly generateHrPulseSummary: HrPulseSummaryGenerator;
   private readonly generateSignAcceptanceDraft: SignAcceptanceDraftGenerator;
   private readonly payroll: PayrollCoworker;
   private readonly expenseVariance: ExpenseVarianceCoworker;
@@ -577,7 +656,7 @@ export class InboxReader {
   private readonly askBooks: AskBooksCoworker;
 
   // The generators replace the model calls in tests; by default both go to the deployment's OpenAI-compatible endpoint, through the AI meter.
-  constructor(config: AiConfig, generators: { intents?: IntentGenerator; rank?: RankGenerator; companyRank?: CompanyRankGenerator; reminder?: ReminderGenerator; followup?: FollowupGenerator; crmFollowup?: CrmFollowupGenerator; meetingBrief?: MeetingBriefGenerator; meetingResearch?: MeetingResearchGenerator; overview?: OverviewGenerator; monthClose?: MonthCloseGenerator; yearEnd?: YearEndGenerator; householdQtt?: HouseholdQttGenerator; vatWorking?: VatWorkingGenerator; cashForecast?: CashForecastGenerator; vatLate?: VatLateGenerator; payrollMatch?: PayrollMatchGenerator; signDepositMatch?: SignDepositMatchGenerator; einvoiceReason?: EInvoiceReasonGenerator; einvoiceRate?: EInvoiceRateGenerator; marketplaceLine?: MarketplaceLineGenerator; supplierPayableLine?: SupplierPayableLineGenerator; misaCheckLine?: MisaCheckLineGenerator; misaAmisBlockerNotes?: MisaAmisBlockerNotesGenerator; marketplaceFeeNotes?: MarketplaceFeeNotesGenerator; marketplaceProposalNote?: MarketplaceProposalNoteGenerator; originalDifferenceNote?: OriginalDifferenceNoteGenerator; marketplaceColumns?: MarketplaceColumnsGenerator; bankCandidatesLine?: BankCandidatesLineGenerator; bankLineAccount?: BankLineAccountGenerator; stockSurplus?: StockSurplusGenerator; stockMatch?: StockMatchGenerator; reorder?: ReorderGenerator; einvoiceDraft?: EInvoiceDraftGenerator; quoteLines?: QuoteLinesGenerator; projectWeeklyStatus?: ProjectWeeklyStatusGenerator; projectCycleSummary?: ProjectCycleSummaryGenerator; roadmapDedupe?: RoadmapDedupeGenerator; roadmapChangelogDraft?: RoadmapChangelogDraftGenerator; roadmapSignalMatch?: RoadmapSignalMatchGenerator; projectTriageAssist?: ProjectTriageAssistGenerator; projectGithubPrSummary?: ProjectGithubPrSummaryGenerator; projectGithubIssueMatch?: ProjectGithubIssueMatchGenerator; laborCheck?: LaborComplianceGenerator; recruitingBrief?: RecruitingBriefGenerator; attendanceAnomalies?: AttendanceAnomalyGenerator; cvExtract?: CvExtractGenerator; hrProbationSummary?: HrProbationSummaryGenerator; hrRequestDraft?: HrSelfRequestDraftGenerator; hrPolicyQa?: HrSelfPolicyQaGenerator; hrAddendumCheck?: HrAddendumCheckGenerator; hrOkrCheckinDraft?: HrOkrCheckinDraftGenerator; shiftCoverageSuggest?: ShiftCoverageGenerator; hrExecutiveDigest?: ExecutiveDigestGenerator; absenceCoverageSummary?: AbsenceCoverageGenerator; signAcceptanceDraft?: SignAcceptanceDraftGenerator; payroll?: ConstructorParameters<typeof PayrollCoworker>[1] } = {}) {
+  constructor(config: AiConfig, generators: { intents?: IntentGenerator; rank?: RankGenerator; companyRank?: CompanyRankGenerator; reminder?: ReminderGenerator; followup?: FollowupGenerator; meetingReminder?: MeetingReminderGenerator; crmFollowup?: CrmFollowupGenerator; meetingBrief?: MeetingBriefGenerator; meetingResearch?: MeetingResearchGenerator; overview?: OverviewGenerator; monthClose?: MonthCloseGenerator; yearEnd?: YearEndGenerator; householdQtt?: HouseholdQttGenerator; vatWorking?: VatWorkingGenerator; cashForecast?: CashForecastGenerator; vatLate?: VatLateGenerator; payrollMatch?: PayrollMatchGenerator; signDepositMatch?: SignDepositMatchGenerator; einvoiceReason?: EInvoiceReasonGenerator; einvoiceRate?: EInvoiceRateGenerator; marketplaceLine?: MarketplaceLineGenerator; supplierPayableLine?: SupplierPayableLineGenerator; misaCheckLine?: MisaCheckLineGenerator; misaAmisBlockerNotes?: MisaAmisBlockerNotesGenerator; marketplaceFeeNotes?: MarketplaceFeeNotesGenerator; marketplaceProposalNote?: MarketplaceProposalNoteGenerator; originalDifferenceNote?: OriginalDifferenceNoteGenerator; marketplaceColumns?: MarketplaceColumnsGenerator; bankCandidatesLine?: BankCandidatesLineGenerator; bankLineAccount?: BankLineAccountGenerator; stockSurplus?: StockSurplusGenerator; stockMatch?: StockMatchGenerator; reorder?: ReorderGenerator; einvoiceDraft?: EInvoiceDraftGenerator; quoteLines?: QuoteLinesGenerator; projectWeeklyStatus?: ProjectWeeklyStatusGenerator; projectCycleSummary?: ProjectCycleSummaryGenerator; roadmapDedupe?: RoadmapDedupeGenerator; roadmapChangelogDraft?: RoadmapChangelogDraftGenerator; portalStatusDraft?: PortalStatusDraftGenerator; roadmapSignalMatch?: RoadmapSignalMatchGenerator; projectTriageAssist?: ProjectTriageAssistGenerator; projectGithubPrSummary?: ProjectGithubPrSummaryGenerator; projectGithubIssueMatch?: ProjectGithubIssueMatchGenerator; projectWorkloadRebalanceAssist?: ProjectWorkloadRebalanceAssistGenerator; laborCheck?: LaborComplianceGenerator; recruitingBrief?: RecruitingBriefGenerator; attendanceAnomalies?: AttendanceAnomalyGenerator; cvExtract?: CvExtractGenerator; hrProbationSummary?: HrProbationSummaryGenerator; hrRequestDraft?: HrSelfRequestDraftGenerator; hrPolicyQa?: HrSelfPolicyQaGenerator; hrAddendumCheck?: HrAddendumCheckGenerator; hrOkrCheckinDraft?: HrOkrCheckinDraftGenerator; shiftCoverageSuggest?: ShiftCoverageGenerator; hrExecutiveDigest?: ExecutiveDigestGenerator; absenceCoverageSummary?: AbsenceCoverageGenerator; receiptOcr?: HrReceiptOcrGenerator; hrRaiseImpactSummary?: RaiseImpactGenerator; hrJdDraft?: HrJdDraftGenerator; hrScorecardSummary?: HrScorecardSummaryGenerator; hrOneOnOneSummary?: HrOneOnOneSummaryGenerator; hrPulseSummary?: HrPulseSummaryGenerator; signAcceptanceDraft?: SignAcceptanceDraftGenerator; payroll?: ConstructorParameters<typeof PayrollCoworker>[1] } = {}) {
     this.payroll = new PayrollCoworker(config, generators.payroll);
     this.expenseVariance = new ExpenseVarianceCoworker(config);
     this.unusualEntries = new UnusualEntriesCoworker(config);
@@ -595,6 +674,12 @@ export class InboxReader {
     this.generateShiftCoverageSuggest = generators.shiftCoverageSuggest ?? createShiftCoverageSuggestGenerator(config);
     this.generateExecutiveDigest = generators.hrExecutiveDigest ?? createExecutiveDigestGenerator(config);
     this.generateAbsenceCoverageSummary = generators.absenceCoverageSummary ?? createAbsenceCoverageSummaryGenerator(config);
+    this.generateHrJdDraft = generators.hrJdDraft ?? createHrJdDraftGenerator(config);
+    this.generateHrScorecardSummary = generators.hrScorecardSummary ?? createHrScorecardSummaryGenerator(config);
+    this.generateReceiptOcr = generators.receiptOcr ?? createReceiptOcrGenerator(config);
+    this.generateRaiseImpactSummary = generators.hrRaiseImpactSummary ?? createRaiseImpactGenerator(config);
+    this.generateHrOneOnOneSummary = generators.hrOneOnOneSummary ?? createHrOneOnOneSummaryGenerator(config);
+    this.generateHrPulseSummary = generators.hrPulseSummary ?? createHrPulseSummaryGenerator(config);
     this.generateSignAcceptanceDraft = generators.signAcceptanceDraft ?? createSignAcceptanceDraftGenerator(config);
     const timeoutMs = config.timeoutMs ?? 60_000;
     this.generateIntents =
@@ -633,6 +718,14 @@ export class InboxReader {
       generators.followup ??
       (async ({ system, prompt }) => {
         const { output, usage } = await metered('meetings.followup_words', () =>
+          generateText({ model: chatModel(config), output: Output.object({ schema: zReminderOut }), system, prompt, abortSignal: AbortSignal.timeout(timeoutMs) }),
+        );
+        return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
+      });
+    this.generateMeetingReminder =
+      generators.meetingReminder ??
+      (async ({ system, prompt }) => {
+        const { output, usage } = await metered('meetings.reminder_words', () =>
           generateText({ model: chatModel(config), output: Output.object({ schema: zReminderOut }), system, prompt, abortSignal: AbortSignal.timeout(timeoutMs) }),
         );
         return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
@@ -901,6 +994,14 @@ export class InboxReader {
         );
         return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
       });
+    this.generatePortalStatusDraft =
+      generators.portalStatusDraft ??
+      (async ({ system, prompt }) => {
+        const { output, usage } = await metered('projects.portal_status_draft', () =>
+          generateText({ model: chatModel(config), output: Output.object({ schema: zPortalStatusDraftOut }), system, prompt, abortSignal: AbortSignal.timeout(timeoutMs), ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }) }),
+        );
+        return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
+      });
     this.generateRoadmapSignalMatch =
       generators.roadmapSignalMatch ??
       (async ({ system, prompt }) => {
@@ -930,6 +1031,14 @@ export class InboxReader {
       (async ({ system, prompt }) => {
         const { output, usage } = await metered('projects.github_issue_match', () =>
           generateText({ model: chatModel(config), output: Output.object({ schema: zProjectGithubIssueMatchOut }), system, prompt, abortSignal: AbortSignal.timeout(timeoutMs), ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }) }),
+        );
+        return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
+      });
+    this.generateProjectWorkloadRebalanceAssist =
+      generators.projectWorkloadRebalanceAssist ??
+      (async ({ system, prompt }) => {
+        const { output, usage } = await metered('projects.workload_rebalance_assist', () =>
+          generateText({ model: chatModel(config), output: Output.object({ schema: zProjectWorkloadRebalanceAssistOut }), system, prompt, abortSignal: AbortSignal.timeout(timeoutMs), ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }) }),
         );
         return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
       });
@@ -1000,6 +1109,14 @@ export class InboxReader {
     const { output, usage } = await this.generateFollowup({ system: followupInstructions(request), prompt: followupPrompt(request) });
     if (usage) onUsage?.(usage);
     return checkFollowupWords(output);
+  }
+
+  /** The greeting and the closing of the reminder for an overdue action item (#6055 step 2), or why there are none: the model is told the language and how late the work is as a coarse bucket and nothing else,
+   * and its text is refused when it holds a figure, a link or address, a name, a brace or a line break, or is empty or too long (meeting-reminder-words.ts). onUsage gets the tokens the call used, for the org's AI cost limit. */
+  async meetingReminderWords(request: MeetingReminderWordsRequest, onUsage?: (usage: AiUsage) => void): Promise<MeetingReminderWordsResult> {
+    const { output, usage } = await this.generateMeetingReminder({ system: meetingReminderInstructions(request), prompt: meetingReminderPrompt(request) });
+    if (usage) onUsage?.(usage);
+    return checkMeetingReminderWords(output);
   }
 
   /** The lead-in and the closing of a follow-up message to a customer about a quiet deal or an unanswered quote (#3101), or why there are none: the model is told none of the facts, and its words are
@@ -1079,6 +1196,12 @@ export class InboxReader {
   ): Promise<HrAddendumCheckOutcome> {
     return reviewAddendumDraft(input, { ...options, generate: this.generateHrAddendumCheck });
   }
+  hrContractRenewalCheck(
+    input: HrContractRenewalCheckInput,
+    options?: Omit<ReviewAddendumOptions, 'generate'>,
+  ): Promise<HrContractRenewalCheckOutcome> {
+    return reviewContractRenewalDraft(input, { ...options, generate: this.generateHrAddendumCheck });
+  }
   hrOkrCheckinDraft(
     input: HrOkrCheckinDraftInput,
     options?: Omit<SummarizeOkrCheckinOptions, 'generate'>,
@@ -1102,6 +1225,42 @@ export class InboxReader {
     options?: Omit<SummarizeAbsenceCoverageOptions, 'generate'>,
   ): Promise<AbsenceCoverageSummaryResult> {
     return summarizeAbsenceCoverage(input, { ...options, generate: this.generateAbsenceCoverageSummary });
+  }
+  hrJdDraft(
+    input: HrJdDraftInput,
+    options?: Omit<DraftJobDescriptionOptions, 'generate'>,
+  ): Promise<HrJdDraftOutcome> {
+    return draftJobDescription(input, { ...options, generate: this.generateHrJdDraft });
+  }
+  hrScorecardSummary(
+    input: HrScorecardSummaryInput,
+    options?: Omit<SummarizeScorecardsOptions, 'generate'>,
+  ): Promise<HrScorecardSummaryOutcome> {
+    return summarizeCandidateScorecards(input, { ...options, generate: this.generateHrScorecardSummary });
+  }
+  receiptOcr(
+    payload: HrReceiptOcrSandboxPayload,
+    options?: Omit<ProposeReceiptOcrDraftOptions, 'generate'>,
+  ): Promise<HrReceiptOcrProposalDraft> {
+    return proposeReceiptOcrDraft(payload, { ...options, generate: this.generateReceiptOcr });
+  }
+  hrRaiseImpactSummary(
+    input: RaiseImpactSummaryInput,
+    options?: Omit<GenerateRaiseImpactOptions, 'generate'>,
+  ): Promise<RaiseImpactSummaryResult> {
+    return generateRaiseImpactSummary(input, { ...options, generate: this.generateRaiseImpactSummary });
+  }
+  hrOneOnOneSummary(
+    input: HrOneOnOneSummaryInput,
+    options?: Omit<SummarizeOneOnOneOptions, 'generate'>,
+  ): Promise<HrOneOnOneSummaryOutcome> {
+    return summarizeOneOnOne(input, { ...options, generate: this.generateHrOneOnOneSummary });
+  }
+  hrPulseSummary(
+    input: HrPulseSummaryInput,
+    options?: Omit<SummarizePulseThemesOptions, 'generate'>,
+  ): Promise<HrPulseSummaryOutcome> {
+    return summarizePulseThemes(input, { ...options, generate: this.generateHrPulseSummary });
   }
   signAcceptanceDraft(request: SignAcceptanceDraftRequest, onUsage?: (usage: AiUsage) => void): Promise<SignAcceptanceDraftOutcome> {
     return draftSignAcceptanceSummary(request, { generate: this.generateSignAcceptanceDraft, onUsage });
@@ -1371,7 +1530,7 @@ export class InboxReader {
    * customer's name, at most QUOTE_SUGGEST_MESSAGES_MAX of the customer's messages and the earlier lines: no address, tax code, credential or other figure of the books. A figure or link the
    * sources do not hold, a VAT rate a quote line cannot carry, or an empty line refuses the answer; a price no source holds comes back empty (quote-lines.ts). onUsage gets the tokens the call used. */
   async quoteLines(request: QuoteSuggestRequest, onUsage?: (usage: AiUsage) => void): Promise<QuoteSuggestResult> {
-    if (request.messages.every((m) => m.trim() === '')) return { kind: 'none', code: 'NO_TEXT' };
+    if (request.messages.every((m) => m.trim() === '') && (request.minutes ?? []).every((m) => m.trim() === '')) return { kind: 'none', code: 'NO_TEXT' };
     const { output, usage } = await this.generateQuoteLines({ system: quoteSuggestInstructions(), prompt: quoteSuggestPrompt(request) });
     if (usage) onUsage?.(usage);
     return checkQuoteLines(request, output as QuoteModelOutput | null);
@@ -1423,6 +1582,19 @@ export class InboxReader {
     return checkRoadmapChangelogDraft(facts, output);
   }
 
+  /** Vy's client portal status update draft (#5894): reads curated deliverables and bounded tainted feedback only; human edits & publishes. */
+  async portalStatusDraft(facts: PortalStatusDraftFacts, onUsage?: (usage: AiUsage) => void): Promise<PortalStatusDraftCheckResult> {
+    const safeTasks = filterPortalStatusTasksForVy(facts.tasks);
+    if (safeTasks.length === 0 && facts.feedback.length === 0) return { kind: 'none', code: 'EMPTY' };
+    const safeFacts: PortalStatusDraftFacts = { ...facts, tasks: safeTasks };
+    const { output, usage } = await this.generatePortalStatusDraft({
+      system: portalStatusDraftInstructions(safeFacts.language),
+      prompt: portalStatusDraftPrompt(safeFacts),
+    });
+    if (usage) onUsage?.(usage);
+    return checkPortalStatusDraft(safeFacts, output);
+  }
+
   /** Vy's omnichannel roadmap signal match suggestions (#4492): read-only suggestions, never creates items or links signals. */
   async roadmapSignalMatch(facts: RoadmapSignalMatchFacts, onUsage?: (usage: AiUsage) => void): Promise<RoadmapSignalMatchCheckResult> {
     if (facts.sourceExcerpt.trim() === '' && facts.sourceTitle.trim() === '') return { kind: 'none', code: 'EMPTY' };
@@ -1470,5 +1642,19 @@ export class InboxReader {
     });
     if (usage) onUsage?.(usage);
     return checkGithubIssueMatch(facts, output);
+  }
+
+  /** Vy's transient weekly workload rebalance proposals (#2602, #5462, ADR-0061). */
+  async projectWorkloadRebalanceAssist(
+    facts: ProjectWorkloadRebalanceAssistFacts,
+    onUsage?: (usage: AiUsage) => void,
+  ): Promise<ProjectWorkloadRebalanceAssistCheckResult> {
+    if (facts.tasks.length === 0) return { kind: 'none', code: 'EMPTY' };
+    const { output, usage } = await this.generateProjectWorkloadRebalanceAssist({
+      system: workloadRebalanceAssistInstructions(facts.language),
+      prompt: workloadRebalanceAssistPrompt(facts),
+    });
+    if (usage) onUsage?.(usage);
+    return checkWorkloadRebalanceAssist(facts, output);
   }
 }

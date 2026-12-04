@@ -29,6 +29,22 @@ import { ROLES, lockMeeting, openMeeting, userOf } from './transcript.ts';
 const VERSION_BYTES_MAX = 300_000;
 const notPublished = () => new DomainError('MINUTES_NOT_PUBLISHED', 409, 'The minutes are not published, so there is nothing to put a second version beside');
 
+/**
+ * The keys of the published original that a version does not hold, in the original's order (empty when the version is whole). A version is a second-language copy of the WHOLE shared minutes: one that
+ * lacks a decision or an action item would print it as missing, and a reader's .docx or the recorder's follow-up mail would say "no decisions" or leave the item out without a word (#5784).
+ */
+export function missingVersionKeys(original: ReadonlyArray<{ key: string }>, held: ReadonlySet<string>): string[] {
+  return original.filter((segment) => !held.has(segment.key)).map((segment) => segment.key);
+}
+
+/** The refusal for a version that lacks a segment of the published original: names how many and the first one (a key is an id or a place, never text), and what to do. */
+export const versionIncomplete = (missing: readonly string[], status: 409 | 422): DomainError =>
+  new DomainError(
+    'MINUTES_VERSION_INCOMPLETE',
+    status,
+    `The translated minutes miss ${missing.length} part${missing.length === 1 ? '' : 's'} of the published minutes (first: ${missing[0] ?? ''}); translate and publish the whole text again`,
+  );
+
 // The ways to reach someone that a text writes, each one named, not only the kinds: a version may hold an address, a link or a number that identifies someone (a phone number, a tax code, an ID,
 // an account: 8 digits or more) only if THE ORIGINAL holds that very one. A kind-by-kind check ("the original has an address, so any address may be written") would let the recorder put another
 // person's address or number into a version, where the personal-data erasure (which finds a person in the original's rows, never in a version: personal-data.ts) could not reach it. So the rule
@@ -163,6 +179,9 @@ export const minutesVersionPublish = defineCommand({
       const problem = versionTextProblem(originalOf.get(segment.key) as string, segment.text);
       if (problem !== null) throw new DomainError('MINUTES_VERSION_TEXT_REJECTED', 422, `The text of segment ${segment.key} adds a figure or a contact that the original does not have (${problem})`);
     }
+    // And every segment of the original is there: a version is the whole minutes in the other language, never a part of it (what is not sent could not be told from what the original lacks).
+    const missing = missingVersionKeys(source.segments, new Set(input.segments.map((segment) => segment.key)));
+    if (missing.length > 0) throw versionIncomplete(missing, 422);
     // The row holds at most this many bytes of text (the table's own CHECK is wider: jsonb overhead): refused whole, never cut.
     if (Buffer.byteLength(JSON.stringify(input.segments), 'utf8') > VERSION_BYTES_MAX) throw new DomainError('MINUTES_VERSION_TOO_LARGE', 422, 'The translated text is larger than a version holds');
     // One version a language: a new one replaces the one before (the recorder published again).

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The sub-pages of Settings (ST-1, #3589; the notifications page, #3592; moved into the left sidebar in #4499). Each page is a screen with its own address, drawn in the secondary sidebar by the shell (`SETTINGS_ITEMS` in lib/apps.ts), so a card can be linked and a phone
 // does not scroll a 10000 px page. The first page keeps the address `settings`, which every old link names; the others are `settings/<tab>`.
-// A page holds what fits a screen: at 1440 wide the title and the cards of each stay under 1200 px (e2e/tests/settings-tabs.spec.ts measures them), which is why the booking, quote and sales cards
-// of Engage have pages of their own, the tax profile sits with the org and the meeting platforms with the person's own devices. Later issues drop their cards into a page here (the wording of #3590); the notification preferences of #3592 are the page "Thông báo của tôi", with the person's own checks: a new card is one entry in that page, nothing else.
-export const SETTINGS_TABS = ['org', 'members', 'apps', 'bookings', 'sales', 'quotes', 'accounting', 'connections', 'notifications', 'security', 'data'] as const;
+// A page holds what fits a screen: at 1440 wide the title and the cards of each stay under 1200 px (e2e/tests/settings-tabs.spec.ts measures them), which is why the merged pages (lean nav F9, #4799) fold their cards into
+// collapsible sections: "Bán hàng" holds the sales process, the quotes and the booking cards, "Tài khoản của tôi" the notification preferences and the security cards. The old addresses of the three pages that were merged
+// (`settings/bookings`, `settings/quotes`, `settings/notifications`) redirect to the page that holds their card, with their #fragment and search. A new card is one entry in the page of its tab.
+export const SETTINGS_TABS = ['org', 'members', 'apps', 'sales', 'accounting', 'connections', 'security', 'data'] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 // The screen of a tab, under /o/<slug>/.
@@ -11,12 +12,9 @@ export const SETTINGS_TAB_PATH = {
   org: 'settings',
   members: 'settings/members',
   apps: 'settings/apps',
-  bookings: 'settings/bookings',
   sales: 'settings/sales',
-  quotes: 'settings/quotes',
   accounting: 'settings/accounting',
   connections: 'settings/connections',
-  notifications: 'settings/notifications',
   security: 'settings/security',
   data: 'settings/data',
 } as const satisfies Record<SettingsTab, string>;
@@ -26,12 +24,9 @@ export const SETTINGS_TAB_TO = {
   org: '/o/$slug/settings',
   members: '/o/$slug/settings/members',
   apps: '/o/$slug/settings/apps',
-  bookings: '/o/$slug/settings/bookings',
   sales: '/o/$slug/settings/sales',
-  quotes: '/o/$slug/settings/quotes',
   accounting: '/o/$slug/settings/accounting',
   connections: '/o/$slug/settings/connections',
-  notifications: '/o/$slug/settings/notifications',
   security: '/o/$slug/settings/security',
   data: '/o/$slug/settings/data',
 } as const satisfies Record<SettingsTab, string>;
@@ -58,6 +53,7 @@ export const SETTINGS_CARD = {
   salesProcess: 'sales-process',
   notifications: 'notification-settings',
   todayMail: 'daily-brief-mail',
+  signSettings: 'sign-settings',
 } as const;
 
 export const CARD_TAB: Readonly<Record<string, SettingsTab>> = {
@@ -75,12 +71,13 @@ export const CARD_TAB: Readonly<Record<string, SettingsTab>> = {
   [SETTINGS_CARD.meetingPlatforms]: 'security',
   [SETTINGS_CARD.twoFactor]: 'security',
   [SETTINGS_CARD.sessions]: 'security',
-  [SETTINGS_CARD.bookingSettings]: 'bookings',
-  [SETTINGS_CARD.bookingEventTypes]: 'bookings',
-  [SETTINGS_CARD.quoteSettings]: 'quotes',
+  [SETTINGS_CARD.bookingSettings]: 'sales',
+  [SETTINGS_CARD.bookingEventTypes]: 'sales',
+  [SETTINGS_CARD.quoteSettings]: 'sales',
   [SETTINGS_CARD.salesProcess]: 'sales',
-  [SETTINGS_CARD.notifications]: 'notifications',
-  [SETTINGS_CARD.todayMail]: 'notifications',
+  [SETTINGS_CARD.notifications]: 'security',
+  [SETTINGS_CARD.todayMail]: 'security',
+  [SETTINGS_CARD.signSettings]: 'connections',
 };
 
 // Where an old link to the single Settings page belongs now: the address `settings` with a card's #fragment (the booking cards, the quotes, the sales process, the members card, the integrations) or with
@@ -90,3 +87,10 @@ export function legacySettingsTab(hash: string, search: { invite?: string | unde
   const tab = CARD_TAB[hash.replace(/^#/, '')];
   return tab && tab !== 'org' ? tab : null;
 }
+
+// The pages that were merged into another (lean nav F9, #4799): the old address, the tab that holds its cards now, and the card its link opens when the link names none.
+export const MOVED_SETTINGS_PAGES = {
+  'settings/bookings': { tab: 'sales', card: SETTINGS_CARD.bookingSettings },
+  'settings/quotes': { tab: 'sales', card: SETTINGS_CARD.quoteSettings },
+  'settings/notifications': { tab: 'security', card: SETTINGS_CARD.notifications },
+} as const satisfies Record<string, { tab: SettingsTab; card: string }>;

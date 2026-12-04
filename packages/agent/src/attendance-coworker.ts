@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Attendance anomaly coworker ("Ly", COWORKER_BY_MODULE['hr'] === 'finance') narrator (#4447 Stage 5C).
+// Attendance anomaly coworker ("Ly", COWORKER_BY_MODULE['hr'] === 'finance') narrator (#4447 Stage 5C, #5423 Stage 8B).
 //
 // Deterministic code computes every attendance anomaly (missing_checkout, short_day < 4h, long_day > 10h,
-// weekend_work, holiday_work) and rolls days/hours into draft payroll via decimal.js.
+// weekend_work, holiday_work, out_of_zone) and rolls days/hours into draft payroll via decimal.js.
 // The model sees ONLY randomized pseudonymized aliases ("E1", "E2", ...) and aggregate/event counts.
-// Employee names, IDs, and free-text notes never enter the prompt (verified with PayrollPromptLeakError).
-// Any model refusal, budget exhaustion, rate limit, or error degrades cleanly to the deterministic summary.
+// Employee names, IDs, GPS coordinates, WiFi BSSIDs, and free-text notes never enter the prompt
+// (verified with PayrollPromptLeakError). Any model refusal, budget exhaustion, rate limit, or error
+// degrades cleanly to the deterministic summary; humans decide/approve check-in exceptions.
 import { randomInt } from 'node:crypto';
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
@@ -18,7 +19,13 @@ import { hasMarkdownNoise } from './project-weekly-status.ts';
 import { hasAddress } from './reminder.ts';
 
 export type AttendanceAnomalyAiReason = 'ok' | 'off' | 'budget' | 'rate_limited' | 'unavailable' | 'refused';
-export type AttendanceAnomalyKind = 'missing_checkout' | 'short_day' | 'long_day' | 'weekend_work' | 'holiday_work';
+export type AttendanceAnomalyKind =
+  | 'missing_checkout'
+  | 'short_day'
+  | 'long_day'
+  | 'weekend_work'
+  | 'holiday_work'
+  | 'out_of_zone';
 
 export interface AttendanceAnomalyItem {
   logId: string;
@@ -27,6 +34,20 @@ export interface AttendanceAnomalyItem {
   workDate: string;
   kind: AttendanceAnomalyKind;
   workedMinutes: number | null;
+  distanceMeters?: number | null | undefined;
+  exceptionStatus?: 'pending' | 'approved' | 'rejected' | null | undefined;
+}
+
+export interface AttendancePendingCorrectionItem {
+  requestId: string;
+  employeeId: string;
+  employeeName: string;
+  attendanceDate: string;
+  kind: 'missed_checkin' | 'missed_checkout' | 'client_visit' | 'time_adjustment';
+  status: string;
+  matchesApprovedShift: boolean;
+  matchesApprovedTrip: boolean;
+  cleanMatch: boolean;
 }
 
 export const ATTENDANCE_SUMMARY_MAX = 360;
@@ -38,6 +59,7 @@ export interface AttendanceAnomalyNarrateInput {
   month: string;
   language: 'vi' | 'en';
   anomalies: readonly AttendanceAnomalyItem[];
+  pendingCorrections?: readonly AttendancePendingCorrectionItem[];
 }
 
 export interface AttendanceAnomalyNarrateResult {
@@ -80,7 +102,11 @@ function deterministicSummaryAndHighlights(input: AttendanceAnomalyNarrateInput)
   summary: string | null;
   highlights: string[];
 } {
-  if (input.anomalies.length === 0) {
+  const pendingCorrections = input.pendingCorrections ?? [];
+  const cleanCount = pendingCorrections.filter((c) => c.cleanMatch).length;
+  const unverifiedCount = pendingCorrections.length - cleanCount;
+
+  if (input.anomalies.length === 0 && pendingCorrections.length === 0) {
     return {
       summary:
         input.language === 'vi'
@@ -95,6 +121,7 @@ function deterministicSummaryAndHighlights(input: AttendanceAnomalyNarrateInput)
     long_day: 0,
     weekend_work: 0,
     holiday_work: 0,
+    out_of_zone: 0,
   };
   for (const a of input.anomalies) counts[a.kind] += 1;
 
@@ -103,6 +130,10 @@ function deterministicSummaryAndHighlights(input: AttendanceAnomalyNarrateInput)
   if (counts.missing_checkout > 0) {
     partsVi.push(`${counts.missing_checkout} lượt thiếu check-out`);
     partsEn.push(`${counts.missing_checkout} missing check-out(s)`);
+  }
+  if (counts.out_of_zone > 0) {
+    partsVi.push(`${counts.out_of_zone} lượt ngoài vùng chấm công quy định chờ duyệt`);
+    partsEn.push(`${counts.out_of_zone} out-of-zone check-in(s) pending review`);
   }
   if (counts.short_day > 0) {
     partsVi.push(`${counts.short_day} ca dưới 4 giờ`);
@@ -120,36 +151,84 @@ function deterministicSummaryAndHighlights(input: AttendanceAnomalyNarrateInput)
     partsVi.push(`${counts.holiday_work} ngày làm dịp lễ`);
     partsEn.push(`${counts.holiday_work} holiday work entry(s)`);
   }
+  if (pendingCorrections.length > 0) {
+    partsVi.push(
+      `${pendingCorrections.length} đơn giải trình công chờ duyệt (${cleanCount} khớp ca/công tác đã duyệt)`,
+    );
+    partsEn.push(
+      `${pendingCorrections.length} pending correction(s) (${cleanCount} clean match vs approved shift/trip)`,
+    );
+  }
 
   const summary =
-    input.language === 'vi'
-      ? `Tháng ${input.month} có ${input.anomalies.length} bất thường cần rà soát trước khi chốt lương: ${partsVi.join(', ')}.`
-      : `${input.anomalies.length} attendance anomalie(s) in ${input.month} to review before payroll rollup: ${partsEn.join(', ')}.`;
+    input.anomalies.length === 0
+      ? input.language === 'vi'
+        ? `Tháng ${input.month} có ${pendingCorrections.length} đơn giải trình công chờ duyệt (${cleanCount} đơn sạch khớp ca/công tác, ${unverifiedCount} đơn cần kiểm tra thêm).`
+        : `${pendingCorrections.length} attendance correction request(s) pending in ${input.month} (${cleanCount} matching approved shift/trip, ${unverifiedCount} needing manual check).`
+      : input.language === 'vi'
+        ? `Tháng ${input.month} có ${input.anomalies.length} bất thường cần rà soát trước khi chốt lương: ${partsVi.join(', ')}.`
+        : `${input.anomalies.length} attendance anomalie(s) in ${input.month} to review before payroll rollup: ${partsEn.join(', ')}.`;
 
   const highlights: string[] = [];
-  for (const a of input.anomalies.slice(0, ATTENDANCE_HIGHLIGHTS_MAX)) {
-    const label =
-      input.language === 'vi'
-        ? {
-            missing_checkout: 'Thiếu check-out',
-            short_day: 'Ca ngắn (< 4h)',
-            long_day: 'Ca dài (> 10h)',
-            weekend_work: 'Làm việc Chủ nhật',
-            holiday_work: 'Làm việc ngày lễ',
-          }[a.kind]
-        : {
-            missing_checkout: 'Missing check-out',
-            short_day: 'Short shift (< 4h)',
-            long_day: 'Long shift (> 10h)',
-            weekend_work: 'Sunday work',
-            holiday_work: 'Holiday work',
-          }[a.kind];
+  if (pendingCorrections.length > 0) {
+    if (cleanCount > 0) {
+      highlights.push(
+        normalizeSentence(
+          input.language === 'vi'
+            ? `Nhóm đơn sạch (${cleanCount}): khớp lịch ca hoặc đơn công tác đã duyệt, sẵn sàng để quản lý xem xét duyệt.`
+            : `Clean batch (${cleanCount}): matches approved shift roster or business trip, ready for manager review.`,
+          ATTENDANCE_HIGHLIGHT_MAX,
+        ),
+      );
+    }
+    if (unverifiedCount > 0) {
+      highlights.push(
+        normalizeSentence(
+          input.language === 'vi'
+            ? `Nhóm cần đối chiếu thêm (${unverifiedCount}): chưa thấy ca phân công hoặc lịch công tác khớp ngày.`
+            : `Needs check (${unverifiedCount}): no matching approved shift or business trip found on that date.`,
+          ATTENDANCE_HIGHLIGHT_MAX,
+        ),
+      );
+    }
+  }
+  for (const a of input.anomalies) {
+    if (highlights.length >= ATTENDANCE_HIGHLIGHTS_MAX) break;
+    let label: string;
+    if (a.kind === 'out_of_zone') {
+      const distSuffixVi = typeof a.distanceMeters === 'number' ? `, cách ${a.distanceMeters}m` : '';
+      const distSuffixEn = typeof a.distanceMeters === 'number' ? `, ${a.distanceMeters}m away` : '';
+      label =
+        input.language === 'vi'
+          ? `Ngoài vùng chấm công quy định (chờ duyệt ngoại lệ${distSuffixVi})`
+          : `Out-of-zone check-in (pending exception approval${distSuffixEn})`;
+    } else {
+      label =
+        input.language === 'vi'
+          ? {
+              missing_checkout: 'Thiếu check-out',
+              short_day: 'Ca ngắn (< 4h)',
+              long_day: 'Ca dài (> 10h)',
+              weekend_work: 'Làm việc Chủ nhật',
+              holiday_work: 'Làm việc ngày lễ',
+            }[a.kind]
+          : {
+              missing_checkout: 'Missing check-out',
+              short_day: 'Short shift (< 4h)',
+              long_day: 'Long shift (> 10h)',
+              weekend_work: 'Sunday work',
+              holiday_work: 'Holiday work',
+            }[a.kind];
+    }
     highlights.push(normalizeSentence(`${a.employeeName} (${a.workDate}): ${label}`, ATTENDANCE_HIGHLIGHT_MAX));
   }
   return { summary: normalizeSentence(summary, ATTENDANCE_SUMMARY_MAX), highlights };
 }
 
-function buildAliases(anomalies: readonly AttendanceAnomalyItem[]): {
+function buildAliases(
+  anomalies: readonly AttendanceAnomalyItem[],
+  pendingCorrections: readonly AttendancePendingCorrectionItem[] = [],
+): {
   aliasByEmployeeId: Map<string, string>;
   realNameByAlias: Map<string, string>;
   forbidden: string[];
@@ -157,6 +236,9 @@ function buildAliases(anomalies: readonly AttendanceAnomalyItem[]): {
   const uniqueEmployees = new Map<string, string>();
   for (const a of anomalies) {
     if (!uniqueEmployees.has(a.employeeId)) uniqueEmployees.set(a.employeeId, a.employeeName);
+  }
+  for (const c of pendingCorrections) {
+    if (!uniqueEmployees.has(c.employeeId)) uniqueEmployees.set(c.employeeId, c.employeeName);
   }
   const entries = [...uniqueEmployees.entries()].slice(0, ATTENDANCE_ALIASES_MAX);
   for (let i = entries.length - 1; i > 0; i -= 1) {
@@ -183,8 +265,8 @@ function containsForbiddenPii(text: string, forbidden: readonly string[]): boole
 
 function attendanceInstructions(lang: 'vi' | 'en'): string {
   return lang === 'vi'
-    ? 'Bạn là Ly, cộng sự chấm công trong Ludy. Chỉ tóm tắt ngắn gọn các bất thường dựa trên dữ liệu đã ẩn danh (E1, E2...). Không bịa số liệu, không tự động chỉnh công hay duyệt lương, trả về văn bản thuần tiếng Việt.'
-    : 'You are Ly, the attendance coworker in Ludy. Concisely summarize the anonymized attendance anomalies (E1, E2...). Never invent numbers, never claim to modify attendance or approve payroll, plain text only.';
+    ? 'Bạn là Ly, cộng sự chấm công trong Ludy. Chỉ tóm tắt ngắn gọn các bất thường chấm công và lượt ngoài vùng văn phòng dựa trên dữ liệu đã ẩn danh (E1, E2...) để quản lý/nhân sự xem xét duyệt ngoại lệ. Ghi khoảng cách bằng đơn vị mét. Không bịa số liệu, không tự động chỉnh công, duyệt ngoại lệ hay duyệt lương, trả về văn bản thuần tiếng Việt.'
+    : 'You are Ly, the attendance coworker in Ludy. Concisely summarize the anonymized attendance and out-of-zone anomalies (E1, E2...) for manager/HR human review. Write distances using meters. Never invent numbers, never claim to modify attendance, approve exceptions, or approve payroll, plain text only.';
 }
 
 /** Creates the metered OpenAI-compatible generator for attendance anomaly narration (`hr.attendance_anomaly`). */
@@ -215,7 +297,8 @@ export async function reviewAttendanceAnomalies(
   options: ReviewAttendanceAnomaliesOptions = {},
 ): Promise<AttendanceAnomalyNarrateResult> {
   const fallback = deterministicSummaryAndHighlights(input);
-  if (input.anomalies.length === 0) {
+  const pendingCorrections = input.pendingCorrections ?? [];
+  if (input.anomalies.length === 0 && pendingCorrections.length === 0) {
     return { ...fallback, ai: { ok: false, reason: options.aiDisabledReason ?? 'off' } };
   }
   if (options.aiDisabledReason) {
@@ -225,7 +308,7 @@ export async function reviewAttendanceAnomalies(
     return { ...fallback, ai: { ok: false, reason: 'off' } };
   }
 
-  const { aliasByEmployeeId, realNameByAlias, forbidden } = buildAliases(input.anomalies);
+  const { aliasByEmployeeId, realNameByAlias, forbidden } = buildAliases(input.anomalies, pendingCorrections);
   const items = input.anomalies
     .filter((a) => aliasByEmployeeId.has(a.employeeId))
     .slice(0, ATTENDANCE_ALIASES_MAX)
@@ -234,9 +317,34 @@ export async function reviewAttendanceAnomalies(
       date: a.workDate,
       kind: a.kind,
       workedMinutes: a.workedMinutes,
+      ...(typeof a.distanceMeters === 'number' ? { distanceMeters: a.distanceMeters } : {}),
+      ...(a.exceptionStatus ? { exceptionStatus: a.exceptionStatus } : {}),
     }));
+  const correctionItems = pendingCorrections
+    .filter((c) => aliasByEmployeeId.has(c.employeeId))
+    .slice(0, ATTENDANCE_ALIASES_MAX)
+    .map((c) => ({
+      alias: aliasByEmployeeId.get(c.employeeId)!,
+      date: c.attendanceDate,
+      kind: c.kind,
+      matchesApprovedShift: c.matchesApprovedShift,
+      matchesApprovedTrip: c.matchesApprovedTrip,
+      cleanMatch: c.cleanMatch,
+    }));
+  const cleanCorrectionCount = pendingCorrections.filter((c) => c.cleanMatch).length;
 
-  const prompt = JSON.stringify({ month: input.month, total: input.anomalies.length, items });
+  const prompt = JSON.stringify({
+    month: input.month,
+    total: input.anomalies.length,
+    items,
+    ...(correctionItems.length > 0
+      ? {
+          pendingCorrectionsTotal: pendingCorrections.length,
+          cleanCorrectionCount,
+          corrections: correctionItems,
+        }
+      : {}),
+  });
   if (containsForbiddenPii(prompt, forbidden)) {
     throw new PayrollPromptLeakError();
   }
@@ -273,12 +381,21 @@ export async function reviewAttendanceAnomalies(
     .slice(0, ATTENDANCE_HIGHLIGHTS_MAX);
 
   const combined = `${summaryRaw}\n${highlightsRaw.join('\n')}`;
+  const knownDistances = new Set(
+    items.flatMap((i) => (typeof i.distanceMeters === 'number' ? [String(i.distanceMeters)] : [])),
+  );
+  const combinedForFigures =
+    knownDistances.size === 0
+      ? combined
+      : combined.replace(/(?<![\p{L}\p{N}.,])(\d+)\s*m(?![\p{L}\p{N}])/giu, (full, digits: string) =>
+          knownDistances.has(digits) ? `${digits} meters` : full,
+        );
   if (
     summaryRaw.length === 0 ||
     hasMarkdownNoise(combined) ||
     hasAddress(combined) ||
     containsForbiddenPii(combined, forbidden) ||
-    statedFiguresProblem(combined, [prompt]) !== null
+    statedFiguresProblem(combinedForFigures, [prompt]) !== null
   ) {
     return { ...fallback, ai: { ok: false, reason: 'refused' } };
   }

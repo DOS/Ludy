@@ -21,7 +21,7 @@ const REENTRY = { code: '42501', message: 'CONTEXT_REENTRY' };
 const suite = ADMIN ? describe : describe.skip;
 
 suite('context re-entry guard on PostgreSQL (§4.5 item 1, T10)', () => {
-  const dbName = `crove_test_ctx_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_ctx_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -44,14 +44,14 @@ suite('context re-entry guard on PostgreSQL (§4.5 item 1, T10)', () => {
   }
 
   const enter = (c: pg.Client, userId: string, orgId: string) =>
-    c.query<{ role: string }>('SELECT crove_kernel.enter_user_context($1::uuid, $2::text) AS role', [orgId, contextToken(userId, orgId)]);
+    c.query<{ role: string }>('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text) AS role', [orgId, contextToken(userId, orgId)]);
 
   const lockNamespace = () => dbIds?.lockNamespace ?? NAMESPACE;
 
   async function context(c: pg.Client) {
     const { rows } = await c.query<{ org: string | null; user: string | null; rawOrg: string | null; rawUser: string | null }>(
-      `SELECT crove_kernel.ctx_org_id() AS org, crove_kernel.ctx_user_id() AS user,
-              current_setting('crove.org_id', true) AS "rawOrg", current_setting('crove.user_id', true) AS "rawUser"`,
+      `SELECT ludy_kernel.ctx_org_id() AS org, ludy_kernel.ctx_user_id() AS user,
+              current_setting('ludy.org_id', true) AS "rawOrg", current_setting('ludy.user_id', true) AS "rawUser"`,
     );
     return rows[0];
   }
@@ -87,15 +87,15 @@ suite('context re-entry guard on PostgreSQL (§4.5 item 1, T10)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const loginUrl = (username: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(username) : username;
       url.password = password;
       return url.toString();
     };
-    appUrl = loginUrl('crove_app', 'test-app-pw');
-    workerUrl = loginUrl('crove_worker', 'test-worker-pw');
+    appUrl = loginUrl('ludy_app', 'test-app-pw');
+    workerUrl = loginUrl('ludy_worker', 'test-worker-pw');
     // One connection, so every runtime transaction below reuses the same pooled backend.
     pool = createDbPool({ connectionString: appUrl, max: 1 }, dbIds);
     db = createDb(pool);
@@ -108,7 +108,7 @@ suite('context re-entry guard on PostgreSQL (§4.5 item 1, T10)', () => {
     // owner belongs to both orgs; member belongs to org A only.
     const seed = createDbClient({ connectionString: adminUrl }, dbIds);
     await seed.connect();
-    await seed.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($3, $4, 'member')`, [
+    await seed.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($3, $4, 'member')`, [
       orgB,
       users.owner,
       orgA,
@@ -182,7 +182,7 @@ suite('context re-entry guard on PostgreSQL (§4.5 item 1, T10)', () => {
       // Neither call releases a transaction-level lock (both report it as not held at session level).
       await app.query('SELECT pg_advisory_unlock($1::int, pg_backend_pid())', [lockNamespace()]);
       await app.query('SELECT pg_advisory_unlock_all()');
-      for (const name of ['crove.org_id', 'crove.user_id', 'crove.ctx', 'crove.ctx_seal']) {
+      for (const name of ['ludy.org_id', 'ludy.user_id', 'ludy.ctx', 'ludy.ctx_seal']) {
         await app.query(`SELECT set_config($1, '', true)`, [name]);
       }
       expect(await context(app)).toMatchObject({ org: null, user: null });
@@ -211,7 +211,7 @@ suite('context re-entry guard on PostgreSQL (§4.5 item 1, T10)', () => {
   it('refuses when a context setting is already present (defense in depth until the seal)', async () => {
     const app = await connect(appUrl);
     await inTx(app, 'BEGIN', async () => {
-      await app.query(`SELECT set_config('crove.org_id', $1, true)`, [orgA]);
+      await app.query(`SELECT set_config('ludy.org_id', $1, true)`, [orgA]);
       await expect(enter(app, users.owner, orgA)).rejects.toMatchObject(REENTRY);
     });
   });
@@ -288,20 +288,20 @@ suite('context re-entry guard on PostgreSQL (§4.5 item 1, T10)', () => {
     const worker = await connect(workerUrl);
     for (const begin of ['BEGIN', 'BEGIN READ ONLY'] as const) {
       await inTx(worker, begin, async () => {
-        await worker.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgA]);
-        await expect(worker.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgA])).rejects.toMatchObject(REENTRY);
+        await worker.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgA]);
+        await expect(worker.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgA])).rejects.toMatchObject(REENTRY);
       });
       await inTx(worker, begin, async () => {
-        await worker.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgA]);
-        await expect(worker.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgB])).rejects.toMatchObject(REENTRY);
+        await worker.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgA]);
+        await expect(worker.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgB])).rejects.toMatchObject(REENTRY);
       });
     }
     await inTx(worker, 'BEGIN', async () => {
       await worker.query('SAVEPOINT s1');
-      await worker.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgA]);
+      await worker.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgA]);
       await worker.query('ROLLBACK TO SAVEPOINT s1');
       expect(await context(worker)).toMatchObject({ org: null, user: null });
-      await worker.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgB]);
+      await worker.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgB]);
       expect(await context(worker)).toMatchObject({ org: orgB, user: null });
     });
   });
@@ -310,23 +310,23 @@ suite('context re-entry guard on PostgreSQL (§4.5 item 1, T10)', () => {
     const admin = await connect(adminUrl);
     const { rows } = await admin.query<{ fn: string; config: string[]; app: boolean; worker: boolean; tenant: boolean }>(
       `SELECT p.oid::regprocedure::text AS fn, p.proconfig AS config,
-              has_function_privilege('crove_app', p.oid, 'EXECUTE') AS app,
-              has_function_privilege('crove_worker', p.oid, 'EXECUTE') AS worker,
-              has_function_privilege('crove_tenant', p.oid, 'EXECUTE') AS tenant
+              has_function_privilege('ludy_app', p.oid, 'EXECUTE') AS app,
+              has_function_privilege('ludy_worker', p.oid, 'EXECUTE') AS worker,
+              has_function_privilege('ludy_tenant', p.oid, 'EXECUTE') AS tenant
        FROM pg_proc p
-       WHERE p.oid IN ('crove_kernel.context_reentry_guard()'::regprocedure, 'crove_kernel.enter_context(uuid,uuid)'::regprocedure,
-                       'crove_kernel.enter_system_context(uuid)'::regprocedure)
+       WHERE p.oid IN ('ludy_kernel.context_reentry_guard()'::regprocedure, 'ludy_kernel.enter_context(uuid,uuid)'::regprocedure,
+                       'ludy_kernel.enter_system_context(uuid)'::regprocedure)
        ORDER BY 1`,
     );
     expect(rows).toEqual([
-      { fn: 'crove_kernel.context_reentry_guard()', config: ['search_path=pg_catalog, pg_temp'], app: false, worker: false, tenant: false },
-      // #1822: crove_app enters a user's context through enter_user_context; step 2 revokes enter_context from it, so
-      // either holds until then. Nobody else may call it, before or after.
-      { fn: 'crove_kernel.enter_context(uuid,uuid)', config: ['search_path=pg_catalog, pg_temp'], app: expect.any(Boolean), worker: false, tenant: false },
-      { fn: 'crove_kernel.enter_system_context(uuid)', config: ['search_path=pg_catalog, pg_temp'], app: false, worker: true, tenant: false },
+      { fn: 'ludy_kernel.context_reentry_guard()', config: ['search_path=pg_catalog, pg_temp'], app: false, worker: false, tenant: false },
+      // #1822: no login role calls enter_context; ludy_app enters a user's context through enter_user_context and a
+      // token the kernel signed, which calls it as its owner.
+      { fn: 'ludy_kernel.enter_context(uuid,uuid)', config: ['search_path=pg_catalog, pg_temp'], app: false, worker: false, tenant: false },
+      { fn: 'ludy_kernel.enter_system_context(uuid)', config: ['search_path=pg_catalog, pg_temp'], app: false, worker: true, tenant: false },
     ]);
     const app = await connect(appUrl);
-    await expect(app.query('SELECT crove_kernel.context_reentry_guard()')).rejects.toThrow(/permission denied/);
+    await expect(app.query('SELECT ludy_kernel.context_reentry_guard()')).rejects.toThrow(/permission denied/);
 
     // A re-entry is a bug in the caller: it surfaces as INTERNAL (logged), never as a 403 the user could act on.
     const error = await inTx(app, 'BEGIN', async () => {

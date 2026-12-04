@@ -64,27 +64,78 @@ interface SealedChannelCredential {
 // A page of the active bank feed connections of active orgs after a key (ludy_finance.bank_feeds_due, the worker
 // login's alone), for the daily sweep.
 export const BANK_FEEDS_DUE_PAGE = 1000;
+const MAX_STALE_SWEEP_PAGES = 1000;
+
 export async function bankFeedsDue(workerDb: Db, after: { orgId: string; connectionId: string } | null): Promise<Array<{ orgId: string; connectionId: string; provider: string }>> {
   const { rows } = await sql<{ org_id: string; connection_id: string; provider: string }>`
     SELECT org_id, connection_id, provider FROM ludy_finance.bank_feeds_due(${after?.orgId ?? null}::uuid, ${after?.connectionId ?? null}::uuid, ${BANK_FEEDS_DUE_PAGE}::int)`.execute(workerDb);
   return rows.map((r) => ({ orgId: r.org_id, connectionId: r.connection_id, provider: r.provider }));
 }
 
+// A page of revoked or expired bank feed connections of active orgs (with finance enabled) that still have listed
+// account rows after a key (ludy_finance.bank_feed_listed_stale_due, the worker login's alone).
+export async function bankFeedListedStaleDue(
+  workerDb: Db,
+  after: { orgId: string; connectionId: string } | null,
+  limit = BANK_FEEDS_DUE_PAGE,
+): Promise<Array<{ orgId: string; connectionId: string }>> {
+  const { rows } = await sql<{ org_id: string; connection_id: string }>`
+    SELECT org_id, connection_id FROM ludy_finance.bank_feed_listed_stale_due(${after?.orgId ?? null}::uuid, ${after?.connectionId ?? null}::uuid, ${limit}::int)`.execute(workerDb);
+  return rows.map((r) => ({ orgId: r.org_id, connectionId: r.connection_id }));
+}
+
 export async function pruneBankFeedListings(
   deps: Pick<BankFeedSyncDeps, 'runtime'>,
   target: BankFeedSyncJob,
 ): Promise<{ removed: number; skipped: boolean }> {
+  const options = { actor: SYSTEM, orgId: target.orgId };
   try {
+    const listed = await deps.runtime.query<unknown[]>(
+      'finance.bank_feed.listed',
+      { connectionId: target.connectionId },
+      options,
+    );
+    if (listed.length === 0) return { removed: 0, skipped: false };
     const result = await deps.runtime.execute<{ removed: number }>(
       'finance.bank_feed.prune_listed',
       { connectionId: target.connectionId },
-      { actor: SYSTEM, orgId: target.orgId },
+      options,
     );
     return { removed: result.removed, skipped: false };
   } catch (error) {
     if (moduleOffOf(error) !== null) return { removed: 0, skipped: true };
     throw error;
   }
+}
+
+/**
+ * Sweeps stale bank feed listed accounts across revoked or expired connections in keyset-paged batches.
+ */
+export async function sweepStaleBankFeedListings(
+  deps: Pick<BankFeedSyncDeps, 'runtime'> & { workerDb: Db; pageSize?: number },
+): Promise<{ connections: number; removed: number; skipped: number }> {
+  const requested = deps.pageSize ?? BANK_FEEDS_DUE_PAGE;
+  // Clamp identically to SQL LIMIT LEAST(GREATEST(COALESCE(p_limit, 1), 1), 1000) so short-page termination matches.
+  const limit = Number.isFinite(requested) ? Math.min(Math.max(Math.trunc(requested), 1), BANK_FEEDS_DUE_PAGE) : 1;
+  let after: { orgId: string; connectionId: string } | null = null;
+  let connections = 0;
+  let removed = 0;
+  let skipped = 0;
+  for (let pageIndex = 0; pageIndex < MAX_STALE_SWEEP_PAGES; pageIndex++) {
+    const page = await bankFeedListedStaleDue(deps.workerDb, after, limit);
+    if (page.length === 0) break;
+    for (const target of page) {
+      connections += 1;
+      const result = await pruneBankFeedListings(deps, target);
+      removed += result.removed;
+      if (result.skipped) skipped += 1;
+    }
+    if (page.length < limit) break;
+    const last = page[page.length - 1];
+    if (!last) break;
+    after = { orgId: last.orgId, connectionId: last.connectionId };
+  }
+  return { connections, removed, skipped };
 }
 
 export async function runBankFeedSync(deps: BankFeedSyncDeps, job: BankFeedSyncJob): Promise<{ accounts: number; pages: number; stored: number }> {

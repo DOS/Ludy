@@ -62,7 +62,7 @@ spctl -a -t exec -vv "/Applications/Ludy Desktop.app"
 
 ## 3. Trỏ ứng dụng về Ludy của bạn
 
-Ứng dụng không gắn cứng địa chỉ máy chủ. Hãy cấu hình trước lần đăng nhập đầu tiên bằng biến môi trường hoặc tệp `config.json` (biến môi trường được ưu tiên hơn tệp cấu hình):
+Bản cài đặt chính thức của Ludy Desktop mặc định kết nối tới Ludy Cloud (`https://app.ludy.vn`), nên bạn có thể đăng nhập ngay sau khi cài mà không cần cấu hình thêm. Nếu muốn trỏ về máy chủ tự vận hành (self-hosted) hoặc máy thử nghiệm cục bộ, hãy cấu hình bằng biến môi trường hoặc tệp `config.json` (thứ tự ưu tiên: biến `LUDY_URL` -> tệp `config.json` -> địa chỉ mặc định khi đóng gói):
 
 - Biến môi trường của người dùng: `LUDY_URL=https://ludy.cong-ty-ban.example` (bắt buộc `https`; chỉ dùng `http://localhost:8080` khi thử trên máy)
 - Tệp `config.json`:
@@ -103,6 +103,12 @@ Màu sắc biểu tượng:
 ## Mã đăng nhập được lưu ở đâu
 
 Mã đăng nhập chỉ được lưu dưới dạng dữ liệu đã mã hóa bởi hệ điều hành (`safeStorage`: Windows DPAPI hoặc macOS Keychain) trong tệp `session.bin` (`%APPDATA%\ludy-desktop\session.bin` trên Windows, `~/Library/Application Support/ludy-desktop/session.bin` trên macOS). Mã không bao giờ lưu dạng văn bản thường và không bao giờ ghi vào nhật ký. Nếu hệ điều hành không mã hóa được thì phiên chỉ giữ trong bộ nhớ tới khi thoát ứng dụng.
+
+## Bản ghi được giữ ở đâu khi đang ghi
+
+Trong lúc ghi cuộc họp, âm thanh được giữ thành từng đoạn trong thư mục `recordings/<id>/` ở cùng thư mục dữ liệu người dùng. Mỗi đoạn, và bản ghi nhỏ cho biết đoạn thuộc cuộc họp nào, được mã hóa (AES-256-GCM) bằng một khóa ngẫu nhiên tạo riêng cho bản ghi đó, và khóa chỉ được lưu sau khi được kho khóa của hệ điều hành (`safeStorage`) bọc lại, giống mã đăng nhập, nên không đoạn nào đọc được nếu không có tài khoản hệ điều hành của bạn. Nếu kho khóa của hệ điều hành không dùng được thì không ghi gì xuống đĩa: âm thanh chỉ nằm trong bộ nhớ (tối đa khoảng sáu giờ) và mất nếu ứng dụng thoát trước khi tải lên.
+
+Khi tải lên lỗi (hoặc ứng dụng bị ngắt giữa chừng do sự cố), bản ghi chỉ nằm trên máy bạn cho đến khi được gửi đi hoặc bị xóa: khi ứng dụng khởi động và mỗi lần bạn đăng nhập, ứng dụng gửi lại những gì bạn đã ghi (thử ba lần, chỉ khi bạn đang đăng nhập đúng địa chỉ Ludy, tổ chức và người dùng đã ghi), và xóa bản ghi đã quá bảy ngày, bản ghi mà máy chủ không còn cuộc họp tương ứng hoặc từ chối, hoặc bản ghi không đọc được nữa. Khay hệ thống hiện "N bản ghi chưa tải lên" cùng **Tải lại bản ghi chưa tải lên** và **Xóa bản ghi chưa tải lên...** khi còn bản ghi chờ; không có gì được gửi sang tổ chức hay tài khoản khác. Các tệp âm thanh thường do phiên bản cũ của ứng dụng để lại (không có khóa, không ghi cuộc họp nào) bị xóa ở lần khởi động đầu tiên của phiên bản mới. Nếu kho khóa của hệ điều hành không dùng được và việc tải lên lỗi, bản ghi trong bộ nhớ được xóa sạch và giải phóng ngay (sau đó không còn gì để gửi lại).
 
 ### Kiểm soát kênh kiểm thử smoke trong bản phát hành
 

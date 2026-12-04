@@ -3,7 +3,7 @@
 // issue #2294, W0a). Nothing here calls an ad platform and nothing spends. Two kinds of command:
 // - What opens the way to spend is a proposal (ADR-0043 point 1): the org switch on (ads.write.enable), one account enabled
 //   (ads.account.enable_write), a cap set or raised (ads.cap.set) and launches opened again after a block
-//   (ads.launches.unblock). Each is asked for through a preparer (R1, owners and admins) that checks the request against the
+//   (ads.launches.unblock). Each is asked for through a preparer (R1, owners) that checks the request against the
 //   database and builds the proposal, and runs only when approved: R3 `financial`, `access: 'proposal'`, approved by an owner
 //   or admin who is not an author of it (P10, with the one-person path), behind a fresh second factor (P11). The database
 //   lets the change through for an owner and for the execution of that approved proposal alone (ludy_ads.switch_guard,
@@ -42,6 +42,8 @@ import {
   zAdsLaunchesUnblockPayload,
   zAdsWriteEnablePayload,
   zId,
+  plainLine,
+  ADS_PAGE_NAME_MAX,
   type AdsCapView,
   type AdsChange,
   type AdsWriteState,
@@ -58,7 +60,7 @@ const notFound = () => new DomainError('ADS_ACCOUNT_NOT_FOUND', 404, 'Không tì
 export const writeOff = () => new DomainError('ADS_WRITE_OFF', 409, 'Chủ sở hữu chưa bật việc chạy quảng cáo cho tổ chức này');
 export const onlyApproved = () => new DomainError('FORBIDDEN', 403, 'Lệnh này chỉ chạy qua đề xuất đã duyệt');
 
-interface Setting {
+export interface Setting {
   id: string;
   write_enabled: boolean;
   launches_blocked: boolean;
@@ -79,7 +81,7 @@ export async function lockedSetting(ctx: Pick<CommandContext, 'trx' | 'orgId'>):
 
 // The org's switches as they stand, without making the row or locking it (the preparers only look).
 // `updated_at_text` is the moment of the last change of any switch, as text with its microseconds: a request to open launches
-// again carries it, and the approval refuses when the switches changed since (a stop in between is not undone).
+// again or enable an account carries it, and the approval refuses when the switches changed since (a stop in between is not undone).
 export const currentSetting = (ctx: Pick<CommandContext, 'trx' | 'orgId'>) =>
   ctx.trx
     .selectFrom('ludy_ads.ad_org_setting')
@@ -88,6 +90,12 @@ export const currentSetting = (ctx: Pick<CommandContext, 'trx' | 'orgId'>) =>
     .orderBy('id')
     .limit(1)
     .executeTakeFirst();
+
+// Whether the org's switches are unchanged since `since`, so an approval refuses when an org-level stop happened in between.
+async function settingUnchanged(ctx: Pick<CommandContext, 'trx' | 'orgId'>, settingId: string, since: string): Promise<boolean> {
+  const { rows } = await sql<{ same: boolean }>`SELECT (updated_at = ${since}::timestamptz) AS same FROM ludy_ads.ad_org_setting WHERE org_id = ${ctx.orgId}::uuid AND id = ${settingId}::uuid`.execute(ctx.trx);
+  return rows[0]?.same === true;
+}
 
 // One question at a time: a request is refused while a pending proposal of the same command (and, where the change names a
 // target, for the same target: an account, or a cap's scope, account and period) waits in the Inbox.
@@ -103,12 +111,13 @@ export async function refuseOpenRequest(ctx: Pick<CommandContext, 'trx' | 'orgId
 }
 
 interface CapRow {
+  id: string;
   amount: string;
   currency: string;
   // How the new amount compares with this one, decided in the database (money is never compared as a JS number).
   not_above: boolean;
   below: boolean;
-  // This cap is the one a request was made against (its `previous`), when that is given.
+  // This cap is the one a request was made against (its `previousId`), when that is given.
   is_previous: boolean;
 }
 
@@ -117,11 +126,11 @@ interface CapRow {
 async function currentCap(
   ctx: Pick<CommandContext, 'trx' | 'orgId'>,
   cap: { scope: 'org' | 'account'; adAccountId?: string | undefined; period: 'daily' | 'monthly'; amount: string },
-  previous: string | null = null,
+  previousId: string | null = null,
 ): Promise<CapRow | undefined> {
   const { rows } = await sql<CapRow>`
-    SELECT c.amount::text AS amount, c.currency, (${cap.amount}::numeric <= c.amount) AS not_above, (${cap.amount}::numeric < c.amount) AS below,
-           (${previous}::numeric = c.amount) AS is_previous
+    SELECT c.id::text AS id, c.amount::text AS amount, c.currency, (${cap.amount}::numeric <= c.amount) AS not_above, (${cap.amount}::numeric < c.amount) AS below,
+           COALESCE(c.id = ${previousId}::uuid, false) AS is_previous
     FROM ludy_ads.ad_spend_cap c
     WHERE c.org_id = ${ctx.orgId}::uuid AND c.scope = ${cap.scope} AND c.period = ${cap.period}
       AND c.ad_account_id IS NOT DISTINCT FROM ${cap.adAccountId ?? null}::uuid
@@ -178,11 +187,14 @@ export const adsAccountPrepareEnableWrite = defineCommand({
     if (!(await currentSetting(ctx))?.write_enabled) throw writeOff();
     if (account.write_enabled) throw new DomainError('ADS_ACCOUNT_ALREADY_ON', 409, 'Tài khoản này đã được phép chạy quảng cáo');
     await refuseOpenRequest(ctx, ADS_ACCOUNT_ENABLE_COMMAND, { adAccountId });
+    // Read under the org lock taken by refuseOpenRequest so a concurrent stop cannot slip in before the proposal is stored.
+    const setting = await currentSetting(ctx);
+    if (!setting?.write_enabled) throw writeOff();
     return {
       kind: ADS_ACCOUNT_ENABLE_KIND,
       command: ADS_ACCOUNT_ENABLE_COMMAND,
       title: `Cho phép chạy quảng cáo trên tài khoản ${account.name}`.slice(0, 300),
-      payload: { adAccountId, adAccountName: account.name.slice(0, 200) },
+      payload: { adAccountId, adAccountName: account.name.slice(0, 200), settingUpdatedAt: setting.updated_at_text },
       // The proposal belongs to the account's legal entity (#1538).
       legalEntityId: account.legal_entity_id,
     };
@@ -227,6 +239,7 @@ export const adsCapPrepareSet = defineCommand({
         amount: input.amount,
         currency: input.currency,
         previous: previous?.amount ?? null,
+        previousId: previous?.id ?? null,
         previousCurrency: previous?.currency ?? null,
       },
       ...(legalEntityId ? { legalEntityId } : {}),
@@ -284,6 +297,10 @@ export const adsAccountEnableWrite = defineCommand({
     const setting = await lockedSetting(ctx);
     // The switch may have been turned off since it was asked for: an account is enabled only while the org's is on.
     if (!setting.write_enabled) throw writeOff();
+    // Fail closed if the proposal predates `settingUpdatedAt` or the org's switches changed since the request was made.
+    if (!payload.settingUpdatedAt || !(await settingUnchanged(ctx, setting.id, payload.settingUpdatedAt))) {
+      throw new DomainError('ADS_SWITCH_CHANGED', 409, 'Các công tắc chạy quảng cáo của tổ chức đã thay đổi từ lúc đề xuất này được tạo; hãy từ chối đề xuất này và tạo đề xuất mới');
+    }
     const account = await ctx.trx.selectFrom('ludy_ads.ad_account').select(['id', 'write_enabled']).where('org_id', '=', ctx.orgId).where('id', '=', payload.adAccountId.toLowerCase()).forUpdate().executeTakeFirst();
     if (!account) throw notFound();
     if (!account.write_enabled) {
@@ -310,11 +327,14 @@ export const adsCapSet = defineCommand({
     const adAccountId = payload.adAccountId?.toLowerCase();
     // The account and its currency as they are now: the proposal may be old.
     if (payload.scope === 'account') await capAccount(ctx, adAccountId as string, payload.currency, true);
-    const previous = await currentCap(ctx, { scope: payload.scope, adAccountId, period: payload.period, amount: payload.amount }, payload.previous);
-    // The cap it was asked against must still be the cap in force: a stop in between (the owner lowered it during an incident)
-    // is not undone by an approval of a request made before it.
-    const unchanged = previous ? payload.previous !== null && previous.is_previous && previous.currency === payload.previousCurrency : payload.previous === null;
-    if (!unchanged) throw new DomainError('ADS_CAP_CHANGED', 409, 'Hạn mức đã thay đổi từ lúc đề xuất này được tạo; hãy tạo đề xuất mới');
+    const capChanged = () => new DomainError('ADS_CAP_CHANGED', 409, 'Hạn mức đã thay đổi từ lúc đề xuất này được tạo; hãy từ chối đề xuất này và tạo đề xuất mới');
+    // Fail closed if the proposal predates `previousId` so a pre-upgrade request cannot match a later cap by amount alone.
+    if (payload.previousId === undefined) throw capChanged();
+    const previous = await currentCap(ctx, { scope: payload.scope, adAccountId, period: payload.period, amount: payload.amount }, payload.previousId);
+    // The cap it was asked against must still be the cap in force: a stop in between (the owner lowered it during an incident,
+    // even if a later raise brought the amount back to the same figure) is not undone by an approval of a request made before it.
+    const unchanged = previous ? payload.previousId !== null && previous.is_previous && previous.currency === payload.previousCurrency : payload.previousId === null;
+    if (!unchanged) throw capChanged();
     const inserted = await ctx.trx
       .insertInto('ludy_ads.ad_spend_cap')
       // The database stamps the id, who set it and when (ludy_ads.cap_guard); set_by is the approver's, the one whose
@@ -340,8 +360,9 @@ export const adsLaunchesUnblock = defineCommand({
     if (setting.launches_blocked) {
       // The block it was asked against: a stop since (the owner switched writing off, which blocks again) is not undone by an
       // approval of a request made before it.
-      const { rows } = await sql<{ same: boolean }>`SELECT (updated_at = ${payload.blockedSince}::timestamptz) AS same FROM ludy_ads.ad_org_setting WHERE org_id = ${ctx.orgId}::uuid AND id = ${setting.id}::uuid`.execute(ctx.trx);
-      if (rows[0]?.same !== true) throw new DomainError('ADS_BLOCK_CHANGED', 409, 'Các lần chạy quảng cáo đã bị chặn lại từ lúc đề xuất này được tạo; hãy tạo đề xuất mới');
+      if (!(await settingUnchanged(ctx, setting.id, payload.blockedSince))) {
+        throw new DomainError('ADS_BLOCK_CHANGED', 409, 'Các lần chạy quảng cáo đã bị chặn lại từ lúc đề xuất này được tạo; hãy từ chối đề xuất này và tạo đề xuất mới');
+      }
       await ctx.trx.updateTable('ludy_ads.ad_org_setting').set({ launches_blocked: false }).where('org_id', '=', ctx.orgId).where('id', '=', setting.id).execute();
     }
     ctx.audit({ launchesBlocked: false });
@@ -530,6 +551,29 @@ function changeOf(kind: string, raw: unknown): AdsChange | null {
   }
 }
 
+// The name of the Facebook Page each plan to launch runs as (#3344), so a card of a Messenger plan says which Page the chat opens with when the org has several.
+// Read when the card is read, never stored: only the org's own, active Facebook Page connection gives one (another org's id, a revoked or another kind of
+// connection reads as none, and the card keeps its general words). Only the display name leaves this query, cut to one plain line: never a token, the
+// platform's id of the Page or its status. The name is the Page's own words: data, never an instruction.
+async function withPageNames(ctx: QueryContext, changes: readonly (AdsChange | null)[]): Promise<(AdsChange | null)[]> {
+  const ids = [...new Set(changes.flatMap((c) => (c?.change === 'campaign_launch' && c.plan.pageConnectionId ? [c.plan.pageConnectionId.toLowerCase()] : [])))];
+  if (ids.length === 0) return changes.map((c) => (c?.change === 'campaign_launch' ? { ...c, pageName: null } : c));
+  const rows = await ctx.trx
+    .selectFrom('ludy_kernel.channel_connection')
+    .select(['id', 'display_name'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', 'in', ids)
+    .where('provider', '=', 'facebook_page')
+    .where('status', '=', 'active')
+    .execute();
+  const names = new Map(rows.map((r) => [r.id.toLowerCase(), plainLine(r.display_name, ADS_PAGE_NAME_MAX)]));
+  return changes.map((c) => {
+    if (c?.change !== 'campaign_launch') return c;
+    const name = c.plan.pageConnectionId ? names.get(c.plan.pageConnectionId.toLowerCase()) : undefined;
+    return { ...c, pageName: name ? name : null };
+  });
+}
+
 const ADS_KINDS = [ADS_WRITE_ENABLE_KIND, ADS_ACCOUNT_ENABLE_KIND, ADS_CAP_SET_KIND, ADS_LAUNCHES_UNBLOCK_KIND, ADS_CAMPAIGN_LAUNCH_KIND, ADS_OBJECT_RESUME_KIND, ADS_BUDGET_RAISE_KIND, ADS_SCHEDULE_EXTEND_KIND];
 
 // What one Inbox item of an ads kind changes (the approval card shows it). Another org's id and a kind that is not an ads one
@@ -540,10 +584,10 @@ export const adsProposalChange = defineQuery({
   access: MANAGERS,
   handler: async (ctx, input) => {
     const row = await ctx.trx.selectFrom('ludy_kernel.proposal').select(['kind', 'payload']).where('org_id', '=', ctx.orgId).where('id', '=', input.id).executeTakeFirst();
-    const change = row ? changeOf(row.kind, row.payload) : null;
+    const [change] = await withPageNames(ctx, [row ? changeOf(row.kind, row.payload) : null]);
     // The provider of a plan's ad account, for the kernel to say whether this deployment can launch on it (#3675); the app never sees it.
     const account = change?.change === 'campaign_launch' ? await ctx.trx.selectFrom('ludy_ads.ad_account').select('provider').where('org_id', '=', ctx.orgId).where('id', '=', change.adAccountId).executeTakeFirst() : undefined;
-    return { change, provider: account?.provider ?? null };
+    return { change: change ?? null, provider: account?.provider ?? null };
   },
 });
 
@@ -573,10 +617,13 @@ export const adsWriteState = defineQuery({
       // One open request per target keeps this short; 200 is the Inbox's own page.
       .limit(200)
       .execute();
-    const pending = waiting.flatMap((p) => {
+    const parsed = waiting.flatMap((p) => {
       const change = changeOf(p.kind, p.payload);
       return change ? [{ proposalId: p.id, change, requestedAt: new Date(p.created_at).toISOString() }] : [];
     });
+    // One read of the Pages for the whole list, not one per request.
+    const named = await withPageNames(ctx, parsed.map((p) => p.change));
+    const pending = parsed.map((p, i) => ({ ...p, change: named[i] ?? p.change }));
     return {
       writeEnabled: setting?.write_enabled ?? false,
       launchesBlocked: setting?.launches_blocked ?? false,

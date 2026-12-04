@@ -23,7 +23,7 @@ RUN pnpm install --frozen-lockfile --filter "@ludy/app..." \
 # any XML reader is left (apps/kernel/test/container/image-check.mjs, #1719).
 FROM base AS kernel
 RUN pnpm install --frozen-lockfile --prod --filter-prod "@ludy/kernel-server..." \
- && rm -rf apps/extract apps/media apps/app apps/web packages/ui \
+ && rm -rf apps/extract apps/media apps/bot apps/app apps/web packages/ui \
  && rm -rf node_modules/.pnpm/saxes@* node_modules/.pnpm/xmlchars@* \
       node_modules/.pnpm/node_modules/saxes node_modules/.pnpm/node_modules/xmlchars \
       node_modules/.pnpm/exceljs@*/node_modules/saxes node_modules/.pnpm/exceljs@*/node_modules/exceljs/dist
@@ -38,7 +38,7 @@ ENV NODE_ENV=production \
 WORKDIR /app
 COPY --from=kernel --chown=node:node /app /app
 COPY --from=web --chown=node:node /app/apps/app/dist /app/apps/app/dist
-RUN mkdir -p /data/files /data/keys /data/status /data/archive && chown node:node /data/files /data/keys /data/status /data/archive && chmod 700 /data/keys
+RUN mkdir -p /data/files /data/keys /data/context-token /data/status /data/archive && chown node:node /data/files /data/keys /data/context-token /data/status /data/archive && chmod 700 /data/keys /data/context-token
 # The build id GET /version reports (#892): the release workflow passes the git SHA, and its committer date as
 # LUDY_BUILD_TIME, which orders builds for the API's /readyz (worker build >= API build, #1952).
 # Last, so a new SHA rebuilds no layer above.

@@ -1,0 +1,1260 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Resilient offline upload client and idempotent drain controller for mobile meeting recordings (issue #4889, Slice 3b).
+// Creates the meeting via oRPC `meetings.create` with confirmed consent, then seals & uploads audio via `POST /api/meetings/:id/media`
+// (direct multipart or staged presigned `meeting_audio` grant), cleans up temp files on completion/discard, and isolates per-tenant scopes.
+
+import {
+  isMfaRequired,
+  isOrgAccessRevoked,
+  isStepUpRequired,
+  isUnauthenticated,
+  requestHeaders,
+  type LudyClient,
+} from '@ludy/client';
+import type { CryptoPort } from '../../auth/pkce.ts';
+import { normalizeServerUrl } from '../../config.ts';
+import type { RecordedMeetingAudio } from '../../platform/audio-recorder.ts';
+import { isSafeLocalReceiptUri, type ReceiptBlobPort } from '../../platform/media.ts';
+import { createIdempotencyKey } from '../approvals/format.ts';
+import { isAuthBlockingError, isLikelyNetworkError, readErrorCodeAndStatus } from '../approvals/model.ts';
+import { computeRetryBackoffMs } from '../capture/queue.ts';
+import {
+  fetchCaptureServerConfig,
+  isSafePresignedUrl,
+  type CaptureServerConfig,
+  type UploadFailureKind,
+} from '../capture/uploader.ts';
+import { isRateLimitedError, type OrgRole } from '../conversations/model.ts';
+import { isMeetingForbiddenError, isMeetingsModuleUnavailableError } from './model.ts';
+import {
+  DIRECT_MEETING_UPLOAD_MAX_BYTES,
+  MAX_MEETING_AUDIO_BYTES,
+  validatePreRecordingConsent,
+  validateRecordedAudioAsset,
+  type AudioAssetValidationReason,
+  type ConsentGateErrorReason,
+  type MeetingConsentPolicy,
+  type MeetingLanguage,
+} from './recording-model.ts';
+import type { MeetingVisibility } from './model.ts';
+import {
+  MAX_RECORDING_QUEUE_ITEMS,
+  fileKeyOf,
+  queueHasRoomForRecording,
+  MAX_RECORDING_RETRY_ATTEMPTS,
+  type MeetingRecordingQueueStore,
+  type MeetingRecordingScope,
+  type QueuedMeetingRecording,
+} from './recording-queue.ts';
+
+export type MeetingRecordingUploadOutcome =
+  | { ok: true; meetingId: string; fileId: string | null }
+  | {
+      ok: false;
+      kind: UploadFailureKind | 'stale';
+      code: string | null;
+      retryAfterSeconds: number | null;
+    };
+
+export interface MeetingRecordingUploadDeps {
+  createClient: (serverUrl: string, orgSlug: string, accessToken: string) => LudyClient;
+  fetchFn: typeof fetch;
+  getAccessToken: () => Promise<string | null>;
+  blobPort: ReceiptBlobPort;
+  deleteLocalFile?: (uri: string) => Promise<void>;
+  streamLocalFileInFormData?: boolean;
+  now: () => number;
+  onKernelError?: (error: unknown) => void;
+  getServerConfig?: (serverUrl: string) => Promise<CaptureServerConfig>;
+}
+
+interface ParsedProblemBody {
+  code: string | null;
+  message: string | null;
+}
+
+async function parseErrorBody(response: Response): Promise<ParsedProblemBody> {
+  try {
+    const raw: unknown = await response.json();
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { code: null, message: null };
+    const obj = raw as Record<string, unknown>;
+    const code = typeof obj['code'] === 'string' && obj['code'].trim() ? obj['code'].trim() : null;
+    const message =
+      typeof obj['detail'] === 'string' && obj['detail'].trim()
+        ? obj['detail'].trim()
+        : typeof obj['message'] === 'string' && obj['message'].trim()
+          ? obj['message'].trim()
+          : null;
+    return { code, message };
+  } catch {
+    return { code: null, message: null };
+  }
+}
+
+function parseRetryAfterSeconds(response: Response): number | null {
+  const raw = response.headers.get('retry-after');
+  if (!raw) return null;
+  const parsed = Number(raw.trim());
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  return Math.ceil(parsed);
+}
+
+function bytesToBlob(bytes: Uint8Array, mimeType: string): Blob {
+  if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength && bytes.buffer instanceof ArrayBuffer) {
+    return new Blob([bytes.buffer], { type: mimeType });
+  }
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return new Blob([copy], { type: mimeType });
+}
+
+function canStreamLocalAudioUri(item: QueuedMeetingRecording, streamLocalFileInFormData: boolean | undefined): boolean {
+  return Boolean(
+    streamLocalFileInFormData &&
+      item.uri &&
+      item.uri.startsWith('file://') &&
+      isSafeLocalReceiptUri(item.uri),
+  );
+}
+
+function appendAudioFormFile(
+  form: FormData,
+  item: QueuedMeetingRecording,
+  bytes: Uint8Array | null,
+  streamLocalFileInFormData: boolean,
+): void {
+  if (streamLocalFileInFormData && bytes === null && item.uri && item.uri.startsWith('file://') && isSafeLocalReceiptUri(item.uri)) {
+    (form as unknown as { append(name: string, value: { uri: string; name: string; type: string }): void }).append(
+      'file',
+      { uri: item.uri, name: item.filename, type: item.mimeType },
+    );
+    return;
+  }
+  if (!bytes) {
+    throw new Error('LOCAL_FILE_MISSING');
+  }
+  form.append('file', bytesToBlob(bytes, item.mimeType), item.filename);
+}
+
+function normalizeFailureCode(status: number, body: ParsedProblemBody): string {
+  if (status === 413 || body.code === 'FILE_TOO_LARGE' || body.code === 'TOO_LARGE') {
+    return 'TOO_LARGE';
+  }
+  if (body.code === 'CONSENT_METHOD_NOT_ALLOWED') {
+    return 'CONSENT_METHOD_NOT_ALLOWED';
+  }
+  if (
+    body.code === 'MODULE_DISABLED' ||
+    body.code === 'MODULE_OFF' ||
+    body.code === 'APP_DISABLED' ||
+    (status === 404 && Boolean(body.message && /mô-đun|module|chưa được bật|chưa bật|disabled/i.test(body.message)))
+  ) {
+    return 'MEETINGS_MODULE_OFF';
+  }
+  if (body.code) return body.code;
+  return `HTTP_${status}`;
+}
+
+function classifyHttpError(
+  status: number,
+  body: ParsedProblemBody,
+  retryAfterSeconds: number | null,
+  onKernelError?: (error: unknown) => void,
+): Extract<MeetingRecordingUploadOutcome, { ok: false }> {
+  const synthetic = { status, code: body.code ?? undefined, message: body.message ?? undefined };
+  if (isMfaRequired(synthetic) || isStepUpRequired(synthetic)) {
+    return { ok: false, kind: 'mfa', code: body.code ?? 'MFA_REQUIRED', retryAfterSeconds: null };
+  }
+  if (isUnauthenticated(synthetic) || isOrgAccessRevoked(synthetic)) {
+    onKernelError?.(synthetic);
+    return { ok: false, kind: 'auth', code: body.code ?? 'UNAUTHORIZED', retryAfterSeconds: null };
+  }
+  const normalizedCode = normalizeFailureCode(status, body);
+  if (status === 429 || status === 503 || status >= 500 || status === 408) {
+    return {
+      ok: false,
+      kind: 'transient',
+      code: normalizedCode,
+      retryAfterSeconds,
+    };
+  }
+  return {
+    ok: false,
+    kind: 'permanent',
+    code: normalizedCode,
+    retryAfterSeconds: null,
+  };
+}
+
+function classifyRpcError(
+  error: unknown,
+  onKernelError?: (error: unknown) => void,
+): Extract<MeetingRecordingUploadOutcome, { ok: false }> {
+  if (isMfaRequired(error) || isStepUpRequired(error)) {
+    return { ok: false, kind: 'mfa', code: readErrorCodeAndStatus(error).code ?? 'MFA_REQUIRED', retryAfterSeconds: null };
+  }
+  if (isAuthBlockingError(error)) {
+    onKernelError?.(error);
+    return { ok: false, kind: 'auth', code: readErrorCodeAndStatus(error).code ?? 'UNAUTHORIZED', retryAfterSeconds: null };
+  }
+  const { code, status } = readErrorCodeAndStatus(error);
+  if (code === 'CONSENT_METHOD_NOT_ALLOWED') {
+    return { ok: false, kind: 'permanent', code: 'CONSENT_METHOD_NOT_ALLOWED', retryAfterSeconds: null };
+  }
+  if (isMeetingsModuleUnavailableError(error)) {
+    return { ok: false, kind: 'permanent', code: 'MEETINGS_MODULE_OFF', retryAfterSeconds: null };
+  }
+  if (isMeetingForbiddenError(error)) {
+    return { ok: false, kind: 'permanent', code: 'FORBIDDEN', retryAfterSeconds: null };
+  }
+  const rate = isRateLimitedError(error);
+  if (rate.rateLimited) {
+    return {
+      ok: false,
+      kind: 'transient',
+      code: 'RATE_LIMITED',
+      retryAfterSeconds: rate.retryAfterSeconds,
+    };
+  }
+  if (isLikelyNetworkError(error)) {
+    return { ok: false, kind: 'transient', code: 'NETWORK_ERROR', retryAfterSeconds: null };
+  }
+  // The first call with this key is still being handled: ask again, it will answer with its meeting.
+  if (status === 409 && code === 'RETRY') {
+    return { ok: false, kind: 'transient', code: 'RETRY', retryAfterSeconds: null };
+  }
+  if (status !== null && (status >= 500 || status === 408)) {
+    return { ok: false, kind: 'transient', code: code ?? `HTTP_${status}`, retryAfterSeconds: null };
+  }
+  // The key was used before with other details: the same call would be refused again, so it is not tried by itself. The member's own retry sends it with a new key.
+  if (status === 422 && code === 'IDEMPOTENCY_MISMATCH') {
+    return { ok: false, kind: 'permanent', code: 'IDEMPOTENCY_MISMATCH', retryAfterSeconds: null };
+  }
+  return { ok: false, kind: 'permanent', code: code ?? 'REFUSED', retryAfterSeconds: null };
+}
+
+async function resolveAudioBytes(
+  item: QueuedMeetingRecording,
+  memoryBytes: Uint8Array | null,
+  blobPort: ReceiptBlobPort,
+): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; code: string }> {
+  if (memoryBytes && memoryBytes.byteLength > 0) {
+    if (memoryBytes.byteLength > MAX_MEETING_AUDIO_BYTES) return { ok: false, code: 'TOO_LARGE' };
+    return { ok: true, bytes: memoryBytes };
+  }
+  if (!item.uri || !isSafeLocalReceiptUri(item.uri)) {
+    return { ok: false, code: 'LOCAL_FILE_MISSING' };
+  }
+  try {
+    const bytes = await blobPort.readBytes(item.uri);
+    if (bytes.byteLength === 0) return { ok: false, code: 'EMPTY_FILE' };
+    if (bytes.byteLength > MAX_MEETING_AUDIO_BYTES) return { ok: false, code: 'TOO_LARGE' };
+    return { ok: true, bytes };
+  } catch {
+    return { ok: false, code: 'LOCAL_FILE_UNREADABLE' };
+  }
+}
+
+function parseMediaUploadResponse(raw: unknown): string | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj['fileId'] === 'string' && obj['fileId'].trim().length > 0) {
+    return obj['fileId'].trim();
+  }
+  return null;
+}
+
+async function uploadDirectAudio(params: {
+  origin: string;
+  headers: Record<string, string>;
+  meetingId: string;
+  item: QueuedMeetingRecording;
+  bytes: Uint8Array | null;
+  streamLocalFileInFormData: boolean;
+  fetchFn: typeof fetch;
+  onKernelError?: (error: unknown) => void;
+}): Promise<MeetingRecordingUploadOutcome | { retryWithStaged: true }> {
+  const form = new FormData();
+  form.append('kind', 'audio');
+  if (params.item.lengthSeconds !== null && params.item.lengthSeconds > 0) {
+    form.append('lengthSeconds', String(params.item.lengthSeconds));
+  }
+  appendAudioFormFile(form, params.item, params.bytes, params.streamLocalFileInFormData);
+
+  let response: Response;
+  try {
+    response = await params.fetchFn(`${params.origin}/api/meetings/${encodeURIComponent(params.meetingId)}/media`, {
+      method: 'POST',
+      headers: params.headers,
+      body: form,
+      credentials: 'omit',
+      cache: 'no-store',
+      redirect: 'error',
+    });
+  } catch (error) {
+    return {
+      ok: false,
+      kind: 'transient',
+      code: isLikelyNetworkError(error) ? 'NETWORK_ERROR' : 'REQUEST_ERROR',
+      retryAfterSeconds: null,
+    };
+  }
+
+  if (!response.ok) {
+    const body = await parseErrorBody(response);
+    if (response.status === 409 && body.code === 'MEDIA_ALREADY_RECORDED') {
+      return { ok: true, meetingId: params.meetingId, fileId: params.item.serverFileId ?? null };
+    }
+    if (
+      response.status === 413 &&
+      (body.code === 'STAGED_UPLOAD_REQUIRED' ||
+        (body.code === 'TOO_LARGE' && Boolean(body.message?.includes('/api/files/uploads'))))
+    ) {
+      return { retryWithStaged: true };
+    }
+    return classifyHttpError(response.status, body, parseRetryAfterSeconds(response), params.onKernelError);
+  }
+
+  const fileId = parseMediaUploadResponse(await response.json().catch(() => null));
+  if (!fileId) {
+    return { ok: false, kind: 'transient', code: 'INVALID_RESPONSE', retryAfterSeconds: null };
+  }
+  return { ok: true, meetingId: params.meetingId, fileId };
+}
+
+async function uploadStagedAudio(params: {
+  origin: string;
+  headers: Record<string, string>;
+  meetingId: string;
+  item: QueuedMeetingRecording;
+  bytes: Uint8Array | null;
+  streamLocalFileInFormData: boolean;
+  fetchFn: typeof fetch;
+  onKernelError?: (error: unknown) => void;
+}): Promise<MeetingRecordingUploadOutcome> {
+  let grantRes: Response;
+  try {
+    grantRes = await params.fetchFn(`${params.origin}/api/files/uploads`, {
+      method: 'POST',
+      headers: { ...params.headers, 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ purpose: 'meeting_audio' }),
+      credentials: 'omit',
+      cache: 'no-store',
+      redirect: 'error',
+    });
+  } catch {
+    return { ok: false, kind: 'transient', code: 'NETWORK_ERROR', retryAfterSeconds: null };
+  }
+
+  if (!grantRes.ok) {
+    const body = await parseErrorBody(grantRes);
+    return classifyHttpError(grantRes.status, body, parseRetryAfterSeconds(grantRes), params.onKernelError);
+  }
+
+  const grantRaw: unknown = await grantRes.json().catch(() => null);
+  const grantObj =
+    grantRaw && typeof grantRaw === 'object' && !Array.isArray(grantRaw)
+      ? (grantRaw as Record<string, unknown>)
+      : null;
+  const uploadId = typeof grantObj?.['uploadId'] === 'string' ? grantObj['uploadId'].trim() : '';
+  const grantUrl = grantObj?.['url'];
+  const fieldsRaw = grantObj?.['fields'];
+
+  if (
+    !uploadId ||
+    !isSafePresignedUrl(grantUrl, params.origin) ||
+    !fieldsRaw ||
+    typeof fieldsRaw !== 'object' ||
+    Array.isArray(fieldsRaw)
+  ) {
+    return { ok: false, kind: 'transient', code: 'INVALID_GRANT', retryAfterSeconds: null };
+  }
+
+  const bucketForm = new FormData();
+  for (const [k, v] of Object.entries(fieldsRaw as Record<string, unknown>)) {
+    if (typeof v === 'string') bucketForm.append(k, v);
+  }
+  appendAudioFormFile(bucketForm, params.item, params.bytes, params.streamLocalFileInFormData);
+
+  let bucketRes: Response;
+  try {
+    bucketRes = await params.fetchFn(grantUrl, {
+      method: 'POST',
+      body: bucketForm,
+      credentials: 'omit',
+      cache: 'no-store',
+      redirect: 'error',
+    });
+  } catch {
+    return { ok: false, kind: 'transient', code: 'STORAGE_NETWORK_ERROR', retryAfterSeconds: null };
+  }
+
+  if (!bucketRes.ok) {
+    return {
+      ok: false,
+      kind: bucketRes.status === 413 ? 'permanent' : 'transient',
+      code: bucketRes.status === 413 ? 'TOO_LARGE' : `STORAGE_HTTP_${bucketRes.status}`,
+      retryAfterSeconds: parseRetryAfterSeconds(bucketRes),
+    };
+  }
+
+  let completeRes: Response;
+  try {
+    completeRes = await params.fetchFn(`${params.origin}/api/meetings/${encodeURIComponent(params.meetingId)}/media`, {
+      method: 'POST',
+      headers: { ...params.headers, 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({
+        uploadId,
+        kind: 'audio',
+        ...(params.item.lengthSeconds !== null && params.item.lengthSeconds > 0
+          ? { lengthSeconds: params.item.lengthSeconds }
+          : {}),
+      }),
+      credentials: 'omit',
+      cache: 'no-store',
+      redirect: 'error',
+    });
+  } catch {
+    return { ok: false, kind: 'transient', code: 'NETWORK_ERROR', retryAfterSeconds: null };
+  }
+
+  if (!completeRes.ok) {
+    const body = await parseErrorBody(completeRes);
+    if (completeRes.status === 409 && body.code === 'MEDIA_ALREADY_RECORDED') {
+      return { ok: true, meetingId: params.meetingId, fileId: params.item.serverFileId ?? null };
+    }
+    return classifyHttpError(completeRes.status, body, parseRetryAfterSeconds(completeRes), params.onKernelError);
+  }
+
+  const fileId = parseMediaUploadResponse(await completeRes.json().catch(() => null));
+  if (!fileId) {
+    return { ok: false, kind: 'transient', code: 'INVALID_RESPONSE', retryAfterSeconds: null };
+  }
+  return { ok: true, meetingId: params.meetingId, fileId };
+}
+
+/**
+ * Creates the meeting via `client.meetings.create` (if not already created on an earlier attempt),
+ * then uploads & seals the recorded audio at `POST /api/meetings/:id/media`.
+ */
+export async function uploadMeetingRecordingToServer(
+  deps: MeetingRecordingUploadDeps,
+  input: {
+    scope: MeetingRecordingScope;
+    item: QueuedMeetingRecording;
+    memoryBytes: Uint8Array | null;
+    isActive?: () => boolean;
+    onMeetingCreated?: (meetingId: string) => Promise<void>;
+  },
+): Promise<MeetingRecordingUploadOutcome> {
+  if (input.isActive && !input.isActive()) {
+    return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+  }
+
+  const origin = normalizeServerUrl(input.scope.serverUrl);
+  if (!origin) {
+    return { ok: false, kind: 'permanent', code: 'INVALID_SERVER', retryAfterSeconds: null };
+  }
+
+  let token: string | null;
+  try {
+    token = await deps.getAccessToken();
+  } catch {
+    return { ok: false, kind: 'transient', code: 'NO_TOKEN', retryAfterSeconds: null };
+  }
+  if (!token) {
+    return { ok: false, kind: 'transient', code: 'NO_TOKEN', retryAfterSeconds: null };
+  }
+
+  const useStreamUri = !input.memoryBytes && canStreamLocalAudioUri(input.item, deps.streamLocalFileInFormData);
+  let audioBytes: Uint8Array | null = null;
+  let audioSizeBytes = input.item.sizeBytes;
+  if (useStreamUri) {
+    if (audioSizeBytes <= 0) {
+      return { ok: false, kind: 'permanent', code: 'EMPTY_FILE', retryAfterSeconds: null };
+    }
+    if (audioSizeBytes > MAX_MEETING_AUDIO_BYTES) {
+      return { ok: false, kind: 'permanent', code: 'TOO_LARGE', retryAfterSeconds: null };
+    }
+  } else {
+    const loaded = await resolveAudioBytes(input.item, input.memoryBytes, deps.blobPort);
+    if (!loaded.ok) {
+      return { ok: false, kind: 'permanent', code: loaded.code, retryAfterSeconds: null };
+    }
+    audioBytes = loaded.bytes;
+    audioSizeBytes = loaded.bytes.byteLength;
+  }
+
+  let meetingId = input.item.serverMeetingId;
+  if (!meetingId) {
+    if (input.isActive && !input.isActive()) {
+      return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+    }
+    try {
+      const client = deps.createClient(origin, input.scope.orgSlug, token);
+      const created = await client.meetings.create({
+        // A repeat of this call (the answer was lost) returns the meeting the first one made, not a second empty one.
+        ...(input.item.createKey ? { idempotencyKey: input.item.createKey } : {}),
+        title: input.item.title,
+        language: input.item.language,
+        visibility: input.item.visibility,
+        keepVideo: false,
+        liveNotes: false,
+        summaryTemplate: 'general',
+        consentMethod: input.item.consentMethod,
+        consentNoticeVersion: input.item.consentNoticeVersion,
+        ...(input.item.lengthSeconds !== null && input.item.lengthSeconds > 0
+          ? { lengthSeconds: input.item.lengthSeconds }
+          : {}),
+      });
+      if (input.isActive && !input.isActive()) {
+        return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+      }
+      meetingId = created.meetingId;
+      await input.onMeetingCreated?.(meetingId);
+    } catch (error) {
+      return classifyRpcError(error, deps.onKernelError);
+    }
+  }
+
+  if (input.isActive && !input.isActive()) {
+    return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+  }
+
+  const headers: Record<string, string> = {
+    ...requestHeaders(token, input.scope.orgSlug),
+    'x-idempotency-key': input.item.idempotencyKey,
+  };
+
+  const getServerConfig =
+    deps.getServerConfig ?? ((url: string) => fetchCaptureServerConfig(url, { fetchFn: deps.fetchFn, now: deps.now }));
+  const serverConfig = await getServerConfig(origin);
+
+  if (serverConfig.uploads === 'presigned' && audioSizeBytes > DIRECT_MEETING_UPLOAD_MAX_BYTES) {
+    return uploadStagedAudio({
+      origin,
+      headers,
+      meetingId,
+      item: input.item,
+      bytes: audioBytes,
+      streamLocalFileInFormData: useStreamUri,
+      fetchFn: deps.fetchFn,
+      onKernelError: deps.onKernelError,
+    });
+  }
+
+  const direct = await uploadDirectAudio({
+    origin,
+    headers,
+    meetingId,
+    item: input.item,
+    bytes: audioBytes,
+    streamLocalFileInFormData: useStreamUri,
+    fetchFn: deps.fetchFn,
+    onKernelError: deps.onKernelError,
+  });
+
+  if ('retryWithStaged' in direct) {
+    return uploadStagedAudio({
+      origin,
+      headers,
+      meetingId,
+      item: input.item,
+      bytes: audioBytes,
+      streamLocalFileInFormData: useStreamUri,
+      fetchFn: deps.fetchFn,
+      onKernelError: deps.onKernelError,
+    });
+  }
+
+  return direct;
+}
+
+export type EnqueueMeetingRecordingResult =
+  | { ok: true; item: QueuedMeetingRecording; items: QueuedMeetingRecording[] }
+  | {
+      ok: false;
+      reason: ConsentGateErrorReason | AudioAssetValidationReason | 'queue_full' | 'invalid_scope';
+    };
+
+export interface MeetingRecordingDrainResult {
+  items: QueuedMeetingRecording[];
+  uploadedCount: number;
+  failedCount: number;
+  remainingQueued: number;
+  stoppedReason: 'completed' | 'offline' | 'auth' | 'mfa' | 'stale-session';
+}
+
+export interface MeetingRecordingControllerDeps extends MeetingRecordingUploadDeps {
+  store: MeetingRecordingQueueStore;
+  crypto: CryptoPort;
+  isScopeActive?: (scope: MeetingRecordingScope) => boolean;
+}
+
+export interface MeetingRecordingController {
+  subscribe(listener: () => void): () => void;
+  load(scope: MeetingRecordingScope): Promise<QueuedMeetingRecording[]>;
+  enqueue(
+    scope: MeetingRecordingScope,
+    input: {
+      title: string;
+      language: MeetingLanguage;
+      visibility: MeetingVisibility;
+      consentMethod: string | null | undefined;
+      consentConfirmed: boolean;
+      consentPolicy: MeetingConsentPolicy;
+      role: OrgRole;
+      asset: RecordedMeetingAudio;
+    },
+    options?: { isOffline?: boolean; isReadOnly?: boolean; autoDrain?: boolean },
+  ): Promise<EnqueueMeetingRecordingResult>;
+  drain(
+    scope: MeetingRecordingScope,
+    options?: { force?: boolean; isOffline?: boolean; isReadOnly?: boolean },
+  ): Promise<MeetingRecordingDrainResult>;
+  retryItem(
+    scope: MeetingRecordingScope,
+    itemId: string,
+    options?: { isOffline?: boolean; isReadOnly?: boolean },
+  ): Promise<QueuedMeetingRecording[]>;
+  removeItem(scope: MeetingRecordingScope, itemId: string): Promise<QueuedMeetingRecording[]>;
+  clearCompleted(scope: MeetingRecordingScope): Promise<QueuedMeetingRecording[]>;
+  clearScope(scope: { serverUrl: string; orgId: string; userId: string; orgSlug?: string }): Promise<void>;
+  clearAll(): Promise<void>;
+  // True while an upload pass is running: the file sweep waits.
+  isBusy(): boolean;
+  // Tells the listeners the queue changed behind the controller's back (the file sweep removed an entry).
+  refresh(): void;
+}
+
+const MAX_DRAIN_PASSES = 3;
+
+// True when another entry of the scope names the same audio file (a recording saved again from the held card, say): its file is never deleted under it.
+function fileStillNamed(uri: string, remaining: readonly QueuedMeetingRecording[]): boolean {
+  const key = fileKeyOf(uri);
+  return remaining.some((item) => item.uri !== null && fileKeyOf(item.uri) === key);
+}
+
+export function createMeetingRecordingController(deps: MeetingRecordingControllerDeps): MeetingRecordingController {
+  const listeners = new Set<() => void>();
+  const activeDrains = new Map<string, Promise<MeetingRecordingDrainResult>>();
+  const pendingRedrain = new Map<string, { force: boolean }>();
+
+  // Of these files, the ones no entry of this scope or of any other account names. None when the queue cannot be read to tell: a file is kept, never deleted under an entry. One
+  // look at the queue serves all of them. `ownNames` is how many of the names the queue holds are the caller's own entry (an uploaded entry is still in the list).
+  async function unnamedFiles(uris: readonly (string | null)[], remaining: readonly QueuedMeetingRecording[], ownNames = 0): Promise<string[]> {
+    const candidates = uris.filter((uri): uri is string => Boolean(uri) && !fileStillNamed(uri as string, remaining));
+    if (candidates.length === 0) return [];
+    const snapshot = await deps.store.snapshot();
+    if (!snapshot.readable) return [];
+    const counts = new Map<string, number>();
+    for (const name of snapshot.names) counts.set(fileKeyOf(name), (counts.get(fileKeyOf(name)) ?? 0) + 1);
+    return candidates.filter((uri) => (counts.get(fileKeyOf(uri)) ?? 0) <= ownNames);
+  }
+
+  async function fileNamedElsewhere(uri: string, remaining: readonly QueuedMeetingRecording[], ownNames = 0): Promise<boolean> {
+    return (await unnamedFiles([uri], remaining, ownNames)).length === 0;
+  }
+
+  function emit(): void {
+    for (const listener of listeners) listener();
+  }
+
+  function scopeKey(scope: { serverUrl: string; orgId: string; userId: string }): string {
+    return `${scope.serverUrl}|${scope.orgId}|${scope.userId}`;
+  }
+
+  function isActive(scope: MeetingRecordingScope, expectedEpoch: number): boolean {
+    if (deps.store.epoch() !== expectedEpoch) return false;
+    if (deps.isScopeActive && !deps.isScopeActive(scope)) return false;
+    return true;
+  }
+
+  function writeOpts(scope: MeetingRecordingScope, expectedEpoch: number) {
+    return {
+      expectedEpoch,
+      isSessionStillActive: () => isActive(scope, expectedEpoch),
+    };
+  }
+
+  async function drainInternal(
+    scope: MeetingRecordingScope,
+    initialOptions?: { force?: boolean; isOffline?: boolean; isReadOnly?: boolean },
+  ): Promise<MeetingRecordingDrainResult> {
+    const key = scopeKey(scope);
+    const startEpoch = deps.store.epoch();
+    let initialItems = await deps.store.load(scope);
+
+    if (!isActive(scope, startEpoch)) {
+      deps.store.markScopeForRecovery(scope);
+      return { items: [], uploadedCount: 0, failedCount: 0, remainingQueued: 0, stoppedReason: 'stale-session' };
+    }
+
+    if (initialItems.some((item) => item.status === 'uploading')) {
+      const recoverRes = await deps.store.update(
+        scope,
+        (current) => {
+          if (!current.some((item) => item.status === 'uploading')) {
+            return { items: current, write: false, result: undefined };
+          }
+          const nowMs = deps.now();
+          return {
+            items: current.map((item) =>
+              item.status === 'uploading' ? { ...item, status: 'queued' as const, updatedAt: nowMs } : item,
+            ),
+            write: true,
+            result: undefined,
+          };
+        },
+        writeOpts(scope, startEpoch),
+      );
+      if (!isActive(scope, startEpoch)) {
+        deps.store.markScopeForRecovery(scope);
+        return { items: [], uploadedCount: 0, failedCount: 0, remainingQueued: 0, stoppedReason: 'stale-session' };
+      }
+      if (recoverRes.saved) {
+        initialItems = recoverRes.items;
+        emit();
+      }
+    }
+
+    if (initialOptions?.isOffline || initialOptions?.isReadOnly) {
+      const remainingQueued = initialItems.filter((i) => i.status === 'queued').length;
+      return { items: initialItems, uploadedCount: 0, failedCount: 0, remainingQueued, stoppedReason: 'offline' };
+    }
+
+    let uploadedCount = 0;
+    let failedCount = 0;
+    let stoppedReason: MeetingRecordingDrainResult['stoppedReason'] = 'completed';
+    const attemptedIds = new Set<string>();
+    let forcePass = initialOptions?.force === true;
+
+    for (let pass = 0; pass < MAX_DRAIN_PASSES; pass += 1) {
+      pendingRedrain.delete(key);
+      const snapshot = await deps.store.load(scope);
+      if (!isActive(scope, startEpoch)) {
+        stoppedReason = 'stale-session';
+        break;
+      }
+
+      const candidateIds = snapshot
+        .filter((item) => {
+          if (item.status !== 'queued' || attemptedIds.has(item.id)) return false;
+          if (forcePass) return true;
+          return item.nextRetryAt === null || item.nextRetryAt <= deps.now();
+        })
+        .map((item) => item.id);
+
+      for (const itemId of candidateIds) {
+        if (!isActive(scope, startEpoch)) {
+          stoppedReason = 'stale-session';
+          break;
+        }
+        attemptedIds.add(itemId);
+
+        const markRes = await deps.store.update<QueuedMeetingRecording | null>(
+          scope,
+          (current) => {
+            const target = current.find((i) => i.id === itemId);
+            if (!target || target.status !== 'queued') {
+              return { items: current, write: false, result: null };
+            }
+            // An entry saved before the create key existed (or one that lost it) gets its key HERE, in the same write that marks it uploading, before the first create call: a lost answer
+            // then repeats the call with the same key and finds the meeting the first call made, instead of making a second one (#5866). An entry that already has a meeting needs none.
+            const mintsKey = target.serverMeetingId === null && target.createKey === null;
+            const nextItem: QueuedMeetingRecording = { ...target, ...(mintsKey ? { createKey: createIdempotencyKey(deps.crypto) } : {}), status: 'uploading', updatedAt: deps.now() };
+            return {
+              items: current.map((i) => (i.id === itemId ? nextItem : i)),
+              write: true,
+              result: nextItem,
+            };
+          },
+          writeOpts(scope, startEpoch),
+        );
+        if (!markRes.saved) {
+          if (!isActive(scope, startEpoch)) {
+            stoppedReason = 'stale-session';
+            break;
+          }
+          continue;
+        }
+        if (!markRes.result) continue;
+        emit();
+
+        const uploadingItem = markRes.result;
+        const memBytes = deps.store.getMemoryBytes(scope, itemId);
+        let outcome: MeetingRecordingUploadOutcome;
+        try {
+          outcome = await uploadMeetingRecordingToServer(deps, {
+            scope,
+            item: uploadingItem,
+            memoryBytes: memBytes,
+            isActive: () => isActive(scope, startEpoch),
+            onMeetingCreated: async (createdMeetingId) => {
+              if (!isActive(scope, startEpoch)) return;
+              await deps.store.update(
+                scope,
+                (current) => {
+                  const target = current.find((i) => i.id === itemId);
+                  if (!target || target.serverMeetingId === createdMeetingId) {
+                    return { items: current, write: false, result: undefined };
+                  }
+                  return {
+                    items: current.map((i) =>
+                      i.id === itemId ? { ...i, serverMeetingId: createdMeetingId, updatedAt: deps.now() } : i,
+                    ),
+                    write: true,
+                    result: undefined,
+                  };
+                },
+                writeOpts(scope, startEpoch),
+              );
+            },
+          });
+        } catch {
+          outcome = {
+            ok: false,
+            kind: 'transient',
+            code: 'UNEXPECTED_ERROR',
+            retryAfterSeconds: null,
+          };
+        }
+
+        if (!isActive(scope, startEpoch) || (!outcome.ok && outcome.kind === 'stale')) {
+          stoppedReason = 'stale-session';
+          break;
+        }
+
+        const nowMs = deps.now();
+        const applyRes = await deps.store.update<'uploaded' | 'auth' | 'mfa' | 'permanent' | 'transient' | 'missing'>(
+          scope,
+          (current) => {
+            const target = current.find((i) => i.id === itemId);
+            if (!target) return { items: current, write: false, result: 'missing' };
+
+            if (outcome.ok) {
+              const updated: QueuedMeetingRecording = {
+                ...target,
+                status: 'uploaded',
+                serverMeetingId: outcome.meetingId,
+                serverFileId: outcome.fileId,
+                nextRetryAt: null,
+                retryable: false,
+                lastErrorCode: null,
+                updatedAt: nowMs,
+              };
+              return {
+                items: current.map((i) => (i.id === itemId ? updated : i)),
+                write: true,
+                result: 'uploaded',
+              };
+            }
+
+            if (outcome.kind === 'auth' || outcome.kind === 'mfa') {
+              const updated: QueuedMeetingRecording = {
+                ...target,
+                status: 'queued',
+                nextRetryAt: null,
+                lastErrorCode: outcome.code,
+                updatedAt: nowMs,
+              };
+              return {
+                items: current.map((i) => (i.id === itemId ? updated : i)),
+                write: true,
+                result: outcome.kind,
+              };
+            }
+
+            if (outcome.kind === 'permanent') {
+              // The meeting this entry named is gone from the server (erased, for example, after a lost answer): not tried again by itself, the meeting may have been deleted on
+              // purpose. The member's own retry makes a new meeting with a new create key and sends the recording to it.
+              const meetingGone = outcome.code === 'MEETING_NOT_FOUND' && target.serverMeetingId !== null;
+              // A create key the server saw with other details: visible, and the member's retry makes a new key.
+              const keyMismatch = outcome.code === 'IDEMPOTENCY_MISMATCH' && target.serverMeetingId === null;
+              const updated: QueuedMeetingRecording = {
+                ...target,
+                status: 'failed',
+                attempts: target.attempts + 1,
+                nextRetryAt: null,
+                retryable: meetingGone || keyMismatch,
+                lastErrorCode: outcome.code,
+                updatedAt: nowMs,
+              };
+              return {
+                items: current.map((i) => (i.id === itemId ? updated : i)),
+                write: true,
+                result: 'permanent',
+              };
+            }
+
+            const nextAttempts = target.attempts + 1;
+            const exhausted = nextAttempts >= MAX_RECORDING_RETRY_ATTEMPTS;
+            const backoffMs = computeRetryBackoffMs(nextAttempts, outcome.retryAfterSeconds);
+            const updated: QueuedMeetingRecording = {
+              ...target,
+              status: exhausted ? 'failed' : 'queued',
+              attempts: nextAttempts,
+              nextRetryAt: exhausted ? null : nowMs + backoffMs,
+              retryable: true,
+              lastErrorCode: outcome.code,
+              updatedAt: nowMs,
+            };
+            return {
+              items: current.map((i) => (i.id === itemId ? updated : i)),
+              write: true,
+              result: 'transient',
+            };
+          },
+          writeOpts(scope, startEpoch),
+        );
+
+        if (!applyRes.saved && applyRes.result !== 'missing') {
+          stoppedReason = 'stale-session';
+          break;
+        }
+
+        if (applyRes.result === 'uploaded') {
+          uploadedCount += 1;
+          deps.store.deleteMemoryBytes(scope, itemId);
+          // The entry that was just uploaded still names its file (it stays in the list until it is cleared): only the other entries count, here and in the whole queue (one of
+          // the names the queue holds is this entry's own).
+          if (uploadingItem.uri && deps.deleteLocalFile && !(await fileNamedElsewhere(uploadingItem.uri, applyRes.items.filter((i) => i.id !== itemId), applyRes.items.some((i) => i.id === itemId) ? 1 : 0))) {
+            await deps.deleteLocalFile(uploadingItem.uri).catch(() => undefined);
+          }
+        } else if (applyRes.result === 'permanent') {
+          failedCount += 1;
+          // An entry the member can retry (its meeting is gone) keeps its in-memory audio: a recording with no file behind it has nothing else to retry with.
+          if (applyRes.items.find((i) => i.id === itemId)?.retryable !== true) deps.store.deleteMemoryBytes(scope, itemId);
+        } else if (applyRes.result === 'auth') {
+          stoppedReason = 'auth';
+          emit();
+          break;
+        } else if (applyRes.result === 'mfa') {
+          stoppedReason = 'mfa';
+          emit();
+          break;
+        } else if (applyRes.result === 'transient') {
+          const itemAfter = applyRes.items.find((i) => i.id === itemId);
+          if (itemAfter?.status === 'failed') failedCount += 1;
+        }
+        emit();
+      }
+
+      if (stoppedReason !== 'completed') break;
+      const queuedRedrain = pendingRedrain.get(key);
+      if (!queuedRedrain) break;
+      forcePass = queuedRedrain.force;
+    }
+
+    pendingRedrain.delete(key);
+    if (stoppedReason === 'stale-session') {
+      deps.store.markScopeForRecovery(scope);
+    }
+    const finalItems = isActive(scope, startEpoch) ? await deps.store.load(scope) : [];
+    const remainingQueued = finalItems.filter((i) => i.status === 'queued').length;
+    return {
+      items: finalItems,
+      uploadedCount,
+      failedCount,
+      remainingQueued,
+      stoppedReason,
+    };
+  }
+
+  function drain(
+    scope: MeetingRecordingScope,
+    options?: { force?: boolean; isOffline?: boolean; isReadOnly?: boolean },
+  ): Promise<MeetingRecordingDrainResult> {
+    const key = scopeKey(scope);
+    const existing = activeDrains.get(key);
+    if (existing) {
+      if (!options?.isOffline && !options?.isReadOnly) {
+        const prev = pendingRedrain.get(key);
+        pendingRedrain.set(key, { force: Boolean(prev?.force || options?.force) });
+        // If our follow-up request arrived while store.load or an offline pass was finishing,
+        // chain a fresh drain pass once the active promise settles.
+        return existing.then((res) => {
+          if (pendingRedrain.has(key) && (res.stoppedReason === 'completed' || res.stoppedReason === 'offline')) {
+            const followUp = pendingRedrain.get(key);
+            pendingRedrain.delete(key);
+            return drain(scope, { ...options, force: Boolean(options?.force || followUp?.force) });
+          }
+          return res;
+        });
+      }
+      return existing;
+    }
+    const promise = drainInternal(scope, options).finally(() => {
+      if (activeDrains.get(key) === promise) {
+        activeDrains.delete(key);
+      }
+    });
+    activeDrains.set(key, promise);
+    return promise;
+  }
+
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+
+    load(scope) {
+      return deps.store.load(scope);
+    },
+
+    async enqueue(scope, input, options) {
+      if (!scope.serverUrl || !scope.orgId || !scope.orgSlug || !scope.userId) {
+        return { ok: false, reason: 'invalid_scope' };
+      }
+      const consent = validatePreRecordingConsent({
+        title: input.title,
+        language: input.language,
+        visibility: input.visibility,
+        consentMethod: input.consentMethod,
+        consentConfirmed: input.consentConfirmed,
+        consentPolicy: input.consentPolicy,
+        role: input.role,
+      });
+      if (!consent.ok) {
+        return { ok: false, reason: consent.reason };
+      }
+
+      const validatedAudio = validateRecordedAudioAsset(input.asset);
+      if (!validatedAudio.ok) {
+        return { ok: false, reason: validatedAudio.reason };
+      }
+
+      const startEpoch = deps.store.epoch();
+      if (!isActive(scope, startEpoch)) {
+        return { ok: false, reason: 'invalid_scope' };
+      }
+
+      const nowMs = deps.now();
+      const itemId = createIdempotencyKey(deps.crypto);
+      const idempotencyKey = createIdempotencyKey(deps.crypto);
+      const createKey = createIdempotencyKey(deps.crypto);
+      const newItem: QueuedMeetingRecording = {
+        id: itemId,
+        idempotencyKey,
+        createKey,
+        title: consent.value.title,
+        language: consent.value.language,
+        visibility: consent.value.visibility,
+        consentMethod: consent.value.consentMethod,
+        consentNoticeVersion: consent.value.consentNoticeVersion,
+        consentConfirmed: true,
+        filename: validatedAudio.value.filename,
+        mimeType: validatedAudio.value.mimeType,
+        sizeBytes: validatedAudio.value.sizeBytes,
+        lengthSeconds: validatedAudio.value.lengthSeconds,
+        uri: validatedAudio.value.uri,
+        status: 'queued',
+        attempts: 0,
+        nextRetryAt: null,
+        retryable: true,
+        lastErrorCode: null,
+        serverMeetingId: null,
+        serverFileId: null,
+        createdAt: nowMs,
+        updatedAt: nowMs,
+      };
+
+      if (validatedAudio.value.bytes && validatedAudio.value.bytes.byteLength > 0) {
+        deps.store.putMemoryBytes(scope, itemId, validatedAudio.value.bytes);
+      }
+
+      // Only the entries still waiting for their upload fill the queue; an uploaded entry (its audio file is already gone) is dropped, oldest first, to make room.
+      let pruned: QueuedMeetingRecording[] = [];
+      const updateRes = await deps.store.update<'added' | 'queue_full'>(
+        scope,
+        (current) => {
+          pruned = [];
+          if (!queueHasRoomForRecording(current)) {
+            return { items: current, write: false, result: 'queue_full' };
+          }
+          const kept = [...current];
+          while (kept.length >= MAX_RECORDING_QUEUE_ITEMS) {
+            const uploaded = kept.findIndex((item) => item.status === 'uploaded');
+            if (uploaded < 0) break;
+            const [dropped] = kept.splice(uploaded, 1);
+            if (dropped) pruned.push(dropped);
+          }
+          return { items: [...kept, newItem], write: true, result: 'added' };
+        },
+        writeOpts(scope, startEpoch),
+      );
+
+      if (updateRes.result === 'queue_full') {
+        deps.store.deleteMemoryBytes(scope, itemId);
+        return { ok: false, reason: 'queue_full' };
+      }
+      if (!updateRes.saved) {
+        deps.store.deleteMemoryBytes(scope, itemId);
+        return { ok: false, reason: 'invalid_scope' };
+      }
+
+      for (const dropped of pruned) deps.store.deleteMemoryBytes(scope, dropped.id);
+      // The file went with the upload; this only covers a delete that failed then.
+      if (deps.deleteLocalFile) {
+        for (const uri of await unnamedFiles(pruned.map((dropped) => dropped.uri), updateRes.items)) await deps.deleteLocalFile(uri).catch(() => undefined);
+      }
+
+      emit();
+
+      if (options?.autoDrain !== false && !options?.isOffline && !options?.isReadOnly) {
+        void drain(scope, {
+          isOffline: options?.isOffline,
+          isReadOnly: options?.isReadOnly,
+        });
+      }
+
+      return { ok: true, item: newItem, items: updateRes.items };
+    },
+
+    drain,
+
+    async retryItem(scope, itemId, options) {
+      const startEpoch = deps.store.epoch();
+      const res = await deps.store.update(
+        scope,
+        (current) => {
+          const target = current.find((i) => i.id === itemId);
+          if (!target || target.status === 'uploaded' || target.status === 'uploading') {
+            return { items: current, write: false, result: undefined };
+          }
+          // After "the meeting is gone", the retry starts over: no meeting id, and a new create key (the old one would return the same erased meeting for 7 days).
+          const startOver = (target.lastErrorCode === 'MEETING_NOT_FOUND' && target.serverMeetingId !== null) || (target.lastErrorCode === 'IDEMPOTENCY_MISMATCH' && target.serverMeetingId === null);
+          const updated: QueuedMeetingRecording = {
+            ...target,
+            ...(startOver ? { serverMeetingId: null, createKey: createIdempotencyKey(deps.crypto) } : {}),
+            status: 'queued',
+            attempts: 0,
+            nextRetryAt: null,
+            retryable: true,
+            lastErrorCode: null,
+            updatedAt: deps.now(),
+          };
+          return {
+            items: current.map((i) => (i.id === itemId ? updated : i)),
+            write: true,
+            result: undefined,
+          };
+        },
+        writeOpts(scope, startEpoch),
+      );
+      if (res.saved) emit();
+      if (!options?.isOffline && !options?.isReadOnly) {
+        void drain(scope, { force: true });
+      }
+      return res.items;
+    },
+
+    async removeItem(scope, itemId) {
+      const startEpoch = deps.store.epoch();
+      let removedUri: string | null = null;
+      const res = await deps.store.update(
+        scope,
+        (current) => {
+          const target = current.find((i) => i.id === itemId);
+          if (!target || target.status === 'uploading') {
+            return { items: current, write: false, result: undefined };
+          }
+          removedUri = target.uri;
+          return {
+            items: current.filter((i) => i.id !== itemId),
+            write: true,
+            result: undefined,
+          };
+        },
+        writeOpts(scope, startEpoch),
+      );
+      if (res.saved) {
+        deps.store.deleteMemoryBytes(scope, itemId);
+        if (removedUri && deps.deleteLocalFile && !(await fileNamedElsewhere(removedUri, res.items))) {
+          await deps.deleteLocalFile(removedUri).catch(() => undefined);
+        }
+        emit();
+      }
+      return res.items;
+    },
+
+    async clearCompleted(scope) {
+      const startEpoch = deps.store.epoch();
+      let removed: QueuedMeetingRecording[] = [];
+      const res = await deps.store.update(
+        scope,
+        (current) => {
+          removed = [];
+          const kept = current.filter((i) => {
+            if (i.status === 'uploaded') {
+              removed.push(i);
+              return false;
+            }
+            return true;
+          });
+          if (kept.length === current.length) return { items: current, write: false, result: undefined };
+          return { items: kept, write: true, result: undefined };
+        },
+        writeOpts(scope, startEpoch),
+      );
+      if (res.saved) {
+        for (const entry of removed) deps.store.deleteMemoryBytes(scope, entry.id);
+        // The file went with the upload; this covers a delete that failed then (the entry is the only thing that names it).
+        if (deps.deleteLocalFile) {
+          for (const uri of await unnamedFiles(removed.map((entry) => entry.uri), res.items)) await deps.deleteLocalFile(uri).catch(() => undefined);
+        }
+        emit();
+      }
+      return res.items;
+    },
+
+    async clearScope(scope) {
+      pendingRedrain.delete(scopeKey(scope));
+      const items = deps.deleteLocalFile
+        ? await deps.store.load({
+            serverUrl: scope.serverUrl,
+            orgId: scope.orgId,
+            orgSlug: scope.orgSlug ?? scope.orgId,
+            userId: scope.userId,
+          })
+        : [];
+      await deps.store.clearScope(scope);
+      // The entries go first, then the files they named, except a file an entry of another account on the phone still names (or when the queue cannot be read to tell): a file with no entry
+      // left to name it is the sweep's, never lost to a delete under another account's entry.
+      if (deps.deleteLocalFile) {
+        for (const uri of await unnamedFiles(items.map((i) => i.uri), [])) await deps.deleteLocalFile(uri).catch(() => undefined);
+      }
+      emit();
+    },
+
+    isBusy() {
+      return activeDrains.size > 0;
+    },
+
+    refresh() {
+      emit();
+    },
+
+    async clearAll() {
+      pendingRedrain.clear();
+      if (deps.deleteLocalFile) {
+        const scopes = await deps.store.listScopes();
+        const uris = new Set<string>();
+        for (const scope of scopes) {
+          const items = await deps.store.load(scope);
+          for (const item of items) {
+            if (item.uri) uris.add(item.uri);
+          }
+        }
+        await Promise.all(
+          Array.from(uris, (uri) => deps.deleteLocalFile!(uri).catch(() => undefined)),
+        );
+      }
+      await deps.store.clear();
+      emit();
+    },
+  };
+}

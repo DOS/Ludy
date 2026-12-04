@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Which call a join address names (ADR-0055 slice 1, #4123): the same call under every spelling of its address, and nothing guessed for an address that is not a meeting's.
 import { describe, expect, it } from 'vitest';
-import { CAPTURE_HEARTBEAT_SECONDS, CAPTURE_LOST_SECONDS, captureCallOf, normalizeCaptureCall, zCaptureHeartbeat, zCaptureKind, zCaptureRunning, zCaptureStart } from '../src/index.ts';
+import { CAPTURE_EVENT_AHEAD_MINUTES, CAPTURE_HEARTBEAT_SECONDS, CAPTURE_LOST_SECONDS, CAPTURE_SUGGEST_MINUTES, captureCallOf, normalizeCaptureCall, zCaptureDetachEvent, zCaptureHeartbeat, zCaptureKind, zCaptureRunning, zCaptureStart, zCaptureSuggest } from '../src/index.ts';
 
 describe('captureCallOf', () => {
   it('reads a Google Meet code, in any case and with a query or a trailing slash', () => {
@@ -79,7 +79,23 @@ describe('the capture shapes', () => {
     expect(zCaptureKind.options).toEqual(['extension', 'app', 'desktop']);
     expect(zCaptureRunning.parse({ kind: 'extension', since: '2027-01-20T07:02:00.000Z' })).toEqual({ kind: 'extension', since: '2027-01-20T07:02:00.000Z' });
     expect(zCaptureRunning.parse({ kind: 'desktop', since: '2027-01-20T07:02:00.000Z' })).toEqual({ kind: 'desktop', since: '2027-01-20T07:02:00.000Z' });
+    // The capture that holds it is the caller's own, of another meeting (the recorder rule, #5917): `own` is true or absent, never false.
+    expect(zCaptureRunning.parse({ kind: 'extension', since: '2027-01-20T07:02:00.000Z', own: true })).toEqual({ kind: 'extension', since: '2027-01-20T07:02:00.000Z', own: true });
+    expect(() => zCaptureRunning.parse({ kind: 'app', since: 'x', own: false })).toThrow();
     expect(() => zCaptureRunning.parse({ kind: 'extension', since: 'x', userId: 'u' })).toThrow();
     expect(() => zCaptureRunning.parse({ kind: 'bot', since: 'x' })).toThrow();
+  });
+
+  it('suggests the recorder\'s near events with an id, and at most one to ask about (#5830)', () => {
+    const id = '0195f2b0-0000-7000-8000-000000000001';
+    const event = { id, title: 'Họp khách', startsAt: '2027-01-20T07:00:00.000Z', endsAt: '2027-01-20T08:00:00.000Z', joinHost: 'meet.google.com' };
+    expect(zCaptureSuggest.parse({ enabled: true, events: [event], suggestedId: id })).toEqual({ enabled: true, events: [event], suggestedId: id });
+    expect(zCaptureSuggest.parse({ enabled: false, events: [], suggestedId: null }).suggestedId).toBeNull();
+    // The address is never sent, only its host; nothing else rides along.
+    expect(() => zCaptureSuggest.parse({ enabled: true, events: [{ ...event, joinUrl: 'https://meet.google.com/abc-defg-hij' }], suggestedId: null })).toThrow();
+    expect(() => zCaptureSuggest.parse({ enabled: true, events: Array.from({ length: 6 }, () => event), suggestedId: null })).toThrow();
+    expect(CAPTURE_SUGGEST_MINUTES).toBeLessThanOrEqual(CAPTURE_EVENT_AHEAD_MINUTES);
+    expect(zCaptureDetachEvent.parse({ meetingId: id })).toEqual({ meetingId: id });
+    expect(() => zCaptureDetachEvent.parse({})).toThrow();
   });
 });

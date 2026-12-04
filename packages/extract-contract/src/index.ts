@@ -18,7 +18,7 @@ import { z } from 'zod';
 // docx_merge_to_pdf: merges validated {{var_key}} placeholders inside a .docx template and renders a tagged A4 PDF (#5436).
 // marketplace_columns: the same kind of file when no platform profile fits its headers (#4035, #3850 slice 1b). The request is a JSON envelope (the file as base64, and with it the platform the person
 // picked and the column mapping to check); the answer is the masked sheet (header texts and the SHAPES of a few values, never a value, buyer columns blanked) or the result of checking the mapping on the real file.
-export const EXTRACT_KINDS = ['einvoice_xml', 'pdf_text', 'docx_text', 'docx_to_pdf', 'docx_merge_to_pdf', 'pdf_inspect', 'pdf_seal', 'pdf_embed_cms', 'mime', 'zip', 'portal_invoice_list', 'dsn', 'html_meta', 'feed', 'bank_statement', 'marketplace_orders', 'marketplace_income', 'marketplace_columns', 'hr_id_ocr'] as const;
+export const EXTRACT_KINDS = ['einvoice_xml', 'pdf_text', 'pdf_pages_text', 'docx_text', 'docx_to_pdf', 'docx_merge_to_pdf', 'pdf_inspect', 'pdf_seal', 'pdf_embed_cms', 'mime', 'zip', 'portal_invoice_list', 'dsn', 'html_meta', 'feed', 'bank_statement', 'marketplace_orders', 'marketplace_income', 'marketplace_columns', 'hr_id_ocr', 'hr_receipt_ocr'] as const;
 export type ExtractKind = (typeof EXTRACT_KINDS)[number];
 export const zExtractKind = z.enum(EXTRACT_KINDS);
 
@@ -115,6 +115,9 @@ export const EXTRACT_LIMITS = {
   maxSignDocxBytes: 10 * MiB,
   // PDPL-safe offline CCCD/BHXH image or PDF extraction (#5381 Stage 7D): processed in memory only.
   maxIdOcrBytes: 5 * MiB,
+  // Sandboxed offline business trip receipt/invoice extraction (#5420 Stage 8A): processed in memory only.
+  maxReceiptOcrBytes: 5 * MiB,
+  maxReceiptTextSnippetChars: 4_000,
   // Native .docx template merge (#5436): 10 MiB .docx (base64 ~13.4 MiB) + up to 40 variables / 500k total chars.
   maxDocxMergeVars: 40,
   maxDocxMergeVarValueChars: 500,
@@ -166,6 +169,7 @@ export function maxRequestBytes(kind: ExtractKind): number {
   if (kind === 'html_meta') return EXTRACT_LIMITS.maxHtmlBytes;
   if (kind === 'feed') return EXTRACT_LIMITS.maxFeedBytes;
   if (kind === 'hr_id_ocr') return EXTRACT_LIMITS.maxIdOcrBytes;
+  if (kind === 'hr_receipt_ocr') return EXTRACT_LIMITS.maxReceiptOcrBytes;
   return EXTRACT_LIMITS.maxFileBytes;
 }
 
@@ -1133,6 +1137,30 @@ export const zHrIdOcrResult = z.strictObject({
 });
 export type HrIdOcrResult = z.infer<typeof zHrIdOcrResult>;
 
+export const HR_RECEIPT_OCR_CATEGORIES = [
+  'transport',
+  'lodging',
+  'meal',
+  'client_hospitality',
+  'other',
+] as const;
+export type HrReceiptOcrCategory = (typeof HR_RECEIPT_OCR_CATEGORIES)[number];
+
+export const zHrReceiptOcrResult = z.strictObject({
+  ok: z.literal(true),
+  kind: z.literal('hr_receipt_ocr'),
+  format: z.enum(HR_ID_OCR_FORMATS),
+  textDetected: z.boolean(),
+  extractedChars: z.number().int().min(0).max(EXTRACT_LIMITS.maxTextChars),
+  textSnippet: z.string().max(EXTRACT_LIMITS.maxReceiptTextSnippetChars),
+  category: z.enum(HR_RECEIPT_OCR_CATEGORIES),
+  vendorName: z.string().min(1).max(200).nullable(),
+  invoiceNumber: z.string().min(1).max(100).nullable(),
+  expenseOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  amount: z.string().regex(/^\d{1,12}(\.\d{1,2})?$/).nullable(),
+});
+export type HrReceiptOcrResult = z.infer<typeof zHrReceiptOcrResult>;
+
 const MAX_SIGN_DOCX_BASE64_CHARS = Math.ceil(EXTRACT_LIMITS.maxSignDocxBytes / 3) * 4;
 
 export const zDocxMergeVariables = z
@@ -1198,12 +1226,17 @@ export const zDocxMergeToPdfPageDimension = z.strictObject({
   rotation: z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]),
 });
 
+export const zDocxMergeToPdfPage = zPdfInspectPage.extend({
+  text: z.string().max(EXTRACT_LIMITS.maxTextChars),
+});
+
 export const zDocxMergeToPdfResult = z.strictObject({
   ok: z.literal(true),
   kind: z.literal('docx_merge_to_pdf'),
   pdfBase64: z.base64().min(1).max(34 * MiB),
   pageCount: z.number().int().min(1).max(EXTRACT_LIMITS.maxPdfSignPages),
   pageDimensions: z.array(zDocxMergeToPdfPageDimension).min(1).max(EXTRACT_LIMITS.maxPdfSignPages),
+  pages: z.array(zDocxMergeToPdfPage).min(1).max(EXTRACT_LIMITS.maxPdfSignPages).optional(),
   warnings: z.array(zDocxToPdfWarning).max(DOCX_TO_PDF_WARNINGS.length),
   detectedVariables: z.array(zDocxMergeVariableKey).max(EXTRACT_LIMITS.maxDocxMergeVars).default([]),
   detectedTags: z.array(zPdfDetectedTag).max(EXTRACT_LIMITS.maxPdfDetectedTags).default([]),
@@ -1217,6 +1250,19 @@ export const zExtractSuccess = z.discriminatedUnion('kind', [
     kind: z.literal('pdf_text'),
     text: z.string().max(EXTRACT_LIMITS.maxTextChars),
     pages: z.number().int().min(0).max(EXTRACT_LIMITS.maxPages),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    kind: z.literal('pdf_pages_text'),
+    totalPages: z.number().int().min(0).max(EXTRACT_LIMITS.maxPages),
+    pages: z
+      .array(
+        z.strictObject({
+          page: z.number().int().min(1).max(EXTRACT_LIMITS.maxPages),
+          text: z.string().max(EXTRACT_LIMITS.maxTextChars),
+        }),
+      )
+      .max(EXTRACT_LIMITS.maxPdfSignPages),
   }),
   z.strictObject({
     ok: z.literal(true),
@@ -1239,6 +1285,7 @@ export const zExtractSuccess = z.discriminatedUnion('kind', [
   z.strictObject({ ok: z.literal(true), kind: z.literal('marketplace_income'), income: zExtractedMarketplaceIncome }),
   z.strictObject({ ok: z.literal(true), kind: z.literal('marketplace_columns'), columns: zExtractedMarketplaceColumns }),
   zHrIdOcrResult,
+  zHrReceiptOcrResult,
 ]);
 export type ExtractSuccess = z.infer<typeof zExtractSuccess>;
 

@@ -115,8 +115,8 @@ export const meetingsManifest = defineModule({
       meeting_highlight: columns(['org_id', 'id', 'meeting_id', 'created_by', 'start_seconds', 'end_seconds', 'created_at']),
       // The labels of a meeting (#4955): a short plain text the recorder typed, and who typed it; no transcript text. A label may still name a person, so it is personal data (#4964): the finder and the erasure reach it.
       meeting_label: columns(['org_id', 'id', 'meeting_id', 'created_by', 'created_at'], { label: 'pii' }),
-      // Links of a meeting to a party, a deal and a calendar event (L1, #2587): ids and a time, no text.
-      meeting_link: columns(['org_id', 'id', 'meeting_id', 'party_id', 'deal_id', 'calendar_event_id', 'created_by', 'created_at']),
+      // Links of a meeting to a party, a deal, a calendar event and a project (L1, #2587, #5887): ids and a time, no text.
+      meeting_link: columns(['org_id', 'id', 'meeting_id', 'party_id', 'deal_id', 'calendar_event_id', 'created_by', 'created_at', 'project_id']),
       // The recorder's own rough notes of a meeting (A5, #3163): read, written and deleted by the recorder alone. Free text, personal data.
       meeting_note: columns(['org_id', 'id', 'meeting_id', 'created_at', 'updated_at'], { body: 'pii' }),
       meeting_reader: columns(['org_id', 'id', 'meeting_id', 'user_id', 'created_at']),
@@ -132,6 +132,8 @@ export const meetingsManifest = defineModule({
       ]),
       // A member's own webhook for the minutes they publish (A6, #3164): definer-only. The address can carry a token in its path and the sealed secret is the broker's envelope, so both are sensitive.
       member_hook: columns(['org_id', 'id', 'user_id', 'fields', 'enabled', 'paused_reason', 'secret_hint', 'previous_until', 'failing_since', 'consecutive_failures', 'last_delivery_at', 'last_status', 'created_at', 'updated_at'], { url: 'sensitive', secret_sealed: 'sensitive', previous_sealed: 'sensitive' }),
+      // Id-only marker on an attendees-only meeting that published minutes were attached to HR (#5914, ADR-0063): visible strictly to the recorder, owners and admins.
+      minutes_hr_link: columns(['org_id', 'id', 'meeting_id', 'copy_id', 'created_by', 'created_at']),
       // The links to the published minutes for people outside the org (#4822): ids, times and a count; the token is kept only as a hash.
       minutes_link: columns(['org_id', 'id', 'meeting_id', 'token_sha256', 'expires_at', 'created_by', 'created_at', 'revoked_at', 'revoked_by', 'first_viewed_at', 'views']),
       // The minutes templates an org's owner or admin writes (#3578): a name and 1 to 8 sections (title, hint for Vy). Layout the org wrote, not personal data; the settings screen asks for no
@@ -140,9 +142,13 @@ export const meetingsManifest = defineModule({
       // The recorder's published second-language version of a meeting's minutes (#4777): read by the meeting's readers. The body (the reviewed translated text) is personal data.
       minutes_version: columns(['org_id', 'id', 'meeting_id', 'language', 'source_hash', 'published_by', 'source_run_id', 'published_at'], { body: 'pii' }),
       // Short-lived Vy daily briefing prep lines (#5080, ADR-0049): auto-expired at 36 hours, readable only in user and member_briefing contexts.
-      morning_brief_lines: columns(['org_id', 'id', 'user_id', 'meeting_id', 'expires_at', 'created_at'], { lines: 'pii' }),
+      morning_brief_lines: columns(['org_id', 'id', 'user_id', 'meeting_id', 'source_meeting_id', 'party_id', 'expires_at', 'created_at'], { lines: 'pii' }),
       // A member's own opt-in to the morning notice of the day's meetings (#3955, #5080): a time of day, their time zone, language, enabled, content mode, and Vy lines flag. One row per member, theirs alone; no title, name or text of a meeting is in it.
       morning_notice: columns(['org_id', 'id', 'user_id', 'send_minute', 'time_zone', 'language', 'enabled', 'content', 'vy_lines', 'created_at', 'updated_at']),
+      // Links a published meeting to the manual calendar blocks its recorder added (#6239): ids and language code only, no title or item text.
+      next_meeting_block: columns(['org_id', 'id', 'meeting_id', 'calendar_event_id', 'user_id', 'language', 'created_at']),
+      // A member's own write-once dismissal of the first-use sample meeting (#6178): one row per member who removed it; no meeting text or contacts.
+      sample_dismissal: columns(['org_id', 'id', 'user_id', 'dismissed_at']),
       // A member's own opt-in to the alert when a tracked word comes up in a new meeting (#4873): one row per member, theirs alone, and the language of their mail; no word, meeting or text.
       tracker_alert: columns(['org_id', 'id', 'user_id', 'language', 'created_at']),
       // The words an org tracks across its meetings (#4818): a term an owner chose, plain text, like a glossary term; no meeting text.

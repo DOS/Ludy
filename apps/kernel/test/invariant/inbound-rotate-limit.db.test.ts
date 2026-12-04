@@ -1,5 +1,5 @@
 // Invariant suite (Decision 7): the per-org rate limit on inbound address rotation (issue #113, plan §7.6). Every
-// rotation leaves a permanent tombstone in crove_kernel.inbound_address, so the definer refuses a rotation past the
+// rotation leaves a permanent tombstone in ludy_kernel.inbound_address, so the definer refuses a rotation past the
 // per-day or total limit, under a per-org lock with a bounded wait, and fails closed on a malformed limit setting.
 // Owners rotate with a fresh second factor, so these tests hold whether rotation is R2 or R3. Keep this directory
 // self-contained: import package code under test, never helpers from outside test/invariant/. Set
@@ -24,7 +24,7 @@ const DAY_S = 24 * 60 * 60;
 const suite = ADMIN ? describe : describe.skip;
 
 suite('inbound address rotation rate limit on PostgreSQL (#113)', () => {
-  const dbName = `crove_test_rotlimit_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_rotlimit_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -72,10 +72,10 @@ suite('inbound address rotation rate limit on PostgreSQL (#113)', () => {
   const footprint = (orgId: string) =>
     withAdmin(async (admin) => {
       const { rows } = await admin.query<{ rows: number; retired: number; token: string; audits: number }>(
-        `SELECT (SELECT count(*)::int FROM crove_kernel.inbound_address WHERE org_id = $1) AS rows,
-                (SELECT count(*)::int FROM crove_kernel.inbound_address WHERE org_id = $1 AND retired_at IS NOT NULL) AS retired,
-                (SELECT inbound_token FROM crove_kernel.tenant WHERE org_id = $1) AS token,
-                (SELECT count(*)::int FROM crove_kernel.audit_event
+        `SELECT (SELECT count(*)::int FROM ludy_kernel.inbound_address WHERE org_id = $1) AS rows,
+                (SELECT count(*)::int FROM ludy_kernel.inbound_address WHERE org_id = $1 AND retired_at IS NOT NULL) AS retired,
+                (SELECT inbound_token FROM ludy_kernel.tenant WHERE org_id = $1) AS token,
+                (SELECT count(*)::int FROM ludy_kernel.audit_event
                   WHERE org_id = $1 AND command = 'kernel.inbound.rotate' AND outcome = 'ok') AS audits`,
         [orgId],
       );
@@ -89,7 +89,7 @@ suite('inbound address rotation rate limit on PostgreSQL (#113)', () => {
       await admin.query('BEGIN');
       await admin.query('SET LOCAL session_replication_role = replica');
       await admin.query(
-        `UPDATE crove_kernel.inbound_address
+        `UPDATE ludy_kernel.inbound_address
             SET created_at = created_at - make_interval(hours => $2), retired_at = retired_at - make_interval(hours => $2)
           WHERE org_id = $1`,
         [orgId, hours],
@@ -107,9 +107,9 @@ suite('inbound address rotation rate limit on PostgreSQL (#113)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const appUrl = new URL(adminUrl);
-    appUrl.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
     pool = createDbPool({ connectionString: appUrl.toString(), max: 8 }, dbIds);
     db = createDb(pool);
@@ -192,8 +192,8 @@ suite('inbound address rotation rate limit on PostgreSQL (#113)', () => {
       await admin.query(
         `WITH ranked AS (
            SELECT id, (ARRAY[20, 10, 1])[row_number() OVER (ORDER BY retired_at)] AS hours
-           FROM crove_kernel.inbound_address WHERE org_id = $1 AND retired_at IS NOT NULL)
-         UPDATE crove_kernel.inbound_address a
+           FROM ludy_kernel.inbound_address WHERE org_id = $1 AND retired_at IS NOT NULL)
+         UPDATE ludy_kernel.inbound_address a
             SET created_at = a.created_at - make_interval(hours => r.hours), retired_at = a.retired_at - make_interval(hours => r.hours)
            FROM ranked r WHERE a.org_id = $1 AND a.id = r.id`,
         [org.orgId],
@@ -215,7 +215,7 @@ suite('inbound address rotation rate limit on PostgreSQL (#113)', () => {
     const org = await newOrg('deadlock');
     const before = await footprint(org.orgId);
     const appUrl = new URL(adminUrl);
-    appUrl.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
     const holder = createDbClient({ connectionString: adminUrl }, dbIds);
     const waiter = createDbClient({ connectionString: appUrl.toString() }, dbIds);
@@ -228,14 +228,14 @@ suite('inbound address rotation rate limit on PostgreSQL (#113)', () => {
       // The waiter does what the runtime does for a keyed command (the idempotency_key row takes a KEY SHARE lock on
       // the tenant row through its foreign key), then calls the definer, which waits for the per-org lock.
       await waiter.query('BEGIN');
-      await waiter.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [org.orgId, contextToken(org.owner, org.orgId)]);
+      await waiter.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [org.orgId, contextToken(org.owner, org.orgId)]);
       await waiter.query(
-        `INSERT INTO crove_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256) VALUES ($1, $2, $3, 'kernel.inbound.rotate', $4)`,
+        `INSERT INTO ludy_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256) VALUES ($1, $2, $3, 'kernel.inbound.rotate', $4)`,
         [org.orgId, `user:${org.owner}`, randomUUID(), '0'.repeat(64)],
       );
       const { rows: pid } = await waiter.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
       const started = Date.now();
-      const waiting = waiter.query('SELECT crove_kernel.inbound_rotate()').then(
+      const waiting = waiter.query('SELECT ludy_kernel.inbound_rotate()').then(
         () => null,
         (e: unknown) => e as { code?: string; message?: string; detail?: string },
       );
@@ -248,7 +248,7 @@ suite('inbound address rotation rate limit on PostgreSQL (#113)', () => {
         if (rows[0]?.waiting) break;
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
-      const holderRow = holder.query('SELECT 1 FROM crove_kernel.tenant WHERE org_id = $1 FOR UPDATE', [org.orgId]);
+      const holderRow = holder.query('SELECT 1 FROM ludy_kernel.tenant WHERE org_id = $1 FOR UPDATE', [org.orgId]);
       const refused = await waiting;
       // The waiter, which waited first, detects the deadlock (deadlock_timeout, 1s by default, well under the 3s lock
       // timeout) and the definer turns it into the busy refusal, never a raw 40P01.
@@ -323,8 +323,8 @@ suite('inbound address rotation rate limit on PostgreSQL (#113)', () => {
     // The session's own lock_timeout is restored after the lock: a later statement in the transaction is unaffected.
     const restored = await db.transaction().execute(async (trx) => {
       await sql`SELECT set_config('lock_timeout', '7s', true)`.execute(trx);
-      await sql`SELECT crove_kernel.enter_user_context(${org.orgId}::uuid, ${contextToken(org.owner, org.orgId)}::text)`.execute(trx);
-      await sql`SELECT crove_kernel.inbound_rotate()`.execute(trx);
+      await sql`SELECT ludy_kernel.enter_user_context(${org.orgId}::uuid, ${contextToken(org.owner, org.orgId)}::text)`.execute(trx);
+      await sql`SELECT ludy_kernel.inbound_rotate()`.execute(trx);
       const { rows } = await sql<{ lock_timeout: string }>`SELECT current_setting('lock_timeout') AS lock_timeout`.execute(trx);
       return rows[0]?.lock_timeout;
     });
@@ -334,13 +334,13 @@ suite('inbound address rotation rate limit on PostgreSQL (#113)', () => {
   it('fails closed on a malformed limit setting', async () => {
     const org = await newOrg('malformed');
     const before = await footprint(org.orgId);
-    for (const setting of ['crove.inbound_rotate_limit_per_day', 'crove.inbound_rotate_limit_total']) {
+    for (const setting of ['ludy.inbound_rotate_limit_per_day', 'ludy.inbound_rotate_limit_total']) {
       for (const value of ['0', '-1', 'abc', '1e3', '1.5', '9999999', ' 3']) {
         await expect(
           db.transaction().execute(async (trx) => {
-            await sql`SELECT crove_kernel.enter_user_context(${org.orgId}::uuid, ${contextToken(org.owner, org.orgId)}::text)`.execute(trx);
+            await sql`SELECT ludy_kernel.enter_user_context(${org.orgId}::uuid, ${contextToken(org.owner, org.orgId)}::text)`.execute(trx);
             await sql`SELECT set_config(${setting}, ${value}, true)`.execute(trx);
-            await sql`SELECT crove_kernel.inbound_rotate()`.execute(trx);
+            await sql`SELECT ludy_kernel.inbound_rotate()`.execute(trx);
           }),
         ).rejects.toThrow(/INBOUND_ROTATE_LIMIT_INVALID/);
       }

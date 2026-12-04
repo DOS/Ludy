@@ -154,6 +154,19 @@ describe('shell sign-in', () => {
     await t.shell.openLudy();
     expect(t.opened).toEqual([LUDY]);
   });
+
+  it('refuses desktop sign-in locally without opening a browser when desktopSignIn is false in /api/config', async () => {
+    const t = setup({
+      fetchImpl: async (url) => {
+        if (String(url).endsWith('/api/config')) return json(200, { desktopSignIn: false });
+        return json(200, {});
+      },
+    });
+    await t.shell.signIn();
+    expect(t.opened).toEqual([]);
+    expect(t.shell.model().auth.kind).toBe('signed-out');
+    expect(t.shell.model().notice).toContain('đã bị tắt');
+  });
 });
 
 describe('shell token check', () => {
@@ -180,6 +193,7 @@ describe('shell token check', () => {
     const fetchImpl: FetchLike = async (url) => {
       if (String(url).endsWith('/api/config')) return json(200, {});
       if (String(url).endsWith('/api/extension/token')) return json(200, { token: TOKEN, tokenId: 'tid', orgId: 'oid', scopes: [], expiresAt: '2027-02-01T00:00:00.000Z' });
+      if (String(url).endsWith('/api/extension/revoke')) return json(200, { tokenId: 'tid', revoked: true });
       return new Promise<Response>((resolve) => (release = resolve));
     };
     const t = setup({ fetchImpl });
@@ -193,6 +207,13 @@ describe('shell token check', () => {
     release(json(401, {}));
     await check;
     expect(t.shell.model()).toMatchObject({ auth: { kind: 'signed-out' }, notice: null });
+  });
+
+  it('keeps the count of recordings kept on this computer when the member signs out (#5860)', async () => {
+    const t = await signedIn();
+    t.shell.setCaptureState({ pendingRecordings: 2 });
+    await t.shell.signOut();
+    expect(t.shell.model()).toMatchObject({ auth: { kind: 'signed-out' }, capture: { pendingRecordings: 2, phase: 'idle', enabled: false } });
   });
 
   it('a server error does not sign out, it only marks the server unreachable', async () => {
@@ -221,11 +242,28 @@ describe('shell token check', () => {
     expect(SESSION_CHECK_INTERVAL_MS).toBe(15 * 60 * 1000);
   });
 
-  it('signing out clears the token locally', async () => {
+  it('signing out revokes the token on the server best-effort and clears it locally', async () => {
     const t = await signedIn();
     await t.shell.signOut();
+    expect(t.requests.some((r) => r.method === 'POST' && r.url === `${LUDY}/api/extension/revoke`)).toBe(true);
     expect(t.shell.model().auth.kind).toBe('signed-out');
     expect(t.files.size).toBe(0);
+
+    // Offline or server errors during revoke never block local sign-out.
+    const offline = setup({
+      fetchImpl: async (url) => {
+        if (String(url).endsWith('/api/extension/token')) return json(200, { token: TOKEN, tokenId: 'tid', orgId: 'oid', scopes: [], expiresAt: '2027-02-01T00:00:00.000Z' });
+        if (String(url).endsWith('/api/extension/revoke')) throw new Error('network down');
+        return json(200, {});
+      },
+    });
+    const pending = offline.shell.signIn();
+    await flush();
+    offline.answer({ code: CODE, org: 'acme' });
+    await pending;
+    await offline.shell.signOut();
+    expect(offline.shell.model().auth.kind).toBe('signed-out');
+    expect(offline.files.size).toBe(0);
   });
 });
 
@@ -391,5 +429,50 @@ describe('shell update checks', () => {
     expect(calls).toEqual([]);
     expect(shell.restartForUpdate()).toBe(false);
     shell.stop();
+  });
+
+  it('requests notifications and notes scopes cleanly and exposes D3 capability flags on currentSession()', async () => {
+    const t = setup({
+      fetchImpl: async (url) => {
+        if (String(url).endsWith('/api/config')) {
+          return json(200, { modules: ['notes'], meetingsDesktopCapture: false, uploads: 'direct' });
+        }
+        if (String(url).endsWith('/api/extension/token')) {
+          return json(200, {
+            token: TOKEN,
+            tokenId: 'tid',
+            orgId: 'oid',
+            userId: 'uid-1',
+            scopes: ['notifications', 'notes'],
+            expiresAt: '2027-02-01T00:00:00.000Z',
+          });
+        }
+        return json(200, {
+          tokenId: 'tid',
+          orgId: 'oid',
+          userId: 'uid-1',
+          client: 'desktop',
+          scopes: ['notifications', 'notes'],
+          expiresAt: '2027-02-01T00:00:00.000Z',
+          features: { meetings: false, agenda: false, notes: true },
+        });
+      },
+    });
+    const pending = t.shell.signIn();
+    await flush();
+    const connectUrl = new URL(t.opened[0]!);
+    expect(connectUrl.searchParams.get('scope')).toBe('notifications notes');
+    t.answer({ code: CODE, org: 'acme' });
+    await pending;
+    expect(t.shell.currentSession()).toMatchObject({
+      orgId: 'oid',
+      userId: 'uid-1',
+      notificationsEnabled: true,
+      notesEnabled: true,
+      d3ReconnectNeeded: false,
+    });
+    await t.shell.checkSessionNow();
+    expect(t.shell.currentSession()?.userId).toBe('uid-1');
+    t.shell.stop();
   });
 });

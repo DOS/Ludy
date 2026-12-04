@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The recording notice kit (Meetings A1, #3159): fixed text, a version, the meeting's language as the default.
 import { describe, expect, it } from 'vitest';
-import { beginRecording, isRecordingStopReason, noticeLanguageFor, noticeToCopy, otherNoticeLanguage, IMPORT_NOTICE, RECORDING_NOTICE, stopReasonForUpload, type ChunkStore, type RecordingMeta } from '../src/index.ts';
+import { beginRecording, isRecordingStopReason, noticeLanguageFor, noticeToCopy, otherNoticeLanguage, HR_MINUTES_COPY_NOTICE, IMPORT_NOTICE, IMPORT_WRITTEN_NOTICE, RECORDING_NOTICE, stopReasonForUpload, type ChunkStore, type RecordingMeta } from '../src/index.ts';
 
 describe('recording notice kit', () => {
   it('has a Vietnamese and an English text, a version, and says it awaits the lawyer (#2585)', () => {
@@ -36,11 +36,27 @@ describe('recording notice kit', () => {
     expect(IMPORT_NOTICE.text.en).toContain('platform showed its own recording notice');
     expect(IMPORT_NOTICE.text.en).toContain('never deletes');
     expect(IMPORT_NOTICE.text.en).toContain('transcribes the audio on its own');
+    // The written import notice does not claim the platform showed a notice (#5824); it says what Ludy does with the copy.
+    expect(IMPORT_WRITTEN_NOTICE.text.en).not.toContain('platform showed');
+    expect(IMPORT_WRITTEN_NOTICE.text.en).toContain('in writing');
+    expect(IMPORT_WRITTEN_NOTICE.text.en).toContain('never deletes');
+    expect(IMPORT_WRITTEN_NOTICE.reviewed).toBe(false);
+  });
+
+  it('has a separate HR minutes-copy notice (#5914, #5916) awaiting lawyer sign-off with both languages', () => {
+    expect(HR_MINUTES_COPY_NOTICE.version).toBe('2026-12-hrm-v1');
+    expect(HR_MINUTES_COPY_NOTICE.version.length).toBeLessThanOrEqual(20);
+    expect(HR_MINUTES_COPY_NOTICE.reviewed).toBe(false);
+    expect(HR_MINUTES_COPY_NOTICE.reviewIssue).toBe(5916);
+    expect(HR_MINUTES_COPY_NOTICE.text.vi).toContain('hồ sơ nhân sự');
+    expect(HR_MINUTES_COPY_NOTICE.text.vi).toContain('không gồm bản ghi âm, ghi hình hay bản chép lời');
+    expect(HR_MINUTES_COPY_NOTICE.text.en).toContain('HR file');
+    expect(HR_MINUTES_COPY_NOTICE.text.en).toContain('never the audio, video, or transcript');
   });
 
   it('has no em dash and no markup in any text', () => {
-    for (const text of [...Object.values(RECORDING_NOTICE.text), ...Object.values(IMPORT_NOTICE.text)]) {
-      expect(text).not.toMatch(/—|<|>/);
+    for (const text of [...Object.values(RECORDING_NOTICE.text), ...Object.values(IMPORT_NOTICE.text), ...Object.values(IMPORT_WRITTEN_NOTICE.text), ...Object.values(HR_MINUTES_COPY_NOTICE.text)]) {
+      expect(text).not.toMatch(/—|–|<|>/);
     }
   });
 });

@@ -1,5 +1,5 @@
 // Journal entry reversal (issue #138, External-tenant gate T3) on a real PostgreSQL 17. A reversal is a new entry
-// posted through crove_finance.post_journal_entry() whose lines mirror the original's; the pair nets to zero per
+// posted through ludy_finance.post_journal_entry() whose lines mirror the original's; the pair nets to zero per
 // account. It is a posting, so it runs only through an approved proposal (R3: P10 four-eyes, P11 step-up, P12), an
 // entry is reversed at most once even under concurrency, a reversal is never reversed, and the database holds every
 // writer to the mirror rules, counting lines the caller cannot see.
@@ -22,7 +22,7 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 // Lines with this memo are invisible to every tenant role (a stand-in for legal-entity policies, as in #76).
 const HIDDEN = 'outside-legal-entity-scope-138';
-const ROLES = ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_auth_reader'];
+const ROLES = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader'];
 
 type Line = { line_no: number; account_code: string; debit: string; credit: string; party_id?: string | null; memo?: string | null };
 
@@ -31,7 +31,7 @@ const mirror = (lines: Line[]): Line[] => lines.map((l) => ({ ...l, debit: l.cre
 const suite = ADMIN ? describe : describe.skip;
 
 suite('journal reversal on PostgreSQL (#138)', () => {
-  const dbName = `crove_test_reversal_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_reversal_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -79,7 +79,7 @@ suite('journal reversal on PostgreSQL (#138)', () => {
     const app = await connect(appUrl);
     await app.query('BEGIN');
     try {
-      await app.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+      await app.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
       const result = await fn(app);
       await app.query('COMMIT');
       return result;
@@ -91,7 +91,7 @@ suite('journal reversal on PostgreSQL (#138)', () => {
 
   const postSql = (c: pg.Client, date: string, lines: Line[], reverses: string | null = null) =>
     c
-      .query<{ id: string }>(`SELECT crove_finance.post_journal_entry($1::date, 'test', 'test', $2::uuid, $3::jsonb, $4::uuid) AS id`, [
+      .query<{ id: string }>(`SELECT ludy_finance.post_journal_entry($1::date, 'test', 'test', $2::uuid, $3::jsonb, $4::uuid) AS id`, [
         date,
         randomUUID(),
         JSON.stringify(lines),
@@ -116,16 +116,32 @@ suite('journal reversal on PostgreSQL (#138)', () => {
       { actor, orgId, idempotencyKey: randomUUID() },
     );
 
+  type Outcome<T> = { ok: true; value: T } | { ok: false; error: unknown };
+  const settle = <T>(promise: Promise<T>): Promise<Outcome<T>> =>
+    promise.then(
+      (value) => ({ ok: true, value }),
+      (error: unknown) => ({ ok: false, error }),
+    );
+
+  const reversalCount = (orgId: string, entryId: string) =>
+    withAdmin((a) =>
+      a
+        .query<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_finance.journal_entry WHERE org_id = $1 AND reverses_entry_id = $2`, [orgId, entryId])
+        .then((r) => r.rows[0]?.n ?? -1),
+    );
+
   // A second open proposal for an entry that already has one, copied as the database owner (authorId sets who asked).
   // A user's second request for the same entry is refused while the first is pending (#254), but a proposal raised
   // before that rule, or by any other writer, must still meet the checks at approval tested here.
-  const copyProposal = (orgId: string, id: string, authorId?: string) =>
+  const copyProposal = (orgId: string, id: string, authorId?: string, entryDateOverride?: string) =>
     withAdmin(async (a) => {
       const { rows } = await a.query<{ id: string }>(
-        `INSERT INTO crove_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors)
-         SELECT org_id, kind, command, title, payload, eligible_approvers, coalesce($3::jsonb, authors)
-         FROM crove_kernel.proposal WHERE org_id = $1 AND id = $2 RETURNING id`,
-        [orgId, id, authorId ? JSON.stringify([{ type: 'user', id: authorId }]) : null],
+        `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors)
+         SELECT org_id, kind, command, title,
+                CASE WHEN $4::text IS NULL THEN payload ELSE jsonb_set(payload, '{entryDate}', to_jsonb($4::text)) END,
+                eligible_approvers, coalesce($3::jsonb, authors)
+         FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2 RETURNING id`,
+        [orgId, id, authorId ? JSON.stringify([{ type: 'user', id: authorId }]) : null, entryDateOverride ?? null],
       );
       return { proposalId: rows[0]?.id ?? '' };
     });
@@ -146,9 +162,9 @@ suite('journal reversal on PostgreSQL (#138)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     appUrl = url.toString();
     pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
@@ -166,7 +182,7 @@ suite('journal reversal on PostgreSQL (#138)', () => {
     await join(team, users.owner, users.member, 'member@reversal.test', 'member');
     await join(team, users.owner, users.viewer, 'viewer@reversal.test', 'viewer');
     await withAdmin((a) =>
-      a.query(`CREATE POLICY crove_test_le_scope_138 ON crove_finance.journal_line AS RESTRICTIVE FOR SELECT TO crove_tenant
+      a.query(`CREATE POLICY ludy_test_le_scope_138 ON ludy_finance.journal_line AS RESTRICTIVE FOR SELECT TO ludy_tenant
                USING (memo IS DISTINCT FROM '${HIDDEN}')`),
     );
   });
@@ -193,25 +209,32 @@ suite('journal reversal on PostgreSQL (#138)', () => {
 
     const { net, lines, entry, proposal, audit } = await withAdmin(async (a) => {
       const n = await a.query<{ account_code: string; party_id: string | null; net: string }>(
-        `SELECT account_code, party_id, sum(debit - credit)::text AS net FROM crove_finance.journal_line
+        `SELECT account_code, party_id, sum(debit - credit)::text AS net FROM ludy_finance.journal_line
          WHERE org_id = $1 AND entry_id = ANY ($2::uuid[]) GROUP BY 1, 2 ORDER BY 1`,
         [solo, [soloEntry, soloReversal]],
       );
       const l = await a.query<Line>(
-        `SELECT line_no, account_code, debit::text, credit::text, party_id, memo FROM crove_finance.journal_line
+        `SELECT line_no, account_code, debit::text, credit::text, party_id, memo FROM ludy_finance.journal_line
          WHERE org_id = $1 AND entry_id = $2 ORDER BY line_no`,
         [solo, soloReversal],
       );
-      const e = await a.query(
-        `SELECT reverses_entry_id, source_type, source_id, created_by, entry_date::text FROM crove_finance.journal_entry WHERE org_id = $1 AND id = $2`,
+      const e = await a.query<{
+        reverses_entry_id: string | null;
+        source_type: string;
+        source_id: string;
+        source_revision: number;
+        created_by: string | null;
+        entry_date: string;
+      }>(
+        `SELECT reverses_entry_id, source_type, source_id, source_revision, created_by, entry_date::text FROM ludy_finance.journal_entry WHERE org_id = $1 AND id = $2`,
         [solo, soloReversal],
       );
-      const p = await a.query(`SELECT kind, command, status, authors, eligible_approvers FROM crove_kernel.proposal WHERE org_id = $1 AND id = $2`, [
+      const p = await a.query(`SELECT kind, command, status, authors, eligible_approvers FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`, [
         solo,
         proposalId,
       ]);
       const au = await a.query<{ command: string; outcome: string; proposal_id: string | null; detail: Record<string, unknown> }>(
-        `SELECT command, outcome, proposal_id, detail FROM crove_kernel.audit_event
+        `SELECT command, outcome, proposal_id, detail FROM ludy_kernel.audit_event
          WHERE org_id = $1 AND command IN ('kernel.proposal.request', 'finance.journal.prepare_reversal', 'kernel.proposal.approve', 'finance.journal.reverse')
          ORDER BY occurred_at, command`,
         [solo],
@@ -227,7 +250,15 @@ suite('journal reversal on PostgreSQL (#138)', () => {
       { line_no: 2, account_code: '1331', debit: '0.0000', credit: '10050.0000', party_id: null, memo: null },
       { line_no: 3, account_code: '331', debit: '110550.0000', credit: '0.0000', party_id: SALE[2]?.party_id, memo: 'Phải trả' },
     ]);
-    expect(entry).toEqual({ reverses_entry_id: soloEntry, source_type: 'kernel.proposal', source_id: proposalId, created_by: users.solo, entry_date: '2026-10-15' });
+    // ADR-0021 s5 (#1339): reversals post with source ('reversal', soloEntry), revision 1.
+    expect(entry).toEqual({
+      reverses_entry_id: soloEntry,
+      source_type: 'reversal',
+      source_id: soloEntry,
+      source_revision: 1,
+      created_by: users.solo,
+      entry_date: '2026-10-15',
+    });
     expect(proposal).toMatchObject({
       kind: 'finance.journal_reversal',
       command: 'finance.journal.reverse',
@@ -252,6 +283,7 @@ suite('journal reversal on PostgreSQL (#138)', () => {
 
   it('reverses an entry at most once, never reverses a reversal, and never dates one before the original', async () => {
     await expect(request(solo, users.solo, { entryId: soloEntry })).rejects.toMatchObject({ code: 'ALREADY_REVERSED', status: 409 });
+    expect(await reversalCount(solo, soloEntry)).toBe(1);
     await expect(request(solo, users.solo, { entryId: soloReversal })).rejects.toMatchObject({ code: 'ENTRY_IS_REVERSAL', status: 422 });
     const fresh = await original(users.solo, solo, SALE, '2026-10-10');
     await expect(request(solo, users.solo, { entryId: fresh, entryDate: '2026-10-09' })).rejects.toMatchObject({
@@ -262,15 +294,36 @@ suite('journal reversal on PostgreSQL (#138)', () => {
     // Another org's entry does not exist here.
     await expect(request(team, users.owner, { entryId: fresh })).rejects.toMatchObject({ code: 'ENTRY_NOT_FOUND', status: 404 });
 
-    // Two proposals for one entry: the second approval, after the first, is refused and leaves its proposal pending.
+    // Two proposals for one entry: the second approval, after the first with the same date, replays the existing
+    // reversal (ADR-0021 s5) and marks its proposal executed without creating a second reversal row.
     const first = await request(solo, users.solo, { entryId: fresh, entryDate: '2026-10-10' });
     const second = await copyProposal(solo, first.proposalId);
-    await approve(solo, asMfa(users.solo), first.proposalId);
-    await expect(approve(solo, asMfa(users.solo), second.proposalId)).rejects.toMatchObject({ code: 'ALREADY_REVERSED', status: 409 });
+    const firstDone = await approve(solo, asMfa(users.solo), first.proposalId);
+    await expect(approve(solo, asMfa(users.solo), second.proposalId)).resolves.toMatchObject({
+      journalEntryId: firstDone.journalEntryId,
+      reversedEntryId: fresh,
+    });
     const status = await withAdmin((a) =>
-      a.query<{ status: string }>(`SELECT status FROM crove_kernel.proposal WHERE org_id = $1 AND id = $2`, [solo, second.proposalId]),
+      a.query<{ status: string }>(`SELECT status FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`, [solo, second.proposalId]),
     );
-    expect(status.rows[0]?.status).toBe('pending');
+    expect(status.rows[0]?.status).toBe('executed');
+    expect(await reversalCount(solo, fresh)).toBe(1);
+
+    // A second reversal with a different date is always rejected (409 ALREADY_REVERSED on request, and 409
+    // IDEMPOTENCY_CONFLICT when approving a pre-existing proposal with another date).
+    const reversedOnce = await original(users.solo, solo, SALE, '2026-10-10');
+    const initialRev = await request(solo, users.solo, { entryId: reversedOnce, entryDate: '2026-10-12' });
+    await approve(solo, asMfa(users.solo), initialRev.proposalId);
+    await expect(request(solo, users.solo, { entryId: reversedOnce, entryDate: '2026-10-13' })).rejects.toMatchObject({
+      code: 'ALREADY_REVERSED',
+      status: 409,
+    });
+    const diffDateProposal = await copyProposal(solo, initialRev.proposalId, undefined, '2026-10-13');
+    await expect(approve(solo, asMfa(users.solo), diffDateProposal.proposalId)).rejects.toMatchObject({
+      code: 'IDEMPOTENCY_CONFLICT',
+      status: 409,
+    });
+    expect(await reversalCount(solo, reversedOnce)).toBe(1);
   });
 
   it('lets exactly one of two concurrent reversals of the same entry win', async () => {
@@ -278,14 +331,11 @@ suite('journal reversal on PostgreSQL (#138)', () => {
     const a = await request(solo, users.solo, { entryId: entry });
     const b = await copyProposal(solo, a.proposalId);
     const results = await Promise.allSettled([approve(solo, asMfa(users.solo), a.proposalId), approve(solo, asMfa(users.solo), b.proposalId)]);
-    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
-    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
-    expect(rejected).toHaveLength(1);
-    expect(rejected[0]?.reason).toMatchObject({ code: 'ALREADY_REVERSED', status: 409 });
-    const count = await withAdmin((c) =>
-      c.query<{ n: number }>(`SELECT count(*)::int AS n FROM crove_finance.journal_entry WHERE org_id = $1 AND reverses_entry_id = $2`, [solo, entry]),
-    );
-    expect(count.rows[0]?.n).toBe(1);
+    const fulfilled = results.filter((r): r is PromiseFulfilledResult<{ journalEntryId: string; reversedEntryId: string }> => r.status === 'fulfilled');
+    expect(fulfilled).toHaveLength(2);
+    expect(new Set(fulfilled.map((r) => r.value.journalEntryId)).size).toBe(1);
+    for (const f of fulfilled) expect(f.value.reversedEntryId).toBe(entry);
+    expect(await reversalCount(solo, entry)).toBe(1);
 
     // The same race in SQL, made deterministic: the second insert waits on the unique index, then fails when the
     // first commits.
@@ -293,10 +343,10 @@ suite('journal reversal on PostgreSQL (#138)', () => {
     const c1 = await connect(appUrl);
     const c2 = await connect(appUrl);
     await c1.query('BEGIN');
-    await c1.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [solo, contextToken(users.solo, solo)]);
+    await c1.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [solo, contextToken(users.solo, solo)]);
     await postSql(c1, '2026-10-15', mirror(SALE), target);
     await c2.query('BEGIN');
-    await c2.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [solo, contextToken(users.solo, solo)]);
+    await c2.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [solo, contextToken(users.solo, solo)]);
     const pid2 = (await c2.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]?.pid;
     const second = postSql(c2, '2026-10-15', mirror(SALE), target).then(
       () => null,
@@ -313,6 +363,47 @@ suite('journal reversal on PostgreSQL (#138)', () => {
     await c1.query('COMMIT');
     expect(await second).toMatchObject({ code: '23505', constraint: 'journal_entry_reverses_uq' });
     await c2.query('ROLLBACK');
+
+    // Deterministic SQL race on the ADR-0021 s5 reversal source ('reversal', original, revision 1): the second call
+    // waits on the source advisory lock, then replays the first reversal id for the same date and lines while a
+    // mismatched date is refused (IDEMPOTENCY_CONFLICT).
+    const replayTarget = await original(users.solo, solo, SALE);
+    const postReversalSource = (c: pg.Client, date: string, lines: Line[], reverses: string) =>
+      c
+        .query<{ id: string }>(
+          `SELECT ludy_finance.post_journal_entry($1::date, 'reversal', 'reversal', $2::uuid, $3::jsonb, $4::uuid, 1) AS id`,
+          [date, reverses, JSON.stringify(lines), reverses],
+        )
+        .then((r) => r.rows[0]?.id ?? '');
+    const r1 = await connect(appUrl);
+    const r2 = await connect(appUrl);
+    await r1.query('BEGIN');
+    await r1.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [solo, contextToken(users.solo, solo)]);
+    const firstReversalId = await postReversalSource(r1, '2026-10-15', mirror(SALE), replayTarget);
+    await r2.query('BEGIN');
+    await r2.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [solo, contextToken(users.solo, solo)]);
+    const r2Pid = (await r2.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]?.pid;
+    const replayCall = settle(postReversalSource(r2, '2026-10-15', mirror(SALE), replayTarget));
+    await withAdmin(async (adm) => {
+      for (let i = 0; i < 200; i++) {
+        const { rows } = await adm.query<{ waiting: boolean }>(
+          `SELECT wait_event_type = 'Lock' AND wait_event = 'advisory' AS waiting FROM pg_stat_activity WHERE pid = $1`,
+          [r2Pid],
+        );
+        if (rows[0]?.waiting) return;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      throw new Error('the second reversal source call never waited on the source lock');
+    });
+    await r1.query('COMMIT');
+    expect(await replayCall).toEqual({ ok: true, value: firstReversalId });
+    await r2.query('COMMIT');
+    expect(await reversalCount(solo, replayTarget)).toBe(1);
+    await expect(asApp(users.solo, solo, (c) => postReversalSource(c, '2026-10-16', mirror(SALE), replayTarget))).rejects.toMatchObject({
+      code: '23505',
+      message: 'IDEMPOTENCY_CONFLICT',
+      constraint: 'journal_entry_source_revision_key',
+    });
   });
 
   it('runs only through an approved proposal, with approval rights, four-eyes and step-up', async () => {
@@ -331,7 +422,7 @@ suite('journal reversal on PostgreSQL (#138)', () => {
     const byMember = await request(team, users.member, { entryId: entry });
     await expect(approve(team, asMfa(users.member), byMember.proposalId)).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
     const snapshot = await withAdmin((a) =>
-      a.query<{ eligible_approvers: string[] }>(`SELECT eligible_approvers FROM crove_kernel.proposal WHERE org_id = $1 AND id = $2`, [team, byMember.proposalId]),
+      a.query<{ eligible_approvers: string[] }>(`SELECT eligible_approvers FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`, [team, byMember.proposalId]),
     );
     expect([...(snapshot.rows[0]?.eligible_approvers ?? [])].sort()).toEqual([users.owner, users.admin].sort());
 
@@ -342,8 +433,12 @@ suite('journal reversal on PostgreSQL (#138)', () => {
     await expect(approve(team, asUser(users.owner), byAdmin.proposalId)).rejects.toMatchObject({ code: 'STEP_UP_REQUIRED', status: 403 });
     const done = await approve(team, asMfa(users.owner), byAdmin.proposalId);
     expect(done.reversedEntryId).toBe(entry);
-    // The member's earlier request is now refused on approval.
-    await expect(approve(team, asMfa(users.admin), byMember.proposalId)).rejects.toMatchObject({ code: 'ALREADY_REVERSED', status: 409 });
+    // The member's earlier request replays the existing reversal under ADR-0021 s5.
+    await expect(approve(team, asMfa(users.admin), byMember.proposalId)).resolves.toMatchObject({
+      journalEntryId: done.journalEntryId,
+      reversedEntryId: entry,
+    });
+    expect(await reversalCount(team, entry)).toBe(1);
   });
 
   it('refuses a second request for an entry while one is pending, also when both arrive at once (#254)', async () => {
@@ -355,7 +450,7 @@ suite('journal reversal on PostgreSQL (#138)', () => {
     await expect(request(team, users.admin, { entryId: entry.toUpperCase() })).rejects.toMatchObject(pending);
     // The stored payload holds the id lower-cased, so every request for the entry finds it.
     const stored = await withAdmin((a) =>
-      a.query<{ entry_id: string }>(`SELECT payload->>'entryId' AS entry_id FROM crove_kernel.proposal WHERE org_id = $1 AND id = $2`, [team, first.proposalId]),
+      a.query<{ entry_id: string }>(`SELECT payload->>'entryId' AS entry_id FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`, [team, first.proposalId]),
     );
     expect(stored.rows[0]?.entry_id).toBe(entry.toLowerCase());
 
@@ -363,9 +458,10 @@ suite('journal reversal on PostgreSQL (#138)', () => {
     await runtime.execute('kernel.proposal.reject', { id: first.proposalId }, { actor: asUser(users.admin), orgId: team });
     const again = await request(team, users.member, { entryId: entry.toUpperCase() });
     await expect(request(team, users.owner, { entryId: entry })).rejects.toMatchObject({ code: 'REVERSAL_PENDING', details: { proposalId: again.proposalId } });
-    // Once it is approved and posted, a request is refused as already reversed.
+    // Once it is approved and posted, a new request is refused as already reversed.
     await approve(team, asMfa(users.owner), again.proposalId);
     await expect(request(team, users.member, { entryId: entry })).rejects.toMatchObject({ code: 'ALREADY_REVERSED', status: 409 });
+    expect(await reversalCount(team, entry)).toBe(1);
 
     // Requests for one entry at once: exactly one proposal; every other request is refused as pending.
     const target = await original(users.owner, team, SALE);
@@ -379,7 +475,7 @@ suite('journal reversal on PostgreSQL (#138)', () => {
     }
     const open = await withAdmin((a) =>
       a.query<{ n: number }>(
-        `SELECT count(*)::int AS n FROM crove_kernel.proposal WHERE org_id = $1 AND kind = 'finance.journal_reversal' AND status = 'pending' AND payload->>'entryId' = $2`,
+        `SELECT count(*)::int AS n FROM ludy_kernel.proposal WHERE org_id = $1 AND kind = 'finance.journal_reversal' AND status = 'pending' AND payload->>'entryId' = $2`,
         [team, target],
       ),
     );
@@ -395,7 +491,7 @@ suite('journal reversal on PostgreSQL (#138)', () => {
     await holder.query('BEGIN');
     await holder.query(`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))`, [`finance.journal_reversal:${entry}`]);
     const { rows } = await holder.query<{ id: string }>(
-      `INSERT INTO crove_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors)
+      `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors)
        VALUES ($1, 'finance.journal_reversal', 'finance.journal.reverse', 'Đảo bút toán (đang ghi)', $2::jsonb, ARRAY[$3::uuid, $4::uuid], $5::jsonb)
        RETURNING id`,
       [
@@ -433,7 +529,7 @@ suite('journal reversal on PostgreSQL (#138)', () => {
     // Only the proposal in flight is open for the entry.
     const open = await withAdmin((a) =>
       a.query<{ id: string }>(
-        `SELECT id FROM crove_kernel.proposal WHERE org_id = $1 AND kind = 'finance.journal_reversal' AND status = 'pending' AND payload->>'entryId' = $2`,
+        `SELECT id FROM ludy_kernel.proposal WHERE org_id = $1 AND kind = 'finance.journal_reversal' AND status = 'pending' AND payload->>'entryId' = $2`,
         [team, entry],
       ),
     );
@@ -481,6 +577,23 @@ suite('journal reversal on PostgreSQL (#138)', () => {
       code: '23505',
       constraint: 'journal_entry_reverses_uq',
     });
+    // ADR-0021 s5 reversal source ('reversal', soloEntry, rev 1): replays cleanly, while a mismatched date,
+    // mismatched lines, or revision <> 1 stays refused.
+    const postReversalDirect = (date: string, lines: Line[], revision = 1) =>
+      asApp(users.solo, solo, (c) =>
+        c
+          .query<{ id: string }>(
+            `SELECT ludy_finance.post_journal_entry($1::date, 'test', 'reversal', $2::uuid, $3::jsonb, $2::uuid, $4::int) AS id`,
+            [date, soloEntry, JSON.stringify(lines), revision],
+          )
+          .then((r) => r.rows[0]?.id ?? ''),
+      );
+    await expect(postReversalDirect('2026-10-15', mirror(SALE))).resolves.toBe(soloReversal);
+    await expect(postReversalDirect('2026-10-16', mirror(SALE))).rejects.toMatchObject({ code: '23505' });
+    await expect(postReversalDirect('2026-10-15', changed)).rejects.toMatchObject({
+      code: expect.stringMatching(/^(23505|23514)$/),
+    });
+    await expect(postReversalDirect('2026-10-15', mirror(SALE), 2)).rejects.toMatchObject({ code: '23514', message: 'REVERSAL_REVISION' });
     // Another org's entry cannot be named: the link is (org_id, reverses_entry_id), and org_id is the context's.
     await expect(asApp(users.owner, team, (c) => postSql(c, '2026-10-15', mirror(SALE), entry))).rejects.toMatchObject({ code: '23503' });
 
@@ -490,13 +603,13 @@ suite('journal reversal on PostgreSQL (#138)', () => {
         await a.query('BEGIN');
         try {
           const { rows } = await a.query<{ id: string }>(
-            `INSERT INTO crove_finance.journal_entry (org_id, entry_date, description, source_type, source_id, reverses_entry_id)
+            `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, reverses_entry_id)
              VALUES ($1, '2026-10-15', 'direct', 'test', $2, $3) RETURNING id`,
             [solo, randomUUID(), entry],
           );
           for (const l of changed) {
             await a.query(
-              `INSERT INTO crove_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, memo)
+              `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, memo)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
               [solo, rows[0]?.id, l.line_no, l.account_code, l.debit, l.credit, l.party_id ?? null, l.memo ?? null],
             );
@@ -523,7 +636,7 @@ suite('journal reversal on PostgreSQL (#138)', () => {
         try {
           const original = (
             await a.query<{ id: string }>(
-              `INSERT INTO crove_finance.journal_entry (org_id, entry_date, description, source_type, source_id)
+              `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id)
                VALUES ($1, '2026-10-01', 'direct original', 'test', $2) RETURNING id`,
               [solo, randomUUID()],
             )
@@ -531,7 +644,7 @@ suite('journal reversal on PostgreSQL (#138)', () => {
           const insertLines = async (entry: string, lines: Line[]) => {
             for (const l of lines) {
               await a.query(
-                `INSERT INTO crove_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, memo)
+                `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, memo)
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
                 [solo, entry, l.line_no, l.account_code, l.debit, l.credit, l.party_id ?? null, l.memo ?? null],
               );
@@ -540,7 +653,7 @@ suite('journal reversal on PostgreSQL (#138)', () => {
           await insertLines(original, SALE);
           const reversal = (
             await a.query<{ id: string }>(
-              `INSERT INTO crove_finance.journal_entry (org_id, entry_date, description, source_type, source_id, reverses_entry_id)
+              `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, reverses_entry_id)
                VALUES ($1, '2026-10-15', 'direct reversal', 'test', $2, $3) RETURNING id`,
               [solo, randomUUID(), original],
             )
@@ -561,7 +674,7 @@ suite('journal reversal on PostgreSQL (#138)', () => {
     // One statement, so the immediate triggers fire after both lines exist and the balance check passes.
     const add = async (a: pg.Client, entry: string, lines: Line[]) => {
       await a.query(
-        `INSERT INTO crove_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit)
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit)
          SELECT $1, $2, l.line_no, l.account_code, l.debit, l.credit
          FROM jsonb_to_recordset($3::jsonb) AS l (line_no int, account_code text, debit numeric, credit numeric)`,
         [solo, entry, JSON.stringify(lines)],
@@ -597,7 +710,7 @@ suite('journal reversal on PostgreSQL (#138)', () => {
     const net = await withAdmin((a) =>
       a.query<{ n: number; nonzero: number }>(
         `SELECT count(*)::int AS n, count(*) FILTER (WHERE net <> 0)::int AS nonzero FROM (
-           SELECT line_no, sum(debit - credit) AS net FROM crove_finance.journal_line
+           SELECT line_no, sum(debit - credit) AS net FROM ludy_finance.journal_line
            WHERE org_id = $1 AND entry_id = ANY ($2::uuid[]) GROUP BY line_no) x`,
         [solo, [entry, journalEntryId]],
       ),
@@ -611,16 +724,16 @@ suite('journal reversal on PostgreSQL (#138)', () => {
       withAdmin(async (a) => {
         await a.query('BEGIN');
         try {
-          await a.query('ALTER TABLE crove_finance.journal_entry DISABLE TRIGGER USER');
-          await a.query('ALTER TABLE crove_finance.journal_line DISABLE TRIGGER USER');
-          await a.query('DELETE FROM crove_finance.journal_entry WHERE org_id = $1 AND id = $2', [solo, soloEntry]);
+          await a.query('ALTER TABLE ludy_finance.journal_entry DISABLE TRIGGER USER');
+          await a.query('ALTER TABLE ludy_finance.journal_line DISABLE TRIGGER USER');
+          await a.query('DELETE FROM ludy_finance.journal_entry WHERE org_id = $1 AND id = $2', [solo, soloEntry]);
         } finally {
           await a.query('ROLLBACK');
         }
       }),
     ).rejects.toMatchObject({ code: '23503', constraint: 'journal_entry_reverses_fk' });
     const still = await withAdmin((a) =>
-      a.query<{ n: number }>(`SELECT count(*)::int AS n FROM crove_finance.journal_entry WHERE org_id = $1 AND id = ANY ($2::uuid[])`, [
+      a.query<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_finance.journal_entry WHERE org_id = $1 AND id = ANY ($2::uuid[])`, [
         solo,
         [soloEntry, soloReversal],
       ]),
@@ -646,14 +759,14 @@ suite('journal reversal on PostgreSQL (#138)', () => {
       const g = await a.query<{ fn: string; role: string }>(
         `SELECT f AS fn, r AS role FROM unnest($1::text[]) f CROSS JOIN unnest($2::text[]) r
          WHERE has_function_privilege(r, f, 'EXECUTE') ORDER BY 1, 2`,
-        [['crove_finance.require_entry_mirrors(uuid,uuid)', 'crove_finance.post_journal_entry(date,text,text,uuid,jsonb,uuid)'], ROLES],
+        [['ludy_finance.require_entry_mirrors(uuid,uuid)', 'ludy_finance.post_journal_entry(date,text,text,uuid,jsonb,uuid)'], ROLES],
       );
       const s = await a.query<{ fn: string; owner: string; definer: boolean; config: string[]; public: boolean }>(
         `SELECT p.oid::regprocedure::text AS fn, pg_get_userbyid(p.proowner) AS owner, p.prosecdef AS definer, p.proconfig AS config,
                 EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) x WHERE x.grantee = 0) AS public
          FROM pg_proc p
-         WHERE p.oid IN ('crove_finance.post_journal_entry(date,text,text,uuid,jsonb,uuid)'::regprocedure,
-                         'crove_finance.post_journal_entry(date,text,text,uuid,jsonb)'::regprocedure)
+         WHERE p.oid IN ('ludy_finance.post_journal_entry(date,text,text,uuid,jsonb,uuid)'::regprocedure,
+                         'ludy_finance.post_journal_entry(date,text,text,uuid,jsonb)'::regprocedure)
          ORDER BY 1`,
       );
       return { grants: g.rows, shape: s.rows };
@@ -661,16 +774,16 @@ suite('journal reversal on PostgreSQL (#138)', () => {
     // The tenant role (and the API and worker login roles through it) may post; the definer owns it. Nobody may call
     // the mirror check directly.
     expect(grants).toEqual([
-      { fn: 'crove_finance.post_journal_entry(date,text,text,uuid,jsonb,uuid)', role: 'crove_app' },
-      { fn: 'crove_finance.post_journal_entry(date,text,text,uuid,jsonb,uuid)', role: 'crove_definer_tenant' },
-      { fn: 'crove_finance.post_journal_entry(date,text,text,uuid,jsonb,uuid)', role: 'crove_tenant' },
-      { fn: 'crove_finance.post_journal_entry(date,text,text,uuid,jsonb,uuid)', role: 'crove_worker' },
+      { fn: 'ludy_finance.post_journal_entry(date,text,text,uuid,jsonb,uuid)', role: 'ludy_app' },
+      { fn: 'ludy_finance.post_journal_entry(date,text,text,uuid,jsonb,uuid)', role: 'ludy_definer_tenant' },
+      { fn: 'ludy_finance.post_journal_entry(date,text,text,uuid,jsonb,uuid)', role: 'ludy_tenant' },
+      { fn: 'ludy_finance.post_journal_entry(date,text,text,uuid,jsonb,uuid)', role: 'ludy_worker' },
     ]);
     expect(shape).toEqual([
-      { fn: 'crove_finance.post_journal_entry(date,text,text,uuid,jsonb)', owner: 'crove_definer_tenant', definer: true, config: ['search_path=pg_catalog, pg_temp'], public: false },
-      { fn: 'crove_finance.post_journal_entry(date,text,text,uuid,jsonb,uuid)', owner: 'crove_definer_tenant', definer: true, config: ['search_path=pg_catalog, pg_temp'], public: false },
+      { fn: 'ludy_finance.post_journal_entry(date,text,text,uuid,jsonb)', owner: 'ludy_definer_tenant', definer: true, config: ['search_path=pg_catalog, pg_temp'], public: false },
+      { fn: 'ludy_finance.post_journal_entry(date,text,text,uuid,jsonb,uuid)', owner: 'ludy_definer_tenant', definer: true, config: ['search_path=pg_catalog, pg_temp'], public: false },
     ]);
     const app = await connect(appUrl);
-    await expect(app.query('SELECT crove_finance.require_entry_mirrors($1::uuid, $2::uuid)', [solo, soloReversal])).rejects.toThrow(/permission denied/);
+    await expect(app.query('SELECT ludy_finance.require_entry_mirrors($1::uuid, $2::uuid)', [solo, soloReversal])).rejects.toThrow(/permission denied/);
   });
 });

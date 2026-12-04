@@ -11,9 +11,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { Runtime, fileKey, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
+import type { Deal, PipelineStage, Quote, QuoteLinkCreated, QuoteSent } from '@ludy/kernel-contract';
+import { Runtime, contentGeneration, fileKey, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import type { ExtractClient } from '@ludy/extract-contract';
 import type { ParsedInvoice } from '@ludy/l10n-vn';
+import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { extractAndPropose, financeCommands, financeQueries } from '@ludy/mod-finance';
 import { orgPurgeCommand, parseOrgPurgeArgs, runOrgPurge, type HeldCheck } from '../src/org-purge.ts';
 import { inProcessExtract } from './extract-service.ts';
@@ -112,7 +114,7 @@ suite('org purge on PostgreSQL (#1024)', () => {
     const detail = await rt.query<{ revision: number }>('kernel.inbox.get', { id: proposalId }, { actor: asUser(owner), orgId: org.orgId });
     await rt.execute(
       'kernel.proposal.approve',
-      { acceptUnverifiedSignature: true, id: proposalId, revision: detail.revision, lineAccounts: [{ lineNo: 1, debitAccount: '6422' }] },
+      { acceptUnverifiedSignature: true, id: proposalId, revision: detail.revision, lineAccounts: [{ lineNo: 1, account: '6422' }] },
       // Four eyes (P10): the owner uploaded it, the admin approves.
       { actor: asMfa(member), orgId: org.orgId },
     );
@@ -868,7 +870,7 @@ suite('org purge on PostgreSQL (#1024)', () => {
     const proposalId = String(proposed.proposalId);
     expect(proposed.proposalId).toEqual(expect.any(String));
     const read = await rt.query<{ revision: number }>('kernel.inbox.get', { id: proposalId }, { actor: asUser(owner), orgId: org.orgId });
-    await rt.execute('kernel.proposal.edit', { id: proposalId, revision: read.revision, lineAccounts: [{ lineNo: 3, debitAccount: '6421' }] }, { actor: asUser(owner), orgId: org.orgId });
+    await rt.execute('kernel.proposal.edit', { id: proposalId, revision: read.revision, lineAccounts: [{ lineNo: 3, account: '6421' }] }, { actor: asUser(owner), orgId: org.orgId });
     const detail = await rt.query<{ revision: number }>('kernel.inbox.get', { id: proposalId }, { actor: asUser(member), orgId: org.orgId });
     await rt.execute(
       'kernel.proposal.approve',
@@ -958,7 +960,7 @@ suite('org purge on PostgreSQL (#1024)', () => {
     const detail = await rt.query<{ revision: number }>('kernel.inbox.get', { id: proposalId }, { actor: asUser(owner), orgId: org.orgId });
     await rt.execute(
       'kernel.proposal.approve',
-      { acceptUnverifiedSignature: true, id: proposalId, revision: detail.revision, lineAccounts: [{ lineNo: 1, debitAccount: '6422' }] },
+      { acceptUnverifiedSignature: true, id: proposalId, revision: detail.revision, lineAccounts: [{ lineNo: 1, account: '6422' }] },
       { actor: asMfa(member), orgId: org.orgId },
     );
 
@@ -1015,5 +1017,95 @@ suite('org purge on PostgreSQL (#1024)', () => {
     });
     // Deleting ludy_kernel.file before ludy_kernel.inbound_message means only kept files take ON DELETE SET NULL and emit a file stream hint.
     expect(payloads.filter((p) => p.startsWith(`${org.orgId} file `))).toEqual([`${org.orgId} file ${keptFileId}`]);
+  });
+
+  it('deletes quote_setting and quotes referencing logo files before ludy_kernel.file without FK errors (#2864)', async () => {
+    const crmRt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...crmCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries],
+    });
+    const lineItem = { kind: 'item' as const, description: 'Gói tư vấn', unit: 'gói', quantity: '1', unitPrice: '2000000', vatRate: '10%' };
+
+    const seedWithQuoteLogos = async (label: string) => {
+      const tag = `${label}-${randomUUID().slice(0, 8)}`;
+      const owner = await upsertIdentity(db, { issuer: 'test', subject: `owner-logo-${tag}`, email: `owner-logo-${tag}@purge.test`, name: null });
+      const org = await createOrg(crmRt, asUser(owner), `Công ty Logo ${tag}`);
+      const exec = <T>(command: string, input: unknown) => crmRt.execute<T>(command, input, { actor: asUser(owner), orgId: org.orgId });
+      const partyId = await admin((c) =>
+        c
+          .query<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind, tax_code, address) VALUES ($1, 'Khách báo giá', 'organization', '0312345678', '12 Lê Lợi') RETURNING id", [org.orgId])
+          .then((r) => r.rows[0]!.id),
+      );
+      await exec<PipelineStage[]>('crm.pipeline.setup', {});
+      const deal = await exec<Deal>('crm.deal.create', { partyId, title: `Cơ hội ${tag}`, amount: '2000000', expectedClose: '2026-12-31' });
+
+      const insertLogo = async (prefix: number[], suffix: string, contentType: 'image/png' | 'image/jpeg') => {
+        const bytes = new Uint8Array([...prefix, ...new TextEncoder().encode(suffix)]);
+        const sha = sha256Hex(bytes);
+        const storageKey = fileKey(org.orgId, sha);
+        await store.put(storageKey, bytes);
+        const fileId = await admin((c) =>
+          c
+            .query<{ id: string }>(
+              "INSERT INTO ludy_kernel.file (org_id, sha256, storage_key, generation, filename, content_type, size_bytes, source, image_width, image_height) VALUES ($1, $2, $3, $4, 'logo', $5, $6, 'social', 120, 40) RETURNING id",
+              [org.orgId, sha, storageKey, contentGeneration(sha), contentType, bytes.byteLength],
+            )
+            .then((r) => r.rows[0]!.id),
+        );
+        return { fileId, storageKey };
+      };
+
+      // Logo 1 is frozen onto a sent quote (quote_seller_logo_fk); logo 2 replaces it on quote_setting (quote_setting_logo_fk).
+      const logoSent = await insertLogo([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], `sent-${tag}`, 'image/png');
+      await exec('crm.quote_setting.logo_set', { fileId: logoSent.fileId });
+      const q1 = await exec<Quote>('crm.quote.save', { dealId: deal.id, lines: [] });
+      const q1Ready = await exec<Quote>('crm.quote.save', { quoteId: q1.id, version: q1.version, lines: [lineItem] });
+      const sent = await exec<QuoteSent>('crm.quote.send', { quoteId: q1Ready.id, version: q1Ready.version, via: 'link' });
+      await exec<QuoteLinkCreated>('crm.quote.create_link', { quoteId: sent.quote.id });
+
+      const logoLive = await insertLogo([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10], `live-${tag}`, 'image/jpeg');
+      await exec('crm.quote_setting.logo_set', { fileId: logoLive.fileId });
+      const q2 = await exec<Quote>('crm.quote.save', { dealId: deal.id, lines: [] });
+      await exec<Quote>('crm.quote.save', { quoteId: q2.id, version: q2.version, lines: [lineItem] });
+
+      return { org, logoSent, logoLive };
+    };
+
+    const target = await seedWithQuoteLogos('purge');
+    const survivor = await seedWithQuoteLogos('keep');
+
+    await offboard(target.org.orgId);
+    const { code } = await run(target.org.slug);
+    expect(code).toBe(0);
+    expect(await status(target.org.orgId)).toBe('closed');
+
+    // quote_link, quote_line, quote, quote_setting and both logo files (plus their blobs) are deleted cleanly.
+    expect(await count('ludy_crm.quote_link', target.org.orgId)).toBe(0);
+    expect(await count('ludy_crm.quote_line', target.org.orgId)).toBe(0);
+    expect(await count('ludy_crm.quote', target.org.orgId)).toBe(0);
+    expect(await count('ludy_crm.quote_setting', target.org.orgId)).toBe(0);
+    expect(await count('ludy_kernel.file', target.org.orgId)).toBe(0);
+    expect(store.blobs.has(target.logoSent.storageKey)).toBe(false);
+    expect(store.blobs.has(target.logoLive.storageKey)).toBe(false);
+    expect((await purgeAudits(target.org.orgId))[0]?.detail).toMatchObject({
+      blobs: { deleted: 2, held: 0 },
+      counts: {
+        keptFiles: 0,
+        deleted: expect.objectContaining({
+          'ludy_crm.quote_link': 1,
+          'ludy_crm.quote_line': 2,
+          'ludy_crm.quote': 2,
+          'ludy_crm.quote_setting': 1,
+          'ludy_kernel.file': 2,
+        }),
+      },
+    });
+
+    // The other active org's quote settings, quotes, logo files and blobs remain intact.
+    expect(await count('ludy_crm.quote_setting', survivor.org.orgId)).toBe(1);
+    expect(await count('ludy_crm.quote', survivor.org.orgId)).toBe(2);
+    expect(await count('ludy_kernel.file', survivor.org.orgId)).toBe(2);
+    expect(store.blobs.has(survivor.logoSent.storageKey)).toBe(true);
+    expect(store.blobs.has(survivor.logoLive.storageKey)).toBe(true);
   });
 });

@@ -11,15 +11,18 @@ import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { ErrorText } from './ui.tsx';
 import { PaneError, PanelSkeleton } from './conversation-states.tsx';
-import { useFormat } from '../i18n/provider.tsx';
+import { ContactOtherRow } from './conversation-contact-others.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { channelKindLabel } from '../lib/conversation-labels.ts';
 import { dismissContactMatch, dismissedContactMatches } from '../lib/conversation-dismissed.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import { canInsertQuoteLink } from '../lib/quote-reply.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
+import { handleInlineEscape, useInlineDisclosureFocus } from '../lib/conversation-focus.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { ContactDeals } from './contact-deals.tsx';
+import { meetingsInstalled } from './linked-meetings.tsx';
+import { MeetingAskThread } from './meeting-ask-customer.tsx';
 import { ConversationTasks } from './conversation-tasks.tsx';
 import { RoadmapSignalModal } from './roadmap-signal-modal.tsx';
 import { PersonalDataSection } from './conversation-erase.tsx';
@@ -73,7 +76,13 @@ export function ContactSuggestions({ conversationId, lastSeq, enabled = true }: 
       <p className="text-xs text-muted-foreground">{t('suggestedHint')}</p>
       <ul className="divide-y divide-border rounded-md border border-border">
         {candidates.map((c) => (
-          <li key={c.partyId} className="space-y-1.5 px-2 py-1.5">
+          <li
+            key={c.partyId}
+            className="space-y-1.5 px-2 py-1.5"
+            onKeyDown={(e) => {
+              if (confirming === c.partyId) handleInlineEscape(e, () => setConfirming(null), link.isPending);
+            }}
+          >
             <div className="space-y-1.5">
               <span className="block min-w-0">
                 <span className="block break-words text-foreground">{c.name}</span>
@@ -129,6 +138,9 @@ function LinkContact({ conversationId, defaultName, hasParty, paused = false, ma
   const [text, setText] = useState('');
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState(defaultName);
+  const createTriggerRef = useRef<HTMLButtonElement>(null);
+  const createInputRef = useRef<HTMLInputElement>(null);
+  useInlineDisclosureFocus({ open: creating && !masked, openTargetRef: createInputRef, returnTargetRef: createTriggerRef });
   const term = useDebounced(text.trim(), SEARCH_PAUSE_MS);
   const found = useQuery({ ...orpc.search.query.queryOptions({ input: { q: term } }), enabled: !paused && !masked && term.length >= 2 });
   const link = useMutation({
@@ -180,6 +192,7 @@ function LinkContact({ conversationId, defaultName, hasParty, paused = false, ma
       {creating ? (
         <form
           className="space-y-2"
+          onKeyDown={(e) => handleInlineEscape(e, () => setCreating(false), create.isPending)}
           onSubmit={(e: FormEvent) => {
             e.preventDefault();
             if (name.trim()) create.mutate();
@@ -188,19 +201,19 @@ function LinkContact({ conversationId, defaultName, hasParty, paused = false, ma
           <label className="block text-xs font-medium text-muted-foreground" htmlFor={`create-${conversationId}`}>
             {t('createName')}
           </label>
-          <Input id={`create-${conversationId}`} value={name} maxLength={200} onChange={(e) => setName(e.target.value)} />
+          <Input ref={createInputRef} id={`create-${conversationId}`} value={name} maxLength={200} onChange={(e) => setName(e.target.value)} />
           <div className="flex gap-2">
             <Button type="submit" size="sm" className={TOUCH_BUTTON} loading={create.isPending} disabled={name.trim() === ''}>
               {t('createSave')}
             </Button>
-            <Button type="button" size="sm" className={TOUCH_BUTTON} variant="ghost" onClick={() => setCreating(false)}>
+            <Button type="button" size="sm" className={TOUCH_BUTTON} variant="ghost" disabled={create.isPending} data-testid="contact-create-cancel" onClick={() => setCreating(false)}>
               {t('cancel')}
             </Button>
           </div>
           {create.error && <ErrorText>{errorMessage(create.error)}</ErrorText>}
         </form>
       ) : (
-        <Button type="button" size="sm" className={TOUCH_BUTTON} variant="outline" onClick={() => setCreating(true)}>
+        <Button ref={createTriggerRef} type="button" size="sm" className={TOUCH_BUTTON} variant="outline" data-testid="contact-create-open" onClick={() => setCreating(true)}>
           {t('create')}
         </Button>
       )}
@@ -225,9 +238,8 @@ export function ContactPanel({
   const t = useTranslations('conversations.contact');
   const tc = useTranslations('conversations');
   const tRoadmap = useTranslations('projects.roadmap.admin');
-  const f = useFormat();
   const contactName = useContactName();
-  const { canWrite, isAdmin } = useMe();
+  const { canWrite, canWriteDirect, isAdmin } = useMe();
   const [roadmapSignalOpen, setRoadmapSignalOpen] = useState(false);
   const detailOptions = orpc.conversations.get.queryOptions({ input: { conversationId } });
   const [denied, setDenied] = useState<{ id: string; error: Error } | null>(null);
@@ -287,6 +299,7 @@ export function ContactPanel({
     );
   }
   const { conversation: c, others } = detail.data;
+  const canWriteThread = canWrite && (c.kind === 'comment_thread' || canWriteDirect);
   const showPrivatePanel = !effectiveError;
   return (
     <>
@@ -316,15 +329,19 @@ export function ContactPanel({
           </p>
         </div>
       )}
-      {showPrivatePanel && canWrite && c.contact.partyId === null && <ContactSuggestions conversationId={conversationId} lastSeq={c.lastSeq} enabled={!paused && !hidePanelContent} />}
-      {canWrite && <LinkContact key={`${conversationId}:${c.contact.partyId ?? ''}`} conversationId={conversationId} defaultName={c.contact.displayName ?? ''} hasParty={c.contact.partyId !== null} paused={hidePanelContent} masked={Boolean(effectiveError)} />}
+      {showPrivatePanel && canWriteThread && c.contact.partyId === null && <ContactSuggestions conversationId={conversationId} lastSeq={c.lastSeq} enabled={!paused && !hidePanelContent} />}
+      {canWriteThread && <LinkContact key={`${conversationId}:${c.contact.partyId ?? ''}`} conversationId={conversationId} defaultName={c.contact.displayName ?? ''} hasParty={c.contact.partyId !== null} paused={hidePanelContent} masked={Boolean(effectiveError)} />}
       {/* The customer's open deals and "Thêm cơ hội" (#3648): where the chat turns into a sale. Everyone who can read the thread reads the deals; only those who may write add one. */}
       {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && installedModules().includes('crm') && (
         <ContactDeals key={`deals:${c.contact.partyId}`} contact={{ id: c.contact.partyId, name: c.contact.partyName ?? contactName(c.contact), kind: 'person', taxCode: null }} canEdit={canWrite} openOnly />
       )}
-      {canWrite && c.contact.partyId !== null && canInsertQuoteLink(c.kind) && <QuoteReplyInsert conversationId={conversationId} partyId={c.contact.partyId} canReply={detail.data.reply.allowed} paused={hidePanelContent} />}
-      {canWrite && c.contact.partyId !== null && canInsertQuoteLink(c.kind) && <FollowupReplyInsert conversationId={conversationId} partyId={c.contact.partyId} canReply={detail.data.reply.allowed} paused={hidePanelContent} />}
-      <ConversationTasks key={`tasks:${conversationId}`} conversationId={conversationId} channelName={c.channel.displayName} canWrite={canWrite} paused={paused || hidePanelContent} />
+      {/* Vy about this customer's meetings (#5980 step 2): a thread with a linked contact, and for email a sender the receiving server vouched for; the server decides again from the thread. */}
+      {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && meetingsInstalled() && (c.kind !== 'email' || c.senderUnverified === false) && (
+        <MeetingAskThread key={`ask:${conversationId}:${c.contact.partyId}`} conversationId={conversationId} partyId={c.contact.partyId} />
+      )}
+      {canWriteThread && c.contact.partyId !== null && canInsertQuoteLink(c.kind) && <QuoteReplyInsert conversationId={conversationId} partyId={c.contact.partyId} canReply={detail.data.reply.allowed} paused={hidePanelContent} />}
+      {canWriteThread && c.contact.partyId !== null && canInsertQuoteLink(c.kind) && <FollowupReplyInsert conversationId={conversationId} partyId={c.contact.partyId} canReply={detail.data.reply.allowed} paused={hidePanelContent} />}
+      <ConversationTasks key={`tasks:${conversationId}`} conversationId={conversationId} channelName={c.channel.displayName} canWrite={canWriteThread} paused={paused || hidePanelContent} />
       {showPrivatePanel && canWrite && installedModules().includes('projects') && (
         <div>
           <Button
@@ -360,18 +377,7 @@ export function ContactPanel({
           ) : (
             <ul className="divide-y divide-border rounded-md border border-border" data-testid="contact-others">
               {others.map((o) => (
-                <li key={o.id}>
-                  <button type="button" className="flex w-full flex-col gap-0.5 px-2 py-1.5 text-left hover:bg-muted" onClick={() => onOpen(o.id)}>
-                    <span className="flex items-center justify-between gap-2">
-                      <span className="truncate text-foreground">{o.channel.displayName}</span>
-                      <Badge variant="outline">{tc(`status.${o.status}`)}</Badge>
-                    </span>
-                    <span className="text-xs text-muted-foreground">
-                      {tc(`kind.${o.kind}`)}
-                      {o.lastMessageAt ? ` · ${f.dateTime(o.lastMessageAt)}` : ''}
-                    </span>
-                  </button>
-                </li>
+                <ContactOtherRow key={o.id} other={o} onOpen={onOpen} />
               ))}
             </ul>
           )}

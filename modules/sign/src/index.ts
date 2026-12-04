@@ -6,6 +6,7 @@ export {
   signCommands,
   type IssuedSigningLink,
 } from './commands.ts';
+export { parseFieldCondition, parseFieldFormula } from './shared.ts';
 export {
   SIGN_EVENT_TYPES,
   appendSigningEvent,
@@ -69,6 +70,7 @@ export {
 export {
   signQueries,
   type SignDiffSourceResult,
+  type SignFollowupAiSourceResult,
   type SignInspectJobData,
   type SignInspectJobDocumentData,
   type SignSealJobData,
@@ -81,13 +83,23 @@ export {
   type SignDiffPageText,
 } from './version-diff.ts';
 export {
+  FOLLOWUP_CONTRACT_TEMPLATES,
   STARTER_CONTRACT_TEMPLATES,
+  buildDefaultFollowupClauses,
+  buildFollowupContractFilename,
+  buildFollowupContractTitle,
   buildStarterContractClauses,
   buildStarterContractFilename,
   buildStarterContractTitle,
   formatContractDecimalAmount,
   neutralizeContractInputText,
+  relationshipToFollowupTemplateKind,
+  renderFollowupContractPdf,
   renderStarterContractPdf,
+  type FollowupContractClauseInput,
+  type FollowupContractParty,
+  type FollowupContractPdfInput,
+  type FollowupTemplateMeta,
   type RenderedStarterContractPdf,
   type StarterTemplateMeta,
 } from './contract-drafter.ts';
@@ -108,13 +120,19 @@ export {
   signProfileQueries,
 } from './profiles.ts';
 export {
+  buildVaultPortfolioSummary,
   foldVaultSearchText,
   parseSignVaultQuery,
   scoreSignVaultCandidates,
   signVaultQueries,
+  vaultPortfolioSummary,
   vaultSearch,
   type ParsedVaultQuery,
+  type PortfolioAggregationInputs,
   type SignVaultCandidateInput,
+  type SignVaultKycFindingInput,
+  type SignVaultPageTextInput,
+  type SignVaultPlaybookFindingInput,
 } from './vault.ts';
 export {
   signTemplateCommands,
@@ -128,6 +146,7 @@ export {
   addDaysIso,
   dayEpochDays,
   parseContractValueDecimal,
+  resolveSealedContractValueFromFields,
   signObligationCommands,
   signObligationQueries,
   signObligationsToday,
@@ -151,6 +170,8 @@ export {
   type SignAiProposedField,
   type SignAiRiskClause,
   type SignAiSource,
+  type SignLogicSuggestSource,
+  type SignPostSealSource,
 } from './ai.ts';
 export {
   SIGN_COMPLETED_MAIL_SOURCE,
@@ -311,3 +332,29 @@ export {
   trimDepositDecimalString,
   type SignDepositMatchCandidate,
 } from './deposit.ts';
+export {
+  buildDossierZipWithManifest,
+  sanitizeZipSegment,
+  type DossierZipEntryInput,
+} from './dossier-zip.ts';
+export {
+  buildAuditDossierCsv,
+  buildAuditDossierReadme,
+  buildAuditReadinessJson,
+  type SignDossierDataResult,
+} from './dossier.ts';
+export type { SignCommentDraftSource } from './comments.ts';
+export {
+  mapClosedBulkErrorCode,
+  signBulkCommands,
+  signBulkQueries,
+} from './bulk-send.ts';
+export {
+  SIGN_NOTIFYING_EVENTS,
+  signNotificationCommands,
+} from './notifications.ts';
+export {
+  signApprovalCommands,
+  signApprovalQueries,
+  type SignApprovalBriefSource,
+} from './approval.ts';

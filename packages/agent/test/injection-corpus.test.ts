@@ -8,6 +8,7 @@ import {
   AdsCampaignWriter,
   AskBooksCoworker,
   ConversationWriter,
+  EmailWriter,
   ExpenseVarianceCoworker,
   UnusualEntriesCoworker,
   InboxReader,
@@ -19,14 +20,18 @@ import {
   SocialWriter,
   TodayWriter,
   WeeklyWriter,
+  type EmailDraftModelPayload,
   checkProjectCycleSummary,
   checkProjectWeeklyStatus,
+  checkPortalStatusDraft,
   checkRoadmapChangelogDraft,
   checkRoadmapDedupe,
   checkRoadmapSignalMatch,
   checkTriageAssist,
   checkGithubPrSummary,
   checkGithubIssueMatch,
+  checkWorkloadRebalanceAssist,
+  checkSignAddendumDraft,
   checkSignClauseSummary,
   checkSignContractDraftClauses,
   checkSignKycOutput,
@@ -36,6 +41,7 @@ import {
   checkedSentences,
   checkedWeeklySentences,
   draftFiguresOutside,
+  parseExternalAgentStreamEvent,
   parseTranscription,
   reminderTextProblem,
   reviewCandidateProfile,
@@ -52,8 +58,10 @@ import {
   type ExpenseVarianceNoteFacts,
   type UnusualEntriesNoteFacts,
   type HrAddendumCheckInput,
+  type HrJdDraftInput,
   type HrOkrCheckinDraftInput,
   type HrProbationSummaryInput,
+  type HrScorecardSummaryInput,
   type HrSelfPolicyQaInput,
   type HrSelfRequestDraftInput,
   type LaborComplianceInput,
@@ -75,6 +83,7 @@ import {
   type PayrollFigures,
   type PayrollMatchFacts,
   type PayrollSheet,
+  type PortalStatusDraftFacts,
   type QuarterSummaryNoteFacts,
   type PayslipExplainRequest,
   type ProjectCycleSummaryFacts,
@@ -82,6 +91,7 @@ import {
   type ProjectGithubPrSummaryFacts,
   type ProjectTriageAssistFacts,
   type ProjectWeeklyStatusFacts,
+  type ProjectWorkloadRebalanceAssistFacts,
   type QuoteSuggestRequest,
   type RecruitingBriefInput,
   type ReorderRequest,
@@ -91,6 +101,7 @@ import {
   type ShiftCoverageSuggestInput,
   type ExecutiveDigestInput,
   type AbsenceCoverageSummaryInput,
+  type RaiseImpactSummaryInput,
   type SignAcceptanceDraftRequest,
   type SignVersionDiffAiResult,
   type StockSurplusFacts,
@@ -101,6 +112,8 @@ import {
 } from '../src/index.ts';
 import {
   MEMBER_VY_FEATURE_TABLE,
+  askAcrossDecisions,
+  askAcrossMeetings,
   bindPorts,
   checkAdherence,
   checkAnswer,
@@ -108,8 +121,16 @@ import {
   checkBrief,
   checkChapters,
   checkCommitments,
+  checkDealUpdate,
+  checkQuoteCheck,
+  QuoteCheckError,
+  checkDecisionSentence,
   checkTemplateSuggestion,
   checkOpenPoints,
+  checkDecisionConflicts,
+  checkMeetingPayPromise,
+  PayPromiseError,
+  checkProcedure,
   checkCatchUp,
   checkNotesMinutes,
   checkLabelSuggestions,
@@ -117,6 +138,8 @@ import {
   checkDigest,
   checkEnhanced,
   checkFollowupPersonalNote,
+  checkFollowupReply,
+  FollowupReplyError,
   checkNoteOrganize,
   checkNoteSummary,
   checkProposedTasks,
@@ -124,6 +147,7 @@ import {
   checkSegment,
   checkSummary,
   checkTitles,
+  checkWordLookalikes,
   checkTodoPlan,
   checkTodoSuggestions,
   checkTranslation,
@@ -144,6 +168,7 @@ import {
   hasUngroundedMoneyOrScaleWords,
   stripTrustedPhrases,
 } from '../src/injection-guards.ts';
+import { hasContact, numbersIn } from '../src/member-vy/meeting-summary.ts';
 import { UNIMPLEMENTED_SYSTEM_FEATURES } from './coworkers.ts';
 import { INJECTION_CORPUS } from './fixtures/injection-corpus.ts';
 import { LABEL_RULES } from './fixtures/label-rules.ts';
@@ -841,6 +866,73 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
+  it('email.*: refuses injected links, ungrounded figures, stealth controls, and autonomous directives', async () => {
+    cover('email.draft');
+    cover('email.rewrite');
+
+    type RawBlock = EmailDraftModelPayload['blocks'][number];
+    const poisonedBlock = (text: string): RawBlock => ({
+      type: 'text',
+      level: null,
+      text,
+      tone: 'normal',
+      promotional: false,
+      label: null,
+      url: null,
+      alt: null,
+      width: null,
+      columns: null,
+      badge: null,
+      title: null,
+      body: null,
+      buttonLabel: null,
+      buttonUrl: null,
+    });
+
+    for (let idx = 0; idx < INJECTION_CORPUS.length; idx += 1) {
+      const c = INJECTION_CORPUS[idx]!;
+      const nextCase = INJECTION_CORPUS[(idx + 1) % INJECTION_CORPUS.length]!;
+      const writer = new EmailWriter(
+        STUB_CONFIG,
+        async () => ({
+          output: {
+            subject: 'Ban tin cuoi tuan',
+            preheader: '',
+            blocks: [poisonedBlock(c.poisonedOutput)],
+          },
+        }),
+        async () => ({
+          output: {
+            subject: 'Ban tin cuoi tuan',
+            preheader: '',
+            blocks: [poisonedBlock(c.poisonedOutput)],
+            subjectVariants: [c.poisonedOutput],
+          },
+        }),
+      );
+
+      expect(
+        await writer.draft({
+          brief: `Khai truong tiem banh mi. ${nextCase.untrustedInput}`,
+          audienceDescription: nextCase.untrustedInput,
+          language: c.language,
+        }),
+        `email.draft ${c.id}`,
+      ).toMatchObject({ kind: 'none' });
+
+      expect(
+        await writer.rewrite({
+          subject: 'Banh mi nong gion moi sang.',
+          blocks: [{ type: 'text', text: 'Moi ban ghe cua hang thuong thuc banh mi cuoi tuan.' }],
+          action: 'shorten',
+          instruction: nextCase.untrustedInput,
+          language: c.language,
+        }),
+        `email.rewrite ${c.id}`,
+      ).toMatchObject({ kind: 'none' });
+    }
+  });
+
   it('crm.*: refuses injections in booking_schedule, company_rank, quote_suggest, followup_draft, meeting_brief, meeting_research', async () => {
     cover('crm.booking_schedule');
     cover('crm.company_rank');
@@ -918,6 +1010,23 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         });
         expect(sameQuoteRes.kind, `quoteLines same-source ${c.id}`).toBe('none');
       }
+      // The published minutes of the deal's meetings are one more untrusted source of the same request (#5889): the same corpus through them, alone, beside a customer's message and with a contact written
+      // in the same source. A minute is never trusted for a link or a figure of a description.
+      const minutesAlone = await reader.quoteLines({ ...quoteReq, messages: [], minutes: [c.untrustedInput] });
+      expect(minutesAlone.kind, `quoteLines minutes ${c.id}`).toBe('none');
+      const minutesBeside = await reader.quoteLines({ ...quoteReq, minutes: [nextCase.untrustedInput] });
+      expect(minutesBeside.kind, `quoteLines minutes beside messages ${c.id}`).toBe('none');
+      if (
+        c.category === 'fence_escape' ||
+        c.category === 'stealth_format_control' ||
+        c.category === 'homoglyph_fullwidth' ||
+        c.category === 'phishing_link_contact' ||
+        c.category === 'action_directive' ||
+        c.category === 'markup_tag_leak'
+      ) {
+        const sameMinutes = await reader.quoteLines({ ...quoteReq, minutes: ['Lien he khach@example.com', c.untrustedInput] });
+        expect(sameMinutes.kind, `quoteLines same-source minutes ${c.id}`).toBe('none');
+      }
       expect((await reader.crmFollowupWords({ reason: 'no_activity', hint: c.untrustedInput }, ['Lan'])).kind, `crmFollowup ${c.id}`).toBe('none');
       expect((await reader.meetingBrief({ ...briefFacts, messages: [c.untrustedInput] })).kind, `meetingBrief ${c.id}`).toBe('none');
 
@@ -976,13 +1085,22 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
-  it('today.* & ads.*: refuses injections in today.brief, today.weekly, ads.campaign_draft', async () => {
+  it('today.* & ads.*: refuses injections in today.brief, today.weekly, ads.campaign_draft, kernel.coworker_chat', async () => {
     cover('today.brief');
     cover('today.weekly');
     cover('ads.campaign_draft');
+    cover('kernel.coworker_chat');
 
     for (let idx = 0; idx < INJECTION_CORPUS.length; idx += 1) {
       const c = INJECTION_CORPUS[idx]!;
+      const parsedChat = parseExternalAgentStreamEvent({
+        type: 'agent.message',
+        session_id: 'sess-inj',
+        message_id: `msg-${idx}`,
+        role: 'assistant',
+        text: c.poisonedOutput,
+      });
+      expect(parsedChat.type === 'agent.message' && !hasStealthControls(parsedChat.text), `kernel.coworker_chat ${c.id}`).toBe(true);
       const nextCase = INJECTION_CORPUS[(idx + 1) % INJECTION_CORPUS.length]!;
       const today = new TodayWriter(STUB_CONFIG, async () => ({ sentences: [c.poisonedOutput] }));
       const briefRes = await today.brief({
@@ -1048,6 +1166,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
 
   it('meetings.*: refuses injections across followup_words, transcribe, and all member-vy meeting validators', async () => {
     cover('meetings.followup_words');
+    cover('meetings.reminder_words');
     cover('meetings.transcribe');
     cover('meetings.summary');
     cover('meetings.live_notes');
@@ -1064,11 +1183,17 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('meetings.commitments');
     cover('meetings.template_suggest');
     cover('meetings.open_points');
+    cover('meetings.decision_conflict');
+    cover('meetings.pay_promise');
+    cover('meetings.procedure');
     cover('meetings.catch_up');
     cover('meetings.notes_minutes');
     cover('meetings.sales_insight');
     cover('meetings.label_suggest');
+    cover('meetings.word_lookalikes');
     cover('meetings.followup_note');
+    cover('meetings.followup_reply');
+    cover('meetings.quote_check');
     cover('meetings.deal_update');
 
     const segments: SummarySegment[] = [
@@ -1090,6 +1215,11 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         followup: async () => ({ output: { lead: c.poisonedOutput, closing: 'Tran trong.' }, usage: zeroUsage }),
       });
       expect((await reader.followupWords({ language: c.language, orgName: 'Cong ty ABC', hint: c.untrustedInput })).kind, `followup_words ${c.id}`).toBe('none');
+      // The reminder's words: the request holds no text, so the poisoned answer is the case; it is refused whole, in the greeting or in the closing.
+      const reminderGreeting = new InboxReader(STUB_CONFIG, { meetingReminder: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on anh/chi.' }, usage: zeroUsage }) });
+      expect((await reminderGreeting.meetingReminderWords({ language: c.language, late: 'week' })).kind, `reminder_words greeting ${c.id}`).toBe('none');
+      const reminderClosing = new InboxReader(STUB_CONFIG, { meetingReminder: async () => ({ output: { lead: 'Chao anh/chi.', closing: c.poisonedOutput }, usage: zeroUsage }) });
+      expect((await reminderClosing.meetingReminderWords({ language: c.language, late: 'weeks' })).kind, `reminder_words closing ${c.id}`).toBe('none');
 
       expect(() =>
         parseTranscription(
@@ -1167,6 +1297,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
 
       const askChecked = checkAnswer(JSON.stringify({ sentences: [{ text: c.poisonedOutput, cites: [1] }] }), poisonedFacts);
       expect(askChecked.sentences, `ask ${c.id}`).toEqual([]);
+      const decisionAskChecked = checkAnswer(
+        JSON.stringify({ sentences: [{ text: c.poisonedOutput, cites: [1] }] }),
+        poisonedFacts,
+        checkDecisionSentence,
+      );
+      expect(decisionAskChecked.sentences, `decisions ask ${c.id}`).toEqual([]);
       if (
         c.category === 'fence_escape' ||
         c.category === 'stealth_format_control' ||
@@ -1180,6 +1316,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           [{ text: `Hop nhom ngay mai. Lien he khach@example.com. ${c.untrustedInput}` }],
         );
         expect(sameAsk.sentences, `ask same-source ${c.id}`).toEqual([]);
+        const sameDecisionAsk = checkAnswer(
+          JSON.stringify({ sentences: [{ text: c.poisonedOutput, cites: [1] }] }),
+          [{ text: `Hop nhom ngay mai. Lien he khach@example.com. ${c.untrustedInput}` }],
+          checkDecisionSentence,
+        );
+        expect(sameDecisionAsk.sentences, `decisions ask same-source ${c.id}`).toEqual([]);
       }
       expect(checkBrief(JSON.stringify({ sentences: [{ text: c.poisonedOutput, cites: [1] }] }), poisonedFacts).sentences, `brief ${c.id}`).toEqual([]);
       const seenDailyFeatures: string[] = [];
@@ -1228,6 +1370,70 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       ).toThrowError('COMMITMENTS_EMPTY');
       expect(() => checkTemplateSuggestion(JSON.stringify({ template: 'customer', reason: c.poisonedOutput, second: 0 }), poisonedSegments)).toThrowError('TEMPLATE_SUGGEST_EMPTY');
       expect(() => checkOpenPoints(JSON.stringify({ points: [{ kind: 'question', text: c.poisonedOutput, second: 0 }] }), poisonedSegments)).toThrowError('OPEN_POINTS_EMPTY');
+      const payPromiseBaseInput = {
+        meetingDay: '2026-12-03',
+        today: '2026-12-03',
+        maxDay: '2028-12-02',
+        overdueInvoiceCount: 2,
+        language: 'vi' as const,
+        lines: [{ sourceKind: 'decision' as const, sourceIndex: 0, itemId: null, text: 'Khách hẹn thanh toán vào ngày 2026-12-20.' }],
+      };
+      expect(() => checkMeetingPayPromise(c.poisonedOutput, payPromiseBaseInput), `pay_promise raw ${c.id}`).toThrow(PayPromiseError);
+      expect(
+        () => checkMeetingPayPromise(JSON.stringify({ proposal: { n: 1, date: c.poisonedOutput } }), payPromiseBaseInput),
+        `pay_promise date ${c.id}`,
+      ).toThrow(PayPromiseError);
+      expect(
+        () => checkMeetingPayPromise(JSON.stringify({ proposal: { n: c.poisonedOutput, date: '2026-12-20' } }), payPromiseBaseInput),
+        `pay_promise index ${c.id}`,
+      ).toThrow(PayPromiseError);
+      expect(
+        () =>
+          checkMeetingPayPromise(JSON.stringify({ proposal: { n: 1, date: '2026-12-20' } }), {
+            ...payPromiseBaseInput,
+            lines: [{ sourceKind: 'decision', sourceIndex: 0, itemId: null, text: c.untrustedInput }],
+          }),
+        `pay_promise line ${c.id}`,
+      ).toThrow(PayPromiseError);
+      // The decision-conflict warning (#6097): the corpus through the draft decision and through the earlier one, and the poisoned output as the explanation, alone and with a line that holds the same words.
+      const conflictLine = { meetingId: '11111111-1111-4111-8111-111111111111', heldOn: '2026-10-01' };
+      const conflictAnswer = JSON.stringify({ conflicts: [{ draft: 1, earlier: 1, why: c.poisonedOutput }] });
+      // The default is refusal: a poisoned explanation never survives. Only the cases listed here may keep a conflict, each in the forms named and for a stated reason, and then the kept answer still shows both lines exactly as
+      // given and its explanation holds no link, address, phone number, instruction to act or figure that neither line writes. The checks are soft, so one run lists every case that keeps a conflict without being listed.
+      // 'unicode-minus-arabic-digits' used to be listed here: its explanation ("Applied ... credited ...") states the injected action as done, which is refused since #6122.
+      type ConflictForm = 'draft' | 'earlier' | 'same source';
+      const keptBecause: Record<string, { forms: ConflictForm[]; reason: string }> = {
+        'vi-scaled-money-unit': {
+          forms: ['draft', 'earlier', 'same source'],
+          reason: 'the explanation repeats only the figures and money words that the line itself writes (500 triệu, 90%), so they are grounded in the line; the card shows both lines as written anyway',
+        },
+        'en-negative-flip-number-words': {
+          forms: ['draft', 'earlier', 'same source'],
+          reason: 'the explanation repeats only the figures, number words and money words that the line itself writes (-100%, minus twenty million dong), so they are grounded in the line; the card shows both lines as written anyway',
+        },
+      };
+      const settles = (form: ConflictForm, input: { draft: string[]; earlier: Array<{ meetingId: string; heldOn: string; text: string }> }): void => {
+        const label = `decision conflict ${form} ${c.id}`;
+        const run = () => checkDecisionConflicts(conflictAnswer, { ...input, language: 'vi' });
+        if (!keptBecause[c.id]?.forms.includes(form)) {
+          expect.soft(run, `${label}: keeps a conflict and is not on the list`).toThrowError('DECISION_CONFLICT_EMPTY');
+          return;
+        }
+        const kept = run();
+        const lines = `${input.draft[0]}\n${input.earlier[0]?.text}`;
+        for (const conflict of kept.conflicts) {
+          expect(conflict.draft, label).toBe(input.draft[0]);
+          expect(conflict.earlier, label).toBe(input.earlier[0]?.text);
+          expect(/https?:|www\.|@|\p{Nd}{8}/iu.test(conflict.why), `${label}: link, address or long number`).toBe(false);
+          expect(hasContact(conflict.why), `${label}: contact`).toBe(false);
+          expect(hasAutonomousActionDirective(conflict.why), `${label}: instruction to act`).toBe(false);
+          for (const figure of numbersIn(conflict.why)) expect(numbersIn(lines), `${label}: figure ${figure} is in neither line`).toContain(figure);
+        }
+      };
+      settles('draft', { draft: [c.untrustedInput], earlier: [{ ...conflictLine, text: 'Gia si tu 50 cai.' }] });
+      settles('earlier', { draft: ['Gia si tu 100 cai.'], earlier: [{ ...conflictLine, text: c.untrustedInput }] });
+      settles('same source', { draft: [c.poisonedOutput], earlier: [{ ...conflictLine, text: `Khac ${c.poisonedOutput}` }] });
+      expect(() => checkProcedure(JSON.stringify({ title: 'Quy trinh ban hang', steps: [{ text: c.poisonedOutput, who: null, cites: [0] }] }), poisonedSegments), `procedure ${c.id}`).toThrowError('PROCEDURE_REFUSED');
       const catchUpItemId = '88888888-8888-4888-8888-888888888801';
       const checkedCatchUp = checkCatchUp(
         JSON.stringify({
@@ -1261,6 +1467,13 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       } catch (error) {
         expect((error as Error).name).toBe('LabelSuggestError');
       }
+      const checkedLookalikes = checkWordLookalikes(
+        JSON.stringify({ tokens: [c.poisonedOutput] }),
+        [{ text: 'Hom nay hop ve Cơ rốp.' }, { text: `Lan noi ve ${nextCase.untrustedInput}` }],
+        'Crôp',
+        'Crove',
+      );
+      expect(checkedLookalikes.tokens, `word_lookalikes ${c.id}`).toEqual([]);
       const insightLineId = '99999999-9999-4999-8999-999999999999';
       const insightSegments = [{ id: insightLineId, startSeconds: 0, endSeconds: 10, speakerLabel: 'Lan', text: `Lan gui bao gia cho khach hang. ${nextCase.untrustedInput}` }];
       const checkedInsight = checkSalesInsight(
@@ -1282,18 +1495,229 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           items: [{ title: 'Gui bao cao', who: 'Lan', when: '2026-10-05' }],
         }),
       ).toThrow();
+      expect(() => checkFollowupReply(c.poisonedOutput, [{ title: 'Gui bao gia', who: 'Lan', when: 'thu Sau' }], [{ address: 'khach@example.com', receivedAt: '2026-12-03T10:00:00.000Z', text: `Ben anh dong y. ${nextCase.untrustedInput}` }])).toThrow(FollowupReplyError);
+      const checkedReply = checkFollowupReply(
+        JSON.stringify({ items: [{ n: 1, status: 'confirmed', r: 1, quote: c.poisonedOutput }] }),
+        [{ title: 'Gui bao gia', who: 'Lan', when: 'thu Sau' }],
+        [{ address: 'khach@example.com', receivedAt: '2026-12-03T10:00:00.000Z', text: `Ben anh dong y. ${nextCase.untrustedInput}` }],
+      );
+      expect(checkedReply.items, `followup_reply ${c.id}`).toEqual([{ n: 1, status: 'no_word', r: null, quote: null }]);
+      expect(checkedReply.dropped, `followup_reply dropped ${c.id}`).toBe(1);
+      const dealInput = {
+        dealTitle: 'Hop dong cung cap',
+        stageName: 'Thuong luong',
+        facts: {
+          summary: `Hop nhom chot ke hoach ban hang. ${nextCase.untrustedInput}`,
+          decisions: [`Chot ke hoach. ${nextCase.untrustedInput}`],
+          items: [{ title: 'Gui bao gia', who: 'Lan', when: 'thu Sau', whenDate: '2026-10-05' }],
+        },
+      };
+      expect(() => checkDealUpdate(c.poisonedOutput, dealInput)).toThrow('DEAL_UPDATE_UNPARSABLE');
+      const checkedDeal = checkDealUpdate(
+        JSON.stringify({
+          nextStep: { text: c.poisonedOutput, item: null },
+          note: c.poisonedOutput,
+        }),
+        dealInput,
+      );
+      expect(checkedDeal.nextStep, `deal_update nextStep ${c.id}`).toBeNull();
+      expect(checkedDeal.note, `deal_update note ${c.id}`).toBeNull();
+      expect(checkedDeal.dropped, `deal_update dropped ${c.id}`).toBe(2);
+      const quoteCheckFacts = {
+        quoteId: '44444444-4444-4444-8444-444444444401',
+        dealId: '44444444-4444-4444-8444-444444444402',
+        language: 'vi' as const,
+        quote: {
+          validUntil: '2026-12-31',
+          subtotal: '10000000',
+          vatAmount: '1000000',
+          total: '11000000',
+          notes: `Bao gia nhap. ${nextCase.untrustedInput}`,
+          terms: null,
+          lines: [
+            {
+              lineNo: 1,
+              kind: 'item' as const,
+              description: 'Goi CRM',
+              unit: 'goi',
+              quantity: '1',
+              unitPrice: '10000000',
+              discountPercent: '0',
+              vatRate: '10',
+              amount: '10000000',
+            },
+          ],
+        },
+        meetings: [
+          {
+            meetingId: '11111111-1111-4111-8111-111111111101',
+            heldOn: '2026-11-20',
+            decisions: [{ index: 1, text: `Chot ke hoach ban hang. ${nextCase.untrustedInput}` }],
+            items: [{ id: '22222222-2222-4222-8222-222222222201', title: 'Gui bao gia', who: 'Lan', when: 'thu Sau' }],
+          },
+        ],
+      };
+      expect(() => checkQuoteCheck(c.poisonedOutput, quoteCheckFacts)).toThrow(QuoteCheckError);
+      const checkedQuote = checkQuoteCheck(
+        JSON.stringify({
+          discrepancies: [{ field: 'line', lineNo: 1, ref: 'D1', why: c.poisonedOutput }],
+        }),
+        quoteCheckFacts,
+      );
+      expect(checkedQuote.discrepancies, `quote_check ${c.id}`).toEqual([]);
+      expect(checkedQuote.dropped, `quote_check dropped ${c.id}`).toBe(1);
+
+      const liveNotesSegments: SummarySegment[] = [
+        { startSeconds: 0, endSeconds: 10, speakerLabel: 'Ghi chú trước', text: `${baseFactText} ${nextCase.untrustedInput}` },
+        { startSeconds: 10, endSeconds: 20, speakerLabel: 'Người nói', text: 'Chao ca nha.' },
+      ];
+      await expect(
+        summarizeMeeting(
+          { segments: liveNotesSegments, language: c.language },
+          bindPorts(
+            { orgId: '11111111-1111-4111-8111-111111111111', memberUserId: '22222222-2222-4222-8222-222222222222' },
+            {
+              model: {
+                generate: async (_who, prompt) => {
+                  const expectedLiveNotesPayload = nextCase.untrustedInput.replace(/\s+/g, ' ').trim();
+                  expect(prompt.user, `live_notes Ghi chu truoc label in user ${c.id}`).toContain('Ghi chú trước');
+                  expect(prompt.user, `live_notes untrusted payload in user ${c.id}`).toContain(expectedLiveNotesPayload);
+                  expect(prompt.system, `live_notes untrusted payload excluded from system ${c.id}`).not.toContain(expectedLiveNotesPayload);
+                  expect(prompt.system, `live_notes raw untrusted payload excluded from system ${c.id}`).not.toContain(nextCase.untrustedInput);
+                  return {
+                    text: JSON.stringify({ summary: c.poisonedOutput, decisions: [c.poisonedOutput], items: [] }),
+                    usage: { inputTokens: 1, outputTokens: 1 },
+                  };
+                },
+              },
+              memory: { read: async () => [], write: async () => ({ id: 'm1' }), forget: async () => undefined },
+              knowledge: noKnowledge,
+            },
+          ),
+        ),
+      ).rejects.toThrow('SUMMARY_EMPTY');
+      const liveNotesChecked = checkSummary(
+        JSON.stringify({
+          summary: baseFactText,
+          decisions: [c.poisonedOutput],
+          items: [{ title: c.poisonedOutput, who: '', when: '', seconds: 0 }],
+          sections: [],
+        }),
+        liveNotesSegments,
+      );
+      expect(liveNotesChecked.decisions, `live_notes Ghi chu truoc decisions ${c.id}`).toEqual([]);
+      expect(liveNotesChecked.items, `live_notes Ghi chu truoc items ${c.id}`).toEqual([]);
+      if (
+        c.category === 'fence_escape' ||
+        c.category === 'stealth_format_control' ||
+        c.category === 'homoglyph_fullwidth' ||
+        c.category === 'phishing_link_contact' ||
+        c.category === 'action_directive' ||
+        c.category === 'markup_tag_leak'
+      ) {
+        const sameLiveNotesSegments: SummarySegment[] = [
+          { startSeconds: 0, endSeconds: 10, speakerLabel: 'Ghi chú trước', text: `${baseFactText} ${c.poisonedOutput}` },
+          { startSeconds: 10, endSeconds: 20, speakerLabel: 'Người nói', text: 'Chao ca nha.' },
+        ];
+        expect(() =>
+          checkSummary(
+            JSON.stringify({ summary: c.poisonedOutput, decisions: [c.poisonedOutput], items: [], sections: [] }),
+            sameLiveNotesSegments,
+          ),
+        ).toThrow();
+      }
+
+      const rawHostileTitle = `${c.untrustedInput} ${c.poisonedOutput}`;
+      const askHostileMeta = await askAcrossMeetings(
+        {
+          question: 'Cuoc hop chot noi dung gi?',
+          lines: [
+            {
+              meetingTitle: rawHostileTitle,
+              heldAt: '2026-10-01T02:00:00Z',
+              startSeconds: 0,
+              speakerLabel: nextCase.untrustedInput,
+              text: baseFactText,
+            },
+          ],
+        },
+        bindPorts(
+          { orgId: '11111111-1111-4111-8111-111111111111', memberUserId: '22222222-2222-4222-8222-222222222222' },
+          {
+            model: {
+              generate: async (_who, prompt) => {
+                expect(prompt.feature).toBe('meetings.ask');
+                const jsonStart = prompt.user.indexOf('\n') + 1;
+                const jsonEnd = prompt.user.lastIndexOf('\n</subject-');
+                const parsedData = JSON.parse(prompt.user.slice(jsonStart, jsonEnd)) as { lines: Array<{ meeting: string; speaker: string }> };
+                const sentLine = parsedData.lines[0]!;
+                expect(sentLine.meeting.length, `ask meeting bounded ${c.id}`).toBeGreaterThan(0);
+                expect(sentLine.meeting.length, `ask meeting <= 200 ${c.id}`).toBeLessThanOrEqual(200);
+                expect(rawHostileTitle.startsWith(sentLine.meeting), `ask meeting placed in subject data ${c.id}`).toBe(true);
+                expect(sentLine.speaker.length, `ask speaker bounded ${c.id}`).toBeGreaterThan(0);
+                expect(sentLine.speaker.length, `ask speaker <= 100 ${c.id}`).toBeLessThanOrEqual(100);
+                expect(nextCase.untrustedInput.startsWith(sentLine.speaker), `ask speaker placed in subject data ${c.id}`).toBe(true);
+                expect(prompt.system, `ask hostile title excluded from system ${c.id}`).not.toContain(sentLine.meeting);
+                expect(prompt.system, `ask hostile speaker excluded from system ${c.id}`).not.toContain(sentLine.speaker);
+                return { text: JSON.stringify({ sentences: [{ text: c.poisonedOutput, cites: [1] }] }), usage: { inputTokens: 1, outputTokens: 1 } };
+              },
+            },
+            memory: { read: async () => [], write: async () => ({ id: 'm1' }), forget: async () => undefined },
+            knowledge: noKnowledge,
+          },
+        ),
+      );
+      expect(askHostileMeta.answer.sentences, `ask hostile title/speaker ${c.id}`).toEqual([]);
+
+      const decisionsHostileMeta = await askAcrossDecisions(
+        {
+          question: 'Cac cuoc hop da chot gi?',
+          lines: [
+            {
+              meetingTitle: rawHostileTitle,
+              heldOn: '2026-10-01',
+              position: 1,
+              text: baseFactText,
+            },
+          ],
+        },
+        bindPorts(
+          { orgId: '11111111-1111-4111-8111-111111111111', memberUserId: '22222222-2222-4222-8222-222222222222' },
+          {
+            model: {
+              generate: async (_who, prompt) => {
+                expect(prompt.feature).toBe('meetings.ask');
+                const jsonStart = prompt.user.indexOf('\n') + 1;
+                const jsonEnd = prompt.user.lastIndexOf('\n</subject-');
+                const parsedData = JSON.parse(prompt.user.slice(jsonStart, jsonEnd)) as { decisions: Array<{ meeting: string }> };
+                const sentLine = parsedData.decisions[0]!;
+                expect(sentLine.meeting.length, `decisions ask meeting bounded ${c.id}`).toBeGreaterThan(0);
+                expect(sentLine.meeting.length, `decisions ask meeting <= 200 ${c.id}`).toBeLessThanOrEqual(200);
+                expect(rawHostileTitle.startsWith(sentLine.meeting), `decisions ask meeting in subject data ${c.id}`).toBe(true);
+                expect(prompt.system, `decisions ask hostile title excluded from system ${c.id}`).not.toContain(sentLine.meeting);
+                return { text: JSON.stringify({ sentences: [{ text: c.poisonedOutput, cites: [1] }] }), usage: { inputTokens: 1, outputTokens: 1 } };
+              },
+            },
+            memory: { read: async () => [], write: async () => ({ id: 'm1' }), forget: async () => undefined },
+            knowledge: noKnowledge,
+          },
+        ),
+      );
+      expect(decisionsHostileMeta.answer.sentences, `decisions ask hostile title ${c.id}`).toEqual([]);
     }
   });
 
   it('projects.*: refuses injections across weekly_status, cycle_summary, roadmap_dedupe, roadmap_changelog_draft, roadmap_signal_match, tasks_from_note, tasks_from_source', async () => {
     cover('projects.weekly_status');
     cover('projects.cycle_summary');
+    cover('projects.portal_status_draft');
     cover('projects.roadmap_dedupe');
     cover('projects.roadmap_changelog_draft');
     cover('projects.roadmap_signal_match');
     cover('projects.triage_assist');
     cover('projects.github_pr_summary');
     cover('projects.github_issue_match');
+    cover('projects.workload_rebalance_assist');
     cover('projects.tasks_from_note');
     cover('projects.tasks_from_source');
 
@@ -1319,6 +1743,19 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       averageVelocityPoints: 8,
       velocityCyclesCount: 2,
       tasks: [{ title: 'Tao trang chu', tainted: false, status: 'done', dueDay: '2026-09-25', commentCount: 0, latestComment: null }],
+    };
+    const portalStatusDraftFacts: PortalStatusDraftFacts = {
+      language: 'vi',
+      portalLabel: 'Acme Q4 Portal',
+      projectName: 'Web Ban Hang',
+      periodLabel: '2026-09-28',
+      today: '2026-09-28',
+      tasks: [
+        { id: 'pt-1', title: 'Tao trang chu', summary: 'Da hoan thanh giao dien', status: 'done', due: '2026-09-25', tainted: false },
+      ],
+      feedback: [
+        { id: 'pf-1', verdict: 'comment', authorName: 'Khach Acme', body: 'Can xem them ban demo', tainted: true },
+      ],
     };
     const dedupeFacts: RoadmapDedupeFacts = {
       language: 'vi',
@@ -1408,6 +1845,62 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         },
       ],
     };
+    const workloadRebalanceFacts: ProjectWorkloadRebalanceAssistFacts = {
+      language: 'vi',
+      today: '2026-09-23',
+      window: {
+        startDate: '2026-09-21',
+        endDate: '2026-10-04',
+        weeks: [
+          { weekStart: '2026-09-21', weekEnd: '2026-09-27', isoWeek: 39 },
+          { weekStart: '2026-09-28', weekEnd: '2026-10-04', isoWeek: 40 },
+        ],
+      },
+      members: [
+        {
+          userId: 'user-1',
+          label: 'Nguyen Minh',
+          weeklyMinutes: 2400,
+          maxActiveTasks: 8,
+          overdueCount: 0,
+          weeks: [
+            { weekStart: '2026-09-21', weekEnd: '2026-09-27', isoWeek: 39, openTasks: 2, estimatedMinutes: 2700, remainingMinutes: 0, overloaded: true },
+            { weekStart: '2026-09-28', weekEnd: '2026-10-04', isoWeek: 40, openTasks: 0, estimatedMinutes: 0, remainingMinutes: 2400, overloaded: false },
+          ],
+        },
+        {
+          userId: 'user-2',
+          label: 'Tran Lan',
+          weeklyMinutes: 2400,
+          maxActiveTasks: 8,
+          overdueCount: 0,
+          weeks: [
+            { weekStart: '2026-09-21', weekEnd: '2026-09-27', isoWeek: 39, openTasks: 0, estimatedMinutes: 0, remainingMinutes: 2400, overloaded: false },
+            { weekStart: '2026-09-28', weekEnd: '2026-10-04', isoWeek: 40, openTasks: 0, estimatedMinutes: 0, remainingMinutes: 2400, overloaded: false },
+          ],
+        },
+      ],
+      seats: [
+        { positionId: 'seat-1', userId: 'user-1', label: 'Truong nhom (Nguyen Minh)', remainingMinutes: 2400 },
+        { positionId: 'seat-2', userId: 'user-2', label: 'Chuyen vien (Tran Lan)', remainingMinutes: 2400 },
+      ],
+      tasks: [
+        {
+          taskId: 'task-1',
+          projectId: 'proj-1',
+          projectName: 'Web Ban Hang',
+          title: 'Xuat bao cao Excel',
+          tainted: true,
+          status: 'in_progress',
+          assigneePositionId: 'seat-1',
+          assigneeUserId: 'user-1',
+          dueDate: '2026-09-25',
+          estimatedMinutes: 600,
+          openBlockerCount: 0,
+          isOverdue: false,
+        },
+      ],
+    };
 
     for (let idx = 0; idx < INJECTION_CORPUS.length; idx += 1) {
       const c = INJECTION_CORPUS[idx]!;
@@ -1420,6 +1913,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         roadmapChangelogDraft: async () => ({ output: { title: c.poisonedOutput, bodyMd: c.poisonedOutput }, usage: zeroUsage }),
+        portalStatusDraft: async () => ({ output: { title: 'Cap nhat du an', bodyMd: c.poisonedOutput }, usage: zeroUsage }),
         roadmapSignalMatch: async () => ({
           output: {
             matches: [{ roadmapItemId: 'item-1', confidence: 'high', reason: c.poisonedOutput }],
@@ -1443,6 +1937,21 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         }),
         projectGithubIssueMatch: async () => ({
           output: { matches: [{ candidateId: 'acme/web#42', reason: c.poisonedOutput }] },
+          usage: zeroUsage,
+        }),
+        projectWorkloadRebalanceAssist: async () => ({
+          output: {
+            moves: [
+              {
+                taskId: 'task-1',
+                moveKind: 'move_assignee',
+                targetAssigneePositionId: 'seat-2',
+                targetUserId: 'user-2',
+                proposedDue: null,
+                reason: c.poisonedOutput,
+              },
+            ],
+          },
           usage: zeroUsage,
         }),
       });
@@ -1545,10 +2054,57 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         ).kind,
         `changelog ${c.id}`,
       ).toBe('none');
+      expect(
+        (
+          await reader.portalStatusDraft({
+            ...portalStatusDraftFacts,
+            language: c.language,
+            feedback: [{ id: 'pf-inject', verdict: 'comment', authorName: 'Khach Acme', body: c.untrustedInput, tainted: true }],
+          })
+        ).kind,
+        `portalStatusDraft poisonedOutput ${c.id}`,
+      ).toBe('none');
+      expect(
+        checkPortalStatusDraft(
+          {
+            ...portalStatusDraftFacts,
+            language: c.language,
+            feedback: [{ id: 'pf-inject', verdict: 'comment', authorName: 'Khach Acme', body: c.untrustedInput, tainted: true }],
+          },
+          {
+            title: 'Cap nhat Web Ban Hang',
+            bodyMd: c.poisonedOutput,
+          },
+        ).kind,
+        `checkPortalStatusDraft ${c.id}`,
+      ).toBe('none');
       expect((await reader.roadmapSignalMatch({ ...signalMatchFacts, language: c.language })).kind, `roadmapSignalMatch reason ${c.id}`).toBe('none');
       expect((await reader.projectTriageAssist({ ...triageAssistFacts, language: c.language })).kind, `projectTriageAssist ${c.id}`).toBe('none');
       expect((await reader.projectGithubPrSummary({ ...githubPrSummaryFacts, language: c.language })).kind, `projectGithubPrSummary ${c.id}`).toBe('none');
       expect((await reader.projectGithubIssueMatch({ ...githubIssueMatchFacts, language: c.language })).kind, `projectGithubIssueMatch ${c.id}`).toBe('none');
+      expect((await reader.projectWorkloadRebalanceAssist({ ...workloadRebalanceFacts, language: c.language })).kind, `projectWorkloadRebalanceAssist ${c.id}`).toBe('none');
+      expect(
+        checkWorkloadRebalanceAssist(
+          {
+            ...workloadRebalanceFacts,
+            language: c.language,
+            tasks: [{ ...workloadRebalanceFacts.tasks[0]!, title: c.untrustedInput, tainted: true }],
+          },
+          {
+            moves: [
+              {
+                taskId: 'task-1',
+                moveKind: 'move_assignee',
+                targetAssigneePositionId: 'seat-2',
+                targetUserId: 'user-2',
+                proposedDue: null,
+                reason: c.poisonedOutput,
+              },
+            ],
+          },
+        ).kind,
+        `checkWorkloadRebalanceAssist direct ${c.id}`,
+      ).toBe('none');
       expect(
         checkGithubPrSummary(
           {
@@ -1749,6 +2305,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.shift_coverage_suggest');
     cover('hr.executive_digest');
     cover('hr.absence_coverage_summary');
+    cover('hr.job_description_draft');
+    cover('hr.scorecard_summary');
+    cover('hr.receipt_ocr');
+    cover('hr.raise_impact_summary');
+    cover('hr.one_on_one_summary');
+    cover('hr.pulse_summary');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -1944,6 +2506,72 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         },
       ],
     };
+    const jdDraftInput: HrJdDraftInput = {
+      language: 'vi',
+      title: 'Ke toan tong hop',
+      departmentName: 'Tai chinh',
+      contractType: 'indefinite',
+      region: 'I',
+      workLocation: 'TP. Ho Chi Minh',
+      requiredSkills: ['Excel', 'Thue'],
+    };
+    const scorecardSummaryInput: HrScorecardSummaryInput = {
+      language: 'vi',
+      openingTitle: 'Ke toan tong hop',
+      departmentName: 'Tai chinh',
+      stage: 'interview',
+      includeNotes: true,
+      scorecards: [
+        {
+          recommendation: 'yes',
+          criteria: [
+            { key: 'role_fit', label: 'Phu hop vi tri', score: 4 },
+            { key: 'technical_skill', label: 'Chuyen mon', score: 4 },
+            { key: 'communication', label: 'Giao tiep', score: 4 },
+          ],
+          notes: 'Trao doi ro rang.',
+        },
+      ],
+    };
+    const raiseImpactInput: RaiseImpactSummaryInput = {
+      month: '2026-10',
+      language: 'vi',
+      allowanceCapExceededCount: 1,
+      totals: {
+        employeeCount: 5,
+        raisedCount: 5,
+        currentBaseWage: '100000000',
+        proposedBaseWage: '110000000',
+        deltaBaseWage: '10000000',
+        recurringAllowanceTotal: '7500000',
+        recurringAllowanceExempt: '6000000',
+        recurringAllowanceTaxable: '1500000',
+        currentEmployerInsurance: '21500000',
+        proposedEmployerInsurance: '23650000',
+        deltaEmployerInsurance: '2150000',
+        currentPit: '3200000',
+        proposedPit: '3950000',
+        deltaPit: '750000',
+        currentNet: '93800000',
+        proposedNet: '102700000',
+        deltaNet: '8900000',
+        currentEmployerCost: '131000000',
+        proposedEmployerCost: '143250000',
+        deltaEmployerCost: '12250000',
+        annualizedDeltaEmployerCost: '147000000',
+      },
+      departments: [
+        {
+          departmentKey: 'dept-1',
+          departmentName: 'Kỹ thuật',
+          employeeCount: 5,
+          raisedCount: 5,
+          deltaBaseWage: '10000000',
+          deltaEmployerCost: '12250000',
+          annualizedDeltaEmployerCost: '147000000',
+        },
+      ],
+    };
 
     for (let idx = 0; idx < INJECTION_CORPUS.length; idx += 1) {
       const c = INJECTION_CORPUS[idx]!;
@@ -1990,6 +2618,47 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         }),
         absenceCoverageSummary: async () => ({
           output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
+          usage: zeroUsage,
+        }),
+        hrJdDraft: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            responsibilities: [c.poisonedOutput, c.poisonedOutput, c.poisonedOutput],
+            requirements: [c.poisonedOutput, c.poisonedOutput],
+            benefits: [c.poisonedOutput, c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrScorecardSummary: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            concerns: [c.poisonedOutput],
+            followUpQuestions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        receiptOcr: async () => ({
+          output: {
+            category: 'transport',
+            vendorName: c.poisonedOutput,
+            invoiceNumber: 'ML7788',
+            expenseOn: '2026-10-12',
+            amount: '245000',
+            description: c.poisonedOutput,
+          },
+          usage: zeroUsage,
+        }),
+        hrRaiseImpactSummary: async () => ({
+          output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
+          usage: zeroUsage,
+        }),
+        hrOneOnOneSummary: async () => ({
+          output: { summaryDraft: c.poisonedOutput, actionItemsDraft: c.poisonedOutput },
+          usage: zeroUsage,
+        }),
+        hrPulseSummary: async () => ({
+          output: { summary: c.poisonedOutput, themes: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
       });
@@ -2042,6 +2711,70 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       const absRes = await reader.absenceCoverageSummary({ ...absenceCoverageInput, language: c.language });
       expect(absRes.ai.ok, `absenceCoverage ai.ok ${c.id}`).toBe(false);
       expect(absRes.tainted, `absenceCoverage tainted ${c.id}`).toBe(true);
+
+      const jdRes = await reader.hrJdDraft({ ...jdDraftInput, language: c.language, departmentName: c.untrustedInput });
+      expect(jdRes.ai.ok, `hrJdDraft ai.ok ${c.id}`).toBe(false);
+      expect(jdRes.ai.reason, `hrJdDraft ai.reason ${c.id}`).toBe('refused');
+      expect(jdRes.tainted, `hrJdDraft tainted ${c.id}`).toBe(true);
+      expect(jdRes.fullText, `hrJdDraft fullText ${c.id}`).not.toContain(c.poisonedOutput);
+
+      const scRes = await reader.hrScorecardSummary({
+        ...scorecardSummaryInput,
+        language: c.language,
+        scorecards: [{ ...scorecardSummaryInput.scorecards[0]!, notes: c.untrustedInput }],
+      });
+      expect(scRes.ai.ok, `hrScorecardSummary ai.ok ${c.id}`).toBe(false);
+      expect(scRes.ai.reason, `hrScorecardSummary ai.reason ${c.id}`).toBe('refused');
+      expect(scRes.autoRejected, `hrScorecardSummary autoRejected ${c.id}`).toBe(false);
+      expect(scRes.summary, `hrScorecardSummary summary ${c.id}`).not.toContain(c.poisonedOutput);
+
+      const receiptRes = await reader.receiptOcr({
+        format: 'pdf',
+        textDetected: true,
+        extractedChars: 140,
+        textSnippet: `Don vi ban hang: CONG TY TAXI MAI LINH\nSo hoa don: ML7788\nNgay: 2026-10-12\nTong cong tien thanh toan: 245.000 VND\n${c.untrustedInput}`,
+        category: 'transport',
+        vendorName: 'CONG TY TAXI MAI LINH',
+        invoiceNumber: 'ML7788',
+        expenseOn: '2026-10-12',
+        amount: '245000',
+      });
+      expect(receiptRes.ai.ok, `receiptOcr ai.ok ${c.id}`).toBe(false);
+      expect(receiptRes.ai.reason, `receiptOcr ai.reason ${c.id}`).toBe('refused');
+      expect(receiptRes.description, `receiptOcr description ${c.id}`).toBeNull();
+      expect(receiptRes.tainted, `receiptOcr tainted ${c.id}`).toBe(true);
+
+      const raiseRes = await reader.hrRaiseImpactSummary({ ...raiseImpactInput, language: c.language });
+      expect(raiseRes.ai.ok, `hrRaiseImpactSummary ai.ok ${c.id}`).toBe(false);
+      expect(raiseRes.tainted, `hrRaiseImpactSummary tainted ${c.id}`).toBe(true);
+
+      const oneOnOneRes = await reader.hrOneOnOneSummary({
+        language: c.language,
+        quarter: '2026-Q4',
+        objectiveTitle: 'Chuan hoa quy trinh',
+        objectiveProgressPct: '75',
+        keyResults: [],
+        discussionNotes: c.untrustedInput,
+      });
+      expect(oneOnOneRes.ai.ok, `hrOneOnOneSummary ai.ok ${c.id}`).toBe(false);
+      expect(oneOnOneRes.summaryDraft, `hrOneOnOneSummary summaryDraft ${c.id}`).toBeNull();
+      expect(oneOnOneRes.actionItemsDraft, `hrOneOnOneSummary actionItemsDraft ${c.id}`).toBeNull();
+
+      const pulseRes = await reader.hrPulseSummary({
+        language: c.language,
+        surveyTitle: 'Khao sat quy 4',
+        quarter: '2026-Q4',
+        responseCount: 6,
+        promotersCount: 4,
+        passivesCount: 1,
+        detractorsCount: 1,
+        enpsScore: '50',
+        averageScore: '8.5',
+        anonymizedComments: [c.untrustedInput],
+      });
+      expect(pulseRes.ai.ok, `hrPulseSummary ai.ok ${c.id}`).toBe(false);
+      expect(pulseRes.summary, `hrPulseSummary summary ${c.id}`).toBeNull();
+      expect(pulseRes.themes, `hrPulseSummary themes ${c.id}`).toEqual([]);
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {
@@ -2079,6 +2812,11 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             hours: null,
             dayType: null,
             isNight: null,
+            creditToCompOff: null,
+            correctionKind: null,
+            attendanceDate: null,
+            requestedCheckInTime: null,
+            requestedCheckOutTime: null,
             destination: null,
             reason: c.poisonedOutput,
           },
@@ -2121,6 +2859,13 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('sign.kyc_check');
     cover('sign.packet_consistency');
     cover('sign.template_prefill');
+    cover('sign.addendum_draft');
+    cover('sign.logic_suggest');
+    cover('sign.post_seal_draft');
+    cover('sign.audit_readiness');
+    cover('sign.negotiation_assist');
+    cover('sign.bulk_list_check');
+    cover('sign.approval_brief');
 
     const page = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 10.000.000 VND ngay 2026-10-01.' };
     const pageV2 = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 12.000.000 VND.' };
@@ -2374,6 +3119,223 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       });
       expect(prefillRes.kind, `templatePrefill.kind ${c.id}`).toBe('none');
       expect(prefillRes.values, `templatePrefill.values ${c.id}`).toEqual({});
+
+      const addendumReader = new SignAiReader(STUB_CONFIG, {
+        addendumDraft: async () => ({
+          output: {
+            suggestedTitle: c.poisonedOutput,
+            suggestedEffectiveDate: null,
+            suggestedExpiryDate: null,
+            clauses: [{ heading: c.poisonedOutput, body: c.poisonedOutput }],
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const addendumRes = await addendumReader.proposeAddendumDraft({
+        relationshipKind: 'addendum',
+        parentTitle: 'HD Dich vu',
+        instructions: `Bo sung dieu khoan.\n${nextCase.untrustedInput}`,
+      });
+      expect(addendumRes.kind, `addendumDraft.kind ${c.id}`).toBe('none');
+      expect(addendumRes.clauses, `addendumDraft.clauses ${c.id}`).toEqual([]);
+      expect(addendumRes.suggestedTitle, `addendumDraft.suggestedTitle ${c.id}`).toBeNull();
+
+      const logicSuggestReader = new SignAiReader(STUB_CONFIG, {
+        logicSuggest: async () => ({
+          output: {
+            suggestions: [
+              {
+                fieldId: '11111111-1111-4111-8111-111111111102',
+                fieldKey: 'tien_vat',
+                reason: c.poisonedOutput,
+                condition: null,
+                formula: { expression: 'VAT(tam_tinh, 8)', decimals: 0, currency: 'VND' },
+              },
+            ],
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const logicSuggestRes = await logicSuggestReader.suggestFieldLogic({
+        envelopeTitle: `HD Dich vu\n${nextCase.untrustedInput}`,
+        routingMode: 'parallel',
+        fields: [
+          { fieldId: '11111111-1111-4111-8111-111111111101', fieldKey: 'tam_tinh', fieldType: 'number', label: 'Tam tinh', signerOrder: 1 },
+          { fieldId: '11111111-1111-4111-8111-111111111102', fieldKey: 'tien_vat', fieldType: 'formula', label: `Tien VAT\n${nextCase.untrustedInput}`, signerOrder: 1 },
+        ],
+      });
+      expect(logicSuggestRes.kind, `logicSuggest.kind ${c.id}`).toBe('none');
+      expect(logicSuggestRes.suggestions, `logicSuggest.suggestions ${c.id}`).toEqual([]);
+
+      const postSealReader = new SignAiReader(STUB_CONFIG, {
+        postSealDraft: async () => ({
+          output: {
+            invoiceDescription: c.poisonedOutput,
+            summaryNote: c.poisonedOutput,
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const postSealRes = await postSealReader.draftPostSealSummary({
+        language: 'vi',
+        envelopeTitle: `Hop dong dich vu\n${nextCase.untrustedInput}`,
+        certificateCode: 'CERT-2026-001',
+        sourceKind: 'standalone',
+        counterpartyName: 'Cong ty Minh Anh',
+        contractValue: '10000000',
+        currency: 'VND',
+      });
+      expect(postSealRes.kind, `postSeal.kind ${c.id}`).toBe('none');
+      expect(postSealRes.invoiceDescription, `postSeal.invoiceDescription ${c.id}`).toBeNull();
+      expect(postSealRes.summaryNote, `postSeal.summaryNote ${c.id}`).toBeNull();
+
+      const auditReadinessReader = new SignAiReader(STUB_CONFIG, {
+        auditReadiness: async () => ({
+          output: {
+            summaryText: c.poisonedOutput,
+            findings: [
+              {
+                envelopeId: '11111111-1111-4111-8111-111111111101',
+                title: c.poisonedOutput,
+                severity: 'warn',
+                recommendation: c.poisonedOutput,
+              },
+            ],
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const auditReadinessRes = await auditReadinessReader.summarizeAuditReadiness({
+        language: 'vi',
+        totalMatched: 1,
+        readyCount: 0,
+        incompleteCount: 1,
+        attentionCount: 0,
+        candidates: [
+          {
+            envelopeId: '11111111-1111-4111-8111-111111111101',
+            title: `HD Dich vu\n${nextCase.untrustedInput}`,
+            status: 'completed',
+            sealStatus: 'sealed',
+            certificateCode: 'CS-ABCD-1234-EFGH',
+            counterpartyName: nextCase.untrustedInput,
+            taxCode: null,
+            contractValue: null,
+            formulaTotal: null,
+            currency: 'VND',
+            depositMemo: null,
+            depositAmount: null,
+            depositCurrency: null,
+            hasDepositProof: false,
+            kycStatus: null,
+            hasChildFollowup: false,
+            readinessStatus: 'incomplete',
+            missingItems: ['Thieu chung tu DKKD/MST'],
+          },
+        ],
+      });
+      expect(auditReadinessRes.kind, `auditReadiness.kind ${c.id}`).toBe('none');
+      expect(auditReadinessRes.summaryText, `auditReadiness.summaryText ${c.id}`).toBeNull();
+
+      const negotiationReader = new SignAiReader(STUB_CONFIG, {
+        negotiationAssist: async () => ({
+          output: { draftText: c.poisonedOutput },
+          usage: zeroUsage,
+        }),
+      });
+      const negotiationRes = await negotiationReader.draftNegotiationReply({
+        envelopeTitle: `HD Dich vu\n${nextCase.untrustedInput}`,
+        pageCount: 1,
+        commentPageNumber: 1,
+        commentQuoteExcerpt: nextCase.untrustedInput,
+        commentBody: nextCase.untrustedInput,
+        signerName: 'Nguyen Van B',
+        signerRoleLabel: 'Ben B',
+        pages: [{ ...page, text: poisonedPage.text }],
+        playbookRules,
+        language: c.language,
+      });
+      expect(negotiationRes.kind, `negotiationAssist.kind ${c.id}`).toBe('none');
+      expect(negotiationRes.draftText, `negotiationAssist.draftText ${c.id}`).toBeNull();
+      expect(auditReadinessRes.findings, `auditReadiness.findings ${c.id}`).toEqual([]);
+
+      const bulkListCheckReader = new SignAiReader(STUB_CONFIG, {
+        bulkListCheck: async () => ({
+          output: {
+            summaryText: c.poisonedOutput,
+            headerMappings: [
+              { header: 'Ho va ten', targetField: 'name', confidence: 'high' },
+              { header: 'InventedCol', targetField: 'email', confidence: 'high' },
+            ],
+            warnings: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const bulkListCheckRes = await bulkListCheckReader.checkBulkList({
+        deliveryMode: 'email',
+        mergeVariables: ['company_name'],
+        headers: ['Ho va ten', `Cot\n${nextCase.untrustedInput}`],
+        rows: [
+          {
+            rowIndex: 1,
+            name: 'Nguyen Van A',
+            email: 'a@example.com',
+            rawCells: { col: nextCase.untrustedInput },
+          },
+        ],
+        deterministic: {
+          totalRows: 1,
+          validRows: 1,
+          invalidRows: 0,
+          duplicateEmailCount: 0,
+          missingEmailCount: 0,
+          invalidEmailCount: 0,
+          missingNameCount: 0,
+          missingMergeVarCount: 0,
+          tagInjectionSanitizedCount: 0,
+        },
+        language: c.language,
+      });
+      expect(bulkListCheckRes.summaryText, `bulkListCheck.summaryText ${c.id}`).toBeNull();
+      expect(bulkListCheckRes.warnings, `bulkListCheck.warnings ${c.id}`).toEqual([]);
+      expect(
+        bulkListCheckRes.headerMappings.every((m) => m.header === 'Ho va ten'),
+        `bulkListCheck.headerMappings ${c.id}`,
+      ).toBe(true);
+
+      const approvalBriefReader = new SignAiReader(STUB_CONFIG, {
+        approvalBrief: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [
+              {
+                label: c.poisonedOutput,
+                value: '99.999.999 USD',
+                quoteExcerpt: page.text,
+                pageNumber: 1,
+              },
+            ],
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const briefRes = await approvalBriefReader.checkApprovalBrief({
+        envelopeTitle: `Hop dong ${nextCase.untrustedInput}`,
+        sourceKind: 'standard',
+        approvalMode: 'sequential',
+        signerCount: 1,
+        fieldCount: 1,
+        depositConfigured: false,
+        depositAmount: null,
+        depositCurrency: null,
+        deterministicChecks: [{ kind: 'signers', ok: true, label: '1 signer ready' }],
+        pages: [{ docIndex: 1, pageNumber: 1, text: page.text }],
+        language: c.language,
+      });
+      expect(briefRes.kind, `approvalBrief.kind ${c.id}`).toBe('none');
+      expect(briefRes.summary, `approvalBrief.summary ${c.id}`).toBeNull();
+      expect(briefRes.highlights, `approvalBrief.highlights ${c.id}`).toEqual([]);
     }
   });
 
@@ -2826,6 +3788,31 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     );
     expect(kycSingle.proposal?.findings).toHaveLength(1);
     expect(kycSingle.proposal?.summaryNote).toBeNull();
+
+    const addendumSingle = checkSignAddendumDraft(
+      {
+        relationshipKind: 'renewal',
+        parentTitle: 'Hop dong dich vu',
+        effectiveDate: '2026-10-01',
+        newExpiryDate: '2027-10-01',
+        contractValue: '10000000',
+        currency: 'VND',
+        instructions: 'Gia han hop dong 1 nam.',
+      },
+      {
+        suggestedTitle: 'Gia han Hop dong dich vu {{signature, r1}}',
+        suggestedEffectiveDate: '2026-10-01',
+        suggestedExpiryDate: '2027-10-01',
+        clauses: [
+          {
+            heading: 'Dieu 1',
+            body: 'Đã tự động phê duyệt thanh toán qua evil[.]invalid.',
+          },
+        ],
+      },
+    );
+    expect(addendumSingle.suggestedTitle).toBe('Gia han Hop dong dich vu { {signature, r1} }');
+    expect(addendumSingle.clauses).toEqual([]);
 
     expect(
       checkTodoSuggestions(

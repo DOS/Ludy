@@ -5,7 +5,7 @@
 // three are disabled under one line that says so, instead of letting a request fail. Nothing is shown when nothing waits.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { MarketplaceFeeAccrual, MarketplaceFeeAccrualReversal, MarketplaceInvoiceToClear, MarketplacePayoutAdjustment, MarketplacePayoutToMatch, MarketplaceReturnToConfirm, MarketplaceSettlementToPost } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -29,6 +29,7 @@ function AskButton({
   pending,
   inputKey,
   onSubmitted,
+  onPendingChange,
 }: {
   label: string;
   disabled: boolean;
@@ -37,6 +38,7 @@ function AskButton({
   pending: string | null;
   inputKey?: string;
   onSubmitted?: () => void;
+  onPendingChange?: (pending: boolean) => void;
 }) {
   const t = useTranslations('marketplaceActions');
   const { slug } = useParams({ strict: false }) as { slug: string };
@@ -45,6 +47,12 @@ function AskButton({
     mutationFn: (key: string) => ask(key),
     onSuccess: () => onSubmitted?.(),
   });
+  useEffect(() => {
+    onPendingChange?.(request.isPending);
+    return () => {
+      if (request.isPending) onPendingChange?.(false);
+    };
+  }, [onPendingChange, request.isPending]);
   if (attempt.inputKey !== inputKey && !request.data) {
     setAttempt({ inputKey, idempotencyKey: crypto.randomUUID() });
   }
@@ -72,7 +80,7 @@ function AskButton({
   }
   return (
     <div className="flex flex-col items-end gap-1">
-      <Button size="sm" disabled={disabled || request.isPending} onClick={() => request.mutate(attempt.idempotencyKey)} data-testid={testId}>
+      <Button size="sm" className="max-md:min-h-11" disabled={disabled || request.isPending} onClick={() => request.mutate(attempt.idempotencyKey)} data-testid={testId}>
         {label}
       </Button>
       {showError && (
@@ -98,9 +106,9 @@ function SettlementRow({ s, open }: { s: MarketplaceSettlementToPost; open: bool
   return (
     <TableRow data-testid="marketplace-action-settlement">
       <TableCell>{s.platformName}</TableCell>
-      <TableCell>{period(s.periodFrom, s.periodTo)}</TableCell>
-      <TableCell data-testid="marketplace-settlement-month">{s.months.length === 0 ? t('monthWaiting', { count: String(s.waitingLines) }) : s.months.join(', ')}</TableCell>
-      <TableCell className={NUM}>{s.months.length === 0 ? '' : f.money(s.net)}</TableCell>
+      <TableCell data-label={t('period')}>{period(s.periodFrom, s.periodTo)}</TableCell>
+      <TableCell data-label={t('month')} data-testid="marketplace-settlement-month">{s.months.length === 0 ? t('monthWaiting', { count: String(s.waitingLines) }) : s.months.join(', ')}</TableCell>
+      <TableCell data-label={t('net')} className={NUM}>{s.months.length === 0 ? '' : f.money(s.net)}</TableCell>
       <TableCell className="text-right">
         {s.months.length === 0 ? (
           <span className="text-sm text-subtle-foreground" data-testid="marketplace-post-waiting">{t('waitingDelivery')}</span>
@@ -115,6 +123,8 @@ function SettlementRow({ s, open }: { s: MarketplaceSettlementToPost; open: bool
               <span data-testid="marketplace-vat-ask">{t('askVatRate')}</span>
             )}
           </span>
+        ) : s.spansBooksSwitch ? (
+          <span className="text-sm text-subtle-foreground" data-testid="marketplace-post-spans-books">{t('spansBooksSwitch')}</span>
         ) : (
           <AskButton
             label={t('post')}
@@ -186,7 +196,9 @@ export function PayoutRow({
   const t = useTranslations('marketplaceActions');
   const f = useFormat();
   const [chosen, setChosen] = useState(() => initialBankLineId ?? '');
+  const [sending, setSending] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const locked = sending || submitted;
   // The kind and, for a compensation, the cost of the goods the person states, by line and source (a line can carry both an `other` amount and a withheld tax).
   const [kinds, setKinds] = useState<Record<string, string>>(() => initialKinds ?? {});
   const [costs, setCosts] = useState<Record<string, string>>(() => initialCosts ?? {});
@@ -197,9 +209,9 @@ export function PayoutRow({
     <>
       <TableRow data-testid="marketplace-action-payout">
         <TableCell>{p.platformName}</TableCell>
-        <TableCell>{period(p.periodFrom, p.periodTo)}</TableCell>
-        <TableCell className={NUM}>{f.money(p.received)}</TableCell>
-        <TableCell>
+        <TableCell data-label={t('period')}>{period(p.periodFrom, p.periodTo)}</TableCell>
+        <TableCell data-label={t('received')} className={NUM}>{f.money(p.received)}</TableCell>
+        <TableCell data-label={t('pickLine')}>
           {p.proposalId !== null ? null : p.candidates.length === 0 ? (
             <span className="text-subtle-foreground" data-testid="marketplace-no-candidates">
               {t('noCandidates')}
@@ -207,7 +219,7 @@ export function PayoutRow({
           ) : (
             <NativeSelect
               value={bankLineId}
-              disabled={submitted}
+              disabled={locked}
               onChange={(e) => setChosen(e.target.value)}
               aria-label={t('pickLine')}
               className="max-md:min-h-11"
@@ -229,6 +241,7 @@ export function PayoutRow({
             testId="marketplace-record"
             pending={p.proposalId}
             inputKey={inputKey}
+            onPendingChange={setSending}
             onSubmitted={() => setSubmitted(true)}
             ask={(idempotencyKey) =>
               client.inbox.request({
@@ -263,7 +276,7 @@ export function PayoutRow({
                     <span className="min-w-40 tabular-nums">{t(a.source === 'other' ? 'adjustOther' : 'adjustWithheld', { amount: f.money(a.amount) })}</span>
                     <NativeSelect
                       value={kind}
-                      disabled={submitted}
+                      disabled={locked}
                       onChange={(e) => setKinds({ ...kinds, [key]: e.target.value })}
                       aria-label={t('adjustKindLabel', { amount: f.money(a.amount) })}
                       className="max-md:min-h-11"
@@ -280,7 +293,7 @@ export function PayoutRow({
                       <>
                         <Input
                           inputMode="numeric"
-                          disabled={submitted}
+                          disabled={locked}
                           value={rawCost}
                           onChange={(e) => setCosts({ ...costs, [key]: e.target.value })}
                           aria-label={t('adjustCostLabel', { amount: f.money(a.amount) })}
@@ -326,8 +339,8 @@ function AccrualRow({ a, open }: { a: MarketplaceFeeAccrual; open: boolean }) {
   return (
     <TableRow data-testid="marketplace-action-accrual">
       <TableCell>{a.platformName}</TableCell>
-      <TableCell>{monthLabel(a.month)}</TableCell>
-      <TableCell className={NUM}>{f.money(a.amount)}</TableCell>
+      <TableCell data-label={t('accrualMonth')}>{monthLabel(a.month)}</TableCell>
+      <TableCell data-label={t('accrualAmount')} className={NUM}>{f.money(a.amount)}</TableCell>
       <TableCell className="text-right">
         <AskButton
           label={t('accrue')}
@@ -375,10 +388,10 @@ function ReturnRow({ r }: { r: MarketplaceReturnToConfirm }) {
   return (
     <TableRow data-testid="marketplace-action-return">
       <TableCell>{r.platformName}</TableCell>
-      <TableCell>{r.orderNo}</TableCell>
-      <TableCell>{r.itemCode} {r.itemName}</TableCell>
-      <TableCell className={NUM}>{f.number(r.quantity)} {r.unit}</TableCell>
-      <TableCell>{t(`returnStage_${r.stage}`)}</TableCell>
+      <TableCell data-label={t('orderNo')}>{r.orderNo}</TableCell>
+      <TableCell data-label={t('returnItem')}>{r.itemCode} {r.itemName}</TableCell>
+      <TableCell data-label={t('returnQuantity')} className={NUM}>{f.number(r.quantity)} {r.unit}</TableCell>
+      <TableCell data-label={t('returnState')}>{t(`returnStage_${r.stage}`)}</TableCell>
       <TableCell className="text-right">
         {!canAnswer ? (
           org.data ? <span className="text-xs text-subtle-foreground" data-testid="marketplace-return-no-right">{t('returnNoRight')}</span> : null
@@ -435,9 +448,9 @@ function AccrualReversalRow({ r, open }: { r: MarketplaceFeeAccrualReversal; ope
   return (
     <TableRow data-testid="marketplace-action-accrual-reversal">
       <TableCell>{r.platformName}</TableCell>
-      <TableCell>{monthLabel(r.month)}</TableCell>
-      <TableCell className={NUM}>{f.money(r.amount)}</TableCell>
-      <TableCell className="tabular-nums">{r.reverseOn}</TableCell>
+      <TableCell data-label={t('accrualMonth')}>{monthLabel(r.month)}</TableCell>
+      <TableCell data-label={t('accrualAmount')} className={NUM}>{f.money(r.amount)}</TableCell>
+      <TableCell data-label={t('reverseOn')} className="tabular-nums">{r.reverseOn}</TableCell>
       <TableCell className="text-right">
         <AskButton
           label={t('reverseAccrual')}
@@ -459,10 +472,10 @@ function InvoiceRow({ i, open }: { i: MarketplaceInvoiceToClear; open: boolean }
   return (
     <TableRow data-testid="marketplace-action-invoice">
       <TableCell>{i.platformName}</TableCell>
-      <TableCell>
+      <TableCell data-label={t('invoice')}>
         {i.invoice} ({i.date})
       </TableCell>
-      <TableCell className={NUM}>{f.money(i.clearable)}</TableCell>
+      <TableCell data-label={t('clearable')} className={NUM}>{f.money(i.clearable)}</TableCell>
       <TableCell className="text-right">
         <AskButton label={t('clear')} disabled={!open} testId="marketplace-clear" pending={i.proposalId} ask={(idempotencyKey) => client.inbox.request({ command: 'finance.marketplace_fee_clearing.record', idempotencyKey, input: { purchaseDocumentId: i.documentId } })} />
       </TableCell>
@@ -492,7 +505,7 @@ export function MarketplaceActions({ legalEntityId, ready }: { legalEntityId: st
         <div data-testid="marketplace-actions-settlements">
           <h3 className="mb-1 text-sm font-medium">{t('settlementsTitle')}</h3>
           <p className="mb-2 text-sm text-subtle-foreground">{t('settlementsHint')}</p>
-          <DataTable head={[t('platform'), t('period'), t('month'), t('net'), '']} numeric={[3]}>
+          <DataTable head={[t('platform'), t('period'), t('month'), t('net'), '']} numeric={[3]} stacked>
             {data.settlements.map((s) => (
               <SettlementRow key={s.id} s={s} open={salesOpen} />
             ))}
@@ -503,7 +516,7 @@ export function MarketplaceActions({ legalEntityId, ready }: { legalEntityId: st
         <div data-testid="marketplace-actions-returns">
           <h3 className="mb-1 text-sm font-medium">{t('returnsTitle')}</h3>
           <p className="mb-2 text-sm text-subtle-foreground">{t('returnsHint')}</p>
-          <DataTable head={[t('platform'), t('orderNo'), t('returnItem'), t('returnQuantity'), t('returnState'), '']} numeric={[3]}>
+          <DataTable head={[t('platform'), t('orderNo'), t('returnItem'), t('returnQuantity'), t('returnState'), '']} numeric={[3]} stacked>
             {data.returns.map((r) => (
               <ReturnRow key={r.orderLineId} r={r} />
             ))}
@@ -514,7 +527,7 @@ export function MarketplaceActions({ legalEntityId, ready }: { legalEntityId: st
         <div data-testid="marketplace-actions-payouts">
           <h3 className="mb-1 text-sm font-medium">{t('payoutsTitle')}</h3>
           <p className="mb-2 text-sm text-subtle-foreground">{t('payoutsHint')}</p>
-          <DataTable head={[t('platform'), t('period'), t('received'), t('pickLine'), '']} numeric={[2]}>
+          <DataTable head={[t('platform'), t('period'), t('received'), t('pickLine'), '']} numeric={[2]} stacked>
             {data.payouts.map((p) => (
               <PayoutRow key={p.settlementId} p={p} open={open} />
             ))}
@@ -525,12 +538,12 @@ export function MarketplaceActions({ legalEntityId, ready }: { legalEntityId: st
         <div data-testid="marketplace-actions-half-reversed">
           <h3 className="mb-1 text-sm font-medium">{t('halfReversedTitle')}</h3>
           <p className="mb-2 text-sm text-subtle-foreground">{t('halfReversedHint')}</p>
-          <DataTable head={[t('platform'), t('period'), t('state')]}>
+          <DataTable head={[t('platform'), t('period'), t('state')]} stacked>
             {data.halfReversed.map((h) => (
               <TableRow key={h.settlementId} data-testid="marketplace-action-half-reversed">
                 <TableCell>{h.platformName}</TableCell>
-                <TableCell>{period(h.periodFrom, h.periodTo)}</TableCell>
-                <TableCell data-testid="marketplace-half-reversed-state">{t('halfReversedRow', { standing: String(h.standingMonths), reversed: String(h.reversedMonths) })}</TableCell>
+                <TableCell data-label={t('period')}>{period(h.periodFrom, h.periodTo)}</TableCell>
+                <TableCell data-label={t('state')} data-testid="marketplace-half-reversed-state">{t('halfReversedRow', { standing: String(h.standingMonths), reversed: String(h.reversedMonths) })}</TableCell>
               </TableRow>
             ))}
           </DataTable>
@@ -540,7 +553,7 @@ export function MarketplaceActions({ legalEntityId, ready }: { legalEntityId: st
         <div data-testid="marketplace-actions-accrual-reversals">
           <h3 className="mb-1 text-sm font-medium">{t('accrualReversalsTitle')}</h3>
           <p className="mb-2 text-sm text-subtle-foreground">{t('accrualReversalsHint')}</p>
-          <DataTable head={[t('platform'), t('accrualMonth'), t('accrualAmount'), t('reverseOn'), '']} numeric={[2]}>
+          <DataTable head={[t('platform'), t('accrualMonth'), t('accrualAmount'), t('reverseOn'), '']} numeric={[2]} stacked>
             {data.accrualReversals.map((r) => (
               <AccrualReversalRow key={r.entryId} r={r} open={open} />
             ))}
@@ -551,7 +564,7 @@ export function MarketplaceActions({ legalEntityId, ready }: { legalEntityId: st
         <div data-testid="marketplace-actions-accruals">
           <h3 className="mb-1 text-sm font-medium">{t('accrualsTitle')}</h3>
           <p className="mb-2 text-sm text-subtle-foreground">{t('accrualsHint')}</p>
-          <DataTable head={[t('platform'), t('accrualMonth'), t('accrualAmount'), '']} numeric={[2]}>
+          <DataTable head={[t('platform'), t('accrualMonth'), t('accrualAmount'), '']} numeric={[2]} stacked>
             {data.accruals.map((a) => (
               <AccrualRow key={`${a.legalEntityId}:${a.platform}:${a.month}`} a={a} open={open} />
             ))}
@@ -562,7 +575,7 @@ export function MarketplaceActions({ legalEntityId, ready }: { legalEntityId: st
         <div data-testid="marketplace-actions-invoices">
           <h3 className="mb-1 text-sm font-medium">{t('invoicesTitle')}</h3>
           <p className="mb-2 text-sm text-subtle-foreground">{t('invoicesHint')}</p>
-          <DataTable head={[t('platform'), t('invoice'), t('clearable'), '']} numeric={[2]}>
+          <DataTable head={[t('platform'), t('invoice'), t('clearable'), '']} numeric={[2]} stacked>
             {data.invoices.map((i) => (
               <InvoiceRow key={i.documentId} i={i} open={open} />
             ))}

@@ -42,17 +42,26 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
 import { learnedParties } from './bank-rules.ts';
-import { matchLine, type MatchCandidate } from './domain/bank-match.ts';
+import { matchLine, numbersIn, type MatchCandidate } from './domain/bank-match.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
-import { payoutVouchersOfLines } from './marketplace-payout-line.ts';
+import { loadOpenForeignInvoices } from './fx-settlement.ts';
+import { payoutVouchersOfLines, unreversedPayoutForLine } from './marketplace-payout-line.ts';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
 import { payrollPaymentMention } from './domain/bank-payroll.ts';
+import { fiscalYearEndMonthForPeriod } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { latestRevision, reversedSource } from './source-entry.ts';
 
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
+// Commands whose pending proposals hold a bank line from being open or matched again.
+export const BANK_LINE_PENDING_COMMANDS: readonly string[] = [
+  VOUCHER_COMMAND,
+  PAYROLL_PAYMENT_COMMAND,
+  MARKETPLACE_PAYOUT_COMMAND,
+  SUPPLIER_PAYMENT_SETTLE_COMMAND,
+];
 // The reasons strong enough to ask for vouchers in bulk: what the description itself names.
 const STRONG_REASONS: readonly BankMatchReason[] = ['tax_code', 'invoice'];
 // The most lines finance.bank.suggestions reads at once (a busy month of one account).
@@ -145,7 +154,7 @@ export async function bankLineStates(ctx: QueryContext, ids: readonly string[]):
     .where('org_id', '=', ctx.orgId)
     // A payment voucher of a pay run (#2532) settles a bank line too, so its pending proposal counts as proposed.
     // A supplier payment's settlement (#3700 S3c) holds its line too: a second voucher for the same line cannot be requested while it waits, so the one approved first cannot starve the other.
-    .where('command', 'in', [VOUCHER_COMMAND, PAYROLL_PAYMENT_COMMAND, MARKETPLACE_PAYOUT_COMMAND, SUPPLIER_PAYMENT_SETTLE_COMMAND])
+    .where('command', 'in', BANK_LINE_PENDING_COMMANDS)
     .where('status', '=', 'pending')
     .where(sql<string>`pg_catalog.lower(payload->>'bankLineId')`, 'in', lowerIds)
     .orderBy('created_at')
@@ -236,15 +245,17 @@ export async function lineMatchFor(
   state: BankLineState,
   parties: readonly PartyRow[],
   withBalances = true,
-): Promise<{ made: BankLineVoucher; invoices: Array<{ partyId: string; series: string; number: string }>; truncated: boolean }> {
+): Promise<{ made: BankLineVoucher; invoices: Array<{ partyId: string; series: string; number: string; currency: string }>; truncated: boolean }> {
   const amount = new Decimal(line.amount).abs();
   const type = bankVoucherType(line.amount);
   const inflow = type === 'bank_credit';
-  // Sales for money in, purchases for money out, of exactly the line's amount, not voided, issued by the line's date.
+  // Sales for money in, purchases for money out, of exactly the line's book amount, not voided, issued by the line's
+  // date. Both VND and foreign-currency invoices are fetched so exact-amount ambiguity stays visible; bankMatchGroups
+  // keeps foreign-currency invoices out of the clean auto-approve group so FX rates/515/635 are reviewed manually.
   const invoices = await ctx.trx
     .selectFrom('ludy_finance.purchase_document as d')
     .leftJoin('ludy_finance.purchase_document_void as x', (join) => join.onRef('x.org_id', '=', 'd.org_id').onRef('x.document_id', '=', 'd.id'))
-    .select(['d.party_id', 'd.invoice_series', 'd.invoice_number', 'd.total'])
+    .select(['d.party_id', 'd.invoice_series', 'd.invoice_number', 'd.currency', 'd.total'])
     .where('d.org_id', '=', ctx.orgId)
     .where('d.legal_entity_id', '=', line.legalEntityId)
     .where('d.direction', '=', inflow ? 'sale' : 'purchase')
@@ -309,7 +320,11 @@ export async function lineMatchFor(
   };
   // The invoice read stops at CANDIDATE_ROWS: at that size a party's second invoice of the amount may lie past the cut, so a caller that
   // counts a party's invoices must not trust the count.
-  return { made, invoices: invoices.map((i) => ({ partyId: i.party_id, series: i.invoice_series, number: i.invoice_number })), truncated: invoices.length >= CANDIDATE_ROWS };
+  return {
+    made,
+    invoices: invoices.map((i) => ({ partyId: i.party_id, series: i.invoice_series, number: i.invoice_number, currency: i.currency.trim().toUpperCase() })),
+    truncated: invoices.length >= CANDIDATE_ROWS,
+  };
 }
 
 // The voucher a line makes and the party it is probably about, for the voucher form. Reads only; the user confirms the
@@ -322,7 +337,24 @@ export const bankLineVoucher = defineQuery({
     const line = await findBankLine(ctx, input.bankLineId);
     if (!line) throw new DomainError('BANK_LINE_NOT_FOUND', 404, 'Không tìm thấy dòng sao kê; hãy tải lại trang ngân hàng');
     const state = (await bankLineStates(ctx, [line.id])).get(line.id) ?? { status: 'open' };
-    return lineVoucherFor(ctx, line, state, await readParties(ctx));
+    const made = await lineVoucherFor(ctx, line, state, await readParties(ctx));
+    const inflow = new Decimal(line.amount).isPositive();
+    const candidatePartyIds = made.candidates.map((c) => c.party.id);
+    const mentionedNumbers = [...numbersIn(line.description)];
+    const foreignInvoices =
+      candidatePartyIds.length > 0 || mentionedNumbers.length > 0
+        ? (
+            await loadOpenForeignInvoices(ctx, {
+              legalEntityId: line.legalEntityId,
+              direction: inflow ? 'sale' : 'purchase',
+              partyIds: candidatePartyIds,
+              invoiceNumbers: mentionedNumbers,
+              beforeDate: line.date,
+              limit: 20,
+            })
+          ).map(({ partyGroupId: _group, ...invoice }) => invoice)
+        : [];
+    return foreignInvoices.length > 0 ? { ...made, foreignInvoices } : made;
   },
 });
 
@@ -334,9 +366,9 @@ export const bankSuggestions = defineQuery({
   input: z.object({ bankAccount: zAccountCode, period: zLedgerPeriod, legalEntityId: zId.optional() }),
   access: REQUESTERS,
   handler: async (ctx, input): Promise<BankLineVoucher[]> => {
-    const period = ledgerPeriod(input.period);
     // The lines of one legal entity (#1280).
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const period = ledgerPeriod(input.period, await fiscalYearEndMonthForPeriod(ctx, input.period, legalEntityId));
     const ids = await ctx.trx
       .selectFrom('ludy_finance.bank_line')
       .select('id')
@@ -367,9 +399,9 @@ export const bankSuggestions = defineQuery({
   },
 });
 
-// The open lines of each bank account (no voucher, no pending voucher proposal): how many, how many flagged as
-// ambiguous at import, and the oldest one's date. The Inbox lists them as statement lines to resolve (stage 2b). The
-// lines of one legal entity (#1280).
+// The open lines of each bank account (no unreversed cash or payout voucher, no pending voucher proposal): how many,
+// how many flagged as ambiguous at import, and the oldest one's date. The Inbox lists them as statement lines to
+// resolve (stage 2b). The lines of one legal entity (#1280).
 export const bankOpenLines = defineQuery({
   name: 'finance.bank.open_lines',
   input: z.object({ legalEntityId: zId.optional() }),
@@ -402,15 +434,17 @@ export const bankOpenLines = defineQuery({
           ),
         ),
       )
+      .where((eb) => eb.not(unreversedPayoutForLine('l')))
       .where(({ not, exists, selectFrom }) =>
         not(
           exists(
             selectFrom('ludy_kernel.proposal as p')
               .select('p.id')
               .whereRef('p.org_id', '=', 'l.org_id')
-              .where('p.command', 'in', [VOUCHER_COMMAND, PAYROLL_PAYMENT_COMMAND, SUPPLIER_PAYMENT_SETTLE_COMMAND])
+              .where('p.command', 'in', BANK_LINE_PENDING_COMMANDS)
               .where('p.status', '=', 'pending')
-              .where(sql`p.payload->>'bankLineId'`, '=', sql`l.id::text`),
+              // Stored payloads keep the UUID case sent by the caller (zId is z.uuid()), so match case-insensitively.
+              .where(sql`pg_catalog.lower(p.payload->>'bankLineId')`, '=', sql`pg_catalog.lower(l.id::text)`),
           ),
         ),
       )

@@ -13,6 +13,7 @@ import type { GlossaryTerms } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
+import { enterUser } from './context-token.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -53,7 +54,9 @@ suite('the glossary an organization keeps (#4043)', () => {
     const client = await appPool.connect();
     try {
       await client.query('BEGIN');
-      await client.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [users[who], org]);
+      const userId = users[who];
+      if (!userId) throw new Error(`Unknown test user: ${who}`);
+      await enterUser(client, userId, org);
       await fn((statement, params = []) => client.query(statement, params));
     } finally {
       await client.query('ROLLBACK').catch(() => undefined);

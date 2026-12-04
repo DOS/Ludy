@@ -514,6 +514,8 @@ describe('Overlay consolidation across Projects, eSign, and Meetings (#4522)', (
     expect(html).toContain('id="meeting-lang"');
     expect(html).toContain('id="meeting-vis"');
     expect(html).toContain('id="meeting-audio"');
+    expect(html).toContain('id="meeting-transcript-file"');
+    expect(html).toContain('aria-describedby="meeting-transcript-file-hint"');
     expect(html).toContain('id="keep-video"');
     expect(html).toContain('id="consent-method"');
     expect(html).toContain('id="consent-agreed"');

@@ -15,6 +15,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { buildKernelCommands, createOrg, kernelManifest, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   todayCoworkerKey,
+  vietnamToday,
   zTodayItems,
   type HrLeaveRequestActionResult,
   type HrSelfLeaveSubmitResult,
@@ -22,8 +23,11 @@ import {
   type TodayItem,
   type TodayList,
 } from '@ludy/kernel-contract';
-import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, parseVaultKey } from '@ludy/kernel-runtime';
+import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, mintContextToken, parseVaultKey } from '@ludy/kernel-runtime';
 import { hrCommands, hrManifest, hrQueries, hrToday, labor01PliWindowFor } from '../src/index.ts';
+
+const contextToken = (userId: string, orgId: string) =>
+  mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? '', { userId, orgId, sessionId: null, aal: 'aal1', mfaAt: null });
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -521,6 +525,13 @@ suite('HR Home Today alerts (#4444)', () => {
     await o.exec(o.owner, 'hr.department.set_manager', { departmentId: deptArchived, managerUserId: o.mgrLinked });
     await o.exec(o.owner, 'hr.department.set_manager', { departmentId: deptBranch, managerUserId: o.mgrLinked });
 
+    // Keep effectiveFrom >= 68 days from both wall-clock Vietnam today (used by kernel.today -> hr.today {})
+    // and the fixed '2026-11-22' queries so team-anniversaries never enters the 7-day celebration window,
+    // while contractEndOn stays expired before '2026-11-22' for ownerHome's >= 2 HR items assertion.
+    const vnMonth = Number(vietnamToday(new Date()).slice(5, 7));
+    const [empEffectiveFrom, empContractEndOn] =
+      vnMonth <= 5 ? ['2025-09-15', '2026-09-14'] : ['2025-03-15', '2026-03-14'];
+
     // Create & link employees. Note mgrUnlinked deliberately has NO payroll_employee row.
     const addLinked = async (userId: string | null, displayName: string, departmentId: string, legalEntityId?: string) => {
       const emp = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
@@ -528,11 +539,11 @@ suite('HR Home Today alerts (#4444)', () => {
         ...(legalEntityId ? { legalEntityId } : {}),
         departmentId,
         employment: {
-          effectiveFrom: '2025-12-11',
+          effectiveFrom: empEffectiveFrom,
           contractType: 'fixed_term',
           contractForm: 'written',
           termMonths: 12,
-          contractEndOn: '2026-12-10',
+          contractEndOn: empContractEndOn,
           fixedTermSequence: 1,
           region: 'I',
           baseWage: '33000000',
@@ -740,7 +751,7 @@ suite('HR Home Today alerts (#4444)', () => {
     await createDb(appPool)
       .transaction()
       .execute(async (trx) => {
-        await sql`SELECT ludy_kernel.enter_context(${o.owner}::uuid, ${o.orgId}::uuid)`.execute(trx);
+        await sql`SELECT ludy_kernel.enter_user_context(${o.orgId}::uuid, ${contextToken(o.owner, o.orgId)}::text)`.execute(trx);
         await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
         const directResult = await hrToday.handler(
           {
@@ -761,7 +772,7 @@ suite('HR Home Today alerts (#4444)', () => {
     await createDb(appPool)
       .transaction()
       .execute(async (trx) => {
-        await sql`SELECT ludy_kernel.enter_context(${o.mgrLinked}::uuid, ${o.orgId}::uuid)`.execute(trx);
+        await sql`SELECT ludy_kernel.enter_user_context(${o.orgId}::uuid, ${contextToken(o.mgrLinked, o.orgId)}::text)`.execute(trx);
         await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
         const directMember = await hrToday.handler(
           {

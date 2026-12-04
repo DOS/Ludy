@@ -4,10 +4,32 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { ActivityIndicator, AppState, View } from 'react-native';
 import { shouldAutoLock } from './auth/auto-lock.ts';
-import { approvalsCache, conversationsCache, queryClient, session, stepUp } from './runtime.ts';
+import { deviceAudioRecorder } from './platform/audio-recorder.ts';
+import {
+  activeRecordingStore,
+  approvalsCache,
+  captureController,
+  contactsCache,
+  conversationsCache,
+  heldRecordingStore,
+  meetingRecordingController,
+  meetingRecordingSweeper,
+  meetingsCache,
+  queryClient,
+  session,
+  stepUp,
+} from './runtime.ts';
+import { wipeLocalMobileData } from './screens/account/model.ts';
 import { clearDeploymentAiCache } from './screens/conversations/model.ts';
 import { HomeScreen, LockScreen, SignInScreen } from './ui/screens.tsx';
 import { usePalette } from './ui/theme.ts';
+
+// A recording the queue refused belongs to the account that made it: when the session ends its audio file goes with it, as the queued audio does (wipeLocalMobileData). An org switch or a lock keeps it: the member saves it when back in that org, or discards it.
+function releaseHeldRecording(): void {
+  const held = heldRecordingStore.get();
+  heldRecordingStore.clear();
+  if (held?.asset.uri) void deviceAudioRecorder.deleteLocalFile(held.asset.uri).catch(() => undefined);
+}
 
 export default function App() {
   const state = useSyncExternalStore(session.subscribe, session.state);
@@ -17,6 +39,11 @@ export default function App() {
   useEffect(() => {
     void session.start();
   }, []);
+
+  // Once the member is in: failed recordings past their 7 days, and audio files no queue entry names, are cleaned (waits while a recording is made or sent).
+  useEffect(() => {
+    if (state.status === 'active') void meetingRecordingSweeper.run();
+  }, [state.status]);
 
   // Locks after a while in the background, and forgets everything a lock or a sign-out should: the step-up confirmation and the
   // cached answers of the server (they belong to the person who was signed in).
@@ -40,14 +67,28 @@ export default function App() {
     } else {
       if (previousScope.current !== null && previousScope.current !== activeScope) {
         stepUp.reset();
+        activeRecordingStore.clear();
+        void deviceAudioRecorder.dispose();
+        queryClient.removeQueries({ queryKey: ['contacts'] });
+        queryClient.removeQueries({ queryKey: ['meetings'] });
+        void meetingsCache.clear();
       }
       previousScope.current = activeScope;
     }
     if (state.status === 'signed-out') {
-      queryClient.clear();
-      void approvalsCache.clear();
-      void conversationsCache.clear();
-      clearDeploymentAiCache();
+      activeRecordingStore.clear();
+      releaseHeldRecording();
+      void deviceAudioRecorder.dispose();
+      void wipeLocalMobileData({
+        clearQueryCache: () => queryClient.clear(),
+        clearApprovalsCache: () => approvalsCache.clear(),
+        clearContactsCache: () => contactsCache.clear(),
+        clearConversationsCache: () => conversationsCache.clear(),
+        clearMeetingsCache: () => meetingsCache.clear(),
+        clearMeetingRecordingQueue: () => meetingRecordingController.clearAll(),
+        clearCaptureQueue: () => captureController.clearAll(),
+        clearDeploymentAi: () => clearDeploymentAiCache(),
+      });
     }
   }, [state.status, activeScope]);
 

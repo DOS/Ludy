@@ -22,7 +22,7 @@ import { ErrorText, RowsSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { rememberOAuthAttempt } from '../lib/oauth.ts';
-import { adapterIdOf, authorizeStateKey, canAuthorize, canPollNow, connectablePlatforms, disconnectInput, fieldIsSecret, fieldLabelKey, incomePollStateKey, marketplaceCardShown, PLATFORM_KEYS, pollStateKey, reauthorizeNotice, reauthorizeNoticeKey, signsShopeeInBrowser, testStateKey } from '../lib/marketplace-connections.ts';
+import { adapterIdOf, authorizeStateKey, canAuthorize, canPollNow, connectablePlatforms, disconnectInput, fieldIsSecret, fieldLabelKey, incomePollStateKey, marketplaceCardShown, PLATFORM_KEYS, pollStateKey, reauthorizeNotice, reauthorizeNoticeKey, renewalFailingKey, signsShopeeInBrowser, testStateKey, wordsMode } from '../lib/marketplace-connections.ts';
 import type { Role } from '../lib/members.ts';
 
 const refresh = async () => {
@@ -35,13 +35,59 @@ const TEST_WATCH_TIMES = 10;
 
 const STATUS_KEYS = { active: 'status.active', expired: 'status.expired', revoked: 'status.revoked', error: 'status.error' } as const;
 
+export function DisconnectControls({
+  ordersWaiting,
+  confirming,
+  discard,
+  pending,
+  onStart,
+  onDiscardChange,
+  onConfirm,
+  onCancel,
+}: {
+  ordersWaiting: number;
+  confirming: boolean;
+  discard: boolean;
+  pending: boolean;
+  onStart: () => void;
+  onDiscardChange: (discard: boolean) => void;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const t = useTranslations('marketplaceConnections');
+  const discardId = useId();
+  if (!confirming) {
+    return (
+      <Button size="sm" variant="ghost" onClick={onStart}>
+        {t('disconnect')}
+      </Button>
+    );
+  }
+  return (
+    <>
+      <span className="self-center text-xs text-muted-foreground">{t('disconnectConfirm')}</span>
+      {ordersWaiting > 0 && (
+        <Label htmlFor={discardId} className="min-h-11 text-xs font-normal text-muted-foreground">
+          <Checkbox id={discardId} checked={discard} onCheckedChange={(checked) => onDiscardChange(checked === true)} />
+          {t('discardWaiting', { count: String(ordersWaiting) })}
+        </Label>
+      )}
+      <Button loading={pending} size="sm" variant="destructive" onClick={onConfirm}>
+        {t('disconnectYes')}
+      </Button>
+      <Button size="sm" variant="ghost" onClick={onCancel}>
+        {t('keep')}
+      </Button>
+    </>
+  );
+}
+
 function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: { connection: MarketplaceConnection; adapters: readonly MarketplaceAdapterInfo[]; entities: readonly LegalEntity[]; canManage: boolean; orgSlug: string }) {
   const t = useTranslations('marketplaceConnections');
   const f = useFormat();
   const [confirming, setConfirming] = useState(false);
   // "Also discard what is still waiting" (#4240 S3b): off until the member ticks it.
   const [discard, setDiscard] = useState(false);
-  const discardId = useId();
   // Each queued answer starts a new window (`round`), so a second click is watched for the full time; `silent` is a window that ended with no answer.
   const [watching, setWatching] = useState(false);
   const [round, setRound] = useState(0);
@@ -78,6 +124,8 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
   }, [testedAtStart]);
   const pull = useMutation(orpc.marketplace.connections.pollNow.mutationOptions({ onSuccess: refresh }));
   const disconnect = useMutation(orpc.marketplace.connections.disconnect.mutationOptions({ onSuccess: refresh }));
+  const setAutoConfirm = useMutation(orpc.marketplace.connections.setAutoConfirm.mutationOptions({ onSuccess: refresh }));
+  const autoConfirmId = useId();
   // Authorize: the API answers the address of the platform's consent page with a state in it; the org is remembered under that state (the page the platform returns to has no org in its address), then the
   // browser goes there. Nothing is stored of the code: the return page hands it to the API.
   const authorize = useMutation(
@@ -92,6 +140,10 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
   const entity = entities.length > 1 ? entities.find((e) => e.id === connection.legalEntityId) : undefined;
   const live = connection.status === 'active';
   const notice = reauthorizeNotice(connection, new Date());
+  // Whose words the lines below read (a partner seller has no key to check, #5577) and whether the connection can be authorized again (the words say "authorize again" or "connect again" by it).
+  const mode = wordsMode(connection);
+  const authorizable = canAuthorize(connection, adapters);
+  const renewalKey = renewalFailingKey(connection, authorizable);
   return (
     <li className="py-3" data-testid="marketplace-connection">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -101,14 +153,14 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
         <span className="text-xs text-muted-foreground">{connection.displayName}</span>
       </div>
       <p className="mt-1 text-sm text-muted-foreground">
-        {connection.lastTestState ? `${t(testStateKey(adapterIdOf(connection), connection.lastTestState, connection.partnerAppChanged === true) as never)}${connection.lastTestedAt ? ` · ${t('testedAt', { when: f.dateTime(connection.lastTestedAt) })}` : ''}` : t('neverTested')}
+        {connection.lastTestState ? `${t(testStateKey(adapterIdOf(connection), connection.lastTestState, mode, authorizable) as never)}${connection.lastTestedAt ? ` · ${t('testedAt', { when: f.dateTime(connection.lastTestedAt) })}` : ''}` : t('neverTested')}
       </p>
       <p className="mt-1 text-sm text-muted-foreground">
-        {connection.lastPolledAt ? `${t('polledAt', { when: f.dateTime(connection.lastPolledAt) })}${connection.lastPollState ? ` · ${t(pollStateKey(connection, connection.lastPollState) as never)}` : ''}` : t('neverPolled')}
+        {connection.lastPolledAt ? `${t('polledAt', { when: f.dateTime(connection.lastPolledAt) })}${connection.lastPollState ? ` · ${t(pollStateKey(connection, connection.lastPollState, authorizable) as never)}` : ''}` : t('neverPolled')}
       </p>
       {connection.lastIncomePolledAt && (
         <p className="mt-1 text-sm text-muted-foreground">
-          {`${t('incomePolledAt', { when: f.dateTime(connection.lastIncomePolledAt) })}${connection.lastIncomePollState ? ` · ${t(incomePollStateKey(connection.lastIncomePollState, connection.partnerAppChanged === true) as never)}` : ''}`}
+          {`${t('incomePolledAt', { when: f.dateTime(connection.lastIncomePolledAt) })}${connection.lastIncomePollState ? ` · ${t(incomePollStateKey(connection.lastIncomePollState, mode, authorizable) as never)}` : ''}`}
         </p>
       )}
       {connection.ordersWaiting > 0 && <p className="mt-1 text-sm text-muted-foreground">{t('ordersWaiting', { count: connection.ordersWaiting })}</p>}
@@ -119,7 +171,7 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
               {t('test')}
             </Button>
           )}
-          {canAuthorize(connection, adapters) &&
+          {authorizable &&
             (signsShopeeInBrowser(connection) ? (
               // Shopee's consent address is signed with the partner key in this browser (#5471): the seller types the key again, and it never reaches the API. A connection on Ludy's own partner app (#5491, slice 3)
               // needs no signature and has no key to type, so the plain Authorize button below is used for it; this is decided by CONNECTION, so one the seller made with their own app keeps the retype step.
@@ -134,35 +186,42 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
               {t('pollNow')}
             </Button>
           )}
-          {confirming ? (
-            <>
-              <span className="self-center text-xs text-muted-foreground">{t('disconnectConfirm')}</span>
-              {connection.ordersWaiting > 0 && (
-                <label htmlFor={discardId} className="flex min-h-11 items-center gap-2 text-xs text-muted-foreground">
-                  <Checkbox id={discardId} checked={discard} onCheckedChange={(checked) => setDiscard(checked === true)} />
-                  {t('discardWaiting', { count: String(connection.ordersWaiting) })}
-                </label>
-              )}
-              <Button loading={disconnect.isPending} size="sm" variant="destructive" onClick={() => disconnect.mutate(disconnectInput(connection, discard))}>
-                {t('disconnectYes')}
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => {
-                  setConfirming(false);
-                  setDiscard(false);
-                }}
-              >
-                {t('keep')}
-              </Button>
-            </>
-          ) : (
-            <Button size="sm" variant="ghost" onClick={() => setConfirming(true)}>
-              {t('disconnect')}
-            </Button>
-          )}
+          <DisconnectControls
+            ordersWaiting={connection.ordersWaiting}
+            confirming={confirming}
+            discard={discard}
+            pending={disconnect.isPending}
+            onStart={() => setConfirming(true)}
+            onDiscardChange={setDiscard}
+            onConfirm={() => disconnect.mutate(disconnectInput(connection, discard))}
+            onCancel={() => {
+              setConfirming(false);
+              setDiscard(false);
+            }}
+          />
         </div>
+      )}
+      {canManage && live && (
+        <div className="mt-2 space-y-1">
+          <div className="flex items-center space-x-2">
+            <Checkbox
+              id={autoConfirmId}
+              checked={connection.autoConfirm}
+              disabled={setAutoConfirm.isPending}
+              data-testid="marketplace-auto-confirm-toggle"
+              onCheckedChange={(checked) => setAutoConfirm.mutate({ id: connection.id, autoConfirm: checked === true })}
+            />
+            <Label htmlFor={autoConfirmId} className="min-h-11 flex-1 cursor-pointer text-xs font-normal text-muted-foreground">
+              {t('autoConfirmLabel')}
+            </Label>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {connection.platformConfirmed ? t('autoConfirmReadyNote') : t('autoConfirmNeedsManualNote')}
+          </p>
+        </div>
+      )}
+      {!canManage && live && connection.autoConfirm && (
+        <p className="mt-1 text-xs text-muted-foreground">{t('autoConfirmReadOnlyOn')}</p>
       )}
       {/* The push address (#4348): only for an owner or admin, a live connection and an adapter this deployment can give an address for (the providers list says so: it pushes, the public URL is set, a broker runs). A
           connection on Ludy's own partner app (#5491) has no address to make: it is said below instead. An own-app connection of the same deployment still has its own. */}
@@ -183,19 +242,25 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
       )}
       {pull.isSuccess && (
         <p role="status" className="mt-2 text-xs text-muted-foreground">
-          {t('pollQueued')}
+          {t(connection.autoConfirm && connection.platformConfirmed ? 'pollQueuedAuto' : 'pollQueued')}
         </p>
       )}
       {connection.authorizeState && <p role="status" className="mt-1 text-sm text-muted-foreground">{t(authorizeStateKey(adapterIdOf(connection), connection.authorizeState) as never)}{connection.authorizeState === 'authorized' && connection.reauthorizeBy ? ` · ${t('reauthorizeBy', { when: f.dateTime(connection.reauthorizeBy) })}` : ''}</p>}
       {notice && connection.reauthorizeBy && (
         <p role="status" className="mt-1 text-sm font-medium" data-testid="reauthorize-notice">
-          {t(reauthorizeNoticeKey(notice, canAuthorize(connection, adapters), connection.partnerAppChanged === true), { when: f.dateTime(connection.reauthorizeBy) })}
+          {t(reauthorizeNoticeKey(notice, authorizable, mode), { when: f.dateTime(connection.reauthorizeBy) })}
+        </p>
+      )}
+      {renewalKey && (
+        <p role="status" className="mt-1 text-sm font-medium" data-testid="renewal-failing">
+          {t(renewalKey)}
         </p>
       )}
       {test.error && <ErrorText>{errorMessage(test.error)}</ErrorText>}
       {authorize.error && <ErrorText>{errorMessage(authorize.error)}</ErrorText>}
       {pull.error && <ErrorText>{errorMessage(pull.error)}</ErrorText>}
       {disconnect.error && <ErrorText>{errorMessage(disconnect.error)}</ErrorText>}
+      {setAutoConfirm.error && <ErrorText>{errorMessage(setAutoConfirm.error)}</ErrorText>}
     </li>
   );
 }

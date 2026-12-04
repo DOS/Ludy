@@ -3,9 +3,9 @@
 // a malformed amount or a masked-looking value ends as the state `not_recognized` with the cursor where it was and nothing written; the rows of a page are counted before any is built, so a few lines with
 // huge quantities end as `too_large`; a provider's own text never reaches the log. The real database path is in marketplace-connection.db.test.ts.
 import { describe, expect, it, vi } from 'vitest';
-import { EXTRACT_LIMITS } from '@ludy/extract-contract';
-import { MARKETPLACE_CSV_MAX_ROWS, MarketplaceProviderError, type MarketplaceOrderPage, type MarketplaceProvider } from '@ludy/mod-finance';
-import { sha256Hex, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
+import { EXTRACT_LIMITS, type ExtractClient } from '@ludy/extract-contract';
+import { MARKETPLACE_CSV_MAX_ROWS, MarketplaceProviderError, readMarketplaceFile, type MarketplaceIncomeLine, type MarketplaceOrderPage, type MarketplaceProvider } from '@ludy/mod-finance';
+import { DomainError, sha256Hex, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { hostBoundFetch } from '../src/marketplace-adapter-kit.ts';
 import { LAZADA_HOSTS, lazadaMarketplace } from '../src/marketplace-lazada.ts';
 import { MARKETPLACE_MAX_PAGES_PER_RUN, marketplaceJobKind, runMarketplaceAuthorize, runMarketplacePoll, runMarketplaceTest, zMarketplaceJob } from '../src/marketplace-poll-job.ts';
@@ -631,6 +631,231 @@ describe('orders cursor separator safety in pollPage (#4306)', () => {
       expect(polls()).toEqual([{ id: CONNECTION, state: 'not_recognized' }]);
       expect(ingests()).toHaveLength(0);
       expect(puts).toHaveLength(0);
+    }
+  });
+});
+
+describe('income leg maxPages bounding (#4306)', () => {
+  const incomeLine = (paidAt: string): MarketplaceIncomeLine => ({
+    orderNo: '2611A1',
+    paidAt,
+    sales: '100000',
+    sellerDiscount: '5000',
+    commission: '4000',
+    serviceFee: '3000',
+    paymentFee: '2000',
+    shipping: '8000',
+    taxWithheld: '0',
+    refund: '0',
+    other: '0',
+    net: '78000',
+  });
+
+  const setupIncome = (totalDays: number, initialCursor: string | null = null) => {
+    const executed: Array<{ name: string; input: Record<string, unknown> }> = [];
+    const asked: Array<string | null> = [];
+    let cursor = initialCursor;
+    const runtime = {
+      query: async (name: string) =>
+        name === 'finance.marketplace_connection.last_settlement_end'
+          ? null
+          : { action: 'poll', id: CONNECTION, channelConnectionId: '33333333-3333-4333-8333-333333333333', adapter: 'sandbox', platform: 'shopee', legalEntityId: '44444444-4444-4444-8444-444444444444', cursor, lastPollState: 'ok', lastPolledAt: null, ...TARGET_EXTRAS },
+      execute: async (name: string, input: Record<string, unknown>) => {
+        executed.push({ name, input });
+        if (name === 'finance.marketplace_connection.record_poll' && typeof input.cursor === 'string') cursor = input.cursor;
+        return name === 'finance.marketplace_connection.ingest_page' ? { fileId: '55555555-5555-4555-8555-555555555555', duplicate: false } : {};
+      },
+    } as unknown as Runtime;
+    const store = { put: async (_k: string, bytes: Uint8Array) => `content:${sha256Hex(bytes)}` } as unknown as BlobStore;
+    const listIncome = vi.fn(async (_secret: string, _platform: string, since: string | null) => {
+      asked.push(since);
+      const day = since === null ? 10 : Number(since.slice(2).split('-')[2]);
+      const nextDay = day + 1;
+      const pageIndex = asked.length;
+      return {
+        lines: [incomeLine(`2026-11-${String(day).padStart(2, '0')}`)],
+        nextCursor: `d:2026-11-${String(nextDay).padStart(2, '0')}`,
+        more: pageIndex < totalDays,
+      };
+    });
+    const provider = {
+      id: 'sandbox',
+      hosts: [],
+      connectFields: [],
+      capabilities: { platforms: {} },
+      listOrders: async () => ({ orders: [], nextCursor: null }),
+      listIncome,
+      testConnection: async () => 'works',
+      orderFinance: async () => null,
+      listStock: async () => [],
+    } as unknown as MarketplaceProvider;
+    const run = (maxPages?: number) => runMarketplacePoll({ runtime, broker: {} as CredentialBroker, store, providers: { sandbox: provider } }, { orgId: ORG, connectionId: CONNECTION }, maxPages);
+    const polls = () => executed.filter((e) => e.name === 'finance.marketplace_connection.record_poll').map((e) => e.input);
+    const ingests = () => executed.filter((e) => e.name === 'finance.marketplace_connection.ingest_page');
+    return { run, asked, listIncome, polls, ingests, stored: () => cursor };
+  };
+
+  it('bounds listIncome calls by custom maxPages and advances the income cursor across pages', async () => {
+    const job = setupIncome(4, 'o:2026-11-01');
+    expect(await job.run(2)).toEqual({ state: 'ok', orders: 0, staged: true });
+    expect(job.listIncome).toHaveBeenCalledTimes(2);
+    expect(job.asked).toEqual([null, 'd:2026-11-11']);
+    expect(job.ingests()).toHaveLength(2);
+    expect(job.polls()).toEqual([
+      { id: CONNECTION, leg: 'income', state: 'ok', cursor: 'o:2026-11-01|d:2026-11-11' },
+      { id: CONNECTION, leg: 'income', state: 'ok', cursor: 'o:2026-11-01|d:2026-11-12' },
+    ]);
+    expect(job.stored()).toBe('o:2026-11-01|d:2026-11-12');
+  });
+
+  it('clamps maxPages below 1 to a single listIncome call', async () => {
+    const zero = setupIncome(4);
+    expect(await zero.run(0)).toEqual({ state: 'ok', orders: 0, staged: true });
+    expect(zero.listIncome).toHaveBeenCalledTimes(1);
+    expect(zero.asked).toEqual([null]);
+    expect(zero.ingests()).toHaveLength(1);
+    expect(zero.polls()).toEqual([{ id: CONNECTION, leg: 'income', state: 'ok', cursor: '|d:2026-11-11' }]);
+  });
+
+  it('keeps MARKETPLACE_MAX_PAGES_PER_RUN as the default cap when maxPages is omitted', async () => {
+    const job = setupIncome(MARKETPLACE_MAX_PAGES_PER_RUN + 2);
+    expect(await job.run()).toEqual({ state: 'ok', orders: 0, staged: true });
+    expect(job.listIncome).toHaveBeenCalledTimes(MARKETPLACE_MAX_PAGES_PER_RUN);
+    expect(job.ingests()).toHaveLength(MARKETPLACE_MAX_PAGES_PER_RUN);
+  });
+});
+
+describe('readMarketplaceFile auto-confirm hook (#2802)', () => {
+  const FILE_ID = '66666666-6666-4666-8666-666666666666';
+  const bytes = new TextEncoder().encode('order_no\n9101\n');
+  const sha = sha256Hex(bytes);
+
+  const makeExtract = (): ExtractClient => ({
+    extract: async () =>
+      ({
+        ok: true,
+        kind: 'marketplace_orders',
+        orders: {
+          recognized: true,
+          platform: 'shopee',
+          profile: { version: '1', confirmed: false },
+          columns: [],
+          tooMany: false,
+          lines: [
+            {
+              rowNo: 2,
+              orderNo: '9101',
+              lineKey: '9101-1',
+              orderedAt: '2026-11-02',
+              shippedAt: null,
+              deliveredAt: null,
+              stage: 'placed',
+              statusLabel: null,
+              sku: 'SKU-1',
+              itemName: 'Áo',
+              quantity: '1',
+              unitPrice: '150000',
+              amount: '150000',
+            },
+          ],
+          skipped: [],
+          skippedCount: 0,
+          unknownStatuses: [],
+        },
+      }) as never,
+  });
+
+  const setupRead = (opts: { eligible: boolean; confirmThrows?: Error; version?: number; hasExtraction?: boolean }) => {
+    const executed: Array<{ name: string; input: Record<string, unknown>; actor: unknown }> = [];
+    const queried: string[] = [];
+    const runtime = {
+      query: async (name: string) => {
+        queried.push(name);
+        if (name === 'finance.extraction.file') {
+          return {
+            id: FILE_ID,
+            filename: 'don-hang.csv',
+            content_type: 'text/csv',
+            storage_key: `org/${ORG}/${sha}`,
+            generation: `content:${sha}`,
+            sha256: sha,
+            hasExtraction: opts.hasExtraction ?? false,
+            due: opts.version !== undefined,
+          };
+        }
+        if (name === 'finance.marketplace_connection.auto_confirm_eligible') {
+          return { eligible: opts.eligible };
+        }
+        return null;
+      },
+      execute: async (name: string, input: Record<string, unknown>, extra: { actor: unknown }) => {
+        executed.push({ name, input, actor: extra.actor });
+        if (name === 'finance.marketplace.confirm' && opts.confirmThrows) throw opts.confirmThrows;
+        return {};
+      },
+    } as unknown as Runtime;
+    const store = { get: async () => bytes } as unknown as BlobStore;
+    const run = (attempt = 0) => readMarketplaceFile({ runtime, store, extract: makeExtract() }, ORG, FILE_ID, attempt, opts.version);
+    return { run, executed, queried };
+  };
+
+  it('triggers system-actor confirm only when auto_confirm_eligible is true and version is omitted', async () => {
+    const yes = setupRead({ eligible: true });
+    expect(await yes.run()).toEqual({ handled: true });
+    expect(yes.queried).toContain('finance.marketplace_connection.auto_confirm_eligible');
+    expect(yes.executed.map((e) => e.name)).toEqual(['kernel.extraction.record', 'finance.marketplace.confirm']);
+    expect(yes.executed[1]).toMatchObject({ name: 'finance.marketplace.confirm', input: { fileId: FILE_ID }, actor: { type: 'system', component: 'finance.marketplace' } });
+
+    const no = setupRead({ eligible: false });
+    expect(await no.run()).toEqual({ handled: true });
+    expect(no.queried).toContain('finance.marketplace_connection.auto_confirm_eligible');
+    expect(no.executed.map((e) => e.name)).toEqual(['kernel.extraction.record']);
+
+    const reextract = setupRead({ eligible: true, version: 2 });
+    expect(await reextract.run()).toEqual({ handled: true });
+    expect(reextract.queried).not.toContain('finance.marketplace_connection.auto_confirm_eligible');
+    expect(reextract.executed.map((e) => e.name)).toEqual(['kernel.extraction.record']);
+  });
+
+  it('keeps the file staged without failing extraction if system confirm throws a DomainError', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const blocked = setupRead({ eligible: true, confirmThrows: new DomainError('FORBIDDEN', 403, 'blocked') });
+      expect(await blocked.run()).toEqual({ handled: true });
+      expect(blocked.executed.map((e) => e.name)).toEqual(['kernel.extraction.record', 'finance.marketplace.confirm']);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('recovers auto-confirm on retry if extraction already committed, and rethrows transient DomainErrors only before the retry cap', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const recovered = setupRead({ eligible: true, hasExtraction: true });
+      expect(await recovered.run(1)).toEqual({ handled: true });
+      expect(recovered.executed.map((e) => e.name)).toEqual(['finance.marketplace.confirm']);
+
+      const skipped = setupRead({ eligible: false, hasExtraction: true });
+      expect(await skipped.run(1)).toEqual({ handled: false });
+      expect(skipped.executed).toEqual([]);
+
+      // Business refusal (e.g. STOCK_COUNT_MOVE_DATE 409) does not retry even on attempt 0.
+      const businessRefusal = setupRead({ eligible: true, confirmThrows: new DomainError('STOCK_COUNT_MOVE_DATE', 409, 'locked') });
+      expect(await businessRefusal.run(0)).toEqual({ handled: true });
+
+      // Transient Runtime DomainErrors (INTERNAL 500, RETRY 409, MARKETPLACE_BUSY 409) retry on attempt 0 and stay staged once retry cap is reached.
+      const transientInternal = setupRead({ eligible: true, confirmThrows: new DomainError('INTERNAL', 500, 'db connection lost') });
+      await expect(transientInternal.run(0)).rejects.toMatchObject({ code: 'INTERNAL', status: 500 });
+
+      const transientRetry = setupRead({ eligible: true, confirmThrows: new DomainError('RETRY', 409, 'deadlock') });
+      await expect(transientRetry.run(0)).rejects.toMatchObject({ code: 'RETRY', status: 409 });
+
+      const transientExhausted = setupRead({ eligible: true, hasExtraction: true, confirmThrows: new DomainError('INTERNAL', 500, 'db connection lost') });
+      expect(await transientExhausted.run(1)).toEqual({ handled: true });
+      expect(warn).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
     }
   });
 });

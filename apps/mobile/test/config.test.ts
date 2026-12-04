@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import appConfig from '../app.config.ts';
-import { APP_SCHEME, cloudServerUrl, normalizeServerUrl, REDIRECT_URI, serverAllowed, serverPolicy } from '../src/config.ts';
+import { APP_SCHEME, APP_VERSION, cloudServerUrl, normalizeServerUrl, REDIRECT_URI, serverAllowed, serverPolicy } from '../src/config.ts';
 import { AUTO_LOCK_AFTER_MS, shouldAutoLock } from '../src/auth/auto-lock.ts';
 
 describe('server address', () => {
@@ -60,8 +62,70 @@ describe('build configuration', () => {
     for (const word of ['secret', 'password', 'apikey', 'api_key', 'token', 'privatekey']) expect(text).not.toContain(word);
   });
 
-  it('asks for the permissions of the biometric, with a reason in Vietnamese', () => {
+  it('asks for biometric, camera, photo library, and microphone permissions in Vietnamese without secrets', () => {
+    expect(appConfig.version).toBe(APP_VERSION);
+    expect(appConfig.ios?.bundleIdentifier).toBe('vn.ludy.app');
+    expect(appConfig.android?.package).toBe('vn.ludy.app');
     expect(String(appConfig.ios?.infoPlist?.['NSFaceIDUsageDescription'])).toMatch(/Face ID/);
+    expect(String(appConfig.ios?.infoPlist?.['NSCameraUsageDescription'])).toMatch(/chứng từ|hóa đơn/i);
+    expect(String(appConfig.ios?.infoPlist?.['NSPhotoLibraryUsageDescription'])).toMatch(/thư viện ảnh/i);
+    expect(String(appConfig.ios?.infoPlist?.['NSMicrophoneUsageDescription'])).toMatch(/ghi âm|cuộc họp|micro/i);
+    expect(appConfig.ios?.infoPlist?.['UIBackgroundModes']).toEqual(['audio']);
+    expect(appConfig.android?.permissions).toEqual([
+      'android.permission.CAMERA',
+      'android.permission.READ_MEDIA_IMAGES',
+      'android.permission.RECORD_AUDIO',
+      'android.permission.FOREGROUND_SERVICE',
+      'android.permission.FOREGROUND_SERVICE_MICROPHONE',
+    ]);
+  });
+
+  it('defines secret-free EAS Update runtimeVersion and update policy', () => {
+    expect(appConfig.runtimeVersion).toEqual({ policy: 'appVersion' });
+    expect(appConfig.updates).toEqual({
+      enabled: true,
+      checkAutomatically: 'ON_LOAD',
+      fallbackToCacheTimeout: 0,
+    });
+    expect(appConfig.extra).toBeUndefined();
+  });
+
+  it('provides a valid secret-free eas.json for development, preview, and production', () => {
+    const mobileRoot = join(import.meta.dirname, '..');
+    const rawEas = readFileSync(join(mobileRoot, 'eas.json'), 'utf8');
+    const eas = JSON.parse(rawEas) as {
+      cli?: { version?: string; appVersionSource?: string };
+      build?: Record<string, { distribution?: string; channel?: string; autoIncrement?: boolean; env?: Record<string, string> }>;
+      submit?: Record<string, Record<string, unknown>>;
+    };
+    const pkg = JSON.parse(readFileSync(join(mobileRoot, 'package.json'), 'utf8')) as { version?: string };
+
+    expect(pkg.version).toBe(APP_VERSION);
+    expect(eas.cli?.appVersionSource).toBe('local');
+    expect(eas.cli?.version).toBeTruthy();
+
+    expect(eas.build?.['development']?.channel).toBe('development');
+    expect(eas.build?.['development']?.distribution).toBe('internal');
+    expect(eas.build?.['development']?.autoIncrement).toBe(false);
+    expect(eas.build?.['development']?.env?.['EXPO_PUBLIC_LUDY_CUSTOM_SERVER']).toBe('1');
+
+    expect(eas.build?.['preview']?.channel).toBe('preview');
+    expect(eas.build?.['preview']?.distribution).toBe('internal');
+    expect(eas.build?.['preview']?.autoIncrement).toBe(false);
+    expect(eas.build?.['preview']?.env?.['EXPO_PUBLIC_LUDY_URL']).toBe('https://api.ludy.vn');
+    expect(eas.build?.['preview']?.env?.['EXPO_PUBLIC_LUDY_APP_URL']).toBe('https://app.ludy.vn');
+
+    expect(eas.build?.['production']?.channel).toBe('production');
+    expect(eas.build?.['production']?.distribution).toBe('store');
+    expect(eas.build?.['production']?.autoIncrement).toBe(false);
+    expect(eas.build?.['production']?.env?.['EXPO_PUBLIC_LUDY_URL']).toBe('https://api.ludy.vn');
+    expect(eas.build?.['production']?.env?.['EXPO_PUBLIC_LUDY_APP_URL']).toBe('https://app.ludy.vn');
+    expect(eas.submit?.['production']).toEqual({});
+
+    expect(rawEas).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+    for (const word of ['secret', 'password', 'apikey', 'api_key', 'token', 'privatekey', 'appleid', 'ascappid']) {
+      expect(rawEas.toLowerCase()).not.toContain(word);
+    }
   });
 });
 

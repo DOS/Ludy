@@ -5,6 +5,9 @@
 //
 // Only credentials of active connections whose connecting member may still use them are resealed (the rule of
 // credential_get); the others reseal when they are reconnected, and the counts say how many there are. No token is ever logged.
+// Outside calendar credentials (#2134, ludy_kernel.calendar_credential) go through the same pass and counts under the
+// rule of calendar_credential_get (active connections whose owning member is an active editor, plus disconnecting
+// connections awaiting provider revoke).
 // Orgs being offboarded are resealed too, as they are counted (#1889): one may return to active before its purge.
 //
 // The sealed targets of team chat alerts (#863, ludy_social.chat_alert_target) go through the same pass, under the
@@ -13,6 +16,9 @@
 // counted all the same (#1878), apart: they reseal only once Social is on again, so the previous key must stay until
 // then, or those targets never open again.
 //
+// The DKIM private keys of sender domains (E3, #540, ludy_email.dkim_key) go through the same pass when the Email module is on, and are counted whatever is
+// installed: with Email left out they wait for it, so the previous key must stay until then.
+//
 // The opposite mistake, the previous key retired too early, is reported too (#1888): each pass names the key ids that
 // still seal usable credentials or waiting chat alert targets but that the broker cannot open, with their counts. The
 // worker logs it as an error; nothing stops, since a lost key is a runbook path (reconnect), not an outage.
@@ -20,12 +26,15 @@ import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
 import { DomainError, unwrapMediaKeyWithSubkey, wrapMediaKeyWithSubkey, type CredentialBroker, type MediaKind, type Runtime, type SystemActor } from '@ludy/kernel-runtime';
-import { SUBJECT_KEY_RESEAL_BATCH, type SealedChannelCredential } from '@ludy/kernel';
-import { MEETING_CHAT_PROVIDER, type ChatTarget } from '@ludy/kernel-contract';
+import { SUBJECT_KEY_RESEAL_BATCH, type SealedCalendarCredential, type SealedChannelCredential } from '@ludy/kernel';
+import { MEETING_CHAT_PROVIDER, calendarBinding, type CalendarProvider, type ChatTarget } from '@ludy/kernel-contract';
+import { EMAIL_DKIM_PROVIDER } from '@ludy/mod-email';
 import { CHAT_ALERT_PROVIDER, type SealedChatAlert } from '@ludy/mod-social';
+import { caldavUrlHashFromSecret } from './caldav-url-hash.ts';
 import type { SubjectKeyResealDeps, SubjectKeyResealOutcome } from './subject-key-reseal.ts';
 
 const ACTOR: SystemActor = { type: 'system', component: 'kernel.channel.reseal' };
+const CALENDAR_ACTOR: SystemActor = { type: 'system', component: 'kernel.calendar.reseal' };
 const CHAT_ACTOR: SystemActor = { type: 'system', component: 'social.chat_alert.reseal' };
 const MEDIA_ACTOR: SystemActor = { type: 'system', component: 'meetings.media_key.reseal' };
 const MINUTES_ACTOR: SystemActor = { type: 'system', component: 'meetings.chat.reseal' };
@@ -103,11 +112,20 @@ export async function resealCredentials(deps: ResealDeps): Promise<ResealOutcome
         if (!last || rows.length < RESEAL_LIMIT) break;
         after = { sealed: last.sealed_at, id: last.connection_id };
       }
+      await resealCalendarCredentials(deps, db, current, outcome).catch((error: unknown) => {
+        console.error('[credential-reseal] calendar pass', error instanceof Error ? error.name : typeof error);
+      });
       const social = deps.runtime.installed('social');
       // A failing chat alert pass (its scan, say) leaves the channel pass's outcome and the counts standing.
       if (social) {
         await resealChatAlerts(deps, db, current, outcome).catch((error: unknown) => {
           console.error('[credential-reseal] chat alert pass', error instanceof Error ? error.name : typeof error);
+        });
+      }
+      const email = deps.runtime.installed('email');
+      if (email) {
+        await resealDkimKeys(deps, db, current, outcome).catch((error: unknown) => {
+          console.error('[credential-reseal] dkim key pass', error instanceof Error ? error.name : typeof error);
         });
       }
       const meetings = deps.runtime.installed('meetings');
@@ -121,11 +139,13 @@ export async function resealCredentials(deps: ResealDeps): Promise<ResealOutcome
         });
       }
       const { rows: counts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_kernel.credential_key_counts()`.execute(db);
+      const { rows: calendarCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_kernel.calendar_credential_key_counts()`.execute(db);
       // Counted whatever is installed: the tables exist with Social left out too (ADR-0031), and a target left under the
       // previous key must keep it from being retired (#1878).
       const { rows: chatCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_social.chat_alert_target_key_counts()`.execute(db);
       const { rows: mediaCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_meetings.media_key_counts()`.execute(db);
       const { rows: minutesCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_meetings.chat_target_key_counts()`.execute(db);
+      const { rows: dkimCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_email.dkim_key_key_counts()`.execute(db);
       const openable = openableKeysOf(deps.broker);
       const unopenable = new Map<string, UnopenableKey>();
       const lost = (keyId: string, active: number, waiting: number) => {
@@ -136,6 +156,12 @@ export async function resealCredentials(deps: ResealDeps): Promise<ResealOutcome
         unopenable.set(keyId, entry);
       };
       for (const c of counts) {
+        if (c.key_id === current) continue;
+        outcome.leftActive += Number(c.active);
+        outcome.leftInactive += Number(c.inactive);
+        lost(c.key_id, Number(c.active), 0);
+      }
+      for (const c of calendarCounts) {
         if (c.key_id === current) continue;
         outcome.leftActive += Number(c.active);
         outcome.leftInactive += Number(c.inactive);
@@ -161,6 +187,13 @@ export async function resealCredentials(deps: ResealDeps): Promise<ResealOutcome
         else outcome.leftWaiting += Number(c.active);
         outcome.leftInactive += Number(c.inactive);
         lost(c.key_id, meetings ? Number(c.active) : 0, meetings ? 0 : Number(c.active));
+      }
+      for (const c of dkimCounts) {
+        if (c.key_id === current) continue;
+        if (email) outcome.leftActive += Number(c.active);
+        else outcome.leftWaiting += Number(c.active);
+        outcome.leftInactive += Number(c.inactive);
+        lost(c.key_id, email ? Number(c.active) : 0, email ? 0 : Number(c.active));
       }
       outcome.unopenable = [...unopenable.values()].sort((a, b) => a.keyId.localeCompare(b.keyId));
       return outcome;
@@ -222,6 +255,58 @@ async function resealOne(deps: ResealDeps, row: { org_id: string; connection_id:
   return stored.resealed;
 }
 
+// Outside calendar credentials still under an older key (#2134), page after page as the channel credentials.
+async function resealCalendarCredentials(deps: ResealDeps, db: Db, current: string, outcome: ResealOutcome): Promise<void> {
+  let after = null as { sealed: Date; id: string } | null;
+  for (let page = 0; page < RESEAL_PAGES; page += 1) {
+    const { rows } = await sql<{ org_id: string; connection_id: string; key_id: string; sealed_at: Date }>`
+      SELECT org_id, connection_id, key_id, sealed_at
+      FROM ludy_kernel.calendar_credential_reseal_due(${current}, ${RESEAL_LIMIT}::int, ${after?.sealed ?? null}::timestamptz, ${after?.id ?? null}::uuid)`.execute(db);
+    for (const row of rows) {
+      const done = await resealCalendarCredential(deps, row).catch((error: unknown) => {
+        // The connection id only: never the envelope or what it holds.
+        console.error(`[credential-reseal] calendar ${row.connection_id.slice(0, 8)}`, error instanceof Error ? error.name : typeof error);
+        return false;
+      });
+      if (done) outcome.resealed += 1;
+      else outcome.failed += 1;
+    }
+    const last = rows.at(-1);
+    if (!last || rows.length < RESEAL_LIMIT) break;
+    after = { sealed: last.sealed_at, id: last.connection_id };
+  }
+}
+
+async function resealCalendarCredential(deps: ResealDeps, row: { org_id: string; connection_id: string }): Promise<boolean> {
+  const options = { actor: CALENDAR_ACTOR, orgId: row.org_id };
+  let sealed: SealedCalendarCredential;
+  try {
+    sealed = await deps.runtime.query<SealedCalendarCredential>('kernel.calendar.credential', { connectionId: row.connection_id }, options);
+  } catch (error) {
+    // The member who owns it left, was demoted to viewer or disabled, or it expired or finished disconnecting since the scan: it reseals when reconnected.
+    if (error instanceof DomainError) return false;
+    throw error;
+  }
+  const binding = calendarBinding(row.org_id, sealed.provider as CalendarProvider, sealed.externalAccount);
+  const envelope = Buffer.from(sealed.envelope, 'base64');
+  let secret: string | null = deps.broker.open({ keyId: sealed.keyId, envelope }, binding);
+  const next = deps.broker.seal(secret, binding);
+  const urlHash = caldavUrlHashFromSecret(deps.broker, row.org_id, sealed.provider, secret);
+  secret = null;
+  const stored = await deps.runtime.execute<{ resealed: boolean }>(
+    'kernel.calendar.reseal',
+    {
+      connectionId: row.connection_id,
+      fromKeyId: sealed.keyId,
+      fromEnvelopeSha256: createHash('sha256').update(envelope).digest('hex'),
+      credential: { keyId: next.keyId, envelope: next.envelope.toString('base64') },
+      ...(urlHash ? { urlHash } : {}),
+    },
+    options,
+  );
+  return stored.resealed;
+}
+
 // The team chat alert targets still under an older key, page after page as the credentials.
 async function resealChatAlerts(deps: ResealDeps, db: Db, current: string, outcome: ResealOutcome): Promise<void> {
   let after = null as { sealed: Date; id: string } | null;
@@ -264,6 +349,44 @@ async function resealChatAlert(deps: ResealDeps, row: { org_id: string; alert_id
     options,
   );
   return stored.resealed;
+}
+
+// The DKIM keys of sender domains still under an older key, page after page as the credentials.
+async function resealDkimKeys(deps: ResealDeps, db: Db, current: string, outcome: ResealOutcome): Promise<void> {
+  let after = null as { sealed: Date; id: string } | null;
+  for (let page = 0; page < RESEAL_PAGES; page += 1) {
+    const { rows } = await sql<{ org_id: string; id: string; sender_domain_id: string; key_id: string; sealed_at: Date }>`
+      SELECT org_id, id, sender_domain_id, key_id, sealed_at FROM ludy_email.dkim_key_reseal_due(${current}, ${RESEAL_LIMIT}::int, ${after?.sealed ?? null}::timestamptz, ${after?.id ?? null}::uuid)`.execute(db);
+    for (const row of rows) {
+      const done = await resealDkimKey(deps, row).catch((error: unknown) => {
+        // The key's row id only: never the envelope or what it holds.
+        console.error(`[credential-reseal] dkim key ${row.id.slice(0, 8)}`, error instanceof Error ? error.name : typeof error);
+        return false;
+      });
+      if (done) outcome.resealed += 1;
+      else outcome.failed += 1;
+    }
+    const last = rows.at(-1);
+    if (!last || rows.length < RESEAL_LIMIT) break;
+    after = { sealed: last.sealed_at, id: last.id };
+  }
+}
+
+// The sealed key and the domain name the broker binds it to come from the worker-only definer, and the new envelope is stored by another that checks the
+// stored one is still the one read. No command: see the migration 20270412100000 for why.
+async function resealDkimKey(deps: ResealDeps, row: { org_id: string; sender_domain_id: string }): Promise<boolean> {
+  const { rows } = await sql<{ domain: string; key_id: string; envelope: Buffer }>`SELECT domain, key_id, envelope FROM ludy_email.dkim_key_get(${row.org_id}::uuid, ${row.sender_domain_id}::uuid)`.execute(deps.workerDb);
+  const sealed = rows[0];
+  // The domain was removed, or its org closed, since the scan: its key went with it.
+  if (!sealed) return false;
+  const binding = { orgId: row.org_id, provider: EMAIL_DKIM_PROVIDER, externalAccountId: sealed.domain };
+  const envelope = Buffer.from(sealed.envelope);
+  let secret: string | null = deps.broker.open({ keyId: sealed.key_id, envelope }, binding);
+  const next = deps.broker.seal(secret, binding);
+  secret = null;
+  const { rows: stored } = await sql<{ resealed: boolean }>`
+    SELECT ludy_email.dkim_key_reseal(${row.org_id}::uuid, ${row.sender_domain_id}::uuid, ${sealed.key_id}, ${createHash('sha256').update(envelope).digest('hex')}, ${next.keyId}, decode(${next.envelope.toString('base64')}, 'base64')) AS resealed`.execute(deps.workerDb);
+  return stored[0]?.resealed === true;
 }
 
 // The addresses of minutes channels (B4, #3168) still under an older key, page after page as the credentials.

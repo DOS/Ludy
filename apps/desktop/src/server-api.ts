@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The desktop client's HTTP calls to the configured Ludy origin: public config, token identity/features, agenda preview,
+// The desktop client's HTTP calls to the configured Ludy origin: public config, token identity/features, capture event suggestion/detach,
 // meeting creation (which writes the consent record), capture heartbeat, live audio chunks, upload grants and final media.
 // Never sends the bearer token anywhere except ludyUrl (and presigned upload POSTs only to validated storage URLs).
 import type { FetchLike } from './exchange.ts';
 import type { CaptureHeld } from './capture/consent.ts';
 
 export interface PublicDesktopConfig {
+  desktopSignIn: boolean;
   meetingsDesktopCapture: boolean;
   uploads: 'presigned' | 'direct';
   modules: string[];
@@ -20,24 +21,39 @@ export interface DesktopFeatures {
 export interface DesktopMe {
   tokenId: string;
   orgId: string;
+  userId?: string;
   client: 'desktop' | 'extension';
   scopes: string[];
   expiresAt: string;
   features: DesktopFeatures;
 }
 
+export interface DesktopNotificationItem {
+  id: string;
+  kind: string;
+  subjectType: string | null;
+  subjectId: string | null;
+  createdAt: string;
+  read: boolean;
+}
+
+/** One calendar event the start window may offer (the recorder's own, running now or starting soon). */
 export interface AgendaEvent {
-  id?: string;
+  id: string;
   title: string;
   startsAt: string;
   endsAt: string;
   joinHost: string | null;
 }
 
-export interface AgendaNext {
+/** The answer of meetings.captureSuggest. `suggestedId` is the one event the window may ASK about, else null. */
+export interface CaptureSuggestion {
   enabled: boolean;
   events: AgendaEvent[];
+  suggestedId: string | null;
 }
+
+export const CAPTURE_EVENT_NOT_NEAR = 'CAPTURE_EVENT_NOT_NEAR';
 
 export type RecordingStopReason = 'user' | 'tab_closed' | 'mic_lost' | 'permission_lost' | 'storage_full' | 'left_screen' | 'unknown';
 export type ConsentMethod = 'told_at_start' | 'in_invite' | 'in_writing' | 'in_call_chat';
@@ -56,6 +72,7 @@ export class DesktopApiError extends Error {
 }
 
 const REQUEST_TIMEOUT_MS = 15_000;
+const REVOKE_TIMEOUT_MS = 3_000;
 const UPLOAD_TIMEOUT_MS = 120_000;
 
 async function readFailure(response: Response): Promise<DesktopApiError> {
@@ -99,6 +116,7 @@ function parseDesktopMeBody(raw: unknown): DesktopMe | null {
   return {
     tokenId: typeof body.tokenId === 'string' ? body.tokenId : '',
     orgId: typeof body.orgId === 'string' ? body.orgId : '',
+    ...(typeof body.userId === 'string' && body.userId.length > 0 ? { userId: body.userId } : {}),
     client,
     scopes,
     expiresAt: typeof body.expiresAt === 'string' ? body.expiresAt : '',
@@ -110,33 +128,72 @@ function parseDesktopMeBody(raw: unknown): DesktopMe | null {
   };
 }
 
-export function readAgendaNext(raw: unknown): AgendaNext | null {
+export function readDesktopNotifications(raw: unknown): DesktopNotificationItem[] {
+  const body = typeof raw === 'object' && raw !== null && 'json' in raw ? (raw as { json: unknown }).json : raw;
+  if (typeof body !== 'object' || body === null) return [];
+  const { items } = body as { items?: unknown };
+  if (!Array.isArray(items)) return [];
+  const out: DesktopNotificationItem[] = [];
+  for (const row of items) {
+    if (typeof row !== 'object' || row === null) continue;
+    const rec = row as Record<string, unknown>;
+    if (
+      typeof rec.id !== 'string' ||
+      typeof rec.kind !== 'string' ||
+      typeof rec.createdAt !== 'string' ||
+      Number.isNaN(Date.parse(rec.createdAt)) ||
+      typeof rec.read !== 'boolean'
+    ) {
+      continue;
+    }
+    const subjectType = rec.subjectType === null ? null : typeof rec.subjectType === 'string' ? rec.subjectType : null;
+    const subjectId = rec.subjectId === null ? null : typeof rec.subjectId === 'string' ? rec.subjectId : null;
+    out.push({
+      id: rec.id,
+      kind: rec.kind,
+      subjectType,
+      subjectId,
+      createdAt: rec.createdAt,
+      read: rec.read,
+    });
+  }
+  return out;
+}
+
+const MAX_SUGGESTED_EVENTS = 5;
+const MAX_EVENT_ID_LENGTH = 64;
+
+export function readCaptureSuggestion(raw: unknown): CaptureSuggestion | null {
   const body = typeof raw === 'object' && raw !== null && 'json' in raw ? (raw as { json: unknown }).json : raw;
   if (typeof body !== 'object' || body === null) return null;
-  const { enabled, events } = body as { enabled?: unknown; events?: unknown };
-  if (typeof enabled !== 'boolean' || !Array.isArray(events) || events.length > 5) return null;
+  const { enabled, events, suggestedId } = body as { enabled?: unknown; events?: unknown; suggestedId?: unknown };
+  if (typeof enabled !== 'boolean' || !Array.isArray(events) || events.length > MAX_SUGGESTED_EVENTS) return null;
   const out: AgendaEvent[] = [];
   for (const e of events) {
     if (typeof e !== 'object' || e === null) return null;
     const { id, title, startsAt, endsAt, joinHost } = e as Record<string, unknown>;
+    if (typeof id !== 'string' || id.length === 0 || id.length > MAX_EVENT_ID_LENGTH) return null;
     if (typeof title !== 'string' || typeof startsAt !== 'string' || typeof endsAt !== 'string' || Number.isNaN(Date.parse(startsAt)) || Number.isNaN(Date.parse(endsAt))) return null;
     if (joinHost !== null && typeof joinHost !== 'string') return null;
     out.push({
-      ...(typeof id === 'string' ? { id } : {}),
+      id,
       title: title.slice(0, 200),
       startsAt,
       endsAt,
       joinHost: joinHost === null ? null : joinHost.slice(0, 100),
     });
   }
-  return { enabled, events: out };
+  if (suggestedId !== null && suggestedId !== undefined && typeof suggestedId !== 'string') return null;
+  // The suggestion only counts when it names one of the listed events.
+  const suggested = typeof suggestedId === 'string' && out.some((e) => e.id === suggestedId) ? suggestedId : null;
+  return { enabled, events: out, suggestedId: suggested };
 }
 
 export function parseCaptureHeld(details: unknown): CaptureHeld | null {
   if (typeof details !== 'object' || details === null) return null;
-  const { kind, since } = details as { kind?: unknown; since?: unknown };
+  const { kind, since, own } = details as { kind?: unknown; since?: unknown; own?: unknown };
   return (kind === 'extension' || kind === 'app' || kind === 'desktop') && typeof since === 'string' && !Number.isNaN(new Date(since).getTime())
-    ? { kind, since }
+    ? { kind, since, ...(own === true ? { own: true as const } : {}) }
     : null;
 }
 
@@ -148,16 +205,28 @@ export async function fetchPublicConfig(fetchImpl: FetchLike, ludyUrl: string): 
       redirect: 'error',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
-    if (!response.ok) return { meetingsDesktopCapture: false, uploads: 'direct', modules: [] };
+    if (!response.ok) return { desktopSignIn: true, meetingsDesktopCapture: false, uploads: 'direct', modules: [] };
     const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
     return {
+      desktopSignIn: body?.desktopSignIn !== false,
       meetingsDesktopCapture: body?.meetingsDesktopCapture === true,
       uploads: body?.uploads === 'presigned' ? 'presigned' : 'direct',
       modules: Array.isArray(body?.modules) ? body.modules.filter((m): m is string => typeof m === 'string') : [],
     };
   } catch {
-    return { meetingsDesktopCapture: false, uploads: 'direct', modules: [] };
+    return { desktopSignIn: true, meetingsDesktopCapture: false, uploads: 'direct', modules: [] };
   }
+}
+
+export async function revokeDesktopToken(fetchImpl: FetchLike, ludyUrl: string, token: string): Promise<void> {
+  const response = await fetchImpl(`${ludyUrl}/api/extension/revoke`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
+    body: '{}',
+    redirect: 'error',
+    signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
+  });
+  await response?.body?.cancel().catch(() => undefined);
 }
 
 export type DesktopMeResult = { status: 'valid'; me: DesktopMe } | { status: 'revoked' } | { status: 'unreachable' };
@@ -180,8 +249,8 @@ export async function fetchDesktopMe(fetchImpl: FetchLike, ludyUrl: string, toke
   }
 }
 
-export async function fetchAgendaNext(fetchImpl: FetchLike, ludyUrl: string, token: string): Promise<AgendaNext | null> {
-  const response = await fetchImpl(`${ludyUrl}/api/rpc/meetings/agenda/next`, {
+export async function fetchCaptureSuggest(fetchImpl: FetchLike, ludyUrl: string, token: string): Promise<CaptureSuggestion | null> {
+  const response = await fetchImpl(`${ludyUrl}/api/rpc/meetings/captureSuggest`, {
     method: 'POST',
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
     body: JSON.stringify({ json: {} }),
@@ -189,7 +258,21 @@ export async function fetchAgendaNext(fetchImpl: FetchLike, ludyUrl: string, tok
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (!response.ok) throw await readFailure(response);
-  return readAgendaNext(await response.json().catch(() => null));
+  return readCaptureSuggestion(await response.json().catch(() => null));
+}
+
+/** Takes the calendar event and address off the open capture of a meeting this token created; the capture keeps recording. True when the server answered: the event is off, or nothing was left to take off (the capture was ended or already detached), which is the same end state; an HTTP error throws. */
+export async function detachCaptureEvent(fetchImpl: FetchLike, ludyUrl: string, token: string, input: { meetingId: string }): Promise<boolean> {
+  const response = await fetchImpl(`${ludyUrl}/api/rpc/meetings/captureDetachEvent`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ json: { meetingId: input.meetingId } }),
+    redirect: 'error',
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!response.ok) throw await readFailure(response);
+  const out = (await response.json().catch(() => null)) as { json?: { detached?: unknown } } | null;
+  return typeof out?.json?.detached === 'boolean';
 }
 
 export interface DesktopMeetingCreateInput {
@@ -298,16 +381,22 @@ async function retryWhileBusy<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-export async function uploadDesktopMedia(
-  fetchImpl: FetchLike,
-  ludyUrl: string,
-  token: string,
-  input: { meetingId: string; bytes: Uint8Array; mimeType: string; lengthSeconds: number; uploads: 'presigned' | 'direct'; stopReason?: RecordingStopReason },
-): Promise<{ fileId: string }> {
+type DesktopMediaInput = { meetingId: string; bytes: Uint8Array; mimeType: string; lengthSeconds: number; uploads: 'presigned' | 'direct'; stopReason?: RecordingStopReason };
+
+export async function uploadDesktopMedia(fetchImpl: FetchLike, ludyUrl: string, token: string, input: DesktopMediaInput): Promise<{ fileId: string }> {
+  // The request body is a copy of the audio; it is wiped when the upload (all its tries) is over, where the runtime lets it be.
+  const bodyBytes = Uint8Array.from(input.bytes);
+  try {
+    return await uploadPreparedMedia(fetchImpl, ludyUrl, token, input, bodyBytes);
+  } finally {
+    bodyBytes.fill(0);
+  }
+}
+
+async function uploadPreparedMedia(fetchImpl: FetchLike, ludyUrl: string, token: string, input: DesktopMediaInput, bodyBytes: Uint8Array<ArrayBuffer>): Promise<{ fileId: string }> {
   const base = input.mimeType.split(';')[0]?.trim() ?? '';
   const type = /^audio\/[\w.+-]+$/.test(base) ? base : 'audio/webm';
   const ext = type.endsWith('/ogg') ? 'ogg' : 'webm';
-  const bodyBytes = Uint8Array.from(input.bytes);
 
   if (input.uploads === 'presigned') {
     const grantRes = await fetchImpl(`${ludyUrl}/api/files/uploads`, {
@@ -351,4 +440,66 @@ export async function uploadDesktopMedia(
     if (!res.ok) throw await readFailure(res);
     return (await res.json()) as { fileId: string };
   });
+}
+
+export async function fetchDesktopNotifications(
+  fetchImpl: FetchLike,
+  ludyUrl: string,
+  token: string,
+): Promise<DesktopNotificationItem[]> {
+  const response = await fetchImpl(`${ludyUrl}/api/rpc/notifications/desktopFeed`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ json: {} }),
+    redirect: 'error',
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!response.ok) throw await readFailure(response);
+  return readDesktopNotifications(await response.json().catch(() => null));
+}
+
+export async function clipDesktopNote(
+  fetchImpl: FetchLike,
+  ludyUrl: string,
+  token: string,
+  input: { title: string; body: string; tags: string[] },
+): Promise<{ noteId: string }> {
+  const response = await fetchImpl(`${ludyUrl}/api/rpc/notes/clip`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ json: { title: input.title, body: input.body, tags: input.tags } }),
+    redirect: 'error',
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!response.ok) throw await readFailure(response);
+  const out = (await response.json().catch(() => null)) as { json?: { noteId?: unknown } } | null;
+  if (typeof out?.json?.noteId !== 'string') throw new DesktopApiError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
+  return { noteId: out.json.noteId };
+}
+
+export async function quickCaptureDesktopTodo(
+  fetchImpl: FetchLike,
+  ludyUrl: string,
+  token: string,
+  input: { title: string; details: string; dueOn: string | null; dueTime: string | null; timeZone?: string },
+): Promise<{ todoId: string }> {
+  const response = await fetchImpl(`${ludyUrl}/api/rpc/notes/todos/quickCapture`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({
+      json: {
+        title: input.title,
+        details: input.details,
+        dueOn: input.dueOn,
+        dueTime: input.dueTime,
+        ...(input.timeZone ? { timeZone: input.timeZone } : {}),
+      },
+    }),
+    redirect: 'error',
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!response.ok) throw await readFailure(response);
+  const out = (await response.json().catch(() => null)) as { json?: { todoId?: unknown } } | null;
+  if (typeof out?.json?.todoId !== 'string') throw new DesktopApiError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
+  return { todoId: out.json.todoId };
 }

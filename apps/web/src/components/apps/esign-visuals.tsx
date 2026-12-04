@@ -163,7 +163,7 @@ export function EsignHero({ dict, copy }: Props) {
   );
 }
 
-// Group 1: Native .docx -> A4 PDF with signing tags, 1-5 PDF packet + Vy consistency check, starter A4 drafter, tags, 9 fields, and revision diff.
+// Group 1: Native .docx -> A4 PDF with signing tags, 1-5 PDF packet + Vy consistency check, starter A4 drafter, tags, 11 fields, conditional logic & decimal.js formulas, and revision diff.
 export function IntakeAndTemplatesVisual({ copy }: Props) {
   const f = copy.fragments.templatesAndDrafting;
   return (
@@ -181,6 +181,28 @@ export function IntakeAndTemplatesVisual({ copy }: Props) {
           <code className="rounded-sm border border-line bg-surface px-2 py-0.5 font-mono text-[11px] text-fg">{f.docxCode}</code>
         </div>
         <p className="mt-1 text-muted">{f.docxNote}</p>
+      </div>
+      <div className="border-t border-line px-4 py-3 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="flex items-center gap-1.5 font-semibold text-fg">
+            <Sparkles className="size-3.5 shrink-0 text-accent-ink" aria-hidden="true" />
+            {f.mergeVarsTitle}
+          </span>
+          <Chip tone="ok" wrap>
+            {f.mergeVarsBadge}
+          </Chip>
+        </div>
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          {f.mergeVarsKeys.map((varKey) => (
+            <code key={varKey} className="rounded-sm border border-line bg-surface px-2 py-0.5 font-mono text-[11px] text-fg">
+              {varKey}
+            </code>
+          ))}
+          <code className="rounded-sm border border-dashed border-accent/60 bg-accent-soft/50 px-2 py-0.5 font-mono text-[11px] text-accent-ink">
+            {f.mergeVarsCode}
+          </code>
+        </div>
+        <p className="mt-1.5 text-muted">{f.mergeVarsNote}</p>
       </div>
       <div className="border-t border-line px-4 py-3 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -249,6 +271,23 @@ export function IntakeAndTemplatesVisual({ copy }: Props) {
             </li>
           ))}
         </ul>
+      </div>
+      <div className="border-t border-line px-4 py-3 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="flex items-center gap-1.5 font-semibold text-fg">
+            <Sparkles className="size-3.5 shrink-0 text-accent-ink" aria-hidden="true" />
+            {f.logicTitle}
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <code className="rounded-sm border border-dashed border-accent/60 bg-accent-soft/50 px-1.5 py-0.5 font-mono text-[11px] text-accent-ink">
+              {f.logicCode}
+            </code>
+            <Chip tone="ok" wrap>
+              {f.logicBadge}
+            </Chip>
+          </div>
+        </div>
+        <p className="mt-1.5 text-muted">{f.logicNote}</p>
       </div>
       <div className="border-t border-line px-4 py-3 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -363,6 +402,12 @@ export function CeremonyVisual({ copy }: Props) {
           </div>
           <div className="mt-3 rounded-sm border border-line bg-bg px-3 py-3 text-center font-display text-base font-semibold italic text-fg">
             {f.typedName}
+          </div>
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line bg-bg px-2.5 py-1.5 text-muted">
+            <span className="num min-w-0 font-medium text-fg">{f.formulaPreview}</span>
+            <Chip tone="ok" wrap>
+              {f.formulaBadge}
+            </Chip>
           </div>
           <div className="mt-2.5 flex items-center gap-1.5 rounded-sm border border-line bg-bg px-2.5 py-1.5 text-muted">
             <Stamp className="size-3.5 shrink-0 text-subtle" aria-hidden="true" />
@@ -484,6 +529,23 @@ export function ObligationsAndPlaybookVisual({ copy }: Props) {
             </Chip>
           </div>
           <p className="num mt-1.5 text-muted">{f.renewalMeta}</p>
+        </div>
+        <div className="rounded-sm border border-line bg-surface p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 font-semibold text-fg">
+              <Layers className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
+              {f.lineageTitle}
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <code className="rounded-sm border border-dashed border-accent/60 bg-accent-soft/50 px-1.5 py-0.5 font-mono text-[11px] text-accent-ink">
+                {f.lineageCode}
+              </code>
+              <Chip tone="ok" wrap>
+                {f.lineageBadge}
+              </Chip>
+            </div>
+          </div>
+          <p className="mt-1.5 text-muted">{f.lineageNote}</p>
         </div>
         <div className="rounded-sm border border-dashed border-accent/60 bg-surface p-3">
           <span className="flex items-center gap-1.5 font-semibold text-fg">

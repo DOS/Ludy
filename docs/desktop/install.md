@@ -61,7 +61,7 @@ spctl -a -t exec -vv "/Applications/Ludy Desktop.app"
 
 ## 3. Point it at your Ludy
 
-The app has no built-in address. Set it before the first sign-in using environment variables or `config.json` (environment variables win):
+Official Ludy Desktop installers default to Ludy Cloud (`https://app.ludy.vn`), so you can sign in right after installing with zero setup. To point the app at a self-hosted deployment or local test stack, configure it using environment variables or `config.json` (precedence: `LUDY_URL` env -> `config.json` -> build-time default):
 
 - Environment variable: `LUDY_URL=https://ludy.your-company.example` (`https` only; `http://localhost:8080` works for a local test stack)
 - Configuration file `config.json`:
@@ -96,6 +96,12 @@ Icon colors: grey is signed out, green signed in, red with dot recording, blue a
 ## Where the token lives
 
 The sign-in token is stored only as a blob encrypted by the OS (`safeStorage`: Windows DPAPI or macOS Keychain) in `session.bin` inside the user data folder (`%APPDATA%\ludy-desktop\session.bin` on Windows, `~/Library/Application Support/ludy-desktop/session.bin` on macOS). It is never plain text and never in logs. If the OS key store is unavailable, nothing is written to disk and you sign in again after a restart.
+
+## Where a recording is kept while it is made
+
+While a meeting is recorded, the audio is kept in pieces under `recordings/<id>/` in the same user data folder. Each piece, and the small record that says which meeting it belongs to, is sealed (AES-256-GCM) with a random key made for that recording, and the key is stored only wrapped by the OS key store (`safeStorage`), like the sign-in token, so no piece is readable without your OS account. If the OS key store is unavailable, nothing is written to disk: the audio stays in memory (up to about six hours) and is lost if the app quits before the upload.
+
+When an upload fails (or the app is cut short by a crash), the recording stays on your computer only until it is sent or deleted: when the app starts and each time you sign in, it sends what you recorded again (three tries, only while you are signed in to the same Ludy address, org and user that recorded it), and deletes a recording that is older than seven days, whose meeting the server no longer has or refuses, or that cannot be read any more. The tray shows "N bản ghi chưa tải lên" with **Tải lại bản ghi chưa tải lên** and **Xóa bản ghi chưa tải lên...** while any waits; nothing is sent to another org or account. Plain audio files left by an older version of the app (no key, no record of a meeting) are deleted the first time the new version starts. If the OS key store is unavailable and an upload fails, the recording in memory is wiped and released at once (nothing could send it again later).
 
 ### Smoke test channel control
 

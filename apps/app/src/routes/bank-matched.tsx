@@ -135,10 +135,11 @@ export function BankMatchedPage() {
       ) : matched.error ? (
         <ErrorText>{errorMessage(matched.error)}</ErrorText>
       ) : items.length === 0 ? (
-        <Empty title={t('empty')} />
+        <Empty title={t('empty')} hint={t('emptyHint')} />
       ) : (
         <>
           <DataTable
+            stacked
             numeric={[2]}
             head={[t('columns.date'), t('columns.description'), t('columns.amount'), t('columns.voucher'), t('columns.party'), t('columns.approvedBy'), t('columns.how'), t('columns.status')]}
           >
@@ -146,12 +147,12 @@ export function BankMatchedPage() {
               const reversed = item.reversal !== null;
               return (
                 <TableRow key={item.voucher.id} data-testid="matched-line">
-                  <TableCell className="text-muted-foreground tabular-nums">{f.date(item.line.date)}</TableCell>
+                  <TableCell data-label={t('columns.date')} className="text-muted-foreground tabular-nums">{f.date(item.line.date)}</TableCell>
                   <TableCell className="text-foreground">{item.line.description}</TableCell>
-                  <TableCell className={NUM}>{f.money(item.line.amount.replace(/^-/, ''))}</TableCell>
-                  <TableCell className="font-mono text-xs">{item.voucher.code}</TableCell>
-                  <TableCell>{item.party?.name ?? ''}</TableCell>
-                  <TableCell className="text-xs">
+                  <TableCell data-label={t('columns.amount')} className={NUM}>{f.money(item.line.amount.replace(/^-/, ''))}</TableCell>
+                  <TableCell data-label={t('columns.voucher')} className="font-mono text-xs">{item.voucher.code}</TableCell>
+                  <TableCell data-label={t('columns.party')}>{item.party?.name ?? ''}</TableCell>
+                  <TableCell data-label={t('columns.approvedBy')} className="text-xs">
                     {item.approvedBy?.name ?? t('noApprover')}
                     {item.approvedAt ? <span className="block text-subtle-foreground">{f.date(item.approvedAt.slice(0, 10))}</span> : null}
                     {item.proposalId ? (
@@ -160,7 +161,7 @@ export function BankMatchedPage() {
                       </Link>
                     ) : null}
                   </TableCell>
-                  <TableCell className="text-xs text-muted-foreground" data-testid="matched-how">
+                  <TableCell data-label={t('columns.how')} className="text-xs text-muted-foreground" data-testid="matched-how">
                     {say.matchedBy(item.matchedBy)}
                   </TableCell>
                   <TableCell className="text-xs">

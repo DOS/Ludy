@@ -9,7 +9,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LegalEntity, MarketplaceConnection, MarketplaceProviders } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { catalog } from '../src/i18n/runtime.ts';
-import { adapterIdOf, authorizeStateKey, canAuthorize, canPollNow, connectablePlatforms, disconnectInput, fieldIsSecret, incomePollStateKey, marketplaceCardShown, pollStateKey, REAUTHORIZE_NOTICE_DAYS, reauthorizeNotice, reauthorizeNoticeKey, signsShopeeInBrowser, testStateKey } from '../src/lib/marketplace-connections.ts';
+import { adapterIdOf, authorizeStateKey, canAuthorize, canPollNow, connectablePlatforms, disconnectInput, fieldIsSecret, incomePollStateKey, marketplaceCardShown, pollStateKey, REAUTHORIZE_NOTICE_DAYS, reauthorizeNotice, reauthorizeNoticeKey, RENEWAL_FAILURES_NOTICE, renewalFailingKey, signsShopeeInBrowser, testStateKey, wordsMode } from '../src/lib/marketplace-connections.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 
@@ -28,15 +28,17 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), queryClient: client.current, errorMessage: (e: unknown) => String(e) };
 });
 
-const { MarketplaceConnectionsCard } = await import('../src/routes/marketplace-connections.tsx');
+const { MarketplaceConnectionsCard, DisconnectControls } = await import('../src/routes/marketplace-connections.tsx');
 
 type Role = 'owner' | 'admin' | 'member' | 'viewer';
 // The markup escapes an apostrophe.
 const esc = (text: string): string => text.replace(/&/g, '&amp;').replace(/'/g, '&#x27;');
 const rx = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 function controlByLabel(html: string, label: string): string {
-  const id = new RegExp(`<label[^>]*\\bfor="([^"]+)"[^>]*>${rx(esc(label))}</label>`).exec(html)?.[1];
+  const match = new RegExp(`<label\\b([^>]*)\\bfor="([^"]+)"[^>]*>${rx(esc(label))}</label>`).exec(html);
+  const id = match?.[2];
   expect(id, `visible <label for="..."> missing for "${label}"`).toBeTruthy();
+  expect(match?.[0]).toContain('data-slot="label"');
   return html.match(new RegExp(`<(?:input|select)\\b[^>]*\\bid="${rx(id ?? '')}"[^>]*>`))?.[0] ?? '';
 }
 const at = '2026-11-03T00:00:00.000Z';
@@ -75,6 +77,7 @@ const connection = (over: Partial<MarketplaceConnection> = {}): MarketplaceConne
   ordersWaiting: 0,
   authorizeState: null,
   reauthorizeBy: null,
+  autoConfirm: false,
   ...over,
 });
 
@@ -229,6 +232,71 @@ describe('MarketplaceConnectionsCard', () => {
     expect(real).not.toMatch(/<label[^>]*class="[^"]*sr-only/);
     expect(real).toContain(en.marketplaceConnections.fieldsNote);
     expect(real).not.toContain(en.marketplaceConnections.offlineNote);
+    const full = card('owner', {
+      providers: {
+        ...offered,
+        adapters: [
+          { id: 'shopee_api', offline: false, push: false, connectFields: ['user', 'password'], platforms: ['shopee'] },
+          { id: 'sandbox', offline: true, push: false, connectFields: [], platforms: ['shopee'] },
+        ],
+      },
+      entities: [entity('e1', 'Công ty TNHH Mẫu', true), entity('e2', 'Chi nhánh Hà Nội', false)],
+      connections: [connection()],
+    });
+    const labels = [...full.matchAll(/<label\b([^>]*)>/g)];
+    expect(labels).toHaveLength(6);
+    const seenFor = new Set<string>();
+    for (const match of labels) {
+      const attrs = match[1] ?? '';
+      expect(attrs).toContain('data-slot="label"');
+      expect(attrs).toContain('font-normal');
+      const forId = /\bfor="([^"]+)"/.exec(attrs)?.[1] ?? '';
+      expect(forId).toBeTruthy();
+      expect(seenFor.has(forId)).toBe(false);
+      seenFor.add(forId);
+      expect(full).toContain(`id="${forId}"`);
+    }
+    const ids = [...full.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it('renders the disconnect confirmation state with a @ludy/ui Label for the discard checkbox, min-h-11, font-normal, and unique for/id pairs (#5720)', () => {
+    const noop = () => undefined;
+    const html = renderToStaticMarkup(
+      <IntlProvider locale="en" messages={catalog('en')}>
+        <DisconnectControls ordersWaiting={3} confirming discard={false} pending={false} onStart={noop} onDiscardChange={noop} onConfirm={noop} onCancel={noop} />
+        <DisconnectControls ordersWaiting={2} confirming discard pending={false} onStart={noop} onDiscardChange={noop} onConfirm={noop} onCancel={noop} />
+      </IntlProvider>,
+    );
+    expect(html).toContain(en.marketplaceConnections.disconnectConfirm);
+    expect(html).toContain(en.marketplaceConnections.disconnectYes);
+    expect(html).toContain(en.marketplaceConnections.keep);
+    expect(html).toContain(esc(en.marketplaceConnections.discardWaiting.replace('{count}', '3')));
+    expect(html).toContain(esc(en.marketplaceConnections.discardWaiting.replace('{count}', '2')));
+    const labels = [...html.matchAll(/<label\b([^>]*)>/g)];
+    expect(labels).toHaveLength(2);
+    const seenFor = new Set<string>();
+    for (const match of labels) {
+      const attrs = match[1] ?? '';
+      expect(attrs).toContain('data-slot="label"');
+      expect(attrs).toContain('font-normal');
+      expect(attrs).toContain('min-h-11');
+      const forId = /\bfor="([^"]+)"/.exec(attrs)?.[1] ?? '';
+      expect(forId).toBeTruthy();
+      expect(seenFor.has(forId)).toBe(false);
+      seenFor.add(forId);
+      expect(html).toMatch(new RegExp(`<input\\b[^>]*\\bid="${rx(forId)}"[^>]*type="checkbox"|<input\\b[^>]*type="checkbox"[^>]*\\bid="${rx(forId)}"`));
+    }
+    const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
+    expect(new Set(ids).size).toBe(ids.length);
+
+    const noWaiting = renderToStaticMarkup(
+      <IntlProvider locale="en" messages={catalog('en')}>
+        <DisconnectControls ordersWaiting={0} confirming discard={false} pending={false} onStart={noop} onDiscardChange={noop} onConfirm={noop} onCancel={noop} />
+      </IntlProvider>,
+    );
+    expect(noWaiting).toContain(en.marketplaceConnections.disconnectConfirm);
+    expect(noWaiting).not.toContain('<label');
   });
 
   it('draws the push address card only for an owner or admin, a live connection and an adapter this deployment can give an address for (#4348)', () => {
@@ -419,16 +487,17 @@ describe('MarketplaceConnectionsCard', () => {
 
   it('words a refusal of a connection on Ludy\'s own app whose app changed as "Ludy\'s app changed, connect again", and keeps the wrong-key words for a connection with the seller\'s own app (#5500)', () => {
     // The word keys: only a refusal of a partner connection whose app changed, nothing else.
-    expect(testStateKey('lazada', 'wrong_credentials', true)).toBe('partnerAppChanged.test');
-    expect(testStateKey('lazada', 'wrong_credentials', false)).toBe('testStatesLazada.wrong_credentials');
+    expect(testStateKey('lazada', 'wrong_credentials', 'changed')).toBe('partnerAppChanged.test');
+    expect(testStateKey('lazada', 'wrong_credentials', 'own')).toBe('testStatesLazada.wrong_credentials');
     expect(testStateKey('lazada', 'wrong_credentials')).toBe('testStatesLazada.wrong_credentials');
-    expect(testStateKey('lazada', 'unreachable', true)).toBe('testStates.unreachable');
-    expect(testStateKey('shopee', 'api_not_enabled', true)).toBe('testStatesShopee.api_not_enabled');
+    expect(testStateKey('lazada', 'unreachable', 'changed')).toBe('testStates.unreachable');
+    // A changed connection cannot be authorized (#5565), so even "not authorized yet" (which says press Authorize) reads "Ludy's app changed" (#5577).
+    expect(testStateKey('shopee', 'api_not_enabled', 'changed')).toBe('partnerAppChanged.test');
     const lz = (over: Partial<MarketplaceConnection>) => ({ provider: 'marketplace_lazada', lastTestState: null, ...over });
     expect(pollStateKey(lz({ partnerAppChanged: true }), 'credentials')).toBe('partnerAppChanged.poll');
     expect(pollStateKey(lz({}), 'credentials')).toBe('pollStates.credentials');
     expect(pollStateKey(lz({ partnerAppChanged: true }), 'unreachable')).toBe('pollStates.unreachable');
-    expect(incomePollStateKey('credentials', true)).toBe('partnerAppChanged.poll');
+    expect(incomePollStateKey('credentials', 'changed')).toBe('partnerAppChanged.poll');
     expect(incomePollStateKey('credentials')).toBe('pollStates.credentials');
     // On the card, in both languages and both modes.
     const providers: MarketplaceProviders = { adapters: [{ id: 'lazada', offline: false, push: false, connectFields: [], partnerApp: true, platforms: ['lazada'] }], platforms: [{ platform: 'lazada', adapter: true, adapters: ['lazada'] }] };
@@ -442,9 +511,11 @@ describe('MarketplaceConnectionsCard', () => {
     expect(own).toContain(esc(en.marketplaceConnections.testStatesLazada.wrong_credentials));
     expect(own).toContain(esc(en.marketplaceConnections.pollStates.credentials));
     expect(own).not.toContain(esc(en.marketplaceConnections.partnerAppChanged.test));
-    // A partner connection whose app is current keeps the generic words (nothing changed for it).
+    // A partner connection whose app is current reads its own partner words (#5577), never the "app changed" ones and never the wrong-key ones.
     const current = card('owner', { providers, connections: [refused({ partnerApp: true })] });
     expect(current).not.toContain(esc(en.marketplaceConnections.partnerAppChanged.test));
+    expect(current).toContain(esc(en.marketplaceConnections.partnerWords.testRefused.authorize));
+    expect(current).not.toContain(esc(en.marketplaceConnections.testStatesLazada.wrong_credentials));
     // Vietnamese, in plain words.
     const vi = card('owner', { providers, connections: [refused({ partnerAppChanged: true })], locale: 'vi' });
     expect(vi).toContain('Ứng dụng của Ludy cho sàn này đã thay đổi nên kết nối này không còn dùng được. Hãy ngắt kết nối rồi kết nối lại.');
@@ -487,11 +558,11 @@ describe('MarketplaceConnectionsCard', () => {
     const providers: MarketplaceProviders = { adapters, platforms: [{ platform: 'shopee', adapter: true, adapters: ['shopee'] }] };
     const changed = (days: number) => connection({ provider: 'marketplace_shopee', platform: 'shopee', authorizeState: 'authorized', reauthorizeBy: new Date(Date.now() + days * 86_400_000).toISOString(), partnerAppChanged: true });
     // The key: the new words only for a changed connection; every other combination is as before.
-    expect(reauthorizeNoticeKey('soon', false, true)).toBe('reauthorizePartnerChanged');
-    expect(reauthorizeNoticeKey('ended', false, true)).toBe('reauthorizePartnerChanged');
+    expect(reauthorizeNoticeKey('soon', false, 'changed')).toBe('reauthorizePartnerChanged');
+    expect(reauthorizeNoticeKey('ended', false, 'changed')).toBe('reauthorizePartnerChanged');
     expect(reauthorizeNoticeKey('soon', false)).toBe('reauthorizeReconnect');
-    expect(reauthorizeNoticeKey('soon', true, false)).toBe('reauthorizeSoon');
-    expect(reauthorizeNoticeKey('ended', true, false)).toBe('reauthorizeEnded');
+    expect(reauthorizeNoticeKey('soon', true, 'own')).toBe('reauthorizeSoon');
+    expect(reauthorizeNoticeKey('ended', true, 'own')).toBe('reauthorizeEnded');
     // On the card, about to end and already ended, in both languages.
     for (const days of [5, -2]) {
       const en_ = card('owner', { providers, connections: [changed(days)] });
@@ -510,6 +581,40 @@ describe('MarketplaceConnectionsCard', () => {
     expect(html).toContain('Kết nối dùng được');
     expect(html).toContain('Lấy đơn ngay');
     expect(html).toContain('Kiểm tra kết nối');
+  });
+
+  it('renders the auto-confirm toggle for owners and admins on active connections with >=44px target and explains the first-confirm gate (#2802)', () => {
+    const viCatalog = catalog('vi').marketplaceConnections;
+    const unconfirmed = card('owner', { connections: [connection({ autoConfirm: false, platformConfirmed: false })] });
+    expect(unconfirmed).toContain('data-testid="marketplace-auto-confirm-toggle"');
+    expect(unconfirmed).toContain(esc(en.marketplaceConnections.autoConfirmLabel));
+    expect(unconfirmed).toContain(esc(en.marketplaceConnections.autoConfirmNeedsManualNote));
+    expect(unconfirmed).not.toContain(esc(en.marketplaceConnections.autoConfirmReadyNote));
+    const labelMatch = new RegExp(`<label\\b([^>]*)>([\\s\\S]*?${rx(esc(en.marketplaceConnections.autoConfirmLabel))}[\\s\\S]*?)<\\/label>`).exec(unconfirmed);
+    const toggleLabel = labelMatch?.[1] ?? '';
+    const toggleFor = /\bfor="([^"]+)"/.exec(toggleLabel)?.[1] ?? '';
+    expect(toggleFor).not.toBe('');
+    expect(unconfirmed).toMatch(new RegExp(`<input\\b[^>]*\\bid="${rx(toggleFor)}"[^>]*type="checkbox"|<input\\b[^>]*type="checkbox"[^>]*\\bid="${rx(toggleFor)}"`));
+    expect(toggleLabel).toContain('min-h-11');
+    expect(toggleLabel).toContain('data-slot="label"');
+    expect(toggleLabel).toContain('font-normal');
+    expect(labelMatch?.[2] ?? '').not.toContain('marketplace-auto-confirm-toggle');
+
+    const readyVi = card('admin', { locale: 'vi', connections: [connection({ autoConfirm: true, platformConfirmed: true })] });
+    expect(readyVi).toContain(esc(viCatalog.autoConfirmLabel));
+    expect(readyVi).toContain(esc(viCatalog.autoConfirmReadyNote));
+    expect(readyVi).not.toContain(esc(viCatalog.autoConfirmNeedsManualNote));
+
+    // Members and viewers never see the toggle; they only see a read-only note when enabled, and nothing when off.
+    for (const role of ['member', 'viewer'] as const) {
+      expect(card(role, { connections: [connection({ autoConfirm: false })] })).not.toContain('marketplace-auto-confirm-toggle');
+      expect(card(role, { connections: [connection({ autoConfirm: false })] })).not.toContain(esc(en.marketplaceConnections.autoConfirmReadOnlyOn));
+      expect(card(role, { connections: [connection({ autoConfirm: true })] })).not.toContain('marketplace-auto-confirm-toggle');
+      expect(card(role, { connections: [connection({ autoConfirm: true })] })).toContain(esc(en.marketplaceConnections.autoConfirmReadOnlyOn));
+    }
+
+    // Inactive connections never show the toggle.
+    expect(card('owner', { connections: [connection({ status: 'expired', autoConfirm: true })] })).not.toContain('marketplace-auto-confirm-toggle');
   });
 });
 
@@ -612,4 +717,141 @@ describe('the re-authorize notice (#4240 S3b)', () => {
     expect(member).toContain('data-testid="reauthorize-notice"');
     expect(member).not.toContain(`>${en.marketplaceConnections.authorizeAgain}<`);
   });
+});
+
+// D1 and D2 of the gap analysis on #5491 (#5577): a connection on Ludy's own app has no key, secret or partner key to check or type, so its lines say to authorize again (or to connect again when it cannot be authorized),
+// and a renewal that keeps failing is said before orders stop. For each of the three adapters, partner and own-app, in English and Vietnamese.
+describe('the partner wording of the marketplace card (#5577)', () => {
+  beforeEach(() => client.current.clear());
+  const ADAPTERS = [
+    { adapter: 'lazada', platform: 'lazada', testGroup: 'testStatesLazada', pollGroup: 'pollStatesLazada' },
+    { adapter: 'tiktok_shop', platform: 'tiktok_shop', testGroup: 'testStatesTiktok', pollGroup: 'pollStatesTiktok' },
+    { adapter: 'shopee', platform: 'shopee', testGroup: 'testStatesShopee', pollGroup: 'pollStatesShopee' },
+  ] as const;
+  const providers: MarketplaceProviders = {
+    adapters: ADAPTERS.map((a) => ({ id: a.adapter, offline: false, push: false, connectFields: [], partnerApp: true, platforms: [a.platform] })),
+    platforms: ADAPTERS.map((a) => ({ platform: a.platform, adapter: true, adapters: [a.adapter] })),
+  };
+  const days = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString();
+  const on = (platform: 'lazada' | 'tiktok_shop' | 'shopee', over: Partial<MarketplaceConnection> = {}) =>
+    connection({ provider: `marketplace_${platform}`, platform, displayName: `${platform} (${platform})`, lastTestedAt: at, lastPolledAt: at, ...over });
+  const mc = (locale: 'en' | 'vi') => catalog(locale).marketplaceConnections;
+
+  it('picks the words by the connection: partner and changed never read a key, own-app keeps its words, for every adapter and state', () => {
+    expect(wordsMode({})).toBe('own');
+    expect(wordsMode({ partnerApp: true })).toBe('partner');
+    expect(wordsMode({ partnerAppChanged: true })).toBe('changed');
+    expect(wordsMode({ partnerApp: true, partnerAppChanged: true })).toBe('changed');
+    for (const { adapter, testGroup, pollGroup } of ADAPTERS) {
+      // The test line.
+      expect(testStateKey(adapter, 'wrong_credentials', 'own')).toBe(`${testGroup}.wrong_credentials`);
+      expect(testStateKey(adapter, 'wrong_credentials', 'partner', true)).toBe('partnerWords.testRefused.authorize');
+      expect(testStateKey(adapter, 'wrong_credentials', 'partner', false)).toBe('partnerWords.testRefused.connect');
+      expect(testStateKey(adapter, 'wrong_credentials', 'changed')).toBe('partnerAppChanged.test');
+      expect(testStateKey(adapter, 'api_not_enabled', 'own')).toBe(`${testGroup}.api_not_enabled`);
+      // "Not authorized yet" says press Authorize: right for a partner connection, except Shopee's "type the Partner Key", which a partner connection has no key for.
+      expect(testStateKey(adapter, 'api_not_enabled', 'partner')).toBe(adapter === 'shopee' ? 'partnerWords.testNotAuthorizedShopee' : `${testGroup}.api_not_enabled`);
+      expect(testStateKey(adapter, 'api_not_enabled', 'changed')).toBe('partnerAppChanged.test');
+      for (const mode of ['own', 'partner', 'changed'] as const) expect(testStateKey(adapter, 'unreachable', mode)).toBe('testStates.unreachable');
+      // The poll line and the income poll line.
+      const row = (over: Partial<MarketplaceConnection>) => on(adapter, over);
+      expect(pollStateKey(row({}), 'credentials')).toBe('pollStates.credentials');
+      expect(pollStateKey(row({ partnerApp: true }), 'credentials', true)).toBe('partnerWords.pollRefused.authorize');
+      expect(pollStateKey(row({ partnerApp: true }), 'credentials', false)).toBe('partnerWords.pollRefused.connect');
+      expect(pollStateKey(row({ partnerAppChanged: true }), 'credentials')).toBe('partnerAppChanged.poll');
+      expect(pollStateKey(row({ partnerApp: true, lastTestState: 'api_not_enabled' }), 'credentials')).toBe(`${pollGroup}.not_authorized`);
+      expect(pollStateKey(row({ partnerApp: true }), 'unreachable')).toBe('pollStates.unreachable');
+      expect(incomePollStateKey('credentials', 'own')).toBe('pollStates.credentials');
+      expect(incomePollStateKey('credentials', 'partner', true)).toBe('partnerWords.pollRefused.authorize');
+      expect(incomePollStateKey('credentials', 'partner', false)).toBe('partnerWords.pollRefused.connect');
+      expect(incomePollStateKey('credentials', 'changed')).toBe('partnerAppChanged.poll');
+      expect(incomePollStateKey('unreachable', 'partner')).toBe('pollStates.unreachable');
+    }
+    // The notice, whatever the adapter: only a partner connection that cannot be authorized has the "connect again, nothing to type" words.
+    expect(reauthorizeNoticeKey('soon', false, 'partner')).toBe('reauthorizePartnerConnect');
+    expect(reauthorizeNoticeKey('ended', false, 'partner')).toBe('reauthorizePartnerConnect');
+    expect(reauthorizeNoticeKey('soon', true, 'partner')).toBe('reauthorizeSoon');
+    expect(reauthorizeNoticeKey('ended', true, 'partner')).toBe('reauthorizeEnded');
+    expect(reauthorizeNoticeKey('soon', false, 'own')).toBe('reauthorizeReconnect');
+    expect(reauthorizeNoticeKey('ended', false, 'changed')).toBe('reauthorizePartnerChanged');
+  });
+
+  it('says a renewal keeps failing from the third failure, "authorize again" or "connect again", for every connection that is not disconnected', () => {
+    expect(RENEWAL_FAILURES_NOTICE).toBe(3);
+    for (const failures of [undefined, 0, 1, 2]) expect(renewalFailingKey({ status: 'active', refreshFailures: failures }, true), String(failures)).toBeNull();
+    // A connection whose Ludy app changed has its own "disconnect and connect again" words on every other line, so no second instruction here.
+    expect(renewalFailingKey({ status: 'expired', refreshFailures: 9, partnerAppChanged: true }, false)).toBeNull();
+    for (const failures of [3, 4, 50]) {
+      expect(renewalFailingKey({ status: 'active', refreshFailures: failures }, true)).toBe('renewalFailingAuthorize');
+      expect(renewalFailingKey({ status: 'active', refreshFailures: failures }, false)).toBe('renewalFailingConnect');
+      expect(renewalFailingKey({ status: 'expired', refreshFailures: failures }, false)).toBe('renewalFailingConnect');
+      expect(renewalFailingKey({ status: 'revoked', refreshFailures: failures }, false)).toBeNull();
+    }
+  });
+
+  for (const { adapter, platform, testGroup } of ADAPTERS) {
+    for (const locale of ['en', 'vi'] as const) {
+      it(`${adapter}, ${locale}: a partner connection reads "authorize again" or "connect again" on its test, poll, income and notice lines and no key; an own-app connection keeps its words`, () => {
+        const m = mc(locale);
+        // (The own-app notice `reauthorizeReconnect` holds a `{when}` placeholder that never appears in markup, so it is checked by its sentence below.)
+        const wrongKeyWords = [(m as unknown as Record<string, { wrong_credentials: string }>)[testGroup]?.wrong_credentials, m.pollStates.credentials];
+        // The one sentence that tells a partner seller to connect again (nothing to type), and the one that tells an own-app seller to re-enter the key.
+        const connectSentence = locale === 'en' ? 'An owner or admin should press Connect (there is nothing to type), then Authorize' : 'Chủ sở hữu hoặc quản trị viên hãy bấm Kết nối (không cần nhập gì), rồi bấm Cấp quyền';
+        const reenterSentence = locale === 'en' ? 'Re-enter your App Key and Secret' : 'Hãy nhập lại App Key và Secret';
+        // A partner connection that can be authorized: its test and poll lines say authorize again (and the income line too).
+        const live = card('owner', { providers, connections: [on(platform, { partnerApp: true, lastTestState: 'wrong_credentials', lastPollState: 'credentials', lastIncomePolledAt: at, lastIncomePollState: 'credentials' })], locale });
+        expect(live).toContain(esc(m.partnerWords.testRefused.authorize));
+        expect(live).toContain(esc(m.partnerWords.pollRefused.authorize));
+        for (const words of wrongKeyWords) expect(live, words).not.toContain(esc(String(words)));
+        // One that cannot (expired): connect again, nothing to type; its notice does not tell it to re-enter a key.
+        const gone = card('owner', {
+          providers,
+          connections: [on(platform, { partnerApp: true, status: 'expired', authorizeState: 'authorized', reauthorizeBy: days(-2), lastTestState: 'wrong_credentials', lastPollState: 'credentials' })],
+          locale,
+        });
+        expect(gone).toContain(esc(m.partnerWords.testRefused.connect));
+        expect(gone).toContain(esc(m.partnerWords.pollRefused.connect));
+        expect(gone).toContain('data-testid="reauthorize-notice"');
+        expect(gone).not.toContain(esc(reenterSentence));
+        // The notice by itself (a connection with no test or poll line, so its sentence cannot come from them): connect again, nothing to type, and no key to re-enter.
+        const goneNotice = card('owner', { providers, connections: [on(platform, { partnerApp: true, status: 'expired', authorizeState: 'authorized', reauthorizeBy: days(-2), lastTestState: null, lastPollState: null })], locale });
+        expect(goneNotice).toContain('data-testid="reauthorize-notice"');
+        expect(goneNotice).toContain(esc(connectSentence));
+        expect(goneNotice).not.toContain(esc(reenterSentence));
+        for (const words of wrongKeyWords) expect(gone, words).not.toContain(esc(String(words)));
+        expect(gone).not.toContain(`>${m.authorize}<`);
+        // The connection with the seller's own app keeps today's words, on the same deployment.
+        const own = card('owner', { providers, connections: [on(platform, { lastTestState: 'wrong_credentials', lastPollState: 'credentials' })], locale });
+        expect(own).toContain(esc(String(wrongKeyWords[0])));
+        expect(own).toContain(esc(m.pollStates.credentials));
+        expect(own).not.toContain(esc(m.partnerWords.testRefused.authorize));
+        expect(own).not.toContain(esc(m.partnerWords.pollRefused.authorize));
+        const ownGone = card('owner', { providers, connections: [on(platform, { status: 'expired', authorizeState: 'authorized', reauthorizeBy: days(-2) })], locale });
+        expect(ownGone).toContain(esc(reenterSentence));
+        expect(ownGone).not.toContain(esc(connectSentence));
+      });
+
+      it(`${adapter}, ${locale}: the renewal line shows from 3 failures, for a partner and an own-app connection, "authorize again" while it can be authorized and "connect again" when it cannot`, () => {
+        const m = mc(locale);
+        for (const mode of [{}, { partnerApp: true }] as const) {
+          const three = card('owner', { providers, connections: [on(platform, { ...mode, refreshFailures: 3 })], locale });
+          expect(three).toContain('data-testid="renewal-failing"');
+          expect(three).toContain(esc(m.renewalFailingAuthorize));
+          const two = card('owner', { providers, connections: [on(platform, { ...mode, refreshFailures: 2 })], locale });
+          expect(two).not.toContain('renewal-failing');
+          const none = card('owner', { providers, connections: [on(platform, { ...mode })], locale });
+          expect(none).not.toContain('renewal-failing');
+          const expired = card('owner', { providers, connections: [on(platform, { ...mode, status: 'expired', refreshFailures: 5 })], locale });
+          expect(expired).toContain(esc(m.renewalFailingConnect));
+          expect(expired).not.toContain(esc(m.renewalFailingAuthorize));
+          const revoked = card('owner', { providers, connections: [on(platform, { ...mode, status: 'revoked', refreshFailures: 5 })], locale });
+          expect(revoked).not.toContain('renewal-failing');
+        }
+        // A connection whose Ludy app changed shows no renewal line (its other lines already say to disconnect and connect again).
+        expect(card('owner', { providers, connections: [on(platform, { partnerAppChanged: true, status: 'expired', refreshFailures: 5 })], locale })).not.toContain('renewal-failing');
+        // A member reads the line too (the failure is not a secret), as for the re-authorize notice.
+        expect(card('member', { providers, connections: [on(platform, { refreshFailures: 3 })], locale })).toContain('data-testid="renewal-failing"');
+      });
+    }
+  }
 });

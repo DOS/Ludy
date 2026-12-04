@@ -4,7 +4,9 @@
 //   - gates (has_transcript, no_notes, redacted, off, vy.use denied, kill switch paused, budget exhausted/projected overflow, DraftBudget 429, mid-run AI_STOPPED) fail safely
 //   - prompt sends numbered note lines, attendee display names (names only), and org glossary; zero cross-meeting/transcript/CANARY leakage
 //   - deterministic check drops bad citations/ungrounded numbers/contacts and blanks ungrounded assignees while keeping grounded VND amounts
-//   - stores counts-only metadata in ephemeral member_vy_result, logs no prose, and never auto-saves or auto-publishes meeting_result/action_item
+//   - stores the checked proposal in the run's private member_vy_result under the meeting, logs no prose, and never auto-saves or auto-publishes meeting_result/action_item
+//   - the apply command (#5787, #5789, #5884): the run's stored proposal (never text from the request) lands as TAINTED draft rows that name the run (the publish gate and the badge see them), in one transaction, a draft of the recorder's own
+//     is replaced only on their confirmation, a retry writes nothing twice, and the audit row holds counts only
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -289,6 +291,7 @@ suite('meetings.notesMinutes route (#5129, L32)', () => {
       );
       expect(overflowOut).toEqual({
         state: 'failed',
+        runId: null,
         errorCode: 'AI_BUDGET_EXHAUSTED',
         summary: '',
         decisions: [],
@@ -315,7 +318,7 @@ suite('meetings.notesMinutes route (#5129, L32)', () => {
     expect(modelCalls).toBe(0);
   });
 
-  it('isolates notes per meeting, cites lines, drops bad outputs, stores counts only, and never auto-saves or auto-publishes', async () => {
+  it('isolates notes per meeting, cites lines, drops bad outputs, stores the checked proposal privately, and never auto-saves or auto-publishes', async () => {
     await seedUnrecordedMeeting({ noteBody: CANARY_OTHER_MEETING });
     const meetingId = await seedUnrecordedMeeting({
       noteBody: 'Chốt ngân sách chiến dịch 15.000.000 đ.\nVăn Hùng gửi báo giá LudyApp trước thứ Sáu.',
@@ -349,6 +352,7 @@ suite('meetings.notesMinutes route (#5129, L32)', () => {
 
     expect(answer).toEqual({
       state: 'drafted',
+      runId: expect.stringMatching(/^[0-9a-f-]{36}$/),
       errorCode: null,
       summary: 'Nhóm trao đổi kế hoạch với ngân sách 15.000.000 đ.',
       decisions: [{ text: 'Chốt ngân sách chiến dịch 15.000.000 đ.', noteLine: 1 }],
@@ -356,17 +360,25 @@ suite('meetings.notesMinutes route (#5129, L32)', () => {
       dropped: 3,
     });
 
-    // member_vy_result stores counts only under an ephemeral subject (not meetingId)
-    const directRows = await sqlAdmin('SELECT id FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND subject_id = $2', [orgId, meetingId]);
-    expect(directRows.rows).toHaveLength(0);
-    const ephemeralRows = await sqlAdmin<{ body: string | null; status: string }>(
-      `SELECT r.body, r.status FROM ludy_kernel.member_vy_result r JOIN ludy_kernel.ai_run a ON a.org_id = r.org_id AND a.id = r.run_id WHERE r.org_id = $1 AND a.feature = 'meetings.notes_minutes' ORDER BY a.started_at DESC LIMIT 1`,
+    // The checked proposal is stored in the run's own private result, under the meeting (#5884): the apply copies THIS, never text from the browser. Nothing else holds it.
+    const storedRows = await sqlAdmin<{ body: string | null; status: string; subject_type: string; subject_id: string; run_id: string }>(
+      `SELECT r.body, r.status, r.subject_type, r.subject_id, r.run_id FROM ludy_kernel.member_vy_result r JOIN ludy_kernel.ai_run a ON a.org_id = r.org_id AND a.id = r.run_id WHERE r.org_id = $1 AND a.feature = 'meetings.notes_minutes' ORDER BY a.started_at DESC LIMIT 1`,
       [orgId],
     );
-    expect(ephemeralRows.rows[0]?.status).toBe('ready');
-    const stored = JSON.parse(ephemeralRows.rows[0]?.body ?? '{}') as Record<string, unknown>;
-    expect(stored).toMatchObject({ v: 1, decisions: 1, items: 1, dropped: 3, noteLines: 2 });
-    expect(ephemeralRows.rows[0]?.body).not.toContain('15.000.000 đ');
+    expect(storedRows.rows[0]).toMatchObject({ status: 'ready', subject_type: 'meeting', subject_id: meetingId, run_id: answer.runId });
+    const stored = JSON.parse(storedRows.rows[0]?.body ?? '{}') as Record<string, unknown>;
+    expect(stored).toMatchObject({
+      v: 2,
+      summary: answer.summary,
+      decisions: answer.decisions,
+      items: answer.items,
+      dropped: 3,
+      noteLines: 2,
+      notesHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
+    // The audit rows of the run hold counts and ids only, never the proposal's words.
+    const runAudits = await sqlAdmin<{ detail: unknown }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command LIKE 'meetings.notes_minutes.%'`, [orgId]);
+    for (const row of runAudits.rows) expect(JSON.stringify(row.detail)).not.toContain('15.000.000 đ');
 
     // Never auto-saved or auto-published
     const resultsBefore = await sqlAdmin('SELECT stage FROM ludy_meetings.meeting_result WHERE org_id = $1 AND meeting_id = $2', [orgId, meetingId]);
@@ -401,6 +413,7 @@ suite('meetings.notesMinutes route (#5129, L32)', () => {
     nextResponse = 'not valid json at all';
     expect(await runMeetingNotesMinutes(deps(), orgId, asUser('recorder'), meetingId)).toEqual({
       state: 'failed',
+      runId: null,
       errorCode: 'NOTES_MINUTES_UNPARSABLE',
       summary: '',
       decisions: [],
@@ -427,6 +440,7 @@ suite('meetings.notesMinutes route (#5129, L32)', () => {
       const stopped = await runMeetingNotesMinutes(deps(), orgId, asUser('recorder'), meetingId);
       expect(stopped).toEqual({
         state: 'failed',
+        runId: null,
         errorCode: 'AI_STOPPED',
         summary: '',
         decisions: [],
@@ -438,5 +452,450 @@ suite('meetings.notesMinutes route (#5129, L32)', () => {
         await runtime.execute('kernel.agent.kill_switch.release', { id: killSwitchId }, { actor: asMfa('owner'), orgId });
       }
     }
+  });
+
+  describe('apply (#5787, #5789, #5884)', () => {
+    const PROPOSAL = {
+      summary: 'Nhóm chốt kế hoạch bán hàng quý 4 CANARY_APPLY_TEXT.',
+      decisions: ['Chốt ngân sách chiến dịch quý 4.'],
+      items: [
+        { title: 'Gửi báo giá cho khách', who: 'Văn Hùng', when: 'thứ Sáu' },
+        { title: 'Đặt lịch họp tuần sau', who: '', when: '' },
+      ],
+    };
+    type Proposal = { summary: string; decisions: string[]; items: Array<{ title: string; who: string; when: string }> };
+    const recorder = () => ({ actor: asUser('recorder'), orgId });
+    // What a run does, without the model: the command starts the run, and the proposal is stored as the run's private result with the fingerprint of the notes as they are now
+    // (the same calls runMeetingNotesMinutes makes). The apply then copies THIS.
+    const propose = async (meetingId: string, proposal: Proposal = PROPOSAL): Promise<string> => {
+      const started = await runtime.execute<{ runId: string }>('meetings.notes_minutes.start', { meetingId }, recorder());
+      const facts = await runtime.query<{ noteLines: string[]; notesHash: string }>('meetings.notes_minutes.facts', { meetingId }, recorder());
+      await runtime.execute(
+        'kernel.member_vy.result.store',
+        {
+          runId: started.runId,
+          outcome: {
+            status: 'ready',
+            body: JSON.stringify({
+              v: 2,
+              summary: proposal.summary,
+              decisions: proposal.decisions.map((text) => ({ text, noteLine: 1 })),
+              items: proposal.items.map((i) => ({ ...i, noteLine: 1 })),
+              dropped: 0,
+              noteLines: facts.noteLines.length,
+              notesHash: facts.notesHash,
+            }),
+          },
+        },
+        recorder(),
+      );
+      return started.runId;
+    };
+    // The apply takes the run's id, a replace and the version of the draft it replaces: nothing of the text. `proposal` makes a new run of that text first.
+    const apply = async (meetingId: string, extra: { proposal?: Proposal; runId?: string; replace?: boolean; draftVersion?: string | undefined } = {}, who: keyof typeof users = 'recorder') => {
+      const { proposal, runId, ...rest } = extra;
+      const id = runId ?? (await propose(meetingId, proposal ?? PROPOSAL));
+      return runtime.execute<{ meetingId: string; decisions: number; items: number; replaced: boolean; alreadyApplied: boolean }>(
+        'meetings.notes_minutes.apply',
+        { meetingId, runId: id, replace: false, ...rest },
+        { actor: asUser(who), orgId },
+      );
+    };
+    const draftRows = async (meetingId: string) => ({
+      result: (await sqlAdmin<{ id: string; summary: string; tainted: boolean; stage: string; feature: string; source_run_id: string | null }>(
+        `SELECT id, summary, tainted, stage, feature, source_run_id FROM ludy_meetings.meeting_result WHERE org_id = $1 AND meeting_id = $2`,
+        [orgId, meetingId],
+      )).rows,
+      items: (await sqlAdmin<{ id: string; title: string; who_drafted: string; tainted: boolean; stage: string; source_run_id: string | null }>(
+        `SELECT id, title, who_drafted, tainted, stage, source_run_id FROM ludy_meetings.action_item WHERE org_id = $1 AND meeting_id = $2`,
+        [orgId, meetingId],
+      )).rows.sort((a, b) => a.title.localeCompare(b.title, 'vi')),
+    });
+    // The error itself, for the version a DRAFT_EXISTS or a DRAFT_CHANGED hands out in its details.
+    const thrown = async (p: Promise<unknown>): Promise<{ code?: string; status?: number; details?: { draftVersion?: string } } | null> => {
+      try {
+        await p;
+        return null;
+      } catch (e: unknown) {
+        return e as { code?: string; status?: number; details?: { draftVersion?: string } };
+      }
+    };
+    // Waits until some backend of the test database waits for a lock (an apply or an edit behind an open transaction).
+    const waitForLockWait = async (): Promise<number> => {
+      let waiting = 0;
+      for (let i = 0; i < 100 && waiting === 0; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        waiting = Number((await sqlAdmin<{ n: string }>(`SELECT count(*)::text AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`)).rows[0]?.n ?? 0);
+      }
+      return waiting;
+    };
+
+    it('copies the run\'s stored proposal as tainted drafts that name the run, so the publish gate fires until the recorder reads them, and the audit row holds counts only', async () => {
+      const meetingId = await seedUnrecordedMeeting({ noteBody: 'Chốt kế hoạch quý 4\nGửi báo giá cho khách' });
+      const runId = await propose(meetingId);
+      const done = await apply(meetingId, { runId });
+      expect(done).toEqual({ meetingId, decisions: 1, items: 2, replaced: false, alreadyApplied: false });
+
+      const rows = await draftRows(meetingId);
+      expect(rows.result).toHaveLength(1);
+      expect(rows.result[0]).toMatchObject({ summary: PROPOSAL.summary, stage: 'draft', tainted: true, source_run_id: runId });
+      expect(rows.items.map((i) => ({ title: i.title, stage: i.stage, tainted: i.tainted, source_run_id: i.source_run_id }))).toEqual([
+        { title: 'Đặt lịch họp tuần sau', stage: 'draft', tainted: true, source_run_id: runId },
+        { title: 'Gửi báo giá cho khách', stage: 'draft', tainted: true, source_run_id: runId },
+      ]);
+
+      // The model's text is not shared before the recorder has read it: the same gate as every other Vy draft.
+      expect(await refuses(runtime.execute('meetings.result.publish', { meetingId, confirmed: true }, recorder()))).toMatchObject({ code: 'DRAFT_NOT_REVIEWED' });
+      expect((await draftRows(meetingId)).result[0]?.stage).toBe('draft');
+
+      await runtime.execute('meetings.draft.review', { meetingId, confirmed: true, ids: [rows.result[0]!.id, ...rows.items.map((i) => i.id)] }, recorder());
+      const reviewed = await draftRows(meetingId);
+      expect(reviewed.result[0]?.tainted).toBe(false);
+      expect(reviewed.items.every((i) => !i.tainted)).toBe(true);
+      await runtime.execute('meetings.result.publish', { meetingId, confirmed: true }, recorder());
+      expect((await draftRows(meetingId)).result[0]?.stage).toBe('published');
+
+      // Ids and counts only: never the model's words.
+      const audits = await sqlAdmin<{ detail: unknown }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.notes_minutes.apply' AND outcome = 'ok'`, [orgId]);
+      expect(audits.rows.length).toBeGreaterThan(0);
+      for (const row of audits.rows) {
+        const text = JSON.stringify(row.detail);
+        expect(text).not.toContain('CANARY_APPLY_TEXT');
+        expect(text).not.toContain('Gửi báo giá');
+      }
+    });
+
+    it('takes no text from the request: a summary, decisions or items sent with the run id are refused, and nothing is written (#5884)', async () => {
+      const meetingId = await seedUnrecordedMeeting({ noteBody: 'Chốt kế hoạch quý 4' });
+      const runId = await propose(meetingId);
+      const forged = { meetingId, runId, replace: false, summary: 'CANARY_FORGED_TEXT', decisions: ['CANARY_FORGED_DECISION'], items: [{ title: 'CANARY_FORGED_ITEM', who: '', when: '' }] };
+      expect(await refuses(runtime.execute('meetings.notes_minutes.apply', forged, recorder()))).not.toBeNull();
+      expect(await draftRows(meetingId)).toEqual({ result: [], items: [] });
+      // The run's own proposal is what lands.
+      await apply(meetingId, { runId });
+      const rows = await draftRows(meetingId);
+      expect(rows.result.map((r) => r.summary)).toEqual([PROPOSAL.summary]);
+      expect(JSON.stringify(rows)).not.toContain('CANARY_FORGED');
+    });
+
+    it('refuses a run that is not there, is of another meeting, or has not finished or failed (#5884)', async () => {
+      const meetingId = await seedUnrecordedMeeting({ noteBody: 'Chốt kế hoạch quý 4' });
+      const other = await seedUnrecordedMeeting({ noteBody: 'Gửi báo giá' });
+      // Not a run at all.
+      expect(await refuses(apply(meetingId, { runId: randomUUID() }))).toMatchObject({ code: 'NOTES_MINUTES_RESULT_GONE', status: 404 });
+      // A run of another meeting of the same recorder.
+      const otherRun = await propose(other);
+      expect(await refuses(apply(meetingId, { runId: otherRun }))).toMatchObject({ code: 'NOTES_MINUTES_RESULT_GONE' });
+      // A run that has not stored its answer yet, then one that failed.
+      const started = await runtime.execute<{ runId: string }>('meetings.notes_minutes.start', { meetingId }, recorder());
+      expect(await refuses(apply(meetingId, { runId: started.runId }))).toMatchObject({ code: 'NOTES_MINUTES_RESULT_GONE' });
+      await runtime.execute('kernel.member_vy.result.store', { runId: started.runId, outcome: { status: 'failed', errorCode: 'NOTES_MINUTES_TIMEOUT' } }, recorder());
+      expect(await refuses(apply(meetingId, { runId: started.runId }))).toMatchObject({ code: 'NOTES_MINUTES_RESULT_GONE' });
+      expect(await draftRows(meetingId)).toEqual({ result: [], items: [] });
+      // A member who is not the recorder cannot apply the recorder's run (and could not read its private result either).
+      const mine = await propose(meetingId);
+      expect(await refuses(apply(meetingId, { runId: mine }, 'reader'))).toMatchObject({ code: 'FORBIDDEN' });
+    });
+
+    it('refuses a proposal written from other notes than the ones now: edited, or redacted since, and not for a change that leaves the numbered lines alone (#5884)', async () => {
+      const meetingId = await seedUnrecordedMeeting({ noteBody: 'Chốt kế hoạch quý 4' });
+      const runId = await propose(meetingId);
+      const setNotes = (body: string) => sqlAdmin(`UPDATE ludy_meetings.meeting_note SET body = $1, updated_at = now() WHERE org_id = $2 AND meeting_id = $3`, [body, orgId, meetingId]);
+
+      // Only blank lines and spaces changed: the numbered lines the model saw are the same.
+      await setNotes('  Chốt kế hoạch quý 4  \n\n   \n');
+      const ok = await apply(meetingId, { runId });
+      expect(ok).toMatchObject({ replaced: false, alreadyApplied: false });
+      await sqlAdmin(`DELETE FROM ludy_meetings.action_item WHERE org_id = $1 AND meeting_id = $2`, [orgId, meetingId]);
+      await sqlAdmin(`DELETE FROM ludy_meetings.meeting_result WHERE org_id = $1 AND meeting_id = $2`, [orgId, meetingId]);
+
+      // A line edited: the proposal cites lines that are not the ones now.
+      await setNotes('Chốt kế hoạch quý 5');
+      expect(await refuses(apply(meetingId, { runId }))).toMatchObject({ code: 'NOTES_MINUTES_STALE', status: 409 });
+      // A line added.
+      await setNotes('Chốt kế hoạch quý 4\nThêm một dòng mới');
+      expect(await refuses(apply(meetingId, { runId }))).toMatchObject({ code: 'NOTES_MINUTES_STALE' });
+      // Redacted since: the start command's own guard, asked again.
+      await setNotes('Chốt kế hoạch quý 4 [đã xóa]');
+      expect(await refuses(apply(meetingId, { runId }))).toMatchObject({ code: 'NOTES_MINUTES_REDACTED' });
+      // Emptied (the column holds at least one character): only blanks, so no numbered line is left.
+      await setNotes('   ');
+      expect(await refuses(apply(meetingId, { runId }))).toMatchObject({ code: 'NOTES_MINUTES_NO_NOTES' });
+      expect(await draftRows(meetingId)).toEqual({ result: [], items: [] });
+    });
+
+    it('refuses a draft of the recorder\'s own unless they confirm the replace, and then replaces it whole', async () => {
+      const meetingId = await seedUnrecordedMeeting({ noteBody: 'Chốt kế hoạch quý 4' });
+      await runtime.execute('meetings.summary.save', { meetingId, summary: 'Bản tóm tắt tôi tự gõ.', decisions: [] }, recorder());
+      await runtime.execute('meetings.action_item.create', { meetingId, title: 'Việc tôi tự thêm', who: '', whoUserId: null, when: '', whenDate: null, transcriptSeconds: null }, recorder());
+
+      const asked = await thrown(apply(meetingId));
+      expect(asked).toMatchObject({ code: 'DRAFT_EXISTS' });
+      const version = asked?.details?.draftVersion;
+      expect(version).toMatch(/^[0-9a-f]{32}$/);
+      let rows = await draftRows(meetingId);
+      expect(rows.result.map((r) => r.summary)).toEqual(['Bản tóm tắt tôi tự gõ.']);
+      expect(rows.result[0]?.tainted).toBe(false);
+      expect(rows.items.map((i) => i.title)).toEqual(['Việc tôi tự thêm']);
+
+      // A replace with no version, or with a made-up one, is a draft it was not asked about: refused, nothing written.
+      expect(await refuses(apply(meetingId, { replace: true }))).toMatchObject({ code: 'DRAFT_CHANGED', status: 409 });
+      expect(await refuses(apply(meetingId, { replace: true, draftVersion: 'f'.repeat(32) }))).toMatchObject({ code: 'DRAFT_CHANGED' });
+      rows = await draftRows(meetingId);
+      expect(rows.result.map((r) => r.summary)).toEqual(['Bản tóm tắt tôi tự gõ.']);
+      expect(rows.items.map((i) => i.title)).toEqual(['Việc tôi tự thêm']);
+
+      const done = await apply(meetingId, { replace: true, draftVersion: version });
+      expect(done).toMatchObject({ replaced: true, alreadyApplied: false, items: 2 });
+      rows = await draftRows(meetingId);
+      expect(rows.result.map((r) => [r.summary, r.tainted])).toEqual([[PROPOSAL.summary, true]]);
+      expect(rows.items.map((i) => [i.title, i.tainted])).toEqual([
+        ['Đặt lịch họp tuần sau', true],
+        ['Gửi báo giá cho khách', true],
+      ]);
+    });
+
+    it('replaces the model\'s own earlier draft without asking, and a second click on the same run writes nothing twice', async () => {
+      const meetingId = await seedUnrecordedMeeting({ noteBody: 'Chốt kế hoạch quý 4' });
+      const runId = await propose(meetingId);
+      const first = await apply(meetingId, { runId });
+      expect(first.alreadyApplied).toBe(false);
+      const before = await draftRows(meetingId);
+
+      // A lost answer and a second click: the same run, and its proposal is already in the draft.
+      const again = await apply(meetingId, { runId });
+      expect(again).toEqual({ meetingId, decisions: 1, items: 2, replaced: false, alreadyApplied: true });
+      const after = await draftRows(meetingId);
+      expect(after.result.map((r) => r.id)).toEqual(before.result.map((r) => r.id));
+      expect(after.items.map((i) => i.id).sort()).toEqual(before.items.map((i) => i.id).sort());
+
+      // A different proposal over the model's untouched text replaces it with no confirmation.
+      const next = await apply(meetingId, { proposal: { summary: 'Tóm tắt khác.', decisions: [], items: [{ title: 'Việc khác', who: '', when: '' }] } });
+      expect(next).toMatchObject({ replaced: false, alreadyApplied: false, decisions: 0, items: 1 });
+      const swapped = await draftRows(meetingId);
+      expect(swapped.result.map((r) => r.summary)).toEqual(['Tóm tắt khác.']);
+      expect(swapped.items.map((i) => i.title)).toEqual(['Việc khác']);
+
+      // Once the recorder has read it the draft is theirs: the same proposal no longer counts as applied and needs their confirmation.
+      await runtime.execute('meetings.draft.review', { meetingId, confirmed: true, ids: [swapped.result[0]!.id, ...swapped.items.map((i) => i.id)] }, recorder());
+      expect(await refuses(apply(meetingId, { proposal: { summary: 'Tóm tắt khác.', decisions: [], items: [{ title: 'Việc khác', who: '', when: '' }] } }))).toMatchObject({ code: 'DRAFT_EXISTS' });
+    });
+
+    it('replaces only the parts a proposal brings: the recorder\'s own text of another part stays, the model\'s earlier unread text of it goes (#5802 review)', async () => {
+      const meetingId = await seedUnrecordedMeeting({ noteBody: 'Chốt kế hoạch quý 4' });
+      // The model's earlier proposal (summary and two items), then a summary-only one: the old unread items go, the new summary lands.
+      await apply(meetingId);
+      const summaryOnly = await apply(meetingId, { proposal: { summary: 'Chỉ có tóm tắt.', decisions: [], items: [] } });
+      expect(summaryOnly).toMatchObject({ replaced: false, alreadyApplied: false, items: 0 });
+      let rows = await draftRows(meetingId);
+      expect(rows.result.map((r) => r.summary)).toEqual(['Chỉ có tóm tắt.']);
+      expect(rows.items).toEqual([]);
+      // The same summary-only proposal again is a retry.
+      expect(await apply(meetingId, { proposal: { summary: 'Chỉ có tóm tắt.', decisions: [], items: [] } })).toMatchObject({ alreadyApplied: true });
+
+      // The recorder\'s own summary is not touched by an items-only proposal, and is not asked about.
+      const other = await seedUnrecordedMeeting({ noteBody: 'Gửi báo giá' });
+      await runtime.execute('meetings.summary.save', { meetingId: other, summary: 'Tóm tắt của tôi.', decisions: [] }, recorder());
+      const itemsOnly = await apply(other, { proposal: { summary: '', decisions: [], items: [{ title: 'Gửi báo giá', who: '', when: '' }] } });
+      expect(itemsOnly).toMatchObject({ replaced: false, alreadyApplied: false, decisions: 0, items: 1 });
+      rows = await draftRows(other);
+      expect(rows.result.map((r) => [r.summary, r.tainted])).toEqual([['Tóm tắt của tôi.', false]]);
+      expect(rows.items.map((i) => [i.title, i.tainted])).toEqual([['Gửi báo giá', true]]);
+    });
+
+    it('does not replace a model line whose who or when the recorder fixed, without asking (#5884)', async () => {
+      const meetingId = await seedUnrecordedMeeting({ noteBody: 'Chốt kế hoạch quý 4' });
+      await apply(meetingId);
+      const rows = await draftRows(meetingId);
+      const fixed = rows.items.find((i) => i.title === 'Gửi báo giá cho khách')!;
+      // Fixing a who leaves the model's title tainted (only a changed title is the recorder's own text), but the line is theirs now.
+      await runtime.execute('meetings.action_item.edit', { itemId: fixed.id, who: 'Lan' }, recorder());
+      expect((await draftRows(meetingId)).items.find((i) => i.id === fixed.id)).toMatchObject({ who_drafted: 'Lan', tainted: true });
+
+      const next = { proposal: { summary: '', decisions: [], items: [{ title: 'Việc khác', who: '', when: '' }] } };
+      const asked = await thrown(apply(meetingId, next));
+      expect(asked).toMatchObject({ code: 'DRAFT_EXISTS' });
+      expect((await draftRows(meetingId)).items.map((i) => [i.title, i.who_drafted])).toEqual([
+        ['Đặt lịch họp tuần sau', ''],
+        ['Gửi báo giá cho khách', 'Lan'],
+      ]);
+      // With the confirmation, for the version it was asked about, the lines are replaced.
+      const done = await apply(meetingId, { ...next, replace: true, draftVersion: asked?.details?.draftVersion });
+      expect(done).toMatchObject({ replaced: true, items: 1 });
+      expect((await draftRows(meetingId)).items.map((i) => i.title)).toEqual(['Việc khác']);
+    });
+
+    it('refuses a replace of a draft that changed after the recorder was asked, and hands out the new version (#5802 review)', async () => {
+      const meetingId = await seedUnrecordedMeeting({ noteBody: 'Chốt kế hoạch quý 4' });
+      await runtime.execute('meetings.summary.save', { meetingId, summary: 'Bản tóm tắt tôi tự gõ.', decisions: [] }, recorder());
+      const created = await runtime.execute<{ itemId: string }>('meetings.action_item.create', { meetingId, title: 'Việc tôi tự thêm', who: '', whoUserId: null, when: '', whenDate: null, transcriptSeconds: null }, recorder());
+      const asked = await thrown(apply(meetingId));
+      const v1 = asked?.details?.draftVersion;
+      expect(asked).toMatchObject({ code: 'DRAFT_EXISTS' });
+
+      // A line edited after the question: the replace of what they saw is refused, and what they edited is still there.
+      await runtime.execute('meetings.action_item.edit', { itemId: created.itemId, title: 'Việc tôi vừa sửa' }, recorder());
+      const stale = await thrown(apply(meetingId, { replace: true, draftVersion: v1 }));
+      expect(stale).toMatchObject({ code: 'DRAFT_CHANGED' });
+      const v2 = stale?.details?.draftVersion;
+      expect(v2).toMatch(/^[0-9a-f]{32}$/);
+      expect(v2).not.toBe(v1);
+      expect((await draftRows(meetingId)).items.map((i) => [i.title, i.tainted])).toEqual([['Việc tôi vừa sửa', false]]);
+
+      // A line added after that question: refused again, with a newer version.
+      await runtime.execute('meetings.action_item.create', { meetingId, title: 'Việc thêm sau', who: '', whoUserId: null, when: '', whenDate: null, transcriptSeconds: null }, recorder());
+      const staleAgain = await thrown(apply(meetingId, { replace: true, draftVersion: v2 }));
+      expect(staleAgain).toMatchObject({ code: 'DRAFT_CHANGED' });
+      const v3 = staleAgain?.details?.draftVersion;
+      expect(v3).not.toBe(v2);
+      expect((await draftRows(meetingId)).items.map((i) => i.title)).toEqual(['Việc thêm sau', 'Việc tôi vừa sửa']);
+
+      // The summary saved again after that: the same.
+      await runtime.execute('meetings.summary.save', { meetingId, summary: 'Bản tóm tắt viết lại.', decisions: [] }, recorder());
+      const staleSummary = await thrown(apply(meetingId, { replace: true, draftVersion: v3 }));
+      expect(staleSummary).toMatchObject({ code: 'DRAFT_CHANGED' });
+
+      // The version it was last given is the draft as it is, and the replace goes through.
+      const done = await apply(meetingId, { replace: true, draftVersion: staleSummary?.details?.draftVersion });
+      expect(done).toMatchObject({ replaced: true, alreadyApplied: false, items: 2 });
+      expect((await draftRows(meetingId)).result.map((r) => [r.summary, r.tainted])).toEqual([[PROPOSAL.summary, true]]);
+    });
+
+    it('refuses to apply to minutes that are already published, and the status and the start say so before any Vy run (#5802 review, #5884)', async () => {
+      const meetingId = await seedUnrecordedMeeting({ noteBody: 'Chốt kế hoạch quý 4' });
+      const runId = await propose(meetingId);
+      await apply(meetingId, { runId });
+      const rows = await draftRows(meetingId);
+      await runtime.execute('meetings.draft.review', { meetingId, confirmed: true, ids: [rows.result[0]!.id, ...rows.items.map((i) => i.id)] }, recorder());
+      await runtime.execute('meetings.result.publish', { meetingId, confirmed: true }, recorder());
+      const before = await draftRows(meetingId);
+      expect(before.result.map((r) => r.stage)).toEqual(['published']);
+
+      // The run that was finished before the publish is refused too, with or without a confirmed replace.
+      expect(await refuses(apply(meetingId, { runId }))).toMatchObject({ code: 'NOTES_MINUTES_PUBLISHED', status: 409 });
+      expect(await refuses(apply(meetingId, { runId, replace: true }))).toMatchObject({ code: 'NOTES_MINUTES_PUBLISHED' });
+      const after = await draftRows(meetingId);
+      expect(after.result.map((r) => [r.id, r.stage])).toEqual(before.result.map((r) => [r.id, r.stage]));
+      expect(after.items.map((i) => [i.id, i.stage])).toEqual(before.items.map((i) => [i.id, i.stage]));
+
+      // The screen is told before it asks Vy, so no AI budget is spent on a proposal the apply would refuse.
+      expect(await runtime.query('meetings.notes_minutes.status', { meetingId }, recorder())).toMatchObject({ available: false, reason: 'published' });
+      const callsBefore = modelCalls;
+      expect(await refuses(runtime.execute('meetings.notes_minutes.start', { meetingId }, recorder()))).toMatchObject({ code: 'NOTES_MINUTES_PUBLISHED' });
+      expect(await refuses(runMeetingNotesMinutes(deps(), orgId, asUser('recorder'), meetingId))).toMatchObject({ code: 'NOTES_MINUTES_PUBLISHED' });
+      expect(modelCalls).toBe(callsBefore);
+    });
+
+    it('refuses to apply to a meeting of which only an action item is published (#5884)', async () => {
+      const meetingId = await seedUnrecordedMeeting({ noteBody: 'Chốt kế hoạch quý 4' });
+      const runId = await propose(meetingId);
+      // No summary at all: the recorder's one line, published on its own.
+      await runtime.execute('meetings.action_item.create', { meetingId, title: 'Việc đã công bố', who: '', whoUserId: null, when: '', whenDate: null, transcriptSeconds: null }, recorder());
+      await runtime.execute('meetings.result.publish', { meetingId, confirmed: true }, recorder());
+      const published = await draftRows(meetingId);
+      expect(published.result).toEqual([]);
+      expect(published.items.map((i) => [i.title, i.stage])).toEqual([['Việc đã công bố', 'published']]);
+
+      expect(await refuses(apply(meetingId, { runId }))).toMatchObject({ code: 'NOTES_MINUTES_PUBLISHED' });
+      expect(await runtime.query('meetings.notes_minutes.status', { meetingId }, recorder())).toMatchObject({ reason: 'published' });
+      expect((await draftRows(meetingId)).items.map((i) => [i.title, i.stage])).toEqual([['Việc đã công bố', 'published']]);
+    });
+
+    it('waits for an edit that is still open and keeps the edited line, instead of deleting it unasked (#5802 review, #5789 race)', async () => {
+      const meetingId = await seedUnrecordedMeeting({ noteBody: 'Chốt kế hoạch quý 4' });
+      await apply(meetingId);
+      const before = await draftRows(meetingId);
+      const edited = before.items.find((i) => i.title === 'Gửi báo giá cho khách')!;
+      // A proposal that brings items: the old code read the line as the model's, then deleted every draft line with no taint filter. The run is finished before the edit opens.
+      const runId = await propose(meetingId, { summary: '', decisions: [], items: [{ title: 'Việc khác', who: '', when: '' }] });
+      // An edit of a model line that has not committed: a rename, and the taint cleared by the recorder's own review (what meetings.action_item.edit does).
+      const edit = new pg.Client({ connectionString: adminUrl });
+      await edit.connect();
+      try {
+        await edit.query('BEGIN');
+        await edit.query(`UPDATE ludy_meetings.action_item SET title = $1, tainted = false, updated_at = pg_catalog.now() WHERE org_id = $2 AND id = $3`, ['Việc tôi vừa sửa', orgId, edited.id]);
+        const racing = thrown(apply(meetingId, { runId }));
+        // The apply waits for the edit (it reads the lines locked); it did not read the line as the model's and go on.
+        expect(await waitForLockWait()).toBeGreaterThan(0);
+        await edit.query('COMMIT');
+        // It then reads the line as the recorder's own, and with no confirmed replace it stops there.
+        expect(await racing).toMatchObject({ code: 'DRAFT_EXISTS' });
+      } finally {
+        await edit.end();
+      }
+      const after = await draftRows(meetingId);
+      expect(after.items.map((i) => [i.id, i.title, i.tainted])).toEqual(before.items.map((i) => [i.id, i.id === edited.id ? 'Việc tôi vừa sửa' : i.title, i.id === edited.id ? false : true]));
+      expect(after.result.map((r) => r.id)).toEqual(before.result.map((r) => r.id));
+    });
+
+    it('answers "not found" to an edit of a line that was deleted while the edit waited, instead of reporting a success (#5884)', async () => {
+      const meetingId = await seedUnrecordedMeeting({ noteBody: 'Chốt kế hoạch quý 4' });
+      const created = await runtime.execute<{ itemId: string }>('meetings.action_item.create', { meetingId, title: 'Việc sắp bị xóa', who: '', whoUserId: null, when: '', whenDate: null, transcriptSeconds: null }, recorder());
+      const deleter = new pg.Client({ connectionString: adminUrl });
+      await deleter.connect();
+      try {
+        await deleter.query('BEGIN');
+        await deleter.query(`DELETE FROM ludy_meetings.action_item WHERE org_id = $1 AND id = $2`, [orgId, created.itemId]);
+        // The edit reads the line (it is still there for it), then its update waits behind the delete.
+        const editing = thrown(runtime.execute('meetings.action_item.edit', { itemId: created.itemId, who: 'Lan' }, recorder()));
+        expect(await waitForLockWait()).toBeGreaterThan(0);
+        await deleter.query('COMMIT');
+        expect(await editing).toMatchObject({ status: 404 });
+      } finally {
+        await deleter.end();
+      }
+      expect((await draftRows(meetingId)).items).toEqual([]);
+    });
+
+    it('re-checks the Vy switch and the recorder\'s right to use Vy at the click, as the other copies of a Vy result do (#5884 review)', async () => {
+      const meetingId = await seedUnrecordedMeeting({ noteBody: 'Chốt kế hoạch quý 4' });
+      const runId = await propose(meetingId);
+      // Vy switched off for the deployment since the run.
+      setSummaryEnabled(false);
+      try {
+        expect(await refuses(apply(meetingId, { runId }))).toMatchObject({ code: 'SUMMARY_OFF', status: 422 });
+      } finally {
+        setSummaryEnabled(true);
+      }
+      // The recorder's permission to work with Vy taken back since the run.
+      await runtime.execute('kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed: false }, { actor: asMfa('owner'), orgId });
+      try {
+        expect(await refuses(apply(meetingId, { runId }))).toMatchObject({ code: 'VY_NOT_ALLOWED', status: 403 });
+      } finally {
+        await runtime.execute('kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed: null }, { actor: asMfa('owner'), orgId });
+      }
+      expect(await draftRows(meetingId)).toEqual({ result: [], items: [] });
+      // Both back: the same run applies.
+      expect(await apply(meetingId, { runId })).toMatchObject({ replaced: false, alreadyApplied: false });
+    });
+
+    it('refuses the finished run of another member, and of another org, when it goes through apply itself (#5884 review)', async () => {
+      const meetingId = await seedUnrecordedMeeting({ noteBody: 'Chốt kế hoạch quý 4' });
+      const facts = await runtime.query<{ notesHash: string; noteLines: string[] }>('meetings.notes_minutes.facts', { meetingId }, recorder());
+      // A body that would pass every later check: the right shape, the right fingerprint of these very notes.
+      const body = JSON.stringify({ v: 2, summary: 'CANARY_OTHER_RUN_TEXT', decisions: [], items: [], dropped: 0, noteLines: facts.noteLines.length, notesHash: facts.notesHash });
+      // Another member of the org: a finished run of the same feature for this very meeting (the kernel command takes any subject), in their own sealed result.
+      const theirs = await runtime.execute<{ runId: string }>('kernel.member_vy.run.start', { feature: 'meetings.notes_minutes', subjectType: 'meeting', subjectId: meetingId }, { actor: asUser('reader'), orgId });
+      await runtime.execute('kernel.member_vy.result.store', { runId: theirs.runId, outcome: { status: 'ready', body } }, { actor: asUser('reader'), orgId });
+      expect(await refuses(apply(meetingId, { runId: theirs.runId }))).toMatchObject({ code: 'NOTES_MINUTES_RESULT_GONE', status: 404 });
+      // A member of another org: the same, in that org's sealed result. The recorder, in the org of the meeting, cannot read it.
+      const other = await createOrg(runtime, asUser('stranger'), 'Công ty khác');
+      const foreign = await runtime.execute<{ runId: string }>('kernel.member_vy.run.start', { feature: 'meetings.notes_minutes', subjectType: 'meeting', subjectId: meetingId }, { actor: asUser('stranger'), orgId: other.orgId });
+      await runtime.execute('kernel.member_vy.result.store', { runId: foreign.runId, outcome: { status: 'ready', body } }, { actor: asUser('stranger'), orgId: other.orgId });
+      expect(await refuses(apply(meetingId, { runId: foreign.runId }))).toMatchObject({ code: 'NOTES_MINUTES_RESULT_GONE', status: 404 });
+      expect(await draftRows(meetingId)).toEqual({ result: [], items: [] });
+      // The recorder's own run is what applies, and none of the others' words land.
+      await apply(meetingId);
+      expect(JSON.stringify(await draftRows(meetingId))).not.toContain('CANARY_OTHER_RUN_TEXT');
+    });
+
+    it('is the recorder\'s command only and refuses an empty proposal', async () => {
+      const meetingId = await seedUnrecordedMeeting({ noteBody: 'Chốt kế hoạch quý 4' });
+      const runId = await propose(meetingId);
+      expect(await refuses(apply(meetingId, { runId }, 'reader'))).toMatchObject({ code: 'FORBIDDEN', status: 403 });
+      expect(await refuses(apply(meetingId, { runId }, 'stranger'))).not.toBeNull();
+      expect(await refuses(apply(meetingId, { proposal: { summary: '', decisions: [], items: [] } }))).toMatchObject({ code: 'NOTES_MINUTES_EMPTY' });
+      expect(await draftRows(meetingId)).toEqual({ result: [], items: [] });
+    });
   });
 });

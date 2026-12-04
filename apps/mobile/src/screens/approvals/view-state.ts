@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure queue filtering, Today notice localization and action-guard state selectors for mobile approvals (issue #4881).
 
+import type { Translate } from '../../i18n.ts';
 import type { HrDecisionStage } from './actions.ts';
 import type { CachedApprovalSummary, CachedTodayNotice } from './cache.ts';
-import type { Locale } from './format.ts';
+import { formatMoney, type Locale } from './format.ts';
 import {
   isAdsProposalKind,
   isEngageProposalKind,
   isSupportedMobileInboxKind,
   type ChartAccount,
+  type EinvoiceIssueDetail,
   type InboxDetail,
   type OrgDetail,
   type SocialPostDetail,
@@ -178,6 +180,18 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
   'projects.more': {
     vi: '{count} việc dự án khác cần bạn xem',
     en: '{count} more project task(s) need your attention',
+  },
+  'sign.approvalWaiting': {
+    vi: 'Một hồ sơ ký kết nháp đang chờ bạn duyệt trước khi gửi',
+    en: 'A draft signing envelope is waiting for your pre-send approval',
+  },
+  'sign.approvalChangesRequested': {
+    vi: 'Một hồ sơ ký kết nháp cần chỉnh sửa theo phản hồi duyệt nội bộ',
+    en: 'A draft signing envelope needs edits after internal review',
+  },
+  'sign.approvalReadyToSend': {
+    vi: 'Một hồ sơ ký kết đã được duyệt nội bộ và sẵn sàng gửi đi',
+    en: 'An approved draft signing envelope is ready to send',
   },
   'sign.envelopeDeclinedToday': {
     vi: 'Một hồ sơ ký kết vừa bị từ chối hôm nay',
@@ -399,6 +413,18 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: 'Một khách hàng ({provider}) đang chờ bạn trả lời',
     en: 'A customer ({provider}) is waiting for your reply',
   },
+  'meetings.draftsWaiting': {
+    vi: '{count} biên bản nháp đang chờ bạn công bố',
+    en: '{count} set(s) of draft minutes waiting for you to publish',
+  },
+  'meetings.unrecordedEvents': {
+    vi: '{count} cuộc họp trong lịch hôm nay chưa có bản ghi',
+    en: '{count} meeting(s) in your calendar today have nothing recorded',
+  },
+  'meetings.nextToday': {
+    vi: 'Cuộc họp tiếp theo của bạn hôm nay lúc {time}, hôm nay còn {count} cuộc',
+    en: 'Your next meeting is today at {time}, {count} left today',
+  },
 };
 
 const CHANNEL_LABELS: Record<string, { vi: string; en: string }> = {
@@ -426,6 +452,7 @@ const TODAY_APP_LABELS: Record<string, { vi: string; en: string }> = {
   projects: { vi: 'Dự án', en: 'Projects' },
   sign: { vi: 'Ký số', en: 'eSign' },
   notes: { vi: 'Ghi chú', en: 'Notes' },
+  meetings: { vi: 'Cuộc họp', en: 'Meetings' },
 };
 
 export function filterGroupForSummary(item: CachedApprovalSummary): Exclude<QueueFilter, 'all'> {
@@ -732,5 +759,44 @@ export function resolveHrActionGuards(
     canApproveNow: actionable,
     canRejectNow: actionable,
     showWebPrimary: isRoleBlocked,
+  };
+}
+
+interface EinvoiceIssueCardView {
+  sellerLabel: string | null;
+  buyerName: string | null;
+  buyerTaxCodeLabel: string | null;
+  totalText: string;
+  visibleLines: Array<{ lineNo: number; text: string }>;
+  showAllLinesLabel: string | null;
+}
+
+/** Builds localized display lines for the mobile e-invoice issue approval card (#2636). */
+export function buildEinvoiceIssueCardView(
+  detail: EinvoiceIssueDetail,
+  options: {
+    locale: Locale;
+    t: Translate;
+    showAllLines: boolean;
+    initialLinesPreview: number;
+  },
+): EinvoiceIssueCardView {
+  const sellerName = detail.sellerName?.trim() || null;
+  const buyerName = detail.buyerName?.trim() || null;
+  const buyerTaxCode = detail.buyerTaxCode?.trim() || null;
+  const linesToShow = options.showAllLines ? detail.lines : detail.lines.slice(0, options.initialLinesPreview);
+  return {
+    sellerLabel: sellerName ? options.t('approvals.detail.einvoiceSeller', { name: sellerName }) : null,
+    buyerName,
+    buyerTaxCodeLabel: buyerTaxCode ? `${options.t('approvals.detail.taxCode')}: ${buyerTaxCode}` : null,
+    totalText: formatMoney(detail.total, detail.currency, options.locale),
+    visibleLines: linesToShow.map((line) => ({
+      lineNo: line.lineNo,
+      text: `${line.lineNo}. ${line.description}: ${formatMoney(line.amount, detail.currency, options.locale)}`,
+    })),
+    showAllLinesLabel:
+      !options.showAllLines && detail.lines.length > options.initialLinesPreview
+        ? options.t('approvals.detail.showAllLines', { count: String(detail.lines.length) })
+        : null,
   };
 }

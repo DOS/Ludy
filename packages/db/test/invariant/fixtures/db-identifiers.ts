@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Self-contained catalog resolution helper for packages/db/test/invariant/** (#3969).
-// Resolves active PostgreSQL schemas, roles, GUCs, channels, and event triggers across:
-//   1) current main (all crove_*),
-//   2) intermediate #3970 (ludy_kernel/meta/jobs + ludy_* roles/GUCs while module schemas stay crove_*),
-//   3) post-#3971 (all 12 schemas ludy_*),
-// while never mutating immutable Category B data-at-rest domain strings or temp fixture names.
+// Self-contained catalog resolution helper for packages/db/test/invariant/** (#3969, #5640).
+// Resolves canonical ludy_* PostgreSQL schemas, roles, GUCs, channels, and event triggers.
 import pg from 'pg';
 
 export const DB_SCHEMA_DOMAINS = [
@@ -55,7 +51,6 @@ const SCHEMA_SET = new Set<string>(DB_SCHEMA_DOMAINS);
 const ROLE_SET = new Set<string>(DB_ROLE_NAMES);
 
 export interface DbIdentifiers {
-  readonly isKernelLudy: boolean;
   readonly presentSchemas: ReadonlySet<string>;
   readonly presentRoles: ReadonlySet<string>;
   readonly streamChannel: string;
@@ -66,47 +61,22 @@ export interface DbIdentifiers {
   guc: (name: DbGucName) => string;
   roleName: (name: string) => string;
   table: (qualified: string) => string;
-  toCanonicalTable: (qualified: string) => string;
-  rewriteSql: (sql: string) => string;
 }
 
-export function buildDbIdentifiers(presentSchemasIterable: Iterable<string>, presentRolesIterable: Iterable<string>): DbIdentifiers {
+export function buildDbIdentifiers(
+  presentSchemasIterable: Iterable<string> = [],
+  presentRolesIterable: Iterable<string> = [],
+): DbIdentifiers {
   const presentSchemas = new Set<string>(presentSchemasIterable);
   const presentRoles = new Set<string>(presentRolesIterable);
-  const isKernelLudy = presentSchemas.has('ludy_kernel');
 
-  const activeSchemas = new Map<DbSchemaDomain, string>();
-  const transitionedDomains: string[] = [];
-  for (const domain of DB_SCHEMA_DOMAINS) {
-    if (presentSchemas.has(`ludy_${domain}`)) {
-      activeSchemas.set(domain, `ludy_${domain}`);
-      transitionedDomains.push(domain);
-    } else {
-      activeSchemas.set(domain, `crove_${domain}`);
-    }
-  }
-
-  const activeRoles = new Map<DbRoleName, string>();
-  const transitionedRoles: string[] = [];
-  for (const r of DB_ROLE_NAMES) {
-    if (isKernelLudy && presentRoles.has(`ludy_${r}`)) {
-      activeRoles.set(r, `ludy_${r}`);
-      transitionedRoles.push(r);
-    } else {
-      activeRoles.set(r, `crove_${r}`);
-    }
-  }
-
-  const schema = (domain: DbSchemaDomain): string => activeSchemas.get(domain) ?? `crove_${domain}`;
-  const role = (name: DbRoleName): string => activeRoles.get(name) ?? `crove_${name}`;
-  const guc = (name: DbGucName): string => `${isKernelLudy ? 'ludy' : 'crove'}.${name}`;
+  const schema = (domain: DbSchemaDomain): string => `ludy_${domain}`;
+  const role = (name: DbRoleName): string => `ludy_${name}`;
+  const guc = (name: DbGucName): string => `ludy.${name}`;
 
   const roleName = (name: string): string => {
-    if (name.startsWith('crove_')) {
-      const suffix = name.slice('crove_'.length);
-      if (ROLE_SET.has(suffix)) return role(suffix as DbRoleName);
-    } else if (name.startsWith('ludy_')) {
-      const suffix = name.slice('ludy_'.length);
+    if (name.startsWith('crove_') || name.startsWith('ludy_')) {
+      const suffix = name.slice(name.indexOf('_') + 1);
       if (ROLE_SET.has(suffix)) return role(suffix as DbRoleName);
     }
     return name;
@@ -117,59 +87,24 @@ export function buildDbIdentifiers(presentSchemasIterable: Iterable<string>, pre
     if (dot === -1) return qualified;
     const rawSchema = qualified.slice(0, dot);
     const rest = qualified.slice(dot + 1);
-    const domain = rawSchema.startsWith('crove_')
-      ? rawSchema.slice('crove_'.length)
-      : rawSchema.startsWith('ludy_')
-        ? rawSchema.slice('ludy_'.length)
-        : '';
-    return SCHEMA_SET.has(domain) ? `${schema(domain as DbSchemaDomain)}.${rest}` : qualified;
-  };
-
-  const toCanonicalTable = (qualified: string): string => {
-    const dot = qualified.indexOf('.');
-    if (dot === -1) return qualified;
-    const rawSchema = qualified.slice(0, dot);
-    const rest = qualified.slice(dot + 1);
     if (rawSchema.startsWith('ludy_')) {
       const domain = rawSchema.slice('ludy_'.length);
-      if (SCHEMA_SET.has(domain)) return `crove_${domain}.${rest}`;
+      if (SCHEMA_SET.has(domain)) return `${schema(domain as DbSchemaDomain)}.${rest}`;
     }
     return qualified;
   };
 
-  const schemaRe = transitionedDomains.length > 0 ? new RegExp(`\\bcrove_(${transitionedDomains.join('|')})\\b`, 'g') : null;
-  const roleRe = transitionedRoles.length > 0 ? new RegExp(`\\bcrove_(${transitionedRoles.join('|')})\\b`, 'g') : null;
-  const gucRe = isKernelLudy ? new RegExp(`\\bcrove\\.(${DB_GUC_NAMES.join('|')})(?!\\.)\\b`, 'g') : null;
-  const streamRe = isKernelLudy ? /\bcrove_stream\b/g : null;
-  const ddlWatchRe = isKernelLudy ? /\bcrove_ddl_watch(_drop)?\b/g : null;
-  const tryRunRe = isKernelLudy ? /\bcrove_try_run_/g : null;
-
-  const rewriteSql = (sql: string): string => {
-    if (!schemaRe && !roleRe && !gucRe) return sql;
-    let out = sql;
-    if (schemaRe) out = out.replace(schemaRe, 'ludy_$1');
-    if (roleRe) out = out.replace(roleRe, 'ludy_$1');
-    if (gucRe) out = out.replace(gucRe, 'ludy.$1');
-    if (streamRe) out = out.replace(streamRe, 'ludy_stream');
-    if (ddlWatchRe) out = out.replace(ddlWatchRe, (_m, drop: string | undefined) => `ludy_ddl_watch${drop ?? ''}`);
-    if (tryRunRe) out = out.replace(tryRunRe, 'ludy_try_run_');
-    return out;
-  };
-
   return {
-    isKernelLudy,
     presentSchemas,
     presentRoles,
-    streamChannel: isKernelLudy ? 'ludy_stream' : 'crove_stream',
-    ddlWatch: isKernelLudy ? 'ludy_ddl_watch' : 'crove_ddl_watch',
-    lockNamespace: isKernelLudy ? 1280656473 : 1129467734,
+    streamChannel: 'ludy_stream',
+    ddlWatch: 'ludy_ddl_watch',
+    lockNamespace: 1280656473,
     schema,
     role,
     guc,
     roleName,
     table,
-    toCanonicalTable,
-    rewriteSql,
   };
 }
 

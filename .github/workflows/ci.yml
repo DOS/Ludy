@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   # The checks run in parallel jobs (#1041, #5169): lint, typecheck, generated database types and web build run in
-  # `static`, unit tests run in `unit` across two parallel shards, the database tests in `db` split in eight balanced
+  # `static`, unit tests run in `unit` across two parallel shards, the database tests in `db` split in ten balanced
   # shards plus a heavy-files job, and `check` below, the required "Lint, typecheck, test", passes only when every one of them passed.
   static:
     name: Lint, typecheck, build
@@ -60,12 +60,10 @@ jobs:
       - name: Shell scripts (shellcheck)
         run: shellcheck tools/deploy/deploy.sh tools/test/deploy-stubs/docker tools/test/deploy-stubs/curl tools/test/deploy-stubs/openssl
 
-      # One package at a time (`pnpm -r --workspace-concurrency=1` in the root script, #4023): the `tsc` of apps/kernel and
-      # apps/app are each several GB, so two of them together (or four module checks, 14 GB) exhausted the runner's 16 GB
-      # and it was killed ("The runner has received a shutdown signal"), on about one run in three. One at a time the
-      # machine peaks at about 14.6 GB used while apps/kernel is checked (apps/app: 8 GB), so the headroom is thin
-      # (#4062) and this must not go back to parallel. It takes about the same time (4 to 5 minutes). The step limit
-      # makes a stall fail here, by name, instead of using up the job's 25 minutes.
+      # One package at a time (`pnpm -r --workspace-concurrency=1` in the root script, #4023) and project references +
+      # split test programs for apps/kernel (#4062, #5587), measuring and asserting peak tsc Max RSS < 5 GB (5242880 KB)
+      # inline via tools/ci/tsc-rss.mjs on the 16 GB runner. The step limit makes a stall fail here, by name, instead of
+      # using up the job's 25 minutes.
       - name: Typecheck
         timeout-minutes: 12
         run: pnpm typecheck
@@ -134,16 +132,18 @@ jobs:
 
   # The database tests run one file at a time (fileParallelism: false) and took 17 minutes in one job (#1041). Two
   # files take 44% of that (finance-search on 50,000 documents, about 260 s; archive, about 150 s), so they run in a
-  # job of their own and every other file in eight shards, each job on its own PostgreSQL. A renamed heavy file fails the
+  # job of their own and every other file in ten shards, each job on its own PostgreSQL. A renamed heavy file fails the
   # heavy job (no test files found) until this list follows it.
   # The shards are balanced by measured file time (tools/ci/db-shards.mjs, times in tools/ci/db-test-times.json), not by
   # file name as vitest's --shard does: the two name-based halves ran 13 and 19 minutes against the 20-minute timeout
   # (#2769). Every file is in exactly one shard (tools/test/db-shards.test.ts). Each job prints its planned and actual
-  # duration in its summary.
+  # duration in its summary, and shard 1 warns before its tests when the times are stale or the shards are too full (#5833).
+  # The shard count is DB_SHARD_COUNT in tools/ci/db-shards.mjs; a test checks the matrix below follows it.
   db:
     name: Database tests (${{ matrix.part.name }})
     runs-on: ubuntu-latest
-    # Eight balanced shards (#3756) keep every job well under the 30-minute limit.
+    # Ten balanced shards (#3756, #5833) keep every job well under the 30-minute limit: with eight, a shard ran 22 to 25
+    # minutes in a normal run and a slow runner cancelled it at 30 with every test passing. The limit stays 30.
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -152,29 +152,35 @@ jobs:
           - name: heavy files
             shard: ''
             exclude: ''
-          - name: shard 1 of 8
+          - name: shard 1 of 10
             shard: '1'
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
-          - name: shard 2 of 8
+          - name: shard 2 of 10
             shard: '2'
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
-          - name: shard 3 of 8
+          - name: shard 3 of 10
             shard: '3'
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
-          - name: shard 4 of 8
+          - name: shard 4 of 10
             shard: '4'
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
-          - name: shard 5 of 8
+          - name: shard 5 of 10
             shard: '5'
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
-          - name: shard 6 of 8
+          - name: shard 6 of 10
             shard: '6'
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
-          - name: shard 7 of 8
+          - name: shard 7 of 10
             shard: '7'
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
-          - name: shard 8 of 8
+          - name: shard 8 of 10
             shard: '8'
+            exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
+          - name: shard 9 of 10
+            shard: '9'
+            exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
+          - name: shard 10 of 10
+            shard: '10'
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
     services:
       postgres:
@@ -207,6 +213,15 @@ jobs:
             pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372 server /data
           curl --silent --fail --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:9000/minio/health/live
 
+      # One shard warns when the timing file is stale or the shards are too full (#5833). It runs before the tests, so the warning
+      # is there even when a shard hits the limit, and it never fails a job.
+      - name: Shard timing check
+        if: matrix.part.shard == '1'
+        run: |
+          check=$(node tools/ci/db-shards.mjs --check)
+          echo "$check"
+          echo "$check" | { grep -v '^::' || true; } >> "$GITHUB_STEP_SUMMARY"
+
       # The staged upload tests (#109) run on MinIO too: the database decides single use, the bucket holds the bytes.
       - name: Database tests (PostgreSQL 17, S3 tests against MinIO)
         env:
@@ -219,7 +234,7 @@ jobs:
           if [ -z "$PART_SHARD" ]; then
             files=(apps/kernel/test/finance-search.db.test.ts apps/kernel/test/archive.db.test.ts)
           else
-            mapfile -t files < <(node tools/ci/db-shards.mjs "$PART_SHARD" 8)
+            mapfile -t files < <(node tools/ci/db-shards.mjs "$PART_SHARD")
           fi
           echo "Running ${#files[@]} database test files"
           pnpm exec vitest run --project db "${files[@]}"
@@ -236,7 +251,7 @@ jobs:
           elapsed=$(( $(date +%s) - started ))
           planned="n/a"
           if [ -n "$PART_SHARD" ]; then
-            planned=$(node tools/ci/db-shards.mjs --plan 8 | awk -F'|' -v n="$PART_SHARD" '$2 ~ "^ "n" of" { gsub(/ /, "", $4); print $4 "s" }')
+            planned=$(node tools/ci/db-shards.mjs --plan | awk -F'|' -v n="$PART_SHARD" '$2 ~ "^ "n" of" { gsub(/ /, "", $4); print $4 "s" }')
           fi
           printf '%s: tests ran %dm%02ds (planned file time %s, job timeout 30m)\n' "$PART_NAME" $((elapsed / 60)) $((elapsed % 60)) "$planned" >> "$GITHUB_STEP_SUMMARY"
 
@@ -361,8 +376,76 @@ jobs:
           docker run -d --name ludy-web -p 127.0.0.1:3000:3000 ludy-web:ci
           curl --silent --fail --output /dev/null --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:3000/
 
+      # The browser's system packages (35 MB of fonts and libraries) come from the runner's Ubuntu mirror with `apt-get`, and one run
+      # of the marketing-site job hung on them (#3756; the Playwright jobs of e2e.yml lost up to 10 min 47 s at 54 kB/s, and the browser download itself
+      # takes 7 s). The same cache and check as e2e.yml: the .deb files are cached by Playwright
+      # version and runner image: on a hit `apt-get` finds them in /var/cache/apt/archives and downloads nothing. apt itself only
+      # compares the size of a file it finds there, so the step after the restore checks the name and the SHA-256 of every cached
+      # file against the signed package index and deletes one that does not match (apt then fetches it again). Only a push to dev or
+      # main saves the cache (merged code); a pull request only restores it. Never add restore-keys, never save from a pull request,
+      # and never restore this cache in a job that holds a secret.
+      - name: Playwright version
+        id: playwright
+        run: |
+          echo "version=$(pnpm --filter @ludy/web exec playwright --version | grep -oE '[0-9]+(\.[0-9]+)+' | head -n1)" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}-$(uname -m)" >> "$GITHUB_OUTPUT"
+
+      # The cache action runs as the runner user: it can only put the files in this directory when the runner owns it (apt, as root, still writes there).
+      - name: Let the cache restore the apt packages
+        run: sudo chown "$(id -un)" /var/cache/apt/archives
+
+      # Pull requests only read the cache; a push to dev or main saves it (below), so a pull request can never fill it.
+      - name: Restore the cached apt packages
+        id: browser-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /var/cache/apt/archives/*.deb
+          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.image }}-${{ steps.playwright.outputs.version }}
+
+      # A file is deleted unless its name is the one apt gives the package named inside it, and its SHA-256 is the one the signed package
+      # index lists for that package, version and architecture. The browser itself (7 s to download) is not cached: nothing checks it.
+      - name: Check the cached apt packages against the package index
+        if: steps.browser-cache.outputs.cache-hit == 'true'
+        run: |
+          shopt -s nullglob
+          sudo apt-get update -qq
+          for deb in /var/cache/apt/archives/*.deb; do
+            fields=$(dpkg-deb -f "$deb" Package Architecture Version 2>/dev/null || true)
+            IFS='|' read -r p a v <<< "$(printf '%s\n' "$fields" | awk -F': ' '/^Package:/ { p = $2 } /^Architecture:/ { a = $2 } /^Version:/ { v = $2 } END { print p "|" a "|" v }')"
+            base=$(basename "$deb")
+            want=''
+            if [[ "$p" =~ ^[a-z0-9][a-z0-9+.-]+$ ]] && [ -n "$a" ] && [ -n "$v" ]; then
+              # Ubuntu 26.04 publishes some packages for an architecture variant (amd64v3): the package says amd64, the file name says amd64v3.
+              case "$base" in
+                "${p}_${v//:/%3a}_${a}.deb" | "${p}_${v//:/%3a}_${a}"v[0-9].deb)
+                  variant=${base#"${p}_${v//:/%3a}_"}
+                  variant=${variant%.deb}
+                  # An architecture-all package is listed under amd64 and amd64v3 too (the index of each carries its own record).
+                  specs="$a $variant"
+                  if [ "$a" = all ]; then specs="$specs amd64 amd64v3"; fi
+                  want=$(for s in $specs; do apt-cache show "$p:$s=$v"; done 2>/dev/null | awk '/^SHA256:/ { print $2 }' | sort -u || true)
+                  ;;
+              esac
+            fi
+            have=$(sha256sum "$deb" | awk '{ print $1 }')
+            # Fail closed: a file whose hash cannot be read, or that has no listed hash, is deleted.
+            if [ -z "$have" ] || [ -z "$want" ] || ! printf '%s\n' "$want" | grep -qxF -- "$have"; then
+              echo "Dropping $base: it is not a file the package index lists under that name (package $p $v $a, index SHA-256 ${want:-none}, file $have)"
+              apt-cache show "$p:$a=$v" 2>&1 | grep -E '^(E|Architecture|Filename|SHA256):' | sed 's/^/    /' || true
+              sudo rm -f "$deb"
+            fi
+          done
+
       - name: Install Chromium
         run: pnpm --filter @ludy/web exec playwright install --with-deps chromium
+
+      # Only a push to dev or main saves the packages the install fetched (a hit saves nothing).
+      - name: Save the apt packages for the next runs
+        if: github.event_name == 'push' && steps.browser-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /var/cache/apt/archives/*.deb
+          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.image }}-${{ steps.playwright.outputs.version }}
 
       - name: axe and language checks
         if: matrix.part.suite == 'a11y'
@@ -420,20 +503,88 @@ jobs:
       - name: Manifest permissions match the fixed list
         run: pnpm --filter @ludy/extension check:manifest
 
+      # The browser's system packages (35 MB of fonts and libraries) come from the runner's Ubuntu mirror with `apt-get`, and one run
+      # of the marketing-site job hung on the same packages (#3756; this job installs them too; the Playwright jobs of e2e.yml lost up to 10 min 47 s at 54 kB/s, and the browser download itself
+      # takes 7 s). The same cache and check as e2e.yml: the .deb files are cached by Playwright
+      # version and runner image: on a hit `apt-get` finds them in /var/cache/apt/archives and downloads nothing. apt itself only
+      # compares the size of a file it finds there, so the step after the restore checks the name and the SHA-256 of every cached
+      # file against the signed package index and deletes one that does not match (apt then fetches it again). Only a push to dev or
+      # main saves the cache (merged code); a pull request only restores it. Never add restore-keys, never save from a pull request,
+      # and never restore this cache in a job that holds a secret.
+      - name: Playwright version
+        id: playwright
+        run: |
+          echo "version=$(pnpm --filter @ludy/extension exec playwright --version | grep -oE '[0-9]+(\.[0-9]+)+' | head -n1)" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}-$(uname -m)" >> "$GITHUB_OUTPUT"
+
+      # The cache action runs as the runner user: it can only put the files in this directory when the runner owns it (apt, as root, still writes there).
+      - name: Let the cache restore the apt packages
+        run: sudo chown "$(id -un)" /var/cache/apt/archives
+
+      # Pull requests only read the cache; a push to dev or main saves it (below), so a pull request can never fill it.
+      - name: Restore the cached apt packages
+        id: browser-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /var/cache/apt/archives/*.deb
+          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.image }}-${{ steps.playwright.outputs.version }}
+
+      # A file is deleted unless its name is the one apt gives the package named inside it, and its SHA-256 is the one the signed package
+      # index lists for that package, version and architecture. The browser itself (7 s to download) is not cached: nothing checks it.
+      - name: Check the cached apt packages against the package index
+        if: steps.browser-cache.outputs.cache-hit == 'true'
+        run: |
+          shopt -s nullglob
+          sudo apt-get update -qq
+          for deb in /var/cache/apt/archives/*.deb; do
+            fields=$(dpkg-deb -f "$deb" Package Architecture Version 2>/dev/null || true)
+            IFS='|' read -r p a v <<< "$(printf '%s\n' "$fields" | awk -F': ' '/^Package:/ { p = $2 } /^Architecture:/ { a = $2 } /^Version:/ { v = $2 } END { print p "|" a "|" v }')"
+            base=$(basename "$deb")
+            want=''
+            if [[ "$p" =~ ^[a-z0-9][a-z0-9+.-]+$ ]] && [ -n "$a" ] && [ -n "$v" ]; then
+              # Ubuntu 26.04 publishes some packages for an architecture variant (amd64v3): the package says amd64, the file name says amd64v3.
+              case "$base" in
+                "${p}_${v//:/%3a}_${a}.deb" | "${p}_${v//:/%3a}_${a}"v[0-9].deb)
+                  variant=${base#"${p}_${v//:/%3a}_"}
+                  variant=${variant%.deb}
+                  # An architecture-all package is listed under amd64 and amd64v3 too (the index of each carries its own record).
+                  specs="$a $variant"
+                  if [ "$a" = all ]; then specs="$specs amd64 amd64v3"; fi
+                  want=$(for s in $specs; do apt-cache show "$p:$s=$v"; done 2>/dev/null | awk '/^SHA256:/ { print $2 }' | sort -u || true)
+                  ;;
+              esac
+            fi
+            have=$(sha256sum "$deb" | awk '{ print $1 }')
+            # Fail closed: a file whose hash cannot be read, or that has no listed hash, is deleted.
+            if [ -z "$have" ] || [ -z "$want" ] || ! printf '%s\n' "$want" | grep -qxF -- "$have"; then
+              echo "Dropping $base: it is not a file the package index lists under that name (package $p $v $a, index SHA-256 ${want:-none}, file $have)"
+              apt-cache show "$p:$a=$v" 2>&1 | grep -E '^(E|Architecture|Filename|SHA256):' | sed 's/^/    /' || true
+              sudo rm -f "$deb"
+            fi
+          done
+
       - name: Install Chromium
         run: pnpm --filter @ludy/extension exec playwright install --with-deps chromium
+
+      # Only a push to dev or main saves the packages the install fetched (a hit saves nothing).
+      - name: Save the apt packages for the next runs
+        if: github.event_name == 'push' && steps.browser-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /var/cache/apt/archives/*.deb
+          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.image }}-${{ steps.playwright.outputs.version }}
 
       - name: Load the unpacked extension in Chromium
         run: pnpm --filter @ludy/extension test:e2e -- --trace off
 
   # The required check: it passes only when the static job, both unit test shards, knip, the marketing site, the extension, every database part, the shared-database
-  # invariants, the Supabase image (T17), the kernel, extract and media images (T12), the split stack (T7), the backup drill and MCP conformance passed, so a
+  # invariants, the Supabase image (T17), the kernel, extract, media and bot images (T12), the split stack (T7), the backup drill and MCP conformance passed, so a
   # failed, cancelled or skipped part fails it (#3974: before, a red T12 or T17 job blocked neither a merge nor a release).
   check:
     name: Lint, typecheck, test
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [static, unit, knip, web, db, shared-mode-invariants, supabase-stack, kernel-image, extract-image, media-image, split-stack, backup-drill, extension, mcp-conformance]
+    needs: [static, unit, knip, web, db, shared-mode-invariants, supabase-stack, kernel-image, extract-image, media-image, bot-image, split-stack, backup-drill, extension, mcp-conformance]
     if: always()
     steps:
       - name: Every part passed
@@ -444,6 +595,7 @@ jobs:
           WEB: ${{ needs.web.result }}
           DB: ${{ needs.db.result }}
           MEDIA: ${{ needs.media-image.result }}
+          BOT: ${{ needs.bot-image.result }}
           EXTENSION: ${{ needs.extension.result }}
           SHARED: ${{ needs.shared-mode-invariants.result }}
           SUPABASE: ${{ needs.supabase-stack.result }}
@@ -454,8 +606,8 @@ jobs:
           MCP: ${{ needs.mcp-conformance.result }}
         run: |
           echo "static: $STATIC, unit: $UNIT, knip: $KNIP, marketing site: $WEB, database tests: $DB, media: $MEDIA, extension: $EXTENSION"
-          echo "shared-mode invariants: $SHARED, Supabase image: $SUPABASE, kernel image: $KERNEL, extract image: $EXTRACT, split stack: $SPLIT, backup drill: $BACKUP, MCP conformance: $MCP"
-          for result in "$STATIC" "$UNIT" "$KNIP" "$WEB" "$DB" "$MEDIA" "$EXTENSION" "$SHARED" "$SUPABASE" "$KERNEL" "$EXTRACT" "$SPLIT" "$BACKUP" "$MCP"; do
+          echo "shared-mode invariants: $SHARED, Supabase image: $SUPABASE, kernel image: $KERNEL, extract image: $EXTRACT, bot image: $BOT, split stack: $SPLIT, backup drill: $BACKUP, MCP conformance: $MCP"
+          for result in "$STATIC" "$UNIT" "$KNIP" "$WEB" "$DB" "$MEDIA" "$EXTENSION" "$SHARED" "$SUPABASE" "$KERNEL" "$EXTRACT" "$BOT" "$SPLIT" "$BACKUP" "$MCP"; do
             test "$result" = success
           done
 
@@ -738,6 +890,29 @@ jobs:
           docker rm -f ludy-media || true
           docker network rm "$NET" || true
 
+  # The crove-bot image as the worker would run it (L4b-4 and L4b-5, #6082, #6100, ADR-0052): a container that reads one Zoom RTMS stream with a short-lived grant it is given on standard input. It holds no database client
+  # and no credentials, and listens on no port. Each check runs the real image the way the run config does (docker run -i, read-only root, no capabilities, no network): a grant that is not valid stops it with exit 64, a valid grant
+  # with no chunk endpoint wired stops it with exit 78 (SINK_NOT_WIRED) before any connection, nothing of the grant is ever printed, and the image has no database driver, no kernel code and no secret.
+  bot-image:
+    name: crove-bot image (stdin grant, read-only, no egress, no database)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      IMAGE: crove-bot:ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the crove-bot image
+        run: docker build -f apps/bot/Dockerfile -t "$IMAGE" .
+
+      # One script holds every check (tools/ci/bot-image-check.sh): each is an explicit `if ...; then fail`, because under `bash -e` a failing `! cmd` or a `test` after `set +e` does not stop a step.
+      - name: Run the image as the worker would and check what is in it
+        run: bash tools/ci/bot-image-check.sh "$IMAGE"
+
   # External-tenant gate T7 (#108): `api` and `worker` as separate containers of the same image, STORAGE=s3 against
   # MinIO and no shared files volume (docker-compose.split.yml). tools/e2e/split-stack.mjs drives the real HTTP API:
   # an uploaded e-invoice and an inbound email are both read by the worker into proposals, and every blob is in the
@@ -759,12 +934,24 @@ jobs:
         with:
           node-version: '26'
 
+      # #1822: this stack takes its context token key from the environment, generated for the run, as a deployment
+      # sets it (its api and worker mount no volume, T7; the e2e job's default stack uses the key file migrate
+      # creates). Masked in the log. First: docker-compose.split.yml refuses to load without it.
+      - name: Generate the context token key
+        run: |
+          key="$(openssl rand -base64 32)"
+          echo "::add-mask::$key"
+          echo "LUDY_CONTEXT_TOKEN_KEY=$key" >> "$GITHUB_ENV"
+
       - name: Build the images
         run: $COMPOSE build
 
       # The one-shot migrate and auth-grants services must exit 0 before api and worker start.
       - name: Start the split stack (applies the migrations)
         run: $COMPOSE up -d
+
+      - name: The migrate step installed the generated key
+        run: $COMPOSE logs --no-color migrate | grep -F 'context token key installed'
 
       - name: Upload and inbound email through the API, filed by the worker, blobs in MinIO
         run: node tools/e2e/split-stack.mjs

@@ -50,6 +50,7 @@ import {
   type OpenInvoice,
   type Receivable,
 } from './domain/payment-reminder.ts';
+import { settledFxAmountsByDocument } from './fx-settlement.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
 import { mergeGroupRows, readCollectionSetting } from './collection-settings.ts';
@@ -163,9 +164,15 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
     .$if(bounds !== undefined, (q) => q.orderBy('d.invoice_date', 'desc').orderBy('d.id').limit((bounds?.documents ?? 0) + 1))
     .execute();
   if (bounds?.seen) bounds.seen.documents = invoiceRows.length;
+  const shownInvoiceRows = bounds ? invoiceRows.slice(0, bounds.documents) : invoiceRows;
+  const fxSettled = await settledFxAmountsByDocument(
+    ctx,
+    shownInvoiceRows.map((r) => r.id),
+    bounds?.entriesTo,
+  );
   // Grouped once by customer (not filtered per customer), and cut to the bound.
   const invoices = new Map<string, typeof invoiceRows>();
-  for (const row of bounds ? invoiceRows.slice(0, bounds.documents) : invoiceRows) {
+  for (const row of shownInvoiceRows) {
     const mine = invoices.get(row.party_id);
     if (mine) mine.push(row);
     else invoices.set(row.party_id, [row]);
@@ -184,9 +191,15 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
     .where(sql<boolean>`coalesce(x.duplicate_of, x.id) = ANY(${sql.val(ids)}::uuid[])`)
     .orderBy('c.party_id')
     .execute();
+  const byGroup = new Map<string, typeof rows>();
+  for (const row of rows) {
+    const group = byGroup.get(row.group_id);
+    if (group) group.push(row);
+    else byGroup.set(row.group_id, [row]);
+  }
   const own = new Map<string, { terms_days: number | null; paused_until: string | null }>();
-  for (const groupId of new Set(rows.map((r) => r.group_id))) {
-    const merged = mergeGroupRows(rows.filter((r) => r.group_id === groupId), groupId);
+  for (const [groupId, groupRows] of byGroup) {
+    const merged = mergeGroupRows(groupRows, groupId);
     if (merged) own.set(groupId, merged);
   }
 
@@ -196,15 +209,19 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
     const set = own.get(o.party_id);
     const termsDays = set?.terms_days ?? org.termsDays;
     const receivable = allocateReceivable(
-      (invoices.get(o.party_id) ?? []).map((i) => ({
-        id: i.id,
-        series: i.invoice_series,
-        number: i.invoice_number,
-        date: i.invoice_date,
-        total: i.total,
-        currency: i.currency,
-        foreignTotal: i.foreign_total === null ? null : canonical(money(i.foreign_total)),
-      })),
+      (invoices.get(o.party_id) ?? []).map((i) => {
+        const settled = fxSettled.get(i.id.toLowerCase());
+        return {
+          id: i.id,
+          series: i.invoice_series,
+          number: i.invoice_number,
+          date: i.invoice_date,
+          total: i.total,
+          currency: i.currency,
+          foreignTotal: i.foreign_total === null ? null : canonical(money(i.foreign_total)),
+          ...(settled ? { settledBookVnd: settled.settledBookVnd.toFixed(), settledForeign: canonical(settled.settledForeign) } : {}),
+        };
+      }),
       o.balance,
       today,
       termsDays,
@@ -429,13 +446,43 @@ export const paymentReminderSend = defineCommand({
   access: EDITORS,
   handler: async (ctx, input): Promise<PaymentReminderSent> => {
     const entity = await resolveLegalEntity(ctx, input.legalEntityId);
-    const askedParty = await ctx.trx
+    const askedId = input.partyId.toLowerCase();
+    const peek = await ctx.trx
       .selectFrom('ludy_kernel.party')
       .select(sql<string>`coalesce(duplicate_of, id)`.as('kept'))
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.partyId)
+      .where('id', '=', askedId)
       .executeTakeFirst();
-    const lockPartyId = askedParty?.kept ?? input.partyId;
+    let keptGuess = peek?.kept ?? askedId;
+    let lockPartyId: string | undefined;
+    // Lock [askedId, keptGuess] FOR SHARE in ascending id order (matching kernel.party.mark_duplicate and
+    // kernel.party.unmark_duplicate), rolling back to a savepoint if duplicate_of moved between peek and lock so
+    // any held row locks drop before retrying in strict id order.
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await sql`SAVEPOINT payment_reminder_party_lock`.execute(ctx.trx);
+      const ids = keptGuess === askedId ? [askedId] : [askedId, keptGuess];
+      const locked = await ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select(['id', 'duplicate_of'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', ids)
+        .orderBy('id')
+        .forShare()
+        .execute();
+      const askedRow = locked.find((r) => r.id === askedId);
+      const resolved = askedRow ? (askedRow.duplicate_of ?? askedRow.id) : askedId;
+      if (!askedRow || resolved === keptGuess) {
+        await sql`RELEASE SAVEPOINT payment_reminder_party_lock`.execute(ctx.trx);
+        lockPartyId = resolved;
+        break;
+      }
+      await sql`ROLLBACK TO SAVEPOINT payment_reminder_party_lock`.execute(ctx.trx);
+      await sql`RELEASE SAVEPOINT payment_reminder_party_lock`.execute(ctx.trx);
+      keptGuess = resolved;
+    }
+    if (lockPartyId === undefined) {
+      throw new DomainError('PARTY_CHANGING', 409, 'Đối tác này đang được gộp hoặc tách; hãy thử lại');
+    }
     // One reminder per customer per entity at a time: a double click waits here and then meets the first one's mail.
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.payment_reminder:${ctx.orgId}:${entity}:${lockPartyId}`}, 0))`.execute(ctx.trx);
     const [customer] = await loadCustomers(ctx, entity, await databaseToday(ctx.trx), lockPartyId);
@@ -482,7 +529,8 @@ export const paymentReminderSend = defineCommand({
     }
     let payTo: PaymentReminderMail['payTo'] = null;
     if (input.payToId) {
-      const chosen = (await payToOptions(ctx, entity)).find((o) => o.id === input.payToId);
+      const payToId = input.payToId.toLowerCase();
+      const chosen = (await payToOptions(ctx, entity)).find((o) => o.id === payToId);
       if (!chosen) throw new DomainError('PAY_TO_NOT_FOUND', 422, 'Tài khoản nhận tiền đã chọn không còn; hãy chọn lại');
       payTo = { bank: chosen.bank, number: chosen.number, holder: chosen.holder };
     }

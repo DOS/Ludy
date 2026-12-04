@@ -1,9 +1,19 @@
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
+import { contextTokenKeyBytes } from '@ludy/kernel-runtime';
+import { parseExternalAgentEnv, type ExternalAgentHttpConfig } from '@ludy/agent';
 import { EXTRACT_TIMING } from '@ludy/extract-contract';
 import { misaBlockers } from '@ludy/einvoice';
 import { SES_CONFIGURATION_SET_PATTERN, SES_REGION_PATTERN, SES_SNS_TOPIC_ARN_PATTERN } from '@ludy/mail';
-import { MODULE_IDS, TRANSLATION_FLAGGED_TARGETS, zExtensionId, type ModuleId, type TranslationFlaggedTarget } from '@ludy/kernel-contract';
+import {
+  MODULE_IDS,
+  TRANSLATION_FLAGGED_TARGETS,
+  YOUTUBE_ORG_DAILY_BUDGET_MAX,
+  YOUTUBE_ORG_DAILY_BUDGET_UNITS,
+  zExtensionId,
+  type ModuleId,
+  type TranslationFlaggedTarget,
+} from '@ludy/kernel-contract';
 import type { UsageLimits } from '@ludy/kernel';
 import { parseAllowedEmails } from './auth-access.ts';
 import { checkHostedLoginUrl, hostedLoginName } from './auth-hosted-login.ts';
@@ -12,6 +22,7 @@ import { MAX_OAUTH_PROVIDERS, parseOauthProviders } from './auth-oauth-providers
 import { SIGNUP_POLICIES, parseAllowedDomains } from './auth-signup-policy.ts';
 import { WEBHOOK_ENV } from './alert.ts';
 import { parseAllowedOrigins } from './cors.ts';
+import { parseUnsubscribeKey } from './email-unsubscribe-tokens.ts';
 import { exportSealer } from './export-seal.ts';
 import { STAGING_MAX_AGE_MS } from './retention.ts';
 
@@ -76,6 +87,13 @@ const schema = z.object({
     z
       .url({ protocol: /^https?$/ })
       .refine((v) => URL.canParse(v) && new URL(v).origin === v, 'APP_URL is an origin only (scheme, host, optional port; no path, query, user information or trailing slash)')
+      .optional(),
+  ),
+  // Dedicated user-content origin for untrusted sandboxed HTML previews (e.g. email template previews, #541). Unset: PUBLIC_URL.
+  USER_CONTENT_URL: optional.pipe(
+    z
+      .url({ protocol: /^https?$/ })
+      .refine((v) => URL.canParse(v) && new URL(v).origin === v, 'USER_CONTENT_URL is an origin only (scheme, host, optional port; no path, query, user information or trailing slash)')
       .optional(),
   ),
   // The exact origins whose pages may call this API from a browser (#2261), comma separated: the web app's origin in a
@@ -152,6 +170,9 @@ const schema = z.object({
   // (it has no POST policy uploads, so Ludy refuses to start with true on an R2 endpoint). It does not switch off the
   // signed reads Zalo OA, Instagram and Threads fetch media by (#2192): those need an https endpoint, not this setting.
   S3_PRESIGNED_URLS: z.enum(['true', 'false']).default('true'),
+  // The signed read URLs platforms fetch media by (Zalo OA, Instagram, Threads; #2192): auto offers them on any https endpoint that is not GCS, off never signs one
+  // (#2208), whatever S3_PRESIGNED_URLS says. With off, a post whose channel needs a media URL is refused by the adapter with nothing posted.
+  S3_PLATFORM_FETCH_URLS: z.enum(['auto', 'off']).default('auto'),
   // The S3 endpoint browsers reach, when it differs from S3_ENDPOINT (presigned URLs are signed for this host). On a
   // public PUBLIC_URL it must be https: it is where browsers send files, and it lands in the CSP connect-src.
   S3_PUBLIC_ENDPOINT: optional.pipe(z.url({ protocol: /^https?$/ }).optional()),
@@ -216,8 +237,12 @@ const schema = z.object({
   AUTH_JWT_SECRET: optional,
   // The context token key (#1822, ADR-0028 section 9): base64 of 32 to 64 random bytes (`node dist/main.js
   // context-token-key` prints one). The same value goes to the migrate step, which installs it in the database, and to
-  // the kernel, which signs a token with it for every user context it enters. Unset: today's enter_context.
+  // the kernel, which signs a token with it for every user context it enters. Required by the API: the database lets
+  // ludy_app enter a user's context only with such a token. LUDY_CONTEXT_TOKEN_KEY wins; else
+  // LUDY_CONTEXT_TOKEN_KEY_FILE names a file holding it, which the migrate step creates with a fresh key when it is
+  // missing (the compose stack's `context-token` volume) and every other role only reads.
   LUDY_CONTEXT_TOKEN_KEY: optional,
+  LUDY_CONTEXT_TOKEN_KEY_FILE: optional.pipe(z.string().startsWith('/', 'LUDY_CONTEXT_TOKEN_KEY_FILE is an absolute path').optional()),
   AUTH_JWKS_URL: optional,
   // Required (ADR-0028): the `iss` every access token must carry. Bundled Supabase Auth: GOTRUE_JWT_ISSUER.
   AUTH_ISSUER: optional,
@@ -385,6 +410,13 @@ const schema = z.object({
   CREDENTIAL_KEY: optional,
   CREDENTIAL_KEY_FILE: optional,
   CREDENTIAL_KEY_PREVIOUS: optional,
+  // Dedicated HMAC-SHA256 key ring for signed Email E6 unsubscribe and preference links (/-/u/<token> and
+  // mailto:unsubscribe+<token>@INBOUND_DOMAIN; #543, Email plan 3.8 & 3.11): 32 random bytes as base64 or 64 hex
+  // characters, kept separate from every other deployment key. EMAIL_UNSUBSCRIBE_KEY_PREVIOUS holds comma-separated
+  // previous keys accepted during rotation (at least 12 months of overlap).
+  EMAIL_UNSUBSCRIBE_KEY: optional,
+  EMAIL_UNSUBSCRIBE_KEY_FILE: optional.pipe(z.string().startsWith('/', 'EMAIL_UNSUBSCRIBE_KEY_FILE is an absolute path').optional()),
+  EMAIL_UNSUBSCRIBE_KEY_PREVIOUS: optional,
   // The MCP endpoint and its embedded OAuth 2.1 authorization server (ADR-0051 decision 2, ADR-0032, #2975). Off by default. On: OAUTH_JWKS is the
   // private key set (a JSON Web Key Set with at least one ES256 key that has a `kid`) the access tokens are signed with, OAUTH_COOKIE_KEYS signs the
   // authorization server's short-lived cookies (one or more secrets of 32 characters or more, comma separated, the first signs), and APP_URL, when set,
@@ -513,9 +545,15 @@ const schema = z.object({
   // unset, Instagram keeps using the Meta app above. Its valid OAuth redirect URI is APP_URL/channels/oauth/instagram/callback.
   CHANNEL_INSTAGRAM_APP_ID: optional,
   CHANNEL_INSTAGRAM_APP_SECRET: optional,
+  // The secret CHANNEL_INSTAGRAM_APP_SECRET replaces while Meta may still sign webhook notices or deletion requests match pre-rotation grants (#2776).
+  CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS: optional,
   // The verify token Meta sends on GET /api/channels/facebook/webhook when subscribing the app's Page webhook (conversation core CV2, #2307).
   // Set alongside CHANNEL_META_APP_ID and CHANNEL_META_APP_SECRET, the route /api/channels/facebook/webhook exists and Page comment notices are taken in.
   CHANNEL_META_WEBHOOK_VERIFY_TOKEN: optional,
+  // Whether Meta *_PREVIOUS secrets are accepted when verifying webhook HMACs (Pages, Instagram, Threads, WhatsApp) and data deletion signed_request
+  // signatures during a rotation overlap window (#5969). Unset or true keeps accepting *_PREVIOUS signatures; false restricts signature checks to
+  // current secrets while keeping *_PREVIOUS active for platformUserHash data deletion matching.
+  CHANNEL_META_PREVIOUS_SIGNATURES: optional.pipe(z.enum(['true', 'false']).default('true')),
   // Reconcile recent comments on connected Facebook Pages that granted pages_read_user_content (conversation core CV2, #2307).
   CHANNEL_FACEBOOK_HISTORY: z.enum(['true', 'false']).default('true'),
   // Reconcile the replies under recent posts of connected Threads profiles that opted in to reading replies (#3133). Nothing is read for a
@@ -524,6 +562,9 @@ const schema = z.object({
   // Poll the comments of connected YouTube channels whose owner opted in (#3134). Each connection has its own daily unit budget; the default is on,
   // since nothing is read for a channel without the opt-in.
   CHANNEL_YOUTUBE_HISTORY: z.enum(['true', 'false']).default('true'),
+  // Fair-share daily Google/YouTube Data API quota cap per org across all its YouTube channels (polls, replies, and hides, #3149).
+  // Default 1,000 units/day works out of the box for OPC/SMEs while preventing any single org from exhausting a shared 10,000-unit Google project.
+  CHANNEL_YOUTUBE_ORG_DAILY_BUDGET: z.coerce.number().int().min(1).max(YOUTUBE_ORG_DAILY_BUDGET_MAX).default(YOUTUBE_ORG_DAILY_BUDGET_UNITS),
   CHANNEL_META_GRAPH_VERSION: z.string().regex(/^v\d{1,3}\.\d{1,2}$/).default('v24.0'),
   // WhatsApp Business, Cloud API (conversation core, #3131): the secret of the Meta app the WhatsApp product belongs to, which may be the Pages app's (set the same
   // value) or another app. Set, a business may connect its number by hand on the Channels screen (a system user token, the phone number id and the WABA id,
@@ -547,6 +588,8 @@ const schema = z.object({
   // APP_URL/channels/oauth/meta_ads/callback. The Graph version is CHANNEL_META_GRAPH_VERSION.
   CHANNEL_META_ADS_APP_ID: optional,
   CHANNEL_META_ADS_APP_SECRET: optional,
+  // The secret CHANNEL_META_ADS_APP_SECRET replaces while deletion requests match pre-rotation ad-account grants (#2776).
+  CHANNEL_META_ADS_APP_SECRET_PREVIOUS: optional,
   // The Meta app for the write connection of an ad account, which can run ads (ADR-0043, #2294, W0b): set both to offer "Connect to run
   // ads" on the Ads screen (it also needs the org's switch on); neither hides it. It may be the read ads app above (the owner's own account:
   // a classic app holds Facebook Login and the Marketing API together) or an app of its own. A Meta permission belongs to the pair of the
@@ -558,6 +601,8 @@ const schema = z.object({
   // The Graph version is CHANNEL_META_GRAPH_VERSION.
   CHANNEL_META_ADS_WRITE_APP_ID: optional,
   CHANNEL_META_ADS_WRITE_APP_SECRET: optional,
+  // The secret CHANNEL_META_ADS_WRITE_APP_SECRET replaces while deletion requests match pre-rotation ad-write grants (#2776).
+  CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS: optional,
   // The Google Cloud OAuth web client for Google Ads, read only (ADR-0040, #2220): set both to offer "Connect a Google Ads
   // account" on the Ads screen; neither hides it. Each deployment brings its own Google Cloud project and OAuth client (no
   // developer token: Google sunset them in 2026-09), and the callback URI is APP_URL/channels/oauth/google_ads/callback.
@@ -584,6 +629,8 @@ const schema = z.object({
   // APP_URL/channels/oauth/threads/callback.
   CHANNEL_THREADS_APP_ID: optional,
   CHANNEL_THREADS_APP_SECRET: optional,
+  // The secret CHANNEL_THREADS_APP_SECRET replaces while Threads webhooks or deletion requests match pre-rotation grants (#2776).
+  CHANNEL_THREADS_APP_SECRET_PREVIOUS: optional,
   // The deployment's LinkedIn app (Share on LinkedIn, Sign In with OpenID Connect), S9. Callback URL:
   // APP_URL/channels/oauth/linkedin/callback.
   CHANNEL_LINKEDIN_CLIENT_ID: optional,
@@ -623,6 +670,9 @@ const schema = z.object({
   // (docs/runbooks/meetings-zoom.md). Needs the OAuth app above. Unset: no route; the sweep alone lists. The token it replaces is kept while Zoom may still sign with it (a rotation in the app, then here).
   ZOOM_WEBHOOK_SECRET_TOKEN: optional,
   ZOOM_WEBHOOK_SECRET_TOKEN_PREVIOUS: optional,
+  // The Zoom meeting bot's doorbell (L4b, #6079, ADR-0052): 'on' lets the signed Zoom webhook above take Realtime Media Streams notices; its one meaning is the Zoom RTMS path of the meeting bot. Off by default and off in every deployment until the bot's other slices exist.
+  // It needs the secret token above; with it off the notices are answered and ignored.
+  MEETINGS_BOT_ZOOM_RTMS: z.enum(['on', 'off']).default('off'),
   // Google Meet transcripts (Meetings C2, #3174): a Google OAuth web client of its own for the Meet connection (not the calendar's, so the calendar consent stays narrow), with the sensitive scope
   // meetings.space.readonly on its consent screen, the Google Meet REST API on in its project and the redirect URL APP_URL/meetings/oauth/google_meet/callback (docs/runbooks/meetings-google.md). Off by default:
   // with neither set there is no Google Meet adapter and no Google Meet connection. Both or neither. The value of the calendar's client may be used here if the owner decides so.
@@ -660,6 +710,22 @@ const schema = z.object({
   // Requests per minute per signed-in user on /api (429 RATE_LIMITED with Retry-After past it), per API process; see
   // rate-limit.ts. 0 turns it off, for a deployment whose edge (proxy, CDN or WAF) limits per user instead.
   API_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(0).max(999_999).default(600),
+  // Number of API replicas sharing traffic behind a load balancer (#6044). Scales each in-process DraftBudget
+  // per-minute AI draft cap by 1 / LUDY_API_REPLICAS (floored at 1) so per-minute limits do not multiply across
+  // replicas; the 1-in-flight lock remains per replica, and hard spend limits remain cross-replica in Postgres AiMeter.
+  LUDY_API_REPLICAS: optional.transform((value, ctx): number => {
+    if (value === undefined) return 1;
+    if (!/^\d+$/.test(value)) {
+      ctx.addIssue({ code: 'custom', message: 'must be an integer between 1 and 100' });
+      return z.NEVER;
+    }
+    const parsed = Number(value);
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 100) {
+      ctx.addIssue({ code: 'custom', message: 'must be an integer between 1 and 100' });
+      return z.NEVER;
+    }
+    return parsed;
+  }),
   // Realtime invalidation (issue #69, plan §9): GET /api/stream sends ids of changed records over SSE. Each API process
   // LISTENs on one dedicated connection to DATABASE_LISTEN_URL, which must be a direct or session-mode connection
   // (LISTEN does not work through a transaction-mode pooler such as PgBouncer in transaction mode or Supavisor :6543);
@@ -749,6 +815,8 @@ const schema = z.object({
   SMTP_USER: optional,
   SMTP_PASS: optional,
   SMTP_FROM: optional,
+  // The sending provider's SPF include (for example spf.resend.com): the sender domain check wants it in the org's SPF record, and the Email screen shows it (email plan 3.4, #540). Unset: the check wants an SPF record that does not allow everyone.
+  MAIL_SPF_INCLUDE: optional,
   // The provider of Ludy's own mails (#539, #4960, Email plan §3.9): smtp (the settings above; off without SMTP_HOST),
   // resend (RESEND_API_KEY; SMTP_FROM, on a domain verified at Resend, stays the sender; RESEND_WEBHOOK_SECRET whsec_...),
   // or ses (Amazon SES v2 HTTP API with SES_REGION, SES_ACCESS_KEY_ID, SES_SECRET_ACCESS_KEY, optional SES_CONFIGURATION_SET
@@ -793,6 +861,8 @@ const schema = z.object({
       .pipe(z.array(zExtensionId, { error: 'EXTENSION_IDS lists extension ids: 32 letters a to p each, separated by commas or spaces' }).min(1).max(20))
       .optional(),
   ),
+  // Ludy Desktop sign-in (#4586): on by default; off refuses desktop authorization codes and token exchanges regardless of EXTENSION_IDS.
+  DESKTOP_SIGN_IN: optional.pipe(z.enum(['on', 'off']).default('on')),
   // The product name users see (#1040): in the app, the page title and the product's own mails (sender name and texts). Code,
   // schemas, logs and the AGPL source notice keep "Ludy". Plain text of 1 to 40 characters (letters, digits, spaces
   // and . , & ' + _ ! ( ) -), so it needs no escaping in HTML, ICU messages or a mail's From header. Browsers read it
@@ -896,6 +966,7 @@ export type Config = Omit<z.infer<typeof schema>, 'AUTH_ISSUER' | 'AUTH_SESSION_
   AUTH_SESSION_CHECK: SessionCheckMode;
   EINVOICE_SANDBOX: 'true' | 'false';
   ADS_SANDBOX: 'true' | 'false';
+  externalAgentGateway: ExternalAgentHttpConfig | null;
 };
 
 const RETIRED_MIGRATE_CREDENTIAL_PAIRS: ReadonlyArray<readonly [oldKey: string, newKey: string, localDefault: string | null]> = [
@@ -960,6 +1031,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (!raw.AUTH_ISSUER) {
     throw new Error('set AUTH_ISSUER to the issuer of your Supabase Auth access tokens (bundled: GOTRUE_JWT_ISSUER)');
   }
+  let externalAgentGateway: ExternalAgentHttpConfig | null;
+  try {
+    externalAgentGateway = parseExternalAgentEnv(env);
+  } catch (error) {
+    throw new Error(error instanceof Error ? error.message : String(error));
+  }
   const config: Config = {
     ...raw,
     AUTH_ISSUER: raw.AUTH_ISSUER,
@@ -967,6 +1044,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     EINVOICE_SANDBOX: raw.EINVOICE_SANDBOX ?? (isLocalUrl(raw.PUBLIC_URL) ? 'true' : 'false'),
     // Same rule as EINVOICE_SANDBOX: compose passes it through empty, so a public URL never inherits a sandbox default.
     ADS_SANDBOX: raw.ADS_SANDBOX ?? (isLocalUrl(raw.PUBLIC_URL) ? 'true' : 'false'),
+    externalAgentGateway,
   };
   // #2503: the MISA adapter is built and off. This is the same refusal as einvoiceProvidersOf's, said at start so a deployment never boots with it half on.
   if (config.EINVOICE_PROVIDERS.split(',').some((id) => id.trim() === 'misa') && misaBlockers().length > 0) {
@@ -1075,6 +1153,56 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (config.ARCHIVE_STORE === 's3' && !config.ARCHIVE_S3_BUCKET) throw new Error('ARCHIVE_STORE=s3 needs ARCHIVE_S3_BUCKET');
   // Fails the boot on a malformed key rather than at the first export or download.
   exportSealer(config);
+  const tryDecodeKey = (raw: string | undefined): Buffer | null => {
+    if (!raw) return null;
+    const trimmed = raw.trim();
+    if (/^[0-9a-fA-F]{64}$/.test(trimmed)) return Buffer.from(trimmed, 'hex');
+    const decoded = Buffer.from(trimmed, 'base64');
+    return decoded.byteLength === 32 && decoded.toString('base64') === trimmed ? decoded : null;
+  };
+  const tryDecodeContextKey = (raw: string | undefined): Buffer | null => {
+    if (!raw) return null;
+    try {
+      return contextTokenKeyBytes(raw);
+    } catch {
+      return null;
+    }
+  };
+  const assertSeparateUnsubKey = (candidateRaw: string, candidateBytes: Buffer, label: string) => {
+    for (const [otherName, otherVal] of [
+      ['EXPORT_ENCRYPTION_KEY', config.EXPORT_ENCRYPTION_KEY],
+      ['CREDENTIAL_KEY', config.CREDENTIAL_KEY],
+      ['LUDY_CONTEXT_TOKEN_KEY', config.LUDY_CONTEXT_TOKEN_KEY],
+      ['AUTH_JWT_SECRET', config.AUTH_JWT_SECRET],
+      ['INBOUND_SECRET', config.INBOUND_SECRET],
+    ] as const) {
+      if (!otherVal) continue;
+      const otherBytes = otherName === 'LUDY_CONTEXT_TOKEN_KEY' ? tryDecodeContextKey(otherVal) : tryDecodeKey(otherVal);
+      if (candidateRaw.trim() === otherVal.trim() || (otherBytes !== null && candidateBytes.equals(otherBytes))) {
+        throw new Error(`${label} must be separate from ${otherName}`);
+      }
+    }
+  };
+  const currentUnsubKey = config.EMAIL_UNSUBSCRIBE_KEY ? parseUnsubscribeKey(config.EMAIL_UNSUBSCRIBE_KEY) : null;
+  if (config.EMAIL_UNSUBSCRIBE_KEY !== undefined && currentUnsubKey !== null) {
+    if (/change-?me/i.test(config.EMAIL_UNSUBSCRIBE_KEY)) throw new Error('EMAIL_UNSUBSCRIBE_KEY still has a sample value');
+    assertSeparateUnsubKey(config.EMAIL_UNSUBSCRIBE_KEY, currentUnsubKey, 'EMAIL_UNSUBSCRIBE_KEY');
+  }
+  if (config.EMAIL_UNSUBSCRIBE_KEY_PREVIOUS !== undefined) {
+    if (config.EMAIL_UNSUBSCRIBE_KEY === undefined && config.EMAIL_UNSUBSCRIBE_KEY_FILE === undefined) {
+      throw new Error('EMAIL_UNSUBSCRIBE_KEY_PREVIOUS is set without EMAIL_UNSUBSCRIBE_KEY or EMAIL_UNSUBSCRIBE_KEY_FILE');
+    }
+    const prevParts = config.EMAIL_UNSUBSCRIBE_KEY_PREVIOUS.split(',').map((part) => part.trim()).filter((part) => part !== '');
+    if (prevParts.length === 0) throw new Error('EMAIL_UNSUBSCRIBE_KEY_PREVIOUS is empty');
+    for (const part of prevParts) {
+      if (/change-?me/i.test(part)) throw new Error('EMAIL_UNSUBSCRIBE_KEY_PREVIOUS still has a sample value');
+      const parsed = parseUnsubscribeKey(part);
+      assertSeparateUnsubKey(part, parsed, 'EMAIL_UNSUBSCRIBE_KEY_PREVIOUS');
+      if (currentUnsubKey && parsed.equals(currentUnsubKey)) {
+        throw new Error('EMAIL_UNSUBSCRIBE_KEY_PREVIOUS contains EMAIL_UNSUBSCRIBE_KEY: remove it once rotation overlap ends');
+      }
+    }
+  }
   if (config.REFUSAL_AUDIT_RESERVE_PER_ACTOR > config.REFUSAL_AUDIT_LIMIT_PER_ACTOR) {
     throw new Error('REFUSAL_AUDIT_RESERVE_PER_ACTOR must not exceed REFUSAL_AUDIT_LIMIT_PER_ACTOR');
   }
@@ -1110,17 +1238,36 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error('set both CHANNEL_INSTAGRAM_APP_ID and CHANNEL_INSTAGRAM_APP_SECRET, or neither');
   }
   if (config.CHANNEL_INSTAGRAM_APP_ID && !/^\d{1,32}$/.test(config.CHANNEL_INSTAGRAM_APP_ID)) throw new Error('CHANNEL_INSTAGRAM_APP_ID is the numeric id of the Meta app');
-  // One Meta app has one secret: the Instagram app with the id of the Pages app is that app (a person's data deletion request is matched
-  // by a hash keyed with the secret, and the webhook is signed with it).
-  if (config.CHANNEL_INSTAGRAM_APP_ID && config.CHANNEL_INSTAGRAM_APP_ID === config.CHANNEL_META_APP_ID && config.CHANNEL_INSTAGRAM_APP_SECRET !== config.CHANNEL_META_APP_SECRET) {
-    throw new Error('CHANNEL_INSTAGRAM_APP_ID is the id of CHANNEL_META_APP_ID but its secret is not CHANNEL_META_APP_SECRET; one Meta app has one secret');
-  }
-  if (config.CHANNEL_META_APP_SECRET_PREVIOUS !== undefined) {
-    // It goes with the primary webhook secret: the Pages app's, or the Instagram app's when that is the only Meta app set (#2212).
-    const primary = config.CHANNEL_META_APP_SECRET ?? config.CHANNEL_INSTAGRAM_APP_SECRET;
-    if (primary === undefined) throw new Error('CHANNEL_META_APP_SECRET_PREVIOUS is set without CHANNEL_META_APP_SECRET');
-    if (!/^\S{8,200}$/.test(config.CHANNEL_META_APP_SECRET_PREVIOUS)) throw new Error('CHANNEL_META_APP_SECRET_PREVIOUS is a Meta app secret: 8 to 200 characters, no whitespace');
-    if (config.CHANNEL_META_APP_SECRET_PREVIOUS === primary) throw new Error('CHANNEL_META_APP_SECRET_PREVIOUS is the same as CHANNEL_META_APP_SECRET: remove it');
+  const checkMetaPreviousSecret = (
+    previousName: string,
+    previous: string | undefined,
+    currentName: string,
+    current: string | undefined,
+  ): void => {
+    if (previous === undefined) return;
+    if (current === undefined) throw new Error(`${previousName} is set without ${currentName}`);
+    if (!/^\S{8,200}$/.test(previous)) throw new Error(`${previousName} is a Meta app secret: 8 to 200 characters, no whitespace`);
+    if (previous === current) throw new Error(`${previousName} is the same as ${currentName}: remove it`);
+  };
+  checkMetaPreviousSecret(
+    'CHANNEL_META_APP_SECRET_PREVIOUS',
+    config.CHANNEL_META_APP_SECRET_PREVIOUS,
+    'CHANNEL_META_APP_SECRET',
+    config.CHANNEL_META_APP_SECRET ?? config.CHANNEL_INSTAGRAM_APP_SECRET,
+  );
+  checkMetaPreviousSecret(
+    'CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS',
+    config.CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS,
+    'CHANNEL_INSTAGRAM_APP_SECRET',
+    config.CHANNEL_INSTAGRAM_APP_SECRET,
+  );
+  if (
+    !config.CHANNEL_META_APP_SECRET &&
+    config.CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS !== undefined &&
+    config.CHANNEL_META_APP_SECRET_PREVIOUS !== undefined &&
+    config.CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS !== config.CHANNEL_META_APP_SECRET_PREVIOUS
+  ) {
+    throw new Error('CHANNEL_META_APP_SECRET_PREVIOUS is not CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS; remove one or match them');
   }
   if (config.CHANNEL_META_WEBHOOK_VERIFY_TOKEN !== undefined) {
     if (!config.CHANNEL_META_APP_ID && !config.CHANNEL_INSTAGRAM_APP_ID && !config.CHANNEL_THREADS_APP_ID) throw new Error('CHANNEL_META_WEBHOOK_VERIFY_TOKEN needs CHANNEL_META_APP_ID and CHANNEL_META_APP_SECRET, CHANNEL_INSTAGRAM_APP_ID and CHANNEL_INSTAGRAM_APP_SECRET, or CHANNEL_THREADS_APP_ID and CHANNEL_THREADS_APP_SECRET');
@@ -1130,28 +1277,102 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error('set both CHANNEL_META_ADS_APP_ID and CHANNEL_META_ADS_APP_SECRET, or neither');
   }
   if (config.CHANNEL_META_ADS_APP_ID && !/^\d{1,32}$/.test(config.CHANNEL_META_ADS_APP_ID)) throw new Error('CHANNEL_META_ADS_APP_ID is the numeric id of the Meta app');
+  checkMetaPreviousSecret(
+    'CHANNEL_META_ADS_APP_SECRET_PREVIOUS',
+    config.CHANNEL_META_ADS_APP_SECRET_PREVIOUS,
+    'CHANNEL_META_ADS_APP_SECRET',
+    config.CHANNEL_META_ADS_APP_SECRET,
+  );
   if (Boolean(config.CHANNEL_META_ADS_WRITE_APP_ID) !== Boolean(config.CHANNEL_META_ADS_WRITE_APP_SECRET)) {
     throw new Error('set both CHANNEL_META_ADS_WRITE_APP_ID and CHANNEL_META_ADS_WRITE_APP_SECRET, or neither');
   }
   if (config.CHANNEL_META_ADS_WRITE_APP_ID && !/^\d{1,32}$/.test(config.CHANNEL_META_ADS_WRITE_APP_ID)) throw new Error('CHANNEL_META_ADS_WRITE_APP_ID is the numeric id of the Meta app');
-  // One Meta app has one secret: a write app that has the id of the read ads app or of the Pages app is that app, and its secret is the
-  // same one (a half-done rotation would leave the hash of a person's write grant unmatched by the data deletion callback).
-  for (const [name, id, secret] of [
-    ['CHANNEL_META_ADS_APP', config.CHANNEL_META_ADS_APP_ID, config.CHANNEL_META_ADS_APP_SECRET],
-    ['CHANNEL_META_APP', config.CHANNEL_META_APP_ID, config.CHANNEL_META_APP_SECRET],
-    ['CHANNEL_INSTAGRAM_APP', config.CHANNEL_INSTAGRAM_APP_ID, config.CHANNEL_INSTAGRAM_APP_SECRET],
-  ] as const) {
-    if (config.CHANNEL_META_ADS_WRITE_APP_ID && config.CHANNEL_META_ADS_WRITE_APP_ID === id && config.CHANNEL_META_ADS_WRITE_APP_SECRET !== secret) {
-      throw new Error(`CHANNEL_META_ADS_WRITE_APP_ID is the id of ${name}_ID but its secret is not ${name}_SECRET; one Meta app has one secret`);
+  checkMetaPreviousSecret(
+    'CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS',
+    config.CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS,
+    'CHANNEL_META_ADS_WRITE_APP_SECRET',
+    config.CHANNEL_META_ADS_WRITE_APP_SECRET,
+  );
+  if (Boolean(config.CHANNEL_THREADS_APP_ID) !== Boolean(config.CHANNEL_THREADS_APP_SECRET)) throw new Error('set both CHANNEL_THREADS_APP_ID and CHANNEL_THREADS_APP_SECRET, or neither');
+  if (config.CHANNEL_THREADS_APP_ID && !/^\d{1,32}$/.test(config.CHANNEL_THREADS_APP_ID)) throw new Error('CHANNEL_THREADS_APP_ID is the numeric id of the Threads app');
+  checkMetaPreviousSecret(
+    'CHANNEL_THREADS_APP_SECRET_PREVIOUS',
+    config.CHANNEL_THREADS_APP_SECRET_PREVIOUS,
+    'CHANNEL_THREADS_APP_SECRET',
+    config.CHANNEL_THREADS_APP_SECRET,
+  );
+  // When CHANNEL_META_APP_SECRET is unset, Instagram inherits CHANNEL_META_APP_SECRET_PREVIOUS (matching metaConversationSecrets).
+  const effectiveInstagramPrevious =
+    config.CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS ??
+    (!config.CHANNEL_META_APP_SECRET ? config.CHANNEL_META_APP_SECRET_PREVIOUS : undefined);
+  const instagramPreviousName =
+    config.CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS === undefined &&
+    !config.CHANNEL_META_APP_SECRET &&
+    config.CHANNEL_META_APP_SECRET_PREVIOUS !== undefined
+      ? 'CHANNEL_META_APP_SECRET_PREVIOUS'
+      : 'CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS';
+  type MetaAppEntry = {
+    readonly prefix: string;
+    readonly id: string | undefined;
+    readonly secret: string | undefined;
+    readonly previous: string | undefined;
+    readonly previousName?: string;
+  };
+  const metaAppEntry: MetaAppEntry = {
+    prefix: 'CHANNEL_META_APP',
+    id: config.CHANNEL_META_APP_ID,
+    secret: config.CHANNEL_META_APP_SECRET,
+    previous: config.CHANNEL_META_APP_SECRET_PREVIOUS,
+  };
+  const instagramAppEntry: MetaAppEntry = {
+    prefix: 'CHANNEL_INSTAGRAM_APP',
+    id: config.CHANNEL_INSTAGRAM_APP_ID,
+    secret: config.CHANNEL_INSTAGRAM_APP_SECRET,
+    previous: effectiveInstagramPrevious,
+    previousName: instagramPreviousName,
+  };
+  const adsAppEntry: MetaAppEntry = {
+    prefix: 'CHANNEL_META_ADS_APP',
+    id: config.CHANNEL_META_ADS_APP_ID,
+    secret: config.CHANNEL_META_ADS_APP_SECRET,
+    previous: config.CHANNEL_META_ADS_APP_SECRET_PREVIOUS,
+  };
+  const adsWriteAppEntry: MetaAppEntry = {
+    prefix: 'CHANNEL_META_ADS_WRITE_APP',
+    id: config.CHANNEL_META_ADS_WRITE_APP_ID,
+    secret: config.CHANNEL_META_ADS_WRITE_APP_SECRET,
+    previous: config.CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS,
+  };
+  const threadsAppEntry: MetaAppEntry = {
+    prefix: 'CHANNEL_THREADS_APP',
+    id: config.CHANNEL_THREADS_APP_ID,
+    secret: config.CHANNEL_THREADS_APP_SECRET,
+    previous: config.CHANNEL_THREADS_APP_SECRET_PREVIOUS,
+  };
+  // One Meta app has one secret (and one previous secret during rotation): settings that share an app ID must share both values.
+  const checkSharedMetaApp = (app: MetaAppEntry, against: readonly MetaAppEntry[]): void => {
+    if (!app.id) return;
+    for (const other of against) {
+      if (!other.id || other.id !== app.id) continue;
+      if (app.secret !== other.secret) {
+        throw new Error(`${app.prefix}_ID is the id of ${other.prefix}_ID but its secret is not ${other.prefix}_SECRET; one Meta app has one secret`);
+      }
+      if (app.previous !== other.previous) {
+        const otherPrevName = other.previousName ?? `${other.prefix}_SECRET_PREVIOUS`;
+        throw new Error(`${app.prefix}_ID is the id of ${other.prefix}_ID but its previous secret is not ${otherPrevName}; one Meta app has one secret`);
+      }
     }
-  }
+  };
+  checkSharedMetaApp(instagramAppEntry, [metaAppEntry]);
+  checkSharedMetaApp(adsWriteAppEntry, [adsAppEntry, metaAppEntry, instagramAppEntry]);
+  checkSharedMetaApp(adsAppEntry, [metaAppEntry, instagramAppEntry]);
+  checkSharedMetaApp(threadsAppEntry, [metaAppEntry, instagramAppEntry, adsAppEntry, adsWriteAppEntry]);
+  const allMetaApps: readonly MetaAppEntry[] = [metaAppEntry, instagramAppEntry, adsAppEntry, adsWriteAppEntry, threadsAppEntry];
   // An app that serves the Pages and the writing but not the reads: the person's Pages and Instagram tokens would hold the permission to
   // change campaigns, and the close at the switch-off covers the reading connections only. Use the read ads app, or an app of its own.
   if (config.CHANNEL_META_ADS_WRITE_APP_ID && [config.CHANNEL_META_APP_ID, config.CHANNEL_INSTAGRAM_APP_ID].includes(config.CHANNEL_META_ADS_WRITE_APP_ID) && config.CHANNEL_META_ADS_WRITE_APP_ID !== config.CHANNEL_META_ADS_APP_ID) {
     throw new Error(`CHANNEL_META_ADS_WRITE_APP_ID is the ${config.CHANNEL_META_ADS_WRITE_APP_ID === config.CHANNEL_META_APP_ID ? 'Pages' : 'Instagram'} app but not the read ads app: the Pages and Instagram tokens of the person who grants it could then change campaigns; use the read ads app or a Meta app of its own`);
   }
-  if (Boolean(config.CHANNEL_THREADS_APP_ID) !== Boolean(config.CHANNEL_THREADS_APP_SECRET)) throw new Error('set both CHANNEL_THREADS_APP_ID and CHANNEL_THREADS_APP_SECRET, or neither');
-  if (config.CHANNEL_THREADS_APP_ID && !/^\d{1,32}$/.test(config.CHANNEL_THREADS_APP_ID)) throw new Error('CHANNEL_THREADS_APP_ID is the numeric id of the Threads app');
   if (Boolean(config.CHANNEL_LINKEDIN_CLIENT_ID) !== Boolean(config.CHANNEL_LINKEDIN_CLIENT_SECRET)) throw new Error('set both CHANNEL_LINKEDIN_CLIENT_ID and CHANNEL_LINKEDIN_CLIENT_SECRET, or neither');
   if (config.CHANNEL_LINKEDIN_CLIENT_ID && !/^[A-Za-z0-9]{8,64}$/.test(config.CHANNEL_LINKEDIN_CLIENT_ID)) throw new Error('CHANNEL_LINKEDIN_CLIENT_ID is the client id of the LinkedIn app');
   if (Boolean(config.CHANNEL_LINKEDIN_PAGE_CLIENT_ID) !== Boolean(config.CHANNEL_LINKEDIN_PAGE_CLIENT_SECRET)) throw new Error('set both CHANNEL_LINKEDIN_PAGE_CLIENT_ID and CHANNEL_LINKEDIN_PAGE_CLIENT_SECRET, or neither');
@@ -1180,6 +1401,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // 16 at least: an unsigned URL validation challenge hands anyone the HMAC of a plainToken they choose, so a short token could be guessed offline. Zoom's own are random and about 22 characters.
     if (value !== undefined && !/^\S{16,200}$/.test(value)) throw new Error(`${name} is the secret token of the Zoom app: 16 to 200 characters, no whitespace`);
   }
+  if (config.MEETINGS_BOT_ZOOM_RTMS === 'on' && config.ZOOM_WEBHOOK_SECRET_TOKEN === undefined) throw new Error('MEETINGS_BOT_ZOOM_RTMS=on needs ZOOM_WEBHOOK_SECRET_TOKEN');
   if (config.ZOOM_WEBHOOK_SECRET_TOKEN !== undefined && !config.ZOOM_OAUTH_CLIENT_ID) throw new Error('ZOOM_WEBHOOK_SECRET_TOKEN needs ZOOM_OAUTH_CLIENT_ID and ZOOM_OAUTH_CLIENT_SECRET');
   if (config.ZOOM_WEBHOOK_SECRET_TOKEN_PREVIOUS !== undefined && config.ZOOM_WEBHOOK_SECRET_TOKEN_PREVIOUS === config.ZOOM_WEBHOOK_SECRET_TOKEN) throw new Error('ZOOM_WEBHOOK_SECRET_TOKEN_PREVIOUS is the same as ZOOM_WEBHOOK_SECRET_TOKEN: remove it');
   if (config.CALENDAR_MICROSOFT_TENANT && !/^(?:common|organizations|consumers|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|(?:[A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,63})$/.test(config.CALENDAR_MICROSOFT_TENANT)) throw new Error('CALENDAR_MICROSOFT_TENANT is common, organizations, consumers, a directory id or a verified domain');
@@ -1237,6 +1459,28 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (config.CHANNEL_WHATSAPP_APP_SECRET === undefined) throw new Error('CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS is set without CHANNEL_WHATSAPP_APP_SECRET');
     if (!/^\S{8,200}$/.test(config.CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS)) throw new Error('CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS is a Meta app secret: 8 to 200 characters, no whitespace');
     if (config.CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS === config.CHANNEL_WHATSAPP_APP_SECRET) throw new Error('CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS is the same as CHANNEL_WHATSAPP_APP_SECRET: remove it');
+  }
+  // A distinct Meta app's *_PREVIOUS secret must never match another Meta app's current secret (including WhatsApp, whether shared or separate).
+  const whatsappAppEntry: MetaAppEntry = {
+    prefix: 'CHANNEL_WHATSAPP_APP',
+    id: undefined,
+    secret: config.CHANNEL_WHATSAPP_APP_SECRET,
+    previous: config.CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS,
+  };
+  const allMetaAppsWithWhatsapp: readonly MetaAppEntry[] = [...allMetaApps, whatsappAppEntry];
+  for (const app of allMetaAppsWithWhatsapp) {
+    if (app.previous === undefined || (app.prefix !== 'CHANNEL_WHATSAPP_APP' && !app.id)) continue;
+    const prevName = app.previousName ?? `${app.prefix}_SECRET_PREVIOUS`;
+    for (const other of allMetaAppsWithWhatsapp) {
+      if (other === app || other.secret === undefined) continue;
+      if (other.prefix !== 'CHANNEL_WHATSAPP_APP' && !other.id) continue;
+      if (app.id !== undefined && other.id === app.id) continue;
+      if (app.previous === other.secret) {
+        throw new Error(
+          `${prevName} is the same as ${other.prefix}_SECRET${other.id ? ` of another Meta app (${other.id})` : ''}; a previous secret cannot match another app's current secret`,
+        );
+      }
+    }
   }
   if (config.CHANNEL_WHATSAPP_VERIFY_TOKEN !== undefined) {
     if (config.CHANNEL_WHATSAPP_APP_SECRET === undefined) throw new Error('CHANNEL_WHATSAPP_VERIFY_TOKEN needs CHANNEL_WHATSAPP_APP_SECRET');
@@ -1315,17 +1559,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (config.AUTH_SIGN_IN === 'oauth' && config.PUBLIC_AUTH_URL !== undefined && isLocalUrl(config.PUBLIC_AUTH_URL)) {
       throw new Error('AUTH_SIGN_IN=oauth: PUBLIC_AUTH_URL is a localhost address on a public PUBLIC_URL; use the identity provider\'s https address');
     }
-    if (config.LUDY_CONTEXT_TOKEN_KEY !== undefined) {
-      // Compared as bytes, so the unpadded or base64url spelling of the test key is the test key too.
-      const bytes = Buffer.from(config.LUDY_CONTEXT_TOKEN_KEY.trim(), 'base64');
-      if (SAMPLE_CONTEXT_TOKEN_KEYS.some((sample) => sample.equals(bytes))) {
-        throw new Error('LUDY_CONTEXT_TOKEN_KEY is the test suite key; generate a random key before exposing Ludy');
-      }
-      // A key that decodes to printable text is a passphrase, not random bytes (one in about 10^14 random keys is).
-      if (bytes.every((byte) => byte >= 0x20 && byte <= 0x7e)) {
-        throw new Error('LUDY_CONTEXT_TOKEN_KEY decodes to printable text; generate random bytes (openssl rand -base64 32) before exposing Ludy');
-      }
+    if (config.externalAgentGateway && isLocalUrl(config.externalAgentGateway.gatewayUrl)) {
+      throw new Error('AGENT_GATEWAY_URL is a localhost address on a public PUBLIC_URL; use the gateway\'s https address');
     }
+    const problem = config.LUDY_CONTEXT_TOKEN_KEY === undefined ? null : contextTokenKeyProblem(config.LUDY_CONTEXT_TOKEN_KEY);
+    if (problem) throw new Error(problem);
     if (config.AUTH_JWT_SECRET && SAMPLE_SECRETS.has(config.AUTH_JWT_SECRET)) {
       throw new Error('AUTH_JWT_SECRET is a sample value; generate a random secret before exposing Ludy');
     }
@@ -1377,9 +1615,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // ADR-0043 point 4 (#2366): with the read ads app or the Pages app as the write app, once the owner connects to run ads, that person's
     // reading tokens can change campaigns too, in every org of the deployment while the switch-off closes them one org at a time. A
     // deployment others reach runs ads with a Meta app of its own.
+    const readOrSocialMetaSecrets = new Set(
+      [
+        config.CHANNEL_META_ADS_APP_SECRET,
+        config.CHANNEL_META_APP_SECRET,
+        config.CHANNEL_INSTAGRAM_APP_SECRET,
+        config.CHANNEL_META_ADS_APP_SECRET_PREVIOUS,
+        config.CHANNEL_META_APP_SECRET_PREVIOUS,
+        config.CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS,
+      ].filter((secret): secret is string => secret !== undefined),
+    );
     if (
       config.CHANNEL_META_ADS_WRITE_APP_ID &&
-      ([config.CHANNEL_META_ADS_APP_ID, config.CHANNEL_META_APP_ID, config.CHANNEL_INSTAGRAM_APP_ID].includes(config.CHANNEL_META_ADS_WRITE_APP_ID) || [config.CHANNEL_META_ADS_APP_SECRET, config.CHANNEL_META_APP_SECRET, config.CHANNEL_INSTAGRAM_APP_SECRET].includes(config.CHANNEL_META_ADS_WRITE_APP_SECRET))
+      ([config.CHANNEL_META_ADS_APP_ID, config.CHANNEL_META_APP_ID, config.CHANNEL_INSTAGRAM_APP_ID].includes(config.CHANNEL_META_ADS_WRITE_APP_ID) ||
+        (config.CHANNEL_META_ADS_WRITE_APP_SECRET !== undefined && readOrSocialMetaSecrets.has(config.CHANNEL_META_ADS_WRITE_APP_SECRET)) ||
+        (config.CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS !== undefined &&
+          readOrSocialMetaSecrets.has(config.CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS)))
     ) {
       throw new Error('CHANNEL_META_ADS_WRITE_APP_ID is the read ads app or the Pages app: a public deployment runs ads with a Meta app of its own, so no reading token can hold the permission to change campaigns');
     }
@@ -1400,6 +1651,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     }
     if (config.APP_URL !== undefined && !config.APP_URL.startsWith('https://')) {
       throw new Error('APP_URL is where people open the app and every link in mail points at it; a public APP_URL must be https');
+    }
+    if (config.USER_CONTENT_URL !== undefined && !config.USER_CONTENT_URL.startsWith('https://')) {
+      throw new Error('USER_CONTENT_URL serves sandboxed user-content previews on a public deployment; it must be https');
     }
     // A browser origin on plain http (a laptop's dev server) is no caller of a public API.
     if (config.CORS_ALLOWED_ORIGINS.some((origin) => !origin.startsWith('https://'))) {
@@ -1487,6 +1741,20 @@ export function hasSampleDbPassword(url: string | undefined): boolean {
 // The context token key the test suites use (vitest.config.ts, vitest.invariant.config.ts): public, so never a
 // deployment's.
 const SAMPLE_CONTEXT_TOKEN_KEYS = [Buffer.from('test-only-context-token-key-0123456789')];
+
+// Why a context token key may not serve a public URL (#1822), or null: the test suites' key, compared as bytes so its
+// unpadded or base64url spelling is the same key, or a passphrase (a key that decodes to printable text; one in about
+// 10^14 random keys does). For the setting and for the key file alike (context-token-key.ts).
+export function contextTokenKeyProblem(key: string): string | null {
+  const bytes = Buffer.from(key.trim(), 'base64');
+  if (SAMPLE_CONTEXT_TOKEN_KEYS.some((sample) => sample.equals(bytes))) {
+    return 'LUDY_CONTEXT_TOKEN_KEY is the test suite key; generate a random key before exposing Ludy';
+  }
+  if (bytes.every((byte) => byte >= 0x20 && byte <= 0x7e)) {
+    return 'LUDY_CONTEXT_TOKEN_KEY decodes to printable text; generate random bytes (openssl rand -base64 32) before exposing Ludy';
+  }
+  return null;
+}
 
 // Cloudflare's published Turnstile test site keys and secrets (1x00000000000000000000AA, 1x0000000000000000000000000000000AA
 // and their 2x and 3x siblings): siteverify passes any token for the always-pass pair, so they are refused on a public URL.

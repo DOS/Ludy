@@ -233,23 +233,30 @@ suite('Bank feed webhook (#4203)', () => {
         commands: [...kernelCommands, ...financeCommands],
         queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
       };
+      const preRuntime = new Runtime(db, { manifests: TEST_MANIFESTS, contextTokenKey: null, sessions: createSessionStatusSource('off'), stepUp: 'required' as const }).register(registered);
       const runtime = new Runtime(db, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off'), stepUp: 'required' as const }).register(registered);
       runtimeApi = runtime;
       workerRuntime = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registered);
       const config = loadConfig({ DATABASE_URL: login('ludy_app', 'test-app-pw'), AUTH_JWT_SECRET: SECRET, AUTH_ISSUER: ISSUER, AUTH_SESSION_CHECK: 'off', MIGRATIONS_DIR: MIGRATIONS, WEB_DIST: '/nonexistent' });
       vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
-      app = createHttpApp({
-        config,
-        runtime,
-        store: new MemoryStore(),
-        authenticate: createAuthenticator(config, db),
-        pool,
-        aiEnabled: false,
-        channels: { broker: vault, sandbox: false, bankFeedHosted: { bank_tingee: adapter } },
-        bankFeedHooks: { bank_tingee: adapter },
-        bankFeedHookLimit: new RateLimiter({ perMinute: 1000 }),
-        bankFeedHookBudget: new RateLimiter({ perMinute: 1000 }),
-      });
+      const store = new MemoryStore();
+      const authenticate = createAuthenticator(config, db);
+      const bankFeedHookLimit = new RateLimiter({ perMinute: 1000 });
+      const bankFeedHookBudget = new RateLimiter({ perMinute: 1000 });
+      const makeApp = (rt: Runtime) =>
+        createHttpApp({
+          config,
+          runtime: rt,
+          store,
+          authenticate,
+          pool,
+          aiEnabled: false,
+          channels: { broker: vault, sandbox: false, bankFeedHosted: { bank_tingee: adapter } },
+          bankFeedHooks: { bank_tingee: adapter },
+          bankFeedHookLimit,
+          bankFeedHookBudget,
+        });
+      app = makeApp(preRuntime);
       for (const who of [owner, adminUser, member, outsider]) {
         const me = await rpc('me/get', await tokenFor(who), undefined, null);
         expect(me.status).toBe(200);
@@ -355,6 +362,7 @@ suite('Bank feed webhook (#4203)', () => {
       }
 
       await migrate({ adminUrl, dir: MIGRATIONS });
+      app = makeApp(runtime);
       // Drain and snapshot upgrade state at the end of beforeAll so subsequent tests always start with an empty queue, even under -t filters.
       postUpgradeNotices = await notices();
       postUpgradeBacklogBefore = await rows<{ total: number }>('SELECT COALESCE(pg_catalog.sum(delta), 0)::int AS total FROM ludy_finance.bank_feed_webhook_backlog');
@@ -793,6 +801,79 @@ suite('Bank feed webhook (#4203)', () => {
       expect(enqueued.length).toBeGreaterThanOrEqual(1);
     } finally {
       await pgBoss.stop({ graceful: false }).catch(() => {});
+    }
+  });
+
+  it('bounds relayBankFeedHookBatches per tick when maxBatches is set so remaining notices stay queued for the next tick', async () => {
+    await admin((c) => c.query('DELETE FROM ludy_finance.bank_feed_webhook_notice'));
+    const externalAccountId = `tingee-bounded-${randomUUID().slice(0, 8)}`;
+    const sealed = vault.seal(JSON.stringify({ clientId: 'hook-test', secretToken: 'bounded-secret' }), {
+      orgId,
+      provider: 'bank_tingee',
+      externalAccountId,
+    });
+    const asMfa = { type: 'user' as const, userId: owner.userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) };
+    const connected = await runtimeApi.execute<{ connectionId: string }>(
+      'kernel.channel.connect',
+      { provider: 'bank_tingee', externalAccountId, displayName: 'Tingee bounded', scopes: [], expiresAt: null, credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') } },
+      { actor: asMfa, orgId, idempotencyKey: randomUUID() },
+    );
+    const boundedConnId = connected.connectionId;
+    const boundedHookRes = await hookSet(owner, boundedConnId);
+    expect(boundedHookRes.status).toBe(200);
+    const boundedHookId = (
+      await rows<{ id: string }>(
+        'SELECT id FROM ludy_finance.bank_feed_hook WHERE org_id = $1 AND channel_connection_id = $2',
+        [orgId, boundedConnId],
+      )
+    )[0]!.id;
+
+    const overflow = 25;
+    const total = BANK_FEED_HOOK_CLAIM + overflow;
+    const pgBoss = new PgBoss({
+      connectionString: workerUrl,
+      schema: JOB_SCHEMA,
+      migrate: false,
+      createSchema: false,
+      supervise: false,
+      schedule: false,
+    });
+    pgBoss.on('error', () => {});
+    await pgBoss.start();
+    try {
+      await rows(
+        "INSERT INTO ludy_finance.bank_feed_webhook_notice (org_id, hook_id, request_id, notice_timestamp, signature, body, received_at) SELECT $1, $2, 'bounded-' || n, $3, $4, $5, now() - interval '2 minutes' + (n * interval '1 millisecond') FROM generate_series(1, $6) n",
+        [orgId, boundedHookId, FRESH, 'a'.repeat(128), BODY, total],
+      );
+      await rows('ANALYZE ludy_finance.bank_feed_webhook_notice');
+
+      const relayDeps = {
+        workerDb,
+        boss: pgBoss,
+        runtime: workerRuntime,
+        broker: vault,
+        providers: { bank_tingee: adapter },
+      };
+
+      const firstRounds: Array<{ claimed: number; ok: number; refused: number; dropped: number }> = [];
+      await relayBankFeedHookBatches(relayDeps, (batch) => { firstRounds.push(batch); }, { maxBatches: 1 });
+      expect(firstRounds).toEqual([
+        { claimed: BANK_FEED_HOOK_CLAIM, ok: BANK_FEED_HOOK_CLAIM, refused: 0, dropped: 0 },
+      ]);
+
+      const queuedAfterFirst = await notices();
+      expect(queuedAfterFirst).toHaveLength(overflow);
+      expect(queuedAfterFirst[0]?.request_id).toBe(`bounded-${BANK_FEED_HOOK_CLAIM + 1}`);
+
+      const secondRounds: Array<{ claimed: number; ok: number; refused: number; dropped: number }> = [];
+      await relayBankFeedHookBatches(relayDeps, (batch) => { secondRounds.push(batch); }, { maxBatches: 1 });
+      expect(secondRounds).toEqual([
+        { claimed: overflow, ok: overflow, refused: 0, dropped: 0 },
+      ]);
+      expect(await notices()).toEqual([]);
+    } finally {
+      await pgBoss.stop({ graceful: false }).catch(() => {});
+      await admin((c) => c.query('DELETE FROM ludy_finance.bank_feed_webhook_notice')).catch(() => {});
     }
   });
 

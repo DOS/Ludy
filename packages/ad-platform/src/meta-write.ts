@@ -28,7 +28,7 @@
 import type { Fetch } from '@ludy/channel';
 import { Graph, GraphError, META_DEFAULT_GRAPH_VERSION } from '@ludy/channel';
 import { AdPlatformError } from './index.ts';
-import { ACT_ID, graphHostOnly, metaAdsError } from './meta.ts';
+import { ACT_ID, graphHostOnly, hasMetaWriteTask, metaAdsError } from './meta.ts';
 import { META_BUDGET_CURRENCIES, metaMinorUnits } from './meta-currency.ts';
 import { META_WRITE_PROVIDER, META_WRITE_SCOPES } from './meta-write-connector.ts';
 import type {
@@ -137,12 +137,13 @@ export class MetaAdWriter implements AdWriter {
       const canRunAds = META_WRITE_SCOPES.every((scope) => scopes.includes(scope));
       // The account the token reaches: a token that holds the permissions but not this account is refused here, not at the first create.
       if (canRunAds) {
-        const read = await this.graph.call<{ id?: unknown; currency?: unknown }>('GET', account.externalAccountId, { token, params: { fields: 'id,currency' }, timeoutMs: CALL_TIMEOUT_MS });
+        const read = await this.graph.call<{ id?: unknown; currency?: unknown; user_tasks?: unknown }>('GET', account.externalAccountId, { token, params: { fields: 'id,currency,user_tasks' }, timeoutMs: CALL_TIMEOUT_MS });
+        if (!hasMetaWriteTask(read.user_tasks)) return { canRunAds: false, scopes };
         // A budget goes to Meta in the minor unit of the account's currency, so an account whose currency is not the one the plan was approved in (it changed since
         // the last sync) must not be given one: a budget in dong read as dollars would be a hundred times off.
-        // An answer with no currency is no answer: the check is asked for, so it is refused too (`CURRENCY_UNKNOWN`), never skipped.
+        // An answer with no currency (or a blank expected currency) is no answer: the check is asked for, so it is refused too (`CURRENCY_UNKNOWN`), never skipped.
         if (account.currency !== undefined) {
-          if (typeof read.currency !== 'string') throw new AdPlatformError('bad_request', 'CURRENCY_UNKNOWN');
+          if (account.currency.trim() === '' || typeof read.currency !== 'string' || read.currency.trim() === '') throw new AdPlatformError('bad_request', 'CURRENCY_UNKNOWN');
           if (read.currency !== account.currency) throw new AdPlatformError('bad_request', 'CURRENCY_MISMATCH');
         }
       }

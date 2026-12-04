@@ -28,6 +28,8 @@ export const zNotesMinutesReason = z.enum([
   'forbidden',
   'paused',
   'budget',
+  // The minutes are already published: a proposal would have nothing to land in (#5884).
+  'published',
 ]);
 export type NotesMinutesReason = z.infer<typeof zNotesMinutesReason>;
 
@@ -55,6 +57,8 @@ export type NotesMinutesItem = z.infer<typeof zNotesMinutesItem>;
 
 export const zNotesMinutesAnswer = z.strictObject({
   state: z.enum(['drafted', 'none', 'failed']),
+  // The run whose stored proposal the apply copies (#5884); null when the run stored nothing to copy (nothing drafted, or it failed).
+  runId: zId.nullable(),
   errorCode: z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/).nullable(),
   summary: z.string().max(NOTES_MINUTES_SUMMARY_MAX),
   decisions: z.array(zNotesMinutesDecision).max(NOTES_MINUTES_DECISIONS_MAX),
@@ -66,9 +70,12 @@ export type NotesMinutesAnswer = z.infer<typeof zNotesMinutesAnswer>;
 export const zNotesMinutesFacts = z.strictObject({
   meetingId: zId,
   language: zMeetingLanguage,
-  noteLines: z.array(z.string().min(1).max(NOTES_BODY_MAX)).min(1).max(NOTES_MINUTES_LINES_MAX),
+  // A line of the notes is capped in code points, like the notes themselves (#5785): max(2x) bounds the UTF-16 length cheaply, the refine counts the characters.
+  noteLines: z.array(z.string().min(1).max(NOTES_BODY_MAX * 2).refine((line) => [...line].length <= NOTES_BODY_MAX)).min(1).max(NOTES_MINUTES_LINES_MAX),
   attendees: z.array(z.string().min(1).max(ITEM_TEXT_MAX)).max(100),
   glossary: z.array(z.string().min(1).max(120)).max(200),
+  // A fingerprint of the numbered lines the model is shown (#5884): the run stores it with its proposal and the apply refuses a proposal whose notes changed since.
+  notesHash: z.string().regex(/^[0-9a-f]{64}$/),
 });
 export type NotesMinutesFacts = z.infer<typeof zNotesMinutesFacts>;
 
@@ -77,3 +84,38 @@ export const zNotesMinutesStarted = z.strictObject({
   runId: zId,
 });
 export type NotesMinutesStarted = z.infer<typeof zNotesMinutesStarted>;
+
+// What a finished run keeps for the recorder's click (#5884): the checked proposal itself, in the run's private result (the row is sealed to its member), and the fingerprint of the
+// notes it was written from. The apply copies THIS, never text the browser sends; the screen shows the same proposal from the run's answer.
+export const zNotesMinutesResult = z.strictObject({
+  v: z.literal(2),
+  summary: z.string().max(NOTES_MINUTES_SUMMARY_MAX),
+  decisions: z.array(zNotesMinutesDecision).max(NOTES_MINUTES_DECISIONS_MAX),
+  items: z.array(zNotesMinutesItem).max(NOTES_MINUTES_ITEMS_MAX),
+  dropped: z.number().int().min(0).max(1000),
+  noteLines: z.number().int().min(0).max(NOTES_MINUTES_LINES_MAX),
+  notesHash: z.string().regex(/^[0-9a-f]{64}$/),
+});
+export type NotesMinutesResult = z.infer<typeof zNotesMinutesResult>;
+
+// The recorder's click on a finished run's proposal (#5787, #5789, #5884): the run's id only, one command, one transaction. `replace` is the recorder's confirmation that a draft of
+// their own may be replaced; without it such a draft blocks the apply (DRAFT_EXISTS, whose details carry `draftVersion`). A replace sends that `draftVersion` back, and a draft that
+// changed since (DRAFT_CHANGED, with the new version) is not overwritten.
+export const zNotesMinutesApply = z.strictObject({
+  meetingId: zId,
+  runId: zId,
+  replace: z.boolean().default(false),
+  draftVersion: z.string().max(64).optional(),
+});
+export type NotesMinutesApply = z.infer<typeof zNotesMinutesApply>;
+
+export const zNotesMinutesApplied = z.strictObject({
+  meetingId: zId,
+  decisions: z.number().int().min(0),
+  items: z.number().int().min(0),
+  // True when a draft of the recorder's own was replaced (they confirmed it).
+  replaced: z.boolean(),
+  // True when this exact proposal was already in the draft (a retry): nothing was written again.
+  alreadyApplied: z.boolean(),
+});
+export type NotesMinutesApplied = z.infer<typeof zNotesMinutesApplied>;

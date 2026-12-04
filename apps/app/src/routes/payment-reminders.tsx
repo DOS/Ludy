@@ -20,7 +20,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { DateInput } from '../components/date-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
-import { DataTable, Empty, ErrorText, PageHeader, TableSkeleton, fieldControl, fieldErrorId, fieldHintId } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, fieldControl, fieldErrorId, fieldHintId, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 
@@ -48,7 +48,7 @@ const errorCode = (error: unknown): string | null => {
   return typeof code === 'string' ? code : null;
 };
 
-function DraftCard({
+export function DraftCard({
   draft,
   legalEntityId,
   edit,
@@ -80,6 +80,14 @@ function DraftCard({
   const words = { ...draft.words, ...edit };
   const payToId = edit.payToId === undefined ? (draft.payTo[0]?.id ?? null) : edit.payToId;
   const sent = outcome?.state === 'sent' || outcome?.state === 'suppressed';
+  const aiTextError = outcome?.state === 'error' && errorCode(outcome.error) === 'REMINDER_AI_TEXT_INVALID' ? outcome.error : null;
+  const aiTextInvalid = aiTextError !== null;
+  const hasAiFlag = words.aiLead === true || words.aiClosing === true;
+  const leadInvalid = aiTextInvalid && (words.aiLead === true || !hasAiFlag);
+  const closingInvalid = aiTextInvalid && (words.aiClosing === true || !hasAiFlag);
+  const leadRef = useRef<HTMLTextAreaElement>(null);
+  const closingRef = useRef<HTMLTextAreaElement>(null);
+  const lastFocusedErrorRef = useRef<unknown>(null);
   // The finance coworker words the opening and the closing; the table, the total and the bank account stay the books'. A refusal of any kind leaves the words
   // as they are.
   const [hint, setHint] = useState('');
@@ -96,6 +104,18 @@ function DraftCard({
       }
     },
   });
+  const disabled = busy || sent || wording.isPending;
+
+  useEffect(() => {
+    if (!aiTextError) {
+      lastFocusedErrorRef.current = null;
+      return;
+    }
+    if (disabled || lastFocusedErrorRef.current === aiTextError) return;
+    lastFocusedErrorRef.current = aiTextError;
+    if (leadInvalid) leadRef.current?.focus();
+    else if (closingInvalid) closingRef.current?.focus();
+  }, [aiTextError, disabled, leadInvalid, closingInvalid]);
   return (
     <Card className="block p-4" aria-label={t('draftOf', { name: draft.name })} data-testid="reminder-draft">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -152,7 +172,7 @@ function DraftCard({
         </div>
       )}
 
-      <fieldset className="mt-3 space-y-3" disabled={busy || sent || wording.isPending}>
+      <fieldset className="mt-3 space-y-3" disabled={disabled}>
         <legend className="sr-only">{t('wordsLegend')}</legend>
         <div className="space-y-1">
           <Label htmlFor={`${id}-subject`}>{t('subject')}</Label>
@@ -164,7 +184,15 @@ function DraftCard({
         </div>
         <div className="space-y-1">
           <Label htmlFor={`${id}-lead`}>{t('lead')}</Label>
-          <Textarea id={`${id}-lead`} value={words.lead} maxLength={PAYMENT_REMINDER_TEXT_MAX} onChange={(e) => onEdit({ lead: e.target.value, aiLead: false })} />
+          <Textarea
+            ref={leadRef}
+            id={`${id}-lead`}
+            value={words.lead}
+            maxLength={PAYMENT_REMINDER_TEXT_MAX}
+            aria-invalid={leadInvalid || undefined}
+            aria-describedby={leadInvalid ? `${id}-error` : undefined}
+            onChange={(e) => onEdit({ lead: e.target.value, aiLead: false })}
+          />
         </div>
 
         <div>
@@ -224,7 +252,15 @@ function DraftCard({
 
         <div className="space-y-1">
           <Label htmlFor={`${id}-closing`}>{t('closing')}</Label>
-          <Textarea id={`${id}-closing`} value={words.closing} maxLength={PAYMENT_REMINDER_TEXT_MAX} onChange={(e) => onEdit({ closing: e.target.value, aiClosing: false })} />
+          <Textarea
+            ref={closingRef}
+            id={`${id}-closing`}
+            value={words.closing}
+            maxLength={PAYMENT_REMINDER_TEXT_MAX}
+            aria-invalid={closingInvalid || undefined}
+            aria-describedby={closingInvalid ? `${id}-error` : undefined}
+            onChange={(e) => onEdit({ closing: e.target.value, aiClosing: false })}
+          />
         </div>
       </fieldset>
 
@@ -243,20 +279,22 @@ function DraftCard({
         </p>
       )}
       {outcome?.state === 'error' && (
-        <div className="mt-3" role="alert">
-          <ErrorText>{errorMessage(outcome.error)}</ErrorText>
-          <div className="mt-2 flex flex-wrap gap-2">
-            {outcome.repeat && (
-              <Button variant="destructive" size="sm" disabled={busy} onClick={onResend}>
-                {t('sendAnyway')}
-              </Button>
-            )}
-            {(errorCode(outcome.error) === 'STALE_REMINDER' || errorCode(outcome.error) === 'PAY_TO_NOT_FOUND') && (
-              <Button variant="outline" size="sm" disabled={busy} onClick={onRefresh}>
-                {t('reopen')}
-              </Button>
-            )}
-          </div>
+        <div className="mt-3">
+          <ErrorText id={aiTextInvalid ? `${id}-error` : undefined}>{errorMessage(outcome.error)}</ErrorText>
+          {(outcome.repeat || errorCode(outcome.error) === 'STALE_REMINDER' || errorCode(outcome.error) === 'PAY_TO_NOT_FOUND') && (
+            <div className="mt-2 flex flex-wrap gap-2">
+              {outcome.repeat && (
+                <Button variant="destructive" size="sm" disabled={busy} onClick={onResend}>
+                  {t('sendAnyway')}
+                </Button>
+              )}
+              {(errorCode(outcome.error) === 'STALE_REMINDER' || errorCode(outcome.error) === 'PAY_TO_NOT_FOUND') && (
+                <Button variant="outline" size="sm" disabled={busy} onClick={onRefresh}>
+                  {t('reopen')}
+                </Button>
+              )}
+            </div>
+          )}
         </div>
       )}
     </Card>
@@ -446,12 +484,12 @@ function Row({ customer, checked, onCheck, onOpen, currency }: { customer: Payme
         {customer.email === null && <p className="mt-1 text-xs text-destructive">{t('noEmail')}</p>}
         {customer.other !== '0' && <p className="mt-1 text-xs text-subtle-foreground">{t('other', { amount: f.money(customer.other, currency) })}</p>}
       </TableCell>
-      <TableCell className={NUM}>{customer.invoiceCount}</TableCell>
-      <TableCell className={NUM}>{t('days', { count: customer.daysOverdue })}</TableCell>
-      <TableCell>
+      <TableCell data-label={t('columns.invoices')} className={NUM}>{customer.invoiceCount}</TableCell>
+      <TableCell data-label={t('columns.overdue')} className={NUM}>{t('days', { count: customer.daysOverdue })}</TableCell>
+      <TableCell data-label={t('columns.level')}>
         <Badge variant={customer.level === 3 ? 'destructive' : 'outline'}>{t(LEVEL[customer.level])}</Badge>
       </TableCell>
-      <TableCell className={NUM}>
+      <TableCell data-label={t('columns.owed')} className={NUM}>
         <OwedAmount
           total={customer.total}
           currency={currency}
@@ -460,7 +498,7 @@ function Row({ customer, checked, onCheck, onOpen, currency }: { customer: Payme
           allForeignAmounts={customer.allForeignAmounts}
         />
       </TableCell>
-      <TableCell className="text-sm text-muted-foreground">
+      <TableCell data-label={t('columns.last')} className="text-sm text-muted-foreground">
         {customer.lastReminder ? t('lastReminder', { date: f.date(customer.lastReminder.at), level: t(LEVEL[customer.lastReminder.level]) }) : t('never')}
       </TableCell>
       <TableCell className="text-right">
@@ -850,7 +888,7 @@ export function PaymentRemindersPage() {
       {list.isPending ? (
         <TableSkeleton columns={6} />
       ) : list.error ? (
-        <ErrorText>{errorMessage(list.error)}</ErrorText>
+        <LoadError error={list.error} refetch={list.refetch} isFetching={list.isFetching} />
       ) : customers.length === 0 ? (
         <Empty title={t('empty')} hint={t('emptyHint', { days: String(list.data?.termsDays ?? 30) })} />
       ) : (
@@ -864,7 +902,7 @@ export function PaymentRemindersPage() {
             />
             <span className="text-muted-foreground">{t('selectAll')}</span>
           </div>
-          <DataTable head={['', t('columns.customer'), t('columns.invoices'), t('columns.overdue'), t('columns.level'), t('columns.owed'), t('columns.last'), '']} numeric={[2, 3, 5]}>
+          <DataTable head={['', t('columns.customer'), t('columns.invoices'), t('columns.overdue'), t('columns.level'), t('columns.owed'), t('columns.last'), '']} numeric={[2, 3, 5]} stacked>
             {customers.map((c) => (
               <Row key={c.partyId} customer={c} currency={currency} checked={checked.has(c.partyId)} onCheck={(value) => toggle(c.partyId, value)} onOpen={() => open([c.partyId])} />
             ))}

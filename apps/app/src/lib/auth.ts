@@ -36,6 +36,8 @@ export interface PublicConfig {
   supportUrl?: string | null;
   // The Ludy extension ids that may sign in (EXTENSION_IDS, #2740); absent from an older kernel: none.
   extensionIds?: string[];
+  // Ludy Desktop sign-in (DESKTOP_SIGN_IN, #4586): on by default; false refuses desktop sign-in requests.
+  desktopSignIn?: boolean;
   // Ludy Desktop recording (ADR-0055 slice 3, #4516): off until #2585 legal answers are recorded.
   meetingsDesktopCapture?: boolean;
   // The deployment runs the MCP endpoint (#2975): Settings lists the AI apps connected to the org.
@@ -55,6 +57,8 @@ export interface PublicConfig {
   taxCodeLookup?: boolean;
   // Pluggable enterprise tax-code lookup for CRM/parties (TAX_LOOKUP_PROVIDER, issue #4988 TC1).
   partyTaxLookup?: boolean;
+  // Dedicated user-content origin for sandboxed email previews (#541); null or absent falls back to API origin.
+  userContentUrl?: string | null;
   // The reconciliation screen may fetch a period's purchase list from the tax portal (TAX_PORTAL_SYNC, issue #325).
   taxPortalSync?: boolean;
   // The offline sandbox channel can be connected (CHANNEL_SANDBOX); `oauth` lists the providers connected through

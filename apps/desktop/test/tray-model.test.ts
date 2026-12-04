@@ -43,4 +43,66 @@ describe('describeTray', () => {
   it('tells when updates are off', () => {
     expect(describeTray({ ...base, update: { kind: 'off', reason: 'no-feed' } }).items.some((i) => i.kind === 'status' && i.label.includes('Tự cập nhật: tắt'))).toBe(true);
   });
+
+  it('surfaces Quick Add, Settings, reconnect prompt, and shortcut errors independently when signed in', () => {
+    const withDesktop = describeTray({
+      ...base,
+      auth: { kind: 'signed-in', orgSlug: 'acme', online: true, persisted: true },
+      desktop: {
+        notificationsAvailable: true,
+        notificationsEnabled: false,
+        quickAddAvailable: true,
+        quickAddEnabled: true,
+        quickAddAccelerator: 'CommandOrControl+Shift+L',
+        reconnectNeeded: false,
+        shortcutError: null,
+      },
+    });
+    expect(withDesktop.icon).toBe('signed-in');
+    expect(actions(withDesktop.items)).toContain('quick-add:Lưu nhanh...:true');
+    expect(actions(withDesktop.items)).toContain('settings:Cài đặt...:true');
+
+    const withReconnectAndConflict = describeTray({
+      ...base,
+      auth: { kind: 'signed-in', orgSlug: 'acme', online: true, persisted: true },
+      desktop: {
+        notificationsAvailable: false,
+        notificationsEnabled: false,
+        quickAddAvailable: false,
+        quickAddEnabled: false,
+        quickAddAccelerator: 'CommandOrControl+Shift+L',
+        reconnectNeeded: true,
+        shortcutError: 'Không đăng ký được phím tắt Lưu nhanh',
+      },
+    });
+    expect(withReconnectAndConflict.icon).toBe('error');
+    expect(actions(withReconnectAndConflict.items)).toContain('reconnect-d3:Kết nối lại để bật thông báo & Lưu nhanh:true');
+    expect(actions(withReconnectAndConflict.items)).not.toContain('quick-add:Lưu nhanh...:true');
+  });
+  it('says how many recordings were not uploaded and offers retry (signed in, not busy) and delete (#5860)', () => {
+    const capture = { enabled: true, reconnectNeeded: false, agendaEnabled: false, phase: 'idle' as const, meetingTitle: null, elapsedMs: 0, detectedApp: null, warning: null, pendingRecordings: 2 };
+    const signedIn = describeTray({ ...base, auth: { kind: 'signed-in', orgSlug: 'acme', online: true, persisted: true }, capture });
+    expect(signedIn.items).toContainEqual({ kind: 'status', label: '2 bản ghi chưa tải lên' });
+    expect(signedIn.tooltip).toContain('2 bản ghi chưa tải lên');
+    expect(actions(signedIn.items)).toContain('retry-recordings:Tải lại bản ghi chưa tải lên:true');
+    expect(actions(signedIn.items)).toContain('delete-recordings:Xóa bản ghi chưa tải lên...:true');
+
+    // Signed out: nothing can be sent, but the member can still delete.
+    const out = describeTray({ ...base, capture });
+    expect(actions(out.items)).toContain('retry-recordings:Tải lại bản ghi chưa tải lên:false');
+    expect(actions(out.items)).toContain('delete-recordings:Xóa bản ghi chưa tải lên...:true');
+
+    // While a recording is made or sent neither is offered.
+    const recording = describeTray({ ...base, auth: { kind: 'signed-in', orgSlug: 'acme', online: true, persisted: true }, capture: { ...capture, phase: 'recording' as const } });
+    expect(actions(recording.items)).toContain('retry-recordings:Tải lại bản ghi chưa tải lên:false');
+    expect(actions(recording.items)).toContain('delete-recordings:Xóa bản ghi chưa tải lên...:false');
+  });
+  it('shows no recording line or action when none is waiting (#5860)', () => {
+    const capture = { enabled: true, reconnectNeeded: false, agendaEnabled: false, phase: 'idle' as const, meetingTitle: null, elapsedMs: 0, detectedApp: null, warning: null };
+    for (const model of [{ ...base, capture }, { ...base, capture: { ...capture, pendingRecordings: 0 } }]) {
+      const spec = describeTray({ ...model, auth: { kind: 'signed-in', orgSlug: 'acme', online: true, persisted: true } });
+      expect(spec.items.some((i) => i.kind === 'status' && i.label.includes('chưa tải lên'))).toBe(false);
+      expect(actions(spec.items).some((a) => a.startsWith('retry-recordings') || a.startsWith('delete-recordings'))).toBe(false);
+    }
+  });
 });

@@ -127,4 +127,112 @@ describe('HR Stage 5C attendance coworker Ly (#4447)', () => {
     expect(accentLeak.ai).toEqual({ ok: false, reason: 'refused' });
     expect(accentLeak.summary).not.toContain('Nguyen Thi Lan');
   });
+
+  it('summarizes out_of_zone anomalies deterministically when AI is off and pseudonymizes distanceMeters when AI is on (#5423)', async () => {
+    const outOfZoneAnomalies = [
+      {
+        logId: '00000000-0000-7000-8000-000000000010',
+        employeeId: '00000000-0000-7000-8000-000000000110',
+        employeeName: 'Lê Hoàng Phúc',
+        workDate: '2026-11-25',
+        kind: 'out_of_zone' as const,
+        workedMinutes: 480,
+        distanceMeters: 640,
+        exceptionStatus: 'pending' as const,
+      },
+    ];
+
+    const fallback = await reviewAttendanceAnomalies(
+      { month: '2026-11', language: 'vi', anomalies: outOfZoneAnomalies },
+      { generate: null, aiDisabledReason: 'off' },
+    );
+    expect(fallback.ai).toEqual({ ok: false, reason: 'off' });
+    expect(fallback.summary).toContain('1 lượt ngoài vùng chấm công quy định chờ duyệt');
+    expect(fallback.highlights[0]).toContain('Lê Hoàng Phúc');
+    expect(fallback.highlights[0]).toContain('640m');
+
+    let capturedPrompt = '';
+    const aiRes = await reviewAttendanceAnomalies(
+      { month: '2026-11', language: 'vi', anomalies: outOfZoneAnomalies },
+      {
+        generate: async ({ prompt }) => {
+          capturedPrompt = prompt;
+          return {
+            output: {
+              summary: 'Tháng 2026-11 có 1 bất thường ngoài vùng chấm công cần quản lý xem xét duyệt ngoại lệ.',
+              highlights: ['E1 chấm công ngày 2026-11-25 cách văn phòng 640m, đang chờ duyệt ngoại lệ.'],
+            },
+          };
+        },
+      },
+    );
+    expect(capturedPrompt).not.toContain('Lê Hoàng Phúc');
+    expect(capturedPrompt).toContain('"distanceMeters":640');
+    expect(aiRes.ai).toEqual({ ok: true, reason: 'ok' });
+    expect(aiRes.highlights[0]).toContain('Lê Hoàng Phúc');
+  });
+
+  it('triages pending attendance corrections with clean-match counts and strict P1 pseudonymization (#6009)', async () => {
+    const pendingCorrections = [
+      {
+        requestId: '00000000-0000-7000-8000-000000000201',
+        employeeId: '00000000-0000-7000-8000-000000000101',
+        employeeName: 'Nguyễn Thị Lan',
+        attendanceDate: '2026-11-20',
+        kind: 'client_visit' as const,
+        status: 'pending_final',
+        matchesApprovedShift: true,
+        matchesApprovedTrip: true,
+        cleanMatch: true,
+      },
+      {
+        requestId: '00000000-0000-7000-8000-000000000202',
+        employeeId: '00000000-0000-7000-8000-000000000102',
+        employeeName: 'Trần Văn Minh',
+        attendanceDate: '2026-11-21',
+        kind: 'missed_checkout' as const,
+        status: 'pending_l1',
+        matchesApprovedShift: false,
+        matchesApprovedTrip: false,
+        cleanMatch: false,
+      },
+    ];
+
+    const fallback = await reviewAttendanceAnomalies(
+      { month: '2026-11', language: 'vi', anomalies: [], pendingCorrections },
+      { generate: null, aiDisabledReason: 'off' },
+    );
+    expect(fallback.ai).toEqual({ ok: false, reason: 'off' });
+    expect(fallback.summary).toContain('2');
+    expect(fallback.summary).toContain('1');
+    expect(fallback.highlights.join('\n')).toContain('Nhóm đơn sạch (1)');
+    expect(fallback.highlights.join('\n')).toContain('Nhóm cần đối chiếu thêm (1)');
+
+    let capturedPrompt = '';
+    const aiOut = await reviewAttendanceAnomalies(
+      { month: '2026-11', language: 'en', anomalies: [], pendingCorrections },
+      {
+        generate: async ({ prompt }) => {
+          capturedPrompt = prompt;
+          return {
+            output: {
+              summary: '2 pending attendance corrections for 2026-11 (1 matches approved shift/trip).',
+              highlights: [
+                'E1 client_visit on 2026-11-20 matches approved trip and shift.',
+                'E2 missed_checkout on 2026-11-21 needs manual verification.',
+              ],
+            },
+          };
+        },
+      },
+    );
+    expect(capturedPrompt).not.toContain('Nguyễn Thị Lan');
+    expect(capturedPrompt).not.toContain('Trần Văn Minh');
+    expect(capturedPrompt).toContain('"cleanMatch":true');
+    expect(aiOut.ai).toEqual({ ok: true, reason: 'ok' });
+    expect(aiOut.highlights.join('\n')).not.toContain('E1');
+    expect(aiOut.highlights.join('\n')).not.toContain('E2');
+    expect(aiOut.highlights.join('\n')).toContain('Nguyễn Thị Lan');
+    expect(aiOut.highlights.join('\n')).toContain('Trần Văn Minh');
+  });
 });

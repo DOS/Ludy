@@ -207,6 +207,65 @@ describe('the lines of a Shopee file', () => {
     expect(result.unknownStatuses).toEqual(['Trạng thái lạ']);
   });
 
+  it('avoids lineKey collisions between generated "#N" suffixes and literal "X#N" rows in either order (#4288)', () => {
+    const forward = read([
+      SHOPEE_HEAD,
+      shopeeRow('2610C2', 'Hoàn thành', 'QC-1', '1', '1', '1'),
+      shopeeRow('2610C2', 'Hoàn thành', 'QC-1', '1', '1', '1'),
+      shopeeRow('2610C2', 'Hoàn thành', 'QC-1#2', '1', '1', '1'),
+    ]);
+    expect(forward.lines.map((l) => l.lineKey)).toEqual(['QC-1', 'QC-1#2', 'QC-1#2#2']);
+    expect(new Set(forward.lines.map((l) => l.lineKey)).size).toBe(3);
+
+    const reverse = read([
+      SHOPEE_HEAD,
+      shopeeRow('2610C3', 'Hoàn thành', 'QC-1#2', '1', '1', '1'),
+      shopeeRow('2610C3', 'Hoàn thành', 'QC-1', '1', '1', '1'),
+      shopeeRow('2610C3', 'Hoàn thành', 'QC-1', '1', '1', '1'),
+    ]);
+    expect(reverse.lines.map((l) => l.lineKey)).toEqual(['QC-1#2', 'QC-1', 'QC-1#3']);
+    expect(new Set(reverse.lines.map((l) => l.lineKey)).size).toBe(3);
+
+    const repeated = read([
+      SHOPEE_HEAD,
+      shopeeRow('2610C4', 'Hoàn thành', 'QC-1#2', '1', '1', '1'),
+      shopeeRow('2610C4', 'Hoàn thành', 'QC-1', '1', '1', '1'),
+      shopeeRow('2610C4', 'Hoàn thành', 'QC-1', '1', '1', '1'),
+      shopeeRow('2610C4', 'Hoàn thành', 'QC-1#2', '1', '1', '1'),
+      shopeeRow('2610C5', 'Hoàn thành', 'QC-1', '1', '1', '1'),
+      shopeeRow('2610C5', 'Hoàn thành', 'QC-1', '1', '1', '1'),
+    ]);
+    expect(repeated.lines.map((l) => [l.orderNo, l.lineKey])).toEqual([
+      ['2610C4', 'QC-1#2'],
+      ['2610C4', 'QC-1'],
+      ['2610C4', 'QC-1#3'],
+      ['2610C4', 'QC-1#2#2'],
+      ['2610C5', 'QC-1'],
+      ['2610C5', 'QC-1#2'],
+    ]);
+
+    // Collision guard also respects MAX_KEY (120) when advancing past an existing explicit lineKey.
+    const explicitHead = ['Mã đơn hàng', 'Mã dòng đơn hàng', 'Ngày đặt hàng', 'Trạng Thái Đơn Hàng', 'SKU phân loại hàng', 'Tên sản phẩm', 'Giá ưu đãi', 'Số lượng', 'Tổng giá bán (sản phẩm)'];
+    const explicitRow = (order: string, lineKey: string): Cell[] => [order, lineKey, '2026-11-20', 'Hoàn thành', 'QC-1', 'Áo', '50000', '1', '50000'];
+    const k118 = 'K'.repeat(118);
+    const k119 = 'M'.repeat(119);
+    const maxKeyRes = read([
+      explicitHead,
+      explicitRow('2610C6', `${k118}#2`),
+      explicitRow('2610C6', k118),
+      explicitRow('2610C6', k118),
+      explicitRow('2610C7', k119),
+      explicitRow('2610C7', k119),
+    ]);
+    expect(maxKeyRes.lines.map((l) => [l.orderNo, l.lineKey])).toEqual([
+      ['2610C6', `${k118}#2`],
+      ['2610C6', k118],
+      ['2610C6', `${k118}#3`],
+      ['2610C7', k119],
+    ]);
+    expect(maxKeyRes.skipped).toEqual([{ rowNo: 6, reason: 'too_long' }]);
+  });
+
   it('reads a number cell as Excel stored it: a point is a decimal mark, never a thousands mark', () => {
     // 1.234 in a number cell is one and 234 thousandths; the same characters typed as text are 1234 in Vietnamese notation.
     expect(readDecimal({ kind: 'number', value: '1.234' })).toBe('1.234');

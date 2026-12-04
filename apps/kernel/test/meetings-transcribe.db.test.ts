@@ -207,6 +207,8 @@ suite('transcription as the recorder\'s own Vy (#2578, M4b)', () => {
     expect((await drafts()).rows[0]?.n).toBe('0');
     const copied = await app.execute<{ stored: number }>('meetings.transcript.copy_result', { meetingId, runId }, { actor: asUser('recorder'), orgId });
     expect(copied.stored).toBe(4);
+    // One copy of a run (#5922): a second copy would write back words an erasure has since rewritten.
+    expect(await refuses(app.execute('meetings.transcript.copy_result', { meetingId, runId }, { actor: asUser('recorder'), orgId }))).toBe('TRANSCRIPT_ALREADY_COPIED');
     // The copied rows are the model's text: born tainted, and each names the run it came from (#2941); nothing but the recorder's review clears either.
     const born = await admin((c) => c.query<{ tainted: boolean; source_run_id: string | null }>(`SELECT tainted, source_run_id FROM ludy_meetings.transcript_segment WHERE org_id = $1 AND meeting_id = $2`, [orgId, meetingId]));
     expect(born.rows).toHaveLength(4);
@@ -217,6 +219,31 @@ suite('transcription as the recorder\'s own Vy (#2578, M4b)', () => {
     // No other member reads the draft.
     const seenByOther = await app.query<{ segments: unknown[] }>('meetings.transcript.get', { meetingId }, { actor: asUser('other'), orgId }).then((r) => r.segments.length, () => 0);
     expect(seenByOther).toBe(0);
+  });
+
+  it('does not transcribe a meeting again by a single click once a run of it is finished: a redo is confirmed, a retry after a failed run needs nothing (#6032)', async () => {
+    const meetingId = await seedMeeting('recorder');
+    const first = await start('recorder', meetingId);
+    expect(await runJob('recorder', meetingId, first.runId)).toBe('succeeded');
+    const before = providerCalls;
+    // A finished run exists: a plain start is refused before any run or charge is made.
+    expect(await refuses(start('recorder', meetingId))).toBe('TRANSCRIBE_DONE');
+    expect(providerCalls).toBe(before);
+    expect(await status('recorder', meetingId)).toMatchObject({ state: 'ready', runId: first.runId });
+    // The recorder's confirmed redo starts a new run (audited as a redo), and then the usual rule of one run at a time applies.
+    const again = await app.execute<{ runId: string }>('meetings.transcript.start', { meetingId, confirmRedo: true }, { actor: asUser('recorder'), orgId });
+    expect(again.runId).not.toBe(first.runId);
+    expect(await refuses(app.execute('meetings.transcript.start', { meetingId, confirmRedo: true }, { actor: asUser('recorder'), orgId }))).toBe('TRANSCRIBE_RUNNING');
+    const audit = await admin((c) => c.query<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.transcript.start' AND detail ->> 'runId' = $2`, [orgId, again.runId]));
+    expect(audit.rows[0]?.detail).toMatchObject({ meetingId, redo: true });
+    expect(await runJob('recorder', meetingId, again.runId)).toBe('succeeded');
+    // A run that was stopped is no finished run: the retry needs no confirmation.
+    const other = await seedMeeting('recorder');
+    const stopped = await start('recorder', other);
+    await app.execute('meetings.transcript.cancel', { meetingId: other }, { actor: asUser('recorder'), orgId });
+    expect(await start('recorder', other)).toMatchObject({ runId: expect.any(String) });
+    await app.execute('meetings.transcript.cancel', { meetingId: other }, { actor: asUser('recorder'), orgId });
+    expect(stopped.runId).toEqual(expect.any(String));
   });
 
   it('charges the length crove-media measures in the audio, not the length the row stores (#2985)', async () => {

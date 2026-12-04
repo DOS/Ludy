@@ -18,11 +18,13 @@ import { DraftRedactionDialog, RedactionNudge, useRedactCandidatesQuery } from '
 import { MarkError, useLineMarks } from './meeting-line-marks.tsx';
 import { TranscriptTranslationPanel, TranslatedLine, useTranscriptParts } from './meeting-transcript-translation.tsx';
 import { TranscriptExport } from './meeting-transcript-export.tsx';
+import { WordFixOffer } from './meeting-transcript-word-fix.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { covers, ownSingleAt } from '../lib/highlights.ts';
 import { platformTranscript } from '../lib/meeting-platform.ts';
 import { focusedSegment, type TranscriptFocus } from '../lib/transcript-focus.ts';
 import { filterCounts, LINE_FILTERS, lineMatches, type LineFilter } from '../lib/transcript-filters.ts';
+import { changedWord, type WordFix } from '../lib/word-fix.ts';
 
 // Reading a transcript is a sensitive read that leaves an audit row: no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
@@ -45,7 +47,7 @@ interface LineMark {
   onClick: (shift: boolean) => void;
 }
 
-function Line({ segment, editable, focused, focusToken, translation, onSeek, mark, onShow }: { segment: TranscriptSegment; editable: boolean; focused: boolean; focusToken?: number | undefined; mark?: LineMark | undefined; onShow?: (() => void) | undefined; onSeek?: ((second: number) => void) | undefined; translation?: { part: Parameters<typeof TranslatedLine>[0]['part']; to: string } | undefined }) {
+function Line({ segment, editable, focused, focusToken, translation, onSeek, mark, onShow, onFixed }: { segment: TranscriptSegment; editable: boolean; focused: boolean; focusToken?: number | undefined; mark?: LineMark | undefined; onShow?: (() => void) | undefined; onSeek?: ((second: number) => void) | undefined; translation?: { part: Parameters<typeof TranslatedLine>[0]['part']; to: string } | undefined ; onFixed?: ((before: string, after: string) => void) | undefined }) {
   const t = useTranslations('meetings.transcript');
   const th = useTranslations('meetings.highlights');
   const [editing, setEditing] = useState(false);
@@ -71,6 +73,8 @@ function Line({ segment, editable, focused, focusToken, translation, onSeek, mar
       }),
     onSuccess: () => {
       setEditing(false);
+      // The word the recorder fixed, for the offer to fix it on the other lines too (#6190).
+      if (onFixed && text.trim() !== segment.text) onFixed(segment.text, text.trim());
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
       // The tracked words are counted from the lines (#4818).
@@ -180,6 +184,8 @@ function codeText(t: ReturnType<typeof useTranslations>, code: unknown): string 
       return t('vy.codes.TRANSCRIBE_NO_BROKER');
     case 'TRANSCRIBE_RUNNING':
       return t('vy.codes.TRANSCRIBE_RUNNING');
+    case 'TRANSCRIBE_DONE':
+      return t('vy.codes.TRANSCRIBE_DONE');
     case 'TRANSCRIBE_OTHER_RUNNING':
       return t('vy.codes.TRANSCRIBE_OTHER_RUNNING');
     case 'MEETING_NO_AUDIO':
@@ -214,7 +220,15 @@ function VyTranscribe({ meetingId, hasDraft }: { meetingId: string; hasDraft: bo
     void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.key() });
     void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
   };
-  const start = useMutation({ mutationFn: () => orpc.meetings.transcript.start.call({ meetingId }), onSuccess: refresh });
+  // Transcribing a meeting again after a finished run names itself (#6032): the recorder confirms on the screen, and only then is `confirmRedo` sent.
+  const [askRedo, setAskRedo] = useState(false);
+  const start = useMutation({
+    mutationFn: (confirmRedo: boolean) => orpc.meetings.transcript.start.call({ meetingId, ...(confirmRedo ? { confirmRedo: true as const } : {}) }),
+    onSuccess: () => {
+      setAskRedo(false);
+      refresh();
+    },
+  });
   // Stops the recorder's own run (#3033), so a lost job does not hold their slot until it expires.
   const stop = useMutation({ mutationFn: () => orpc.meetings.transcript.cancel.call({ meetingId }), onSuccess: refresh });
   const copy = useMutation({
@@ -260,11 +274,27 @@ function VyTranscribe({ meetingId, hasDraft }: { meetingId: string; hasDraft: bo
         )}
         {data.state === 'failed' && <ErrorText>{`${t('vy.failed')} ${codeText(t, data.errorCode) ?? t('vy.codes.default')}`}</ErrorText>}
         {(start.error || copy.error || stop.error) && <ErrorText>{refusalText(t, start.error ?? copy.error ?? stop.error)}</ErrorText>}
-        {!running && (
+        {!running && askRedo && data.state === 'ready' && (
+          <div className="space-y-2" role="group" aria-label={t('vy.restart')} data-testid="vy-redo-confirm">
+            <p role="status">{t('vy.redoAsk')}</p>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" loading={start.isPending} onClick={() => start.mutate(true)}>
+                {t('vy.redoYes')}
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => setAskRedo(false)}>
+                {t('vy.redoNo')}
+              </Button>
+            </div>
+          </div>
+        )}
+        {!running && !(askRedo && data.state === 'ready') && (
           <Button size="sm" variant={data.state === 'none' ? 'default' : 'outline'} loading={start.isPending} onClick={() => {
               copy.reset();
               stop.reset();
-              start.mutate();
+              start.reset();
+              // After a finished run the click only asks; a first transcription and a retry after a failed or stopped run start at once.
+              if (data.state === 'ready') setAskRedo(true);
+              else start.mutate(false);
             }}>
             {data.state === 'none' ? t('vy.start') : t('vy.restart')}
           </Button>
@@ -325,6 +355,8 @@ export function MeetingTranscript({
   useEffect(() => {
     setLineFilter(null);
   }, [focusSecond?.token, focusSegmentId]);
+  // The word the recorder just fixed on a line (#6190): offered on the other lines of the draft.
+  const [fix, setFix] = useState<WordFix | null>(null);
   const counts = useMemo(() => filterCounts(query.data?.segments ?? []), [query.data?.segments]);
   if (query.isPending) return null;
   if (query.error) return <ErrorText>{errorMessage(query.error)}</ErrorText>;
@@ -381,12 +413,17 @@ export function MeetingTranscript({
         )}
         <TranscriptExport meetingId={meetingId} />
         <MarkError error={marks.error} />
-        {platform && (
+        {platform && platform.platform === 'file' && (
+          <p className="text-xs text-muted-foreground" data-testid="transcript-platform">
+            {t('fileSource')}
+          </p>
+        )}
+        {platform && platform.platform !== 'file' && (
           <p className="text-xs text-muted-foreground" data-testid="transcript-platform">
             {t('platformSource', { platform: tp(`provider.${platform.platform}`) })}
           </p>
         )}
-        {platform && (platformCut || platform.cut) && (
+        {platform && platform.platform !== 'file' && (platformCut || platform.cut) && (
           <p className="text-xs text-muted-foreground" data-testid="transcript-cut">
             {platformCut ? t('platformCutKnown', { platform: tp(`provider.${platform.platform}`) }) : t('platformCut', { platform: tp(`provider.${platform.platform}`), max: TRANSCRIPT_SEGMENTS_MAX })}
           </p>
@@ -415,6 +452,11 @@ export function MeetingTranscript({
         <p className="mb-1 text-xs text-muted-foreground empty:hidden" role="status" data-testid="transcript-filter-note">
           {lineFilter ? (visible.length === 0 ? t('filters.none') : t('filters.note', { count: visible.length })) : null}
         </p>
+        {transcript.isRecorder && draft && fix && (
+          <div className="mb-2">
+            <WordFixOffer key={`${fix.from}>${fix.to}`} meetingId={meetingId} from={fix.from} to={fix.to} segments={transcript.segments} onClose={() => setFix(null)} />
+          </div>
+        )}
         <ul className="divide-y">
           {visible.map((segment) => (
             <Line
@@ -439,6 +481,7 @@ export function MeetingTranscript({
                   : undefined
               }
               onSeek={onSeek}
+              onFixed={transcript.isRecorder && draft ? (before, after) => setFix(changedWord(before, after)) : undefined}
               translation={translated.parts.has(segment.id) ? { part: translated.parts.get(segment.id) as Parameters<typeof TranslatedLine>[0]['part'], to: translated.to } : undefined}
             />
           ))}

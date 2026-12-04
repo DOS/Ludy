@@ -19,7 +19,7 @@ export const adsManifest = defineModule({
           'org_id', 'id', 'legal_entity_id', 'channel_connection_id', 'provider', 'external_account_id', 'name', 'currency', 'time_zone', 'expense_account_code', 'result_kind',
           'backfill_from', 'settled_through', 'synced_through', 'last_requested_at', 'last_run_at', 'last_error_kind', 'next_run_at', 'created_by', 'created_at', 'updated_at', 'write_enabled', 'write_connection_id',
         ],
-        { granted_by_hash: 'pii', write_granted_by_hash: 'pii' },
+        { granted_by_hash: 'sensitive', write_granted_by_hash: 'sensitive' },
       ),
       // A campaign draft (W1, #2295): one campaign with its ad set and ad, in the account's legal entity. The names and texts are business text the
       // owner or the AI coworker wrote for an ad, never a customer's, so internal.
@@ -81,7 +81,11 @@ export const adsManifest = defineModule({
       // Meta's data deletion requests (plan section 9): a global machinery table, no org_id and nothing about an org; only the
       // definers touch it. user_hash is the keyed hash of the Meta user who asked, never the id;
       // request_hash is a keyed hash of the signed request (replay refusal, #2312), classed like it.
-      deletion_request: columns(['code', 'requested_at', 'completed_at', 'accounts', 'next_attempt_at'], { user_hash: 'pii', request_hash: 'pii' }),
+      deletion_request: columns(['code', 'requested_at', 'completed_at', 'accounts', 'sibling_codes', 'next_attempt_at'], { user_hash: 'pii', request_hash: 'pii' }),
+      // Per-request deduplicated erased-account markers (salted SHA-256 of code:org_id:ad_account_id; #5508).
+      deletion_request_erased: columns(['code', 'account_hash', 'erased_at']),
+      // Every signed_request hash that opened or joined a Meta Ads deletion request (replay refusal, #5508).
+      deletion_request_hash: columns(['code', 'seen_at'], { request_hash: 'pii', user_hash: 'pii' }),
     },
   },
   // It owns no permission: access comes from the base role (owners and admins connect and configure, members refresh,

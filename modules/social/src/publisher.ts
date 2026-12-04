@@ -8,8 +8,8 @@
 //   tell whether the call went out and reconciles or asks a person; it never calls blindly;
 // - after the call, before record: the same, and that is the case the ledger exists for;
 // - record failing: the job throws, pg-boss retries it, and the retry's begin finds the variant in flight.
-import { withCallSignal, type Publisher, type PublishResult, type ReconcileResult } from '@ludy/channel';
-import { BlobIntegrityError, BlobNotFoundError, BlobStoreAccessError, BlobTooLargeError, DomainError, readVerified, type BlobStore, type CredentialBroker, type Runtime, type SystemActor } from '@ludy/kernel-runtime';
+import { withCallSignal, type MediaUrlOptions, type Publisher, type PublishResult, type ReconcileResult } from '@ludy/channel';
+import { BlobIntegrityError, BlobNotFoundError, BlobStoreAccessError, BlobTooLargeError, BlobWrongOrgError, DOWNLOAD_TTL_SECONDS, DomainError, EgressError, isPublicPlatformUrl, readVerified, versionOf, type BlobStore, type CredentialBroker, type Runtime, type SystemActor } from '@ludy/kernel-runtime';
 import { COVER_RULES, DOCUMENT_PROVIDERS, THREAD_PARTS_MAX, VIDEO_READY, YOUTUBE_PLAYLISTS_MAX, coverKind, coverOf, isProvider, linkCardThumbOf, mediaKindOf, scopeNeeded, type Provider } from './domain/channels.ts';
 import { PUBLISH_STALE_SECONDS, type BeginResult, type PublishRecord, type PublishWork } from './publishing.ts';
 import type { CommentWork } from './comments.ts';
@@ -34,7 +34,11 @@ export interface PublishDeps {
   staleSeconds?: number;
   // The deployment's public URL (PUBLIC_URL), where short links (#706) point. Unset: a post goes out with its own link.
   publicUrl?: string;
+  // Raised when a stored file does not match its recorded sha256 on its way to a platform (#2208): the worker passes its ops alert, as the API does for downloads.
+  integrityAlert?: (line: string, error: unknown) => void;
 }
+
+const INTEGRITY_ALERT = '[social-publish] ALERT evidence integrity: a stored file does not match its recorded sha256';
 
 const ACTOR: SystemActor = { type: 'system', component: 'social.publisher' };
 const DEFAULT_CALL_TIMEOUT_MS = 60_000;
@@ -129,31 +133,77 @@ function mediaFileOf(deps: PublishDeps, orgId: string, work: Pick<PublishWork, '
   };
 }
 
+// Reuse a signed URL within a single publish/edit call for half its 60-second TTL so repeated asks (for example
+// Zalo checking a video cover before upload and again before article/create on a quick upload, or duplicate media
+// items) do not re-read and re-hash on unpinned stores while slow uploads still mint a fresh URL before expiry (#2201).
+const MEDIA_URL_CACHE_MS = (DOWNLOAD_TTL_SECONDS * 1000) / 2;
+
 // A short-lived signed GET of the recorded bytes, where the store hands them out (S3, also with browser transfers off,
 // as on R2: #2192); valid briefly, enough for the platform to fetch it right after the call that names it.
 // budgetMs: the time all the reads that check files may take between them in this one provider call, so that a post of
 // many images cannot spend the whole call on them: past it a read is cut short and counts as the store's bad moment. Only
 // the time spent signing counts, not what the adapter does between two URLs (a video's upload and processing).
-function mediaUrlOf(deps: PublishDeps, mediaFile: ReturnType<typeof mediaFileOf>, onOutage?: () => void, budgetMs?: number) {
+function mediaUrlOf(deps: PublishDeps, orgId: string, mediaFile: ReturnType<typeof mediaFileOf>, onOutage?: () => void, budgetMs?: number) {
   let left = budgetMs;
-  return async (fileId: string): Promise<string | null> => {
+  const cache = new Map<string, { promise: Promise<string | null>; issuedAt: number }>();
+  return async (fileId: string, options?: MediaUrlOptions): Promise<string | null> => {
     const urls = deps.store?.fetchUrls;
     if (!urls) return null;
     const file = await mediaFile(fileId);
+    if (options?.pinnedOnly) {
+      const canPin = urls.canPinVersion
+        ? urls.canPinVersion({ key: file.storageKey, generation: file.generation, sha256: file.sha256 })
+        : versionOf(file.generation) !== null;
+      if (!canPin) return null;
+    }
+    const now = Date.now();
+    const hit = cache.get(fileId);
+    if (hit && now - hit.issuedAt < MEDIA_URL_CACHE_MS) return hit.promise;
     const allowed = left;
-    const started = Date.now();
+    const started = now;
+    const entry: { promise: Promise<string | null>; issuedAt: number } = { promise: Promise.resolve(null), issuedAt: started };
     // Reading the file back to check it can fail (a store outage, the 100 MB cap, bytes that are not the approved ones):
     // the adapter takes any throw as "no URL" and says so on the post, so the cause is named here, in the log only.
-    const signed = allowed !== undefined && allowed <= 0 ? Promise.reject(new DOMException('the time for media URLs of this call is used up', 'TimeoutError')) : urls.presign({ key: file.storageKey, generation: file.generation, sha256: file.sha256 }, { filename: file.filename, contentType: file.contentType }, allowed === undefined ? undefined : AbortSignal.timeout(allowed));
-    return signed.finally(() => {
-      if (left !== undefined) left -= Date.now() - started;
-    }).catch((error: unknown) => {
-      console.warn(`[social-publish] no signed media URL for file ${fileId.slice(0, 8)}: ${error instanceof Error ? error.name : typeof error}`);
-      // A file that is missing, too big, refused by the store or not the approved bytes will not be different next time;
-      // anything else (a 5xx, a network error, the read's deadline) is the store's bad moment.
-      if (!(error instanceof BlobNotFoundError || error instanceof BlobTooLargeError || error instanceof BlobIntegrityError || error instanceof BlobStoreAccessError)) onOutage?.();
-      throw error;
-    });
+    const signed = (
+      allowed !== undefined && allowed <= 0
+        ? Promise.reject(new DOMException('the time for media URLs of this call is used up', 'TimeoutError'))
+        : urls.presign(
+            { key: file.storageKey, generation: file.generation, sha256: file.sha256 },
+            { filename: file.filename, contentType: file.contentType },
+            { orgId, ...(allowed === undefined ? {} : { signal: AbortSignal.timeout(allowed) }) },
+          )
+    )
+      .then((url) => {
+        if (!isPublicPlatformUrl(url)) throw new EgressError('blocked', 'signed media URL is not a public https address');
+        entry.issuedAt = Date.now();
+        return url;
+      })
+      .finally(() => {
+        if (left !== undefined) left -= Date.now() - started;
+      })
+      .catch((error: unknown) => {
+        if (cache.get(fileId) === entry) cache.delete(fileId);
+        console.warn(`[social-publish] no signed media URL for file ${fileId.slice(0, 8)}: ${error instanceof Error ? error.name : typeof error}`);
+        if (error instanceof BlobIntegrityError) deps.integrityAlert?.(INTEGRITY_ALERT, error);
+        // A file that is missing, too big, refused by the store, not the approved bytes, or blocked as a private address
+        // will not be different next time; anything else (a 5xx, a network error, the read's deadline) is the store's bad moment.
+        if (
+          !(
+            error instanceof BlobNotFoundError ||
+            error instanceof BlobTooLargeError ||
+            error instanceof BlobIntegrityError ||
+            error instanceof BlobStoreAccessError ||
+            error instanceof BlobWrongOrgError ||
+            error instanceof EgressError
+          )
+        ) {
+          onOutage?.();
+        }
+        throw error;
+      });
+    entry.promise = signed;
+    cache.set(fileId, entry);
+    return signed;
   };
 }
 
@@ -165,14 +215,17 @@ async function provide(deps: PublishDeps, orgId: string, publisher: Publisher, w
   // Set when a media URL could not be made because the store failed for the moment (see mediaUrlOf).
   let storeOutage = false;
   // Half the call's time at most goes to checking files before they are signed for; the rest is the platform's.
-  const mediaUrl = mediaUrlOf(deps, mediaFile, () => {
+  const mediaUrl = mediaUrlOf(deps, orgId, mediaFile, () => {
     storeOutage = true;
   }, Math.floor(timeout / 2));
   const readMedia = async (fileId: string): Promise<Uint8Array> => {
     if (!deps.store) throw new Error('media storage not available');
     const file = await mediaFile(fileId);
-    // The exact version the post was approved with, checked against its hash.
-    return readVerified(deps.store, { key: file.storageKey, generation: file.generation, sha256: file.sha256 });
+    // The exact version the post was approved with, checked against its hash. Bytes that are not the approved ones are an integrity alert, then the failure.
+    return readVerified(deps.store, { key: file.storageKey, generation: file.generation, sha256: file.sha256 }).catch((error: unknown) => {
+      if (error instanceof BlobIntegrityError) deps.integrityAlert?.(INTEGRITY_ALERT, error);
+      throw error;
+    });
   };
   // The name a file was uploaded under (a LinkedIn document's default title, #1119).
   const mediaName = async (fileId: string): Promise<string | null> => (await mediaFile(fileId)).filename || null;
@@ -420,7 +473,13 @@ export async function runRemoveJob(deps: PublishDeps, orgId: string, variantId: 
  * The correction of a published variant's text a person asked for (#1223): begin, one call, record. after: the last
  * edit call the ask saw. The content goes out as at publish, through the variant's short link (#706) when it has one.
  */
-export async function runEditJob(deps: PublishDeps, orgId: string, variantId: string, provider: string, after: string | null): Promise<{ action: string; reason?: string; state?: string }> {
+export async function runEditJob(
+  deps: PublishDeps,
+  orgId: string,
+  variantId: string,
+  provider: string,
+  after: string | null,
+): Promise<{ action: string; reason?: string; state?: string; callKey?: string; retryAfterSeconds?: number }> {
   const publisher = deps.publishers[provider];
   if (!publisher?.edit) return { action: 'none', reason: 'provider_not_configured' };
   const begun = await deps.runtime.execute<EditWork>('social.edit.begin', { variantId, provider, after }, { actor: ACTOR, orgId });
@@ -433,27 +492,44 @@ export async function runEditJob(deps: PublishDeps, orgId: string, variantId: st
     const short = begun.shortLink && deps.publicUrl ? { target: begun.shortLink.target, url: shortUrl(deps.publicUrl, begun.shortLink.code) } : null;
     const content = short ? shortened(begun.content, short) : begun.content;
     const settings = short ? shortenedSettings(begun.settings, short) : begun.settings;
+    // Set when a media URL could not be made because the store failed for the moment (matching the publish job, #2201).
+    let storeOutage = false;
     // For a platform whose edit sends the post whole and fetches its images again (Zalo, #1430): the variant's own
     // files only, each URL asked for by the adapter right before the call that names it.
     // The reads that check them get a sixth of the call between them: the edit itself (the update, the wait for Zalo to
     // process it and the last check) takes most of the rest, and a read cut short refuses the edit before anything is sent.
-    const mediaUrl = mediaUrlOf(deps, mediaFileOf(deps, orgId, { content, settings }), undefined, Math.floor(timeout / 6));
+    const mediaUrl = mediaUrlOf(
+      deps,
+      orgId,
+      mediaFileOf(deps, orgId, { content, settings }),
+      () => {
+        storeOutage = true;
+      },
+      Math.floor(timeout / 6),
+    );
     try {
       const r = await withTimeout(timeout, () => publisher.edit!({ ...credential, externalId: begun.externalId, content, settings, mediaUrl, scopes: begun.scopes, callKey: begun.callKey }));
+      // If the adapter refused for want of a media URL during a store outage, mark it transient so edit.record retries (#2201).
+      const retry = storeOutage && r.kind === 'rejected' && r.error === 'bad_request' && r.code === 'MEDIA_URL_UNAVAILABLE';
+      const rejected = retry ? { ...r, error: 'transient' as const } : r;
       // What the record takes: codes and messages cut to their columns.
       result =
-        r.kind === 'edited'
-          ? r
-          : r.kind === 'unknown'
-            ? { kind: 'unknown', ...(r.code !== undefined ? { code: r.code.slice(0, 200) } : {}) }
-            : { kind: 'rejected', error: r.error, ...(r.code !== undefined ? { code: r.code.slice(0, 200) } : {}), ...(r.message !== undefined ? { message: r.message.slice(0, 2000) } : {}) };
+        rejected.kind === 'edited'
+          ? rejected
+          : rejected.kind === 'unknown'
+            ? { kind: 'unknown', ...(rejected.code !== undefined ? { code: rejected.code.slice(0, 200) } : {}) }
+            : { kind: 'rejected', error: rejected.error, ...(rejected.code !== undefined ? { code: rejected.code.slice(0, 200) } : {}), ...(rejected.message !== undefined ? { message: rejected.message.slice(0, 2000) } : {}) };
     } catch (error) {
       // A throw or a timeout after the call may have reached the platform.
       result = { kind: 'unknown', code: error instanceof Timeout ? 'TIMEOUT' : 'ADAPTER_ERROR' };
     }
   }
-  const recorded = await deps.runtime.execute<{ recorded: boolean; state?: string }>('social.edit.record', { variantId, callKey: begun.callKey, result }, { actor: ACTOR, orgId });
-  return { action: 'call', ...(recorded.state ? { state: recorded.state } : {}) };
+  const recorded = await deps.runtime.execute<{ recorded: boolean; state?: string; retryAfterSeconds?: number }>('social.edit.record', { variantId, callKey: begun.callKey, result }, { actor: ACTOR, orgId });
+  return {
+    action: 'call',
+    ...(recorded.state ? { state: recorded.state } : {}),
+    ...(recorded.retryAfterSeconds !== undefined ? { callKey: begun.callKey, retryAfterSeconds: recorded.retryAfterSeconds } : {}),
+  };
 }
 
 /**

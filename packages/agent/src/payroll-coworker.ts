@@ -25,7 +25,11 @@ import { hasAddress } from './reminder.ts';
 export const PAYROLL_COMPONENTS = ['base_wage', 'allowances', 'other_regular_pay', 'overtime', 'night_work', 'bonus', 'unpaid_reduction', 'sickness_bhxh_reduction', 'maternity_bhxh_reduction', 'gross', 'employee_insurance', 'pit', 'deductions', 'net'] as const;
 export type PayrollComponent = (typeof PAYROLL_COMPONENTS)[number];
 /** One person's month as amounts (decimal strings), by fixed component. */
-export type PayrollFigures = Record<PayrollComponent, string> & { retro_pay?: string };
+export type PayrollFigures = Record<PayrollComponent, string> & {
+  retro_pay?: string;
+  kpi_commission?: string;
+  expense_reimbursement?: string;
+};
 
 export const PAYROLL_SENTENCE_MAX = 280;
 export const PAYROLL_EXPLAIN_MAX = 900;
@@ -608,22 +612,45 @@ export function payrollFiguresOf(
   const pay = rec(rec(breakdown).pay);
   const deductions = rec(rec(breakdown).deductions);
   const rawBonus = new Decimal(str(pay.bonus));
-  let bonus = rawBonus.toFixed();
+  let bonusDec = rawBonus;
   let retroPay: string | undefined = pay.retroPay !== undefined ? str(pay.retroPay) : undefined;
-  if (retroPay === undefined && inputs) {
+  let kpiCommission: string | undefined = pay.kpiCommission !== undefined ? str(pay.kpiCommission) : undefined;
+  if (inputs) {
     const inputMap = rec(inputs);
-    const inputRetro = new Decimal(str(inputMap.retroPay));
-    if (inputRetro.greaterThan(0) && rawBonus.greaterThan(0)) {
-      const fromBonus =
-        inputMap.bonus !== undefined
-          ? Decimal.min(rawBonus, Decimal.max(0, rawBonus.minus(new Decimal(str(inputMap.bonus)).toDecimalPlaces(0))))
-          : Decimal.min(rawBonus, inputRetro.toDecimalPlaces(0));
-      if (fromBonus.greaterThan(0)) {
-        bonus = rawBonus.minus(fromBonus).toFixed();
-        retroPay = fromBonus.toFixed();
+    if (kpiCommission === undefined) {
+      const inputKpi = new Decimal(str(inputMap.kpiCommission));
+      if (inputKpi.greaterThan(0) && bonusDec.greaterThan(0)) {
+        const fromBonus = Decimal.min(bonusDec, inputKpi.toDecimalPlaces(0));
+        if (fromBonus.greaterThan(0)) {
+          bonusDec = bonusDec.minus(fromBonus);
+          kpiCommission = fromBonus.toFixed();
+        }
+      }
+    }
+    if (retroPay === undefined) {
+      const inputRetro = new Decimal(str(inputMap.retroPay));
+      if (inputRetro.greaterThan(0) && bonusDec.greaterThan(0)) {
+        const fromBonus =
+          inputMap.bonus !== undefined
+            ? Decimal.min(bonusDec, Decimal.max(0, bonusDec.minus(new Decimal(str(inputMap.bonus)).toDecimalPlaces(0))))
+            : Decimal.min(bonusDec, inputRetro.toDecimalPlaces(0));
+        if (fromBonus.greaterThan(0)) {
+          bonusDec = bonusDec.minus(fromBonus);
+          retroPay = fromBonus.toFixed();
+        }
       }
     }
   }
+  const bonus = bonusDec.toFixed();
+  const inputReimbRaw =
+    inputs !== undefined && inputs !== null ? rec(inputs).expenseReimbursement : undefined;
+  const rawReimb =
+    pay.expenseReimbursement !== undefined && pay.expenseReimbursement !== null
+      ? new Decimal(str(pay.expenseReimbursement)).toDecimalPlaces(0)
+      : inputReimbRaw !== undefined && inputReimbRaw !== null
+        ? new Decimal(str(inputReimbRaw)).toDecimalPlaces(0)
+        : new Decimal(0);
+  const expenseReimbursement = rawReimb.greaterThan(0) ? rawReimb.toFixed(0) : undefined;
   return {
     base_wage: str(pay.baseWage),
     allowances: sum(list(pay.allowances).map((a) => rec(a).paid)),
@@ -632,6 +659,8 @@ export function payrollFiguresOf(
     night_work: str(rec(pay.nightWork).pay),
     bonus,
     ...(retroPay !== undefined ? { retro_pay: retroPay } : {}),
+    ...(kpiCommission !== undefined ? { kpi_commission: kpiCommission } : {}),
+    ...(expenseReimbursement !== undefined ? { expense_reimbursement: expenseReimbursement } : {}),
     unpaid_reduction: str(pay.unpaidReduction),
     sickness_bhxh_reduction: str(pay.sicknessBhxhReduction),
     maternity_bhxh_reduction: str(pay.maternityBhxhReduction),
@@ -659,6 +688,16 @@ export function explainFactsText(request: PayslipExplainRequest): string {
     figures.retro_pay !== undefined && !new Decimal(figures.retro_pay).isZero()
       ? [`- ${language === 'vi' ? 'Truy lĩnh' : 'Retro pay'}: ${amountOf(figures.retro_pay, language)}`]
       : [];
+  const kpiCommissionLine =
+    figures.kpi_commission !== undefined && !new Decimal(figures.kpi_commission).isZero()
+      ? [`- ${language === 'vi' ? 'Thưởng KPI & hoa hồng' : 'KPI bonus & commission'}: ${amountOf(figures.kpi_commission, language)}`]
+      : [];
+  const reimbursementLine =
+    figures.expense_reimbursement !== undefined && !new Decimal(figures.expense_reimbursement).isZero()
+      ? [
+          `- ${language === 'vi' ? 'Hoàn chi công tác (không chịu thuế)' : 'Business trip reimbursement (non-taxable)'}: ${amountOf(figures.expense_reimbursement, language)}`,
+        ]
+      : [];
   const taken = (['employee_insurance', 'pit', 'deductions'] as const).filter((k) => !new Decimal(figures[k]).isZero());
   const dependents = request.dependentsCounted > 0 ? [language === 'vi' ? `- Số người phụ thuộc được tính giảm trừ: ${request.dependentsCounted}` : `- Dependents counted for the deduction: ${request.dependentsCounted}`] : [];
   const notes: string[] = [];
@@ -682,9 +721,11 @@ export function explainFactsText(request: PayslipExplainRequest): string {
     language === 'vi' ? 'Các khoản tạo nên thu nhập:' : 'Pay components:',
     ...earned.map(line),
     ...retroPayLine,
+    ...kpiCommissionLine,
     line('gross'),
     language === 'vi' ? 'Các khoản trừ:' : 'Deductions:',
     ...taken.map(line),
+    ...reimbursementLine,
     ...dependents,
     ...notes,
     line('net'),
@@ -749,6 +790,7 @@ export interface PayrollDiffFactRow {
   reasons: readonly string[];
   grossDelta: string;
   employeeDeductionDelta: string;
+  expenseReimbursementDelta?: string;
   netDelta: string;
   employerStatutoryDelta: string;
   employerCostDelta: string;
@@ -763,6 +805,7 @@ export interface AliasedPayrollDiffRow {
   reasons: readonly string[];
   grossDelta: string;
   employeeDeductionDelta: string;
+  expenseReimbursementDelta?: string;
   netDelta: string;
   employerStatutoryDelta: string;
   employerCostDelta: string;
@@ -780,6 +823,7 @@ export interface PayrollDiffSheet {
   headcountDelta: number;
   grossDelta: string;
   employeeDeductionDelta: string;
+  expenseReimbursementDelta?: string;
   netDelta: string;
   employerStatutoryDelta: string;
   employerCostDelta: string;
@@ -801,6 +845,7 @@ const REASON_LABELS: Record<Language, Record<string, string>> = {
     deduction_change: 'thay đổi khấu trừ hoặc thuế',
     retro_pay: 'truy lĩnh',
     offset_deduction: 'bù trừ hoặc truy thu',
+    expense_reimbursement: 'hoàn chi công tác không chịu thuế',
   },
   en: {
     new_hire: 'new hire',
@@ -811,6 +856,7 @@ const REASON_LABELS: Record<Language, Record<string, string>> = {
     deduction_change: 'deduction or tax change',
     retro_pay: 'retroactive pay',
     offset_deduction: 'offset deduction',
+    expense_reimbursement: 'non-taxable trip reimbursement',
   },
 };
 
@@ -824,6 +870,7 @@ export function pseudonymizePayrollDiff(
     headcountDelta: number;
     grossDelta: string;
     employeeDeductionDelta: string;
+    expenseReimbursementDelta?: string;
     netDelta: string;
     employerStatutoryDelta: string;
     employerCostDelta: string;
@@ -841,11 +888,16 @@ export function pseudonymizePayrollDiff(
   const rows: AliasedPayrollDiffRow[] = ordered.map((row, index) => {
     const alias = `P${index + 1}`;
     aliases.set(alias, row.employeeId);
+    const reimbDelta =
+      row.expenseReimbursementDelta !== undefined
+        ? new Decimal(row.expenseReimbursementDelta).toFixed()
+        : undefined;
     return {
       alias,
       reasons: [...row.reasons],
       grossDelta: new Decimal(row.grossDelta).toFixed(),
       employeeDeductionDelta: new Decimal(row.employeeDeductionDelta).toFixed(),
+      ...(reimbDelta !== undefined ? { expenseReimbursementDelta: reimbDelta } : {}),
       netDelta: new Decimal(row.netDelta).toFixed(),
       employerStatutoryDelta: new Decimal(row.employerStatutoryDelta).toFixed(),
       employerCostDelta: new Decimal(row.employerCostDelta).toFixed(),
@@ -855,6 +907,10 @@ export function pseudonymizePayrollDiff(
       hasFlags: row.hasFlags === true,
     };
   });
+  const sheetReimbDelta =
+    input.expenseReimbursementDelta !== undefined
+      ? new Decimal(input.expenseReimbursementDelta).toFixed()
+      : undefined;
   return {
     sheet: {
       language: input.language,
@@ -864,6 +920,7 @@ export function pseudonymizePayrollDiff(
       headcountDelta: Math.trunc(input.headcountDelta),
       grossDelta: new Decimal(input.grossDelta).toFixed(),
       employeeDeductionDelta: new Decimal(input.employeeDeductionDelta).toFixed(),
+      ...(sheetReimbDelta !== undefined ? { expenseReimbursementDelta: sheetReimbDelta } : {}),
       netDelta: new Decimal(input.netDelta).toFixed(),
       employerStatutoryDelta: new Decimal(input.employerStatutoryDelta).toFixed(),
       employerCostDelta: new Decimal(input.employerCostDelta).toFixed(),
@@ -906,6 +963,15 @@ export function diffFactsText(sheet: PayrollDiffSheet): string {
           ? `Quân số: giảm ${Math.abs(sheet.headcountDelta)} người (từ ${sheet.priorHeadcount ?? 0} xuống ${sheet.headcount} người)`
           : `Headcount: down by ${Math.abs(sheet.headcountDelta)} (from ${sheet.priorHeadcount ?? 0} to ${sheet.headcount} people)`;
 
+  const reimbTotalLine =
+    sheet.expenseReimbursementDelta !== undefined && !new Decimal(sheet.expenseReimbursementDelta).isZero()
+      ? [
+          language === 'vi'
+            ? `- Hoàn chi công tác (không chịu thuế): ${signedDeltaText(sheet.expenseReimbursementDelta, language)}`
+            : `- Non-taxable business trip reimbursement: ${signedDeltaText(sheet.expenseReimbursementDelta, language)}`,
+        ]
+      : [];
+
   const totalsLines =
     language === 'vi'
       ? [
@@ -913,6 +979,7 @@ export function diffFactsText(sheet: PayrollDiffSheet): string {
           hcText,
           `- Tổng thu nhập (Gross): ${signedDeltaText(sheet.grossDelta, language)}`,
           `- Khấu trừ phía người lao động (bảo hiểm, thuế thu nhập cá nhân và khấu trừ khác): ${signedDeltaText(sheet.employeeDeductionDelta, language)}`,
+          ...reimbTotalLine,
           `- Tổng thực nhận (Net): ${signedDeltaText(sheet.netDelta, language)}`,
           `- Đóng góp bảo hiểm và công đoàn phía công ty: ${signedDeltaText(sheet.employerStatutoryDelta, language)}`,
           `- Tổng chi phí người sử dụng lao động: ${signedDeltaText(sheet.employerCostDelta, language)}`,
@@ -922,6 +989,7 @@ export function diffFactsText(sheet: PayrollDiffSheet): string {
           hcText,
           `- Total gross pay: ${signedDeltaText(sheet.grossDelta, language)}`,
           `- Total employee deductions (insurance, personal income tax, and other deductions): ${signedDeltaText(sheet.employeeDeductionDelta, language)}`,
+          ...reimbTotalLine,
           `- Total net pay: ${signedDeltaText(sheet.netDelta, language)}`,
           `- Employer statutory insurance and union contributions: ${signedDeltaText(sheet.employerStatutoryDelta, language)}`,
           `- Total employer cost: ${signedDeltaText(sheet.employerCostDelta, language)}`,
@@ -935,14 +1003,20 @@ export function diffFactsText(sheet: PayrollDiffSheet): string {
     const reasons = reasonsList.join(', ');
     const prevLeave = new Decimal(r.priorLeaveDays ?? '0');
     const currLeave = new Decimal(r.currentLeaveDays ?? '0');
+    const reimbNote =
+      r.expenseReimbursementDelta !== undefined && !new Decimal(r.expenseReimbursementDelta).isZero()
+        ? language === 'vi'
+          ? `; hoàn chi công tác ${signedDeltaText(r.expenseReimbursementDelta, language)}`
+          : `; trip reimbursement ${signedDeltaText(r.expenseReimbursementDelta, language)}`
+        : '';
     const leaveNote = !prevLeave.equals(currLeave)
       ? language === 'vi'
         ? `; ngày nghỉ: ${formatLeaveDaysCount(prevLeave.toFixed(), language)} -> ${formatLeaveDaysCount(currLeave.toFixed(), language)}`
         : `; leave days: ${formatLeaveDaysCount(prevLeave.toFixed(), language)} -> ${formatLeaveDaysCount(currLeave.toFixed(), language)}`
       : '';
     return language === 'vi'
-      ? `- ${r.alias}: lý do [${reasons}]; tổng chi phí ${signedDeltaText(r.employerCostDelta, language)}; thực nhận ${signedDeltaText(r.netDelta, language)}${leaveNote}`
-      : `- ${r.alias}: reasons [${reasons}]; employer cost ${signedDeltaText(r.employerCostDelta, language)}; net pay ${signedDeltaText(r.netDelta, language)}${leaveNote}`;
+      ? `- ${r.alias}: lý do [${reasons}]; tổng chi phí ${signedDeltaText(r.employerCostDelta, language)}; thực nhận ${signedDeltaText(r.netDelta, language)}${reimbNote}${leaveNote}`
+      : `- ${r.alias}: reasons [${reasons}]; employer cost ${signedDeltaText(r.employerCostDelta, language)}; net pay ${signedDeltaText(r.netDelta, language)}${reimbNote}${leaveNote}`;
   });
 
   return [...totalsLines, ...(rowLines.length > 0 ? ['', ...(language === 'vi' ? ['Nhân sự có biến động:'] : ['Changed employees:']), ...rowLines] : [])].join('\n');
@@ -976,6 +1050,7 @@ export function diffIsQuiet(sheet: PayrollDiffSheet): boolean {
     sheet.headcountDelta === 0 &&
     new Decimal(sheet.grossDelta).isZero() &&
     new Decimal(sheet.employeeDeductionDelta).isZero() &&
+    new Decimal(sheet.expenseReimbursementDelta ?? '0').isZero() &&
     new Decimal(sheet.netDelta).isZero() &&
     new Decimal(sheet.employerCostDelta).isZero()
   );

@@ -303,7 +303,7 @@ async function originalItems(ctx: QueryContext, userId: string): Promise<TodayIt
 // settles yet, in each entity the caller sees (#326).
 async function bankItems(ctx: QueryContext, entities: readonly string[], to: Link): Promise<TodayItem[]> {
   const items: TodayItem[] = [];
-  const staged = await ctx.query<{ totalCount: number } | Array<{ statement: { state?: string } | null }>>('kernel.files.staged', { limit: 1 });
+  const staged = await ctx.query<{ totalCount: number } | Array<{ statement: { state?: string } | null }>>('kernel.files.staged', { countOnly: true });
   if (staged.status === 'ok') {
     const waiting = Array.isArray(staged.value)
       ? staged.value.filter((f) => f.statement?.state === 'staged').length

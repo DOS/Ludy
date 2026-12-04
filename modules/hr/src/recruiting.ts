@@ -6,11 +6,14 @@
 // Owners and admins only (MANAGERS / OWNERS), reinforced by RESTRICTIVE le_scope + owner_admin RLS policies.
 // Audit facts carry IDs, stages, counts, and changed field names (plus auditValue on payroll baseWage),
 // never candidate PII or raw notes. Calendar interview event titles carry the opening role only, never candidate PII.
+import { randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
-import { acquireAdvisoryXactLock, advisoryLockKey, busyOf, kernelManifest, workingHoursOf } from '@ludy/kernel';
+import { acquireAdvisoryXactLock, busyOf, hostCalendarLockKey, kernelManifest, workingHoursOf } from '@ludy/kernel';
 import {
   CALENDAR_RANGE_MAX_DAYS,
   HR_ERASED_NAME,
+  HR_INTERVIEW_BOOKING_PAGE_PATH,
+  HR_PDPL_CONSENT_VERSION,
   auditValue,
   isVietnamHoliday,
   tableWrite,
@@ -23,6 +26,8 @@ import {
   zHrCandidateRef,
   zHrCandidateScheduleInterview,
   zHrInterviewerList,
+  zHrInterviewBookingLinkCancel,
+  zHrInterviewBookingLinkCreate,
   zHrInterviewSlotsAsk,
   zHrOpeningAdd,
   zHrOpeningClose,
@@ -36,26 +41,37 @@ import {
   type HrCandidateHireResult,
   type HrCandidateInterviewCancelled,
   type HrCandidateInterviewScheduled,
+  type HrCandidateReturningHistory,
   type HrCandidateSource,
   type HrCandidateStage,
   type HrCandidateView,
   type HrCandidateWritten,
   type HrContractType,
   type HrInterviewerOption,
+  type HrInterviewBookingLinkCancelled,
+  type HrInterviewBookingLinkCreated,
+  type HrInterviewBookingLinkItem,
+  type HrInterviewBookingLinkStatus,
   type HrInterviewSlotsResult,
   type HrJobOpeningStatus,
   type HrOpeningView,
   type HrOpeningWritten,
   type HrPayFunction,
   type HrRegion,
+  type HrReturningApplicationItem,
+  type HrReturningMatchMode,
+  type HrScorecardRecommendation,
   type WorkingHours,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, sha256Hex, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import {
   INTERVIEW_DURATION_MAX_MINUTES,
   INTERVIEW_DURATION_MIN_MINUTES,
+  candidatePhoneLookupVariants,
   checkCandidateTransition,
   money,
+  normalizeCandidateEmail,
+  normalizeCandidatePhone,
   rankInterviewSlots,
   type InterviewInterval,
 } from '@ludy/l10n-vn';
@@ -84,6 +100,9 @@ const OPENING_INSERT_COLUMNS = [
   'budget_min_wage',
   'budget_max_wage',
   'required_skills',
+  'public_enabled',
+  'public_description',
+  'work_location',
   'status',
   'closed_at',
   'created_by',
@@ -101,16 +120,20 @@ const OPENING_EDIT_COLUMNS = [
   'budget_min_wage',
   'budget_max_wage',
   'required_skills',
+  'public_enabled',
+  'public_description',
+  'work_location',
   'updated_at',
 ] as const;
 
-const CANDIDATE = hrManifest.tables.ludy_hr.candidate;
+export const CANDIDATE = hrManifest.tables.ludy_hr.candidate;
 const CANDIDATE_INSERT_COLUMNS = [
   'org_id',
   'id',
   'legal_entity_id',
   'opening_id',
   'source',
+  'referred_by_employee_id',
   'display_name',
   'email',
   'phone',
@@ -121,6 +144,8 @@ const CANDIDATE_INSERT_COLUMNS = [
   'agreed_wage',
   'planned_start_on',
   'notes',
+  'pdpl_consented_at',
+  'pdpl_consent_version',
   'created_by',
   'created_at',
   'updated_at',
@@ -129,6 +154,7 @@ const CANDIDATE_INSERT_COLUMNS = [
 const CANDIDATE_EDIT_COLUMNS = [
   'opening_id',
   'source',
+  'referred_by_employee_id',
   'display_name',
   'email',
   'phone',
@@ -152,6 +178,26 @@ const CANDIDATE_HIRE_EMPLOYEE_COLUMNS = [
   'created_at',
   'updated_at',
 ] as const;
+
+const BOOKING_LINK_INSERT_COLUMNS = [
+  'org_id',
+  'id',
+  'legal_entity_id',
+  'candidate_id',
+  'job_opening_id',
+  'interviewer_user_id',
+  'token_hash',
+  'slot_options',
+  'time_zone',
+  'expires_at',
+  'status',
+  'created_by',
+  'created_at',
+  'updated_at',
+] as const;
+
+const BOOKING_LINK_CANCEL_COLUMNS = ['status', 'cancelled_at', 'cancelled_by', 'updated_at'] as const;
+const MAX_ACTIVE_BOOKING_LINKS_PER_CANDIDATE = 5;
 
 const CALENDAR_EVENT_COLUMNS = [
   'org_id',
@@ -287,13 +333,13 @@ async function cancelLockedInterviewEvent(
   cancelledByUserId: string,
   event: LockedInterviewEvent | undefined,
 ): Promise<string | null> {
-  if (!event || event.kind !== 'manual' || event.status !== 'active') return null;
+  if (!event || (event.kind !== 'manual' && event.kind !== 'booking') || event.status !== 'active') return null;
   await ctx.trx
     .updateTable('ludy_kernel.calendar_event')
     .set({ status: 'cancelled', cancelled_by: cancelledByUserId, cancelled_at: ctx.now })
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', event.id)
-    .where('kind', '=', 'manual')
+    .where('kind', 'in', ['manual', 'booking'])
     .where('status', '=', 'active')
     .execute();
   return event.id;
@@ -319,21 +365,21 @@ const CANDIDATE_STAGE_TRANSITION_INSERT_COLUMNS = [
   'created_at',
 ] as const;
 
-const CANDIDATE_STAGE_TRANSITION_WRITE = tableWrite(
+export const CANDIDATE_STAGE_TRANSITION_WRITE = tableWrite(
   hrManifest.tables,
   'ludy_hr',
   'candidate_stage_transition',
   CANDIDATE_STAGE_TRANSITION_INSERT_COLUMNS,
 );
 
-async function recordCandidateStageTransition(
+export async function recordCandidateStageTransition(
   ctx: CommandContext,
   params: {
     legalEntityId: string;
     candidateId: string;
     fromStage: HrCandidateStage | null;
     toStage: HrCandidateStage;
-    createdBy: string;
+    createdBy: string | null;
   },
 ): Promise<void> {
   await ctx.trx
@@ -351,7 +397,7 @@ async function recordCandidateStageTransition(
     .execute();
 }
 
-async function lockOpening(ctx: CommandContext, openingId: string) {
+export async function lockOpening(ctx: CommandContext, openingId: string) {
   const row = await ctx.trx
     .selectFrom('ludy_hr.job_opening')
     .selectAll()
@@ -363,7 +409,7 @@ async function lockOpening(ctx: CommandContext, openingId: string) {
   return row;
 }
 
-async function lockCandidate(ctx: CommandContext, candidateId: string) {
+export async function lockCandidate(ctx: CommandContext, candidateId: string) {
   const row = await ctx.trx
     .selectFrom('ludy_hr.candidate')
     .selectAll()
@@ -373,6 +419,26 @@ async function lockCandidate(ctx: CommandContext, candidateId: string) {
     .executeTakeFirst();
   if (!row) throw candidateNotFound();
   return row;
+}
+
+async function resolveReferrerEmployee(
+  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  referredByEmployeeId: string,
+  legalEntityId: string,
+): Promise<string> {
+  const emp = await ctx.trx
+    .selectFrom('ludy_hr.payroll_employee')
+    .select(['id', 'legal_entity_id', 'erased_at'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', referredByEmployeeId)
+    .executeTakeFirst();
+  if (!emp || emp.erased_at !== null) {
+    throw new DomainError('HR_REFERRER_NOT_FOUND', 422, 'Không tìm thấy nhân viên giới thiệu hoạt động trong tổ chức');
+  }
+  if (emp.legal_entity_id !== legalEntityId) {
+    throw new DomainError('HR_REFERRER_WRONG_ENTITY', 422, 'Nhân viên giới thiệu không thuộc cùng pháp nhân với ứng viên');
+  }
+  return emp.id;
 }
 
 async function loadOpeningForCandidate(ctx: CommandContext, openingId: string, expectedLegalEntityId?: string, allowClosed = false) {
@@ -419,6 +485,19 @@ function workingWindowsInRange(hours: WorkingHours, fromMs: number, toMs: number
 
 const DAY_MS = 86_400_000;
 
+export interface HrRecruitingBriefReturningApplicant {
+  priorApplicationCount: number;
+  previousOpeningTitle: string | null;
+  previousStage: HrCandidateStage;
+  previousAppliedDate: string;
+  previousYearsExperience: number | null;
+  previousMatchedSkills: string[];
+  previousScorecardCount: number;
+  previousRecommendations: HrScorecardRecommendation[];
+  previousAverageScore: string | null;
+  previousNotes: string[];
+}
+
 export interface HrRecruitingBriefReadInput {
   language: 'vi' | 'en';
   openingTitle: string;
@@ -435,6 +514,7 @@ export interface HrRecruitingBriefReadInput {
   startDate: string | null;
   hasScheduledInterview: boolean;
   notes: string[];
+  returningApplicant?: HrRecruitingBriefReturningApplicant | null;
 }
 
 export interface HrRecruitingBriefSnapshot {
@@ -466,6 +546,9 @@ export const openingList = defineQuery({
         'o.budget_min_wage',
         'o.budget_max_wage',
         'o.required_skills',
+        'o.public_enabled',
+        'o.public_description',
+        'o.work_location',
         'o.status',
         'o.closed_at',
         'o.created_at',
@@ -488,6 +571,9 @@ export const openingList = defineQuery({
       budgetMinWage: r.budget_min_wage,
       budgetMaxWage: r.budget_max_wage,
       requiredSkills: r.required_skills,
+      publicEnabled: Boolean(r.public_enabled),
+      publicDescription: r.public_description ?? null,
+      workLocation: r.work_location ?? null,
       status: r.status as HrJobOpeningStatus,
       closedAt: isoInstantNullable(r.closed_at),
       candidateCount: Number(r.candidate_count ?? 0),
@@ -510,6 +596,14 @@ function toCandidateView(
     phone: string | null;
     stage: HrCandidateStage;
     source: HrCandidateSource;
+    referred_by_employee_id: string | null;
+    referrer_display_name: string | null;
+    referrer_erased_at: Date | string | null;
+    applied_via_careers: boolean;
+    pdpl_consented_at: Date | string | null;
+    cv_filename: string | null;
+    cv_size_bytes: number | null;
+    cv_storage_key: string | null;
     years_experience: number | null;
     matched_skills: string[];
     expected_wage: string | null;
@@ -527,6 +621,7 @@ function toCandidateView(
     updated_at: Date | string;
   },
   interviewerNames: ReadonlyMap<string, string>,
+  returningCounts?: ReadonlyMap<string, number>,
 ): HrCandidateView {
   const erased = r.erased_at !== null;
   const hasActive = r.active_interview_event_id !== null;
@@ -543,6 +638,13 @@ function toCandidateView(
     phone: erased ? null : r.phone,
     stage: r.stage,
     source: r.source,
+    referredByEmployeeId: erased ? null : r.referred_by_employee_id,
+    referredByEmployeeName: erased || r.referrer_erased_at !== null ? null : (r.referrer_display_name ?? null),
+    appliedViaCareers: Boolean(r.applied_via_careers),
+    pdplConsentedAt: isoInstantNullable(r.pdpl_consented_at),
+    hasCv: !erased && r.cv_storage_key !== null,
+    cvFilename: erased ? null : r.cv_filename,
+    cvSizeBytes: erased ? null : r.cv_size_bytes,
     yearsExperience: r.years_experience,
     matchedSkills: r.matched_skills,
     expectedWage: r.expected_wage,
@@ -557,9 +659,267 @@ function toCandidateView(
     hiredEmployeeId: r.hired_employee_id,
     hiredAt: isoInstantNullable(r.hired_at),
     erasedAt: isoInstantNullable(r.erased_at),
+    returningCount: erased ? 0 : (returningCounts?.get(r.id) ?? 0),
     createdAt: isoInstant(r.created_at),
     updatedAt: isoInstant(r.updated_at),
   };
+}
+
+function buildReturningMatchPredicates(
+  normEmail: string | null,
+  phoneVariants: readonly string[],
+) {
+  if (normEmail && phoneVariants.length > 0) {
+    return sql<boolean>`(
+      (c.email IS NOT NULL AND pg_catalog.lower(pg_catalog.btrim(c.email)) = ${normEmail})
+      OR (c.phone IS NOT NULL AND pg_catalog.regexp_replace(c.phone, '[^0-9]', '', 'g') = ANY(${phoneVariants}::text[]))
+    )`;
+  }
+  if (normEmail) {
+    return sql<boolean>`(c.email IS NOT NULL AND pg_catalog.lower(pg_catalog.btrim(c.email)) = ${normEmail})`;
+  }
+  return sql<boolean>`(c.phone IS NOT NULL AND pg_catalog.regexp_replace(c.phone, '[^0-9]', '', 'g') = ANY(${phoneVariants}::text[]))`;
+}
+
+async function loadReturningCounts(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  rows: ReadonlyArray<{
+    id: string;
+    legal_entity_id: string;
+    email: string | null;
+    phone: string | null;
+    created_at: Date | string;
+    erased_at: Date | string | null;
+    pdpl_consented_at: Date | string | null;
+  }>,
+): Promise<Map<string, number>> {
+  const counts = new Map<string, number>();
+  const active = rows
+    .filter((r) => r.erased_at === null && r.pdpl_consented_at !== null)
+    .map((r) => ({
+      id: r.id,
+      legal_entity_id: r.legal_entity_id,
+      norm_email: normalizeCandidateEmail(r.email),
+      phone_variants: candidatePhoneLookupVariants(normalizeCandidatePhone(r.phone)),
+      created_at: isoInstant(r.created_at),
+    }))
+    .filter((r) => r.norm_email !== null || r.phone_variants.length > 0);
+
+  if (active.length === 0) return counts;
+
+  const { rows: countRows } = await sql<{ id: string; n: number }>`
+    SELECT t.id, COUNT(c.id)::int AS n
+    FROM pg_catalog.jsonb_to_recordset(${JSON.stringify(active)}::jsonb)
+      AS t(id uuid, legal_entity_id uuid, norm_email text, phone_variants text[], created_at timestamptz)
+    JOIN ludy_hr.candidate c
+      ON c.org_id = ${ctx.orgId}::uuid
+     AND c.legal_entity_id = t.legal_entity_id
+     AND c.erased_at IS NULL
+     AND c.pdpl_consented_at IS NOT NULL
+     AND (c.created_at, c.id) < (t.created_at, t.id)
+     AND (
+       (t.norm_email IS NOT NULL AND c.email IS NOT NULL AND pg_catalog.lower(pg_catalog.btrim(c.email)) = t.norm_email)
+       OR (
+         pg_catalog.cardinality(t.phone_variants) > 0
+         AND c.phone IS NOT NULL
+         AND pg_catalog.regexp_replace(c.phone, '[^0-9]', '', 'g') = ANY(t.phone_variants)
+       )
+     )
+    GROUP BY t.id
+  `.execute(ctx.trx);
+
+  for (const r of countRows) {
+    counts.set(r.id, Number(r.n));
+  }
+  return counts;
+}
+
+interface ReturningRawItem {
+  id: string;
+  opening_id: string | null;
+  opening_title: string | null;
+  stage: HrCandidateStage;
+  display_name: string;
+  email: string | null;
+  phone: string | null;
+  years_experience: number | null;
+  matched_skills: string[];
+  notes: string | null;
+  created_at: Date | string;
+  matchedBy: HrReturningMatchMode;
+  scorecardCount: number;
+  latestRecommendation: HrScorecardRecommendation | null;
+  averageScore: string | null;
+  recommendations: HrScorecardRecommendation[];
+  scorecardNotes: string[];
+}
+
+async function loadReturningApplications(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  target: {
+    id: string;
+    legal_entity_id: string;
+    email: string | null;
+    phone: string | null;
+    created_at: Date | string;
+    erased_at: Date | string | null;
+    pdpl_consented_at: Date | string | null;
+  },
+  opts?: {
+    includeLatestDetails?: boolean;
+    includeNotes?: boolean;
+  },
+): Promise<{ totalCount: number; previousApplications: HrReturningApplicationItem[]; rawPool: ReturningRawItem[] }> {
+  if (target.erased_at !== null || target.pdpl_consented_at === null) {
+    return { totalCount: 0, previousApplications: [], rawPool: [] };
+  }
+  const normEmail = normalizeCandidateEmail(target.email);
+  const normPhone = normalizeCandidatePhone(target.phone);
+  const phoneVariants = candidatePhoneLookupVariants(normPhone);
+  if (!normEmail && phoneVariants.length === 0) {
+    return { totalCount: 0, previousApplications: [], rawPool: [] };
+  }
+
+  const targetCreatedAt = isoInstant(target.created_at);
+  const matchPred = buildReturningMatchPredicates(normEmail, phoneVariants);
+  const priorPred = sql<boolean>`(c.created_at, c.id) < (${targetCreatedAt}::timestamptz, ${target.id}::uuid)`;
+
+  const [countRow, rows] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_hr.candidate as c')
+      .select((eb) => eb.fn.countAll<string>().as('n'))
+      .where('c.org_id', '=', ctx.orgId)
+      .where('c.legal_entity_id', '=', target.legal_entity_id)
+      .where('c.erased_at', 'is', null)
+      .where('c.pdpl_consented_at', 'is not', null)
+      .where(priorPred)
+      .where(matchPred)
+      .executeTakeFirstOrThrow(),
+    ctx.trx
+      .selectFrom('ludy_hr.candidate as c')
+      .leftJoin('ludy_hr.job_opening as o', (join) =>
+        join.onRef('o.org_id', '=', 'c.org_id').onRef('o.id', '=', 'c.opening_id'),
+      )
+      .select([
+        'c.id',
+        'c.opening_id',
+        'o.title as opening_title',
+        'c.stage',
+        'c.display_name',
+        'c.email',
+        'c.phone',
+        'c.years_experience',
+        'c.matched_skills',
+        'c.notes',
+        'c.created_at',
+      ])
+      .where('c.org_id', '=', ctx.orgId)
+      .where('c.legal_entity_id', '=', target.legal_entity_id)
+      .where('c.erased_at', 'is', null)
+      .where('c.pdpl_consented_at', 'is not', null)
+      .where(priorPred)
+      .where(matchPred)
+      .orderBy('c.created_at', 'desc')
+      .orderBy('c.id', 'desc')
+      .limit(10)
+      .execute(),
+  ]);
+
+  const totalCount = Number(countRow.n);
+  if (rows.length === 0) {
+    return { totalCount, previousApplications: [], rawPool: [] };
+  }
+
+  const prevIds = rows.map((r) => r.id);
+  const latestPrevId = rows[0]!.id;
+  const includeLatestDetails = opts?.includeLatestDetails === true;
+  const includeNotes = includeLatestDetails && opts?.includeNotes === true;
+
+  const [{ rows: aggRows }, latestScRows] = await Promise.all([
+    sql<{
+      candidate_id: string;
+      scorecard_count: number;
+      latest_recommendation: string | null;
+      average_score: string | null;
+    }>`
+      SELECT
+        sc.candidate_id,
+        COUNT(DISTINCT sc.id)::int AS scorecard_count,
+        (ARRAY_AGG(sc.recommendation ORDER BY sc.created_at DESC, sc.id DESC))[1] AS latest_recommendation,
+        ROUND(AVG((elem->>'score')::numeric), 2)::text AS average_score
+      FROM ludy_hr.interview_scorecard sc
+      LEFT JOIN LATERAL pg_catalog.jsonb_array_elements(
+        CASE WHEN pg_catalog.jsonb_typeof(sc.criteria) = 'array' THEN sc.criteria ELSE '[]'::jsonb END
+      ) elem ON (elem ? 'score') AND (elem->>'score') ~ '^[0-9]+(\\.[0-9]+)?$'
+      WHERE sc.org_id = ${ctx.orgId}::uuid
+        AND sc.legal_entity_id = ${target.legal_entity_id}::uuid
+        AND sc.candidate_id = ANY(${prevIds}::uuid[])
+      GROUP BY sc.candidate_id
+    `.execute(ctx.trx),
+    includeLatestDetails
+      ? ctx.trx
+          .selectFrom('ludy_hr.interview_scorecard as sc')
+          .select(['sc.recommendation', 'sc.notes'])
+          .where('sc.org_id', '=', ctx.orgId)
+          .where('sc.legal_entity_id', '=', target.legal_entity_id)
+          .where('sc.candidate_id', '=', latestPrevId)
+          .orderBy('sc.created_at', 'desc')
+          .orderBy('sc.id', 'desc')
+          .limit(20)
+          .execute()
+      : Promise.resolve([] as Array<{ recommendation: string; notes: string | null }>),
+  ]);
+
+  const aggByCand = new Map(aggRows.map((a) => [a.candidate_id, a]));
+
+  const rawPool: ReturningRawItem[] = rows.map((r, index) => {
+    const emailMatch = normEmail !== null && normalizeCandidateEmail(r.email) === normEmail;
+    const phoneMatch = normPhone !== null && normalizeCandidatePhone(r.phone) === normPhone;
+    const matchedBy: HrReturningMatchMode =
+      emailMatch && phoneMatch ? 'both' : emailMatch ? 'email' : 'phone';
+    const agg = aggByCand.get(r.id);
+    const isLatest = index === 0;
+    return {
+      id: r.id,
+      opening_id: r.opening_id,
+      opening_title: r.opening_title ?? null,
+      stage: r.stage as HrCandidateStage,
+      display_name: r.display_name,
+      email: r.email,
+      phone: r.phone,
+      years_experience: r.years_experience,
+      matched_skills: r.matched_skills,
+      notes: includeNotes && isLatest ? r.notes : null,
+      created_at: r.created_at,
+      matchedBy,
+      scorecardCount: Number(agg?.scorecard_count ?? 0),
+      latestRecommendation: (agg?.latest_recommendation as HrScorecardRecommendation | null | undefined) ?? null,
+      averageScore: agg?.average_score ?? null,
+      recommendations: isLatest
+        ? latestScRows.map((s) => s.recommendation as HrScorecardRecommendation)
+        : [],
+      scorecardNotes:
+        includeNotes && isLatest
+          ? latestScRows.map((s) => s.notes?.trim() ?? '').filter((n) => n.length > 0)
+          : [],
+    };
+  });
+
+  const previousApplications: HrReturningApplicationItem[] = rawPool.map((r) => ({
+    candidateId: r.id,
+    openingId: r.opening_id,
+    openingTitle: r.opening_title,
+    stage: r.stage,
+    appliedAt: isoInstant(r.created_at),
+    yearsExperience: r.years_experience,
+    matchedSkills: r.matched_skills,
+    scorecardCount: r.scorecardCount,
+    latestRecommendation: r.latestRecommendation,
+    averageScore: r.averageScore,
+    matchedBy: r.matchedBy,
+  }));
+
+  return { totalCount, previousApplications, rawPool };
 }
 
 export const candidateList = defineQuery({
@@ -571,6 +931,9 @@ export const candidateList = defineQuery({
     let q = ctx.trx
       .selectFrom('ludy_hr.candidate as c')
       .leftJoin('ludy_hr.job_opening as o', (join) => join.onRef('o.org_id', '=', 'c.org_id').onRef('o.id', '=', 'c.opening_id'))
+      .leftJoin('ludy_hr.payroll_employee as ref_emp', (join) =>
+        join.onRef('ref_emp.org_id', '=', 'c.org_id').onRef('ref_emp.id', '=', 'c.referred_by_employee_id'),
+      )
       .leftJoin('ludy_kernel.calendar_event as e', (join) =>
         join.onRef('e.org_id', '=', 'c.org_id').onRef('e.id', '=', 'c.interview_event_id').on('e.status', '=', 'active'),
       )
@@ -586,6 +949,14 @@ export const candidateList = defineQuery({
         'c.phone',
         'c.stage',
         'c.source',
+        'c.referred_by_employee_id',
+        'ref_emp.display_name as referrer_display_name',
+        'ref_emp.erased_at as referrer_erased_at',
+        'c.applied_via_careers',
+        'c.pdpl_consented_at',
+        'c.cv_filename',
+        'c.cv_size_bytes',
+        'c.cv_storage_key',
         'c.years_experience',
         'c.matched_skills',
         'c.expected_wage',
@@ -614,11 +985,14 @@ export const candidateList = defineQuery({
       );
     }
     const rows = await q.orderBy('c.updated_at', 'desc').orderBy('c.id', 'desc').limit(input.limit).execute();
-    const interviewerNames = await loadInterviewerNames(
-      ctx,
-      rows.map((r) => (r.active_interview_event_id !== null ? r.interviewer_user_id : null)),
-    );
-    return rows.map((r) => toCandidateView(r, interviewerNames));
+    const [interviewerNames, returningCounts] = await Promise.all([
+      loadInterviewerNames(
+        ctx,
+        rows.map((r) => (r.active_interview_event_id !== null ? r.interviewer_user_id : null)),
+      ),
+      loadReturningCounts(ctx, rows),
+    ]);
+    return rows.map((r) => toCandidateView(r, interviewerNames, returningCounts));
   },
 });
 
@@ -632,6 +1006,9 @@ export const candidateGet = defineQuery({
     const row = await ctx.trx
       .selectFrom('ludy_hr.candidate as c')
       .leftJoin('ludy_hr.job_opening as o', (join) => join.onRef('o.org_id', '=', 'c.org_id').onRef('o.id', '=', 'c.opening_id'))
+      .leftJoin('ludy_hr.payroll_employee as ref_emp', (join) =>
+        join.onRef('ref_emp.org_id', '=', 'c.org_id').onRef('ref_emp.id', '=', 'c.referred_by_employee_id'),
+      )
       .leftJoin('ludy_kernel.calendar_event as e', (join) =>
         join.onRef('e.org_id', '=', 'c.org_id').onRef('e.id', '=', 'c.interview_event_id').on('e.status', '=', 'active'),
       )
@@ -647,6 +1024,14 @@ export const candidateGet = defineQuery({
         'c.phone',
         'c.stage',
         'c.source',
+        'c.referred_by_employee_id',
+        'ref_emp.display_name as referrer_display_name',
+        'ref_emp.erased_at as referrer_erased_at',
+        'c.applied_via_careers',
+        'c.pdpl_consented_at',
+        'c.cv_filename',
+        'c.cv_size_bytes',
+        'c.cv_storage_key',
         'c.years_experience',
         'c.matched_skills',
         'c.expected_wage',
@@ -667,11 +1052,128 @@ export const candidateGet = defineQuery({
       .where('c.id', '=', input.candidateId)
       .executeTakeFirst();
     if (!row) throw candidateNotFound();
+    const [interviewerNames, returningCounts] = await Promise.all([
+      loadInterviewerNames(
+        ctx,
+        row.active_interview_event_id !== null ? [row.interviewer_user_id] : [],
+      ),
+      loadReturningCounts(ctx, [row]),
+    ]);
+    return toCandidateView(row, interviewerNames, returningCounts);
+  },
+});
+
+export const candidateReturningHistory = defineQuery({
+  name: 'hr.recruiting.candidate.returning_history',
+  input: zHrCandidateRef,
+  access: MANAGERS,
+  sensitive: true,
+  target: (input) => ({ type: 'hr.candidate', id: input.candidateId }),
+  handler: async (ctx, input): Promise<HrCandidateReturningHistory> => {
+    const row = await ctx.trx
+      .selectFrom('ludy_hr.candidate as c')
+      .select(['c.id', 'c.legal_entity_id', 'c.email', 'c.phone', 'c.created_at', 'c.erased_at', 'c.pdpl_consented_at'])
+      .where('c.org_id', '=', ctx.orgId)
+      .where('c.id', '=', input.candidateId)
+      .executeTakeFirst();
+    if (!row) throw candidateNotFound();
+    const { totalCount, previousApplications } = await loadReturningApplications(ctx, row);
+    return {
+      candidateId: row.id,
+      returningCount: totalCount,
+      previousApplications,
+    };
+  },
+});
+
+function parseBookingSlots(raw: unknown): Array<{ startIso: string; endIso: string }> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<{ startIso: string; endIso: string }> = [];
+  for (const item of raw) {
+    if (
+      item &&
+      typeof item === 'object' &&
+      typeof (item as { startIso?: unknown }).startIso === 'string' &&
+      typeof (item as { endIso?: unknown }).endIso === 'string'
+    ) {
+      out.push({
+        startIso: (item as { startIso: string }).startIso,
+        endIso: (item as { endIso: string }).endIso,
+      });
+    }
+  }
+  return out;
+}
+
+export const interviewBookingLinkList = defineQuery({
+  name: 'hr.recruiting.interview_booking.list',
+  input: zHrCandidateRef,
+  access: MANAGERS,
+  target: (input) => ({ type: 'hr.candidate', id: input.candidateId }),
+  handler: async (ctx, input): Promise<HrInterviewBookingLinkItem[]> => {
+    const cand = await ctx.trx
+      .selectFrom('ludy_hr.candidate')
+      .select(['id', 'erased_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.candidateId)
+      .executeTakeFirst();
+    if (!cand) throw candidateNotFound();
+    if (cand.erased_at !== null) return [];
+
+    const rows = await ctx.trx
+      .selectFrom('ludy_hr.interview_booking_link')
+      .select([
+        'id',
+        'candidate_id',
+        'job_opening_id',
+        'interviewer_user_id',
+        'slot_options',
+        'time_zone',
+        'expires_at',
+        'status',
+        'chosen_starts_at',
+        'chosen_ends_at',
+        'booked_event_id',
+        'booked_at',
+        'cancelled_at',
+        'created_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('candidate_id', '=', cand.id)
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(50)
+      .execute();
+
     const interviewerNames = await loadInterviewerNames(
       ctx,
-      row.active_interview_event_id !== null ? [row.interviewer_user_id] : [],
+      rows.map((r) => r.interviewer_user_id),
     );
-    return toCandidateView(row, interviewerNames);
+    const nowMs = Date.now();
+    return rows.map((r) => {
+      const expiresMs = r.expires_at instanceof Date ? r.expires_at.getTime() : Date.parse(String(r.expires_at));
+      const effectiveStatus: HrInterviewBookingLinkStatus =
+        r.status === 'active' && Number.isFinite(expiresMs) && expiresMs <= nowMs
+          ? 'expired'
+          : (r.status as HrInterviewBookingLinkStatus);
+      return {
+        id: r.id,
+        candidateId: r.candidate_id,
+        jobOpeningId: r.job_opening_id,
+        interviewerUserId: r.interviewer_user_id,
+        interviewerName: r.interviewer_user_id ? (interviewerNames.get(r.interviewer_user_id) ?? null) : null,
+        slots: parseBookingSlots(r.slot_options),
+        timeZone: r.time_zone,
+        status: effectiveStatus,
+        expiresAt: isoInstant(r.expires_at),
+        chosenStartsAt: isoInstantNullable(r.chosen_starts_at),
+        chosenEndsAt: isoInstantNullable(r.chosen_ends_at),
+        bookedEventId: r.booked_event_id,
+        bookedAt: isoInstantNullable(r.booked_at),
+        cancelledAt: isoInstantNullable(r.cancelled_at),
+        createdAt: isoInstant(r.created_at),
+      };
+    });
   },
 });
 
@@ -775,6 +1277,7 @@ export const recruitingBriefRead = defineQuery({
       )
       .select([
         'c.id',
+        'c.legal_entity_id',
         'c.display_name',
         'c.email',
         'c.phone',
@@ -786,7 +1289,9 @@ export const recruitingBriefRead = defineQuery({
         'c.planned_start_on',
         'c.notes',
         'e.id as active_interview_event_id',
+        'c.created_at',
         'c.erased_at',
+        'c.pdpl_consented_at',
         'o.title as opening_title',
         'o.department_name as opening_department_name',
         'o.required_skills as opening_required_skills',
@@ -807,23 +1312,58 @@ export const recruitingBriefRead = defineQuery({
     const forbiddenSet = new Set<string>();
     const addForbidden = (v: string | null | undefined) => {
       const trimmed = v?.trim();
-      if (trimmed) forbiddenSet.add(trimmed);
+      if (!trimmed) return;
+      forbiddenSet.add(trimmed);
     };
-    addForbidden(row.display_name);
-    const nameParts = row.display_name.trim().split(/\s+/).filter(Boolean);
-    if (nameParts.length >= 3) {
-      const given = nameParts.slice(1).join(' ');
-      if (given.length >= 4) forbiddenSet.add(given);
-    }
-    addForbidden(row.email);
-    addForbidden(row.phone);
-    if (row.email) {
-      const localPart = row.email.split('@')[0]?.trim();
-      if (localPart && localPart.length >= 3) forbiddenSet.add(localPart);
-    }
+    const addCandidateForbidden = (name: string | null | undefined, email: string | null | undefined, phone: string | null | undefined) => {
+      addForbidden(name);
+      if (name) {
+        const nameParts = name.trim().split(/\s+/).filter(Boolean);
+        if (nameParts.length >= 3) {
+          const given = nameParts.slice(1).join(' ');
+          if (given.length >= 4) forbiddenSet.add(given);
+        }
+      }
+      addForbidden(email);
+      addForbidden(phone);
+      if (email) {
+        const localPart = email.split('@')[0]?.trim();
+        if (localPart && localPart.length >= 3) forbiddenSet.add(localPart);
+      }
+    };
+    addCandidateForbidden(row.display_name, row.email, row.phone);
 
     const includeNotes = input.includeNotes === true;
+    const { totalCount, rawPool } = await loadReturningApplications(ctx, row, {
+      includeLatestDetails: true,
+      includeNotes,
+    });
+    const latestPrev = rawPool[0] ?? null;
+    if (latestPrev) {
+      addCandidateForbidden(latestPrev.display_name, latestPrev.email, latestPrev.phone);
+    }
+
     const notes = includeNotes && row.notes && row.notes.trim() !== '' ? [row.notes.trim()] : [];
+    const returningApplicant: HrRecruitingBriefReturningApplicant | null = latestPrev
+      ? {
+          priorApplicationCount: totalCount,
+          previousOpeningTitle: latestPrev.opening_title,
+          previousStage: latestPrev.stage,
+          previousAppliedDate: isoDateNullable(latestPrev.created_at) ?? isoInstant(latestPrev.created_at).slice(0, 10),
+          previousYearsExperience: latestPrev.years_experience,
+          previousMatchedSkills: latestPrev.matched_skills,
+          previousScorecardCount: latestPrev.scorecardCount,
+          previousRecommendations: latestPrev.recommendations,
+          previousAverageScore: latestPrev.averageScore,
+          previousNotes: includeNotes
+            ? [
+                ...(latestPrev.notes && latestPrev.notes.trim() !== '' ? [latestPrev.notes.trim()] : []),
+                ...latestPrev.scorecardNotes,
+              ]
+            : [],
+        }
+      : null;
+
     return {
       candidateId: row.id,
       input: {
@@ -842,6 +1382,7 @@ export const recruitingBriefRead = defineQuery({
         startDate: isoDateNullable(row.planned_start_on),
         hasScheduledInterview: row.active_interview_event_id !== null,
         notes,
+        returningApplicant,
       },
       forbidden: [...forbiddenSet],
     };
@@ -869,6 +1410,9 @@ export const openingAdd = defineCommand({
     const skills = normalizeSkills(input.requiredSkills);
     const payFunction = input.payFunction ?? dept?.payFunction ?? 'admin';
     const departmentName = input.departmentName !== undefined ? input.departmentName : (dept?.name ?? null);
+    const publicEnabled = input.publicEnabled ?? false;
+    const publicDescription = input.publicDescription ?? null;
+    const workLocation = input.workLocation ?? null;
     const row = await ctx.trx
       .insertInto('ludy_hr.job_opening')
       .values({
@@ -883,6 +1427,9 @@ export const openingAdd = defineCommand({
         budget_min_wage: minWage,
         budget_max_wage: maxWage,
         required_skills: skills,
+        public_enabled: publicEnabled,
+        public_description: publicDescription,
+        work_location: workLocation,
         status: 'open',
         closed_at: null,
         created_by: userId,
@@ -899,6 +1446,7 @@ export const openingAdd = defineCommand({
       region: input.region,
       payFunction,
       skillsCount: skills.length,
+      publicEnabled,
       hasBudget: minWage !== null || maxWage !== null,
     });
     return {
@@ -933,6 +1481,9 @@ export const openingEdit = defineCommand({
       budget_min_wage: string | null;
       budget_max_wage: string | null;
       required_skills: string[];
+      public_enabled: boolean;
+      public_description: string | null;
+      work_location: string | null;
       updated_at: Date;
     }> = {};
     const changed: string[] = [];
@@ -981,6 +1532,18 @@ export const openingEdit = defineCommand({
     if (input.requiredSkills !== undefined) {
       set.required_skills = normalizeSkills(input.requiredSkills);
       changed.push('requiredSkills');
+    }
+    if (input.publicEnabled !== undefined) {
+      set.public_enabled = input.publicEnabled;
+      changed.push('publicEnabled');
+    }
+    if (input.publicDescription !== undefined) {
+      set.public_description = input.publicDescription;
+      changed.push('publicDescription');
+    }
+    if (input.workLocation !== undefined) {
+      set.work_location = input.workLocation;
+      changed.push('workLocation');
     }
 
     if (changed.length > 0) {
@@ -1039,13 +1602,19 @@ export const candidateAdd = defineCommand({
       legalEntityId = await resolveEntity(ctx, input.legalEntityId);
     }
     const skills = normalizeSkills(input.matchedSkills);
+    const referrerId = input.referredByEmployeeId
+      ? await resolveReferrerEmployee(ctx, input.referredByEmployeeId, legalEntityId)
+      : null;
+    const effectiveSource: HrCandidateSource =
+      referrerId !== null && input.source === 'direct' ? 'referral' : input.source;
     const row = await ctx.trx
       .insertInto('ludy_hr.candidate')
       .values({
         org_id: ctx.orgId,
         legal_entity_id: legalEntityId,
         opening_id: input.openingId ?? null,
-        source: input.source,
+        source: effectiveSource,
+        referred_by_employee_id: referrerId,
         display_name: input.displayName,
         email: input.email ?? null,
         phone: input.phone ?? null,
@@ -1056,6 +1625,9 @@ export const candidateAdd = defineCommand({
         agreed_wage: input.agreedWage ?? null,
         planned_start_on: input.plannedStartOn ?? null,
         notes: input.notes ?? null,
+        ...(input.pdplConsent === true
+          ? { pdpl_consented_at: ctx.now, pdpl_consent_version: HR_PDPL_CONSENT_VERSION }
+          : {}),
         created_by: userId,
         created_at: ctx.now,
         updated_at: ctx.now,
@@ -1073,7 +1645,8 @@ export const candidateAdd = defineCommand({
       candidateId: row.id,
       legalEntityId: row.legal_entity_id,
       openingId: input.openingId ?? null,
-      source: input.source,
+      source: effectiveSource,
+      hasReferrer: referrerId !== null,
       email: auditValue(CANDIDATE, 'email', input.email ?? null),
       phone: auditValue(CANDIDATE, 'phone', input.phone ?? null),
       skillsCount: skills.length,
@@ -1100,6 +1673,7 @@ export const candidateEdit = defineCommand({
     const set: Partial<{
       opening_id: string | null;
       source: HrCandidateSource;
+      referred_by_employee_id: string | null;
       display_name: string;
       email: string | null;
       phone: string | null;
@@ -1123,6 +1697,22 @@ export const candidateEdit = defineCommand({
     if (input.source !== undefined) {
       set.source = input.source;
       changed.push('source');
+    }
+    if (input.referredByEmployeeId !== undefined) {
+      if (input.referredByEmployeeId === null) {
+        set.referred_by_employee_id = null;
+      } else {
+        set.referred_by_employee_id = await resolveReferrerEmployee(
+          ctx,
+          input.referredByEmployeeId,
+          existing.legal_entity_id,
+        );
+        if (input.source === undefined && existing.source === 'direct') {
+          set.source = 'referral';
+          changed.push('source');
+        }
+      }
+      changed.push('referredByEmployeeId');
     }
     if (input.displayName !== undefined) {
       set.display_name = input.displayName;
@@ -1252,6 +1842,7 @@ export const candidateScheduleInterview = defineCommand({
   writes: [
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'calendar_event', CALENDAR_EVENT_COLUMNS),
     tableWrite(hrManifest.tables, 'ludy_hr', 'candidate', ['interview_event_id', 'interview_starts_at', 'interview_ends_at', 'stage', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'interview_booking_link', BOOKING_LINK_CANCEL_COLUMNS),
     CANDIDATE_STAGE_TRANSITION_WRITE,
   ],
   handler: async (ctx, input): Promise<HrCandidateInterviewScheduled> => {
@@ -1279,8 +1870,20 @@ export const candidateScheduleInterview = defineCommand({
 
     const interviewerUserId = await resolveInterviewerUserId(ctx, input.interviewerUserId);
 
-    // Serialize concurrent HR interview bookings on this interviewer's calendar inside this org (modules stay isolated per ADR-0031).
-    await acquireAdvisoryXactLock(ctx.trx, advisoryLockKey('ludy_hr.interview', ctx.orgId, interviewerUserId));
+    const prevEventOwner = existing.interview_event_id
+      ? await ctx.trx
+          .selectFrom('ludy_kernel.calendar_event')
+          .select('user_id')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', existing.interview_event_id)
+          .executeTakeFirst()
+      : undefined;
+
+    // Share host calendar lock key (`ludy_kernel.calendar_host`) with CRM bookings in sorted host order so CRM and HR bookings serialize cleanly.
+    const lockUserIds = [...new Set([prevEventOwner?.user_id, interviewerUserId].filter((id): id is string => Boolean(id)))].sort();
+    for (const uid of lockUserIds) {
+      await acquireAdvisoryXactLock(ctx.trx, hostCalendarLockKey(ctx.orgId, uid));
+    }
 
     const prevEvent = await lockLinkedInterviewEvent(ctx, existing.interview_event_id);
 
@@ -1347,6 +1950,26 @@ export const candidateScheduleInterview = defineCommand({
       .where('id', '=', existing.id)
       .execute();
 
+    // Cancel any active, non-expired 1-time self-booking links for this candidate in the same transaction
+    // so an older link cannot overwrite or conflict with the manually scheduled interview while preserving expired history.
+    const cancelledBookingLinks = await ctx.trx
+      .updateTable('ludy_hr.interview_booking_link')
+      .set({
+        status: 'cancelled',
+        cancelled_at: ctx.now,
+        cancelled_by: actorUserId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', existing.legal_entity_id)
+      .where('candidate_id', '=', existing.id)
+      .where('status', '=', 'active')
+      .where('expires_at', '>', ctx.now)
+      .returning('id')
+      .execute();
+    const cancelledBookingLinkCount = cancelledBookingLinks.length;
+    const cancelledBookingLinkIds = cancelledBookingLinks.map((row) => row.id);
+
     if (nextStage !== existing.stage) {
       await recordCandidateStageTransition(ctx, {
         legalEntityId: existing.legal_entity_id,
@@ -1363,6 +1986,8 @@ export const candidateScheduleInterview = defineCommand({
       eventId,
       interviewerUserId,
       cancelledPreviousEventId,
+      cancelledBookingLinkCount,
+      cancelledBookingLinkIds,
       fromStage: existing.stage,
       toStage: nextStage,
       startsAt: startsAt.toISOString(),
@@ -1595,6 +2220,10 @@ export const candidateHire = defineCommand({
   },
 });
 
+export interface HrCandidateEraseInternalResult extends HrCandidateEraseResult {
+  deletableCvStorageKey?: string;
+}
+
 export const candidateErase = defineCommand({
   name: 'hr.recruiting.candidate.erase',
   runsWhenOff: 'PDPL Art. 16 erasure of a job applicant while HR is off (#3447)',
@@ -1606,32 +2235,51 @@ export const candidateErase = defineCommand({
   writes: [
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'calendar_event', ['status', 'cancelled_by', 'cancelled_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'candidate', [
+      'referred_by_employee_id',
       'display_name',
       'email',
       'phone',
       'notes',
+      'cv_filename',
+      'cv_mime_type',
+      'cv_size_bytes',
+      'cv_sha256',
+      'cv_storage_key',
+      'cv_storage_generation',
       'interview_event_id',
       'interview_starts_at',
       'interview_ends_at',
       'erased_at',
       'updated_at',
     ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'interview_booking_link', BOOKING_LINK_CANCEL_COLUMNS),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'interview_scorecard', ['notes', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'job_offer', ['notes', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'record_minutes', ['summary', 'decisions', 'action_items', 'consent_subject_name', 'erased_at', 'updated_at']),
   ],
-  handler: async (ctx, input): Promise<HrCandidateEraseResult> => {
+  handler: async (ctx, input): Promise<HrCandidateEraseInternalResult> => {
     const userId = userOf(ctx.actor);
     const existing = await lockCandidate(ctx, input.candidateId);
     if (existing.erased_at !== null) throw candidateErased();
     if (existing.stage !== 'hired' && existing.stage !== 'rejected') {
       throw new DomainError('HR_CANDIDATE_STILL_IN_PIPELINE', 409, 'Chỉ xóa dữ liệu ứng viên sau khi đã nhận việc hoặc đã từ chối');
     }
+    const previousCvKey = existing.cv_storage_key;
     const cancelledInterviewEventId = await cancelLinkedInterviewEvent(ctx, userId, existing.interview_event_id);
     await ctx.trx
       .updateTable('ludy_hr.candidate')
       .set({
+        referred_by_employee_id: null,
         display_name: HR_ERASED_NAME,
         email: null,
         phone: null,
         notes: null,
+        cv_filename: null,
+        cv_mime_type: null,
+        cv_size_bytes: null,
+        cv_sha256: null,
+        cv_storage_key: null,
+        cv_storage_generation: null,
         interview_event_id: null,
         interview_starts_at: null,
         interview_ends_at: null,
@@ -1641,15 +2289,275 @@ export const candidateErase = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', existing.id)
       .execute();
+    let deletableCvStorageKey: string | undefined;
+    if (previousCvKey && previousCvKey.startsWith(`org/${ctx.orgId}/`)) {
+      const [otherCand, otherFile] = await Promise.all([
+        ctx.trx
+          .selectFrom('ludy_hr.candidate')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('cv_storage_key', '=', previousCvKey)
+          .limit(1)
+          .executeTakeFirst(),
+        ctx.trx
+          .selectFrom('ludy_kernel.file')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('storage_key', '=', previousCvKey)
+          .limit(1)
+          .executeTakeFirst(),
+      ]);
+      if (!otherCand && !otherFile) {
+        deletableCvStorageKey = previousCvKey;
+      }
+    }
+    await ctx.trx
+      .updateTable('ludy_hr.interview_scorecard')
+      .set({ notes: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('candidate_id', '=', existing.id)
+      .where('notes', 'is not', null)
+      .execute();
+    await ctx.trx
+      .updateTable('ludy_hr.job_offer')
+      .set({ notes: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('candidate_id', '=', existing.id)
+      .where('notes', 'is not', null)
+      .execute();
+    await ctx.trx
+      .updateTable('ludy_hr.interview_booking_link')
+      .set({ status: 'cancelled', cancelled_at: ctx.now, cancelled_by: userId, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('candidate_id', '=', existing.id)
+      .where('status', '=', 'active')
+      .execute();
+    await ctx.trx
+      .updateTable('ludy_hr.record_minutes')
+      .set({
+        summary: '[erased]',
+        decisions: sql`'[]'::jsonb`,
+        action_items: sql`'[]'::jsonb`,
+        consent_subject_name: HR_ERASED_NAME,
+        erased_at: sql`COALESCE(erased_at, ${ctx.now})`,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('candidate_id', '=', existing.id)
+      .where(
+        sql<boolean>`(erased_at IS NULL OR summary <> '[erased]' OR decisions <> '[]'::jsonb OR action_items <> '[]'::jsonb OR consent_subject_name <> ${HR_ERASED_NAME})`,
+      )
+      .execute();
     ctx.audit({
       candidateId: existing.id,
       legalEntityId: existing.legal_entity_id,
       stage: existing.stage,
       erasedAt: ctx.now.toISOString(),
-      cleared: ['displayName', 'email', 'phone', 'notes'],
+      cleared: ['displayName', 'email', 'phone', 'notes', 'cvFilename', 'scorecardNotes', 'offerNotes', 'recordMinutes'],
       cancelledInterviewEventId,
     });
-    return { candidateId: existing.id, erasedAt: ctx.now.toISOString() };
+    return {
+      candidateId: existing.id,
+      erasedAt: ctx.now.toISOString(),
+      ...(deletableCvStorageKey ? { deletableCvStorageKey } : {}),
+    };
+  },
+});
+
+export const interviewBookingLinkCreate = defineCommand({
+  name: 'hr.recruiting.interview_booking.create',
+  input: zHrInterviewBookingLinkCreate,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  noIdempotency: true,
+  target: (input) => ({ type: 'hr.candidate', id: input.candidateId }),
+  writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'interview_booking_link', BOOKING_LINK_INSERT_COLUMNS)],
+  handler: async (ctx, input): Promise<HrInterviewBookingLinkCreated> => {
+    const actorUserId = userOf(ctx.actor);
+    const existing = await lockCandidate(ctx, input.candidateId);
+    if (existing.erased_at !== null) throw candidateErased();
+    if (existing.stage === 'hired' || existing.stage === 'rejected') {
+      throw new DomainError(
+        'HR_CANDIDATE_STAGE_FINAL',
+        409,
+        'Không thể đặt lịch phỏng vấn cho ứng viên đã nhận việc hoặc đã từ chối',
+      );
+    }
+
+    const interviewerUserId = await resolveInterviewerUserId(ctx, input.interviewerUserId);
+    const { hours } = await workingHoursOf(ctx, interviewerUserId);
+    const timeZone = input.timeZone ?? hours.timeZone;
+
+    const nowMs = ctx.now.getTime();
+    const maxHorizonMs = nowMs + 90 * 86_400_000;
+    const parsedSlots = input.slots.map((s) => ({
+      startMs: Date.parse(s.startIso),
+      endMs: Date.parse(s.endIso),
+      startIso: new Date(Date.parse(s.startIso)).toISOString(),
+      endIso: new Date(Date.parse(s.endIso)).toISOString(),
+    }));
+    for (const s of parsedSlots) {
+      const durationMin = (s.endMs - s.startMs) / 60_000;
+      if (
+        !Number.isFinite(durationMin) ||
+        durationMin < INTERVIEW_DURATION_MIN_MINUTES ||
+        durationMin > INTERVIEW_DURATION_MAX_MINUTES
+      ) {
+        throw new DomainError(
+          'HR_INTERVIEW_DURATION_INVALID',
+          422,
+          `Thời lượng phỏng vấn từ ${INTERVIEW_DURATION_MIN_MINUTES} đến ${INTERVIEW_DURATION_MAX_MINUTES} phút`,
+        );
+      }
+      if (s.startMs <= nowMs || s.endMs > maxHorizonMs) {
+        throw new DomainError(
+          'HR_INTERVIEW_BOOKING_SLOT_INVALID',
+          422,
+          'Các khung giờ mời phỏng vấn phải nằm trong tương lai và không quá 90 ngày tới',
+        );
+      }
+    }
+
+    const exceptEventId = existing.interview_event_id ?? undefined;
+    let overlapQuery = ctx.trx
+      .selectFrom('ludy_kernel.calendar_event')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('user_id', '=', interviewerUserId)
+      .where('status', '=', 'active')
+      .where((eb) =>
+        eb.or(
+          parsedSlots.map((s) =>
+            eb.and([eb('starts_at', '<', new Date(s.endMs)), eb('ends_at', '>', new Date(s.startMs))]),
+          ),
+        ),
+      );
+    if (exceptEventId !== undefined) {
+      overlapQuery = overlapQuery.where('id', '<>', exceptEventId);
+    }
+    const busyHit = await overlapQuery.limit(1).executeTakeFirst();
+    if (busyHit) {
+      throw new DomainError('HR_INTERVIEW_SLOT_TAKEN', 409, 'Khung giờ này đã có lịch bận, hãy chọn giờ khác');
+    }
+
+    const live = await ctx.trx
+      .selectFrom('ludy_hr.interview_booking_link')
+      .select((eb) => eb.fn.countAll<string>().as('n'))
+      .where('org_id', '=', ctx.orgId)
+      .where('candidate_id', '=', existing.id)
+      .where('status', '=', 'active')
+      .where('expires_at', '>', ctx.now)
+      .executeTakeFirstOrThrow();
+    if (Number(live.n) >= MAX_ACTIVE_BOOKING_LINKS_PER_CANDIDATE) {
+      throw new DomainError(
+        'HR_INTERVIEW_BOOKING_LIMIT',
+        409,
+        `Ứng viên này đã có ${MAX_ACTIVE_BOOKING_LINKS_PER_CANDIDATE} liên kết đặt lịch đang hiệu lực; hãy hủy bớt trước khi tạo mới`,
+      );
+    }
+
+    const token = randomBytes(32).toString('base64url');
+    const tokenHash = sha256Hex(token);
+    const expiresAt = new Date(nowMs + input.expiresInHours * 3_600_000);
+    const sortedSlots = [...parsedSlots]
+      .sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs)
+      .map(({ startIso, endIso }) => ({ startIso, endIso }));
+
+    const inserted = await ctx.trx
+      .insertInto('ludy_hr.interview_booking_link')
+      .values({
+        org_id: ctx.orgId,
+        legal_entity_id: existing.legal_entity_id,
+        candidate_id: existing.id,
+        job_opening_id: existing.opening_id,
+        interviewer_user_id: interviewerUserId,
+        token_hash: tokenHash,
+        slot_options: JSON.stringify(sortedSlots),
+        time_zone: timeZone,
+        expires_at: expiresAt,
+        status: 'active',
+        created_by: actorUserId,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({
+      candidateId: existing.id,
+      legalEntityId: existing.legal_entity_id,
+      linkId: inserted.id,
+      interviewerUserId,
+      slotCount: sortedSlots.length,
+      expiresAt: expiresAt.toISOString(),
+    });
+
+    return {
+      linkId: inserted.id,
+      candidateId: existing.id,
+      interviewerUserId,
+      token,
+      path: `${HR_INTERVIEW_BOOKING_PAGE_PATH}#${token}`,
+      timeZone,
+      expiresAt: expiresAt.toISOString(),
+      slots: sortedSlots,
+    };
+  },
+});
+
+export const interviewBookingLinkCancel = defineCommand({
+  name: 'hr.recruiting.interview_booking.cancel',
+  input: zHrInterviewBookingLinkCancel,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  target: (input) => ({ type: 'hr.candidate', id: input.candidateId }),
+  writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'interview_booking_link', BOOKING_LINK_CANCEL_COLUMNS)],
+  handler: async (ctx, input): Promise<HrInterviewBookingLinkCancelled> => {
+    const actorUserId = userOf(ctx.actor);
+    const existing = await lockCandidate(ctx, input.candidateId);
+    if (existing.erased_at !== null) throw candidateErased();
+
+    const link = await ctx.trx
+      .selectFrom('ludy_hr.interview_booking_link')
+      .select(['id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('candidate_id', '=', existing.id)
+      .where('id', '=', input.linkId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!link) {
+      throw new DomainError('HR_INTERVIEW_BOOKING_NOT_FOUND', 404, 'Không tìm thấy liên kết đặt lịch phỏng vấn này');
+    }
+    if (link.status === 'booked') {
+      throw new DomainError('HR_INTERVIEW_BOOKING_ALREADY_USED', 409, 'Liên kết đặt lịch phỏng vấn này đã được sử dụng');
+    }
+    if (link.status === 'active') {
+      await ctx.trx
+        .updateTable('ludy_hr.interview_booking_link')
+        .set({
+          status: 'cancelled',
+          cancelled_at: ctx.now,
+          cancelled_by: actorUserId,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', link.id)
+        .execute();
+    }
+
+    ctx.audit({
+      candidateId: existing.id,
+      legalEntityId: existing.legal_entity_id,
+      linkId: link.id,
+      previousStatus: link.status,
+    });
+    return {
+      linkId: link.id,
+      candidateId: existing.id,
+      status: 'cancelled',
+    };
   },
 });
 
@@ -1681,6 +2589,8 @@ export const hrRecruitingCommands = [
   candidateCancelInterview,
   candidateHire,
   candidateErase,
+  interviewBookingLinkCreate,
+  interviewBookingLinkCancel,
   recruitingBriefAudit,
 ];
 
@@ -1688,7 +2598,9 @@ export const hrRecruitingQueries = [
   openingList,
   candidateList,
   candidateGet,
+  candidateReturningHistory,
   interviewersList,
   interviewSlotsQuery,
+  interviewBookingLinkList,
   recruitingBriefRead,
 ];

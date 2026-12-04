@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { en } from '../src/i18n/messages/en.ts';
+import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
@@ -70,9 +71,16 @@ describe('Settings cards hold a button, not an open form (#3608)', () => {
 
   it('bank account numbers: a button opens the dialog, and the list stays first', () => {
     const html = render(<BankAccountNumbersCard canManage />);
+    expect(html).toContain('role="region"');
+    expect(html).toContain(`aria-label="${en.bankAccountNumbers.title}"`);
+    expect(html).toMatch(new RegExp(`<div[^>]*data-slot="card"[^>]*role="region"[^>]*aria-label="${en.bankAccountNumbers.title}"`));
     expect(html).not.toContain('<form');
     expect(html).toContain(`>${en.bankAccountNumbers.addTitle}<`);
     expect(html.indexOf('0123456789')).toBeLessThan(html.indexOf(`>${en.bankAccountNumbers.addTitle}<`));
+    const viHtml = render(<BankAccountNumbersCard canManage />, 'vi');
+    expect(viHtml).toContain('role="region"');
+    expect(viHtml).toContain(`aria-label="${viMessages.bankAccountNumbers.title}"`);
+    expect(render(<BankAccountNumbersCard canManage={false} />)).toBe('');
   });
 
   it('chart of accounts: a button for a sub-account, only for who manages', () => {

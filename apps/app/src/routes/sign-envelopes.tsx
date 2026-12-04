@@ -14,8 +14,10 @@ import { Label } from '@ludy/ui/components/label';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
+import { AuditDossierDialog } from '../components/sign/audit-dossier-dialog.tsx';
 import { ContractDrafterDialog } from '../components/sign/contract-drafter-dialog.tsx';
 import { ContractVaultBar } from '../components/sign/contract-vault-bar.tsx';
+import { FollowupEnvelopeDialog } from '../components/sign/followup-envelope-dialog.tsx';
 import {
   DocxConversionNotice,
   DocxWarningsAlert,
@@ -60,6 +62,7 @@ import {
   type SignObligationRenewalListItem,
 } from '../lib/sign-api.ts';
 import type { SignEnvelopeStatus, SignRoutingMode } from '../lib/sign-fields.ts';
+import type { SignFollowupRelationshipKind } from '../lib/sign-api.ts';
 import { buildInPersonSigningUrl, buildSigningUrl, copyTextToClipboard } from '../lib/sign-hash.ts';
 import { toast } from '../lib/toast.ts';
 import { DataTable, Empty, ErrorText, PageHeader, PeekSheet, TableSkeleton } from '../components/ui.tsx';
@@ -1285,6 +1288,15 @@ export function SignEnvelopesPage() {
   const [authVerifyEpoch, setAuthVerifyEpoch] = useState(0);
   const [diffOpen, setDiffOpen] = useState(false);
   const [drafterOpen, setDrafterOpen] = useState(false);
+  const [dossierOpen, setDossierOpen] = useState(false);
+  const [followupTarget, setFollowupTarget] = useState<{
+    parentEnvelopeId: string;
+    parentTitle: string;
+    defaultRelationshipKind?: SignFollowupRelationshipKind | undefined;
+    defaultExpiryDate?: string | null | undefined;
+    defaultContractValue?: string | null | undefined;
+    defaultCurrency?: string | null | undefined;
+  } | null>(null);
   const [sharedLinkDialog, setSharedLinkDialog] = useState<{ title: string; url: string } | null>(null);
   const [pendingRowAction, setPendingRowAction] = useState<{ id: string; kind: 'zalo' | 'remind' | 'sealed' } | null>(null);
   const [inPersonModal, setInPersonModal] = useState<{
@@ -1315,6 +1327,7 @@ export function SignEnvelopesPage() {
     setVerifiedNoticeSessions(new Set());
     setDiffOpen(false);
     setDrafterOpen(false);
+    setFollowupTarget(null);
     setPendingRowAction(null);
     const unsubscribePendingStore = subscribePendingDocxListNotices(() => {
       if (!cancelled && mountedRef.current) {
@@ -1500,6 +1513,11 @@ export function SignEnvelopesPage() {
   // Meeting-minutes envelopes are read by all meeting readers, but only creators, owners, or admins may act on them (#4530).
   const canActOnEnvelope = (item: Pick<SignEnvelopeSummary, 'createdBy' | 'sourceKind'>): boolean =>
     canWriteSign && (item.sourceKind !== 'meeting_minutes' || canManageEnvelope(item));
+  const canCreateFollowupFor = (item: Pick<SignEnvelopeSummary, 'sourceKind' | 'status'>): boolean =>
+    canWriteSign &&
+    item.status === 'completed' &&
+    item.sourceKind !== 'meeting_minutes' &&
+    (item.sourceKind !== 'hr_contract' || roleHere === 'owner' || roleHere === 'admin');
   const isRenewalsTab = tab === 'renewals';
 
   const envelopesQuery = useQuery({
@@ -1883,33 +1901,52 @@ export function SignEnvelopesPage() {
         title={t('title')}
         subtitle={t('subtitle')}
         actions={
-          canWriteSign ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setDiffOpen(true)}
-                data-testid="sign-open-version-diff-btn"
-              >
-                {t('diff.openButton')}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setDrafterOpen(true)}
-                data-testid="sign-open-drafter-btn"
-              >
-                {t('drafter.openButton')}
-              </Button>
-              <Button
-                type="button"
-                onClick={() => setCreateOpen(true)}
-                data-testid="sign-new-envelope-btn"
-              >
-                {t('createButton')}
-              </Button>
-            </div>
-          ) : undefined
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/o/$slug/sign/verify"
+              params={{ slug }}
+              className={buttonVariants({ variant: 'outline' })}
+              data-testid="sign-verify-link"
+            >
+              {t('navVerify')}
+            </Link>
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11"
+              onClick={() => setDossierOpen(true)}
+              data-testid="sign-open-audit-dossier-btn"
+            >
+              {t('dossier.openButton')}
+            </Button>
+            {canWriteSign ? (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setDiffOpen(true)}
+                  data-testid="sign-open-version-diff-btn"
+                >
+                  {t('diff.openButton')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setDrafterOpen(true)}
+                  data-testid="sign-open-drafter-btn"
+                >
+                  {t('drafter.openButton')}
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() => setCreateOpen(true)}
+                  data-testid="sign-new-envelope-btn"
+                >
+                  {t('createButton')}
+                </Button>
+              </>
+            ) : null}
+          </div>
         }
       />
 
@@ -2146,6 +2183,27 @@ export function SignEnvelopesPage() {
                           >
                             {t('peek.inspect')}
                           </Button>
+                          {canCreateFollowupFor(item) ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="max-md:min-h-11"
+                              onClick={() =>
+                                setFollowupTarget({
+                                  parentEnvelopeId: item.id,
+                                  parentTitle: item.title,
+                                  defaultRelationshipKind: 'renewal',
+                                  defaultExpiryDate: obligation.expiryDate,
+                                  defaultContractValue: obligation.contractValue,
+                                  defaultCurrency: obligation.currency,
+                                })
+                              }
+                              data-testid="sign-renewal-followup-btn"
+                            >
+                              {t('followup.openButton')}
+                            </Button>
+                          ) : null}
                           {isSealed ? (
                             <Button
                               type="button"
@@ -2376,6 +2434,27 @@ export function SignEnvelopesPage() {
                   data-testid="sign-peek-in-person"
                 >
                   {t('actions.startInPerson')}
+                </Button>
+              ) : null}
+              {canCreateFollowupFor(activeEnvelope) ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  onClick={() =>
+                    setFollowupTarget({
+                      parentEnvelopeId: activeEnvelope.id,
+                      parentTitle: activeEnvelope.title,
+                      defaultRelationshipKind: isRenewalsTab ? 'renewal' : 'addendum',
+                      defaultExpiryDate: activeRenewal?.obligation.expiryDate ?? null,
+                      defaultContractValue: activeRenewal?.obligation.contractValue ?? null,
+                      defaultCurrency: activeRenewal?.obligation.currency ?? null,
+                    })
+                  }
+                  data-testid="sign-peek-followup-btn"
+                >
+                  {t('followup.openButton')}
                 </Button>
               ) : null}
               {activeEnvelopeIsSealed ? (
@@ -2614,6 +2693,15 @@ export function SignEnvelopesPage() {
         />
       ) : null}
 
+      {dossierOpen ? (
+        <AuditDossierDialog
+          open={dossierOpen}
+          onOpenChange={setDossierOpen}
+          orgSlug={slug || undefined}
+          canUseVy={canAskVy}
+        />
+      ) : null}
+
       {drafterOpen ? (
         <ContractDrafterDialog
           open={drafterOpen}
@@ -2629,6 +2717,25 @@ export function SignEnvelopesPage() {
             await queryClient.invalidateQueries({ queryKey: ['sign', 'templates'] });
             if (slug) {
               await navigate({ to: '/o/$slug/sign/templates', params: { slug } });
+            }
+          }}
+        />
+      ) : null}
+
+      {followupTarget ? (
+        <FollowupEnvelopeDialog
+          parentEnvelopeId={followupTarget.parentEnvelopeId}
+          parentTitle={followupTarget.parentTitle}
+          defaultRelationshipKind={followupTarget.defaultRelationshipKind}
+          defaultExpiryDate={followupTarget.defaultExpiryDate}
+          defaultContractValue={followupTarget.defaultContractValue}
+          defaultCurrency={followupTarget.defaultCurrency}
+          onClose={() => setFollowupTarget(null)}
+          onCreated={async (newEnvelopeId) => {
+            setFollowupTarget(null);
+            await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
+            if (slug) {
+              await navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
             }
           }}
         />

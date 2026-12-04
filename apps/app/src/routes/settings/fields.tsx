@@ -218,8 +218,7 @@ export function TaxCalendarField({ canManage }: { canManage: boolean }) {
       onSuccess: async () => {
         setDraft(null);
         setEditing(false);
-        await queryClient.invalidateQueries({ queryKey: orpc.org.taxProfile.key() });
-        await queryClient.invalidateQueries({ queryKey: orpc.me.clients.key() });
+        await queryClient.invalidateQueries();
       },
     }),
   );

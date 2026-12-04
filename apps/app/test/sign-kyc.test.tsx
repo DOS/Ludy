@@ -13,7 +13,8 @@ import type { SignKycListResultContract } from '../src/lib/sign-api.ts';
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   return {
-    orpc: {},
+    // The AI triggers read the org's AI meter before the click (#6170); no answer here means unknown, which never blocks.
+    orpc: { ai: { meter: { queryOptions: () => ({ queryKey: ['ai', 'meter'], queryFn: () => Promise.reject(new Error('not fetched')) }) } } },
     queryClient: new QC(),
     client: {},
     errorMessage: (e: unknown) => String(e),
@@ -192,6 +193,22 @@ describe('EnvelopeKycCard i18n, accessibility, and tainted Vy proposal UI (#4443
     expect(htmlEn).toContain('Check with Vy');
     expect(htmlEn).toContain('Proposal');
     expect(htmlEn).toContain('Mark as matched');
+  });
+
+  it('says before the click that AI is off: the Vy check is aria-disabled with the reason, the deterministic check stays live (#6170)', () => {
+    const qc = new QueryClient();
+    qc.setQueryData(['sign', 'kyc', ENV_ID], makeKycData(true));
+    qc.setQueryData(['ai', 'meter'], { aiOn: false, state: 'none', percent: null, scope: null, resetAt: '2026-12-31T17:00:00.000Z' });
+    const html = renderEn(<EnvelopeKycCard envelopeId={ENV_ID} hasUploadedAttachments={true} onDownloadAttachment={() => {}} />, qc);
+
+    const vyButton = new RegExp(`<button(?=[^>]*data-testid="sign-kyc-analyze-vy-${FIELD_ID}")[^>]*>`).exec(html)?.[0] ?? '';
+    expect(vyButton).toContain('aria-disabled="true"');
+    expect(vyButton).toContain('data-ai-blocked="off"');
+    expect(html).toContain('AI is off.');
+
+    const ruleButton = new RegExp(`<button(?=[^>]*data-testid="sign-kyc-run-deterministic-${FIELD_ID}")[^>]*>`).exec(html)?.[0] ?? '';
+    expect(ruleButton).not.toBe('');
+    expect(ruleButton).not.toContain('aria-disabled');
   });
 
   it('hides write and AI trigger buttons for read-only viewers while showing findings and preview controls', () => {

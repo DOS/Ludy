@@ -12,12 +12,13 @@ import {
   UPLOAD_PURPOSES,
   VOUCHER_COMMAND,
   VOUCHER_TYPES,
-  zAccountCode,
   zBulkApproveItems,
   zExchangeRate,
   zId,
+  zLineAccount,
   zLocalDate,
   zLookupHint,
+  AD_WRITE_PROVIDERS,
   zProposalSignature,
   zPurchaseProposal,
   zRole,
@@ -33,12 +34,13 @@ import {
   type Runtime,
   type UserActor,
 } from '@ludy/kernel-runtime';
+import { acquireChannelLocksForStoredRow } from './advisory-lock.ts';
 import { agentCommands } from './agents.ts';
 import { channelCommands } from './channels.ts';
 import { extensionCommands } from './extension.ts';
 import { mcpCommands } from './mcp.ts';
 import { conversationProposalCommands } from './engage-proposals.ts';
-import { conversationCommands } from './conversations.ts';
+import { buildConversationCommands, conversationCommands } from './conversations.ts';
 import { engageWakeCommands } from './engage-wake.ts';
 import { mcpEngageWriteCommands } from './mcp-write.ts';
 import {
@@ -65,7 +67,7 @@ import { personalDataCommands } from './personal-data.ts';
 import { notificationCommands } from './notifications.ts';
 import { pushCommands } from './push.ts';
 import { nativePushCommands } from './native-push.ts';
-import { INBOUND_RECEIVE_WRITES, inboxItemCommands, raiseOriginalNeeded } from './inbox-items.ts';
+import { FILE_INGEST_WRITES, INBOUND_RECEIVE_WRITES, inboxItemCommands, raiseOriginalNeeded } from './inbox-items.ts';
 import { savedViewCommands } from './saved-views.ts';
 import { todayMailCommands } from './today-mail.ts';
 import { offboardingCommands } from './offboarding.ts';
@@ -82,6 +84,7 @@ import { numberingCommands } from './numbering.ts';
 import { cancelMemberVyRuns, memberVyCommands } from './member-vy.ts';
 import { roleCommands } from './roles.ts';
 import { calendarCommands } from './calendar.ts';
+import { dropMemberCalendarConnections } from './calendar-connections.ts';
 import { meetingPlatformCommands } from './meeting-platform.ts';
 import { proposalReminderCommands } from './proposal-reminders.ts';
 import { PROPOSAL_PREPARERS, REQUESTABLE, preparedCoAuthors, preparedEntity, resubmitProposal, zPreparedProposal } from './proposal-resubmit.ts';
@@ -89,8 +92,10 @@ import { aiBudgetCommands } from './ai-budget.ts';
 import { usageCommands } from './usage-limits.ts';
 import { userStatusCommands } from './user-status.ts';
 import { subjectKeyCommands } from './subject-key-reseal.ts';
+import { hrMinutesAttachCommands } from './hr-minutes-attach.ts';
 import { taxCalendarCommands } from './tax-calendar.ts';
 import { lockChartChanges, positionsHeldBy, rerouteStrandedTasks } from './task-reroute.ts';
+import { coworkerChatCommands } from './coworker-chat.ts';
 
 const MEMBERS = ['owner', 'admin', 'member'] as const;
 // The command that records an invoice proposal (a purchase or a sale).
@@ -139,13 +144,54 @@ const PROPOSAL_COMMANDS = new Set([
 ]);
 // The proposals a user may ask for and their preparers: PROPOSAL_PREPARERS in proposal-resubmit.ts.
 const ADMINS = ['owner', 'admin'] as const;
+
+// Ads write connections require an active owner; demoting or removing their connector closes them synchronously so the
+// sealed revoke path runs immediately and canRunAds stops without waiting for the orphan sweep (#2365).
+// Canonical lock order across membership and channel commands (#5970):
+//   lockChartChanges -> tenant_member (FOR UPDATE here, FOR SHARE in kernel.channel.connect)
+//   -> channel advisory locks in (provider, external_account_id) order -> channel_connection FOR UPDATE (by id).
+// Plain-reads candidates in canonical (provider, external_account_id, id) order, acquires channel advisory locks
+// before any channel_connection FOR UPDATE lock (preventing AB-BA deadlocks with connect/disconnect), and re-checks
+// `connected_by` under FOR UPDATE so a concurrent reconnect by another owner is never closed.
+async function closeMemberAdWriteConnections(ctx: Pick<CommandContext, 'orgId' | 'trx' | 'run'>, userId: string): Promise<void> {
+  const candidates = await ctx.trx
+    .selectFrom('ludy_kernel.channel_connection')
+    .select(['id', 'provider', 'external_account_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('connected_by', '=', userId)
+    .where('provider', 'in', [...AD_WRITE_PROVIDERS])
+    .where('status', '!=', 'revoked')
+    .orderBy('provider', 'asc')
+    .orderBy('external_account_id', 'asc')
+    .orderBy('id', 'asc')
+    .execute();
+  const lockedKeys = new Set<string>();
+  for (const row of candidates) {
+    const key = `${row.provider}\0${row.external_account_id}`;
+    if (lockedKeys.has(key)) continue;
+    lockedKeys.add(key);
+    await acquireChannelLocksForStoredRow(ctx.trx, ctx.orgId, row.provider, row.external_account_id);
+  }
+  for (const row of candidates) {
+    const stillOwned = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', row.id)
+      .where('connected_by', '=', userId)
+      .where('status', '!=', 'revoked')
+      .forUpdate()
+      .executeTakeFirst();
+    if (stillOwned) await ctx.run('kernel.channel.disconnect', { connectionId: row.id });
+  }
+}
 // Approving executes an R3 command that posts to the ledger, so only roles that may post approve: owner and admin,
 // and a member holding the approval permission through an org-wide role assignment (the commands' `permission`,
 // #1279). This is the coarse gate; the approval policy in approval.ts (snapshot, live role or permission, four-eyes)
 // decides per proposal.
 const APPROVERS = ADMINS;
 
-const zLineAccounts = z.array(z.object({ lineNo: z.number().int().positive(), debitAccount: zAccountCode })).max(1000);
+const zLineAccounts = z.array(zLineAccount).max(1000);
 
 // Membership and role changes are R3 (plan §4.7): they need a fresh second factor (P11, ADR-0028). Nobody joins an
 // org without consent: members join by accepting an invite (invites.ts, #35); there is no direct add.
@@ -247,6 +293,7 @@ export const changeMemberRole = defineCommand({
     // A viewer holds vy.use only through a grant or a role: the live runs of a member made a viewer end first, while the caller is still an owner (the definer answers
     // owners and admins only, and a self-demotion would otherwise lock the caller out of it).
     if (input.role === 'viewer') await cancelMemberVyRuns(ctx, { userId: input.userId }, 'ROLE_CHANGED');
+    if (input.role !== 'owner') await closeMemberAdWriteConnections(ctx, input.userId);
     await keepingChiefAccountant(() =>
       ctx.trx.updateTable('ludy_kernel.tenant_member').set({ role: input.role }).where('org_id', '=', ctx.orgId).where('user_id', '=', input.userId).execute(),
     );
@@ -318,8 +365,13 @@ export const removeMember = defineCommand({
     const seats = await positionsHeldBy(ctx, input.userId);
     // Their live runs of Vy end with their membership (ADR-0049 decision 1): the run policy hides them from every other context.
     const cancelledVyRuns = await cancelMemberVyRuns(ctx, { userId: input.userId }, 'MEMBER_REMOVED');
+    await closeMemberAdWriteConnections(ctx, input.userId);
     // Removing the last chief accountant under the accountant preset is refused (#1402).
     await keepingChiefAccountant(() => ctx.trx.deleteFrom('ludy_kernel.tenant_member').where('org_id', '=', ctx.orgId).where('user_id', '=', input.userId).execute());
+    // Retire the removed member's non-disconnecting calendar connections in this org (#2135, #5839): deletes expired
+    // and credential-less connections directly, and moves credentialed active connections to disconnecting (clearing busy
+    // blocks, event links, and agenda cache immediately so the worker revokes the provider grant before deleting).
+    const droppedCalendarConnections = await dropMemberCalendarConnections(ctx, input.userId);
     // The removed member's pending invites go with them (they already stop working at acceptance while the inviter is
     // not a member; revoking them keeps them from coming back if the person is invited again later).
     const revokedInvites = await ctx.trx
@@ -337,6 +389,7 @@ export const removeMember = defineCommand({
       revoked_invites: revokedInvites.map((r) => r.id),
       revoked_invites_to_member: addressedInvites.map((r) => r.id),
       cancelled_vy_runs: cancelledVyRuns,
+      dropped_calendar_connections: droppedCalendarConnections,
     });
     await rerouteStrandedTasks(ctx, seats);
     await ctx.activity('kernel.member', input.userId, 'member.removed', `Xóa thành viên (${target.role})`);
@@ -355,6 +408,7 @@ export const ingestFile = defineCommand({
   risk: 'R2',
   sideEffect: 'external',
   access: MEMBERS,
+  writes: FILE_INGEST_WRITES,
   handler: async (ctx, input) => {
     const filed = await ingestFileRow(ctx, input, ctx.actor.type === 'user' ? ctx.actor.userId : null);
     // The same document uploaded again in another entity (#1764): read again there when it may be.
@@ -735,8 +789,8 @@ function changesContent(payload: unknown, lineAccounts: z.infer<typeof zLineAcco
   if (lineAccounts.length === 0) return false;
   const parsed = zPurchaseProposal.safeParse(payload);
   if (!parsed.success) return true;
-  const stored = new Map(parsed.data.lines.map((l) => [l.lineNo, l.debitAccount]));
-  return lineAccounts.some((l) => stored.get(l.lineNo) !== l.debitAccount);
+  const stored = new Map(parsed.data.lines.map((l) => [l.lineNo, l.account]));
+  return lineAccounts.some((l) => stored.get(l.lineNo) !== l.account);
 }
 
 // Edits a pending proposal: the new content becomes a new revision authored by the editor (plan §8.3), and
@@ -969,9 +1023,17 @@ export const BULK_ITEM_REFUSALS: ReadonlySet<string> = new Set([
   'ENTRY_IS_REVERSAL',
   'REVERSAL_DATE_BEFORE_ENTRY',
   'OPENING_REVERSAL_DATE',
-  // Posting a cash or bank voucher (finance.voucher.record, #327).
+  // Posting a cash or bank voucher (finance.voucher.record, #327) and foreign-currency settlements (#963).
   'VOUCHER_INVALID',
   'PARTY_NOT_FOUND',
+  'FX_DOCUMENT_NOT_OPEN',
+  'FX_INVOICE_OVERSETTLED',
+  'FX_SETTLEMENT_STALE',
+  'FX_DATE_BEFORE_INVOICE',
+  'FX_PARTY_MISMATCH',
+  'FX_PAID_AMOUNT_MISMATCH',
+  'FX_SETTLEMENT_INVALID',
+  'FX_SETTLEMENT_EXISTS',
   // A voucher made from a bank statement line (#326): the line no longer fits it, or another voucher settled it.
   'BANK_LINE_NOT_FOUND',
   'BANK_LINE_MISMATCH',
@@ -1264,7 +1326,6 @@ const otherKernelCommands = [
   ...channelCommands,
   ...extensionCommands,
   ...mcpCommands,
-  ...conversationCommands,
   ...conversationProposalCommands,
   ...engageWakeCommands,
   ...mcpEngageWriteCommands,
@@ -1291,6 +1352,8 @@ const otherKernelCommands = [
   ...userStatusCommands,
   ...personalDataCommands,
   ...subjectKeyCommands,
+  ...hrMinutesAttachCommands,
+  ...coworkerChatCommands,
 ];
 
 // The kernel's commands; options.orgCreateLimits sets the org creation limits (default DEFAULT_ORG_CREATE_LIMITS),
@@ -1311,6 +1374,8 @@ export function buildKernelCommands(
     appBusy?: Readonly<Record<string, AppBusyProbe>>;
     // Deployment modules and org entitlements for effective module checks (kernel.member.home_layout.save).
     apps?: HomeLayoutAppsOptions;
+    // Per-org daily Google/YouTube Data API quota cap across all of an org's YouTube channels (#3149).
+    youtubeOrgDailyBudget?: number | undefined;
   } = {},
 ) {
   return [
@@ -1321,6 +1386,7 @@ export function buildKernelCommands(
       ? inviteCreateCommand(options.inviteLimits, { messageIdDomain: options.messageIdDomain })
       : createInvite,
     ...otherKernelCommands,
+    ...(options.youtubeOrgDailyBudget !== undefined ? buildConversationCommands({ youtubeOrgDailyBudget: options.youtubeOrgDailyBudget }) : conversationCommands),
     ...taxLookupCommands,
     ...homeLayoutCommands(options.apps ? { apps: options.apps } : {}),
     setAppCommand({ ...(options.shippedModules ? { shipped: options.shippedModules } : {}), ...(options.appBusy ? { busy: options.appBusy } : {}) }),

@@ -4,15 +4,16 @@
 // words) that show it, or "not heard". Code checked every claim before it got here: a "covered" line cites transcript lines that exist, and one without such a line was already turned into "not heard". There is no
 // score and nothing about a person; the answer lives only in this component's state and is never stored. A cited line opens the transcript at its time.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { ADHERENCE_LINE_CHARS, ADHERENCE_TYPED_MAX, type AdherenceAnswer, type AdherenceStatus } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText } from './ui.tsx';
 import { askBlocked } from './meeting-ask.tsx';
+import { AiActionButton } from './ai-action-button.tsx';
+import { useAiAvailability } from '../lib/ai-availability.ts';
 import { clock } from './meeting-transcript.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
@@ -95,21 +96,22 @@ function Vy({ meetingId, typed, ready, onJump }: { meetingId: string; typed: str
   const ask = useTranslations('meetings.ask');
   const f = useFormat();
   const status = useQuery({ ...orpc.meetings.adherence.status.queryOptions({ input: { meetingId } }), ...READ_ONCE });
-  const meter = useQuery({ ...orpc.ai.meter.queryOptions({ input: { module: 'meetings' } }), staleTime: 15_000 });
+  const ai = useAiAvailability('meetings');
+  const blockedId = useId();
   const check = useMutation({ mutationFn: (): Promise<AdherenceAnswer> => orpc.meetings.adherence.check.call({ meetingId, typed }) });
   if (!status.data) return null;
-  const blocked = askBlocked(asAsk(status.data), meter.data);
+  const blocked = askBlocked(asAsk(status.data), ai.status);
   if (blocked === 'off' || blocked === 'noModel') return null;
   const cost = status.data.estimate?.cost ?? null;
   const tokens = status.data.estimate ? status.data.estimate.inputTokens + status.data.estimate.outputTokens : null;
   return (
     <div className="space-y-2 border-t border-border pt-3" data-testid="adherence-vy">
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="outline" loading={check.isPending} disabled={!ready || blocked !== null || check.isPending} onClick={() => check.mutate()} data-testid="adherence-check">
+        <AiActionButton size="sm" variant="outline" loading={check.isPending} disabled={!ready || check.isPending} blockedReason={blocked !== null ? ask(`blocked.${blocked}`) : null} blockedReasonId={blockedId} onClick={() => check.mutate()} data-testid="adherence-check">
           {t('submit')}
-        </Button>
+        </AiActionButton>
         {blocked !== null && (
-          <span className="text-xs text-muted-foreground" role="status" data-testid="adherence-blocked">
+          <span className="text-xs text-muted-foreground" role="status" id={blockedId} data-testid="adherence-blocked">
             {ask(`blocked.${blocked}`)}
           </span>
         )}

@@ -273,13 +273,13 @@ export function LeaveBalancePanel({ employeeId }: { employeeId: string }) {
             {data.entries.length === 0 ? (
               <p className="text-sm text-muted-foreground">{t('leave.empty')}</p>
             ) : (
-              <DataTable head={[t('leave.colMonth'), t('leave.colKind'), t('leave.colDays'), t('leave.colApproved'), '']} numeric={[2]}>
+              <DataTable stacked head={[t('leave.colMonth'), t('leave.colKind'), t('leave.colDays'), t('leave.colApproved'), '']} numeric={[2]}>
                 {data.entries.map((entry) => (
                   <TableRow key={entry.id} data-testid="hr-leave-entry-row">
-                    <TableCell className="tabular-nums">{entry.month}</TableCell>
-                    <TableCell>{t(`leave.kinds.${entry.kind}`)}</TableCell>
-                    <TableCell className="text-right tabular-nums">{entry.days}</TableCell>
-                    <TableCell>
+                    <TableCell data-label={t('leave.colMonth')} className="tabular-nums">{entry.month}</TableCell>
+                    <TableCell data-label={t('leave.colKind')}>{t(`leave.kinds.${entry.kind}`)}</TableCell>
+                    <TableCell data-label={t('leave.colDays')} className="text-right tabular-nums">{entry.days}</TableCell>
+                    <TableCell data-label={t('leave.colApproved')}>
                       <Badge variant={entry.approved ? 'secondary' : 'outline'}>
                         {entry.approved ? t('leave.approvedYes') : t('leave.approvedNo')}
                       </Badge>

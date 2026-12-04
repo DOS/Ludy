@@ -77,6 +77,8 @@ export const QUEUES = {
   notesAttachmentExtract: 'notes-attachment-extract',
   // Created by the member Vy sweeps migration (20261212100000): the daily expiry of results and purge of a former member's Vy data (#2822).
   memberVySweep: 'kernel-member-vy-sweep',
+  // Created by the kernel member Vy stale-run sweep migration (20270410140000): the sweep, every 5 minutes, that closes expired member-Vy runs (#2906, #5817, #5822).
+  memberVyRunsSweep: 'kernel-member-vy-runs-sweep',
   // Created by the wake-up delivery migration (20261224000000): one delivery of an MCP grant's wake-up webhook, and the sweep that hands deliveries over (ADR-0051 decision 4, #3024).
   mcpWake: 'kernel-mcp-wake',
   mcpWakeSweep: 'kernel-mcp-wake-sweep',
@@ -91,8 +93,6 @@ export const QUEUES = {
   meetingsWeekly: 'meetings-weekly',
   // Created by the daily morning brief migration (20270331050000): the sweep, every 5 minutes, of member-Vy daily prep lines for members opted into morning brief lines (#5073).
   meetingsBriefDaily: 'meetings-brief-daily',
-  // Created by the meetings summary sweep migration (20270404130000): the sweep, every 5 minutes, that closes expired meetings.summary runs (#2906).
-  meetingsSummarySweep: 'meetings-summary-sweep',
   // Meeting platform recordings (meetings integrations C1, #3173): one download of a recording the member chose to import, and the sweep that hands them over, lists suggestions and expires.
   meetingsImport: 'kernel-meeting-import',
   meetingsImportSweep: 'kernel-meeting-import-sweep',
@@ -119,6 +119,8 @@ export const QUEUES = {
   misaAmisPush: 'finance-misa-amis-push',
   // Created by the ads core migration (20261115120000): an ad account's sync (ADR-0040, #2217).
   adsSync: 'ads-sync',
+  // Created by the email core migration (20270412070000): the sweep of the sender domain checks, no data (email plan 3.4, #540).
+  emailDomainCheck: 'email-domain-check',
   // Created by the conversations migration (20261118120000): a reply or a hide of the conversation core, ids only in its data (#2303).
   conversationsReply: 'kernel-conversation-reply',
   // Created by the conversation drafts migration (20261119200000): Vy's draft of a reply to a customer's message, ids only in its data (#2310).
@@ -148,6 +150,7 @@ export const QUEUES = {
   signCaReconcile: 'sign-ca-reconcile',
   signExpireSweep: 'sign-expire-sweep',
   signCleanup: 'sign-cleanup',
+  signBulkDispatch: 'sign-bulk-dispatch',
   // Worker-side sandboxed PDF/DOCX CV text extraction via crove-extract (#4446 Stage 5D, T12).
   hrCvExtract: 'hr-cv-extract',
   // Created by the eSign webhooks migration (20270316100000): signed HMAC outbound webhook delivery and its minute sweep (#4440).
@@ -174,6 +177,10 @@ export const SOCIAL_PUBLISH_QUEUES: readonly string[] = CHANNEL_PROVIDERS.map(so
 // singleton key <org>:<queue>:<mail> (job-keys.ts), so a sweep never queues a mail twice. Created by the mail queue
 // migration (20261022050000).
 export const MAIL_QUEUES: readonly string[] = ['kernel-mail-send', 'kernel-mail-bulk'];
+
+// Legacy queues kept in the database during an expand-then-contract rollout for rollback safety (docs/runbooks/deploy.md);
+// unscheduled by the worker on startup and dropped once the release ships live (#5822 -> #5930).
+export const LEGACY_ROLLBACK_QUEUES: readonly string[] = ['meetings-summary-sweep'];
 
 // What a queue's jobs reach over the network (plan §4.6 `defineJob`, §7.7, #1653):
 // - 'none': only services of the stack itself, which `docker compose up` runs beside the worker: the database, the blob
@@ -225,8 +232,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.yearArchive]: 'none',
   [QUEUES.crmBooking]: 'none',
   [QUEUES.crmBookingRemind]: 'none',
-  // The live check reaches the calendar adapters (channels.calendars); the decision itself is a command.
-  [QUEUES.crmBookingLive]: ['provider:channel'],
+  // The live check reaches the calendar adapters (channels.calendars: provider:channel for OAuth, tenant_url for CalDAV); the decision itself is a command.
+  [QUEUES.crmBookingLive]: ['provider:channel', 'tenant_url'],
   // The settle is a command; the Meet itself is made by the calendar write-back job.
   [QUEUES.crmBookingMeet]: 'none',
   [QUEUES.crmImportExpire]: 'none',
@@ -243,8 +250,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.meetingsWeekly]: 'none',
   // The sweep prepares checked member-Vy prep lines over calendar events and past meeting facts via the AI brief writer (#5073).
   [QUEUES.meetingsBriefDaily]: ['provider:ai'],
-  // The sweep reads expired meetings.summary run ids through a worker-only definer and closes them via kernel.member_vy.run.finish (#2906); it reaches nothing.
-  [QUEUES.meetingsSummarySweep]: 'none',
+  // The sweep reads the ids of expired running member-Vy runs, of every feature, through a worker-only kernel definer and closes them via kernel.member_vy.run.finish (#2906, #5817, #5822); it reaches nothing.
+  [QUEUES.memberVyRunsSweep]: 'none',
   [QUEUES.memberVySweep]: 'none',
   // The one request to the receiver URL an org set, through the egress guard (egressFetch, https only): the delivery's only reach. The sweep reads and writes the database and hands jobs over, nothing else.
   [QUEUES.mcpWake]: ['tenant_url'],
@@ -269,7 +276,7 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // own host-bound fetch. The signed XML then goes through the ordinary intake (kernel.file.ingest), whose extraction job declares its own egress.
   [QUEUES.einvoiceIssue]: ['provider:einvoice'],
   // The marketplace provider adapters (channels.marketplaceProviders, modules/finance marketplace-provider.ts): the offline sandbox reaches nothing, a real adapter the hosts it declares, each
-  // through guardedRequest. What they list goes through the ordinary intake (kernel.file.ingest), whose extraction job declares its own egress.
+  // through hostBoundFetch (backed by allowlistedFetch). What they list goes through the ordinary intake (kernel.file.ingest), whose extraction job declares its own egress.
   [QUEUES.marketplacePoll]: ['provider:marketplace'],
   // The MISA AMIS client (channels.misaAmis, @ludy/misa-amis): its transport is bound to developer.misa.vn by the egress guard (guardedRequest, https and that host only). The test job reads a token and the
   // company's information; a later slice's push job declares itself here too.
@@ -284,6 +291,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // The ad platform adapters (channels.adPlatforms, @ludy/ad-platform): the offline sandbox reaches nothing, the real ones
   // (Meta from A2, #2218) the host of their platform, each through its own host-bound fetch.
   [QUEUES.adsSync]: ['provider:ad_platform'],
+  // The sender domain check reads TXT records through the DNS reader that rides the mail dependency (deps.mail.dns, @ludy/mail): resolver lookups only, no HTTP.
+  [QUEUES.emailDomainCheck]: ['provider:mail'],
   // The platform's reply and hide calls of the conversation core, through the publishers' conversation adapters (the offline sandbox reaches nothing).
   [QUEUES.conversationsReply]: CHANNELS,
   // The model reads a thread's text and writes the draft (packages/agent's ConversationWriter): the AI endpoint, nothing else.
@@ -304,14 +313,15 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // The change of a live launch's objects (a status, the ad set's budget and end time, a read of the object), through the narrowed `channels.adManagers`: nothing that creates, finds by a
   // tag, verifies or revokes is reachable (#3835, W4).
   [QUEUES.adsManage]: ['provider:ad_platform'],
-  // The calendar adapters (channels.calendars): the provider's events are written through them.
-  [QUEUES.calendarWriteback]: ['provider:channel'],
+  // The calendar adapters (channels.calendars: provider:channel for OAuth, tenant_url for CalDAV): the provider's events are written through them.
+  [QUEUES.calendarWriteback]: ['provider:channel', 'tenant_url'],
   // eSign jobs talk only to the internal crove-extract service or the database, never to an external origin (#3323).
   [QUEUES.signPdfInspect]: 'none',
   [QUEUES.signPdfSeal]: 'none',
   [QUEUES.signCaReconcile]: 'none',
   [QUEUES.signExpireSweep]: 'none',
   [QUEUES.signCleanup]: 'none',
+  [QUEUES.signBulkDispatch]: 'none',
   // HR CV extraction talks only to the internal crove-extract sandbox and shared BlobStore (#4446).
   [QUEUES.hrCvExtract]: 'none',
   // eSign outbound webhooks (#4440): one signed HTTPS POST per delivery to an owner/admin-configured receiver URL through postSigned (egressFetch), and a sweep that reads and updates the database only.
@@ -344,6 +354,7 @@ export function queueEgress(queue: string): JobEgress {
 const QUEUE_POLICIES: Partial<Record<QueueName, 'stately' | 'exclusive'>> = {
   [QUEUES.agentWake]: 'stately',
   [QUEUES.adsSync]: 'stately',
+  [QUEUES.emailDomainCheck]: 'stately',
   [QUEUES.mcpWake]: 'stately',
   [QUEUES.meetingHook]: 'stately',
   [QUEUES.meetingChat]: 'stately',
@@ -351,6 +362,7 @@ const QUEUE_POLICIES: Partial<Record<QueueName, 'stately' | 'exclusive'>> = {
   [QUEUES.signPdfInspect]: 'exclusive',
   [QUEUES.signPdfSeal]: 'exclusive',
   [QUEUES.signCaReconcile]: 'exclusive',
+  [QUEUES.signBulkDispatch]: 'exclusive',
   [QUEUES.signHookDeliver]: 'stately',
   [QUEUES.projectsGithubHydrate]: 'stately',
   [QUEUES.projectsGithubOutbound]: 'stately',

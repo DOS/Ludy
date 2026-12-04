@@ -6,7 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from 'react';
 import { useTranslations } from 'use-intl';
-import type { BooksRegimeEntity } from '@ludy/kernel-contract';
+import type { BooksRegimeCode, BooksRegimeEntity } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -14,7 +14,7 @@ import { StepUpPrompt } from '../components/two-factor.tsx';
 import { ErrorText, RowsSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
-import { blockerWording, booksRegimeActions, statusKey, waitingProposalIds } from '../lib/books-regime.ts';
+import { blockerWording, booksRegimeActions, scheduledMessageKey, statusKey, waitingProposalIds } from '../lib/books-regime.ts';
 
 // What a person can do on one entity: a form with its own confirm button opens under the entity, then the step-up prompt when the kernel asks for a fresh second factor.
 type Mode = 'choose' | 'takeBack';
@@ -24,6 +24,7 @@ type Mode = 'choose' | 'takeBack';
 export function ChooseForm({
   formRef,
   date,
+  targetRegime = 'tt99',
   notified,
   pending,
   onNotified,
@@ -33,6 +34,7 @@ export function ChooseForm({
 }: {
   formRef?: Ref<HTMLDivElement>;
   date: string;
+  targetRegime?: BooksRegimeCode;
   notified: boolean;
   pending: boolean;
   onNotified: (on: boolean) => void;
@@ -41,18 +43,25 @@ export function ChooseForm({
   children?: ReactNode;
 }) {
   const t = useTranslations('booksRegime');
+  const isTt133 = targetRegime === 'tt133';
+  const title = t(isTt133 ? 'chooseTitle133' : 'chooseTitle', { date });
   return (
-    <div ref={formRef} className="mt-3 space-y-3 rounded-lg border border-border p-3" role="group" aria-label={t('chooseTitle', { date })}>
-      <p className="text-sm font-medium text-foreground">{t('chooseTitle', { date })}</p>
-      <p className="text-sm text-muted-foreground">{t('chooseWarning')}</p>
+    <div ref={formRef} className="mt-3 space-y-3 rounded-lg border border-border p-3" role="group" aria-label={title}>
+      <p className="text-sm font-medium text-foreground">{title}</p>
+      <p className="text-sm text-muted-foreground">{t(isTt133 ? 'chooseWarning133' : 'chooseWarning')}</p>
+      {isTt133 && (
+        <p className="rounded-md border border-border bg-muted/40 p-2 text-xs text-muted-foreground" data-testid="books-regime-conversion-draft-notice">
+          {t('chooseConversionDraftNotice')}
+        </p>
+      )}
       <label className="flex min-h-6 items-start gap-2 text-sm max-md:min-h-11 pointer-coarse:min-h-11">
         <Checkbox className="mt-0.5" checked={notified} disabled={pending} onCheckedChange={(on) => onNotified(on === true)} />
-        <span className="text-foreground">{t('ack')}</span>
+        <span className="text-foreground">{t(isTt133 ? 'ack133' : 'ack')}</span>
       </label>
       <p className="text-xs text-subtle-foreground">{t('ackHint')}</p>
       <div className="flex flex-wrap gap-2">
         <Button type="button" disabled={!notified || pending} className="max-md:min-h-11 pointer-coarse:min-h-11" onClick={onConfirm}>
-          {t('confirmChoose', { date })}
+          {t(isTt133 ? 'confirmChoose133' : 'confirmChoose', { date })}
         </Button>
         <Button type="button" variant="ghost" className="max-md:min-h-11 pointer-coarse:min-h-11" onClick={onClose}>
           {t('cancel')}
@@ -76,6 +85,7 @@ function EntityBooks({ entity, role, named }: { entity: BooksRegimeEntity; role:
   const [cancelKey, setCancelKey] = useState(() => crypto.randomUUID());
   const opener = useRef<HTMLElement | null>(null);
   const form = useRef<HTMLDivElement>(null);
+  const section = useRef<HTMLElement>(null);
 
   // The books change what every screen that posts or reads postings shows, so every query is refreshed.
   const set = useMutation(
@@ -84,7 +94,7 @@ function EntityBooks({ entity, role, named }: { entity: BooksRegimeEntity; role:
         setSetKey(crypto.randomUUID());
         setMode(null);
         setNotified(false);
-        setDone(t('doneChoose', { date: f.date(result.effectiveFrom) }));
+        setDone(t(result.regime === 'tt133' ? 'doneChoose133' : 'doneChoose', { date: f.date(result.effectiveFrom) }));
         void queryClient.invalidateQueries();
       },
       // A refusal can mean the state moved since it was read (a date no longer valid, a choice locked meanwhile): read it again.
@@ -93,10 +103,10 @@ function EntityBooks({ entity, role, named }: { entity: BooksRegimeEntity; role:
   );
   const cancel = useMutation(
     orpc.booksRegime.cancel.mutationOptions({
-      onSuccess: () => {
+      onSuccess: (result) => {
         setCancelKey(crypto.randomUUID());
         setMode(null);
-        setDone(t('doneTakeBack'));
+        setDone(t(result.regime === 'tt133' ? 'doneTakeBack133' : 'doneTakeBack'));
         void queryClient.invalidateQueries();
       },
       onError: () => void queryClient.invalidateQueries({ queryKey: orpc.booksRegime.state.key() }),
@@ -104,7 +114,7 @@ function EntityBooks({ entity, role, named }: { entity: BooksRegimeEntity; role:
   );
 
   // The focus moves into the form when it opens: onto the checkbox of a choice, onto "Đóng" of a take back (never onto the button that changes the books, so Enter right away does nothing).
-  // The buttons that open a form stay on the page, so Close gives the focus back to the one that opened it.
+  // Close returns focus to the opener button while it is still mounted, or falls back to the entity section when a refreshed state (such as BOOKS_PENDING_PROPOSALS) removed it.
   useEffect(() => {
     if (mode) form.current?.querySelector<HTMLElement>('[role="checkbox"], [data-initial-focus]')?.focus();
   }, [mode]);
@@ -120,26 +130,40 @@ function EntityBooks({ entity, role, named }: { entity: BooksRegimeEntity; role:
     setNotified(false);
     set.reset();
     cancel.reset();
-    opener.current?.focus();
+    const target = opener.current?.isConnected ? opener.current : section.current;
+    target?.focus();
   };
 
   const offered = entity.nextSwitchDate;
+  const offeredRegime = entity.nextSwitchRegime;
   const scheduled = entity.scheduled;
+  const offerKey = offered && offeredRegime ? `${entity.legalEntityId}:${offeredRegime}:${offered}` : null;
+  const prevOfferKey = useRef(offerKey);
+  const resetSet = set.reset;
+  useEffect(() => {
+    if (prevOfferKey.current === offerKey) return;
+    prevOfferKey.current = offerKey;
+    setNotified(false);
+    resetSet();
+    setMode((cur) => (cur === 'choose' ? null : cur));
+  }, [offerKey, resetSet]);
   const waiting = waitingProposalIds(entity.blockers);
   const hasPendingProposals = entity.blockers.some((b) => b.code === 'PENDING_PROPOSALS');
   const stepUpSet = isStepUpRequired(set.error);
   const stepUpCancel = isStepUpRequired(cancel.error);
 
   return (
-    <section aria-label={entity.name} className="pt-4 first:pt-0" data-testid="books-regime-entity" data-regime={entity.regime}>
+    <section ref={section} tabIndex={-1} aria-label={entity.name} className="pt-4 first:pt-0 outline-none" data-testid="books-regime-entity" data-regime={entity.regime}>
       {named && <h3 className="text-sm font-semibold text-foreground">{entity.name}</h3>}
       <p className="text-sm text-foreground">{entity.regime === 'tt99' ? t('current99', { date: f.date(entity.since) }) : t('current133')}</p>
       {scheduled && (
         <p className="mt-1 text-sm text-muted-foreground">
-          {t(scheduled.cancellable ? (hasPendingProposals ? 'scheduledPending' : 'scheduledOpen') : 'scheduledLocked', { date: f.date(scheduled.effectiveFrom) })}
+          {t(scheduledMessageKey(scheduled, hasPendingProposals), { date: f.date(scheduled.effectiveFrom) })}
         </p>
       )}
-      {offered && !scheduled && <p className="mt-1 text-sm text-muted-foreground">{t('offered', { date: f.date(offered) })}</p>}
+      {offered && offeredRegime && !scheduled && (
+        <p className="mt-1 text-sm text-muted-foreground">{t(offeredRegime === 'tt133' ? 'offered133' : 'offered', { date: f.date(offered) })}</p>
+      )}
       {entity.blockers.length > 0 && (
         <div className="mt-3">
           <p className="text-sm font-medium text-foreground">{offered && !scheduled ? t('blockersTitle') : t('notOffered')}</p>
@@ -166,13 +190,13 @@ function EntityBooks({ entity, role, named }: { entity: BooksRegimeEntity; role:
           )}
         </div>
       )}
-      {/* Only where a choice could be made: not once Circular 99 is in force or chosen. */}
-      {role !== 'owner' && entity.regime === 'tt133' && !scheduled && <p className="mt-2 text-xs text-subtle-foreground">{t('ownerOnly')}</p>}
+      {/* Only where a choice could be made: not once a switch is already scheduled or none is offered. */}
+      {role !== 'owner' && offered && offeredRegime && !scheduled && <p className="mt-2 text-xs text-subtle-foreground">{t('ownerOnly')}</p>}
 
       <div className="mt-3 flex flex-wrap gap-2">
-        {actions.canChoose && offered && (
+        {actions.canChoose && offered && offeredRegime && (
           <Button type="button" variant="outline" aria-expanded={mode === 'choose'} className="max-md:min-h-11 pointer-coarse:min-h-11" onClick={(e) => open('choose', e.currentTarget)}>
-            {t('choose', { date: f.date(offered) })}
+            {t(offeredRegime === 'tt133' ? 'choose133' : 'choose', { date: f.date(offered) })}
           </Button>
         )}
         {actions.canTakeBack && scheduled && (
@@ -182,17 +206,22 @@ function EntityBooks({ entity, role, named }: { entity: BooksRegimeEntity; role:
         )}
       </div>
 
-      {mode === 'choose' && offered && (
+      {mode === 'choose' && offered && offeredRegime && (
         <ChooseForm
           formRef={form}
           date={f.date(offered)}
+          targetRegime={offeredRegime}
           notified={notified}
           pending={set.isPending}
           onNotified={setNotified}
-          onConfirm={() => set.mutate({ legalEntityId: entity.legalEntityId, effectiveFrom: offered, taxAuthorityNotified: true, idempotencyKey: setKey })}
+          onConfirm={() => set.mutate({ legalEntityId: entity.legalEntityId, effectiveFrom: offered, regime: offeredRegime, taxAuthorityNotified: true, idempotencyKey: setKey })}
           onClose={close}>
           {stepUpSet && (
-            <StepUpPrompt action={t('stepUpChoose', { date: f.date(offered) })} onVerified={() => set.variables && set.mutate(set.variables)} onCancel={() => set.reset()} />
+            <StepUpPrompt
+              action={t(offeredRegime === 'tt133' ? 'stepUpChoose133' : 'stepUpChoose', { date: f.date(offered) })}
+              onVerified={() => set.variables && set.mutate(set.variables)}
+              onCancel={() => set.reset()}
+            />
           )}
           {set.error && !stepUpSet && <ErrorText>{errorMessage(set.error)}</ErrorText>}
         </ChooseForm>
@@ -216,7 +245,7 @@ function EntityBooks({ entity, role, named }: { entity: BooksRegimeEntity; role:
           </div>
           {stepUpCancel && (
             <StepUpPrompt
-              action={t('stepUpTakeBack', { date: f.date(scheduled.effectiveFrom) })}
+              action={t(scheduled.regime === 'tt133' ? 'stepUpTakeBack133' : 'stepUpTakeBack', { date: f.date(scheduled.effectiveFrom) })}
               onVerified={() => cancel.variables && cancel.mutate(cancel.variables)}
               onCancel={() => cancel.reset()}
             />
@@ -239,10 +268,11 @@ function Status({ entities }: { entities: readonly BooksRegimeEntity[] }) {
   const f = useFormat();
   const [only] = entities;
   if (!only) return null;
+  const statusDate = only.scheduled ? only.scheduled.effectiveFrom : only.regime === 'tt99' ? only.since : null;
   const text =
     entities.length > 1
       ? t('statusMany', { count: entities.length })
-      : t(statusKey(only), { date: f.date(only.regime === 'tt99' ? only.since : (only.scheduled?.effectiveFrom ?? null)) });
+      : t(statusKey(only), { date: f.date(statusDate) });
   return (
     <span role="status" className="text-sm text-foreground" data-testid="books-regime-status">
       {text}

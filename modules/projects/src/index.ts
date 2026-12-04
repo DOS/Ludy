@@ -41,6 +41,39 @@ import {
   projectTimeSummary,
   projectTimeUpdate,
 } from './time.ts';
+import {
+  PROJECT_WORKLOAD_CSV_HEADERS,
+  buildWorkloadCsv,
+  buildWorkloadWeekBuckets,
+  computeOverloadState,
+  isoWeekInfo,
+  isoWeekStart,
+  projectCapacityUpsert,
+  projectTaskSetEstimate,
+  projectWorkloadExportCsv,
+  projectWorkloadRebalance,
+  projectWorkloadRebalanceAssistSource,
+  projectWorkloadSummary,
+  projectsWorkloadCommands,
+  projectsWorkloadQueries,
+  type ProjectWorkloadRebalanceAssistSource,
+} from './workload.ts';
+
+export {
+  PROJECT_WORKLOAD_CSV_HEADERS,
+  buildWorkloadCsv,
+  buildWorkloadWeekBuckets,
+  computeOverloadState,
+  isoWeekInfo,
+  isoWeekStart,
+  projectCapacityUpsert,
+  projectTaskSetEstimate,
+  projectWorkloadExportCsv,
+  projectWorkloadRebalance,
+  projectWorkloadRebalanceAssistSource,
+  projectWorkloadSummary,
+  type ProjectWorkloadRebalanceAssistSource,
+};
 
 export { hasDependencyPath, projectDependencyAdd, projectDependencyList, projectDependencyRemove } from './dependencies.ts';
 export {
@@ -272,6 +305,49 @@ export {
   roadmapOtpMailData,
 } from './roadmap.ts';
 export {
+  renderPortalOtpMail,
+} from './portal-mail.ts';
+import {
+  portalOtpMailData,
+  projectPortalCommands,
+  projectPortalFeedbackList,
+  projectPortalFeedbackReply,
+  projectPortalLinkCreate,
+  projectPortalLinkList,
+  projectPortalLinkRevoke,
+  projectPortalLinkRotate,
+  projectPortalLinkUpdate,
+  projectPortalQueries,
+  projectPortalStatusDraftSource,
+  projectPortalTaskAdd,
+  projectPortalTaskRemove,
+  projectPortalTaskReorder,
+  projectPortalTaskUpdate,
+  projectPortalUpdateDelete,
+  projectPortalUpdatePublish,
+  projectPortalUpdateSaveDraft,
+  type ProjectPortalStatusDraftSource,
+} from './portal.ts';
+export {
+  portalOtpMailData,
+  projectPortalFeedbackList,
+  projectPortalFeedbackReply,
+  projectPortalLinkCreate,
+  projectPortalLinkList,
+  projectPortalLinkRevoke,
+  projectPortalLinkRotate,
+  projectPortalLinkUpdate,
+  projectPortalStatusDraftSource,
+  projectPortalTaskAdd,
+  projectPortalTaskRemove,
+  projectPortalTaskReorder,
+  projectPortalTaskUpdate,
+  projectPortalUpdateDelete,
+  projectPortalUpdatePublish,
+  projectPortalUpdateSaveDraft,
+  type ProjectPortalStatusDraftSource,
+};
+export {
   projectArchive,
   projectBoard,
   projectBoardSnapshots,
@@ -323,6 +399,8 @@ export const projectsCommands = [
   projectTimeLog,
   projectTimeUpdate,
   projectTimeDelete,
+  ...projectsWorkloadCommands,
+  ...projectPortalCommands,
 ];
 
 export const projectsQueries = [
@@ -351,4 +429,6 @@ export const projectsQueries = [
   ...projectGithubQueries,
   projectTimeSummary,
   projectTimeExportCsv,
+  ...projectsWorkloadQueries,
+  ...projectPortalQueries,
 ];

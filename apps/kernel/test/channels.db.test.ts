@@ -8,9 +8,10 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { AD_PROVIDERS } from '@ludy/kernel-contract';
 import { kernelCommands, kernelQueries, type SealedChannelCredential } from '@ludy/kernel';
 import { CredentialVault, parseVaultKey, Runtime, type BlobStore } from '@ludy/kernel-runtime';
-import { ConnectorError, type ConnectedAccount, type OAuthConnector } from '@ludy/channel';
+import { ConnectorError, ThreadsConnector, type ConnectedAccount, type Fetch, type OAuthConnector } from '@ludy/channel';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { noCredentialBroker } from '../src/credentials.ts';
@@ -65,7 +66,18 @@ suite('channel connections through the API (ADR-0025)', () => {
   let db: Db;
   let worker: Runtime;
   let config: ReturnType<typeof loadConfig>;
-  let apps: Record<'on' | 'noKey' | 'sandboxOff', ReturnType<typeof createHttpApp>>;
+  let apps: Record<'on' | 'noKey' | 'sandboxOff' | 'threads', ReturnType<typeof createHttpApp>>;
+  const threadsCalls: string[] = [];
+  const threadsFetch: Fetch = async (input, init) => {
+    const pathname = new URL(input).pathname;
+    threadsCalls.push(`${init?.method ?? 'GET'} ${pathname}`);
+    if (pathname.endsWith('/oauth/access_token')) return new Response(JSON.stringify({ access_token: 'short', user_id: '17841400000000777' }), { status: 200 });
+    if (pathname.endsWith('/access_token')) return new Response(JSON.stringify({ access_token: 'long-threads-token', token_type: 'bearer', expires_in: 5_184_000 }), { status: 200 });
+    if (pathname.endsWith('/v1.0/me')) return new Response(JSON.stringify({ id: '17841400000000777', username: 'quan.threads' }), { status: 200 });
+    if (pathname.endsWith('/v1.0/me/replies')) return new Response(JSON.stringify({ data: [] }), { status: 200 });
+    return new Response('{}', { status: 500 });
+  };
+  const threadsConnector = new ThreadsConnector({ appId: '987654321', appSecret: 'test-threads-secret' }, threadsFetch);
   // The OAuth connector the 'on' app uses for facebook_page: a stand-in for Meta that records what it was asked.
   const fake = fakeConnector();
   const vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
@@ -145,6 +157,7 @@ suite('channel connections through the API (ADR-0025)', () => {
       on: make({ broker: vault, sandbox: true, connectors: { facebook_page: fake.connector }, publicUrl: 'https://ludy.example/' }),
       noKey: make({ broker: noCredentialBroker, sandbox: true, connectors: { facebook_page: fake.connector }, publicUrl: 'https://ludy.example/' }),
       sandboxOff: make({ broker: vault, sandbox: false }),
+      threads: make({ broker: vault, sandbox: true, connectors: { threads: threadsConnector }, publicUrl: 'https://ludy.example/' }),
     };
 
     for (const who of [owner, viewer]) {
@@ -238,6 +251,24 @@ suite('channel connections through the API (ADR-0025)', () => {
     await expect(
       worker.query('kernel.channel.credential', { connectionId }, { actor: { type: 'system', component: 'test' }, orgId: org.orgId }),
     ).rejects.toMatchObject({ code: 'CHANNEL_NOT_ACTIVE' });
+  });
+
+  it('indexes active channel_connection rows with refresh_next_at included (#5094, #4251)', async () => {
+    const { rows } = await admin((c) =>
+      c.query<{ indexname: string; indexdef: string }>(
+        `SELECT indexname, indexdef
+         FROM pg_indexes
+         WHERE schemaname = 'ludy_kernel'
+           AND tablename = 'channel_connection'
+           AND indexname = 'channel_connection_refresh_next_at_idx'`,
+      ),
+    );
+    expect(rows).toHaveLength(1);
+    const def = (rows[0]?.indexdef ?? '').replace(/\s+/g, ' ');
+    expect(def).toContain('ON ludy_kernel.channel_connection');
+    expect(def).toContain('(provider, expires_at)');
+    expect(def).toContain('INCLUDE (refresh_next_at)');
+    expect(def).toMatch(/WHERE .*status = 'active'.* AND .*expires_at IS NOT NULL/);
   });
 
   describe('connecting through an OAuth dialog (S6.1)', () => {
@@ -360,5 +391,74 @@ suite('channel connections through the API (ADR-0025)', () => {
       const off = await rpc('channels/oauthStart', await tokenFor(owner), { provider: 'facebook_page' }, { app: 'sandboxOff' });
       expect(off).toMatchObject({ status: 404, body: { code: 'CHANNEL_PROVIDER_DISABLED' } });
     });
+
+    it('carries the comments choice across Threads OAuth connect and reconnect (#3140)', async () => {
+      threadsCalls.length = 0;
+      // 1. Unticked attempt: even though GET /me/replies would succeed (earlier Meta grant), it is never probed and threads_read_replies is not recorded.
+      const unticked = await rpc('channels/oauthStart', await tokenFor(owner), { provider: 'threads' }, { app: 'threads' });
+      expect(unticked.status).toBe(200);
+      expect(new URL(String(unticked.body?.authorizeUrl)).searchParams.get('scope')).not.toContain('threads_read_replies');
+      const finishedUnticked = await rpc(
+        'channels/oauthFinish',
+        await tokenFor(owner),
+        { provider: 'threads', state: unticked.body?.state, code: 'code-t1' },
+        { app: 'threads' },
+      );
+      expect(finishedUnticked.status).toBe(200);
+      expect(threadsCalls.some((c) => c.endsWith('/v1.0/me/replies'))).toBe(false);
+      const listUnticked = (await rpc('channels/list', await tokenFor(owner), {}, { app: 'threads' })).body as Array<{ provider: string; scopes: string[] }>;
+      expect(listUnticked.find((c) => c.provider === 'threads')?.scopes).not.toContain('threads_read_replies');
+
+      // 2. Ticked attempt: probes GET /me/replies and records threads_read_replies.
+      threadsCalls.length = 0;
+      const ticked = await rpc('channels/oauthStart', await tokenFor(owner), { provider: 'threads', comments: true }, { app: 'threads' });
+      expect(ticked.status).toBe(200);
+      expect(new URL(String(ticked.body?.authorizeUrl)).searchParams.get('scope')).toContain('threads_read_replies');
+      const finishedTicked = await rpc(
+        'channels/oauthFinish',
+        await tokenFor(owner),
+        { provider: 'threads', state: ticked.body?.state, code: 'code-t2' },
+        { app: 'threads' },
+      );
+      expect(finishedTicked.status).toBe(200);
+      expect(threadsCalls.some((c) => c.endsWith('/v1.0/me/replies'))).toBe(true);
+      const listTicked = (await rpc('channels/list', await tokenFor(owner), {}, { app: 'threads' })).body as Array<{ provider: string; scopes: string[] }>;
+      expect(listTicked.find((c) => c.provider === 'threads')?.scopes).toContain('threads_read_replies');
+
+      // 3. Reconnecting without comments clears threads_read_replies instead of reusing the earlier grant.
+      threadsCalls.length = 0;
+      const untickedAgain = await rpc('channels/oauthStart', await tokenFor(owner), { provider: 'threads' }, { app: 'threads' });
+      expect((await rpc('channels/oauthFinish', await tokenFor(owner), { provider: 'threads', state: untickedAgain.body?.state, code: 'code-t3' }, { app: 'threads' })).status).toBe(200);
+      expect(threadsCalls.some((c) => c.endsWith('/v1.0/me/replies'))).toBe(false);
+      const listReconnected = (await rpc('channels/list', await tokenFor(owner), {}, { app: 'threads' })).body as Array<{ provider: string; scopes: string[] }>;
+      expect(listReconnected.find((c) => c.provider === 'threads')?.scopes).not.toContain('threads_read_replies');
+    });
+  });
+
+  it('keeps a Social provider ending in _ads visible in channels/list while excluding AD_PROVIDERS (#2249)', async () => {
+    const inserted: string[] = [];
+    try {
+      const socialIds = ['social_ads', 'threads_social_ads'] as const;
+      await admin(async (c) => {
+        for (const provider of [...socialIds, ...AD_PROVIDERS]) {
+          const id = randomUUID();
+          inserted.push(id);
+          await c.query(
+            `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by, status)
+             VALUES ($1, $2, $3, $4, $5, $6, 'active')`,
+            [org.orgId, id, provider, `acct-${id.slice(0, 8)}`, `Channel ${provider}`, owner.userId],
+          );
+        }
+      });
+      const listed = await rpc('channels/list', await tokenFor(owner), {});
+      expect(listed.status).toBe(200);
+      const providers = (listed.body as Array<{ provider: string }>).map((c) => c.provider);
+      for (const socialProvider of socialIds) expect(providers).toContain(socialProvider);
+      for (const adProvider of AD_PROVIDERS) expect(providers).not.toContain(adProvider);
+    } finally {
+      if (inserted.length > 0) {
+        await admin((c) => c.query('DELETE FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = ANY ($2::uuid[])', [org.orgId, inserted]));
+      }
+    }
   });
 });

@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 type Gate =
-  // The SQL function that finds the org asks crove_kernel.org_app_on, and the route answers its own not-found body.
+  // The SQL function that finds the org asks ludy_kernel.org_app_on, and the route answers its own not-found body.
   | 'sql'
   // The handler goes through a runtime query or command, which refuses MODULE_OFF (a ticket route maps it to its bad-ticket answer).
   | 'runtime'
@@ -30,11 +30,11 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/auth/v1/*': { app: 'kernel', gate: 'kernel', why: 'sign-in proxy' },
   '/webhooks/mail/:provider': { app: 'kernel', gate: 'kernel', why: 'mail delivery events' },
   '/api/inbound/email': { app: 'kernel', gate: 'kernel', why: 'inbound mail' },
-  '/api/bank-feed/:provider/webhook': { app: 'finance', gate: 'dropped', why: 'crove_finance.bank_feed_notice_claim drops the notice of an org whose Finance is off' },
-  '/api/bank-feed/:provider/webhook/:hookKey': { app: 'finance', gate: 'sql', why: 'crove_finance.bank_feed_hook_lookup and bank_feed_hook_put_notice ask org_app_on for finance, so a notice of an org whose Finance is off is answered like an unknown key (404) and stored nowhere' },
-  '/api/marketplace/:adapter/webhook/:hookKey': { app: 'finance', gate: 'sql', why: 'crove_finance.marketplace_hook_lookup and marketplace_hook_put_notice ask org_app_on for finance, so a push of an org whose Finance is off is answered like an unknown key (404) and stored nowhere' },
-  '/api/marketplace/:adapter/webhook': { app: 'finance', gate: 'sql', why: 'crove_finance.marketplace_app_push_put asks org_app_on for finance, so a push of an org whose Finance is off is not stored (#5491)' },
-  '/api/webhooks/misa-amis': { app: 'finance', gate: 'dropped', why: 'the worker relay finds the org through crove_finance.misa_amis_callback_claim, which asks org_app_on for finance, so the result of an org whose Finance is off is acknowledged (200) and dropped' },
+  '/api/bank-feed/:provider/webhook': { app: 'finance', gate: 'dropped', why: 'ludy_finance.bank_feed_notice_claim drops the notice of an org whose Finance is off' },
+  '/api/bank-feed/:provider/webhook/:hookKey': { app: 'finance', gate: 'sql', why: 'ludy_finance.bank_feed_hook_lookup and bank_feed_hook_put_notice ask org_app_on for finance, so a notice of an org whose Finance is off is answered like an unknown key (404) and stored nowhere' },
+  '/api/marketplace/:adapter/webhook/:hookKey': { app: 'finance', gate: 'sql', why: 'ludy_finance.marketplace_hook_lookup and marketplace_hook_put_notice ask org_app_on for finance, so a push of an org whose Finance is off is answered like an unknown key (404) and stored nowhere' },
+  '/api/marketplace/:adapter/webhook': { app: 'finance', gate: 'sql', why: 'ludy_finance.marketplace_app_push_put asks org_app_on for finance, so a push of an org whose Finance is off is not stored (#5491)' },
+  '/api/webhooks/misa-amis': { app: 'finance', gate: 'dropped', why: 'the worker relay finds the org through ludy_finance.misa_amis_callback_claim, which asks org_app_on for finance, so the result of an org whose Finance is off is acknowledged (200) and dropped' },
   '/api/ads/meta/data-deletion': { app: 'ads', gate: 'keeping', why: 'a platform erasure request is a duty that outlives the app switch' },
   '/api/channels/zalo/webhook': { app: 'kernel', gate: 'kernel', why: 'conversation core' },
   '/api/channels/telegram/webhook/:hook': { app: 'kernel', gate: 'kernel', why: 'conversation core' },
@@ -49,7 +49,7 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/review/file': { app: 'social', gate: 'sql', why: 'review_link_by_token' },
   '/api/review/answer': { app: 'social', gate: 'sql', why: 'review_link_by_token: a write of the visitor is refused as for a revoked link' },
   '/api/quote/view': { app: 'crm', gate: 'sql', why: 'quote_link_view' },
-  '/api/minutes/view': { app: 'meetings', gate: 'sql', why: 'minutes_link_view' },
+  '/api/minutes/view': { app: 'meetings', gate: 'sql', why: 'minutes_link_view asks org_app_on for meetings; before it runs, minutesView calls publicPageAllowed in TypeScript (ludy_meetings.public_page_org, then the ADR-0053 billing entitlement via runtime.appEntitled), so an org whose Meetings is off or not entitled is answered like an unknown link (404) and no view is counted (#5851)' },
   '/api/quote/logo': { app: 'crm', gate: 'sql', why: 'quote_link_logo' },
   '/api/report/view': { app: 'social', gate: 'sql', why: 'report_link_view' },
   '/cal/:file': { app: 'social+crm', gate: 'sql', why: 'calendar_feed_events (social) and booking_feed_events (crm)' },
@@ -66,45 +66,66 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/.well-known/openid-configuration': { app: 'kernel', gate: 'kernel', why: 'OAuth metadata' },
   '/oauth/*': { app: 'kernel', gate: 'kernel', why: 'authorization server' },
   '/mcp': { app: 'kernel', gate: 'kernel', why: 'MCP endpoint: its calls into an app answer MODULE_OFF from the runtime' },
-  // #3324 (eSign): each public route gates via its crove_sign SECURITY DEFINER resolver (org_app_on + entitlement with opaque 404).
-  '/api/sign/view': { app: 'sign', gate: 'sql', why: 'crove_sign.public_token_resolve + crove_sign.public_record_view gate org_app_on + entitlement -> 404' },
-  '/api/sign/pdf': { app: 'sign', gate: 'sql', why: 'crove_sign.public_pdf_source gates org_app_on + entitlement -> 404' },
-  '/api/sign/otp/request': { app: 'sign', gate: 'sql', why: 'crove_sign.public_request_otp gates org_app_on + entitlement -> 404' },
-  '/api/sign/otp/verify': { app: 'sign', gate: 'sql', why: 'crove_sign.public_verify_otp gates org_app_on + entitlement -> 404' },
-  '/api/sign/submit': { app: 'sign', gate: 'sql', why: 'crove_sign.public_submit gates org_app_on + entitlement -> 404' },
-  '/api/sign/decline': { app: 'sign', gate: 'sql', why: 'crove_sign.public_decline gates org_app_on + entitlement -> 404' },
-  '/api/sign/delegate': { app: 'sign', gate: 'sql', why: 'crove_sign.public_delegate gates org_app_on + entitlement -> 404' },
-  '/api/sign/attachment': { app: 'sign', gate: 'sql', why: 'crove_sign.public_attachment_preflight + crove_sign.public_record_attachment gate org_app_on + entitlement -> 404' },
-  '/api/sign/verify': { app: 'sign', gate: 'sql', why: 'crove_sign.public_verify_certificate gates org_app_on + entitlement -> 404' },
-  // #3551 (eSign Slice 2a A1): each direct signing link route gates via its crove_sign.public_direct_* SECURITY DEFINER procedure (org_app_on + entitlement -> 404).
-  '/api/sign/direct/view': { app: 'sign', gate: 'sql', why: 'crove_sign.public_direct_resolve gates org_app_on + entitlement -> 404' },
-  '/api/sign/direct/pdf': { app: 'sign', gate: 'sql', why: 'crove_sign.public_direct_pdf_source gates org_app_on + entitlement -> 404' },
-  '/api/sign/direct/otp/request': { app: 'sign', gate: 'sql', why: 'crove_sign.public_direct_request_otp gates org_app_on + entitlement -> 404' },
-  '/api/sign/direct/otp/verify': { app: 'sign', gate: 'sql', why: 'crove_sign.public_direct_verify_otp gates org_app_on + entitlement -> 404' },
-  '/api/sign/direct/start': { app: 'sign', gate: 'sql', why: 'crove_sign.public_direct_start gates org_app_on + entitlement -> 404' },
-  '/api/sign/public-hub/:orgSlug': { app: 'sign', gate: 'sql', why: 'crove_sign.public_hub_* definers gate org_app_on + entitlement -> 404' },
-  // #4398 / #4399 (Projects Public Roadmap, ADR-0057): Slice 1 (#4399) moves each route from 'pending' to 'sql' (crove_projects.public_roadmap_* definers gate org_app_on + entitlement + board.enabled -> opaque 404).
-  '/api/projects/public-roadmap/:orgSlug/:boardSlug': { app: 'projects', gate: 'sql', why: '#4399 (ADR-0057 public roadmap view gated in SQL via crove_projects.public_roadmap_view + org_app_on + entitlement -> 404)' },
-  '/api/projects/public-roadmap/:orgSlug/:boardSlug/otp/request': { app: 'projects', gate: 'sql', why: '#4399 (ADR-0057 public roadmap OTP request gated in SQL via crove_projects.public_roadmap_* + org_app_on + entitlement -> 404)' },
-  '/api/projects/public-roadmap/:orgSlug/:boardSlug/otp/verify': { app: 'projects', gate: 'sql', why: '#4399 (ADR-0057 public roadmap OTP verify gated in SQL via crove_projects.public_roadmap_* + org_app_on + entitlement -> 404)' },
-  '/api/projects/public-roadmap/:orgSlug/:boardSlug/ideas': { app: 'projects', gate: 'sql', why: '#4399 (ADR-0057 public roadmap idea submission gated in SQL via crove_projects.public_roadmap_* + org_app_on + entitlement -> 404)' },
-  '/api/projects/public-roadmap/:orgSlug/:boardSlug/votes': { app: 'projects', gate: 'sql', why: '#4399 (ADR-0057 public roadmap vote/unsubscribe gated in SQL via crove_projects.public_roadmap_* + org_app_on + entitlement -> 404)' },
-  // #4438 / #4441 (eSign Slice 5c): each external /api/v1/sign/* route gates via its crove_sign.api_key_* SECURITY DEFINER procedure (org_app_on + entitlement -> opaque 404).
-  '/api/v1/sign/envelopes': { app: 'sign', gate: 'sql', why: 'crove_sign.api_key_authenticate + crove_sign.api_key_envelopes_list gate org_app_on + entitlement -> 404' },
-  '/api/v1/sign/envelopes/:id': { app: 'sign', gate: 'sql', why: 'crove_sign.api_key_authenticate + crove_sign.api_key_envelope_get gate org_app_on + entitlement -> 404' },
-  '/api/v1/sign/envelopes/:id/sealed': { app: 'sign', gate: 'sql', why: 'crove_sign.api_key_authenticate + crove_sign.api_key_envelope_file_source gate org_app_on + entitlement -> 404' },
-  '/api/v1/sign/envelopes/:id/certificate': { app: 'sign', gate: 'sql', why: 'crove_sign.api_key_authenticate + crove_sign.api_key_envelope_file_source gate org_app_on + entitlement -> 404' },
-  '/api/v1/sign/templates': { app: 'sign', gate: 'sql', why: 'crove_sign.api_key_authenticate + crove_sign.api_key_templates_list gate org_app_on + entitlement -> 404' },
-  '/api/v1/sign/envelopes/from-template': { app: 'sign', gate: 'sql', why: 'crove_sign.api_key_authenticate + crove_sign.api_key_create_draft_from_template gate org_app_on + entitlement -> 404' },
+  // #3324 (eSign): each public route gates via its ludy_sign SECURITY DEFINER resolver (org_app_on + entitlement with opaque 404).
+  '/api/sign/view': { app: 'sign', gate: 'sql', why: 'ludy_sign.public_token_resolve + ludy_sign.public_record_view gate org_app_on + entitlement -> 404' },
+  '/api/sign/pdf': { app: 'sign', gate: 'sql', why: 'ludy_sign.public_pdf_source gates org_app_on + entitlement -> 404' },
+  '/api/sign/otp/request': { app: 'sign', gate: 'sql', why: 'ludy_sign.public_request_otp gates org_app_on + entitlement -> 404' },
+  '/api/sign/otp/verify': { app: 'sign', gate: 'sql', why: 'ludy_sign.public_verify_otp gates org_app_on + entitlement -> 404' },
+  '/api/sign/submit': { app: 'sign', gate: 'sql', why: 'ludy_sign.public_submit gates org_app_on + entitlement -> 404' },
+  '/api/sign/decline': { app: 'sign', gate: 'sql', why: 'ludy_sign.public_decline gates org_app_on + entitlement -> 404' },
+  '/api/sign/delegate': { app: 'sign', gate: 'sql', why: 'ludy_sign.public_delegate gates org_app_on + entitlement -> 404' },
+  '/api/sign/attachment': { app: 'sign', gate: 'sql', why: 'ludy_sign.public_attachment_preflight + ludy_sign.public_record_attachment gate org_app_on + entitlement -> 404' },
+  '/api/sign/verify': { app: 'sign', gate: 'sql', why: 'ludy_sign.public_verify_certificate gates org_app_on + entitlement -> 404' },
+  // #3551 (eSign Slice 2a A1): each direct signing link route gates via its ludy_sign.public_direct_* SECURITY DEFINER procedure (org_app_on + entitlement -> 404).
+  '/api/sign/direct/view': { app: 'sign', gate: 'sql', why: 'ludy_sign.public_direct_resolve gates org_app_on + entitlement -> 404' },
+  '/api/sign/direct/pdf': { app: 'sign', gate: 'sql', why: 'ludy_sign.public_direct_pdf_source gates org_app_on + entitlement -> 404' },
+  '/api/sign/direct/otp/request': { app: 'sign', gate: 'sql', why: 'ludy_sign.public_direct_request_otp gates org_app_on + entitlement -> 404' },
+  '/api/sign/direct/otp/verify': { app: 'sign', gate: 'sql', why: 'ludy_sign.public_direct_verify_otp gates org_app_on + entitlement -> 404' },
+  '/api/sign/direct/start': { app: 'sign', gate: 'sql', why: 'ludy_sign.public_direct_start gates org_app_on + entitlement -> 404' },
+  '/api/sign/public-hub/:orgSlug': { app: 'sign', gate: 'sql', why: 'ludy_sign.public_hub_* definers gate org_app_on + entitlement -> 404' },
+  // #4398 / #4399 (Projects Public Roadmap, ADR-0057): Slice 1 (#4399) moves each route from 'pending' to 'sql' (ludy_projects.public_roadmap_* definers gate org_app_on + entitlement + board.enabled -> opaque 404).
+  '/api/projects/public-roadmap/:orgSlug/:boardSlug': { app: 'projects', gate: 'sql', why: '#4399 (ADR-0057 public roadmap view gated in SQL via ludy_projects.public_roadmap_view + org_app_on + entitlement -> 404)' },
+  '/api/projects/public-roadmap/:orgSlug/:boardSlug/otp/request': { app: 'projects', gate: 'sql', why: '#4399 (ADR-0057 public roadmap OTP request gated in SQL via ludy_projects.public_roadmap_* + org_app_on + entitlement -> 404)' },
+  '/api/projects/public-roadmap/:orgSlug/:boardSlug/otp/verify': { app: 'projects', gate: 'sql', why: '#4399 (ADR-0057 public roadmap OTP verify gated in SQL via ludy_projects.public_roadmap_* + org_app_on + entitlement -> 404)' },
+  '/api/projects/public-roadmap/:orgSlug/:boardSlug/ideas': { app: 'projects', gate: 'sql', why: '#4399 (ADR-0057 public roadmap idea submission gated in SQL via ludy_projects.public_roadmap_* + org_app_on + entitlement -> 404)' },
+  '/api/projects/public-roadmap/:orgSlug/:boardSlug/votes': { app: 'projects', gate: 'sql', why: '#4399 (ADR-0057 public roadmap vote/unsubscribe gated in SQL via ludy_projects.public_roadmap_* + org_app_on + entitlement -> 404)' },
+  // #4438 / #4441 (eSign Slice 5c): each external /api/v1/sign/* route gates via its ludy_sign.api_key_* SECURITY DEFINER procedure (org_app_on + entitlement -> opaque 404).
+  '/api/v1/sign/envelopes': { app: 'sign', gate: 'sql', why: 'ludy_sign.api_key_authenticate + ludy_sign.api_key_envelopes_list gate org_app_on + entitlement -> 404' },
+  '/api/v1/sign/envelopes/:id': { app: 'sign', gate: 'sql', why: 'ludy_sign.api_key_authenticate + ludy_sign.api_key_envelope_get gate org_app_on + entitlement -> 404' },
+  '/api/v1/sign/envelopes/:id/sealed': { app: 'sign', gate: 'sql', why: 'ludy_sign.api_key_authenticate + ludy_sign.api_key_envelope_file_source gate org_app_on + entitlement -> 404' },
+  '/api/v1/sign/envelopes/:id/certificate': { app: 'sign', gate: 'sql', why: 'ludy_sign.api_key_authenticate + ludy_sign.api_key_envelope_file_source gate org_app_on + entitlement -> 404' },
+  '/api/v1/sign/templates': { app: 'sign', gate: 'sql', why: 'ludy_sign.api_key_authenticate + ludy_sign.api_key_templates_list gate org_app_on + entitlement -> 404' },
+  '/api/v1/sign/envelopes/from-template': { app: 'sign', gate: 'sql', why: 'ludy_sign.api_key_authenticate + ludy_sign.api_key_create_draft_from_template gate org_app_on + entitlement -> 404' },
   // #4723 (eSign Slice 6d): ludy_sign.public_deposit_qr_source and public_record_deposit_notice enforce org_app_on + entitlement -> opaque 404.
-  '/api/sign/deposit-qr': { app: 'sign', gate: 'sql', why: 'crove_sign.public_deposit_qr_source checks org_app_on + entitlement -> 404 (#4723)' },
-  '/api/sign/deposit-notice': { app: 'sign', gate: 'sql', why: 'crove_sign.public_record_deposit_notice checks org_app_on + entitlement -> 404 (#4723)' },
+  '/api/sign/deposit-qr': { app: 'sign', gate: 'sql', why: 'ludy_sign.public_deposit_qr_source checks org_app_on + entitlement -> 404 (#4723)' },
+  '/api/sign/deposit-notice': { app: 'sign', gate: 'sql', why: 'ludy_sign.public_record_deposit_notice checks org_app_on + entitlement -> 404 (#4723)' },
   // #5158 Slice 1 (Projects GitHub Integration, ADR-0060): App webhook drops off/unentitled orgs in worker; PAT :hookKey gates via definer + entitlement -> opaque 404.
   '/api/projects/github/webhook': { app: 'projects', gate: 'dropped', why: 'GitHub App webhook verifies raw-byte HMAC first and drops off/unentitled orgs in the worker handler (#5158)' },
   '/api/projects/github/webhook/:hookKey': { app: 'projects', gate: 'sql', why: 'ludy_projects.github_webhook_hook_find + runtime.appOn gate org_app_on + entitlement -> opaque 404 (#5158)' },
-  // #5383 (HR Stage 7F, opt-in public careers portal): the Step 1 feature PR moves each route from 'pending' to 'sql' (HR public careers definers gate org_app_on + entitlement -> opaque 404).
-  '/api/hr/careers/:orgSlug': { app: 'hr', gate: 'pending', why: '#5383 Stage 7F (public careers opening list, gated in SQL via org_app_on + entitlement -> opaque 404)' },
-  '/api/hr/careers/:orgSlug/:openingId/apply': { app: 'hr', gate: 'pending', why: '#5383 Stage 7F (public careers application submit, gated in SQL via org_app_on + entitlement -> opaque 404)' },
+  // #5383 (HR Stage 7F, opt-in public careers portal): HR public careers definers gate org_app_on + entitlement -> opaque 404.
+  '/api/hr/careers/:orgSlug': { app: 'hr', gate: 'sql', why: '#5383 Stage 7F (ludy_hr.public_careers_list_openings gates org_app_on + entitlement -> opaque 404)' },
+  '/api/hr/careers/:orgSlug/:openingId/apply': { app: 'hr', gate: 'sql', why: '#5383 Stage 7F (ludy_hr.public_careers_resolve_opening + public_careers_submit_application gate org_app_on + entitlement -> opaque 404)' },
+  // #2603 / #5892 Step 0 (Projects Client Portals, ADR-0062): Slice 1 (#5893) moved /view to 'sql'; Slice 2 (#5894) moves /otp/* and /feedback to 'sql'.
+  '/api/projects/portal/view': { app: 'projects', gate: 'sql', why: '#5893 (ADR-0062 client portal view gated in SQL via ludy_projects.public_page_org + runtime.appEntitled + portal_link_view -> 404)' },
+  '/api/projects/portal/otp/request': { app: 'projects', gate: 'sql', why: '#5894 (ADR-0062 client portal OTP request gated in SQL via ludy_projects.public_page_org + runtime.appEntitled + portal_otp_request -> 404)' },
+  '/api/projects/portal/otp/verify': { app: 'projects', gate: 'sql', why: '#5894 (ADR-0062 client portal OTP verify gated in SQL via ludy_projects.public_page_org + runtime.appEntitled + portal_otp_verify -> 404)' },
+  '/api/projects/portal/feedback': { app: 'projects', gate: 'sql', why: '#5894 (ADR-0062 client portal feedback gated in SQL via ludy_projects.public_page_org + runtime.appEntitled + portal_feedback_submit -> 404)' },
+  // #6012 (HR Stage 9D S9-4, 1-time candidate interview slot picker): public_interview_booking_* definers + edge entitlement gate -> opaque 404.
+  '/api/hr/interview-booking/view': { app: 'hr', gate: 'sql', why: '#6012 Stage 9D S9-4 (ludy_hr.public_interview_booking_resolve + public_interview_booking_view gate org_app_on + entitlement -> opaque 404)' },
+  '/api/hr/interview-booking/book': { app: 'hr', gate: 'sql', why: '#6012 Stage 9D S9-4 (ludy_hr.public_interview_booking_resolve + public_interview_booking_consume gate org_app_on + entitlement -> opaque 404)' },
+  '/api/bot/exchange': { app: 'meetings', gate: 'pending', why: '#6081 (L4b-3, ADR-0052 pre-registration of the meeting bot grant exchange; 404 while MEETINGS_BOT is off, the definer spends the single-use grant of a meeting of an active org and the session is gated again by the runtime when meetings.bot.chunk runs)' },
+  '/api/bot/chunk': { app: 'meetings', gate: 'pending', why: '#6081 (L4b-3, ADR-0052 pre-registration of the meeting bot audio piece; 404 while MEETINGS_BOT is off, meetings.bot.chunk is a Meetings command so the runtime app gate answers MODULE_OFF for an org whose Meetings is off)' },
+  // #6022 Slice 7c-2 (eSign Wave 2): /api/sign/comment gated in SQL via ludy_sign.public_add_comment + org_app_on + entitlement -> opaque 404.
+  '/api/sign/comment': { app: 'sign', gate: 'sql', why: '#6022 Slice 7c-2 (eSign public clause Q&A comment; gated in SQL via ludy_sign.public_add_comment + org_app_on + entitlement -> opaque 404)' },
+  // #541 (Email E4): sandboxed HTML preview route; ticket is minted behind authenticate(), and GET re-checks session + runtime email.template.preview_html MODULE_OFF gate.
+  '/api/email/preview': { app: 'email', gate: 'runtime', why: '#541 Email E4 (ticket-authenticated sandboxed template preview; ticket minted behind authenticate() and GET re-checks session + runtime email.template.preview_html MODULE_OFF gate)' },
+  // #542 (Email E5): hosted signup form and double opt-in confirmation gated via publicPageAllowed + ludy_email.public_page_org + signup_form_* -> opaque 404.
+  '/-/f/:form': { app: 'email', gate: 'sql', why: '#542 Email E5 (hosted signup form gated via publicPageAllowed + ludy_email.public_page_org + signup_form_view/submit -> opaque 404)' },
+  '/-/f/confirm/:token': { app: 'email', gate: 'sql', why: '#542 Email E5 (double opt-in confirmation gated via publicPageAllowed + ludy_email.public_page_org + signup_form_confirm -> opaque 404)' },
+  // #543 (Email E6): one-click unsubscribe (RFC 8058) and preference page gated via publicPageAllowed + ludy_email.public_page_org + unsubscribe_* -> generic page, no mutation.
+  '/-/u/:token': { app: 'email', gate: 'sql', why: '#543 Email E6 (one-click unsubscribe and preference page gated via publicPageAllowed + ludy_email.public_page_org + unsubscribe_* -> generic page)' },
+  // #545 (Email E8): campaign click-count and safe-redirect endpoint gated via publicPageAllowed + ludy_email.public_page_org + campaign_click_resolve -> opaque 404.
+  '/-/c/:token': { app: 'email', gate: 'sql', why: '#545 Email E8 (campaign click count and safe redirect gated via publicPageAllowed + ludy_email.public_page_org + campaign_click_resolve -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that
@@ -140,10 +161,12 @@ describe('public routes against the per-org app gate (ADR-0053, slice c C2)', ()
     expect(Object.keys(CLASSES).filter((p) => !paths.has(p))).toEqual([]);
   });
 
-  it('gates every route of Social, CRM, Finance, Sign and Projects in SQL or by dropping, and keeps kernel and pending classes honest', () => {
+  it('gates every route of Social, CRM, Finance, Sign, Projects, HR and non-ticket Email in SQL or by dropping, and keeps kernel and pending classes honest', () => {
     const { pending } = publicLists();
     for (const [path, c] of Object.entries(CLASSES)) {
-      if (!pending.includes(path) && ['social', 'crm', 'social+crm', 'finance', 'sign', 'projects'].includes(c.app)) expect(['sql', 'dropped'], path).toContain(c.gate);
+      if (!pending.includes(path) && (['social', 'crm', 'social+crm', 'finance', 'sign', 'projects', 'hr'].includes(c.app) || (c.app === 'email' && path !== '/api/email/preview'))) {
+        expect(['sql', 'dropped'], path).toContain(c.gate);
+      }
       // The kernel class belongs to the kernel app and the kernel app to the kernel class: an app's route cannot be filed as kernel.
       expect(c.gate === 'kernel', `${path}: kernel gate and kernel app go together`).toBe(c.app === 'kernel');
       // 'pending' stands only for a route that is still in route-coverage's PENDING list (not in the code yet).

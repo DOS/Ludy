@@ -3,8 +3,13 @@ import { describe, expect, it } from 'vitest';
 import {
   IMPORT_CONSENT_METHODS,
   IMPORT_CONSENT_NOTICE_VERSION,
+  IMPORT_CONSENT_NOTICE_VERSIONS,
+  IMPORT_WRITTEN_CONSENT_NOTICE_VERSION,
+  KNOWN_CONSENT_NOTICE_VERSIONS,
   consentMethodAllowed,
   importConsentMethodsFor,
+  importConsentNoticeVersionFor,
+  zMeetingCreate,
   zMeetingImportStart,
 } from '@ludy/kernel-contract';
 import {
@@ -39,12 +44,13 @@ describe('meetings manifest and constants', () => {
     expect(meetingsManifest.tables.ludy_meetings.audio_segment).toBeDefined();
     expect(meetingsManifest.tables.ludy_meetings.meeting_video).toBeDefined();
     expect(meetingsManifest.tables.ludy_meetings.media_key).toBeDefined();
-    expect(meetingsManifest.routes).toHaveLength(4);
+    expect(meetingsManifest.routes).toHaveLength(5);
     expect(meetingsManifest.routes[0].path).toBe('meetings');
     expect(meetingsManifest.routes[1].path).toBe('meetings/record');
-    expect(meetingsManifest.routes[2].path).toBe('meetings/$id');
+    expect(meetingsManifest.routes[2].path).toBe('meetings/sample');
+    expect(meetingsManifest.routes[3].path).toBe('meetings/$id');
     // The printable minutes, outside the org's frame (A4, #3162).
-    expect(meetingsManifest.routes[3].path).toBe('print/meeting-minutes/$id');
+    expect(meetingsManifest.routes[4].path).toBe('print/meeting-minutes/$id');
     // One menu item, in the Cộng tác app next to the team's tasks and notes (#3225).
     expect(meetingsManifest.nav).toEqual([{ app: 'teamwork', group: 'work', path: 'meetings', label: 'meetings' }]);
   });
@@ -91,11 +97,15 @@ describe('meetings commands and queries construction', () => {
       'meetings.minutes_link.switch.set',
       'meetings.minutes_link.create',
       'meetings.minutes_link.revoke',
+      'meetings.minutes.attach_hr',
+      'meetings.minutes.detach_hr',
       'meetings.retention.shred',
       'meetings.shred.replay',
       'meetings.media.discard',
       'meetings.transcript.draft_store',
       'meetings.transcript.correct',
+      'meetings.transcript.replace_word',
+      'meetings.transcript.word_lookalikes_start',
       'meetings.transcript.redact',
       'meetings.transcript.start',
       'meetings.transcript.cancel',
@@ -125,12 +135,17 @@ describe('meetings commands and queries construction', () => {
       'meetings.commitments.start',
       'meetings.template_suggest.start',
       'meetings.open_points.start',
+      'meetings.decision_conflict.start',
+      'meetings.pay_promise.start',
+      'meetings.procedure.start',
       'meetings.catch_up.start',
       'meetings.notes_minutes.start',
       'meetings.sales_insight.start',
       'meetings.label.suggest_start',
       'meetings.summary.copy_result',
       'meetings.chapters.copy_result',
+      'meetings.notes_minutes.apply',
+      'meetings.procedure.save',
       'meetings.speaker.name',
       'meetings.series.set',
       'meetings.series.nudge',
@@ -178,10 +193,14 @@ describe('meetings commands and queries construction', () => {
       'meetings.link.remove',
       'meetings.followup.send',
       'meetings.followup.note_start',
+      'meetings.followup.reply_start',
+      'meetings.quote_check.start',
       'meetings.deal_update.start',
       'meetings.deal_update.confirm',
+      'meetings.next.confirm',
       'meetings.live.chunk',
       'meetings.capture.heartbeat',
+      'meetings.capture.detach_event',
       'meetings.live.assemble_record',
       'meetings.live.start',
       'meetings.live.stop',
@@ -198,6 +217,8 @@ describe('meetings commands and queries construction', () => {
       'meetings.import.start',
       'meetings.import.discard_empty',
       'meetings.import.take_transcript',
+      'meetings.import.transcript_file',
+      'meetings.sample.dismiss',
     ]);
 
     expect(meetingMediaRecord.name).toBe('meetings.media.record');
@@ -223,10 +244,17 @@ describe('meetings commands and queries construction', () => {
       'meetings.minutes_link.switch.get',
       'meetings.minutes_link.list',
       'meetings.minutes_link.org_list',
+      'meetings.minutes.hr_links',
+      'meetings.minutes.hr_status',
       'meetings.media.orphan_keys',
       'meetings.transcript.get',
+      'meetings.transcript.word_matches',
+      'meetings.transcript.word_matches_batch',
+      'meetings.transcript.word_lookalikes_status',
       'meetings.transcript.redact_candidates',
       'meetings.search',
+      'meetings.decisions.list',
+      'meetings.decisions.ask_lines',
       'meetings.transcript.status',
       'meetings.result.get',
       'meetings.action_item.source',
@@ -238,6 +266,10 @@ describe('meetings commands and queries construction', () => {
       'meetings.template.suggest',
       'meetings.template_suggest.status',
       'meetings.open_points.status',
+      'meetings.decision_conflict.status',
+      'meetings.decision_conflict.facts',
+      'meetings.procedure.status',
+      'meetings.procedure.facts',
       'meetings.catch_up.status',
       'meetings.catch_up.facts',
       'meetings.notes_minutes.status',
@@ -268,6 +300,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.brief_draft.list',
       'meetings.digest.facts',
       'meetings.digest.status',
+      'meetings.deal.minutes_excerpt',
       'meetings.load.week',
       'meetings.tracker.list',
       'meetings.tracker.hits',
@@ -278,6 +311,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.label.in_use',
       'meetings.minutes_docx.download',
       'meetings.today.facts',
+      'meetings.today.home',
       'meetings.morning.get',
       'meetings.morning.mail_content',
       'meetings.weekly.get',
@@ -290,6 +324,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.agenda.next',
       'meetings.agenda.suggest',
       'meetings.agenda.attendee_hashes',
+      'meetings.capture.suggest',
       'meetings.chat.channels',
       'meetings.chat.preview',
       'meetings.chat.status',
@@ -297,11 +332,23 @@ describe('meetings commands and queries construction', () => {
       'meetings.chat.target',
       'meetings.link.list',
       'meetings.link.by_target',
+      'meetings.link.project_card',
       'meetings.link.suggest',
+      'meetings.pay_promise.check',
+      'meetings.pay_promise.status',
+      'meetings.pay_promise.facts',
+      'meetings.reminder.overdue_items',
+      'meetings.reminder.words_access',
       'meetings.followup.draft',
       'meetings.followup.note_status',
+      'meetings.followup.replies',
+      'meetings.followup.reply_status',
+      'meetings.followup.reply_facts',
+      'meetings.quote_check.status',
+      'meetings.quote_check.facts',
       'meetings.deal_update.status',
       'meetings.deal_update.facts',
+      'meetings.next.status',
       'meetings.live.status',
       'meetings.live.notes_input',
       'meetings.live.assemble_plan',
@@ -317,6 +364,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.mcp.visible_ids',
       'meetings.transcript.download',
       'meetings.speaking_style.get',
+      'meetings.sample.status',
     ]);
 
     expect(meetingList.name).toBe('meetings.meeting.list');
@@ -367,8 +415,29 @@ describe('zMeetingImportStart consent methods (#3289)', () => {
     const defaulted = zMeetingImportStart.parse(base);
     expect(defaulted.consentMethod).toBe('platform_notice');
     for (const consentMethod of IMPORT_CONSENT_METHODS) {
-      const parsed = zMeetingImportStart.safeParse({ ...base, consentMethod });
+      const parsed = zMeetingImportStart.safeParse({ ...base, consentMethod, consentNoticeVersion: importConsentNoticeVersionFor(consentMethod) });
       expect(parsed.success, consentMethod).toBe(true);
+    }
+  });
+
+  it('records the notice version of the method: the platform text for platform_notice, the written text for the written methods (#5824)', () => {
+    expect(importConsentNoticeVersionFor('platform_notice')).toBe(IMPORT_CONSENT_NOTICE_VERSION);
+    expect(importConsentNoticeVersionFor('in_invite')).toBe(IMPORT_WRITTEN_CONSENT_NOTICE_VERSION);
+    expect(importConsentNoticeVersionFor('in_writing')).toBe(IMPORT_WRITTEN_CONSENT_NOTICE_VERSION);
+    expect(IMPORT_WRITTEN_CONSENT_NOTICE_VERSION).not.toBe(IMPORT_CONSENT_NOTICE_VERSION);
+    expect(IMPORT_WRITTEN_CONSENT_NOTICE_VERSION.length).toBeLessThanOrEqual(20);
+    // The other method's version is refused, and a default platform_notice with the written version too.
+    for (const consentMethod of ['in_invite', 'in_writing'] as const) {
+      expect(zMeetingImportStart.safeParse({ ...base, consentMethod, consentNoticeVersion: IMPORT_CONSENT_NOTICE_VERSION }).success, consentMethod).toBe(false);
+    }
+    expect(zMeetingImportStart.safeParse({ ...base, consentNoticeVersion: IMPORT_WRITTEN_CONSENT_NOTICE_VERSION }).success).toBe(false);
+    expect(zMeetingImportStart.safeParse({ ...base, consentMethod: 'platform_notice', consentNoticeVersion: IMPORT_WRITTEN_CONSENT_NOTICE_VERSION }).success).toBe(false);
+  });
+
+  it('a live meeting never records an import version, and every import version is a known one (#5824)', () => {
+    for (const version of IMPORT_CONSENT_NOTICE_VERSIONS) {
+      expect(KNOWN_CONSENT_NOTICE_VERSIONS).toContain(version);
+      expect(zMeetingCreate.safeParse({ title: 'Họp', consentMethod: 'in_call_chat', consentNoticeVersion: version }).success, version).toBe(false);
     }
   });
 

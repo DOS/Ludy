@@ -21,7 +21,7 @@ import { DealPartyDuplicate, refreshDeals, type Member } from '../components/dea
 import { DealSheet, type DealSheetTarget } from '../components/deal-sheet.tsx';
 import { DealNextSteps, useNextStepCount } from '../components/deal-next-steps.tsx';
 import { SALES_PROCESS_ID } from '../components/sales-process-card.tsx';
-import { DataTable, Empty, ErrorText, Field, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, Field, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { ViewTabs, type ViewState } from '../components/view-tabs.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -51,7 +51,7 @@ function DealRow({ deal, stages, members, canEdit, canDelete, columns, onOpen }:
       },
     }),
   );
-  const remove = useMutation(orpc.crm.deals.delete.mutationOptions({ onSuccess: () => void refresh() }));
+  const remove = useMutation(orpc.crm.deals.delete.mutationOptions({ onSuccess: () => void refresh(), onError: () => void refresh() }));
   const owner = members.find((m) => m.userId === deal.ownerUserId);
   const overdue = isDealOverdue(deal);
   const pick = (stageId: string) => {
@@ -122,7 +122,7 @@ function DealRow({ deal, stages, members, canEdit, canDelete, columns, onOpen }:
                   description={t('deleteDescription', { title: deal.title })}
                   confirm={t('deleteYes')}
                   destructive
-                  onConfirm={() => remove.mutate({ dealId: deal.id })}
+                  onConfirm={() => remove.mutate({ dealId: deal.id, version: deal.version })}
                 >
                   {t('delete')}
                 </ConfirmDialog>
@@ -366,7 +366,7 @@ export function DealsPage() {
       ) : deals.isPending || stages.isPending ? (
         <TableSkeleton columns={6} />
       ) : (deals.error || stages.error) && rows.length === 0 ? (
-        <ErrorText>{errorMessage(deals.error ?? stages.error)}</ErrorText>
+        <LoadError error={deals.error ?? stages.error} refetch={() => Promise.all([deals.refetch(), stages.refetch()])} isFetching={deals.isFetching || stages.isFetching} />
       ) : rows.length === 0 ? (
         filtered ? <Empty title={t('filters.noMatch')} /> : <DealsEmpty title={t('empty')} hint={canEdit ? t('emptyHint') : undefined} canEdit={canEdit} onAdd={() => setSheet({ kind: 'new' })} />
       ) : (

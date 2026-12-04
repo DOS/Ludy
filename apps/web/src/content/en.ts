@@ -6,7 +6,7 @@ import { N, team } from './roster';
 export const en: Dictionary = {
   lang: 'en',
   meta: {
-    title: 'Ludy: the all-in-one Business OS with a built-in AI team',
+    title: 'Ludy: the all-in-one Business OS with an AI team for every department',
     description:
       `${N.gm} runs the team: ${N.finance} keeps your books, ${N.sales} works your inbox, customers and sales, ${N.marketing} runs marketing. You approve. Start free on Ludy Cloud or self-host under AGPL-3.0.`,
   },
@@ -27,14 +27,13 @@ export const en: Dictionary = {
     closeMenu: 'Close menu',
   },
   hero: {
-    eyebrow: 'Built for solo founders and SMEs in Vietnam',
+    eyebrow: 'Built for solo founders and SMEs',
     title: 'All-in-one Business OS',
-    tagline: 'with a built-in AI team.',
-    lead: `${N.gm} runs the team: ${N.finance} keeps your books, ${N.sales} works your inbox, customers and sales, ${N.marketing} runs marketing. You approve.`,
+    titlePrefix: 'Business OS:',
+    titleWords: ['agentic', 'AI', 'all-in-one'],
+    tagline: 'One operating system with an AI team for every department.',
     primary: 'Start free trial',
     secondary: 'Explore 6 apps',
-    proofItems: ['No credit card required', 'Vietnam accounting & eSign ready'],
-    selfHostLink: 'Or self-host for free (AGPL-3.0)',
   },
   tour: {
     title: 'Three steps from inbox to ledger, driven by keyboard',
@@ -114,7 +113,7 @@ export const en: Dictionary = {
       checksTitle: 'Checks',
       checksBadge: '5/5 passed',
       checks: ['Line totals match', 'VAT rate 8% is correct', 'Tax code is valid', 'Has an authority code', 'Not a duplicate'],
-      entryTitle: 'Proposed entry, TT133',
+      entryTitle: 'Proposed journal entry',
       balanced: 'Balanced',
       learn: 'By a learned rule: the same item from this vendor',
       approve: 'Approve',
@@ -194,7 +193,7 @@ export const en: Dictionary = {
     steps: [
       {
         name: 'Receive',
-        body: 'Forward an email or upload a file. Ludy takes e-invoice XML under Decree 254/2026 and Circular 91/2026, plus PDFs and photos.',
+        body: 'Forward an email or upload a file. Ludy takes structured XML e-invoices, plus PDFs and photos.',
         actor: 'Ludy',
         time: '14/10/2026 15:58',
         confirm: 'Received',
@@ -210,7 +209,7 @@ export const en: Dictionary = {
       },
       {
         name: 'Propose',
-        body: 'A TT133 entry lands in the Pending approval tab of Documents, with the reason for each account. Accounts are learned per vendor.',
+        body: 'A balanced journal entry lands in the Pending approval tab of Documents, with the reason for each account. Accounts are learned per vendor.',
         actor: `${N.finance}`,
         time: '14/10/2026 15:59',
         confirm: 'Proposed, not posted',
@@ -227,8 +226,8 @@ export const en: Dictionary = {
     ],
   },
   appCards: {
-    title: 'Six connected apps on one shared record',
-    lead: 'Start with the module you need. Every app shares the same customer ledger and approval gate.',
+    title: 'Replace six disconnected apps with one operating system',
+    lead: 'Stop stitching together separate tools that never share context. All six apps run on one live record and one approval gate.',
     more: 'See details',
     agentLabel: 'AI coworker',
     aiControlLabel: 'AI governance control center',
@@ -243,7 +242,7 @@ export const en: Dictionary = {
       {
         key: 'finance',
         name: 'Ludy Finance',
-        body: 'Pending invoices, vouchers, bank statements, sales, and Circular 133 ledgers posted only after your approval.',
+        body: 'Pending invoices, vouchers, bank statements, sales, and double-entry ledgers posted only after your approval.',
         agent: N.finance,
         page: 'finance',
       },
@@ -264,7 +263,7 @@ export const en: Dictionary = {
       {
         key: 'sign',
         name: 'Ludy eSign',
-        body: 'Sign 1-5 PDF or .docx bundles via Zalo OA or QR scan-to-sign, with remote VietQR deposits and offline verification.',
+        body: 'Sign 1-5 PDF or .docx bundles with conditional fields and tax formulas via direct link or QR scan-to-sign, with remote QR deposits and offline verification.',
         agent: N.gm,
         page: 'sign',
       },
@@ -296,7 +295,7 @@ export const en: Dictionary = {
         stepDone: '1 of 3 done',
       },
       engage: {
-        channel: 'Zalo OA · Shared Inbox',
+        channel: 'Shared Inbox · Omnichannel',
         stage: 'Booking ready',
         customerName: 'Cửa hàng Hoa Mai',
         message: 'Is Tuesday afternoon available for a sample review?',
@@ -310,7 +309,7 @@ export const en: Dictionary = {
           { role: 'Seller · Gạo Sạch Mekong', state: 'Signed', tone: 'ok' },
           { role: 'Buyer · Email OTP', state: 'Awaiting sign', tone: 'warn' },
         ],
-        depositLabel: 'Post-sign VietQR deposit',
+        depositLabel: 'Post-sign QR deposit',
         depositValue: 'Bank matched',
       },
       hr: {
@@ -407,8 +406,8 @@ export const en: Dictionary = {
     },
     edgeLabel: 'AI proposes, you approve',
     team: {
-      title: 'AI coworkers with a manager, budget, and stop switch',
-      lead: `${N.gm} coordinates across apps while each coworker reports to a person with a strict monthly cap.`,
+      title: 'Real AI coworkers with a role and job description',
+      lead: 'Not a generic chat box. Each AI coworker owns a clear role, job description, monthly budget cap, and human manager in your org chart.',
       members: team('en'),
     },
     matrix: {
@@ -416,7 +415,7 @@ export const en: Dictionary = {
       lead: 'Every action carries a risk level. Ledger writes and external replies never fire without human confirmation.',
       lanes: [
         { key: 'self', title: 'Read and draft', body: 'Parse documents and prepare entries silently.', examples: ['Read XML e-invoices and PDFs', 'Recall vendor accounts'] },
-        { key: 'review', title: 'Propose, you review', body: 'External communication waits in your queue.', examples: ['Zalo OA inbox replies', 'Scheduled social posts'] },
+        { key: 'review', title: 'Propose, you review', body: 'External communication waits in your queue.', examples: ['Customer inbox replies', 'Scheduled social posts'] },
         { key: 'locked', title: 'Human with 2FA only', body: 'Irreversible accounting commits stay locked to you.', examples: ['Posting entries to the ledger'] },
       ],
       note: 'Configured per role by the business owner.',
@@ -614,12 +613,12 @@ export const en: Dictionary = {
     },
     sign: {
       name: 'Ludy eSign',
-      body: 'Draft contracts or upload PDFs and Word (.docx) converted to A4 PDF for signing, bundle 1-5 document packets, hand off from Engage, Teamwork, Projects or HR, place fields with optional AI playbook checks, send via Zalo link, Zalo OA or QR scan-to-sign, attach remote post-sign VietQR deposits and verify sealed files offline.',
+      body: 'Draft contracts or upload PDFs and Word (.docx) converted to A4 PDF for signing, bundle 1-5 document packets, hand off from Engage, Teamwork, Projects or HR, place fields with optional AI playbook checks, send via direct links, messaging channels or QR scan-to-sign, attach remote post-sign QR deposits and verify sealed files offline.',
       points: [
         'Offline Word (.docx up to 10 MB) to A4 PDF conversion preserving signing tags and rejecting unaccepted Track Changes, isolated PDF safety checks for 1-5 PDF packets (up to 25 MB, 200 pages), 5 SME starter templates, reusable text-tag templates and offline revision diff',
-        '9 field types including red stamps, 1-click initial all pages and verified attachments; 10 optional AI features proposing fields, checking the 6-rule SME playbook and flagging 2-5 PDF cross-document discrepancies for human review',
+        '11 field types including red stamps, 1-click initial all pages, verified attachments, conditional visibility and server-verified pricing/VAT formulas; 13 optional AI features proposing fields, logic rules, template values, renewal/addendum clauses, checking the 6-rule SME playbook and flagging 2-5 PDF cross-document discrepancies for human review',
         'No-referrer Zalo links (inserted into Zalo OA Inbox for human send when connected), desktop-to-phone and counter QR scan-to-sign, optional 6-digit email OTP, direct links, public hub, in-flight recipient fixes and audited delegation',
-        'One-click handoffs from Engage quotes, meeting minutes, project acceptance and HR contracts; remote post-sign VietQR deposits proposed for accountant matching in Ludy Finance, unified certificates on 2-5 PDF packets, Today renewal alerts, offline verify, webhooks and REST API',
+        'One-click handoffs from Engage quotes, meeting minutes, project acceptance and HR contracts; remote post-sign VietQR deposits proposed for accountant matching in Ludy Finance, unified certificates on 2-5 PDF packets, 1-click renewal, addendum and termination chains with auto-cleared alerts, offline verify, webhooks and REST API',
       ],
       soonLabel: 'Coming soon',
       soon: 'Vietnam public CA connections (VNPT SmartCA, Viettel MySign, MISA WeSign) and long-term signature validation for envelopes (awaiting envelope workflow wiring, provider test credentials and legal review)',
@@ -640,7 +639,7 @@ export const en: Dictionary = {
     mapAiNote: 'Receives only the document snippet needed',
     cards: [
       { key: 'open', title: 'AGPL-3.0 open source', body: 'Every line of source code is public on GitHub for your engineers to inspect.' },
-      { key: 'vn', title: 'Built for Vietnam operations', body: 'Reads XML e-invoices, Circular 133 accounting, Zalo OA signing, and VietQR reconciliation.' },
+      { key: 'vn', title: 'Built for real operations', body: 'Structured XML e-invoices, double-entry accounting, QR contract signing, and bank reconciliation out of the box.' },
       { key: 'export', title: 'Zero vendor lock-in', body: 'Export clean Excel ledgers, Markdown notes, and sealed PDF files whenever you choose.' },
     ],
   },
@@ -692,7 +691,7 @@ export const en: Dictionary = {
       },
       {
         q: 'Which document formats can Ludy read?',
-        a: 'XML e-invoices under Decree 254/2026 and Circular 91/2026 (including Decree 123/2020) are parsed deterministically without AI. PDFs and images use your chosen OpenAI-compatible model.',
+        a: 'Structured XML e-invoices are parsed deterministically without AI. PDFs and images use your chosen OpenAI-compatible model.',
       },
       {
         q: 'What is the difference between Ludy Cloud and Self-host?',
@@ -716,7 +715,7 @@ export const en: Dictionary = {
   },
   footer: {
     navLabel: 'Footer links',
-    tagline: 'All-in-one Business OS for small businesses in Vietnam. Open source under AGPL-3.0.',
+    tagline: 'All-in-one Business OS for solo founders and SMEs. Open source under AGPL-3.0.',
     license: 'Open source under the AGPL-3.0 license',
     github: 'GitHub',
     docs: 'Docs',

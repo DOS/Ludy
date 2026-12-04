@@ -8,9 +8,11 @@ import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
-// The meeting's own read and its command; the manifest class; and the Word file of the biên bản, which prints the place the person typed on the page (the page sends it to the file builder, which
-// puts it on the sheet and nowhere else).
+// The meeting's own read and its command; the manifest class; the Word file of the biên bản, which prints the place the person typed on the page (the page sends it to the file builder, which
+// puts it on the sheet and nowhere else); and the draft redaction (#6039), which reads the place only to find and replace a personal value in it (a database function over the text, never a model), and
+// whose audit holds ids and counts (checked below).
 const ALLOWED = new Set([
+  'modules/meetings/src/redact.ts',
   'modules/meetings/src/meetings.ts',
   'modules/meetings/src/place.ts',
   'modules/meetings/src/manifest.ts',
@@ -44,6 +46,12 @@ describe("the meeting's place is not model input, audit detail, a notice, a mail
     ];
     const offenders = files.filter((file) => !ALLOWED.has(file) && PLACE.test(code(readFileSync(join(ROOT, file), 'utf8'))));
     expect(offenders.map((f) => relative('.', f))).toEqual([]);
+  });
+
+  it("the redaction reads the place only to replace a value in it: its audit never names the place and no model is called there (#6039)", () => {
+    const source = code(readFileSync(join(ROOT, 'modules/meetings/src/redact.ts'), 'utf8'));
+    for (const block of source.match(/ctx\.audit\(\{[\s\S]*?\}\)/g) ?? []) expect(block, block).not.toMatch(/\bplace\b/);
+    expect(source).not.toMatch(/ctx\.(run|query)<[^>]*>\(\s*'meetings\.[a-z_.]*(summary|ask|brief|followup)/);
   });
 
   it('is kept out of the audit detail by the command: it audits the meeting id alone', () => {

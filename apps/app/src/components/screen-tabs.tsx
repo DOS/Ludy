@@ -18,7 +18,8 @@ export function ScreenTabs({ slug, installed, badges }: { slug: string; installe
   if (!group) return null;
   const tabs = group.tabs.filter((tab) => installed.some((item) => item.to === `/o/$slug/${tab.path}`));
   if (tabs.length < 2) return null;
-  const here = pathname.split('/').slice(3).join('/').replace(/\/$/, '');
+  // Lower-cased as `tabGroupOfPath` reads it: the router matches an address without regard to case, so /MY-WORK still marks its tab.
+  const here = pathname.split('/').slice(3).join('/').replace(/\/$/, '').toLowerCase();
   return (
     <div className="mb-5 border-b print:hidden">
       {/* Not a navigation landmark: the menu stays the one place a screen reader and a test finds "the menu". */}
@@ -32,6 +33,8 @@ export function ScreenTabs({ slug, installed, badges }: { slug: string; installe
               <Link
                 to={`/o/$slug/${tab.path}` as NavItem['to']}
                 params={{ slug }}
+                // Exact: Bài đăng (`social`) is a prefix of its second tab's address, and only the tab that is open is the current page.
+                activeOptions={{ exact: true }}
                 {...(current ? { 'aria-current': 'page' as const } : {})}
                 className={`flex min-h-11 items-center gap-1.5 whitespace-nowrap border-b-2 px-0.5 text-sm md:min-h-9 ${current ? 'border-primary font-medium text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
               >

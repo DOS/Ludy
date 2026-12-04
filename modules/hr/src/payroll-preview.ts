@@ -43,10 +43,11 @@ import {
 
 type Decimal = ReturnType<typeof money>;
 
-interface BreakdownSnapshot {
+export interface BreakdownSnapshot {
   baseWage: string | null;
   dependentsCounted: number | null;
   taxMode: string | null;
+  expenseReimbursement?: string | null;
 }
 
 export interface PreviewEmploymentMeta {
@@ -105,11 +106,16 @@ const parseJsonMaybe = (value: unknown): unknown => {
 function parseBreakdownSnapshot(raw: unknown): BreakdownSnapshot | null {
   const parsed = parseJsonMaybe(raw);
   if (parsed === null || typeof parsed !== 'object') return null;
-  const obj = parsed as { pay?: { baseWage?: unknown }; tax?: { dependentsCounted?: unknown; mode?: unknown } };
+  const obj = parsed as {
+    pay?: { baseWage?: unknown; expenseReimbursement?: unknown };
+    tax?: { dependentsCounted?: unknown; mode?: unknown };
+  };
   return {
     baseWage: typeof obj.pay?.baseWage === 'string' ? obj.pay.baseWage : null,
     dependentsCounted: typeof obj.tax?.dependentsCounted === 'number' ? obj.tax.dependentsCounted : null,
     taxMode: typeof obj.tax?.mode === 'string' ? obj.tax.mode : null,
+    expenseReimbursement:
+      typeof obj.pay?.expenseReimbursement === 'string' ? obj.pay.expenseReimbursement : null,
   };
 }
 
@@ -141,6 +147,7 @@ function zeroLineFigures(): HrPayrollPreviewLineFigures {
     pit: ZERO,
     otherDeductions: ZERO,
     employeeDeductions: ZERO,
+    expenseReimbursement: ZERO,
     net: ZERO,
     employerInsurance: ZERO,
     unionFee: ZERO,
@@ -150,20 +157,45 @@ function zeroLineFigures(): HrPayrollPreviewLineFigures {
   };
 }
 
-function sumLineFigures(items: readonly HrRunFigures[]): HrPayrollPreviewLineFigures {
+export interface SumLineFigureItem extends HrRunFigures {
+  expenseReimbursement?: string;
+}
+
+function lineExpenseReimbursement(line: PreviewSourceLine): string {
+  if (line.kind !== 'pay' || line.figures === null) return ZERO;
+  if (typeof line.breakdown?.expenseReimbursement === 'string') {
+    return toMoney(money(line.breakdown.expenseReimbursement).toDecimalPlaces(0));
+  }
+  return toMoney(money(line.inputs.expenseReimbursement ?? ZERO).toDecimalPlaces(0));
+}
+
+export function sumLineFigures(items: readonly SumLineFigureItem[]): HrPayrollPreviewLineFigures {
   if (items.length === 0) return zeroLineFigures();
   const gross = sum(items.map((f) => f.gross));
   const employeeInsurance = sum(items.map((f) => f.employeeInsurance));
   const pit = sum(items.map((f) => f.pit));
+  const expenseReimbursement = sum(
+    items.map((f) =>
+      f.expenseReimbursement !== undefined
+        ? money(f.expenseReimbursement).toDecimalPlaces(0).toFixed()
+        : ZERO,
+    ),
+  );
   const net = sum(items.map((f) => f.net));
   const employerInsurance = sum(items.map((f) => f.employerInsurance));
   const unionFee = sum(items.map((f) => f.unionFee));
   const employerCost = sum(items.map((f) => f.employerCost));
   const taxableIncome = sum(items.map((f) => f.taxableIncome));
 
-  // Derive other deductions (advances, damage, etc.) and statutory totals via decimal.js
-  // so gross - employeeDeductions === net and gross + employerStatutory === employerCost identically.
-  const otherDeductions = gross.minus(employeeInsurance).minus(pit).minus(net);
+  // Derive other deductions (advances, damage, offsets, etc.) and statutory totals via decimal.js
+  // keeping non-taxable `expenseReimbursement` separate so:
+  //   gross - employeeDeductions + expenseReimbursement === net
+  //   gross + employerStatutory === employerCost
+  const otherDeductions = gross
+    .minus(employeeInsurance)
+    .minus(pit)
+    .plus(expenseReimbursement)
+    .minus(net);
   const employeeDeductions = employeeInsurance.plus(pit).plus(otherDeductions);
   const employerStatutory = employerInsurance.plus(unionFee);
 
@@ -173,6 +205,7 @@ function sumLineFigures(items: readonly HrRunFigures[]): HrPayrollPreviewLineFig
     pit: toMoney(pit),
     otherDeductions: toMoney(otherDeductions),
     employeeDeductions: toMoney(employeeDeductions),
+    expenseReimbursement: toMoney(expenseReimbursement),
     net: toMoney(net),
     employerInsurance: toMoney(employerInsurance),
     unionFee: toMoney(unionFee),
@@ -200,7 +233,10 @@ function leaveDaysOf(inputs: HrPayrollInputs): string {
 function normalizedAllowances(inputs: HrPayrollInputs): string[] {
   return inputs.allowances
     .filter((a) => !money(a.amount).isZero())
-    .map((a) => `${a.type}|${a.namedInContract ? '1' : '0'}|${toMoney(money(a.amount))}|${a.label.trim()}`)
+    .map(
+      (a) =>
+        `${a.type}|${a.code ?? ''}|${a.namedInContract ? '1' : '0'}|${toMoney(money(a.amount))}|${a.exemptAmount !== undefined ? toMoney(money(a.exemptAmount)) : ''}|${a.label.trim()}`,
+    )
     .sort();
 }
 
@@ -242,7 +278,7 @@ function sumAdjustmentFigures(lines: readonly PreviewSourceLine[]): { gross: Dec
 interface EmployeePeriodBucket {
   payLine: PreviewSourceLine | null;
   allLines: PreviewSourceLine[];
-  calculatedFigures: HrRunFigures[];
+  calculatedFigures: SumLineFigureItem[];
   aggregated: HrPayrollPreviewLineFigures | null;
   hasRefused: boolean;
   hasFlags: boolean;
@@ -259,7 +295,11 @@ function buildEmployeeBuckets(lines: readonly PreviewSourceLine[]): Map<string, 
   const buckets = new Map<string, EmployeePeriodBucket>();
   for (const [employeeId, list] of grouped) {
     const payLine = list.find((l) => l.kind === 'pay') ?? null;
-    const calculatedFigures = list.flatMap((l) => (l.figures !== null ? [l.figures] : []));
+    const calculatedFigures: SumLineFigureItem[] = list.flatMap((l) =>
+      l.figures !== null
+        ? [{ ...l.figures, expenseReimbursement: lineExpenseReimbursement(l) }]
+        : [],
+    );
     buckets.set(employeeId, {
       payLine,
       allLines: list,
@@ -280,11 +320,23 @@ function detectReasons(args: {
   currentEmployments: ReadonlyMap<string, PreviewEmploymentMeta>;
   grossDelta: string;
   employeeDeductionDelta: string;
+  expenseReimbursementDelta: string;
   netDelta: string;
   employerCostDelta: string;
   workingDaysChanged: boolean;
 }): HrPayrollDiffReason[] {
-  const { prior, current, priorEmployments, currentEmployments, grossDelta, employeeDeductionDelta, netDelta, employerCostDelta, workingDaysChanged } = args;
+  const {
+    prior,
+    current,
+    priorEmployments,
+    currentEmployments,
+    grossDelta,
+    employeeDeductionDelta,
+    expenseReimbursementDelta,
+    netDelta,
+    employerCostDelta,
+    workingDaysChanged,
+  } = args;
   if (!prior && current) return ['new_hire'];
   if (prior && !current) return ['terminated'];
   if (!prior || !current) return [];
@@ -326,6 +378,7 @@ function detectReasons(args: {
     if (
       baseWageChanged ||
       !money(pIn.bonus).equals(money(cIn.bonus)) ||
+      !money(pIn.kpiCommission ?? 0).equals(money(cIn.kpiCommission ?? 0)) ||
       !money(pIn.otherRegularPay).equals(money(cIn.otherRegularPay)) ||
       !money(pIn.daysNotEmployed).equals(money(cIn.daysNotEmployed)) ||
       !money(pIn.nightHours).equals(money(cIn.nightHours)) ||
@@ -345,6 +398,12 @@ function detectReasons(args: {
     const offsetDeductionChanged = !money(pIn.offsetDeduction).equals(money(cIn.offsetDeduction));
     if (offsetDeductionChanged) {
       reasons.add('offset_deduction');
+    }
+
+    const pReimb = money(pIn.expenseReimbursement ?? ZERO).toDecimalPlaces(0);
+    const cReimb = money(cIn.expenseReimbursement ?? ZERO).toDecimalPlaces(0);
+    if (!pReimb.equals(cReimb) || nonZeroMoney(expenseReimbursementDelta)) {
+      reasons.add('expense_reimbursement');
     }
 
     const pDeps = priorPay.breakdown?.dependentsCounted ?? null;
@@ -374,12 +433,23 @@ function detectReasons(args: {
   } else {
     if (!priorAdj.gross.equals(currAdj.gross)) reasons.add('salary_change');
     if (!priorAdj.insuranceAndPit.equals(currAdj.insuranceAndPit)) reasons.add('deduction_change');
+    if (nonZeroMoney(expenseReimbursementDelta)) reasons.add('expense_reimbursement');
   }
 
   if (reasons.size === 0) {
-    if (workingDaysChanged && nonZeroMoney(grossDelta)) reasons.add('salary_change');
-    else if (nonZeroMoney(grossDelta) || nonZeroMoney(employerCostDelta)) reasons.add('salary_change');
-    else if (nonZeroMoney(employeeDeductionDelta) || nonZeroMoney(netDelta)) reasons.add('deduction_change');
+    if (workingDaysChanged && nonZeroMoney(grossDelta)) {
+      reasons.add('salary_change');
+    } else if (nonZeroMoney(grossDelta) || nonZeroMoney(employerCostDelta)) {
+      reasons.add('salary_change');
+    } else {
+      if (nonZeroMoney(expenseReimbursementDelta)) {
+        reasons.add('expense_reimbursement');
+      }
+      const netExReimbDelta = money(netDelta).minus(money(expenseReimbursementDelta));
+      if (nonZeroMoney(employeeDeductionDelta) || !netExReimbDelta.isZero()) {
+        reasons.add('deduction_change');
+      }
+    }
   }
 
   return HR_PAYROLL_DIFF_REASONS.filter((tag) => reasons.has(tag));
@@ -409,6 +479,7 @@ export function computePayrollDiff(input: ComputePayrollDiffInput): HrPayrollPre
     pitDelta: diffMoney(totals.pit, baseTotals.pit),
     otherDeductionDelta: diffMoney(totals.otherDeductions, baseTotals.otherDeductions),
     employeeDeductionDelta: diffMoney(totals.employeeDeductions, baseTotals.employeeDeductions),
+    expenseReimbursementDelta: diffMoney(totals.expenseReimbursement, baseTotals.expenseReimbursement),
     netDelta: diffMoney(totals.net, baseTotals.net),
     employerInsuranceDelta: diffMoney(totals.employerInsurance, baseTotals.employerInsurance),
     unionFeeDelta: diffMoney(totals.unionFee, baseTotals.unionFee),
@@ -433,6 +504,10 @@ export function computePayrollDiff(input: ComputePayrollDiffInput): HrPayrollPre
     const pitDelta = diffMoney(currFigs.pit, priorFigs.pit);
     const otherDeductionDelta = diffMoney(currFigs.otherDeductions, priorFigs.otherDeductions);
     const employeeDeductionDelta = diffMoney(currFigs.employeeDeductions, priorFigs.employeeDeductions);
+    const expenseReimbursementDelta = diffMoney(
+      currFigs.expenseReimbursement,
+      priorFigs.expenseReimbursement,
+    );
     const netDelta = diffMoney(currFigs.net, priorFigs.net);
     const employerInsuranceDelta = diffMoney(currFigs.employerInsurance, priorFigs.employerInsurance);
     const unionFeeDelta = diffMoney(currFigs.unionFee, priorFigs.unionFee);
@@ -446,6 +521,7 @@ export function computePayrollDiff(input: ComputePayrollDiffInput): HrPayrollPre
       currentEmployments: input.current.employments,
       grossDelta,
       employeeDeductionDelta,
+      expenseReimbursementDelta,
       netDelta,
       employerCostDelta,
       workingDaysChanged,
@@ -460,6 +536,7 @@ export function computePayrollDiff(input: ComputePayrollDiffInput): HrPayrollPre
       hasRefused ||
       nonZeroMoney(grossDelta) ||
       nonZeroMoney(employeeDeductionDelta) ||
+      nonZeroMoney(expenseReimbursementDelta) ||
       nonZeroMoney(netDelta) ||
       nonZeroMoney(employerCostDelta);
 
@@ -484,6 +561,7 @@ export function computePayrollDiff(input: ComputePayrollDiffInput): HrPayrollPre
       pitDelta,
       otherDeductionDelta,
       employeeDeductionDelta,
+      expenseReimbursementDelta,
       netDelta,
       employerInsuranceDelta,
       unionFeeDelta,

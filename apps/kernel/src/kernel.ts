@@ -7,7 +7,22 @@ import type { Server } from 'node:http';
 import { configureUploadTimeouts } from './upload-timeouts.ts';
 import { memberMeter } from './ai-meter.ts';
 import { createMeetingsBriefWriter, summaryModelPort, type ModelPort } from './member-vy-ports.ts';
-import { AdsCampaignWriter, ConversationWriter, InboxReader, InvoiceExtractor, SchedulingReader, SignAiReader, SocialWriter, TodayWriter, WeeklyWriter, type InvoiceReader } from '@ludy/agent';
+import {
+  AdsCampaignWriter,
+  ConversationWriter,
+  EmailWriter,
+  InboxReader,
+  InvoiceExtractor,
+  NOOP_EXTERNAL_AGENT_CHAT_PORT,
+  SchedulingReader,
+  SignAiReader,
+  SocialWriter,
+  TodayWriter,
+  WeeklyWriter,
+  createExternalAgentHttpClient,
+  type ExternalAgentChatPort,
+  type InvoiceReader,
+} from '@ludy/agent';
 import {
   BlueskyPublisher,
   TELEGRAM_HOOK_KEY_INFO,
@@ -87,7 +102,6 @@ import {
   type QueryDef,
   type RuntimeOptions,
   type SessionStatusSource,
-  mintContextToken,
 } from '@ludy/kernel-runtime';
 import { financeAgentPrograms, financeCommands, financeManifest, financeQueries } from '@ludy/mod-finance';
 import { socialAgentPrograms, socialCommands, socialManifest, socialOverviewContributions, socialQueries } from '@ludy/mod-social';
@@ -98,6 +112,7 @@ import { projectsCommands, projectsManifest, projectsQueries, setProjectsGithubA
 import { createGithubClient } from '@ludy/github';
 import { githubTransport } from './github-transport.ts';
 import { adsBusy, adsCommands, adsManifest, adsQueries } from '@ludy/mod-ads';
+import { configureEmail, emailCommands, emailManifest, emailQueries } from '@ludy/mod-email';
 import { meetingsBusy, meetingsCommands, meetingsManifest, meetingsQueries, setMeetingVideoImport, setSummaryEnabled, setTranscribeBroker, setTranscribeEnabled, setTranslationTargets } from '@ludy/mod-meetings';
 import {
   setSignCaBrokerAvailable,
@@ -122,6 +137,7 @@ import { withLazadaAuthorize } from './marketplace-lazada-authorize.ts';
 import { isMarketplacePushAdapter } from './marketplace-push.ts';
 import { createAuthenticator, type Authenticate } from './auth.ts';
 import { AVAILABLE_MODULES, appUrl, assertExportKey, assertSplitRoles, extractConcurrency, usageLimits, zaloMediaHostsOf, type Config, type ModuleId } from './config.ts';
+import { resolveContextTokenKey } from './context-token-key.ts';
 import { registerRuntimeExtractClient } from './hr-id-ocr.ts';
 import { createCredentialBroker, noCredentialBroker } from './credentials.ts';
 import { mediaAudioExtractorFor } from './meetings-extract.ts';
@@ -138,6 +154,7 @@ import { runUserDisable } from './user-disable.ts';
 import { ConcurrencyLimiter, Semaphore } from './concurrency.ts';
 import { createOauthServer } from './oauth-server.ts';
 import { createHttpApp, type StreamDeps } from './http.ts';
+import { createDnsTxtReader } from '@ludy/mail';
 import { createLogProvider, createMailer, messageIdDomain, type MailProvider } from './mail.ts';
 import { MAIL_TEMPLATES } from './mail-templates.ts';
 import { createSessionRevoker, createSessionStatusSource, type SessionRevoker } from './sessions.ts';
@@ -151,6 +168,7 @@ import { bindPartyTaxLookupAdapter, createGuardedCassoTaxLookupProvider } from '
 import { createPortalSync } from './portal-sync.ts';
 import { createTaxPortalClient, testPortalAllowed } from './tax-portal.ts';
 import { setInboundAuthservId } from './inbound.ts';
+import { assertUnsubscribeKeySeparation, parseUnsubscribeKeyRing, setUnsubscribeKeyRing } from './email-unsubscribe-tokens.ts';
 import { startWorker, workerApplicationName } from './worker.ts';
 import { configureOpsAlerts, flushOpsAlerts } from './ops-alert.ts';
 
@@ -209,6 +227,8 @@ export interface KernelAdapters {
   ai: InvoiceReader | null;
   // Drafts Social posts (Social plan S7) through the same endpoint; null runs without AI drafting.
   writer?: (Pick<SocialWriter, 'draft' | 'rewrite'> & Partial<Pick<SocialWriter, 'hashtags' | 'describeImage' | 'ideas' | 'summary'>>) | null;
+  // Drafts and rewrites Email campaigns (Email plan E9, #546); null runs without AI drafting.
+  emailWriter?: Pick<EmailWriter, 'draft' | 'rewrite'> | null;
   // Reads the days and times a client's message asks for (#1440) through the same endpoint; null: suggestions give
   // the next free slots only.
   scheduler?: Pick<SchedulingReader, 'read'> | null;
@@ -235,10 +255,11 @@ export interface KernelAdapters {
             | 'answerVaultQuestion'
             | 'checkPlaybook'
             | 'checkKycAttachment'
+            | 'checkBulkList'
           >
         >)
     | null;
-  inboxReader?: (Pick<InboxReader, 'intents' | 'rank' | 'rankCompanies'> & Partial<Pick<InboxReader, 'reminderWords' | 'followupWords' | 'overviewSentence' | 'monthCloseNote' | 'yearEndNote' | 'householdQttNote' | 'expenseVarianceNotes' | 'unusualEntriesNotes' | 'quarterSummaryNotes' | 'cashForecastSentence' | 'vatLateSentence' | 'vatWorkingNote' | 'payrollMatchSentence' | 'signDepositMatchSentence' | 'marketplaceLineSentence' | 'marketplaceFeeNotes' | 'marketplaceProposalNote' | 'originalDifferenceNote' | 'marketplaceColumns' | 'supplierPayableLineSentence' | 'bankCandidatesLineSentence' | 'bankLineAccount' | 'misaCheckLineSentence' | 'misaAmisBlockerNotes' | 'stockSurplusNote' | 'einvoiceRateExplanation' | 'einvoiceReasonSuggestion' | 'stockMatch' | 'reorderText' | 'einvoiceDraft' | 'quoteLines' | 'crmFollowupWords' | 'meetingBrief' | 'meetingResearch' | 'projectWeeklyStatus' | 'projectCycleSummary' | 'roadmapDedupe' | 'roadmapChangelogDraft' | 'roadmapSignalMatch' | 'projectTriageAssist' | 'payrollPrepare' | 'payrollFlag' | 'payrollExplain' | 'payrollDiffExplain' | 'laborCheck' | 'recruitingBrief' | 'attendanceAnomalies' | 'cvExtract' | 'hrProbationSummary' | 'hrRequestDraft' | 'hrPolicyQa' | 'hrAddendumCheck' | 'hrOkrCheckinDraft' | 'shiftCoverageSuggest' | 'hrExecutiveDigest' | 'absenceCoverageSummary' | 'signAcceptanceDraft'>>) | null;
+  inboxReader?: (Pick<InboxReader, 'intents' | 'rank' | 'rankCompanies'> & Partial<Pick<InboxReader, 'reminderWords' | 'followupWords' | 'meetingReminderWords' | 'overviewSentence' | 'monthCloseNote' | 'yearEndNote' | 'householdQttNote' | 'expenseVarianceNotes' | 'unusualEntriesNotes' | 'quarterSummaryNotes' | 'cashForecastSentence' | 'vatLateSentence' | 'vatWorkingNote' | 'payrollMatchSentence' | 'signDepositMatchSentence' | 'marketplaceLineSentence' | 'marketplaceFeeNotes' | 'marketplaceProposalNote' | 'originalDifferenceNote' | 'marketplaceColumns' | 'supplierPayableLineSentence' | 'bankCandidatesLineSentence' | 'bankLineAccount' | 'misaCheckLineSentence' | 'misaAmisBlockerNotes' | 'stockSurplusNote' | 'einvoiceRateExplanation' | 'einvoiceReasonSuggestion' | 'stockMatch' | 'reorderText' | 'einvoiceDraft' | 'quoteLines' | 'crmFollowupWords' | 'meetingBrief' | 'meetingResearch' | 'projectWeeklyStatus' | 'projectCycleSummary' | 'roadmapDedupe' | 'roadmapChangelogDraft' | 'portalStatusDraft' | 'roadmapSignalMatch' | 'projectTriageAssist' | 'projectWorkloadRebalanceAssist' | 'payrollPrepare' | 'payrollFlag' | 'payrollExplain' | 'payrollDiffExplain' | 'laborCheck' | 'recruitingBrief' | 'attendanceAnomalies' | 'cvExtract' | 'hrProbationSummary' | 'hrRequestDraft' | 'hrPolicyQa' | 'hrAddendumCheck' | 'hrContractRenewalCheck' | 'hrOkrCheckinDraft' | 'shiftCoverageSuggest' | 'hrExecutiveDigest' | 'hrRaiseImpactSummary' | 'absenceCoverageSummary' | 'signAcceptanceDraft'>>) | null;
   storage: BlobStore;
   // Outbound mail (member invites, issue #129); the default logs that nothing was sent.
   mail?: MailProvider;
@@ -249,6 +270,8 @@ export interface KernelAdapters {
   nativePush?: NativePushSender | null;
   // Pluggable enterprise tax-code lookup for parties (#4988, TC1); unset resolves from TAX_LOOKUP_PROVIDER (default off).
   partyTaxLookup?: PartyTaxLookupOptions | null;
+  // External AI coworker chat port (#5682); defaults to NOOP_EXTERNAL_AGENT_CHAT_PORT when AGENT_GATEWAY_URL is unset.
+  externalAgentChat?: ExternalAgentChatPort | null;
 }
 
 export type ResolvedAdapters = Required<KernelAdapters>;
@@ -334,6 +357,13 @@ export function moduleDefinitions(
   // The worker takes a transcription job only with the credential key (a broker); without it the start is refused with its own code instead of queueing a job nobody works (#2863).
   setTranscribeBroker(Boolean(config.CREDENTIAL_KEY ?? config.CREDENTIAL_KEY_FILE));
   setSummaryEnabled(summaryEnabled(config));
+  // The sending provider's SPF include and the default sender, for the Email module's sender domains (email plan 3.4, #540).
+  configureEmail({
+    spfInclude: config.MAIL_SPF_INCLUDE,
+    deploymentFrom: config.SMTP_FROM,
+    complaintsSupported: config.MAIL_PROVIDER === 'resend' || config.MAIL_PROVIDER === 'ses',
+    brandName: config.BRAND_NAME,
+  });
   // The translation languages besides vi and en this deployment offers (#3186): none unless MEETINGS_TRANSLATION_LANGUAGES names them.
   setTranslationTargets(config.MEETINGS_TRANSLATION_LANGUAGES);
   // A platform's video-only recording can be imported only where crove-media can take its audio out (C2a, #3306): MEDIA_URL.
@@ -372,6 +402,7 @@ export function moduleDefinitions(
             entitlements: (orgId) => billing.entitlements(orgId),
             entitlementsReader: homeLayoutEntitlementsReader,
           },
+          youtubeOrgDailyBudget: config.CHANNEL_YOUTUBE_ORG_DAILY_BUDGET,
         }),
         queries: kernelQueries({
           inboundDomain: config.INBOUND_DOMAIN ?? null,
@@ -382,12 +413,14 @@ export function moduleDefinitions(
             entitlements: (orgId) => billing.entitlements(orgId),
             entitlementsReader: homeLayoutEntitlementsReader,
           },
+          youtubeOrgDailyBudget: config.CHANNEL_YOUTUBE_ORG_DAILY_BUDGET,
         }),
       };
     },
     finance: () => ({ commands: financeCommands, queries: financeQueries }),
     social: () => ({ commands: socialCommands, queries: socialQueries }),
     ads: () => ({ commands: adsCommands, queries: adsQueries }),
+    email: () => ({ commands: emailCommands, queries: emailQueries }),
     crm: () => ({ commands: crmCommands, queries: crmQueries }),
     notes: () => ({ commands: notesCommands, queries: notesQueries }),
     meetings: () => ({ commands: meetingsCommands, queries: meetingsQueries }),
@@ -399,13 +432,26 @@ export function moduleDefinitions(
   return { commands: enabled.flatMap((m) => m.commands), queries: enabled.flatMap((m) => m.queries) };
 }
 
-// Fails the API's boot when the kernel's context token key is not the one the database holds (#1822): every user
-// command would fail otherwise. The database answers only whether a token's signature verifies.
-async function assertContextTokenKey(pool: ReturnType<typeof createPool>, key: string): Promise<void> {
-  const nil = '00000000-0000-4000-8000-000000000000';
-  const token = mintContextToken(key, { userId: nil, sessionId: null, orgId: nil, aal: 'aal1', mfaAt: null });
-  const { rows } = await pool.query<{ ok: boolean }>('SELECT ludy_kernel.context_token_valid($1) AS ok', [token]);
-  if (rows[0]?.ok !== true) throw new Error('LUDY_CONTEXT_TOKEN_KEY is not the key the database holds: run the migrate step with it first');
+// The context token key from the config or its file (#1822), as a runtime option: none leaves the option out, so the
+// runtime falls back to LUDY_CONTEXT_TOKEN_KEY in the environment.
+function contextTokenKeyOption(config: Config): { contextTokenKey?: string } {
+  const key = resolveContextTokenKey(config, { create: false });
+  return key === undefined ? {} : { contextTokenKey: key };
+}
+
+// Fails the API's boot without a context token key, or with one the database does not hold (#1822): the database lets
+// ludy_app enter a user's context only with a token signed by it, so every user request would fail. The database
+// answers only whether a token's signature verifies.
+async function assertContextTokenKey(runtime: ReturnType<typeof serverRuntime>): Promise<void> {
+  if (!runtime.hasContextTokenKey) {
+    throw new Error(
+      'LUDY_CONTEXT_TOKEN_KEY (or LUDY_CONTEXT_TOKEN_KEY_FILE, which the migrate step creates) is required: the database lets the API enter a ' +
+        "user's context only with a token signed by it (docs/runbooks/context-token-key.md)",
+    );
+  }
+  if (!(await runtime.contextTokenKeyInstalled())) {
+    throw new Error('LUDY_CONTEXT_TOKEN_KEY is not the key the database holds: run the migrate step with it first');
+  }
 }
 
 // The manifests of the modules LUDY_MODULES enables (plan §5.2). The runtime checks every command's declared writes
@@ -415,6 +461,7 @@ const MODULE_MANIFESTS: Record<ModuleId, ModuleManifest> = {
   finance: financeManifest,
   social: socialManifest,
   ads: adsManifest,
+  email: emailManifest,
   crm: crmManifest,
   notes: notesManifest,
   meetings: meetingsManifest,
@@ -551,12 +598,32 @@ export function instagramMetaApp(config: Pick<Config, 'CHANNEL_META_APP_ID' | 'C
 }
 
 // The secrets Meta may sign a Page or Instagram webhook notice or a data deletion request with: the Pages app's and, when it is another
-// app, the Instagram app's. The first is the primary one; none means neither app is configured.
-export function metaConversationSecrets(config: Pick<Config, 'CHANNEL_META_APP_ID' | 'CHANNEL_META_APP_SECRET'> & Partial<Pick<Config, 'CHANNEL_INSTAGRAM_APP_ID' | 'CHANNEL_INSTAGRAM_APP_SECRET'>>): { primary: string; instagram?: string } | undefined {
+// app, the Instagram app's (plus each app's previous secret during/after a rotation, #2776). The first is the primary one; none means neither app is configured.
+export function metaConversationSecrets(
+  config: Pick<Config, 'CHANNEL_META_APP_ID' | 'CHANNEL_META_APP_SECRET'> &
+    Partial<Pick<Config, 'CHANNEL_META_APP_SECRET_PREVIOUS' | 'CHANNEL_INSTAGRAM_APP_ID' | 'CHANNEL_INSTAGRAM_APP_SECRET' | 'CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS'>>,
+): { primary: string; primaryPrevious?: string; instagram?: string; instagramPrevious?: string } | undefined {
   const pages = config.CHANNEL_META_APP_ID && config.CHANNEL_META_APP_SECRET ? config.CHANNEL_META_APP_SECRET : undefined;
+  const pagesPrevious = pages ? config.CHANNEL_META_APP_SECRET_PREVIOUS : undefined;
   const instagram = config.CHANNEL_INSTAGRAM_APP_ID && config.CHANNEL_INSTAGRAM_APP_SECRET ? config.CHANNEL_INSTAGRAM_APP_SECRET : undefined;
-  if (pages) return instagram && instagram !== pages ? { primary: pages, instagram } : { primary: pages };
-  return instagram ? { primary: instagram } : undefined;
+  const instagramPrevious = instagram ? config.CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS : undefined;
+  if (pages) {
+    if (instagram && instagram !== pages) {
+      return {
+        primary: pages,
+        ...(pagesPrevious ? { primaryPrevious: pagesPrevious } : {}),
+        instagram,
+        ...(instagramPrevious ? { instagramPrevious } : {}),
+      };
+    }
+    const primaryPrevious = pagesPrevious ?? instagramPrevious;
+    return { primary: pages, ...(primaryPrevious ? { primaryPrevious } : {}) };
+  }
+  if (instagram) {
+    const primaryPrevious = instagramPrevious ?? config.CHANNEL_META_APP_SECRET_PREVIOUS;
+    return { primary: instagram, ...(primaryPrevious ? { primaryPrevious } : {}) };
+  }
+  return undefined;
 }
 
 // The e-invoice providers this deployment offers, by adapter id (ADR-0044 point 7): the offline sandbox when EINVOICE_SANDBOX is on, and each real adapter EINVOICE_PROVIDERS names.
@@ -948,6 +1015,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
     identity: adapters.identity,
     ai: adapters.ai,
     writer: adapters.writer ?? null,
+    emailWriter: adapters.emailWriter ?? null,
     scheduler: adapters.scheduler ?? null,
     conversationWriter: adapters.conversationWriter ?? null,
     today: adapters.today ?? null,
@@ -968,6 +1036,9 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
         console.warn(`[tax-lookup] WARNING org=${orgId} provider=${provider} quotaUsedPercent=${usedPercent}`);
       },
     },
+    externalAgentChat:
+      adapters.externalAgentChat ??
+      (config.externalAgentGateway ? createExternalAgentHttpClient(config.externalAgentGateway) : NOOP_EXTERNAL_AGENT_CHAT_PORT),
   };
 
   function buildRuntime(
@@ -989,8 +1060,10 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
       // Audit and idempotency rows hash a command's input under the deployment's key (#1732), so an exported or
       // archived row never confirms a guessed input.
       inputHash: 'keyed',
-      // User contexts entered with a token signed by the deployment's key (#1822), once one is configured.
-      contextTokenKey: config.LUDY_CONTEXT_TOKEN_KEY ?? null,
+      // User contexts entered with a token signed by the deployment's key (#1822). Without one in the config or its
+      // file, the runtime's own fallback (LUDY_CONTEXT_TOKEN_KEY in the environment); the API refuses to start with
+      // none at all.
+      ...contextTokenKeyOption(config),
       // Every user request is checked against its session (ADR-0028); the identity port never resolves to "no check".
       sessions: resolved.identity.sessions,
       stepUp: config.AUTH_STEP_UP,
@@ -1014,6 +1087,10 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
     assertSplitRoles(config, role);
     // Browser push (#1238): both roles or neither; a partial or mismatched key set stops the start.
     const vapid = loadVapidKeys(config);
+    // Dedicated HMAC key ring for Email E6 unsubscribe links and mailto: tokens (#543).
+    const unsubscribeKeyRing = parseUnsubscribeKeyRing(config);
+    assertUnsubscribeKeySeparation(config, unsubscribeKeyRing);
+    setUnsubscribeKeyRing(unsubscribeKeyRing);
     // The alert webhook of this process: the worker's security alerts, and the operational ALERT lines of both roles
     // (#1993), once a window per kind.
     const alerts = securityAlerts(config);
@@ -1059,7 +1136,8 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
         stops.push(() => pool.end());
         await assertRlsEnforced(pool);
         await assertSystemContextAccess(pool, 'denied');
-        if (config.LUDY_CONTEXT_TOKEN_KEY) await assertContextTokenKey(pool, config.LUDY_CONTEXT_TOKEN_KEY);
+        // Worker-only role intentionally omits the context-token key (compose.pilot.yml): workers only enter system/agent/MCP-wake contexts, never user contexts.
+        await assertContextTokenKey(runtime);
         const authenticate = resolved.identity.authenticator(db);
         // Realtime invalidation (issue #69): one LISTEN connection per process; STREAM_MAX_CONNECTIONS=0 turns it off.
         let stream: StreamDeps | undefined;
@@ -1082,6 +1160,8 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
         if (config.TAX_PORTAL_SYNC === 'true' && config.TAX_PORTAL_URL) console.warn(`[api] TAX_PORTAL_URL points the tax portal sync at ${new URL(config.TAX_PORTAL_URL).origin}, not the real portal`);
         const conversationSecrets = metaConversationSecrets(config);
         const threadsWebhookSecret = config.CHANNEL_THREADS_APP_ID && config.CHANNEL_THREADS_APP_SECRET ? config.CHANNEL_THREADS_APP_SECRET : undefined;
+        const threadsWebhookSecretPrevious = threadsWebhookSecret ? config.CHANNEL_THREADS_APP_SECRET_PREVIOUS : undefined;
+        const verifyPreviousSignatures = config.CHANNEL_META_PREVIOUS_SIGNATURES !== 'false';
         // The MCP endpoint's authorization server (ADR-0051 decision 2, #2975), only when the deployment turned it on (OAUTH_SERVER=on, keys and cookie secrets checked at load).
         const oauth = config.OAUTH_SERVER === 'on' ? await createOauthServer(config, (fn) => runtime.orgless(fn)) : null;
         const app = createHttpApp({
@@ -1107,12 +1187,41 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           partyTaxLookup: (resolved.partyTaxLookup?.provider?.id ?? 'off') !== 'off',
           ...(config.TAX_PORTAL_SYNC === 'true' ? { portalSync: createPortalSync({ runtime, store, broker: resolved.broker, stepMs: config.TAX_PORTAL_STEP_SECONDS * 1000, client: createTaxPortalClient(config.TAX_PORTAL_URL ? { baseUrl: config.TAX_PORTAL_URL } : {}) }) } : {}),
           mailer: resolved.mail,
+          unsubscribeKeyRing,
           // Meta's data deletion callback for the Ads connection (plan section 9): with the Meta ads app configured.
-          ...(config.CHANNEL_META_ADS_APP_ID && config.CHANNEL_META_ADS_APP_SECRET ? { adsDeletion: { appSecret: config.CHANNEL_META_ADS_APP_SECRET } } : {}),
-          ...(config.CHANNEL_META_ADS_WRITE_APP_ID && config.CHANNEL_META_ADS_WRITE_APP_SECRET ? { adsWriteDeletion: { appSecret: config.CHANNEL_META_ADS_WRITE_APP_SECRET } } : {}),
-          ...(conversationSecrets || threadsWebhookSecret ? { conversationsDeletion: { ...(conversationSecrets ? { appSecret: conversationSecrets.primary } : {}), ...(conversationSecrets?.instagram ? { instagramAppSecret: conversationSecrets.instagram } : {}), ...(threadsWebhookSecret ? { threadsAppSecret: threadsWebhookSecret } : {}) } } : {}),
+          ...(config.CHANNEL_META_ADS_APP_ID && config.CHANNEL_META_ADS_APP_SECRET
+            ? {
+                adsDeletion: {
+                  appSecret: config.CHANNEL_META_ADS_APP_SECRET,
+                  ...(config.CHANNEL_META_ADS_APP_SECRET_PREVIOUS ? { appSecretPrevious: config.CHANNEL_META_ADS_APP_SECRET_PREVIOUS } : {}),
+                  ...(verifyPreviousSignatures ? {} : { verifyPreviousSignatures: false }),
+                },
+              }
+            : {}),
+          ...(config.CHANNEL_META_ADS_WRITE_APP_ID && config.CHANNEL_META_ADS_WRITE_APP_SECRET
+            ? {
+                adsWriteDeletion: {
+                  appSecret: config.CHANNEL_META_ADS_WRITE_APP_SECRET,
+                  ...(config.CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS ? { appSecretPrevious: config.CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS } : {}),
+                  ...(verifyPreviousSignatures ? {} : { verifyPreviousSignatures: false }),
+                },
+              }
+            : {}),
+          ...(conversationSecrets || threadsWebhookSecret
+            ? {
+                conversationsDeletion: {
+                  ...(conversationSecrets ? { appSecret: conversationSecrets.primary } : {}),
+                  ...(conversationSecrets?.primaryPrevious ? { appSecretPrevious: conversationSecrets.primaryPrevious } : {}),
+                  ...(conversationSecrets?.instagram ? { instagramAppSecret: conversationSecrets.instagram } : {}),
+                  ...(conversationSecrets?.instagramPrevious ? { instagramAppSecretPrevious: conversationSecrets.instagramPrevious } : {}),
+                  ...(threadsWebhookSecret ? { threadsAppSecret: threadsWebhookSecret } : {}),
+                  ...(threadsWebhookSecretPrevious ? { threadsAppSecretPrevious: threadsWebhookSecretPrevious } : {}),
+                  ...(verifyPreviousSignatures ? {} : { verifyPreviousSignatures: false }),
+                },
+              }
+            : {}),
           // Zoom's webhook of finished cloud recordings (Meetings C3, #3175): with the Zoom app's secret token.
-          ...(config.ZOOM_WEBHOOK_SECRET_TOKEN ? { zoomWebhook: { secretToken: config.ZOOM_WEBHOOK_SECRET_TOKEN, secretTokenPrevious: config.ZOOM_WEBHOOK_SECRET_TOKEN_PREVIOUS } } : {}),
+          ...(config.ZOOM_WEBHOOK_SECRET_TOKEN ? { zoomWebhook: { secretToken: config.ZOOM_WEBHOOK_SECRET_TOKEN, secretTokenPrevious: config.ZOOM_WEBHOOK_SECRET_TOKEN_PREVIOUS, rtmsEnabled: config.MEETINGS_BOT_ZOOM_RTMS === 'on' } } : {}),
           // Zalo OA's webhook for customers' messages (conversation core, #2304): with the Zalo app and its OA secret key configured.
           ...(config.CHANNEL_ZALO_APP_ID && config.CHANNEL_ZALO_OA_SECRET_KEY ? { zaloWebhook: { appId: config.CHANNEL_ZALO_APP_ID, oaSecretKey: config.CHANNEL_ZALO_OA_SECRET_KEY, oaSecretKeyPrevious: config.CHANNEL_ZALO_OA_SECRET_KEY_PREVIOUS } } : {}),
           // Meta Page webhook for Page comments (conversation core CV2, #2307): with the Meta app and its webhook verify token configured.
@@ -1120,9 +1229,31 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           ...(config.CHANNEL_TELEGRAM === 'true' && resolved.broker.deriveKeys ? { telegramWebhook: { keys: () => (resolved.broker.deriveKeys?.(TELEGRAM_HOOK_KEY_INFO) ?? []).map((k) => k.key) } } : {}),
           // The same route takes the Threads app's reply notices (#3133), signed with the Threads app's secret: a deployment with only the Threads app has an empty
           // Pages secret, which verifies nothing.
-          ...((conversationSecrets || threadsWebhookSecret) && config.CHANNEL_META_WEBHOOK_VERIFY_TOKEN ? { facebookWebhook: { appSecret: conversationSecrets?.primary ?? '', ...(conversationSecrets?.instagram ? { instagramAppSecret: conversationSecrets.instagram } : {}), ...(threadsWebhookSecret ? { threadsAppSecret: threadsWebhookSecret } : {}), appSecretPrevious: config.CHANNEL_META_APP_SECRET_PREVIOUS, verifyToken: config.CHANNEL_META_WEBHOOK_VERIFY_TOKEN } } : {}),
+          ...((conversationSecrets || threadsWebhookSecret) && config.CHANNEL_META_WEBHOOK_VERIFY_TOKEN
+            ? {
+                facebookWebhook: {
+                  appSecret: conversationSecrets?.primary ?? '',
+                  ...(conversationSecrets?.instagram ? { instagramAppSecret: conversationSecrets.instagram } : {}),
+                  ...(conversationSecrets?.instagramPrevious ? { instagramAppSecretPrevious: conversationSecrets.instagramPrevious } : {}),
+                  ...(threadsWebhookSecret ? { threadsAppSecret: threadsWebhookSecret } : {}),
+                  ...(threadsWebhookSecretPrevious ? { threadsAppSecretPrevious: threadsWebhookSecretPrevious } : {}),
+                  appSecretPrevious: conversationSecrets?.primaryPrevious ?? config.CHANNEL_META_APP_SECRET_PREVIOUS,
+                  verifyToken: config.CHANNEL_META_WEBHOOK_VERIFY_TOKEN,
+                  ...(verifyPreviousSignatures ? {} : { verifyPreviousSignatures: false }),
+                },
+              }
+            : {}),
           // WhatsApp Business webhook for customers' messages (conversation core, #3131): with the WhatsApp app secret and its verify token configured.
-          ...(config.CHANNEL_WHATSAPP_APP_SECRET && config.CHANNEL_WHATSAPP_VERIFY_TOKEN ? { whatsappWebhook: { appSecret: config.CHANNEL_WHATSAPP_APP_SECRET, appSecretPrevious: config.CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS, verifyToken: config.CHANNEL_WHATSAPP_VERIFY_TOKEN } } : {}),
+          ...(config.CHANNEL_WHATSAPP_APP_SECRET && config.CHANNEL_WHATSAPP_VERIFY_TOKEN
+            ? {
+                whatsappWebhook: {
+                  appSecret: config.CHANNEL_WHATSAPP_APP_SECRET,
+                  appSecretPrevious: config.CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS,
+                  verifyToken: config.CHANNEL_WHATSAPP_VERIFY_TOKEN,
+                  ...(verifyPreviousSignatures ? {} : { verifyPreviousSignatures: false }),
+                },
+              }
+            : {}),
           // MISA AMIS's callback (#3903): the route exists only where the ClientID, the HMAC key of its signature, is set.
           // The one address takes MISA ASP's results too (#4113), signed with ASP's own ClientID: each product's key that the deployment holds is tried, and the product of the key that verified the message goes with the result.
           ...(config.MISA_AMIS_CLIENT_ID || config.MISA_ASP_CLIENT_ID ? { misaAmisCallback: { keys: misaCallbackKeys(config) } } : {}),
@@ -1137,8 +1268,9 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           // to open the connection's secret: without it the route is not registered and no raw push can be stored.
           ...(resolved.broker.id !== 'none' ? { marketplacePush: { adapters: Object.keys(marketplaceProvidersOf(config)).filter(isMarketplacePushAdapter), apps: marketplacePartnerAppsOf(config) } } : {}),
           ...(config.GITHUB_APP_WEBHOOK_SECRET ? { githubWebhook: { appWebhookSecret: config.GITHUB_APP_WEBHOOK_SECRET, appWebhookSecretPrevious: config.GITHUB_APP_WEBHOOK_SECRET_PREVIOUS } } : {}),
-          channels: { broker: resolved.broker, sandbox: config.CHANNEL_SANDBOX === 'true', bankFeedSandbox: config.BANK_FEED_SANDBOX === 'true', bankFeedHosted: bankFeedHostedOf(config), einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), marketplaceAppPush: Object.keys(marketplacePartnerAppsOf(config)), misaAmis: Boolean(config.MISA_AMIS_CLIENT_ID), misaAsp: Boolean(config.MISA_ASP_CLIENT_ID), misaAmisPush: Boolean(config.MISA_AMIS_CLIENT_ID) && config.MISA_AMIS_PUSH === 'on', misaAspPush: Boolean(config.MISA_ASP_CLIENT_ID) && config.MISA_ASP_PUSH === 'on', emailSenderCheck: Boolean(config.INBOUND_AUTHSERV_ID), adsLaunchProviders: Object.keys(adWritersOf(config)), adsPlatforms: adPlatformsOf(config), adsWriteAppShared: metaWriteAppShared(config), bluesky: config.CHANNEL_BLUESKY === 'true', telegram: config.CHANNEL_TELEGRAM === 'true', mastodon: config.CHANNEL_MASTODON === 'true', discord: config.CHANNEL_DISCORD === 'true', wordpress: config.CHANNEL_WORDPRESS === 'true', ...(whatsappApp(config) && config.CHANNEL_WHATSAPP_VERIFY_TOKEN ? { whatsapp: whatsappApp(config) } : {}), connectors: channelConnectors(config), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}), ...(config.GITHUB_APP_CLIENT_ID && config.GITHUB_APP_CLIENT_SECRET ? { appOAuth: { clientId: config.GITHUB_APP_CLIENT_ID, clientSecret: config.GITHUB_APP_CLIENT_SECRET } } : {}) }), publicUrl: appUrl(config), apiUrl: config.PUBLIC_URL, ...(config.MEDIA_PEXELS_API_KEY ? { stockPhotos: createPexels({ apiKey: config.MEDIA_PEXELS_API_KEY, store }) } : {}), mediaUrls: createMediaUrls({ store }), ...(vapid ? { push: { publicKey: vapid.publicKey } } : {}), ...(resolved.nativePush ? { nativePush: true } : {}) },
+          channels: { broker: resolved.broker, sandbox: config.CHANNEL_SANDBOX === 'true', bankFeedSandbox: config.BANK_FEED_SANDBOX === 'true', bankFeedHosted: bankFeedHostedOf(config), einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), marketplaceAppPush: Object.keys(marketplacePartnerAppsOf(config)), misaAmis: Boolean(config.MISA_AMIS_CLIENT_ID), misaAsp: Boolean(config.MISA_ASP_CLIENT_ID), misaAmisPush: Boolean(config.MISA_AMIS_CLIENT_ID) && config.MISA_AMIS_PUSH === 'on', misaAspPush: Boolean(config.MISA_ASP_CLIENT_ID) && config.MISA_ASP_PUSH === 'on', emailSenderCheck: Boolean(config.INBOUND_AUTHSERV_ID), adsLaunchProviders: Object.keys(adWritersOf(config)), adsPlatforms: adPlatformsOf(config), adsWriteAppShared: metaWriteAppShared(config), bluesky: config.CHANNEL_BLUESKY === 'true', telegram: config.CHANNEL_TELEGRAM === 'true', mastodon: config.CHANNEL_MASTODON === 'true', discord: config.CHANNEL_DISCORD === 'true', wordpress: config.CHANNEL_WORDPRESS === 'true', ...(whatsappApp(config) && config.CHANNEL_WHATSAPP_VERIFY_TOKEN ? { whatsapp: whatsappApp(config) } : {}), connectors: channelConnectors(config), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}), ...(config.GITHUB_APP_CLIENT_ID && config.GITHUB_APP_CLIENT_SECRET ? { appOAuth: { clientId: config.GITHUB_APP_CLIENT_ID, clientSecret: config.GITHUB_APP_CLIENT_SECRET } } : {}) }), publicUrl: appUrl(config), apiUrl: config.PUBLIC_URL, ...(config.MEDIA_PEXELS_API_KEY ? { stockPhotos: createPexels({ apiKey: config.MEDIA_PEXELS_API_KEY, store }) } : {}), mediaUrls: createMediaUrls({ store }), ...(vapid ? { push: { publicKey: vapid.publicKey } } : {}), ...(resolved.nativePush ? { nativePush: true } : {}), ...(resolved.emailWriter ? { emailWriter: resolved.emailWriter } : {}) },
           ...(stream ? { stream } : {}),
+          ...(resolved.externalAgentChat ? { externalAgentChat: resolved.externalAgentChat } : {}),
           // An API process of its own waits in /readyz for its workers' build (#1952); the single "all" process is its
           // own worker, so it has none to wait for.
           workerBuildCheck: role === 'api',
@@ -1147,7 +1279,10 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
         // A 2 GB meeting upload needs more than Node's default 300 s to arrive (#2780); every request body is guarded against a stall.
         configureUploadTimeouts(server as unknown as Server, { requestTimeoutSeconds: config.MEDIA_UPLOAD_REQUEST_TIMEOUT_S });
         console.log(`[api] listening on ${config.HOST}:${config.PORT}`);
-        stops.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+        stops.push(async () => {
+          await resolved.externalAgentChat?.close?.();
+          await new Promise<void>((resolve) => server.close(() => resolve()));
+        });
         // Stopped before the server (stops run in reverse): open streams would keep server.close() waiting.
         const hub = stream?.hub;
         if (hub) {
@@ -1157,6 +1292,10 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
       }
 
       if (worker && workerUrl && extractUrl) {
+        if (!api && unsubscribeKeyRing.isLocalDevFallback) {
+          // A split worker without a configured key must not sign URLs with a process-local ephemeral key the API cannot verify.
+          setUnsubscribeKeyRing({ current: null, keys: unsubscribeKeyRing.keys, isLocalDevFallback: true });
+        }
         console.log(`[extract] parsing in crove-extract at ${new URL(extractUrl).host}`);
         // The instance the heartbeat names is in every system audit row this worker writes (#1951), cut to what fits in
         // the connections' application_name, so both name it alike.
@@ -1197,7 +1336,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             appUrl: appUrl(config),
             brand: config.BRAND_NAME,
             // Bounce reports reach this deployment only with both inbound settings (as for the invite mail).
-            mail: { mailer: resolved.mail, templates: MAIL_TEMPLATES, brand: config.BRAND_NAME, bounceDomain: config.INBOUND_DOMAIN && config.INBOUND_SECRET ? config.INBOUND_DOMAIN : null },
+            mail: { mailer: resolved.mail, templates: MAIL_TEMPLATES, brand: config.BRAND_NAME, bounceDomain: config.INBOUND_DOMAIN && config.INBOUND_SECRET ? config.INBOUND_DOMAIN : null, dns: createDnsTxtReader() },
             archive: { store: archiveStore, lagSeconds: config.ARCHIVE_LAG_SECONDS, restoreAlertDays: config.ARCHIVE_RESTORE_ALERT_DAYS },
             usageLimits: usageLimits(config),
             securityAlerts: alerts,
@@ -1402,6 +1541,7 @@ export function defaultAdapters(config: Config): KernelAdapters {
     },
     ai: aiConfig ? new InvoiceExtractor(aiConfig) : null,
     writer: aiConfig ? new SocialWriter(aiConfig) : null,
+    emailWriter: aiConfig ? new EmailWriter(aiConfig) : null,
     scheduler: aiConfig ? new SchedulingReader(aiConfig) : null,
     conversationWriter: aiConfig ? new ConversationWriter(aiConfig) : null,
     today: aiConfig ? new TodayWriter(aiConfig) : null,
@@ -1416,6 +1556,7 @@ export function defaultAdapters(config: Config): KernelAdapters {
     mail: createMailer(config),
     // crove-local: the vault keyed by CREDENTIAL_KEY or CREDENTIAL_KEY_FILE; none without a key (ADR-0025).
     broker: createCredentialBroker(config),
+    externalAgentChat: config.externalAgentGateway ? createExternalAgentHttpClient(config.externalAgentGateway) : NOOP_EXTERNAL_AGENT_CHAT_PORT,
   };
 }
 

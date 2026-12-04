@@ -336,6 +336,7 @@ function AccountRow({
   const [legalEntityId, setLegalEntityId] = useState(mapped?.legalEntityId ?? defaultEntity?.id ?? '');
   const [feedFrom, setFeedFrom] = useState(mapped?.feedFrom ?? '');
   const bankId = useId();
+  const entityId = useId();
   const feedFromId = useId();
   const fields = useFieldErrors<'bankAccount'>(() => (bankAccount ? null : t('bankAccountNeeded')));
   const several = entities.length > 1;
@@ -379,7 +380,8 @@ function AccountRow({
         </p>
       )}
       {mapped && <PullReason account={mapped} />}
-      {row.gone && !revoked && (
+      {/* Expired connections already show expiredHint and have their listed cache pruned, so gone only applies to non-revoked, non-expired connections where the bank truly stopped listing the account. */}
+      {row.gone && !revoked && connection.status !== 'expired' && (
         <p className="text-xs text-warning" role="status">
           {t('gone')}
         </p>
@@ -387,43 +389,52 @@ function AccountRow({
       {!row.gone && !revoked && (
         <form className="mt-2 space-y-2" onSubmit={submit} aria-label={t('mapForm', { name: row.displayName })} noValidate>
           <div className="flex flex-wrap items-center gap-2">
-            <label htmlFor={feedFromId} className="text-xs text-muted-foreground">
+            <Label htmlFor={feedFromId} className="text-xs font-normal text-muted-foreground">
               {t('feedFromLabel')}
-            </label>
+            </Label>
             <Input id={feedFromId} type="date" min={feedFromMin(connection.provider, mapped)} className="min-h-11 w-auto" aria-describedby={`${feedFromId}-hint`} value={feedFrom} disabled={!active || mapped?.feedFromEarliest === null} onChange={(e) => setFeedFrom(e.target.value)} />
           </div>
           <p id={`${feedFromId}-hint`} className="text-xs text-subtle-foreground">
             {t('feedFromHint')}
           </p>
-          <div className="flex flex-wrap gap-2">
-            <NativeSelect
-              {...fieldControl(bankId, { error: Boolean(fields.of('bankAccount')) })}
-              className="min-w-48 flex-1"
-              aria-label={t('bankAccount')}
-              value={bankAccount}
-              disabled={!active}
-              onChange={(e) => {
-                setBankAccount(e.target.value);
-                fields.edit('bankAccount');
-              }}
-            >
-              <NativeSelectOption value="">{t('chooseBankAccount')}</NativeSelectOption>
-              {choices.map((a) => (
-                <NativeSelectOption key={a.code} value={a.code}>
-                  {accountLabel(a)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-            {several && (
-              <NativeSelect className="min-w-40" aria-label={t('legalEntity')} value={legalEntityId} disabled={!active || Boolean(mapped)} title={mapped ? t('entityLocked') : undefined} onChange={(e) => setLegalEntityId(e.target.value)}>
-                {entities.map((e) => (
-                  <NativeSelectOption key={e.id} value={e.id}>
-                    {e.name}
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="flex min-w-48 flex-1 flex-col gap-1">
+              <Label htmlFor={bankId} className="text-xs font-normal text-muted-foreground">
+                {t('bankAccount')}
+              </Label>
+              <NativeSelect
+                {...fieldControl(bankId, { error: Boolean(fields.of('bankAccount')) })}
+                className="w-full min-h-11 [&_select]:min-h-11"
+                value={bankAccount}
+                disabled={!active}
+                onChange={(e) => {
+                  setBankAccount(e.target.value);
+                  fields.edit('bankAccount');
+                }}
+              >
+                <NativeSelectOption value="">{t('chooseBankAccount')}</NativeSelectOption>
+                {choices.map((a) => (
+                  <NativeSelectOption key={a.code} value={a.code}>
+                    {accountLabel(a)}
                   </NativeSelectOption>
                 ))}
               </NativeSelect>
+            </div>
+            {several && (
+              <div className="flex min-w-40 flex-col gap-1">
+                <Label htmlFor={entityId} className="text-xs font-normal text-muted-foreground">
+                  {t('legalEntity')}
+                </Label>
+                <NativeSelect id={entityId} className="w-full min-h-11 [&_select]:min-h-11" value={legalEntityId} disabled={!active || Boolean(mapped)} title={mapped ? t('entityLocked') : undefined} onChange={(e) => setLegalEntityId(e.target.value)}>
+                  {entities.map((e) => (
+                    <NativeSelectOption key={e.id} value={e.id}>
+                      {e.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
             )}
-            <Button loading={map.isPending} type="submit" variant="outline" size="sm" disabled={!active || map.isPending}>
+            <Button loading={map.isPending} type="submit" variant="outline" size="sm" className="max-md:min-h-11" disabled={!active || map.isPending}>
               {mapped ? t('remap') : t('map')}
             </Button>
           </div>
@@ -678,7 +689,7 @@ function ConnectionItem({
       </div>
       {connection.status !== 'revoked' && confirmingDisconnect && (
         <div
-          className="mt-2 space-y-2 rounded-md border p-3"
+          className="mt-2 space-y-2 rounded-md border p-3 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
           role="alertdialog"
           tabIndex={-1}
           aria-label={t('disconnectOf', { name: connection.displayName })}

@@ -149,7 +149,7 @@ export type HrDepartmentView = z.infer<typeof zHrDepartmentView>;
 const isPositiveDecimalString = (value: string | null | undefined): boolean =>
   value !== null && value !== undefined && /[1-9]/.test(value);
 
-function validateEmploymentRates(
+export function validateEmploymentRates(
   v: { payBasis: HrPayBasis; baseWage?: string | undefined; hourlyRate?: string | null | undefined; pieceRate?: string | null | undefined },
   ctx: z.RefinementCtx,
 ): void {
@@ -164,7 +164,7 @@ function validateEmploymentRates(
   }
 }
 
-const zHrEmploymentTermsShape = {
+export const zHrEmploymentTermsShape = {
   effectiveFrom: zLocalDate,
   contractType: z.enum(HR_CONTRACT_TYPES),
   region: z.enum(HR_REGIONS),
@@ -280,7 +280,15 @@ export const zHrEmployeeEnd = z.strictObject({
 });
 export type HrEmployeeEnd = z.infer<typeof zHrEmployeeEnd>;
 
-export const zHrDependentAdd = z.strictObject({ employeeId: zId, displayName: zName, relation: z.enum(HR_RELATIONS), registeredOn: zLocalDate });
+export const zHrDependentAdd = z.strictObject({
+  employeeId: zId,
+  displayName: zName,
+  relation: z.enum(HR_RELATIONS),
+  registeredOn: zLocalDate,
+  birthDate: zHrBirthDate.optional(),
+  identityNumber: zHrIdentityNumber.optional(),
+  taxCode: zHrTaxCode.optional(),
+});
 export type HrDependentAdd = z.infer<typeof zHrDependentAdd>;
 
 export const zHrDependentEnd = z.strictObject({ dependentId: zId, endedOn: zLocalDate });
@@ -298,6 +306,7 @@ export type HrEmployeeLinkMember = z.infer<typeof zHrEmployeeLinkMember>;
 export const zHrEmployeeList = z.strictObject({
   status: z.enum(['active', 'ended', 'all']).default('active'),
   departmentId: zId.optional(),
+  focus: z.enum(['probation', 'expiring']).optional(),
   limit: z.number().int().min(1).max(500).default(200),
 });
 export type HrEmployeeList = z.input<typeof zHrEmployeeList>;
@@ -316,7 +325,7 @@ export const zHrContractAlert = z.object({
 });
 export type HrContractAlert = z.infer<typeof zHrContractAlert>;
 
-const zTerms = z.object({
+export const zHrEmploymentView = z.object({
   id: zId,
   effectiveFrom: z.string(),
   contractType: z.enum(HR_CONTRACT_TYPES),
@@ -336,6 +345,7 @@ const zTerms = z.object({
   probationEndOn: z.string().nullable(),
   probationWage: z.string().nullable(),
 });
+const zTerms = zHrEmploymentView;
 export type HrEmploymentView = z.infer<typeof zTerms>;
 
 export const zHrEmployeeSummary = z.object({
@@ -361,7 +371,16 @@ export const zHrEmployeeSummary = z.object({
 });
 export type HrEmployeeSummary = z.infer<typeof zHrEmployeeSummary>;
 
-export const zHrDependentView = z.object({ id: zId, displayName: z.string(), relation: z.enum(HR_RELATIONS), registeredOn: z.string(), endedOn: z.string().nullable() });
+export const zHrDependentView = z.object({
+  id: zId,
+  displayName: z.string(),
+  relation: z.enum(HR_RELATIONS),
+  birthDate: z.string().nullable().optional(),
+  registeredOn: z.string(),
+  endedOn: z.string().nullable(),
+  hasIdentityNumber: z.boolean().optional(),
+  hasTaxCode: z.boolean().optional(),
+});
 export type HrDependentView = z.infer<typeof zHrDependentView>;
 
 // One employee, with the sealed values opened. `erased` says the person's key is gone: the two numbers then read as none, and the name and address are the placeholder.
@@ -498,6 +517,7 @@ export type HrEmployeeJobLossResult = z.infer<typeof zHrEmployeeJobLossResult>;
 export const zHrEmployeeContractPdfAsk = z.strictObject({
   employeeId: zId,
   termsId: zId,
+  includeSignTags: z.boolean().optional(),
 });
 export type HrEmployeeContractPdfAsk = z.infer<typeof zHrEmployeeContractPdfAsk>;
 

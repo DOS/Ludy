@@ -85,7 +85,9 @@ describe('EInvoiceConnectionsCard', () => {
 
   it.each<Role>(['owner', 'admin'])('as %s: lists the connection with its status, the buttons to test and disconnect, and the connect form', (role) => {
     const html = card(role);
+    expect(html).toContain('role="region"');
     expect(html).toContain(`aria-label="${en.einvoiceConnections.title}"`);
+    expect(html).toMatch(new RegExp(`<div[^>]*data-slot="card"[^>]*role="region"[^>]*aria-label="${rx(en.einvoiceConnections.title)}"`));
     expect(html).toContain('Nhà cung cấp hóa đơn thử nghiệm');
     expect(html).toContain(`>${en.einvoiceConnections.status.active}<`);
     expect(html).toContain(en.einvoiceConnections.neverTested);
@@ -105,6 +107,8 @@ describe('EInvoiceConnectionsCard', () => {
 
   it.each<Role>(['member', 'viewer'])('as %s: reads the connection and its test, with no button and no form', (role) => {
     const html = card(role, { connections: [connection({ lastTestState: 'works', lastTestedAt: at })], series: [series('s1', '1', 'C26TSB', true)] });
+    expect(html).toContain('role="region"');
+    expect(html).toContain(`aria-label="${en.einvoiceConnections.title}"`);
     expect(html).toContain(en.einvoiceConnections.states.works);
     expect(html).toContain('C26TSB');
     expect(html).not.toContain(`>${en.einvoiceConnections.test}<`);
@@ -139,6 +143,24 @@ describe('EInvoiceConnectionsCard', () => {
     expect(card('owner', { connections: [connection({ status: 'expired' })] })).toContain(en.einvoiceConnections.status.expired);
     // A connection that is no longer active has no test to run.
     expect(card('owner', { connections: [connection({ status: 'error' })] })).not.toContain(`>${en.einvoiceConnections.test}<`);
+  });
+
+  it('shows a clear reconnect-needed status and hides test/default controls when the connector is no longer an owner or admin', () => {
+    const html = card('owner', {
+      connections: [connection({ status: 'expired', statusReason: 'owner_left' })],
+      series: [series('s1', '1', 'C26TSB', true), series('s2', '2', 'C26TSM', false)],
+    });
+    expect(html).toContain(`>${en.einvoiceConnections.status.owner_left}<`);
+    expect(html).toContain(esc(en.einvoiceConnections.ownerLeftNotice));
+    expect(html).not.toContain(`>${en.einvoiceConnections.status.active}<`);
+    expect(html).not.toContain(`>${en.einvoiceConnections.test}<`);
+    expect(html).not.toContain(`>${en.einvoiceConnections.makeDefault}<`);
+    const inVi = card('owner', {
+      locale: 'vi',
+      connections: [connection({ status: 'expired', statusReason: 'owner_left' })],
+    });
+    expect(inVi).toContain(`>${viMessages.einvoiceConnections.status.owner_left}<`);
+    expect(inVi).toContain(esc(viMessages.einvoiceConnections.ownerLeftNotice));
   });
 
   it('reads each series in words, marks the default, and offers the others as the default to an owner only', () => {
@@ -191,6 +213,8 @@ describe('EInvoiceConnectionsCard', () => {
 
   it('is in Vietnamese with the same keys', () => {
     const html = card('owner', { locale: 'vi', connections: [connection({ lastTestState: 'works', lastTestedAt: at })] });
+    expect(html).toContain('role="region"');
+    expect(html).toContain(`aria-label="${viMessages.einvoiceConnections.title}"`);
     expect(html).toContain('Kết nối dùng được');
     expect(html).toContain('Kiểm tra kết nối');
   });

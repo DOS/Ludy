@@ -328,7 +328,7 @@ suite('fiscal year archive packages (#922)', () => {
     const pdfProposed = await extractAndPropose({ runtime: workerRuntime, store, extractor: reading as never, extract: pdfExtract, today: () => '2026-10-21' }, pdfOrg.orgId, pdf.fileId);
     const proposalId = String(pdfProposed.proposalId);
     expect(pdfProposed.proposalId).toEqual(expect.any(String));
-    const edited = await rpc('inbox/edit', await tokenFor(owner), { id: proposalId, revision: 1, lineAccounts: [{ lineNo: 3, debitAccount: '6421' }], idempotencyKey: randomUUID() }, pdfOrg.slug);
+    const edited = await rpc('inbox/edit', await tokenFor(owner), { id: proposalId, revision: 1, lineAccounts: [{ lineNo: 3, account: '6421' }], idempotencyKey: randomUUID() }, pdfOrg.slug);
     expect(edited.status).toBe(200);
     const approved = await rpc(
       'inbox/approve',
@@ -397,5 +397,190 @@ suite('fiscal year archive packages (#922)', () => {
     const missing = await (await get('/api/finance-archive/2025/verify', owner, pdfOrg.slug)).json();
     expect(missing).toMatchObject({ year: 2025, ok: false });
     expect(missing.problems).toEqual(expect.arrayContaining([{ code: 'missing', name: 'hd-2025-06-15.xml' }]));
+  });
+
+  it('archives a non-calendar fiscal year once locked through its end month and scopes documents and VAT periods to it (#1404)', async () => {
+    const created = await rpc('org/create', await tokenFor(owner), { name: 'Công ty Lưu trữ FY3', idempotencyKey: randomUUID() }, null);
+    expect(created.status).toBe(200);
+    const fyOrg = { slug: String(created.body?.slug), orgId: String(created.body?.orgId) };
+    const invite = await rpc('org/invite', await tokenFor(owner, { mfa: true }), { email: adminUser.email, role: 'admin' }, fyOrg.slug);
+    expect((await rpc('invites/accept', await tokenFor(adminUser), { token: String(invite.body?.acceptPath).split('#')[1] }, null)).status).toBe(200);
+    expect((await rpc('org/setTaxCode', await tokenFor(owner), { taxCode: BUYER_TAX_CODE }, fyOrg.slug)).status).toBe(200);
+    expect(
+      (
+        await rpc(
+          'org/setTaxProfile',
+          await tokenFor(owner),
+          { obligations: ['financial_statements'], pitFilingPeriod: null, fiscalYearEndMonth: 3 },
+          fyOrg.slug,
+        )
+      ).status,
+    ).toBe(200);
+
+    const recordIn = async (date: string) => {
+      const bytes = new TextEncoder().encode(
+        FIXTURE.replace('<SHDon>1234</SHDon>', `<SHDon>${invoiceNo++}</SHDon>`).replace('<NLap>2026-09-15</NLap>', `<NLap>${date}</NLap>`),
+      );
+      const sha256 = sha256Hex(bytes);
+      const storageKey = fileKey(fyOrg.orgId, sha256);
+      const generation = await store.put(storageKey, bytes);
+      const { fileId } = await runtime.execute<{ fileId: string }>(
+        'kernel.file.ingest',
+        { filename: `hd-${date}.xml`, contentType: 'application/xml', sizeBytes: bytes.byteLength, sha256, storageKey, generation, source: 'upload' },
+        { actor: asUser(owner), orgId: fyOrg.orgId },
+      );
+      const { proposalId } = await extractAndPropose({ runtime: workerRuntime, store, extractor: null, extract, today: () => '2026-10-21' }, fyOrg.orgId, fileId);
+      const approved = await rpc(
+        'inbox/approve',
+        await tokenFor(adminUser, { mfa: true }),
+        { acceptUnverifiedSignature: true, id: proposalId, revision: 1, idempotencyKey: randomUUID() },
+        fyOrg.slug,
+      );
+      expect(approved.status).toBe(200);
+      return storageKey;
+    };
+
+    // Outside FY 2026 (2025-04-01..2026-03-31) vs inside FY 2026.
+    await recordIn('2025-03-15');
+    const inApr = await recordIn('2025-04-10');
+    const inFeb = await recordIn('2026-02-15');
+    await recordIn('2026-04-05');
+
+    // Locked only through 2026-02-28: FY 2026 is still open.
+    expect((await rpc('periodLock/lock', await tokenFor(owner), { month: '2026-02', idempotencyKey: randomUUID() }, fyOrg.slug)).status).toBe(200);
+    expect(await rpc('yearArchive/build', await tokenFor(owner, { mfa: true }), { year: 2026, idempotencyKey: randomUUID() }, fyOrg.slug)).toMatchObject({
+      status: 422,
+      body: { code: 'ARCHIVE_YEAR_OPEN' },
+    });
+
+    // Locking 2026-03 completes FY 2026.
+    expect((await rpc('periodLock/lock', await tokenFor(owner), { month: '2026-03', idempotencyKey: randomUUID() }, fyOrg.slug)).status).toBe(200);
+    const asked = await rpc('yearArchive/build', await tokenFor(owner, { mfa: true }), { year: 2026, idempotencyKey: randomUUID() }, fyOrg.slug);
+    expect(asked).toMatchObject({ status: 200, body: { year: 2026, state: 'requested' } });
+    const event = await admin(async (c) => (await c.query(`SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'finance.archive_requested'`, [fyOrg.orgId])).rows);
+    const requestCommandId = String(event[0]?.payload.requestCommandId);
+
+    const built = await runYearArchive({ runtime: workerRuntime, store }, fyOrg.orgId, 2026, { requestCommandId });
+    expect(built.recorded).toBe(true);
+
+    const list = await rpc('yearArchive/list', await tokenFor(owner), undefined, fyOrg.slug);
+    expect(list).toMatchObject({
+      status: 200,
+      body: { lockedThrough: '2026-03-31', fiscalYearEndMonth: 3, archives: [{ year: 2026, state: 'built', documents: 2 }] },
+    });
+
+    const manifest = (await (await get('/api/finance-archive/2026/manifest', owner, fyOrg.slug)).json()) as YearArchiveManifest;
+    expect(manifest).toMatchObject({ year: 2026, fiscalYearEndMonth: 3, lockedThrough: '2026-03-31' });
+    expect(manifest.documents.map((d) => d.key).sort()).toEqual([inApr, inFeb].sort());
+    const vatWorkingNames = manifest.parts.filter((p) => p.kind === 'vat_working').map((p) => p.name);
+    expect(vatWorkingNames).toEqual([
+      'gtgt-2025-04.xlsx', 'gtgt-2025-05.xlsx', 'gtgt-2025-06.xlsx', 'gtgt-2025-07.xlsx', 'gtgt-2025-08.xlsx', 'gtgt-2025-09.xlsx',
+      'gtgt-2025-10.xlsx', 'gtgt-2025-11.xlsx', 'gtgt-2025-12.xlsx', 'gtgt-2026-01.xlsx', 'gtgt-2026-02.xlsx', 'gtgt-2026-03.xlsx',
+    ]);
+    expect(await (await get('/api/finance-archive/2026/verify', owner, fyOrg.slug)).json()).toMatchObject({ year: 2026, ok: true, problems: [] });
+  });
+
+  it('requires locking through the final VAT quarter when filing quarterly and freezes the requested period against mid-flight profile changes (#1404)', async () => {
+    const created = await rpc('org/create', await tokenFor(owner), { name: 'Công ty Lưu trữ Quý FY2', idempotencyKey: randomUUID() }, null);
+    expect(created.status).toBe(200);
+    const qOrg = { slug: String(created.body?.slug), orgId: String(created.body?.orgId) };
+    expect((await rpc('org/setTaxCode', await tokenFor(owner), { taxCode: BUYER_TAX_CODE }, qOrg.slug)).status).toBe(200);
+    expect((await rpc('org/setVatFilingPeriod', await tokenFor(owner), { vatFilingPeriod: 'quarter' }, qOrg.slug)).status).toBe(200);
+    expect(
+      (
+        await rpc(
+          'org/setTaxProfile',
+          await tokenFor(owner),
+          { obligations: ['financial_statements'], pitFilingPeriod: null, fiscalYearEndMonth: 2 },
+          qOrg.slug,
+        )
+      ).status,
+    ).toBe(200);
+
+    // FY 2024 ending 2024-02-29 still covers 2024-Q1 (through 2024-03-31) for quarterly VAT, so locking only 2024-02 is refused.
+    expect((await rpc('periodLock/lock', await tokenFor(owner), { month: '2024-02', idempotencyKey: randomUUID() }, qOrg.slug)).status).toBe(200);
+    // Archiving year 2000 for a non-calendar FY (starts in 1999) is refused cleanly before queueing.
+    expect(await rpc('yearArchive/build', await tokenFor(owner, { mfa: true }), { year: 2000, idempotencyKey: randomUUID() }, qOrg.slug)).toMatchObject({
+      status: 422,
+      body: { code: 'ARCHIVE_YEAR_UNSUPPORTED' },
+    });
+    expect(await rpc('yearArchive/build', await tokenFor(owner, { mfa: true }), { year: 2024, idempotencyKey: randomUUID() }, qOrg.slug)).toMatchObject({
+      status: 422,
+      body: { code: 'ARCHIVE_YEAR_OPEN' },
+    });
+
+    // Locking 2024-03 closes 2024-Q1 and lets the owner request the archive.
+    expect((await rpc('periodLock/lock', await tokenFor(owner), { month: '2024-03', idempotencyKey: randomUUID() }, qOrg.slug)).status).toBe(200);
+    const asked = await rpc('yearArchive/build', await tokenFor(owner, { mfa: true }), { year: 2024, idempotencyKey: randomUUID() }, qOrg.slug);
+    expect(asked).toMatchObject({ status: 200, body: { year: 2024, state: 'requested' } });
+    const event = await admin(async (c) => (await c.query(`SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'finance.archive_requested'`, [qOrg.orgId])).rows);
+    const requestCommandId = String(event[0]?.payload.requestCommandId);
+
+    // Changing fiscalYearEndMonth and vatFilingPeriod after the request is queued does not alter the frozen period/VAT XMLs.
+    expect((await rpc('org/setVatFilingPeriod', await tokenFor(owner), { vatFilingPeriod: 'month' }, qOrg.slug)).status).toBe(200);
+    expect(
+      (
+        await rpc(
+          'org/setTaxProfile',
+          await tokenFor(owner),
+          { obligations: ['financial_statements'], pitFilingPeriod: null, fiscalYearEndMonth: 6 },
+          qOrg.slug,
+        )
+      ).status,
+    ).toBe(200);
+
+    const built = await runYearArchive({ runtime: workerRuntime, store }, qOrg.orgId, 2024, { requestCommandId });
+    expect(built.recorded).toBe(true);
+    const manifest = (await (await get('/api/finance-archive/2024/manifest', owner, qOrg.slug)).json()) as YearArchiveManifest;
+    expect(manifest).toMatchObject({
+      year: 2024,
+      fiscalYearEndMonth: 2,
+      periodFrom: '2023-03-01',
+      periodTo: '2024-02-29',
+    });
+    expect(manifest.parts.filter((p) => p.kind === 'vat_working').map((p) => p.name)).toEqual([
+      'gtgt-2023-Q1.xlsx', 'gtgt-2023-Q2.xlsx', 'gtgt-2023-Q3.xlsx', 'gtgt-2023-Q4.xlsx', 'gtgt-2024-Q1.xlsx',
+    ]);
+    expect(manifest.parts.filter((p) => p.kind === 'vat_xml').map((p) => p.name)).toEqual([
+      '01gtgt-2023-Q1.xml', '01gtgt-2023-Q2.xml', '01gtgt-2023-Q3.xml', '01gtgt-2023-Q4.xml', '01gtgt-2024-Q1.xml',
+    ]);
+
+    // Sequential lock through 2025-06: archiving 2025 under the changed fiscalYearEndMonth (6) would leave a gap after 2024-02-29, so it is refused.
+    for (let index = 2024 * 12 + 3; index <= 2025 * 12 + 5; index += 1) {
+      const month = `${Math.floor(index / 12)}-${String((index % 12) + 1).padStart(2, '0')}`;
+      expect((await rpc('periodLock/lock', await tokenFor(owner), { month, idempotencyKey: randomUUID() }, qOrg.slug)).status).toBe(200);
+    }
+    expect(await rpc('yearArchive/build', await tokenFor(owner, { mfa: true }), { year: 2025, idempotencyKey: randomUUID() }, qOrg.slug)).toMatchObject({
+      status: 422,
+      body: { code: 'ARCHIVE_YEAR_UNSUPPORTED' },
+    });
+
+    // Restoring fiscalYearEndMonth = 2 keeps 2025 contiguous with 2024-02-29 and succeeds.
+    expect(
+      (
+        await rpc(
+          'org/setTaxProfile',
+          await tokenFor(owner),
+          { obligations: ['financial_statements'], pitFilingPeriod: null, fiscalYearEndMonth: 2 },
+          qOrg.slug,
+        )
+      ).status,
+    ).toBe(200);
+    const asked2025 = await rpc('yearArchive/build', await tokenFor(owner, { mfa: true }), { year: 2025, idempotencyKey: randomUUID() }, qOrg.slug);
+    expect(asked2025).toMatchObject({ status: 200, body: { year: 2025, state: 'requested' } });
+    const event2025 = await admin(async (c) =>
+      (await c.query(`SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'finance.archive_requested' AND (payload->>'year')::int = 2025`, [qOrg.orgId])).rows,
+    );
+    const built2025 = await runYearArchive({ runtime: workerRuntime, store }, qOrg.orgId, 2025, {
+      requestCommandId: String(event2025[0]?.payload.requestCommandId),
+    });
+    expect(built2025.recorded).toBe(true);
+    const manifest2025 = (await (await get('/api/finance-archive/2025/manifest', owner, qOrg.slug)).json()) as YearArchiveManifest;
+    expect(manifest2025).toMatchObject({
+      year: 2025,
+      fiscalYearEndMonth: 2,
+      periodFrom: '2024-03-01',
+      periodTo: '2025-02-28',
+    });
   });
 });

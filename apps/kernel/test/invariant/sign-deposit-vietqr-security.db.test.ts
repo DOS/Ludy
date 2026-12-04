@@ -23,6 +23,7 @@ import { Runtime, contentGeneration, fileKey, sha256Hex, type BlobStore } from '
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { signCommands, signQueries } from '@ludy/mod-sign';
 import { createSessionStatusSource } from '../../src/sessions.ts';
+import { enterUser } from './fixtures/context-token.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 
@@ -174,7 +175,7 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
 
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'dep-sec-app-pw', crove_worker: 'dep-sec-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'dep-sec-app-pw', ludy_worker: 'dep-sec-worker-pw' }, dbIds);
 
     const login = (role: string, pw: string) => {
       const url = new URL(adminUrl);
@@ -183,9 +184,9 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
       return url.toString();
     };
 
-    appUrl = login('crove_app', 'dep-sec-app-pw');
+    appUrl = login('ludy_app', 'dep-sec-app-pw');
     pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds);
-    workerPool = createDbPool({ connectionString: login('crove_worker', 'dep-sec-worker-pw'), max: 3 }, dbIds);
+    workerPool = createDbPool({ connectionString: login('ludy_worker', 'dep-sec-worker-pw'), max: 3 }, dbIds);
     db = createDb(pool);
     workerDb = createDb(workerPool);
 
@@ -302,7 +303,7 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
     await c.connect();
     try {
       await c.query('BEGIN');
-      await c.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [ownerUserId, orgId]);
+      await enterUser(c, ownerUserId, orgId);
       await expect(
         c.query(
           `UPDATE ludy_sign.deposit_profile
@@ -314,7 +315,7 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
       await c.query('ROLLBACK');
 
       await c.query('BEGIN');
-      await c.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [ownerUserId, orgId]);
+      await enterUser(c, ownerUserId, orgId);
       await expect(
         c.query(
           `UPDATE ludy_sign.deposit_profile
@@ -327,7 +328,7 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
 
       for (const nonQr of [uploadPng, socialPng]) {
         await c.query('BEGIN');
-        await c.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [ownerUserId, orgId]);
+        await enterUser(c, ownerUserId, orgId);
         await expect(
           c.query(
             `UPDATE ludy_sign.deposit_profile
@@ -365,7 +366,7 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
 
     const tenantUrl = (() => {
       const url = new URL(adminUrl);
-      url.username = dbIds ? dbIds.roleName('crove_app') : 'ludy_app';
+      url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
       url.password = 'dep-sec-app-pw';
       return url.toString();
     })();
@@ -375,7 +376,7 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
       // 1. Integer VND CHECK constraint rejects fractional amounts and allows exact integer values
       const scaleEnvId = await createInspectedDraft(asOwner(), { title: 'Scale Check Env' });
       await guardClient.query('BEGIN');
-      await guardClient.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [ownerUserId, orgId]);
+      await enterUser(guardClient, ownerUserId, orgId);
       await expect(
         guardClient.query(
           `INSERT INTO ludy_sign.envelope_deposit (org_id, envelope_id, amount, currency, memo_token, created_by, updated_by)
@@ -386,7 +387,7 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
       await guardClient.query('ROLLBACK');
 
       await guardClient.query('BEGIN');
-      await guardClient.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [ownerUserId, orgId]);
+      await enterUser(guardClient, ownerUserId, orgId);
       await expect(
         guardClient.query(
           `INSERT INTO ludy_sign.envelope_deposit (org_id, envelope_id, amount, currency, memo_token, created_by, updated_by)
@@ -398,7 +399,7 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
 
       // 2. Direct tenant SQL cannot spoof snapshot_* or signer_proof_* on draft envelope_deposit
       await guardClient.query('BEGIN');
-      await guardClient.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [memberUserId, orgId]);
+      await enterUser(guardClient, memberUserId, orgId);
       await expect(
         guardClient.query(
           `UPDATE ludy_sign.envelope_deposit
@@ -418,7 +419,7 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
       await guardClient.query('ROLLBACK');
 
       await guardClient.query('BEGIN');
-      await guardClient.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [memberUserId, orgId]);
+      await enterUser(guardClient, memberUserId, orgId);
       await expect(
         guardClient.query(
           `UPDATE ludy_sign.envelope_deposit
@@ -431,7 +432,7 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
 
       // 3. Direct freeze_envelope_deposit_snapshot rejects draft envelope and forged non-system EMVCo
       await guardClient.query('BEGIN');
-      await guardClient.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [memberUserId, orgId]);
+      await enterUser(guardClient, memberUserId, orgId);
       await expect(
         guardClient.query(
           `SELECT ludy_sign.freeze_envelope_deposit_snapshot($1::uuid, $2::uuid, NULL, $3::uuid, now())`,
@@ -453,7 +454,7 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
         ]);
       });
       await guardClient.query('BEGIN');
-      await guardClient.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [memberUserId, orgId]);
+      await enterUser(guardClient, memberUserId, orgId);
       const forgedEmvco =
         '00020101021238540010A00000072701240006970436011001234567890208QRIBFTTA53037045802VN62130809CK-EMV016304ABCD';
       const emvcoRes = await guardClient.query<{ res: { frozen?: boolean; error?: string } }>(
@@ -478,7 +479,7 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
       const tokenHash = sha256Hex(rawToken);
 
       await guardClient.query('BEGIN');
-      await guardClient.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [memberUserId, orgId]);
+      await enterUser(guardClient, memberUserId, orgId);
       await expect(
         guardClient.query(
           `UPDATE ludy_sign.envelope_deposit SET amount = 9999999 WHERE org_id = $1 AND envelope_id = $2`,
@@ -488,7 +489,7 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
       await guardClient.query('ROLLBACK');
 
       await guardClient.query('BEGIN');
-      await guardClient.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [memberUserId, orgId]);
+      await enterUser(guardClient, memberUserId, orgId);
       await expect(
         guardClient.query(
           `SELECT ludy_sign.freeze_envelope_deposit_snapshot($1::uuid, $2::uuid, NULL, $3::uuid, now())`,
@@ -499,7 +500,7 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
 
       const spoofPdfFileId = await ingestPdf(asMember(), 'spoof-notice-guc');
       await guardClient.query('BEGIN');
-      await guardClient.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [memberUserId, orgId]);
+      await enterUser(guardClient, memberUserId, orgId);
       await guardClient.query(`SELECT pg_catalog.set_config('ludy.sign_deposit_notice', $1, true)`, [draftEnvId]);
       await expect(
         guardClient.query(
@@ -514,7 +515,7 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
       await guardClient.query('ROLLBACK');
 
       await guardClient.query('BEGIN');
-      await guardClient.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [memberUserId, orgId]);
+      await enterUser(guardClient, memberUserId, orgId);
       await guardClient.query(`SELECT pg_catalog.set_config('ludy.sign_meeting_cleanup', $1, true)`, [orgId]);
       await expect(
         guardClient.query(`DELETE FROM ludy_sign.envelope_deposit WHERE org_id = $1 AND envelope_id = $2`, [

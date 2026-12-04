@@ -3,13 +3,14 @@
 // are checked against posted entries in apps/kernel/test/finance-ledger.db.test.ts.
 import { expect, test } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { openLedger } from '../lib/finance-nav.ts';
 
 test('shows the draft B01 and B02 of a period and exports them', async ({ page }) => {
   await page.goto('/');
   await signInNewUser(page, newEmail('statements'));
   const slug = await createOrg(page, 'Công ty Báo cáo tài chính');
   await page.getByRole('navigation').getByRole('link', { name: 'Tài chính', exact: true }).click();
-  await page.getByRole('navigation').getByRole('link', { name: 'Sổ sách' }).click();
+  await openLedger(page);
   await page.getByRole('tab', { name: 'Báo cáo tài chính' }).click();
   await expect(page.getByText('Bản nháp: mã chỉ tiêu và cách lấy số liệu từ tài khoản chưa được kế toán kiểm tra', { exact: false })).toBeVisible();
   await expect(page.getByRole('heading', { name: /Báo cáo tình hình tài chính \(B01-DNN\)/ })).toBeVisible();
@@ -38,17 +39,19 @@ test('shows the start-of-year and previous-period columns, on a desktop and on a
   await signInNewUser(page, newEmail('statements-compare'));
   await createOrg(page, 'Công ty cột so sánh');
   await page.getByRole('navigation').getByRole('link', { name: 'Tài chính', exact: true }).click();
-  await page.getByRole('navigation').getByRole('link', { name: 'Sổ sách' }).click();
+  await openLedger(page);
   await page.getByRole('tab', { name: 'Báo cáo tài chính' }).click();
-  const total = page.getByRole('row', { name: /TỔNG CỘNG TÀI SẢN/ });
-  const startOfYear = page.getByRole('columnheader', { name: /^Số đầu năm \(/ });
-  const lastYear = page.getByRole('columnheader', { name: /^Cùng kỳ năm trước \(\d{4}-\d{2}\)$/ });
-  const before = page.getByRole('columnheader', { name: /^Kỳ liền trước \(\d{4}-\d{2}\)$/ });
+  const b01 = page.locator('section').filter({ has: page.getByRole('heading', { name: /Báo cáo tình hình tài chính \(B01-DNN\)/ }) });
+  const b02 = page.locator('section').filter({ has: page.getByRole('heading', { name: /Báo cáo kết quả hoạt động kinh doanh \(B02-DNN\)/ }) });
+  const total = b01.getByRole('row', { name: /TỔNG CỘNG TÀI SẢN/ });
+  const startOfYear = b01.getByRole('columnheader', { name: /^Số đầu năm \(/ });
+  const lastYear = b02.getByRole('columnheader', { name: /^Cùng kỳ năm trước \(\d{4}-\d{2}\)$/ });
+  const before = b02.getByRole('columnheader', { name: /^Kỳ liền trước \(\d{4}-\d{2}\)$/ });
 
   await test.step('on a desktop B01 has a start of year and B02 the same month last year', async () => {
-    await expect(page.getByRole('columnheader', { name: 'Số cuối kỳ' })).toBeVisible();
+    await expect(b01.getByRole('columnheader', { name: 'Số cuối kỳ' })).toBeVisible();
     await expect(startOfYear).toBeVisible();
-    await expect(page.getByRole('columnheader', { name: 'Kỳ này' })).toBeVisible();
+    await expect(b02.getByRole('columnheader', { name: 'Kỳ này' })).toBeVisible();
     await expect(lastYear).toBeVisible();
     await expect(before).toHaveCount(0);
     // No entries in a new org: the start of year reads 0, not an error or a blank.
@@ -61,8 +64,8 @@ test('shows the start-of-year and previous-period columns, on a desktop and on a
     await expect(lastYear).toHaveCount(0);
     await page.getByLabel('Kỳ báo cáo').selectOption('year');
     await expect(page.getByLabel('So sánh với')).toHaveCount(0);
-    await expect(page.getByRole('columnheader', { name: 'Năm nay' })).toBeVisible();
-    await expect(page.getByRole('columnheader', { name: /^Năm trước \(\d{4}\)$/ })).toBeVisible();
+    await expect(b02.getByRole('columnheader', { name: 'Năm nay' })).toBeVisible();
+    await expect(b02.getByRole('columnheader', { name: /^Năm trước \(\d{4}\)$/ })).toBeVisible();
     await page.getByLabel('Kỳ báo cáo').selectOption('month');
     await expect(page.getByLabel('So sánh với')).toBeVisible();
   });

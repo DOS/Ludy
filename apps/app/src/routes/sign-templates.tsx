@@ -3,12 +3,13 @@
 // configure Signer/Approver/CC roles and normalized fields, manage direct signing links,
 // and instantiate envelopes in one click (#3526).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useNavigate, useParams } from '@tanstack/react-router';
+import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { cn } from '@ludy/ui/lib/utils';
 import { Card, CardContent, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
@@ -26,7 +27,9 @@ import {
   type DocxConversionStatus,
 } from '../components/sign/docx-conversion-notice.tsx';
 import { FieldOptionsAndAttachmentEditor } from '../components/sign/field-options-editor.tsx';
+import { FieldLogicEditor } from '../components/sign/field-logic-editor.tsx';
 import { FieldOverlayLayer } from '../components/sign/field-placer.tsx';
+import type { SignFieldCondition, SignFieldFormula } from '@ludy/kernel-contract';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { SignTemplatePacketManager } from '../components/sign/sign-template-packet-manager.tsx';
@@ -56,6 +59,7 @@ import {
   SIGN_FIELD_TYPES,
   SIGN_ROUTING_MODES,
   SIGN_SIGNER_ROLES,
+  autoFieldKeyFromLabel,
   clampFieldBox,
   createPlacedFieldBox,
   isChoiceFieldType,
@@ -73,6 +77,7 @@ import {
   type SignSignerRole,
 } from '../lib/sign-fields.ts';
 import { buildDirectSigningUrl, buildPublicHubUrl, buildSigningUrl, copyTextToClipboard } from '../lib/sign-hash.ts';
+import { evaluateBulkTemplateEligibility } from '../lib/sign-bulk-csv.ts';
 import { toast } from '../lib/toast.ts';
 
 type TemplateFilterTab = 'all' | 'active' | 'draft' | 'archived';
@@ -92,6 +97,7 @@ interface EditableTemplateRole {
   routingOrder: number;
   deliveryMode: SignDeliveryMode;
   requireEmailOtp: boolean;
+  fixedUserId?: string | null | undefined;
 }
 
 interface RecipientDraft {
@@ -111,6 +117,7 @@ function toEditableRoles(roles: readonly SignTemplateRoleRecord[]): EditableTemp
     routingOrder: r.routingOrder,
     deliveryMode: r.deliveryMode,
     requireEmailOtp: r.requireEmailOtp,
+    fixedUserId: r.fixedUserId ?? null,
   }));
 }
 
@@ -130,6 +137,29 @@ function toDraftFields(fields: readonly SignTemplateFieldRecord[]): DraftFieldPl
     proposedByAi: false,
     fontSizePt: f.fontSizePt,
     options: f.options ? [...f.options] : null,
+    fieldKey: f.fieldKey ?? null,
+    condition: f.condition ?? null,
+    formula: f.formula ?? null,
+  }));
+}
+
+function toTemplateFieldsSetPayload(fields: readonly DraftFieldPlacement[]) {
+  return fields.map((f) => ({
+    templateRoleId: f.signerId,
+    docIndex: f.docIndex ?? 1,
+    fieldType: f.fieldType,
+    pageNumber: f.pageNumber,
+    xNorm: f.xNorm,
+    yNorm: f.yNorm,
+    wNorm: f.wNorm,
+    hNorm: f.hNorm,
+    label: f.label,
+    required: f.required,
+    fontSizePt: f.fontSizePt ?? null,
+    options: isChoiceFieldType(f.fieldType) ? normalizeChoiceOptions(f.options) : null,
+    fieldKey: f.fieldKey?.trim() ? f.fieldKey.trim() : null,
+    condition: f.condition ?? null,
+    formula: f.fieldType === 'formula' ? (f.formula ?? { expression: '0', decimals: 0, currency: 'VND' }) : null,
   }));
 }
 
@@ -184,6 +214,14 @@ export function canAutoSendTemplate(detail: SignTemplateDetail): boolean {
     fields.filter((f) => f.fieldType === 'signature' || f.fieldType === 'stamp').map((f) => f.templateRoleId),
   );
   return nonCc.every((r) => r.signerRole !== 'signer' || sigRoles.has(r.id));
+}
+
+/** Returns the detail polling interval (ms) while the template or any child bundle document is still inspecting. */
+export function shouldPollTemplateDetail(data: SignTemplateDetail | null | undefined): 2000 | false {
+  if (!data) return false;
+  if (data.template.inspectStatus === 'pending') return 2000;
+  if (data.documents?.some((d) => d.inspectStatus === 'pending')) return 2000;
+  return false;
 }
 
 export function nextFiltersAfterTemplateCreate(currentTab: TemplateFilterTab): {
@@ -375,18 +413,28 @@ export function TemplateRolesCard({
   roles,
   editable,
   saving,
+  members,
+  currentUserId,
+  onApplyTwoWayPreset,
   onChangeRoles,
   onSaveRoles,
 }: {
   roles: readonly EditableTemplateRole[];
   editable: boolean;
   saving: boolean;
+  members?: ReadonlyArray<{ userId: string; displayName: string | null; email: string; role: string }>;
+  currentUserId?: string | null;
+  onApplyTwoWayPreset?: (() => void) | undefined;
   onChangeRoles: (next: EditableTemplateRole[]) => void;
   onSaveRoles: () => void;
 }) {
   const t = useTranslations('sign.templates');
   const tSign = useTranslations('sign');
   const controlsDisabled = !editable || saving;
+  const assignableMembers = useMemo(
+    () => (members ?? []).filter((m) => m.role === 'owner' || m.role === 'admin' || m.role === 'member'),
+    [members],
+  );
 
   const updateRole = (idx: number, patch: Partial<EditableTemplateRole>) => {
     if (controlsDisabled) return;
@@ -396,6 +444,7 @@ export function TemplateRolesCard({
         const next = { ...r, ...patch };
         if (next.signerRole === 'cc') {
           next.requireEmailOtp = false;
+          next.fixedUserId = null;
         }
         return next;
       }),
@@ -415,6 +464,7 @@ export function TemplateRolesCard({
         routingOrder: roles.length + 1,
         deliveryMode: 'link',
         requireEmailOtp: false,
+        fixedUserId: null,
       },
     ]);
   };
@@ -425,6 +475,18 @@ export function TemplateRolesCard({
         <CardTitle className="text-base">{t('rolesSectionTitle', { count: String(roles.length) })}</CardTitle>
         {editable ? (
           <div className="flex flex-wrap gap-2">
+            {currentUserId && onApplyTwoWayPreset ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={saving}
+                onClick={onApplyTwoWayPreset}
+                data-testid="sign-tpl-two-way-preset-btn"
+              >
+                {t('twoWayPresetButton')}
+              </Button>
+            ) : null}
             <Button
               type="button"
               variant="outline"
@@ -543,6 +605,29 @@ export function TemplateRolesCard({
                 </div>
               </div>
 
+              {role.signerRole !== 'cc' ? (
+                <div className="space-y-1">
+                  <Label htmlFor={`sign-tpl-role-fixed-user-${idx}`}>{t('roleAssigneeLabel')}</Label>
+                  <NativeSelect
+                    id={`sign-tpl-role-fixed-user-${idx}`}
+                    disabled={controlsDisabled}
+                    value={role.fixedUserId ?? ''}
+                    onChange={(e) => updateRole(idx, { fixedUserId: e.target.value || null })}
+                    data-testid={`sign-tpl-role-fixed-user-${idx}`}
+                  >
+                    <NativeSelectOption value="">{t('roleAssigneeExternal')}</NativeSelectOption>
+                    {assignableMembers.map((m) => (
+                      <NativeSelectOption key={m.userId} value={m.userId}>
+                        {m.displayName ? `${m.displayName} (${m.email})` : m.email}
+                      </NativeSelectOption>
+                    ))}
+                    {role.fixedUserId && !assignableMembers.some((m) => m.userId === role.fixedUserId) ? (
+                      <NativeSelectOption value={role.fixedUserId}>{role.fixedUserId}</NativeSelectOption>
+                    ) : null}
+                  </NativeSelect>
+                </div>
+              ) : null}
+
               <div className="flex items-center gap-2 pt-1">
                 <Checkbox
                   id={otpId}
@@ -558,6 +643,45 @@ export function TemplateRolesCard({
       </CardContent>
     </Card>
   );
+}
+
+export function hasDirectLinkEligibleRoles(
+  roles: ReadonlyArray<{ signerRole: SignSignerRole; routingOrder: number; fixedUserId?: string | null | undefined }>,
+  routingMode: SignRoutingMode,
+): boolean {
+  const nonCc = roles.filter((r) => r.signerRole !== 'cc');
+  const fixed = nonCc.filter((r) => Boolean(r.fixedUserId));
+  const unfixed = nonCc.filter((r) => !r.fixedUserId);
+  if (nonCc.length === 1 && fixed.length === 0) return true;
+  if (
+    nonCc.length === 2 &&
+    unfixed.length === 1 &&
+    fixed.length === 1 &&
+    routingMode === 'sequential' &&
+    unfixed[0]!.routingOrder < fixed[0]!.routingOrder
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isDirectLinkEligible(detail: SignTemplateDetail): {
+  eligible: boolean;
+  reason: 'multi_doc' | 'merge_vars_no_docx' | 'role_shape' | 'ok';
+  nonCcCount: number;
+} {
+  const nonCcCount = detail.roles.filter((r) => r.signerRole !== 'cc').length;
+  const isMultiDoc = (detail.documents?.length ?? 1) > 1;
+  const hasMergeVars = (detail.template.mergeVariables?.length ?? 0) > 0;
+  const hasSourceDocx = Boolean(detail.template.sourceDocxFileId || detail.documents?.[0]?.sourceDocxFileId);
+  if (isMultiDoc) return { eligible: false, reason: 'multi_doc', nonCcCount };
+  if (hasMergeVars && !hasSourceDocx) return { eligible: false, reason: 'merge_vars_no_docx', nonCcCount };
+  const rolesOk = hasDirectLinkEligibleRoles(detail.roles, detail.template.routingMode);
+  const eligible =
+    detail.template.status === 'active' &&
+    detail.template.inspectStatus === 'passed' &&
+    rolesOk;
+  return { eligible, reason: eligible ? 'ok' : 'role_shape', nonCcCount };
 }
 
 export function DirectLinkCard({
@@ -584,15 +708,8 @@ export function DirectLinkCard({
   onCopyUrl: (url: string) => void;
 }) {
   const t = useTranslations('sign.templates');
-  const nonCcCount = detail.roles.filter((r) => r.signerRole !== 'cc').length;
-  const isMultiDoc = (detail.documents?.length ?? 1) > 1;
-  const hasMergeVars = (detail.template.mergeVariables?.length ?? 0) > 0;
-  const eligible =
-    !isMultiDoc &&
-    !hasMergeVars &&
-    detail.template.status === 'active' &&
-    detail.template.inspectStatus === 'passed' &&
-    nonCcCount === 1;
+  const eligibility = isDirectLinkEligible(detail);
+  const { eligible, reason, nonCcCount } = eligibility;
   const enabled = Boolean(detail.directLink?.enabled);
   const requireEmailOtp = Boolean(detail.directLink?.requireEmailOtp);
   const listedOnPublicHub = Boolean(detail.directLink?.listedOnPublicHub);
@@ -607,9 +724,9 @@ export function DirectLinkCard({
       <CardContent className="space-y-3 text-sm">
         {!eligible ? (
           <p className="text-xs text-muted-foreground">
-            {isMultiDoc
+            {reason === 'multi_doc'
               ? t('directLinkMultiDocBlockedHint')
-              : hasMergeVars
+              : reason === 'merge_vars_no_docx'
                 ? t('directLinkMergeVarsBlockedHint')
                 : t('directLinkRuleHint', { count: String(nonCcCount) })}
           </p>
@@ -838,12 +955,14 @@ const EMPTY_TEMPLATE_DOCUMENTS: readonly SignTemplateDocumentSummary[] = [];
 const EMPTY_MERGE_VALUES: Readonly<Record<string, string>> = {};
 const EMPTY_CRM_CONTACTS: readonly { id: string; name: string; kind: string; taxCode: string | null }[] = [];
 const EMPTY_CRM_SALES_ORDERS: readonly { id: string; number: string; buyerName: string; total: string }[] = [];
+const EMPTY_TEMPLATE_MEMBERS: readonly { userId: string; displayName: string | null; email: string; role: string }[] = [];
 const NOOP_VAR_CHANGE = (_varKey: string, _value: string) => {};
 const NOOP_STR_CHANGE = (_value: string) => {};
 const NOOP_VOID = () => {};
 
 export function InstantiateTemplateForm({
   roles,
+  members = EMPTY_TEMPLATE_MEMBERS,
   documents = EMPTY_TEMPLATE_DOCUMENTS,
   title,
   recipients,
@@ -874,6 +993,7 @@ export function InstantiateTemplateForm({
   onSubmit,
 }: {
   roles: readonly SignTemplateRoleRecord[];
+  members?: ReadonlyArray<{ userId: string; displayName: string | null; email: string; role: string }>;
   documents?: readonly SignTemplateDocumentSummary[];
   title: string;
   recipients: Readonly<Record<string, RecipientDraft>>;
@@ -1046,6 +1166,30 @@ export function InstantiateTemplateForm({
       ) : null}
 
       {roles.map((role) => {
+        if (role.signerRole !== 'cc' && role.fixedUserId) {
+          const matchedMember = members.find((m) => m.userId === role.fixedUserId);
+          const memberText = matchedMember
+            ? matchedMember.displayName
+              ? `${matchedMember.displayName} (${matchedMember.email})`
+              : matchedMember.email
+            : role.fixedUserId;
+          return (
+            <div
+              key={role.id}
+              className="space-y-1.5 rounded-md border border-border bg-muted/20 p-3"
+              data-testid={`sign-tpl-inst-fixed-role-${role.roleKey}`}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium text-foreground">{role.roleLabel}</span>
+                <Badge variant="outline">{role.roleKey}</Badge>
+                <Badge variant="secondary">{tSign(`signer.roles.${role.signerRole}`)}</Badge>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {t('fixedRecipientReadonlyHint', { member: memberText })}
+              </p>
+            </div>
+          );
+        }
         const draft = recipients[role.roleKey] ?? {
           name: '',
           email: '',
@@ -1308,7 +1452,7 @@ export function SignTemplatesPage() {
     queryKey: ['sign', 'templates', 'detail', resolvedSelectedId],
     queryFn: () => signApi.getTemplate(resolvedSelectedId!),
     enabled: Boolean(resolvedSelectedId),
-    refetchInterval: (query) => (query.state.data?.template.inspectStatus === 'pending' ? 2000 : false),
+    refetchInterval: (query) => shouldPollTemplateDetail(query.state.data),
   });
 
   const detail = detailQuery.data ?? null;
@@ -1566,7 +1710,7 @@ export function SignTemplatesPage() {
   });
 
   const updateMutation = useMutation({
-    mutationFn: (patch: { templateId?: string; status?: 'draft' | 'active'; includeMeta?: boolean }) =>
+    mutationFn: (patch: { templateId?: string; status?: 'draft' | 'active'; routingMode?: SignRoutingMode; includeMeta?: boolean }) =>
       signApi.updateTemplate({
         templateId: patch.templateId ?? detail!.template.id,
         ...(patch.includeMeta
@@ -1577,7 +1721,9 @@ export function SignTemplatesPage() {
               subject: metaSubject.trim() || null,
               message: metaMessage.trim() || null,
             }
-          : {}),
+          : patch.routingMode
+            ? { routingMode: patch.routingMode }
+            : {}),
         ...(patch.status ? { status: patch.status } : {}),
       }),
     onSuccess: async (res) => {
@@ -1594,6 +1740,7 @@ export function SignTemplatesPage() {
     mutationFn: (vars: {
       templateId: string;
       rolesRev: number;
+      routingMode?: SignRoutingMode;
       roles: Array<{
         id?: string;
         roleKey: string;
@@ -1602,8 +1749,9 @@ export function SignTemplatesPage() {
         routingOrder: number;
         deliveryMode: SignDeliveryMode;
         requireEmailOtp: boolean;
+        fixedUserId?: string | null;
       }>;
-    }) => signApi.setTemplateRoles(vars.templateId, vars.roles),
+    }) => signApi.setTemplateRoles(vars.templateId, vars.roles, vars.routingMode),
     onSuccess: async (res, vars) => {
       if (draftTracker.getLoadedTemplateId() === res.templateId) {
         if (draftTracker.acceptSavedRoles(res.templateId, vars.rolesRev, res.version)) {
@@ -1620,7 +1768,7 @@ export function SignTemplatesPage() {
           return prev;
         });
         setActiveRoleId((prev) => (prev && nonCcIds.has(prev) ? prev : nonCcRoles[0]?.id ?? ''));
-        if (nonCcRoles.length !== 1) {
+        if (!hasDirectLinkEligibleRoles(res.roles, vars.routingMode ?? detail?.template.routingMode ?? metaRouting)) {
           setFreshDirectUrl(null);
         }
       }
@@ -1647,6 +1795,9 @@ export function SignTemplatesPage() {
         required: boolean;
         fontSizePt: number | null;
         options?: string[] | null;
+        fieldKey?: string | null;
+        condition?: SignFieldCondition | null;
+        formula?: SignFieldFormula | null;
       }>;
     }) => signApi.setTemplateFields(vars.templateId, vars.fields),
     onSuccess: async (res, vars) => {
@@ -1709,6 +1860,14 @@ export function SignTemplatesPage() {
       ? orpc.me.get.queryOptions()
       : { queryKey: ['me', 'get', 'noop'], queryFn: async () => null, enabled: false },
   );
+  const hasOrgQuery = Boolean((orpc as { org?: { get?: { queryOptions?: () => unknown } } }).org?.get?.queryOptions);
+  const orgQuery = useQuery(
+    hasOrgQuery
+      ? orpc.org.get.queryOptions()
+      : { queryKey: ['org', 'get', 'noop'], queryFn: async () => null, enabled: false },
+  );
+  const roleHere = meQuery.data?.orgs.find((o) => o.slug === slug)?.role ?? orgQuery.data?.role ?? null;
+  const canWriteSign = Boolean(meQuery.data || orgQuery.data) && Boolean(roleHere && roleHere !== 'viewer');
   const defaultPartyAName = meQuery.data?.orgs.find((o) => o.slug === slug)?.name ?? '';
 
   const canEditTemplateSharedSummary = useMemo(() => {
@@ -1738,6 +1897,7 @@ export function SignTemplatesPage() {
     mutationFn: async (vars: { capturedSlug: string | undefined }) => {
       if (!detail) throw new Error('No template selected');
       const recipients = detail.roles.flatMap((role) => {
+        if (role.signerRole !== 'cc' && role.fixedUserId) return [];
         const rec = instRecipients[role.roleKey];
         const name = rec?.name.trim() ?? '';
         const email = rec?.email.trim() || null;
@@ -1914,21 +2074,30 @@ export function SignTemplatesPage() {
     const curDocIndex = activeDoc?.docIndex ?? 1;
     const samePageCount = fieldsForActiveDoc.filter((f) => f.pageNumber === pageNumber).length;
     const box = createPlacedFieldBox({ fieldType, existingOnPageCount: samePageCount });
-    const next: DraftFieldPlacement = {
-      localId: `tpl-field-${crypto.randomUUID()}`,
-      docIndex: curDocIndex,
-      signerId: activeRoleId,
-      fieldType,
-      pageNumber,
-      ...box,
-      label: fieldType === 'attachment' ? tSign('fields.attachmentPresets.idCard') : null,
-      required: true,
-      proposedByAi: false,
-      fontSizePt: null,
-      options: isChoiceFieldType(fieldType) ? defaultTplChoiceOptions() : null,
-    };
-    updateFieldsDraft((prev) => [...prev, next]);
-    setSelectedFieldId(next.localId);
+    const label = fieldType === 'attachment' ? tSign('fields.attachmentPresets.idCard') : null;
+    const localId = `tpl-field-${crypto.randomUUID()}`;
+    updateFieldsDraft((prev) => {
+      const existingKeys = new Set(prev.map((f) => f.fieldKey).filter((k): k is string => Boolean(k)));
+      const fieldKey = autoFieldKeyFromLabel(label, fieldType, existingKeys);
+      const next: DraftFieldPlacement = {
+        localId,
+        docIndex: curDocIndex,
+        signerId: activeRoleId,
+        fieldType,
+        pageNumber,
+        ...box,
+        label,
+        required: fieldType === 'formula' ? false : true,
+        proposedByAi: false,
+        fontSizePt: null,
+        options: isChoiceFieldType(fieldType) ? defaultTplChoiceOptions() : null,
+        fieldKey,
+        condition: null,
+        formula: fieldType === 'formula' ? { expression: '0', decimals: 0, currency: 'VND' } : null,
+      };
+      return [...prev, next];
+    });
+    setSelectedFieldId(localId);
   };
 
   const handleInitialAllPrecedingPages = () => {
@@ -1978,20 +2147,7 @@ export function SignTemplatesPage() {
     await fieldsMutation.mutateAsync({
       templateId: detail.template.id,
       fieldsRev: draftTracker.getFieldsRevision(detail.template.id),
-      fields: fieldsDraft.map((f) => ({
-        templateRoleId: f.signerId,
-        docIndex: f.docIndex ?? 1,
-        fieldType: f.fieldType,
-        pageNumber: f.pageNumber,
-        xNorm: f.xNorm,
-        yNorm: f.yNorm,
-        wNorm: f.wNorm,
-        hNorm: f.hNorm,
-        label: f.label,
-        required: f.required,
-        fontSizePt: f.fontSizePt ?? null,
-        options: isChoiceFieldType(f.fieldType) ? normalizeChoiceOptions(f.options) : null,
-      })),
+      fields: toTemplateFieldsSetPayload(fieldsDraft),
     });
   };
 
@@ -2029,6 +2185,16 @@ export function SignTemplatesPage() {
         subtitle={t('subtitle')}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            {slug ? (
+              <Link
+                to="/o/$slug/sign/bulk"
+                params={{ slug }}
+                className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11')}
+                data-testid="sign-tpl-bulk-page-link"
+              >
+                {t('bulkSendPageButton')}
+              </Link>
+            ) : null}
             <Button
               type="button"
               variant="outline"
@@ -2196,11 +2362,23 @@ export function SignTemplatesPage() {
                         {detail.template.status !== 'archived' ? (
                           <Button
                             type="button"
+                            className="min-h-11"
                             onClick={openInstantiateDialog}
                             data-testid="sign-tpl-instantiate-btn"
                           >
                             {t('instantiateButton')}
                           </Button>
+                        ) : null}
+                        {canWriteSign && slug && evaluateBulkTemplateEligibility(detail).eligible ? (
+                          <Link
+                            to="/o/$slug/sign/bulk"
+                            params={{ slug }}
+                            search={{ templateId: detail.template.id }}
+                            className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11')}
+                            data-testid="sign-tpl-bulk-send-btn"
+                          >
+                            {t('bulkSendButton')}
+                          </Link>
                         ) : null}
                         {detail.template.status === 'draft' ? (
                           <Button
@@ -2356,11 +2534,64 @@ export function SignTemplatesPage() {
                   roles={rolesDraft}
                   editable={editable}
                   saving={rolesMutation.isPending}
+                  members={orgQuery.data?.members ?? []}
+                  currentUserId={meQuery.data?.userId ?? null}
+                  onApplyTwoWayPreset={() => {
+                    const userId = meQuery.data?.userId ?? null;
+                    if (!userId || !detail) return;
+                    const first = rolesDraft[0];
+                    const second = rolesDraft[1];
+                    const firstKey = first?.roleKey || 'r1';
+                    const secondKey =
+                      second?.roleKey && second.roleKey !== firstKey
+                        ? second.roleKey
+                        : nextRoleKey([
+                            {
+                              localId: first?.localId ?? 'r1',
+                              roleKey: firstKey,
+                              signerRole: 'signer',
+                              roleLabel: first?.roleLabel ?? '',
+                              routingOrder: 1,
+                              deliveryMode: 'link',
+                              requireEmailOtp: false,
+                              fixedUserId: null,
+                            },
+                          ]);
+                    const nextRoles: EditableTemplateRole[] = [
+                      {
+                        localId: first?.localId ?? `new-${crypto.randomUUID()}`,
+                        ...(first?.id ? { id: first.id } : {}),
+                        roleKey: firstKey,
+                        signerRole: 'signer',
+                        roleLabel: first?.roleLabel?.trim() || t('twoWayGuestDefaultLabel'),
+                        routingOrder: 1,
+                        deliveryMode: 'link',
+                        requireEmailOtp: first?.requireEmailOtp ?? false,
+                        fixedUserId: null,
+                      },
+                      {
+                        localId: second?.localId ?? `new-${crypto.randomUUID()}`,
+                        ...(second?.id ? { id: second.id } : {}),
+                        roleKey: secondKey,
+                        signerRole: 'signer',
+                        roleLabel: second?.roleLabel?.trim() || t('twoWayInternalDefaultLabel'),
+                        routingOrder: 2,
+                        deliveryMode: 'link',
+                        requireEmailOtp: false,
+                        fixedUserId: userId,
+                      },
+                    ];
+                    updateRolesDraft(nextRoles);
+                    if (metaRouting !== 'sequential') {
+                      setMetaRouting('sequential');
+                    }
+                  }}
                   onChangeRoles={updateRolesDraft}
                   onSaveRoles={() =>
                     rolesMutation.mutate({
                       templateId: detail.template.id,
                       rolesRev: draftTracker.getRolesRevision(detail.template.id),
+                      ...(metaRouting !== detail.template.routingMode ? { routingMode: metaRouting } : {}),
                       roles: rolesDraft.map((r) => ({
                         ...(r.id ? { id: r.id } : {}),
                         roleKey: r.roleKey,
@@ -2369,6 +2600,7 @@ export function SignTemplatesPage() {
                         routingOrder: r.routingOrder,
                         deliveryMode: r.deliveryMode,
                         requireEmailOtp: r.signerRole === 'cc' ? false : r.requireEmailOtp,
+                        fixedUserId: r.signerRole === 'cc' ? null : (r.fixedUserId ?? null),
                       })),
                     })
                   }
@@ -2446,20 +2678,7 @@ export function SignTemplatesPage() {
                           fieldsMutation.mutate({
                             templateId: detail.template.id,
                             fieldsRev: draftTracker.getFieldsRevision(detail.template.id),
-                            fields: fieldsDraft.map((f) => ({
-                              templateRoleId: f.signerId,
-                              docIndex: f.docIndex ?? 1,
-                              fieldType: f.fieldType,
-                              pageNumber: f.pageNumber,
-                              xNorm: f.xNorm,
-                              yNorm: f.yNorm,
-                              wNorm: f.wNorm,
-                              hNorm: f.hNorm,
-                              label: f.label,
-                              required: f.required,
-                              fontSizePt: f.fontSizePt ?? null,
-                              options: isChoiceFieldType(f.fieldType) ? normalizeChoiceOptions(f.options) : null,
-                            })),
+                            fields: toTemplateFieldsSetPayload(fieldsDraft),
                           })
                         }
                         data-testid="sign-tpl-save-fields-btn"
@@ -2680,6 +2899,57 @@ export function SignTemplatesPage() {
                             )
                           }
                         />
+                        {fieldsEditable ? (
+                          <FieldLogicEditor
+                            field={{
+                              localId: selectedField.localId,
+                              ownerId: selectedField.signerId,
+                              fieldType: selectedField.fieldType,
+                              label: selectedField.label,
+                              options: selectedField.options,
+                              fieldKey: selectedField.fieldKey ?? null,
+                              condition: selectedField.condition ?? null,
+                              formula: selectedField.formula ?? null,
+                            }}
+                            allFields={fieldsDraft.map((f) => ({
+                              localId: f.localId,
+                              ownerId: f.signerId,
+                              fieldType: f.fieldType,
+                              label: f.label,
+                              options: f.options,
+                              fieldKey: f.fieldKey ?? null,
+                              condition: f.condition ?? null,
+                              formula: f.formula ?? null,
+                            }))}
+                            owners={detail.roles.map((r) => ({
+                              id: r.id,
+                              label: r.roleLabel,
+                              routingOrder: r.routingOrder,
+                            }))}
+                            routingMode={detail.template.routingMode}
+                            onChangeFieldKey={(nextKey) =>
+                              updateFieldsDraft((prev) =>
+                                prev.map((f) =>
+                                  f.localId === selectedField.localId ? { ...f, fieldKey: nextKey } : f,
+                                ),
+                              )
+                            }
+                            onChangeCondition={(nextCond) =>
+                              updateFieldsDraft((prev) =>
+                                prev.map((f) =>
+                                  f.localId === selectedField.localId ? { ...f, condition: nextCond } : f,
+                                ),
+                              )
+                            }
+                            onChangeFormula={(nextFormula) =>
+                              updateFieldsDraft((prev) =>
+                                prev.map((f) =>
+                                  f.localId === selectedField.localId ? { ...f, formula: nextFormula } : f,
+                                ),
+                              )
+                            }
+                          />
+                        ) : null}
                       </div>
                     ) : null}
 
@@ -2894,6 +3164,7 @@ export function SignTemplatesPage() {
           ) : (
             <InstantiateTemplateForm
               roles={detail?.roles ?? []}
+              members={orgQuery.data?.members ?? []}
               documents={bundleDocuments}
               title={instTitle}
               recipients={instRecipients}

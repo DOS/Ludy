@@ -15,6 +15,7 @@ import { checkDigest } from '../../packages/agent/src/member-vy/meetings-digest.
 import { checkAnswer } from '../../packages/agent/src/member-vy/meeting-ask.ts';
 import { checkNoteOrganize } from '../../packages/agent/src/member-vy/note-organize.ts';
 import { checkOpenPoints } from '../../packages/agent/src/member-vy/meeting-open-points.ts';
+import { checkProcedure } from '../../packages/agent/src/member-vy/meeting-procedure.ts';
 import { checkTemplateSuggestion } from '../../packages/agent/src/member-vy/meeting-template-suggest.ts';
 import { checkTitles } from '../../packages/agent/src/member-vy/meeting-title.ts';
 import { checkTodoPlan } from '../../packages/agent/src/member-vy/todo-plan.ts';
@@ -240,6 +241,20 @@ describe('the fake model answers each member-Vy feature of the meetings line, an
     expect(codeOf(() => checkOpenPoints(bad.text, segments))).toBe('OPEN_POINTS_EMPTY');
   });
 
+  it('procedure: keeps three steps and drops an address, a figure the line does not write and a second no line starts at; all dropped is a refusal', async () => {
+    const a = await ask('procedure', transcriptText);
+    const checked = checkProcedure(a.text, segments);
+    expect(checked.title).toBe('Quy trình báo giá cho khách A');
+    expect(checked.dropped).toBe(3);
+    expect(checked.steps).toEqual([
+      { text: 'Chốt giá cũ cho khách A.', who: 'Hà', cites: [0] },
+      { text: 'Gửi báo giá vào thứ sáu.', who: 'Nam', cites: [10] },
+      { text: 'Họp tiếp vào tuần sau.', who: null, cites: [20] },
+    ]);
+    const bad = await ask('procedure', withToken('bad'));
+    expect(codeOf(() => checkProcedure(bad.text, segments))).toBe('PROCEDURE_REFUSED');
+  });
+
   it('template_suggest: suggests the customer template with a reason that rests on a line of the transcript; "none fits" is an empty answer', async () => {
     const a = await ask('template_suggest', transcriptText);
     expect(checkTemplateSuggestion(a.text, segments)).toEqual({ template: 'customer', reason: 'Cuộc họp bàn giá và báo giá cho khách A.', seconds: 10 });
@@ -256,6 +271,7 @@ describe('the fake model answers each member-Vy feature of the meetings line, an
     expect(codeOf(() => checkBrief(GARBAGE, FACTS))).toBe('BRIEF_UNPARSABLE');
     expect(codeOf(() => checkAnswer(GARBAGE, ASK_LINES))).toBe('ASK_UNPARSABLE');
     expect(codeOf(() => checkOpenPoints(GARBAGE, segments))).toBe('OPEN_POINTS_UNPARSABLE');
+    expect(codeOf(() => checkProcedure(GARBAGE, segments))).toBe('PROCEDURE_UNPARSABLE');
     expect(codeOf(() => checkTemplateSuggestion(GARBAGE, segments))).toBe('TEMPLATE_SUGGEST_UNPARSABLE');
     for (const route of Object.keys(ROUTE_MARKERS) as Route[]) expect((await ask(route, subjectWith(route, 'down'))).status).toBe(500);
   });
@@ -284,6 +300,7 @@ describe('the fake model answers each member-Vy feature of the meetings line, an
       organize: 'note-organize.ts',
       ask: 'meeting-ask.ts',
       open_points: 'meeting-open-points.ts',
+      procedure: 'meeting-procedure.ts',
       template_suggest: 'meeting-template-suggest.ts',
     };
     for (const route of Object.keys(sources) as Route[]) {

@@ -11,7 +11,7 @@ import { fixedAssetCommands, fixedAssetQueries } from './fixed-assets.ts';
 import { createAccount, setVendorDefaultAccount, updateAccount } from './accounts.ts';
 import { categorizationCommands, categorizationQueries } from './categorization.ts';
 import { recordPurchase, revisePurchase } from './record.ts';
-import { cashVouchers, prepareVoucher, recordVoucher, vouchersList } from './cash-voucher.ts';
+import { cashVouchers, openForeignInvoices, prepareVoucher, recordVoucher, vouchersList } from './cash-voucher.ts';
 import { prepareJournalVoucher, recordJournalVoucher } from './journal-voucher.ts';
 import { prepareYearClosing, recordYearClosing } from './year-closing.ts';
 import { prepareReversal, reverseEntry } from './reversal.ts';
@@ -59,6 +59,7 @@ import { financeExpenseVarianceQuery } from './expense-variance.ts';
 import { financeUnusualEntriesQuery, unusualEntriesReview } from './unusual-entries.ts';
 import { financeQuarterSummaryQuery } from './quarter-summary.ts';
 import { partyInvoiceSummaryQuery } from './invoice-summary.ts';
+import { supplierBriefSummaryQuery } from './supplier-brief-summary.ts';
 import { einvoiceConnectionCommands, einvoiceConnectionQueries } from './einvoice-connections.ts';
 import { marketplaceColumnsCommands, marketplaceColumnsQueries } from './marketplace-columns.ts';
 import { marketplaceConnectionCommands, marketplaceConnectionQueries } from './marketplace-connections.ts';
@@ -227,7 +228,15 @@ export {
   type PortalAnswer,
   type PortalQuery,
 } from './domain/portal-api.ts';
-export { xmlCallKey, PORTAL_SYNC_TARGET, PORTAL_WRONG_PASSWORD_LIMIT, type PortalCallError, type PortalXmlItem, type PortalXmlPlan } from './portal-sync.ts';
+export {
+  xmlCallKey,
+  PORTAL_SYNC_TARGET,
+  PORTAL_WRONG_PASSWORD_LIMIT,
+  type PortalCallError,
+  type PortalSyncCallResult,
+  type PortalXmlItem,
+  type PortalXmlPlan,
+} from './portal-sync.ts';
 export {
   MISSING_INVOICE_ACTOR,
   MISSING_INVOICE_REMIND_SOURCE,
@@ -296,6 +305,8 @@ export { CHIEF_ACCOUNTANT_TEMPLATE, chiefAccountantReview, financeAgentPrograms,
 export * from './domain/money.ts';
 export * from './domain/ledger.ts';
 export { postJournalEntry, postNewEntry, sourceRevisionError } from './ledger.ts';
+export * from './domain/b03-cash-flow.ts';
+export * from './domain/b09-notes.ts';
 export * from './domain/tt133-reports.ts';
 export * from './domain/tt99-reports.ts';
 export * from './domain/vat-return.ts';
@@ -304,10 +315,11 @@ export * from './domain/vat-01gtgt-xml.ts';
 export * from './domain/ledger-reports.ts';
 export * from './domain/opening-balance.ts';
 export * from './domain/cash-voucher.ts';
+export * from './domain/foreign-currency.ts';
 export * from './domain/bank-statement.ts';
 export * from './domain/bank-match.ts';
 export { type OrgChartAccount } from './accounts.ts';
-export { REVERSAL_COMMAND, REVERSAL_KIND, zJournalReversal, type JournalReversal } from './reversal.ts';
+export { REVERSAL_COMMAND, REVERSAL_KIND, postReversal, zJournalReversal, type JournalReversal } from './reversal.ts';
 export { JOURNAL_EXPORT_LIMIT, VOIDED_PROPOSALS_QUERY, type JournalEntryView } from './queries.ts';
 export {
   VAT_EXPORT_FORMATS,
@@ -383,8 +395,10 @@ export const financeQueries = [
   financeUnusualEntriesQuery,
   financeQuarterSummaryQuery,
   partyInvoiceSummaryQuery,
+  supplierBriefSummaryQuery,
   openingBalancePreview,
   vouchersList,
+  openForeignInvoices,
   cashVouchers,
   portalListSource,
   portalListReconcile,

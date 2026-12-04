@@ -16,12 +16,12 @@
 import { z } from 'zod';
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
-import { zId, type AdsLaunchLiveView } from '@ludy/kernel-contract';
+import { AD_WRITE_PROVIDERS, READ_PROVIDER_OF_WRITE, zId, type AdsLaunchLiveView } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { draftPlanOf } from './campaign-draft.ts';
 import { lockedLaunch, STARTED_STATES, stopStartedLaunches } from './launch-ledger.ts';
 import { WIND_DOWN_LEASE_SECONDS, isTooOld, settlePause, type PauseSummary } from './launch-pause-policy.ts';
-import { REVOKE_MAX_AGE_MS, REVOKE_MAX_ATTEMPTS } from './token-revoke.ts';
+import { isLastRevokeTry } from './token-revoke.ts';
 import { objectName, slotOfName, stepLevel, STARTED_STALE_SECONDS, type LaunchLevel } from './launch-steps.ts';
 import { lockedSetting } from './write.ts';
 
@@ -97,7 +97,12 @@ export type PauseBegin =
 
 const none = (reason: string): PauseBegin => ({ action: 'none', reason });
 
-export const zPauseBeginInput = z.strictObject({ launchId: zId, via: z.enum(['connection', 'copy']) });
+export const zPauseBeginInput = z.strictObject({
+  launchId: zId,
+  via: z.enum(['connection', 'copy']),
+  // The providers this worker has a pauser for: when given for a connection run, leave a launch whose provider has none unclaimed so no try is wasted (#2622 item 3).
+  providers: z.array(z.string().min(1).max(32)).max(8).optional(),
+});
 
 const PAUSE_KEY = /^ads\.pause:([0-9a-f-]{36}):(\d{1,4})$/;
 export const pauseCallKey = (launchId: string, tries: number): string => `ads.pause:${launchId}:${tries}`;
@@ -127,22 +132,44 @@ export const adsPauseBegin = defineCommand({
       .where('id', '=', launchId)
       .executeTakeFirst();
     if (!launch) return none('not_found');
+    // Check provider support before stopping or settling anything so a worker without a pauser for this provider leaves the launch unclaimed (#2622 item 3).
+    if (input.via === 'connection' && input.providers) {
+      const targetAccount = await ctx.trx
+        .selectFrom('ludy_ads.ad_account')
+        .select(['provider', 'write_connection_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', launch.ad_account_id)
+        .executeTakeFirst();
+      if (!targetAccount) return none('not_found');
+      const targetConn = targetAccount.write_connection_id
+        ? await ctx.trx.selectFrom('ludy_kernel.channel_connection').select('provider').where('org_id', '=', ctx.orgId).where('id', '=', targetAccount.write_connection_id).executeTakeFirst()
+        : undefined;
+      const writeProvider = targetConn?.provider ?? AD_WRITE_PROVIDERS.find((write) => READ_PROVIDER_OF_WRITE[write] === targetAccount.provider);
+      if (!writeProvider || !input.providers.includes(writeProvider)) {
+        return none('no_pauser');
+      }
+    }
     // A launch that has started whose write connection was closed by any path (the platform's deletion of the grant, the orphan sweep, an expired token, a replacement) is
     // stopped here, before anything else, with the commitment kept to at least today and what it made paused: the closers that are not the stop commands never visited it
     // (W2-4b, #2622 item 1). The revoke sweep lists such launches (`ads.pause.pending`) and pauses before it revokes.
     if ((STARTED_STATES as readonly string[]).includes(launch.state)) {
-      const owner = await ctx.trx.selectFrom('ludy_ads.ad_account').select('write_connection_id').where('org_id', '=', ctx.orgId).where('id', '=', launch.ad_account_id).executeTakeFirst();
+      await lockedSetting(ctx);
+      const owner = await ctx.trx
+        .selectFrom('ludy_ads.ad_account')
+        .select('write_connection_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', launch.ad_account_id)
+        .forShare()
+        .executeTakeFirst();
       const open = owner?.write_connection_id
         ? await ctx.trx.selectFrom('ludy_kernel.channel_connection').select('status').where('org_id', '=', ctx.orgId).where('id', '=', owner.write_connection_id).executeTakeFirst()
         : undefined;
       if (open?.status === 'active') return none('not_stopped');
-      await lockedSetting(ctx);
       const stopped = await stopStartedLaunches(ctx, 'connection_closed', { launchId: launchId });
       for (const s of stopped) await ctx.emit('ads.pause.queued', { launchId: s.id, adAccountId: s.adAccountId });
-      ctx.audit({ launchId, adAccountId: launch.ad_account_id, via: input.via, outcome: 'stopped_connection_closed', stopped: stopped.length });
-      if (stopped.length !== 1) return none('not_stopped');
+      if (stopped.length > 0) ctx.audit({ launchId, adAccountId: launch.ad_account_id, via: input.via, outcome: 'stopped_connection_closed', stopped: stopped.length });
       const after = await ctx.trx.selectFrom('ludy_ads.ad_launch').select(['state', 'finished_at']).where('org_id', '=', ctx.orgId).where('id', '=', launchId).executeTakeFirst();
-      launch.state = (after?.state ?? 'stopped') as typeof launch.state;
+      launch.state = (after?.state ?? launch.state) as typeof launch.state;
       launch.finished_at = after?.finished_at ?? null;
     }
     if (launch.state !== 'stopped') return none('not_stopped');
@@ -403,7 +430,7 @@ export const adsPauseRecord = defineCommand({
 // pause: this account has more launches than one page (the rest are read next time), or an account the same person granted in this org has a stopped launch that is not
 // paused yet, and the revoke is the person's, for the app: it would cut the token that launch still needs (each account pauses its own with its own copy). The read token's
 // obligation lists none but waits the same way: with the default shared app a switch-off makes both obligations, and its revoke would cut the write copy before it paused.
-interface PausePending {
+export interface PausePending {
   launches: string[];
   blocked: boolean;
   // This try of the obligation is its last (the tenth, or past six of its seven days): the policy gives up after it and wipes the copy without another call, so the revoke
@@ -426,7 +453,7 @@ export const adsPausePending = defineQuery({
       .where('id', '=', input.revokeId.toLowerCase())
       .executeTakeFirst();
     if (!obligation) return { launches: [], blocked: false, lastChance: false };
-    const lastChance = obligation.attempts >= REVOKE_MAX_ATTEMPTS || Date.now() - new Date(obligation.created_at).getTime() >= REVOKE_MAX_AGE_MS - 86_400_000;
+    const lastChance = isLastRevokeTry(obligation.attempts, new Date(obligation.created_at), new Date());
     // A write obligation pauses its own account's launches. A read token that holds a spend permission pauses none (a launch is made with a write connection's token), but
     // its revoke removes the same person's grant for the app, which the sealed write copy of a closed connection depends on: with the default shared app, a switch-off
     // makes both obligations, and the read one must not revoke before the write one has paused.
@@ -437,11 +464,29 @@ export const adsPausePending = defineQuery({
     if (own) {
       // A launch that has started and is still going counts too while the account's write connection is closed (W2-4b): it was closed by a path that is not a stop command,
       // and `ads.pause.begin` stops the launch first. With the connection open the launch is not this obligation's (the connection that closed is another one).
-      const holder = await ctx.trx.selectFrom('ludy_ads.ad_account').select('write_connection_id').where('org_id', '=', ctx.orgId).where('id', '=', own).executeTakeFirst();
+      const holder = await ctx.trx.selectFrom('ludy_ads.ad_account').select(['provider', 'external_account_id', 'write_connection_id']).where('org_id', '=', ctx.orgId).where('id', '=', own).executeTakeFirst();
       const current = holder?.write_connection_id
         ? await ctx.trx.selectFrom('ludy_kernel.channel_connection').select('status').where('org_id', '=', ctx.orgId).where('id', '=', holder.write_connection_id).executeTakeFirst()
         : undefined;
-      const connectionClosed = current?.status !== 'active';
+      let connectionClosed = current !== undefined && current.status !== 'active';
+      if (!connectionClosed && holder && !holder.write_connection_id) {
+        const twin = AD_WRITE_PROVIDERS.find((write) => READ_PROVIDER_OF_WRITE[write] === holder.provider);
+        if (twin) {
+          const closedTwin = await ctx.trx
+            .selectFrom('ludy_kernel.channel_connection')
+            .select('id')
+            .where('org_id', '=', ctx.orgId)
+            .where('provider', '=', twin)
+            .where('external_account_id', '=', holder.external_account_id)
+            .where('status', '<>', 'active')
+            .limit(1)
+            .executeTakeFirst();
+          connectionClosed = Boolean(closedTwin);
+        } else {
+          // A provider without a mapped write twin has no live twin connection to check, so treat NULL write_connection_id as closed.
+          connectionClosed = true;
+        }
+      }
       const rows = await ctx.trx
         .selectFrom('ludy_ads.ad_launch')
         .select('id')
@@ -466,7 +511,29 @@ export const adsPausePending = defineQuery({
         FROM ludy_ads.ad_launch l
         WHERE l.org_id = ${ctx.orgId}::uuid
           AND l.ad_account_id IS DISTINCT FROM ${own}::uuid
-          AND l.state = 'stopped' AND l.started_at IS NOT NULL AND l.wound_down_at IS NULL AND l.wind_down_code IS NULL
+          AND l.started_at IS NOT NULL
+          AND (
+            (l.state = 'stopped' AND l.wound_down_at IS NULL AND l.wind_down_code IS NULL)
+            OR (
+              l.state IN ('launching', 'needs_attention', 'live')
+              AND EXISTS (
+                SELECT 1 FROM ludy_ads.ad_token_revoke r
+                WHERE r.org_id = l.org_id AND r.ad_account_id = l.ad_account_id AND r.kind = 'write' AND r.state = 'pending' AND r.grantor_hash = ${obligation.grantor_hash})
+              AND NOT EXISTS (
+                SELECT 1 FROM ludy_ads.ad_account a
+                JOIN ludy_kernel.channel_connection c ON c.org_id = a.org_id AND c.id = a.write_connection_id
+                WHERE a.org_id = l.org_id AND a.id = l.ad_account_id AND c.status = 'active')
+              AND EXISTS (
+                SELECT 1 FROM ludy_ads.ad_account a
+                JOIN ludy_kernel.channel_connection c
+                  ON c.org_id = a.org_id
+                 AND (
+                   c.id = a.write_connection_id
+                   OR (c.external_account_id = a.external_account_id AND c.provider = CASE a.provider WHEN 'meta_ads' THEN 'metawrite_ads' WHEN 'sandbox_ads' THEN 'sandboxwrite_ads' END)
+                 )
+                WHERE a.org_id = l.org_id AND a.id = l.ad_account_id AND c.status <> 'active')
+            )
+          )
           AND (
             EXISTS (SELECT 1 FROM ludy_ads.ad_account a WHERE a.org_id = l.org_id AND a.id = l.ad_account_id AND a.write_granted_by_hash = ${obligation.grantor_hash})
             OR EXISTS (
@@ -474,6 +541,11 @@ export const adsPausePending = defineQuery({
               WHERE r.org_id = l.org_id AND r.ad_account_id = l.ad_account_id AND r.kind = 'write' AND r.state = 'pending' AND r.grantor_hash = ${obligation.grantor_hash})
           )`.execute(ctx.trx);
       blocked = (others[0]?.n ?? 0) > 0;
+      if (!blocked) {
+        // Another org's launch for the same person's grantor_hash (boolean-only definer, #2622 item 4).
+        const { rows: crossOrg } = await sql<{ blocked: boolean }>`SELECT ludy_ads.token_pause_shared(${ctx.orgId}::uuid, ${input.revokeId.toLowerCase()}::uuid) AS blocked`.execute(ctx.trx);
+        blocked = crossOrg[0]?.blocked === true;
+      }
     }
     return { launches, blocked, lastChance };
   },

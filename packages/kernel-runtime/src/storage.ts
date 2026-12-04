@@ -207,8 +207,13 @@ export interface FetchUrls {
   // content: generation, a row from before ADR-0013) is first read through sha256 and signed only when the bytes are
   // the recorded ones (BlobIntegrityError otherwise), so an object swapped after approval is never handed out; what
   // remains is the signing window itself. `signal` ends the check early (the caller's own deadline); the store has one
-  // of its own as well.
-  presign(ref: BlobRef, file: { filename: string; contentType: string }, signal?: AbortSignal): Promise<string>;
+  // of its own as well. `orgId` is the org the caller signs for (required, #2208): a key outside `org/<orgId>/` is refused before any request.
+  presign(ref: BlobRef, file: { filename: string; contentType: string }, options: { orgId: string; signal?: AbortSignal }): Promise<string>;
+  // Whether this store can pin the reference's exact object version on a signed URL without reading and hashing the
+  // object first (#2201). False on unpinned stores (for example R2 with S3_VERSIONING=off) and unpinned rows, so
+  // adapters with a resumable upload path (Instagram Reels and video Stories) can upload verified bytes directly
+  // instead of streaming a large video twice.
+  canPinVersion?(ref: BlobRef): boolean;
 }
 
 // Presigned uploads live 5 minutes (plan §7.6); presigned downloads 60 seconds.
@@ -241,6 +246,14 @@ export class BlobIntegrityError extends Error {
     super(`stored blob does not match its recorded sha256: ${ref.key} (generation ${ref.generation ?? 'none'})`);
     this.name = 'BlobIntegrityError';
     this.key = ref.key;
+  }
+}
+
+// A signed address was asked for a file of another org than the caller's (#2208): a bug upstream, never a store outage, and the same on a retry.
+export class BlobWrongOrgError extends Error {
+  constructor() {
+    super('the file is not this org\'s');
+    this.name = 'BlobWrongOrgError';
   }
 }
 

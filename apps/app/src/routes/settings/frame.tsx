@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useQuery } from '@tanstack/react-query';
 import { useLocation } from '@tanstack/react-router';
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { ErrorText, PageHeader, PageSkeleton } from '../../components/ui.tsx';
 import { errorMessage, orpc } from '../../lib/api.ts';
 import { installedModules, useModulesVersion } from '../../lib/org-modules.ts';
@@ -71,5 +72,42 @@ export function Anchor({ id, children }: { id: string; children: ReactNode }) {
     <div id={id} tabIndex={-1} className="scroll-mt-20 outline-none">
       {children}
     </div>
+  );
+}
+
+// A collapsible section of a merged page (lean nav F9, #4799): "Bán hàng" and "Tài khoản của tôi" fold the cards of the pages they took in, so a page stays under 1200 px at 1440 wide. A native disclosure: the summary is a
+// button for the keyboard and a screen reader (Enter and Space toggle it, `open` is its state), 44 px high on a phone. It starts open when it is the page's first section, or when the address names one of its cards (`cards`, the
+// anchors a link can carry): the frame then scrolls to the card once the section has opened.
+export function SettingsSection({ id, title, cards, defaultOpen = false, children }: { id: string; title: string; cards: readonly string[]; defaultOpen?: boolean; children: ReactNode }) {
+  const { hash } = useLocation();
+  const target = decodeURIComponent(hash.replace(/^#/, ''));
+  const holdsTarget = target !== '' && cards.includes(target);
+  const [open, setOpen] = useState(defaultOpen || holdsTarget);
+  // The cards of a section are built the first time it opens and kept after (closing it must not lose what is typed): a closed section runs none of its cards' reads, and a card that sets something up when it shows
+  // (the sales process creates the default stages) does so only when the person asks for that section.
+  const [built, setBuilt] = useState(open);
+  useEffect(() => {
+    if (open) setBuilt(true);
+  }, [open]);
+  // An address that names a card of this section opens it, also when the person had closed it or arrives from another section of the same page, and brings the card into view once it is built.
+  useEffect(() => {
+    if (!holdsTarget) return;
+    setOpen(true);
+    const frame = requestAnimationFrame(() => document.getElementById(target)?.scrollIntoView({ block: 'start' }));
+    return () => cancelAnimationFrame(frame);
+  }, [holdsTarget, target]);
+  return (
+    <details
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+      className="group scroll-mt-20 rounded-xl border bg-card"
+      data-testid={`settings-section-${id}`}
+    >
+      <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 rounded-xl px-4 py-2 text-sm font-medium focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none [&::-webkit-details-marker]:hidden">
+        <span>{title}</span>
+        <NavIcon name="expand" className="shrink-0 transition-transform group-open:rotate-180 motion-reduce:transition-none" />
+      </summary>
+      <div className="grid gap-6 border-t p-4">{built ? children : null}</div>
+    </details>
   );
 }

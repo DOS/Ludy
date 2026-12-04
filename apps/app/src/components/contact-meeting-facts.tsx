@@ -5,7 +5,7 @@
 // Supports private per-member draft saving ("Keep as draft") and explicit second-click handoff to meeting notes.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { MeetingBriefDraft, MeetingBriefTargetKind, MeetingFactsContact, MeetingResearchOutput, MeetingResearchWebsiteOutcome } from '@ludy/kernel-contract';
 import { Alert } from '@ludy/ui/components/alert';
@@ -17,6 +17,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { useAiAvailability } from '../lib/ai-availability.ts';
 import { installedModules } from '../lib/org-modules.ts';
 
 const READ_ONCE = { staleTime: 60_000, refetchOnWindowFocus: false } as const;
@@ -156,6 +157,9 @@ function ContactFactItem({
   const hintId = useId();
   const researchHeadingId = useId();
   const [editedText, setEditedText] = useState<string | null>(null);
+  // The stamp of the draft the typed text is based on (#5926): taken when the typing starts and after each save, so a draft that another tab saved and the list then reloaded is still caught. Undefined while
+  // nothing is typed: a save then names the draft as it is shown.
+  const editBaseRef = useRef<string | null | undefined>(undefined);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [truncatedNotice, setTruncatedNotice] = useState(false);
   const [readWebsite, setReadWebsite] = useState(false);
@@ -204,9 +208,12 @@ function ContactFactItem({
         targetId: draft?.targetId ?? targetId,
         partyId: contact.partyId,
         body,
+        // The draft this text was written over (null when there was none): a draft changed or removed since is refused, DRAFT_STALE (#5926).
+        basedOn: editBaseRef.current === undefined ? (draft?.updatedAt ?? null) : editBaseRef.current,
       }),
     onMutate: () => clearFeedback('save'),
     onSuccess: (res) => {
+      editBaseRef.current = res.draft.updatedAt;
       setEditedText(res.draft.body);
       setTruncatedNotice(false);
       setStatusMessage(t('draftSaved'));
@@ -223,6 +230,7 @@ function ContactFactItem({
       }),
     onMutate: () => clearFeedback('remove'),
     onSuccess: () => {
+      editBaseRef.current = undefined;
       setEditedText(null);
       setTruncatedNotice(false);
       setStatusMessage(t('draftRemoved'));
@@ -242,6 +250,7 @@ function ContactFactItem({
           targetId: sourceId,
           partyId: contact.partyId,
           body: trimmedEdit,
+          basedOn: editBaseRef.current === undefined ? draft.updatedAt : editBaseRef.current,
         });
       }
       return orpc.meetings.briefDraft.putToNotes.call({
@@ -378,7 +387,7 @@ function ContactFactItem({
       </div>
 
       <section className="space-y-1 text-sm" data-testid="contact-facts-deals">
-        <h4 className="text-xs font-medium uppercase text-muted-foreground">{t('dealsTitle')}</h4>
+        <h4 className="text-xs font-medium text-muted-foreground">{t('dealsTitle')}</h4>
         {contact.deals.length === 0 ? (
           <p className="text-xs text-muted-foreground">{t('noDeals')}</p>
         ) : (
@@ -398,7 +407,7 @@ function ContactFactItem({
       </section>
 
       <section className="space-y-1 text-sm" data-testid="contact-facts-quote">
-        <h4 className="text-xs font-medium uppercase text-muted-foreground">{t('quoteTitle')}</h4>
+        <h4 className="text-xs font-medium text-muted-foreground">{t('quoteTitle')}</h4>
         {contact.latestQuote === null ? (
           <p className="text-xs text-muted-foreground">{t('noQuote')}</p>
         ) : (
@@ -418,7 +427,7 @@ function ContactFactItem({
 
       {contact.invoices && (
         <section className="space-y-1 text-sm" data-testid="contact-facts-invoices">
-          <h4 className="text-xs font-medium uppercase text-muted-foreground">{t('invoicesTitle')}</h4>
+          <h4 className="text-xs font-medium text-muted-foreground">{t('invoicesTitle')}</h4>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
             <span className="tabular-nums text-foreground">{t('invoicesOpen', { count: String(contact.invoices.openCount) })}</span>
             {overdueNonZero ? (
@@ -439,7 +448,7 @@ function ContactFactItem({
       )}
 
       <section className="space-y-1 text-sm" data-testid="contact-facts-messages">
-        <h4 className="text-xs font-medium uppercase text-muted-foreground">{t('messagesTitle')}</h4>
+        <h4 className="text-xs font-medium text-muted-foreground">{t('messagesTitle')}</h4>
         {contact.messages.length === 0 ? (
           <p className="text-xs text-muted-foreground">{t('noMessages')}</p>
         ) : (
@@ -557,6 +566,7 @@ function ContactFactItem({
                 maxLength={DRAFT_MAX_CHARS}
                 onChange={(e) => {
                   clearFeedback();
+                  if (editedText === null) editBaseRef.current = draft?.updatedAt ?? null;
                   setEditedText(e.target.value);
                 }}
                 aria-describedby={hintId}
@@ -677,13 +687,9 @@ export function ContactMeetingFacts({
     retry: false,
   });
 
-  const aiMeter = useQuery({
-    ...orpc.ai.meter.queryOptions({ input: { module: 'crm' } }),
-    enabled: expanded,
-    staleTime: 15_000,
-    refetchOnWindowFocus: false,
-    retry: false,
-  });
+  const ai = useAiAvailability('crm', { enabled: expanded });
+  // What the children read: false when the meter says there is no model on this system, true when it says there is, undefined while it is not known.
+  const aiOn = ai.status === 'unknown' ? undefined : ai.status !== 'off';
 
   const hasContacts = (facts.data?.contacts.length ?? 0) > 0;
   const drafts = useQuery({
@@ -734,7 +740,7 @@ export function ContactMeetingFacts({
               linkedMeetingId={linkedMeetingId}
               canPutToNotes={Boolean(linkedMeetingId && effectiveRecorder)}
               meetingsEnabled={meetingsOn}
-              aiOn={aiMeter.data?.aiOn}
+              aiOn={aiOn}
               draft={draftByParty.get(contact.partyId)}
             />
           ))}
@@ -787,7 +793,7 @@ export function ContactMeetingFacts({
                   linkedMeetingId={linkedMeetingId}
                   canPutToNotes={Boolean(linkedMeetingId && effectiveRecorder)}
                   meetingsEnabled={meetingsOn}
-                  aiOn={aiMeter.data?.aiOn}
+                  aiOn={aiOn}
                   draft={draftByParty.get(contact.partyId)}
                 />
               ))}

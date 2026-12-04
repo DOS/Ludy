@@ -75,12 +75,12 @@ suite('the recorder\'s Vy updating the deal a meeting is linked to (#4766)', () 
   const deps = (): MeetingSummaryDeps => ({ runtime, model, meter: () => meter, budget: new DraftBudget({ perUserPerMinute: 100, perOrgPerMinute: 100 }), timeoutMs: 2000 });
   const proposal = (over: Record<string, unknown> = {}) => JSON.stringify({ nextStep: { text: STEP, item: 1 }, note: NOTE, ...over });
 
-  async function seedMeeting(opts: { publish?: boolean } = {}): Promise<string> {
+  async function seedMeeting(opts: { publish?: boolean; visibility?: 'attendees' | 'org' } = {}): Promise<string> {
     const meetingId = randomUUID();
     await sqlAdmin(
       `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
-       VALUES ($1, $2, 'Họp khách', 'vi', '2026-11-10T03:00:00Z', '2026-11-10T03:30:00Z', 1800, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 30, current_date + 365)`,
-      [orgId, meetingId, users.recorder],
+       VALUES ($1, $2, 'Họp khách', 'vi', '2026-11-10T03:00:00Z', '2026-11-10T03:30:00Z', 1800, $3, $4, 'ready', 'told_at_start', $3, now(), '1.0', current_date + 30, current_date + 365)`,
+      [orgId, meetingId, users.recorder, opts.visibility ?? 'attendees'],
     );
     await exec('recorder', 'meetings.summary.save', { meetingId, summary: SECRET_SUMMARY, decisions: ['Giữ tiến độ'] });
     await exec('recorder', 'meetings.action_item.create', { meetingId, title: 'Gửi lịch triển khai', who: 'An', whoUserId: null, when: 'thứ sáu', whenDate: '2026-11-27', transcriptSeconds: 90 });
@@ -93,10 +93,10 @@ suite('the recorder\'s Vy updating the deal a meeting is linked to (#4766)', () 
   const link = (meetingId: string, dealId: string) => exec('recorder', 'meetings.link.add', { meetingId, kind: 'deal', targetId: dealId });
   const status = (meetingId: string, who = 'recorder') => runtime.query<DealUpdateStatus>('meetings.deal_update.status', { meetingId }, { actor: asUser(who), orgId });
   const confirm = (meetingId: string, dealId: string, minutesKey: string, over: Record<string, unknown> = {}, key: string = randomUUID(), who = 'recorder') =>
-    exec<DealUpdateConfirmed>(who, 'meetings.deal_update.confirm', { meetingId, dealId, minutesKey, nextStep: { text: STEP, dueOn: '2026-11-27' }, note: NOTE, ...over }, key);
+    exec<DealUpdateConfirmed>(who, 'meetings.deal_update.confirm', { meetingId, dealId, minutesKey, nextStep: { text: STEP, dueOn: '2026-11-27' }, note: NOTE, orgVisibleAck: true, ...over }, key);
   const tasksOf = (meetingId: string) =>
-    sqlAdmin<{ id: string; title: string; tainted: boolean; due: Date | null; source_ref: { type: string; id: string } }>(
-      `SELECT id, title, tainted, due, source_ref FROM ludy_kernel.task WHERE org_id = $1 AND source_ref ->> 'id' = $2`,
+    sqlAdmin<{ id: string; title: string; description: string | null; tainted: boolean; due: Date | null; source_ref: { type: string; id: string } }>(
+      `SELECT id, title, description, tainted, due, source_ref FROM ludy_kernel.task WHERE org_id = $1 AND source_ref ->> 'id' = $2`,
       [orgId, meetingId],
     ).then((r) => r.rows);
   const activityOf = (partyId: string) =>
@@ -213,7 +213,7 @@ suite('the recorder\'s Vy updating the deal a meeting is linked to (#4766)', () 
     expect((await dealUpdateStatusOf({ ...deps(), model: null }, orgId, asUser('recorder'), meetingId)).reason).toBe('off');
   });
 
-  it('confirms in one transaction: a tainted task due on the minutes\' day with the note as its comment, a fixed line on the contact\'s timeline, the stale-deal reminder closed, ids and counts only in audit, once per key', async () => {
+  it('confirms in one transaction: a tainted task due on the minutes\' day with the note as its description, a fixed line on the contact\'s timeline, the stale-deal reminder closed, ids and counts only in audit, once per key', async () => {
     const partyId = await party('Khách D');
     const deal = await makeDeal(partyId, 'Hợp đồng D');
     const meetingId = await seedMeeting();
@@ -229,8 +229,9 @@ suite('the recorder\'s Vy updating the deal a meeting is linked to (#4766)', () 
     expect(tasks[0]).toMatchObject({ id: done.taskId, title: STEP, tainted: true, source_ref: { type: 'meetings.meeting', id: meetingId } });
     // 23:59 on the 27th in Vietnam.
     expect(new Date(tasks[0]?.due as Date).toISOString()).toBe('2026-11-27T16:59:00.000Z');
-    // The note is a comment of the task, by the recorder; the timeline gets a line of fixed words and never the deal's title or the note (a summary keeps no free text).
-    expect(await commentsOf(done.taskId)).toEqual([{ body: NOTE, author_type: 'user' }]);
+    // The note is the description of the task and no comment is written (#6037); the timeline gets a line of fixed words and never the deal's title or the note (a summary keeps no free text).
+    expect(tasks[0]?.description).toBe(NOTE);
+    expect(await commentsOf(done.taskId)).toEqual([]);
     const lines = await activityOf(partyId);
     expect(lines).toHaveLength(1);
     expect(lines[0]?.summary).not.toContain('Hợp đồng D');
@@ -242,12 +243,68 @@ suite('the recorder\'s Vy updating the deal a meeting is linked to (#4766)', () 
     expect(await tasksOf(meetingId)).toHaveLength(1);
     expect(await activityOf(partyId)).toHaveLength(1);
     // Audit: ids, flags and counts, never the texts.
-    const audit = await sqlAdmin<{ command: string; detail: unknown }>(`SELECT command, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command IN ('meetings.deal_update.confirm', 'crm.deal.meeting_update.apply')`, [orgId]);
+    // The note is the description of the task now (#6037): the audit rows of the command that wrote it (kernel.task.create_from_source) and of a later edit by a member (kernel.task.update) hold no text either.
+    const EDITED = 'Đã sửa: gói thử 3 tuần tại xưởng Bình Minh.';
+    await exec('other', 'kernel.task.update', { id: done.taskId, description: EDITED });
+    expect((await tasksOf(meetingId))[0]?.description).toBe(EDITED);
+    const audit = await sqlAdmin<{ command: string; detail: unknown }>(
+      `SELECT command, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command IN ('meetings.deal_update.confirm', 'crm.deal.meeting_update.apply', 'kernel.task.create_from_source', 'kernel.task.update')`,
+      [orgId],
+    );
     expect(audit.rows.length).toBeGreaterThan(0);
+    expect(audit.rows.map((r) => r.command)).toEqual(expect.arrayContaining(['kernel.task.create_from_source', 'kernel.task.update']));
     const text = JSON.stringify(audit.rows);
     expect(text).not.toContain('Bình Minh');
     expect(text).not.toContain(STEP);
+    expect(text).not.toContain(NOTE);
+    expect(text).not.toContain(EDITED);
     expect(text).toContain(String(done.taskId));
+  });
+
+  it('an attendees-only meeting needs the recorder\'s tick that the step and note will be read by the whole organization; without it nothing is written (#6109)', async () => {
+    const partyId = await party('Khách H');
+    const deal = await makeDeal(partyId, 'Hợp đồng H');
+    const meetingId = await seedMeeting();
+    await link(meetingId, deal.id);
+    const ready = await status(meetingId);
+    expect(ready.orgVisible).toBe(false);
+    const key = ready.minutesKey as string;
+    const baseComments = (await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.task_comment WHERE org_id = $1', [orgId])).rows[0]?.n;
+    // No tick, an explicit false: the same refusal, and no task, no comment, no timeline line.
+    expect(await refuses(confirm(meetingId, deal.id, key, { orgVisibleAck: undefined }))).toBe('DEAL_UPDATE_AUDIENCE_UNCONFIRMED');
+    expect(await refuses(confirm(meetingId, deal.id, key, { orgVisibleAck: false }))).toBe('DEAL_UPDATE_AUDIENCE_UNCONFIRMED');
+    expect(await tasksOf(meetingId)).toHaveLength(0);
+    expect(await activityOf(partyId)).toHaveLength(0);
+    expect((await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.task_comment WHERE org_id = $1', [orgId])).rows[0]?.n).toBe(baseComments);
+    // The CRM command is registered too, so it holds the same gate: called directly by the recorder without the tick it refuses and writes nothing.
+    expect(await refuses(exec('recorder', 'crm.deal.meeting_update.apply', { dealId: deal.id, meetingId, nextStep: { text: STEP, dueOn: null }, note: NOTE, due: null, orgVisibleAck: false }))).toBe('DEAL_UPDATE_AUDIENCE_UNCONFIRMED');
+    expect(await tasksOf(meetingId)).toHaveLength(0);
+    expect(await activityOf(partyId)).toHaveLength(0);
+    // The refusal does not let a non-recorder probe: the order of checks keeps FORBIDDEN first.
+    expect(await refuses(confirm(meetingId, deal.id, key, { orgVisibleAck: undefined }, randomUUID(), 'other'))).toBe('FORBIDDEN');
+    // With the tick the save goes through as before.
+    const done = await confirm(meetingId, deal.id, key, { orgVisibleAck: true });
+    expect(await tasksOf(meetingId)).toHaveLength(1);
+    expect(done).toMatchObject({ dealId: deal.id, noteSaved: true });
+    // The audit row says the tick was given (a flag, never a text), so who disclosed it can be told later.
+    const audit = await sqlAdmin<{ command: string; detail: { audienceAck?: boolean } }>(`SELECT command, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command IN ('meetings.deal_update.confirm', 'crm.deal.meeting_update.apply') AND detail ->> 'taskId' = $2`, [orgId, done.taskId]);
+    expect(audit.rows.map((r) => r.command).sort()).toEqual(['crm.deal.meeting_update.apply', 'meetings.deal_update.confirm']);
+    expect(audit.rows.every((r) => r.detail.audienceAck === true)).toBe(true);
+  });
+
+  it('a meeting open to the whole organization needs no tick (#6109)', async () => {
+    const partyId = await party('Khách I');
+    const deal = await makeDeal(partyId, 'Hợp đồng I');
+    const meetingId = await seedMeeting({ visibility: 'org' });
+    await link(meetingId, deal.id);
+    const ready = await status(meetingId);
+    expect(ready.orgVisible).toBe(true);
+    const done = await confirm(meetingId, deal.id, ready.minutesKey as string, { orgVisibleAck: undefined });
+    expect(done).toMatchObject({ dealId: deal.id, noteSaved: true });
+    expect(await tasksOf(meetingId)).toHaveLength(1);
+    const audit = await sqlAdmin<{ detail: { audienceAck?: boolean } }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.deal_update.confirm' AND detail ->> 'taskId' = $2`, [orgId, done.taskId]);
+    expect(audit.rows).toHaveLength(1);
+    expect(audit.rows[0]?.detail.audienceAck).toBe(false);
   });
 
   it('closes only the stale-deal reminder: a quote reminder stays open', async () => {
@@ -273,7 +330,7 @@ suite('the recorder\'s Vy updating the deal a meeting is linked to (#4766)', () 
     await sqlAdmin(`UPDATE ludy_meetings.action_item SET task_id = $3, status = 'accepted' WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published'`, [orgId, meetingId, taskId]);
     expect((await status(meetingId)).minutesKey).not.toBe(before);
     const stranger = await seedMeeting();
-    expect(await refuses(exec('other', 'crm.deal.meeting_update.apply', { dealId: deal.id, meetingId: stranger, nextStep: null, note: NOTE, due: null }))).toBe('MEETING_NOT_LINKED');
+    expect(await refuses(exec('other', 'crm.deal.meeting_update.apply', { dealId: deal.id, meetingId: stranger, nextStep: null, note: NOTE, due: null, orgVisibleAck: false }))).toBe('MEETING_NOT_LINKED');
   });
 
   it('works by hand with Vy off: a note alone, no day, a task of fixed title that holds it', async () => {
@@ -285,12 +342,13 @@ suite('the recorder\'s Vy updating the deal a meeting is linked to (#4766)', () 
     const key = (await status(meetingId)).minutesKey as string;
     const done = await confirm(meetingId, deal.id, key, { nextStep: null, note: 'Khách hẹn gọi lại tuần sau.' });
     expect(done).toMatchObject({ noteSaved: true });
-    // A note with no next step is a task of fixed title that holds the note as a comment.
+    // A note with no next step is a task of fixed title that holds the note as its description.
     const tasks = await tasksOf(meetingId);
     expect(tasks).toHaveLength(1);
     expect(tasks[0]).toMatchObject({ id: done.taskId, title: 'Ghi chú sau cuộc họp', tainted: true });
     expect(tasks[0]?.due).toBeNull();
-    expect(await commentsOf(done.taskId)).toEqual([{ body: 'Khách hẹn gọi lại tuần sau.', author_type: 'user' }]);
+    expect(tasks[0]?.description).toBe('Khách hẹn gọi lại tuần sau.');
+    expect(await commentsOf(done.taskId)).toEqual([]);
     expect(await activityOf(partyId)).toHaveLength(1);
   });
 
@@ -310,13 +368,39 @@ suite('the recorder\'s Vy updating the deal a meeting is linked to (#4766)', () 
     expect(await refuses(confirm(meetingId, deal.id, key, {}, randomUUID(), 'other'))).toBe('FORBIDDEN');
     expect(await refuses(confirm(meetingId, deal.id, key, {}, randomUUID(), 'viewer'))).not.toBeNull();
     // The CRM command has no route of its own and the viewer is not an editor of deals.
-    expect(await refuses(exec('viewer', 'crm.deal.meeting_update.apply', { dealId: deal.id, meetingId, nextStep: null, note: NOTE, due: null }))).not.toBeNull();
+    expect(await refuses(exec('viewer', 'crm.deal.meeting_update.apply', { dealId: deal.id, meetingId, nextStep: null, note: NOTE, due: null, orgVisibleAck: false }))).not.toBeNull();
     // A member who is an editor of deals and reads the meeting but did not record it cannot write through the CRM command either (the check is in the command, not only in the meetings one).
-    expect(await refuses(exec('other', 'crm.deal.meeting_update.apply', { dealId: deal.id, meetingId, nextStep: null, note: NOTE, due: null }))).not.toBeNull();
+    expect(await refuses(exec('other', 'crm.deal.meeting_update.apply', { dealId: deal.id, meetingId, nextStep: null, note: NOTE, due: null, orgVisibleAck: false }))).not.toBeNull();
     expect(await tasksOf(meetingId)).toHaveLength(0);
     expect(await activityOf(partyId)).toHaveLength(0);
     // The published minutes change: a proposal made for the old text is refused.
     await sqlAdmin(`UPDATE ludy_meetings.meeting_result SET summary = 'Đã sửa tóm tắt', updated_at = now() + interval '1 second' WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published'`, [orgId, meetingId]);
     expect(await refuses(confirm(meetingId, deal.id, key))).toBe('STALE_DEAL_UPDATE');
+  });
+
+  it('refuses a proposal made for a deal that was renamed or moved since: the key covers the deal\'s version, title and stage, not only the minutes (#5928)', async () => {
+    const partyId = await party('Khách G');
+    const deal = await makeDeal(partyId, 'Hợp đồng G');
+    const meetingId = await seedMeeting();
+    await link(meetingId, deal.id);
+    const first = (await status(meetingId)).minutesKey as string;
+    // Read again, nothing changed: the same key.
+    expect((await status(meetingId)).minutesKey).toBe(first);
+    // A rename (the title fed the model): the proposal shown for the old title is stale, and a new one has a new key.
+    const renamed = await exec<Deal>('recorder', 'crm.deal.update', { dealId: deal.id, version: deal.version, partyId, title: 'Hợp đồng G, đổi tên', amount: '5000000', expectedClose: '2026-12-31', ownerUserId: null });
+    const second = (await status(meetingId)).minutesKey as string;
+    expect(second).not.toBe(first);
+    expect(await refuses(confirm(meetingId, deal.id, first))).toBe('STALE_DEAL_UPDATE');
+    // A move to another open stage (the stage fed the model too): stale again.
+    const stages = await runtime.query<PipelineStage[]>('crm.stage.list', {}, { actor: asUser('recorder'), orgId });
+    const target = stages.find((s) => s.kind === 'open' && s.id !== renamed.stageId);
+    expect(target).toBeDefined();
+    await exec('recorder', 'crm.deal.move', { dealId: deal.id, version: renamed.version, stageId: (target as PipelineStage).id });
+    const third = (await status(meetingId)).minutesKey as string;
+    expect(third).not.toBe(second);
+    expect(await refuses(confirm(meetingId, deal.id, second))).toBe('STALE_DEAL_UPDATE');
+    // The proposal made for the deal as it is now is confirmed.
+    const now = (await status(meetingId)).minutesKey as string;
+    expect(await confirm(meetingId, deal.id, now, { nextStep: null, note: NOTE })).toMatchObject({ noteSaved: true });
   });
 });

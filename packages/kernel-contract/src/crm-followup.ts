@@ -47,7 +47,34 @@ export const zFollowupDrafted = z.strictObject({
   email: z.string().max(254).nullable(),
   // The quote the facts and the link are about, or null for a deal with no sent quote.
   quoteId: zId.nullable(),
-  // Whether the text carries a link to the quote (made for this draft; the person can revoke it with the quote's other links).
+  // Whether the text holds the place of the quote's link (CRM_FOLLOWUP_LINK_SLOT). Asking for a draft makes no link: the person's own crm.quote.create_link makes it when they copy
+  // the text, open the email draft or put it in the reply box, and fillCrmFollowupLink puts it in that place (#3114). The person can revoke it with the quote's other links.
   hasLink: z.boolean(),
 });
 export type FollowupDrafted = z.infer<typeof zFollowupDrafted>;
+
+// The place of the quote's link in a draft's text until the person uses the text (#3114). A quote link's token is kept only as its hash, so a link made for a draft that was
+// never used could not be reused by a later draft: the draft holds this place instead, and a link is made only for a text that leaves. It holds no figure and no address, so the
+// draft's own checks read it as a plain word.
+export const CRM_FOLLOWUP_LINK_SLOT = '[liên kết xem báo giá]';
+
+/** Whether a text, as the person has edited it, still holds the place of the quote's link: when it does not, no link is made for it. */
+export const holdsCrmFollowupLink = (text: string): boolean => text.includes(CRM_FOLLOWUP_LINK_SLOT);
+
+/** The text with the quote's link in its place. With no link (the quote has the most live links, or its links can no longer open), a line that held only the place, or the
+ * place after a label such as "Xem báo giá:", is dropped, and the place is cut from any other line, so the customer never reads it. Pure. */
+export function fillCrmFollowupLink(text: string, url: string | null): string {
+  if (!holdsCrmFollowupLink(text)) return text;
+  if (url !== null) return text.split(CRM_FOLLOWUP_LINK_SLOT).join(url);
+  const kept: string[] = [];
+  for (const line of text.split('\n')) {
+    if (!line.includes(CRM_FOLLOWUP_LINK_SLOT)) {
+      kept.push(line);
+      continue;
+    }
+    const rest = line.split(CRM_FOLLOWUP_LINK_SLOT).join('');
+    if (rest.trim() === '' || rest.trim().endsWith(':')) continue;
+    kept.push(rest.replace(/[ \t]{2,}/g, ' ').trim());
+  }
+  return kept.join('\n');
+}

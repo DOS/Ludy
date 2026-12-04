@@ -3,7 +3,7 @@
 // (PUT and DELETE under a derived name), the deadlines, and what the adapter refuses: a non-https address, a redirect. The adapter reads no XML (the kernel image holds no XML parser): its one request
 // body is written, and the answer is plain iCalendar text. The service's own transport is the egress guard in production (its refusals are scripted here as an error with the guard's code).
 import { describe, expect, it } from 'vitest';
-import { CALDAV_SCOPE, CALDAV_WRITE_SCOPE, CalDavAdapter, ConnectorError, blocksOfFreeBusy, calDavSecretOf, eventCalendar, icsTime, type Fetch } from '../src/index.ts';
+import { CALDAV_CONNECT_BUDGET_MS, CALDAV_SCOPE, CALDAV_WRITE_SCOPE, CalDavAdapter, ConnectorError, blocksOfFreeBusy, calDavSecretOf, eventCalendar, icsTime, type Fetch } from '../src/index.ts';
 
 const HOST = 'cal.example.com';
 const CAL = `https://${HOST}/dav/calendars/lan/personal/`;
@@ -262,7 +262,7 @@ describe('CalDavAdapter, write-back of bookings', () => {
     expect(await put(403)).toEqual({ scope: true });
     expect(await put(409)).toEqual({ failed: '409' });
     expect(await put(503)).toEqual({ failed: '503', transient: true });
-    expect(await put(429)).toEqual({ failed: '429', transient: true });
+    expect(await put(429)).toEqual({ failed: '429', transient: true, limited: true });
     expect(await put(302)).toEqual({ failed: 'REDIRECT' });
     const down = Object.assign(new Error('x'), { code: 'network' });
     expect(await new CalDavAdapter(server([], { throwWith: down }).fetchImpl).writeEvent(SECRET, BOOKING)).toEqual({ failed: 'NETWORK', transient: true });
@@ -326,7 +326,8 @@ describe('the deadlines', () => {
     expect(Date.now() - second).toBeLessThan(2000);
   });
 
-  it('gives a whole connect one budget, with the timeout code', async () => {
+  it('gives a whole connect one bounded 10 s default budget, with the timeout code', async () => {
+    expect(CALDAV_CONNECT_BUDGET_MS).toBe(10_000);
     const started = Date.now();
     const error = await new CalDavAdapter(hang, { callMs: 5000, connectBudgetMs: 80 }).connect({ serverUrl: CAL, username: USER, password: PASSWORD }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ConnectorError);

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The request timeout of the API server is raised for large meeting uploads (#2780), and every request body is guarded against a
 // stall instead. Real HTTP server and raw sockets: the guard is about what a client does on the wire.
-import { createServer, type Server } from 'node:http';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { connect, type Socket } from 'node:net';
 import type { AddressInfo } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { EventEmitter } from 'node:events';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Readable } from 'node:stream';
-import { BODY_DEADLINE_MS, BODY_STALL_TIMEOUT_MS, DEFAULT_MEDIA_REQUEST_TIMEOUT_S, configureUploadTimeouts, isMediaUpload } from '../src/upload-timeouts.ts';
+import { BODY_DEADLINE_MS, BODY_STALL_TIMEOUT_MS, DEFAULT_MEDIA_REQUEST_TIMEOUT_S, configureUploadTimeouts, guardBody, isMediaUpload } from '../src/upload-timeouts.ts';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -172,5 +173,82 @@ describe('upload timeouts', () => {
     }
     expect(isMediaUpload({ method: 'GET', url: media })).toBe(false);
     expect(isMediaUpload({ method: 'PUT', url: media })).toBe(false);
+  });
+
+  it('attaches zero data listeners to the socket while guarding an active body (#2843 N7)', async () => {
+    const listenerCounts: Array<{ before: number; after: number }> = [];
+    const server = createServer((req, res) => {
+      const before = req.socket.listenerCount('data');
+      const beforeListeners = req.socket.listeners('data');
+      guardBody(req, { stallMs: 200, deadlineMs: 400 });
+      const after = req.socket.listenerCount('data');
+      expect(req.socket.listeners('data')).toEqual(beforeListeners);
+      listenerCounts.push({ before, after });
+      void readAll(req).then((n) => res.end(`got ${n}`));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    servers.push(server);
+    const port = (server.address() as AddressInfo).port;
+    const c = client(port);
+    c.socket.write(post(200));
+    await sleep(50);
+    c.socket.write('a'.repeat(200));
+    await sleep(100);
+    expect(listenerCounts).toHaveLength(1);
+    expect(listenerCounts[0]?.after).toBe(listenerCounts[0]?.before);
+    expect(c.answer()).toContain('got 200');
+    expect(c.closed()).toBe(false);
+  });
+
+  it('returns early without destroying the socket when req.complete is already true (#2843 N7)', async () => {
+    const server = createServer((req, res) => {
+      void (async () => {
+        const n = await readAll(req);
+        expect(req.complete).toBe(true);
+        const before = req.socket.listenerCount('data');
+        guardBody(req, { stallMs: 30, deadlineMs: 30 });
+        expect(req.socket.listenerCount('data')).toBe(before);
+        await sleep(100);
+        expect(req.socket.destroyed).toBe(false);
+        res.end(`done ${n}`);
+      })();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    servers.push(server);
+    const port = (server.address() as AddressInfo).port;
+    const c = client(port);
+    c.socket.write(`${post(4)}abcd`);
+    await sleep(200);
+    expect(c.answer()).toContain('done 4');
+    expect(c.closed()).toBe(false);
+  });
+
+  it('measures a stall on the monotonic clock: a step of the wall clock does not cut a body that was quiet for 30 s, and a real minute of silence does (#5871)', () => {
+    // Timers and performance are faked, Date is not: only the wall clock can be made to jump, with a spy, while the guard's own clock moves by what the timers advance.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'performance'] });
+    const wallStart = Date.now();
+    const wall = vi.spyOn(Date, 'now');
+    try {
+      const socket = { bytesRead: 0, destroyed: false, destroy() { this.destroyed = true; } };
+      const req = Object.assign(new EventEmitter(), { headers: { 'content-length': '1000' }, method: 'POST', url: '/api/other', complete: false, readableLength: 0, socket });
+      guardBody(req as unknown as IncomingMessage, { stallMs: 60_000, deadlineMs: 300_000 });
+      vi.advanceTimersByTime(15_000);
+      // The wall clock steps forward ten minutes while the body has been silent for two ticks (30 s on the guard's clock).
+      wall.mockReturnValue(wallStart + 600_000);
+      vi.advanceTimersByTime(15_000);
+      expect(socket.destroyed).toBe(false);
+      // A body that sends a byte is progress, whatever the wall clock says.
+      socket.bytesRead = 1;
+      vi.advanceTimersByTime(15_000);
+      expect(socket.destroyed).toBe(false);
+      // Then a minute with nothing: cut at the tick that finds the minute full.
+      vi.advanceTimersByTime(45_000);
+      expect(socket.destroyed).toBe(false);
+      vi.advanceTimersByTime(15_000);
+      expect(socket.destroyed).toBe(true);
+    } finally {
+      wall.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

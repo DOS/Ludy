@@ -14,7 +14,7 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { kernelCommands, kernelQueries } from '@ludy/kernel';
-import { normalizeStatementAmount, type BankStatementRow } from '@ludy/kernel-contract';
+import { MARKETPLACE_PAYOUT_COMMAND, normalizeStatementAmount, type BankStatementRow } from '@ludy/kernel-contract';
 import { Runtime, fileKey, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { extractAndPropose, financeCommands, financeQueries } from '@ludy/mod-finance';
 import { createAuthenticator } from '../src/auth.ts';
@@ -422,5 +422,198 @@ suite('bank statement lines to bank vouchers (#326)', () => {
     expect(await attempt({ org: other.orgId, line: lineId.FT103, type: 'bank_debit', amount: '11000', date: '2026-10-03' })).toMatch(/cash_voucher_bank_line_fk/);
     // A line that fits passes this check (and then needs its journal entry by commit, as every voucher does).
     expect(await attempt({ line: lineId.FT103, type: 'bank_debit', amount: '11000', date: '2026-10-03' })).toBe('inserted');
+  });
+
+  it('excludes a bank line named by a pending marketplace payout proposal (case-insensitively) from openLines', async () => {
+    expect((await rpc('bank/openLines', await tokenFor(viewer), undefined)).body).toEqual({
+      accounts: [{ bankAccount: '1121', open: 2, ambiguous: 0, oldest: '2026-10-03' }],
+    });
+    const [payoutProposal] = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.proposal (org_id, legal_entity_id, kind, command, title, payload, eligible_approvers, authors)
+             SELECT org_id, legal_entity_id, 'finance.journal_voucher', $2, 'Marketplace payout', jsonb_build_object('bankLineId', $3::text), eligible_approvers, authors
+             FROM ludy_kernel.proposal
+             WHERE id = $1
+             RETURNING id`,
+            [receiptProposal, MARKETPLACE_PAYOUT_COMMAND, (lineId.FT103 as string).toUpperCase()],
+          )
+        ).rows,
+    );
+    expect(payoutProposal?.id).toBeTruthy();
+    expect((await rpc('bank/openLines', await tokenFor(viewer), undefined)).body).toEqual({
+      accounts: [{ bankAccount: '1121', open: 1, ambiguous: 0, oldest: '2026-10-04' }],
+    });
+    const rejected = await rpc('inbox/reject', await tokenFor(owner), { id: String(payoutProposal?.id), reason: 'Wrong line' });
+    expect(rejected.status).toBe(200);
+    expect((await rpc('bank/openLines', await tokenFor(viewer), undefined)).body).toEqual({
+      accounts: [{ bankAccount: '1121', open: 2, ambiguous: 0, oldest: '2026-10-03' }],
+    });
+  });
+
+  it('excludes a bank line settled by a posted marketplace payout voucher from openLines and restores it when reversed', async () => {
+    const imported = await rpc('bank/import', await tokenFor(member), {
+      bankAccount: '1121',
+      filename: 'sao-ke-10-payout.xlsx',
+      rows: [row('05/10/2026', '500.000', '', 'FT105', 'Shopee thanh toan')],
+      idempotencyKey: randomUUID(),
+    });
+    expect(imported.status).toBe(200);
+    const [payoutLine] = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string; legal_entity_id: string }>(
+            'SELECT id, legal_entity_id FROM ludy_finance.bank_line WHERE org_id = $1 AND bank_ref = $2',
+            [org.orgId, 'FT105'],
+          )
+        ).rows,
+    );
+    expect(payoutLine?.id).toBeTruthy();
+    expect((await rpc('bank/openLines', await tokenFor(viewer), undefined)).body).toEqual({
+      accounts: [{ bankAccount: '1121', open: 3, ambiguous: 0, oldest: '2026-10-03' }],
+    });
+
+    const posted = await admin(async (c) => {
+      await c.query('BEGIN');
+      const v = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.journal_voucher (org_id, voucher_date, description, proposal_id, payout_settlement_id, payout_bank_line_id, legal_entity_id)
+           VALUES ($1, '2026-10-05', 'Sàn trả tiền', $2, $3, $4, $5) RETURNING id`,
+          [org.orgId, randomUUID(), randomUUID(), payoutLine?.id, payoutLine?.legal_entity_id],
+        )
+      ).rows[0]?.id as string;
+      const e = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, '2026-10-05', 'Sàn trả tiền', 'finance.journal_voucher', $2, $3) RETURNING id`,
+          [org.orgId, v, payoutLine?.legal_entity_id],
+        )
+      ).rows[0]?.id as string;
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id)
+         VALUES ($1, $2, 1, '1121', 500000, 0, NULL), ($1, $2, 2, '131', 0, 500000, $3)`,
+        [org.orgId, e, customer],
+      );
+      await c.query('COMMIT');
+      return { voucherId: v, entryId: e };
+    });
+
+    expect((await states()).FT105).toMatchObject({ status: 'matched', voucherId: posted.voucherId });
+    expect((await rpc('bank/openLines', await tokenFor(viewer), undefined)).body).toEqual({
+      accounts: [{ bankAccount: '1121', open: 2, ambiguous: 0, oldest: '2026-10-03' }],
+    });
+
+    const asked = await rpc('inbox/request', await tokenFor(member), {
+      command: 'finance.journal.reverse',
+      input: { entryId: posted.entryId, entryDate: '2026-10-06', reason: 'Đảo khoản sàn trả' },
+      idempotencyKey: randomUUID(),
+    });
+    expect(asked.status).toBe(200);
+    expect((await approve(adminUser, String(asked.body.proposalId))).status).toBe(200);
+
+    expect((await states()).FT105).toEqual({ status: 'open' });
+    expect((await rpc('bank/openLines', await tokenFor(viewer), undefined)).body).toEqual({
+      accounts: [{ bankAccount: '1121', open: 3, ambiguous: 0, oldest: '2026-10-03' }],
+    });
+  });
+
+  it('excludes foreign-currency invoices from clean auto-approval groups and surfaces open foreignInvoices on lineVoucher (#963)', async () => {
+    const usdBytes = new TextEncoder().encode(
+      FIXTURE.toString('utf8')
+        .replace('<SHDon>1234</SHDon>', '<SHDon>9632</SHDon>')
+        .replace('<NLap>2026-09-15</NLap>', '<NLap>2026-10-20</NLap>')
+        .replace('<DVTTe>VND</DVTTe>', '<DVTTe>USD</DVTTe>')
+        .replace('<TGia>1</TGia>', '<TGia>25000</TGia>')
+        .replace('<DGia>1000000</DGia><ThTien>1000000</ThTien>', '<DGia>100</DGia><ThTien>100</ThTien>')
+        .replace('<DGia>500000</DGia><ThTien>1000000</ThTien>', '<DGia>50</DGia><ThTien>100</ThTien>')
+        .replace('<ThTien>200000</ThTien>', '<ThTien>20</ThTien>')
+        .replaceAll('<ThTien>1800000</ThTien>', '<ThTien>180</ThTien>')
+        .replace('<TThue>180000</TThue>', '<TThue>18</TThue>')
+        .replace('<TgTCThue>1800000</TgTCThue>', '<TgTCThue>180</TgTCThue>')
+        .replace('<TgTThue>180000</TgTThue>', '<TgTThue>18</TgTThue>')
+        .replace('<TgTTTBSo>1980000</TgTTTBSo>', '<TgTTTBSo>198</TgTTTBSo>'),
+    );
+    const sha256 = sha256Hex(usdBytes);
+    const storageKey = fileKey(org.orgId, sha256);
+    const generation = await store.put(storageKey, usdBytes);
+    const { fileId } = await runtime.execute<{ fileId: string }>(
+      'kernel.file.ingest',
+      { filename: 'usd-9632.xml', contentType: 'application/xml', sizeBytes: usdBytes.byteLength, sha256, storageKey, generation, source: 'upload' },
+      { actor: asUser(owner.userId), orgId: org.orgId },
+    );
+    const prop = await extractAndPropose({ runtime: workerRuntime, store, extractor: null, extract, today: () => '2026-10-20' }, org.orgId, fileId);
+    const approvedDoc = await approve(adminUser, String(prop.proposalId));
+    expect(approvedDoc.status).toBe(200);
+    const fxDocId = String(approvedDoc.body.documentId);
+
+    // Import a November bank debit whose amount equals the VND book amount (4,950,000) and another whose rate shifted (5,049,000 at 25,500).
+    const imported = await rpc('bank/import', await tokenFor(member), {
+      bankAccount: '1121',
+      filename: 'sao-ke-11-fx.xlsx',
+      rows: [
+        row('01/11/2026', '', '4.950.000', 'FX101', 'TT HD 9632 MST 0101234564'),
+        row('02/11/2026', '', '5.049.000', 'FX102', 'TT HD 9632 RATE 25500'),
+      ],
+      idempotencyKey: randomUUID(),
+    });
+    expect(imported.status).toBe(200);
+    const fxLines = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string; bank_ref: string }>(
+            `SELECT id, bank_ref FROM ludy_finance.bank_line WHERE org_id = $1 AND bank_ref IN ('FX101', 'FX102')`,
+            [org.orgId],
+          )
+        ).rows,
+    );
+    const byRef = Object.fromEntries(fxLines.map((r) => [r.bank_ref, r.id]));
+
+    // Foreign-currency invoices must NEVER enter the VND auto-approve clean group.
+    const grp = await rpc('bank/matchGroups', await tokenFor(member), { bankAccount: '1121', period: '2026-11' });
+    expect(grp.status).toBe(200);
+    expect(grp.body.clean).toEqual([]);
+
+    const lv = await suggestion(byRef.FX102!);
+    expect(lv.status).toBe(200);
+    expect(lv.body.foreignInvoices).toEqual([
+      expect.objectContaining({
+        documentId: fxDocId,
+        number: '9632',
+        currency: 'USD',
+        bookRate: '25000',
+        remainingForeign: '198',
+        remainingBookVnd: '4950000',
+      }),
+    ]);
+
+    // Settle FX102 (paid 5,049,000 VND for USD 198 at 25,500 -> loss 635 = 99,000 VND).
+    const asked = await ask(member, {
+      type: 'bank_debit',
+      date: '2026-11-02',
+      cashAccount: '1121',
+      partyId: vendor,
+      description: 'TT HD 9632 USD qua ngan hang',
+      bankLineId: byRef.FX102,
+      lines: [{ account: '331', amount: '5049000', fxSettlement: { documentId: fxDocId, foreignAmount: '198', exchangeRate: '25500' } }],
+    });
+    expect(asked.status, JSON.stringify(asked.body)).toBe(200);
+    const done = await approve(adminUser, String(asked.body.proposalId));
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+
+    const entryLines = await admin(
+      async (c) =>
+        (
+          await c.query<{ account_code: string; debit: string; credit: string }>(
+            'SELECT account_code, debit::text, credit::text FROM ludy_finance.journal_line WHERE org_id = $1 AND entry_id = $2 ORDER BY line_no',
+            [org.orgId, done.body.journalEntryId],
+          )
+        ).rows,
+    );
+    expect(entryLines).toEqual([
+      { account_code: '331', debit: '4950000.0000', credit: '0.0000' },
+      { account_code: '635', debit: '99000.0000', credit: '0.0000' },
+      { account_code: '1121', debit: '0.0000', credit: '5049000.0000' },
+    ]);
   });
 });

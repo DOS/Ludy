@@ -73,7 +73,7 @@ function assertSourcedLinesPreserved(kept: readonly KeptSourceLine[], nextLines:
     new DomainError(
       'EINVOICE_SOURCE_LINE_LOCKED',
       422,
-      'Dòng này lập từ đơn hàng nên không đổi số lượng, đơn giá, thuế suất, số tiền hoặc xóa hay đổi vị trí được; hãy xóa bản nháp và lập lại từ đơn hàng',
+      'Dòng này lập từ đơn hàng nên không đổi số lượng, đơn giá, thuế suất, số tiền hoặc xóa hay đổi vị trí được. Hãy xóa bản nháp rồi lập lại từ đơn hàng.',
     );
 
   const changedDescriptions: Array<{ prev: string; next: string }> = [];

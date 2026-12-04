@@ -16,9 +16,17 @@ import {
 } from '@ludy/db';
 import { EXTRACT_LIMITS } from '@ludy/extract-contract';
 import {
+  SIGN_FOLLOWUP_RELATIONSHIP_KINDS,
+  SIGN_MAX_PAGES,
+  SIGN_PAGE_PATH,
   SIGN_SHA256_HEX_PATTERN,
+  SIGN_UNCONDITIONAL_FIELD_TYPES,
   tableWrite,
+  validateSignFieldLogicGraph,
   zId,
+  zSignFieldCondition,
+  zSignFieldFormula,
+  zSignFieldKey,
   zSignFieldOptions,
   zSignSharedSummary,
   zSignSignerCorrectRecipientInput,
@@ -29,8 +37,10 @@ import {
   insertEnvelopeGuardingProjectAcceptance,
 } from './acceptance.ts';
 import { signApiKeyCommands } from './api-keys.ts';
+import { signApprovalCommands } from './approval.ts';
 import { signDirectPublicCommands } from './direct-public.ts';
 import { signDocxConvertCommands, verifySourceDocxProvenance } from './docx-convert.ts';
+import { signDossierCommands } from './dossier.ts';
 import { signEnvelopeDocumentCommands } from './envelope-documents.ts';
 import { appendSigningEvent } from './events.ts';
 import { assertCanAccessEnvelopeRow, assertCanCreateEnvelopeForSource } from './hr-visibility.ts';
@@ -42,6 +52,12 @@ import {
   assertMeetingMinutesCurrent,
 } from './meeting-visibility.ts';
 import { signManifest } from './manifest.ts';
+import { signNotificationCommands } from './notifications.ts';
+import {
+  ENVELOPE_PAGE_TEXT_WRITE_COLS,
+  signPageTextCommands,
+  upsertEnvelopeDocumentPageTexts,
+} from './page-text.ts';
 import { signPublicCommands } from './public-commands.ts';
 import { generateRawSigningToken, hashSigningToken, maskEmail } from './sealing.ts';
 import {
@@ -62,19 +78,29 @@ import {
   SIGN_MAX_LINK_HOURS,
   WEBHOOK_DELIVERY_ENQUEUE_WRITE,
   assertSignSourceFileConfidentiality,
+  assertEnvelopeDraftUnlocked,
   assertValidEnvelopeExpiry,
+  expireEnvelopeInTrx,
+  isDirectLinkEnvelopeInTrx,
+  parseFieldFormula,
+  ERASED_MINUTES_TITLE,
   requireSignSourceFile,
   resolvePrimaryEnvelopeDocMeta,
+  rethrowSignInvalidSigner,
   sanitizeSharedSummaryForWrite,
   sendDraftEnvelope,
+  serializeFieldCondition,
+  serializeFieldFormula,
   serializeFieldOptionsForType,
   zSignInspectDetectedTags,
   type IssuedSigningLink,
 } from './shared.ts';
 import { signDepositCommands } from './deposit.ts';
+import { signBulkCommands } from './bulk-send.ts';
 import { signCaCommands } from './ca.ts';
+import { signCommentCommands } from './comments.ts';
 import { signKycCommands } from './kyc.ts';
-import { signObligationCommands } from './obligations.ts';
+import { resolveSealedContractValueFromFields, signObligationCommands } from './obligations.ts';
 import { signPlaybookCommands } from './playbook.ts';
 import { signProfileCommands } from './profiles.ts';
 import { signTemplateCommands } from './templates.ts';
@@ -156,8 +182,27 @@ function assertDraft(status: string): void {
   }
 }
 
+// The title the cleanup gives an erased minutes envelope is reserved, so a member cannot set it by hand (#6129).
+const notErasedMinutesTitle = (t: string): boolean => t !== ERASED_MINUTES_TITLE;
+
+function assertEditableDraft(row: {
+  status: string;
+  approval_status?: string | null | undefined;
+  direct_link_id: string | null;
+  pending_merge_values_json: unknown;
+}): void {
+  assertEnvelopeDraftUnlocked(row);
+  if (row.direct_link_id !== null || row.pending_merge_values_json !== null) {
+    throw new DomainError(
+      'SIGN_INVALID_SOURCE',
+      409,
+      'Draft fields and recipients cannot be edited while preparing a public self-serve or Word-merge envelope',
+    );
+  }
+}
+
 const zEnvelopeCreate = z.strictObject({
-  title: z.string().trim().min(1).max(300),
+  title: z.string().trim().min(1).max(300).refine(notErasedMinutesTitle, 'This title is reserved'),
   subject: z.string().trim().min(1).max(300).nullable().optional(),
   message: z.string().trim().max(5000).nullable().optional(),
   routingMode: z.enum(SIGN_ROUTING_MODES).default('parallel'),
@@ -288,11 +333,271 @@ export const envelopeCreate = defineCommand({
   },
 });
 
+const zEnvelopeCreateFollowup = z.strictObject({
+  parentEnvelopeId: zId,
+  relationshipKind: z.enum(SIGN_FOLLOWUP_RELATIONSHIP_KINDS),
+  title: z.string().trim().min(1).max(300).refine(notErasedMinutesTitle, 'This title is reserved'),
+  subject: z.string().trim().min(1).max(300).nullable().optional(),
+  message: z.string().trim().max(5000).nullable().optional(),
+  sourceFileId: zId,
+  sourceDocxSha256: z.string().regex(SIGN_SHA256_HEX_PATTERN).optional(),
+  copySigners: z.boolean().default(true),
+  routingMode: z.enum(SIGN_ROUTING_MODES).optional(),
+  allowDelegation: z.boolean().optional(),
+  autoRemindBeforeExpiry: z.boolean().optional(),
+  expiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
+});
+
+export const envelopeCreateFollowup = defineCommand({
+  name: 'sign.envelope.create_followup',
+  input: zEnvelopeCreateFollowup,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(signManifest.tables, 'ludy_sign', 'envelope', [
+      'org_id',
+      'title',
+      'subject',
+      'message',
+      'status',
+      'routing_mode',
+      'allow_delegation',
+      'source_kind',
+      'source_id',
+      'parent_envelope_id',
+      'relationship_kind',
+      'source_file_id',
+      'source_storage_key',
+      'source_generation',
+      'source_sha256',
+      'inspect_status',
+      'expires_at',
+      'auto_remind_before_expiry',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(signManifest.tables, 'ludy_sign', 'signer', [
+      'org_id',
+      'envelope_id',
+      'role_key',
+      'routing_order',
+      'signer_role',
+      'role_label',
+      'name',
+      'email',
+      'phone',
+      'delivery_mode',
+      'require_email_otp',
+      'user_id',
+      'status',
+      'created_at',
+      'updated_at',
+    ]),
+    SIGNING_EVENT_WRITE,
+  ],
+  handler: async (ctx, input) => {
+    const userId = userOf(ctx);
+    const parent = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select([
+        'id',
+        'status',
+        'source_kind',
+        'source_id',
+        'routing_mode',
+        'allow_delegation',
+        'created_by',
+        'retained_org_visible',
+        'retained_reader_ids',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.parentEnvelopeId)
+      .executeTakeFirst();
+    if (!parent) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Parent envelope not found');
+    }
+    assertCanAccessEnvelopeRow(ctx, parent, 'Parent envelope not found');
+    await assertCanAccessMeetingMinutesEnvelopeRow(ctx, parent, 'Parent envelope not found');
+
+    if (parent.source_kind === 'meeting_minutes') {
+      throw new DomainError(
+        'SIGN_INVALID_PARENT',
+        422,
+        'Meeting minutes envelopes cannot have contract follow-ups',
+      );
+    }
+    if (parent.status !== 'completed') {
+      throw new DomainError(
+        'SIGN_INVALID_PARENT',
+        409,
+        'Follow-up envelopes can only be created from a completed envelope',
+      );
+    }
+
+    const childSourceKind = parent.source_kind === 'hr_contract' ? 'hr_contract' : 'standalone';
+    const childSourceId = parent.source_kind === 'hr_contract' ? parent.source_id : null;
+    assertCanCreateEnvelopeForSource(ctx, childSourceKind);
+
+    const expiresAt = input.expiresAt ? new Date(input.expiresAt) : null;
+    assertValidEnvelopeExpiry(expiresAt, ctx.now);
+
+    const file = await requireSignSourceFile(ctx, input.sourceFileId);
+    await assertSignSourceFileConfidentiality(ctx, {
+      fileId: file.id,
+      storageKey: file.storage_key,
+      sourceKind: childSourceKind,
+      sourceId: childSourceId,
+      envelopeCreatedAt: ctx.now,
+      allowTemplate: false,
+    });
+
+    if (input.sourceDocxSha256) {
+      await verifySourceDocxProvenance(ctx, input.sourceDocxSha256, file.sha256);
+    }
+
+    const childRoutingMode = input.routingMode ?? parent.routing_mode;
+    const childAllowDelegation = input.allowDelegation ?? parent.allow_delegation;
+
+    const row = await ctx.trx
+      .insertInto('ludy_sign.envelope')
+      .values({
+        org_id: ctx.orgId,
+        title: input.title,
+        subject: input.subject ?? null,
+        message: input.message ?? null,
+        status: 'draft',
+        routing_mode: childRoutingMode,
+        allow_delegation: childAllowDelegation,
+        source_kind: childSourceKind,
+        source_id: childSourceId,
+        parent_envelope_id: parent.id,
+        relationship_kind: input.relationshipKind,
+        source_file_id: file.id,
+        source_storage_key: file.storage_key,
+        source_generation: file.generation,
+        source_sha256: file.sha256,
+        inspect_status: 'pending',
+        expires_at: expiresAt,
+        auto_remind_before_expiry: input.autoRemindBeforeExpiry ?? true,
+        created_by: userId,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returning(['id', 'status', 'inspect_status', 'version'])
+      .executeTakeFirstOrThrow();
+
+    let copiedSignersCount = 0;
+    if (input.copySigners) {
+      const parentSigners = await ctx.trx
+        .selectFrom('ludy_sign.signer')
+        .select([
+          'role_key',
+          'routing_order',
+          'signer_role',
+          'role_label',
+          'name',
+          'email',
+          'phone',
+          'delivery_mode',
+          'require_email_otp',
+          'user_id',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', parent.id)
+        .orderBy('routing_order', 'asc')
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .execute();
+
+      if (parentSigners.length > EXTRACT_LIMITS.maxPdfSealSigners) {
+        throw new DomainError(
+          'SIGN_SIGNER_LIMIT',
+          409,
+          `An envelope can have at most ${EXTRACT_LIMITS.maxPdfSealSigners} signers`,
+        );
+      }
+
+      if (parentSigners.length > 0) {
+        try {
+          await ctx.trx
+            .insertInto('ludy_sign.signer')
+            .values(
+              parentSigners.map((s) => ({
+                org_id: ctx.orgId,
+                envelope_id: row.id,
+                role_key: s.role_key,
+                routing_order: s.routing_order,
+                signer_role: s.signer_role,
+                role_label: s.role_label,
+                name: s.name,
+                email: s.email,
+                phone: s.phone,
+                delivery_mode: s.delivery_mode,
+                require_email_otp: s.require_email_otp,
+                user_id: s.signer_role === 'cc' ? null : (s.user_id ?? null),
+                status: 'waiting' as const,
+                created_at: ctx.now,
+                updated_at: ctx.now,
+              })),
+            )
+            .execute();
+        } catch (err) {
+          rethrowSignInvalidSigner(err);
+        }
+        copiedSignersCount = parentSigners.length;
+      }
+    }
+
+    await appendSigningEvent(ctx.trx, {
+      orgId: ctx.orgId,
+      envelopeId: row.id,
+      eventType: 'envelope_created',
+      actorType: 'user',
+      actorId: userId,
+      actorLabel: actorLabelOf(ctx),
+      documentSha256: file.sha256,
+      payloadJson: {
+        routingMode: childRoutingMode,
+        sourceKind: childSourceKind,
+        parent_envelope_id: parent.id,
+        relationship_kind: input.relationshipKind,
+        copiedSignersCount,
+        ...(input.sourceDocxSha256 ? { sourceDocxSha256: input.sourceDocxSha256 } : {}),
+      },
+      occurredAt: ctx.now,
+    });
+
+    await ctx.emit('sign.envelope.inspect_queued', { envelopeId: row.id });
+    ctx.audit({
+      envelopeId: row.id,
+      parentEnvelopeId: parent.id,
+      relationshipKind: input.relationshipKind,
+      sourceFileId: file.id,
+      routingMode: childRoutingMode,
+      sourceKind: childSourceKind,
+      copiedSignersCount,
+    });
+    return {
+      envelopeId: row.id,
+      status: row.status,
+      inspectStatus: row.inspect_status,
+      version: row.version,
+    };
+  },
+});
+
 const zPageDimension = z.strictObject({
   page: z.number().int().min(1).max(EXTRACT_LIMITS.maxPdfSignPages),
   widthPt: z.number().finite().positive(),
   heightPt: z.number().finite().positive(),
   rotation: z.number().int(),
+});
+
+const zInspectPageText = z.strictObject({
+  page: z.number().int().min(1).max(SIGN_MAX_PAGES),
+  text: z.string().max(EXTRACT_LIMITS.maxTextChars),
 });
 
 const zEnvelopeInspectComplete = z.discriminatedUnion('outcome', [
@@ -303,6 +608,7 @@ const zEnvelopeInspectComplete = z.discriminatedUnion('outcome', [
     pageCount: z.number().int().min(1).max(EXTRACT_LIMITS.maxPdfSignPages),
     pageDimensions: z.array(zPageDimension).min(1).max(EXTRACT_LIMITS.maxPdfSignPages),
     detectedTags: zSignInspectDetectedTags,
+    pages: z.array(zInspectPageText).min(1).max(EXTRACT_LIMITS.maxPdfSignPages).optional(),
   }),
   z.strictObject({
     envelopeId: zId,
@@ -337,6 +643,7 @@ export const envelopeInspectComplete = defineCommand({
       'detected_tags_json',
       'updated_at',
     ]),
+    tableWrite(signManifest.tables, 'ludy_sign', 'envelope_page_text', ENVELOPE_PAGE_TEXT_WRITE_COLS),
     SIGNING_EVENT_WRITE,
   ],
   handler: async (ctx, input) => {
@@ -440,6 +747,17 @@ export const envelopeInspectComplete = defineCommand({
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', doc.id)
           .execute();
+        if (input.pages && input.pages.length > 0) {
+          await upsertEnvelopeDocumentPageTexts(ctx.trx, {
+            orgId: ctx.orgId,
+            envelopeId: row.id,
+            documentId: doc.id,
+            docIndex: doc.doc_index,
+            sourceSha256: doc.source_sha256,
+            pages: input.pages,
+            now: ctx.now,
+          });
+        }
         const synced = await ctx.trx
           .selectFrom('ludy_sign.envelope')
           .select(['inspect_status', 'page_count', 'version'])
@@ -561,6 +879,17 @@ export const envelopeInspectComplete = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', row.id)
         .execute();
+      if (input.pages && input.pages.length > 0) {
+        await upsertEnvelopeDocumentPageTexts(ctx.trx, {
+          orgId: ctx.orgId,
+          envelopeId: row.id,
+          documentId: null,
+          docIndex: 1,
+          sourceSha256: row.source_sha256,
+          pages: input.pages,
+          now: ctx.now,
+        });
+      }
       await appendSigningEvent(ctx.trx, {
         orgId: ctx.orgId,
         envelopeId: row.id,
@@ -610,7 +939,7 @@ export const envelopeInspectComplete = defineCommand({
 const zEnvelopeUpdate = z.strictObject({
   envelopeId: zId,
   expectedVersion: z.number().int().positive().optional(),
-  title: z.string().trim().min(1).max(300).optional(),
+  title: z.string().trim().min(1).max(300).refine(notErasedMinutesTitle, 'This title is reserved').optional(),
   subject: z.string().trim().min(1).max(300).nullable().optional(),
   message: z.string().trim().max(5000).nullable().optional(),
   routingMode: z.enum(SIGN_ROUTING_MODES).optional(),
@@ -644,7 +973,7 @@ export const envelopeUpdate = defineCommand({
     const userId = userOf(ctx);
     const row = await lockEnvelope(ctx, input.envelopeId);
     assertCanActOnMeetingMinutesEnvelope(ctx, row, userId);
-    assertDraft(row.status);
+    assertEditableDraft(row);
     if (input.expectedVersion !== undefined && row.version !== input.expectedVersion) {
       throw new DomainError('SIGN_VERSION_CONFLICT', 409, 'Envelope was modified concurrently', { version: row.version });
     }
@@ -751,7 +1080,7 @@ export const signerAdd = defineCommand({
     const userId = userOf(ctx);
     const row = await lockEnvelope(ctx, input.envelopeId);
     assertCanActOnMeetingMinutesEnvelope(ctx, row, userId);
-    assertDraft(row.status);
+    assertEditableDraft(row);
     const normalizedEmail = input.email ? input.email.trim().toLowerCase() : null;
     if ((input.deliveryMode === 'email' || input.requireEmailOtp) && !normalizedEmail) {
       throw new DomainError('SIGN_EMAIL_REQUIRED', 422, 'Email address is required for email delivery or email OTP');
@@ -849,7 +1178,7 @@ export const signerRemove = defineCommand({
     const userId = userOf(ctx);
     const row = await lockEnvelope(ctx, input.envelopeId);
     assertCanActOnMeetingMinutesEnvelope(ctx, row, userId);
-    assertDraft(row.status);
+    assertEditableDraft(row);
     const existing = await ctx.trx
       .selectFrom('ludy_sign.signer')
       .select('id')
@@ -922,7 +1251,7 @@ export const signerReorder = defineCommand({
     const userId = userOf(ctx);
     const row = await lockEnvelope(ctx, input.envelopeId);
     assertCanActOnMeetingMinutesEnvelope(ctx, row, userId);
-    assertDraft(row.status);
+    assertEditableDraft(row);
 
     const seenIds = new Set<string>();
     for (const item of input.orders) {
@@ -980,6 +1309,7 @@ const zFieldItem = z
   .strictObject({
     documentId: zId.nullable().optional(),
     signerId: zId,
+    fieldKey: zSignFieldKey.nullable().optional(),
     fieldType: z.enum(SIGN_FIELD_TYPES),
     pageNumber: z.number().int().min(1).max(EXTRACT_LIMITS.maxPdfSignPages),
     xNorm: zNormMin0,
@@ -991,6 +1321,8 @@ const zFieldItem = z
     proposedByAi: z.boolean().default(false),
     fontSizePt: z.number().int().min(6).max(36).nullable().optional(),
     options: zSignFieldOptions.nullable().optional(),
+    condition: zSignFieldCondition.nullable().optional(),
+    formula: zSignFieldFormula.nullable().optional(),
   })
   .superRefine((item, issueCtx) => {
     const isChoice = item.fieldType === 'dropdown' || item.fieldType === 'radio';
@@ -1000,6 +1332,20 @@ const zFieldItem = z
       }
     } else if (item.options !== undefined && item.options !== null) {
       issueCtx.addIssue({ code: 'custom', path: ['options'], message: 'options are only valid on dropdown and radio fields' });
+    }
+    if (item.condition !== undefined && item.condition !== null && SIGN_UNCONDITIONAL_FIELD_TYPES.has(item.fieldType)) {
+      issueCtx.addIssue({
+        code: 'custom',
+        path: ['condition'],
+        message: 'Conditional visibility is not allowed on signature, stamp, or initials fields',
+      });
+    }
+    if (item.fieldType === 'formula') {
+      if (!item.formula) {
+        issueCtx.addIssue({ code: 'custom', path: ['formula'], message: 'Formula fields require a formula definition' });
+      }
+    } else if (item.formula !== undefined && item.formula !== null) {
+      issueCtx.addIssue({ code: 'custom', path: ['formula'], message: 'Only formula fields may define a formula' });
     }
     const x = toMicroNorm(item.xNorm);
     const y = toMicroNorm(item.yNorm);
@@ -1054,6 +1400,9 @@ export const fieldSet = defineCommand({
       'proposed_by_ai',
       'font_size_pt',
       'options_json',
+      'field_key',
+      'condition_json',
+      'formula_json',
       'created_at',
       'updated_at',
     ]),
@@ -1064,7 +1413,7 @@ export const fieldSet = defineCommand({
     const userId = userOf(ctx);
     const row = await lockEnvelope(ctx, input.envelopeId);
     assertCanActOnMeetingMinutesEnvelope(ctx, row, userId);
-    assertDraft(row.status);
+    assertEditableDraft(row);
     if (row.inspect_status === 'failed') {
       throw new DomainError('SIGN_INSPECT_FAILED', 409, 'Cannot place fields on a document whose PDF inspection failed');
     }
@@ -1083,12 +1432,13 @@ export const fieldSet = defineCommand({
 
     const signers = await ctx.trx
       .selectFrom('ludy_sign.signer')
-      .select(['id', 'signer_role'])
+      .select(['id', 'signer_role', 'routing_order'])
       .where('org_id', '=', ctx.orgId)
       .where('envelope_id', '=', row.id)
       .forShare()
       .execute();
     const signerRoleById = new Map(signers.map((s) => [s.id, s.signer_role]));
+    const signerOrderById = new Map(signers.map((s) => [s.id, s.routing_order]));
 
     for (const f of input.fields) {
       const role = signerRoleById.get(f.signerId);
@@ -1124,6 +1474,21 @@ export const fieldSet = defineCommand({
           );
         }
       }
+    }
+
+    const logicCheck = validateSignFieldLogicGraph(
+      input.fields.map((f) => ({
+        fieldKey: f.fieldKey ?? null,
+        fieldType: f.fieldType,
+        ownerId: f.signerId,
+        routingOrder: signerOrderById.get(f.signerId) ?? 1,
+        condition: f.condition ?? null,
+        formula: f.formula ?? null,
+      })),
+      { routingMode: row.routing_mode },
+    );
+    if (!logicCheck.ok) {
+      throw new DomainError('SIGN_INVALID_FIELD', 422, logicCheck.errors[0] ?? 'Invalid field logic');
     }
 
     const existingTextDefaults = await ctx.trx
@@ -1164,6 +1529,9 @@ export const fieldSet = defineCommand({
             proposed_by_ai: f.proposedByAi,
             font_size_pt: f.fontSizePt ?? null,
             options_json: serializeFieldOptionsForType(f.fieldType, f.options),
+            field_key: f.fieldKey ?? null,
+            condition_json: serializeFieldCondition(f.fieldType, f.condition),
+            formula_json: serializeFieldFormula(f.fieldType, f.formula),
             created_at: ctx.now,
             updated_at: ctx.now,
           })),
@@ -1240,7 +1608,7 @@ export const envelopeSend = defineCommand({
 
     const signers = await ctx.trx
       .selectFrom('ludy_sign.signer')
-      .select(['id', 'routing_order', 'signer_role', 'role_label', 'email', 'delivery_mode', 'created_at'])
+      .select(['id', 'routing_order', 'signer_role', 'role_label', 'email', 'delivery_mode', 'user_id', 'created_at'])
       .where('org_id', '=', ctx.orgId)
       .where('envelope_id', '=', row.id)
       .forUpdate()
@@ -1248,7 +1616,7 @@ export const envelopeSend = defineCommand({
 
     const fields = await ctx.trx
       .selectFrom('ludy_sign.field')
-      .select(['id', 'document_id', 'signer_id', 'field_type', 'page_number'])
+      .select(['id', 'document_id', 'signer_id', 'field_key', 'field_type', 'page_number', 'condition_json', 'formula_json'])
       .where('org_id', '=', ctx.orgId)
       .where('envelope_id', '=', row.id)
       .forShare()
@@ -1291,13 +1659,20 @@ export const signerCreateLink = defineCommand({
 
     const signer = await ctx.trx
       .selectFrom('ludy_sign.signer')
-      .select(['id', 'signer_role', 'status'])
+      .select(['id', 'signer_role', 'status', 'user_id'])
       .where('org_id', '=', ctx.orgId)
       .where('envelope_id', '=', row.id)
       .where('id', '=', input.signerId)
       .forUpdate()
       .executeTakeFirst();
     if (!signer) throw new DomainError('SIGN_SIGNER_NOT_FOUND', 404, 'Signer not found on envelope');
+    if (signer.user_id !== null && signer.user_id !== userId) {
+      throw new DomainError(
+        'SIGN_FORBIDDEN',
+        403,
+        'Only the assigned internal countersigner can mint a link for this signer',
+      );
+    }
     if (signer.signer_role === 'cc') {
       throw new DomainError('SIGN_INVALID_SIGNER', 422, 'Signing links cannot be minted for CC recipients');
     }
@@ -1343,6 +1718,115 @@ export const signerCreateLink = defineCommand({
       signerId: signer.id,
       tokenId,
       token: rawToken,
+      expiresAt: expiresAt.toISOString(),
+    };
+  },
+});
+
+export const signerStartSelfSign = defineCommand({
+  name: 'sign.signer.start_self_sign',
+  input: z.strictObject({
+    envelopeId: zId,
+    signerId: zId,
+  }),
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: WRITERS,
+  // Returns raw single-use signing token once; disallow idempotency replay storage so plaintext tokens are never persisted.
+  noIdempotency: true,
+  target,
+  writes: [SIGNING_TOKEN_WRITE, SIGNING_OTP_INVALIDATE_WRITE, SIGNING_EVENT_WRITE],
+  handler: async (ctx, input) => {
+    const userId = userOf(ctx);
+    const activeWriter = await ctx.trx
+      .selectFrom('ludy_kernel.tenant_member')
+      .select('role')
+      .where('org_id', '=', ctx.orgId)
+      .where('user_id', '=', userId)
+      .where('role', 'in', ['owner', 'admin', 'member'])
+      .executeTakeFirst();
+    if (!activeWriter) {
+      throw new DomainError('SIGN_FORBIDDEN', 403, 'Only active organization writers can start self-signing');
+    }
+    const row = await lockEnvelope(ctx, input.envelopeId);
+    assertCanActOnMeetingMinutesEnvelope(ctx, row, userId);
+
+    if (row.inspect_status !== 'passed') {
+      throw new DomainError('SIGN_DOCUMENT_NOT_INSPECTED', 409, 'Document inspection has not passed yet');
+    }
+    if (row.status !== 'sent' && row.status !== 'in_progress') {
+      throw new DomainError(
+        'SIGN_ENVELOPE_NOT_ACTIVE',
+        409,
+        'Countersigning links can only be started while envelope is sent or in progress',
+      );
+    }
+    if (row.expires_at !== null && new Date(row.expires_at).getTime() <= ctx.now.getTime()) {
+      throw new DomainError('SIGN_ENVELOPE_EXPIRED', 409, 'Envelope has expired');
+    }
+
+    const signer = await ctx.trx
+      .selectFrom('ludy_sign.signer')
+      .select(['id', 'signer_role', 'status', 'user_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', row.id)
+      .where('id', '=', input.signerId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!signer) throw new DomainError('SIGN_SIGNER_NOT_FOUND', 404, 'Signer not found on envelope');
+    if (signer.user_id !== userId) {
+      throw new DomainError(
+        'SIGN_FORBIDDEN',
+        403,
+        'Only the assigned internal countersigner can start self-signing',
+      );
+    }
+    if (signer.signer_role === 'cc') {
+      throw new DomainError('SIGN_INVALID_SIGNER', 422, 'Signing links cannot be minted for CC recipients');
+    }
+    if (signer.status !== 'pending' && signer.status !== 'viewed') {
+      throw new DomainError('SIGN_SIGNER_NOT_DUE', 409, 'Signer is not currently awaiting signature');
+    }
+
+    const baseNowMs = ctx.now.getTime();
+    const requestedExpiry = new Date(baseNowMs + DEFAULT_LINK_TTL_HOURS * 3_600_000);
+    const expiresAt =
+      row.expires_at && new Date(row.expires_at).getTime() < requestedExpiry.getTime()
+        ? new Date(row.expires_at)
+        : requestedExpiry;
+
+    const rawToken = generateRawSigningToken();
+    const tokenHash = hashSigningToken(rawToken);
+    const { rows: minted } = await sql<{ id: string }>`
+      SELECT ludy_sign.mint_signing_token(
+        ${row.id}::uuid,
+        ${signer.id}::uuid,
+        ${tokenHash},
+        ${expiresAt}::timestamptz
+      ) AS id
+    `.execute(ctx.trx);
+    const tokenId = minted[0]?.id;
+    if (!tokenId) throw new Error('mint_signing_token returned no id');
+
+    await appendSigningEvent(ctx.trx, {
+      orgId: ctx.orgId,
+      envelopeId: row.id,
+      signerId: signer.id,
+      eventType: 'link_created',
+      actorType: 'user',
+      actorId: userId,
+      actorLabel: actorLabelOf(ctx),
+      documentSha256: row.source_sha256,
+      payloadJson: { tokenId, expiresAt: expiresAt.toISOString(), selfSign: true },
+      occurredAt: ctx.now,
+    });
+    ctx.audit({ envelopeId: row.id, signerId: signer.id, tokenId, selfSign: true });
+    return {
+      envelopeId: row.id,
+      signerId: signer.id,
+      tokenId,
+      token: rawToken,
+      ceremonyPath: `${SIGN_PAGE_PATH}#${rawToken}`,
       expiresAt: expiresAt.toISOString(),
     };
   },
@@ -1414,6 +1898,21 @@ export const signerCorrectRecipient = defineCommand({
   handler: async (ctx, input) => {
     const userId = userOf(ctx);
     await lockEnvelope(ctx, input.envelopeId);
+    const targetSigner = await ctx.trx
+      .selectFrom('ludy_sign.signer')
+      .select(['id', 'user_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', input.envelopeId)
+      .where('id', '=', input.signerId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (targetSigner && targetSigner.user_id !== null) {
+      throw new DomainError(
+        'SIGN_FORBIDDEN',
+        403,
+        'Assigned internal countersigner recipient details cannot be modified',
+      );
+    }
     const normalizedEmail = input.email ? input.email.trim().toLowerCase() : null;
     const normalizedPhone = input.phone ? input.phone.trim() : null;
     const { rows: sqlRows } = await sql<{ res: CorrectRecipientSqlRow }>`
@@ -1664,6 +2163,7 @@ export const envelopeVoid = defineCommand({
       'updated_at',
     ]),
     tableWrite(signManifest.tables, 'ludy_sign', 'signer', ['status', 'updated_at']),
+    tableWrite(signManifest.tables, 'ludy_sign', 'envelope_approval_step', ['status', 'updated_at']),
     tableWrite(signManifest.tables, 'ludy_sign', 'signing_token', ['revoked_at', 'revoked_by']),
     SIGNING_OTP_INVALIDATE_WRITE,
     SIGNING_EVENT_WRITE,
@@ -1699,6 +2199,14 @@ export const envelopeVoid = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('envelope_id', '=', row.id)
       .where('status', 'in', ['waiting', 'pending', 'viewed'])
+      .execute();
+
+    await ctx.trx
+      .updateTable('ludy_sign.envelope_approval_step')
+      .set({ status: 'withdrawn', updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', row.id)
+      .where('status', 'in', ['waiting', 'pending'])
       .execute();
 
     const { rows: revokedRows } = await sql<{ count: number }>`
@@ -1826,6 +2334,18 @@ export const envelopeSealComplete = defineCommand({
       'version',
       'updated_at',
     ]),
+    tableWrite(signManifest.tables, 'ludy_sign', 'envelope_obligation', [
+      'org_id',
+      'envelope_id',
+      'contract_value',
+      'currency',
+      'obligations_json',
+      'status',
+      'created_at',
+      'updated_at',
+      'superseded_by_envelope_id',
+      'superseded_at',
+    ]),
     SIGNING_EVENT_WRITE,
     MAIL_MESSAGE_WRITE,
     WEBHOOK_DELIVERY_ENQUEUE_WRITE,
@@ -1924,6 +2444,95 @@ export const envelopeSealComplete = defineCommand({
       .where('id', '=', row.id)
       .execute();
 
+    if (
+      row.parent_envelope_id !== null &&
+      (row.relationship_kind === 'renewal' || row.relationship_kind === 'termination')
+    ) {
+      await ctx.trx
+        .updateTable('ludy_sign.envelope_obligation')
+        .set({
+          superseded_by_envelope_id: row.id,
+          superseded_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', row.parent_envelope_id)
+        .where('superseded_by_envelope_id', 'is', null)
+        .execute();
+    }
+
+    if (row.source_kind !== 'meeting_minutes') {
+      const [depositHint, numericFields] = await Promise.all([
+        row.source_kind === 'hr_contract'
+          ? Promise.resolve(undefined)
+          : ctx.trx
+              .selectFrom('ludy_sign.envelope_deposit')
+              .select(['formula_field_key'])
+              .where('org_id', '=', ctx.orgId)
+              .where('envelope_id', '=', row.id)
+              .executeTakeFirst(),
+        ctx.trx
+          .selectFrom('ludy_sign.field')
+          .select(['field_key', 'field_type', 'label', 'formula_json', 'value_text', 'filled_at'])
+          .where('org_id', '=', ctx.orgId)
+          .where('envelope_id', '=', row.id)
+          .where('field_type', 'in', ['formula', 'number'])
+          .orderBy('page_number', 'asc')
+          .orderBy('created_at', 'asc')
+          .orderBy('id', 'asc')
+          .execute(),
+      ]);
+
+      const proposedValue = resolveSealedContractValueFromFields(
+        numericFields.map((f) => ({
+          fieldKey: f.field_key ?? null,
+          fieldType: f.field_type,
+          label: f.label ?? null,
+          formulaCurrency: parseFieldFormula(f.formula_json)?.currency ?? null,
+          valueText: f.value_text ?? null,
+          filledAt: f.filled_at ?? null,
+        })),
+        depositHint?.formula_field_key ?? null,
+      );
+
+      if (proposedValue) {
+        const existingObligation = await ctx.trx
+          .selectFrom('ludy_sign.envelope_obligation')
+          .select(['id', 'status', 'currency'])
+          .where('org_id', '=', ctx.orgId)
+          .where('envelope_id', '=', row.id)
+          .forUpdate()
+          .executeTakeFirst();
+
+        if (!existingObligation) {
+          await ctx.trx
+            .insertInto('ludy_sign.envelope_obligation')
+            .values({
+              org_id: ctx.orgId,
+              envelope_id: row.id,
+              contract_value: proposedValue.contractValue,
+              currency: proposedValue.currency,
+              obligations_json: '[]',
+              status: 'proposed',
+              created_at: ctx.now,
+              updated_at: ctx.now,
+            })
+            .execute();
+        } else if (existingObligation.status !== 'confirmed') {
+          await ctx.trx
+            .updateTable('ludy_sign.envelope_obligation')
+            .set({
+              contract_value: proposedValue.contractValue,
+              currency: proposedValue.currency,
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', existingObligation.id)
+            .execute();
+        }
+      }
+    }
+
     await appendSigningEvent(ctx.trx, {
       orgId: ctx.orgId,
       envelopeId: row.id,
@@ -1945,21 +2554,7 @@ export const envelopeSealComplete = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('envelope_id', '=', row.id)
       .execute();
-    let isDirectLinkEnvelope = row.direct_link_id != null;
-    if (!isDirectLinkEnvelope) {
-      // Defense in depth: if a revoked template_direct_link row was pruned after retention
-      // (ON DELETE SET NULL on direct_link_id), the immutable genesis event still identifies it.
-      const originEvent = await ctx.trx
-        .selectFrom('ludy_sign.signing_event')
-        .select(['actor_label'])
-        .where('org_id', '=', ctx.orgId)
-        .where('envelope_id', '=', row.id)
-        .where('seq', '=', 1)
-        .executeTakeFirst();
-      if (originEvent?.actor_label === 'system:sign-direct-link') {
-        isDirectLinkEnvelope = true;
-      }
-    }
+    const isDirectLinkEnvelope = await isDirectLinkEnvelopeInTrx(ctx.trx, ctx.orgId, row.id, row.direct_link_id);
     const eligibleRecipients = isDirectLinkEnvelope
       ? recipientRows.filter((r) => r.delivery_mode === 'email')
       : recipientRows;
@@ -2062,44 +2657,11 @@ export const envelopeExpireSweep = defineCommand({
       .execute();
 
     for (const env of due) {
-      await ctx.trx
-        .updateTable('ludy_sign.envelope')
-        .set({
-          status: 'expired',
-          expired_at: ctx.now,
-          version: env.version + 1,
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', env.id)
-        .execute();
-
-      await ctx.trx
-        .updateTable('ludy_sign.signer')
-        .set({ status: 'expired', updated_at: ctx.now })
-        .where('org_id', '=', ctx.orgId)
-        .where('envelope_id', '=', env.id)
-        .where('status', 'in', ['waiting', 'pending', 'viewed'])
-        .execute();
-
-      await sql`SELECT ludy_sign.revoke_envelope_tokens(${env.id}::uuid)`.execute(ctx.trx);
-
-      await appendSigningEvent(ctx.trx, {
-        orgId: ctx.orgId,
+      await expireEnvelopeInTrx(ctx, {
         envelopeId: env.id,
-        eventType: 'envelope_expired',
-        actorType: 'system',
+        nextVersion: env.version + 1,
+        sourceSha256: env.source_sha256,
         actorLabel: actorLabelOf(ctx),
-        documentSha256: env.source_sha256,
-        payloadJson: {},
-        occurredAt: ctx.now,
-      });
-
-      await enqueueSignWebhookEvent(ctx, {
-        envelopeId: env.id,
-        eventType: 'sign.envelope.expired',
-        status: 'expired',
-        occurredAt: ctx.now,
       });
     }
 
@@ -2182,6 +2744,9 @@ export const envelopeSharedSummarySet = defineCommand({
     if (row.status !== 'draft' && row.status !== 'sent' && row.status !== 'in_progress') {
       throw new DomainError('SIGN_ENVELOPE_TERMINAL', 409, 'Counterparty summary cannot be modified on a closed envelope');
     }
+    if (row.status === 'draft') {
+      assertEnvelopeDraftUnlocked(row);
+    }
     if (input.expectedVersion !== undefined && row.version !== input.expectedVersion) {
       throw new DomainError('SIGN_VERSION_CONFLICT', 409, 'Envelope version conflict');
     }
@@ -2238,6 +2803,7 @@ export const envelopeSharedSummarySet = defineCommand({
 
 export const signCommands = [
   envelopeCreate,
+  envelopeCreateFollowup,
   envelopeInspectComplete,
   envelopeUpdate,
   envelopeSharedSummarySet,
@@ -2247,6 +2813,7 @@ export const signCommands = [
   fieldSet,
   envelopeSend,
   signerCreateLink,
+  signerStartSelfSign,
   signerCorrectRecipient,
   envelopeRemind,
   envelopeVoid,
@@ -2269,4 +2836,10 @@ export const signCommands = [
   ...signDocxConvertCommands,
   ...signEnvelopeDocumentCommands,
   ...signDepositCommands,
+  ...signDossierCommands,
+  ...signPageTextCommands,
+  ...signCommentCommands,
+  ...signBulkCommands,
+  ...signApprovalCommands,
+  ...signNotificationCommands,
 ];

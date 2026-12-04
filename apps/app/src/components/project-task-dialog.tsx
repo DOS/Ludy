@@ -4,6 +4,8 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   PROJECT_CYCLE_DURATION_WEEKS_MAX,
   PROJECT_CYCLE_DURATION_WEEKS_MIN,
+  PROJECT_TASK_ESTIMATE_MAX_MINUTES,
+  PROJECT_TASK_ESTIMATE_MIN_MINUTES,
   PROJECT_TASK_STORY_POINTS_MAX,
   PROJECT_TASK_STORY_POINTS_MIN,
   TASK_CHECKLIST_STEPS_MAX,
@@ -45,7 +47,7 @@ import { ProjectDependencies } from './project-dependencies.tsx';
 import { ProjectTaskGithubLinks } from './project-task-github-links.tsx';
 import { TaskTimeTrackingPanel } from './project-time-panel.tsx';
 import { TaskRecurrenceControl } from './task-recurrence-control.tsx';
-import { ErrorText, FieldError, RowsSkeleton, fieldControl, fieldHintId } from './ui.tsx';
+import { ErrorText, FieldError, RowsSkeleton, fieldControl, fieldErrorId, fieldHintId } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { taskDueDay, taskDueFromDay } from '../lib/agents.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -402,7 +404,7 @@ export function EditProjectTaskDialog({
   );
 }
 
-function EditProjectTaskPanel({
+export function EditProjectTaskPanel({
   slug,
   projectId,
   canWrite,
@@ -414,6 +416,7 @@ function EditProjectTaskPanel({
   githubEnabled,
   cycles,
   onOpenChange,
+  initialEstimateError = false,
 }: {
   slug: string;
   projectId: string;
@@ -426,6 +429,7 @@ function EditProjectTaskPanel({
   githubEnabled: boolean;
   cycles: readonly ProjectCycle[];
   onOpenChange: (open: boolean) => void;
+  initialEstimateError?: boolean;
 }) {
   const t = useTranslations('projects');
   const tt = useTranslations('tasks');
@@ -444,6 +448,7 @@ function EditProjectTaskPanel({
     revision: task.revision,
     cycleId: task.cycleId ?? null,
     points: task.storyPoints ?? null,
+    estimatedMinutes: task.estimatedMinutes ?? null,
   };
 
   const [title, setTitle] = useState(initialBaseline.title);
@@ -452,6 +457,9 @@ function EditProjectTaskPanel({
   const [dueOn, setDueOn] = useState(initialBaseline.dueOn);
   const [cycleId, setCycleId] = useState(initialBaseline.cycleId ?? '');
   const [pointsText, setPointsText] = useState(initialBaseline.points === null ? '' : String(initialBaseline.points));
+  const [estimateText, setEstimateText] = useState(
+    initialBaseline.estimatedMinutes === null ? '' : String(initialBaseline.estimatedMinutes),
+  );
   const [checklist, setChecklist] = useState<TaskChecklistStep[]>(initialChecklist);
   const [stepDraft, setStepDraft] = useState('');
   const [checklistEpoch, setChecklistEpoch] = useState(0);
@@ -459,6 +467,7 @@ function EditProjectTaskPanel({
   const [titleError, setTitleError] = useState(false);
   const [stepError, setStepError] = useState(false);
   const [pointsError, setPointsError] = useState(false);
+  const [estimateError, setEstimateError] = useState(initialEstimateError);
   const [isSaving, setIsSaving] = useState(false);
   const [recurrenceOverride, setRecurrenceOverride] = useState<ProjectTaskRecurrenceView | null>(null);
 
@@ -473,10 +482,12 @@ function EditProjectTaskPanel({
   const update = useMutation(orpc.tasks.update.mutationOptions());
   const setTaskCycle = useMutation(orpc.projects.setTaskCycle.mutationOptions());
   const setTaskPoints = useMutation(orpc.projects.setTaskPoints.mutationOptions());
+  const setTaskEstimate = useMutation(orpc.projects.setTaskEstimate.mutationOptions());
 
   // A tainted title that holds characters nobody can see in the field is written out beside it (#4423); the field is described by it.
   const hiddenInTitle = taskTitleHidden({ title, tainted: task.tainted });
   const titleField = fieldControl(`edit-project-task-${task.id}`, { error: titleError, hint: hiddenInTitle !== null });
+  const estimateField = fieldControl(`${formId}-estimate`, { error: estimateError });
   const activeSeats = seats.filter((s) => s.status !== 'archived' || s.id === task.assigneePositionId);
 
   const pendingStep = stepDraft.trim();
@@ -487,6 +498,7 @@ function EditProjectTaskPanel({
   );
   const effectiveChecklistJson = serializeTaskChecklist(effectiveChecklist);
   const initialPointsText = baseline.points === null ? '' : String(baseline.points);
+  const initialEstimateText = baseline.estimatedMinutes === null ? '' : String(baseline.estimatedMinutes);
   const dirty =
     !task.checkedOut &&
     (title !== baseline.title ||
@@ -496,9 +508,10 @@ function EditProjectTaskPanel({
       effectiveChecklistJson !== baseline.checklistJson ||
       pendingStep !== '' ||
       (cyclesEnabled && (cycleId || null) !== baseline.cycleId) ||
-      (pointsEnabled && pointsText !== initialPointsText));
+      (pointsEnabled && pointsText !== initialPointsText) ||
+      estimateText !== initialEstimateText);
 
-  const busy = isSaving || update.isPending || setTaskCycle.isPending || setTaskPoints.isPending;
+  const busy = isSaving || update.isPending || setTaskCycle.isPending || setTaskPoints.isPending || setTaskEstimate.isPending;
 
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -542,8 +555,23 @@ function EditProjectTaskPanel({
       nextPoints = parsedPts;
     }
     const pointsChanged = pointsEnabled && nextPoints !== baseline.points;
+    const trimmedEstimate = estimateText.trim();
+    let nextEstimate: number | null = null;
+    if (trimmedEstimate !== '') {
+      const parsedEstimate = Number(trimmedEstimate);
+      if (
+        !Number.isInteger(parsedEstimate) ||
+        parsedEstimate < PROJECT_TASK_ESTIMATE_MIN_MINUTES ||
+        parsedEstimate > PROJECT_TASK_ESTIMATE_MAX_MINUTES
+      ) {
+        setEstimateError(true);
+        return;
+      }
+      nextEstimate = parsedEstimate;
+    }
+    const estimateChanged = nextEstimate !== baseline.estimatedMinutes;
 
-    if (Object.keys(patch).length === 0 && !cycleChanged && !pointsChanged) {
+    if (Object.keys(patch).length === 0 && !cycleChanged && !pointsChanged && !estimateChanged) {
       onOpenChange(false);
       return;
     }
@@ -551,9 +579,11 @@ function EditProjectTaskPanel({
     update.reset();
     setTaskCycle.reset();
     setTaskPoints.reset();
+    setTaskEstimate.reset();
     setTitleError(false);
     setStepError(false);
     setPointsError(false);
+    setEstimateError(false);
 
     const submitTaskId = task.id;
     const runFollowups = async () => {
@@ -605,6 +635,19 @@ function EditProjectTaskPanel({
           anyWriteSucceeded = true;
           if (activeRef.current) {
             setBaseline((prev) => ({ ...prev, points: nextPoints }));
+          }
+        }
+        if (estimateChanged) {
+          await setTaskEstimate.mutateAsync({
+            projectId,
+            taskId: submitTaskId,
+            estimatedMinutes: nextEstimate,
+            expectedEstimatedMinutes: baseline.estimatedMinutes,
+            idempotencyKey: crypto.randomUUID(),
+          });
+          anyWriteSucceeded = true;
+          if (activeRef.current) {
+            setBaseline((prev) => ({ ...prev, estimatedMinutes: nextEstimate }));
           }
         }
         if (activeRef.current) {
@@ -812,6 +855,27 @@ function EditProjectTaskPanel({
           )}
         </div>
       )}
+      <div className="space-y-1.5">
+        <Label htmlFor={estimateField.id}>{t('modals.taskEstimateLabel')}</Label>
+        <Input
+          {...estimateField}
+          type="number"
+          min={PROJECT_TASK_ESTIMATE_MIN_MINUTES}
+          max={PROJECT_TASK_ESTIMATE_MAX_MINUTES}
+          step={15}
+          inputMode="numeric"
+          className="max-md:min-h-11"
+          disabled={task.checkedOut || !canWrite}
+          placeholder={t('modals.taskEstimatePlaceholder')}
+          value={estimateText}
+          onChange={(e) => {
+            setEstimateText(e.target.value);
+            if (estimateError) setEstimateError(false);
+          }}
+          data-testid="edit-task-estimate-input"
+        />
+        {estimateError && <ErrorText id={fieldErrorId(estimateField.id)}>{t('modals.taskEstimateInvalid')}</ErrorText>}
+      </div>
       <TaskChecklistEditor
         key={checklistEpoch}
         idPrefix={`edit-project-task-${task.id}`}
@@ -825,8 +889,8 @@ function EditProjectTaskPanel({
           if (stepError && !hasBlankChecklistStep(next)) setStepError(false);
         }}
       />
-      {(update.error ?? setTaskCycle.error ?? setTaskPoints.error) && (
-        <ErrorText>{errorMessage(update.error ?? setTaskCycle.error ?? setTaskPoints.error)}</ErrorText>
+      {(update.error ?? setTaskCycle.error ?? setTaskPoints.error ?? setTaskEstimate.error) && (
+        <ErrorText>{errorMessage(update.error ?? setTaskCycle.error ?? setTaskPoints.error ?? setTaskEstimate.error)}</ErrorText>
       )}
       {(task.openBlockerCount ?? 0) > 0 && (
         <Alert data-testid="edit-task-open-blockers-warning">

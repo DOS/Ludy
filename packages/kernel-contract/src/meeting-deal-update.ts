@@ -4,7 +4,7 @@
 //   meetings.deal_update.status   whether the button shows (a deal linked, minutes published, the deal open, Vy allowed now)
 //   meetings.deal_update.propose  the one model call (apps/kernel member-vy-ports.ts), the answer checked by code, nothing stored but counts
 //   meetings.deal_update.confirm  the recorder's command: re-reads the minutes and the link, checks the texts again, then crm.deal.meeting_update.apply writes the next step as a task, the note
-//                                 as a comment of that task, and closes the stale-deal reminder
+//                                 as the description of that task, and closes the stale-deal reminder
 // The model never writes the day: it is the parsed date of the action item the next step is about.
 import { z } from 'zod';
 import { FOLLOWUP_NOTE_STATES, followupNoteProblem, type FollowupTextProblem } from './meeting-followup.ts';
@@ -36,6 +36,8 @@ export const zDealUpdateStatus = z.strictObject({
   deal: z.strictObject({ id: zId, title: z.string(), stage: z.string() }).nullable(),
   // The published minutes as they stand now (a hash), for a recorder who writes the update by hand: confirm refuses it when the minutes changed since.
   minutesKey: z.string().max(80).nullable(),
+  // Whether the meeting is open to the whole organization. False (an attendees-only meeting): the task and its description a save makes can be read by every member, so the card asks for a tick first and confirm refuses without it (#6109).
+  orgVisible: z.boolean(),
 });
 export type DealUpdateStatus = z.infer<typeof zDealUpdateStatus>;
 
@@ -66,6 +68,8 @@ export const zDealUpdateConfirm = zMeetingRef.extend({
   minutesKey: z.string().min(1).max(80),
   nextStep: zDealUpdateNextStep.nullable(),
   note: z.string().max(DEAL_UPDATE_NOTE_MAX * 4).nullable(),
+  // The recorder's tick that the next step and the note will be read by the whole organization although the meeting is for attendees only. Needed only then (#6109); the server decides, not the card.
+  orgVisibleAck: z.boolean().optional(),
 });
 export type DealUpdateConfirm = z.infer<typeof zDealUpdateConfirm>;
 // The route's input: one idempotency key per confirm click, so a double click or a retry gets the first answer and never a second task.
@@ -79,12 +83,14 @@ export const zDealMeetingUpdateApply = z.strictObject({
   note: z.string().nullable(),
   // The offset-bearing instant the task is due, from the day above (set by the meetings command).
   due: z.iso.datetime({ offset: true }).nullable(),
+  // The recorder's tick that the whole organization may read the step and the note, carried from the meetings command; the CRM command checks it against the meeting's audience too (#6109).
+  orgVisibleAck: z.boolean(),
 });
 export type DealMeetingUpdateApply = z.infer<typeof zDealMeetingUpdateApply>;
 
 export const zDealUpdateConfirmed = z.strictObject({
   dealId: zId,
-  // The task the update became (the next step, or a task of fixed title that holds the note as a comment).
+  // The task the update became (the next step, or a task of fixed title that holds the note as its description).
   taskId: zId,
   noteSaved: z.boolean(),
   // How many open stale-deal reminders the update closed.

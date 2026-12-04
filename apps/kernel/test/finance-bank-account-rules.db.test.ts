@@ -7,8 +7,8 @@
 // - Reversing the teaching voucher stops the rule at read time and lets a later approval re-learn cleanly.
 // - Two different accounts learned for the same key collide deterministically (suggesting neither) until resolved.
 // - Custom sub-accounts, party vouchers, multi-line vouchers, and non-bank vouchers do not teach a rule.
-// - Settings list/remove enforce org + le_scope, member read vs manager remove, R1 audit without key_hash, DB constraints,
-//   and org_purge cleanup.
+// - Settings list/remove enforce org + le_scope, member read vs manager remove, R1 audit without key_hash, and DB constraints
+//   (org_purge rule coverage and cleanup execution are verified in apps/kernel/test/org-purge.db.test.ts).
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
@@ -435,7 +435,7 @@ suite('learned bank line account rules (#5427)', () => {
     expect(JSON.stringify(removeAudit)).not.toMatch(/k1:/);
   });
 
-  it('enforces DB invariants: hash context, REVOKE UPDATE, chart validity trigger, and legal_entity_fill', async () => {
+  it('enforces DB invariants: hash context, REVOKE UPDATE, chart validity trigger, legal_entity_fill, and non-redundant indexes', async () => {
     const [rule] = await rules();
     const asTenant = async (sqlText: string, params: unknown[] = []) => {
       const client = new pg.Client({ connectionString: new URL(adminUrl).toString().replace(/\/\/[^@]*@/, '//ludy_app:test-app-pw@') });
@@ -462,5 +462,15 @@ suite('learned bank line account rules (#5427)', () => {
         async (c) => (await c.query(`SELECT 1 FROM ludy_finance.bank_account_rule r JOIN ludy_finance.cash_voucher v ON v.org_id = r.org_id AND v.id = r.source_voucher_id WHERE r.legal_entity_id <> v.legal_entity_id`)).rowCount,
       ),
     ).toBe(0);
+    const indexes = await admin(
+      async (c) =>
+        (
+          await c.query<{ indexname: string }>(
+            `SELECT indexname FROM pg_catalog.pg_indexes WHERE schemaname = 'ludy_finance' AND tablename = 'bank_account_rule'`,
+          )
+        ).rows.map((r) => r.indexname),
+    );
+    expect(indexes).toContain('bank_account_rule_key_uq');
+    expect(indexes).not.toContain('bank_account_rule_lookup_idx');
   });
 });

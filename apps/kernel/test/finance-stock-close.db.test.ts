@@ -118,8 +118,9 @@ suite('the stock month close: tables, guards and reports (#2513)', () => {
     const insert = (month: string) => rows('INSERT INTO ludy_finance.stock_period (org_id, legal_entity_id, period_month) VALUES ($1, $2, $3)', [o.orgId, entity, `${month}-01`]);
     // The month has to be the first day, and over.
     await expect(rows('INSERT INTO ludy_finance.stock_period (org_id, legal_entity_id, period_month) VALUES ($1, $2, $3)', [o.orgId, entity, '2026-07-15'])).rejects.toThrow();
-    const now = new Date();
-    const thisMonth = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+    // The stock_period trigger checks `pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh'` (UTC+7, no DST).
+    const vnNow = new Date(Date.now() + 7 * 60 * 60 * 1000);
+    const thisMonth = `${vnNow.getUTCFullYear()}-${String(vnNow.getUTCMonth() + 1).padStart(2, '0')}`;
     await expect(insert(thisMonth)).rejects.toThrow(/STOCK_PERIOD_NOT_ENDED/);
     // August is not closed while the July move has no closed month before it.
     await expect(insert('2026-08')).rejects.toThrow(/STOCK_PERIOD_ORDER/);
@@ -170,5 +171,20 @@ suite('the stock month close: tables, guards and reports (#2513)', () => {
     expect(await query<{ provisional: boolean; openingQuantity: string; moves: unknown[] }>(o, 'finance.stock.card', { itemId: item, month: '2026-09' })).toMatchObject({ provisional: true, openingQuantity: '5', moves: [expect.objectContaining({ quantity: '-2', balance: '3' })] });
     // An entity that closed nothing keeps the provisional figures, and a viewer reads the same report.
     expect((await report(o, '2026-09', o.viewer)).find((r) => r.itemId === item)).toMatchObject({ closed: false, closingQuantity: '3' });
+  });
+
+  it('refuses closing a stock period outside READ COMMITTED isolation (#5160, #2682)', async () => {
+    const o = await org();
+    const entity = await entityOf(o);
+    await admin(async (c) => {
+      await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+      try {
+        await expect(
+          c.query('INSERT INTO ludy_finance.stock_period (org_id, legal_entity_id, period_month) VALUES ($1, $2, $3)', [o.orgId, entity, '2026-07-01']),
+        ).rejects.toMatchObject({ code: '25001', message: 'STOCK_COUNT_ISOLATION' });
+      } finally {
+        await c.query('ROLLBACK').catch(() => undefined);
+      }
+    });
   });
 });

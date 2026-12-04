@@ -15,11 +15,13 @@ import { describe, expect, it } from 'vitest';
 import {
   BlobConflictError,
   BlobIntegrityError,
+  BlobWrongOrgError,
   BlobNotFoundError,
   BlobStoreAccessError,
   BlobStoreVersioningError,
   BlobTooLargeError,
   DOWNLOAD_TTL_SECONDS,
+  EgressError,
   RETENTION_TAG_KEY,
   RETENTION_TAG_VALUE,
   S3BlobStore,
@@ -28,6 +30,7 @@ import {
   createS3Client,
   fileKey,
   inboundKey,
+  isPublicPlatformUrl,
   newInboundBlobId,
   newStagingKey,
   readVerified,
@@ -823,6 +826,15 @@ describe('platform fetch URLs (#2192), signed offline', () => {
     expect(store.fetchUrls).toBeDefined();
   });
 
+  it('is switched off by the explicit opt-out, whatever the endpoint looks like (#2208)', () => {
+    expect(S3BlobStore.connect(r2).fetchUrls).toBeDefined();
+    expect(S3BlobStore.connect({ ...r2, platformFetchUrls: false }).fetchUrls).toBeUndefined();
+    expect(S3BlobStore.connect({ ...r2, platformFetchUrls: true }).fetchUrls).toBeDefined();
+    // An external-looking https endpoint that is still internal uses the explicit opt-out to keep a signed address from a platform; browser transfers are separate.
+    expect(S3BlobStore.connect({ bucket: 'b', region: 'ap-southeast-1', presign: true, platformFetchUrls: false }).fetchUrls).toBeUndefined();
+    expect(S3BlobStore.connect({ bucket: 'b', region: 'ap-southeast-1', presign: true, platformFetchUrls: false }).direct).toBeDefined();
+  });
+
   it('exists only where a platform can reach it: https, not plain http, not GCS', () => {
     const minio = { ...r2, endpoint: 'http://minio:9000' };
     expect(S3BlobStore.connect(minio).fetchUrls).toBeUndefined();
@@ -837,7 +849,7 @@ describe('platform fetch URLs (#2192), signed offline', () => {
 
   it('signs a pinned version without reading the object, for 60 seconds, as an attachment', async () => {
     const store = S3BlobStore.connect({ ...r2, versioning: 'required' });
-    const url = await store.fetchUrls?.presign({ key, generation: 's3:3HL4kqtJlcpXroDTDmJ+rmSpXd3dIbrHY', sha256 }, file);
+    const url = await store.fetchUrls?.presign({ key, generation: 's3:3HL4kqtJlcpXroDTDmJ+rmSpXd3dIbrHY', sha256 }, file, { orgId });
     const parsed = new URL(url ?? '');
     expect(parsed.hostname).toBe('acc0unt.r2.cloudflarestorage.com');
     expect(parsed.pathname).toBe(`/ludy-files/${key}`);
@@ -858,7 +870,7 @@ describe('platform fetch URLs (#2192), signed offline', () => {
     });
     for (const generation of [`content:${sha256}`, 's3:r2-version', null]) {
       sent.length = 0;
-      const url = new URL((await store.fetchUrls?.presign({ key, generation, sha256 }, file)) ?? '');
+      const url = new URL((await store.fetchUrls?.presign({ key, generation, sha256 }, file, { orgId })) ?? '');
       expect(url.searchParams.get('versionId')).toBeNull();
       expect(url.searchParams.get('X-Amz-Expires')).toBe(String(DOWNLOAD_TTL_SECONDS));
       expect(sent.map((c) => [c.constructor.name, (c.input as { VersionId?: string }).VersionId])).toEqual([['GetObjectCommand', undefined]]);
@@ -867,34 +879,34 @@ describe('platform fetch URLs (#2192), signed offline', () => {
 
   it('pins the version it just read on a versioned bucket, for a row that recorded none', async () => {
     const { store } = fakeStore(() => ({ Body: body(bytes), VersionId: '3HL4kqtJlcpXroDTDmJ+rmSpXd3dIbrHY' }), { versioning: 'required', fetchSigner: signer() });
-    const url = new URL((await store.fetchUrls?.presign({ key, generation: null, sha256 }, file)) ?? '');
+    const url = new URL((await store.fetchUrls?.presign({ key, generation: null, sha256 }, file, { orgId })) ?? '');
     expect(url.searchParams.get('versionId')).toBe('3HL4kqtJlcpXroDTDmJ+rmSpXd3dIbrHY');
     // The null version of an object written before versioning is signed as the current object.
     const unversioned = fakeStore(() => ({ Body: body(bytes), VersionId: 'null' }), { versioning: 'required', fetchSigner: signer() });
-    expect(new URL((await unversioned.store.fetchUrls?.presign({ key, generation: null, sha256 }, file)) ?? '').searchParams.get('versionId')).toBeNull();
+    expect(new URL((await unversioned.store.fetchUrls?.presign({ key, generation: null, sha256 }, file, { orgId })) ?? '').searchParams.get('versionId')).toBeNull();
   });
 
   it('signs nothing for bytes that are not the recorded ones, a missing object or one past the cap', async () => {
     const swapped = fakeStore(() => ({ Body: body(new TextEncoder().encode('<HDon>swapped</HDon>')) }), { versioning: 'off', fetchSigner: signer() });
-    await expect(swapped.store.fetchUrls?.presign({ key, generation: `content:${sha256}`, sha256 }, file)).rejects.toBeInstanceOf(BlobIntegrityError);
+    await expect(swapped.store.fetchUrls?.presign({ key, generation: `content:${sha256}`, sha256 }, file, { orgId })).rejects.toBeInstanceOf(BlobIntegrityError);
     const missing = fakeStore(() => {
       throw s3Error('NoSuchKey', 404);
     }, { versioning: 'off', fetchSigner: signer() });
-    await expect(missing.store.fetchUrls?.presign({ key, generation: null, sha256 }, file)).rejects.toBeInstanceOf(BlobNotFoundError);
+    await expect(missing.store.fetchUrls?.presign({ key, generation: null, sha256 }, file, { orgId })).rejects.toBeInstanceOf(BlobNotFoundError);
     const forbidden = fakeStore(() => {
       throw s3Error('AccessDenied', 403);
     }, { versioning: 'off', fetchSigner: signer() });
-    await expect(forbidden.store.fetchUrls?.presign({ key, generation: null, sha256 }, file)).rejects.toBeInstanceOf(BlobStoreAccessError);
+    await expect(forbidden.store.fetchUrls?.presign({ key, generation: null, sha256 }, file, { orgId })).rejects.toBeInstanceOf(BlobStoreAccessError);
     const huge = fakeStore(() => ({ Body: body(bytes), ContentLength: 600 * 1024 * 1024 }), { versioning: 'off', fetchSigner: signer() });
-    await expect(huge.store.fetchUrls?.presign({ key, generation: null, sha256 }, file)).rejects.toBeInstanceOf(BlobTooLargeError);
+    await expect(huge.store.fetchUrls?.presign({ key, generation: null, sha256 }, file, { orgId })).rejects.toBeInstanceOf(BlobTooLargeError);
   });
 
   it('signs for the endpoint a platform reaches, which is the public one when it differs', async () => {
     const store = S3BlobStore.connect({ ...r2, versioning: 'required', endpoint: 'http://minio:9000', publicEndpoint: 'https://files.example.test' });
-    const url = new URL((await store.fetchUrls?.presign({ key, generation: 's3:3HL4kqtJlcpXroDTDmJ+rmSpXd3dIbrHY', sha256 }, file)) ?? '');
+    const url = new URL((await store.fetchUrls?.presign({ key, generation: 's3:3HL4kqtJlcpXroDTDmJ+rmSpXd3dIbrHY', sha256 }, file, { orgId })) ?? '');
     expect(url.origin).toBe('https://files.example.test');
     const same = S3BlobStore.connect({ ...r2, versioning: 'required' });
-    expect(new URL((await same.fetchUrls?.presign({ key, generation: 's3:v1', sha256 }, file)) ?? '').origin).toBe('https://acc0unt.r2.cloudflarestorage.com');
+    expect(new URL((await same.fetchUrls?.presign({ key, generation: 's3:v1', sha256 }, file, { orgId })) ?? '').origin).toBe('https://acc0unt.r2.cloudflarestorage.com');
   });
 
   it('gives the read a deadline as an abort signal, and fails on a store error without signing', async () => {
@@ -906,14 +918,14 @@ describe('platform fetch URLs (#2192), signed offline', () => {
       },
     } as unknown as S3Sender;
     const store = new S3BlobStore(client, 'ludy-files', { versioning: 'off', fetchSigner: signer() });
-    await store.fetchUrls?.presign({ key, generation: null, sha256 }, file);
+    await store.fetchUrls?.presign({ key, generation: null, sha256 }, file, { orgId });
     expect(seen).toBeInstanceOf(AbortSignal);
     expect(seen?.aborted).toBe(false);
     // A 5xx is neither a missing file nor an integrity failure: it surfaces as it is, and nothing is signed.
     const outage = fakeStore(() => {
       throw s3Error('ServiceUnavailable', 503);
     }, { versioning: 'off', fetchSigner: signer() });
-    await expect(outage.store.fetchUrls?.presign({ key, generation: null, sha256 }, file)).rejects.toMatchObject({ name: 'ServiceUnavailable' });
+    await expect(outage.store.fetchUrls?.presign({ key, generation: null, sha256 }, file, { orgId })).rejects.toMatchObject({ name: 'ServiceUnavailable' });
   });
 
   it('ends the read when the caller’s own signal fires, and cancels the stream', async () => {
@@ -925,7 +937,7 @@ describe('platform fetch URLs (#2192), signed offline', () => {
     const { store, sent } = fakeStore(() => ({ Body: slow }), { versioning: 'off', fetchSigner: signer() });
     const call = new AbortController();
     call.abort(new DOMException('the call is over', 'TimeoutError'));
-    await expect(store.fetchUrls?.presign({ key, generation: null, sha256 }, file, call.signal)).rejects.toMatchObject({ name: 'TimeoutError' });
+    await expect(store.fetchUrls?.presign({ key, generation: null, sha256 }, file, { orgId, signal: call.signal })).rejects.toMatchObject({ name: 'TimeoutError' });
     expect(cancelled).toBe(1);
     expect(sent).toHaveLength(1);
   });
@@ -938,7 +950,7 @@ describe('platform fetch URLs (#2192), signed offline', () => {
       transformToByteArray: async () => chunk,
     };
     const { store } = fakeStore(() => ({ Body: endless }), { versioning: 'off', fetchSigner: signer() });
-    await expect(store.fetchUrls?.presign({ key, generation: null, sha256 }, file)).rejects.toBeInstanceOf(BlobTooLargeError);
+    await expect(store.fetchUrls?.presign({ key, generation: null, sha256 }, file, { orgId })).rejects.toBeInstanceOf(BlobTooLargeError);
     expect(cancelled).toBe(1);
   }, 60_000);
 
@@ -949,16 +961,68 @@ describe('platform fetch URLs (#2192), signed offline', () => {
       transformToByteArray: async () => big,
     };
     const { store } = fakeStore(() => ({ Body: endless }), { versioning: 'off', fetchSigner: signer() });
-    await expect(store.fetchUrls?.presign({ key, generation: null, sha256 }, file)).rejects.toBeInstanceOf(BlobTooLargeError);
+    await expect(store.fetchUrls?.presign({ key, generation: null, sha256 }, file, { orgId })).rejects.toBeInstanceOf(BlobTooLargeError);
   }, 60_000);
+
+  it('signs only for the org the caller names, before any request (#2208)', async () => {
+    const { store, sent } = fakeStore(() => ({ Body: body(bytes) }), { versioning: 'off', fetchSigner: signer() });
+    const ref = { key, generation: `content:${sha256}`, sha256 };
+    await expect(store.fetchUrls?.presign(ref, file, { orgId: randomUUID() })).rejects.toBeInstanceOf(BlobWrongOrgError);
+    expect(sent).toHaveLength(0);
+    // Prefix lookalikes of the right org id do not pass either.
+    await expect(store.fetchUrls?.presign(ref, file, { orgId: `${orgId}0` })).rejects.toThrow(/not this org/);
+    expect(new URL((await store.fetchUrls?.presign(ref, file, { orgId })) ?? '').searchParams.has('X-Amz-Signature')).toBe(true);
+  });
 
   it('signs org files only, before any request', async () => {
     const { store, sent } = fakeStore(() => ({ Body: body(bytes) }), { versioning: 'off', fetchSigner: signer() });
     // Keys that are valid storage keys of other prefixes, so it is the org/ rule that refuses them, and malformed ones.
     for (const other of [newStagingKey(), `export/${orgId}/${sha256}`, `inbound/${sha256}`, `archive/${orgId}/2026/${sha256}`, '../org/x', 'org/x']) {
-      await expect(store.fetchUrls?.presign({ key: other, generation: `content:${sha256}`, sha256 }, file)).rejects.toThrow();
+      await expect(store.fetchUrls?.presign({ key: other, generation: `content:${sha256}`, sha256 }, file, { orgId })).rejects.toThrow();
     }
     expect(sent).toHaveLength(0);
+  });
+
+  it('refuses private, loopback, link-local and internal hosts on platform fetch endpoints and signed URLs (#2201)', async () => {
+    for (const internal of [
+      'https://127.0.0.1:9000',
+      'https://10.0.0.5',
+      'https://169.254.169.254',
+      'https://172.16.0.1',
+      'https://192.168.1.1',
+      'https://100.64.0.1',
+      'https://0.0.0.0',
+      'https://[::1]',
+      'https://[fe80::1]',
+      'https://[fc00::1]',
+      'https://[::ffff:127.0.0.1]',
+      'https://localhost',
+      'https://sub.localhost',
+      'https://minio',
+      'https://minio.internal',
+      'https://s3.local',
+      'https://s3.home.arpa',
+    ]) {
+      expect(isPublicPlatformUrl(internal), internal).toBe(false);
+      expect(S3BlobStore.connect({ ...r2, endpoint: internal }).fetchUrls, internal).toBeUndefined();
+      expect(S3BlobStore.connect({ ...r2, endpoint: 'http://minio:9000', publicEndpoint: internal }).fetchUrls, internal).toBeUndefined();
+    }
+    expect(isPublicPlatformUrl('https://files.example.test')).toBe(true);
+    // Even if a store is constructed directly with a fetchSigner targeting an internal host, presign fails closed.
+    const internalSigner = createS3Client({ bucket: 'ludy-files', region: 'auto', endpoint: 'https://127.0.0.1:9000', accessKeyId: 'AKIDEXAMPLE', secretAccessKey: 'example-secret', forcePathStyle: true });
+    const directStore = new S3BlobStore({ send: async () => ({ Body: body(bytes) }) } as unknown as S3Sender, 'ludy-files', { versioning: 'required', fetchSigner: internalSigner });
+    await expect(directStore.fetchUrls?.presign({ key, generation: 's3:v1', sha256 }, file, { orgId })).rejects.toBeInstanceOf(EgressError);
+  });
+
+  it('reports whether a file can be version-pinned without streaming (#2201)', () => {
+    const versioned = S3BlobStore.connect({ ...r2, versioning: 'required' });
+    expect(versioned.fetchUrls?.canPinVersion?.({ key, generation: 's3:v1', sha256 })).toBe(true);
+    expect(versioned.fetchUrls?.canPinVersion?.({ key, generation: `content:${sha256}`, sha256 })).toBe(false);
+    expect(versioned.fetchUrls?.canPinVersion?.({ key, generation: null, sha256 })).toBe(false);
+
+    const unversioned = S3BlobStore.connect(r2);
+    expect(unversioned.fetchUrls?.canPinVersion?.({ key, generation: 's3:v1', sha256 })).toBe(false);
+    expect(unversioned.fetchUrls?.canPinVersion?.({ key, generation: `content:${sha256}`, sha256 })).toBe(false);
   });
 });
 

@@ -29,6 +29,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { DateInput, hasInvalidDate } from './date-input.tsx';
+import { AiActionButton } from './ai-action-button.tsx';
 import { ErrorText } from './ui.tsx';
 import * as apiModule from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
@@ -747,10 +748,12 @@ export function ProjectAcceptanceDialogBody({
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {effectiveCompletedTasks.length > 0 && !vyDisabledPermanently && !pdfContentLocked && (
-              <Button
+              <AiActionButton
+                aiModule="sign"
                 type="button"
                 size="sm"
                 variant="outline"
+                className="max-md:min-h-11"
                 loading={askVy.isPending}
                 disabled={askVy.isPending || createEnvelope.isPending || tasksLoading || tasksError !== null}
                 onClick={() => {
@@ -761,7 +764,7 @@ export function ProjectAcceptanceDialogBody({
                 data-testid="project-acceptance-ask-vy"
               >
                 {t('askVyBtn')}
-              </Button>
+              </AiActionButton>
             )}
             {hasAiProposals && effectiveCompletedTasks.length > 0 && !pdfContentLocked && (
               <Button

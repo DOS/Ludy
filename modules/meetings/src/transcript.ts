@@ -8,6 +8,7 @@
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
+  transcriptSourceText,
   zMeetingRef,
   zTranscriptCorrect,
   zTranscriptDraftStore,
@@ -16,7 +17,7 @@ import {
   type TranscriptStage,
   type TranscriptionMaker,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, sha256Hex, type QueryContext } from '@ludy/kernel-runtime';
 import { dayText, vnDay } from './retention.ts';
 
 export const ROLES: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -156,6 +157,36 @@ export const transcriptCorrect = defineCommand({
     if (!segment) throw new DomainError('TRANSCRIPT_SEGMENT_NOT_FOUND', 404, 'Transcript segment not found');
     const meeting = await openMeeting(ctx.trx, ctx.orgId, segment.meeting_id);
     if (meeting.recorder_user_id !== userId) throw new DomainError('TRANSCRIPT_SEGMENT_NOT_FOUND', 404, 'Transcript segment not found');
+    await lockMeeting(ctx.trx, ctx.orgId, segment.meeting_id);
+    const locked = await ctx.trx
+      .selectFrom('ludy_meetings.transcript_segment')
+      .select(['id', 'text', 'speaker_label'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.segmentId)
+      .where('stage', '=', 'draft')
+      .forUpdate()
+      .executeTakeFirst();
+    if (!locked) throw new DomainError('TRANSCRIPT_SEGMENT_NOT_FOUND', 404, 'Transcript segment not found');
+    // Refuse corrections that introduce new personal data detected by text_detect (#6200).
+    const checkText = input.text !== undefined;
+    const checkLabel = input.speakerLabel !== undefined;
+    const { rows: detected } = await sql<{ text_adds_pii: boolean; label_adds_pii: boolean }>`
+      SELECT
+        CASE WHEN ${checkText}::boolean THEN
+          (SELECT count(*)::int FROM ludy_kernel.text_detect(${input.text ?? ''}::text))
+          > (SELECT count(*)::int FROM ludy_kernel.text_detect(${locked.text}::text))
+        ELSE false END AS text_adds_pii,
+        CASE WHEN ${checkLabel}::boolean THEN
+          (SELECT count(*)::int FROM ludy_kernel.text_detect(${input.speakerLabel ?? ''}::text))
+          > (SELECT count(*)::int FROM ludy_kernel.text_detect(${locked.speaker_label}::text))
+        ELSE false END AS label_adds_pii`.execute(ctx.trx);
+    if (detected[0]?.text_adds_pii || detected[0]?.label_adds_pii) {
+      throw new DomainError(
+        'TRANSCRIPT_CORRECTION_HAS_PERSONAL_DATA',
+        422,
+        'Corrected text cannot add new personal data such as an email, phone number, or ID number',
+      );
+    }
     await ctx.trx
       .updateTable('ludy_meetings.transcript_segment')
       .set({
@@ -166,6 +197,7 @@ export const transcriptCorrect = defineCommand({
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.segmentId)
+      .where('stage', '=', 'draft')
       .execute();
     const textChanged = input.text !== undefined;
     const labelChanged = input.speakerLabel !== undefined;
@@ -173,6 +205,21 @@ export const transcriptCorrect = defineCommand({
     return { segmentId: input.segmentId, corrected: true as const };
   },
 });
+
+// The lines the recorder reads of a meeting: their working draft while one exists (a re-transcription after a publish, #4899; the lines published before it stay for the readers until the next publish
+// replaces them, and are not listed again beside the draft that will replace them), else every line. A reader reads published lines only, so nothing changes for them.
+async function readerLines(trx: QueryContext['trx'], orgId: string, meetingId: string) {
+  const rows = await trx
+    .selectFrom('ludy_meetings.transcript_segment')
+    .select(['id', sql<string>`start_seconds::text`.as('start_seconds'), sql<string>`end_seconds::text`.as('end_seconds'), 'speaker_label', 'text', 'stage', 'corrected', 'source'])
+    .where('org_id', '=', orgId)
+    .where('meeting_id', '=', meetingId)
+    .orderBy('start_seconds')
+    .orderBy('id')
+    .execute();
+  const stage: Transcript['stage'] = rows.length === 0 ? 'none' : rows.some((r) => r.stage === 'draft') ? 'draft' : 'published';
+  return { stage, shown: stage === 'draft' ? rows.filter((r) => r.stage === 'draft') : rows };
+}
 
 // The transcript the caller may read. A sensitive read: each one leaves an audit row naming the meeting.
 export const transcriptGet = defineQuery({
@@ -184,18 +231,7 @@ export const transcriptGet = defineQuery({
   handler: async (ctx, input): Promise<Transcript> => {
     const userId = userOf(ctx.actor);
     const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    const rows = await ctx.trx
-      .selectFrom('ludy_meetings.transcript_segment')
-      .select(['id', sql<string>`start_seconds::text`.as('start_seconds'), sql<string>`end_seconds::text`.as('end_seconds'), 'speaker_label', 'text', 'stage', 'corrected', 'source'])
-      .where('org_id', '=', ctx.orgId)
-      .where('meeting_id', '=', input.meetingId)
-      .orderBy('start_seconds')
-      .orderBy('id')
-      .execute();
-    const stage: Transcript['stage'] = rows.length === 0 ? 'none' : rows.some((r) => r.stage === 'draft') ? 'draft' : 'published';
-    // The recorder reads their working draft while one exists (a re-transcription after a publish, #4899): the lines published before it stay for the readers until the next publish replaces them, and are not
-    // listed again beside the draft that will replace them. A reader reads published lines only, so nothing changes for them.
-    const shown = stage === 'draft' ? rows.filter((r) => r.stage === 'draft') : rows;
+    const { stage, shown } = await readerLines(ctx.trx, ctx.orgId, input.meetingId);
     return {
       meetingId: input.meetingId,
       isRecorder: meeting.recorder_user_id === userId,
@@ -213,6 +249,26 @@ export const transcriptGet = defineQuery({
     };
   },
 });
+
+/** The key of the text a private Vy result was made from (#5922): a hash of `transcriptSourceText` (kernel-contract). The route that stores a result puts it in the body; the copy of the result computes it again
+ * from what the recorder reads NOW and refuses a run whose key differs, so words an erase, a redaction or a correction has changed since are not copied back into a draft. */
+export function transcriptSourceKey(segments: ReadonlyArray<{ startSeconds: number; endSeconds: number; speakerLabel: string; text: string }>, notes: string | null = null): string {
+  return sha256Hex(transcriptSourceText(segments, notes));
+}
+
+/** The key of the text the recorder reads now: the lines `meetings.transcript.get` gives, and with `withNotes` their notes (an empty text when there are none). The caller holds the meeting row. */
+export async function currentSourceKey(trx: QueryContext['trx'], orgId: string, meetingId: string, withNotes: boolean): Promise<string> {
+  const { shown } = await readerLines(trx, orgId, meetingId);
+  let notes: string | null = null;
+  if (withNotes) {
+    const row = await trx.selectFrom('ludy_meetings.meeting_note').select('body').where('org_id', '=', orgId).where('meeting_id', '=', meetingId).executeTakeFirst();
+    notes = row?.body ?? '';
+  }
+  return transcriptSourceKey(
+    shown.map((r) => ({ startSeconds: Number(r.start_seconds), endSeconds: Number(r.end_seconds), speakerLabel: r.speaker_label, text: r.text })),
+    notes,
+  );
+}
 
 // The whole seconds, among `seconds`, at which no line of the meeting's transcript starts (a line starts at a second when its start, cut to the whole second, is that second). The caller is the
 // recorder, who reads every line of their meeting (the draft as well as a published one), so every line counts. Chapters are saved against this and checked against it again at publish (#3881), so a

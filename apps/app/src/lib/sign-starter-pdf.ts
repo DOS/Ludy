@@ -6,6 +6,7 @@
 import type {
   SignContractCurrency,
   SignContractDraftVariables,
+  SignFollowupRelationshipKind,
   SignStarterTemplateKind,
 } from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
@@ -196,6 +197,10 @@ export function buildOfflineStarterContractPdfBytes(input: SignContractDraftVari
   currentPage.push({ x: 335, y: sigTop - 58, size: 9, text: '{{date, r2}}' });
   currentPage.push({ x: 335, y: sigTop - 80, size: 9.5, text: toPdfAscii(input.partyB.name).slice(0, 34) });
 
+  return encodeAsciiPdfPages(pages);
+}
+
+function encodeAsciiPdfPages(pages: readonly TextDraw[][]): Uint8Array {
   const pageCount = pages.length;
   const pageObjNums = pages.map((_, idx) => 5 + idx * 2);
   const objects: Array<{ id: number; body: string }> = [
@@ -232,4 +237,72 @@ export function buildOfflineStarterContractPdfBytes(input: SignContractDraftVari
   }
   pdf += `trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`;
   return new TextEncoder().encode(pdf);
+}
+
+const FOLLOWUP_HEADINGS: Record<SignFollowupRelationshipKind, string> = {
+  renewal: 'THOA THUAN GIA HAN HOP DONG / CONTRACT RENEWAL',
+  addendum: 'PHU LUC SUA DOI HOP DONG / CONTRACT ADDENDUM',
+  termination: 'BIEN BAN THANH LY HOP DONG / CONTRACT TERMINATION',
+};
+
+export function buildOfflineFollowupContractPdfBytes(input: {
+  relationshipKind: SignFollowupRelationshipKind;
+  parentTitle: string;
+  effectiveDate: string;
+  newExpiryDate?: string | null | undefined;
+  contractValue?: string | null | undefined;
+  currency: SignContractCurrency;
+  clauses: ReadonlyArray<{ heading?: string | null | undefined; body: string }>;
+}): Uint8Array {
+  const pages: TextDraw[][] = [[]];
+  let currentPage = pages[0]!;
+  let y = 790;
+  const bottomY = 62;
+
+  const nextPage = () => {
+    currentPage = [];
+    pages.push(currentPage);
+    y = 790;
+  };
+
+  const addLine = (text: string, opts: { x?: number; size?: number; bold?: boolean; gapAfter?: number } = {}) => {
+    const x = opts.x ?? 52;
+    const size = opts.size ?? 10;
+    for (const seg of wrapAsciiLines(text, 84)) {
+      if (y < bottomY + size) nextPage();
+      currentPage.push({ x, y, size, ...(opts.bold ? { bold: true } : {}), text: seg });
+      y -= size + 4;
+    }
+    if (opts.gapAfter) y -= opts.gapAfter;
+  };
+
+  addLine('CONG HOA XA HOI CHU NGHIA VIET NAM', { x: 185, size: 11, bold: true });
+  addLine('Doc lap - Tu do - Hanh phuc', { x: 222, size: 10, gapAfter: 10 });
+  addLine(FOLLOWUP_HEADINGS[input.relationshipKind], { x: 110, size: 13, bold: true, gapAfter: 8 });
+  addLine(`Hop dong goc / Parent contract: ${input.parentTitle}`);
+  addLine(
+    `Ngay hieu luc / Effective: ${input.effectiveDate}${input.newExpiryDate ? ` | Het han moi / New expiry: ${input.newExpiryDate}` : ''}`,
+  );
+  if (input.contractValue) {
+    addLine(`Gia tri / Value: ${formatStarterAmountDisplay(input.contractValue, input.currency)}`, { bold: true });
+  }
+  y -= 6;
+
+  input.clauses.slice(0, 8).forEach((clause, idx) => {
+    const heading = clause.heading?.trim() || `Dieu ${idx + 1}`;
+    addLine(heading, { size: 10.5, bold: true });
+    addLine(clause.body, { gapAfter: 6 });
+  });
+
+  if (y - 120 < bottomY) nextPage();
+  const sigTop = y - 12;
+  currentPage.push({ x: 72, y: sigTop, size: 10, bold: true, text: 'DAI DIEN BEN A / PARTY A' });
+  currentPage.push({ x: 72, y: sigTop - 36, size: 9, text: '{{signature, r1}}' });
+  currentPage.push({ x: 72, y: sigTop - 58, size: 9, text: '{{date, r1}}' });
+
+  currentPage.push({ x: 335, y: sigTop, size: 10, bold: true, text: 'DAI DIEN BEN B / PARTY B' });
+  currentPage.push({ x: 335, y: sigTop - 36, size: 9, text: '{{signature, r2}}' });
+  currentPage.push({ x: 335, y: sigTop - 58, size: 9, text: '{{date, r2}}' });
+
+  return encodeAsciiPdfPages(pages);
 }

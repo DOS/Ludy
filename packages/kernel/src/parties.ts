@@ -156,11 +156,18 @@ export const updateParty = defineCommand({
     if (before.tax_code === null && taxCode !== null) {
       const other = await ctx.trx
         .selectFrom('ludy_kernel.party')
-        .select('id')
+        .select(['id', 'kind'])
         .where('org_id', '=', ctx.orgId)
         .where('tax_code', '=', taxCode)
         .executeTakeFirst();
-      if (other) throw new DomainError('PARTY_TAX_CODE_TAKEN', 409, `Mã số thuế ${taxCode} đã thuộc một đối tác khác; hãy gộp hai đối tác`, { partyId: other.id });
+      if (other) {
+        throw new DomainError(
+          'PARTY_TAX_CODE_TAKEN',
+          409,
+          `Mã số thuế ${taxCode} đã thuộc một đối tác khác; hãy gộp hai đối tác`,
+          other.kind === 'person' ? undefined : { partyId: other.id },
+        );
+      }
     }
 
     const kind = input.kind ?? before.kind;
@@ -194,6 +201,9 @@ export const updateParty = defineCommand({
         }
         throw error;
       });
+    if (next.email !== null && next.email !== before.email) {
+      await syncPartyEmailContactPoint(ctx, before.id, next.email);
+    }
     const publicFields = { name: 'name', tax_code: 'taxCode', address: 'address' } as const;
     const previous: Record<string, unknown> = {};
     const values: Record<string, unknown> = {};
@@ -213,9 +223,10 @@ export const updateParty = defineCommand({
 
 // A person or a company by hand (CRM plan 5, step K4, #2228): the contacts of the CRM are the org's parties, and until now
 // they came from invoices, extraction and bookings only. The fields are checked as kernel.party.update checks them; a tax
-// code another party already uses refuses with that party named, so the member opens it instead of making a second one.
-// The party starts as the member's own entry (source_trust 'user') and writes party.created on its timeline. Owners,
-// admins and members add contacts; viewers read only, and no agent adds one.
+// code another organization already uses refuses with that company named, so the member opens it instead of making a second one,
+// while a conflict with an existing person (national ID, #2255, following party_link_for_tax_code) returns a generic 409 without
+// naming or identifying that person. The party starts as the member's own entry (source_trust 'user') and writes party.created on
+// its timeline. Owners, admins and members add contacts; viewers read only, and no agent adds one.
 export const createParty = defineCommand({
   name: 'kernel.party.create',
   input: zPartyCreate,
@@ -229,8 +240,18 @@ export const createParty = defineCommand({
 export async function createPartyAs(ctx: CommandContext, input: z.infer<typeof zPartyCreate>, trust: 'user' | 'external'): Promise<{ partyId: string; version: number }> {
   const { name, address, email, phone, taxCode } = normalizedFields(input);
   if (taxCode) {
-    const other = await ctx.trx.selectFrom('ludy_kernel.party').select(['id', 'name']).where('org_id', '=', ctx.orgId).where('tax_code', '=', taxCode).executeTakeFirst();
-    if (other) throw new DomainError('PARTY_TAX_CODE_TAKEN', 409, `Mã số thuế ${taxCode} đã thuộc về ${other.name}`, { partyId: other.id, name: other.name });
+    const other = await ctx.trx
+      .selectFrom('ludy_kernel.party')
+      .select(['id', 'kind', 'name'])
+      .where('org_id', '=', ctx.orgId)
+      .where('tax_code', '=', taxCode)
+      .executeTakeFirst();
+    if (other) {
+      if (other.kind === 'person') {
+        throw new DomainError('PARTY_TAX_CODE_TAKEN', 409, `Mã số thuế ${taxCode} đã thuộc về một liên hệ khác`);
+      }
+      throw new DomainError('PARTY_TAX_CODE_TAKEN', 409, `Mã số thuế ${taxCode} đã thuộc về ${other.name}`, { partyId: other.id, name: other.name });
+    }
   }
   // The id is given here and the row inserted without RETURNING: once party carries its legal-entity policy (#1538) a
   // RETURNING check could not see the link the party_link_new trigger adds in the same statement (#1280).
@@ -246,6 +267,10 @@ export async function createPartyAs(ctx: CommandContext, input: z.infer<typeof z
       }
       throw error;
     });
+  // Keep contact_point synchronized for member-created parties without changing external MCP party_create write sets.
+  if (trust === 'user' && email !== null) {
+    await syncPartyEmailContactPoint(ctx, created.id, email);
+  }
   // The names of the fields that were given, never their values (the markers below stand for the classified ones).
   const given = ['name'];
   if (taxCode !== null) given.push('taxCode');
@@ -264,12 +289,43 @@ export async function createPartyAs(ctx: CommandContext, input: z.infer<typeof z
   return { partyId: created.id, version: created.version };
 }
 
+async function syncPartyEmailContactPoint(ctx: CommandContext, partyId: string, rawEmail: string): Promise<void> {
+  const valueNorm = rawEmail.trim().toLowerCase();
+  if (!valueNorm) return;
+  const existing = await ctx.trx
+    .selectFrom('ludy_kernel.contact_point')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('party_id', '=', partyId)
+    .where('kind', '=', 'email')
+    .where('value_norm', '=', valueNorm)
+    .where('erased_at', 'is', null)
+    .limit(1)
+    .executeTakeFirst();
+  if (existing) return;
+  await ctx.trx
+    .insertInto('ludy_kernel.contact_point')
+    .values({
+      id: randomUUID(),
+      org_id: ctx.orgId,
+      party_id: partyId,
+      kind: 'email',
+      value_norm: valueNorm,
+      source_trust: 'user',
+      created_by: ctx.actor.type === 'user' ? ctx.actor.userId : null,
+      created_at: ctx.now,
+      updated_at: ctx.now,
+    })
+    .execute();
+}
+
 // Marking a duplicate (#887; plan §6, "Deduplication is the R1 command 'mark duplicate'"). The duplicate points at the
 // party kept; nothing is deleted or moved. Lists and search show only the kept party, and per-party ledger reports add
 // the duplicate's lines into it. Unmarking clears the link and undoes that. Owners and admins only: it changes what
 // the reports show. One level: the kept party is never a duplicate itself, and a party others point at cannot become
 // one (the table's party_duplicate_guard trigger holds the same rule).
 const MANAGERS = ['owner', 'admin'] as const;
+const PARTY_CHANGING_MESSAGE = 'Đối tác này đang được gộp hoặc tách; hãy thử lại';
 
 export const markDuplicate = defineCommand({
   name: 'kernel.party.mark_duplicate',
@@ -277,7 +333,9 @@ export const markDuplicate = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: MANAGERS,
-  handler: async (ctx, { partyId, keepId }) => {
+  handler: async (ctx, { partyId: rawPartyId, keepId: rawKeepId }) => {
+    const partyId = rawPartyId.toLowerCase();
+    const keepId = rawKeepId.toLowerCase();
     if (partyId === keepId) throw new DomainError('SAME_PARTY', 422, 'Hãy chọn hai đối tác khác nhau');
     // Both rows locked, in id order, so two marks of the same pair wait for each other instead of deadlocking.
     const rows = await ctx.trx
@@ -336,29 +394,49 @@ export const unmarkDuplicate = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: MANAGERS,
-  handler: async (ctx, { partyId }) => {
-    const party = await ctx.trx
+  handler: async (ctx, { partyId: rawPartyId }) => {
+    const partyId = rawPartyId.toLowerCase();
+    const peek = await ctx.trx
+      .selectFrom('ludy_kernel.party')
+      .select('duplicate_of')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', partyId)
+      .executeTakeFirst();
+    if (!peek) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tác');
+    if (peek.duplicate_of === null) {
+      const party = await ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select('duplicate_of')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', partyId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tác');
+      if (party.duplicate_of !== null) throw new DomainError('PARTY_CHANGING', 409, PARTY_CHANGING_MESSAGE);
+      return { partyId };
+    }
+    const keepGuess = peek.duplicate_of;
+    // Both rows locked in ascending id order (matching markDuplicate) so concurrent merges, splits, and FOR SHARE readers never invert lock order.
+    const rows = await ctx.trx
       .selectFrom('ludy_kernel.party')
       .select(['id', 'name', 'duplicate_of', 'version'])
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', partyId)
+      .where('id', 'in', [partyId, keepGuess])
+      .orderBy('id')
       .forUpdate()
-      .executeTakeFirst();
+      .execute();
+    const party = rows.find((r) => r.id === partyId);
     if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tác');
-    if (party.duplicate_of === null) return { partyId };
-    const keep = await ctx.trx
-      .selectFrom('ludy_kernel.party')
-      .select('name')
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', party.duplicate_of)
-      .executeTakeFirstOrThrow();
+    if (party.duplicate_of !== keepGuess) throw new DomainError('PARTY_CHANGING', 409, PARTY_CHANGING_MESSAGE);
+    const keep = rows.find((r) => r.id === keepGuess);
+    if (!keep) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tác');
     await ctx.trx
       .updateTable('ludy_kernel.party')
       .set({ duplicate_of: null, version: party.version + 1, updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', partyId)
       .execute();
-    ctx.audit({ partyId, keepId: party.duplicate_of, name: auditValue(PARTY, 'name', party.name), keepName: auditValue(PARTY, 'name', keep.name) });
+    ctx.audit({ partyId, keepId: keepGuess, name: auditValue(PARTY, 'name', party.name), keepName: auditValue(PARTY, 'name', keep.name) });
     await ctx.activity('kernel.party', partyId, 'party.unmarked_duplicate', 'Tách khỏi đối tác đã gộp vào');
     return { partyId };
   },
@@ -375,7 +453,9 @@ export const setPartyCompany = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: ['owner', 'admin', 'member'],
-  handler: async (ctx, { partyId, companyId, version }) => {
+  handler: async (ctx, { partyId: rawPartyId, companyId: rawCompanyId, version }) => {
+    const partyId = rawPartyId.toLowerCase();
+    const companyId = rawCompanyId === null ? null : rawCompanyId.toLowerCase();
     if (companyId === partyId) throw new DomainError('SAME_PARTY', 422, 'Một người liên hệ không thể thuộc về chính mình');
     // The person and the company, locked in id order, so two links of the same pair wait for each other instead of deadlocking. A company of another org is not
     // visible to this one (row-level security): it reads as not found.
@@ -383,11 +463,11 @@ export const setPartyCompany = defineCommand({
       .selectFrom('ludy_kernel.party')
       .select(['id', 'kind', 'duplicate_of', 'company_id', 'version'])
       .where('org_id', '=', ctx.orgId)
-      .where('id', 'in', companyId === null ? [partyId] : [partyId, companyId])
+      .where('id', 'in', companyId === null ? [partyId] : [partyId, companyId].sort())
       .orderBy('id')
       .forUpdate()
       .execute();
-    const person = rows.find((r) => r.id === partyId);
+    const person = rows.find((r) => r.id.toLowerCase() === partyId);
     if (!person) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tác');
     if (person.version !== version) {
       throw new DomainError('PARTY_CHANGED', 409, 'Thông tin này vừa được người khác sửa; hãy mở lại rồi sửa tiếp', { version: person.version });
@@ -398,14 +478,15 @@ export const setPartyCompany = defineCommand({
       throw new DomainError('PARTY_IS_DUPLICATE', 422, 'Người liên hệ này đã được gộp vào liên hệ khác; hãy chọn liên hệ được giữ lại', { keepId: person.duplicate_of });
     }
     if (companyId !== null) {
-      const company = rows.find((r) => r.id === companyId);
+      const company = rows.find((r) => r.id.toLowerCase() === companyId);
       if (!company) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy công ty');
       if (company.kind !== 'organization') throw new DomainError('PARTY_COMPANY_NOT_ORGANIZATION', 422, 'Công ty phải là một đối tác loại công ty, không phải một người');
       if (company.duplicate_of !== null) {
         throw new DomainError('PARTY_IS_DUPLICATE', 422, 'Công ty này đã được gộp vào công ty khác; hãy chọn công ty được giữ lại', { keepId: company.duplicate_of });
       }
     }
-    if (person.company_id === companyId) return { partyId, version: person.version };
+    const previousCompanyId = person.company_id?.toLowerCase() ?? null;
+    if (previousCompanyId === companyId) return { partyId, version: person.version };
     const updated = await ctx.trx
       .updateTable('ludy_kernel.party')
       .set({ company_id: companyId, version: person.version + 1, updated_at: ctx.now })
@@ -413,13 +494,13 @@ export const setPartyCompany = defineCommand({
       .where('id', '=', partyId)
       .returning('version')
       .executeTakeFirstOrThrow();
-    ctx.audit({ partyId, companyId, previousCompanyId: person.company_id });
+    ctx.audit({ partyId, companyId, previousCompanyId });
     await ctx.activity('kernel.party', partyId, companyId === null ? 'party.company_cleared' : 'party.company_set', companyId === null ? 'Bỏ liên kết với công ty' : 'Gắn với một công ty');
     if (companyId !== null) await ctx.activity('kernel.party', companyId, 'party.person_linked', 'Có thêm một người liên hệ làm việc tại đây');
-    if (person.company_id !== null) {
+    if (previousCompanyId !== null) {
       // The company the person worked at may have been merged since: the departure is on the company kept, where the counts and the lists put the person.
-      const left = await ctx.trx.selectFrom('ludy_kernel.party').select(['id', 'duplicate_of']).where('org_id', '=', ctx.orgId).where('id', '=', person.company_id).executeTakeFirst();
-      await ctx.activity('kernel.party', left?.duplicate_of ?? person.company_id, 'party.person_unlinked', 'Một người liên hệ không còn làm việc tại đây');
+      const left = await ctx.trx.selectFrom('ludy_kernel.party').select(['id', 'duplicate_of']).where('org_id', '=', ctx.orgId).where('id', '=', previousCompanyId).executeTakeFirst();
+      await ctx.activity('kernel.party', left?.duplicate_of?.toLowerCase() ?? previousCompanyId, 'party.person_unlinked', 'Một người liên hệ không còn làm việc tại đây');
     }
     return { partyId, version: updated.version };
   },

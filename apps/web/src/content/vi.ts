@@ -6,7 +6,7 @@ export type Tone = 'ok' | 'warn' | 'accent' | 'neutral';
 export const vi = {
   lang: 'vi',
   meta: {
-    title: 'Ludy: hệ điều hành doanh nghiệp trọn gói, vận hành cùng đội đồng nghiệp AI',
+    title: 'Ludy: hệ điều hành doanh nghiệp trọn gói với đội đồng nghiệp AI cho từng phòng ban',
     description:
       `${N.gm} điều phối cả đội: ${N.finance} lo kế toán, ${N.sales} lo hộp thư, khách hàng và bán hàng, ${N.marketing} lo marketing. Bạn chỉ duyệt. Dùng thử bản Cloud miễn phí hoặc tự host mã nguồn mở AGPL-3.0.`,
   },
@@ -29,12 +29,11 @@ export const vi = {
   hero: {
     eyebrow: 'Dành cho doanh nghiệp nhỏ và vừa tại Việt Nam',
     title: 'Hệ\u00a0điều\u00a0hành doanh\u00a0nghiệp trọn\u00a0gói',
-    tagline: 'Vận hành trọn bộ cùng đội đồng nghiệp AI.',
-    lead: `${N.gm} điều phối cả đội: ${N.finance} lo kế\u00a0toán, ${N.sales} lo hộp\u00a0thư, khách\u00a0hàng và bán\u00a0hàng, ${N.marketing} lo marketing. Bạn chỉ duyệt.`,
+    titlePrefix: 'Hệ\u00a0điều\u00a0hành doanh\u00a0nghiệp',
+    titleWords: ['agentic', 'AI', 'trọn\u00a0gói'],
+    tagline: 'Đội đồng nghiệp AI cho từng phòng ban, trên một nền tảng duy nhất.',
     primary: 'Dùng thử miễn phí',
     secondary: 'Khám phá 6 ứng dụng',
-    proofItems: ['Không cần thẻ tín dụng', 'Chuẩn kế toán Việt Nam và eSign'],
-    selfHostLink: 'Hoặc tự host miễn phí (AGPL-3.0)',
   },
   tour: {
     title: 'Ba bước từ chứng từ đến ghi sổ, gọn bằng bàn phím',
@@ -227,8 +226,8 @@ export const vi = {
     ],
   },
   appCards: {
-    title: 'Sáu ứng dụng trên cùng một dữ liệu',
-    lead: 'Dùng lẻ từng việc hay nối liền từ bán hàng đến sổ sách. Mọi thay đổi đều chung một nút duyệt.',
+    title: 'Thay 6 phần mềm rời rạc bằng một hệ điều hành',
+    lead: 'Không còn cảnh kế toán một nơi, hộp thư một nẻo, ký hợp đồng lại nhập tay lại. Cả sáu ứng dụng chạy chung một dữ liệu và một nút duyệt.',
     more: 'Xem chi tiết',
     agentLabel: 'Đồng nghiệp AI',
     aiControlLabel: 'Trung tâm kiểm soát đội AI',
@@ -264,7 +263,7 @@ export const vi = {
       {
         key: 'sign',
         name: 'Ludy eSign',
-        body: 'Ký bộ 1-5 PDF hoặc .docx qua Zalo OA, quét mã QR, gợi ý khớp cọc VietQR và niêm phong xác minh ngoại tuyến.',
+        body: 'Ký bộ 1-5 PDF hoặc .docx, ô điều kiện và công thức VAT qua Zalo OA, quét mã QR, gợi ý khớp cọc VietQR và niêm phong xác minh ngoại tuyến.',
         agent: N.gm,
         page: 'sign',
       },
@@ -407,8 +406,8 @@ export const vi = {
     },
     edgeLabel: 'AI đề xuất, bạn duyệt',
     team: {
-      title: 'Đội đồng nghiệp AI có sếp, ngân sách và nút dừng',
-      lead: `${N.gm} điều phối công việc liên phòng ban; mỗi đồng nghiệp AI gắn với người quản lý, hạn mức tháng và không tự ý ghi sổ.`,
+      title: 'Đồng nghiệp AI có chức danh và mô tả công việc thật sự',
+      lead: 'Không phải ô chat hỏi đáp chung chung. Mỗi đồng nghiệp AI có vai trò, bản mô tả công việc, hạn mức ngân sách và người duyệt rõ ràng trong sơ đồ tổ chức.',
       members: team('vi'),
     },
     matrix: {
@@ -617,9 +616,9 @@ export const vi = {
       body: 'Soạn hợp đồng hoặc tải PDF và Word (.docx) để chuyển sang PDF A4 ký kết, ghép bộ 1-5 tài liệu, chuyển từ Engage, Cộng tác, Dự án hoặc Nhân sự, đặt ô ký kèm rà sổ tay AI tuỳ chọn, gửi link Zalo, Zalo OA (khi đã nối) hoặc quét mã QR, gắn đặt cọc VietQR sau ký từ xa và tự xác minh bản niêm phong ngoại tuyến.',
       points: [
         'Chuyển tệp Word (.docx tối đa 10 MB) sang PDF A4 giữ thẻ ký và chuẩn dấu tiếng Việt (chặn Track Changes chưa duyệt), kiểm tra an toàn và ghép bộ 1-5 PDF (tối đa 25 MB, 200 trang), soạn từ 5 mẫu SME, dùng lại mẫu có thẻ và so sánh sửa đổi ngoại tuyến',
-        '9 loại ô gồm con dấu đỏ, ký nháy tất cả các trang một chạm và đính kèm xác minh; 10 tính năng AI tuỳ chọn gợi ý ô ký, rà 6 quy tắc sổ tay SME và gợi ý phát hiện lệch trên bộ 2-5 PDF cho người duyệt',
+        '11 loại ô gồm con dấu đỏ, ký nháy tất cả các trang một chạm, đính kèm xác minh, ô hiển thị theo điều kiện và công thức tính tiền/VAT kiểm tra tại máy chủ; 13 tính năng AI tuỳ chọn gợi ý ô ký, quy tắc điều kiện/công thức, điền biến mẫu, điều khoản gia hạn/phụ lục, rà 6 quy tắc sổ tay SME và phát hiện lệch trên bộ 2-5 PDF cho người duyệt',
         'Link Zalo bảo mật (chép gửi ngay hoặc chèn vào Hộp thư Zalo OA khi đã nối để người bấm gửi), quét mã QR ký bằng điện thoại từ máy tính hoặc tại quầy, tuỳ chọn OTP email 6 số, liên kết cố định, cổng công khai, sửa người nhận và uỷ quyền',
-        'Chuyển từ báo giá Engage, biên bản họp, nghiệm thu dự án và hợp đồng Nhân sự; đặt cọc VietQR sau ký từ xa gợi ý khớp sao kê để kế toán xác nhận trong Ludy Tài chính, niêm phong chứng chỉ gộp cho bộ 2-5 PDF, nhắc gia hạn trên Hôm nay, xác minh ngoại tuyến, webhook và REST API',
+        'Chuyển từ báo giá Engage, biên bản họp, nghiệm thu dự án và hợp đồng Nhân sự; đặt cọc VietQR sau ký từ xa gợi ý khớp sao kê để kế toán xác nhận trong Ludy Tài chính, niêm phong chứng chỉ gộp cho bộ 2-5 PDF, nối chuỗi gia hạn, phụ lục và thanh lý 1 chạm tự gỡ nhắc hạn cũ, xác minh ngoại tuyến, webhook và REST API',
       ],
       soonLabel: 'Sắp ra mắt',
       soon: 'Kết nối chữ ký số công cộng Việt Nam (VNPT SmartCA, Viettel MySign, MISA WeSign) và chữ ký số lưu dấu xác thực dài hạn cho hồ sơ ký (đang chờ nối vào luồng ký, thông số kiểm thử từ nhà cung cấp và rà soát pháp lý)',

@@ -25,7 +25,9 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { buildMinutesDocx, cleanLine, dueText, minutesFilename, vnMoment, type MinutesDoc, type MinutesDocSection } from './minutes-docx-file.ts';
+import { missingVersionKeys, versionIncomplete } from './minutes-version.ts';
 import { ROLES, openMeeting, userOf } from './transcript.ts';
+import { sourceSegments } from './minutes-segments.ts';
 
 // A member with no display name (an email address is never a name) or no longer in the org.
 const UNKNOWN_MEMBER: Record<MeetingLanguage, string> = {
@@ -91,6 +93,10 @@ export const minutesDocxDownload = defineQuery({
       }
       const parsedSegments = zMinutesVersionSegments.parse(version.body);
       versionSegments = new Map(parsedSegments.map((s) => [s.key, s.text]));
+      // A version that lacks a part of the published minutes (one stored before the publish required the whole text, or by any path that did not) is refused, never printed with the part missing:
+      // the file would say "no decisions" or leave an action item out (#5784). The recorder publishes the version again.
+      const missing = missingVersionKeys(sourceSegments(result, items), new Set(versionSegments.keys()));
+      if (missing.length > 0) throw versionIncomplete(missing, 409);
     }
 
     // The people: the recorder first, then the readers, and the owner of each item, by display name.

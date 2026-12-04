@@ -5,10 +5,10 @@
 // a person, and no agent role writes ludy_crm).
 //
 // A deal's status is its stage's kind: moving it into a won or lost stage closes it, moving it back opens it again.
-// An edit or a move sends the version the caller read, so a second person's save in between is refused instead of
-// overwritten. The audit rows and the activity on the party's timeline hold ids, field names and stage names, never a
-// title, an amount or a lost reason (they may name a person, and audit rows outlive an erasure).
-import { sql } from 'kysely';
+// An edit, a move or a delete sends the version the caller read, so a second person's save in between is refused instead
+// of overwritten. The audit rows and the activity on the party's timeline hold ids, field names and stage kinds, never a
+// stage name, a title, an amount or a lost reason (they may name a person, and audit rows outlive an erasure).
+import { sql, type Nullable, type SelectQueryBuilder } from 'kysely';
 import {
   CONVERSATION_LIST_MAX,
   DEAL_PAGE_SIZE,
@@ -18,6 +18,7 @@ import {
   spreadKeys,
   vietnamToday,
   zDealCreate,
+  zDealDelete,
   zDealListQuery,
   zDealMove,
   zDealRef,
@@ -37,7 +38,7 @@ import {
   type PipelineStage,
 } from '@ludy/kernel-contract';
 import { filterCondition, sortTerms } from '@ludy/kernel';
-import type { MemberRole } from '@ludy/db';
+import type { Database, MemberRole } from '@ludy/db';
 import { z } from 'zod';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { DEAL_DEFAULT_SORT, dealFields, dealSortColumns, dealSortText, dealsAfter } from './deal-filter.ts';
@@ -176,7 +177,15 @@ export function view(r: Row, canDelete: boolean): Deal {
 // How far a duplicate chain is followed: the database refuses to build one (PARTY_DUPLICATE_CHAIN), so the walk is a guard that ends at the kept party and never loops.
 const DUPLICATE_CHAIN_MAX = 10;
 
-export function base(ctx: Reader) {
+export type DealBaseDb = Database & {
+  d: Database['ludy_crm.deal'];
+  p: Database['ludy_kernel.party'];
+  s: Database['ludy_crm.pipeline_stage'];
+  n: Nullable<Database['ludy_crm.deal_next_step']>;
+  k: Nullable<unknown>;
+};
+
+export function base(ctx: Reader): SelectQueryBuilder<DealBaseDb, 'd' | 'p' | 's' | 'n' | 'k', Row> {
   return ctx.trx
     .selectFrom('ludy_crm.deal as d')
     .innerJoin('ludy_kernel.party as p', (j) => j.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'))
@@ -417,17 +426,18 @@ export const dealMove = defineCommand({
 
 export const dealDelete = defineCommand({
   name: 'crm.deal.delete',
-  input: zDealRef,
+  input: zDealDelete,
   risk: 'R1',
   sideEffect: 'internal',
   access: EDITORS,
   target: (input) => ({ type: 'crm.deal', id: input.dealId }),
   handler: async (ctx, input): Promise<{ dealId: string; deleted: true }> => {
     const userId = userOf(ctx.actor);
-    const deal = await ctx.trx.selectFrom('ludy_crm.deal').select(['id', 'party_id', 'created_by']).where('org_id', '=', ctx.orgId).where('id', '=', input.dealId).forUpdate().executeTakeFirst();
+    const deal = await ctx.trx.selectFrom('ludy_crm.deal').select(['id', 'party_id', 'created_by', 'version']).where('org_id', '=', ctx.orgId).where('id', '=', input.dealId).forUpdate().executeTakeFirst();
     if (!deal) throw notFound();
     // A member deletes the deals they created; owners and admins any.
     if (ctx.role === 'member' && deal.created_by !== userId) throw new DomainError('DEAL_DELETE_FORBIDDEN', 403, 'Bạn chỉ xóa được cơ hội do chính mình tạo');
+    if (deal.version !== input.version) throw stale();
     // A quote the customer holds is a document: a deal with one is kept (plan docs/plan/crm-quotes.md 4.1).
     if (await dealHasQuotes(ctx, input.dealId)) throw new DomainError('DEAL_HAS_QUOTES', 409, 'Cơ hội này đã có báo giá nên không xóa được');
     await ctx.trx.deleteFrom('ludy_crm.deal').where('org_id', '=', ctx.orgId).where('id', '=', input.dealId).execute();

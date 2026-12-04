@@ -113,6 +113,11 @@ describe('Settings and the shell agree on the names of the apps and their module
         names.push(catalog.nav.apps[decl.app as AppId]);
       }
     }
+    // A screen that is a tab of a menu item (lean nav F4, #4794: My work, "Việc của tôi", under Việc) names itself with its `find` label.
+    for (const route of MODULE_SCREENS[module].routes) {
+      const label = 'find' in route && typeof route.find === 'string' ? nav(catalog)[route.find] : undefined;
+      if (typeof label === 'string') names.push(label);
+    }
     if (module === 'social') names.push(catalog.nav.socialPosts);
     return names;
   };
@@ -138,6 +143,6 @@ describe('Settings and the shell agree on the names of the apps and their module
   }
 
   it('groups the modules under the app they belong to, in the order of the switcher', () => {
-    expect(APP_IDS.map((id) => modulesOfApp(id))).toEqual([['notes', 'projects', 'meetings'], ['finance'], ['social', 'crm', 'ads'], ['hr'], ['sign'], []]);
+    expect(APP_IDS.map((id) => modulesOfApp(id))).toEqual([['notes', 'projects', 'meetings'], ['finance'], ['social', 'crm', 'ads', 'email'], ['hr'], ['sign'], []]);
   });
 });

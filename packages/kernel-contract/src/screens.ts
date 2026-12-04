@@ -21,18 +21,21 @@ const KERNEL_SCREENS = {
     { path: 'tasks' },
     { path: 'tasks/$id', app: 'teamwork' },
     { path: 'agents' },
-    { path: 'ai-usage' },
-    { path: 'ai-connections' },
+    // The AI budget is the second tab of Đội ngũ AI (lean nav F8, #4798), found with Ctrl K as "Ngân sách AI"; the connections of other AI tools are a card of Settings > Kết nối, and found with Ctrl K as "Kết nối AI".
+    { path: 'ai-usage', app: 'ai', find: 'aiUsage' },
+    { path: 'ai-connections', app: 'ai', find: 'aiConnections' },
     { path: 'settings' },
     // The other tabs of Settings (#3589), each with its own address; the first tab is `settings` itself. Ctrl K finds each by its tab name. The accounting tab opens where finance runs, the
-    // connections tab (the bank feed, the e-invoice provider, the bank account numbers) where finance runs, and the sales and quotes tabs (the deal board, the quotes) where crm runs.
+    // connections tab (the bank feed, the e-invoice provider, the bank account numbers, and eSign setup #4797) where finance or sign runs. Since lean nav F9 (#4799) "Bán hàng" (`settings/sales`) also holds the quotes and the
+    // booking cards, and "Tài khoản của tôi" (`settings/security`) the notification preferences: the addresses `settings/bookings`, `settings/quotes` and `settings/notifications` redirect to them (apps/app/src/router.tsx)
+    // and are still found with Ctrl K by their old names (the quotes, as before, where crm runs: the quote card is crm's).
     { path: 'settings/members', find: 'settingsMembers' },
     { path: 'settings/apps', find: 'settingsApps' },
     { path: 'settings/bookings', find: 'settingsBookings' },
-    { path: 'settings/sales', find: 'settingsSales', modules: ['crm'] },
+    { path: 'settings/sales', find: 'settingsSales' },
     { path: 'settings/quotes', find: 'settingsQuotes', modules: ['crm'] },
     { path: 'settings/accounting', find: 'settingsAccounting', modules: ['finance'] },
-    { path: 'settings/connections', find: 'settingsConnections', modules: ['finance'] },
+    { path: 'settings/connections', find: 'settingsConnections', modules: ['finance', 'sign'] },
     { path: 'settings/notifications', find: 'settingsNotifications' },
     { path: 'settings/security', find: 'settingsSecurity' },
     { path: 'settings/data', find: 'settingsData' },
@@ -50,8 +53,6 @@ const KERNEL_SCREENS = {
     // The Inbox is Finance's "Chứng từ" (its first tab is "Chờ duyệt"): shown where finance runs.
     { app: 'finance', group: 'books', path: 'inbox', label: 'documents', modules: ['finance'] },
     { app: 'ai', group: 'ai', path: 'agents', label: 'agents' },
-    { app: 'ai', group: 'ai', path: 'ai-usage', label: 'aiUsage' },
-    { app: 'ai', group: 'ai', path: 'ai-connections', label: 'aiConnections' },
     // The org's own screens, under every app.
     { app: null, rail: 'foot', path: 'settings', label: 'settings' },
   ],
@@ -63,11 +64,13 @@ const FINANCE_SCREENS = {
     { path: 'accounting' },
     // The list of the documents: the second tab of Chứng từ, after the Inbox's "Chờ duyệt".
     { path: 'documents', app: 'finance', find: 'documentsAll' },
+    // The first tab of Sổ sách (Bút toán, Sổ sách, Tài sản; lean nav F2, #4792), in "Thêm".
     { path: 'journal' },
     // Opening balances from Excel (#320), reached from the journal.
     { path: 'bank/matched' },
     { path: 'journal/opening-balances' },
-    { path: 'vouchers' },
+    // The third tab of Chứng từ, after "Chờ duyệt" and "Tất cả chứng từ" (lean nav F3, #4793): not a menu item, and found with Ctrl K as "Phiếu thu chi".
+    { path: 'vouchers', app: 'finance', find: 'vouchers' },
     // The drafts of the sales e-invoices a business will issue (#2500).
     { path: 'sales-invoices' },
     // The items of stock, their moves and the goods lines not yet assigned to an item (#2512).
@@ -77,32 +80,30 @@ const FINANCE_SCREENS = {
     // Where each platform's money stands in the books: the Sàn screen (#2516), the second tab of Hàng hóa and found with Ctrl K.
     { path: 'marketplace', app: 'finance', find: 'marketplace' },
     { path: 'bank' },
-    { path: 'fixed-assets' },
-    { path: 'ledger' },
+    // The third and second tabs of Sổ sách: not menu items, and found with Ctrl K by their names.
+    { path: 'fixed-assets', app: 'finance', find: 'fixedAssets' },
+    { path: 'ledger', app: 'finance', find: 'ledger' },
     { path: 'vat' },
     // The tax portal's list: the second tab of Thuế, after the VAT return.
     { path: 'portal-invoices', app: 'finance', find: 'portalList' },
-    { path: 'customers' },
-    // The overdue customers and the reminder mails a person sends (#2488): the second tab of Khách hàng.
+    // The second tab of Bán hàng, after the sales invoices (lean nav F2, #4792): found with Ctrl K as "Khách hàng".
+    { path: 'customers', app: 'finance', find: 'customers' },
+    // The overdue customers and the reminder mails a person sends (#2488): the third tab of Bán hàng.
     { path: 'payment-reminders', app: 'finance', find: 'paymentReminders' },
     { path: 'vendors' },
     // The Vietnamese quick guide (issue #310), linked from the empty Inbox; it walks through finance screens.
     { path: 'guide', app: 'finance' },
   ],
-  // The menu of Tài chính (#3225): the overview and the documents first, then Bán hàng, Mua hàng and Sổ sách & Thuế, each a short list (apps/app/src/lib/apps.ts fixes the order). The
-  // Inbox is the kernel's, shown in the first group as "Chứng từ".
+  // The menu of Tài chính (lean nav F2, #4792): one group, the overview and the documents first (Chứng từ has the vouchers as its third tab), then Bán hàng (its tabs: the sales invoices, the customers, the payment reminders), Mua hàng (the vendors), Ngân hàng and Thuế;
+  // the goods and the books (Bút toán, Sổ sách, Tài sản as tabs) are `more`, in "Thêm" (apps/app/src/lib/apps.ts fixes the order). The Inbox is the kernel's, shown in this group as "Chứng từ".
   nav: [
     { app: 'finance', group: 'books', path: 'accounting', label: 'accountingOverview' },
-    { app: 'finance', group: 'books', path: 'vouchers', label: 'vouchers' },
     { app: 'finance', group: 'books', path: 'bank', label: 'bank' },
-    { app: 'finance', group: 'sell', path: 'sales-invoices', label: 'salesInvoices' },
-    { app: 'finance', group: 'sell', path: 'customers', label: 'customers' },
-    { app: 'finance', group: 'sell', path: 'stock', label: 'stock' },
-    { app: 'finance', group: 'buy', path: 'vendors', label: 'vendors' },
-    { app: 'finance', group: 'ledger', path: 'journal', label: 'journal' },
-    { app: 'finance', group: 'ledger', path: 'ledger', label: 'ledger' },
-    { app: 'finance', group: 'ledger', path: 'fixed-assets', label: 'fixedAssets' },
-    { app: 'finance', group: 'ledger', path: 'vat', label: 'tax' },
+    { app: 'finance', group: 'books', path: 'sales-invoices', label: 'salesInvoices' },
+    { app: 'finance', group: 'books', path: 'stock', label: 'stock', more: true },
+    { app: 'finance', group: 'books', path: 'vendors', label: 'vendors' },
+    { app: 'finance', group: 'books', path: 'journal', label: 'journal', more: true },
+    { app: 'finance', group: 'books', path: 'vat', label: 'tax' },
   ],
 } as const satisfies ModuleScreens;
 
@@ -117,8 +118,8 @@ const SOCIAL_SCREENS = {
     { path: 'social/ideas' },
     { path: 'social/feeds' },
     { path: 'social/bio' },
-    // The updates of the posts: the second tab of Bài đăng (#3225).
-    { path: 'social/notifications' },
+    // The updates of the posts: the second tab of Bài đăng (#3225), found with Ctrl K as "Cập nhật bài đăng" (lean nav F5, #4795).
+    { path: 'social/notifications', app: 'engage', find: 'socialNotifications' },
     // The Inbox (CV3, #2306): comments and private messages together, in three panes. The path `inbox` is the kernel's documents Inbox, so Social's is
     // under `social/`. The comment inbox of CV1 (#2303) keeps its address and redirects here.
     { path: 'social/inbox' },
@@ -148,8 +149,8 @@ const SOCIAL_SCREENS = {
     { app: 'engage', group: 'inbox', path: 'social/inbox', label: 'socialInbox' },
     // The post updates are a tab of Bài đăng, not an item of their own.
     { app: 'engage', group: 'marketing', path: 'social', label: 'social' },
-    { app: 'engage', group: 'marketing', path: 'social/notifications', label: 'socialNotifications' },
-    { app: 'engage', group: 'reports', path: 'reports', label: 'reports' },
+    // Báo cáo is a look-back, not a task: in "Thêm" (lean nav F5, #4795).
+    { app: 'engage', group: 'reports', path: 'reports', label: 'reports', more: true },
   ],
 } as const satisfies ModuleScreens;
 
@@ -163,7 +164,7 @@ const CRM_SCREENS = {
     { path: 'contacts' },
     { path: 'contacts/import' },
     // The companies, apart from the people (#2438): the same parties, the kind `organization`.
-    { path: 'companies' },
+    { path: 'companies', app: 'engage', find: 'companies' },
     { path: 'crm', app: 'engage' },
     { path: 'crm/bookings', app: 'engage' },
     { path: 'crm/deals', app: 'engage' },
@@ -175,22 +176,19 @@ const CRM_SCREENS = {
   nav: [
     // The contacts: the org's parties with search, filters and saved views (K4, #2228).
     { app: 'engage', group: 'crm', path: 'contacts', label: 'contacts' },
-    // The companies the people work at (#2438).
-    { app: 'engage', group: 'crm', path: 'companies', label: 'companies' },
+    // The companies the people work at (#2438) are the second tab of Liên hệ, not an item of their own (lean nav F5, #4795).
     // The deals of the org's one pipeline (#2225, docs/plan/crm.md).
     { app: 'engage', group: 'crm', path: 'deals', label: 'deals' },
-    { app: 'engage', group: 'crm', path: 'bookings', label: 'bookings' },
+    // Lịch hẹn: core only for appointment businesses, in "Thêm" (lean nav F5, #4795); its setup is in Settings.
+    { app: 'engage', group: 'crm', path: 'bookings', label: 'bookings', more: true },
   ],
 } as const satisfies ModuleScreens;
 
 // Members' notes (#1671, notes plan §3.10): the notes screen (?note= opens one), in Cộng tác beside the team's tasks (#3225).
-// My work (#1673): the member's own to-dos, after it.
+// My work (#1673): the member's own to-dos, the first tab of Việc beside the team's tasks (lean nav F4, #4794): not a menu item, and found with Ctrl K as "Việc của tôi".
 const NOTES_SCREENS = {
-  routes: [{ path: 'notes' }, { path: 'my-work' }],
-  nav: [
-    { app: 'teamwork', group: 'work', path: 'notes', label: 'notes' },
-    { app: 'teamwork', group: 'work', path: 'my-work', label: 'myWork' },
-  ],
+  routes: [{ path: 'notes' }, { path: 'my-work', app: 'teamwork', find: 'myWork' }],
+  nav: [{ app: 'teamwork', group: 'work', path: 'notes', label: 'notes' }],
 } as const satisfies ModuleScreens;
 
 // Ads (#2217, ads plan docs/plan/ads.md section 2 "Where Ads sits in the app"): an item of the Marketing group of the Social app on the rail,
@@ -199,20 +197,29 @@ const NOTES_SCREENS = {
 const ADS_SCREENS = {
   // The campaign builder (W1c, #2295): drafts, the AI coworker's drafts and the requests for approval; the second tab of Quảng cáo, after the figures (#3225).
   routes: [{ path: 'ads' }, { path: 'ads/campaigns', find: 'adsCampaigns' }],
-  nav: [{ app: 'engage', group: 'marketing', path: 'ads', label: 'ads' }],
+  nav: [{ app: 'engage', group: 'marketing', path: 'ads', label: 'ads', more: true }],
+} as const satisfies ModuleScreens;
+
+// Email (#540, email plan docs/plan/email.md section 2): the sender domains an org sends from, an item of the Marketing group of the Engage app. Its module's
+// own entry, so the item shows only where the deployment runs the module and the org keeps it on. Templates, contacts and campaigns join it in later steps.
+const EMAIL_SCREENS = {
+  routes: [{ path: 'email' }],
+  nav: [{ app: 'engage', group: 'marketing', path: 'email', label: 'email', more: true }],
 } as const satisfies ModuleScreens;
 
 // HR (#2530, payroll plan 6.1): the people payroll is run for, in an app of its own (Ludy Nhân sự, owner decision 2026-11-04). Owners and admins only, which the database's policies and
 // every query enforce; the item is hidden from everyone else by the app's role check.
 const HR_SCREENS = {
-  // The bank templates of the salary file are the second tab of Bảng lương (#3225).
-  routes: [{ path: 'hr/employees' }, { path: 'hr/attendance' }, { path: 'hr/recruiting' }, { path: 'hr/payroll' }, { path: 'hr/declarations' }, { path: 'hr/bank-templates', find: 'bankTemplates' }, { path: 'hr/my' }],
+  // The declarations follow payroll (lean nav F6, #4796): the second tab of Bảng lương, found with Ctrl K as "Bảng kê khai báo"; the bank templates of the salary file are its third tab (#3225).
+  routes: [{ path: 'hr/employees' }, { path: 'hr/attendance' }, { path: 'hr/recruiting' }, { path: 'hr/payroll' }, { path: 'hr/declarations', find: 'declarations' }, { path: 'hr/bank-templates', find: 'bankTemplates' }, { path: 'hr/my' }],
+  // Opt-in public careers portal (#5383 Stage 7F) and 1-time candidate interview slot picker (#6012 Stage 9D): no account.
+  outside: [{ path: '/careers/$orgSlug', public: true }, { path: '/-/interview', public: true }],
   nav: [
     { app: 'hr', group: 'people', path: 'hr/employees', label: 'employees' },
     { app: 'hr', group: 'people', path: 'hr/attendance', label: 'hrAttendance' },
-    { app: 'hr', group: 'people', path: 'hr/recruiting', label: 'recruiting' },
+    // Hiring is occasional, below the monthly bar: in "Thêm" for everyone (lean nav F6, #4796).
+    { app: 'hr', group: 'people', path: 'hr/recruiting', label: 'recruiting', more: true },
     { app: 'hr', group: 'people', path: 'hr/payroll', label: 'payroll' },
-    { app: 'hr', group: 'people', path: 'hr/declarations', label: 'declarations' },
     { app: 'hr', group: 'people', path: 'hr/my', label: 'hrMy' },
   ],
 } as const satisfies ModuleScreens;
@@ -220,7 +227,7 @@ const HR_SCREENS = {
 // AI Meeting Notes (issue #2576, ADR-0047, meetings plan M2): "Cuộc họp" is an item of Cộng tác (#3225); the Cuộc họp tab inside Ghi chú stays; the in-app recorder at /o/$slug/meetings/record (M7, #2581)
 // and individual meetings at /o/$slug/meetings/$id belong to the same app. The printable minutes ("Xem biên bản", A4, #3162) are outside the org's frame so only the sheet reaches the paper.
 export const MEETINGS_SCREENS = {
-  routes: [{ path: 'meetings' }, { path: 'meetings/record' }, { path: 'meetings/$id' }, { path: 'print/meeting-minutes/$id' }],
+  routes: [{ path: 'meetings' }, { path: 'meetings/record' }, { path: 'meetings/sample' }, { path: 'meetings/$id' }, { path: 'print/meeting-minutes/$id' }],
   // The page a minutes link opens for a person outside the org (#4822): /-/minutes#<token>, no account.
   outside: [{ path: '/-/minutes', public: true }],
   nav: [{ app: 'teamwork', group: 'work', path: 'meetings', label: 'meetings' }],
@@ -229,18 +236,23 @@ export const MEETINGS_SCREENS = {
 // Projects and a task board on kernel tasks (issue #2591, ADR-0048, projects plan P2): in Cộng tác beside Tasks, Notes and My work (#3225).
 export const PROJECTS_SCREENS = {
   routes: [{ path: 'projects' }, { path: 'projects/$id' }],
-  outside: [{ path: '/-/roadmap/$orgSlug/$boardSlug', public: true }],
+  outside: [
+    { path: '/-/roadmap/$orgSlug/$boardSlug', public: true },
+    { path: '/-/portal/$token', public: true },
+  ],
   nav: [{ app: 'teamwork', group: 'work', path: 'projects', label: 'projects' }],
 } as const satisfies ModuleScreens;
 
-// eSign (docs/plan/esign.md, #3325, #3526, #3551, #3554, #3820): Ky ket / eSign app in the switcher plus public signing links /-/sign, /-/sign/d, and /-/sign/p/$orgSlug.
+// eSign (docs/plan/esign.md, #3325, #3526, #3551, #3554, #3820, #4797): Ky ket / eSign app in the switcher plus public signing links /-/sign, /-/sign/d, and /-/sign/p/$orgSlug.
 export const SIGN_SCREENS = {
   routes: [
     { path: 'sign/envelopes' },
     { path: 'sign/envelopes/$id', app: 'sign' },
-    { path: 'sign/templates' },
-    { path: 'sign/verify' },
-    { path: 'sign/settings' },
+    { path: 'sign/templates', app: 'sign', find: 'signTemplates' },
+    { path: 'sign/bulk', app: 'sign' },
+    { path: 'sign/bulk/$batchId', app: 'sign' },
+    { path: 'sign/verify', app: 'sign' },
+    { path: 'sign/settings', app: 'sign', find: 'signSettings' },
   ],
   outside: [
     { path: '/-/sign', public: true },
@@ -249,9 +261,7 @@ export const SIGN_SCREENS = {
   ],
   nav: [
     { app: 'sign', group: 'sign', path: 'sign/envelopes', label: 'signEnvelopes' },
-    { app: 'sign', group: 'sign', path: 'sign/templates', label: 'signTemplates' },
-    { app: 'sign', group: 'sign', path: 'sign/verify', label: 'signVerify' },
-    { app: 'sign', group: 'sign', path: 'sign/settings', label: 'signSettings' },
+    { app: 'sign', group: 'sign', path: 'sign/verify', label: 'signVerify', more: true },
   ],
 } as const satisfies ModuleScreens;
 
@@ -261,6 +271,7 @@ export const MODULE_SCREENS = {
   hr: HR_SCREENS,
   social: SOCIAL_SCREENS,
   ads: ADS_SCREENS,
+  email: EMAIL_SCREENS,
   crm: CRM_SCREENS,
   notes: NOTES_SCREENS,
   meetings: MEETINGS_SCREENS,

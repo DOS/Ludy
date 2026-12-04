@@ -1,0 +1,647 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Public read-only Client Portal view (/-/portal/:token, #5893 Slice 1, #5894 Slice 2, parent #2603, ADR-0062).
+// Zero internal workspace chrome, zero links to /o/$slug/*, POST-only token lookup, 2-step 6-digit email OTP,
+// published status updates (zero raw HTML), opt-in tainted client feedback, and noindex meta.
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useState, type FormEvent } from 'react';
+import { useTranslations } from 'use-intl';
+import {
+  PROJECT_PORTAL_FEEDBACK_AUTHOR_MAX,
+  PROJECT_PORTAL_FEEDBACK_BODY_MAX,
+  PROJECT_PORTAL_FEEDBACK_VERDICTS,
+  vietnamToday,
+  type ProjectPortalFeedbackVerdict,
+  type ProjectPortalPublicFeedback,
+  type ProjectPortalPublicTask,
+  type ProjectPortalPublicView,
+} from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Textarea } from '@ludy/ui/components/textarea';
+import { Empty, ErrorText, PageSkeleton, ScreenTitle } from '../components/ui.tsx';
+import { useFormat } from '../i18n/provider.tsx';
+import { addNoindexMeta } from '../lib/minutes-link.ts';
+import { publicErrorMessage } from '../lib/public-errors.ts';
+import {
+  groupPortalTasksByStatus,
+  loadProjectPortalView,
+  requestProjectPortalOtp,
+  submitProjectPortalFeedback,
+  verifyProjectPortalOtp,
+} from '../lib/project-portal.ts';
+
+export type PublicPortalState =
+  | { kind: 'loading' }
+  | { kind: 'ok'; view: ProjectPortalPublicView }
+  | { kind: 'invalid' }
+  | { kind: 'rateLimited' }
+  | { kind: 'error' };
+
+function statusBadgeVariant(status: ProjectPortalPublicTask['status']): 'default' | 'secondary' | 'outline' | 'destructive' {
+  if (status === 'done') return 'default';
+  if (status === 'in_progress' || status === 'in_review') return 'secondary';
+  if (status === 'cancelled') return 'destructive';
+  return 'outline';
+}
+
+function verdictBadgeVariant(verdict: ProjectPortalFeedbackVerdict): 'success' | 'warning' | 'outline' {
+  if (verdict === 'approved') return 'success';
+  if (verdict === 'changes_requested') return 'warning';
+  return 'outline';
+}
+
+export function PublicPortalView({
+  state,
+  token = '',
+  onRetry,
+  onOtpVerified,
+  onFeedbackSubmitted,
+}: {
+  state: PublicPortalState;
+  token?: string | undefined;
+  onRetry?: (() => void) | undefined;
+  onOtpVerified?: (() => void) | undefined;
+  onFeedbackSubmitted?: ((feedback: ProjectPortalPublicFeedback) => void) | undefined;
+}) {
+  const t = useTranslations('projects.portal.public');
+  const tStatus = useTranslations('tasks.status');
+  const f = useFormat();
+  const formatDay = (iso: string) => f.date(vietnamToday(new Date(iso)));
+  const view = state.kind === 'ok' ? state.view : null;
+  const openView = view && !view.requiresEmailOtp ? view : null;
+  const grouped = openView ? groupPortalTasksByStatus(openView.tasks) : [];
+  const doneCount = openView ? openView.tasks.filter((item) => item.status === 'done').length : 0;
+  const taskTitleById = new Map<string, string>(
+    openView ? openView.tasks.map((item) => [item.id, item.title]) : [],
+  );
+
+  const [otpStep, setOtpStep] = useState<'email' | 'code'>('email');
+  const [otpEmail, setOtpEmail] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [otpBusy, setOtpBusy] = useState(false);
+  const [otpNotice, setOtpNotice] = useState<string | null>(null);
+  const [otpError, setOtpError] = useState<string | null>(null);
+
+  const [feedbackTaskId, setFeedbackTaskId] = useState('');
+  const [feedbackVerdict, setFeedbackVerdict] = useState<ProjectPortalFeedbackVerdict>('approved');
+  const [feedbackAuthor, setFeedbackAuthor] = useState('');
+  const [feedbackBody, setFeedbackBody] = useState('');
+  const [feedbackBusy, setFeedbackBusy] = useState(false);
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
+  const [feedbackSuccess, setFeedbackSuccess] = useState(false);
+
+  useEffect(() => {
+    setOtpStep('email');
+    setOtpEmail('');
+    setOtpCode('');
+    setOtpNotice(null);
+    setOtpError(null);
+    setFeedbackError(null);
+    setFeedbackSuccess(false);
+  }, [token]);
+
+  const handleOtpRequest = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!token.trim()) return;
+    setOtpBusy(true);
+    setOtpError(null);
+    setOtpNotice(null);
+    try {
+      const res = await requestProjectPortalOtp(token, otpEmail);
+      if (res.kind === 'sent') {
+        setOtpStep('code');
+        setOtpCode('');
+        setOtpNotice(t('otpSentNotice'));
+      } else if (res.kind === 'rateLimited') {
+        setOtpError(t('rateLimited'));
+      } else if (res.kind === 'invalidLink') {
+        onRetry?.();
+      } else {
+        setOtpError(publicErrorMessage(res.code ? { code: res.code } : null, t('otpEmailInvalid')));
+      }
+    } catch (error) {
+      setOtpError(publicErrorMessage(error, t('error')));
+    } finally {
+      setOtpBusy(false);
+    }
+  };
+
+  const handleOtpVerify = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!token.trim()) return;
+    setOtpBusy(true);
+    setOtpError(null);
+    try {
+      const res = await verifyProjectPortalOtp(token, otpEmail, otpCode);
+      if (res.kind === 'verified') {
+        onOtpVerified?.();
+      } else if (res.kind === 'invalidCode') {
+        setOtpError(t('otpInvalidCode'));
+      } else if (res.kind === 'rateLimited') {
+        setOtpError(t('rateLimited'));
+      } else if (res.kind === 'invalidLink') {
+        onRetry?.();
+      } else {
+        setOtpError(publicErrorMessage(res.code ? { code: res.code } : null, t('otpVerifyInvalid')));
+      }
+    } catch (error) {
+      setOtpError(publicErrorMessage(error, t('error')));
+    } finally {
+      setOtpBusy(false);
+    }
+  };
+
+  const handleFeedbackSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!token.trim()) return;
+    if (feedbackVerdict === 'comment' && !feedbackBody.trim()) {
+      setFeedbackError(t('feedbackBodyRequired'));
+      return;
+    }
+    setFeedbackBusy(true);
+    setFeedbackError(null);
+    setFeedbackSuccess(false);
+    try {
+      const res = await submitProjectPortalFeedback({
+        token,
+        portalTaskId: feedbackTaskId ? feedbackTaskId : null,
+        verdict: feedbackVerdict,
+        authorName: feedbackAuthor,
+        body: feedbackBody.trim() ? feedbackBody.trim() : null,
+      });
+      if (res.kind === 'ok') {
+        setFeedbackBody('');
+        setFeedbackSuccess(true);
+        onFeedbackSubmitted?.(res.feedback);
+      } else if (res.kind === 'otpRequired') {
+        setFeedbackError(t('feedbackReverifyNeeded'));
+        onRetry?.();
+      } else if (res.kind === 'disabled') {
+        setFeedbackError(t('feedbackDisabled'));
+      } else if (res.kind === 'limitReached') {
+        setFeedbackError(t('feedbackLimitReached'));
+      } else if (res.kind === 'rateLimited') {
+        setFeedbackError(t('rateLimited'));
+      } else if (res.kind === 'invalidLink') {
+        onRetry?.();
+      } else {
+        setFeedbackError(publicErrorMessage(res.code ? { code: res.code } : null, t('feedbackInvalidInput')));
+      }
+    } catch (error) {
+      setFeedbackError(publicErrorMessage(error, t('error')));
+    } finally {
+      setFeedbackBusy(false);
+    }
+  };
+
+  return (
+    <main className="mx-auto min-h-screen max-w-3xl space-y-6 bg-background px-4 py-6 text-foreground" data-testid="client-portal-page">
+      <ScreenTitle name={openView ? openView.portalLabel : t('heading')} />
+      {!view && (
+        <header className="space-y-1">
+          <h1 className="break-words text-xl font-semibold text-foreground">{t('heading')}</h1>
+        </header>
+      )}
+
+      {state.kind === 'loading' && (
+        <div data-testid="client-portal-loading">
+          <PageSkeleton />
+        </div>
+      )}
+
+      {state.kind === 'invalid' && (
+        <div
+          className="space-y-2 rounded-lg border border-border bg-card p-6 text-sm text-muted-foreground"
+          role="alert"
+          data-testid="client-portal-invalid"
+        >
+          <p className="font-medium text-foreground">{t('invalid')}</p>
+          <p>{t('invalidHint')}</p>
+        </div>
+      )}
+
+      {state.kind === 'rateLimited' && (
+        <div className="space-y-3 rounded-lg border border-border bg-card p-6" data-testid="client-portal-rate-limited">
+          <ErrorText>{t('rateLimited')}</ErrorText>
+          {onRetry && (
+            <Button variant="outline" className="min-h-11" onClick={onRetry}>
+              {t('retry')}
+            </Button>
+          )}
+        </div>
+      )}
+
+      {state.kind === 'error' && (
+        <div className="space-y-3 rounded-lg border border-border bg-card p-6" data-testid="client-portal-error">
+          <ErrorText>{t('error')}</ErrorText>
+          {onRetry && (
+            <Button variant="outline" className="min-h-11" onClick={onRetry}>
+              {t('retry')}
+            </Button>
+          )}
+        </div>
+      )}
+
+      {view && view.requiresEmailOtp && (
+        <Card data-testid="client-portal-otp-required">
+          <CardHeader>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-medium text-muted-foreground">
+                {t('sharedBy', { org: view.brand?.name ?? view.org })}
+              </p>
+              <Badge variant="outline">{t('expiresOn', { date: formatDay(view.expiresAt) })}</Badge>
+            </div>
+            <CardTitle className="text-lg">{t('otpRequiredTitle')}</CardTitle>
+            <CardDescription>{t('otpRequiredHint')}</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <p className="text-sm text-muted-foreground">{t('otpStepRequestHint')}</p>
+
+            {otpError && <ErrorText>{otpError}</ErrorText>}
+            {otpNotice && (
+              <p
+                className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-foreground"
+                data-testid="client-portal-otp-sent-notice"
+              >
+                {otpNotice}
+              </p>
+            )}
+
+            {otpStep === 'email' ? (
+              <form onSubmit={(e) => void handleOtpRequest(e)} className="space-y-3" data-testid="portal-otp-request-form">
+                <div className="space-y-1.5">
+                  <Label htmlFor="portal-otp-email">{t('otpEmailLabel')}</Label>
+                  <Input
+                    id="portal-otp-email"
+                    data-testid="portal-otp-email-input"
+                    type="email"
+                    required
+                    value={otpEmail}
+                    placeholder={t('otpEmailPlaceholder')}
+                    onChange={(e) => setOtpEmail(e.target.value)}
+                    className="min-h-11"
+                  />
+                </div>
+                <Button
+                  type="submit"
+                  className="min-h-11"
+                  data-testid="portal-otp-send-btn"
+                  disabled={otpBusy || !otpEmail.trim()}
+                >
+                  {otpBusy ? t('otpSendingBtn') : t('otpSendBtn')}
+                </Button>
+              </form>
+            ) : (
+              <form onSubmit={(e) => void handleOtpVerify(e)} className="space-y-3" data-testid="portal-otp-verify-form">
+                <div className="space-y-1.5">
+                  <Label htmlFor="portal-otp-code">{t('otpCodeLabel')}</Label>
+                  <Input
+                    id="portal-otp-code"
+                    data-testid="portal-otp-code-input"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    pattern="\d{6}"
+                    required
+                    value={otpCode}
+                    placeholder={t('otpCodePlaceholder')}
+                    onChange={(e) => setOtpCode(e.target.value.replace(/\D+/g, '').slice(0, 6))}
+                    className="min-h-11 font-mono tracking-widest"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="submit"
+                    className="min-h-11"
+                    data-testid="portal-otp-verify-btn"
+                    disabled={otpBusy || otpCode.length !== 6}
+                  >
+                    {otpBusy ? t('otpVerifyingBtn') : t('otpVerifyBtn')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="min-h-11"
+                    data-testid="portal-otp-reset-btn"
+                    disabled={otpBusy}
+                    onClick={() => {
+                      setOtpStep('email');
+                      setOtpCode('');
+                      setOtpNotice(null);
+                      setOtpError(null);
+                    }}
+                  >
+                    {t('otpResendBtn')}
+                  </Button>
+                </div>
+              </form>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {openView && (
+        <article className="space-y-6" aria-labelledby="client-portal-title">
+          <header className="space-y-3 rounded-xl border border-border bg-card p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-medium text-muted-foreground" data-testid="client-portal-org">
+                {t('sharedBy', { org: openView.brand?.name ?? openView.org })}
+              </p>
+              <Badge variant="outline" data-testid="client-portal-expiry">
+                {t('expiresOn', { date: formatDay(openView.expiresAt) })}
+              </Badge>
+            </div>
+            <h1 id="client-portal-title" className="break-words text-xl font-semibold text-foreground" data-testid="client-portal-label">
+              {openView.portalLabel}
+            </h1>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <Badge variant="secondary" data-testid="client-portal-progress">
+                {t('progressSummary', { done: doneCount, total: openView.tasks.length })}
+              </Badge>
+              <span>{t('readOnlyHint')}</span>
+            </div>
+          </header>
+
+          {openView.updates.length > 0 && (
+            <section className="space-y-3" aria-label={t('updatesSection')} data-testid="client-portal-updates-section">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold text-muted-foreground">
+                  {t('updatesSection')}
+                </h2>
+                <Badge variant="outline">{openView.updates.length}</Badge>
+              </div>
+              <div className="space-y-3">
+                {openView.updates.map((update) => (
+                  <Card key={update.id} data-testid={`portal-public-update-${update.id}`}>
+                    <CardContent className="space-y-2 p-4">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <h3 className="break-words text-sm font-semibold text-foreground">{update.title}</h3>
+                        <span className="text-xs text-muted-foreground">
+                          {t('updatePublishedOn', { date: formatDay(update.publishedAt) })}
+                        </span>
+                      </div>
+                      <p className="break-words whitespace-pre-line text-sm text-muted-foreground">
+                        {update.bodyMd}
+                      </p>
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {openView.tasks.length === 0 ? (
+            <Empty title={t('emptyTitle')} hint={t('emptyBody')} />
+          ) : (
+            <section className="space-y-5" aria-label={t('deliverablesSection')}>
+              {grouped.map((group) => (
+                <div key={group.status} className="space-y-2.5" data-testid={`portal-status-group-${group.status}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    {/* Capitals kept: the task status names are one or two words; the guard test watches the group (#6147). */}
+                    <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                      {tStatus(group.status)}
+                    </h2>
+                    <Badge variant="outline">{group.items.length}</Badge>
+                  </div>
+                  <div className="space-y-2.5">
+                    {group.items.map((item) => (
+                      <Card key={item.id} data-testid={`portal-task-card-${item.id}`}>
+                        <CardContent className="space-y-2 p-4">
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <h3 className="break-words text-sm font-medium text-foreground">{item.title}</h3>
+                            <Badge variant={statusBadgeVariant(item.status)}>{tStatus(item.status)}</Badge>
+                          </div>
+                          {item.summary && (
+                            <p className="break-words whitespace-pre-line text-sm text-muted-foreground">
+                              {item.summary}
+                            </p>
+                          )}
+                          {openView.showDueDate && item.due && (
+                            <p className="text-xs text-muted-foreground" data-testid={`portal-task-due-${item.id}`}>
+                              {t('dueOn', { date: formatDay(item.due) })}
+                            </p>
+                          )}
+                        </CardContent>
+                      </Card>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </section>
+          )}
+
+          {(openView.allowClientFeedback || openView.feedback.length > 0) && (
+            <section className="space-y-4" aria-label={t('feedbackSection')} data-testid="client-portal-feedback-section">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold text-muted-foreground">
+                  {t('feedbackSection')}
+                </h2>
+                <Badge variant="outline">{openView.feedback.length}</Badge>
+              </div>
+
+              {openView.allowClientFeedback && (
+                <Card>
+                  <CardContent className="p-4">
+                    <form
+                      onSubmit={(e) => void handleFeedbackSubmit(e)}
+                      className="space-y-3"
+                      data-testid="client-portal-feedback-form"
+                    >
+                      {feedbackError && <ErrorText>{feedbackError}</ErrorText>}
+                      {feedbackSuccess && (
+                        <p
+                          className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-foreground"
+                          data-testid="portal-feedback-success"
+                        >
+                          {t('feedbackSubmitted')}
+                        </p>
+                      )}
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <div className="space-y-1.5">
+                          <Label htmlFor="portal-feedback-deliverable">{t('feedbackDeliverableLabel')}</Label>
+                          <NativeSelect
+                            id="portal-feedback-deliverable"
+                            data-testid="portal-feedback-deliverable"
+                            value={feedbackTaskId}
+                            onChange={(e) => setFeedbackTaskId(e.target.value)}
+                            className="w-full [&>select]:min-h-11"
+                          >
+                            <NativeSelectOption value="">{t('feedbackGeneralOption')}</NativeSelectOption>
+                            {openView.tasks.map((task) => (
+                              <NativeSelectOption key={task.id} value={task.id}>
+                                {task.title}
+                              </NativeSelectOption>
+                            ))}
+                          </NativeSelect>
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="portal-feedback-verdict">{t('feedbackVerdictLabel')}</Label>
+                          <NativeSelect
+                            id="portal-feedback-verdict"
+                            data-testid="portal-feedback-verdict"
+                            value={feedbackVerdict}
+                            onChange={(e) => setFeedbackVerdict(e.target.value as ProjectPortalFeedbackVerdict)}
+                            className="w-full [&>select]:min-h-11"
+                          >
+                            {PROJECT_PORTAL_FEEDBACK_VERDICTS.map((verdict) => (
+                              <NativeSelectOption key={verdict} value={verdict}>
+                                {t(`feedbackVerdicts.${verdict}`)}
+                              </NativeSelectOption>
+                            ))}
+                          </NativeSelect>
+                        </div>
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="portal-feedback-author">{t('feedbackAuthorLabel')}</Label>
+                        <Input
+                          id="portal-feedback-author"
+                          data-testid="portal-feedback-author"
+                          required
+                          maxLength={PROJECT_PORTAL_FEEDBACK_AUTHOR_MAX}
+                          value={feedbackAuthor}
+                          placeholder={t('feedbackAuthorPlaceholder')}
+                          onChange={(e) => setFeedbackAuthor(e.target.value)}
+                          className="min-h-11"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="portal-feedback-body">{t('feedbackBodyLabel')}</Label>
+                        <Textarea
+                          id="portal-feedback-body"
+                          data-testid="portal-feedback-body"
+                          rows={3}
+                          required={feedbackVerdict === 'comment'}
+                          maxLength={PROJECT_PORTAL_FEEDBACK_BODY_MAX}
+                          value={feedbackBody}
+                          placeholder={t('feedbackBodyPlaceholder')}
+                          onChange={(e) => setFeedbackBody(e.target.value)}
+                        />
+                      </div>
+                      <Button
+                        type="submit"
+                        className="min-h-11"
+                        data-testid="portal-feedback-submit-btn"
+                        disabled={
+                          feedbackBusy ||
+                          !feedbackAuthor.trim() ||
+                          (feedbackVerdict === 'comment' && !feedbackBody.trim())
+                        }
+                      >
+                        {feedbackBusy ? t('feedbackSubmittingBtn') : t('feedbackSubmitBtn')}
+                      </Button>
+                    </form>
+                  </CardContent>
+                </Card>
+              )}
+
+              {openView.feedback.length === 0 ? (
+                <p className="text-xs text-muted-foreground">{t('feedbackListEmpty')}</p>
+              ) : (
+                <div className="space-y-2.5" data-testid="client-portal-feedback-list">
+                  {openView.feedback.map((item) => {
+                    const targetTitle = item.portalTaskId ? taskTitleById.get(item.portalTaskId) : undefined;
+                    return (
+                      <Card key={item.id} data-testid={`portal-public-feedback-${item.id}`}>
+                        <CardContent className="space-y-2 p-4">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-medium text-foreground">{item.authorName}</span>
+                              <Badge variant={verdictBadgeVariant(item.verdict)}>
+                                {t(`feedbackVerdicts.${item.verdict}`)}
+                              </Badge>
+                              <Badge variant="outline">{t('feedbackExternalBadge')}</Badge>
+                            </div>
+                            <span className="text-xs text-muted-foreground">{formatDay(item.createdAt)}</span>
+                          </div>
+                          {targetTitle && (
+                            <p className="text-xs font-medium text-muted-foreground">{targetTitle}</p>
+                          )}
+                          {item.body && (
+                            <p className="break-words whitespace-pre-line text-sm text-foreground">{item.body}</p>
+                          )}
+                          {item.replyBody && (
+                            <div
+                              className="space-y-1 rounded-md border border-border bg-muted/40 p-3"
+                              data-testid={`portal-public-feedback-reply-${item.id}`}
+                            >
+                              <p className="text-xs font-medium text-muted-foreground">
+                                {t('feedbackTeamReplyLabel')}
+                                {item.repliedAt ? ` - ${formatDay(item.repliedAt)}` : ''}
+                              </p>
+                              <p className="break-words whitespace-pre-line text-sm text-foreground">
+                                {item.replyBody}
+                              </p>
+                            </div>
+                          )}
+                        </CardContent>
+                      </Card>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+        </article>
+      )}
+    </main>
+  );
+}
+
+export function PublicPortalPage({ token }: { token: string }) {
+  useEffect(() => addNoindexMeta(document), []);
+  const queryClient = useQueryClient();
+
+  const query = useQuery({
+    queryKey: ['projects.portal.public.view', token],
+    queryFn: () => loadProjectPortalView(token),
+    enabled: token.trim().length > 0,
+    retry: false,
+    staleTime: 30_000,
+  });
+
+  let state: PublicPortalState;
+  if (token.trim().length === 0) {
+    state = { kind: 'invalid' };
+  } else if (query.isPending) {
+    state = { kind: 'loading' };
+  } else if (query.isError) {
+    state = { kind: 'error' };
+  } else if (query.data.kind === 'invalid') {
+    state = { kind: 'invalid' };
+  } else if (query.data.kind === 'rateLimited') {
+    state = { kind: 'rateLimited' };
+  } else {
+    state = { kind: 'ok', view: query.data.view };
+  }
+
+  return (
+    <PublicPortalView
+      state={state}
+      token={token}
+      onRetry={() => void query.refetch()}
+      onOtpVerified={() => void query.refetch()}
+      onFeedbackSubmitted={(feedback) => {
+        queryClient.setQueryData(
+          ['projects.portal.public.view', token],
+          (prev: Awaited<ReturnType<typeof loadProjectPortalView>> | undefined) => {
+            if (!prev || prev.kind !== 'ok' || prev.view.requiresEmailOtp) return prev;
+            if (prev.view.feedback.some((item) => item.id === feedback.id)) return prev;
+            return {
+              kind: 'ok' as const,
+              view: {
+                ...prev.view,
+                feedback: [feedback, ...prev.view.feedback],
+              },
+            };
+          },
+        );
+        void query.refetch();
+      }}
+    />
+  );
+}

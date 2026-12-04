@@ -7,12 +7,17 @@ import { inflateSync } from 'node:zlib';
 import { sql } from 'kysely';
 import { EXTRACT_LIMITS } from '@ludy/extract-contract';
 import { DEFAULT_MESSAGE_ID_DOMAIN } from '@ludy/kernel';
+import { Decimal, bankByCode } from '@ludy/l10n-vn';
 import {
   SIGN_DEPOSIT_DUE_DAYS_MAX,
   SIGN_DEPOSIT_MEMO_TOKEN_PATTERN,
   SIGN_DEPOSIT_NOTE_MAX,
   SIGN_DEPOSIT_PROOF_MAX_BYTES,
+  SIGN_NUMERIC_MAX_LENGTH,
+  SIGN_NUMERIC_VALUE_PATTERN,
   SIGN_SIGNATURE_PNG_MAX_BYTES,
+  evaluateSignFieldLogic,
+  zSignPublicCommentInput,
   zSignPublicDeclineInput,
   zSignPublicDelegateInput,
   zSignPublicOtpRequestInput,
@@ -23,8 +28,14 @@ import {
   zSignPublicViewInput,
   zSignToken,
   type SignAttachmentContentType,
+  type SignDependencyFieldValue,
   type SignDepositProofContentType,
+  type SignFieldAnswerInput,
+  type SignFieldCondition,
+  type SignFieldFormula,
   type SignPublicAttachmentUploadResult,
+  type SignPublicCommentItem,
+  type SignPublicCommentResult,
   type SignPublicDeclineResult,
   type SignPublicDelegateResult,
   type SignPublicDepositNoticeResult,
@@ -37,6 +48,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, entitledTo, fileKey, putFile, readVerified, sha256Hex, type BlobStore, type ErrorStatus, type Runtime } from '@ludy/kernel-runtime';
 import {
+  buildVietQrEmvcoPayload,
   expectedPngIdatByteLength,
   normalizeSignPageDimensions,
   parseSharedSummary,
@@ -73,6 +85,8 @@ export const SIGN_TOKEN_DEPOSIT_QR_PER_MINUTE = 20;
 export const SIGN_DEPOSIT_NOTICE_PER_MINUTE = 15;
 export const SIGN_TOKEN_DEPOSIT_NOTICE_PER_MINUTE = 10;
 export const SIGN_DEPOSIT_NOTICE_UPLOADS_MAX = 4;
+export const SIGN_COMMENTS_PER_MINUTE = 15;
+export const SIGN_TOKEN_COMMENTS_PER_MINUTE = 10;
 
 const SIGN_ATTACHMENT_MAX_IMAGE_DIMENSION = 20_000;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -139,6 +153,10 @@ function throwSqlDomainError(row: SqlErrorPayload): never {
       throw new DomainError('SIGN_DELEGATION_LIMIT_REACHED', status, message);
     case 'SIGN_DELEGATE_SAME_EMAIL':
       throw new DomainError('SIGN_DELEGATE_SAME_EMAIL', status, message);
+    case 'SIGN_COMMENT_LIMIT_REACHED':
+      throw new DomainError('SIGN_COMMENT_LIMIT_REACHED', status, message);
+    case 'SIGN_COUNTERSIGNER_UNAVAILABLE':
+      throw new DomainError('SIGN_COUNTERSIGNER_UNAVAILABLE', status, message);
     default:
       throw new DomainError(row.code ?? 'VALIDATION', status, message);
   }
@@ -233,6 +251,8 @@ export type SignPdfLookup =
   | { status: 'not_found' }
   | { status: 'rate_limited'; retryAfterSeconds: number }
   | { status: 'otp_required' }
+  | { status: 'preparing' }
+  | { status: 'prepare_failed' }
   | { status: 'ok'; source: SignPdfSource };
 
 export async function resolvePublicPdf(
@@ -253,6 +273,8 @@ export async function resolvePublicPdf(
       source: {
         orgId: string;
         otpRequired: boolean;
+        preparing?: boolean;
+        prepareFailed?: boolean;
         storageKey?: string;
         generation?: string;
         sha256?: string;
@@ -265,6 +287,8 @@ export async function resolvePublicPdf(
   if (!row) return { status: 'not_found' };
   if (!(await isEntitled(billing, row.orgId))) return { status: 'not_found' };
   if (row.otpRequired) return { status: 'otp_required' };
+  if (row.preparing) return { status: 'preparing' };
+  if (row.prepareFailed) return { status: 'prepare_failed' };
   if (!row.storageKey || !row.generation || !row.sha256) return { status: 'not_found' };
   return {
     status: 'ok',
@@ -335,8 +359,20 @@ export async function runSignView(
         signerRole: view.signerRole === 'approver' || resolved.signerRole === 'approver' ? 'approver' : 'signer',
         pageDimensions: normalizeSignPageDimensions(view.pageDimensions),
         ...(normalizedDocs ? { documents: normalizedDocs } : {}),
+        ...(typeof view.commentsEnabled === 'boolean' ? { commentsEnabled: view.commentsEnabled } : {}),
+        ...(Array.isArray(view.comments) ? { comments: view.comments } : {}),
         sharedSummary,
         ...(inPerson ? { inPerson: true } : {}),
+      },
+    };
+  }
+  if (view.state === 'preparing' || view.state === 'prepare_failed') {
+    return {
+      status: 'ok',
+      view: {
+        state: view.state,
+        orgName: view.orgName,
+        title: view.title,
       },
     };
   }
@@ -493,6 +529,20 @@ export async function runSignSubmit(
   ) {
     return { status: 'validation_error', message: 'NUL is not allowed' };
   }
+  if (!parsed.data.consentAccepted) {
+    throw new DomainError(
+      'SIGN_CONSENT_REQUIRED',
+      422,
+      'Electronic signature consent must be accepted before submitting',
+    );
+  }
+  if (resolved.requireEmailOtp && !resolved.otpVerifiedAt) {
+    throw new DomainError(
+      'SIGN_OTP_REQUIRED',
+      403,
+      'Email OTP verification is required before signing',
+    );
+  }
 
   const cleanFields = parsed.data.fields.map((field) => {
     if (field.signaturePngBase64 === undefined) return field;
@@ -500,27 +550,315 @@ export async function runSignSubmit(
     return { ...field, signaturePngBase64: validated.base64 };
   });
 
+  interface SubmitContextField {
+    id: string;
+    fieldKey: string | null;
+    fieldType: string;
+    required: boolean;
+    valueText: string | null;
+    valueChecked: boolean | null;
+    condition: SignFieldCondition | null;
+    formula: SignFieldFormula | null;
+    hasAttachment: boolean;
+  }
+
+  interface FormulaDepositContext {
+    signerId: string;
+    formulaFieldKey: string;
+    depositPercent: number;
+    bankCode: string;
+    accountNumber: string;
+    memoToken: string;
+    targetField: {
+      id: string;
+      signerId: string;
+      fieldType: string;
+      valueText: string | null;
+      filled: boolean;
+    } | null;
+    targetHash: string;
+  }
+
+  type SubmitContextRow =
+    | { status: 'already_used' }
+    | { status: 'otp_required' }
+    | { status: 'not_inspected' }
+    | {
+        status: 'ready';
+        orgId: string;
+        signerId: string;
+        hasLogic: boolean;
+        hasNumber: boolean;
+        dependencyHash: string;
+        dependencyValues: Record<string, SignDependencyFieldValue>;
+        fields: SubmitContextField[];
+        formulaDeposit?: FormulaDepositContext | null;
+      };
+
+  type SubmitContextReady = Extract<SubmitContextRow, { status: 'ready' }>;
+
   type SqlSubmitRow =
     | { status: 'not_found' }
     | { status: 'already_used' }
     | SqlErrorPayload
     | ({ status: 'ok' } & SignPublicSubmitResult);
 
-  const res = await runtime.orgless(async (db) => {
-    const { rows } = await sql<{ result: SqlSubmitRow }>`
-      SELECT ludy_sign.public_submit(
-        ${tokenHash},
-        ${parsed.data.consentAccepted},
-        ${parsed.data.signatureKind ?? null},
-        ${parsed.data.signatureTypedText ?? null},
-        ${JSON.stringify(cleanFields)}::jsonb,
-        ${signIpHash(meta.ip)},
-        ${sanitizeSignUserAgent(meta.userAgent)},
-        ${DEFAULT_MESSAGE_ID_DOMAIN}
-      ) AS result
-    `.execute(db);
-    return rows[0]?.result ?? { status: 'not_found' as const };
-  });
+  const loadSubmitContext = async (): Promise<SubmitContextRow | null> =>
+    runtime.orgless(async (db) => {
+      const { rows } = await sql<{ ctx: SubmitContextRow | null }>`
+        SELECT ludy_sign.public_submit_context(${tokenHash}) AS ctx
+      `.execute(db);
+      return rows[0]?.ctx ?? null;
+    });
+
+  interface ServerEvalPayload {
+    dependencyHash: string;
+    hiddenFieldIds: string[];
+    computedFormulas: Record<string, string>;
+    formulaDeposit?: {
+      targetHash: string;
+      amount: string | null;
+      emvcoPayload: string | null;
+    };
+  }
+
+  const buildEvaluatedSubmission = (
+    submitCtx: SubmitContextReady,
+  ):
+    | {
+        ok: true;
+        fieldsToSend: typeof cleanFields;
+        serverEval: ServerEvalPayload | null;
+      }
+    | { ok: false; message: string } => {
+    const ctxFieldById = new Map(submitCtx.fields.map((f) => [f.id, f]));
+    const submittedById = new Map(cleanFields.map((f) => [f.fieldId, f]));
+
+    // Validate all submitted number fields upfront before evaluating any formulas or conditions.
+    for (const entry of cleanFields) {
+      const meta = ctxFieldById.get(entry.fieldId);
+      if (meta?.fieldType === 'number' && entry.valueText !== undefined) {
+        const trimmed = entry.valueText.trim();
+        if (
+          trimmed.length > 0 &&
+          (trimmed.length > SIGN_NUMERIC_MAX_LENGTH || !SIGN_NUMERIC_VALUE_PATTERN.test(trimmed))
+        ) {
+          return { ok: false, message: 'Number field must contain a valid decimal number' };
+        }
+      }
+    }
+
+    let serverEval: ServerEvalPayload | null = null;
+    let hiddenSet = new Set<string>();
+
+    if (submitCtx.hasLogic) {
+      const answersById: Record<string, SignFieldAnswerInput> = {};
+      for (const f of submitCtx.fields) {
+        const sub = submittedById.get(f.id);
+        const valueText =
+          f.fieldType === 'text'
+            ? sub && sub.valueText !== undefined
+              ? sub.valueText
+              : f.valueText
+            : sub?.valueText;
+        answersById[f.id] = {
+          valueText: valueText ?? null,
+          valueChecked: sub?.valueChecked ?? f.valueChecked ?? null,
+          signaturePngBase64: sub?.signaturePngBase64 ?? null,
+          hasAttachment: f.hasAttachment,
+        };
+      }
+      const evalRes = evaluateSignFieldLogic({
+        fields: submitCtx.fields,
+        answers: answersById,
+        dependencyValues: submitCtx.dependencyValues ?? {},
+        Decimal,
+      });
+      const firstErr = Object.entries(evalRes.formulaErrors)[0];
+      if (firstErr) {
+        const [, errCode] = firstErr;
+        if (errCode === 'DIVISION_BY_ZERO') {
+          return { ok: false, message: 'Formula evaluation failed: division by zero' };
+        }
+        if (errCode === 'NON_NUMERIC_DEPENDENCY') {
+          return { ok: false, message: 'Formula evaluation failed: referenced field is not a valid number' };
+        }
+        if (errCode === 'OVERFLOW') {
+          return { ok: false, message: 'Formula evaluation failed: numeric result exceeds supported range' };
+        }
+        return { ok: false, message: 'Formula evaluation failed' };
+      }
+      hiddenSet = new Set(evalRes.hiddenFieldIds);
+      serverEval = {
+        dependencyHash: submitCtx.dependencyHash,
+        hiddenFieldIds: evalRes.hiddenFieldIds,
+        computedFormulas: evalRes.computedFormulas,
+      };
+    }
+
+    if (submitCtx.formulaDeposit) {
+      const fd = submitCtx.formulaDeposit;
+      let rawTargetValue: string | null = null;
+      if (fd.targetField) {
+        if (fd.targetField.signerId === submitCtx.signerId) {
+          if (!hiddenSet.has(fd.targetField.id)) {
+            if (fd.targetField.fieldType === 'formula') {
+              rawTargetValue = serverEval?.computedFormulas[fd.targetField.id] ?? null;
+            } else if (fd.targetField.fieldType === 'number') {
+              const submittedText = submittedById.get(fd.targetField.id)?.valueText?.trim();
+              rawTargetValue =
+                submittedText && submittedText.length > 0
+                  ? submittedText
+                  : (fd.targetField.valueText?.trim() ?? null);
+            }
+          }
+        } else if (fd.targetField.filled && fd.targetField.valueText) {
+          rawTargetValue = fd.targetField.valueText.trim();
+        }
+      }
+
+      let depositAmount: string | null = null;
+      let emvcoPayload: string | null = null;
+      if (rawTargetValue && SIGN_NUMERIC_VALUE_PATTERN.test(rawTargetValue)) {
+        try {
+          const base = new Decimal(rawTargetValue);
+          if (base.isFinite() && base.gt(0)) {
+            const computed = base
+              .times(fd.depositPercent)
+              .div(100)
+              .toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+            if (computed.isFinite() && computed.gt(0) && computed.lte('9999999999999999')) {
+              depositAmount = computed.toFixed(0);
+              const bank = bankByCode(fd.bankCode);
+              emvcoPayload = buildVietQrEmvcoPayload({
+                bankCode: fd.bankCode,
+                accountNumber: fd.accountNumber,
+                amount: depositAmount,
+                memoToken: fd.memoToken,
+                napasBin: bank?.napasBin ?? null,
+              });
+            }
+          }
+        } catch {
+          depositAmount = null;
+          emvcoPayload = null;
+        }
+      }
+
+      serverEval = {
+        dependencyHash: serverEval?.dependencyHash ?? submitCtx.dependencyHash,
+        hiddenFieldIds: serverEval?.hiddenFieldIds ?? [],
+        computedFormulas: serverEval?.computedFormulas ?? {},
+        formulaDeposit: {
+          targetHash: fd.targetHash,
+          amount: depositAmount,
+          emvcoPayload,
+        },
+      };
+    }
+
+    const fieldsToSend = cleanFields
+      .filter((entry) => {
+        if (hiddenSet.has(entry.fieldId)) return false;
+        const meta = ctxFieldById.get(entry.fieldId);
+        if (meta?.fieldType === 'formula') return false;
+        return true;
+      })
+      .map((entry) => {
+        const meta = ctxFieldById.get(entry.fieldId);
+        if (meta?.fieldType === 'number' && entry.valueText !== undefined) {
+          const trimmed = entry.valueText.trim();
+          if (trimmed.length > 0) {
+            return { ...entry, valueText: trimmed };
+          }
+        }
+        return entry;
+      });
+
+    return { ok: true, fieldsToSend, serverEval };
+  };
+
+  const resolveReadySubmitContext = async (): Promise<
+    | { status: 'not_found' }
+    | { status: 'already_used' }
+    | { status: 'ready'; ctx: SubmitContextReady }
+  > => {
+    const ctx = await loadSubmitContext();
+    if (!ctx) return { status: 'not_found' };
+    if (ctx.status === 'already_used') return { status: 'already_used' };
+    if (ctx.status === 'not_inspected') {
+      throw new DomainError(
+        'SIGN_DOCUMENT_NOT_INSPECTED',
+        409,
+        'Document inspection has not passed yet',
+      );
+    }
+    if (ctx.status === 'otp_required') {
+      throw new DomainError(
+        'SIGN_OTP_REQUIRED',
+        403,
+        'Email OTP verification is required before signing',
+      );
+    }
+    return { status: 'ready', ctx };
+  };
+
+  const initialCtxRes = await resolveReadySubmitContext();
+  if (initialCtxRes.status === 'not_found') return { status: 'not_found' };
+  if (initialCtxRes.status === 'already_used') return { status: 'already_used' };
+
+  let prepared = buildEvaluatedSubmission(initialCtxRes.ctx);
+  if (!prepared.ok) {
+    return { status: 'validation_error', message: prepared.message };
+  }
+
+  const executeSqlSubmit = async (
+    fieldsToSend: typeof cleanFields,
+    serverEval: ServerEvalPayload | null,
+  ): Promise<SqlSubmitRow> =>
+    runtime.orgless(async (db) => {
+      if (serverEval !== null) {
+        const { rows } = await sql<{ result: SqlSubmitRow }>`
+          SELECT ludy_sign.public_submit_evaluated(
+            ${tokenHash},
+            ${parsed.data.consentAccepted},
+            ${parsed.data.signatureKind ?? null},
+            ${parsed.data.signatureTypedText ?? null},
+            ${JSON.stringify(fieldsToSend)}::jsonb,
+            ${signIpHash(meta.ip)},
+            ${sanitizeSignUserAgent(meta.userAgent)},
+            ${DEFAULT_MESSAGE_ID_DOMAIN},
+            ${JSON.stringify(serverEval)}::jsonb
+          ) AS result
+        `.execute(db);
+        return rows[0]?.result ?? { status: 'not_found' as const };
+      }
+      const { rows } = await sql<{ result: SqlSubmitRow }>`
+        SELECT ludy_sign.public_submit(
+          ${tokenHash},
+          ${parsed.data.consentAccepted},
+          ${parsed.data.signatureKind ?? null},
+          ${parsed.data.signatureTypedText ?? null},
+          ${JSON.stringify(fieldsToSend)}::jsonb,
+          ${signIpHash(meta.ip)},
+          ${sanitizeSignUserAgent(meta.userAgent)},
+          ${DEFAULT_MESSAGE_ID_DOMAIN}
+        ) AS result
+      `.execute(db);
+      return rows[0]?.result ?? { status: 'not_found' as const };
+    });
+
+  let res = await executeSqlSubmit(prepared.fieldsToSend, prepared.serverEval);
+  if (res.status === 'error' && res.code === 'STALE_DEPENDENCY') {
+    const retryCtxRes = await resolveReadySubmitContext();
+    if (retryCtxRes.status === 'not_found') return { status: 'not_found' };
+    if (retryCtxRes.status === 'already_used') return { status: 'already_used' };
+    prepared = buildEvaluatedSubmission(retryCtxRes.ctx);
+    if (!prepared.ok) {
+      return { status: 'validation_error', message: prepared.message };
+    }
+    res = await executeSqlSubmit(prepared.fieldsToSend, prepared.serverEval);
+  }
 
   if (res.status === 'not_found') return { status: 'not_found' };
   if (res.status === 'already_used') return { status: 'already_used' };
@@ -1859,4 +2197,77 @@ export async function runSignDepositNotice(
   const deposit = parsePublicDepositSummary(recorded.deposit);
   if (!deposit) return { status: 'not_found' };
   return { status: 'ok', result: { deposit } };
+}
+
+export async function runSignComment(
+  runtime: Runtime,
+  billing: SignBilling,
+  body: unknown,
+  meta: SignRequestMeta,
+  limitToken?: SignTokenLimiterFn,
+): Promise<
+  | { status: 'not_found' }
+  | { status: 'rate_limited'; retryAfterSeconds: number }
+  | { status: 'already_used' }
+  | { status: 'validation_error'; message: string }
+  | { status: 'ok'; result: SignPublicCommentResult }
+> {
+  const rawToken = typeof body === 'object' && body !== null ? (body as Record<string, unknown>).token : undefined;
+  if (!zSignToken.safeParse(rawToken).success) {
+    return { status: 'not_found' };
+  }
+  const tokenHash = tokenHashOf(rawToken as string);
+  const decision = limitToken?.(tokenHash);
+  if (decision && !decision.allowed) {
+    return { status: 'rate_limited', retryAfterSeconds: decision.retryAfterSeconds };
+  }
+
+  const resolved = await resolvePublicToken(runtime, billing, tokenHash, true);
+  if (!resolved) return { status: 'not_found' };
+  if (resolved.inPerson) return { status: 'not_found' };
+  if (resolved.tokenUsed) return { status: 'already_used' };
+
+  const parsed = zSignPublicCommentInput.safeParse(body);
+  if (!parsed.success) {
+    return { status: 'validation_error', message: parsed.error.issues[0]?.message ?? 'Invalid comment payload' };
+  }
+  if (parsed.data.body.includes('\u0000') || parsed.data.quoteExcerpt?.includes('\u0000')) {
+    return { status: 'validation_error', message: 'NUL is not allowed' };
+  }
+  if (!resolved.requireEmailOtp || !resolved.otpVerifiedAt) {
+    throw new DomainError(
+      'SIGN_OTP_REQUIRED',
+      403,
+      'Email OTP verification is required before commenting',
+    );
+  }
+
+  type SqlCommentRow =
+    | { status: 'not_found' }
+    | { status: 'already_used' }
+    | SqlErrorPayload
+    | { status: 'ok'; orgId: string; comment: SignPublicCommentItem };
+
+  const res = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ result: SqlCommentRow }>`
+      SELECT ludy_sign.public_add_comment(
+        ${tokenHash},
+        ${parsed.data.docIndex}::integer,
+        ${parsed.data.pageNumber}::integer,
+        ${parsed.data.quoteExcerpt ?? null},
+        ${parsed.data.body},
+        ${signIpHash(meta.ip)},
+        ${sanitizeSignUserAgent(meta.userAgent)}
+      ) AS result
+    `.execute(db);
+    return rows[0]?.result ?? { status: 'not_found' as const };
+  });
+
+  if (res.status === 'not_found') return { status: 'not_found' };
+  if (res.status === 'already_used') return { status: 'already_used' };
+  if (res.status === 'error') throwSqlDomainError(res);
+  return {
+    status: 'ok',
+    result: { comment: res.comment },
+  };
 }

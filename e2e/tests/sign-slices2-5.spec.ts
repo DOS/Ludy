@@ -85,7 +85,7 @@ test.describe('eSign Slices 2-5 E2E', () => {
     const slug = await createOrg(page, 'E2E eSign S24');
 
     await page.getByRole('navigation').getByRole('link', { name: 'eSign', exact: true }).click();
-    await page.getByRole('navigation').getByRole('link', { name: 'Mẫu tài liệu', exact: true }).click();
+    await page.getByRole('list', { name: 'Các thẻ của màn hình' }).getByRole('link', { name: 'Mẫu tài liệu', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/templates`));
 
     const templateTitle = `Service Addendum Template ${Date.now()}`;
@@ -265,8 +265,9 @@ test.describe('eSign Slices 2-5 E2E', () => {
     expect(session?.access_token).toBeTruthy();
 
     // 1. eSign Settings: Playbook rules, scoped API key, and HMAC webhook validation.
-    await page.getByRole('navigation').getByRole('link', { name: 'eSign', exact: true }).click();
-    await page.getByRole('navigation').getByRole('link', { name: 'Chữ ký số & con dấu', exact: true }).click();
+    await page.getByRole('banner').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByRole('navigation').getByRole('link', { name: 'Kết nối', exact: true }).click();
+    await page.getByRole('link', { name: 'Chữ ký số & con dấu', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/settings`));
 
     // Verify 6 VN SME default playbook rules and add a custom keyword rule.
@@ -377,11 +378,12 @@ test.describe('eSign Slices 2-5 E2E', () => {
     await expect(page.getByTestId('playbook-findings-list')).toContainText('Custom Exclusivity Check');
     await expect(page.getByTestId('playbook-run-rule-btn')).toBeEnabled({ timeout: 20_000 });
 
-    // Verify AI check gracefully surfaces notice when AI endpoint is disabled in E2E stack,
-    // and wait for mutation/invalidation to settle so override uses the current check revision.
-    await page.getByTestId('playbook-run-ai-btn').click();
-    await expect(page.getByTestId('playbook-ai-notice')).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByTestId('playbook-run-ai-btn')).toBeEnabled({ timeout: 20_000 });
+    // AI off in the E2E stack (#6170): the AI check button says so before the click (disabled with its reason), so
+    // there is no after-click notice; the deterministic check above already settled the current check revision.
+    const playbookAi = page.getByTestId('playbook-run-ai-btn');
+    await expect(playbookAi).toHaveAttribute('aria-disabled', 'true');
+    await expect(playbookAi).toHaveAttribute('data-ai-blocked', 'off');
+    await expect(page.getByTestId('playbook-ai-notice')).toHaveCount(0);
 
     // Apply a manual override on the first finding row and assert persisted badge.
     const overrideSelect = page.locator('[data-testid^="playbook-override-select-"]').first();

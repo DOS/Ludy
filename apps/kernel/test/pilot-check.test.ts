@@ -135,6 +135,38 @@ describe('pilot-check settings', () => {
     ]);
   });
 
+  it('requires dedicated EMAIL_UNSUBSCRIBE_KEY when email module is enabled and reminds on 12-month rotation (#543)', () => {
+    const current = Buffer.alloc(32, 11).toString('base64');
+    const previous = Buffer.alloc(32, 12).toString('hex');
+    const emailEnv = { ...READY, LUDY_MODULES: 'finance,email' };
+    expect(failing(emailEnv)).toEqual([
+      'Secrets: EMAIL_UNSUBSCRIBE_KEY (or EMAIL_UNSUBSCRIBE_KEY_FILE) is required on a public deployment when LUDY_MODULES includes email',
+    ]);
+    expect(failing({ ...emailEnv, EMAIL_UNSUBSCRIBE_KEY: READY.EXPORT_ENCRYPTION_KEY })).toEqual([
+      'Secrets: EMAIL_UNSUBSCRIBE_KEY must be separate from EXPORT_ENCRYPTION_KEY',
+    ]);
+    const ctxBytes = Buffer.alloc(32, 13);
+    expect(
+      failing({
+        ...emailEnv,
+        EMAIL_UNSUBSCRIBE_KEY: ctxBytes.toString('base64'),
+        LUDY_CONTEXT_TOKEN_KEY: ctxBytes.toString('base64url'),
+      }),
+    ).toEqual(['Secrets: EMAIL_UNSUBSCRIBE_KEY must be separate from LUDY_CONTEXT_TOKEN_KEY']);
+    expect(failing({ ...emailEnv, EMAIL_UNSUBSCRIBE_KEY: 'change-me' })).toEqual([
+      'Secrets: EMAIL_UNSUBSCRIBE_KEY still has a sample value',
+    ]);
+    expect(failing({ ...emailEnv, EMAIL_UNSUBSCRIBE_KEY: current, EMAIL_UNSUBSCRIBE_KEY_PREVIOUS: previous })).toEqual([]);
+    const reminder = checkEnv({ ...emailEnv, EMAIL_UNSUBSCRIBE_KEY: current, EMAIL_UNSUBSCRIBE_KEY_PREVIOUS: previous }).find(
+      (r) => r.item === 'Email unsubscribe key rotation' && r.status === 'manual',
+    );
+    expect(reminder?.message).toContain('12 months');
+    for (const result of checkEnv({ ...emailEnv, EMAIL_UNSUBSCRIBE_KEY: current, EMAIL_UNSUBSCRIBE_KEY_PREVIOUS: previous })) {
+      expect(result.message).not.toContain(current);
+      expect(result.message).not.toContain(previous);
+    }
+  });
+
   // #2175: JSON logs carry the request and org id, so a public deployment is asked to turn them on; a reminder, never a failure.
   it('recommends LOG_FORMAT=json on a public URL as a manual item, not a failure', () => {
     const logs = (env: Env) => checkEnv(env).filter((r) => r.item === 'Logs');
@@ -556,6 +588,7 @@ describe('pilot-check settings', () => {
       'CROVE_WORKER_DB_PASSWORD',
       'CROVE_PROBER_DB_PASSWORD',
       'CROVE_REPORTER_DB_PASSWORD',
+      'EMAIL_UNSUBSCRIBE_KEY',
       'INBOUND_SECRET',
       'S3_SECRET_ACCESS_KEY',
     ]);
@@ -1014,5 +1047,33 @@ describe('retired CROVE_* fallback env vars are ignored (#3972)', () => {
   it('ignores CROVE_SOURCE_REPO in probeBuildChecks when LUDY_SOURCE_REPO is unset', async () => {
     const result = await probeBuildChecks('https://ludy.example.com', { CROVE_SOURCE_REPO: 'other/repo' }, fakeFetch({}));
     expect(result).toMatchObject({ item: 'RLS matrix', status: 'manual' });
+  });
+});
+
+describe('Meta app secret *_PREVIOUS checks (#2776)', () => {
+  const META_PREVIOUS = [
+    'CHANNEL_META_APP_SECRET_PREVIOUS',
+    'CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS',
+    'CHANNEL_THREADS_APP_SECRET_PREVIOUS',
+    'CHANNEL_META_ADS_APP_SECRET_PREVIOUS',
+    'CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS',
+  ] as const;
+
+  it('refuses sample values, emits manual rotation reminders without printing secrets, and wires compose/.env.example', () => {
+    for (const name of META_PREVIOUS) {
+      expect(failing({ ...READY, [name]: 'change-me' })).toContain(`Secrets: ${name} still has a sample value`);
+      const prevSecret = fake(`old-${name}`, 32);
+      const results = checkEnv({ ...READY, [name]: prevSecret });
+      const reminder = results.find((r) => r.item === 'Meta app secret rotation' && r.status === 'manual');
+      expect(reminder?.message, name).toContain(name);
+      for (const r of results) expect(r.message).not.toContain(prevSecret);
+    }
+
+    const compose = readFileSync(fileURLToPath(new URL('../../../docker-compose.yml', import.meta.url)), 'utf8');
+    const example = readFileSync(fileURLToPath(new URL('../../../.env.example', import.meta.url)), 'utf8');
+    for (const name of META_PREVIOUS) {
+      expect(compose, name).toContain(`${name}: \${${name}:-}`);
+      expect(example, name).toMatch(new RegExp(`^${name}=$`, 'm'));
+    }
   });
 });

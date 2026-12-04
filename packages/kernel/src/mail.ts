@@ -46,6 +46,21 @@ export async function mailAddressHash(ctx: Pick<CommandContext, 'trx'>, address:
   return hash;
 }
 
+// Keyed hashes for a deduplicated batch of addresses in one round trip.
+export async function mailAddressHashes(ctx: Pick<CommandContext, 'trx'>, addresses: readonly string[]): Promise<Map<string, string>> {
+  const unique = [...new Set(addresses)];
+  const out = new Map<string, string>();
+  if (unique.length === 0) return out;
+  const { rows } = await sql<{ email: string; hash: string | null }>`
+    SELECT e AS email, ludy_kernel.mail_address_hash(e) AS hash
+      FROM pg_catalog.unnest(${unique}::text[]) AS e`.execute(ctx.trx);
+  for (const r of rows) {
+    if (!r.hash) throw new DomainError('VALIDATION', 422, 'Địa chỉ email trống');
+    out.set(r.email, r.hash);
+  }
+  return out;
+}
+
 // Soft bounces (#539, Email plan §3.3): SOFT_BOUNCE_LIMIT of them within SOFT_BOUNCE_WINDOW_MS suppress marketing to
 // the address for SOFT_BOUNCE_PAUSE_MS after the last one. Worked out from mail_event when a marketing mail is
 // written, so the pause ends by itself and no row has to be lifted.
@@ -109,18 +124,97 @@ export interface MailRecord {
   messageIdHeader: string;
 }
 
-// Writes the mail_message row for one mail, as suppressed when the address is suppressed for its stream.
-export async function createMailMessage(ctx: CommandContext, mail: MailToSend): Promise<MailRecord> {
-  const to = mail.to.trim().toLowerCase();
-  // One mailbox: a list in this field would go to every address in it and slip past the suppression check, which hashes the whole string.
-  if (!isMailAddress(to)) throw new DomainError('VALIDATION', 422, 'Địa chỉ email người nhận không hợp lệ');
-  const hash = await mailAddressHash(ctx, to);
-  const status = (await isSuppressed(ctx, hash, mail.stream, ctx.now)) ? 'suppressed' : mail.status;
-  const messageIdHeader = `<${randomUUID()}@${mail.messageIdDomain ?? deploymentMessageIdDomain ?? DEFAULT_MESSAGE_ID_DOMAIN}>`;
-  const row = await ctx.trx
-    .insertInto('ludy_kernel.mail_message')
-    .values({
+// Writes a batch of mail_message rows with batched hash and suppression lookups.
+export async function batchCreateMailMessages(ctx: CommandContext, mails: readonly MailToSend[]): Promise<MailRecord[]> {
+  if (mails.length === 0) return [];
+  const normalized = mails.map((mail) => {
+    const to = mail.to.trim().toLowerCase();
+    // One mailbox: a list in this field would go to every address in it and slip past the suppression check, which hashes the whole string.
+    if (!isMailAddress(to)) throw new DomainError('VALIDATION', 422, 'Địa chỉ email người nhận không hợp lệ');
+    return { mail, to };
+  });
+
+  const hashesByTo = await mailAddressHashes(
+    ctx,
+    normalized.map((n) => n.to),
+  );
+  const uniqueHashes = [...new Set(hashesByTo.values())];
+  const suppressionScopes = new Map<string, Set<MailScope>>();
+  if (uniqueHashes.length > 0) {
+    const liveRows = await ctx.trx
+      .selectFrom('ludy_kernel.mail_suppression')
+      .select(['to_hash', 'scope'])
+      .where('org_id', '=', ctx.orgId)
+      .where('to_hash', 'in', uniqueHashes)
+      .where('lifted_at', 'is', null)
+      .execute();
+    for (const r of liveRows) {
+      let set = suppressionScopes.get(r.to_hash);
+      if (!set) {
+        set = new Set();
+        suppressionScopes.set(r.to_hash, set);
+      }
+      set.add(r.scope as MailScope);
+    }
+  }
+
+  const marketingHashes = new Set<string>();
+  for (const n of normalized) {
+    if (n.mail.stream === 'marketing') {
+      const h = hashesByTo.get(n.to)!;
+      const scopes = suppressionScopes.get(h);
+      if (!scopes?.has('all') && !scopes?.has('marketing')) {
+        marketingHashes.add(h);
+      }
+    }
+  }
+  const softBounceSuppressed = new Set<string>();
+  if (marketingHashes.size > 0) {
+    const since = new Date(ctx.now.getTime() - SOFT_BOUNCE_PAUSE_MS - SOFT_BOUNCE_WINDOW_MS);
+    const { rows: sbRows } = await sql<{ to_hash: string; at: Date }>`
+      SELECT m.to_hash, e.occurred_at AS at
+        FROM ludy_kernel.mail_event e
+        JOIN ludy_kernel.mail_message m ON m.org_id = e.org_id AND m.id = e.message_id
+       WHERE e.org_id = ${ctx.orgId}::uuid
+         AND m.to_hash = ANY(${[...marketingHashes]}::text[])
+         AND e.kind = 'bounce_soft'
+         AND e.occurred_at >= ${since}
+       ORDER BY m.to_hash, e.occurred_at`.execute(ctx.trx);
+    const byHash = new Map<string, Date[]>();
+    for (const r of sbRows) {
+      let arr = byHash.get(r.to_hash);
+      if (!arr) {
+        arr = [];
+        byHash.set(r.to_hash, arr);
+      }
+      arr.push(r.at);
+    }
+    for (const [h, ats] of byHash) {
+      const paused = ats.some(
+        (at, i) =>
+          i >= SOFT_BOUNCE_LIMIT - 1 &&
+          at.getTime() >= ctx.now.getTime() - SOFT_BOUNCE_PAUSE_MS &&
+          at.getTime() - (ats[i - SOFT_BOUNCE_LIMIT + 1]?.getTime() ?? Number.NEGATIVE_INFINITY) < SOFT_BOUNCE_WINDOW_MS,
+      );
+      if (paused) softBounceSuppressed.add(h);
+    }
+  }
+
+  const createdBy = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+  const records: MailRecord[] = [];
+  const values = normalized.map(({ mail, to }) => {
+    const hash = hashesByTo.get(to)!;
+    const scopes = suppressionScopes.get(hash);
+    const suppressed = Boolean(
+      scopes?.has('all') || (mail.stream === 'marketing' && (scopes?.has('marketing') || softBounceSuppressed.has(hash))),
+    );
+    const status: MailRecord['status'] = suppressed ? 'suppressed' : mail.status;
+    const id = randomUUID();
+    const messageIdHeader = `<${randomUUID()}@${mail.messageIdDomain ?? deploymentMessageIdDomain ?? DEFAULT_MESSAGE_ID_DOMAIN}>`;
+    records.push({ id, status, messageIdHeader });
+    return {
       org_id: ctx.orgId,
+      id,
       stream: mail.stream,
       source: mail.source,
       source_id: mail.sourceId ?? null,
@@ -131,18 +225,30 @@ export async function createMailMessage(ctx: CommandContext, mail: MailToSend): 
       payload: mail.payload ? JSON.stringify(mail.payload) : null,
       message_id_header: messageIdHeader,
       status,
-      ...(status === 'suppressed' && mail.status === 'suppressed' && mail.errorCode ? { error_code: mail.errorCode.slice(0, 200) } : {}),
-      created_by: ctx.actor.type === 'user' ? ctx.actor.userId : null,
-    })
-    .returning('id')
-    .executeTakeFirstOrThrow();
-  return { id: row.id, status, messageIdHeader };
+      error_code: status === 'suppressed' && mail.status === 'suppressed' && mail.errorCode ? mail.errorCode.slice(0, 200) : null,
+      created_by: createdBy,
+    };
+  });
+
+  await ctx.trx.insertInto('ludy_kernel.mail_message').values(values).execute();
+  return records;
+}
+
+// Writes the mail_message row for one mail, as suppressed when the address is suppressed for its stream.
+export async function createMailMessage(ctx: CommandContext, mail: MailToSend): Promise<MailRecord> {
+  const [record] = await batchCreateMailMessages(ctx, [mail]);
+  return record!;
 }
 
 const zSource = z
   .string()
   .max(100)
   .regex(/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/);
+
+// The source a caller of the two generic queue commands below may name (#5798). The Meetings mail sources (`meetings.morning`, `meetings.weekly`, the follow-up, summary-ready and tracked-word alert
+// mails) are written only by their own commands: the morning briefing's render-time context takes a row with source `meetings.morning` and a member as proof that the mail is that member's briefing,
+// so a generic command must not be able to mint one. Neither command has a route today; the refusal keeps it so if one is ever added.
+const zCallerSource = zSource.refine((value) => !value.startsWith('meetings.'), 'reserved source');
 
 export interface DirectMail {
   messageId: string;
@@ -281,6 +387,9 @@ export const liftMailSuppression = defineCommand({
     if (!live) throw new DomainError('NOT_SUPPRESSED', 404, 'Địa chỉ này không bị chặn');
     if (live.reason === 'complaint') {
       throw new DomainError('MAIL_COMPLAINT_LIFT', 409, 'Người nhận đã báo thư là spam; chỉ chính họ đăng ký lại mới bỏ chặn được');
+    }
+    if (live.reason === 'erasure') {
+      throw new DomainError('MAIL_ERASURE_LIFT', 409, 'Địa chỉ này đã bị xóa theo yêu cầu bảo vệ dữ liệu cá nhân và không thể bỏ chặn');
     }
     await ctx.trx
       .updateTable('ludy_kernel.mail_suppression')
@@ -478,16 +587,60 @@ export const beginQueuedMail = defineCommand({
       if (mail.attempts >= MAIL_MAX_ATTEMPTS) return { action: 'none', reason: 'ATTEMPTS' };
     }
     if (!mail.to_address) return stop(ctx, mail.id, again, 'NO_ADDRESS');
-    if (await isSuppressed(ctx, mail.to_hash, mail.stream, ctx.now)) {
+    const rawPayload = mail.payload && typeof mail.payload === 'object' && !Array.isArray(mail.payload) ? (mail.payload as Record<string, unknown>) : {};
+    const cpParse = zId.safeParse(rawPayload.contactPointId);
+    const payloadCpId = cpParse.success ? cpParse.data : null;
+    const topicParse = zId.safeParse(rawPayload.topicId);
+    const payloadTopicId = topicParse.success ? topicParse.data : null;
+    let appDisabled = false;
+    let topicNotSubscribed = false;
+    if (mail.stream === 'marketing' && payloadCpId && payloadTopicId) {
+      const emailOn = ctx.appEnabled ? await ctx.appEnabled('email') : ctx.installed('email');
+      if (!emailOn) {
+        appDisabled = true;
+      } else {
+        const subRow = await ctx.trx
+          .selectFrom('ludy_email.subscription as s')
+          .innerJoin('ludy_kernel.contact_point as cp', (join) =>
+            join.onRef('cp.org_id', '=', 's.org_id').onRef('cp.id', '=', 's.contact_point_id'),
+          )
+          .select(['s.status', 'cp.value_norm'])
+          .where('s.org_id', '=', ctx.orgId)
+          .where('s.contact_point_id', '=', payloadCpId)
+          .where('s.topic_id', '=', payloadTopicId)
+          .where('cp.kind', '=', 'email')
+          .where('cp.erased_at', 'is', null)
+          .where('cp.value_norm', 'is not', null)
+          .executeTakeFirst();
+        if (
+          subRow?.status !== 'subscribed' ||
+          !subRow.value_norm ||
+          (await mailAddressHash(ctx, subRow.value_norm)) !== mail.to_hash
+        ) {
+          topicNotSubscribed = true;
+        }
+      }
+    }
+    if (appDisabled || topicNotSubscribed || (await isSuppressed(ctx, mail.to_hash, mail.stream, ctx.now))) {
       // A queued mail is stopped before any call; one whose last send is unknown is not tried again.
+      const suppressCode = appDisabled ? 'MODULE_OFF' : topicNotSubscribed ? 'UNSUBSCRIBED_TOPIC' : 'SUPPRESSED';
+      const suppressionCode = appDisabled ? 'email_app_disabled' : topicNotSubscribed ? 'topic_unsubscribed' : null;
       await ctx.trx
         .updateTable('ludy_kernel.mail_message')
-        .set(again ? { status: 'failed', error_code: 'SUPPRESSED', updated_at: ctx.now } : { status: 'suppressed', updated_at: ctx.now })
+        .set(
+          again
+            ? { status: 'failed', error_code: suppressCode, updated_at: ctx.now }
+            : { status: 'suppressed', ...(appDisabled || topicNotSubscribed ? { error_code: suppressCode } : {}), updated_at: ctx.now },
+        )
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', mail.id)
         .execute();
-      await settleConversationReply(ctx, mail.id, 'failed', 'SUPPRESSED');
-      ctx.audit({ message_id: mail.id, outcome: 'suppressed' });
+      await settleConversationReply(ctx, mail.id, 'failed', suppressCode);
+      ctx.audit({
+        message_id: mail.id,
+        outcome: 'suppressed',
+        ...(suppressionCode ? { suppression_code: suppressionCode } : {}),
+      });
       return { action: 'suppressed' };
     }
     const attempt = mail.attempts + 1;
@@ -625,7 +778,7 @@ export const MAIL_PAYLOAD_MAX_BYTES = 64 * 1024;
 export const queueContactMail = defineCommand({
   name: 'kernel.mail.contact.queue',
   input: z.object({
-    source: zSource,
+    source: zCallerSource,
     sourceId: zId.optional(),
     templateKey: zSource,
     // One line: a subject never carries a line break or a control character.
@@ -668,7 +821,7 @@ export const queueMemberMail = defineCommand({
   name: 'kernel.mail.members.queue',
   input: z.object({
     userIds: z.array(zId).min(1).max(200),
-    source: zSource,
+    source: zCallerSource,
     sourceId: zId.optional(),
     templateKey: zSource,
     subject: z

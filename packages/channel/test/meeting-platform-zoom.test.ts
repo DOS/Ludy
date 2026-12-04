@@ -185,6 +185,35 @@ describe('ZoomMeetingPlatform.list', () => {
     expect(listed[0]?.call).toBeUndefined();
   });
 
+  it('never cuts a title inside a surrogate pair, so the row stays well formed (#5877)', async () => {
+    const files = [{ id: 'f', file_type: 'M4A', file_size: 10, recording_type: 'audio_only', status: 'completed', download_url: 'https://us02web.zoom.us/rec/download/x' }];
+    const emoji = '\u{1F600}';
+    const at = (uuid: string, topic: string) => ({ uuid, topic, start_time: '2026-11-17T01:00:00Z', duration: 10, recording_files: files });
+    const { adapter } = zoom([
+      {
+        json: {
+          meetings: [
+            // The emoji is units 199 and 200 of 205: the cut would leave its high half.
+            at('straddles', `${'a'.repeat(199)}${emoji}tail`),
+            // The emoji ends exactly at unit 200: it stays.
+            at('fits', `${'b'.repeat(198)}${emoji}tail`),
+            // A lone surrogate in the topic becomes U+FFFD, and a cut right after it is clean.
+            at('lone', `${'c'.repeat(10)}\ud83d${'c'.repeat(300)}`),
+          ],
+        },
+      },
+    ]);
+    const listed = await adapter.list(CREDENTIAL, SINCE);
+    const title = (id: string) => listed.find((r) => r.id === id)?.title ?? '';
+    expect(title('straddles')).toBe('a'.repeat(199));
+    expect(title('fits')).toBe(`${'b'.repeat(198)}${emoji}`);
+    expect(title('lone')).toBe(`${'c'.repeat(10)}\uFFFD${'c'.repeat(189)}`);
+    for (const row of listed) {
+      expect(row.title.isWellFormed()).toBe(true);
+      expect(row.title.length).toBeLessThanOrEqual(200);
+    }
+  });
+
   it('omits call when Zoom omits or returns a malformed numeric meeting id', async () => {
     const files = [{ id: 'f', file_type: 'M4A', file_size: 10, recording_type: 'audio_only', status: 'completed', download_url: 'https://us02web.zoom.us/rec/download/x' }];
     const { adapter } = zoom([
@@ -478,6 +507,32 @@ describe('Zoom\'s transcript file', () => {
     expect(parsed.entries).toHaveLength(6);
     expect(() => adapter.parseTranscript(new TextEncoder().encode('WEBVTT\n'))).toThrow(expect.objectContaining({ code: 'no_transcript' }));
     expect(() => adapter.parseTranscript(new Uint8Array(ZOOM_TRANSCRIPT_MAX_BYTES + 1))).toThrow(expect.objectContaining({ code: 'too_large' }));
+  });
+
+  it('strips variation selectors (U+FE00-FE0F, U+E0100-E01EF) from speaker labels and text while keeping emoji presentation (#6188)', () => {
+    const vtt = [
+      'WEBVTT',
+      '',
+      '1',
+      '00:00:01.000 --> 00:00:02.000',
+      'Minh\u{E0101}\uFE0F: B\u00E1o\u{E0101} c\u00E1o\uFE0F \u2600\uFE0F\u{E0102}',
+      '',
+      '2',
+      '00:00:03.000 --> 00:00:04.000',
+      '\u{E0101}\uFE0F',
+      '',
+      '3',
+      '00:00:05.000 --> 00:00:06.000',
+      '<v Hoa\u{E0101}>D\u1EA1\u{E0101}</v>',
+      '',
+    ].join('\n');
+    const direct = parseZoomVtt(vtt).entries;
+    expect(direct).toEqual([
+      { startSeconds: 1, endSeconds: 2, speaker: 'Minh', text: 'B\u00E1o c\u00E1o \u2600\uFE0F' },
+      { startSeconds: 5, endSeconds: 6, speaker: 'Hoa', text: 'D\u1EA1' },
+    ]);
+    const { adapter } = zoom([{ json: {} }]);
+    expect(adapter.parseTranscript(new TextEncoder().encode(vtt)).entries).toEqual(direct);
   });
 });
 

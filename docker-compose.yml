@@ -41,8 +41,13 @@ services:
       AUTH_ISSUER: ${AUTH_ISSUER:-crove-auth}
       ADMIN_DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:-local-postgres-password}@db:5432/postgres
       DATABASE_URL: postgres://ludy_app:${LUDY_APP_DB_PASSWORD:-local-app-password}@db:5432/postgres
-      # The context token key (#1822): migrate installs it in the database; the same value goes to ludy below.
+      # The context token key (#1822): migrate installs it in the database; the same value goes to ludy below. Set
+      # LUDY_CONTEXT_TOKEN_KEY to bring your own; otherwise migrate creates a key file on the `context-token` volume
+      # at first start (docs/runbooks/context-token-key.md). A volume of its own: migrate never sees the `keys` one.
       LUDY_CONTEXT_TOKEN_KEY: ${LUDY_CONTEXT_TOKEN_KEY:-}
+      LUDY_CONTEXT_TOKEN_KEY_FILE: /data/context-token/key
+    volumes:
+      - context-token:/data/context-token
     depends_on:
       db:
         condition: service_healthy
@@ -168,8 +173,10 @@ services:
       AUTH_STEP_UP: ${AUTH_STEP_UP:-required}
       DATABASE_URL: postgres://ludy_app:${LUDY_APP_DB_PASSWORD:-local-app-password}@db:5432/postgres
       WORKER_DATABASE_URL: postgres://ludy_worker:${LUDY_WORKER_DB_PASSWORD:-local-worker-password}@db:5432/postgres
-      # Signs every user context the app enters (#1822, ADR-0028 section 9); the value migrate installed.
+      # Signs every user context the app enters (#1822, ADR-0028 section 9): the value migrate installed, from the
+      # setting or the key file migrate created. Required: the app does not start without it.
       LUDY_CONTEXT_TOKEN_KEY: ${LUDY_CONTEXT_TOKEN_KEY:-}
+      LUDY_CONTEXT_TOKEN_KEY_FILE: /data/context-token/key
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
       # A web app served from another origin (#2261): where people open it, and the origins the API answers CORS for.
       # Both empty (self-host): the app is served from PUBLIC_URL and no CORS header is sent.
@@ -207,6 +214,8 @@ services:
       SUPPORT_URL: ${SUPPORT_URL:-}
       # The browser extension ids that may sign in (#2740); empty keeps the Chrome Web Store build's id (#3010); a list replaces it.
       EXTENSION_IDS: ${EXTENSION_IDS:-}
+      # Ludy Desktop sign-in (#4586): on by default; set to off to refuse desktop sign-in codes and token exchanges.
+      DESKTOP_SIGN_IN: ${DESKTOP_SIGN_IN:-on}
       # The MCP endpoint and its OAuth 2.1 authorization server (ADR-0051, #2975): off unless OAUTH_SERVER=on, which needs OAUTH_JWKS and OAUTH_COOKIE_KEYS
       # (docs/runbooks/mcp-endpoint.md) and APP_URL, when set, to be PUBLIC_URL's own origin.
       OAUTH_SERVER: ${OAUTH_SERVER:-off}
@@ -245,6 +254,7 @@ services:
       SMTP_FROM: ${SMTP_FROM:-noreply@ludy.local}
       # smtp (above), resend (RESEND_*) or ses (SES_*): Ludy's own mails and delivery event webhooks (#539, #4960).
       MAIL_PROVIDER: ${MAIL_PROVIDER:-smtp}
+      MAIL_SPF_INCLUDE: ${MAIL_SPF_INCLUDE:-}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       RESEND_WEBHOOK_SECRET: ${RESEND_WEBHOOK_SECRET:-}
       SES_REGION: ${SES_REGION:-}
@@ -295,6 +305,7 @@ services:
       AI_PRICE_OUTPUT_PER_MTOK: ${AI_PRICE_OUTPUT_PER_MTOK:-0}
       AI_DEFAULT_MONTHLY_BUDGET: ${AI_DEFAULT_MONTHLY_BUDGET:-}
       API_RATE_LIMIT_PER_MINUTE: ${API_RATE_LIMIT_PER_MINUTE:-600}
+      LUDY_API_REPLICAS: ${LUDY_API_REPLICAS:-1}
       # The all-in-one role on a public PUBLIC_URL starts only with true (the pilot runs api and worker apart, #2118).
       LUDY_ALLOW_ALL_IN_ONE: ${LUDY_ALLOW_ALL_IN_ONE:-}
       # Realtime invalidation over SSE (/api/stream): one LISTEN connection per API process (see .env.example).
@@ -307,6 +318,10 @@ services:
       EXPORT_RETENTION_DAYS: ${EXPORT_RETENTION_DAYS:-35}
       EXPORT_ENCRYPTION_KEY: ${EXPORT_ENCRYPTION_KEY:-}
       EXPORT_ENCRYPTION_KEY_PREVIOUS: ${EXPORT_ENCRYPTION_KEY_PREVIOUS:-}
+      # Dedicated HMAC-SHA256 key ring for signed Email E6 unsubscribe links (32 random bytes, 12-month rotation overlap).
+      EMAIL_UNSUBSCRIBE_KEY: ${EMAIL_UNSUBSCRIBE_KEY:-}
+      EMAIL_UNSUBSCRIBE_KEY_PREVIOUS: ${EMAIL_UNSUBSCRIBE_KEY_PREVIOUS:-}
+      EMAIL_UNSUBSCRIBE_KEY_FILE: /data/keys/email-unsubscribe.key
       # Days after an org's newest export before the operator's org-purge may close it (issue #1024, 30 at least).
       ORG_PURGE_MIN_DAYS: ${ORG_PURGE_MIN_DAYS:-30}
       # Files stay on the `files` volume unless STORAGE=s3 (see .env.example).
@@ -329,6 +344,8 @@ services:
       # Retention holds on posted invoice files with STORAGE=s3 (#1009, docs/runbooks/evidence-holds.md); 0: none.
       EVIDENCE_LOCK_DAYS: ${EVIDENCE_LOCK_DAYS:-3650}
       S3_PRESIGNED_URLS: ${S3_PRESIGNED_URLS:-true}
+      # auto (default) or off: never sign the 60 second read URLs platforms fetch media by (#2208).
+      S3_PLATFORM_FETCH_URLS: ${S3_PLATFORM_FETCH_URLS:-auto}
       S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-}
       UPLOAD_COMPLETE_CONCURRENCY: ${UPLOAD_COMPLETE_CONCURRENCY:-4}
       MEDIA_UPLOAD_REQUEST_TIMEOUT_S: ${MEDIA_UPLOAD_REQUEST_TIMEOUT_S:-2700}
@@ -392,7 +409,9 @@ services:
       CHANNEL_META_APP_SECRET_PREVIOUS: ${CHANNEL_META_APP_SECRET_PREVIOUS:-}
       CHANNEL_INSTAGRAM_APP_ID: ${CHANNEL_INSTAGRAM_APP_ID:-}
       CHANNEL_INSTAGRAM_APP_SECRET: ${CHANNEL_INSTAGRAM_APP_SECRET:-}
+      CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS: ${CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS:-}
       CHANNEL_META_WEBHOOK_VERIFY_TOKEN: ${CHANNEL_META_WEBHOOK_VERIFY_TOKEN:-}
+      CHANNEL_META_PREVIOUS_SIGNATURES: ${CHANNEL_META_PREVIOUS_SIGNATURES:-true}
       CHANNEL_FACEBOOK_HISTORY: ${CHANNEL_FACEBOOK_HISTORY:-true}
       CHANNEL_WHATSAPP_APP_SECRET: ${CHANNEL_WHATSAPP_APP_SECRET:-}
       CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS: ${CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS:-}
@@ -402,8 +421,10 @@ services:
       CHANNEL_YOUTUBE_HISTORY: ${CHANNEL_YOUTUBE_HISTORY:-true}
       CHANNEL_META_ADS_APP_ID: ${CHANNEL_META_ADS_APP_ID:-}
       CHANNEL_META_ADS_APP_SECRET: ${CHANNEL_META_ADS_APP_SECRET:-}
+      CHANNEL_META_ADS_APP_SECRET_PREVIOUS: ${CHANNEL_META_ADS_APP_SECRET_PREVIOUS:-}
       CHANNEL_META_ADS_WRITE_APP_ID: ${CHANNEL_META_ADS_WRITE_APP_ID:-}
       CHANNEL_META_ADS_WRITE_APP_SECRET: ${CHANNEL_META_ADS_WRITE_APP_SECRET:-}
+      CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS: ${CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS:-}
       CHANNEL_ZALO_APP_ID: ${CHANNEL_ZALO_APP_ID:-}
       CHANNEL_ZALO_APP_SECRET: ${CHANNEL_ZALO_APP_SECRET:-}
       CHANNEL_ZALO_OA_SECRET_KEY: ${CHANNEL_ZALO_OA_SECRET_KEY:-}
@@ -412,6 +433,7 @@ services:
       CHANNEL_ZALO_MEDIA_HOSTS: ${CHANNEL_ZALO_MEDIA_HOSTS:-}
       CHANNEL_THREADS_APP_ID: ${CHANNEL_THREADS_APP_ID:-}
       CHANNEL_THREADS_APP_SECRET: ${CHANNEL_THREADS_APP_SECRET:-}
+      CHANNEL_THREADS_APP_SECRET_PREVIOUS: ${CHANNEL_THREADS_APP_SECRET_PREVIOUS:-}
       CHANNEL_LINKEDIN_CLIENT_ID: ${CHANNEL_LINKEDIN_CLIENT_ID:-}
       CHANNEL_LINKEDIN_CLIENT_SECRET: ${CHANNEL_LINKEDIN_CLIENT_SECRET:-}
       CHANNEL_LINKEDIN_ORGANIZATIONS: ${CHANNEL_LINKEDIN_ORGANIZATIONS:-false}
@@ -429,6 +451,7 @@ services:
       ZOOM_OAUTH_CLIENT_SECRET: ${ZOOM_OAUTH_CLIENT_SECRET:-}
       ZOOM_WEBHOOK_SECRET_TOKEN: ${ZOOM_WEBHOOK_SECRET_TOKEN:-}
       ZOOM_WEBHOOK_SECRET_TOKEN_PREVIOUS: ${ZOOM_WEBHOOK_SECRET_TOKEN_PREVIOUS:-}
+      MEETINGS_BOT_ZOOM_RTMS: ${MEETINGS_BOT_ZOOM_RTMS:-off}
       TEAMS_OAUTH_CLIENT_ID: ${TEAMS_OAUTH_CLIENT_ID:-}
       TEAMS_OAUTH_CLIENT_SECRET: ${TEAMS_OAUTH_CLIENT_SECRET:-}
       MEETINGS_GOOGLE_CLIENT_ID: ${MEETINGS_GOOGLE_CLIENT_ID:-}
@@ -447,6 +470,7 @@ services:
       - files:/data/files
       - archive:/data/archive
       - keys:/data/keys
+      - context-token:/data/context-token:ro
       - status:/data/status:ro
     ports:
       # Loopback only. Put a TLS reverse proxy in front (and set PUBLIC_URL) to serve other machines.
@@ -455,6 +479,8 @@ services:
       default:
       extract:
       media:
+      # The bot's chunk endpoint is the kernel's own port (ludy-bot profile, #6100); no other service is on this network.
+      bot:
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -525,6 +551,37 @@ services:
       MEDIA_BODY_TIMEOUT_MS: ${MEDIA_BODY_TIMEOUT_MS:-300000}
     networks:
       media:
+
+  # The meeting bot's stream reader (L4b-4 and L4b-5, #6082, #6100, ADR-0052), off by default: it starts only with `--profile bot` and nothing in the default stack starts it.
+  # One run reads one Zoom RTMS stream: the worker that starts it (a later slice) hands it the short-lived grant on standard input (`docker compose run -T --rm ludy-bot < grant.json`), never
+  # in an argument or an environment variable, so the container needs `stdin_open` and no variables of its own. No credentials, no database client, no published port.
+  # What holds it if the process is subverted: a memory limit (a frame is checked for size only after it is whole, so the limit is the real ceiling), a read-only root, no capabilities, no new privileges, a small tmpfs.
+  # Network: it must reach Zoom's RTMS media hosts and the kernel, and nothing else. The `bot` network cannot be `internal` (the bot has to reach the internet for Zoom), and Docker cannot filter by host name, so
+  # Docker alone does NOT close the route. Two things hold it: the in-process allowlist (BOT_ALLOWED_HOSTS, Zoom by default) refuses any other stream address in the grant, and the OPERATOR's egress rule for the
+  # `bot` network (a host firewall or an egress proxy) must allow only the Zoom RTMS hosts and the kernel's chunk endpoint, and must block the cloud metadata address (169.254.169.254) and the host gateway
+  # (the Docker bridge's gateway address, which reaches the host's own services). Until that rule is in place do not start this profile on a host that holds cloud credentials. The kernel is the only other
+  # service on the `bot` network; the pilot and split layouts do not carry this service yet (nothing starts the bot until #6081 and #6084).
+  ludy-bot:
+    build:
+      context: .
+      dockerfile: apps/bot/Dockerfile
+    image: ludy-bot:local
+    profiles: ['bot']
+    stdin_open: true
+    restart: 'no'
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${BOT_MEM_LIMIT:-128m}
+    memswap_limit: ${BOT_MEM_LIMIT:-128m}
+    cpus: 0.5
+    pids_limit: 64
+    networks:
+      bot:
 
   # Health prober and alerts (plan §4.13), off by default: `docker compose --profile prober up -d`. Checks every
   # PROBER_INTERVAL_SECONDS and posts to ALERT_WEBHOOK_URL (stdout when unset). Test the path with
@@ -635,11 +692,14 @@ networks:
     internal: true
   media:
     internal: true
+  # Only the kernel and the bot (profile `bot`). Not internal: the bot must reach Zoom, so the route to everything else is closed by the operator's egress rule, not by Docker.
+  bot:
 
 volumes:
   db-data:
   files:
   archive:
   keys:
+  context-token:
   # The prober's last result for the status page (#678): written by the prober, read by the API.
   status:

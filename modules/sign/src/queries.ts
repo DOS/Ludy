@@ -14,16 +14,26 @@ import {
   SIGN_BY_SOURCE_MAX,
   zId,
   zSignDrafterRenderPdfInput,
+  zSignFollowupRenderPdfInput,
   type SignDrafterRenderPdfResult,
   type SignEnvelopeBySourceItem,
+  type SignEnvelopeLineageNode,
+  type SignEnvelopeLineageResult,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { isSignAiStoppedOnTrx } from './ai.ts';
+import { listEnvelopeApprovalStepsWithNames, signApprovalQueries } from './approval.ts';
 import { signSignalQueries } from './signals.ts';
 import { signApiKeyQueries } from './api-keys.ts';
-import { renderStarterContractPdf } from './contract-drafter.ts';
+import {
+  relationshipToFollowupTemplateKind,
+  renderFollowupContractPdf,
+  renderStarterContractPdf,
+} from './contract-drafter.ts';
 import { formatEnvelopeDeposit, signDepositQueries } from './deposit.ts';
+import { signCommentQueries } from './comments.ts';
 import { signDocxConvertQueries } from './docx-convert.ts';
+import { signDossierQueries } from './dossier.ts';
 import { signEnvelopeDocumentQueries } from './envelope-documents.ts';
 import { signMcpQueries } from './mcp.ts';
 import type { SigningEventChainRow } from './events.ts';
@@ -44,13 +54,17 @@ import type { SignFieldForSeal, SignSignerForSeal } from './sealing.ts';
 import { SIGN_PRE_EXPIRY_REMIND_MAIL_SOURCE } from './sign-mail.ts';
 import {
   SIGN_WRITERS,
+  isDirectLinkEnvelopeInTrx,
   parseDetectedTags,
+  parseFieldCondition,
+  parseFieldFormula,
   parseFieldOptions,
   parsePageDimensions,
   parseSharedSummary,
   resolvePrimaryEnvelopeDocMap,
 } from './shared.ts';
 import { signVaultQueries } from './vault.ts';
+import { signPageTextQueries } from './page-text.ts';
 
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -68,6 +82,11 @@ function assertSystem(ctx: QueryContext): void {
 
 const isoOrNull = (value: Date | string | null): string | null =>
   value === null ? null : new Date(value).toISOString();
+
+const dateOrNull = (value: Date | string | null | undefined): string | null => {
+  if (!value) return null;
+  return value instanceof Date ? value.toISOString().slice(0, 10) : String(value).slice(0, 10);
+};
 
 export const envelopeList = defineQuery({
   name: 'sign.envelope.list',
@@ -88,6 +107,8 @@ export const envelopeList = defineQuery({
         'routing_mode',
         'source_kind',
         'source_id',
+        'parent_envelope_id',
+        'relationship_kind',
         'source_file_id',
         'inspect_status',
         'seal_status',
@@ -100,6 +121,9 @@ export const envelopeList = defineQuery({
         'decline_acknowledged_at',
         'voided_at',
         'expired_at',
+        'approval_mode',
+        'approval_status',
+        'approval_round',
         'version',
         'created_by',
         'created_at',
@@ -163,6 +187,29 @@ export const envelopeList = defineQuery({
       rows.map((r) => r.id),
     );
 
+    const waitingForMyApprovalSet = new Set<string>();
+    if (actorUserId !== null) {
+      const pendingStepRows = await ctx.trx
+        .selectFrom('ludy_sign.envelope_approval_step')
+        .select(['envelope_id', 'round'])
+        .where('org_id', '=', ctx.orgId)
+        .where(
+          'envelope_id',
+          'in',
+          rows.map((r) => r.id),
+        )
+        .where('approver_user_id', '=', actorUserId)
+        .where('status', '=', 'pending')
+        .where('round', '>', 0)
+        .execute();
+      const roundByEnv = new Map(rows.map((r) => [r.id, r.approval_round]));
+      for (const st of pendingStepRows) {
+        if (roundByEnv.get(st.envelope_id) === st.round) {
+          waitingForMyApprovalSet.add(st.envelope_id);
+        }
+      }
+    }
+
     return {
       items: rows.map((r) => {
         const counts = summaryByEnvelope.get(r.id);
@@ -175,6 +222,8 @@ export const envelopeList = defineQuery({
           routingMode: r.routing_mode,
           sourceKind: r.source_kind,
           sourceId: r.source_id,
+          parentEnvelopeId: r.parent_envelope_id ?? null,
+          relationshipKind: r.relationship_kind ?? null,
           sourceFileId: primaryDoc?.fileId ?? r.source_file_id,
           inspectStatus: r.inspect_status,
           sealStatus: r.seal_status,
@@ -191,6 +240,10 @@ export const envelopeList = defineQuery({
           createdBy: r.created_by,
           createdAt: new Date(r.created_at).toISOString(),
           updatedAt: new Date(r.updated_at).toISOString(),
+          approvalMode: r.approval_mode,
+          approvalStatus: r.approval_status,
+          approvalRound: r.approval_round,
+          waitingForMyApproval: r.status === 'draft' && r.approval_status === 'pending' && waitingForMyApprovalSet.has(r.id),
           signerSummary: {
             total: counts?.total ?? 0,
             signed: counts?.signed ?? 0,
@@ -412,6 +465,7 @@ export const envelopeGet = defineQuery({
         'id',
         'envelope_id',
         'role_key',
+        'user_id',
         'routing_order',
         'signer_role',
         'role_label',
@@ -466,39 +520,49 @@ export const envelopeGet = defineQuery({
     }
 
     const fields = await ctx.trx
-      .selectFrom('ludy_sign.field')
+      .selectFrom('ludy_sign.field as f')
+      .leftJoin('ludy_sign.envelope_document as d', (join) =>
+        join
+          .onRef('d.org_id', '=', 'f.org_id')
+          .onRef('d.envelope_id', '=', 'f.envelope_id')
+          .onRef('d.id', '=', 'f.document_id'),
+      )
       .select([
-        'id',
-        'envelope_id',
-        'document_id',
-        'signer_id',
-        'field_type',
-        'page_number',
-        'x_norm',
-        'y_norm',
-        'w_norm',
-        'h_norm',
-        'label',
-        'required',
-        'proposed_by_ai',
-        'font_size_pt',
-        'options_json',
-        'value_text',
-        'value_checked',
-        'attachment_file_id',
-        'attachment_filename',
-        'attachment_content_type',
-        'attachment_size_bytes',
-        'attachment_sha256',
-        'filled_at',
-        'created_at',
-        'updated_at',
+        'f.id',
+        'f.envelope_id',
+        'f.document_id',
+        'f.signer_id',
+        'f.field_type',
+        'f.page_number',
+        'f.x_norm',
+        'f.y_norm',
+        'f.w_norm',
+        'f.h_norm',
+        'f.label',
+        'f.required',
+        'f.proposed_by_ai',
+        'f.font_size_pt',
+        'f.options_json',
+        'f.field_key',
+        'f.condition_json',
+        'f.formula_json',
+        'f.value_text',
+        'f.value_checked',
+        'f.attachment_file_id',
+        'f.attachment_filename',
+        'f.attachment_content_type',
+        'f.attachment_size_bytes',
+        'f.attachment_sha256',
+        'f.filled_at',
+        'f.created_at',
+        'f.updated_at',
       ])
-      .where('org_id', '=', ctx.orgId)
-      .where('envelope_id', '=', env.id)
-      .orderBy('page_number', 'asc')
-      .orderBy('created_at', 'asc')
-      .orderBy('id', 'asc')
+      .where('f.org_id', '=', ctx.orgId)
+      .where('f.envelope_id', '=', env.id)
+      .orderBy(sql`COALESCE(d.doc_index, 0)`, 'asc')
+      .orderBy('f.page_number', 'asc')
+      .orderBy('f.created_at', 'asc')
+      .orderBy('f.id', 'asc')
       .execute();
 
     const docRows = await ctx.trx
@@ -591,6 +655,9 @@ export const envelopeGet = defineQuery({
         allowDelegation: env.allow_delegation,
         sourceKind: env.source_kind,
         sourceId: env.source_id,
+        isDirectLink: await isDirectLinkEnvelopeInTrx(ctx.trx, ctx.orgId, env.id, env.direct_link_id),
+        parentEnvelopeId: env.parent_envelope_id ?? null,
+        relationshipKind: env.relationship_kind ?? null,
         sourceFileId: docRows[0]?.file_id ?? env.source_file_id,
         sourceSha256: docRows[0]?.source_sha256 ?? env.source_sha256,
         inspectStatus: env.inspect_status,
@@ -620,6 +687,14 @@ export const envelopeGet = defineQuery({
         createdBy: env.created_by,
         createdAt: new Date(env.created_at).toISOString(),
         updatedAt: new Date(env.updated_at).toISOString(),
+        approvalMode: env.approval_mode,
+        approvalStatus: env.approval_status,
+        approvalRound: env.approval_round,
+        approvalContentHash: env.approval_content_hash,
+        approvalRequestedAt: isoOrNull(env.approval_requested_at),
+        approvalRequestedBy: env.approval_requested_by,
+        approvalDecidedAt: isoOrNull(env.approval_decided_at),
+        approvalSteps: await listEnvelopeApprovalStepsWithNames(ctx.trx, ctx.orgId, env.id),
       },
       signers: signers.map((s) => ({
         id: s.id,
@@ -630,6 +705,7 @@ export const envelopeGet = defineQuery({
         name: s.name,
         email: s.email,
         phone: s.phone,
+        userId: s.user_id ?? null,
         deliveryMode: s.delivery_mode,
         requireEmailOtp: s.require_email_otp,
         status: s.status,
@@ -665,6 +741,7 @@ export const envelopeGet = defineQuery({
         id: f.id,
         documentId: f.document_id ?? null,
         signerId: f.signer_id,
+        fieldKey: f.field_key ?? null,
         fieldType: f.field_type,
         pageNumber: f.page_number,
         xNorm: Number(f.x_norm),
@@ -676,6 +753,8 @@ export const envelopeGet = defineQuery({
         proposedByAi: f.proposed_by_ai,
         fontSizePt: f.font_size_pt,
         options: parseFieldOptions(f.options_json),
+        condition: parseFieldCondition(f.condition_json),
+        formula: parseFieldFormula(f.formula_json),
         valueText: f.value_text,
         valueChecked: f.value_checked,
         attachmentFileId: f.attachment_file_id,
@@ -1093,6 +1172,9 @@ export const envelopeSealJobData = defineQuery({
         'label',
         'required',
         'font_size_pt',
+        'field_key',
+        'condition_json',
+        'formula_json',
         'value_text',
         'value_checked',
         'signature_png_base64',
@@ -1145,6 +1227,7 @@ export const envelopeSealJobData = defineQuery({
 });
 
 import { signAcceptanceQueries } from './acceptance.ts';
+import { signBulkQueries } from './bulk-send.ts';
 import { signCaQueries } from './ca.ts';
 import { signKycQueries } from './kyc.ts';
 import { signObligationQueries } from './obligations.ts';
@@ -1232,18 +1315,332 @@ export const signDrafterRenderPdf = defineQuery({
   },
 });
 
+const LINEAGE_MAX_ANCESTOR_DEPTH = 20;
+const LINEAGE_MAX_DESCENDANTS = 50;
+
+function toLineageNode(
+  row: {
+    id: string;
+    title: string;
+    status: SignEnvelopeLineageNode['status'];
+    seal_status: SignEnvelopeLineageNode['sealStatus'];
+    source_kind: SignEnvelopeLineageNode['sourceKind'];
+    parent_envelope_id: string | null;
+    relationship_kind: SignEnvelopeLineageNode['relationshipKind'];
+    certificate_code: string | null;
+    completed_at: Date | string | null;
+    created_at: Date | string;
+  },
+  depth: number,
+): SignEnvelopeLineageNode {
+  return {
+    id: row.id,
+    title: row.title,
+    status: row.status,
+    sealStatus: row.seal_status,
+    sourceKind: row.source_kind,
+    parentEnvelopeId: row.parent_envelope_id,
+    relationshipKind: row.relationship_kind,
+    certificateCode: row.certificate_code,
+    completedAt: isoOrNull(row.completed_at),
+    createdAt: new Date(row.created_at).toISOString(),
+    depth,
+  };
+}
+
+export const envelopeLineage = defineQuery({
+  name: 'sign.envelope.lineage',
+  input: z.strictObject({ envelopeId: zId }),
+  access: READERS,
+  handler: async (ctx, input): Promise<SignEnvelopeLineageResult> => {
+    assertUser(ctx);
+    const root = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select([
+        'id',
+        'status',
+        'source_kind',
+        'source_id',
+        'parent_envelope_id',
+        'created_by',
+        'retained_org_visible',
+        'retained_reader_ids',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId)
+      .executeTakeFirst();
+    if (!root) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    assertCanAccessEnvelopeRow(ctx, root);
+    await assertCanAccessMeetingMinutesEnvelopeRow(ctx, root);
+
+    const visited = new Set<string>([root.id]);
+    const ancestorsReversed: SignEnvelopeLineageNode[] = [];
+    let currentParentId = root.parent_envelope_id;
+
+    while (currentParentId !== null && ancestorsReversed.length < LINEAGE_MAX_ANCESTOR_DEPTH) {
+      if (visited.has(currentParentId)) break;
+      visited.add(currentParentId);
+
+      let pq = ctx.trx
+        .selectFrom('ludy_sign.envelope')
+        .select([
+          'id',
+          'title',
+          'status',
+          'seal_status',
+          'source_kind',
+          'parent_envelope_id',
+          'relationship_kind',
+          'certificate_code',
+          'completed_at',
+          'created_at',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', currentParentId);
+      pq = applyEnvelopeVisibilityFilter(pq, ctx);
+      pq = applyMeetingMinutesVisibilityFilter(pq, ctx);
+      const parentRow = await pq.executeTakeFirst();
+      if (!parentRow) break;
+
+      ancestorsReversed.push(toLineageNode(parentRow, -(ancestorsReversed.length + 1)));
+      currentParentId = parentRow.parent_envelope_id;
+    }
+
+    const ancestors = ancestorsReversed.reverse();
+    const descendants: SignEnvelopeLineageNode[] = [];
+    const depthById = new Map<string, number>([[root.id, 0]]);
+    let frontier: string[] = [root.id];
+
+    while (frontier.length > 0 && descendants.length < LINEAGE_MAX_DESCENDANTS) {
+      const frontierIds = frontier;
+      const remaining = LINEAGE_MAX_DESCENDANTS - descendants.length;
+
+      let cq = ctx.trx
+        .selectFrom('ludy_sign.envelope')
+        .select([
+          'id',
+          'title',
+          'status',
+          'seal_status',
+          'source_kind',
+          'parent_envelope_id',
+          'relationship_kind',
+          'certificate_code',
+          'completed_at',
+          'created_at',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('parent_envelope_id', 'in', frontierIds);
+      cq = applyEnvelopeVisibilityFilter(cq, ctx);
+      cq = applyMeetingMinutesVisibilityFilter(cq, ctx);
+      const childRows = await cq
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .limit(remaining)
+        .execute();
+
+      const nextFrontier: string[] = [];
+      for (const child of childRows) {
+        if (descendants.length >= LINEAGE_MAX_DESCENDANTS) break;
+        if (visited.has(child.id)) continue;
+        visited.add(child.id);
+        const childDepth = (depthById.get(child.parent_envelope_id ?? '') ?? 0) + 1;
+        depthById.set(child.id, childDepth);
+        descendants.push(toLineageNode(child, childDepth));
+        nextFrontier.push(child.id);
+      }
+      frontier = nextFrontier;
+    }
+
+    return {
+      envelopeId: root.id,
+      ancestors,
+      descendants,
+    };
+  },
+});
+
+export interface SignFollowupAiSourceResult {
+  parentTitle: string;
+  parentCertificateCode: string | null;
+  parentCompletedAt: string | null;
+  counterpartyName: string | null;
+  effectiveDate: string | null;
+  expiryDate: string | null;
+  contractValue: string | null;
+  currency: string;
+  parties: Array<{ name: string; email: string | null; roleLabel: string | null }>;
+  aiStopped: boolean;
+}
+
+async function loadParentEnvelopeForFollowup(ctx: QueryContext, parentEnvelopeId: string) {
+  const parent = await ctx.trx
+    .selectFrom('ludy_sign.envelope')
+    .select([
+      'id',
+      'title',
+      'status',
+      'source_kind',
+      'source_id',
+      'certificate_code',
+      'completed_at',
+      'created_by',
+      'retained_org_visible',
+      'retained_reader_ids',
+    ])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', parentEnvelopeId)
+    .executeTakeFirst();
+  if (!parent) {
+    throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Parent envelope not found');
+  }
+  assertCanAccessEnvelopeRow(ctx, parent, 'Parent envelope not found');
+  await assertCanAccessMeetingMinutesEnvelopeRow(ctx, parent, 'Parent envelope not found');
+  if (parent.source_kind === 'meeting_minutes') {
+    throw new DomainError(
+      'SIGN_INVALID_PARENT',
+      422,
+      'Meeting minutes envelopes cannot have contract follow-ups',
+    );
+  }
+  if (parent.status !== 'completed') {
+    throw new DomainError(
+      'SIGN_INVALID_PARENT',
+      409,
+      'Follow-up envelopes can only be created from a completed envelope',
+    );
+  }
+  return parent;
+}
+
+export const signDrafterFollowupSource = defineQuery({
+  name: 'sign.drafter.followup_source',
+  input: z.strictObject({ parentEnvelopeId: zId }),
+  access: SIGN_WRITERS,
+  handler: async (ctx, input): Promise<SignFollowupAiSourceResult> => {
+    assertUser(ctx);
+    const parent = await loadParentEnvelopeForFollowup(ctx, input.parentEnvelopeId);
+    const [signers, obligation, aiStopped] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_sign.signer')
+        .select(['name', 'email', 'role_label'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', parent.id)
+        .orderBy('routing_order', 'asc')
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .limit(20)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_sign.envelope_obligation')
+        .select([
+          'status',
+          'counterparty_name',
+          'effective_date',
+          'expiry_date',
+          'contract_value',
+          'currency',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', parent.id)
+        .where('status', '=', 'confirmed')
+        .executeTakeFirst(),
+      isSignAiStoppedOnTrx(ctx.trx, ctx.orgId),
+    ]);
+
+    return {
+      parentTitle: parent.title,
+      parentCertificateCode: parent.certificate_code,
+      parentCompletedAt: isoOrNull(parent.completed_at),
+      counterpartyName: obligation?.counterparty_name ?? null,
+      effectiveDate: dateOrNull(obligation?.effective_date),
+      expiryDate: dateOrNull(obligation?.expiry_date),
+      contractValue: obligation?.contract_value ? String(obligation.contract_value) : null,
+      currency: obligation?.currency ?? 'VND',
+      parties: signers.map((s) => ({
+        name: s.name,
+        email: s.email,
+        roleLabel: s.role_label,
+      })),
+      aiStopped,
+    };
+  },
+});
+
+export const signDrafterRenderFollowupPdf = defineQuery({
+  name: 'sign.drafter.render_followup_pdf',
+  input: zSignFollowupRenderPdfInput,
+  access: SIGN_WRITERS,
+  handler: async (ctx, input): Promise<SignDrafterRenderPdfResult> => {
+    assertUser(ctx);
+    const parent = await loadParentEnvelopeForFollowup(ctx, input.parentEnvelopeId);
+    const [tenant, signers] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select(['name'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_sign.signer')
+        .select(['name', 'email', 'role_label'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', parent.id)
+        .orderBy('routing_order', 'asc')
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .limit(20)
+        .execute(),
+    ]);
+
+    const rendered = renderFollowupContractPdf({
+      templateKind: relationshipToFollowupTemplateKind(input.relationshipKind),
+      title: input.title ?? null,
+      parentTitle: parent.title,
+      parentCertificateCode: parent.certificate_code,
+      parentCompletedAt: isoOrNull(parent.completed_at),
+      orgName: tenant?.name ?? 'Ludy Organization',
+      parties: signers.map((s) => ({
+        name: s.name,
+        email: s.email,
+        roleLabel: s.role_label,
+      })),
+      effectiveDate: input.effectiveDate,
+      newExpiryDate: input.newExpiryDate ?? null,
+      contractValue: input.contractValue ?? null,
+      currency: input.currency,
+      clauses: input.clauses.map((c) => ({
+        heading: c.heading ?? null,
+        body: c.body,
+      })),
+    });
+
+    return {
+      title: rendered.title,
+      filename: rendered.filename,
+      pdfBase64: Buffer.from(rendered.bytes).toString('base64'),
+      sha256: rendered.sha256,
+      pageCount: rendered.pageCount,
+    };
+  },
+});
+
 export const signQueries = [
   envelopeList,
   envelopeBySource,
   envelopeGet,
   envelopeEvents,
+  envelopeLineage,
   envelopeVerify,
   envelopeInspectJobData,
   envelopeSealJobData,
   signToday,
   signDiffSource,
   signDrafterAiSource,
+  signDrafterFollowupSource,
   signDrafterRenderPdf,
+  signDrafterRenderFollowupPdf,
   ...signTemplateQueries,
   ...signAcceptanceQueries,
   ...signCaQueries,
@@ -1251,6 +1648,7 @@ export const signQueries = [
   ...signObligationQueries,
   ...signProfileQueries,
   ...signVaultQueries,
+  ...signPageTextQueries,
   ...signWebhookQueries,
   ...signPlaybookQueries,
   ...signApiKeyQueries,
@@ -1259,4 +1657,8 @@ export const signQueries = [
   ...signEnvelopeDocumentQueries,
   ...signDepositQueries,
   ...signSignalQueries,
+  ...signDossierQueries,
+  ...signCommentQueries,
+  ...signBulkQueries,
+  ...signApprovalQueries,
 ];

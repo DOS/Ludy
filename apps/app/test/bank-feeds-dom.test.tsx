@@ -388,7 +388,11 @@ describe('BankFeedsCard DOM behavior (#2127)', () => {
     await waitUntil(() => container.querySelector(formSelector) !== null, 'map form rendered');
 
     const form = container.querySelector(formSelector)!;
-    const bankSelect = form.querySelector(`select[aria-label="${en.bankFeeds.bankAccount}"]`)!;
+    const bankLabel = form.querySelectorAll('label').find((label) => label.textContent.trim() === en.bankFeeds.bankAccount);
+    const bankForId = bankLabel?.getAttribute('for');
+    expect(bankForId).toBeTruthy();
+    const bankSelect = form.querySelector(`select[id="${bankForId}"]`)!;
+    expect(bankSelect.getAttribute('aria-label')).toBeNull();
     expect(bankSelect.value).toBe('');
 
     await act(async () => {

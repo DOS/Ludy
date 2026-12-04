@@ -22,6 +22,8 @@ export const HR_OVERTIME_DAY_KINDS = ['normal_day', 'weekly_rest_day', 'holiday'
 export type HrOvertimeDayKind = (typeof HR_OVERTIME_DAY_KINDS)[number];
 export const HR_ALLOWANCE_TYPES = ['meal_cash', 'other'] as const;
 export type HrAllowanceType = (typeof HR_ALLOWANCE_TYPES)[number];
+const HR_PAYROLL_ALLOWANCE_CODES = ['lunch', 'phone', 'transport', 'uniform', 'housing', 'responsibility', 'other'] as const;
+export type HrPayrollAllowanceCode = (typeof HR_PAYROLL_ALLOWANCE_CODES)[number];
 export const HR_DEDUCTION_KINDS = ['damage', 'other'] as const;
 export type HrDeductionKind = (typeof HR_DEDUCTION_KINDS)[number];
 
@@ -51,12 +53,31 @@ const zHrOvertimeEntry = z.strictObject({ dayKind: z.enum(HR_OVERTIME_DAY_KINDS)
 // A signed amount of an adjustment line.
 export const zHrSignedAmount = z.string().regex(/^-?\d{1,16}(\.\d{1,2})?$/, 'signed decimal string');
 const zLabel = z.string().trim().min(1).max(100);
+const zAllowanceItemLabel = z
+  .string()
+  .trim()
+  .min(1)
+  .max(120)
+  .refine((v) => !v.includes('\u0000'), 'no NUL character');
 
 const zHrPayrollInputsObject = z.strictObject({
   // What recurs (copied from last month): the allowances with whether the contract names them with an amount, other regular pay, the voluntary pension, the commitment form,
   // whether the person is insured (null: by the contract type), the term of a fixed-term contract in months, the person's request for withholding below the threshold,
   // and the employee's statutory/contractual annual leave baseline for annual_leave_exceeded checks.
-  allowances: z.array(z.strictObject({ label: zLabel, amount: zHrWage, type: z.enum(HR_ALLOWANCE_TYPES), namedInContract: z.boolean() })).max(20).default([]),
+  allowances: z
+    .array(
+      z.strictObject({
+        label: zAllowanceItemLabel,
+        amount: zHrWage,
+        type: z.enum(HR_ALLOWANCE_TYPES),
+        namedInContract: z.boolean(),
+        code: z.enum(HR_PAYROLL_ALLOWANCE_CODES).optional(),
+        exemptAmount: zHrWage.optional(),
+      }),
+    )
+    .max(20)
+    .default([]),
+  allowancesFromCatalog: z.boolean().nullable().optional(),
   otherRegularPay: zHrWage.default('0'),
   voluntaryPension: zHrWage.default('0'),
   commitment: z.boolean().default(false),
@@ -80,8 +101,12 @@ const zHrPayrollInputsObject = z.strictObject({
   overtimeFromRequests: z.boolean().nullable().default(null),
   nightHours: zHrHours.default('0'),
   bonus: zHrWage.default('0'),
+  kpiCommission: zHrWage.optional(),
+  kpiCommissionFromEntries: z.boolean().nullable().optional(),
   retroPay: zHrWage.default('0'),
   retroPayFromAdjustments: z.boolean().nullable().default(null),
+  expenseReimbursement: zHrWage.default('0'),
+  expenseReimbursementFromExpenses: z.boolean().nullable().default(null),
   advance: zHrWage.default('0'),
   advanceFromRequests: z.boolean().nullable().default(null),
   offsetDeduction: zHrWage.default('0'),
@@ -112,6 +137,8 @@ const zHrLineInputsEdit = zHrPayrollInputsObject
     overtimeFromRequests: z.boolean().nullable().optional(),
     retroPay: zHrWage.optional(),
     retroPayFromAdjustments: z.boolean().nullable().optional(),
+    expenseReimbursement: zHrWage.optional(),
+    expenseReimbursementFromExpenses: z.boolean().nullable().optional(),
     advance: zHrWage.optional(),
     advanceFromRequests: z.boolean().nullable().optional(),
     offsetDeduction: zHrWage.optional(),
@@ -282,7 +309,7 @@ export type HrRunSummary = z.infer<typeof zHrRunSummary>;
 export const HR_LINE_FLAGS = ['check_minimum_wage', 'check_deduction_cap', 'check_overtime_cap', 'refused', 'new_hire', 'ends_this_month', 'probation_ends_this_month', 'fixed_term_months_missing', 'net_below_minimum', 'severance_check', 'annual_leave_exceeded', 'work_permit_expiring', 'bhxh_suspended_regime', 'non_resident_flat_pit', 'stage6b_manual_override'] as const;
 export type HrLineFlag = (typeof HR_LINE_FLAGS)[number];
 
-export const HR_STAGE6B_MANUAL_OVERRIDE_FIELDS = ['advance', 'retroPay', 'offsetDeduction'] as const;
+export const HR_STAGE6B_MANUAL_OVERRIDE_FIELDS = ['advance', 'retroPay', 'expenseReimbursement', 'offsetDeduction'] as const;
 export type HrStage6bManualOverrideField = (typeof HR_STAGE6B_MANUAL_OVERRIDE_FIELDS)[number];
 export const zHrStage6bManualOverride = z.object({
   field: z.enum(HR_STAGE6B_MANUAL_OVERRIDE_FIELDS),
@@ -512,6 +539,7 @@ export const HR_PAYROLL_DIFF_REASONS = [
   'deduction_change',
   'retro_pay',
   'offset_deduction',
+  'expense_reimbursement',
 ] as const;
 export type HrPayrollDiffReason = (typeof HR_PAYROLL_DIFF_REASONS)[number];
 
@@ -538,6 +566,7 @@ export const zHrPayrollPreviewLineFigures = z.object({
   pit: z.string(),
   otherDeductions: z.string(),
   employeeDeductions: z.string(),
+  expenseReimbursement: z.string(),
   net: z.string(),
   employerInsurance: z.string(),
   unionFee: z.string(),
@@ -559,6 +588,7 @@ export const zHrPayrollPreviewDeltas = z.object({
   pitDelta: z.string(),
   otherDeductionDelta: z.string(),
   employeeDeductionDelta: z.string(),
+  expenseReimbursementDelta: z.string(),
   netDelta: z.string(),
   employerInsuranceDelta: z.string(),
   unionFeeDelta: z.string(),
@@ -581,6 +611,7 @@ export const zHrPayrollPreviewEmployeeDiff = z.object({
   pitDelta: z.string(),
   otherDeductionDelta: z.string(),
   employeeDeductionDelta: z.string(),
+  expenseReimbursementDelta: z.string(),
   netDelta: z.string(),
   employerInsuranceDelta: z.string(),
   unionFeeDelta: z.string(),

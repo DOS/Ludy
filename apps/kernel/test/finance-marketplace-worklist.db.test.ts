@@ -10,9 +10,10 @@
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; the run creates and drops its own database.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { Kysely, PostgresDialect } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDb, createPool } from '@ludy/db';
+import { createDb, createPool, type Database } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime } from '@ludy/kernel-runtime';
@@ -96,19 +97,19 @@ suite("the Sàn screen's work list on PostgreSQL (#2516)", () => {
   type Org = Awaited<ReturnType<typeof org>>;
 
   // A settlement as an importer leaves it: the row and one line per order, every amount a decimal string.
-  async function seed(o: Org, platform: string, start: string, end: string, lines: SeedLine[]): Promise<string> {
+  async function seed(o: Org, platform: string, start: string, end: string, lines: SeedLine[], legalEntityId = o.entity): Promise<string> {
     const id = randomUUID();
     await withAdmin(async (c) => {
       const net = lines.reduce((n, l) => n + netOf(l), 0);
       await c.query('BEGIN');
-      await c.query('INSERT INTO ludy_finance.channel_settlement (org_id, id, platform, period_start, period_end, report_net) VALUES ($1, $2, $3, $4, $5, $6)', [o.orgId, id, platform, start, end, net]);
+      await c.query('INSERT INTO ludy_finance.channel_settlement (org_id, id, legal_entity_id, platform, period_start, period_end, report_net) VALUES ($1, $2, $3, $4, $5, $6, $7)', [o.orgId, id, legalEntityId, platform, start, end, net]);
       for (const [i, l] of lines.entries()) {
         const orderId = randomUUID();
-        await c.query('INSERT INTO ludy_finance.channel_order (org_id, id, platform, order_no) VALUES ($1, $2, $3, $4)', [o.orgId, orderId, platform, `MK${randomUUID().slice(0, 12)}`]);
+        await c.query('INSERT INTO ludy_finance.channel_order (org_id, id, legal_entity_id, platform, order_no) VALUES ($1, $2, $3, $4, $5)', [o.orgId, orderId, legalEntityId, platform, `MK${randomUUID().slice(0, 12)}`]);
         if (l.delivered !== null) await c.query("INSERT INTO ludy_finance.channel_order_line (org_id, order_id, line_key, quantity, stage, delivered_at) VALUES ($1, $2, 'L1', 1, 'completed', $3)", [o.orgId, orderId, l.delivered ?? start]);
         await c.query(
-          'INSERT INTO ludy_finance.channel_settlement_line (org_id, id, settlement_id, order_id, line_key, sales, seller_discount, commission, service_fee, payment_fee, shipping, tax_withheld, refund, other, net) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)',
-          [o.orgId, randomUUID(), id, orderId, `K${i}`, l.sales, l.discount ?? '0', l.commission ?? '0', l.service ?? '0', l.payment ?? '0', l.shipping ?? '0', l.tax ?? '0', l.refund ?? '0', l.other ?? '0', netOf(l)],
+          'INSERT INTO ludy_finance.channel_settlement_line (org_id, id, legal_entity_id, settlement_id, order_id, line_key, sales, seller_discount, commission, service_fee, payment_fee, shipping, tax_withheld, refund, other, net) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)',
+          [o.orgId, randomUUID(), legalEntityId, id, orderId, `K${i}`, l.sales, l.discount ?? '0', l.commission ?? '0', l.service ?? '0', l.payment ?? '0', l.shipping ?? '0', l.tax ?? '0', l.refund ?? '0', l.other ?? '0', netOf(l)],
         );
       }
       await c.query('COMMIT');
@@ -188,9 +189,11 @@ suite("the Sàn screen's work list on PostgreSQL (#2516)", () => {
     runtime.query<{
       postingConfirmed: boolean;
       salesPostingConfirmed: boolean;
-      settlements: { id: string; platform: string; platformName: string; periodFrom: string; periodTo: string; months: string[]; net: string; waitingLines: number; proposalId: string | null }[];
+      settlements: { id: string; platform: string; platformName: string; periodFrom: string; periodTo: string; months: string[]; net: string; waitingLines: number; waitingVatMonths: string[]; spansBooksSwitch?: boolean; proposalId: string | null }[];
       payouts: { settlementId: string; received: string; proposalId: string | null; candidates: { id: string; date: string; amount: string; reference: string | null }[]; adjustable: { lineId: string; source: string; amount: string; suggestedCostAmount?: string }[] }[];
       invoices: { documentId: string; clearable: string; invoice: string; proposalId: string | null }[];
+      halfReversed: { settlementId: string; standingMonths: number; reversedMonths: number }[];
+      accruals: { legalEntityId: string; platform: string; month: string; date: string; amount: string; expenseAccount: string; accruedAccount: string; description: string; proposalId: string | null }[];
     }>('finance.marketplace.worklist', legalEntityId === undefined ? {} : { legalEntityId }, { actor: asUser(o.owner), orgId: o.orgId });
   const facts = (o: Org) => rt.query<{ settlementsToPost: number; payoutsToMatch: number }>('finance.marketplace.facts', {}, { actor: asUser(o.owner), orgId: o.orgId });
 
@@ -621,5 +624,380 @@ suite("the Sàn screen's work list on PostgreSQL (#2516)", () => {
       expect((await rt.query<{ postingConfirmed: boolean }>('finance.marketplace.worklist', {}, { actor: asUser(who), orgId: o.orgId })).postingConfirmed).toBe(true);
     }
     expect((await worklist(o, rt, randomUUID())).settlements).toEqual([]);
+  });
+
+  it('excludes half-reversed settlements before the 200-row cap so older eligible payouts and whole-settlement replacements stay visible (#5658)', async () => {
+    const o = await org();
+    const older = await seed(o, 'shopee', '2024-01-01', '2024-01-05', [{ sales: '100000', commission: '10000' }]);
+    await post(o, older);
+    const olderLine = await bankLine(o, '2024-01-10', '90000');
+
+    // Settlement whose reversed monthly voucher ('2024-02-01') is replaced by a live whole-settlement voucher (NULL).
+    const wholeReplaced = await seed(o, 'lazada', '2024-02-01', '2024-02-05', [{ sales: '120000', commission: '10000' }]);
+    const wholeLine = await bankLine(o, '2024-02-15', '110000');
+    await withAdmin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        const revVoucherId = randomUUID();
+        const revOrigEntryId = randomUUID();
+        const revEntryId = randomUUID();
+        const wholeVoucherId = randomUUID();
+        const wholeEntryId = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.journal_voucher (org_id, id, voucher_date, description, proposal_id, settlement_id, settlement_month, legal_entity_id)
+           VALUES ($1, $2, '2024-02-10', 'Post settlement month', $3, $4, '2024-02-01', $5)`,
+          [o.orgId, revVoucherId, randomUUID(), wholeReplaced, o.entity],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, '2024-02-10', 'Marketplace entry', 'finance.journal_voucher', $3, $4)`,
+          [o.orgId, revOrigEntryId, revVoucherId, o.entity],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit)
+           VALUES ($1, $2, 1, '131', 120000, 0), ($1, $2, 2, '511', 0, 120000)`,
+          [o.orgId, revOrigEntryId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, reverses_entry_id, legal_entity_id)
+           VALUES ($1, $2, '2024-02-11', 'Reversal', 'kernel.proposal', $3, $4, $5)`,
+          [o.orgId, revEntryId, randomUUID(), revOrigEntryId, o.entity],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit)
+           VALUES ($1, $2, 1, '131', 0, 120000), ($1, $2, 2, '511', 120000, 0)`,
+          [o.orgId, revEntryId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_voucher (org_id, id, voucher_date, description, proposal_id, settlement_id, settlement_month, legal_entity_id)
+           VALUES ($1, $2, '2024-02-12', 'Post whole settlement', $3, $4, NULL, $5)`,
+          [o.orgId, wholeVoucherId, randomUUID(), wholeReplaced, o.entity],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, '2024-02-12', 'Marketplace whole entry', 'finance.journal_voucher', $3, $4)`,
+          [o.orgId, wholeEntryId, wholeVoucherId, o.entity],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit)
+           VALUES ($1, $2, 1, '131', 120000, 0), ($1, $2, 2, '511', 0, 120000)`,
+          [o.orgId, wholeEntryId],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    // Bulk-insert 205 newer half-reversed settlements (> MAX_SETTLEMENTS * 4 = 200) in one transaction.
+    const count = 205;
+    const sids = Array.from({ length: count }, () => randomUUID());
+    const oids = Array.from({ length: count }, () => randomUUID());
+    const pids = Array.from({ length: count }, () => randomUUID());
+    const liveVids = Array.from({ length: count }, () => randomUUID());
+    const revVids = Array.from({ length: count }, () => randomUUID());
+    const liveEids = Array.from({ length: count }, () => randomUUID());
+    const revOrigEids = Array.from({ length: count }, () => randomUUID());
+    const revEids = Array.from({ length: count }, () => randomUUID());
+    const revPids = Array.from({ length: count }, () => randomUUID());
+    await withAdmin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_finance.channel_settlement (org_id, id, legal_entity_id, platform, period_start, period_end, report_net)
+           SELECT $1::uuid, u.sid, $2::uuid, 'shopee', ('2025-01-01'::date + u.idx::int), ('2025-01-01'::date + u.idx::int), 10000
+           FROM pg_catalog.unnest($3::uuid[]) WITH ORDINALITY AS u(sid, idx)`,
+          [o.orgId, o.entity, sids],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.channel_order (org_id, id, legal_entity_id, platform, order_no)
+           SELECT $1::uuid, u.oid, $2::uuid, 'shopee', 'HR-' || u.idx::text
+           FROM pg_catalog.unnest($3::uuid[]) WITH ORDINALITY AS u(oid, idx)`,
+          [o.orgId, o.entity, oids],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.channel_settlement_line (org_id, legal_entity_id, settlement_id, order_id, line_key, sales, net)
+           SELECT $1::uuid, $2::uuid, u.sid, u.oid, 'L1', 10000, 10000
+           FROM unnest($3::uuid[], $4::uuid[]) AS u(sid, oid)`,
+          [o.orgId, o.entity, sids, oids],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_voucher (org_id, id, voucher_date, description, proposal_id, settlement_id, settlement_month, legal_entity_id)
+           SELECT $1::uuid, u.vid, '2025-02-10'::date, 'Post settlement month', u.pid, u.sid, u.smonth, $2::uuid
+           FROM (
+             SELECT vid, pid, sid, '2025-02-01'::date AS smonth FROM unnest($3::uuid[], $4::uuid[], $5::uuid[]) AS t(vid, pid, sid)
+             UNION ALL
+             SELECT vid, pid, sid, '2025-01-01'::date AS smonth FROM unnest($6::uuid[], $4::uuid[], $5::uuid[]) AS t(vid, pid, sid)
+           ) u`,
+          [o.orgId, o.entity, liveVids, pids, sids, revVids],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           SELECT $1::uuid, u.eid, '2025-02-10'::date, 'Marketplace entry', 'finance.journal_voucher', u.vid, $2::uuid
+           FROM (
+             SELECT eid, vid FROM unnest($3::uuid[], $4::uuid[]) AS t(eid, vid)
+             UNION ALL
+             SELECT eid, vid FROM unnest($5::uuid[], $6::uuid[]) AS t(eid, vid)
+           ) u`,
+          [o.orgId, o.entity, liveEids, liveVids, revOrigEids, revVids],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, reverses_entry_id, legal_entity_id)
+           SELECT $1::uuid, u.reid, '2025-02-11'::date, 'Reversal', 'kernel.proposal', u.pid, u.oeid, $2::uuid
+           FROM unnest($3::uuid[], $4::uuid[], $5::uuid[]) AS u(reid, pid, oeid)`,
+          [o.orgId, o.entity, revEids, revPids, revOrigEids],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit)
+           SELECT $1::uuid, e.eid, l.line_no, l.account_code, l.debit, l.credit
+           FROM pg_catalog.unnest($2::uuid[]) AS e(eid)
+           CROSS JOIN (VALUES (1, '131', 10000::numeric, 0::numeric), (2, '511', 0::numeric, 10000::numeric)) AS l(line_no, account_code, debit, credit)`,
+          [o.orgId, [...liveEids, ...revOrigEids]],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit)
+           SELECT $1::uuid, e.eid, l.line_no, l.account_code, l.debit, l.credit
+           FROM pg_catalog.unnest($2::uuid[]) AS e(eid)
+           CROSS JOIN (VALUES (1, '131', 0::numeric, 10000::numeric), (2, '511', 10000::numeric, 0::numeric)) AS l(line_no, account_code, debit, credit)`,
+          [o.orgId, revEids],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    const list = await worklist(o);
+    expect(list.payouts.map((p) => p.settlementId)).toEqual([wholeReplaced, older]);
+    expect(list.payouts.find((p) => p.settlementId === wholeReplaced)?.candidates.map((c) => c.id)).toEqual([wholeLine]);
+    expect(list.payouts.find((p) => p.settlementId === older)?.candidates.map((c) => c.id)).toEqual([olderLine]);
+    expect(list.settlements).toEqual([]);
+    expect(list.halfReversed).toHaveLength(200);
+  });
+
+  it('reuses cached books rows across multiple unposted settlements on one entity (including scheduled TT133 to TT99 switch) and fee clearing (#5658)', async () => {
+    const o = await org();
+    await withAdmin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from)
+         VALUES ($1, $2, 'tt99', '2026.1', '2027-01-01')`,
+        [o.orgId, o.entity],
+      ),
+    );
+    // Zero-net settlement before the TT99 switch is empty under TT133 (5111 === 5111) and excluded, while the same zero-net refund after the switch is kept under TT99 (521 !== 511).
+    await seed(o, 'shopee', '2026-12-01', '2026-12-10', [{ sales: '10000', refund: '10000' }]);
+    const decSale = await seed(o, 'tiktok_shop', '2026-12-11', '2026-12-20', [{ sales: '100000', discount: '5000' }]);
+    const janZero = await seed(o, 'shopee', '2027-01-01', '2027-01-10', [{ sales: '10000', refund: '10000' }]);
+    const janSale = await seed(o, 'lazada', '2027-01-11', '2027-01-20', [{ sales: '200000', refund: '20000' }]);
+
+    const switched = await worklist(o, rtShipped);
+    expect(switched.settlements.map((s) => [s.id, s.months, s.net])).toEqual([
+      [janSale, ['2027-01'], '180000'],
+      [janZero, ['2027-01'], '0'],
+      [decSale, ['2026-12'], '95000'],
+    ]);
+
+    // Shared readRegime cache across standingRows and feeClearing on the same entity.
+    const { o: oFee, party } = await paid();
+    const doc = await invoice(oFee, party);
+    await seed(oFee, 'tiktok_shop', '2026-10-16', '2026-10-20', [{ sales: '5000', refund: '5000' }]);
+    const sPost = await seed(oFee, 'lazada', '2026-10-21', '2026-10-25', [{ sales: '50000' }]);
+
+    const feeList = await worklist(oFee, rt);
+    expect(feeList.settlements.map((s) => [s.id, s.net])).toEqual([[sPost, '50000']]);
+    expect(feeList.invoices.map((i) => [i.documentId, i.clearable])).toEqual([[doc, '28000']]);
+  });
+
+  it('reuses entity lookup, today, and booksCache across settlements, postingConfirmed, and salesPostingConfirmed for multi-entity orgs (#5680)', async () => {
+    const recordedSql: string[] = [];
+    const loggedDb = new Kysely<Database>({
+      dialect: new PostgresDialect({ pool }),
+      log(event) {
+        if (event.level === 'query') recordedSql.push(event.query.sql);
+      },
+    });
+    const todayRef = { value: '2026-12-31' };
+    const tt133Confirmed = confirmedMaps();
+    const splitMaps: Record<string, MarketplacePostingMap> = {
+      ...tt133Confirmed,
+      // Shipped TT99 confirms `sales` (511/521/33311) while leaving `payout` and `fee_accrual` commentary.
+      tt99: MARKETPLACE_POSTING_MAPS.tt99 as MarketplacePostingMap,
+    };
+    const makeRt = (maps: Record<string, MarketplacePostingMap>, todayOption?: string | (() => string)) =>
+      new Runtime(loggedDb, { manifests: TEST_MANIFESTS }).register({
+        commands: [...kernelCommands, ...financeCommands],
+        queries: [
+          ...kernelQueries({ inboundDomain: null }),
+          ...financeQueries.filter((q) => q.name !== 'finance.marketplace.worklist'),
+          createMarketplaceWorklist(todayOption === undefined ? { maps } : { maps, today: todayOption }),
+        ],
+      });
+    const rtSplit = makeRt(splitMaps, () => todayRef.value);
+    const rtTt133Only = makeRt(tt133Confirmed, () => todayRef.value);
+    const rtDefaultToday = makeRt(splitMaps);
+
+    const countEntityQueries = () => recordedSql.filter((q) => /FROM\s+"?ludy_kernel"?\."?legal_entity"?\b/i.test(q)).length;
+    const countBooksQueries = () => recordedSql.filter((q) => /legal_entity_books\b/i.test(q)).length;
+    const countTodayQueries = () => recordedSql.filter((q) => /to_char\s*\(\s*pg_catalog\.now\(/i.test(q)).length;
+
+    const o = await org();
+    const branch = randomUUID();
+    await withAdmin(async (c) => {
+      await c.query("INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by) VALUES ($1, $2, 'Chi nhanh 2', 'branch', $3)", [o.orgId, branch, o.owner]);
+      await c.query("INSERT INTO ludy_finance.marketplace_vat_rate (org_id, legal_entity_id, effective_from, method) VALUES ($1, $2, '2000-01-01', 'none')", [o.orgId, branch]);
+      await c.query("INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from) VALUES ($1, $2, 'tt99', '2026.1', '2027-01-01')", [o.orgId, branch]);
+    });
+
+    // Before any settlements exist, postingConfirmed and salesPostingConfirmed share one entity query and one books read per entity.
+    recordedSql.length = 0;
+    const emptyBefore = await worklist(o, rtSplit);
+    expect(emptyBefore.postingConfirmed).toBe(true);
+    expect(emptyBefore.salesPostingConfirmed).toBe(true);
+    expect(countEntityQueries()).toBe(1);
+    expect(countBooksQueries()).toBe(2);
+    expect(countTodayQueries()).toBe(0);
+
+    // Seed settlements across both entities (2026-12 zero-net on branch is empty under TT133; 2027-01 zero-net on branch is kept under TT99).
+    const defaultSale = await seed(o, 'shopee', '2026-12-05', '2026-12-15', [{ sales: '100000' }], o.entity);
+    await seed(o, 'shopee', '2026-12-01', '2026-12-10', [{ sales: '10000', refund: '10000' }], branch);
+    const branchJanZero = await seed(o, 'tiktok_shop', '2027-01-01', '2027-01-10', [{ sales: '10000', refund: '10000' }], branch);
+    const branchJanSale = await seed(o, 'lazada', '2027-01-11', '2027-01-20', [{ sales: '150000' }], branch);
+
+    // On 2026-12-31 both entities are on TT133; booksCache serves 4 settlements + both confirmation flags with 2 books queries total.
+    recordedSql.length = 0;
+    const preSwitch = await worklist(o, rtSplit);
+    expect(preSwitch.postingConfirmed).toBe(true);
+    expect(preSwitch.salesPostingConfirmed).toBe(true);
+    expect(preSwitch.settlements.map((s) => s.id).sort()).toEqual([defaultSale, branchJanZero, branchJanSale].sort());
+    expect(countEntityQueries()).toBe(1);
+    expect(countBooksQueries()).toBe(2);
+    expect(countTodayQueries()).toBe(0);
+
+    // On 2027-01-01 branch switches to TT99: payout/fee_accrual are commentary while sales stays confirmed.
+    todayRef.value = '2027-01-01';
+    recordedSql.length = 0;
+    const postSwitch = await worklist(o, rtSplit);
+    expect(postSwitch.postingConfirmed).toBe(false);
+    expect(postSwitch.salesPostingConfirmed).toBe(true);
+    expect(countEntityQueries()).toBe(1);
+    expect(countBooksQueries()).toBe(2);
+
+    // Filtering to a single entity queries books only for that entity (shared across its 2026/2027 settlements and both flags).
+    recordedSql.length = 0;
+    const branchOnly = await worklist(o, rtSplit, branch);
+    expect(branchOnly.postingConfirmed).toBe(false);
+    expect(branchOnly.salesPostingConfirmed).toBe(true);
+    expect(branchOnly.settlements.map((s) => s.id).sort()).toEqual([branchJanZero, branchJanSale].sort());
+    expect(countEntityQueries()).toBe(1);
+    expect(countBooksQueries()).toBe(1);
+
+    recordedSql.length = 0;
+    const defaultOnly = await worklist(o, rtSplit, o.entity);
+    expect(defaultOnly.postingConfirmed).toBe(true);
+    expect(defaultOnly.salesPostingConfirmed).toBe(true);
+    expect(defaultOnly.settlements.map((s) => s.id)).toEqual([defaultSale]);
+    expect(countEntityQueries()).toBe(1);
+    expect(countBooksQueries()).toBe(1);
+
+    // When a regime (tt99) has no map entry at all, requireConfirmedMarketplaceMap errors are caught as false for both flags.
+    recordedSql.length = 0;
+    const missingMap = await worklist(o, rtTt133Only);
+    expect(missingMap.postingConfirmed).toBe(false);
+    expect(missingMap.salesPostingConfirmed).toBe(false);
+    expect(countEntityQueries()).toBe(1);
+    expect(countBooksQueries()).toBe(2);
+
+    // Filtering to a non-existent entity yields entities.length === 0 => false without querying books.
+    recordedSql.length = 0;
+    const unknownEntity = await worklist(o, rtSplit, randomUUID());
+    expect(unknownEntity.postingConfirmed).toBe(false);
+    expect(unknownEntity.salesPostingConfirmed).toBe(false);
+    expect(unknownEntity.settlements).toEqual([]);
+    expect(countEntityQueries()).toBe(1);
+    expect(countBooksQueries()).toBe(0);
+
+    // Without options.today, databaseToday is queried once per request and reused for both confirmation flags.
+    recordedSql.length = 0;
+    await worklist(o, rtDefaultToday);
+    expect(countEntityQueries()).toBe(1);
+    expect(countBooksQueries()).toBe(2);
+    expect(countTodayQueries()).toBe(1);
+
+    // Fee accrual offers across multiple platforms on a non-household entity share booksCache with settlements and confirmation flags across dates.
+    const branchShopee = randomUUID();
+    const branchLazada = randomUUID();
+    await withAdmin(async (c) => {
+      await c.query("INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'Shopee Branch'), ($1, $3, 'organization', 'Lazada Branch')", [o.orgId, branchShopee, branchLazada]);
+      await c.query("INSERT INTO ludy_finance.marketplace_party (org_id, legal_entity_id, platform, party_id) VALUES ($1, $2, 'shopee', $3), ($1, $2, 'lazada', $4)", [o.orgId, branch, branchShopee, branchLazada]);
+      await c.query(
+        `WITH e AS (INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, '2026-12-20', 'Phi san T12', 'test', $2, $3) RETURNING id)
+         INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         SELECT $1, e.id, v.n, v.account, v.debit, v.credit, v.party, $3 FROM e, (VALUES (1, '331', 12000, 0, $4::uuid), (2, '131', 0, 12000, $4::uuid), (3, '331', 8000, 0, $5::uuid), (4, '131', 0, 8000, $5::uuid)) AS v(n, account, debit, credit, party)`,
+        [o.orgId, randomUUID(), branch, branchShopee, branchLazada],
+      );
+    });
+
+    todayRef.value = '2027-01-01';
+    recordedSql.length = 0;
+    const accrualsPreSwitch = await worklist(o, rtSplit);
+    expect(accrualsPreSwitch.accruals.map((a) => [a.legalEntityId, a.platform, a.month, a.amount, a.expenseAccount])).toEqual([
+      [branch, 'lazada', '2026-12', '8000', '6421'],
+      [branch, 'shopee', '2026-12', '12000', '6421'],
+    ]);
+    expect(countBooksQueries()).toBe(2);
+
+    todayRef.value = '2027-02-01';
+    recordedSql.length = 0;
+    const accrualsPostSwitch = await worklist(o, rtSplit, branch);
+    expect(accrualsPostSwitch.accruals.map((a) => [a.legalEntityId, a.platform, a.month, a.amount, a.expenseAccount])).toEqual([
+      [branch, 'lazada', '2027-01', '8000', '6417'],
+      [branch, 'shopee', '2027-01', '12000', '6417'],
+    ]);
+    expect(countBooksQueries()).toBe(1);
+  });
+
+  it('flags standing settlements spanning a TT133 -> TT99 switch with spansBooksSwitch: true and proposalId: null without blocking single-books settlements (#5443, #5337)', async () => {
+    const o = await org();
+    await withAdmin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from)
+         VALUES ($1, $2, 'tt99', '2026.1', '2027-01-01')`,
+        [o.orgId, o.entity],
+      ),
+    );
+    const cross = await seed(o, 'shopee', '2026-12-20', '2027-01-10', [
+      { sales: '100000', delivered: '2026-12-28' },
+      { sales: '200000', delivered: '2027-01-05' },
+    ]);
+    const singleBefore = await seed(o, 'tiktok_shop', '2026-12-01', '2026-12-31', [{ sales: '150000', delivered: '2026-12-15' }]);
+    const singleAfter = await seed(o, 'lazada', '2027-01-01', '2027-01-15', [{ sales: '180000', delivered: '2027-01-05' }]);
+
+    const initial = await worklist(o, rtShipped);
+    const crossRow = initial.settlements.find((s) => s.id === cross);
+    const beforeRow = initial.settlements.find((s) => s.id === singleBefore);
+    const afterRow = initial.settlements.find((s) => s.id === singleAfter);
+    expect(crossRow).toMatchObject({
+      id: cross,
+      months: ['2026-12', '2027-01'],
+      net: '300000',
+      waitingLines: 0,
+      waitingVatMonths: [],
+      spansBooksSwitch: true,
+      proposalId: null,
+    });
+    expect(beforeRow).toMatchObject({ id: singleBefore, months: ['2026-12'], net: '150000', waitingLines: 0, waitingVatMonths: [], proposalId: null });
+    expect(beforeRow?.spansBooksSwitch).toBeUndefined();
+    expect(afterRow).toMatchObject({ id: singleAfter, months: ['2027-01'], net: '180000', waitingLines: 0, waitingVatMonths: [], proposalId: null });
+    expect(afterRow?.spansBooksSwitch).toBeUndefined();
+
+    // Single-books settlements on either side of the switch can still be proposed normally.
+    const askedBefore = await askSettlement(o, singleBefore, o.admin, rtShipped);
+    const askedAfter = await askSettlement(o, singleAfter, o.admin, rtShipped);
+    const afterAsk = await worklist(o, rtShipped);
+    expect(afterAsk.settlements.find((s) => s.id === singleBefore)?.proposalId).toBe(askedBefore.proposalId);
+    expect(afterAsk.settlements.find((s) => s.id === singleAfter)?.proposalId).toBe(askedAfter.proposalId);
+    expect(afterAsk.settlements.find((s) => s.id === cross)).toMatchObject({ spansBooksSwitch: true, proposalId: null });
   });
 });

@@ -13,9 +13,11 @@ import {
   ACCEPTED_ARCHIVE_TYPES,
   ACCEPTED_UPLOAD_TYPES,
   AGREEMENT_TYPES,
+  CAREERS_PAGE_PREFIX,
   DIRECT_UPLOAD_MAX_BYTES,
   HR_BANK_FILE_COLUMNS,
   HR_DECLARATION_KINDS,
+  HR_INTERVIEW_BOOKING_PAGE_PATH,
   MAX_IMPORT_BYTES,
   MAX_MEETING_AUDIO_BYTES,
   MAX_MEETING_VIDEO_BYTES,
@@ -23,6 +25,8 @@ import {
   MAX_SOCIAL_VIDEO_MS,
   MAX_UPLOAD_BYTES,
   ORG_HEADER,
+  PORTAL_SESSION_HEADER,
+  PROJECT_PORTAL_PAGE_PREFIX,
   ROADMAP_VOTER_HEADER,
   SIGN_DEPOSIT_PROOF_MAX_BYTES,
   SIGN_DIRECT_PAGE_PATH,
@@ -59,6 +63,7 @@ import {
   type StockCard,
   type StockReportRow,
   type UploadPurpose,
+  zEmailPreviewTicketInput,
   zMeetingTranscriptImport,
 } from '@ludy/kernel-contract';
 import {
@@ -165,6 +170,15 @@ import { assembleLivePieces } from './meetings-live-assemble.ts';
 import { extractAudioFromVideo, mediaAudioExtractorFor, type MediaAudioExtractor } from './meetings-extract.ts';
 import { decryptedWindows, mediaMeasurerFor, unavailable as mediaProbeUnavailable, type MediaMeasurer } from './meetings-measure.ts';
 import { MEDIA_TICKET_KEY_LABEL, MEDIA_TICKET_MAX_TTL_SECONDS, MEDIA_TICKET_PURPOSE, peekMediaTicketKeyId, signMediaTicket, verifyMediaTicket, wellFormedMediaTicket } from './media-ticket.ts';
+import {
+  EMAIL_PREVIEW_TICKET_KEY_LABEL,
+  EMAIL_PREVIEW_TICKET_MAX_TTL_SECONDS,
+  EMAIL_PREVIEW_TICKET_PURPOSE,
+  emailPreviewTicketKey,
+  signEmailPreviewTicket,
+  verifyEmailPreviewTicket,
+  wellFormedEmailPreviewTicket,
+} from './email-preview-ticket.ts';
 import { BODY_STALL_TIMEOUT_MS } from './upload-timeouts.ts';
 import { logEvent, runWithLogContext, setLogContext } from './log.ts';
 import { appUrl, publicAuthUrl, type Config } from './config.ts';
@@ -191,7 +205,7 @@ import {
   isGithubHookKey,
   type GithubAppWebhookConfig,
 } from './projects-github-webhook.ts';
-import { MAX_MISA_AMIS_CALLBACK_BYTES, acceptMisaAmisCallback } from './misa-amis-callback.ts';
+import { MAX_MISA_AMIS_CALLBACK_BYTES, acceptMisaAmisCallback, unsignedMisaAmisLimiterFor } from './misa-amis-callback.ts';
 import type { AmisCallbackKey } from '@ludy/misa-amis';
 import { FACEBOOK_MAX_NOTICE_BYTES, TELEGRAM_MAX_NOTICE_BYTES, WHATSAPP_MAX_NOTICE_BYTES, ZALO_MAX_NOTICE_BYTES } from '@ludy/channel';
 import { ZALO_SIGNATURE_HEADER, ZALO_WEBHOOK_PATH, ZaloReplayCache, acceptZaloWebhook, type ZaloWebhookConfig } from './zalo-webhook.ts';
@@ -212,8 +226,26 @@ import { mountMcp, mountOauthProvider } from './mcp-endpoint.ts';
 import type { OauthServer } from './oauth-server.ts';
 import { reviewAnswer, reviewFile, reviewMedia, reviewView, REVIEW_ANSWERS_PER_MINUTE, REVIEW_FILES_PER_MINUTE, REVIEW_VIEWS_PER_MINUTE } from './review-link.ts';
 import { minutesView, MINUTES_VIEWS_PER_MINUTE } from './minutes-link.ts';
+import {
+  CAREERS_CV_MAX_BYTES,
+  CAREERS_JSON_MAX_BYTES,
+  CAREERS_OPENING_APPLIES_PER_MINUTE,
+  CAREERS_PUBLIC_APPLIES_PER_MINUTE,
+  CAREERS_PUBLIC_VIEWS_PER_MINUTE,
+  runPublicCareersApply,
+  runPublicCareersView,
+  type CareersApplyRawInput,
+} from './hr-careers-http.ts';
+import {
+  INTERVIEW_BOOKING_BOOKS_PER_MINUTE,
+  INTERVIEW_BOOKING_JSON_MAX_BYTES,
+  INTERVIEW_BOOKING_VIEWS_PER_MINUTE,
+  runPublicInterviewBookingBook,
+  runPublicInterviewBookingView,
+} from './hr-interview-booking-http.ts';
 import { quoteLogo, quoteView, readLogoFile, QUOTE_LOGO_READS_MAX, QUOTE_VIEWS_PER_MINUTE } from './quote-link.ts';
 import { reportView, REPORT_VIEWS_PER_MINUTE } from './report-link.ts';
+import { registerSignDossierRoutes } from './sign-dossier-http.ts';
 import {
   SIGN_DIRECT_EMAIL_OTP_REQUESTS_PER_MINUTE,
   SIGN_DIRECT_OTP_REQUESTS_PER_MINUTE,
@@ -271,10 +303,27 @@ import {
   verifyRoadmapVoterClaim,
 } from './projects-public-roadmap.ts';
 import {
+  PORTAL_PUBLIC_FEEDBACK_PER_MINUTE,
+  PORTAL_PUBLIC_OTP_EMAIL_REQUESTS_PER_MINUTE,
+  PORTAL_PUBLIC_OTP_EMAIL_VERIFIES_PER_MINUTE,
+  PORTAL_PUBLIC_OTP_REQUESTS_PER_MINUTE,
+  PORTAL_PUBLIC_OTP_VERIFIES_PER_MINUTE,
+  PORTAL_PUBLIC_VIEWS_PER_MINUTE,
+  derivePortalSessionKey,
+  formatClearPortalSessionCookie,
+  formatPortalSessionSetCookie,
+  portalFeedbackSubmit,
+  portalOtpRequest,
+  portalOtpVerify,
+  portalView,
+  verifyPortalSessionForBody,
+} from './projects-portal.ts';
+import {
   SIGN_ATTACHMENT_MAX_BYTES,
   SIGN_ATTACHMENT_UPLOADS_MAX,
   SIGN_ATTACHMENTS_PER_MINUTE,
   SIGN_DELEGATES_PER_MINUTE,
+  SIGN_COMMENTS_PER_MINUTE,
   SIGN_DEPOSIT_NOTICE_PER_MINUTE,
   SIGN_DEPOSIT_NOTICE_UPLOADS_MAX,
   SIGN_DEPOSIT_QR_PER_MINUTE,
@@ -284,6 +333,7 @@ import {
   SIGN_PDFS_PER_MINUTE,
   SIGN_SUBMITS_PER_MINUTE,
   SIGN_TOKEN_ATTACHMENTS_PER_MINUTE,
+  SIGN_TOKEN_COMMENTS_PER_MINUTE,
   SIGN_TOKEN_DELEGATES_PER_MINUTE,
   SIGN_TOKEN_DEPOSIT_NOTICE_PER_MINUTE,
   SIGN_TOKEN_DEPOSIT_QR_PER_MINUTE,
@@ -299,6 +349,7 @@ import {
   resolvePublicDepositQr,
   resolvePublicPdf,
   runSignAttachmentUpload,
+  runSignComment,
   runSignDecline,
   runSignDelegate,
   runSignDepositNotice,
@@ -312,6 +363,37 @@ import {
 import { bookingFeed, renderBookingFeedIcs } from './booking-feed.ts';
 import { CALENDAR_FEED_HITS_PER_MINUTE, calendarFeed, renderIcs } from './calendar-feed.ts';
 import { BIO_HITS_PER_MINUTE, BIO_PAGE_CSP, bioGo, bioImage, bioView, renderBioPage } from './bio-page.ts';
+import {
+  EMAIL_SIGNUP_PER_FORM_PER_MINUTE,
+  EMAIL_SIGNUP_SUBMITS_PER_MINUTE,
+  EMAIL_SIGNUP_VIEWS_PER_MINUTE,
+  emailSignupConfirmCommit,
+  emailSignupConfirmView,
+  emailSignupFormSubmit,
+  emailSignupFormView,
+  emailSignupPageCsp,
+  renderSignupConfirmPromptPage,
+  renderSignupConfirmResultPage,
+  renderSignupFormPage,
+  requestMetaSha256,
+} from './email-signup.ts';
+import {
+  EMAIL_CLICK_HEADERS,
+  EMAIL_CLICK_REDIRECTS_PER_MINUTE,
+  resolveCampaignClickRedirect,
+} from './email-click.ts';
+import { parseUnsubscribeKeyRing, type UnsubscribeKeyRing } from './email-unsubscribe-tokens.ts';
+import {
+  computePreferencesVersion,
+  EMAIL_UNSUBSCRIBE_HEADERS,
+  EMAIL_UNSUBSCRIBE_POSTS_PER_MINUTE,
+  EMAIL_UNSUBSCRIBE_VIEWS_PER_MINUTE,
+  emailUnsubscribeApply,
+  emailUnsubscribeView,
+  renderGenericUnsubscribePage,
+  renderUnsubscribePage,
+  type UnsubscribeAction,
+} from './email-unsubscribe.ts';
 import { createTurnstileVerifier, type TurnstileVerifier } from './turnstile.ts';
 import {
   BOOKING_POLLS_PER_MINUTE,
@@ -329,7 +411,8 @@ import { WEB_MANIFEST_PATH, brandedManifest } from './web-manifest.ts';
 import { opsAlert } from './ops-alert.ts';
 import { shortLinkTarget, SHORT_LINK_HITS_PER_MINUTE } from './short-link.ts';
 import { ORG_SLUG, attachmentDisposition } from './attachment.ts';
-import { withAiScope, type AiMeter } from '@ludy/agent';
+import { createExternalAgentHttpClient, NOOP_EXTERNAL_AGENT_CHAT_PORT, withAiScope, type AiMeter, type ExternalAgentChatPort } from '@ludy/agent';
+import { mountCoworkerChatRoutes } from './coworker-chat.ts';
 import { handleHrCvExtractPoll, handleHrCvExtractUpload } from './hr-cv-http.ts';
 import { handleSignDocxConvertPoll, handleSignDocxConvertUpload } from './sign-docx-http.ts';
 import type { ModelPort } from './member-vy-ports.ts';
@@ -392,6 +475,8 @@ export interface HttpDeps {
   aiEnabled: boolean;
   // Outbound mail for invites (issue #129). Unset: off, and the inviter passes the one-time link on.
   mailer?: MailProvider;
+  // Dedicated HMAC key ring for Email E6 one-click unsubscribe and preference links (#543).
+  unsubscribeKeyRing?: UnsubscribeKeyRing;
   // Refused requests per minute per client address on POST /webhooks/mail/:provider (counted on 400/401, peeked before bodyLimit).
   mailWebhookLimit?: RateLimiter;
   // The bank feed adapters that take signed notices, by provider id (ADR-0039): POST /api/bank-feed/<id>/webhook exists
@@ -415,6 +500,7 @@ export interface HttpDeps {
   // The HMAC keys of the callback's signature: one ClientID (MISA AMIS's), or one per product the deployment holds (MISA AMIS and MISA ASP, #4103), tried all, never told apart.
   misaAmisCallback?: { clientId: string } | { keys: readonly AmisCallbackKey[] };
   misaAmisCallbackLimit?: RateLimiter;
+  misaAmisCallbackUnsignedLimit?: RateLimiter;
   // Zalo OA's webhook for the conversation core (#2304): the app id and the OA secret key that sign its notices. Unset: the route does
   // not exist.
   zaloWebhook?: ZaloWebhookConfig;
@@ -448,15 +534,23 @@ export interface HttpDeps {
   whatsappWebhookLimit?: RateLimiter;
   // The events that route has parked lately (replay guard); unset: its own, one per process.
   whatsappReplays?: WhatsAppReplayCache;
-  // Meta's data deletion callback for the Ads connection (plan section 9, #2219): the app secret that signs the request. Unset
+  // Meta's data deletion callback for the Ads connection (plan section 9, #2219): the app secret (and previous secret, #2776) that signs the request. Unset
   // (no Meta ads app configured): the route does not exist. With ads installed only.
-  adsDeletion?: { appSecret: string };
+  adsDeletion?: { appSecret: string; appSecretPrevious?: string | undefined; verifyPreviousSignatures?: boolean | undefined };
   // The app that runs ads (the write connection's), when it is set (#2366): the same callback also verifies a request signed by it, and a
-  // person's write grant is found by the hash keyed with its secret. With ads installed only.
-  adsWriteDeletion?: { appSecret: string };
+  // person's write grant is found by the hash keyed with its secret (and previous secret, #2776). With ads installed only.
+  adsWriteDeletion?: { appSecret: string; appSecretPrevious?: string | undefined; verifyPreviousSignatures?: boolean | undefined };
   // The Pages app's secret for the conversations of the Facebook Pages and Instagram accounts, answered by the same callback (CV6, #2305).
   // The Threads app's secret rides along (#3138): a Threads-only deployment has no Pages secret, so appSecret is optional.
-  conversationsDeletion?: { appSecret?: string; instagramAppSecret?: string; threadsAppSecret?: string };
+  conversationsDeletion?: {
+    appSecret?: string | undefined;
+    appSecretPrevious?: string | undefined;
+    instagramAppSecret?: string | undefined;
+    instagramAppSecretPrevious?: string | undefined;
+    threadsAppSecret?: string | undefined;
+    threadsAppSecretPrevious?: string | undefined;
+    verifyPreviousSignatures?: boolean | undefined;
+  };
   // Requests per minute per client address for that callback and its status page.
   adsDeletionLimit?: RateLimiter;
   // Per-client budget for Supabase Auth's emails (#190). Unset: the database limiter on `pool`.
@@ -496,6 +590,8 @@ export interface HttpDeps {
     tokenSubmit: RateLimiter;
     delegate: RateLimiter;
     tokenDelegate: RateLimiter;
+    comment: RateLimiter;
+    tokenComment: RateLimiter;
     attachment: RateLimiter;
     tokenAttachment: RateLimiter;
     attachmentUploads: ConcurrencyLimiter;
@@ -542,6 +638,24 @@ export interface HttpDeps {
     otpVerify: RateLimiter;
     ideas: RateLimiter;
     votes: RateLimiter;
+  }>;
+  // Per-client rate limiters for Projects Client Portal public routes (#5893, #5894, #6305).
+  portalLimits?: Partial<{
+    views: RateLimiter;
+    otpRequest: RateLimiter;
+    emailOtpRequest: RateLimiter;
+    otpVerify: RateLimiter;
+    emailOtpVerify: RateLimiter;
+    feedback: RateLimiter;
+  }>;
+  // Per-client, per-opening, and CV upload concurrency limiters for HR Stage 7F public careers routes (#5383).
+  careersLimits?: Partial<{
+    views: RateLimiter;
+    applies: RateLimiter;
+    openingApplies: RateLimiter;
+    cvUploads: ConcurrencyLimiter;
+    interviewBookingViews: RateLimiter;
+    interviewBookingBooks: RateLimiter;
   }>;
   // The posting calendar feed's budget per client (#862). Unset: CALENDAR_FEED_HITS_PER_MINUTE.
   calendarFeedLimit?: RateLimiter;
@@ -610,6 +724,9 @@ export interface HttpDeps {
   // Projects GitHub Integration (#5158, ADR-0060): App webhook secrets; unset disables App webhook while PAT hooks stay org/module-gated.
   githubWebhook?: GithubAppWebhookConfig;
   githubWebhookLimits?: Partial<{ address: RateLimiter; hook: RateLimiter }>;
+  // External AI coworker chat gateway port (#5682); defaults to NOOP_EXTERNAL_AGENT_CHAT_PORT when AGENT_GATEWAY_URL is unset.
+  externalAgentChat?: ExternalAgentChatPort | null;
+  coworkerChatConcurrency?: ConcurrencyLimiter;
 }
 
 export interface StreamDeps {
@@ -1025,6 +1142,7 @@ export function contentSecurityPolicy(
   connectOrigin: string | null = null,
   frameAncestors: readonly string[] | null = null,
   googlePicker = false,
+  previewOrigin: string | null = null,
 ): string {
   // Hosted Supabase Auth lives on another origin; the bundled one is proxied under /auth/v1. With presigned
   // transfers the app also posts uploads to, and fetches downloads from, the bucket's origin.
@@ -1038,6 +1156,11 @@ export function contentSecurityPolicy(
   // createScript, so the HTML and script sinks still refuse every string. With Turnstile keys set (#1353), the booking
   // page loads Turnstile's script from its origin through a second fixed-URL policy, ludy-turnstile, and the widget
   // runs in an iframe of that origin; without them, nothing of Cloudflare's is allowed.
+  const previewFrameSources = [
+    ...(turnstile ? [TURNSTILE_ORIGIN] : []),
+    ...(googlePicker ? GOOGLE_PICKER_FRAME_SRC : []),
+    ...(previewOrigin ? [previewOrigin] : apiOrigin ? [apiOrigin] : []),
+  ];
   return [
     "default-src 'self'",
     `script-src 'self'${turnstile ? ` ${TURNSTILE_ORIGIN}` : ''}${googlePicker ? ` ${GOOGLE_PICKER_SCRIPT_SRC.join(' ')}` : ''}`,
@@ -1047,7 +1170,7 @@ export function contentSecurityPolicy(
     // would otherwise fall back to default-src, which refuses blob: and, apart from the API, the API's origin.
     `media-src 'self' blob:${apiOrigin ? ` ${apiOrigin}` : ''}`,
     `connect-src 'self' ${[...new Set([authOrigin, ...(storageOrigin ? [storageOrigin] : []), ...(connectOrigin ? [connectOrigin] : []), ...(googlePicker ? GOOGLE_PICKER_CONNECT_SRC : [])])].join(' ')}`,
-    ...(turnstile || googlePicker ? [`frame-src ${[...(turnstile ? [TURNSTILE_ORIGIN] : []), ...(googlePicker ? GOOGLE_PICKER_FRAME_SRC : [])].join(' ')}`] : []),
+    ...(previewFrameSources.length > 0 ? [`frame-src ${[...new Set(previewFrameSources)].join(' ')}`] : []),
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",
@@ -1073,8 +1196,8 @@ export function createHttpApp(deps: HttpDeps) {
   const { config, runtime, store, authenticate } = deps;
   const app = new Hono<{ Variables: { user: AuthUser } }>();
   // One drafts budget (#386) for the API: a person's own drafts and the MCP draft tool of an AI app take their turns from the same counters and the same one-at-a-time rule.
-  const drafts = new DraftBudget();
-  const rpc = createRpcHandler(runtime, deps.mailer ? createInviteMailSender(deps.mailer, appUrl(config), {}, config.INBOUND_DOMAIN && config.INBOUND_SECRET ? config.INBOUND_DOMAIN : null, config.BRAND_NAME) : undefined, deps.channels, deps.socialWriter, deps.taxLookup, drafts, undefined, deps.portalSync, deps.bookingReader, deps.aiMeter, deps.aiEnabled, deps.conversationReader, deps.summaryModel ?? null, deps.aiPrice, deps.signAi ?? null, store);
+  const drafts = new DraftBudget({ replicas: config.LUDY_API_REPLICAS });
+  const rpc = createRpcHandler(runtime, deps.mailer ? createInviteMailSender(deps.mailer, appUrl(config), {}, config.INBOUND_DOMAIN && config.INBOUND_SECRET ? config.INBOUND_DOMAIN : null, config.BRAND_NAME) : undefined, deps.channels, deps.socialWriter, deps.taxLookup, drafts, undefined, deps.portalSync, deps.bookingReader, deps.aiMeter, deps.aiEnabled, deps.conversationReader, deps.summaryModel ?? null, deps.aiPrice, deps.signAi ?? null, store, undefined, drafts.replicas);
   const perMinute = config.API_RATE_LIMIT_PER_MINUTE;
   const limiter = deps.rateLimiter !== undefined ? deps.rateLimiter : perMinute > 0 ? new RateLimiter({ perMinute }) : null;
 
@@ -1115,6 +1238,10 @@ export function createHttpApp(deps: HttpDeps) {
   // Google Identity Services opens its consent window with window.open and reads the answer through window.opener, which Hono's default Cross-Origin-Opener-Policy `same-origin` cuts (#3174). Only a deployment that
   // set the Picker's keys relaxes it, to `same-origin-allow-popups` (the page still cannot be reached by a window that opened it). secureHeaders writes its headers after the handler, so it has to be set here, not per page.
   const googlePickerOn = Boolean(config.MEETINGS_GOOGLE_PICKER_API_KEY && config.MEETINGS_GOOGLE_PICKER_APP_ID);
+  app.use('/api/email/preview', async (c, next) => {
+    await next();
+    c.res.headers.delete('x-frame-options');
+  });
   app.use('*', secureHeaders({ crossOriginResourcePolicy: 'same-site', ...(googlePickerOn ? { crossOriginOpenerPolicy: 'same-origin-allow-popups' } : {}) }));
   // A web app on another origin (APP_URL, #2261) calls this API cross-origin: the allowlisted origins get CORS headers and
   // their preflights are answered here, before the rate limit and the session check (a preflight carries no token).
@@ -1216,6 +1343,8 @@ export function createHttpApp(deps: HttpDeps) {
       brandName: config.BRAND_NAME,
       // The Ludy extension ids that may sign in (EXTENSION_IDS, #2740); the connect page refuses any other.
       extensionIds: allowedExtensionIds,
+      // Ludy Desktop sign-in (#4586): on by default; off refuses desktop sign-in codes and exchanges.
+      desktopSignIn: config.DESKTOP_SIGN_IN === 'on',
       // Ludy Desktop recording (ADR-0055 slice 3, #4516): off until #2585 legal answers are recorded.
       meetingsDesktopCapture: config.MEETINGS_DESKTOP_CAPTURE === 'on',
       // The terms and privacy notice linked at sign-up and invite acceptance (#688); null hides each link.
@@ -1229,6 +1358,8 @@ export function createHttpApp(deps: HttpDeps) {
       partyTaxLookup: Boolean(deps.partyTaxLookup),
       // The reconciliation screen offers "Lấy danh sách từ cổng thuế" only when the deployment turned it on (issue #325).
       taxPortalSync: Boolean(deps.portalSync),
+      // Dedicated user-content origin for sandboxed email template previews (#541); null falls back to the API origin.
+      userContentUrl: config.USER_CONTENT_URL ?? null,
       // The SPA shows the menus of these modules only (plan Decision 12).
       modules: runtime.modules(),
       // The app subscribes to /api/stream and polls only while it is down (issue #69).
@@ -1388,11 +1519,15 @@ export function createHttpApp(deps: HttpDeps) {
     app.post(
       '/webhooks/mail/:provider',
       async (c, next) => {
-        if (c.req.param('provider') !== mailer.name) return c.json({ code: 'NOT_FOUND' }, 404);
+        if (c.req.param('provider') !== mailer.name) {
+          c.header('connection', 'close');
+          return c.json({ code: 'NOT_FOUND' }, 404);
+        }
         const decision = mailLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
         if (!decision.allowed) {
           warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
           c.header('retry-after', String(decision.retryAfterSeconds));
+          c.header('connection', 'close');
           return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
         }
         await next();
@@ -1436,11 +1571,15 @@ export function createHttpApp(deps: HttpDeps) {
     app.post(
       '/api/bank-feed/:provider/webhook',
       async (c, next) => {
-        if (!Object.hasOwn(bankFeedWebhooks, c.req.param('provider'))) return c.json({ code: 'NOT_FOUND' }, 404);
+        if (!Object.hasOwn(bankFeedWebhooks, c.req.param('provider'))) {
+          c.header('connection', 'close');
+          return c.json({ code: 'NOT_FOUND' }, 404);
+        }
         const decision = noticeLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
         if (!decision.allowed) {
           warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
           c.header('retry-after', String(decision.retryAfterSeconds));
+          c.header('connection', 'close');
           return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
         }
         await next();
@@ -1475,11 +1614,15 @@ export function createHttpApp(deps: HttpDeps) {
     app.post(
       '/api/bank-feed/:provider/webhook/:hookKey',
       async (c, next) => {
-        if (!Object.hasOwn(bankFeedHooks, c.req.param('provider'))) return c.json({ code: 'NOT_FOUND' }, 404);
+        if (!Object.hasOwn(bankFeedHooks, c.req.param('provider'))) {
+          c.header('connection', 'close');
+          return c.json({ code: 'NOT_FOUND' }, 404);
+        }
         const decision = hookAddressLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
         if (!decision.allowed) {
           warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
           c.header('retry-after', String(decision.retryAfterSeconds));
+          c.header('connection', 'close');
           return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
         }
         await next();
@@ -1678,14 +1821,18 @@ export function createHttpApp(deps: HttpDeps) {
     }
   }
 
-  // MISA AMIS's callback with the result of a save (#3903, S4 of #3854; MISA ASP posts to it too, #4103): public, checked by the HMAC of its signed `data` before anything else is read, capped in size and rate limited per client
-  // address before the body is read. The signature proves MISA sent it, not for which organisation (one key per product the deployment holds): the organisation is found from our own stored push row, never from the
+  // MISA AMIS's callback with the result of a save (#3903, S4 of #3854; MISA ASP posts to it too, #4103): public, checked by the HMAC of its signed `data` before anything else is read. Order before reading the body:
+  // callbackLimit (per-IP 429) -> unsignedLimit (per-runtime global 503 with cooldown-throttled warn logging) -> bodyLimit -> c.req.text() -> acceptMisaAmisCallback (which refunds the global token once the signature verifies).
+  // The signature proves MISA sent it, not for which organisation (one key per product the deployment holds): the organisation is found from our own stored push row, never from the
   // envelope (misa-amis-callback.ts). A verified message is always answered 200, so the answer says nothing about an org_refid; a refusal is a fixed code, and nothing of the body, the signature,
   // MISA's text or the ClientID is logged or kept. Without the ClientID the route is not registered: a POST to the path falls through to the session check of /api/* (401) and reaches nothing.
   const misaAmisCallback = deps.misaAmisCallback;
   if (misaAmisCallback && runtime.installed('finance')) {
     const callbackLimit = deps.misaAmisCallbackLimit ?? new RateLimiter({ perMinute: BANK_FEED_WEBHOOKS_PER_MINUTE });
-    // The limit is its own middleware, ahead of the body cap: a chunked body (no Content-Length) is read up to the cap before the cap's own check passes, and that read must not be free for a flooder.
+    const getUnsignedLimit = () => deps.misaAmisCallbackUnsignedLimit ?? unsignedMisaAmisLimiterFor(runtime);
+    const MISA_AMIS_SHED_LOG_COOLDOWN_MS = 60_000;
+    let lastUnsignedShedLogAt = -Infinity;
+    // Both limiters sit in one middleware ahead of bodyLimit: a chunked body (no Content-Length) is read up to the cap before bodyLimit passes, so a per-IP flood or global unsigned overload is shed before any body read.
     app.post(
       '/api/webhooks/misa-amis',
       async (c, next) => {
@@ -1693,14 +1840,29 @@ export function createHttpApp(deps: HttpDeps) {
         if (!decision.allowed) {
           warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
           c.header('retry-after', String(decision.retryAfterSeconds));
+          c.header('connection', 'close');
           return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+        }
+        if (!getUnsignedLimit().take('global').allowed) {
+          const now = Date.now();
+          if (now - lastUnsignedShedLogAt >= MISA_AMIS_SHED_LOG_COOLDOWN_MS) {
+            lastUnsignedShedLogAt = now;
+            console.warn('[misa-amis-callback] unsigned budget exhausted: CALLBACK_UNAVAILABLE');
+          }
+          c.header('connection', 'close');
+          return c.json({ code: 'CALLBACK_UNAVAILABLE' }, 503);
         }
         await next();
       },
       bodyLimit({ maxSize: MAX_MISA_AMIS_CALLBACK_BYTES }),
       async (c) => {
         try {
-          const outcome = await acceptMisaAmisCallback(runtime, 'keys' in misaAmisCallback ? misaAmisCallback.keys : [{ product: 'amis' as const, clientId: misaAmisCallback.clientId }], await c.req.text());
+          const outcome = await acceptMisaAmisCallback(
+            runtime,
+            'keys' in misaAmisCallback ? misaAmisCallback.keys : [{ product: 'amis' as const, clientId: misaAmisCallback.clientId }],
+            await c.req.text(),
+            { unsignedLimit: getUnsignedLimit(), unsignedTaken: true },
+          );
           if (outcome.status === 401 || outcome.status === 400) return c.json({ code: outcome.code }, outcome.status);
           return c.json({ ok: true }, 200);
         } catch {
@@ -1734,6 +1896,7 @@ export function createHttpApp(deps: HttpDeps) {
           if (!decision.allowed) {
             warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
             c.header('retry-after', String(decision.retryAfterSeconds));
+            c.header('connection', 'close');
             return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
           }
         }
@@ -1766,6 +1929,7 @@ export function createHttpApp(deps: HttpDeps) {
           if (!decision.allowed) {
             warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
             c.header('retry-after', String(decision.retryAfterSeconds));
+            c.header('connection', 'close');
             return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
           }
         }
@@ -1823,6 +1987,7 @@ export function createHttpApp(deps: HttpDeps) {
     );
   }
 
+  const metaPreviousSignatures = config.CHANNEL_META_PREVIOUS_SIGNATURES !== 'false';
   const facebookWebhook = deps.facebookWebhook;
   if (facebookWebhook) {
     const facebookLimit = deps.facebookWebhookLimit ?? new RateLimiter({ perMinute: FACEBOOK_WEBHOOKS_PER_MINUTE });
@@ -1832,6 +1997,7 @@ export function createHttpApp(deps: HttpDeps) {
       if (decision.allowed) return null;
       warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
       c.header('retry-after', String(decision.retryAfterSeconds));
+      c.header('connection', 'close');
       return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
     };
     app.get(FACEBOOK_WEBHOOK_PATH, (c) => {
@@ -1847,7 +2013,11 @@ export function createHttpApp(deps: HttpDeps) {
     });
     app.post(FACEBOOK_WEBHOOK_PATH, bodyLimit({ maxSize: FACEBOOK_MAX_NOTICE_BYTES }), async (c) => {
       try {
-        const outcome = await acceptFacebookWebhook(runtime, facebookWebhook, { signature: c.req.header(FACEBOOK_SIGNATURE_HEADER), body: new Uint8Array(await c.req.arrayBuffer()) }, facebookReplays);
+        const webhookConfig =
+          metaPreviousSignatures || facebookWebhook.verifyPreviousSignatures === false
+            ? facebookWebhook
+            : { ...facebookWebhook, verifyPreviousSignatures: false };
+        const outcome = await acceptFacebookWebhook(runtime, webhookConfig, { signature: c.req.header(FACEBOOK_SIGNATURE_HEADER), body: new Uint8Array(await c.req.arrayBuffer()) }, facebookReplays);
         if (outcome.status === 200) return c.json({ ok: true }, 200);
         if (outcome.status === 401 || outcome.status === 400) {
           const limited = chargeRefusal(c);
@@ -1873,6 +2043,7 @@ export function createHttpApp(deps: HttpDeps) {
       if (decision.allowed) return null;
       warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
       c.header('retry-after', String(decision.retryAfterSeconds));
+      c.header('connection', 'close');
       return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
     };
     app.get(WHATSAPP_WEBHOOK_PATH, (c) => {
@@ -1888,7 +2059,11 @@ export function createHttpApp(deps: HttpDeps) {
     });
     app.post(WHATSAPP_WEBHOOK_PATH, bodyLimit({ maxSize: WHATSAPP_MAX_NOTICE_BYTES }), async (c) => {
       try {
-        const outcome = await acceptWhatsAppWebhook(runtime, whatsappWebhook, { signature: c.req.header(WHATSAPP_SIGNATURE_HEADER), body: new Uint8Array(await c.req.arrayBuffer()) }, whatsappReplays);
+        const webhookConfig =
+          metaPreviousSignatures || whatsappWebhook.verifyPreviousSignatures === false
+            ? whatsappWebhook
+            : { ...whatsappWebhook, verifyPreviousSignatures: false };
+        const outcome = await acceptWhatsAppWebhook(runtime, webhookConfig, { signature: c.req.header(WHATSAPP_SIGNATURE_HEADER), body: new Uint8Array(await c.req.arrayBuffer()) }, whatsappReplays);
         if (outcome.status === 200) return c.json({ ok: true }, 200);
         if (outcome.status === 401 || outcome.status === 400) {
           const limited = chargeWhatsAppRefusal(c);
@@ -1916,20 +2091,49 @@ export function createHttpApp(deps: HttpDeps) {
       if (decision.allowed) return null;
       warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
       c.header('retry-after', String(decision.retryAfterSeconds));
+      c.header('connection', 'close');
       return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
     };
-    app.post(ADS_DELETION_PATH, bodyLimit({ maxSize: MAX_ADS_DELETION_BYTES }), async (c) => {
-      const limited = take(c);
-      if (limited) return limited;
-      try {
-        const outcome = await acceptMetaDeletion(runtime, { ads: adsDeletion?.appSecret, adsWrite: adsWriteDeletion?.appSecret, conversations: conversationsDeletion?.appSecret, instagram: conversationsDeletion?.instagramAppSecret, threads: conversationsDeletion?.threadsAppSecret }, await c.req.text());
-        if (outcome.status !== 200) return c.json({ code: outcome.code }, outcome.status);
-        // What Meta asks for: where the person can see the request's status, and the code that names it.
-        return c.json({ url: `${config.PUBLIC_URL}${ADS_DELETION_PATH}?code=${outcome.code}`, confirmation_code: outcome.code });
-      } catch (error) {
-        return problem(c, error);
-      }
-    });
+    // Rate limit before bodyLimit so a throttled chunked POST is refused before reading any body (#4092).
+    app.post(
+      ADS_DELETION_PATH,
+      async (c, next) => {
+        const limited = take(c);
+        if (limited) return limited;
+        await next();
+      },
+      bodyLimit({ maxSize: MAX_ADS_DELETION_BYTES }),
+      async (c) => {
+        try {
+          const outcome = await acceptMetaDeletion(
+            runtime,
+            {
+              ads: adsDeletion?.appSecret,
+              adsPrevious: adsDeletion?.appSecretPrevious,
+              adsVerifyPrevious: metaPreviousSignatures && adsDeletion?.verifyPreviousSignatures !== false,
+              adsWrite: adsWriteDeletion?.appSecret,
+              adsWritePrevious: adsWriteDeletion?.appSecretPrevious,
+              adsWriteVerifyPrevious: metaPreviousSignatures && adsWriteDeletion?.verifyPreviousSignatures !== false,
+              conversations: conversationsDeletion?.appSecret,
+              conversationsPrevious: conversationsDeletion?.appSecretPrevious,
+              conversationsVerifyPrevious: metaPreviousSignatures && conversationsDeletion?.verifyPreviousSignatures !== false,
+              instagram: conversationsDeletion?.instagramAppSecret,
+              instagramPrevious: conversationsDeletion?.instagramAppSecretPrevious,
+              instagramVerifyPrevious: metaPreviousSignatures && conversationsDeletion?.verifyPreviousSignatures !== false,
+              threads: conversationsDeletion?.threadsAppSecret,
+              threadsPrevious: conversationsDeletion?.threadsAppSecretPrevious,
+              threadsVerifyPrevious: metaPreviousSignatures && conversationsDeletion?.verifyPreviousSignatures !== false,
+            },
+            await c.req.text(),
+          );
+          if (outcome.status !== 200) return c.json({ code: outcome.code }, outcome.status);
+          // What Meta asks for: where the person can see the request's status, and the code that names it.
+          return c.json({ url: `${config.PUBLIC_URL}${ADS_DELETION_PATH}?code=${outcome.code}`, confirmation_code: outcome.code });
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
     app.get(ADS_DELETION_PATH, async (c) => {
       const limited = take(c);
       if (limited) return limited;
@@ -1948,17 +2152,28 @@ export function createHttpApp(deps: HttpDeps) {
     const domain = config.INBOUND_DOMAIN;
     // The previous value too while a rotation is under way (#1214): the mail worker and the kernel switch apart.
     const secrets = config.INBOUND_SECRET_PREVIOUS ? [config.INBOUND_SECRET, config.INBOUND_SECRET_PREVIOUS] : [config.INBOUND_SECRET];
-    app.post('/api/inbound/email', bodyLimit({ maxSize: MAX_EMAIL_BYTES }), async (c) => {
-      if (!secretMatches(c.req.header('authorization'), secrets)) return c.json({ code: 'UNAUTHENTICATED' }, 401);
-      try {
-        const raw = new Uint8Array(await c.req.arrayBuffer());
-        // Stored and queued only; the worker parses it and files the attachments (External-tenant gate T5).
-        const result = await acceptInboundEmail({ runtime, store, domain }, raw, readRecipientHeader(c));
-        return c.json(result, 202);
-      } catch (error) {
-        return problem(c, error);
-      }
-    });
+    // Check shared secret before bodyLimit so an unauthenticated chunked POST is refused before reading any body (#4092).
+    app.post(
+      '/api/inbound/email',
+      async (c, next) => {
+        if (!secretMatches(c.req.header('authorization'), secrets)) {
+          c.header('connection', 'close');
+          return c.json({ code: 'UNAUTHENTICATED' }, 401);
+        }
+        await next();
+      },
+      bodyLimit({ maxSize: MAX_EMAIL_BYTES }),
+      async (c) => {
+        try {
+          const raw = new Uint8Array(await c.req.arrayBuffer());
+          // Stored and queued only; the worker parses it and files the attachments (External-tenant gate T5).
+          const result = await acceptInboundEmail({ runtime, store, domain }, raw, readRecipientHeader(c));
+          return c.json(result, 202);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
   }
 
   // The public booking page (#1318), with the crm module: no account. GET reads an event type's free slots; POST either
@@ -2245,6 +2460,8 @@ export function createHttpApp(deps: HttpDeps) {
     const signTokenSubmitLimit = deps.signLimits?.tokenSubmit ?? new RateLimiter({ perMinute: SIGN_TOKEN_SUBMITS_PER_MINUTE });
     const signDelegateLimit = deps.signLimits?.delegate ?? new RateLimiter({ perMinute: SIGN_DELEGATES_PER_MINUTE });
     const signTokenDelegateLimit = deps.signLimits?.tokenDelegate ?? new RateLimiter({ perMinute: SIGN_TOKEN_DELEGATES_PER_MINUTE });
+    const signCommentLimit = deps.signLimits?.comment ?? new RateLimiter({ perMinute: SIGN_COMMENTS_PER_MINUTE });
+    const signTokenCommentLimit = deps.signLimits?.tokenComment ?? new RateLimiter({ perMinute: SIGN_TOKEN_COMMENTS_PER_MINUTE });
     const signAttachmentLimit = deps.signLimits?.attachment ?? new RateLimiter({ perMinute: SIGN_ATTACHMENTS_PER_MINUTE });
     const signTokenAttachmentLimit = deps.signLimits?.tokenAttachment ?? new RateLimiter({ perMinute: SIGN_TOKEN_ATTACHMENTS_PER_MINUTE });
     const signAttachmentUploads = deps.signLimits?.attachmentUploads ?? new ConcurrencyLimiter({ total: SIGN_ATTACHMENT_UPLOADS_MAX, perKey: SIGN_ATTACHMENT_UPLOADS_MAX });
@@ -2310,6 +2527,12 @@ export function createHttpApp(deps: HttpDeps) {
         if (lookup.status === 'rate_limited') return signRateLimited(c, lookup.retryAfterSeconds);
         if (lookup.status === 'otp_required') {
           return c.json({ code: 'OTP_REQUIRED', message: 'Email OTP verification is required before viewing document' }, 403);
+        }
+        if (lookup.status === 'preparing') {
+          return c.json({ code: 'SIGN_DOCUMENT_PREPARING', message: 'Document is still preparing; retry shortly' }, 409);
+        }
+        if (lookup.status === 'prepare_failed') {
+          return c.json({ code: 'SIGN_INSPECT_FAILED', message: 'Document preparation failed' }, 409);
         }
         const release = tryAcquirePublicSignPdfSlot(c, 'sign-pdf');
         if (!release) {
@@ -2394,6 +2617,19 @@ export function createHttpApp(deps: HttpDeps) {
     app.post('/api/sign/delegate', signEdgeGuard(signDelegateLimit), signBodyLimit(4096), async (c) => {
       try {
         const res = await runSignDelegate(runtime, signBilling, await c.req.json().catch(() => null), signMeta(c), (hash) => signTokenDelegateLimit.take(hash));
+        if (res.status === 'not_found') return signOpaqueNotFound(c);
+        if (res.status === 'already_used') return c.json({ code: 'SIGN_ALREADY_SUBMITTED', message: 'This signing link has already been used' }, 409);
+        if (res.status === 'rate_limited') return signRateLimited(c, res.retryAfterSeconds);
+        if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+        return c.json(res.result);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/sign/comment', signEdgeGuard(signCommentLimit), signBodyLimit(16 * 1024), async (c) => {
+      try {
+        const res = await runSignComment(runtime, signBilling, await c.req.json().catch(() => null), signMeta(c), (hash) => signTokenCommentLimit.take(hash));
         if (res.status === 'not_found') return signOpaqueNotFound(c);
         if (res.status === 'already_used') return c.json({ code: 'SIGN_ALREADY_SUBMITTED', message: 'This signing link has already been used' }, 409);
         if (res.status === 'rate_limited') return signRateLimited(c, res.retryAfterSeconds);
@@ -2634,6 +2870,12 @@ export function createHttpApp(deps: HttpDeps) {
         if (lookup.status === 'otp_required') {
           return c.json({ code: 'OTP_REQUIRED', message: 'Email OTP verification is required before viewing document' }, 403);
         }
+        if (lookup.status === 'preparing') {
+          return c.json({ code: 'SIGN_DOCUMENT_PREPARING', message: 'Document is still preparing; retry shortly' }, 409);
+        }
+        if (lookup.status === 'prepare_failed') {
+          return c.json({ code: 'SIGN_INSPECT_FAILED', message: 'Document preparation failed' }, 409);
+        }
         const release = tryAcquirePublicSignPdfSlot(c, 'sign-pdf');
         if (!release) {
           c.header('retry-after', '2');
@@ -2695,7 +2937,7 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
 
-    app.post('/api/sign/direct/start', signEdgeGuard(signDirectStartLimit), signBodyLimit(4096), async (c) => {
+    app.post('/api/sign/direct/start', signEdgeGuard(signDirectStartLimit), signBodyLimit(64 * 1024), async (c) => {
       try {
         const res = await runSignDirectStart(runtime, signBilling, await c.req.json().catch(() => null), signMeta(c), (hash) => signDirectTokenStartLimit.take(hash));
         if (res.status === 'not_found') return signOpaqueNotFound(c);
@@ -2722,7 +2964,7 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
 
-    app.post('/api/sign/public-hub/:orgSlug', signEdgeGuard(signPublicHubActionLimit), signBodyLimit(4096), async (c) => {
+    app.post('/api/sign/public-hub/:orgSlug', signEdgeGuard(signPublicHubActionLimit), signBodyLimit(64 * 1024), async (c) => {
       try {
         const orgSlug = c.req.param('orgSlug');
         const rawBody = await c.req.json().catch(() => null);
@@ -2732,6 +2974,12 @@ export function createHttpApp(deps: HttpDeps) {
           if (lookup.status === 'rate_limited') return signRateLimited(c, lookup.retryAfterSeconds);
           if (lookup.status === 'otp_required') {
             return c.json({ code: 'OTP_REQUIRED', message: 'Email OTP verification is required before viewing document' }, 403);
+          }
+          if (lookup.status === 'preparing') {
+            return c.json({ code: 'SIGN_DOCUMENT_PREPARING', message: 'Document is still preparing; retry shortly' }, 409);
+          }
+          if (lookup.status === 'prepare_failed') {
+            return c.json({ code: 'SIGN_INSPECT_FAILED', message: 'Document preparation failed' }, 409);
           }
           const release = tryAcquirePublicSignPdfSlot(c, 'sign-pdf');
           if (!release) {
@@ -3188,11 +3436,695 @@ export function createHttpApp(deps: HttpDeps) {
         return problem(c, error);
       }
     });
+
+    // Orgless public Projects Client Portal routes (#5893 Slice 1, #5894 Slice 2, ADR-0062, ADR-0053):
+    // 43-char capability token in POST JSON body only, SHA-256 lookup, uniform 404, optional email OTP
+    // HttpOnly signed session cookie, opt-in tainted feedback, per-IP/email rate limits,
+    // 2 KB / 8 KB body caps, and all 5 no-store/no-referrer/nosniff/noindex/frame-ancestors 'none' headers.
+    const portalSessionKey = derivePortalSessionKey(roadmapBroker, config.AUTH_JWT_SECRET);
+    const portalViewLimit = deps.portalLimits?.views ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_VIEWS_PER_MINUTE });
+    const portalOtpReqLimit = deps.portalLimits?.otpRequest ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_OTP_REQUESTS_PER_MINUTE });
+    const portalOtpEmailLimit = deps.portalLimits?.emailOtpRequest ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_OTP_EMAIL_REQUESTS_PER_MINUTE });
+    const portalOtpVerifyLimit = deps.portalLimits?.otpVerify ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_OTP_VERIFIES_PER_MINUTE });
+    const portalOtpVerifyEmailLimit =
+      deps.portalLimits?.emailOtpVerify ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_OTP_EMAIL_VERIFIES_PER_MINUTE });
+    const portalFeedbackLimit = deps.portalLimits?.feedback ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_FEEDBACK_PER_MINUTE });
+
+    const setPortalSecurityHeaders = (c: Context) => {
+      setRoadmapSecurityHeaders(c);
+      c.header('x-robots-tag', 'noindex, nofollow');
+      c.header('content-security-policy', "default-src 'none'; frame-ancestors 'none'");
+    };
+
+    const isPortalHttpsRequest = (c: Context): boolean => {
+      const forwarded = c.req.header('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+      if (forwarded === 'https') return true;
+      if (forwarded === 'http') return false;
+      try {
+        return new URL(c.req.url).protocol === 'https:';
+      } catch {
+        return config.PUBLIC_URL.startsWith('https://');
+      }
+    };
+
+    const portalBodyLimit = (maxSize: number) =>
+      bodyLimit({
+        maxSize,
+        onError: (c) => {
+          setPortalSecurityHeaders(c);
+          return c.text('Payload Too Large', 413);
+        },
+      });
+
+    const portalEdgeGuard = (ipLimit: RateLimiter): MiddlewareHandler => async (c, next) => {
+      setPortalSecurityHeaders(c);
+      if (c.req.query('token') !== undefined) {
+        return c.json({ code: 'PORTAL_QUERY_TOKEN_FORBIDDEN', message: 'Credentials must not be passed in URL query parameters' }, 400);
+      }
+      const decision = ipLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json(
+          {
+            code: 'RATE_LIMITED',
+            message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau',
+            retryAfterSeconds: decision.retryAfterSeconds,
+          },
+          429,
+        );
+      }
+      await next();
+    };
+
+    const portalOpaqueInvalid = (c: Context) =>
+      c.json(
+        {
+          code: 'PORTAL_LINK_INVALID',
+          message: 'Liên kết cổng khách hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn',
+        },
+        404,
+      );
+
+    app.post('/api/projects/portal/view', portalEdgeGuard(portalViewLimit), portalBodyLimit(2048), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const verifiedSession = verifyPortalSessionForBody(
+          rawBody,
+          c.req.header(PORTAL_SESSION_HEADER),
+          c.req.header('cookie'),
+          portalSessionKey,
+        );
+        const view = await portalView(runtime, rawBody, verifiedSession?.emailHash ?? null);
+        if (verifiedSession && (!view || view.requiresEmailOtp)) {
+          c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+        }
+        return view ? c.json(view) : portalOpaqueInvalid(c);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/projects/portal/otp/request', portalEdgeGuard(portalOtpReqLimit), portalBodyLimit(2048), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await portalOtpRequest(
+          runtime,
+          rawBody,
+          clientIp(c, config.TRUSTED_PROXY_HOPS),
+          (bucket) => portalOtpEmailLimit.take(bucket),
+        );
+        if (res.status === 'not_found') return portalOpaqueInvalid(c);
+        if (res.status === 'rate_limited') return roadmapRateLimited(c, res.retryAfterSeconds);
+        if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+        return c.json(res.result);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/projects/portal/otp/verify', portalEdgeGuard(portalOtpVerifyLimit), portalBodyLimit(2048), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await portalOtpVerify(
+          runtime,
+          rawBody,
+          clientIp(c, config.TRUSTED_PROXY_HOPS),
+          portalSessionKey,
+          (bucket) => portalOtpVerifyEmailLimit.take(bucket),
+        );
+        if (res.status === 'not_found') return portalOpaqueInvalid(c);
+        if (res.status === 'rate_limited') return roadmapRateLimited(c, res.retryAfterSeconds);
+        if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+        if (res.status === 'ok') {
+          c.header(
+            'set-cookie',
+            formatPortalSessionSetCookie(res.cookie.value, res.cookie.maxAgeSeconds, isPortalHttpsRequest(c)),
+          );
+          return c.json(res.result, 200);
+        }
+        return c.json({ verified: false, reason: 'invalid' }, 401);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/projects/portal/feedback', portalEdgeGuard(portalFeedbackLimit), portalBodyLimit(8192), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await portalFeedbackSubmit(
+          runtime,
+          rawBody,
+          c.req.header('cookie'),
+          portalSessionKey,
+          c.req.header(PORTAL_SESSION_HEADER),
+        );
+        if (res.status === 'not_found') return portalOpaqueInvalid(c);
+        if (res.status === 'otp_required') {
+          c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+          return c.json({ code: 'PORTAL_OTP_REQUIRED', message: res.message }, 401);
+        }
+        if (res.status === 'forbidden') return c.json({ code: 'PORTAL_FEEDBACK_DISABLED', message: res.message }, 403);
+        if (res.status === 'task_not_found') return c.json({ code: 'PORTAL_TASK_NOT_FOUND', message: res.message }, 404);
+        if (res.status === 'feedback_limit') return c.json({ code: 'PORTAL_FEEDBACK_LIMIT', message: res.message }, 429);
+        if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+        return c.json(res.result, 201);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+  }
+
+  // Orgless opt-in HR public careers portal routes (#5383, Stage 7F, ADR-0053, #203):
+  // zero CAPTCHA, enforces org_app_on + billing entitlement + published open job opening -> identical opaque 404,
+  // mandatory Vietnam PDPL (91/2025/QH15) consent, per-IP and per-opening rate limits, and magic-byte verified CV upload.
+  if (runtime.installed('hr')) {
+    const careersViewLimit = deps.careersLimits?.views ?? new RateLimiter({ perMinute: CAREERS_PUBLIC_VIEWS_PER_MINUTE });
+    const careersApplyLimit = deps.careersLimits?.applies ?? new RateLimiter({ perMinute: CAREERS_PUBLIC_APPLIES_PER_MINUTE });
+    const careersOpeningLimit = deps.careersLimits?.openingApplies ?? new RateLimiter({ perMinute: CAREERS_OPENING_APPLIES_PER_MINUTE });
+    const careersCvUploads = deps.careersLimits?.cvUploads ?? new ConcurrencyLimiter({ total: 4, perKey: 2 });
+    const interviewBookingViewLimit =
+      deps.careersLimits?.interviewBookingViews ?? new RateLimiter({ perMinute: INTERVIEW_BOOKING_VIEWS_PER_MINUTE });
+    const interviewBookingBookLimit =
+      deps.careersLimits?.interviewBookingBooks ?? new RateLimiter({ perMinute: INTERVIEW_BOOKING_BOOKS_PER_MINUTE });
+
+    const setCareersSecurityHeaders = (c: Context) => {
+      c.header('referrer-policy', 'no-referrer');
+      c.header('cache-control', 'no-store');
+      c.header('x-content-type-options', 'nosniff');
+      c.header('x-robots-tag', 'noindex, nofollow');
+    };
+
+    const careersBodyLimit = (maxSize: number) =>
+      bodyLimit({
+        maxSize,
+        onError: (c) => {
+          setCareersSecurityHeaders(c);
+          return c.json({ code: 'HR_CV_TOO_LARGE', message: 'Hồ sơ đính kèm vượt quá giới hạn dung lượng cho phép (10 MB)' }, 413);
+        },
+      });
+
+    const careersEdgeGuard = (ipLimit: RateLimiter): MiddlewareHandler => async (c, next) => {
+      setCareersSecurityHeaders(c);
+      if (c.req.query('token') !== undefined || c.req.query('access_token') !== undefined) {
+        return c.json({ code: 'CAREERS_QUERY_TOKEN_FORBIDDEN', message: 'Credentials must not be passed in URL query parameters' }, 400);
+      }
+      const decision = ipLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      await next();
+    };
+
+    const careersOpaqueNotFound = (c: Context) => c.json({ code: 'NOT_FOUND', message: 'Not found' }, 404);
+
+    const parseCareersFormBody = (form: FormData): { body: unknown; invalidEncoding?: boolean } => {
+      const payloadField = form.get('payload');
+      if (typeof payloadField === 'string') {
+        try {
+          return { body: JSON.parse(payloadField) as unknown };
+        } catch {
+          return { body: null, invalidEncoding: true };
+        }
+      }
+      const rawSkills = form.get('matchedSkills');
+      let matchedSkills: string[] | undefined;
+      if (typeof rawSkills === 'string' && rawSkills.trim().length > 0) {
+        if (rawSkills.trim().startsWith('[')) {
+          try {
+            const parsed = JSON.parse(rawSkills) as unknown;
+            if (Array.isArray(parsed)) {
+              matchedSkills = parsed.filter((item): item is string => typeof item === 'string');
+            }
+          } catch {
+            return { body: null, invalidEncoding: true };
+          }
+        } else {
+          matchedSkills = rawSkills
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+        }
+      }
+      const rawYears = form.get('yearsExperience');
+      const yearsExperience =
+        typeof rawYears === 'string' && rawYears.trim().length > 0 ? Number(rawYears.trim()) : undefined;
+      const rawConsent = form.get('pdplConsent');
+      const pdplConsent =
+        rawConsent === 'true' || rawConsent === '1' || rawConsent === 'on'
+          ? true
+          : rawConsent === 'false' || rawConsent === '0'
+            ? false
+            : undefined;
+      const strOrNull = (key: string): string | null | undefined => {
+        const val = form.get(key);
+        if (typeof val !== 'string') return undefined;
+        const trimmed = val.trim();
+        return trimmed.length > 0 ? trimmed : null;
+      };
+      const resolvedRef = strOrNull('referredByEmployeeId') ?? strOrNull('referrerEmployeeId');
+      return {
+        body: {
+          displayName: typeof form.get('displayName') === 'string' ? (form.get('displayName') as string) : '',
+          email: typeof form.get('email') === 'string' ? (form.get('email') as string) : '',
+          ...(strOrNull('phone') !== undefined ? { phone: strOrNull('phone') } : {}),
+          ...(yearsExperience !== undefined ? { yearsExperience } : {}),
+          ...(matchedSkills !== undefined ? { matchedSkills } : {}),
+          ...(strOrNull('expectedWage') !== undefined ? { expectedWage: strOrNull('expectedWage') } : {}),
+          ...(strOrNull('notes') !== undefined ? { notes: strOrNull('notes') } : {}),
+          ...(resolvedRef !== undefined ? { referredByEmployeeId: resolvedRef } : {}),
+          ...(pdplConsent !== undefined ? { pdplConsent } : {}),
+        },
+      };
+    };
+
+    app.get('/api/hr/careers/:orgSlug', careersEdgeGuard(careersViewLimit), async (c) => {
+      try {
+        const orgSlug = c.req.param('orgSlug');
+        const res = await runPublicCareersView(runtime, roadmapBilling, orgSlug);
+        if (res.status === 'not_found') return careersOpaqueNotFound(c);
+        return c.json(res.view);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post(
+      '/api/hr/careers/:orgSlug/:openingId/apply',
+      careersEdgeGuard(careersApplyLimit),
+      careersBodyLimit(CAREERS_CV_MAX_BYTES + 256 * 1024),
+      async (c) => {
+        try {
+          const orgSlug = c.req.param('orgSlug');
+          const openingId = c.req.param('openingId');
+          const contentType = (c.req.header('content-type') ?? '').toLowerCase();
+          let rawInput: CareersApplyRawInput;
+
+          if (contentType.startsWith('application/json')) {
+            const rawText = await c.req.text();
+            if (Buffer.byteLength(rawText, 'utf8') > CAREERS_JSON_MAX_BYTES) {
+              return c.json({ code: 'PAYLOAD_TOO_LARGE', message: 'Dữ liệu hồ sơ vượt quá giới hạn cho phép' }, 413);
+            }
+            try {
+              rawInput = { body: JSON.parse(rawText) as unknown };
+            } catch {
+              rawInput = { body: null, invalidEncoding: true };
+            }
+          } else if (contentType.startsWith('multipart/form-data')) {
+            const release = careersCvUploads.tryAcquire(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+            if (!release) {
+              c.header('retry-after', '5');
+              return c.json(
+                { code: 'UPLOAD_BUSY', message: 'Hệ thống đang xử lý nhiều tệp CV cùng lúc, hãy thử lại sau giây lát' },
+                503,
+              );
+            }
+            try {
+              const form = await c.req.formData().catch(() => null);
+              if (!form) {
+                rawInput = { body: null, invalidEncoding: true };
+              } else {
+                const parsedBody = parseCareersFormBody(form);
+                const cvPart = form.get('cv');
+                if (cvPart instanceof File && cvPart.size > 0) {
+                  if (cvPart.size > CAREERS_CV_MAX_BYTES) {
+                    rawInput = { body: parsedBody.body, oversizeCv: true };
+                  } else {
+                    const bytes = new Uint8Array(await cvPart.arrayBuffer());
+                    rawInput = {
+                      body: parsedBody.body,
+                      invalidEncoding: parsedBody.invalidEncoding,
+                      cv: {
+                        filename: cvPart.name || 'cv.pdf',
+                        declaredMimeType: cvPart.type || null,
+                        bytes,
+                      },
+                    };
+                  }
+                } else {
+                  rawInput = { body: parsedBody.body, invalidEncoding: parsedBody.invalidEncoding };
+                }
+              }
+            } finally {
+              release();
+            }
+          } else {
+            rawInput = { body: null, unsupportedMediaType: true };
+          }
+
+          const res = await runPublicCareersApply(
+            runtime,
+            store,
+            roadmapBilling,
+            orgSlug,
+            openingId,
+            rawInput,
+            (bucket) => careersOpeningLimit.take(bucket),
+          );
+          if (res.status === 'not_found') return careersOpaqueNotFound(c);
+          if (res.status === 'rate_limited') {
+            c.header('retry-after', String(res.retryAfterSeconds));
+            return c.json(
+              { code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: res.retryAfterSeconds },
+              429,
+            );
+          }
+          return c.json(res.result, 201);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    // Stage 9D (#6012): 1-time candidate interview slot-picker capability endpoints (zero CAPTCHA, token in POST body only).
+    app.post(
+      '/api/hr/interview-booking/view',
+      careersEdgeGuard(interviewBookingViewLimit),
+      bodyLimit({ maxSize: INTERVIEW_BOOKING_JSON_MAX_BYTES }),
+      async (c) => {
+        try {
+          const body = await c.req.json().catch(() => null);
+          const res = await runPublicInterviewBookingView(runtime, roadmapBilling, body);
+          if (res.status === 'not_found') {
+            return c.json(
+              { code: 'HR_INTERVIEW_BOOKING_INVALID', message: 'Liên kết đặt lịch phỏng vấn không hợp lệ, đã được sử dụng hoặc đã hết hạn' },
+              404,
+            );
+          }
+          return c.json(res.view);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    app.post(
+      '/api/hr/interview-booking/book',
+      careersEdgeGuard(interviewBookingBookLimit),
+      bodyLimit({ maxSize: INTERVIEW_BOOKING_JSON_MAX_BYTES }),
+      async (c) => {
+        try {
+          const body = await c.req.json().catch(() => null);
+          const res = await runPublicInterviewBookingBook(runtime, roadmapBilling, body);
+          if (res.status === 'not_found') {
+            return c.json(
+              { code: 'HR_INTERVIEW_BOOKING_INVALID', message: 'Liên kết đặt lịch phỏng vấn không hợp lệ, đã được sử dụng hoặc đã hết hạn' },
+              404,
+            );
+          }
+          return c.json(res.result);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
   }
 
   // The client review page (#589): no account, the link's token is the only credential. It comes in the body, never the
   // URL, so it stays out of access logs; each client address has a small budget, and an unknown, revoked or expired
   // link answers like a malformed one.
+  // Hosted Email signup forms (/-/f/:form) and double opt-in confirmation (/-/f/confirm/:token) (#542, Email E5).
+  if (runtime.installed('email')) {
+    const emailViews = new RateLimiter({ perMinute: EMAIL_SIGNUP_VIEWS_PER_MINUTE });
+    const emailSubmits = new RateLimiter({ perMinute: EMAIL_SIGNUP_SUBMITS_PER_MINUTE });
+    const emailPerForm = new RateLimiter({ perMinute: EMAIL_SIGNUP_PER_FORM_PER_MINUTE });
+    const emailTurnstile = deps.turnstile !== undefined ? deps.turnstile : config.TURNSTILE_SECRET ? createTurnstileVerifier(config.TURNSTILE_SECRET) : null;
+    const emailTurnstileSiteKey = emailTurnstile ? (config.TURNSTILE_SITE_KEY ?? null) : null;
+    const emailBudget = (c: Context, bucket: RateLimiter, key = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS))) => {
+      const decision = bucket.take(key);
+      if (decision.allowed) return null;
+      warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+      c.header('retry-after', String(decision.retryAfterSeconds));
+      return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+    };
+    const emailNotFound = (c: Context) =>
+      c.text('Không tìm thấy trang này', 404, {
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'referrer-policy': 'no-referrer',
+        'x-robots-tag': 'noindex',
+      });
+    const emailPageHeaders = (withTurnstile: boolean) => ({
+      'content-security-policy': emailSignupPageCsp(withTurnstile),
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
+      'x-robots-tag': 'noindex',
+    });
+
+    app.get('/-/f/confirm/:token', async (c) => {
+      const limited = emailBudget(c, emailViews);
+      if (limited) return limited;
+      try {
+        const token = c.req.param('token');
+        const valid = await emailSignupConfirmView(runtime, token);
+        if (!valid) return emailNotFound(c);
+        return c.html(renderSignupConfirmPromptPage({ token, brand: config.BRAND_NAME }), 200, emailPageHeaders(false));
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/-/f/confirm/:token', bodyLimit({ maxSize: 1024 }), async (c) => {
+      const limited = emailBudget(c, emailSubmits);
+      if (limited) return limited;
+      c.header('cache-control', 'no-store');
+      try {
+        const result = await emailSignupConfirmCommit(runtime, c.req.param('token'));
+        if (!result) return emailNotFound(c);
+        const wantsJson = c.req.header('accept')?.includes('application/json');
+        if (wantsJson) {
+          return c.json(result, result.confirmed ? 200 : 409);
+        }
+        return c.html(
+          renderSignupConfirmResultPage({
+            confirmed: result.confirmed,
+            topicName: result.topic_name,
+            orgName: result.org_name,
+            brand: config.BRAND_NAME,
+          }),
+          result.confirmed ? 200 : 409,
+          emailPageHeaders(false),
+        );
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.get('/-/f/:form', async (c) => {
+      const limited = emailBudget(c, emailViews);
+      if (limited) return limited;
+      try {
+        const form = await emailSignupFormView(runtime, c.req.param('form'));
+        if (!form) return emailNotFound(c);
+        return c.html(
+          renderSignupFormPage({ form, brand: config.BRAND_NAME, turnstileSiteKey: emailTurnstileSiteKey }),
+          200,
+          emailPageHeaders(Boolean(emailTurnstileSiteKey)),
+        );
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/-/f/:form', bodyLimit({ maxSize: 4096 }), async (c) => {
+      const slug = c.req.param('form');
+      const limited = emailBudget(c, emailSubmits) ?? emailBudget(c, emailPerForm, `form:${slug}`);
+      if (limited) return limited;
+      c.header('cache-control', 'no-store');
+      const contentType = c.req.header('content-type') ?? '';
+      const isJson = contentType.includes('application/json');
+      try {
+        let email = '';
+        let name: string | null = null;
+        let turnstileToken: unknown;
+        if (isJson) {
+          const body: unknown = await c.req.json().catch(() => null);
+          if (body && typeof body === 'object') {
+            const obj = body as Record<string, unknown>;
+            if (typeof obj.email === 'string') email = obj.email;
+            if (typeof obj.name === 'string') name = obj.name;
+            turnstileToken = obj.turnstile;
+          }
+        } else {
+          const body = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
+          if (typeof body.email === 'string') email = body.email;
+          if (typeof body.name === 'string') name = body.name;
+          turnstileToken = body['cf-turnstile-response'] ?? body.turnstile;
+        }
+        if (emailTurnstile) {
+          const ip = clientIp(c, config.TRUSTED_PROXY_HOPS);
+          if (typeof turnstileToken !== 'string' || !(await emailTurnstile(turnstileToken, ip))) {
+            if (isJson) {
+              return c.json({ code: 'SIGNUP_CHECK_FAILED', message: 'Chưa xác minh được bạn không phải máy, hãy thử lại' }, 403);
+            }
+            return c.text('Chưa xác minh được bạn không phải máy, hãy thử lại.', 403, emailPageHeaders(false));
+          }
+        }
+        const metaSha256 = requestMetaSha256(clientIp(c, config.TRUSTED_PROXY_HOPS), c.req.header('user-agent'));
+        const submitted = await emailSignupFormSubmit(runtime, {
+          slug,
+          email,
+          name,
+          metaSha256,
+          mailer: deps.mailer,
+          publicUrl: appUrl(config),
+        });
+        if (!submitted) return emailNotFound(c);
+        if (isJson) {
+          return c.json({ status: submitted.status, doubleOptIn: submitted.doubleOptIn }, submitted.doubleOptIn ? 202 : 200);
+        }
+        const form = await emailSignupFormView(runtime, slug);
+        if (!form) return emailNotFound(c);
+        return c.html(
+          renderSignupFormPage({ form, brand: config.BRAND_NAME, submitted: { status: submitted.status, doubleOptIn: submitted.doubleOptIn } }),
+          submitted.doubleOptIn ? 202 : 200,
+          emailPageHeaders(false),
+        );
+      } catch (error) {
+        if (!isJson && error instanceof DomainError && error.code === 'INVALID_EMAIL') {
+          const form = await emailSignupFormView(runtime, slug);
+          if (!form) return emailNotFound(c);
+          return c.html(
+            renderSignupFormPage({
+              form,
+              brand: config.BRAND_NAME,
+              turnstileSiteKey: emailTurnstileSiteKey,
+              errorMessage: error.message,
+            }),
+            422,
+            emailPageHeaders(Boolean(emailTurnstileSiteKey)),
+          );
+        }
+        return problem(c, error);
+      }
+    });
+
+    const unsubscribeKeyRing = deps.unsubscribeKeyRing ?? parseUnsubscribeKeyRing(config);
+    const emailUnsubscribeViews = new RateLimiter({ perMinute: EMAIL_UNSUBSCRIBE_VIEWS_PER_MINUTE });
+    const emailUnsubscribePosts = new RateLimiter({ perMinute: EMAIL_UNSUBSCRIBE_POSTS_PER_MINUTE });
+    const genericUnsubscribeResponse = () =>
+      new Response(renderGenericUnsubscribePage(config.BRAND_NAME), {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=UTF-8', ...EMAIL_UNSUBSCRIBE_HEADERS },
+      });
+
+    app.get('/-/u/:token', async (c) => {
+      const limited = emailBudget(c, emailUnsubscribeViews);
+      if (limited) return limited;
+      try {
+        const token = c.req.param('token');
+        const view = await emailUnsubscribeView(runtime, token, unsubscribeKeyRing);
+        if (!view) return genericUnsubscribeResponse();
+        return c.html(renderUnsubscribePage({ token, state: view.state, brand: config.BRAND_NAME }), 200, EMAIL_UNSUBSCRIBE_HEADERS);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/-/u/:token', bodyLimit({ maxSize: 16_384 }), async (c) => {
+      const limited = emailBudget(c, emailUnsubscribePosts);
+      if (limited) return limited;
+      c.header('cache-control', 'no-store');
+      try {
+        const token = c.req.param('token');
+        const rawBody = await c.req.parseBody({ all: true }).catch(() => ({} as Record<string, unknown>));
+        const pickSingle = (value: unknown): string | null => {
+          if (typeof value === 'string') return value;
+          if (Array.isArray(value)) {
+            const first = value.find((item): item is string => typeof item === 'string');
+            return first ?? null;
+          }
+          return null;
+        };
+        const listUnsubscribe = pickSingle(rawBody['List-Unsubscribe']);
+        const requestedAction = pickSingle(rawBody.action);
+        let action: UnsubscribeAction | null = null;
+        if (listUnsubscribe === 'One-Click' || requestedAction === 'one_click') {
+          action = 'one_click';
+        } else if (requestedAction === 'unsubscribe_all') {
+          action = 'unsubscribe_all';
+        } else if (requestedAction === 'preferences') {
+          action = 'preferences';
+        }
+        if (!action) return genericUnsubscribeResponse();
+
+        let optInTopicIds: string[] = [];
+        let optOutTopicIds: string[] = [];
+        if (action === 'preferences') {
+          const current = await emailUnsubscribeView(runtime, token, unsubscribeKeyRing);
+          if (!current) return genericUnsubscribeResponse();
+          const submittedVersion = pickSingle(rawBody.prefsVersion);
+          if (submittedVersion === null || submittedVersion !== computePreferencesVersion(current.state.topics)) {
+            return c.html(
+              renderUnsubscribePage({ token, state: current.state, stalePreferences: true, brand: config.BRAND_NAME }),
+              200,
+              EMAIL_UNSUBSCRIBE_HEADERS,
+            );
+          }
+          const currentShownIds = new Set(current.state.topics.map((t) => t.id));
+          const rawShown = pickSingle(rawBody.shownTopics);
+          const allowedIds =
+            rawShown !== null
+              ? new Set(
+                  rawShown
+                    .split(',')
+                    .map((s) => s.trim())
+                    .filter((id) => currentShownIds.has(id)),
+                )
+              : currentShownIds;
+          const rawTopics = rawBody.topics;
+          const selected = new Set(
+            (Array.isArray(rawTopics) ? rawTopics : rawTopics !== undefined ? [rawTopics] : []).filter(
+              (item): item is string => typeof item === 'string' && allowedIds.has(item),
+            ),
+          );
+          optInTopicIds = [...selected];
+          optOutTopicIds = [...allowedIds].filter((id) => !selected.has(id));
+        }
+
+        const applied = await emailUnsubscribeApply(runtime, {
+          rawToken: token,
+          keyRing: unsubscribeKeyRing,
+          action,
+          optInTopicIds,
+          optOutTopicIds,
+        });
+        if (!applied) return genericUnsubscribeResponse();
+        return c.html(
+          renderUnsubscribePage({ token, state: applied, updatedAction: applied.action, brand: config.BRAND_NAME }),
+          200,
+          EMAIL_UNSUBSCRIBE_HEADERS,
+        );
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    const emailClickRedirects = new RateLimiter({ perMinute: EMAIL_CLICK_REDIRECTS_PER_MINUTE });
+    app.get('/-/c/:token', async (c) => {
+      if (c.req.method !== 'GET') {
+        return c.text('Method not allowed', 405, EMAIL_CLICK_HEADERS);
+      }
+      const limited = emailBudget(c, emailClickRedirects);
+      if (limited) return limited;
+      for (const [header, value] of Object.entries(EMAIL_CLICK_HEADERS)) {
+        c.header(header, value);
+      }
+      try {
+        const resolved = await resolveCampaignClickRedirect(runtime, c.req.param('token'), unsubscribeKeyRing);
+        if (!resolved) {
+          return c.text('Not found', 404, EMAIL_CLICK_HEADERS);
+        }
+        return c.redirect(resolved.targetUrl, 302);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+  }
+
   if (runtime.installed('social')) {
     const reviewLimits = deps.reviewLimits ?? { views: new RateLimiter({ perMinute: REVIEW_VIEWS_PER_MINUTE }), answers: new RateLimiter({ perMinute: REVIEW_ANSWERS_PER_MINUTE }) };
     const reviewBudget = (c: Context, bucket: RateLimiter) => {
@@ -3600,6 +4532,103 @@ export function createHttpApp(deps: HttpDeps) {
     });
   }
 
+  // Sandboxed email template preview by short-lived HMAC ticket (#541, Email E4).
+  // Runs before the bearer middleware because an <iframe sandbox=""> cannot carry custom headers; every GET verifies
+  // the HMAC ticket, re-checks the live session (kernel.stream.check), and invokes email.template.preview_html as the
+  // ticket's user. Served with `sandbox` CSP (no scripts, no same-origin) so template HTML cannot run JS or read cookies.
+  const emailPreviewFailures = new RateLimiter({ perMinute: STREAM_REDEEM_FAILURES_PER_MINUTE });
+  const trimTrailingSlashes = (raw: string): string => {
+    let end = raw.length;
+    while (end > 0 && raw.charCodeAt(end - 1) === 47) end -= 1;
+    return end === raw.length ? raw : raw.slice(0, end);
+  };
+  const derivePreviewTicketKey = (): Buffer | null => {
+    try {
+      const broker = deps.broker ?? createCredentialBroker(config);
+      if (broker.id !== 'none' && broker.derive) {
+        return broker.derive(EMAIL_PREVIEW_TICKET_KEY_LABEL);
+      }
+    } catch {
+      // Fall through to AUTH_JWT_SECRET check below.
+    }
+    if (typeof config.AUTH_JWT_SECRET === 'string' && config.AUTH_JWT_SECRET.length > 0) {
+      return emailPreviewTicketKey(config.AUTH_JWT_SECRET);
+    }
+    return null;
+  };
+  const previewOriginOrNull = (raw: string | undefined): string | null => {
+    if (!raw) return null;
+    try {
+      return new URL(raw).origin;
+    } catch {
+      return null;
+    }
+  };
+  const previewFrameAncestors = [
+    ...new Set(
+      ["'self'", previewOriginOrNull(appUrl(config)), previewOriginOrNull(config.PUBLIC_URL), ...config.CORS_ALLOWED_ORIGINS].filter(
+        (origin): origin is string => Boolean(origin),
+      ),
+    ),
+  ];
+  const emailPreviewCsp = `sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; base-uri 'none'; form-action 'none'; frame-ancestors ${previewFrameAncestors.join(' ')}`;
+  app.get('/api/email/preview', async (c) => {
+    if (!runtime.installed('email')) return c.notFound();
+    const client = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+    const budget = emailPreviewFailures.take(client);
+    if (!budget.allowed) {
+      c.header('retry-after', String(budget.retryAfterSeconds));
+      return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: budget.retryAfterSeconds }, 429);
+    }
+    const outcome = { refused: false };
+    try {
+      const refused = () => {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        outcome.refused = true;
+        return c.json({ code: 'EMAIL_PREVIEW_TICKET_INVALID' }, 401);
+      };
+      const ticket = c.req.query('ticket');
+      if (!wellFormedEmailPreviewTicket(ticket)) return refused();
+      const key = derivePreviewTicketKey();
+      if (!key) return refused();
+      const payload = verifyEmailPreviewTicket(ticket, key, Math.floor(Date.now() / 1000));
+      key.fill(0);
+      if (!payload || payload.purpose !== EMAIL_PREVIEW_TICKET_PURPOSE) return refused();
+      const decision = limiter?.take(payload.userId);
+      if (decision && !decision.allowed) {
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      setLogContext({ orgId: payload.orgId });
+      const actor: UserActor = { type: 'user', userId: payload.userId, aal: payload.aal, sessionId: payload.sessionId, mfaAt: payload.mfaAt };
+      let rendered: { subject: string; html: string; text: string };
+      try {
+        await runtime.query(STREAM_CHECK_QUERY, {}, { actor, orgId: payload.orgId });
+        rendered = await runtime.query<{ subject: string; html: string; text: string }>(
+          'email.template.preview_html',
+          { target: payload.target, brandName: config.BRAND_NAME, publicUrl: appUrl(config) },
+          { actor, orgId: payload.orgId },
+        );
+      } catch (error) {
+        if (error instanceof DomainError && error.status >= 400 && error.status < 500) return refused();
+        return problem(c, error);
+      }
+      return new Response(rendered.html, {
+        status: 200,
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'content-security-policy': emailPreviewCsp,
+          'referrer-policy': 'no-referrer',
+          'cache-control': 'private, no-store',
+          'x-content-type-options': 'nosniff',
+          'content-disposition': 'inline',
+        },
+      });
+    } finally {
+      if (!outcome.refused) emailPreviewFailures.refund(client);
+    }
+  });
+
   const rateLimited = (c: Context, retryAfterSeconds: number) => {
     c.header('retry-after', String(retryAfterSeconds));
     return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds }, 429);
@@ -3640,8 +4669,14 @@ export function createHttpApp(deps: HttpDeps) {
       // answer as a wrong code, and the code is not spent. Defence in depth only: a client outside the browser can set any Origin, so PKCE
       // and the allow-list stay the primary protection.
       // Ludy Desktop (#4515) sends no Origin and says client "desktop": the code must then be the one made for the reserved desktop id.
+      // When DESKTOP_SIGN_IN is off (#4586), desktop exchanges are refused alike without spending any code.
       const extensionId = exchangeClientId(c.req.header('origin'), input.client);
-      if (extensionId === null || (extensionId !== DESKTOP_CLIENT_ID && !allowedExtensionIds.includes(extensionId))) return refused();
+      if (
+        extensionId === null ||
+        (extensionId === DESKTOP_CLIENT_ID ? config.DESKTOP_SIGN_IN !== 'on' : !allowedExtensionIds.includes(extensionId))
+      ) {
+        return refused();
+      }
       const done = await runtime.orgless((db) => exchangeExtensionCode(db, code, verifier, extensionId));
       if (!done) return refused();
       // The audit row of the exchange (the definer has no member context to write one): as the member, with the new token.
@@ -3666,8 +4701,18 @@ export function createHttpApp(deps: HttpDeps) {
         if (!voided) logEvent('error', 'extension exchange failed and its clean-up did not void the token row', { tokenId: done.exchange.tokenId, orgId: done.exchange.orgId });
         throw error;
       }
-      const returnedScopes = extensionId === DESKTOP_CLIENT_ID && config.MEETINGS_DESKTOP_CAPTURE !== 'on' ? [] : done.exchange.scopes;
-      return c.json({ token: done.token, tokenId: done.exchange.tokenId, orgId: done.exchange.orgId, scopes: returnedScopes, expiresAt: done.exchange.expiresAt });
+      const desktopCaptureOff = extensionId === DESKTOP_CLIENT_ID && config.MEETINGS_DESKTOP_CAPTURE !== 'on';
+      const returnedScopes = desktopCaptureOff
+        ? done.exchange.scopes.filter((s) => s !== 'meetings' && s !== 'agenda')
+        : done.exchange.scopes;
+      return c.json({
+        token: done.token,
+        tokenId: done.exchange.tokenId,
+        orgId: done.exchange.orgId,
+        ...(extensionId === DESKTOP_CLIENT_ID ? { userId: done.exchange.userId } : {}),
+        scopes: returnedScopes,
+        expiresAt: done.exchange.expiresAt,
+      });
     } catch (error) {
       return problem(c, error);
     }
@@ -3696,12 +4741,15 @@ export function createHttpApp(deps: HttpDeps) {
     }
     // A Ludy extension token (issue #2582) reaches only the routes its scopes open, listed in auth-extension.ts: refused
     // here, before any handler, body read or database call, on every other route. The raw path is the one checked, so
-    // nothing a router decodes later can name a route the list does not. When MEETINGS_DESKTOP_CAPTURE is off, desktop tokens stay at [].
+    // nothing a router decodes later can name a route the list does not. When MEETINGS_DESKTOP_CAPTURE is off, desktop tokens strip only meetings/agenda while keeping notes/notifications (#4886).
     if (user.extension) {
-      const extension =
-        user.extension.client === 'desktop' && config.MEETINGS_DESKTOP_CAPTURE !== 'on' && user.extension.scopes.length > 0
-          ? { ...user.extension, scopes: [] as const }
-          : user.extension;
+      const stripCapture =
+        user.extension.client === 'desktop' &&
+        config.MEETINGS_DESKTOP_CAPTURE !== 'on' &&
+        user.extension.scopes.some((s) => s === 'meetings' || s === 'agenda');
+      const extension = stripCapture
+        ? { ...user.extension, scopes: user.extension.scopes.filter((s) => s !== 'meetings' && s !== 'agenda') }
+        : user.extension;
       if (extension !== user.extension) user = { ...user, extension };
       const checked = authorizeExtensionRoute(extension.scopes, c.req.method, new URL(c.req.url).pathname, extension.client ?? 'extension');
       if (!checked.ok) return problem(c, checked.error);
@@ -3794,6 +4842,50 @@ export function createHttpApp(deps: HttpDeps) {
     }
   });
 
+  // Short-lived ticket for GET /api/email/preview (#541, Email E4), behind bearer check.
+  app.post('/api/email/preview/ticket', bodyLimit({ maxSize: 2048 }), async (c) => {
+    c.header('cache-control', 'no-store');
+    try {
+      if (!runtime.installed('email')) return c.notFound();
+      const user = c.get('user');
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const tokenExp = user.tokenExp;
+      if (tokenExp === undefined) throw new DomainError('EMAIL_PREVIEW_UNAVAILABLE', 503, 'Không thể cấp vé xem trước email lúc này');
+      if (tokenExp <= nowSeconds) throw new DomainError('UNAUTHENTICATED', 401, 'Phiên đăng nhập không hợp lệ hoặc đã hết hạn');
+      const body = await c.req.json().catch(() => null);
+      const parsed = zEmailPreviewTicketInput.safeParse(body);
+      if (!parsed.success) throw new DomainError('VALIDATION', 422, 'Yêu cầu xem trước email không hợp lệ');
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      await runtime.query(
+        'email.template.preview_html',
+        { target: parsed.data, brandName: config.BRAND_NAME, publicUrl: appUrl(config) },
+        { actor: actorOf(user), orgId },
+      );
+      const exp = Math.min(nowSeconds + EMAIL_PREVIEW_TICKET_MAX_TTL_SECONDS, tokenExp);
+      const key = derivePreviewTicketKey();
+      if (!key) throw new DomainError('EMAIL_PREVIEW_UNAVAILABLE', 503, 'Không thể cấp vé xem trước email lúc này');
+      const ticket = signEmailPreviewTicket(key, {
+        orgId,
+        userId: user.userId,
+        sessionId: user.sessionId,
+        aal: user.aal,
+        mfaAt: user.mfaAt,
+        target: parsed.data,
+        purpose: EMAIL_PREVIEW_TICKET_PURPOSE,
+        iat: nowSeconds,
+        exp,
+      });
+      key.fill(0);
+      const previewOrigin = trimTrailingSlashes(config.USER_CONTENT_URL ?? config.PUBLIC_URL);
+      return c.json({
+        previewUrl: `${previewOrigin}/api/email/preview?ticket=${encodeURIComponent(ticket)}`,
+        expiresInSeconds: exp - nowSeconds,
+      });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
   // The member approves the Ludy extension for the org of the request (issue #2582): the sign-in page of the app calls this
   // with the member's own session after they chose the org and pressed "Cho phép". The code is made here and returned
   // here only; the command gets its hash, the PKCE challenge, the scopes and a device name. Never with an extension token.
@@ -3805,10 +4897,14 @@ export function createHttpApp(deps: HttpDeps) {
       const parsed = zExtensionAuthorize.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new DomainError('INVALID', 422, 'Yêu cầu kết nối tiện ích không hợp lệ');
       const input = parsed.data;
-      // Only an extension this deployment lists may receive a code (EXTENSION_IDS, #2740); the app checks the same list. Ludy Desktop (#4515/#4516)
-      // is the one client that is not an extension: DESKTOP_CLIENT_ID is always allowed, and non-empty scopes require MEETINGS_DESKTOP_CAPTURE=on.
+      // Only an extension this deployment lists may receive a code (EXTENSION_IDS, #2740); the app checks the same list. Ludy Desktop (#4515/#4516/#4886)
+      // is the one client that is not an extension: DESKTOP_CLIENT_ID is allowed when DESKTOP_SIGN_IN is on (#4586), and capture scopes (meetings/agenda) require MEETINGS_DESKTOP_CAPTURE=on.
       if (input.extensionId !== DESKTOP_CLIENT_ID && !allowedExtensionIds.includes(input.extensionId)) throw new DomainError('FORBIDDEN', 403, 'Tiện ích này không được phép kết nối với Ludy', { rule: 'extension_id' });
-      if (input.extensionId === DESKTOP_CLIENT_ID && input.scopes.length > 0 && config.MEETINGS_DESKTOP_CAPTURE !== 'on') {
+      if (input.extensionId === DESKTOP_CLIENT_ID && config.DESKTOP_SIGN_IN !== 'on') {
+        throw new DomainError('FORBIDDEN', 403, 'Đăng nhập từ Ludy Desktop đã bị tắt trên máy chủ này', { rule: 'desktop_sign_in_off' });
+      }
+      const asksDesktopCapture = input.scopes.includes('meetings') || input.scopes.includes('agenda');
+      if (input.extensionId === DESKTOP_CLIENT_ID && asksDesktopCapture && config.MEETINGS_DESKTOP_CAPTURE !== 'on') {
         throw new DomainError('FORBIDDEN', 403, 'Ghi âm cuộc họp từ Ludy Desktop chưa được bật trên máy chủ này', { rule: 'desktop_capture_off' });
       }
       // Only features this deployment runs: a scope of a module that is left out is not offered.
@@ -3839,22 +4935,42 @@ export function createHttpApp(deps: HttpDeps) {
       const { extension } = c.get('user');
       if (!extension) throw new DomainError('FORBIDDEN', 403, 'Đường này chỉ dành cho tiện ích Ludy', { rule: 'extension_only' });
       const desktopCaptureOn = extension.client !== 'desktop' || config.MEETINGS_DESKTOP_CAPTURE === 'on';
-      const needsMeetings = desktopCaptureOn && runtime.installed('meetings') && (extension.scopes.includes('meetings') || extension.scopes.includes('agenda'));
-      const needsNotes = extension.client !== 'desktop' && runtime.installed('notes') && extension.scopes.includes('notes');
+      const effectiveScopes = desktopCaptureOn ? extension.scopes : extension.scopes.filter((s) => s !== 'meetings' && s !== 'agenda');
+      const needsMeetings = desktopCaptureOn && runtime.installed('meetings') && (effectiveScopes.includes('meetings') || effectiveScopes.includes('agenda'));
+      const needsNotes = runtime.installed('notes') && effectiveScopes.includes('notes');
       const meetingsOn = needsMeetings ? await requireAppOn(extension.orgId, 'meetings') : false;
       const notesOn = needsNotes ? await requireAppOn(extension.orgId, 'notes') : false;
       return c.json({
         tokenId: extension.tokenId,
         orgId: extension.orgId,
-        scopes: desktopCaptureOn ? extension.scopes : [],
+        userId: extension.userId,
+        scopes: effectiveScopes,
         client: extension.client ?? 'extension',
         expiresAt: extension.expiresAt,
         features: {
-          meetings: desktopCaptureOn && extension.scopes.includes('meetings') && meetingsOn,
-          agenda: desktopCaptureOn && extension.scopes.includes('agenda') && meetingsOn,
-          notes: extension.client !== 'desktop' && extension.scopes.includes('notes') && notesOn,
+          meetings: desktopCaptureOn && effectiveScopes.includes('meetings') && meetingsOn,
+          agenda: desktopCaptureOn && effectiveScopes.includes('agenda') && meetingsOn,
+          notes: effectiveScopes.includes('notes') && notesOn,
         },
       });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  // Ends the calling extension or desktop token itself on sign-out (#4586): revokes strictly the bearer token of this
+  // request via kernel.extension.token.revoke_self, so a zero-scope desktop token cuts off server-side access immediately.
+  app.post('/api/extension/revoke', bodyLimit({ maxSize: 1024 }), async (c) => {
+    c.header('cache-control', 'no-store');
+    try {
+      const user = c.get('user');
+      if (!user.extension) throw new DomainError('FORBIDDEN', 403, 'Đường này chỉ dành cho tiện ích Ludy', { rule: 'extension_only' });
+      const result = await runtime.execute<{ tokenId: string; revoked: true }>(
+        'kernel.extension.token.revoke_self',
+        {},
+        { actor: actorOf(user), orgId: user.extension.orgId },
+      );
+      return c.json(result);
     } catch (error) {
       return problem(c, error);
     }
@@ -3870,6 +4986,18 @@ export function createHttpApp(deps: HttpDeps) {
     } catch (error) {
       return problem(c, error);
     }
+  });
+
+  const externalAgentChat =
+    deps.externalAgentChat ??
+    (config.externalAgentGateway ? createExternalAgentHttpClient(config.externalAgentGateway) : NOOP_EXTERNAL_AGENT_CHAT_PORT);
+  mountCoworkerChatRoutes(app, {
+    config,
+    runtime,
+    externalAgentChat,
+    aiMeter: deps.aiMeter,
+    turnSlots: deps.coworkerChatConcurrency,
+    problem,
   });
 
   // Files are written and recorded the same way on every path: the server computes the sha256 of the bytes it
@@ -5420,6 +6548,17 @@ export function createHttpApp(deps: HttpDeps) {
   // One user may hold two slots, so the buttons of one page (the journal has four) do not refuse each other. The slot
   // is held until the handler is done, the audit row included.
   const exportSlots = deps.exports ?? new ConcurrencyLimiter({ total: config.EXPORT_CONCURRENCY, perKey: Math.min(2, config.EXPORT_CONCURRENCY) });
+  if (runtime.installed('sign')) {
+    registerSignDossierRoutes(app, {
+      runtime,
+      store,
+      exportSlots,
+      requireAppOn,
+      brandName: config.BRAND_NAME,
+      problem,
+      held: (bytes, release, c) => releaseOnResponseClose(bytes, release, c),
+    });
+  }
   // The org export's owner-run tables (#2676) take a slot too, held until their response has ended.
 
   // A quote as a PDF (issue #2695, plan docs/plan/crm-quotes.md step Q3): the same quote a member reads on screen, in the org's own words and the
@@ -6419,7 +7558,8 @@ export function createHttpApp(deps: HttpDeps) {
     const authOriginUrl = publicAuthUrl(config);
     const directOrigin = store.direct ? directTransferOrigin(config) : null;
     const hostedOrigin = hostedLoginTokenOrigin(config);
-    const csp = contentSecurityPolicy(authOriginUrl, directOrigin, Boolean(config.TURNSTILE_SITE_KEY), null, hostedOrigin, null, googlePickerOn);
+    const previewOrigin = config.USER_CONTENT_URL ? new URL(config.USER_CONTENT_URL).origin : "'self'";
+    const csp = contentSecurityPolicy(authOriginUrl, directOrigin, Boolean(config.TURNSTILE_SITE_KEY), null, hostedOrigin, null, googlePickerOn, previewOrigin);
     const signCsp = contentSecurityPolicy(authOriginUrl, directOrigin, false, null, hostedOrigin);
     let indexHtml: string | null = null;
     app.get('*', async (c) => {
@@ -6429,8 +7569,18 @@ export function createHttpApp(deps: HttpDeps) {
         c.req.path === SIGN_DIRECT_PAGE_PATH ||
         c.req.path.startsWith(`${SIGN_DIRECT_PAGE_PATH}/`) ||
         c.req.path.startsWith(`${SIGN_PUBLIC_HUB_PAGE_PREFIX}/`);
+      const isInterviewBookingPage =
+        c.req.path === HR_INTERVIEW_BOOKING_PAGE_PATH ||
+        c.req.path.startsWith(`${HR_INTERVIEW_BOOKING_PAGE_PATH}/`);
+      const isCareersPage =
+        c.req.path === CAREERS_PAGE_PREFIX ||
+        c.req.path.startsWith(`${CAREERS_PAGE_PREFIX}/`) ||
+        isInterviewBookingPage;
+      const isPortalPage =
+        c.req.path === PROJECT_PORTAL_PAGE_PREFIX ||
+        c.req.path.startsWith(`${PROJECT_PORTAL_PAGE_PREFIX}/`);
       const roadmapRoute = matchPublicRoadmapPagePath(c.req.path);
-      let pageCsp = isSignPage ? signCsp : csp;
+      let pageCsp = isSignPage || isCareersPage || isPortalPage ? signCsp : csp;
       if (roadmapRoute) {
         const frameAncestors =
           c.req.query('embed') === '1'
@@ -6439,10 +7589,13 @@ export function createHttpApp(deps: HttpDeps) {
         pageCsp = contentSecurityPolicy(authOriginUrl, directOrigin, false, null, hostedOrigin, frameAncestors);
       }
       c.header('content-security-policy', pageCsp);
-      if (isSignPage || roadmapRoute) {
+      if (isSignPage || isCareersPage || roadmapRoute || isPortalPage) {
         c.header('referrer-policy', 'no-referrer');
         c.header('cache-control', 'no-store');
         c.header('x-content-type-options', 'nosniff');
+      }
+      if (isPortalPage || isInterviewBookingPage) {
+        c.header('x-robots-tag', 'noindex, nofollow');
       }
       indexHtml ??= await readFile(indexPath, 'utf8');
       return c.html(indexHtml);

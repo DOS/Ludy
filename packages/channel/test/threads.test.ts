@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { platformUserHash } from '../src/meta-conversation.ts';
+import { newOAuthAttempt, oauthStateComments, oauthStateHash } from '../src/oauth.ts';
 import { ThreadsConnector, ThreadsPublisher, ThreadsRefresher, type Fetch, type PublishInput } from '../src/index.ts';
 
 const APP = { appId: '987654321', appSecret: 'test-threads-secret-not-real' };
@@ -60,6 +61,69 @@ describe('ThreadsConnector', () => {
     expect(calls[2]?.auth).toBe('Bearer long-token');
     // Who granted it is kept as the keyed hash Meta's data deletion callback matches, keyed with the Threads app's own secret (#3138).
     expect(account?.grantedByHash).toBe(platformUserHash(APP.appSecret, USER));
+  });
+
+  it('records the reply permission only when the attempt chose it and the probe works (#3140)', async () => {
+    const answers = () =>
+      threads({
+        'POST /oauth/access_token': [{ body: { access_token: 'short', user_id: USER } }],
+        'GET /access_token': [{ body: { access_token: 'long-token', token_type: 'bearer', expires_in: 5_184_000 } }],
+        'GET /v1.0/me': [{ body: { id: USER, username: 'quan.a' } }],
+        'GET /v1.0/me/replies': [{ body: { data: [] } }],
+      });
+    // The token still passes the probe (it holds the permission from an earlier grant), but the attempt left the option unticked: not recorded, not even probed.
+    const unticked = answers();
+    const [without] = await new ThreadsConnector(APP, unticked.fetchImpl).exchange({ code: 'c', redirectUri: REDIRECT, codeVerifier: null });
+    expect(without?.scopes).not.toContain('threads_read_replies');
+    expect(unticked.calls.some((c) => c.route.endsWith('/me/replies'))).toBe(false);
+    const explicitNo = answers();
+    const [no] = await new ThreadsConnector(APP, explicitNo.fetchImpl).exchange({ code: 'c', redirectUri: REDIRECT, codeVerifier: null, comments: false });
+    expect(no?.scopes).not.toContain('threads_read_replies');
+    expect(explicitNo.calls.some((c) => c.route.endsWith('/me/replies'))).toBe(false);
+    // Chosen and the probe works: recorded.
+    const ticked = answers();
+    const [yes] = await new ThreadsConnector(APP, ticked.fetchImpl).exchange({ code: 'c', redirectUri: REDIRECT, codeVerifier: null, comments: true });
+    expect(yes?.scopes).toContain('threads_read_replies');
+    // Chosen but the probe fails: not recorded (fail closed, as before).
+    const refused = threads({
+      'POST /oauth/access_token': [{ body: { access_token: 'short', user_id: USER } }],
+      'GET /access_token': [{ body: { access_token: 'long-token', expires_in: 5_184_000 } }],
+      'GET /v1.0/me': [{ body: { id: USER } }],
+      'GET /v1.0/me/replies': [{ status: 403, body: { error: { message: 'no', code: 10 } } }],
+    });
+    const [denied] = await new ThreadsConnector(APP, refused.fetchImpl).exchange({ code: 'c', redirectUri: REDIRECT, codeVerifier: null, comments: true });
+    expect(denied?.scopes).not.toContain('threads_read_replies');
+  });
+
+  it('carries the comments choice in the attempt state, 43 characters either way, and hashes the two states apart (#3140)', () => {
+    const plain = newOAuthAttempt(false);
+    const chosen = newOAuthAttempt(false, { comments: true });
+    expect(plain.state).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(chosen.state).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(plain.stateHash).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(chosen.stateHash).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(chosen.stateHash).not.toBe(plain.stateHash);
+    expect(oauthStateComments(plain.state)).toBe(false);
+    expect(oauthStateComments(chosen.state)).toBe(true);
+    // Flipping the flag byte on a tagged state decodes to comments=true, yet hashes to another value so the database rejects it.
+    const unticked = Buffer.alloc(32, 0x42);
+    Buffer.from('LudyCmt', 'ascii').copy(unticked, 24);
+    unticked[31] = 0;
+    const ticked = Buffer.from(unticked);
+    ticked[31] = 1;
+    const untickedState = unticked.toString('base64url');
+    const tickedState = ticked.toString('base64url');
+    expect(oauthStateComments(untickedState)).toBe(false);
+    expect(oauthStateComments(tickedState)).toBe(true);
+    expect(oauthStateHash(tickedState)).not.toBe(oauthStateHash(untickedState));
+    // An untagged 32-byte random state (e.g. from before deploy) with byte 31 = 1 still fails closed as false.
+    const legacy = Buffer.alloc(32, 0xaa);
+    legacy[31] = 1;
+    expect(oauthStateComments(legacy.toString('base64url'))).toBe(false);
+    expect(oauthStateComments('short')).toBe(false);
+    expect(oauthStateComments('!'.repeat(43))).toBe(false);
+    expect(oauthStateComments(null)).toBe(false);
+    expect(oauthStateComments(undefined)).toBe(false);
   });
 
   it('maps a refused code to invalid_grant', async () => {

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Post-signature agreement terms, renewal notice windows, Vy grounded proposals, and milestone obligations (#3821).
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -12,6 +14,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage, queryClient } from '../../lib/api.ts';
+import { AiActionButton } from '../ai-action-button.tsx';
 import {
   downloadSignPdfBytes,
   signApi,
@@ -24,10 +27,12 @@ import { ErrorText } from '../ui.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 
 export interface EnvelopeObligationsCardProps {
+  slug?: string | undefined;
   envelopeId: string;
   sourceFileId: string;
   pdfBytes: Uint8Array | null;
   onJumpToPage: (pageNumber: number) => void;
+  onOpenFollowup?: (() => void) | undefined;
 }
 
 interface DraftObligationRow {
@@ -92,12 +97,15 @@ export function resolveProposalLoadIntoForm(
 }
 
 export function EnvelopeObligationsCard({
+  slug = '',
   envelopeId,
   sourceFileId,
   pdfBytes,
   onJumpToPage,
+  onOpenFollowup,
 }: EnvelopeObligationsCardProps) {
   const t = useTranslations('sign.obligations');
+  const tFollowup = useTranslations('sign.followup');
   const f = useFormat();
 
   const [counterpartyName, setCounterpartyName] = useState('');
@@ -383,18 +391,54 @@ export function EnvelopeObligationsCard({
           </p>
         ) : null}
 
-        {canEdit ? (
+        {record && (record.supersededAt || record.supersededByEnvelopeId) ? (
+          <Alert data-testid="sign-obligation-superseded-banner">
+            <AlertDescription className="space-y-1 text-xs">
+              <p>
+                {t('supersededBanner', {
+                  title: record.supersededByTitle ?? t('supersededUnnamed'),
+                })}
+              </p>
+              {slug && record.supersededByEnvelopeId && record.supersededByTitle ? (
+                <Link
+                  to="/o/$slug/sign/envelopes/$id"
+                  params={{ slug, id: record.supersededByEnvelopeId }}
+                  className="inline-flex max-md:min-h-11 items-center font-medium text-link hover:underline"
+                  data-testid="sign-obligation-superseded-link"
+                >
+                  {t('supersededOpenLink')}
+                </Link>
+              ) : null}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
+        {canEdit && onOpenFollowup ? (
           <Button
             type="button"
             size="sm"
+            variant="secondary"
+            className="w-full max-md:min-h-11"
+            onClick={onOpenFollowup}
+            data-testid="sign-obligation-followup-btn"
+          >
+            {tFollowup('openButton')}
+          </Button>
+        ) : null}
+
+        {canEdit ? (
+          <AiActionButton
+            aiModule="sign"
+            type="button"
+            size="sm"
             variant="outline"
-            className="w-full"
+            className="w-full max-md:min-h-11"
             loading={extractMutation.isPending}
             onClick={() => extractMutation.mutate()}
             data-testid="sign-obligation-extract-btn"
           >
             {extractMutation.isPending ? t('extracting') : t('extractButton')}
-          </Button>
+          </AiActionButton>
         ) : null}
 
         {canEdit && proposal ? (

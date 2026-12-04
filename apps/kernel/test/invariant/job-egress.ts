@@ -59,10 +59,10 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   // Daily Vy meeting brief writer (ADR-0049 amendment, #5073 Step 2b-2): invokes writeBrief over member-scoped facts
   // through the deployment's AI endpoint, bound in kernel.ts via member-vy-ports.ts.
   meetingsBriefWriter: ['provider:ai'],
-  // The audio extraction of a video-only meeting platform recording (C2a, #3306): the import job streams the video into crove-media, a service of the stack itself (its network has no route out), which returns
-  // mono Opus. The job's call to the platform still goes through guardedStream; this field reaches only crove-media, so it classifies as nothing. Classified before the field exists (step 0, the PENDING_DEPS pattern).
+  // The audio extraction of a video-only meeting platform recording (C2a, #3306): the import job streams the video into ludy-media, a service of the stack itself (its network has no route out), which returns
+  // mono Opus. The job's call to the platform still goes through guardedStream; this field reaches only ludy-media, so it classifies as nothing. Classified before the field exists (step 0, the PENDING_DEPS pattern).
   meetingsImportExtractor: [],
-  // The input cap of crove-media, a number the import job reads to refuse a recording set before opening any part (#3175, Zoom multi-part join): it reaches nothing. Classified before the field exists (step 0, the PENDING_DEPS pattern).
+  // The input cap of ludy-media, a number the import job reads to refuse a recording set before opening any part (#3175, Zoom multi-part join): it reaches nothing. Classified before the field exists (step 0, the PENDING_DEPS pattern).
   meetingsImportMediaInputBytes: [],
   // The reply drafter of packages/agent (CV8, #2310): the model reads a conversation's text and writes a draft.
   conversationWriter: ['provider:ai'],
@@ -131,8 +131,9 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   // same guard. Only the connection-test job reaches the field so far (a later slice's push job adds itself). Classified before the field exists (step 0, as for `channels.misaAmis`: the base copy of
   // this suite must know it when the field lands).
   'channels.misaAsp': ['provider:misa_amis'],
-  // The outside calendar adapters (#2123): Google's OAuth and Calendar hosts, through @ludy/channel.
-  'channels.calendars': ['provider:channel'],
+  // The outside calendar adapters (#2123, #5521): Google and Microsoft Calendar hosts (provider:channel) plus
+  // member-named CalDAV hosts through the egress guard (tenant_url).
+  'channels.calendars': ['provider:channel', 'tenant_url'],
   // The meeting platform adapters (meetings integrations C1, #3173): the offline sandbox reaches nothing, and a real adapter (Google Meet, Zoom, Teams: C2 to C4) its platform's own API hosts, each bound to them by its allowlisted
   // fetch; the file itself is downloaded by the import job through guardedStream, so the field is classified for what it can reach: the platforms of @ludy/channel. Only the import job and its sweep reach the field.
   'channels.meetingPlatforms': ['provider:channel'],
@@ -144,6 +145,8 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   appUrl: [],
   brand: [],
   mail: ['provider:mail'],
+  // Sender domain DNS TXT lookups (#540, Step 1 of 2): rides deps.mail?.dns (@ludy/mail), resolver queries only (no HTTP); Step 2 adds emailDomainCheck in worker.ts.
+  'mail.dns': ['provider:mail'],
   push: ['tenant_url'],
   'push.brand': [],
   // Mobile native push adapter (#4883): optional open NativePushSender interface passed through KernelAdapters (unset on self-host);
@@ -736,7 +739,7 @@ function routesOf(node: N, sources: Sources, known: Known, seen: Set<N> = new Se
     if (p.type === 'IfStatement' && p.consequent === child) events = events ?? readable(() => eventsOf(p.test, sources, known));
     if (p.type === 'ConditionalExpression' && p.consequent === child) events = events ?? readable(() => eventsOf(p.test, sources, known));
     const call = parentOf(p);
-    // The relay: the callback over the rows crove_kernel.outbox_claim returned.
+    // The relay: the callback over the rows ludy_kernel.outbox_claim returned.
     if (p.type === 'ArrowFunctionExpression' && call?.type === 'CallExpression' && textOf(call.callee) === 'rows.map') {
       let block: N | undefined = call;
       while (block && block.type !== 'BlockStatement') block = parentOf(block);

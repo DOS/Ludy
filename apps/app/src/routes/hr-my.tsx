@@ -8,6 +8,7 @@ import {
   HR_LEAVE_REQUEST_KINDS,
   HR_UNPAID_LEAVE_PRECISION_RE,
   vietnamToday,
+  type HrAttendanceLogView,
   type HrLeaveRequestKind,
   type HrLeaveRequestStatus,
   type HrLeaveRequestView,
@@ -29,15 +30,27 @@ import { HrApprovalPeekSheet } from '../components/hr-approval-peek.tsx';
 import { normalizeLeaveDaysInput } from '../components/hr-leave-panel.tsx';
 import { HrSelfOnboardingCard, HrSelfOvertimeCard, type HrOvertimeCardPrefill } from '../components/hr-onboarding-ot-card.tsx';
 import { HrSelfAdvanceTripCards } from '../components/hr-stage6b-cards.tsx';
-import { HrSelfCoworkerCard, type HrSelfLeavePrefill, type HrSelfOvertimePrefill } from '../components/hr-self-coworker-card.tsx';
+import {
+  HrSelfCoworkerCard,
+  type HrSelfCorrectionPrefill,
+  type HrSelfLeavePrefill,
+  type HrSelfOvertimePrefill,
+} from '../components/hr-self-coworker-card.tsx';
 import { HrSelfAssetsCard } from '../components/hr-stage6c-panels.tsx';
+import { HrSelfDependentsCard } from '../components/hr-dependents-cards.tsx';
 import { HrSelfPayslipReceiptBar, HrSelfPoliciesCard, receiptStatusVariant } from '../components/hr-stage7e-self-cards.tsx';
+import { HrSelfCompensationCard } from '../components/hr-stage8c-panels.tsx';
 import { HrOkrPanel } from '../components/hr-okr-panel.tsx';
+import { HrOneOnOnePanel, HrSelfPulseCard } from '../components/hr-stage8d-panels.tsx';
 import { DataTable, Empty, ErrorText, PageHeader, TableSkeleton } from '../components/ui.tsx';
-import { HrAttendanceCheckinCard } from '../components/hr-attendance-checkin-card.tsx';
+import { formatVietnamTime, HrAttendanceCheckinCard } from '../components/hr-attendance-checkin-card.tsx';
+import {
+  HrAttendanceCorrectionCard,
+  type HrAttendanceCorrectionPrefill,
+} from '../components/hr-attendance-correction-card.tsx';
 import { HrSelfShiftsCard } from '../components/hr-self-shifts-card.tsx';
 import { HrTeamDirectoryWorkspace, HrTeammateOverlapAlert } from '../components/hr-team-directory-panel.tsx';
-import { splitBonusAndRetroPay } from '../lib/hr-payslip.ts';
+import { expenseReimbursementOf, splitBonusAndRetroPay } from '../lib/hr-payslip.ts';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { useListPeekNav } from '../lib/list-peek-nav.ts';
@@ -62,10 +75,12 @@ export function buildDeterministicPayslipExplanation(
   t: ReturnType<typeof useTranslations<'hrMy'>>,
 ): string {
   const b = p.breakdown as unknown as PayrollBreakdown;
-  const { bonus: bonusAmount, retroPay: retroPayAmount } = splitBonusAndRetroPay(b, p.inputs);
+  const { bonus: bonusAmount, retroPay: retroPayAmount, kpiCommission: kpiCommissionAmount = '0' } = splitBonusAndRetroPay(b, p.inputs);
+  const reimbursementAmount = expenseReimbursementOf(b, p.inputs);
   const extrasTotal = toMoney(
     money(bonusAmount)
       .plus(money(retroPayAmount))
+      .plus(money(kpiCommissionAmount))
       .plus(b.pay.allowances.reduce((acc, a) => acc.plus(money(a.paid)), money(0)))
       .plus(b.pay.overtime.reduce((acc, o) => acc.plus(money(o.pay)), money(0)))
       .plus(b.pay.nightWork ? money(b.pay.nightWork.pay) : money(0)),
@@ -74,12 +89,16 @@ export function buildDeterministicPayslipExplanation(
     money(b.deductions.advance).plus(money(b.deductions.damage)).plus(money(b.deductions.other)),
   );
   const extrasNote =
-    extrasTotal !== '0' && extrasTotal !== '0.00'
+    !money(extrasTotal).isZero()
       ? t('payslips.explainExtras', { amount: formatMoney(extrasTotal, 'VND') })
       : '';
   const deductionsNote =
-    deductionsTotal !== '0' && deductionsTotal !== '0.00'
+    !money(deductionsTotal).isZero()
       ? t('payslips.explainDeductions', { amount: formatMoney(deductionsTotal, 'VND') })
+      : '';
+  const reimbursementNote =
+    money(reimbursementAmount).greaterThan(0)
+      ? t('payslips.explainReimbursement', { amount: formatMoney(reimbursementAmount, 'VND') })
       : '';
   return t('payslips.explainSummary', {
     month: p.month,
@@ -89,6 +108,7 @@ export function buildDeterministicPayslipExplanation(
     insurance: formatMoney(p.figures.employeeInsurance, 'VND'),
     pit: formatMoney(p.figures.pit, 'VND'),
     deductionsNote,
+    reimbursementNote,
     net: formatMoney(p.figures.net, 'VND'),
   });
 }
@@ -132,7 +152,8 @@ export function SelfPayslipDetail({
 
   const p = q.data;
   const b = p.breakdown as unknown as PayrollBreakdown;
-  const { bonus: bonusAmount, retroPay: retroPayAmount } = splitBonusAndRetroPay(b, p.inputs);
+  const { bonus: bonusAmount, retroPay: retroPayAmount, kpiCommission: kpiCommissionAmount = '0' } = splitBonusAndRetroPay(b, p.inputs);
+  const reimbursementAmount = expenseReimbursementOf(b, p.inputs);
   const line = (label: string, value: string, key: string, testId?: string) => (
     <tr key={key} data-testid={testId}>
       <td className="py-1 pr-6">{label}</td>
@@ -197,12 +218,14 @@ export function SelfPayslipDetail({
           {b.pay.nightWork && line(tp('bd.night', { hours: b.pay.nightWork.hours }), b.pay.nightWork.pay, 'night')}
           {line(tp('bd.bonus'), bonusAmount, 'bonus')}
           {money(retroPayAmount).greaterThan(0) && line(tp('bd.retroPay'), retroPayAmount, 'retroPay', 'hr-my-payslip-retro-pay')}
+          {money(kpiCommissionAmount).greaterThan(0) && line(tp('bd.kpiCommission'), kpiCommissionAmount, 'kpiCommission', 'hr-my-payslip-kpi-commission')}
           {line(tp('gross'), p.figures.gross, 'gross')}
           {b.insurance.funds.map((fund) => line(tp(`fund.${fund.fund}`), fund.employee, fund.fund))}
           {line(tp('bd.pit'), p.figures.pit, 'pit')}
           {line(tp('bd.advance'), b.deductions.advance, 'advance')}
           {line(tp('bd.damage'), b.deductions.damage, 'damage')}
           {line(tp('bd.other'), b.deductions.other, 'other')}
+          {money(reimbursementAmount).greaterThan(0) && line(tp('bd.expenseReimbursement'), reimbursementAmount, 'expenseReimbursement', 'hr-my-payslip-expense-reimbursement')}
           <tr className="border-t font-semibold">
             <td className="py-2 pr-6">{tp('net')}</td>
             <td className="py-2 text-right tabular-nums">{f.money(p.figures.net, 'VND')}</td>
@@ -252,8 +275,11 @@ export function HrSelfServicePage() {
   const [kind, setKind] = useState<HrLeaveRequestKind>('annual_leave');
   const [days, setDays] = useState('1');
   const [reason, setReason] = useState('');
+  const [hospitalDischargeOn, setHospitalDischargeOn] = useState('');
+  const [bhxhCertificateNo, setBhxhCertificateNo] = useState('');
   const [leaveAiDrafted, setLeaveAiDrafted] = useState(false);
   const [otPrefill, setOtPrefill] = useState<HrOvertimeCardPrefill | null>(null);
+  const [correctionPrefill, setCorrectionPrefill] = useState<HrAttendanceCorrectionPrefill | null>(null);
   const [lastSubmit, setLastSubmit] = useState<HrSelfLeaveSubmitResult | null>(null);
   const [teamNotes, setTeamNotes] = useState<Record<string, string>>({});
   const [openLineId, setOpenLineId] = useState<string | null>(null);
@@ -273,6 +299,11 @@ export function HrSelfServicePage() {
     ...orpc.hr.self.leave.balance.queryOptions({ input: { year } }),
     ...ONCE,
     enabled: linked && /^\d{4}$/.test(year),
+  });
+  const compOffBalanceQ = useQuery({
+    ...orpc.hr.self.compOff.balance.queryOptions({ input: { limit: 20 } }),
+    ...ONCE,
+    enabled: linked,
   });
   const requestsQ = useQuery({
     ...orpc.hr.self.leave.requests.queryOptions({ input: { scope: 'all' } }),
@@ -299,6 +330,7 @@ export function HrSelfServicePage() {
       queryClient.invalidateQueries({ queryKey: orpc.hr.payroll.leave.key() }),
     ]);
 
+  const isBhxhKind = kind === 'sickness_bhxh' || kind === 'maternity_bhxh';
   const submitMut = useMutation({
     mutationFn: () =>
       client.hr.self.leave.submit({
@@ -307,10 +339,14 @@ export function HrSelfServicePage() {
         kind,
         days,
         ...(reason.trim() ? { reason: reason.trim() } : {}),
+        ...(isBhxhKind && hospitalDischargeOn.trim() ? { hospitalDischargeOn: hospitalDischargeOn.trim() } : {}),
+        ...(isBhxhKind && bhxhCertificateNo.trim() ? { bhxhCertificateNo: bhxhCertificateNo.trim() } : {}),
       }),
     onSuccess: async (res) => {
       setLastSubmit(res);
       setReason('');
+      setHospitalDischargeOn('');
+      setBhxhCertificateNo('');
       setLeaveAiDrafted(false);
       await refreshSelf();
     },
@@ -363,6 +399,38 @@ export function HrSelfServicePage() {
     }
   };
 
+  const handleApplyCorrectionDraft = (draft: HrSelfCorrectionPrefill) => {
+    setCorrectionPrefill((prev) => ({
+      version: (prev?.version ?? 0) + 1,
+      ...draft,
+      aiDrafted: true,
+    }));
+    if (typeof document !== 'undefined') {
+      document.getElementById('hr-my-correction-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  };
+
+  const handleRowCorrectionPrefill = (row: HrAttendanceLogView) => {
+    const inferredKind =
+      row.checkedInAt === null && row.checkedOutAt !== null
+        ? 'missed_checkin'
+        : row.checkedOutAt === null
+          ? 'missed_checkout'
+          : 'time_adjustment';
+    setCorrectionPrefill((prev) => ({
+      version: (prev?.version ?? 0) + 1,
+      attendanceDate: row.workDate,
+      kind: inferredKind,
+      requestedCheckIn: formatVietnamTime(row.checkedInAt) || '08:30',
+      requestedCheckOut: formatVietnamTime(row.checkedOutAt) || '17:30',
+      reason: row.note ?? '',
+      aiDrafted: false,
+    }));
+    if (typeof document !== 'undefined') {
+      document.getElementById('hr-my-correction-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  };
+
   const allRequests: readonly HrLeaveRequestView[] = requestsQ.data ?? [];
   const managedDeptIds = new Set((profile?.managedDepartments ?? []).map((d) => d.id));
   const myRequests = profile?.employeeId ? allRequests.filter((r) => r.employeeId === profile.employeeId) : [];
@@ -411,6 +479,7 @@ export function HrSelfServicePage() {
           linked={linked}
           onApplyLeave={handleApplyLeaveDraft}
           onApplyOvertime={handleApplyOvertimeDraft}
+          onApplyCorrection={handleApplyCorrectionDraft}
         />
       )}
 
@@ -451,7 +520,7 @@ export function HrSelfServicePage() {
             </dl>
           </Card>
 
-          <HrAttendanceCheckinCard enabled={linked} />
+          <HrAttendanceCheckinCard enabled={linked} onPrefillCorrection={handleRowCorrectionPrefill} />
           <HrSelfShiftsCard enabled={linked} />
 
           <Card className="mb-6 block space-y-4 p-4" data-testid="hr-my-leave-card">
@@ -476,7 +545,7 @@ export function HrSelfServicePage() {
               <p className="text-sm text-subtle-foreground">{t('leave.noEmploymentHint')}</p>
             )}
             {balanceQ.data?.balance && (
-              <dl className="grid gap-3 rounded-md border p-3 text-sm sm:grid-cols-4" data-testid="hr-my-leave-balance">
+              <dl className="grid gap-3 rounded-md border p-3 text-sm sm:grid-cols-5" data-testid="hr-my-leave-balance">
                 <div>
                   <dt className="text-xs text-subtle-foreground">{t('leave.totalEntitlement')}</dt>
                   <dd className="font-medium tabular-nums">{balanceQ.data.balance.totalEntitlementDays}</dd>
@@ -495,6 +564,29 @@ export function HrSelfServicePage() {
                   <dt className="text-xs text-subtle-foreground">{t('leave.personalPaid')}</dt>
                   <dd className="tabular-nums">{balanceQ.data.balance.personalPaidDays}</dd>
                 </div>
+                {compOffBalanceQ.data && (
+                  <div data-testid="hr-my-compoff-balance">
+                    <dt className="text-xs text-subtle-foreground">{t('leave.compOffBalance')}</dt>
+                    <dd className="font-semibold tabular-nums">
+                      {t('leave.compOffBalanceUnit', {
+                        days: compOffBalanceQ.data.availableLeaveDays,
+                        hours: compOffBalanceQ.data.balanceHours,
+                      })}
+                    </dd>
+                  </div>
+                )}
+                {Number(balanceQ.data.balance.sicknessBhxhDays) > 0 && (
+                  <div>
+                    <dt className="text-xs text-subtle-foreground">{t('leave.kinds.sickness_bhxh')}</dt>
+                    <dd className="tabular-nums">{balanceQ.data.balance.sicknessBhxhDays}</dd>
+                  </div>
+                )}
+                {Number(balanceQ.data.balance.maternityBhxhDays) > 0 && (
+                  <div>
+                    <dt className="text-xs text-subtle-foreground">{t('leave.kinds.maternity_bhxh')}</dt>
+                    <dd className="tabular-nums">{balanceQ.data.balance.maternityBhxhDays}</dd>
+                  </div>
+                )}
               </dl>
             )}
 
@@ -537,7 +629,14 @@ export function HrSelfServicePage() {
                     id="hr-my-kind"
                     className={`w-full ${PHONE_SELECT_TARGET}`}
                     value={kind}
-                    onChange={(ev) => setKind(ev.target.value as HrLeaveRequestKind)}
+                    onChange={(ev) => {
+                      const next = ev.target.value as HrLeaveRequestKind;
+                      setKind(next);
+                      if (next !== 'sickness_bhxh' && next !== 'maternity_bhxh') {
+                        setHospitalDischargeOn('');
+                        setBhxhCertificateNo('');
+                      }
+                    }}
                     data-testid="hr-my-kind"
                   >
                     {HR_LEAVE_REQUEST_KINDS.map((k) => (
@@ -559,6 +658,33 @@ export function HrSelfServicePage() {
                   />
                 </div>
               </div>
+              {isBhxhKind && (
+                <div className="grid gap-3 rounded-md border bg-muted/30 p-3 sm:grid-cols-2" data-testid="hr-my-bhxh-fields">
+                  <div className="space-y-1">
+                    <Label htmlFor="hr-my-hospital-discharge">{t('leave.hospitalDischargeOn')}</Label>
+                    <Input
+                      id="hr-my-hospital-discharge"
+                      type="date"
+                      className={PHONE_INPUT_TARGET}
+                      value={hospitalDischargeOn}
+                      onChange={(ev) => setHospitalDischargeOn(ev.target.value)}
+                      data-testid="hr-my-hospital-discharge"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="hr-my-bhxh-cert">{t('leave.bhxhCertificateNo')}</Label>
+                    <Input
+                      id="hr-my-bhxh-cert"
+                      className={PHONE_INPUT_TARGET}
+                      maxLength={64}
+                      placeholder={t('leave.bhxhCertificatePlaceholder')}
+                      value={bhxhCertificateNo}
+                      onChange={(ev) => setBhxhCertificateNo(ev.target.value)}
+                      data-testid="hr-my-bhxh-cert"
+                    />
+                  </div>
+                </div>
+              )}
               <div className="flex flex-wrap items-end gap-3">
                 <div className="min-w-60 flex-1 space-y-1">
                   <Label htmlFor="hr-my-reason">{t('leave.reason')}</Label>
@@ -576,6 +702,14 @@ export function HrSelfServicePage() {
                   {t('leave.submit')}
                 </Button>
               </div>
+              {kind === 'comp_off' &&
+                compOffBalanceQ.data &&
+                Number(days || '0') * Number(compOffBalanceQ.data.scheduledHoursPerDay || '8') >
+                  Number(compOffBalanceQ.data.balanceHours || '0') && (
+                  <p className="rounded border border-warning/40 bg-warning/10 px-2 py-1 text-xs text-foreground" data-testid="hr-my-compoff-insufficient-hint">
+                    {t('leave.compOffInsufficientHint')}
+                  </p>
+                )}
               {submitMut.error && <ErrorText>{errorMessage(submitMut.error)}</ErrorText>}
               {lastSubmit && (
                 <div className="space-y-1 text-xs" data-testid="hr-my-submit-feedback">
@@ -610,6 +744,16 @@ export function HrSelfServicePage() {
                             <Badge variant="outline">{t(`leave.kinds.${r.kind}`)}</Badge>
                             <Badge variant={statusVariant(r.status)}>{t(`leave.statuses.${r.status}`)}</Badge>
                           </div>
+                          {(r.hospitalDischargeOn || r.bhxhCertificateNo) && (
+                            <p className="text-xs text-subtle-foreground tabular-nums">
+                              {[
+                                r.hospitalDischargeOn ? t('leave.hospitalDischargeMeta', { date: f.date(r.hospitalDischargeOn) }) : null,
+                                r.bhxhCertificateNo ? t('leave.bhxhCertificateMeta', { code: r.bhxhCertificateNo }) : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </p>
+                          )}
                           {r.reason && <p className="text-xs text-subtle-foreground">{r.reason}</p>}
                           {r.decisionNote && <p className="text-xs text-muted-foreground">{r.decisionNote}</p>}
                         </div>
@@ -684,6 +828,16 @@ export function HrSelfServicePage() {
                         {th('peek.inspect')}
                       </Button>
                     </div>
+                    {(r.hospitalDischargeOn || r.bhxhCertificateNo) && (
+                      <p className="text-xs text-subtle-foreground tabular-nums">
+                        {[
+                          r.hospitalDischargeOn ? t('leave.hospitalDischargeMeta', { date: f.date(r.hospitalDischargeOn) }) : null,
+                          r.bhxhCertificateNo ? t('leave.bhxhCertificateMeta', { code: r.bhxhCertificateNo }) : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
+                    )}
                     {r.reason && <p className="text-xs text-subtle-foreground">{r.reason}</p>}
                     <HrTeammateOverlapAlert overlaps={r.teammateOverlaps} />
                     {pendingL1 && (
@@ -759,6 +913,12 @@ export function HrSelfServicePage() {
                       days: activeTeamRequest.days,
                     })}`,
                   },
+                  ...(activeTeamRequest.hospitalDischargeOn
+                    ? [{ label: t('leave.hospitalDischargeOn'), value: f.date(activeTeamRequest.hospitalDischargeOn) }]
+                    : []),
+                  ...(activeTeamRequest.bhxhCertificateNo
+                    ? [{ label: t('leave.bhxhCertificateNo'), value: activeTeamRequest.bhxhCertificateNo }]
+                    : []),
                   ...(activeTeamRequest.reason ? [{ label: th('peek.reason'), value: activeTeamRequest.reason, span2: true }] : []),
                   ...(activeTeamRequest.teammateOverlaps?.length
                     ? [
@@ -825,9 +985,9 @@ export function HrSelfServicePage() {
           ) : payslipsQ.error ? (
             <ErrorText>{errorMessage(payslipsQ.error)}</ErrorText>
           ) : payslips.length === 0 ? (
-            <Empty title={t('payslips.empty')} />
+            <Empty title={t('payslips.empty')} hint={t('payslips.emptyHint')} />
           ) : (
-            <DataTable head={[t('payslips.month'), t('payslips.gross'), t('payslips.net'), '']} numeric={[1, 2]}>
+            <DataTable head={[t('payslips.month'), t('payslips.gross'), t('payslips.net'), '']} numeric={[1, 2]} stacked>
               {payslips.map((p) => {
                 const receipt = receiptsByRunId.get(p.runId) ?? null;
                 return (
@@ -843,8 +1003,8 @@ export function HrSelfServicePage() {
                       </Badge>
                     )}
                   </TableCell>
-                  <TableCell className={NUM}>{f.money(p.gross, 'VND')}</TableCell>
-                  <TableCell className={NUM}>{f.money(p.net, 'VND')}</TableCell>
+                  <TableCell data-label={t('payslips.gross')} className={NUM}>{f.money(p.gross, 'VND')}</TableCell>
+                  <TableCell data-label={t('payslips.net')} className={NUM}>{f.money(p.net, 'VND')}</TableCell>
                   <TableCell className="text-right">
                     <Button
                       type="button"
@@ -866,13 +1026,18 @@ export function HrSelfServicePage() {
         </Card>
       )}
 
+      {profile && linked && <HrSelfCompensationCard />}
       {profile && linked && <HrSelfPoliciesCard />}
 
       {profile && linked && <HrSelfOnboardingCard />}
+      {profile && (linked || managesTeam) && <HrAttendanceCorrectionCard linked={linked} managesTeam={managesTeam} prefill={correctionPrefill} />}
+      {profile && linked && <HrSelfDependentsCard linked={linked} />}
       {profile && (linked || managesTeam) && <HrSelfOvertimeCard linked={linked} prefill={otPrefill} />}
       {profile && (linked || managesTeam) && <HrSelfAdvanceTripCards linked={linked} />}
       {profile && linked && <HrSelfAssetsCard />}
       {profile && (linked || managesTeam) && <HrOkrPanel mode="self" />}
+      {profile && (linked || managesTeam) && <HrOneOnOnePanel mode="self" />}
+      {profile && linked && <HrSelfPulseCard />}
       {profile && (linked || managesTeam) && <HrTeamDirectoryWorkspace mode="self" canViewCoverage={managesTeam} />}
     </>
   );

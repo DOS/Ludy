@@ -14,8 +14,12 @@ export { itemFlags, itemIsClean } from './results.ts';
 export { matchAttendee, parseWhen, plainName } from './summary.ts';
 export { ASSIGNEE_CONNECTORS, ASSIGNEE_HONORIFICS } from './assignee-match.ts';
 export { setSummaryEnabled } from './summary-run.ts';
+// The key of the text a private summary or chapters result was made from (#5922), as the copy computes it (the route that stores the result hashes the same `transcriptSourceText` of kernel-contract itself).
+export { transcriptSourceKey } from './transcript.ts';
 export { setMeetingVideoImport } from './import.ts';
 export { translateCommands } from './translate.ts';
+export { buildMeetingsHrAttachCommands, buildMeetingsHrAttachQueries, computeHrMinutesKey } from './hr-attach.ts';
 export { versionTextProblem } from './minutes-version.ts';
 export { lineHash, setTranslationTargets, translationHash } from './translate-run.ts';
 export type { McpDecision, McpDecisions, McpMeetingRow, McpMeetings, McpMinutes, McpOpenAction, McpOpenActions, McpSearch, McpSearchHit, McpSeriesOpenItems } from './mcp.ts';
+export { followupRepliesQuery } from './followup-replies.ts';

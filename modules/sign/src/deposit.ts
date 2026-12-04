@@ -8,6 +8,7 @@ import type { MemberRole } from '@ludy/db';
 import {
   ACCOUNT_CODE_PATTERN,
   SIGN_DEPOSIT_MEMO_TOKEN_PATTERN,
+  SIGN_FIELD_TYPES,
   SIGN_SIGNATURE_PNG_MAX_BYTES,
   auditValue,
   normalizeAccountCode,
@@ -29,6 +30,30 @@ import {
 import { Decimal, bankByCode } from '@ludy/l10n-vn';
 import { SIGN_DEPOSIT_PROFILE_TABLE, SIGN_ENVELOPE_DEPOSIT_TABLE, signManifest } from './manifest.ts';
 import { validateSignaturePngBase64 } from './png.ts';
+import { parseFieldFormula } from './shared.ts';
+
+function assertFormulaDepositTargetField(
+  targetField: { field_type: string; formula_json: unknown } | undefined,
+): asserts targetField is { field_type: string; formula_json: unknown } {
+  if (!targetField || !FORMULA_DEPOSIT_FIELD_TYPES.has(targetField.field_type)) {
+    throw new DomainError(
+      'SIGN_DEPOSIT_INVALID_FORMULA_FIELD',
+      422,
+      'Formula deposit must reference an existing number or formula field on this envelope',
+    );
+  }
+  if (targetField.field_type === 'formula') {
+    const parsedFormula = parseFieldFormula(targetField.formula_json);
+    const currency = parsedFormula?.currency?.toUpperCase() ?? null;
+    if (currency && currency !== 'VND' && currency !== 'NONE') {
+      throw new DomainError(
+        'SIGN_DEPOSIT_CURRENCY_MISMATCH',
+        422,
+        'Formula VietQR deposit only supports VND or unitless formula fields',
+      );
+    }
+  }
+}
 
 const ADMIN_ROLES: readonly MemberRole[] = ['owner', 'admin'];
 const MEMBER_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -47,6 +72,9 @@ const EMVCO_AMOUNT_MAX_CHARS = 13;
 const DEPOSIT_MATCH_LIMIT = 200;
 
 const ALLOWED_QR_FILE_SOURCES = new Set(['sign_deposit_qr']);
+const FORMULA_DEPOSIT_FIELD_TYPES = new Set<string>(
+  SIGN_FIELD_TYPES.filter((fieldType) => fieldType === 'number' || fieldType === 'formula'),
+);
 const GATED_SIGN_FILE_SOURCES = new Set([
   'sign_document',
   'sign_sealed',
@@ -188,8 +216,11 @@ interface EnvelopeDepositRow {
   org_id: string;
   id: string;
   envelope_id: string;
-  amount: string;
-  currency: 'VND';
+  amount: string | null;
+  amount_mode: 'fixed' | 'formula';
+  formula_field_key: string | null;
+  deposit_percent: number | null;
+  currency: string;
   memo_token: string;
   due_days: number | null;
   deposit_profile_id: string | null;
@@ -238,7 +269,10 @@ export function formatEnvelopeDeposit(row: EnvelopeDepositRow): SignEnvelopeDepo
     id: row.id,
     orgId: row.org_id,
     envelopeId: row.envelope_id,
-    amount: trimDepositDecimalString(row.amount),
+    amountMode: row.amount_mode === 'formula' ? 'formula' : 'fixed',
+    amount: row.amount !== null ? trimDepositDecimalString(row.amount) : null,
+    formulaFieldKey: row.formula_field_key ?? null,
+    depositPercent: row.deposit_percent ?? null,
     currency: 'VND',
     memoToken: row.memo_token,
     dueDays: row.due_days,
@@ -272,7 +306,7 @@ function generateMemoCandidate(): string {
   return `CK-${code}`;
 }
 
-async function generateUniqueMemoToken(ctx: CommandContext): Promise<string> {
+export async function generateUniqueMemoToken(ctx: CommandContext): Promise<string> {
   for (let attempt = 0; attempt < MEMO_MAX_ATTEMPTS; attempt += 1) {
     const candidate = generateMemoCandidate();
     const existing = await ctx.trx
@@ -408,6 +442,9 @@ export const ENVELOPE_DEPOSIT_CONFIG_WRITE = tableWrite(signManifest.tables, 'lu
   'org_id',
   'envelope_id',
   'amount',
+  'amount_mode',
+  'formula_field_key',
+  'deposit_percent',
   'currency',
   'memo_token',
   'due_days',
@@ -793,7 +830,7 @@ export const envelopeDepositSet = defineCommand({
 
     const env = await ctx.trx
       .selectFrom('ludy_sign.envelope')
-      .select(['id', 'status', 'source_kind', 'title'])
+      .select(['id', 'status', 'approval_status', 'source_kind', 'title', 'direct_link_id', 'pending_merge_values_json'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.envelopeId)
       .forUpdate()
@@ -812,8 +849,45 @@ export const envelopeDepositSet = defineCommand({
     if (env.status !== 'draft') {
       throw new DomainError('SIGN_ENVELOPE_NOT_DRAFT', 409, 'Deposit settings can only change while envelope is a draft');
     }
+    if (env.approval_status === 'pending' || env.approval_status === 'approved') {
+      throw new DomainError('ENVELOPE_APPROVAL_LOCKED', 409, 'Deposit settings cannot change while internal approval is pending or approved');
+    }
+    if (env.direct_link_id !== null || env.pending_merge_values_json !== null) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        409,
+        'Deposit settings cannot be changed while preparing a public self-serve or Word-merge envelope',
+      );
+    }
 
-    const amount = parseDepositAmountDecimal(input.amount);
+    const amountMode = input.amountMode === 'formula' ? 'formula' : 'fixed';
+    let amount: string | null = null;
+    let formulaFieldKey: string | null = null;
+    let depositPercent: number | null = null;
+
+    if (amountMode === 'formula') {
+      const targetKey = input.formulaFieldKey?.trim() ?? '';
+      if (!targetKey || input.depositPercent === null || input.depositPercent === undefined) {
+        throw new DomainError(
+          'SIGN_DEPOSIT_INVALID_FORMULA_FIELD',
+          422,
+          'Formula deposit requires a target number/formula fieldKey and depositPercent between 1 and 100',
+        );
+      }
+      const targetField = await ctx.trx
+        .selectFrom('ludy_sign.field')
+        .select(['id', 'field_type', 'formula_json'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', env.id)
+        .where('field_key', '=', targetKey)
+        .executeTakeFirst();
+      assertFormulaDepositTargetField(targetField);
+      formulaFieldKey = targetKey;
+      depositPercent = input.depositPercent;
+    } else {
+      amount = parseDepositAmountDecimal(input.amount ?? '');
+    }
+
     const note =
       input.note !== undefined ? (input.note === null ? null : input.note.trim() || null) : undefined;
     if (note && note.includes('\u0000')) {
@@ -895,6 +969,9 @@ export const envelopeDepositSet = defineCommand({
           .updateTable('ludy_sign.envelope_deposit')
           .set({
             amount,
+            amount_mode: amountMode,
+            formula_field_key: formulaFieldKey,
+            deposit_percent: depositPercent,
             currency: 'VND',
             memo_token: memoToken,
             due_days: dueDays,
@@ -914,6 +991,9 @@ export const envelopeDepositSet = defineCommand({
             org_id: ctx.orgId,
             envelope_id: env.id,
             amount,
+            amount_mode: amountMode,
+            formula_field_key: formulaFieldKey,
+            deposit_percent: depositPercent,
             currency: 'VND',
             memo_token: memoToken,
             due_days: dueDays,
@@ -937,7 +1017,10 @@ export const envelopeDepositSet = defineCommand({
 
     ctx.audit({
       envelope_id: env.id,
+      amount_mode: saved.amount_mode,
       amount: saved.amount,
+      formula_field_key: saved.formula_field_key,
+      deposit_percent: saved.deposit_percent,
       currency: saved.currency,
       memo_token: saved.memo_token,
       due_days: saved.due_days,
@@ -968,7 +1051,7 @@ export const envelopeDepositClear = defineCommand({
   handler: async (ctx, input): Promise<{ cleared: boolean }> => {
     const env = await ctx.trx
       .selectFrom('ludy_sign.envelope')
-      .select(['id', 'status', 'source_kind', 'title'])
+      .select(['id', 'status', 'approval_status', 'source_kind', 'title', 'direct_link_id', 'pending_merge_values_json'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.envelopeId)
       .forUpdate()
@@ -986,6 +1069,16 @@ export const envelopeDepositClear = defineCommand({
     }
     if (env.status !== 'draft') {
       throw new DomainError('SIGN_ENVELOPE_NOT_DRAFT', 409, 'Deposit settings can only change while envelope is a draft');
+    }
+    if (env.approval_status === 'pending' || env.approval_status === 'approved') {
+      throw new DomainError('ENVELOPE_APPROVAL_LOCKED', 409, 'Deposit settings cannot change while internal approval is pending or approved');
+    }
+    if (env.direct_link_id !== null || env.pending_merge_values_json !== null) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        409,
+        'Deposit settings cannot be changed while preparing a public self-serve or Word-merge envelope',
+      );
     }
 
     const deleted = await ctx.trx
@@ -1024,8 +1117,9 @@ export async function freezeEnvelopeDepositSnapshot(
   | { frozen: false }
   | {
       frozen: true;
+      amountMode: 'fixed' | 'formula';
       memoToken: string;
-      amount: string;
+      amount: string | null;
       auditRedacted: {
         snapshot_account_number: unknown;
         snapshot_account_holder: unknown;
@@ -1052,6 +1146,30 @@ export async function freezeEnvelopeDepositSnapshot(
   }
   if (deposit.snapshot_frozen_at) {
     throw new DomainError('SIGN_DEPOSIT_FROZEN', 409, 'Deposit snapshot is already frozen');
+  }
+
+  const isFormula = deposit.amount_mode === 'formula';
+  if (isFormula) {
+    if (
+      !deposit.formula_field_key ||
+      deposit.deposit_percent === null ||
+      deposit.deposit_percent < 1 ||
+      deposit.deposit_percent > 100
+    ) {
+      throw new DomainError(
+        'SIGN_DEPOSIT_INVALID_FORMULA_FIELD',
+        422,
+        'Formula deposit requires a target number/formula fieldKey and depositPercent between 1 and 100',
+      );
+    }
+    const targetField = await ctx.trx
+      .selectFrom('ludy_sign.field')
+      .select(['id', 'field_type', 'formula_json'])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', params.envelopeId)
+      .where('field_key', '=', deposit.formula_field_key)
+      .executeTakeFirst();
+    assertFormulaDepositTargetField(targetField);
   }
 
   const profile = deposit.deposit_profile_id
@@ -1083,19 +1201,22 @@ export async function freezeEnvelopeDepositSnapshot(
   }
 
   const bank = bankByCode(profile.bank_code);
-  const emvcoPayload = buildVietQrEmvcoPayload({
-    bankCode: profile.bank_code,
-    accountNumber: profile.account_number,
-    amount: trimDepositDecimalString(deposit.amount),
-    memoToken: deposit.memo_token,
-    napasBin: bank?.napasBin ?? null,
-  });
+  const emvcoPayload = isFormula
+    ? null
+    : buildVietQrEmvcoPayload({
+        bankCode: profile.bank_code,
+        accountNumber: profile.account_number,
+        amount: trimDepositDecimalString(deposit.amount ?? '0'),
+        memoToken: deposit.memo_token,
+        napasBin: bank?.napasBin ?? null,
+      });
 
   type SqlFreezeRow = {
     frozen?: boolean;
     error?: string;
     memoToken?: string;
-    amount?: string;
+    amount?: string | null;
+    amountMode?: 'fixed' | 'formula';
     accountNumber?: string;
     accountHolder?: string;
   };
@@ -1129,10 +1250,12 @@ export async function freezeEnvelopeDepositSnapshot(
     return { frozen: false };
   }
 
+  const resolvedAmount = res.amount ?? deposit.amount;
   return {
     frozen: true,
+    amountMode: isFormula ? 'formula' : 'fixed',
     memoToken: res.memoToken ?? deposit.memo_token,
-    amount: trimDepositDecimalString(res.amount ?? deposit.amount),
+    amount: resolvedAmount !== null && resolvedAmount !== undefined ? trimDepositDecimalString(resolvedAmount) : null,
     auditRedacted: {
       snapshot_account_number: auditValue(
         SIGN_ENVELOPE_DEPOSIT_TABLE,
@@ -1185,6 +1308,7 @@ export const depositMatchCandidates = defineQuery({
       ])
       .where('ed.org_id', '=', ctx.orgId)
       .where('ed.snapshot_frozen_at', 'is not', null)
+      .where('ed.amount', 'is not', null)
       .where('e.status', '=', 'completed')
       .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
       .where('e.completed_at', 'is not', null)
@@ -1193,11 +1317,12 @@ export const depositMatchCandidates = defineQuery({
       .limit(DEPOSIT_MATCH_LIMIT)
       .execute();
 
-    if (rows.length === 0) {
+    const resolvedRows = rows.filter((row): row is typeof row & { amount: string } => row.amount !== null);
+    if (resolvedRows.length === 0) {
       return [];
     }
 
-    const envelopeIds = rows.map((r) => r.envelope_id);
+    const envelopeIds = resolvedRows.map((r) => r.envelope_id);
     const signerRows = await ctx.trx
       .selectFrom('ludy_sign.signer')
       .select(['envelope_id', 'name', 'routing_order'])
@@ -1215,7 +1340,7 @@ export const depositMatchCandidates = defineQuery({
       }
     }
 
-    return rows.map((row) => ({
+    return resolvedRows.map((row) => ({
       envelopeId: row.envelope_id,
       title: row.title,
       completedAt: isoString(row.completed_at as Date | string),

@@ -98,9 +98,11 @@ describe('protected-path detection (G6)', () => {
       'apps/kernel/src/booking-page.ts',
       'apps/kernel/src/short-link.ts',
       'apps/kernel/src/bio-page.ts',
+      'apps/kernel/src/email-click.ts',
       'apps/kernel/src/calendar-feed.ts',
       'apps/kernel/src/booking-feed.ts',
       'apps/kernel/src/projects-public-roadmap.ts',
+      'apps/kernel/src/projects-portal.ts',
       'apps/kernel/src/media-ticket.ts',
       'apps/kernel/src/stream.ts',
       'apps/kernel/src/credentials.ts',
@@ -112,6 +114,41 @@ describe('protected-path detection (G6)', () => {
       'apps/extract/src/seal.ts',
       'apps/media/src/ffmpeg.ts',
       'apps/extension/src/manifest-policy.ts',
+      'apps/extension/src/auth.ts',
+      'apps/extension/manifest.json',
+      'apps/extension/scripts/check-manifest.mjs',
+      'apps/extension/scripts/build.mjs',
+      'apps/extension/src/ludy-address.ts',
+      'apps/extension/src/state.ts',
+      'apps/extension/src/signin.ts',
+      'apps/extension/src/connected.ts',
+      'apps/extension/test/manifest-policy.test.ts',
+      'apps/app/src/lib/extension-connect.ts',
+      'apps/desktop/src/main.ts',
+      'apps/desktop/src/token-store.ts',
+      'apps/desktop/src/updater.ts',
+      'apps/desktop/src/update-feed.ts',
+      'apps/desktop/src/authenticode.ts',
+      'apps/desktop/src/codesign.ts',
+      'apps/desktop/src/loopback.ts',
+      'apps/desktop/src/exchange.ts',
+      'apps/desktop/src/config.ts',
+      'apps/desktop/src/shell.ts',
+      'apps/desktop/src/server-api.ts',
+      'apps/desktop/src/smoke.ts',
+      'apps/desktop/src/pkce.ts',
+      'apps/desktop/src/prefs.ts',
+      'apps/desktop/src/capture/preload.cjs',
+      'apps/desktop/src/capture/ui-bundle.ts',
+      'apps/desktop/src/capture/session-handlers.ts',
+      'apps/desktop/entitlements/darwin.plist',
+      'apps/desktop/entitlements/darwin-helper.plist',
+      'apps/desktop/scripts/package.mjs',
+      'apps/desktop/scripts/package-mac.mjs',
+      'apps/desktop/scripts/signing.mjs',
+      'apps/desktop/scripts/macos-signing.mjs',
+      'apps/desktop/scripts/build.mjs',
+      'apps/desktop/scripts/fuses.mjs',
       'apps/web/src/auth/login.tsx',
       'supabase/migrations/20261016000000_crove_finance_add_column.sql',
       'supabase/shared-variants/20261015120000_crove_kernel_revoke_temp.sql',
@@ -124,6 +161,27 @@ describe('protected-path detection (G6)', () => {
     expect(paths(classify(protectedFiles))).toEqual(protectedFiles);
     expect(classify(['apps/kernel/src/minutes-link.ts'])).toEqual([
       { path: 'apps/kernel/src/minutes-link.ts', reason: 'public-link capability resolver' },
+    ]);
+    expect(classify(['apps/desktop/src/prefs.ts'])).toEqual([
+      { path: 'apps/desktop/src/prefs.ts', reason: 'desktop credential, config, and update trust boundary' },
+    ]);
+    expect(classify(['apps/extension/src/auth.ts'])).toEqual([
+      { path: 'apps/extension/src/auth.ts', reason: 'authentication' },
+    ]);
+    expect(classify(['apps/extension/manifest.json'])).toEqual([
+      { path: 'apps/extension/manifest.json', reason: 'extension shipped manifest' },
+    ]);
+    expect(classify(['apps/extension/scripts/build.mjs'])).toEqual([
+      { path: 'apps/extension/scripts/build.mjs', reason: 'extension build origin stamping and manifest policy check' },
+    ]);
+    expect(classify(['apps/extension/src/ludy-address.ts'])).toEqual([
+      { path: 'apps/extension/src/ludy-address.ts', reason: 'extension origin validation, token origin lock, and PKCE sign-in trust boundary' },
+    ]);
+    expect(classify(['apps/extension/test/manifest-policy.test.ts'])).toEqual([
+      { path: 'apps/extension/test/manifest-policy.test.ts', reason: 'extension manifest permission policy tests' },
+    ]);
+    expect(classify(['apps/app/src/lib/extension-connect.ts'])).toEqual([
+      { path: 'apps/app/src/lib/extension-connect.ts', reason: 'extension and desktop connect redirect allow-list' },
     ]);
   });
 
@@ -176,6 +234,16 @@ describe('protected-path detection (G6)', () => {
       'e2e/lib/db.ts',
       'e2e/playwright-report/index.html',
       'docs/playwright.config.md',
+      'apps/desktop/src/tray-model.ts',
+      'apps/desktop/test/config.test.ts',
+      'apps/desktop/README.md',
+      'apps/extension/src/popup.ts',
+      'apps/extension/src/strings.ts',
+      'apps/extension/scripts/store-art.mjs',
+      'apps/extension/test/signin.test.ts',
+      'apps/extension/README.md',
+      'apps/app/src/lib/storage-migrate.ts',
+      'apps/app/test/extension-connect.test.ts',
     ];
     expect(classify(ordinary)).toEqual([]);
   });

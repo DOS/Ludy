@@ -219,9 +219,12 @@ suite('scoped member entity invoice reading and approval (#2569)', () => {
   beforeAll(async () => {
     extract = inProcessExtract();
     const root = new pg.Client({ connectionString: ADMIN });
-    await root.connect();
-    await root.query(`CREATE DATABASE ${dbName}`);
-    await root.end();
+    try {
+      await root.connect();
+      await root.query(`CREATE DATABASE ${dbName}`);
+    } finally {
+      await root.end().catch(() => undefined);
+    }
     const base = new URL(ADMIN as string);
     base.pathname = `/${dbName}`;
     adminUrl = base.toString();
@@ -312,9 +315,12 @@ suite('scoped member entity invoice reading and approval (#2569)', () => {
     await workerPool?.end();
     if (!ADMIN) return;
     const root = new pg.Client({ connectionString: ADMIN });
-    await root.connect();
-    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-    await root.end();
+    try {
+      await root.connect();
+      await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    } finally {
+      await root.end().catch(() => undefined);
+    }
   });
 
   it('refuses approving another entity sale uploaded in X by a scoped member (SALE_OTHER_ENTITY) while RLS hides other entities', async () => {

@@ -926,24 +926,28 @@ suite('HR monthly pay run on PostgreSQL (#2531)', () => {
 
   it('(org export, #2676) streams the payroll tables to the owner with no plain number and no sealed text, and audits each read before it', async () => {
     const o = await exportOrg(true);
-    expect(OWNER_RUN_EXPORT_TABLE_NAMES).toEqual(['hr.department', 'hr.payroll_employee', 'hr.payroll_employment', 'hr.payroll_dependent', 'hr.payroll_run', 'hr.payroll_line', 'hr.payroll_bank_template', 'hr.payroll_leave_entry', 'hr.leave_request', 'hr.attendance_log', 'hr.onboarding_submission', 'hr.overtime_request', 'hr.probation_review', 'hr.salary_advance_request', 'hr.payroll_adjustment_item', 'hr.business_trip_request', 'hr.contract_addendum', 'hr.employee_asset_handover', 'hr.okr_objective', 'hr.okr_key_result', 'hr.shift_template', 'hr.shift_assignment', 'hr.shift_swap_request', 'hr.payslip_receipt', 'hr.policy_acknowledgement', 'hr.job_opening', 'hr.candidate', 'hr.candidate_stage_transition', 'meetings.glossary_term']);
-    // No department, bank template, leave request, Stage 5B/5C/6B/6C/6D data, or recruiting data was saved in this org: those tables are served, and empty.
+    expect(OWNER_RUN_EXPORT_TABLE_NAMES).toEqual(['hr.department', 'hr.payroll_employee', 'hr.payroll_employment', 'hr.payroll_dependent', 'hr.dependent_request', 'hr.payroll_run', 'hr.payroll_line', 'hr.payroll_bank_template', 'hr.payroll_leave_entry', 'hr.leave_request', 'hr.attendance_log', 'hr.attendance_correction_request', 'hr.comp_off_entry', 'hr.onboarding_submission', 'hr.overtime_request', 'hr.probation_review', 'hr.salary_advance_request', 'hr.payroll_adjustment_item', 'hr.business_trip_request', 'hr.business_trip_expense', 'hr.contract_addendum', 'hr.employee_asset_handover', 'hr.okr_objective', 'hr.okr_key_result', 'hr.shift_template', 'hr.shift_assignment', 'hr.shift_swap_request', 'hr.payslip_receipt', 'hr.policy_acknowledgement', 'hr.workplace_geofence', 'hr.recurring_allowance', 'hr.kpi_commission_entry', 'hr.offboarding_task', 'hr.one_on_one_note', 'hr.pulse_survey', 'hr.job_opening', 'hr.candidate', 'hr.candidate_stage_transition', 'hr.interview_scorecard', 'hr.job_offer', 'hr.record_minutes', 'meetings.glossary_term', 'email.campaign_approval']);
+    // No department, bank template, leave request, dependent request, record minutes, Stage 5B/5C/6B/6C/6D/8A/8B/8C/8D data, or recruiting data was saved in this org: those tables are served, and empty.
     const departments = await read(rt, 'hr.department', asUser(o.owner), o.orgId);
     const employees = await read(rt, 'hr.payroll_employee', asUser(o.owner), o.orgId);
     const employments = await read(rt, 'hr.payroll_employment', asUser(o.owner), o.orgId);
     const dependents = await read(rt, 'hr.payroll_dependent', asUser(o.owner), o.orgId);
+    const dependentRequests = await read(rt, 'hr.dependent_request', asUser(o.owner), o.orgId);
     const runs = await read(rt, 'hr.payroll_run', asUser(o.owner), o.orgId);
     const lines = await read(rt, 'hr.payroll_line', asUser(o.owner), o.orgId);
     const templates = await read(rt, 'hr.payroll_bank_template', asUser(o.owner), o.orgId);
     const leaveEntries = await read(rt, 'hr.payroll_leave_entry', asUser(o.owner), o.orgId);
     const leaveRequests = await read(rt, 'hr.leave_request', asUser(o.owner), o.orgId);
     const attendanceLogs = await read(rt, 'hr.attendance_log', asUser(o.owner), o.orgId);
+    const attendanceCorrectionRequests = await read(rt, 'hr.attendance_correction_request', asUser(o.owner), o.orgId);
+    const compOffEntries = await read(rt, 'hr.comp_off_entry', asUser(o.owner), o.orgId);
     const onboardingSubmissions = await read(rt, 'hr.onboarding_submission', asUser(o.owner), o.orgId);
     const overtimeRequests = await read(rt, 'hr.overtime_request', asUser(o.owner), o.orgId);
     const probationReviews = await read(rt, 'hr.probation_review', asUser(o.owner), o.orgId);
     const salaryAdvanceRequests = await read(rt, 'hr.salary_advance_request', asUser(o.owner), o.orgId);
     const payrollAdjustmentItems = await read(rt, 'hr.payroll_adjustment_item', asUser(o.owner), o.orgId);
     const businessTripRequests = await read(rt, 'hr.business_trip_request', asUser(o.owner), o.orgId);
+    const businessTripExpenses = await read(rt, 'hr.business_trip_expense', asUser(o.owner), o.orgId);
     const contractAddendums = await read(rt, 'hr.contract_addendum', asUser(o.owner), o.orgId);
     const assetHandovers = await read(rt, 'hr.employee_asset_handover', asUser(o.owner), o.orgId);
     const okrObjectives = await read(rt, 'hr.okr_objective', asUser(o.owner), o.orgId);
@@ -953,11 +957,21 @@ suite('HR monthly pay run on PostgreSQL (#2531)', () => {
     const shiftSwapRequests = await read(rt, 'hr.shift_swap_request', asUser(o.owner), o.orgId);
     const payslipReceipts = await read(rt, 'hr.payslip_receipt', asUser(o.owner), o.orgId);
     const policyAcknowledgements = await read(rt, 'hr.policy_acknowledgement', asUser(o.owner), o.orgId);
+    const workplaceGeofences = await read(rt, 'hr.workplace_geofence', asUser(o.owner), o.orgId);
+    const recurringAllowances = await read(rt, 'hr.recurring_allowance', asUser(o.owner), o.orgId);
+    const kpiCommissionEntries = await read(rt, 'hr.kpi_commission_entry', asUser(o.owner), o.orgId);
+    const offboardingTasks = await read(rt, 'hr.offboarding_task', asUser(o.owner), o.orgId);
+    const oneOnOneNotes = await read(rt, 'hr.one_on_one_note', asUser(o.owner), o.orgId);
+    const pulseSurveys = await read(rt, 'hr.pulse_survey', asUser(o.owner), o.orgId);
     const openings = await read(rt, 'hr.job_opening', asUser(o.owner), o.orgId);
     const candidates = await read(rt, 'hr.candidate', asUser(o.owner), o.orgId);
     const candidateTransitions = await read(rt, 'hr.candidate_stage_transition', asUser(o.owner), o.orgId);
+    const scorecards = await read(rt, 'hr.interview_scorecard', asUser(o.owner), o.orgId);
+    const jobOffers = await read(rt, 'hr.job_offer', asUser(o.owner), o.orgId);
+    const recordMinutes = await read(rt, 'hr.record_minutes', asUser(o.owner), o.orgId);
     const glossary = await read(rt, 'meetings.glossary_term', asUser(o.owner), o.orgId);
-    expect([departments.length, employees.length, employments.length, dependents.length, runs.length, lines.length, templates.length, leaveEntries.length, leaveRequests.length, attendanceLogs.length, onboardingSubmissions.length, overtimeRequests.length, probationReviews.length, salaryAdvanceRequests.length, payrollAdjustmentItems.length, businessTripRequests.length, contractAddendums.length, assetHandovers.length, okrObjectives.length, okrKeyResults.length, shiftTemplates.length, shiftAssignments.length, shiftSwapRequests.length, payslipReceipts.length, policyAcknowledgements.length, openings.length, candidates.length, candidateTransitions.length, glossary.length]).toEqual([0, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    const campaignApprovals = await read(rt, 'email.campaign_approval', asUser(o.owner), o.orgId);
+    expect([departments.length, employees.length, employments.length, dependents.length, dependentRequests.length, runs.length, lines.length, templates.length, leaveEntries.length, leaveRequests.length, attendanceLogs.length, attendanceCorrectionRequests.length, compOffEntries.length, onboardingSubmissions.length, overtimeRequests.length, probationReviews.length, salaryAdvanceRequests.length, payrollAdjustmentItems.length, businessTripRequests.length, businessTripExpenses.length, contractAddendums.length, assetHandovers.length, okrObjectives.length, okrKeyResults.length, shiftTemplates.length, shiftAssignments.length, shiftSwapRequests.length, payslipReceipts.length, policyAcknowledgements.length, workplaceGeofences.length, recurringAllowances.length, kpiCommissionEntries.length, offboardingTasks.length, oneOnOneNotes.length, pulseSurveys.length, openings.length, candidates.length, candidateTransitions.length, scorecards.length, jobOffers.length, recordMinutes.length, glossary.length, campaignApprovals.length]).toEqual([0, 1, 1, 1, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     expect(runs[0]).toMatchObject({ month: '2026-06', status: 'draft' });
     expect(lines[0]).toMatchObject({ kind: 'pay', employee_id: employees[0]?.id });
     expect(employees[0]).toMatchObject({ display_name: EXPORT_NAME });
@@ -1044,7 +1058,7 @@ suite('HR monthly pay run on PostgreSQL (#2531)', () => {
       const text = await ok.text();
       const all = text.trim().split('\n').map((l) => JSON.parse(l) as { org_id: string; _end?: boolean; rows?: number });
       // The last line says how many rows came before it, so a cut download cannot look whole.
-      const expected = table === 'hr.payroll_bank_template' || table === 'hr.department' || table === 'hr.job_opening' || table === 'hr.candidate' || table === 'hr.candidate_stage_transition' || table === 'hr.leave_request' || table === 'hr.attendance_log' || table === 'hr.onboarding_submission' || table === 'hr.overtime_request' || table === 'hr.probation_review' || table === 'hr.salary_advance_request' || table === 'hr.payroll_adjustment_item' || table === 'hr.business_trip_request' || table === 'hr.contract_addendum' || table === 'hr.employee_asset_handover' || table === 'hr.okr_objective' || table === 'hr.okr_key_result' || table === 'hr.shift_template' || table === 'hr.shift_assignment' || table === 'hr.shift_swap_request' || table === 'hr.payslip_receipt' || table === 'hr.policy_acknowledgement' || table === 'meetings.glossary_term' ? 0 : 1;
+      const expected = table === 'hr.payroll_bank_template' || table === 'hr.department' || table === 'hr.dependent_request' || table === 'hr.job_opening' || table === 'hr.candidate' || table === 'hr.candidate_stage_transition' || table === 'hr.interview_scorecard' || table === 'hr.job_offer' || table === 'hr.record_minutes' || table === 'hr.leave_request' || table === 'hr.attendance_log' || table === 'hr.attendance_correction_request' || table === 'hr.comp_off_entry' || table === 'hr.onboarding_submission' || table === 'hr.overtime_request' || table === 'hr.probation_review' || table === 'hr.salary_advance_request' || table === 'hr.payroll_adjustment_item' || table === 'hr.business_trip_request' || table === 'hr.business_trip_expense' || table === 'hr.contract_addendum' || table === 'hr.employee_asset_handover' || table === 'hr.okr_objective' || table === 'hr.okr_key_result' || table === 'hr.shift_template' || table === 'hr.shift_assignment' || table === 'hr.shift_swap_request' || table === 'hr.payslip_receipt' || table === 'hr.policy_acknowledgement' || table === 'hr.workplace_geofence' || table === 'hr.recurring_allowance' || table === 'hr.kpi_commission_entry' || table === 'hr.offboarding_task' || table === 'hr.one_on_one_note' || table === 'hr.pulse_survey' || table === 'meetings.glossary_term' || table === 'email.campaign_approval' ? 0 : 1;
       expect(all.at(-1), table).toEqual({ _end: true, rows: expected });
       const rows = all.slice(0, -1);
       expect(rows.length, table).toBe(expected);
@@ -1315,19 +1329,29 @@ suite('HR monthly pay run on PostgreSQL (#2531)', () => {
 
   it('(#2720 N2) pins expected runtime grants across all ludy_hr tables so accidental DELETE or table UPDATE grants fail', async () => {
     const EXPECTED_HR_TABLE_GRANTS: Record<string, readonly string[]> = {
+      attendance_correction_request: ['INSERT', 'SELECT'],
       attendance_log: ['INSERT', 'SELECT'],
       attendance_qr_config: ['INSERT', 'SELECT'],
+      business_trip_expense: ['INSERT', 'SELECT'],
       business_trip_request: ['INSERT', 'SELECT'],
       candidate: ['INSERT', 'SELECT'],
       candidate_stage_transition: ['INSERT', 'SELECT'],
+      comp_off_entry: ['INSERT', 'SELECT'],
       contract_addendum: ['INSERT', 'SELECT'],
       department: ['INSERT', 'SELECT'],
+      dependent_request: ['INSERT', 'SELECT'],
       employee_asset_handover: ['INSERT', 'SELECT'],
+      interview_booking_link: ['INSERT', 'SELECT'],
+      interview_scorecard: ['INSERT', 'SELECT'],
+      job_offer: ['INSERT', 'SELECT'],
       job_opening: ['INSERT', 'SELECT'],
+      kpi_commission_entry: ['INSERT', 'SELECT'],
       leave_request: ['INSERT', 'SELECT'],
+      offboarding_task: ['INSERT', 'SELECT'],
       okr_key_result: ['DELETE', 'INSERT', 'SELECT'],
       okr_objective: ['INSERT', 'SELECT'],
       onboarding_submission: ['INSERT', 'SELECT'],
+      one_on_one_note: ['INSERT', 'SELECT'],
       overtime_request: ['INSERT', 'SELECT'],
       payroll_adjustment_item: ['INSERT', 'SELECT'],
       payroll_bank_template: ['DELETE', 'INSERT', 'SELECT'],
@@ -1340,10 +1364,17 @@ suite('HR monthly pay run on PostgreSQL (#2531)', () => {
       payslip_receipt: ['INSERT', 'SELECT'],
       policy_acknowledgement: ['INSERT', 'SELECT'],
       probation_review: ['INSERT', 'SELECT'],
+      pulse_participation: [],
+      pulse_response: [],
+      pulse_survey: ['INSERT', 'SELECT'],
+      pulse_survey_secret: [],
+      record_minutes: ['DELETE', 'INSERT', 'SELECT'],
+      recurring_allowance: ['INSERT', 'SELECT'],
       salary_advance_request: ['INSERT', 'SELECT'],
       shift_assignment: ['DELETE', 'INSERT', 'SELECT'],
       shift_swap_request: ['INSERT', 'SELECT'],
       shift_template: ['INSERT', 'SELECT'],
+      workplace_geofence: ['INSERT', 'SELECT'],
     };
     const TENANT_ROLES = ['ludy_app', 'ludy_definer_tenant', 'ludy_tenant', 'ludy_worker'];
     const ALL_OPS = ['DELETE', 'INSERT', 'REFERENCES', 'SELECT', 'TRIGGER', 'TRUNCATE', 'UPDATE'];

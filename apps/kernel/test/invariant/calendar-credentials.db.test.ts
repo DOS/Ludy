@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Security properties of outside calendar connections (#2123, part of #1374) on a real PostgreSQL 17:
 // - tokens are stored only sealed, under a key the database never sees, bound to (org, provider, account);
-// - no Crove role reads crove_kernel.calendar_credential directly; only the worker opens a credential, in the system
+// - no Crove role reads ludy_kernel.calendar_credential directly; only the worker opens a credential, in the system
 //   context of its org, and for an active connection only while the member who owns it is still in the org and not
 //   disabled. One deliberate exception (#2144): the credential of a DISCONNECTING connection is handed to the worker
 //   whatever became of its member, because the revoke at the provider is the only use it has there; as for any
-//   credential only the worker login holds EXECUTE on the definer and no tenant role reads the table (the grants are
-//   what this file proves; the definer's own system-context guard is kept for those rows too), and an expired
-//   connection has none;
+//   credential only the worker login holds EXECUTE on the definer and no tenant role reads the table (the grants and
+//   the definer's system-context guard on active and disconnecting rows, including worker logins in agent contexts, are
+//   what this file proves; #2154), and an expired connection has none;
 // - the API login cannot open a credential, whatever actor its runtime claims to be;
 // - only the member who owns a connection seals into it or drops its credential, also when calling the definers
 //   directly, and never across orgs;
@@ -23,6 +23,7 @@ import { createDb, type Db } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity, type SealedCalendarCredential } from '@ludy/kernel';
 import { CredentialVault, parseVaultKey, Runtime } from '@ludy/kernel-runtime';
+import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 import { contextToken } from './fixtures/context-token.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
@@ -33,7 +34,7 @@ const suite = ADMIN ? describe : describe.skip;
 const SECRET = JSON.stringify({ accessToken: 'ya29.calendar-access-secret', refreshToken: '1//calendar-refresh-secret' });
 
 suite('calendar credentials on PostgreSQL (#2123)', () => {
-  const dbName = `crove_test_calendar_cred_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_calendar_cred_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appPool: pg.Pool;
@@ -43,6 +44,13 @@ suite('calendar credentials on PostgreSQL (#2123)', () => {
   let appDb: Db;
   const vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
+  const asMfa = (userId: string) => ({
+    type: 'user' as const,
+    userId,
+    aal: 'aal2' as const,
+    sessionId: randomUUID(),
+    mfaAt: Math.floor(Date.now() / 1000),
+  });
   const system = { type: 'system' as const, component: 'calendar-cred-test' };
   const urlFor = (user: string, password: string) => {
     const u = new URL(adminUrl);
@@ -69,7 +77,7 @@ suite('calendar credentials on PostgreSQL (#2123)', () => {
     const others: string[] = [];
     for (const role of roles) {
       const id = await person(role);
-      await admin((c) => c.query('INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)', [orgId, id, role]));
+      await admin((c) => c.query('INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)', [orgId, id, role]));
       others.push(id);
     }
     return { orgId, owner, others };
@@ -92,13 +100,13 @@ suite('calendar credentials on PostgreSQL (#2123)', () => {
     return { connectionId: done.connectionId, account };
   }
 
-  // Runs SQL as crove_app in a member's context, the way the runtime enters it, skipping the commands.
+  // Runs SQL as ludy_app in a member's context, the way the runtime enters it, skipping the commands.
   async function asMemberSql<T extends pg.QueryResultRow>(userId: string, orgId: string, text: string, values: unknown[]): Promise<pg.QueryResult<T>> {
-    const client = createDbClient({ connectionString: urlFor('crove_app', 'test-app-pw') }, dbIds);
+    const client = createDbClient({ connectionString: urlFor('ludy_app', 'test-app-pw') }, dbIds);
     await client.connect();
     try {
       await client.query('BEGIN');
-      await client.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+      await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
       return await client.query<T>(text, values);
     } finally {
       await client.query('ROLLBACK').catch(() => undefined);
@@ -106,13 +114,33 @@ suite('calendar credentials on PostgreSQL (#2123)', () => {
     }
   }
 
-  // Runs SQL as crove_worker in the system context of an org, as a sync would.
+  // Runs SQL as ludy_worker in the system context of an org, as a sync would.
   async function asWorkerSql<T extends pg.QueryResultRow>(orgId: string, text: string, values: unknown[]): Promise<pg.QueryResult<T>> {
-    const client = createDbClient({ connectionString: urlFor('crove_worker', 'test-worker-pw') }, dbIds);
+    const client = createDbClient({ connectionString: urlFor('ludy_worker', 'test-worker-pw') }, dbIds);
     await client.connect();
     try {
       await client.query('BEGIN');
-      await client.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgId]);
+      await client.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
+      return await client.query<T>(text, values);
+    } finally {
+      await client.query('ROLLBACK').catch(() => undefined);
+      await client.end();
+    }
+  }
+
+  // Runs SQL as ludy_worker in a live agent's context of an org (ctx_actor_type() = 'agent', not 'system').
+  async function asWorkerAgentSql<T extends pg.QueryResultRow>(
+    orgId: string,
+    agentId: string,
+    runId: string,
+    text: string,
+    values: unknown[],
+  ): Promise<pg.QueryResult<T>> {
+    const client = createDbClient({ connectionString: urlFor('ludy_worker', 'test-worker-pw') }, dbIds);
+    await client.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, agentId, runId]);
       return await client.query<T>(text, values);
     } finally {
       await client.query('ROLLBACK').catch(() => undefined);
@@ -132,11 +160,14 @@ suite('calendar credentials on PostgreSQL (#2123)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
-    appPool = createDbPool({ connectionString: urlFor('crove_app', 'test-app-pw'), max: 4 }, dbIds);
-    workerPool = createDbPool({ connectionString: urlFor('crove_worker', 'test-worker-pw'), max: 4 }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
+    appPool = createDbPool({ connectionString: urlFor('ludy_app', 'test-app-pw'), max: 4 }, dbIds);
+    workerPool = createDbPool({ connectionString: urlFor('ludy_worker', 'test-worker-pw'), max: 4 }, dbIds);
     appDb = createDb(appPool);
-    const defs = { commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) };
+    const defs = {
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    };
     api = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register(defs);
     worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(defs);
   });
@@ -154,7 +185,7 @@ suite('calendar credentials on PostgreSQL (#2123)', () => {
   it('stores only the sealed envelope, bound to org, provider and account, and no token anywhere else', async () => {
     const { orgId, others } = await orgWith(['member']);
     const c = await connect(orgId, others[0] as string);
-    const row = await admin((cl) => cl.query<{ envelope: Buffer }>('SELECT envelope FROM crove_kernel.calendar_credential WHERE org_id = $1 AND id = $2', [orgId, c.connectionId]));
+    const row = await admin((cl) => cl.query<{ envelope: Buffer }>('SELECT envelope FROM ludy_kernel.calendar_credential WHERE org_id = $1 AND id = $2', [orgId, c.connectionId]));
     const stored = row.rows[0]?.envelope.toString('utf8') ?? '';
     expect(stored).not.toContain('calendar-access-secret');
     expect(stored).not.toContain('calendar-refresh-secret');
@@ -165,18 +196,18 @@ suite('calendar credentials on PostgreSQL (#2123)', () => {
     expect(() => open({ orgId, provider: 'calendar:microsoft', externalAccountId: c.account })).toThrow();
     expect(() => open({ orgId, provider: 'calendar:google', externalAccountId: 'other@gmail.test' })).toThrow();
     // Not in the audit trail, the outbox or the connection row either.
-    const audit = await admin((cl) => cl.query<{ text: string }>('SELECT detail::text AS text FROM crove_kernel.audit_event WHERE org_id = $1', [orgId]));
-    const events = await admin((cl) => cl.query<{ text: string }>('SELECT payload::text AS text FROM crove_kernel.outbox_event WHERE org_id = $1', [orgId]));
-    const connection = await admin((cl) => cl.query<{ text: string }>('SELECT row_to_json(c)::text AS text FROM crove_kernel.calendar_connection c WHERE org_id = $1', [orgId]));
+    const audit = await admin((cl) => cl.query<{ text: string }>('SELECT detail::text AS text FROM ludy_kernel.audit_event WHERE org_id = $1', [orgId]));
+    const events = await admin((cl) => cl.query<{ text: string }>('SELECT payload::text AS text FROM ludy_kernel.outbox_event WHERE org_id = $1', [orgId]));
+    const connection = await admin((cl) => cl.query<{ text: string }>('SELECT row_to_json(c)::text AS text FROM ludy_kernel.calendar_connection c WHERE org_id = $1', [orgId]));
     for (const found of [...audit.rows, ...events.rows, ...connection.rows]) expect(found.text).not.toMatch(/calendar-access-secret|calendar-refresh-secret|envelope/);
   });
 
   it('lets no Crove login role touch the credential table, and only the right logins execute each definer', async () => {
-    const roles = ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant'];
+    const roles = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant'];
     const grants = await admin((cl) =>
       cl.query<{ role: string; privilege: string }>(
         `SELECT r AS role, p AS privilege FROM unnest($1::text[]) r CROSS JOIN unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) p
-         WHERE has_table_privilege(r, 'crove_kernel.calendar_credential', p)`,
+         WHERE has_table_privilege(r, 'ludy_kernel.calendar_credential', p)`,
         [roles],
       ),
     );
@@ -184,21 +215,21 @@ suite('calendar credentials on PostgreSQL (#2123)', () => {
     const execute = await admin((cl) =>
       cl.query<{ fn: string; role: string }>(
         `SELECT f AS fn, r AS role FROM unnest(ARRAY[
-            'crove_kernel.calendar_credential_get(uuid)', 'crove_kernel.calendar_credential_put(uuid, text, bytea)', 'crove_kernel.calendar_credential_drop(uuid)',
-            'crove_kernel.calendar_oauth_begin(text, text, text, integer)', 'crove_kernel.calendar_oauth_consume(text, text)', 'crove_kernel.calendar_sync_due(uuid, uuid, integer)']) f,
+            'ludy_kernel.calendar_credential_get(uuid)', 'ludy_kernel.calendar_credential_put(uuid, text, bytea)', 'ludy_kernel.calendar_credential_drop(uuid)',
+            'ludy_kernel.calendar_oauth_begin(text, text, text, integer)', 'ludy_kernel.calendar_oauth_consume(text, text)', 'ludy_kernel.calendar_sync_due(uuid, uuid, integer)']) f,
           unnest($1::text[]) r WHERE has_function_privilege(r, f, 'EXECUTE') ORDER BY 1, 2`,
         [roles],
       ),
     );
     expect(execute.rows.map((r) => `${r.fn} ${r.role}`)).toEqual([
-      'crove_kernel.calendar_credential_drop(uuid) crove_app',
-      'crove_kernel.calendar_credential_drop(uuid) crove_worker',
-      'crove_kernel.calendar_credential_get(uuid) crove_worker',
-      'crove_kernel.calendar_credential_put(uuid, text, bytea) crove_app',
-      'crove_kernel.calendar_credential_put(uuid, text, bytea) crove_worker',
-      'crove_kernel.calendar_oauth_begin(text, text, text, integer) crove_app',
-      'crove_kernel.calendar_oauth_consume(text, text) crove_app',
-      'crove_kernel.calendar_sync_due(uuid, uuid, integer) crove_worker',
+      'ludy_kernel.calendar_credential_drop(uuid) ludy_app',
+      'ludy_kernel.calendar_credential_drop(uuid) ludy_worker',
+      'ludy_kernel.calendar_credential_get(uuid) ludy_worker',
+      'ludy_kernel.calendar_credential_put(uuid, text, bytea) ludy_app',
+      'ludy_kernel.calendar_credential_put(uuid, text, bytea) ludy_worker',
+      'ludy_kernel.calendar_oauth_begin(text, text, text, integer) ludy_app',
+      'ludy_kernel.calendar_oauth_consume(text, text) ludy_app',
+      'ludy_kernel.calendar_sync_due(uuid, uuid, integer) ludy_worker',
     ]);
   });
 
@@ -208,28 +239,28 @@ suite('calendar credentials on PostgreSQL (#2123)', () => {
     // The runtime on the API login, as a system actor: the system context is the worker's alone.
     await expect(api.query('kernel.calendar.credential', { connectionId: c.connectionId }, { actor: system, orgId })).rejects.toBeDefined();
     // The definer directly, in the owner's own member context.
-    await expect(asMemberSql(others[0] as string, orgId, 'SELECT * FROM crove_kernel.calendar_credential_get($1::uuid)', [c.connectionId])).rejects.toThrow(/permission denied/);
+    await expect(asMemberSql(others[0] as string, orgId, 'SELECT * FROM ludy_kernel.calendar_credential_get($1::uuid)', [c.connectionId])).rejects.toThrow(/permission denied/);
     // The table directly.
-    await expect(asMemberSql(others[0] as string, orgId, 'SELECT envelope FROM crove_kernel.calendar_credential', [])).rejects.toThrow(/permission denied/);
+    await expect(asMemberSql(others[0] as string, orgId, 'SELECT envelope FROM ludy_kernel.calendar_credential', [])).rejects.toThrow(/permission denied/);
     // The worker opens it only in the system context of the connection's own org.
-    await expect(asWorkerSql(randomUUID(), 'SELECT * FROM crove_kernel.calendar_credential_get($1::uuid)', [c.connectionId])).rejects.toThrow();
+    await expect(asWorkerSql(randomUUID(), 'SELECT * FROM ludy_kernel.calendar_credential_get($1::uuid)', [c.connectionId])).rejects.toThrow();
     const other = await orgWith([]);
-    await expect(asWorkerSql(other.orgId, 'SELECT * FROM crove_kernel.calendar_credential_get($1::uuid)', [c.connectionId])).rejects.toThrow('CALENDAR_NOT_FOUND');
-    expect((await asWorkerSql(orgId, 'SELECT key_id FROM crove_kernel.calendar_credential_get($1::uuid)', [c.connectionId])).rowCount).toBe(1);
+    await expect(asWorkerSql(other.orgId, 'SELECT * FROM ludy_kernel.calendar_credential_get($1::uuid)', [c.connectionId])).rejects.toThrow('CALENDAR_NOT_FOUND');
+    expect((await asWorkerSql(orgId, 'SELECT key_id FROM ludy_kernel.calendar_credential_get($1::uuid)', [c.connectionId])).rowCount).toBe(1);
   });
 
   it('opens a credential only while its member is still in the org and not disabled', async () => {
     const { orgId, others } = await orgWith(['member', 'member']);
     const gone = await connect(orgId, others[0] as string);
     const disabled = await connect(orgId, others[1] as string);
-    await admin((cl) => cl.query('DELETE FROM crove_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgId, others[0]]));
+    await admin((cl) => cl.query('DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgId, others[0]]));
     await expect(sealedOf(orgId, gone.connectionId)).rejects.toMatchObject({ code: 'CALENDAR_OWNER_LEFT' });
-    await admin((cl) => cl.query('UPDATE crove_kernel.user_account SET disabled_at = now() WHERE id = $1', [others[1]]));
+    await admin((cl) => cl.query('UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1', [others[1]]));
     await expect(sealedOf(orgId, disabled.connectionId)).rejects.toMatchObject({ code: 'CALENDAR_OWNER_LEFT' });
     // Demoted to viewer: a viewer has no calendar of their own to sync.
     const demoted = await orgWith(['member']);
     const kept = await connect(demoted.orgId, demoted.others[0] as string);
-    await admin((cl) => cl.query("UPDATE crove_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2", [demoted.orgId, demoted.others[0]]));
+    await admin((cl) => cl.query("UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2", [demoted.orgId, demoted.others[0]]));
     await expect(sealedOf(demoted.orgId, kept.connectionId)).rejects.toMatchObject({ code: 'CALENDAR_OWNER_LEFT' });
   });
 
@@ -245,10 +276,10 @@ suite('calendar credentials on PostgreSQL (#2123)', () => {
     await disconnect(left, a.connectionId);
     await disconnect(demoted, b.connectionId);
     await disconnect(disabled, e.connectionId);
-    await admin((cl) => cl.query('UPDATE crove_kernel.user_account SET disabled_at = now() WHERE id = $1', [disabled]));
+    await admin((cl) => cl.query('UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1', [disabled]));
     await worker.execute('kernel.calendar.mark_failed', { connectionId: c.connectionId, status: 'expired', reason: 'refused (invalid_grant)' }, { actor: system, orgId });
-    await admin((cl) => cl.query('DELETE FROM crove_kernel.tenant_member WHERE org_id = $1 AND user_id = ANY ($2::uuid[])', [orgId, [left, active]]));
-    await admin((cl) => cl.query("UPDATE crove_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2", [orgId, demoted]));
+    await admin((cl) => cl.query('DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = ANY ($2::uuid[])', [orgId, [left, active]]));
+    await admin((cl) => cl.query("UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2", [orgId, demoted]));
     // The exception: all three (left, demoted to viewer, disabled) still open for the worker, under their own binding only.
     for (const c2 of [a, b, e]) {
       const sealed = await sealedOf(orgId, c2.connectionId);
@@ -256,13 +287,66 @@ suite('calendar credentials on PostgreSQL (#2123)', () => {
     }
     // Never to the API login, as any actor; never to a tenant role; not across orgs; not once expired.
     await expect(api.query('kernel.calendar.credential', { connectionId: a.connectionId }, { actor: system, orgId })).rejects.toBeDefined();
-    await expect(asMemberSql(demoted, orgId, 'SELECT * FROM crove_kernel.calendar_credential_get($1::uuid)', [b.connectionId])).rejects.toThrow(/permission denied/);
-    await expect(asMemberSql(demoted, orgId, 'SELECT envelope FROM crove_kernel.calendar_credential', [])).rejects.toThrow(/permission denied/);
+    await expect(asMemberSql(demoted, orgId, 'SELECT * FROM ludy_kernel.calendar_credential_get($1::uuid)', [b.connectionId])).rejects.toThrow(/permission denied/);
+    await expect(asMemberSql(demoted, orgId, 'SELECT envelope FROM ludy_kernel.calendar_credential', [])).rejects.toThrow(/permission denied/);
     const other = await orgWith([]);
-    await expect(asWorkerSql(other.orgId, 'SELECT * FROM crove_kernel.calendar_credential_get($1::uuid)', [a.connectionId])).rejects.toThrow('CALENDAR_NOT_FOUND');
+    await expect(asWorkerSql(other.orgId, 'SELECT * FROM ludy_kernel.calendar_credential_get($1::uuid)', [a.connectionId])).rejects.toThrow('CALENDAR_NOT_FOUND');
     await expect(sealedOf(orgId, c.connectionId)).rejects.toMatchObject({ code: 'CALENDAR_NOT_ACTIVE' });
     // The exception is for disconnecting rows only: an active connection of a member who left still refuses.
     await expect(sealedOf(orgId, d.connectionId)).rejects.toMatchObject({ code: 'CALENDAR_OWNER_LEFT' });
+  });
+
+  it('refuses ludy_worker in an agent context with NO_CONTEXT on active and disconnecting connections (#2154)', async () => {
+    const { orgId, owner, others } = await orgWith(['member', 'member']);
+    const [stayed, left] = others as [string, string];
+    const active = await connect(orgId, stayed);
+    const discStayed = await connect(orgId, stayed);
+    const discLeft = await connect(orgId, left);
+    await api.execute('kernel.calendar.disconnect', { connectionId: discStayed.connectionId }, { actor: asUser(stayed), orgId });
+    await api.execute('kernel.calendar.disconnect', { connectionId: discLeft.connectionId }, { actor: asUser(left), orgId });
+    await admin((cl) => cl.query('DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgId, left]));
+
+    // Seed a live org-chart agent and run so enter_agent_context admits ludy_worker as ctx_actor_type() = 'agent'.
+    const { agentId, positionId } = await api.execute<{ agentId: string; positionId: string }>(
+      'kernel.agent.template.install',
+      { templateKey: 'finance.chief_accountant', reportsTo: null },
+      { actor: asMfa(owner), orgId },
+    );
+    await api.execute('kernel.task.create', { title: 'Calendar guard check', assigneePositionId: positionId }, { actor: asUser(owner), orgId });
+    const started = await worker.execute<{ runId: string | null }>('kernel.agent.run.start', { agentId }, { actor: system, orgId });
+    expect(started.runId).toEqual(expect.any(String));
+    const runId = started.runId as string;
+
+    const actorCheck = await asWorkerAgentSql<{ actorType: string }>(orgId, agentId, runId, 'SELECT ludy_kernel.ctx_actor_type() AS "actorType"', []);
+    expect(actorCheck.rows[0]?.actorType).toBe('agent');
+
+    // The definer's ctx_actor_type() IS DISTINCT FROM 'system' guard refuses ludy_worker in an agent context,
+    // including on disconnecting connections whose member is still present or has left.
+    for (const conn of [active, discStayed, discLeft]) {
+      await expect(
+        asWorkerAgentSql(orgId, agentId, runId, 'SELECT * FROM ludy_kernel.calendar_credential_get($1::uuid)', [conn.connectionId]),
+      ).rejects.toMatchObject({ code: '42501', message: 'NO_CONTEXT' });
+      await expect(
+        worker.query('kernel.calendar.credential', { connectionId: conn.connectionId }, { actor: { type: 'agent', agentId, runId }, orgId }),
+      ).rejects.toBeDefined();
+    }
+
+    // ludy_worker outside any sealed context is also refused with NO_CONTEXT.
+    const noCtxClient = createDbClient({ connectionString: urlFor('ludy_worker', 'test-worker-pw') }, dbIds);
+    await noCtxClient.connect();
+    try {
+      await expect(
+        noCtxClient.query('SELECT * FROM ludy_kernel.calendar_credential_get($1::uuid)', [discStayed.connectionId]),
+      ).rejects.toMatchObject({ code: '42501', message: 'NO_CONTEXT' });
+    } finally {
+      await noCtxClient.end();
+    }
+
+    // Positive control: the same connections open cleanly for ludy_worker in the org's system context.
+    for (const conn of [active, discStayed, discLeft]) {
+      const opened = await asWorkerSql(orgId, 'SELECT key_id FROM ludy_kernel.calendar_credential_get($1::uuid)', [conn.connectionId]);
+      expect(opened.rowCount).toBe(1);
+    }
   });
 
   it('seals into and drops a credential only for the member who owns the connection, never across orgs', async () => {
@@ -270,8 +354,8 @@ suite('calendar credentials on PostgreSQL (#2123)', () => {
     const b = await orgWith([]);
     const mine = await connect(a.orgId, a.others[0] as string);
     const put = (user: string, orgId: string, connectionId: string) =>
-      asMemberSql(user, orgId, 'SELECT crove_kernel.calendar_credential_put($1::uuid, $2, $3::bytea)', [connectionId, 'k', Buffer.from([1])]);
-    const drop = (user: string, orgId: string, connectionId: string) => asMemberSql(user, orgId, 'SELECT crove_kernel.calendar_credential_drop($1::uuid)', [connectionId]);
+      asMemberSql(user, orgId, 'SELECT ludy_kernel.calendar_credential_put($1::uuid, $2, $3::bytea)', [connectionId, 'k', Buffer.from([1])]);
+    const drop = (user: string, orgId: string, connectionId: string) => asMemberSql(user, orgId, 'SELECT ludy_kernel.calendar_credential_drop($1::uuid)', [connectionId]);
     // A colleague, and the org's owner, are refused: the credential is the member's own.
     for (const who of [a.others[1] as string, a.owner]) {
       await expect(put(who, a.orgId, mine.connectionId)).rejects.toThrow('CALENDAR_FORBIDDEN');
@@ -292,20 +376,20 @@ suite('calendar credentials on PostgreSQL (#2123)', () => {
     const [member, colleague, viewer] = a.others as [string, string, string];
     const hash = () => `sha256:${randomBytes(32).toString('hex')}`;
     const begin = (user: string, orgId: string, provider: string, stateHash: string, verifier: string | null = null) =>
-      asMemberSql(user, orgId, 'SELECT crove_kernel.calendar_oauth_begin($1, $2, $3, 600)', [provider, stateHash, verifier]);
-    const consume = (user: string, orgId: string, provider: string, stateHash: string) => asMemberSql(user, orgId, 'SELECT * FROM crove_kernel.calendar_oauth_consume($1, $2)', [provider, stateHash]);
+      asMemberSql(user, orgId, 'SELECT ludy_kernel.calendar_oauth_begin($1, $2, $3, 600)', [provider, stateHash, verifier]);
+    const consume = (user: string, orgId: string, provider: string, stateHash: string) => asMemberSql(user, orgId, 'SELECT * FROM ludy_kernel.calendar_oauth_consume($1, $2)', [provider, stateHash]);
     // Only calendar providers: a channel provider's attempt cannot be started through this door.
     await expect(begin(member, a.orgId, 'facebook_page', hash())).rejects.toThrow('OAUTH_INVALID');
     await expect(begin(viewer, a.orgId, 'google_calendar', hash())).rejects.toThrow('OAUTH_FORBIDDEN');
     await expect(begin(member, a.orgId, 'google_calendar', 'plain-state')).rejects.toThrow('OAUTH_INVALID');
     // An attempt lives in the database, not in a transaction that rolled back: start one and finish it with commits.
     const state = hash();
-    const client = createDbClient({ connectionString: urlFor('crove_app', 'test-app-pw') }, dbIds);
+    const client = createDbClient({ connectionString: urlFor('ludy_app', 'test-app-pw') }, dbIds);
     await client.connect();
     try {
       await client.query('BEGIN');
-      await client.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [a.orgId, contextToken(member, a.orgId)]);
-      await client.query("SELECT crove_kernel.calendar_oauth_begin('google_calendar', $1, NULL, 600)", [state]);
+      await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [a.orgId, contextToken(member, a.orgId)]);
+      await client.query("SELECT ludy_kernel.calendar_oauth_begin('google_calendar', $1, NULL, 600)", [state]);
       await client.query('COMMIT');
     } finally {
       await client.end();
@@ -316,7 +400,7 @@ suite('calendar credentials on PostgreSQL (#2123)', () => {
     await expect(consume(member, a.orgId, 'microsoft_calendar', state)).rejects.toThrow('OAUTH_STATE_INVALID');
     await expect(consume(member, a.orgId, 'facebook_page', state)).rejects.toThrow('OAUTH_STATE_INVALID');
     // The state itself never reaches the table, only its hash.
-    const rows = await admin((cl) => cl.query<{ state_hash: string }>('SELECT state_hash FROM crove_kernel.oauth_state WHERE org_id = $1', [a.orgId]));
+    const rows = await admin((cl) => cl.query<{ state_hash: string }>('SELECT state_hash FROM ludy_kernel.oauth_state WHERE org_id = $1', [a.orgId]));
     expect(rows.rows.map((r) => r.state_hash)).toEqual([state]);
   });
 });

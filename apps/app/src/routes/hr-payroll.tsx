@@ -17,6 +17,7 @@ import {
   PAYROLL_PAYMENT_KINDS,
   vietnamToday,
   type HrLineView,
+  type HrPayrollAllowanceCode,
   type HrPayrollDiffExplained,
   type HrPayrollDiffReason,
   type HrPayrollInputs,
@@ -37,12 +38,17 @@ import { HrExecutiveDashboard } from '../components/hr-executive-dashboard.tsx';
 import { ThirteenthMonthPanel } from '../components/hr-thirteenth-month-panel.tsx';
 import { HrPayrollAdjustmentsPanel } from '../components/hr-stage6b-cards.tsx';
 import { HrPayslipPublishPanel, HrPolicyPublishPanel } from '../components/hr-stage7e-payroll-panels.tsx';
+import {
+  HrKpiCommissionsPanel,
+  HrRaiseSimulatorPanel,
+  HrRecurringAllowancesPanel,
+} from '../components/hr-stage8c-panels.tsx';
 import { TimekeepingImportPanel } from '../components/hr-timekeeping-panel.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
-import { DataTable, Empty, ErrorText, PageHeader, TOTAL_RULE, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, LoadError, PageHeader, TableSkeleton, TOTAL_RULE } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
-import { splitBonusAndRetroPay } from '../lib/hr-payslip.ts';
+import { expenseReimbursementOf, splitBonusAndRetroPay } from '../lib/hr-payslip.ts';
 import { cashAccountChoices } from '../lib/vouchers.ts';
 
 const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
@@ -64,12 +70,20 @@ interface InputsState {
   pieceCount: string;
   bonus: string;
   retroPay: string;
+  expenseReimbursement: string;
   advance: string;
   offsetDeduction: string;
   nightHours: string;
   contractTermMonths: string;
   overtime: { dayKind: (typeof HR_OVERTIME_DAY_KINDS)[number]; night: boolean; hours: string }[];
-  allowances: { label: string; amount: string; type: (typeof HR_ALLOWANCE_TYPES)[number]; namedInContract: boolean }[];
+  allowances: {
+    label: string;
+    amount: string;
+    type: (typeof HR_ALLOWANCE_TYPES)[number];
+    namedInContract: boolean;
+    code?: HrPayrollAllowanceCode | undefined;
+    exemptAmount?: string | undefined;
+  }[];
   deductions: { label: string; kind: (typeof HR_DEDUCTION_KINDS)[number]; amount: string }[];
   // What the form does not edit is kept as stored.
   rest: Record<string, unknown>;
@@ -87,6 +101,7 @@ export function stateOf(inputs: Record<string, unknown>): InputsState {
     pieceCount: str(inputs.pieceCount, ''),
     bonus: str(inputs.bonus),
     retroPay: str(inputs.retroPay),
+    expenseReimbursement: str(inputs.expenseReimbursement),
     advance: str(inputs.advance),
     offsetDeduction: str(inputs.offsetDeduction),
     nightHours: str(inputs.nightHours),
@@ -94,7 +109,18 @@ export function stateOf(inputs: Record<string, unknown>): InputsState {
     overtime: list<InputsState['overtime'][number]>(inputs.overtime),
     allowances: list<InputsState['allowances'][number]>(inputs.allowances),
     deductions: list<InputsState['deductions'][number]>(inputs.deductions),
-    rest: { otherRegularPay: inputs.otherRegularPay, voluntaryPension: inputs.voluntaryPension, commitment: inputs.commitment, insured: inputs.insured, withholdingRequested: inputs.withholdingRequested },
+    rest: {
+      otherRegularPay: inputs.otherRegularPay,
+      voluntaryPension: inputs.voluntaryPension,
+      commitment: inputs.commitment,
+      insured: inputs.insured,
+      withholdingRequested: inputs.withholdingRequested,
+      ...(inputs.allowancesFromCatalog !== undefined ? { allowancesFromCatalog: inputs.allowancesFromCatalog } : {}),
+      ...(inputs.kpiCommission !== undefined ? { kpiCommission: inputs.kpiCommission } : {}),
+      ...(inputs.kpiCommissionFromEntries !== undefined
+        ? { kpiCommissionFromEntries: inputs.kpiCommissionFromEntries }
+        : {}),
+    },
   };
 }
 export const inputsOf = (s: InputsState): HrPayrollInputs =>
@@ -108,6 +134,7 @@ export const inputsOf = (s: InputsState): HrPayrollInputs =>
     pieceCount: s.pieceCount === '' ? null : s.pieceCount,
     bonus: s.bonus,
     retroPay: s.retroPay,
+    expenseReimbursement: s.expenseReimbursement,
     advance: s.advance,
     offsetDeduction: s.offsetDeduction,
     nightHours: s.nightHours,
@@ -121,10 +148,10 @@ const bhxhDayOk = (v: string) => /^\d{1,2}(\.\d{1,2})?$/.test(v);
 const hoursOk = (v: string) => /^\d{1,3}(\.\d{1,2})?$/.test(v);
 const workUnitsOk = (v: string) => /^\d{1,7}(\.\d{1,2})?$/.test(v);
 export const formOk = (s: InputsState) =>
-  dayOk(s.unpaidLeaveDays) && bhxhDayOk(s.sicknessBhxhDays) && bhxhDayOk(s.maternityBhxhDays) && dayOk(s.daysNotEmployed) && (s.workedHours === '' || hoursOk(s.workedHours)) && (s.pieceCount === '' || workUnitsOk(s.pieceCount)) && amountOk(s.bonus) && amountOk(s.retroPay) && amountOk(s.advance) && amountOk(s.offsetDeduction) && hoursOk(s.nightHours) && (s.contractTermMonths === '' || /^\d{1,2}$/.test(s.contractTermMonths)) &&
+  dayOk(s.unpaidLeaveDays) && bhxhDayOk(s.sicknessBhxhDays) && bhxhDayOk(s.maternityBhxhDays) && dayOk(s.daysNotEmployed) && (s.workedHours === '' || hoursOk(s.workedHours)) && (s.pieceCount === '' || workUnitsOk(s.pieceCount)) && amountOk(s.bonus) && amountOk(s.retroPay) && amountOk(s.expenseReimbursement) && amountOk(s.advance) && amountOk(s.offsetDeduction) && hoursOk(s.nightHours) && (s.contractTermMonths === '' || /^\d{1,2}$/.test(s.contractTermMonths)) &&
   s.overtime.every((o) => hoursOk(o.hours)) && s.allowances.every((a) => a.label.trim() !== '' && amountOk(a.amount)) && s.deductions.every((d) => d.label.trim() !== '' && amountOk(d.amount));
 
-export { splitBonusAndRetroPay };
+export { expenseReimbursementOf, splitBonusAndRetroPay };
 
 const isPositiveMoney = (value: string): boolean => money(value).greaterThan(0);
 
@@ -132,7 +159,8 @@ export function Breakdown({ line, money: formatMoney }: { line: HrLineView; mone
   const t = useTranslations('hrPayroll');
   const b = line.breakdown as unknown as PayrollBreakdown | null;
   if (!b) return <p className="text-sm text-muted-foreground">{line.refusal ?? t('noBreakdown')}</p>;
-  const { bonus: bonusAmount, retroPay: retroPayAmount } = splitBonusAndRetroPay(b, line.inputs);
+  const { bonus: bonusAmount, retroPay: retroPayAmount, kpiCommission: kpiCommissionAmount = '0' } = splitBonusAndRetroPay(b, line.inputs);
+  const reimbursementAmount = expenseReimbursementOf(b, line.inputs);
   const row = (label: string, value: string, key: string, testId?: string) => (
     <div key={key} className="flex justify-between gap-4 py-0.5" data-testid={testId}>
       <dt className="text-muted-foreground">{label}</dt>
@@ -150,6 +178,8 @@ export function Breakdown({ line, money: formatMoney }: { line: HrLineView; mone
         {b.pay.nightWork && row(t('bd.night', { hours: b.pay.nightWork.hours }), b.pay.nightWork.pay, 'night')}
         {row(t('bd.bonus'), bonusAmount, 'bonus')}
         {isPositiveMoney(retroPayAmount) && row(t('bd.retroPay'), retroPayAmount, 'retroPay', 'hr-breakdown-retro-pay')}
+        {isPositiveMoney(kpiCommissionAmount) && row(t('bd.kpiCommission'), kpiCommissionAmount, 'kpiCommission', 'hr-breakdown-kpi-commission')}
+        {isPositiveMoney(reimbursementAmount) && row(t('bd.expenseReimbursement'), reimbursementAmount, 'expenseReimbursement', 'hr-breakdown-expense-reimbursement')}
         {row(t('bd.unpaidReduction'), b.pay.unpaidReduction, 'unpaid')}
         {b.pay.sicknessBhxhReduction && b.pay.sicknessBhxhReduction !== '0' && row(t('bd.sicknessBhxhReduction'), b.pay.sicknessBhxhReduction, 'sicknessBhxh')}
         {b.pay.maternityBhxhReduction && b.pay.maternityBhxhReduction !== '0' && row(t('bd.maternityBhxhReduction'), b.pay.maternityBhxhReduction, 'maternityBhxh')}
@@ -227,6 +257,7 @@ export function InputsForm({ line, onDone }: { line: HrLineView; onDone: () => v
       | 'pieceCount'
       | 'bonus'
       | 'retroPay'
+      | 'expenseReimbursement'
       | 'advance'
       | 'offsetDeduction'
       | 'nightHours'
@@ -249,6 +280,7 @@ export function InputsForm({ line, onDone }: { line: HrLineView; onDone: () => v
         {text('daysNotEmployed', t('in.daysNotEmployed'))}
         {text('bonus', t('in.bonus'))}
         {text('retroPay', t('in.retroPay'))}
+        {text('expenseReimbursement', t('in.expenseReimbursement'))}
         {text('advance', t('in.advance'))}
         {text('offsetDeduction', t('in.offsetDeduction'))}
         {text('nightHours', t('in.nightHours'))}
@@ -283,7 +315,7 @@ export function InputsForm({ line, onDone }: { line: HrLineView; onDone: () => v
         <legend className="text-sm font-medium">{t('in.allowances')}</legend>
         {s.allowances.map((a, i) => (
           <div key={i} className="flex flex-wrap items-center gap-2">
-            <Input aria-label={t('in.label')} className="w-40" value={a.label} maxLength={100} onChange={(e) => setS({ ...s, allowances: s.allowances.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)) })} />
+            <Input aria-label={t('in.label')} className="w-40" value={a.label} maxLength={120} onChange={(e) => setS({ ...s, allowances: s.allowances.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)) })} />
             <Input aria-label={t('in.amount')} className="w-32" value={a.amount} inputMode="decimal" onChange={(e) => setS({ ...s, allowances: s.allowances.map((x, j) => (j === i ? { ...x, amount: normalizePayrollNumericInput(e.target.value) } : x)) })} />
             <NativeSelect aria-label={t('in.allowanceType')} value={a.type} onChange={(e) => setS({ ...s, allowances: s.allowances.map((x, j) => (j === i ? { ...x, type: e.target.value as typeof a.type } : x)) })}>
               {HR_ALLOWANCE_TYPES.map((k) => (
@@ -442,10 +474,11 @@ export function Payslip({ lineId, onClose }: { lineId: string; onClose: () => vo
   const f = useFormat();
   const q = useQuery({ ...orpc.hr.payroll.lines.payslip.queryOptions({ input: { lineId } }), ...ONCE });
   if (q.isPending) return <TableSkeleton columns={2} rows={4} />;
-  if (q.error) return <ErrorText>{errorMessage(q.error)}</ErrorText>;
+  if (q.error) return <LoadError error={q.error} refetch={q.refetch} isFetching={q.isFetching} />;
   const p: HrPayslip = q.data;
   const b = p.breakdown as unknown as PayrollBreakdown;
-  const { bonus: bonusAmount, retroPay: retroPayAmount } = splitBonusAndRetroPay(b, p.inputs);
+  const { bonus: bonusAmount, retroPay: retroPayAmount, kpiCommission: kpiCommissionAmount = '0' } = splitBonusAndRetroPay(b, p.inputs);
+  const reimbursementAmount = expenseReimbursementOf(b, p.inputs);
   const line = (label: string, value: string, key: string, testId?: string) => (
     <tr key={key} data-testid={testId}>
       <td className="py-1 pr-6">{label}</td>
@@ -477,6 +510,7 @@ export function Payslip({ lineId, onClose }: { lineId: string; onClose: () => vo
           {b.pay.nightWork && line(t('bd.night', { hours: b.pay.nightWork.hours }), b.pay.nightWork.pay, 'night')}
           {line(t('bd.bonus'), bonusAmount, 'bonus')}
           {money(retroPayAmount).greaterThan(0) && line(t('bd.retroPay'), retroPayAmount, 'retroPay', 'hr-payslip-retro-pay')}
+          {money(kpiCommissionAmount).greaterThan(0) && line(t('bd.kpiCommission'), kpiCommissionAmount, 'kpiCommission', 'hr-payslip-kpi-commission')}
           {b.pay.sicknessBhxhReduction && b.pay.sicknessBhxhReduction !== '0' && line(t('bd.sicknessBhxhReduction'), b.pay.sicknessBhxhReduction, 'sicknessBhxh')}
           {b.pay.maternityBhxhReduction && b.pay.maternityBhxhReduction !== '0' && line(t('bd.maternityBhxhReduction'), b.pay.maternityBhxhReduction, 'maternityBhxh')}
           {line(t('gross'), p.figures.gross, 'gross')}
@@ -485,6 +519,7 @@ export function Payslip({ lineId, onClose }: { lineId: string; onClose: () => vo
           {line(t('bd.advance'), b.deductions.advance, 'advance')}
           {line(t('bd.damage'), b.deductions.damage, 'damage')}
           {line(t('bd.other'), b.deductions.other, 'other')}
+          {money(reimbursementAmount).greaterThan(0) && line(t('bd.expenseReimbursement'), reimbursementAmount, 'expenseReimbursement', 'hr-payslip-expense-reimbursement')}
           <tr className="border-t font-semibold">
             <td className="py-2 pr-6">{t('net')}</td>
             <td className="py-2 text-right tabular-nums">{f.money(p.figures.net, 'VND')}</td>
@@ -818,6 +853,7 @@ const REASON_BADGE_VARIANT: Record<HrPayrollDiffReason, 'success' | 'destructive
   deduction_change: 'outline',
   retro_pay: 'brand',
   offset_deduction: 'warning',
+  expense_reimbursement: 'secondary',
 };
 
 export function formatSignedMoney(f: { money: Money }, value: string): string {
@@ -833,23 +869,39 @@ function formatHeadcountDelta(delta: number): string {
 
 export function localDiffSummary(diff: HrPayrollPreviewDiff, f: { money: Money }, locale: string): string {
   if (diff.prior === null) {
+    const baseReimb = !money(diff.totals.expenseReimbursement).isZero()
+      ? locale === 'en'
+        ? `, non-taxable trip reimbursement ${f.money(diff.totals.expenseReimbursement, 'VND')}`
+        : `, hoàn chi công tác không chịu thuế ${f.money(diff.totals.expenseReimbursement, 'VND')}`
+      : '';
     return locale === 'en'
-      ? `Baseline period (${diff.current.headcount} people): employer cost ${f.money(diff.totals.employerCost, 'VND')}, net pay ${f.money(diff.totals.net, 'VND')}.`
-      : `Kỳ đầu tiên (${diff.current.headcount} người): tổng chi phí công ty ${f.money(diff.totals.employerCost, 'VND')}, thực nhận ${f.money(diff.totals.net, 'VND')}.`;
+      ? `Baseline period (${diff.current.headcount} people): employer cost ${f.money(diff.totals.employerCost, 'VND')}, net pay ${f.money(diff.totals.net, 'VND')}${baseReimb}.`
+      : `Kỳ đầu tiên (${diff.current.headcount} người): tổng chi phí công ty ${f.money(diff.totals.employerCost, 'VND')}, thực nhận ${f.money(diff.totals.net, 'VND')}${baseReimb}.`;
   }
   const changed = diff.rows.filter((r) => r.changed);
-  if (changed.length === 0 && diff.deltas.headcountDelta === 0 && money(diff.deltas.employerCostDelta).isZero()) {
+  if (
+    changed.length === 0 &&
+    diff.deltas.headcountDelta === 0 &&
+    money(diff.deltas.employerCostDelta).isZero() &&
+    money(diff.deltas.expenseReimbursementDelta).isZero() &&
+    money(diff.deltas.netDelta).isZero()
+  ) {
     return locale === 'en'
       ? 'No payroll fluctuations compared with the prior finalized run.'
       : 'Không có biến động so với kỳ lương đã duyệt gần nhất.';
   }
+  const reimbDeltaNote = !money(diff.deltas.expenseReimbursementDelta).isZero()
+    ? locale === 'en'
+      ? `, non-taxable trip reimbursement ${formatSignedMoney(f, diff.deltas.expenseReimbursementDelta)}`
+      : `, hoàn chi công tác không chịu thuế ${formatSignedMoney(f, diff.deltas.expenseReimbursementDelta)}`
+    : '';
   const movers = changed
     .slice(0, 2)
     .map((r) => r.employeeName)
     .join(', ');
   return locale === 'en'
-    ? `Employer cost ${formatSignedMoney(f, diff.deltas.employerCostDelta)}, net pay ${formatSignedMoney(f, diff.deltas.netDelta)}${movers ? `; top movers: ${movers}` : ''}.`
-    : `Tổng chi phí công ty ${formatSignedMoney(f, diff.deltas.employerCostDelta)}, thực nhận ${formatSignedMoney(f, diff.deltas.netDelta)}${movers ? `; biến động chính: ${movers}` : ''}.`;
+    ? `Employer cost ${formatSignedMoney(f, diff.deltas.employerCostDelta)}, net pay ${formatSignedMoney(f, diff.deltas.netDelta)}${reimbDeltaNote}${movers ? `; top movers: ${movers}` : ''}.`
+    : `Tổng chi phí công ty ${formatSignedMoney(f, diff.deltas.employerCostDelta)}, thực nhận ${formatSignedMoney(f, diff.deltas.netDelta)}${reimbDeltaNote}${movers ? `; biến động chính: ${movers}` : ''}.`;
 }
 
 export function PayrollDiffNarration({
@@ -976,7 +1028,10 @@ export function PayrollDiffPanel({
           ...(month !== undefined ? { month } : {}),
           ...(legalEntityId !== undefined ? { legalEntityId } : {}),
         };
-  const explainKey = `${diff.mode}:${diff.legalEntityId}:${diff.month}:${diff.totals.gross}:${diff.totals.employerCost}:${diff.totals.net}:${diff.current.headcount}:${diff.rows.filter((r) => r.changed).length}`;
+  const explainKey = `${diff.mode}:${diff.legalEntityId}:${diff.month}:${diff.totals.gross}:${diff.totals.expenseReimbursement}:${diff.totals.employerCost}:${diff.totals.net}:${diff.current.headcount}:${diff.rows.filter((r) => r.changed).length}`;
+  const hasReimbursement =
+    !money(diff.totals.expenseReimbursement).isZero() ||
+    !money(diff.deltas.expenseReimbursementDelta).isZero();
 
   const kpis = [
     {
@@ -997,6 +1052,16 @@ export function PayrollDiffPanel({
       value: f.money(diff.totals.employeeDeductions, 'VND'),
       delta: formatSignedMoney(f, diff.deltas.employeeDeductionDelta),
     },
+    ...(hasReimbursement
+      ? [
+          {
+            key: 'expenseReimbursement',
+            label: t('diff.kpi.expenseReimbursement'),
+            value: f.money(diff.totals.expenseReimbursement, 'VND'),
+            delta: formatSignedMoney(f, diff.deltas.expenseReimbursementDelta),
+          },
+        ]
+      : []),
     {
       key: 'net',
       label: t('diff.kpi.net'),
@@ -1009,7 +1074,7 @@ export function PayrollDiffPanel({
       value: f.money(diff.totals.employerCost, 'VND'),
       delta: formatSignedMoney(f, diff.deltas.employerCostDelta),
     },
-  ] as const;
+  ];
 
   const Heading = headingLevel;
   return (
@@ -1043,7 +1108,10 @@ export function PayrollDiffPanel({
 
       <PayrollDiffExplainArea key={explainKey} diff={diff} askInput={explainInput} />
 
-      <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5" data-testid="hr-diff-kpi">
+      <div
+        className={`mb-4 grid gap-3 sm:grid-cols-2 ${hasReimbursement ? 'lg:grid-cols-6' : 'lg:grid-cols-5'}`}
+        data-testid="hr-diff-kpi"
+      >
         {kpis.map((item) => (
           <div key={item.key} className="rounded-md border border-border bg-card p-3" data-testid={`hr-diff-kpi-${item.key}`}>
             <p className="text-xs text-muted-foreground">{item.label}</p>
@@ -1170,8 +1238,17 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
       await refresh();
     },
   });
+  const syncStage8c = useMutation({
+    mutationFn: () => client.hr.payroll.runs.syncStage8c({ runId }),
+    onMutate: () => setEditing(null),
+    onSuccess: async () => {
+      setAccept(false);
+      setEditing(null);
+      await refresh();
+    },
+  });
   if (q.isPending) return <TableSkeleton columns={7} />;
-  if (q.error) return <ErrorText>{errorMessage(q.error)}</ErrorText>;
+  if (q.error) return <LoadError error={q.error} refetch={q.refetch} isFetching={q.isFetching} />;
   const s = q.data;
   const draft = s.run.status === 'draft';
   const hasPayLines = s.lines.some((l) => l.kind === 'pay');
@@ -1219,6 +1296,17 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
               >
                 {t('syncStage6b')}
               </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="max-md:min-h-11"
+                loading={syncStage8c.isPending}
+                disabled={editing !== null || approve.isPending || syncStage8c.isPending}
+                onClick={() => syncStage8c.mutate()}
+                data-testid="hr-sync-stage8c"
+              >
+                {t('syncStage8c')}
+              </Button>
               <Button variant="outline" size="sm" onClick={() => setThirteenthOpen((v) => !v)} data-testid="hr-13th-month-toggle">
                 {t('thirteenthMonth.toggle')}
               </Button>
@@ -1236,6 +1324,13 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
       {draft && s.lines.length > 0 && <MonthCoworker runId={runId} />}
       <PayrollDiffPanel runId={runId} headingLevel="h3" />
       <HrPayrollAdjustmentsPanel
+        legalEntityId={s.run.legalEntityId}
+        month={s.run.month}
+        draft={draft}
+        employees={s.lines.filter((l) => l.kind === 'pay').map((l) => ({ id: l.employeeId, name: l.employeeName }))}
+        onChanged={refresh}
+      />
+      <HrKpiCommissionsPanel
         legalEntityId={s.run.legalEntityId}
         month={s.run.month}
         draft={draft}
@@ -1270,6 +1365,7 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
       {syncLeave.error && <ErrorText>{errorMessage(syncLeave.error)}</ErrorText>}
       {syncOvertime.error && <ErrorText>{errorMessage(syncOvertime.error)}</ErrorText>}
       {syncStage6b.error && <ErrorText>{errorMessage(syncStage6b.error)}</ErrorText>}
+      {syncStage8c.error && <ErrorText>{errorMessage(syncStage8c.error)}</ErrorText>}
       {draft && stage6bSkippedCount > 0 && (
         <p
           role="status"
@@ -1284,16 +1380,17 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
       {adjusting && <AdjustForm sheet={s} approvedRuns={approvedRuns} onClose={() => setAdjusting(false)} />}
       <DataTable
         stickyFirstCol
+        stacked
         head={[t('employee'), t('gross'), t('employeeInsurance'), t('pit'), t('net'), t('employerCost'), '']}
         numeric={[1, 2, 3, 4, 5]}
         foot={
           <TableRow>
             <TableCell className="font-medium">{t('totals')}</TableCell>
-            <TableCell className={NUM}>{f.money(s.totals.gross, 'VND')}</TableCell>
-            <TableCell className={NUM}>{f.money(s.totals.employeeInsurance, 'VND')}</TableCell>
-            <TableCell className={NUM}>{f.money(s.totals.pit, 'VND')}</TableCell>
-            <TableCell className={NUM}>{f.money(s.totals.net, 'VND')}</TableCell>
-            <TableCell className={`${NUM} font-medium`} data-testid="hr-employer-total">
+            <TableCell data-label={t('gross')} className={NUM}>{f.money(s.totals.gross, 'VND')}</TableCell>
+            <TableCell data-label={t('employeeInsurance')} className={NUM}>{f.money(s.totals.employeeInsurance, 'VND')}</TableCell>
+            <TableCell data-label={t('pit')} className={NUM}>{f.money(s.totals.pit, 'VND')}</TableCell>
+            <TableCell data-label={t('net')} className={NUM}>{f.money(s.totals.net, 'VND')}</TableCell>
+            <TableCell data-label={t('employerCost')} className={`${NUM} font-medium`} data-testid="hr-employer-total">
               {f.money(s.totals.employerCost, 'VND')}
             </TableCell>
             <TableCell />
@@ -1320,11 +1417,11 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
                   );
                 })}
               </TableCell>
-              <TableCell className={NUM}>{l.figures ? f.money(l.figures.gross, 'VND') : '-'}</TableCell>
-              <TableCell className={NUM}>{l.figures ? f.money(l.figures.employeeInsurance, 'VND') : '-'}</TableCell>
-              <TableCell className={NUM}>{l.figures ? f.money(l.figures.pit, 'VND') : '-'}</TableCell>
-              <TableCell className={NUM}>{l.figures ? f.money(l.figures.net, 'VND') : '-'}</TableCell>
-              <TableCell className={NUM}>{l.figures ? f.money(l.figures.employerCost, 'VND') : '-'}</TableCell>
+              <TableCell data-label={t('gross')} className={NUM}>{l.figures ? f.money(l.figures.gross, 'VND') : '-'}</TableCell>
+              <TableCell data-label={t('employeeInsurance')} className={NUM}>{l.figures ? f.money(l.figures.employeeInsurance, 'VND') : '-'}</TableCell>
+              <TableCell data-label={t('pit')} className={NUM}>{l.figures ? f.money(l.figures.pit, 'VND') : '-'}</TableCell>
+              <TableCell data-label={t('net')} className={NUM}>{l.figures ? f.money(l.figures.net, 'VND') : '-'}</TableCell>
+              <TableCell data-label={t('employerCost')} className={NUM}>{l.figures ? f.money(l.figures.employerCost, 'VND') : '-'}</TableCell>
               <TableCell className="text-right">
                 <Button variant="ghost" size="sm" aria-expanded={open} onClick={() => setShown(open ? null : l.id)} data-testid="hr-line-open">
                   {open ? t('close') : t('detail')}
@@ -1494,6 +1591,8 @@ export function HrPayrollPage() {
       ) : (
         <>
           <HrExecutiveDashboard />
+          <HrRaiseSimulatorPanel />
+          <HrRecurringAllowancesPanel />
           <Card className="mb-6 block p-4" aria-label={t('openTitle')}>
             <div className="flex flex-wrap items-end gap-3">
               <div className="space-y-1">
@@ -1517,15 +1616,15 @@ export function HrPayrollPage() {
           ) : rows.length === 0 ? (
             <Empty title={t('empty')} hint={t('emptyHint')} />
           ) : (
-            <DataTable head={[t('month'), t('statusLabel'), t('people'), t('net'), '']} numeric={[2, 3]}>
+            <DataTable head={[t('month'), t('statusLabel'), t('people'), t('net'), '']} numeric={[2, 3]} stacked>
               {rows.map((r) => (
                 <TableRow key={r.id} data-testid="hr-run-row">
                   <TableCell>{r.month}</TableCell>
                   <TableCell>
                     <Badge variant={r.status === 'draft' ? 'secondary' : 'brand'}>{t(`status.${r.status}`)}</Badge>
                   </TableCell>
-                  <TableCell className={NUM}>{r.lines}</TableCell>
-                  <TableCell className={NUM}>{f.money(r.totals.net, 'VND')}</TableCell>
+                  <TableCell data-label={t('people')} className={NUM}>{r.lines}</TableCell>
+                  <TableCell data-label={t('net')} className={NUM}>{f.money(r.totals.net, 'VND')}</TableCell>
                   <TableCell className="text-right">
                     <Button variant="ghost" size="sm" onClick={() => setOpen(r.id)} data-testid="hr-run-view">
                       {t('open')}

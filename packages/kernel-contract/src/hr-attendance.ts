@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// HR Stage 5C (#4447): Web/PWA 1-click attendance check-in/out, office QR stamp,
-// deterministic anomaly detection, metered Ly narration, and monthly payroll rollup.
-// Zero biometric, FaceID, photo, or location tracking stored (Vietnam PDPL 91/2025/QH15).
+// HR Stage 5C (#4447) & Stage 8B (#5423): Web/PWA 1-click attendance check-in/out, office QR stamp,
+// opt-in workplace GPS & WiFi geofence verification at tap time only, deterministic anomaly detection,
+// metered Ly narration, human exception approval, and monthly payroll rollup.
+// Zero biometric, FaceID, photo, or continuous location tracking stored (Vietnam PDPL 91/2025/QH15).
 import { z } from 'zod';
 import { zHrMonth } from './hr-payroll.ts';
 import { zId, zLocalDate } from './schemas.ts';
@@ -15,34 +16,66 @@ export type HrAttendanceSelfCheckinMethod = (typeof HR_ATTENDANCE_SELF_CHECKIN_M
 export const HR_ATTENDANCE_STATUSES = ['present', 'half_day', 'missing_checkout', 'adjusted'] as const;
 export type HrAttendanceStatus = (typeof HR_ATTENDANCE_STATUSES)[number];
 
+export const HR_GEOFENCE_ENFORCEMENT_MODES = ['advisory', 'strict'] as const;
+export type HrGeofenceEnforcementMode = (typeof HR_GEOFENCE_ENFORCEMENT_MODES)[number];
+
+export const HR_ATTENDANCE_GEOFENCE_STATUSES = ['not_configured', 'verified', 'out_of_zone', 'unverified'] as const;
+export type HrAttendanceGeofenceStatus = (typeof HR_ATTENDANCE_GEOFENCE_STATUSES)[number];
+
+export const HR_ATTENDANCE_EXCEPTION_STATUSES = ['pending', 'approved', 'rejected'] as const;
+export type HrAttendanceExceptionStatus = (typeof HR_ATTENDANCE_EXCEPTION_STATUSES)[number];
+
 export const HR_ATTENDANCE_ANOMALY_KINDS = [
   'missing_checkout',
   'short_day',
   'long_day',
   'weekend_work',
   'holiday_work',
+  'out_of_zone',
 ] as const;
 export type HrAttendanceAnomalyKind = (typeof HR_ATTENDANCE_ANOMALY_KINDS)[number];
 
 export const HR_ATTENDANCE_NOTE_MAX = 500;
 export const HR_ATTENDANCE_QR_TOKEN_MAX = 512;
+export const HR_GEOFENCE_NAME_MAX = 160;
+export const HR_GEOFENCE_SSID_MAX = 64;
+export const HR_GEOFENCE_BSSID_MAX = 64;
+export const HR_GEOFENCE_RADIUS_MIN = 20;
+export const HR_GEOFENCE_RADIUS_MAX = 10_000;
 
 export const zHrSelfAttendanceCheckIn = z
   .strictObject({
     method: z.enum(HR_ATTENDANCE_SELF_CHECKIN_METHODS).default('web'),
     qrToken: z.string().trim().min(1).max(HR_ATTENDANCE_QR_TOKEN_MAX).optional(),
     note: z.string().trim().min(1).max(HR_ATTENDANCE_NOTE_MAX).optional(),
+    latitude: z.number().finite().min(-90).max(90).optional(),
+    longitude: z.number().finite().min(-180).max(180).optional(),
+    wifiBssid: z.string().trim().min(1).max(HR_GEOFENCE_BSSID_MAX).optional(),
+    wifiSsid: z.string().trim().min(1).max(HR_GEOFENCE_SSID_MAX).optional(),
   })
   .refine((v) => v.method !== 'qr' || (typeof v.qrToken === 'string' && v.qrToken.length > 0), {
     message: 'qrToken is required when check-in method is qr',
     path: ['qrToken'],
+  })
+  .refine((v) => (v.latitude === undefined) === (v.longitude === undefined), {
+    message: 'latitude and longitude must be provided together',
+    path: ['latitude'],
   });
 export type HrSelfAttendanceCheckIn = z.input<typeof zHrSelfAttendanceCheckIn>;
 
-export const zHrSelfAttendanceCheckOut = z.strictObject({
-  workDate: zLocalDate.optional(),
-  note: z.string().trim().min(1).max(HR_ATTENDANCE_NOTE_MAX).optional(),
-});
+export const zHrSelfAttendanceCheckOut = z
+  .strictObject({
+    workDate: zLocalDate.optional(),
+    note: z.string().trim().min(1).max(HR_ATTENDANCE_NOTE_MAX).optional(),
+    latitude: z.number().finite().min(-90).max(90).optional(),
+    longitude: z.number().finite().min(-180).max(180).optional(),
+    wifiBssid: z.string().trim().min(1).max(HR_GEOFENCE_BSSID_MAX).optional(),
+    wifiSsid: z.string().trim().min(1).max(HR_GEOFENCE_SSID_MAX).optional(),
+  })
+  .refine((v) => (v.latitude === undefined) === (v.longitude === undefined), {
+    message: 'latitude and longitude must be provided together',
+    path: ['latitude'],
+  });
 export type HrSelfAttendanceCheckOut = z.input<typeof zHrSelfAttendanceCheckOut>;
 
 export const zHrSelfAttendanceList = z.strictObject({
@@ -67,6 +100,16 @@ export const zHrAttendanceLogView = z.object({
   lateMinutes: z.number().int().min(0).optional(),
   earlyLeaveMinutes: z.number().int().min(0).optional(),
   nightMinutes: z.number().int().min(0).optional(),
+  geofenceId: zId.nullable().optional(),
+  geofenceName: z.string().nullable().optional(),
+  geofenceStatus: z.enum(HR_ATTENDANCE_GEOFENCE_STATUSES).optional(),
+  geofenceDistanceMeters: z.number().int().min(0).nullable().optional(),
+  wifiVerified: z.boolean().nullable().optional(),
+  checkoutGeofenceStatus: z.enum(HR_ATTENDANCE_GEOFENCE_STATUSES).nullable().optional(),
+  checkoutDistanceMeters: z.number().int().min(0).nullable().optional(),
+  checkoutWifiVerified: z.boolean().nullable().optional(),
+  exceptionStatus: z.enum(HR_ATTENDANCE_EXCEPTION_STATUSES).nullable().optional(),
+  exceptionDecidedAt: z.string().nullable().optional(),
   updatedAt: z.string(),
 });
 export type HrAttendanceLogView = z.infer<typeof zHrAttendanceLogView>;
@@ -80,8 +123,32 @@ export const zHrAttendanceSummary = z.object({
   totalLateMinutes: z.number().int().min(0).optional(),
   totalEarlyLeaveMinutes: z.number().int().min(0).optional(),
   totalNightMinutes: z.number().int().min(0).optional(),
+  outOfZoneDays: z.number().int().min(0).optional(),
 });
 export type HrAttendanceSummary = z.infer<typeof zHrAttendanceSummary>;
+
+export const zHrSelfGeofenceWorkplacePrompt = z.object({
+  id: zId,
+  name: z.string(),
+  radiusMeters: z.number().int().min(HR_GEOFENCE_RADIUS_MIN).max(HR_GEOFENCE_RADIUS_MAX),
+  requiresCoordinates: z.boolean(),
+  requiresWifi: z.boolean(),
+  wifiSsid: z.string().nullable(),
+  enforcementMode: z.enum(HR_GEOFENCE_ENFORCEMENT_MODES),
+  requireOnCheckout: z.boolean(),
+});
+export type HrSelfGeofenceWorkplacePrompt = z.infer<typeof zHrSelfGeofenceWorkplacePrompt>;
+
+export const zHrSelfGeofencePolicy = z.object({
+  enabledCount: z.number().int().min(0),
+  requiresCoordinates: z.boolean(),
+  requiresWifi: z.boolean(),
+  wifiSsids: z.array(z.string()),
+  enforcementMode: z.enum(HR_GEOFENCE_ENFORCEMENT_MODES).nullable(),
+  requireOnCheckout: z.boolean(),
+  workplaces: z.array(zHrSelfGeofenceWorkplacePrompt),
+});
+export type HrSelfGeofencePolicy = z.infer<typeof zHrSelfGeofencePolicy>;
 
 export const zHrSelfAttendanceListResult = z.object({
   employeeId: zId,
@@ -92,8 +159,87 @@ export const zHrSelfAttendanceListResult = z.object({
   openLog: zHrAttendanceLogView.nullable(),
   logs: z.array(zHrAttendanceLogView),
   summary: zHrAttendanceSummary,
+  geofencePolicy: zHrSelfGeofencePolicy.optional(),
 });
 export type HrSelfAttendanceListResult = z.infer<typeof zHrSelfAttendanceListResult>;
+
+export const zHrWorkplaceGeofenceView = z.object({
+  id: zId,
+  legalEntityId: zId,
+  name: z.string(),
+  latitude: z.string().nullable(),
+  longitude: z.string().nullable(),
+  radiusMeters: z.number().int().min(HR_GEOFENCE_RADIUS_MIN).max(HR_GEOFENCE_RADIUS_MAX),
+  wifiBssid: z.string().nullable(),
+  wifiSsid: z.string().nullable(),
+  enforcementMode: z.enum(HR_GEOFENCE_ENFORCEMENT_MODES),
+  requireOnCheckout: z.boolean(),
+  enabled: z.boolean(),
+  updatedAt: z.string(),
+});
+export type HrWorkplaceGeofenceView = z.infer<typeof zHrWorkplaceGeofenceView>;
+
+export const zHrWorkplaceGeofenceList = z.strictObject({
+  legalEntityId: zId.optional(),
+});
+export type HrWorkplaceGeofenceList = z.input<typeof zHrWorkplaceGeofenceList>;
+
+export const zHrWorkplaceGeofenceListResult = z.object({
+  legalEntityId: zId,
+  geofences: z.array(zHrWorkplaceGeofenceView),
+});
+export type HrWorkplaceGeofenceListResult = z.infer<typeof zHrWorkplaceGeofenceListResult>;
+
+export const zHrWorkplaceGeofenceCreate = z
+  .strictObject({
+    legalEntityId: zId.optional(),
+    name: z.string().trim().min(1).max(HR_GEOFENCE_NAME_MAX),
+    latitude: z.number().finite().min(-90).max(90).nullable().optional(),
+    longitude: z.number().finite().min(-180).max(180).nullable().optional(),
+    radiusMeters: z.number().int().min(HR_GEOFENCE_RADIUS_MIN).max(HR_GEOFENCE_RADIUS_MAX).default(100),
+    wifiBssid: z.string().trim().min(1).max(HR_GEOFENCE_BSSID_MAX).nullable().optional(),
+    wifiSsid: z.string().trim().min(1).max(HR_GEOFENCE_SSID_MAX).nullable().optional(),
+    enforcementMode: z.enum(HR_GEOFENCE_ENFORCEMENT_MODES).default('advisory'),
+    requireOnCheckout: z.boolean().default(false),
+    enabled: z.boolean().default(false),
+  })
+  .refine((v) => ((v.latitude ?? null) === null) === ((v.longitude ?? null) === null), {
+    message: 'latitude and longitude must both be set or both be null',
+    path: ['latitude'],
+  });
+export type HrWorkplaceGeofenceCreate = z.input<typeof zHrWorkplaceGeofenceCreate>;
+
+export const zHrWorkplaceGeofenceUpdate = z
+  .strictObject({
+    geofenceId: zId,
+    name: z.string().trim().min(1).max(HR_GEOFENCE_NAME_MAX),
+    latitude: z.number().finite().min(-90).max(90).nullable().optional(),
+    longitude: z.number().finite().min(-180).max(180).nullable().optional(),
+    radiusMeters: z.number().int().min(HR_GEOFENCE_RADIUS_MIN).max(HR_GEOFENCE_RADIUS_MAX).default(100),
+    wifiBssid: z.string().trim().min(1).max(HR_GEOFENCE_BSSID_MAX).nullable().optional(),
+    wifiSsid: z.string().trim().min(1).max(HR_GEOFENCE_SSID_MAX).nullable().optional(),
+    enforcementMode: z.enum(HR_GEOFENCE_ENFORCEMENT_MODES).default('advisory'),
+    requireOnCheckout: z.boolean().default(false),
+    enabled: z.boolean().default(false),
+  })
+  .refine((v) => ((v.latitude ?? null) === null) === ((v.longitude ?? null) === null), {
+    message: 'latitude and longitude must both be set or both be null',
+    path: ['latitude'],
+  });
+export type HrWorkplaceGeofenceUpdate = z.input<typeof zHrWorkplaceGeofenceUpdate>;
+
+export const zHrWorkplaceGeofenceToggle = z.strictObject({
+  geofenceId: zId,
+  enabled: z.boolean(),
+});
+export type HrWorkplaceGeofenceToggle = z.input<typeof zHrWorkplaceGeofenceToggle>;
+
+export const zHrAttendanceExceptionDecide = z.strictObject({
+  logId: zId,
+  decision: z.enum(['approved', 'rejected']),
+  note: z.string().trim().min(1).max(HR_ATTENDANCE_NOTE_MAX).nullable().optional(),
+});
+export type HrAttendanceExceptionDecide = z.input<typeof zHrAttendanceExceptionDecide>;
 
 export const zHrAttendanceList = z.strictObject({
   month: zHrMonth.optional(),
@@ -117,6 +263,8 @@ export const zHrAttendanceAnomaly = z.object({
   kind: z.enum(HR_ATTENDANCE_ANOMALY_KINDS),
   workedMinutes: z.number().int().min(0).max(1440).nullable(),
   status: z.enum(HR_ATTENDANCE_STATUSES),
+  distanceMeters: z.number().int().min(0).nullable().optional(),
+  exceptionStatus: z.enum(HR_ATTENDANCE_EXCEPTION_STATUSES).nullable().optional(),
 });
 export type HrAttendanceAnomaly = z.infer<typeof zHrAttendanceAnomaly>;
 
@@ -135,6 +283,7 @@ export const zHrAttendanceListResult = z.object({
   logs: z.array(zHrAdminAttendanceRow),
   anomalies: z.array(zHrAttendanceAnomaly),
   qrConfig: zHrAttendanceQrStatus,
+  geofences: z.array(zHrWorkplaceGeofenceView).optional(),
 });
 export type HrAttendanceListResult = z.infer<typeof zHrAttendanceListResult>;
 
@@ -224,6 +373,21 @@ export const zHrAttendanceAnomaliesSnapshot = z.object({
   legalEntityId: zId,
   lang: z.enum(['vi', 'en']),
   anomalies: z.array(zHrAttendanceAnomaly),
+  pendingCorrections: z
+    .array(
+      z.object({
+        requestId: zId,
+        employeeId: zId,
+        employeeName: z.string(),
+        attendanceDate: zLocalDate,
+        kind: z.enum(['missed_checkin', 'missed_checkout', 'client_visit', 'time_adjustment']),
+        status: z.enum(['pending', 'pending_l1', 'pending_final', 'approved', 'rejected', 'cancelled']),
+        matchesApprovedShift: z.boolean(),
+        matchesApprovedTrip: z.boolean(),
+        cleanMatch: z.boolean(),
+      }),
+    )
+    .optional(),
 });
 export type HrAttendanceAnomaliesSnapshot = z.infer<typeof zHrAttendanceAnomaliesSnapshot>;
 
@@ -231,6 +395,22 @@ export const zHrAttendanceAnomaliesBrief = z.object({
   month: zHrMonth,
   legalEntityId: zId,
   anomalies: z.array(zHrAttendanceAnomaly),
+  pendingCorrections: z
+    .array(
+      z.object({
+        requestId: zId,
+        employeeId: zId,
+        employeeName: z.string(),
+        attendanceDate: zLocalDate,
+        kind: z.enum(['missed_checkin', 'missed_checkout', 'client_visit', 'time_adjustment']),
+        status: z.enum(['pending', 'pending_l1', 'pending_final', 'approved', 'rejected', 'cancelled']),
+        matchesApprovedShift: z.boolean(),
+        matchesApprovedTrip: z.boolean(),
+        cleanMatch: z.boolean(),
+      }),
+    )
+    .optional(),
+  cleanCorrectionCount: z.number().int().nonnegative().optional(),
   summary: z.string().nullable(),
   highlights: z.array(z.string()),
   ai: z.object({
@@ -239,3 +419,230 @@ export const zHrAttendanceAnomaliesBrief = z.object({
   }),
 });
 export type HrAttendanceAnomaliesBrief = z.infer<typeof zHrAttendanceAnomaliesBrief>;
+
+// ============================================================================
+// Stage 9A (S9-1): Self-service attendance correction requests & OT comp-off ledger
+// ============================================================================
+
+export const HR_ATTENDANCE_CORRECTION_KINDS = [
+  'missed_checkin',
+  'missed_checkout',
+  'client_visit',
+  'time_adjustment',
+] as const;
+export type HrAttendanceCorrectionKind = (typeof HR_ATTENDANCE_CORRECTION_KINDS)[number];
+
+export const HR_ATTENDANCE_CORRECTION_STATUSES = [
+  'pending',
+  'pending_l1',
+  'pending_final',
+  'approved',
+  'rejected',
+  'cancelled',
+] as const;
+export type HrAttendanceCorrectionStatus = (typeof HR_ATTENDANCE_CORRECTION_STATUSES)[number];
+
+export const HR_COMP_OFF_SOURCE_KINDS = [
+  'overtime_credit',
+  'leave_debit',
+  'manual_adjustment',
+  'expiry_debit',
+  'reversal',
+] as const;
+export type HrCompOffSourceKind = (typeof HR_COMP_OFF_SOURCE_KINDS)[number];
+
+export const HR_COMP_OFF_STATUSES = ['active', 'voided'] as const;
+export type HrCompOffStatus = (typeof HR_COMP_OFF_STATUSES)[number];
+
+const noNul = (value: string): boolean => !value.includes('\u0000');
+
+export const zHrAttendanceCorrectionNote = z
+  .string()
+  .trim()
+  .min(1)
+  .max(1000)
+  .refine(noNul, 'no NUL character');
+
+export const zHrSelfAttendanceCorrectionSubmit = z
+  .strictObject({
+    attendanceDate: zLocalDate,
+    kind: z.enum(HR_ATTENDANCE_CORRECTION_KINDS),
+    requestedCheckIn: z.string().datetime({ offset: true }).nullable().optional(),
+    requestedCheckOut: z.string().datetime({ offset: true }).nullable().optional(),
+    reason: zHrAttendanceCorrectionNote,
+  })
+  .refine((v) => Boolean(v.requestedCheckIn) || Boolean(v.requestedCheckOut), {
+    message: 'at least one of requestedCheckIn or requestedCheckOut is required',
+    path: ['requestedCheckIn'],
+  })
+  .refine(
+    (v) => {
+      if (!v.requestedCheckIn || !v.requestedCheckOut) return true;
+      const inMs = Date.parse(v.requestedCheckIn);
+      const outMs = Date.parse(v.requestedCheckOut);
+      return outMs >= inMs && outMs - inMs <= 24 * 3_600_000;
+    },
+    { message: 'requestedCheckOut must be within 24 hours of requestedCheckIn', path: ['requestedCheckOut'] },
+  )
+  .refine(
+    (v) => {
+      const vnDate = (isoTs: string) => new Date(Date.parse(isoTs) + 7 * 3_600_000).toISOString().slice(0, 10);
+      const nextDay = new Date(Date.parse(`${v.attendanceDate}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+      if (v.requestedCheckIn && vnDate(v.requestedCheckIn) !== v.attendanceDate) return false;
+      if (v.requestedCheckOut) {
+        const outDate = vnDate(v.requestedCheckOut);
+        if (outDate !== v.attendanceDate && outDate !== nextDay) return false;
+      }
+      return true;
+    },
+    { message: 'requested timestamps must align with attendanceDate in Asia/Ho_Chi_Minh', path: ['attendanceDate'] },
+  );
+export type HrSelfAttendanceCorrectionSubmit = z.input<typeof zHrSelfAttendanceCorrectionSubmit>;
+
+export const zHrAttendanceCorrectionRef = z.strictObject({
+  requestId: zId,
+});
+export type HrAttendanceCorrectionRef = z.input<typeof zHrAttendanceCorrectionRef>;
+
+export const zHrAttendanceCorrectionDecide = z.strictObject({
+  requestId: zId,
+  note: zHrAttendanceCorrectionNote.optional(),
+});
+export type HrAttendanceCorrectionDecide = z.input<typeof zHrAttendanceCorrectionDecide>;
+
+export const zHrAttendanceCorrectionView = z.object({
+  id: zId,
+  legalEntityId: zId,
+  employeeId: zId,
+  employeeName: z.string(),
+  departmentId: zId.nullable(),
+  departmentName: z.string().nullable(),
+  attendanceLogId: zId.nullable(),
+  kind: z.enum(HR_ATTENDANCE_CORRECTION_KINDS),
+  attendanceDate: zLocalDate,
+  requestedCheckIn: z.string().nullable(),
+  requestedCheckOut: z.string().nullable(),
+  reason: z.string().nullable(),
+  status: z.enum(HR_ATTENDANCE_CORRECTION_STATUSES),
+  l1ApproverUserId: zId.nullable(),
+  l1ActedAt: z.string().nullable(),
+  finalActedBy: zId.nullable(),
+  finalActedAt: z.string().nullable(),
+  decisionNote: z.string().nullable(),
+  matchesApprovedShift: z.boolean(),
+  matchesApprovedTrip: z.boolean(),
+  cleanMatch: z.boolean(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type HrAttendanceCorrectionView = z.infer<typeof zHrAttendanceCorrectionView>;
+
+export const zHrSelfAttendanceCorrectionList = z.strictObject({
+  month: zHrMonth.optional(),
+  scope: z.enum(['mine', 'team', 'all']).default('all'),
+  status: z.enum(HR_ATTENDANCE_CORRECTION_STATUSES).optional(),
+  limit: z.number().int().min(1).max(200).default(100),
+});
+export type HrSelfAttendanceCorrectionList = z.input<typeof zHrSelfAttendanceCorrectionList>;
+
+export const zHrSelfAttendanceCorrectionListResult = z.object({
+  requests: z.array(zHrAttendanceCorrectionView),
+  teamPending: z.array(zHrAttendanceCorrectionView),
+});
+export type HrSelfAttendanceCorrectionListResult = z.infer<typeof zHrSelfAttendanceCorrectionListResult>;
+
+export const zHrAttendanceCorrectionList = z.strictObject({
+  month: zHrMonth.optional(),
+  legalEntityId: zId.optional(),
+  employeeId: zId.optional(),
+  status: z.enum(HR_ATTENDANCE_CORRECTION_STATUSES).optional(),
+  limit: z.number().int().min(1).max(200).default(100),
+});
+export type HrAttendanceCorrectionList = z.input<typeof zHrAttendanceCorrectionList>;
+
+export const zHrAttendanceCorrectionActionResult = z.object({
+  requestId: zId,
+  status: z.enum(HR_ATTENDANCE_CORRECTION_STATUSES),
+  attendanceLogId: zId.nullable(),
+});
+export type HrAttendanceCorrectionActionResult = z.infer<typeof zHrAttendanceCorrectionActionResult>;
+
+export const zHrCompOffEntryView = z.object({
+  id: zId,
+  legalEntityId: zId,
+  employeeId: zId,
+  employeeName: z.string(),
+  hoursDelta: z.string(),
+  sourceKind: z.enum(HR_COMP_OFF_SOURCE_KINDS),
+  overtimeRequestId: zId.nullable(),
+  leaveRequestId: zId.nullable(),
+  workDate: zLocalDate.nullable(),
+  expiresOn: zLocalDate.nullable(),
+  status: z.enum(HR_COMP_OFF_STATUSES),
+  note: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type HrCompOffEntryView = z.infer<typeof zHrCompOffEntryView>;
+
+export const zHrSelfCompOffBalanceAsk = z.strictObject({
+  limit: z.number().int().min(1).max(100).default(50),
+});
+export type HrSelfCompOffBalanceAsk = z.input<typeof zHrSelfCompOffBalanceAsk>;
+
+export const zHrSelfCompOffBalanceResult = z.object({
+  linked: z.boolean(),
+  employeeId: zId.nullable(),
+  balanceHours: z.string(),
+  totalCreditedHours: z.string(),
+  totalDebitedHours: z.string(),
+  scheduledHoursPerDay: z.string(),
+  availableLeaveDays: z.string(),
+  entries: z.array(zHrCompOffEntryView),
+});
+export type HrSelfCompOffBalanceResult = z.infer<typeof zHrSelfCompOffBalanceResult>;
+
+export const zHrCompOffList = z.strictObject({
+  legalEntityId: zId.optional(),
+  employeeId: zId.optional(),
+  limit: z.number().int().min(1).max(200).default(100),
+});
+export type HrCompOffList = z.input<typeof zHrCompOffList>;
+
+export const zHrCompOffBalanceSummary = z.object({
+  employeeId: zId,
+  employeeName: z.string(),
+  legalEntityId: zId,
+  balanceHours: z.string(),
+  totalCreditedHours: z.string(),
+  totalDebitedHours: z.string(),
+  scheduledHoursPerDay: z.string(),
+  availableLeaveDays: z.string(),
+});
+export type HrCompOffBalanceSummary = z.infer<typeof zHrCompOffBalanceSummary>;
+
+export const zHrCompOffListResult = z.object({
+  legalEntityId: zId,
+  balances: z.array(zHrCompOffBalanceSummary),
+  entries: z.array(zHrCompOffEntryView),
+});
+export type HrCompOffListResult = z.infer<typeof zHrCompOffListResult>;
+
+export const zHrCompOffHoursDelta = z
+  .string()
+  .trim()
+  .regex(/^-?(?:0(?:\.\d{1,2})?|[1-9]\d{0,2}(?:\.\d{1,2})?)$/, 'non-zero decimal hours -744..744')
+  .refine((v) => {
+    const neg = v.startsWith('-');
+    const abs = neg ? v.slice(1) : v;
+    const [w = '0', f = ''] = abs.split('.');
+    const centi = Number.parseInt(w, 10) * 100 + Number.parseInt(f.padEnd(2, '0'), 10);
+    return centi > 0 && centi <= 74400;
+  }, 'hoursDelta must be non-zero and within [-744, 744]');
+
+export const zHrCompOffAdjust = z.strictObject({
+  employeeId: zId,
+  hoursDelta: zHrCompOffHoursDelta,
+  workDate: zLocalDate.optional(),
+  note: z.string().trim().min(1).max(500).refine(noNul, 'no NUL character').optional(),
+});
+export type HrCompOffAdjust = z.input<typeof zHrCompOffAdjust>;

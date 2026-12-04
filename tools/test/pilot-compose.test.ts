@@ -27,6 +27,14 @@ interface Service {
   environment?: Record<string, string | null>;
   volumes?: Array<{ target?: string; read_only?: boolean }>;
   healthcheck?: { disable?: boolean };
+  read_only?: boolean;
+  cap_drop?: string[];
+  security_opt?: string[];
+  mem_limit?: string | number;
+  memswap_limit?: string | number;
+  pids_limit?: number;
+  stdin_open?: boolean;
+  env_file?: unknown;
 }
 
 let dir: string;
@@ -63,7 +71,7 @@ describe.skipIf(!hasCompose)('compose.pilot.yml', { timeout: 60_000 }, () => {
     expect(services['ludy']?.profiles).toBeUndefined();
     expect(services['ludy']?.environment?.['WORKER_DATABASE_URL']).toContain('ludy_worker');
     expect(services['ludy']?.environment?.['LUDY_MODULES']).toBe('');
-    expect(services['ludy']?.networks).toEqual({ default: null, extract: null, media: null });
+    expect(services['ludy']?.networks).toEqual({ default: null, extract: null, media: null, bot: null });
     expect(services['api']).toBeUndefined();
     expect(services['worker']).toBeUndefined();
   });
@@ -83,6 +91,33 @@ describe.skipIf(!hasCompose)('compose.pilot.yml', { timeout: 60_000 }, () => {
     expect(unpinned['worker']?.image).toBe('ludy:local');
     // The all-in-one service is one profile away, for a laptop.
     expect(config(files, {}, ['all-in-one'])['ludy']?.profiles).toEqual(['all-in-one']);
+  });
+
+  it('keeps the ludy-bot service off by default and hardened: one network, no variables, read-only, no capabilities, a memory limit (#6100)', () => {
+    // Off unless the profile is asked for, in every layout; the pilot layout does not carry it and its API is not on its network.
+    expect(config(['docker-compose.yml'])['ludy-bot']).toBeUndefined();
+    expect(config(['docker-compose.yml', 'compose.pilot.yml'])['ludy-bot']).toBeUndefined();
+    const services = config(['docker-compose.yml'], {}, ['bot']);
+    const bot = services['ludy-bot'];
+    expect(bot?.profiles).toEqual(['bot']);
+    // The grant arrives on standard input: no variable, no env file, no published port, one network.
+    expect(bot?.stdin_open).toBe(true);
+    expect(Object.keys(bot?.environment ?? {})).toEqual([]);
+    expect(bot?.env_file).toBeUndefined();
+    expect(bot?.ports).toBeUndefined();
+    expect(Object.keys(bot?.networks ?? {})).toEqual(['bot']);
+    expect(bot?.read_only).toBe(true);
+    expect(bot?.cap_drop).toEqual(['ALL']);
+    expect(bot?.security_opt).toContain('no-new-privileges:true');
+    expect(Number(bot?.mem_limit)).toBe(128 * 1024 * 1024);
+    expect(Number(bot?.memswap_limit)).toBe(Number(bot?.mem_limit));
+    expect(bot?.pids_limit).toBe(64);
+    // Only the kernel shares the bot's network: the database, the sandboxes and the rest are not on it.
+    const onBot = Object.entries(services).filter(([, svc]) => Object.keys(svc.networks ?? {}).includes('bot')).map(([name]) => name).sort();
+    expect(onBot).toEqual(['ludy', 'ludy-bot']);
+    const pilot = config(['docker-compose.yml', 'compose.pilot.yml'], {}, ['bot']);
+    expect(Object.keys(pilot['api']?.networks ?? {})).not.toContain('bot');
+    expect(Object.keys(pilot['worker']?.networks ?? {})).not.toContain('bot');
   });
 
   it('keeps the worker database login and the sandbox away from the API', () => {
@@ -141,7 +176,7 @@ describe.skipIf(!hasCompose)('compose.pilot.yml', { timeout: 60_000 }, () => {
     // Already taken away from the API by #2133 and #2118.
     'WORKER_DATABASE_URL', 'EXTRACT_URL',
   ];
-  const API_ONLY = ['OAUTH_SERVER', 'OAUTH_JWKS', 'OAUTH_COOKIE_KEYS', 'MCP_ALLOWED_ORIGINS'];
+  const API_ONLY = ['OAUTH_SERVER', 'OAUTH_JWKS', 'OAUTH_COOKIE_KEYS', 'MCP_ALLOWED_ORIGINS', 'LUDY_CONTEXT_TOKEN_KEY_FILE'];
   // What the API and the worker both read, and the issue guessed were worker-only: they must stay on the API.
   const API_NEEDS = ['S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'STORAGE', 'CREDENTIAL_KEY', 'CHANNEL_META_APP_SECRET', 'CHANNEL_ZALO_APP_SECRET', 'CHANNEL_THREADS_APP_SECRET', 'EXPORT_ENCRYPTION_KEY', 'EVIDENCE_LOCK_DAYS', 'EXPORT_RETENTION_DAYS'];
 
@@ -157,9 +192,9 @@ describe.skipIf(!hasCompose)('compose.pilot.yml', { timeout: 60_000 }, () => {
     // Every name in the lists exists in ludy (a renamed variable would drop out of the list unnoticed).
     for (const name of [...WORKER_ONLY, ...API_ONLY]) expect(ludy, name).toContain(name);
     for (const name of API_NEEDS) expect(apiKeys, name).toContain(name);
-    // Volumes: the API has no archive, keeps files, keys and the read-only status; the worker keeps the archive.
+    // Volumes: the API has no archive, keeps files, keys, context-token and the read-only status; the worker keeps the archive.
     const targets = (name: string) => (pilot[name]?.volumes ?? []).map((v) => v.target).sort();
-    expect(targets('api')).toEqual(['/data/files', '/data/keys', '/data/status']);
+    expect(targets('api')).toEqual(['/data/context-token', '/data/files', '/data/keys', '/data/status']);
     expect(targets('worker')).toEqual(['/data/archive', '/data/files', '/data/keys', '/data/status']);
     expect(pilot['api']?.volumes?.find((v) => v.target === '/data/status')?.read_only).toBe(true);
   });

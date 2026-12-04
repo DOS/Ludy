@@ -24,6 +24,7 @@
 import type { ConnectedAccount, EditInput, EditResult, MetricName, AccountMetricsInput, AccountMetricsResult, MetricsInput, MetricsResult, Publisher, Refresher, PublishContent, PublishInput, PublishMedia, PublishResult, ReconcileInput, ReconcileResult, RemoveInput, RemoveResult, RetrySafety, StatusInput } from './index.ts';
 import { EDIT_NOT_SUPPORTED, editResult, removeResult } from './comment.ts';
 import { videoCoverOf } from './cover.ts';
+import { resolveMediaUrls } from './media-urls.ts';
 import { allowlistedFetch, ConnectorError, type AuthorizeInput, type ExchangeInput, type Fetch, type OAuthConnector } from './oauth.ts';
 import { platformLink, RECENT_PAGES_MAX, RECENT_POSTS_MAX, recentSince } from './recent.ts';
 import type { RecentPost, RecentPostsInput, RecentPostsResult } from './index.ts';
@@ -590,9 +591,12 @@ export class ZaloOaPublisher implements Publisher {
     if (media.length > IMAGES_MAX) return { kind: 'rejected', error: 'bad_request', code: 'TOO_MANY_MEDIA' };
     if (media.some((m) => m.sizeBytes > IMAGE_MAX_BYTES)) return { kind: 'rejected', error: 'bad_request', code: 'IMAGE_TOO_LARGE' };
     if (!(input.content.title ?? '').trim()) return { kind: 'rejected', error: 'bad_request', code: 'TITLE_REQUIRED' };
-    // One URL per image, as for the cover alone before: Zalo fetches them itself, so this makes no call to Zalo.
-    const urls = await Promise.all(media.map((m) => input.mediaUrl(m.fileId).catch(() => null)));
-    if (urls.some((url) => !url)) return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_URL_UNAVAILABLE' };
+    // One URL per image, bounded in flight and deduplicated within the call: Zalo fetches them itself.
+    const urls = await resolveMediaUrls(
+      media.map((m) => m.fileId),
+      (fileId) => input.mediaUrl(fileId),
+    );
+    if (!urls) return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_URL_UNAVAILABLE' };
     const images = media.map((m, i) => ({ url: urls[i] as string, caption: m.altText?.trim() || null }));
     let token: string;
     try {
@@ -861,8 +865,11 @@ export class ZaloOaPublisher implements Publisher {
     if (!(input.content.title ?? '').trim()) return { kind: 'rejected', error: 'bad_request', code: 'TITLE_REQUIRED' };
     const mediaUrl = input.mediaUrl;
     if (!mediaUrl) return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_URL_UNAVAILABLE' };
-    const urls = await Promise.all(media.map((m) => mediaUrl(m.fileId).catch(() => null)));
-    if (urls.some((url) => !url)) return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_URL_UNAVAILABLE' };
+    const urls = await resolveMediaUrls(
+      media.map((m) => m.fileId),
+      (fileId) => mediaUrl(fileId),
+    );
+    if (!urls) return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_URL_UNAVAILABLE' };
     const images = media.map((m, i) => ({ url: urls[i] as string, caption: m.altText?.trim() || null }));
     let token: string;
     try {

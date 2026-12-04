@@ -46,6 +46,8 @@ describe('threadsSignatureOk (#3133)', () => {
     const raw = JSON.stringify({ object: 'threads', entry: [] });
     const body = new TextEncoder().encode(raw);
     expect(threadsSignatureOk({ body, header: sign(raw), appSecret: APP.appSecret })).toBe(true);
+    expect(threadsSignatureOk({ body, header: sign(raw, 'old-threads-secret-01234'), appSecret: APP.appSecret, appSecretPrevious: 'old-threads-secret-01234' })).toBe(true);
+    expect(threadsSignatureOk({ body, header: sign(raw, 'other-secret-0123456789'), appSecret: APP.appSecret, appSecretPrevious: 'old-threads-secret-01234' })).toBe(false);
     expect(threadsSignatureOk({ body, header: sign(raw, 'other-secret-0123456789'), appSecret: APP.appSecret })).toBe(false);
     expect(threadsSignatureOk({ body: new TextEncoder().encode(`${raw} `), header: sign(raw), appSecret: APP.appSecret })).toBe(false);
     expect(threadsSignatureOk({ body, header: undefined, appSecret: APP.appSecret })).toBe(false);
@@ -165,7 +167,7 @@ describe('ThreadsConnector reply opt-in (#3133)', () => {
     'GET /v1.0/me/replies': [probe],
   });
 
-  it('asks for the reply-reading permission only on the opt-in, and records it only when a read that needs it works', async () => {
+  it('asks for the reply-reading permission only on the opt-in, and records it only when the attempt chose it and a read that needs it works (#3140)', async () => {
     const connector = new ThreadsConnector(APP, threads({}).fetchImpl);
     const plain = new URL(connector.authorizeUrl({ state: 's', redirectUri: REDIRECT, codeChallenge: null })).searchParams.get('scope');
     const optIn = new URL(connector.authorizeUrl({ state: 's', redirectUri: REDIRECT, codeChallenge: null, comments: true })).searchParams.get('scope');
@@ -173,12 +175,12 @@ describe('ThreadsConnector reply opt-in (#3133)', () => {
     expect(optIn).toBe(`${plain},threads_read_replies`);
 
     const granted = threads(answers({ body: { data: [] } }));
-    const [withScope] = await new ThreadsConnector(APP, granted.fetchImpl).exchange({ code: 'c', redirectUri: REDIRECT, codeVerifier: null });
+    const [withScope] = await new ThreadsConnector(APP, granted.fetchImpl).exchange({ code: 'c', redirectUri: REDIRECT, codeVerifier: null, comments: true });
     expect(withScope?.scopes).toContain('threads_read_replies');
     expect(granted.calls.at(-1)).toMatchObject({ route: 'GET /v1.0/me/replies', auth: 'Bearer long-token' });
 
     for (const probe of [err(10, 403, 'permission'), err(2, 500), { network: true as const }, { body: { nothing: 1 } }]) {
-      const [without] = await new ThreadsConnector(APP, threads(answers(probe)).fetchImpl).exchange({ code: 'c', redirectUri: REDIRECT, codeVerifier: null });
+      const [without] = await new ThreadsConnector(APP, threads(answers(probe)).fetchImpl).exchange({ code: 'c', redirectUri: REDIRECT, codeVerifier: null, comments: true });
       expect(without?.scopes).not.toContain('threads_read_replies');
       expect(without?.scopes).toContain('threads_manage_replies');
     }

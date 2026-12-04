@@ -1,6 +1,6 @@
 // The approval gate in the database (#1793, the P13 residual of #1707; plan §4.7 P09, P10, P12) on PostgreSQL 17, as
-// the real login roles. A user's session moves a proposal to 'approved' only through crove_kernel.proposal_approve,
-// which decides the approval itself; raw SQL on crove_app is refused in member and agent contexts. The three ways the
+// the real login roles. A user's session moves a proposal to 'approved' only through ludy_kernel.proposal_approve,
+// which decides the approval itself; raw SQL on ludy_app is refused in member and agent contexts. The three ways the
 // runtime approves still pass: kernel.proposal.approve, kernel.proposal.approve_many and an agent's approval (the
 // worker, in the system context). The database's policy table equals approval.ts's. Part of the invariant suite: keep
 // it self-contained (package code under test, no helpers from outside test/invariant/). Set CROVE_TEST_ADMIN_URL to a
@@ -53,7 +53,7 @@ const proposal1793 = defineCommand({
 }) as CommandDef<unknown, unknown>;
 
 suite('the approval gate in the database (#1793)', () => {
-  const dbName = `crove_test_approve_gate_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_approve_gate_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -103,14 +103,14 @@ suite('the approval gate in the database (#1793)', () => {
     }
   }
   const asMember = <T>(userId: string, fn: (c: pg.Client) => Promise<T>, org = orgId) =>
-    inContext(appUrl, (c) => c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [org, contextToken(userId, org)]), fn);
+    inContext(appUrl, (c) => c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [org, contextToken(userId, org)]), fn);
 
   // A pending ledger proposal written by staff, with its snapshot and authors.
   async function proposal(snapshot: string[], authors: string[], org = orgId): Promise<string> {
     return admin(async (c) =>
       (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors)
+          `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors)
            VALUES ($1, 't1793', $2, 'T1793', '{}', $3::uuid[], $4) RETURNING id`,
           [org, LEDGER_COMMAND, snapshot, JSON.stringify(authors.map((id) => ({ type: 'user', id })))],
         )
@@ -118,8 +118,8 @@ suite('the approval gate in the database (#1793)', () => {
     );
   }
   const gate = (id: string, revision = 1) => (c: pg.Client) =>
-    c.query<{ d: Record<string, unknown> }>('SELECT crove_kernel.proposal_approve($1::uuid, $2::int, gen_random_uuid()) AS d', [id, revision]).then((r) => r.rows[0]?.d);
-  const statusOf = async (id: string) => (await admin((c) => c.query<{ s: string }>('SELECT status AS s FROM crove_kernel.proposal WHERE id = $1', [id]))).rows[0]?.s;
+    c.query<{ d: Record<string, unknown> }>('SELECT ludy_kernel.proposal_approve($1::uuid, $2::int, gen_random_uuid()) AS d', [id, revision]).then((r) => r.rows[0]?.d);
+  const statusOf = async (id: string) => (await admin((c) => c.query<{ s: string }>('SELECT status AS s FROM ludy_kernel.proposal WHERE id = $1', [id]))).rows[0]?.s;
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -131,15 +131,15 @@ suite('the approval gate in the database (#1793)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (user: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(user) : user;
       url.password = password;
       return url.toString();
     };
-    appUrl = login('crove_app', 'test-app-pw');
-    workerUrl = login('crove_worker', 'test-worker-pw');
+    appUrl = login('ludy_app', 'test-app-pw');
+    workerUrl = login('ludy_worker', 'test-worker-pw');
     const runtimeFor = (url: string) => {
       const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
       pools.push(pool);
@@ -169,16 +169,16 @@ suite('the approval gate in the database (#1793)', () => {
         [chief, 'member'],
         [scopedChief, 'member'],
       ] as const) {
-        await c.query('INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)', [orgId, user, role]);
+        await c.query('INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)', [orgId, user, role]);
       }
       // A chief accountant org-wide (holds the ledger's approval permission), and a member whose only assignment is
       // limited to the default entity (an entity-scoped assignment grants no approval).
-      const entity = (await c.query<{ id: string }>('SELECT id FROM crove_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string;
+      const entity = (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string;
       for (const [user, role, scope] of [
         [chief, 'finance.chief_accountant', null],
         [scopedChief, 'external_accountant', entity],
       ] as const) {
-        await c.query(`INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, $3, $4, $5)`, [
+        await c.query(`INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, $3, $4, $5)`, [
           orgId,
           user,
           role,
@@ -214,7 +214,7 @@ suite('the approval gate in the database (#1793)', () => {
       const row = await admin(async (c) =>
         (
           await c.query<{ roles: string[]; permission: string | null; four_eyes: boolean; ledger: boolean }>(
-            'SELECT roles, permission, four_eyes, ledger FROM crove_kernel.approval_command_policy($1)',
+            'SELECT roles, permission, four_eyes, ledger FROM ludy_kernel.approval_command_policy($1)',
             [command],
           )
         ).rows[0],
@@ -225,7 +225,7 @@ suite('the approval gate in the database (#1793)', () => {
       const row = await admin(async (c) =>
         (
           await c.query<{ roles: string[]; permission: string | null; four_eyes: boolean; ledger: boolean }>(
-            'SELECT roles, permission, four_eyes, ledger FROM crove_kernel.approval_command_policy($1)',
+            'SELECT roles, permission, four_eyes, ledger FROM ludy_kernel.approval_command_policy($1)',
             [p.command],
           )
         ).rows[0],
@@ -238,7 +238,7 @@ suite('the approval gate in the database (#1793)', () => {
     const live = liveApprovalCommands().sort();
     expect(live.length).toBeGreaterThan(0);
     const registered = [...kernelCommands, ...financeCommands, ...adsCommands, ...crmCommands, ...socialCommands, prepare1793, proposal1793].filter((c) => (c as CommandDef<unknown, unknown>).access === 'proposal').map((c) => c.name);
-    const rows = await admin(async (c) => (await c.query<{ command: string; live: boolean }>('SELECT c AS command, crove_kernel.approval_command_live(c) AS live FROM unnest($1::text[]) c', [[...registered, 't1793.unknown', 'ads.pause_all', 'ads.cap.lower']])).rows);
+    const rows = await admin(async (c) => (await c.query<{ command: string; live: boolean }>('SELECT c AS command, ludy_kernel.approval_command_live(c) AS live FROM unnest($1::text[]) c', [[...registered, 't1793.unknown', 'ads.pause_all', 'ads.cap.lower']])).rows);
     expect(rows.filter((r) => r.live).map((r) => r.command).sort()).toEqual(live);
   });
 
@@ -274,15 +274,15 @@ suite('the approval gate in the database (#1793)', () => {
     try {
       let checked = 0;
       for (const c of cases) {
-        await a.query('UPDATE crove_kernel.tenant SET approval_preset = $2 WHERE org_id = $1', [orgId, c.preset]);
+        await a.query('UPDATE ludy_kernel.tenant SET approval_preset = $2 WHERE org_id = $1', [orgId, c.preset]);
         for (const actor of actors) {
           const ts = await db.transaction().execute(async (trx) => {
-            await sql`SELECT crove_kernel.enter_user_context(${orgId}::uuid, ${contextToken(actor, orgId)}::text)`.execute(trx);
+            await sql`SELECT ludy_kernel.enter_user_context(${orgId}::uuid, ${contextToken(actor, orgId)}::text)`.execute(trx);
             return decideApproval(trx, orgId, asUser(actor), { command: c.command, status: c.status, eligible_approvers: c.snapshot, authors: c.authors, co_authors: null }, { lock: false });
           });
           const inDb = (
             await a.query<{ d: { reason: string; eligibleCount: number; selfApproved: boolean; fourEyes: string; preset: string; version: number } }>(
-              'SELECT crove_kernel.proposal_approval_decide($1::uuid, $2, $3, $4::uuid[], $5::jsonb, $6::uuid, false) AS d',
+              'SELECT ludy_kernel.proposal_approval_decide($1::uuid, $2, $3, $4::uuid[], $5::jsonb, $6::uuid, false) AS d',
               [orgId, c.command, c.status, c.snapshot, JSON.stringify(c.authors), actor],
             )
           ).rows[0]?.d;
@@ -296,7 +296,7 @@ suite('the approval gate in the database (#1793)', () => {
       }
       expect(checked).toBe(cases.length * actors.length);
     } finally {
-      await a.query(`UPDATE crove_kernel.tenant SET approval_preset = 'founder' WHERE org_id = $1`, [orgId]);
+      await a.query(`UPDATE ludy_kernel.tenant SET approval_preset = 'founder' WHERE org_id = $1`, [orgId]);
       await a.end();
     }
   });
@@ -304,7 +304,7 @@ suite('the approval gate in the database (#1793)', () => {
   it('refuses raw SQL that moves a proposal to approved in a member or an agent context, and lets the system context', async () => {
     const id = await proposal([owner, second], []);
     const forge = (c: pg.Client) =>
-      c.query(`UPDATE crove_kernel.proposal SET status = 'approved', decided_by = $2, decided_at = now(), executed_command_id = gen_random_uuid() WHERE id = $1`, [id, owner]);
+      c.query(`UPDATE ludy_kernel.proposal SET status = 'approved', decided_by = $2, decided_at = now(), executed_command_id = gen_random_uuid() WHERE id = $1`, [id, owner]);
     for (const user of [owner, second, member, viewer]) {
       await expect(asMember(user, forge), user).resolves.toMatchObject({ ok: false, code: '23514', message: 'PROPOSAL_STATUS_TRANSITION' });
     }
@@ -313,13 +313,13 @@ suite('the approval gate in the database (#1793)', () => {
     await app.execute('kernel.task.create', { title: 'Việc thử', assigneePositionId: positionId }, { actor: asUser(owner), orgId });
     const started = await worker.execute<{ runId: string | null }>('kernel.agent.run.start', { agentId }, { actor: SYSTEM, orgId });
     const agent: AgentActor = { type: 'agent', agentId, runId: started.runId as string };
-    const inAgent = await inContext(workerUrl, (c) => c.query('SELECT crove_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, agent.agentId, agent.runId]), forge);
+    const inAgent = await inContext(workerUrl, (c) => c.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, agent.agentId, agent.runId]), forge);
     expect(inAgent).toMatchObject({ ok: false, code: '42501', message: 'AGENT_FORBIDDEN' });
     // The worker's login may not call the gate at all (only the API's may).
-    const viaGate = await inContext(workerUrl, (c) => c.query('SELECT crove_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, agent.agentId, agent.runId]), gate(id));
+    const viaGate = await inContext(workerUrl, (c) => c.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, agent.agentId, agent.runId]), gate(id));
     expect(viaGate).toMatchObject({ ok: false, code: '42501', message: expect.stringMatching(/permission denied for function proposal_approve/) });
     // The worker's system context, which executes an agent's approval, still moves it itself.
-    const system = await inContext(workerUrl, (c) => c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgId]), forge);
+    const system = await inContext(workerUrl, (c) => c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]), forge);
     expect(system).toMatchObject({ ok: true });
     expect(await statusOf(id)).toBe('pending');
   });
@@ -327,28 +327,28 @@ suite('the approval gate in the database (#1793)', () => {
   it('keeps what P10 and P12 stand on: no rewritten authors, snapshot or command, no forged pending insert', async () => {
     const authored = await proposal([owner, second], [owner]);
     for (const [what, text, values] of [
-      ['authors cleared', `UPDATE crove_kernel.proposal SET authors = '[]' WHERE id = $1`, [authored]],
-      ['snapshot narrowed', 'UPDATE crove_kernel.proposal SET eligible_approvers = ARRAY[$2::uuid] WHERE id = $1', [authored, owner]],
-      ['command changed', `UPDATE crove_kernel.proposal SET command = 'finance.journal.reverse' WHERE id = $1`, [authored]],
+      ['authors cleared', `UPDATE ludy_kernel.proposal SET authors = '[]' WHERE id = $1`, [authored]],
+      ['snapshot narrowed', 'UPDATE ludy_kernel.proposal SET eligible_approvers = ARRAY[$2::uuid] WHERE id = $1', [authored, owner]],
+      ['command changed', `UPDATE ludy_kernel.proposal SET command = 'finance.journal.reverse' WHERE id = $1`, [authored]],
     ] as const) {
       await expect(asMember(owner, (c) => c.query(text, [...values])), what).resolves.toMatchObject({ ok: false, code: '23514', message: 'PROPOSAL_STATUS_TRANSITION' });
     }
     // Authors may grow, as an edit adds its editor.
     await expect(
-      asMember(second, (c) => c.query(`UPDATE crove_kernel.proposal SET authors = authors || jsonb_build_array(jsonb_build_object('type', 'user', 'id', $2::text)) WHERE id = $1`, [authored, second])),
+      asMember(second, (c) => c.query(`UPDATE ludy_kernel.proposal SET authors = authors || jsonb_build_array(jsonb_build_object('type', 'user', 'id', $2::text)) WHERE id = $1`, [authored, second])),
     ).resolves.toMatchObject({ ok: true });
     // A user's pending insert names itself among the authors and the snapshot of now.
     const eligibleNow = [owner, second, chief].sort();
     const insert = (snapshot: string[], authors: unknown[]) => (c: pg.Client) =>
       c.query(
-        `INSERT INTO crove_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors)
+        `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors)
          VALUES ($1, 't1793', $2, 'T1793', '{}', $3::uuid[], $4)`,
         [orgId, LEDGER_COMMAND, snapshot, JSON.stringify(authors)],
       );
     // A narrowed snapshot is replaced by the database's own.
     const recorded = await asMember(owner, async (c) => {
       await insert([owner], [user(owner)])(c);
-      return (await c.query<{ s: string[] }>(`SELECT eligible_approvers::text[] AS s FROM crove_kernel.proposal WHERE org_id = $1 AND title = 'T1793' ORDER BY created_at DESC, id DESC LIMIT 1`, [orgId])).rows[0]?.s;
+      return (await c.query<{ s: string[] }>(`SELECT eligible_approvers::text[] AS s FROM ludy_kernel.proposal WHERE org_id = $1 AND title = 'T1793' ORDER BY created_at DESC, id DESC LIMIT 1`, [orgId])).rows[0]?.s;
     });
     expect(recorded.ok && [...(recorded.value ?? [])].sort()).toEqual(eligibleNow);
     await expect(asMember(owner, insert(eligibleNow, []))).resolves.toMatchObject({ ok: false, code: '23514', message: 'PROPOSAL_STATUS_TRANSITION' });
@@ -377,7 +377,7 @@ suite('the approval gate in the database (#1793)', () => {
     const unrecorded = await admin(async (c) =>
       (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors)
+          `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors)
            VALUES ($1, 't1793', $2, 'T1793', '{}', ARRAY[$3::uuid], '[{"type": "user"}]') RETURNING id`,
           [orgId, LEDGER_COMMAND, owner],
         )
@@ -385,7 +385,7 @@ suite('the approval gate in the database (#1793)', () => {
     );
     await expect(asMember(owner, gate(unrecorded))).resolves.toMatchObject(REFUSED('NOT_ELIGIBLE'));
     // P09: under the accountant preset only a holder of the approval permission approves a ledger proposal.
-    await admin((c) => c.query(`UPDATE crove_kernel.tenant SET approval_preset = 'accountant' WHERE org_id = $1`, [otherOrg]));
+    await admin((c) => c.query(`UPDATE ludy_kernel.tenant SET approval_preset = 'accountant' WHERE org_id = $1`, [otherOrg]));
     const ledger = await proposal([owner], [], otherOrg);
     await expect(asMember(owner, gate(ledger), otherOrg)).resolves.toMatchObject(REFUSED('NOT_ELIGIBLE'));
     // Nothing above committed.
@@ -427,7 +427,7 @@ suite('the approval gate in the database (#1793)', () => {
       return { actor: { type: 'agent' as const, agentId, runId: started.runId as string }, positionId, taskId };
     };
     const newest = async (type: string) =>
-      (await admin((c) => c.query<{ id: string }>('SELECT id FROM crove_kernel.outbox_event WHERE org_id = $1 AND type = $2 ORDER BY id DESC LIMIT 1', [orgId, type]))).rows[0]
+      (await admin((c) => c.query<{ id: string }>('SELECT id FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = $2 ORDER BY id DESC LIMIT 1', [orgId, type]))).rows[0]
         ?.id as string;
     const requester = await liveAgent();
     const asked = { actor: requester.actor, orgId };
@@ -439,7 +439,7 @@ suite('the approval gate in the database (#1793)', () => {
     const review = await admin(async (c) =>
       (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.task (org_id, title, kind, assignee_position_id, source, source_ref, created_by_type)
+          `INSERT INTO ludy_kernel.task (org_id, title, kind, assignee_position_id, source, source_ref, created_by_type)
            VALUES ($1, 'Duyệt', 'proposal_review', $2, 'event', $3, 'system') RETURNING id`,
           [orgId, approver.positionId, JSON.stringify({ type: 'kernel.proposal', id: agentProposal })],
         )
@@ -468,7 +468,7 @@ suite('the approval gate in the database (#1793)', () => {
       admin(async (c) =>
         (
           await c.query<{ id: string }>(
-            `INSERT INTO crove_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors,
+            `INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors,
                                                 decided_by, decided_at, executed_command_id, result)
              VALUES ($1, 't1793', $2, $3, 'T2746', '{}', ARRAY[$4::uuid, $5::uuid, $6::uuid], $7::jsonb, $8, $9, $10, $11)
              RETURNING id`,
@@ -493,7 +493,7 @@ suite('the approval gate in the database (#1793)', () => {
       (command: string, authors: unknown[], resubmittedFrom: string | null, status = 'pending') =>
       (c: pg.Client) =>
         c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors, resubmitted_from)
+          `INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors, resubmitted_from)
            VALUES ($1, 't1793', $2, $3, 'T2746', '{}', ARRAY[$4::uuid], $5::jsonb, $6::uuid) RETURNING id`,
           [orgId, command, status, owner, JSON.stringify(authors), resubmittedFrom],
         );
@@ -518,7 +518,7 @@ suite('the approval gate in the database (#1793)', () => {
     await expect(
       asMember(owner, (c) =>
         c.query(
-          `INSERT INTO crove_kernel.proposal (org_id, id, kind, command, status, title, payload, eligible_approvers, authors, resubmitted_from)
+          `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, eligible_approvers, authors, resubmitted_from)
            VALUES ($1, $2::uuid, 't1793', $3, 'pending', 'T2746', '{}', ARRAY[$4::uuid], $5::jsonb, $2::uuid)`,
           [orgId, sameCmdExpired, LEDGER_COMMAND, owner, JSON.stringify([user(owner)])],
         ),
@@ -558,7 +558,7 @@ suite('the approval gate in the database (#1793)', () => {
     await expect(
       inContext(
         workerUrl,
-        (c) => c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgId]),
+        (c) => c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]),
         resubmitInsert(LEDGER_COMMAND, [{ type: 'system', component: 'test' }], null, 'expired'),
       ),
       'system insert with status = expired refused',
@@ -614,17 +614,17 @@ suite('the approval gate in the database (#1793)', () => {
     const agentLease = await worker.execute<{ fence: string }>('kernel.task.checkout', { id: taskId }, { actor: agentActor, orgId });
     await worker.execute('kernel.task.propose', { id: taskId, fence: agentLease.fence, preparer: 't1793.prepare', input: {} }, { actor: agentActor, orgId });
     const agentEvId = await admin(async (c) =>
-      (await c.query<{ id: string }>("SELECT id FROM crove_kernel.outbox_event WHERE org_id = $1 AND type = 'kernel.agent.proposal_requested' ORDER BY id DESC LIMIT 1", [orgId])).rows[0]?.id as string,
+      (await c.query<{ id: string }>("SELECT id FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'kernel.agent.proposal_requested' ORDER BY id DESC LIMIT 1", [orgId])).rows[0]?.id as string,
     );
     const createdAgentProp = await worker.execute<{ proposalId: string | null }>('kernel.agent.proposal.create', { eventId: agentEvId }, { actor: SYSTEM, orgId });
     const expiredAgentSrc = createdAgentProp.proposalId as string;
-    await admin((c) => c.query(`UPDATE crove_kernel.proposal SET status = 'expired', decided_at = now() WHERE org_id = $1 AND id = $2`, [orgId, expiredAgentSrc]));
+    await admin((c) => c.query(`UPDATE ludy_kernel.proposal SET status = 'expired', decided_at = now() WHERE org_id = $1 AND id = $2`, [orgId, expiredAgentSrc]));
     await expect(
       asMember(owner, resubmitInsert('t1793.prop', [user(owner)], expiredAgentSrc)),
       'agent-requested expired proposal refused even with zero user entries in authors',
     ).resolves.toMatchObject(GUARD_REFUSED);
     await admin((c) =>
-      c.query(`UPDATE crove_kernel.proposal SET authors = $3::jsonb WHERE org_id = $1 AND id = $2`, [
+      c.query(`UPDATE ludy_kernel.proposal SET authors = $3::jsonb WHERE org_id = $1 AND id = $2`, [
         orgId,
         expiredAgentSrc,
         JSON.stringify([user(owner), { type: 'agent', id: agentId, run: agentActor.runId }]),
@@ -647,7 +647,7 @@ suite('the approval gate in the database (#1793)', () => {
     await expect(
       inContext(
         workerUrl,
-        (c) => c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgId]),
+        (c) => c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]),
         resubmitInsert(LEDGER_COMMAND, [{ type: 'system', component: 'test' }], expiredForShape),
       ),
       'system insert with resubmitted_from',
@@ -696,7 +696,7 @@ suite('the approval gate in the database (#1793)', () => {
     // A single-statement multi-row INSERT referencing the same source is blocked by proposal_status_guard (23514) for
     // non-staff writers (PL/pgSQL sees Row 1 on Row 2's BEFORE INSERT check) and by proposal_resubmitted_from_uq (23505)
     // when the trigger yields (staff multi-row insert or concurrent transactions).
-    const multiRowSql = `INSERT INTO crove_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors, resubmitted_from)
+    const multiRowSql = `INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors, resubmitted_from)
        VALUES ($1, 't1793', $2, 'pending', 'T2746 multi A', '{}', ARRAY[$3::uuid], $4::jsonb, $5::uuid),
               ($1, 't1793', $2, 'pending', 'T2746 multi B', '{}', ARRAY[$3::uuid], $4::jsonb, $5::uuid)`;
     const multiRowMember = await asMember(owner, async (c) => {
@@ -749,7 +749,7 @@ suite('the approval gate in the database (#1793)', () => {
     const fileId = await admin(async (c) =>
       (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.file (org_id, sha256, storage_key, generation, filename, content_type, size_bytes, source)
+          `INSERT INTO ludy_kernel.file (org_id, sha256, storage_key, generation, filename, content_type, size_bytes, source)
            VALUES ($1, $2, $3, $4, 'email-invoice.xml', 'application/xml', 128, 'email')
            RETURNING id`,
           [orgId, fileSha, `org/${orgId}/${fileSha}`, `content:${fileSha}`],
@@ -759,7 +759,7 @@ suite('the approval gate in the database (#1793)', () => {
     const extractionId = await admin(async (c) =>
       (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.extraction (org_id, file_id, version, method, status, completed_at, tainted)
+          `INSERT INTO ludy_kernel.extraction (org_id, file_id, version, method, status, completed_at, tainted)
            VALUES ($1, $2, 1, 'einvoice_xml', 'done', now(), true)
            RETURNING id`,
           [orgId, fileId],
@@ -769,7 +769,7 @@ suite('the approval gate in the database (#1793)', () => {
     const expiredFileProp = await admin(async (c) =>
       (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.proposal (org_id, kind, command, status, title, payload, source_file_id, extraction_id, tainted, decided_at, eligible_approvers, authors)
+          `INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload, source_file_id, extraction_id, tainted, decided_at, eligible_approvers, authors)
            VALUES ($1, 'purchase', 'finance.purchase.record', 'expired', 'Email file #2746', '{}', $2, $3, true, now(), ARRAY[$4::uuid, $5::uuid], $6::jsonb)
            RETURNING id`,
           [orgId, fileId, extractionId, owner, second, JSON.stringify([{ type: 'system', component: 'finance.extract' }])],
@@ -784,7 +784,7 @@ suite('the approval gate in the database (#1793)', () => {
     const storedFileResubmit = await admin(async (c) =>
       (
         await c.query<{ status: string; command: string; resubmitted_from: string | null; source_file_id: string | null; extraction_id: string | null; authors: unknown }>(
-          'SELECT status, command, resubmitted_from, source_file_id, extraction_id, authors FROM crove_kernel.proposal WHERE org_id = $1 AND id = $2',
+          'SELECT status, command, resubmitted_from, source_file_id, extraction_id, authors FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2',
           [orgId, fileResubmittedId],
         )
       ).rows[0],
@@ -818,7 +818,7 @@ suite('the approval gate in the database (#1793)', () => {
     );
     await admin((c) =>
       c.query(
-        `UPDATE crove_kernel.proposal SET authors = $2::jsonb, status = 'expired', decided_at = now() WHERE org_id = $1 AND id = $3`,
+        `UPDATE ludy_kernel.proposal SET authors = $2::jsonb, status = 'expired', decided_at = now() WHERE org_id = $1 AND id = $3`,
         [orgId, JSON.stringify([user(owner), user(second)]), srcReq],
       ),
     );
@@ -830,7 +830,7 @@ suite('the approval gate in the database (#1793)', () => {
     const stored = await admin(async (c) =>
       (
         await c.query<{ status: string; command: string; resubmitted_from: string | null; authors: unknown }>(
-          'SELECT status, command, resubmitted_from, authors FROM crove_kernel.proposal WHERE org_id = $1 AND id = $2',
+          'SELECT status, command, resubmitted_from, authors FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2',
           [orgId, resubmittedId],
         )
       ).rows[0],
@@ -855,7 +855,7 @@ suite('the approval gate in the database (#1793)', () => {
     await expect(
       admin((c) =>
         c.query(
-          `INSERT INTO crove_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors, resubmitted_from)
+          `INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors, resubmitted_from)
            VALUES ($1, 't1793', $2, 'pending', 'T2746', '{}', ARRAY[$3::uuid], $4::jsonb, $5::uuid)`,
           [orgId, reqCommand, owner, JSON.stringify([user(owner)]), srcReq],
         ),
@@ -866,16 +866,16 @@ suite('the approval gate in the database (#1793)', () => {
     // resubmitted_from is immutable on UPDATE outside staff (both user and system contexts).
     const plainPending = await proposal([owner, second, chief], [owner]);
     for (const [label, fn] of [
-      ['user clears resubmitted_from', (c: pg.Client) => c.query('UPDATE crove_kernel.proposal SET resubmitted_from = NULL WHERE id = $1', [resubmittedId])],
-      ['user sets resubmitted_from', (c: pg.Client) => c.query('UPDATE crove_kernel.proposal SET resubmitted_from = $2 WHERE id = $1', [plainPending, expiredForShape])],
+      ['user clears resubmitted_from', (c: pg.Client) => c.query('UPDATE ludy_kernel.proposal SET resubmitted_from = NULL WHERE id = $1', [resubmittedId])],
+      ['user sets resubmitted_from', (c: pg.Client) => c.query('UPDATE ludy_kernel.proposal SET resubmitted_from = $2 WHERE id = $1', [plainPending, expiredForShape])],
     ] as const) {
       await expect(asMember(owner, fn), label).resolves.toMatchObject(GUARD_REFUSED);
     }
     await expect(
       inContext(
         workerUrl,
-        (c) => c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgId]),
-        (c) => c.query('UPDATE crove_kernel.proposal SET resubmitted_from = NULL WHERE id = $1', [resubmittedId]),
+        (c) => c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]),
+        (c) => c.query('UPDATE ludy_kernel.proposal SET resubmitted_from = NULL WHERE id = $1', [resubmittedId]),
       ),
       'system clears resubmitted_from',
     ).resolves.toMatchObject(GUARD_REFUSED);

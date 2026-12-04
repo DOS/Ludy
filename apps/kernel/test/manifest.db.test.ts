@@ -37,6 +37,8 @@ const CONTROL_PLANE: ModuleManifest = {
       // The keys of the blobs of deleted images (#2357), emptied by the worker once each object is gone: no tenant column, no personal data.
       conversation_blob_doomed: columns(['storage_key', 'queued_at', 'not_before', 'claimed_until', 'attempts']),
       conversation_deletion_request: columns(['code', 'requested_at', 'completed_at', 'connections', 'sibling_codes', 'next_attempt_at'], { user_hash: 'sensitive' }),
+      // Every signed_request hash that opened or joined a Meta conversations deletion request (replay refusal, #5508).
+      conversation_deletion_request_hash: columns(['code', 'seen_at'], { request_hash: 'sensitive', user_hash: 'sensitive' }),
       // Durable first-seen time of WhatsApp webhook events (#5085): only a SHA-256 key and a timestamp, no id, number or words.
       conversation_inbound_first_seen: columns(['key', 'first_seen_at']),
       conversation_inbound_pending: columns(['seq', 'provider', 'bucket_key', 'received_at', 'claimed_until', 'attempts'], { body: 'pii' }),
@@ -264,9 +266,9 @@ suite('module manifests against the catalog (#1588, #1599)', () => {
     expect(problems).toEqual([]);
     // Every function and policy names its permissions in a form the scan attributes (#1641).
     expect(sqlProblems, 'database functions or policies that name a permission the manifest check cannot read').toEqual([]);
-    // The database names four permissions on main: unlock_period(), the accountant preset's chief accountant guard,
-    // vat_return_filed_guard (#1508), the conversation core's read of private messages (#2303) and ctx_vy_use (vy.use, ADR-0049).
-    expect([...new Set(sqlUses.map((u) => u.permission))].sort()).toEqual(['finance.period.unlock', 'finance.proposal.approve', 'finance.vat.file', 'kernel.conversation.direct.read', 'vy.use']);
+    // The database names six permissions on main: unlock_period(), the accountant preset's chief accountant guard,
+    // vat_return_filed_guard (#1508), the conversation core's read and write of private messages (#2303, #2331) and ctx_vy_use (vy.use, ADR-0049).
+    expect([...new Set(sqlUses.map((u) => u.permission))].sort()).toEqual(['finance.period.unlock', 'finance.proposal.approve', 'finance.vat.file', 'kernel.conversation.direct.read', 'kernel.conversation.direct.write', 'vy.use']);
     expect(grants.length).toBeGreaterThan(0);
     expect(
       permissionProblems(MANIFESTS, { uses: [...uses, ...sqlUses], grants }),

@@ -174,7 +174,7 @@ suite('crm sales orders on PostgreSQL (#2696)', () => {
     expect(page.items.map((r) => r.number)).toEqual([`DH-${year}-0002`, `DH-${year}-0001`]);
     expect(page.next).toBeNull();
     // A deal that has an order is kept (it has a quote).
-    await expect(o.exec(o.owner, 'crm.deal.delete', { dealId: deal.id })).rejects.toMatchObject({ code: 'DEAL_HAS_QUOTES' });
+    await expect(o.exec(o.owner, 'crm.deal.delete', { dealId: deal.id, version: deal.version })).rejects.toMatchObject({ code: 'DEAL_HAS_QUOTES' });
     // An accepted quote is final: it is not revised.
     await expect(o.exec(o.member, 'crm.quote.revise', { quoteId: quote.id })).rejects.toMatchObject({ code: 'QUOTE_NOT_REVISABLE' });
   });

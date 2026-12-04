@@ -171,6 +171,25 @@ button:disabled {
   font-weight: 500;
 }
 
+.suggest-box {
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  padding: 12px;
+  margin-bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.suggest-title {
+  margin: 0;
+  font-weight: 600;
+}
+
+.suggest-box .actions {
+  justify-content: flex-start;
+}
+
 .warning-box {
   padding: 10px 12px;
   border-radius: 6px;
@@ -180,10 +199,6 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-
-.hidden {
-  display: none;
 }
 
 .pill-shell {
@@ -229,7 +244,99 @@ button:disabled {
   font-weight: 700;
 }
 
+.pill-event {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pill-event-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  font-size: 12px;
+}
+
+.pill-event-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pill-detach-status {
+  opacity: 0.85;
+}
+
+.pill-event button {
+  flex-shrink: 0;
+  font-size: 13px;
+}
+
 .pill-warning {
   font-size: 12px;
   color: var(--warning);
+}
+
+.segmented {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.segmented button[aria-checked='true'] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+.row-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.setting-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.inline-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.inline-row input {
+  flex: 1;
+}
+
+.success-box {
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--accent);
+  background: var(--surface);
+  color: var(--fg);
+  font-weight: 500;
+}
+
+input[type='date'],
+input[type='time'] {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+}
+
+.hidden {
+  display: none;
 }

@@ -17,6 +17,7 @@ import {
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { AiActionButton } from './ai-action-button.tsx';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
@@ -560,7 +561,7 @@ export function HrOkrPanel({ mode }: { mode: 'manager' | 'self' }) {
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="min-w-28 text-right">
-                    <div className="text-xs font-medium tabular-nums text-foreground">{t('progressLabel', { pct: obj.progressPct })}</div>
+                    <div className="text-xs font-medium tabular-nums text-foreground">{t('progressLabel', { pct: f.decimal(obj.progressPct, 2) })}</div>
                     <div
                       role="progressbar"
                       aria-valuenow={Number(obj.progressPct)}
@@ -827,7 +828,7 @@ export function HrOkrPanel({ mode }: { mode: 'manager' | 'self' }) {
                             <span className="text-sm font-medium text-foreground">{kr.title}</span>
                             <span className="text-xs tabular-nums text-muted-foreground">
                               {kr.currentValue}/{kr.targetValue}
-                              {kr.unit ? ` ${kr.unit}` : ''} ({kr.progressPct}%)
+                              {kr.unit ? ` ${kr.unit}` : ''} ({f.decimal(kr.progressPct, 2)}%)
                             </span>
                             {kr.linkedProjectId && (
                               <Badge variant={kr.linkedProjectAccessible ? 'secondary' : 'outline'}>
@@ -928,7 +929,8 @@ export function HrOkrPanel({ mode }: { mode: 'manager' | 'self' }) {
                             </div>
                           )}
                           <div className="flex flex-wrap items-center gap-2">
-                            <Button
+                            <AiActionButton
+                              aiModule="hr"
                               type="button"
                               variant="outline"
                               size="sm"
@@ -938,7 +940,7 @@ export function HrOkrPanel({ mode }: { mode: 'manager' | 'self' }) {
                               data-testid="hr-okr-draft-ai-btn"
                             >
                               {t('draftAiBtn')}
-                            </Button>
+                            </AiActionButton>
                             {deterministicText && (
                               <Button
                                 type="button"

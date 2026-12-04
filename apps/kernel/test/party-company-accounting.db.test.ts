@@ -276,8 +276,12 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_projects.roadmap_signal.source_party_id',
       // A member's private pre-meeting draft (#4991 PM1) cascades on party deletion and never reads party.kind.
       'ludy_meetings.meeting_brief_draft.party_id',
+      // Morning brief lines (#5924) store party_id only for PDPL erasure and cascade on party deletion; never read party.kind.
+      'ludy_meetings.morning_brief_lines.party_id',
       // SG1 per-member seen markers (#4993) store party_id only to attach seen markers to a contact/party page; they never read party.kind.
       'ludy_crm.party_attention_seen.party_id',
+      // Email contact points (#542, Email E5) attach email/phone contact points to a party without reading party.kind.
+      'ludy_kernel.contact_point.party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(
@@ -313,5 +317,109 @@ suite('the company of a person and the accounting (#2438)', () => {
     } finally {
       await admin((c) => c.query('DROP POLICY IF EXISTS test_hide_company ON ludy_kernel.party'));
     }
+  });
+
+  it('normalizes uppercase and mixed-case UUID inputs in kernel.party.set_company (#5630)', async () => {
+    const o = await org();
+    const company = await create(o, { kind: 'organization', name: 'Công ty Chuẩn Hóa UUID' });
+    const lan = await create(o, { kind: 'person', name: 'Ngọc Anh' });
+    const mixedCase = (id: string) => {
+      let upper = true;
+      return id.replace(/[a-f]/gi, (ch) => {
+        const out = upper ? ch.toUpperCase() : ch.toLowerCase();
+        upper = !upper;
+        return out;
+      });
+    };
+    const partyRow = async (id: string) =>
+      (await admin((c) => c.query<{ company_id: string | null; version: number }>('SELECT company_id, version FROM ludy_kernel.party WHERE org_id = $1 AND id = $2', [o.orgId, id]))).rows[0];
+    const setCompanyAudits = async () =>
+      (
+        await admin((c) =>
+          c.query<{ target_id: string | null; detail: Record<string, unknown> }>(
+            "SELECT target_id, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.party.set_company' AND outcome = 'ok' AND detail ? 'partyId' ORDER BY id",
+            [o.orgId],
+          ),
+        )
+      ).rows;
+    const partyActivities = async () =>
+      (
+        await admin((c) =>
+          c.query<{ record_type: string; record_id: string; kind: string }>(
+            "SELECT record_type, record_id, kind FROM ludy_kernel.activity WHERE org_id = $1 AND kind IN ('party.company_set', 'party.company_cleared', 'party.person_linked', 'party.person_unlinked') ORDER BY kind",
+            [o.orgId],
+          ),
+        )
+      ).rows;
+
+    // Self-link guard refuses matching UUIDs regardless of letter case.
+    await expect(execute(o, 'kernel.party.set_company', { partyId: lan.partyId.toUpperCase(), companyId: lan.partyId, version: lan.version })).rejects.toMatchObject({ code: 'SAME_PARTY', status: 422 });
+    await expect(execute(o, 'kernel.party.set_company', { partyId: mixedCase(lan.partyId), companyId: lan.partyId.toUpperCase(), version: lan.version })).rejects.toMatchObject({ code: 'SAME_PARTY', status: 422 });
+
+    // Linking with mixed-case partyId and uppercase companyId returns lowercase partyId and records lowercase audit/activity IDs.
+    const linked = await execute<{ partyId: string; version: number }>(o, 'kernel.party.set_company', {
+      partyId: mixedCase(lan.partyId),
+      companyId: company.partyId.toUpperCase(),
+      version: lan.version,
+    });
+    expect(linked).toEqual({ partyId: lan.partyId, version: lan.version + 1 });
+    expect(await partyRow(lan.partyId)).toEqual({ company_id: company.partyId, version: linked.version });
+    expect(await setCompanyAudits()).toEqual([
+      {
+        target_id: null,
+        detail: expect.objectContaining({ partyId: lan.partyId, companyId: company.partyId, previousCompanyId: null }),
+      },
+    ]);
+    expect(await partyActivities()).toEqual([
+      { record_type: 'kernel.party', record_id: lan.partyId, kind: 'party.company_set' },
+      { record_type: 'kernel.party', record_id: company.partyId, kind: 'party.person_linked' },
+    ]);
+
+    // Idempotent repeat call with uppercase/mixed-case inputs returns lowercase partyId without bumping version or writing new facts.
+    const repeated = await execute<{ partyId: string; version: number }>(o, 'kernel.party.set_company', {
+      partyId: lan.partyId.toUpperCase(),
+      companyId: mixedCase(company.partyId),
+      version: linked.version,
+    });
+    expect(repeated).toEqual({ partyId: lan.partyId, version: linked.version });
+    expect(await partyRow(lan.partyId)).toEqual({ company_id: company.partyId, version: linked.version });
+    expect(await setCompanyAudits()).toHaveLength(1);
+    expect(await partyActivities()).toHaveLength(2);
+
+    // Clearing with uppercase partyId clears company_id and records lowercase audit/activity IDs.
+    const cleared = await execute<{ partyId: string; version: number }>(o, 'kernel.party.set_company', {
+      partyId: lan.partyId.toUpperCase(),
+      companyId: null,
+      version: linked.version,
+    });
+    expect(cleared).toEqual({ partyId: lan.partyId, version: linked.version + 1 });
+    expect(await partyRow(lan.partyId)).toEqual({ company_id: null, version: cleared.version });
+    expect(await setCompanyAudits()).toEqual([
+      {
+        target_id: null,
+        detail: expect.objectContaining({ partyId: lan.partyId, companyId: company.partyId, previousCompanyId: null }),
+      },
+      {
+        target_id: null,
+        detail: expect.objectContaining({ partyId: lan.partyId, companyId: null, previousCompanyId: company.partyId }),
+      },
+    ]);
+    expect(await partyActivities()).toEqual([
+      { record_type: 'kernel.party', record_id: lan.partyId, kind: 'party.company_cleared' },
+      { record_type: 'kernel.party', record_id: lan.partyId, kind: 'party.company_set' },
+      { record_type: 'kernel.party', record_id: company.partyId, kind: 'party.person_linked' },
+      { record_type: 'kernel.party', record_id: company.partyId, kind: 'party.person_unlinked' },
+    ]);
+
+    // Idempotent clear with uppercase partyId does not bump version or write duplicate audit/activity entries.
+    const clearedAgain = await execute<{ partyId: string; version: number }>(o, 'kernel.party.set_company', {
+      partyId: lan.partyId.toUpperCase(),
+      companyId: null,
+      version: cleared.version,
+    });
+    expect(clearedAgain).toEqual({ partyId: lan.partyId, version: cleared.version });
+    expect(await partyRow(lan.partyId)).toEqual({ company_id: null, version: cleared.version });
+    expect(await setCompanyAudits()).toHaveLength(2);
+    expect(await partyActivities()).toHaveLength(4);
   });
 });

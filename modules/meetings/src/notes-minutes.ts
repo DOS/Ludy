@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Drafting structured minutes from the recorder's typed notes when a meeting has no audio recording (#5129, L32).
 // Recorder-only; requires zero transcript segments and non-empty, unredacted typed notes; returns only numbered note lines, language, and attendee display names (names only).
-// Never touches Vy output sinks; counts/IDs only in audit.
-import { randomUUID } from 'node:crypto';
+// Never touches Vy output sinks; counts/IDs only in audit. The run stores its checked proposal in its own private result and the apply (summary.ts) copies it (#5884).
+import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import {
   ITEM_TEXT_MAX,
@@ -43,6 +43,8 @@ export function hasRedactedNotes(body: string): boolean {
 interface NotesMinutesLoaded {
   isRecorder: boolean;
   hasTranscript: boolean;
+  // The minutes are already published (a published result or item): a proposal drafted from the notes has nothing to land in.
+  published: boolean;
   noteBody: string;
   noteLines: string[];
   redacted: boolean;
@@ -50,7 +52,12 @@ interface NotesMinutesLoaded {
   attendees: string[];
 }
 
-async function loadNotesMinutesState(
+// A fingerprint of the numbered lines the model is shown: the run stores it with its proposal, and the apply refuses a proposal written from other notes.
+export function notesFingerprint(noteLines: readonly string[]): string {
+  return createHash('sha256').update(JSON.stringify(noteLines)).digest('hex');
+}
+
+export async function loadNotesMinutesState(
   ctx: QueryContext | CommandContext,
   meetingId: string,
   withAttendees: boolean,
@@ -61,6 +68,7 @@ async function loadNotesMinutesState(
     return {
       isRecorder: false,
       hasTranscript: false,
+      published: false,
       noteBody: '',
       noteLines: [],
       redacted: false,
@@ -86,6 +94,9 @@ async function loadNotesMinutesState(
   const noteBody = noteRow?.body ?? '';
   const noteLines = splitNoteLines(noteBody);
   const redacted = hasRedactedNotes(noteBody);
+  const publishedResult = await ctx.trx.selectFrom('ludy_meetings.meeting_result').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', meetingId).where('stage', '=', 'published').executeTakeFirst();
+  const publishedItem = publishedResult ? undefined : await ctx.trx.selectFrom('ludy_meetings.action_item').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', meetingId).where('stage', '=', 'published').executeTakeFirst();
+  const published = publishedResult !== undefined || publishedItem !== undefined;
 
   let language: 'vi' | 'en' = 'vi';
   let attendees: string[] = [];
@@ -106,6 +117,7 @@ async function loadNotesMinutesState(
   return {
     isRecorder: true,
     hasTranscript,
+    published,
     noteBody,
     noteLines,
     redacted,
@@ -127,6 +139,10 @@ function assertReadyState(state: NotesMinutesLoaded): void {
   if (state.redacted) {
     throw new DomainError('NOTES_MINUTES_REDACTED', 422, 'Meeting notes contain redacted details');
   }
+  // Asked before any model call, so no AI budget is spent on a proposal the apply would refuse (#5884).
+  if (state.published) {
+    throw new DomainError('NOTES_MINUTES_PUBLISHED', 409, 'The minutes of this meeting are already published');
+  }
 }
 
 export const notesMinutesStatus = defineQuery({
@@ -145,6 +161,8 @@ export const notesMinutesStatus = defineQuery({
       reason = 'no_notes';
     } else if (state.redacted) {
       reason = 'redacted';
+    } else if (state.published) {
+      reason = 'published';
     } else {
       reason = await vyReason(ctx);
     }
@@ -172,6 +190,7 @@ export const notesMinutesFacts = defineQuery({
       noteLines: state.noteLines,
       attendees: state.attendees,
       glossary: [],
+      notesHash: notesFingerprint(state.noteLines),
     });
   },
 });
@@ -194,8 +213,10 @@ export const notesMinutesStart = defineCommand({
     try {
       run = await ctx.run<{ runId: string }>('kernel.member_vy.run.start', {
         feature: NOTES_MINUTES_FEATURE,
-        subjectType: NOTES_MINUTES_FEATURE,
-        subjectId: randomUUID(),
+        // The meeting, as the summary and chapters runs: the result is then dropped with the meeting's other private results when it is redacted or erased, and the apply
+        // finds the proposal as the run of this meeting (#5884).
+        subjectType: 'meeting',
+        subjectId: input.meetingId,
       });
     } catch (error: unknown) {
       if (error instanceof DomainError && error.code === 'VY_RUN_BUSY') {
@@ -208,5 +229,6 @@ export const notesMinutesStart = defineCommand({
   },
 });
 
+// meetings.notes_minutes.apply lives in summary.ts, beside the other copies of a finished Vy result (#5884): it reads the run's private result, so it is a sink of MEMBER_VY_SINKS.
 export const notesMinutesCommands = [notesMinutesStart];
 export const notesMinutesQueries = [notesMinutesStatus, notesMinutesFacts];

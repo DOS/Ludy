@@ -38,12 +38,20 @@ export const MEMBER_VY_FEATURE_TABLE = {
   'meetings.commitments': { module: 'meetings', expiryMinutes: 30 },
   // The recorder's Vy drafting a personal-note follow-up email from the meeting's summary, decisions and action items (#4292): one model call, the member waiting for it, edited before send and never stored in vy_result (counts only).
   'meetings.followup_note': { module: 'meetings', expiryMinutes: 30 },
+  // The recorder's Vy reading verified inbound email replies per published action item (#6299): one model call, checked quotes only, never stored.
+  'meetings.followup_reply': { module: 'meetings', expiryMinutes: 30 },
   // The recorder's Vy suggesting the minutes template of one meeting from its transcript when code could not tell, in the foreground (#4772): one model call, the member waiting for it, the answer shown and never stored (counts only). Its own key, so it never cuts off a transcription, a summary, a translation, a question, a brief, chapters, commitments or a title (#3029).
   'meetings.template_suggest': { module: 'meetings', expiryMinutes: 30 },
   // The recorder's Vy proposing the next step and a note for the deal a meeting is linked to, from the published minutes (#4766): one model call, the recorder waiting for it; the proposal is edited and confirmed by the recorder and the run's result row holds counts only.
   'meetings.deal_update': { module: 'meetings', expiryMinutes: 30 },
   // The recorder's Vy listing what a meeting left open, questions asked and not answered and decisions raised and not taken, from the transcript in the foreground (#4768): one model call, the member waiting for it, the lines shown and never stored (counts only). Its own key, so it never cuts off a transcription, a summary, a translation, a question, a brief, chapters, commitments or a title (#3029).
   'meetings.open_points': { module: 'meetings', expiryMinutes: 30 },
+  // The recorder's Vy comparing the decisions of a draft with the published decisions of the same series the recorder reads, in the foreground (#6097): one model call, the answer to the browser, counts only in the result row.
+  'meetings.decision_conflict': { module: 'meetings', expiryMinutes: 30 },
+  // The recorder's Vy checking published decisions and action items for a promise-to-pay date in the foreground (#6098): one model call, the proposal shown for explicit confirmation, counts only in the result row.
+  'meetings.pay_promise': { module: 'meetings', expiryMinutes: 30 },
+  // The recorder's Vy drafting a written procedure, a title and numbered steps that each cite the transcript lines they rest on, from the transcript in the foreground (#5888): one model call, the recorder waiting for it, the run's subject the meeting; the run's private result (sealed to the recorder) holds the checked proposal and a fingerprint of the transcript lines, which the recorder's explicit save copies into a private note and refuses when the transcript changed since. Its own key, so it never cuts off a transcription, a summary, a translation, a question, a brief, chapters, commitments, a title or the open points (#3029).
+  'meetings.procedure': { module: 'meetings', expiryMinutes: 30 },
   // A member's Vy catching them up in a few cited lines on published minutes they missed (#5130, L33): one foreground model call over published minutes only, shown and never stored (counts only). Its own key, so it never cuts off any other meeting feature (#3029).
   'meetings.catch_up': { module: 'meetings', expiryMinutes: 30 },
   // The recorder's Vy drafting minutes from typed notes when a meeting has no audio recording (#5129, L32): one foreground model call, shown as a cited draft proposal and never auto-saved (counts only). Its own key, so it never cuts off any other meeting feature (#3029).
@@ -61,6 +69,10 @@ export const MEMBER_VY_FEATURE_TABLE = {
   // The recorder's Vy checking whether a meeting covered its agenda from the agenda lines and the transcript they read (#3959): one model call over a short list and a transcript, the recorder waiting for it. Its own key,
   // so it never cuts off a transcription, a summary, a translation, a question, a brief or live notes (#3029); the run's result row holds counts only.
   'meetings.adherence': { module: 'meetings', expiryMinutes: 30 },
+  // The recorder's Vy suggesting up to five look-alike mishearing tokens from one draft transcript (#6190): one foreground call, the recorder waiting for it, counts only stored.
+  'meetings.word_lookalikes': { module: 'meetings', expiryMinutes: 30 },
+  // Vy checking a draft quote against the published minutes of the deal's meetings before sending (#6337, Proposal 3 on #932): one foreground call, counts only stored.
+  'meetings.quote_check': { module: 'meetings', expiryMinutes: 30 },
   'projects.tasks_from_note': { module: 'projects', expiryMinutes: 30 },
   'projects.tasks_from_source': { module: 'projects', expiryMinutes: 30 },
 } as const;

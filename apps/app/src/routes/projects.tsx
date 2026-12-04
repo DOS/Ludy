@@ -36,12 +36,15 @@ import { ProjectAcceptanceSignHandoff } from '../components/project-acceptance-s
 import { ProjectColumnsDialog } from '../components/project-columns-dialog.tsx';
 import { ProjectCyclesPanel } from '../components/project-cycles.tsx';
 import { ProjectGithubSettingsDialog } from '../components/project-github-settings.tsx';
+import { ProjectMeetingsCard } from '../components/project-meetings-card.tsx';
+import { ProjectPortalPanel } from '../components/project-portal-panel.tsx';
 import { ProjectRoadmapPanel } from '../components/project-roadmap-panel.tsx';
 import { ProjectTriagePanel } from '../components/project-triage-panel.tsx';
 import { ProjectTasksFromSourceDialog } from '../components/project-tasks-from-source-dialog.tsx';
 import { ProjectTemplateDialog } from '../components/project-template-dialog.tsx';
 import { ProjectTimeTab } from '../components/project-time-panel.tsx';
 import { ProjectWeeklyStatus } from '../components/project-weekly-status.tsx';
+import { ProjectWorkloadPanel } from '../components/project-workload-panel.tsx';
 import {
   AttachTaskDialog,
   CreateProjectDialog,
@@ -52,7 +55,7 @@ import {
 } from '../components/project-task-dialog.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { TaskFilterBar } from '../components/task-filter-bar.tsx';
-import { Empty, ErrorText, ListSkeleton, PageHeader, PageSkeleton } from '../components/ui.tsx';
+import { Empty, ErrorText, ListSkeleton, LoadError, PageHeader, PageSkeleton } from '../components/ui.tsx';
 import { ViewTabs, type ViewState } from '../components/view-tabs.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -179,10 +182,10 @@ export function ProjectsPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const navigate = useNavigate();
   const t = useTranslations('projects');
-  const [workspaceTab, setWorkspaceTab] = useState<'projects' | 'triage' | 'roadmap'>(() => {
+  const [workspaceTab, setWorkspaceTab] = useState<'projects' | 'workload' | 'triage' | 'roadmap'>(() => {
     if (typeof window === 'undefined') return 'projects';
     const tab = new URLSearchParams(window.location.search).get('tab');
-    return tab === 'triage' || tab === 'roadmap' ? tab : 'projects';
+    return tab === 'workload' || tab === 'triage' || tab === 'roadmap' ? tab : 'projects';
   });
   const [statusFilter, setStatusFilter] = useState<ProjectStatusFilter>('open');
   const [search, setSearch] = useState('');
@@ -224,12 +227,15 @@ export function ProjectsPage() {
 
       <Tabs
         value={workspaceTab}
-        onValueChange={(next) => setWorkspaceTab(next as 'projects' | 'triage' | 'roadmap')}
+        onValueChange={(next) => setWorkspaceTab(next as 'projects' | 'workload' | 'triage' | 'roadmap')}
         data-testid="projects-workspace-tabs"
       >
-        <TabsList aria-label={t('workspaceTabs.label')}>
+        <TabsList aria-label={t('workspaceTabs.label')} className="flex h-auto max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto">
           <TabsTrigger value="projects" className="min-h-11">
             {t('workspaceTabs.projects')}
+          </TabsTrigger>
+          <TabsTrigger value="workload" className="min-h-11" data-testid="projects-workload-tab">
+            {t('workspaceTabs.workload')}
           </TabsTrigger>
           <TabsTrigger value="triage" className="min-h-11 gap-1.5" data-testid="projects-triage-tab">
             <span>{t('workspaceTabs.triage')}</span>
@@ -245,7 +251,9 @@ export function ProjectsPage() {
         </TabsList>
       </Tabs>
 
-      {workspaceTab === 'triage' ? (
+      {workspaceTab === 'workload' ? (
+        <ProjectWorkloadPanel orgSlug={slug} />
+      ) : workspaceTab === 'triage' ? (
         <ProjectTriagePanel orgSlug={slug} />
       ) : workspaceTab === 'roadmap' ? (
         <ProjectRoadmapPanel orgSlug={slug} />
@@ -297,7 +305,7 @@ export function ProjectsPage() {
           {query.isPending ? (
             <ListSkeleton />
           ) : query.error ? (
-            <ErrorText>{errorMessage(query.error)}</ErrorText>
+            <LoadError error={query.error} refetch={query.refetch} isFetching={query.isFetching} />
           ) : projects.length === 0 ? (
             <Empty
               title={search.trim() || statusFilter !== 'open' ? t('emptyFiltered') : t('empty')}
@@ -491,7 +499,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
   });
   const timeTasksQuery = useQuery({
     ...orpc.projects.board.queryOptions({ input: { projectId: id } }),
-    enabled: view === 'time',
+    enabled: view === 'time' || view === 'portal',
     retry: false,
   });
   const projectTriageBadgeQuery = useQuery(
@@ -609,7 +617,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
   };
 
   if (!boardQuery.data) {
-    if (boardQuery.error) return <ErrorText>{errorMessage(boardQuery.error)}</ErrorText>;
+    if (boardQuery.error) return <LoadError error={boardQuery.error} refetch={boardQuery.refetch} isFetching={boardQuery.isFetching} />;
     return <PageSkeleton />;
   }
 
@@ -838,6 +846,10 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
                 </Badge>
               )}
             </TabsTrigger>
+            <TabsTrigger value="portal" data-testid="view-toggle-portal" className="h-auto min-h-11 flex-none gap-1.5 px-2.5 sm:min-h-9">
+              <ProjectIcon name="link" className="size-3.5" />
+              <span>{t('detail.viewPortal')}</span>
+            </TabsTrigger>
           </TabsList>
         </Tabs>
 
@@ -886,7 +898,20 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
         )}
       </div>
 
-      {view === 'triage' ? (
+      <ProjectMeetingsCard projectId={project.id} />
+
+      {view === 'portal' ? (
+        <ProjectPortalPanel
+          key={project.id}
+          projectId={project.id}
+          projectStatus={project.status}
+          tasks={resolveTimeTabTasks({
+            boardFiltered,
+            boardTasks: board.tasks,
+            unfilteredTasks: timeTasksQuery.data?.tasks,
+          })}
+        />
+      ) : view === 'triage' ? (
         <ProjectTriagePanel key={project.id} orgSlug={slug} projectId={project.id} />
       ) : view === 'time' ? (
         <ProjectTimeTab

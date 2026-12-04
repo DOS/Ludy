@@ -5,17 +5,19 @@
 // from the lines without a discount, and the stock move follows the click on "Đã giao" or "Hoàn giao" ("Chưa ghi kho" and a retry when it fails, the same key each time so a
 // retry never moves stock twice). Both show only when the finance module runs, and the screen never writes a finance table. The core works with AI off; the sales coworker
 // may suggest moving the deal, but never records a decision.
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { ORDER_LINE_INVOICE_ORDERS_MAX, QUOTE_ACCEPTED_VIA, SALES_ORDER_REASON_MAX, vietnamToday, type QuoteAcceptedVia, type QuoteSummary, type SalesOrder, type SalesOrderHandoff, type SalesOrderSummary } from '@ludy/kernel-contract';
+import { ORDER_LINE_INVOICE_ORDERS_MAX, QUOTE_ACCEPTED_VIA, SALES_ORDER_REASON_MAX, vietnamToday, type QuoteAcceptedVia, type QuoteSummary, type SalesOrder, type SalesOrderHandoff, type SalesOrderSummary, type SignEnvelopeBySourceItem } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { DateInput } from './date-input.tsx';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { refreshQuoteQueries } from './quote-send.tsx';
+import { signEnvelopePollMs, useSignAppEnabled } from './quote-sign-handoff.tsx';
+import { OrderSignHandoff } from './order-sign-handoff.tsx';
 import { ErrorText, Field } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { keyFor, type KeyHolder } from '../lib/ads.ts';
@@ -218,9 +220,9 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
     }),
   );
   useEffect(() => {
-    const focusRowIfWithin = () => {
+    const focusIfWithinRow = (target: HTMLElement | null) => {
       const active = document.activeElement;
-      if (!active || active === document.body || rowRef.current?.contains(active)) rowRef.current?.focus();
+      if (!active || active === document.body || rowRef.current?.contains(active)) target?.focus();
     };
     if (confirming && delivery === undefined) {
       cancelRef.current?.focus();
@@ -228,14 +230,14 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
       returnFocus.current = false;
       if (delivery.reversed) {
         moveToPostDeliverFocus.current = false;
-        focusRowIfWithin();
+        focusIfWithinRow(rowRef.current);
       } else if (stock.isPending) {
         // Keep focus anchored on the row while stock.moveFromOrderLine runs: undoRef is disabled until it settles,
         // and browsers ignore focus() on disabled buttons while triggerRef has unmounted.
-        focusRowIfWithin();
+        focusIfWithinRow(rowRef.current);
       } else {
         moveToPostDeliverFocus.current = false;
-        undoRef.current?.focus();
+        focusIfWithinRow(undoRef.current);
       }
     } else if (returnFocus.current && delivery === undefined) {
       returnFocus.current = false;
@@ -533,7 +535,21 @@ function InvoiceLines({ orderId, held }: { orderId: string; held: ReadonlyMap<nu
   );
 }
 
-function OrderRow({ order, canEdit, held }: { order: SalesOrderSummary; canEdit: boolean; held: ReadonlyMap<number, 'draft' | 'issued'> | undefined }) {
+function OrderRow({
+  order,
+  canEdit,
+  held,
+  signEnabled,
+  signEnvelope,
+  signEnvelopeLoading,
+}: {
+  order: SalesOrderSummary;
+  canEdit: boolean;
+  held: ReadonlyMap<number, 'draft' | 'issued'> | undefined;
+  signEnabled: boolean;
+  signEnvelope: SignEnvelopeBySourceItem | null;
+  signEnvelopeLoading: boolean;
+}) {
   const t = useTranslations('quotes.orders');
   const { locale } = useLocaleSetting();
   const [cancelling, setCancelling] = useState(false);
@@ -562,6 +578,15 @@ function OrderRow({ order, canEdit, held }: { order: SalesOrderSummary; canEdit:
           <Button size="sm" variant="outline" onClick={() => setDelivering((v) => !v)} aria-expanded={delivering} data-testid="order-delivery-open">
             {t('delivery.open')}
           </Button>
+        )}
+        {confirmed && (
+          <OrderSignHandoff
+            order={order}
+            canEdit={canEdit}
+            signEnabled={signEnabled}
+            envelope={signEnvelope}
+            envelopeLoading={signEnvelopeLoading}
+          />
         )}
         {confirmed && canEdit && (
           <Button
@@ -594,6 +619,7 @@ function OrderRow({ order, canEdit, held }: { order: SalesOrderSummary; canEdit:
 // The deal's sales orders, newest first, under its quotes.
 export function DealOrders({ dealId, canEdit }: { dealId: string; canEdit: boolean }) {
   const t = useTranslations('quotes.orders');
+  const signEnabled = useSignAppEnabled(true);
   const orders = useQuery(orpc.crm.salesOrders.byDeal.queryOptions({ input: { dealId } }));
   // What Kế toán holds on the lines of the deal's confirmed orders: one read for all of them, only where its module runs. A failed read leaves the screen as it was.
   const confirmedIds = (orders.data ?? []).filter((o) => o.status === 'confirmed').map((o) => o.id).slice(0, ORDER_LINE_INVOICE_ORDERS_MAX);
@@ -602,12 +628,26 @@ export function DealOrders({ dealId, canEdit }: { dealId: string; canEdit: boole
     enabled: confirmedIds.length > 0 && financeInstalled(),
     retry: false,
   });
+  const signOrderChunks = signEnabled && confirmedIds.length > 0 ? [confirmedIds] : [];
+  const signEnvelopeQueries = useQueries({
+    queries: signOrderChunks.map((sourceIds) => ({
+      ...orpc.sign.envelope.by_source.queryOptions({
+        input: { sourceKind: 'crm_order', sourceIds },
+      }),
+      retry: false,
+      refetchInterval: (query: { state: { data: { items: SignEnvelopeBySourceItem[] } | undefined } }) =>
+        signEnabled ? signEnvelopePollMs(query.state.data?.items) : false,
+    })),
+  });
+  const signEnvelopes = signEnvelopeQueries[0];
+  const signByOrderId = new Map((signEnvelopes?.data?.items ?? []).map((item) => [item.sourceId, item] as const));
   const asked = new Set(confirmedIds);
   const heldOf = (orderId: string): ReadonlyMap<number, 'draft' | 'issued'> | undefined => {
     // An order that was not asked (beyond the read's 50) is unknown, never "no draft".
     if (!states.data || !asked.has(orderId)) return undefined;
     return new Map((states.data.orders.find((x) => x.orderId === orderId)?.lines ?? []).map((l) => [l.lineNo, l.state] as const));
   };
+  const signLoading = signEnabled && confirmedIds.length > 0 && Boolean(signEnvelopes?.isPending || signEnvelopes?.isError);
   return (
     <section className="space-y-2" aria-label={t('title')} data-testid="deal-orders">
       <h4 className="text-sm font-medium text-foreground">{t('title')}</h4>
@@ -618,7 +658,15 @@ export function DealOrders({ dealId, canEdit }: { dealId: string; canEdit: boole
       ) : (
         <ul className="space-y-2">
           {orders.data?.map((o) => (
-            <OrderRow key={o.id} order={o} canEdit={canEdit} held={heldOf(o.id)} />
+            <OrderRow
+              key={o.id}
+              order={o}
+              canEdit={canEdit}
+              held={heldOf(o.id)}
+              signEnabled={signEnabled && asked.has(o.id)}
+              signEnvelope={asked.has(o.id) ? (signByOrderId.get(o.id) ?? null) : null}
+              signEnvelopeLoading={asked.has(o.id) ? signLoading : true}
+            />
           ))}
         </ul>
       )}

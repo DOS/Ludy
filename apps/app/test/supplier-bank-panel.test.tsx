@@ -4,7 +4,7 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import type { SupplierBankAccountList } from '@ludy/kernel-contract';
+import type { SupplierBankAccountList, SupplierPayment } from '@ludy/kernel-contract';
 
 const cache = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 
@@ -20,10 +20,18 @@ vi.mock('../src/lib/api.ts', async () => {
         return node([...path, prop]);
       },
     });
-  return { orpc: node([]), client: {}, queryClient: cache.current, errorMessage: (e: unknown) => String(e), isStepUpRequired: () => false };
+  return {
+    orpc: node([]),
+    client: {},
+    queryClient: cache.current,
+    apiFetch: async () => new Response(),
+    errorMessage: (e: unknown) => String(e),
+    isStepUpRequired: () => false,
+  };
 });
 
 const { SupplierBankPanel } = await import('../src/components/supplier-bank-panel.tsx');
+const { SupplierPaymentsPanel } = await import('../src/components/supplier-payments-panel.tsx');
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 
@@ -92,7 +100,86 @@ describe('the bank accounts panel of a supplier', () => {
       ],
       changes: [],
     });
-    expect(html).toContain('••••');
+    expect(html).toContain('aria-hidden="true">••••</span>');
+    expect(html).toContain('<span class="sr-only">Số tài khoản đã xóa</span>');
     expect(html).not.toContain('****');
+  });
+
+  it('hides visual bullets from screen readers and exposes accessible account labels in vi and en', () => {
+    const accounts: SupplierBankAccountList = {
+      accounts: [
+        { id: '00000000-0000-4000-8000-0000000000d4', partyId: PARTY, bankName: 'Vietcombank', last4: '4321', status: 'active', createdAt: '2026-11-18T01:00:00.000Z', retiredAt: null },
+        { id: '00000000-0000-4000-8000-0000000000d5', partyId: PARTY, bankName: 'ACB', last4: '****', status: 'retired', createdAt: '2026-10-01T01:00:00.000Z', retiredAt: '2026-11-18T01:00:00.000Z' },
+      ],
+      changes: [],
+    };
+    const viHtml = render(false, accounts, 'vi');
+    expect(viHtml).toContain('aria-hidden="true">••••4321</span>');
+    expect(viHtml).toContain('<span class="sr-only">Số tài khoản đuôi 4321</span>');
+    expect(viHtml).toContain('aria-hidden="true">••••</span>');
+    expect(viHtml).toContain('<span class="sr-only">Số tài khoản đã xóa</span>');
+
+    const enHtml = render(false, accounts, 'en');
+    expect(enHtml).toContain('aria-hidden="true">••••4321</span>');
+    expect(enHtml).toContain('<span class="sr-only">Account number ending in 4321</span>');
+    expect(enHtml).toContain('aria-hidden="true">••••</span>');
+    expect(enHtml).toContain('<span class="sr-only">Account number erased</span>');
+  });
+});
+
+function renderPayments(payments: SupplierPayment[], locale: 'vi' | 'en' = 'vi'): string {
+  setActiveLocale(locale);
+  cache.current.clear();
+  cache.current.setQueryData(['supplierPayment', 'list', {}], payments);
+  return renderToStaticMarkup(
+    <QueryClientProvider client={cache.current}>
+      <I18nProvider>
+        <SupplierPaymentsPanel names={new Map([[PARTY, 'Cong ty ABC']])} />
+      </I18nProvider>
+    </QueryClientProvider>,
+  );
+}
+
+const makePayment = (id: string, last4: string): SupplierPayment => ({
+  id,
+  partyId: PARTY,
+  purchaseDocumentId: '00000000-0000-4000-8000-0000000000a1',
+  amount: '1500000',
+  currency: 'VND',
+  status: 'approved',
+  bankName: 'Vietcombank',
+  last4,
+  approvedAt: '2026-11-18T01:00:00.000Z',
+  payableAfter: null,
+  holdReason: null,
+  confirmedAt: null,
+  confirmedChannel: null,
+  staleAt: null,
+  cancelledAt: null,
+  paidAt: null,
+  exportedAt: null,
+  exportCount: 0,
+});
+
+describe('the supplier payments panel account masking', () => {
+  it('hides visual bullets from screen readers and provides sr-only labels for normal and erased accounts in vi and en', () => {
+    const payments = [
+      makePayment('00000000-0000-4000-8000-0000000000f1', '4321'),
+      makePayment('00000000-0000-4000-8000-0000000000f2', '****'),
+    ];
+
+    const viHtml = renderPayments(payments, 'vi');
+    expect(viHtml).toContain('<span aria-hidden="true">••••4321</span>');
+    expect(viHtml).toContain('<span class="sr-only">Số tài khoản đuôi 4321</span>');
+    expect(viHtml).toContain('<span aria-hidden="true">••••</span>');
+    expect(viHtml).toContain('<span class="sr-only">Số tài khoản đã xóa</span>');
+    expect(viHtml).not.toContain('****');
+
+    const enHtml = renderPayments(payments, 'en');
+    expect(enHtml).toContain('<span aria-hidden="true">••••4321</span>');
+    expect(enHtml).toContain('<span class="sr-only">Account number ending in 4321</span>');
+    expect(enHtml).toContain('<span aria-hidden="true">••••</span>');
+    expect(enHtml).toContain('<span class="sr-only">Account number erased</span>');
+    expect(enHtml).not.toContain('****');
   });
 });

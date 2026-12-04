@@ -41,12 +41,18 @@ const suite = ADMIN ? describe : describe.skip;
 // The text a member's private note and Vy's answer to it must never reach anyone else with.
 const SECRET = "Tóm tắt riêng: khách đề nghị giảm giá 12%";
 // The only member-Vy definers a tenant login may call, by exact signature: counts for an owner or admin, the cancellation of a member's live runs by an owner, an admin or the system,
-// and crove_meetings.member_vy_media_files (#2874): returns only the sealed run's own meeting's segment file ids; empty otherwise.
+// and ludy_meetings.member_vy_media_files (#2874): returns only the sealed run's own meeting's segment file ids; empty otherwise.
 // All return numbers, ids or one boolean, never text, and refuse every other caller (cases below). A name listed here that does not exist yet is harmless: the check walks the functions that exist.
+// ludy_meetings.erase_drop_private_results (#5950): the owner's erasure drops the private Vy results of the meetings it rewrote, so the erasure (a tenant context) calls it; it deletes rows and returns a count, never
+// text, and refuses every caller but an owner of the org (the case below).
+// ludy_meetings.redact_drop_private_results (#6038): the recorder's redaction drops every member's private Vy results of the meeting it rewrote (the member-scoped drop reaches the caller's own alone), so the redaction (a tenant
+// context) calls it; it deletes rows, cancels running runs and returns a count, never text, and refuses every caller but the recorder of that meeting (the case below).
 const TENANT_CALLABLE = [
-  "crove_kernel.member_vy_private_counts()",
-  "crove_kernel.member_vy_runs_cancel(uuid[],uuid,text,text)",
-  "crove_meetings.member_vy_media_files()",
+  "ludy_kernel.member_vy_private_counts()",
+  "ludy_kernel.member_vy_runs_cancel(uuid[],uuid,text,text)",
+  "ludy_meetings.member_vy_media_files()",
+  "ludy_meetings.erase_drop_private_results(uuid[],uuid[])",
+  "ludy_meetings.redact_drop_private_results(uuid)",
 ];
 // The department roles that grant vy.use (ADR-0049 decision 10, #2612) and the one that does not.
 const VY_ROLES = [
@@ -60,7 +66,7 @@ const VY_ROLES = [
 ];
 
 suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
-  const dbName = `crove_test_member_vy_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_member_vy_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = "";
   let dbIds: DbIdentifiers | undefined;
   let appUrl = "";
@@ -142,7 +148,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
     name,
     url: () => appUrl,
     enter: (c) =>
-      c.query("SELECT crove_kernel.enter_user_context($1::uuid, $2::text)", [
+      c.query("SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)", [
         orgId,
         contextToken(userId(), orgId),
       ]),
@@ -151,14 +157,14 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
     name: "the system context",
     url: () => workerUrl,
     enter: (c) =>
-      c.query("SELECT crove_kernel.enter_system_context($1::uuid)", [orgId]),
+      c.query("SELECT ludy_kernel.enter_system_context($1::uuid)", [orgId]),
   };
   const agentActor: Actor = {
     name: "an org-chart agent context",
     url: () => workerUrl,
     enter: (c) =>
       c.query(
-        "SELECT crove_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)",
+        "SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)",
         [orgId, agent.agentId, agent.runId],
       ),
   };
@@ -191,7 +197,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
     (
       await admin((c) =>
         c.query<{ ok: boolean }>(
-          "SELECT crove_kernel.member_has_permission($1::uuid, $2::uuid, $3::text) AS ok",
+          "SELECT ludy_kernel.member_has_permission($1::uuid, $2::uuid, $3::text) AS ok",
           [orgId, user, permission],
         ),
       )
@@ -210,8 +216,8 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
     dbIds = await resolveDbIdentifiers(adminUrl);
     FEAT = await admin((c) => aiRunFeature(c));
     await setActiveRolePasswords(adminUrl, {
-      crove_app: "test-app-pw",
-      crove_worker: "test-worker-pw",
+      ludy_app: "test-app-pw",
+      ludy_worker: "test-worker-pw",
     }, dbIds);
     const login = (username: string, password: string) => {
       const url = new URL(adminUrl);
@@ -219,8 +225,8 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
       url.password = password;
       return url.toString();
     };
-    appUrl = login("crove_app", "test-app-pw");
-    workerUrl = login("crove_worker", "test-worker-pw");
+    appUrl = login("ludy_app", "test-app-pw");
+    workerUrl = login("ludy_worker", "test-worker-pw");
     const runtimeFor = (url: string) => {
       const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
       pools.push(pool);
@@ -252,12 +258,12 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
     await admin(async (c) => {
       branch = (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`,
+          `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`,
           [orgId, users.owner],
         )
       ).rows[0]?.id as string;
       await c.query(
-        `INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'viewer'), ($1, $6, 'member'), ($1, $7, 'member')`,
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'viewer'), ($1, $6, 'member'), ($1, $7, 'member')`,
         [
           orgId,
           users.admin,
@@ -269,23 +275,23 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
         ],
       );
       await c.query(
-        `INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`,
+        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`,
         [orgId, users.limited, branch, users.owner],
       );
       const found = await c.query<{ r: string; w: boolean }>(`
-        SELECT 'results' AS r, to_regclass('crove_kernel.member_vy_result') IS NOT NULL AS w
-        UNION ALL SELECT 'memory', to_regclass('crove_kernel.member_vy_memory') IS NOT NULL
-        UNION ALL SELECT 'override', to_regclass('crove_kernel.member_permission_override') IS NOT NULL
-        UNION ALL SELECT 'kind', EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'crove_kernel.agent'::regclass AND attname = 'kind' AND NOT attisdropped)
-        UNION ALL SELECT 'permission', to_regprocedure('crove_kernel.member_has_permission(uuid,uuid,text)') IS NOT NULL
-        UNION ALL SELECT 'memberEntry', to_regprocedure('crove_kernel.enter_member_vy_context(uuid,uuid,uuid)') IS NOT NULL
-        UNION ALL SELECT 'resultBind', EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('crove_kernel.member_vy_result') AND tgname = 'member_vy_result_bind' AND NOT tgisinternal)
-        UNION ALL SELECT 'catalog', to_regclass('crove_kernel.permission_catalog') IS NOT NULL AND to_regclass('crove_kernel.permission_default') IS NOT NULL`);
+        SELECT 'results' AS r, to_regclass('ludy_kernel.member_vy_result') IS NOT NULL AS w
+        UNION ALL SELECT 'memory', to_regclass('ludy_kernel.member_vy_memory') IS NOT NULL
+        UNION ALL SELECT 'override', to_regclass('ludy_kernel.member_permission_override') IS NOT NULL
+        UNION ALL SELECT 'kind', EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'ludy_kernel.agent'::regclass AND attname = 'kind' AND NOT attisdropped)
+        UNION ALL SELECT 'permission', to_regprocedure('ludy_kernel.member_has_permission(uuid,uuid,text)') IS NOT NULL
+        UNION ALL SELECT 'memberEntry', to_regprocedure('ludy_kernel.enter_member_vy_context(uuid,uuid,uuid)') IS NOT NULL
+        UNION ALL SELECT 'resultBind', EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('ludy_kernel.member_vy_result') AND tgname = 'member_vy_result_bind' AND NOT tgisinternal)
+        UNION ALL SELECT 'catalog', to_regclass('ludy_kernel.permission_catalog') IS NOT NULL AND to_regclass('ludy_kernel.permission_default') IS NOT NULL`);
       for (const row of found.rows) has[row.r as keyof typeof has] = row.w;
       hasSystemFeature =
         (
           await c.query<{ w: boolean }>(
-            "SELECT to_regclass('crove_kernel.member_vy_system_feature') IS NOT NULL AS w",
+            "SELECT to_regclass('ludy_kernel.member_vy_system_feature') IS NOT NULL AS w",
           )
         ).rows[0]?.w === true;
     });
@@ -330,19 +336,19 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
   it("has no member-mode context before stage B, and only the worker enters it after", async () => {
     const { rows } = await admin((c) =>
       c.query<{ n: string }>(
-        `SELECT p.oid::regprocedure::text AS n FROM pg_proc p WHERE p.pronamespace = 'crove_kernel'::regnamespace AND p.proname LIKE 'enter\\_member\\_vy%'`,
+        `SELECT p.oid::regprocedure::text AS n FROM pg_proc p WHERE p.pronamespace = 'ludy_kernel'::regnamespace AND p.proname LIKE 'enter\\_member\\_vy%'`,
       ),
     );
     expect(
       rows.map((r) => r.n),
       "enter_member_vy_context arrives with stage B, with its own invariant step first",
-    ).toEqual(["crove_kernel.enter_member_vy_context(uuid,uuid,uuid)"]);
+    ).toEqual(["ludy_kernel.enter_member_vy_context(uuid,uuid,uuid)"]);
     // The same ids that a worker would pass: the API login, the system and an org-chart agent context all refuse them.
     for (const actor of [author, ...others.filter((o) => o !== system)]) {
       const entered = await outcome(
         run(actor, (c) =>
           c.query(
-            "SELECT crove_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)",
+            "SELECT ludy_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)",
             [orgId, agent.agentId, agent.runId],
           ),
         ),
@@ -358,7 +364,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
         async () => {},
         (c) =>
           c.query(
-            "SELECT crove_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)",
+            "SELECT ludy_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)",
             [orgId, agent.agentId, agent.runId],
           ),
       ),
@@ -381,7 +387,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
       }>(
         `SELECT p.oid::regprocedure::text AS fn, p.prosecdef AS definer, p.proconfig AS config,
                 has_function_privilege('public', p.oid, 'EXECUTE') AS public_exec,
-                has_function_privilege('crove_tenant', p.oid, 'EXECUTE') AS tenant_exec
+                has_function_privilege('ludy_tenant', p.oid, 'EXECUTE') AS tenant_exec
          FROM pg_proc p
          WHERE p.proname LIKE '%member\\_vy%' OR p.proname = 'member_has_permission'
             OR (p.prosecdef AND p.prosrc ~ 'member_vy_(result|memory)')`,
@@ -389,12 +395,12 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
     );
     // The permission function has one signature, so the guarded cases below cannot go quiet on a renamed one; override and permission arrive together.
     const permFns = rows
-      .filter((f) => f.fn.startsWith("crove_kernel.member_has_permission("))
+      .filter((f) => f.fn.startsWith("ludy_kernel.member_has_permission("))
       .map((f) => f.fn);
     expect(
       permFns,
       "member_has_permission has exactly the signature the cases call",
-    ).toEqual(["crove_kernel.member_has_permission(uuid,uuid,text)"]);
+    ).toEqual(["ludy_kernel.member_has_permission(uuid,uuid,text)"]);
     expect(
       has.permission,
       "member_has_permission and member_permission_override arrive together",
@@ -402,7 +408,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
     for (const f of rows) {
       // A function that decides who holds a permission is no definer once the tenant role may call it: it would answer for any org.
       if (
-        f.fn.startsWith("crove_kernel.member_has_permission(") &&
+        f.fn.startsWith("ludy_kernel.member_has_permission(") &&
         f.tenant_exec
       )
         expect(
@@ -436,15 +442,15 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
         `SELECT p.prosecdef AS definer,
                 p.proconfig AS config,
                 pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') AS public_exec,
-                pg_catalog.has_function_privilege('crove_tenant', p.oid, 'EXECUTE') AS tenant_exec,
-                pg_catalog.has_function_privilege('crove_app', p.oid, 'EXECUTE') AS app_exec,
-                pg_catalog.has_function_privilege('crove_worker', p.oid, 'EXECUTE') AS worker_exec,
-                pg_catalog.has_function_privilege('crove_definer_tenant', p.oid, 'EXECUTE') AS definer_tenant_exec
+                pg_catalog.has_function_privilege('ludy_tenant', p.oid, 'EXECUTE') AS tenant_exec,
+                pg_catalog.has_function_privilege('ludy_app', p.oid, 'EXECUTE') AS app_exec,
+                pg_catalog.has_function_privilege('ludy_worker', p.oid, 'EXECUTE') AS worker_exec,
+                pg_catalog.has_function_privilege('ludy_definer_tenant', p.oid, 'EXECUTE') AS definer_tenant_exec
            FROM pg_catalog.pg_proc p
-          WHERE p.oid = pg_catalog.to_regprocedure('crove_notes.note_discard_vy()')`,
+          WHERE p.oid = pg_catalog.to_regprocedure('ludy_notes.note_discard_vy()')`,
       ),
     );
-    expect(discardRows, 'crove_notes.note_discard_vy() exists').toHaveLength(1);
+    expect(discardRows, 'ludy_notes.note_discard_vy() exists').toHaveLength(1);
     expect(discardRows[0]).toEqual({
       definer: true,
       config: ['search_path=pg_catalog, pg_temp'],
@@ -471,23 +477,23 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
           await c.query("SET session_replication_role = replica");
           agentId = randomUUID();
           await c.query(
-            `INSERT INTO crove_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
+            `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
             [orgId, agentId, users.author],
           );
         }
         await c.query(
-          `INSERT INTO crove_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, finished_at${FEAT.cols})
+          `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, finished_at${FEAT.cols})
            VALUES ($1, $2, $3, 'notes', 'succeeded', true, now() - interval '10 minutes', now() - interval '5 minutes', now() - interval '6 minutes'${FEAT.vals})`,
           [orgId, ids.subject, agentId],
         );
         await c.query("SET session_replication_role = DEFAULT");
         await c.query(
-          `INSERT INTO crove_kernel.member_vy_result (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, expires_at)
+          `INSERT INTO ludy_kernel.member_vy_result (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, expires_at)
            VALUES ($1, $2, $3, $4, 'notes.summary', 'note', $5, 'ready', $6, true, true, now() + interval '30 days')`,
           [orgId, ids.result, users.author, ids.subject, randomUUID(), SECRET],
         );
         await c.query(
-          `INSERT INTO crove_kernel.member_vy_memory (org_id, id, member_user_id, body) VALUES ($1, $2, $3, 'Tóm tắt ngắn')`,
+          `INSERT INTO ludy_kernel.member_vy_memory (org_id, id, member_user_id, body) VALUES ($1, $2, $3, 'Tóm tắt ngắn')`,
           [orgId, ids.memory, users.author],
         );
       });
@@ -497,12 +503,12 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
       const seen = await run(author, async (c) => ({
         results: (
           await c.query<{ id: string }>(
-            "SELECT id FROM crove_kernel.member_vy_result",
+            "SELECT id FROM ludy_kernel.member_vy_result",
           )
         ).rows.map((r) => r.id),
         memory: (
           await c.query<{ id: string }>(
-            "SELECT id FROM crove_kernel.member_vy_memory",
+            "SELECT id FROM ludy_kernel.member_vy_memory",
           )
         ).rows.map((r) => r.id),
       }));
@@ -513,20 +519,20 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
       for (const actor of others) {
         const seen = await run(actor, async (c) => ({
           results: (
-            await c.query("SELECT id FROM crove_kernel.member_vy_result")
+            await c.query("SELECT id FROM ludy_kernel.member_vy_result")
           ).rowCount,
           byId: (
             await c.query(
-              "SELECT body FROM crove_kernel.member_vy_result WHERE id = $1",
+              "SELECT body FROM ludy_kernel.member_vy_result WHERE id = $1",
               [ids.result],
             )
           ).rowCount,
           memory: (
-            await c.query("SELECT id FROM crove_kernel.member_vy_memory")
+            await c.query("SELECT id FROM ludy_kernel.member_vy_memory")
           ).rowCount,
           memoryById: (
             await c.query(
-              "SELECT body FROM crove_kernel.member_vy_memory WHERE id = $1",
+              "SELECT body FROM ludy_kernel.member_vy_memory WHERE id = $1",
               [ids.memory],
             )
           ).rowCount,
@@ -545,7 +551,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
         const changes = await run(actor, async (c) => {
           const update = await outcome(
             c.query(
-              `UPDATE crove_kernel.member_vy_result SET body = 'đổi' WHERE id = $1`,
+              `UPDATE ludy_kernel.member_vy_result SET body = 'đổi' WHERE id = $1`,
               [ids.result],
             ),
           );
@@ -553,7 +559,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
           await c.query("BEGIN");
           await actor.enter(c);
           const remove = await outcome(
-            c.query("DELETE FROM crove_kernel.member_vy_memory WHERE id = $1", [
+            c.query("DELETE FROM ludy_kernel.member_vy_memory WHERE id = $1", [
               ids.memory,
             ]),
           );
@@ -562,7 +568,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
           await actor.enter(c);
           const insert = await outcome(
             c.query(
-              `INSERT INTO crove_kernel.member_vy_memory (org_id, id, member_user_id, body) VALUES ($1, $2, $3, 'Ghi hộ người khác')`,
+              `INSERT INTO ludy_kernel.member_vy_memory (org_id, id, member_user_id, body) VALUES ($1, $2, $3, 'Ghi hộ người khác')`,
               [orgId, randomUUID(), users.author],
             ),
           );
@@ -588,21 +594,21 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
       const own = await outcome(
         run(author, (c) =>
           c.query(
-            `INSERT INTO crove_kernel.member_vy_memory (org_id, id, member_user_id, body) VALUES ($1, $2, $3, 'Gọi khách là anh')`,
+            `INSERT INTO ludy_kernel.member_vy_memory (org_id, id, member_user_id, body) VALUES ($1, $2, $3, 'Gọi khách là anh')`,
             [orgId, randomUUID(), users.author],
           ),
         ),
       );
       expect(own.ok, "the member writing their own memory").toBe(true);
       const kept = await admin((c) =>
-        c.query("SELECT id FROM crove_kernel.member_vy_memory WHERE id = $1", [
+        c.query("SELECT id FROM ludy_kernel.member_vy_memory WHERE id = $1", [
           ids.memory,
         ]),
       );
       expect(kept.rowCount, "the memory is untouched").toBe(1);
       const after = await admin((c) =>
         c.query<{ body: string }>(
-          "SELECT body FROM crove_kernel.member_vy_result WHERE id = $1",
+          "SELECT body FROM ludy_kernel.member_vy_result WHERE id = $1",
           [ids.result],
         ),
       );
@@ -620,17 +626,17 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
         const agentId = randomUUID();
         if (has.kind) {
           await c.query(
-            `INSERT INTO crove_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
+            `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
             [orgId, agentId, users.limited],
           );
         }
         await c.query(
-          `INSERT INTO crove_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, finished_at${FEAT.cols})
+          `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, finished_at${FEAT.cols})
            VALUES ($1, $2, $3, 'notes', 'succeeded', true, now() - interval '10 minutes', now() - interval '5 minutes', now() - interval '6 minutes'${FEAT.vals})`,
           [orgId, runId, agentId],
         );
         await c.query(
-          `INSERT INTO crove_kernel.member_vy_result (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, expires_at)
+          `INSERT INTO ludy_kernel.member_vy_result (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, expires_at)
            VALUES ($1, $2, $3, $4, 'notes.summary', 'note', $5, 'ready', 'Ghi chú', true, false, now() + interval '30 days')`,
           [orgId, rid, users.limited, runId, randomUUID()],
         );
@@ -643,7 +649,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
       const raise = await outcome(
         run(limited, (c) =>
           c.query(
-            "UPDATE crove_kernel.member_vy_result SET private_read = true WHERE id = $1",
+            "UPDATE ludy_kernel.member_vy_result SET private_read = true WHERE id = $1",
             [rid],
           ),
         ),
@@ -655,12 +661,12 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
       const result = await outcome(
         inContext(limited.url(), limited.enter, async (c) => {
           await c.query(
-            "UPDATE crove_kernel.member_vy_result SET private_read = true WHERE id = $1",
+            "UPDATE ludy_kernel.member_vy_result SET private_read = true WHERE id = $1",
             [rid],
           );
           const clear = await outcome(
             c.query(
-              "UPDATE crove_kernel.member_vy_result SET private_read = false WHERE id = $1",
+              "UPDATE ludy_kernel.member_vy_result SET private_read = false WHERE id = $1",
               [rid],
             ),
           );
@@ -674,13 +680,13 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
       // The run's own flag, when the column exists: the trigger holds for any writer.
       const column = await admin((c) =>
         c.query(
-          `SELECT 1 FROM pg_attribute WHERE attrelid = 'crove_kernel.ai_run'::regclass AND attname = 'private_read' AND NOT attisdropped`,
+          `SELECT 1 FROM pg_attribute WHERE attrelid = 'ludy_kernel.ai_run'::regclass AND attname = 'private_read' AND NOT attisdropped`,
         ),
       );
       if (column.rowCount) {
         const cleared = await admin(async (c) => {
           const raised = await c.query(
-            "UPDATE crove_kernel.ai_run SET private_read = true WHERE org_id = $1 AND id = $2",
+            "UPDATE ludy_kernel.ai_run SET private_read = true WHERE org_id = $1 AND id = $2",
             [orgId, runId],
           );
           expect(
@@ -689,7 +695,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
           ).toBe(1);
           return outcome(
             c.query(
-              "UPDATE crove_kernel.ai_run SET private_read = false WHERE org_id = $1 AND id = $2",
+              "UPDATE ludy_kernel.ai_run SET private_read = false WHERE org_id = $1 AND id = $2",
               [orgId, runId],
             ),
           );
@@ -706,13 +712,13 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
   it("answers member_vy_private_counts to owners and admins only, with ids and numbers", async () => {
     const found = await admin((c) =>
       c.query<{ fn: string; result: string }>(
-        `SELECT p.oid::regprocedure::text AS fn, pg_get_function_result(p.oid) AS result FROM pg_proc p WHERE p.pronamespace = 'crove_kernel'::regnamespace AND p.proname = 'member_vy_private_counts'`,
+        `SELECT p.oid::regprocedure::text AS fn, pg_get_function_result(p.oid) AS result FROM pg_proc p WHERE p.pronamespace = 'ludy_kernel'::regnamespace AND p.proname = 'member_vy_private_counts'`,
       ),
     );
     expect(
       found.rows.map((r) => r.fn),
       "one counts function, with no arguments",
-    ).toEqual(["crove_kernel.member_vy_private_counts()"]);
+    ).toEqual(["ludy_kernel.member_vy_private_counts()"]);
     if (!found.rows[0]) return;
     const columns = [
       ...found.rows[0].result.matchAll(
@@ -729,7 +735,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
     ]) {
       const ok = await outcome(
         run(actor, (c) =>
-          c.query("SELECT * FROM crove_kernel.member_vy_private_counts()"),
+          c.query("SELECT * FROM ludy_kernel.member_vy_private_counts()"),
         ),
       );
       expect(
@@ -744,10 +750,74 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
     ]) {
       const refused = await outcome(
         run(actor, (c) =>
-          c.query("SELECT * FROM crove_kernel.member_vy_private_counts()"),
+          c.query("SELECT * FROM ludy_kernel.member_vy_private_counts()"),
         ),
       );
       expect(refused, `${actor.name} asking for the counts`).toMatchObject({
+        ok: false,
+        code: "42501",
+      });
+    }
+  });
+
+  // The owner's erasure drops the private results of the meetings it rewrote (#5950): a count and nothing else, for an owner of the org alone.
+  it("lets only an owner of the org call erase_drop_private_results, and returns a count", async () => {
+    const found = await admin((c) =>
+      c.query<{ fn: string; result: string }>(
+        `SELECT p.oid::regprocedure::text AS fn, pg_get_function_result(p.oid) AS result FROM pg_proc p WHERE p.pronamespace = 'ludy_meetings'::regnamespace AND p.proname = 'erase_drop_private_results'`,
+      ),
+    );
+    // The function arrives with the change that follows this one: until then there is nothing to call.
+    if (!found.rows[0]) return;
+    expect(
+      found.rows.map((r) => r.fn),
+      "one erase function with this signature",
+    ).toEqual(["ludy_meetings.erase_drop_private_results(uuid[],uuid[])"]);
+    expect(found.rows[0].result, "it answers a count and nothing else").toBe("integer");
+    const call = "SELECT ludy_meetings.erase_drop_private_results(ARRAY[]::uuid[], ARRAY[]::uuid[]) AS n";
+    const ok = await outcome(run(member("an owner", () => users.owner), (c) => c.query(call)));
+    expect(ok.ok, "an owner calling it with nothing to drop (positive control)").toBe(true);
+    for (const actor of [
+      member("an admin", () => users.admin),
+      member("another member", () => users.member),
+      member("a viewer", () => users.viewer),
+      agentActor,
+      system,
+    ]) {
+      const refused = await outcome(run(actor, (c) => c.query(call)));
+      expect(refused, `${actor.name} calling it`).toMatchObject({
+        ok: false,
+        code: "42501",
+      });
+    }
+  });
+
+  // The recorder's redaction drops every member's private results of the meeting it rewrote (#6038): a count and nothing else, for the recorder of that meeting alone. The positive control (a real recorder with
+  // a real meeting) is the db test of the change that adds the function; here the guard is pinned: no one of this fixture records the meeting asked about, and the owner is no exception.
+  it("lets only the recorder of the meeting call redact_drop_private_results, and returns a count", async () => {
+    const found = await admin((c) =>
+      c.query<{ fn: string; result: string }>(
+        `SELECT p.oid::regprocedure::text AS fn, pg_get_function_result(p.oid) AS result FROM pg_proc p WHERE p.pronamespace = 'ludy_meetings'::regnamespace AND p.proname = 'redact_drop_private_results'`,
+      ),
+    );
+    // The function arrives with the change that follows this one: until then there is nothing to call.
+    if (!found.rows[0]) return;
+    expect(
+      found.rows.map((r) => r.fn),
+      "one redact function with this signature",
+    ).toEqual(["ludy_meetings.redact_drop_private_results(uuid)"]);
+    expect(found.rows[0].result, "it answers a count and nothing else").toBe("integer");
+    const call = "SELECT ludy_meetings.redact_drop_private_results(gen_random_uuid()) AS n";
+    for (const actor of [
+      member("an owner", () => users.owner),
+      member("an admin", () => users.admin),
+      member("another member", () => users.member),
+      member("a viewer", () => users.viewer),
+      agentActor,
+      system,
+    ]) {
+      const refused = await outcome(run(actor, (c) => c.query(call)));
+      expect(refused, `${actor.name} calling it for a meeting it does not record`).toMatchObject({
         ok: false,
         code: "42501",
       });
@@ -758,13 +828,13 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
   it("lets only an owner, an admin or the system end a member's live runs, and returns a number", async () => {
     const found = await admin((c) =>
       c.query<{ fn: string; result: string }>(
-        `SELECT p.oid::regprocedure::text AS fn, pg_get_function_result(p.oid) AS result FROM pg_proc p WHERE p.pronamespace = 'crove_kernel'::regnamespace AND p.proname = 'member_vy_runs_cancel'`,
+        `SELECT p.oid::regprocedure::text AS fn, pg_get_function_result(p.oid) AS result FROM pg_proc p WHERE p.pronamespace = 'ludy_kernel'::regnamespace AND p.proname = 'member_vy_runs_cancel'`,
       ),
     );
     expect(
       found.rows.map((r) => r.fn),
       "one cancel function with this signature",
-    ).toEqual(["crove_kernel.member_vy_runs_cancel(uuid[],uuid,text,text)"]);
+    ).toEqual(["ludy_kernel.member_vy_runs_cancel(uuid[],uuid,text,text)"]);
     if (!found.rows[0]) return;
     expect(found.rows[0].result, "it answers a count and nothing else").toBe(
       "bigint",
@@ -773,7 +843,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
       outcome(
         run(actor, (c) =>
           c.query(
-            "SELECT crove_kernel.member_vy_runs_cancel(NULL, $1::uuid, NULL, $2::text)",
+            "SELECT ludy_kernel.member_vy_runs_cancel(NULL, $1::uuid, NULL, $2::text)",
             [users.author, "TEST"],
           ),
         ),
@@ -810,7 +880,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
         const refused = await outcome(
           run(actor, (c) =>
             c.query(
-              `SELECT crove_kernel.member_vy_runs_cancel(${args})`,
+              `SELECT ludy_kernel.member_vy_runs_cancel(${args})`,
               values,
             ),
           ),
@@ -831,7 +901,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
         member("an owner", () => users.owner),
         (c) =>
           c.query(
-            `SELECT crove_kernel.member_vy_runs_cancel(NULL, $1::uuid, NULL, 'free text')`,
+            `SELECT ludy_kernel.member_vy_runs_cancel(NULL, $1::uuid, NULL, 'free text')`,
             [users.author],
           ),
       ),
@@ -844,11 +914,11 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
       const agentId = randomUUID();
       const runId = randomUUID();
       await c.query(
-        `INSERT INTO crove_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
+        `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
         [orgId, agentId, randomUUID()],
       );
       await c.query(
-        `INSERT INTO crove_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at${FEAT.cols}) VALUES ($1, $2, $3, 'notes', 'running', true, now(), now() + interval '30 minutes'${FEAT.vals})`,
+        `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at${FEAT.cols}) VALUES ($1, $2, $3, 'notes', 'running', true, now(), now() + interval '30 minutes'${FEAT.vals})`,
         [orgId, runId, agentId],
       );
       return { agentId, runId };
@@ -859,13 +929,13 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
     const ended = await inContext(
       appUrl,
       (c) =>
-        c.query("SELECT crove_kernel.enter_user_context($1::uuid, $2::text)", [
+        c.query("SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)", [
           otherOrg,
           contextToken(users.viewer, otherOrg),
         ]),
       (c) =>
         c.query<{ n: string }>(
-          "SELECT crove_kernel.member_vy_runs_cancel(ARRAY[$1::uuid], NULL, $2::text, $3::text) AS n",
+          "SELECT ludy_kernel.member_vy_runs_cancel(ARRAY[$1::uuid], NULL, $2::text, $3::text) AS n",
           [seeded.agentId, "notes", "TEST"],
         ),
     );
@@ -874,7 +944,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
     );
     const still = await admin((c) =>
       c.query<{ status: string }>(
-        "SELECT status FROM crove_kernel.ai_run WHERE org_id = $1 AND id = $2",
+        "SELECT status FROM ludy_kernel.ai_run WHERE org_id = $1 AND id = $2",
         [orgId, seeded.runId],
       ),
     );
@@ -894,7 +964,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
           actor.enter,
           (c) =>
             c.query(
-              `INSERT INTO crove_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, $3, 'Vy', 'member_vy', $4, $5) RETURNING id`,
+              `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, $3, 'Vy', 'member_vy', $4, $5) RETURNING id`,
               [orgId, randomUUID(), template, memberUser, memberUser],
             ),
           false,
@@ -958,7 +1028,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
       const retag = await outcome(
         admin((c) =>
           c.query(
-            `UPDATE crove_kernel.agent SET kind = 'member_vy', member_user_id = $3 WHERE org_id = $1 AND id = $2`,
+            `UPDATE ludy_kernel.agent SET kind = 'member_vy', member_user_id = $3 WHERE org_id = $1 AND id = $2`,
             [orgId, agent.agentId, users.vyUser],
           ),
         ),
@@ -974,12 +1044,12 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
           async (c) => {
             const id = randomUUID();
             await c.query(
-              `INSERT INTO crove_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
+              `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
               [orgId, id, users.vyUser],
             );
             const second = await outcome(
               c.query(
-                `INSERT INTO crove_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy hai', 'member_vy', $3, $3)`,
+                `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy hai', 'member_vy', $3, $3)`,
                 [orgId, randomUUID(), users.vyUser],
               ),
             );
@@ -987,12 +1057,12 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
             await c.query("BEGIN");
             await vyUser.enter(c);
             await c.query(
-              `INSERT INTO crove_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
+              `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
               [orgId, id, users.vyUser],
             );
             const flip = await outcome(
               c.query(
-                `UPDATE crove_kernel.agent SET kind = 'org_chart' WHERE org_id = $1 AND id = $2`,
+                `UPDATE ludy_kernel.agent SET kind = 'org_chart' WHERE org_id = $1 AND id = $2`,
                 [orgId, id],
               ),
             );
@@ -1000,12 +1070,12 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
             await c.query("BEGIN");
             await vyUser.enter(c);
             await c.query(
-              `INSERT INTO crove_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
+              `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
               [orgId, id, users.vyUser],
             );
             const move = await outcome(
               c.query(
-                `UPDATE crove_kernel.agent SET member_user_id = $3 WHERE org_id = $1 AND id = $2`,
+                `UPDATE ludy_kernel.agent SET member_user_id = $3 WHERE org_id = $1 AND id = $2`,
                 [orgId, id, users.member],
               ),
             );
@@ -1036,11 +1106,11 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
             const agentId = randomUUID();
             const runId = randomUUID();
             await c.query(
-              `INSERT INTO crove_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
+              `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
               [orgId, agentId, users.vyUser],
             );
             await c.query(
-              `INSERT INTO crove_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at${FEAT.cols}) VALUES ($1, $2, $3, 'notes', 'running', true, now(), now() + interval '30 minutes'${FEAT.vals})`,
+              `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at${FEAT.cols}) VALUES ($1, $2, $3, 'notes', 'running', true, now(), now() + interval '30 minutes'${FEAT.vals})`,
               [orgId, runId, agentId],
             );
             return { agentId, runId };
@@ -1059,7 +1129,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
             async () => {},
             (c) =>
               c.query(
-                "SELECT crove_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)",
+                "SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)",
                 [orgId, agentId, runId],
               ),
           ),
@@ -1078,7 +1148,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
           async (c) =>
             (
               await c.query(
-                "SELECT id FROM crove_kernel.ai_run WHERE id = $1",
+                "SELECT id FROM ludy_kernel.ai_run WHERE id = $1",
                 [runId],
               )
             ).rowCount,
@@ -1090,7 +1160,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
             async (c) =>
               (
                 await c.query(
-                  "SELECT id FROM crove_kernel.ai_run WHERE id = $1",
+                  "SELECT id FROM ludy_kernel.ai_run WHERE id = $1",
                   [runId],
                 )
               ).rowCount,
@@ -1109,7 +1179,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
           const forged = await outcome(
             inContext(actor.url(), actor.enter, (c) =>
               c.query(
-                `INSERT INTO crove_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at${FEAT.cols}) VALUES ($1, $2, $3, 'notes', 'running', true, now(), now() + interval '30 minutes'${FEAT.vals})`,
+                `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at${FEAT.cols}) VALUES ($1, $2, $3, 'notes', 'running', true, now(), now() + interval '30 minutes'${FEAT.vals})`,
                 [orgId, randomUUID(), agentId],
               ),
             ),
@@ -1123,7 +1193,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
         const seat = await outcome(
           admin((c) =>
             c.query(
-              `INSERT INTO crove_kernel."position" (org_id, id, title, module, role_key, holder_agent_id) VALUES ($1, $2, 'Ghế thử', 'finance', 'finance.chief_accountant', $3)`,
+              `INSERT INTO ludy_kernel."position" (org_id, id, title, module, role_key, holder_agent_id) VALUES ($1, $2, 'Ghế thử', 'finance', 'finance.chief_accountant', $3)`,
               [orgId, randomUUID(), agentId],
             ),
           ),
@@ -1137,11 +1207,11 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
         await admin(async (c) => {
           await c.query("SET session_replication_role = replica");
           await c.query(
-            "DELETE FROM crove_kernel.ai_run WHERE org_id = $1 AND agent_id = $2",
+            "DELETE FROM ludy_kernel.ai_run WHERE org_id = $1 AND agent_id = $2",
             [orgId, agentId],
           );
           await c.query(
-            "DELETE FROM crove_kernel.agent WHERE org_id = $1 AND id = $2",
+            "DELETE FROM ludy_kernel.agent WHERE org_id = $1 AND id = $2",
             [orgId, agentId],
           );
         });
@@ -1165,7 +1235,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
       }
       await admin((c) =>
         c.query(
-          `INSERT INTO crove_kernel.member_permission_override (org_id, user_id, permission, allowed, set_by) VALUES ($1, $2, 'vy.use', false, $3)`,
+          `INSERT INTO ludy_kernel.member_permission_override (org_id, user_id, permission, allowed, set_by) VALUES ($1, $2, 'vy.use', false, $3)`,
           [orgId, users.member, users.owner],
         ),
       );
@@ -1181,7 +1251,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
         ).toBe(true);
         await admin((c) =>
           c.query(
-            `INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, granted_by) VALUES ($1, $2, 'crm.sales', $3)`,
+            `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, granted_by) VALUES ($1, $2, 'crm.sales', $3)`,
             [orgId, users.member, users.owner],
           ),
         );
@@ -1192,13 +1262,13 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
       } finally {
         await admin((c) =>
           c.query(
-            `DELETE FROM crove_kernel.role_assignment WHERE org_id = $1 AND user_id = $2 AND role_key = 'crm.sales'`,
+            `DELETE FROM ludy_kernel.role_assignment WHERE org_id = $1 AND user_id = $2 AND role_key = 'crm.sales'`,
             [orgId, users.member],
           ),
         );
         await admin((c) =>
           c.query(
-            `DELETE FROM crove_kernel.member_permission_override WHERE org_id = $1 AND user_id = $2`,
+            `DELETE FROM ludy_kernel.member_permission_override WHERE org_id = $1 AND user_id = $2`,
             [orgId, users.member],
           ),
         );
@@ -1212,7 +1282,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
           // external_accountant is an entity role: its assignment names the branch.
           await admin((c) =>
             c.query(
-              `INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, $3, $4, $5)`,
+              `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, $3, $4, $5)`,
               [
                 orgId,
                 users.viewer,
@@ -1227,7 +1297,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
           } finally {
             await admin((c) =>
               c.query(
-                `DELETE FROM crove_kernel.role_assignment WHERE org_id = $1 AND user_id = $2 AND role_key = $3`,
+                `DELETE FROM ludy_kernel.role_assignment WHERE org_id = $1 AND user_id = $2 AND role_key = $3`,
                 [orgId, users.viewer, role],
               ),
             );
@@ -1238,7 +1308,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
       // A role that grants vy.use and a real permission gives a viewer vy.use and nothing else.
       await admin((c) =>
         c.query(
-          `INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, granted_by) VALUES ($1, $2, 'finance.chief_accountant', $3)`,
+          `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, granted_by) VALUES ($1, $2, 'finance.chief_accountant', $3)`,
           [orgId, users.viewer, users.owner],
         ),
       );
@@ -1254,7 +1324,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
       } finally {
         await admin((c) =>
           c.query(
-            `DELETE FROM crove_kernel.role_assignment WHERE org_id = $1 AND user_id = $2`,
+            `DELETE FROM ludy_kernel.role_assignment WHERE org_id = $1 AND user_id = $2`,
             [orgId, users.viewer],
           ),
         );
@@ -1268,7 +1338,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
       await expect(
         admin((c) =>
           c.query(
-            "SELECT crove_kernel.role_assignment_check($1::uuid, $2::uuid, 'viewer', 'social.marketer', NULL)",
+            "SELECT ludy_kernel.role_assignment_check($1::uuid, $2::uuid, 'viewer', 'social.marketer', NULL)",
             [orgId, users.viewer],
           ),
         ),
@@ -1276,14 +1346,14 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
       await expect(
         admin((c) =>
           c.query(
-            "SELECT crove_kernel.role_assignment_check($1::uuid, $2::uuid, 'viewer', 'social.marketer', $3::uuid)",
+            "SELECT ludy_kernel.role_assignment_check($1::uuid, $2::uuid, 'viewer', 'social.marketer', $3::uuid)",
             [orgId, users.viewer, branch],
           ),
         ),
       ).rejects.toThrow(/ROLE_SCOPE_NOT_ALLOWED/);
       await admin((c) =>
         c.query(
-          "INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, granted_by) VALUES ($1, $2, 'social.marketer', $3)",
+          "INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, granted_by) VALUES ($1, $2, 'social.marketer', $3)",
           [orgId, users.viewer, users.owner],
         ),
       );
@@ -1299,7 +1369,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
       } finally {
         await admin((c) =>
           c.query(
-            "DELETE FROM crove_kernel.role_assignment WHERE org_id = $1 AND user_id = $2 AND role_key = 'social.marketer'",
+            "DELETE FROM ludy_kernel.role_assignment WHERE org_id = $1 AND user_id = $2 AND role_key = 'social.marketer'",
             [orgId, users.viewer],
           ),
         );
@@ -1308,7 +1378,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
       if (has.override) {
         await admin((c) =>
           c.query(
-            `INSERT INTO crove_kernel.member_permission_override (org_id, user_id, permission, allowed, set_by) VALUES ($1, $2, 'vy.use', true, $3)`,
+            `INSERT INTO ludy_kernel.member_permission_override (org_id, user_id, permission, allowed, set_by) VALUES ($1, $2, 'vy.use', true, $3)`,
             [orgId, users.viewer, users.owner],
           ),
         );
@@ -1324,7 +1394,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
         } finally {
           await admin((c) =>
             c.query(
-              `DELETE FROM crove_kernel.member_permission_override WHERE org_id = $1 AND user_id = $2`,
+              `DELETE FROM ludy_kernel.member_permission_override WHERE org_id = $1 AND user_id = $2`,
               [orgId, users.viewer],
             ),
           );
@@ -1340,7 +1410,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
           async (c) =>
             (
               await c.query<{ ok: boolean | null }>(
-                `SELECT crove_kernel.ctx_has_permission('vy.use') AS ok`,
+                `SELECT ludy_kernel.ctx_has_permission('vy.use') AS ok`,
               )
             ).rows[0]?.ok,
         );
@@ -1370,12 +1440,12 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
           if (opts.agentKind === "member_vy") {
             agentId = randomUUID();
             await c.query(
-              `INSERT INTO crove_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
+              `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
               [orgId, agentId, opts.agentMember as string],
             );
           }
           await c.query(
-            `INSERT INTO crove_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, finished_at${opts.agentKind === "member_vy" ? FEAT.cols : ""})
+            `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, finished_at${opts.agentKind === "member_vy" ? FEAT.cols : ""})
              VALUES ($1, $2, $3, 'notes', 'succeeded', true, now() - interval '10 minutes', now() - interval '5 minutes', now() - interval '6 minutes'${opts.agentKind === "member_vy" ? FEAT.vals : ""})`,
             [orgId, runId, agentId],
           );
@@ -1385,7 +1455,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
         const resultId = randomUUID();
         const inserted = await outcome(
           c.query(
-            `INSERT INTO crove_kernel.member_vy_result (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, created_at, expires_at)
+            `INSERT INTO ludy_kernel.member_vy_result (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, created_at, expires_at)
              VALUES ($1, $2, $3, $4, 'notes.summary', 'note', $5, 'ready', 'x', true, true, now() + make_interval(secs => $7), now() + make_interval(secs => $6))`,
             [
               orgId,
@@ -1401,16 +1471,16 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
         await c.query("SET session_replication_role = replica");
         try {
           await c.query(
-            "DELETE FROM crove_kernel.member_vy_result WHERE org_id = $1 AND id = $2",
+            "DELETE FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND id = $2",
             [orgId, resultId],
           );
           await c.query(
-            "DELETE FROM crove_kernel.ai_run WHERE org_id = $1 AND id = $2",
+            "DELETE FROM ludy_kernel.ai_run WHERE org_id = $1 AND id = $2",
             [orgId, runId],
           );
           if (opts.agentKind === "member_vy")
             await c.query(
-              "DELETE FROM crove_kernel.agent WHERE org_id = $1 AND id = $2",
+              "DELETE FROM ludy_kernel.agent WHERE org_id = $1 AND id = $2",
               [orgId, agentId],
             );
         } finally {
@@ -1525,12 +1595,12 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
             grantable_to_viewer: boolean;
             entity_roles_count: boolean;
           }>(
-            "SELECT permission, grantable_to_viewer, entity_roles_count FROM crove_kernel.permission_catalog ORDER BY 1",
+            "SELECT permission, grantable_to_viewer, entity_roles_count FROM ludy_kernel.permission_catalog ORDER BY 1",
           )
         ).rows,
         defaults: (
           await c.query<{ base_role: string; permission: string }>(
-            "SELECT base_role, permission FROM crove_kernel.permission_default ORDER BY 1, 2",
+            "SELECT base_role, permission FROM ludy_kernel.permission_default ORDER BY 1, 2",
           )
         ).rows,
       }));
@@ -1548,10 +1618,10 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
       ]);
       for (const actor of [author, ...others]) {
         for (const sql of [
-          `INSERT INTO crove_kernel.permission_catalog (permission, grantable_to_viewer, entity_roles_count) VALUES ('x.y', true, true)`,
-          `UPDATE crove_kernel.permission_catalog SET grantable_to_viewer = false`,
-          `INSERT INTO crove_kernel.permission_default (base_role, permission) VALUES ('viewer', 'vy.use')`,
-          `DELETE FROM crove_kernel.permission_default`,
+          `INSERT INTO ludy_kernel.permission_catalog (permission, grantable_to_viewer, entity_roles_count) VALUES ('x.y', true, true)`,
+          `UPDATE ludy_kernel.permission_catalog SET grantable_to_viewer = false`,
+          `INSERT INTO ludy_kernel.permission_default (base_role, permission) VALUES ('viewer', 'vy.use')`,
+          `DELETE FROM ludy_kernel.permission_default`,
         ]) {
           const r = await outcome(run(actor, (c) => c.query(sql)));
           expect(r.ok, `${actor.name}: ${sql}`).toBe(false);
@@ -1608,7 +1678,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
         name: null,
       });
       await admin((c) =>
-        c.query("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [
+        c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [
           orgId,
           lockMember,
         ]),
@@ -1667,7 +1737,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
       try {
         const delPidA = (await delClientA.query<{ pid: number }>("SELECT pg_catalog.pg_backend_pid() AS pid")).rows[0]!.pid;
         await delClientA.query("BEGIN");
-        await delClientA.query("DELETE FROM crove_notes.note WHERE org_id = $1 AND id = $2", [orgId, deleteFirstNote.noteId]);
+        await delClientA.query("DELETE FROM ludy_notes.note WHERE org_id = $1 AND id = $2", [orgId, deleteFirstNote.noteId]);
 
         startPromise = notesRt.execute(
           "kernel.member_vy.run.start",
@@ -1715,7 +1785,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
 
       const orphanResultsA = await admin((c) =>
         c.query<{ n: number }>(
-          "SELECT count(*)::int AS n FROM crove_kernel.member_vy_result WHERE org_id = $1 AND subject_id = $2",
+          "SELECT count(*)::int AS n FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND subject_id = $2",
           [orgId, deleteFirstNote.noteId],
         ),
       );
@@ -1768,7 +1838,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
         startedRunId = await Promise.race([startedInTx.promise, holdPromise.then((r) => r.runId)]);
 
         deletePromise = delClientB
-          .query("DELETE FROM crove_notes.note WHERE org_id = $1 AND id = $2", [orgId, startFirstNote.noteId])
+          .query("DELETE FROM ludy_notes.note WHERE org_id = $1 AND id = $2", [orgId, startFirstNote.noteId])
           .finally(() => {
             deleteSettled = true;
           });
@@ -1807,21 +1877,21 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
 
       const orphanResultsB = await admin((c) =>
         c.query<{ n: number }>(
-          "SELECT count(*)::int AS n FROM crove_kernel.member_vy_result WHERE org_id = $1 AND subject_id = $2",
+          "SELECT count(*)::int AS n FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND subject_id = $2",
           [orgId, startFirstNote.noteId],
         ),
       );
       expect(orphanResultsB.rows[0]?.n).toBe(0);
       const cancelledRunB = await admin((c) =>
         c.query<{ status: string; error: string | null }>(
-          "SELECT status, error FROM crove_kernel.ai_run WHERE org_id = $1 AND id = $2",
+          "SELECT status, error FROM ludy_kernel.ai_run WHERE org_id = $1 AND id = $2",
           [orgId, startedRunId],
         ),
       );
       expect(cancelledRunB.rows[0]).toEqual({ status: "cancelled", error: "NOTE_REMOVED" });
       const auditB = await admin((c) =>
         c.query<{ command: string; detail: Record<string, unknown> }>(
-          "SELECT command, detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 'notes.vy.run_cancelled' AND target_id = $2",
+          "SELECT command, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'notes.vy.run_cancelled' AND target_id = $2",
           [orgId, startedRunId],
         ),
       );
@@ -1845,14 +1915,14 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
       );
       await admin(async (c) => {
         await c.query("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ");
-        await c.query("DELETE FROM crove_notes.note WHERE org_id = $1 AND id = $2", [orgId, randomUUID()]);
+        await c.query("DELETE FROM ludy_notes.note WHERE org_id = $1 AND id = $2", [orgId, randomUUID()]);
         await c.query("COMMIT");
       });
       await expect(
         admin(async (c) => {
           await c.query("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ");
           try {
-            await c.query("DELETE FROM crove_notes.note WHERE org_id = $1 AND id = $2", [orgId, isoNote.noteId]);
+            await c.query("DELETE FROM ludy_notes.note WHERE org_id = $1 AND id = $2", [orgId, isoNote.noteId]);
             await c.query("COMMIT");
           } catch (error) {
             await c.query("ROLLBACK");
@@ -1861,7 +1931,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
         }),
       ).rejects.toMatchObject({ code: "25001" });
       const stillLive = await admin((c) =>
-        c.query<{ n: number }>("SELECT count(*)::int AS n FROM crove_notes.note WHERE org_id = $1 AND id = $2", [orgId, isoNote.noteId]),
+        c.query<{ n: number }>("SELECT count(*)::int AS n FROM ludy_notes.note WHERE org_id = $1 AND id = $2", [orgId, isoNote.noteId]),
       );
       expect(stillLive.rows[0]?.n).toBe(1);
       await expect(
@@ -1969,7 +2039,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
           throwIfOldSupersedeC1a = observeRejection(oldSupersedePromise);
           await Promise.race([oldLockedSupersedeInTx.promise, oldSupersedePromise]);
 
-          delPromiseC1a = delClientC1a.query("DELETE FROM crove_notes.note WHERE org_id = $1 AND id = $2", [
+          delPromiseC1a = delClientC1a.query("DELETE FROM ludy_notes.note WHERE org_id = $1 AND id = $2", [
             orgId,
             oldSupersededNote.noteId,
           ]);
@@ -2010,19 +2080,19 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
           await delClientC1a.end().catch(() => undefined);
         }
         const liveNoteC1a = await admin((c) =>
-          c.query<{ n: number }>("SELECT count(*)::int AS n FROM crove_notes.note WHERE org_id = $1 AND id = $2", [
+          c.query<{ n: number }>("SELECT count(*)::int AS n FROM ludy_notes.note WHERE org_id = $1 AND id = $2", [
             orgId,
             oldSupersededNote.noteId,
           ]),
         );
         const orphanC1a = await admin((c) =>
-          c.query<{ n: number }>("SELECT count(*)::int AS n FROM crove_kernel.member_vy_result WHERE org_id = $1 AND subject_id = $2", [
+          c.query<{ n: number }>("SELECT count(*)::int AS n FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND subject_id = $2", [
             orgId,
             oldSupersededNote.noteId,
           ]),
         );
         const priorRunRowC1a = await admin((c) =>
-          c.query<{ status: string; error: string | null }>("SELECT status, error FROM crove_kernel.ai_run WHERE org_id = $1 AND id = $2", [
+          c.query<{ status: string; error: string | null }>("SELECT status, error FROM ludy_kernel.ai_run WHERE org_id = $1 AND id = $2", [
             orgId,
             oldPriorRunId,
           ]),
@@ -2032,7 +2102,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
           expect(priorRunRowC1a.rows[0]).toEqual({ status: "cancelled", error: "NOTE_REMOVED" });
           const auditPrior = await admin((c) =>
             c.query<{ command: string; detail: unknown }>(
-              "SELECT command, detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 'notes.vy.run_cancelled' AND target_id = $2",
+              "SELECT command, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'notes.vy.run_cancelled' AND target_id = $2",
               [orgId, oldPriorRunId],
             ),
           );
@@ -2072,7 +2142,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
         try {
           const delPidC1b = (await delClientC1b.query<{ pid: number }>("SELECT pg_catalog.pg_backend_pid() AS pid")).rows[0]!.pid;
           await delClientC1b.query("BEGIN");
-          await delClientC1b.query("DELETE FROM crove_notes.note WHERE org_id = $1 AND id = $2", [orgId, oldDelNote.noteId]);
+          await delClientC1b.query("DELETE FROM ludy_notes.note WHERE org_id = $1 AND id = $2", [orgId, oldDelNote.noteId]);
 
           oldStartPromiseC1b = oldRt.execute(
             "kernel.test_invariant_old_note_vy_start",
@@ -2119,7 +2189,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
           await delClientC1b.end().catch(() => undefined);
         }
         const orphanC1b = await admin((c) =>
-          c.query<{ n: number }>("SELECT count(*)::int AS n FROM crove_kernel.member_vy_result WHERE org_id = $1 AND subject_id = $2", [
+          c.query<{ n: number }>("SELECT count(*)::int AS n FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND subject_id = $2", [
             orgId,
             oldDelNote.noteId,
           ]),
@@ -2149,7 +2219,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
           oldRunId = await Promise.race([oldStartedInTx.promise, oldHoldPromise.then((r) => r.runId)]);
 
           oldDelPromise = delClientC2
-            .query("DELETE FROM crove_notes.note WHERE org_id = $1 AND id = $2", [orgId, oldStartFirstNote.noteId])
+            .query("DELETE FROM ludy_notes.note WHERE org_id = $1 AND id = $2", [orgId, oldStartFirstNote.noteId])
             .finally(() => {
               oldDelSettled = true;
             });
@@ -2186,14 +2256,14 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
           await delClientC2.end().catch(() => undefined);
         }
         const orphanC2 = await admin((c) =>
-          c.query<{ n: number }>("SELECT count(*)::int AS n FROM crove_kernel.member_vy_result WHERE org_id = $1 AND subject_id = $2", [
+          c.query<{ n: number }>("SELECT count(*)::int AS n FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND subject_id = $2", [
             orgId,
             oldStartFirstNote.noteId,
           ]),
         );
         expect(orphanC2.rows[0]?.n).toBe(0);
         const cancelledOld = await admin((c) =>
-          c.query<{ status: string; error: string | null }>("SELECT status, error FROM crove_kernel.ai_run WHERE org_id = $1 AND id = $2", [
+          c.query<{ status: string; error: string | null }>("SELECT status, error FROM ludy_kernel.ai_run WHERE org_id = $1 AND id = $2", [
             orgId,
             oldRunId,
           ]),

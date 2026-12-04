@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { PERSONAL_DATA_COLUMNS, PERSONAL_DATA_KINDS, PERSONAL_DATA_PENDING, PERSONAL_DATA_SCHEMAS, SEALED_COLUMNS, personalDataProbe, rowHandling, type PersonalDataColumn } from '@ludy/kernel';
 import { personalDataProbe as contractPersonalDataProbe } from '@ludy/kernel-contract';
+import { crmManifest } from '@ludy/mod-crm';
 import { financeManifest } from '@ludy/mod-finance';
 import { hrManifest } from '@ludy/mod-hr';
 import { meetingsManifest } from '@ludy/mod-meetings';
@@ -146,10 +147,14 @@ describe('personal-data registry: payroll people (#2530)', () => {
     expect(Object.keys(SEALED_COLUMNS).sort()).toEqual([
       'ludy_finance.supplier_bank_account.account_holder_sealed',
       'ludy_finance.supplier_bank_account.number_sealed',
+      'ludy_hr.dependent_request.national_id_sealed',
+      'ludy_hr.dependent_request.tax_code_sealed',
       'ludy_hr.onboarding_submission.bank_account_sealed',
       'ludy_hr.onboarding_submission.insurance_number_sealed',
       'ludy_hr.onboarding_submission.national_id_sealed',
       'ludy_hr.onboarding_submission.tax_code_sealed',
+      'ludy_hr.payroll_dependent.national_id_sealed',
+      'ludy_hr.payroll_dependent.tax_code_sealed',
       'ludy_hr.payroll_employee.bank_account_sealed',
       'ludy_hr.payroll_employee.insurance_number_sealed',
       'ludy_hr.payroll_employee.national_id_sealed',
@@ -174,9 +179,19 @@ describe('personal-data registry: projects (#2591)', () => {
   });
 
   it('registers every personal-data column of ludy_projects for erasure', () => {
-    expect(personal.length).toBe(25);
+    expect(personal.length).toBe(35);
     expect(personal).toEqual(
       expect.arrayContaining([
+        'ludy_projects.portal_feedback.author_name',
+        'ludy_projects.portal_feedback.body',
+        'ludy_projects.portal_feedback.reply_body',
+        'ludy_projects.portal_link.label',
+        'ludy_projects.portal_link.allowed_emails',
+        'ludy_projects.portal_otp.email',
+        'ludy_projects.portal_task.client_title',
+        'ludy_projects.portal_task.client_summary',
+        'ludy_projects.portal_update.title',
+        'ludy_projects.portal_update.body_md',
         'ludy_projects.project.name',
         'ludy_projects.project.description',
         'ludy_projects.project.template_tasks',
@@ -205,12 +220,20 @@ describe('personal-data registry: projects (#2591)', () => {
       ]),
     );
     for (const key of personal) {
-      if (key === 'ludy_projects.roadmap_otp.email' || key === 'ludy_projects.roadmap_subscriber.email_sealed') {
+      if (
+        key === 'ludy_projects.roadmap_otp.email' ||
+        key === 'ludy_projects.roadmap_subscriber.email_sealed' ||
+        key === 'ludy_projects.portal_otp.email'
+      ) {
         expect(entries[key]).toMatchObject({ kind: 'email', handling: 'erase', machinery: true });
+      } else if (key === 'ludy_projects.portal_link.allowed_emails') {
+        expect(entries[key]).toMatchObject({ kind: 'email_list', handling: 'erase' });
       } else {
         expect(entries[key]).toMatchObject({ kind: 'free_text', handling: 'erase' });
       }
     }
+    expect(entries['ludy_projects.portal_feedback.submitter_email_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
+    expect(entries['ludy_projects.portal_otp.email_hash']).toMatchObject({ kind: 'other', handling: 'hashed', machinery: true });
     expect(entries['ludy_projects.roadmap_vote.voter_email_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
     expect(entries['ludy_projects.roadmap_subscriber.mail_hash']).toMatchObject({ kind: 'other', handling: 'hashed', machinery: true });
   });
@@ -265,5 +288,10 @@ describe('personal-data registry: buyer identity CCCD (#3682)', () => {
   it('registers portal_invoice_row.buyer_name as name/keep_legal with pii in finance manifest (#2151)', () => {
     expect(entries['ludy_finance.portal_invoice_row.buyer_name']).toMatchObject({ kind: 'name', handling: 'keep_legal' });
     expect(financeManifest.tables.ludy_finance.portal_invoice_row.buyer_name).toBe('pii');
+  });
+
+  it('registers import_batch.filename as free_text/erase with pii in crm manifest (#2256)', () => {
+    expect(entries['ludy_crm.import_batch.filename']).toMatchObject({ kind: 'free_text', handling: 'erase' });
+    expect(crmManifest.tables.ludy_crm.import_batch.filename).toBe('pii');
   });
 });

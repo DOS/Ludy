@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The removal of a meeting cancels the recorder's Vy runs bound to it (#3951): a title run (#3947), a commitments run (#3954) and a follow-up note run (#4475, #4534) a deal update run (#4766) and a label suggestion run (#5010) in flight at a deletion are cancelled with the code MEETING_REMOVED, one
+// The removal of a meeting cancels the recorder's Vy runs bound to it (#3951): including features outside any hand-maintained allowlist (#6040), a title run (#3947), a commitments run (#3954), a follow-up note run (#4475, #4534), a deal update run (#4766), and a label suggestion run (#5010) in flight at a deletion are cancelled with the code MEETING_REMOVED, one
 // audit row each names the run, the meeting and the feature (ids only), and their private result row is deleted with the meeting. Another meeting of the same recorder is unaffected.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -172,6 +172,64 @@ suite('a meeting\'s removal and the Vy runs bound to it (#3951)', () => {
     expect(rows[0]?.detail).toEqual({ runId: suggestion.runId, meetingId, feature: 'meetings.label_suggest', reason: 'MEETING_REMOVED' });
     // The recorder's other meeting still stands, and a label suggestion run of its own starts and stays live.
     const second = await runStart('recorder', 'meetings.label_suggest', other);
+    expect(await runRow(second.runId)).toMatchObject({ status: 'running' });
+    expect(await results(other)).toBe(1);
+  });
+  it('cancels a notes-minutes run in flight when the meeting is removed, and deletes the finished one with the proposal text it holds (#5884)', async () => {
+    const meetingId = await seedMeeting('recorder');
+    const finishedId = await seedMeeting('recorder');
+    const other = await seedMeeting('recorder');
+    // A run in flight at the removal.
+    const inFlight = await runStart('recorder', 'meetings.notes_minutes', meetingId);
+    expect(await results(meetingId)).toBe(1);
+    await sqlAdmin(`DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2`, [orgId, meetingId]);
+    expect(await results(meetingId)).toBe(0);
+    expect(await runRow(inFlight.runId)).toMatchObject({ status: 'cancelled', error: 'MEETING_REMOVED' });
+    const rows = await audits('meetings.notes_minutes', meetingId);
+    expect(rows).toHaveLength(1);
+    // Ids and the reason only.
+    expect(rows[0]?.detail).toEqual({ runId: inFlight.runId, meetingId, feature: 'meetings.notes_minutes', reason: 'MEETING_REMOVED' });
+
+    // A finished run holds the model's proposal itself: it goes with the meeting, whole, and not after its 30 days.
+    const finished = await runStart('recorder', 'meetings.notes_minutes', finishedId);
+    await exec('recorder', 'kernel.member_vy.result.store', {
+      runId: finished.runId,
+      outcome: { status: 'ready', body: JSON.stringify({ v: 2, summary: 'CANARY_NOTES_MINUTES_TEXT', decisions: [], items: [], dropped: 0, noteLines: 1, notesHash: 'c'.repeat(64) }) },
+    });
+    expect(await results(finishedId)).toBe(1);
+    await sqlAdmin(`DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2`, [orgId, finishedId]);
+    expect(await results(finishedId)).toBe(0);
+    const left = await sqlAdmin<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND body LIKE '%CANARY_NOTES_MINUTES_TEXT%'`, [orgId]);
+    expect(left.rows[0]?.n).toBe(0);
+
+    // The recorder's other meeting still stands, and a notes-minutes run of its own starts and stays live.
+    const second = await runStart('recorder', 'meetings.notes_minutes', other);
+    expect(await runRow(second.runId)).toMatchObject({ status: 'running' });
+    expect(await results(other)).toBe(1);
+  });
+  it('cancels and deletes private Vy runs bound by subject (meeting, id) for features outside any allowlist (#6040)', async () => {
+    const meetingId = await seedMeeting('recorder');
+    const finishedId = await seedMeeting('recorder');
+    const other = await seedMeeting('recorder');
+    const inFlight = await runStart('recorder', 'meetings.adherence', meetingId);
+    expect(await results(meetingId)).toBe(1);
+    await sqlAdmin(`DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2`, [orgId, meetingId]);
+    expect(await results(meetingId)).toBe(0);
+    expect(await runRow(inFlight.runId)).toMatchObject({ status: 'cancelled', error: 'MEETING_REMOVED' });
+    const rows = await audits('meetings.adherence', meetingId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.detail).toEqual({ runId: inFlight.runId, meetingId, feature: 'meetings.adherence', reason: 'MEETING_REMOVED' });
+
+    const finished = await runStart('recorder', 'meetings.adherence', finishedId);
+    await exec('recorder', 'kernel.member_vy.result.store', {
+      runId: finished.runId,
+      outcome: { status: 'ready', body: '{"v":1,"meetings":1}' },
+    });
+    expect(await results(finishedId)).toBe(1);
+    await sqlAdmin(`DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2`, [orgId, finishedId]);
+    expect(await results(finishedId)).toBe(0);
+
+    const second = await runStart('recorder', 'meetings.adherence', other);
     expect(await runRow(second.runId)).toMatchObject({ status: 'running' });
     expect(await results(other)).toBe(1);
   });

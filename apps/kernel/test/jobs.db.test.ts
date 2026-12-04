@@ -7,7 +7,7 @@ import pg from 'pg';
 import { PgBoss } from 'pg-boss';
 import { afterAll, describe, expect, it } from 'vitest';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { JOB_SCHEMA, MAIL_QUEUES, QUEUES, SOCIAL_PUBLISH_QUEUES, pgBossSchemaVersion } from '../src/jobs-schema.ts';
+import { JOB_SCHEMA, LEGACY_ROLLBACK_QUEUES, MAIL_QUEUES, QUEUES, SOCIAL_PUBLISH_QUEUES, pgBossSchemaVersion } from '../src/jobs-schema.ts';
 import { rewriteHistoricalCoreSql } from './pre-cutover-db.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -101,10 +101,10 @@ suite('ludy_jobs from committed migrations', () => {
       // Every queue but the dead letter queue sends its dead letters there (#1720), a queue a later migration creates too.
       const queues = await admin.query<{ name: string; policy: string; dead_letter: string | null }>(`SELECT name, policy, dead_letter FROM ${JOB_SCHEMA}.queue ORDER BY name`);
       expect(queues.rows).toEqual(
-        [...Object.values(QUEUES), ...SOCIAL_PUBLISH_QUEUES, ...MAIL_QUEUES].sort().map((name) => ({
+        [...Object.values(QUEUES), ...LEGACY_ROLLBACK_QUEUES, ...SOCIAL_PUBLISH_QUEUES, ...MAIL_QUEUES].sort().map((name) => ({
           name,
           // The e-invoice issue queue is exclusive: one job per draft waiting, running or retrying (#2502), which a standard queue's singleton key does not give. The marketplace poll queue is exclusive for the same reason: one poll per connection at a time (the MISA AMIS test queue too: one test per connection at a time, #3885) (#2519). Sign PDF inspect, seal and CA reconcile queues are exclusive so outbox replays and recovery sweeps coalesce per envelope or request (#3323, #3554).
-          policy: name === QUEUES.einvoiceIssue || name === QUEUES.marketplacePoll || name === QUEUES.misaAmisTest || name === QUEUES.misaAmisMatch || name === QUEUES.marketplaceColumns || name === QUEUES.misaAmisPush || name === QUEUES.signPdfInspect || name === QUEUES.signPdfSeal || name === QUEUES.signCaReconcile ? 'exclusive' : name === QUEUES.agentWake || name === QUEUES.adsSync || name === QUEUES.mcpWake || name === QUEUES.meetingHook || name === QUEUES.meetingChat || name === QUEUES.meetingsImport || name === QUEUES.signHookDeliver || name === QUEUES.projectsGithubHydrate || name === QUEUES.projectsGithubOutbound || SOCIAL_PUBLISH_QUEUES.includes(name) || MAIL_QUEUES.includes(name) ? 'stately' : 'standard',
+          policy: name === QUEUES.einvoiceIssue || name === QUEUES.marketplacePoll || name === QUEUES.misaAmisTest || name === QUEUES.misaAmisMatch || name === QUEUES.marketplaceColumns || name === QUEUES.misaAmisPush || name === QUEUES.signPdfInspect || name === QUEUES.signPdfSeal || name === QUEUES.signCaReconcile || name === QUEUES.signBulkDispatch ? 'exclusive' : name === QUEUES.agentWake || name === QUEUES.adsSync || name === QUEUES.emailDomainCheck || name === QUEUES.mcpWake || name === QUEUES.meetingHook || name === QUEUES.meetingChat || name === QUEUES.meetingsImport || name === QUEUES.signHookDeliver || name === QUEUES.projectsGithubHydrate || name === QUEUES.projectsGithubOutbound || SOCIAL_PUBLISH_QUEUES.includes(name) || MAIL_QUEUES.includes(name) ? 'stately' : 'standard',
           dead_letter: name === QUEUES.deadLetter ? null : QUEUES.deadLetter,
         })),
       );
@@ -216,7 +216,7 @@ suite('ludy_jobs from committed migrations', () => {
     await migrate({ adminUrl, dir: MIGRATIONS });
     await withClient(adminUrl, async (admin) => {
       const { rows } = await admin.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${JOB_SCHEMA}.queue`);
-      expect(rows[0]?.n).toBe(Object.values(QUEUES).length + SOCIAL_PUBLISH_QUEUES.length + MAIL_QUEUES.length);
+      expect(rows[0]?.n).toBe(Object.values(QUEUES).length + LEGACY_ROLLBACK_QUEUES.length + SOCIAL_PUBLISH_QUEUES.length + MAIL_QUEUES.length);
       // The functions pg-boss created get the pinned search_path, like the vendored ones.
       const unpinned = await admin.query<{ fn: string }>(
         `SELECT p.oid::regprocedure::text AS fn FROM pg_proc p

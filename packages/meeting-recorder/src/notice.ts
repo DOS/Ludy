@@ -44,6 +44,45 @@ export const IMPORT_NOTICE: RecordingNotice = {
   },
 };
 
+// The notice of an import under a written consent method (`in_invite`, `in_writing`, #3289, #5824): the importer confirms that every participant was told in writing, so this text does not say that the platform
+// showed a notice; it says what Ludy does with the copy. Stored as `consent_notice_version` with that method. DRAFT, PENDING THE LAWYER'S READING (#2585). Changing a word means a new version string.
+export const IMPORT_WRITTEN_NOTICE: RecordingNotice = {
+  // Same string as the server's IMPORT_WRITTEN_CONSENT_NOTICE_VERSION (a test ties the two).
+  version: '2026-12-impw-v1',
+  reviewed: false,
+  reviewIssue: 2585,
+  text: {
+    vi: 'Mọi người trong cuộc họp đã được báo bằng văn bản về việc ghi hình. Ludy chỉ nhập bản ghi để lập biên bản, và tự phiên âm âm thanh. Bản gốc vẫn nằm ở nền tảng họp: Ludy không bao giờ xóa nó.',
+    en: "Everyone in the call was told about the recording in writing. Ludy imports the recording only to prepare the minutes and transcribes the audio on its own. The platform's copy stays where it is: Ludy never deletes it.",
+  },
+};
+
+export interface HrMinutesCopyNotice {
+  // Same string as the contract's HR_MINUTES_COPY_NOTICE_VERSION (a test ties the two).
+  version: string;
+  // Pending the lawyer's reading (#5916); the screens show it as a draft.
+  reviewed: false;
+  reviewIssue: 5916;
+  text: Record<RecordingNoticeLanguage, string>;
+}
+
+// Separate PDPL notice for attaching published interview or 1:1 meeting minutes to an HR record (ADR-0063, #5914).
+// DRAFT, PENDING THE LAWYER'S READING (#5916). Changing a word means a new version string and a new reviewed PR.
+export const HR_MINUTES_COPY_NOTICE: HrMinutesCopyNotice = {
+  version: '2026-12-hrm-v1',
+  reviewed: false,
+  reviewIssue: 5916,
+  text: {
+    vi: 'Chỉ phần tóm tắt, quyết định và việc cần làm đã công bố của cuộc họp này (không gồm bản ghi âm, ghi hình hay bản chép lời; nêu rõ nếu có sự hỗ trợ của Vy) sẽ được lưu vào hồ sơ nhân sự (ứng viên hoặc nhân viên) của người được nêu tên. Chỉ chủ sở hữu và quản trị viên có quyền nhân sự mới xem được bản sao này, không chia sẻ cho người đọc cuộc họp khác. Bản sao được lưu theo thời hạn của hồ sơ nhân sự đó (xóa cuộc họp sẽ không xóa bản sao này; xóa hồ sơ nhân sự sẽ xóa bản sao). Người có dữ liệu có thể yêu cầu xem hoặc xóa theo quy định pháp luật qua chủ sở hữu tổ chức.',
+    en: "Only the published summary, decisions, and action items of this meeting (never the audio, video, or transcript; noting if prepared with Vy) will be stored in the named person's HR file (candidate or employee record). Only org owners and admins with HR access can read this copy, never other meeting readers. It is retained for that HR record's retention period (deleting the meeting does not delete this copy; erasing the HR record erases it). The data subject may request access or erasure as permitted by law through the organization owner.",
+  },
+};
+
+// The notice an import of this method shows and records.
+export function importNoticeFor(method: string): RecordingNotice {
+  return method === 'platform_notice' ? IMPORT_NOTICE : IMPORT_WRITTEN_NOTICE;
+}
+
 // The meeting's language is the default; anything else (automatic, unknown) falls back to Vietnamese.
 export function noticeLanguageFor(meetingLanguage: string): RecordingNoticeLanguage {
   return meetingLanguage === 'en' ? 'en' : 'vi';

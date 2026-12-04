@@ -14,7 +14,7 @@
 //   goes only there, and a redirect may go to `sharepoint.com` or its subdomains and nowhere else. Microsoft does not document a redirect for this call; the allowance is the documented OneDrive pattern.
 // - The transcript is read by the adapter itself (`text/vtt` with `<v Speaker>` voice tags): it is MICROSOFT's transcription, never Ludy's, and the result says so.
 // - Tokens live only in the credential the job opens (ADR-0025); an error carries a short code, never a token, Microsoft's response body or its words.
-import { MEETING_PLATFORM_LIST_MAX, MeetingPlatformConsentError, MeetingPlatformError, meetingPlatformCallOf } from './meeting-platform.ts';
+import { MEETING_PLATFORM_LIST_MAX, MeetingPlatformConsentError, MeetingPlatformError, cutAtUnits, dropVariationSelectors, meetingPlatformCallOf } from './meeting-platform.ts';
 import type {
   MeetingPlatformAccount,
   MeetingPlatformAdapter,
@@ -108,9 +108,9 @@ const list = (value: unknown): Json[] => (Array.isArray(value) ? value.filter(is
 // oxlint-disable-next-line no-control-regex
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-const cleaned = (value: string, max: number): string => value.replace(CONTROL, '').replace(LONE_SURROGATE, '\uFFFD').trim().slice(0, max);
+const cleaned = (value: string, max: number): string => cutAtUnits(dropVariationSelectors(value.replace(CONTROL, '').replace(LONE_SURROGATE, '\uFFFD')).trim(), max);
 
-// What the member sees as the title: no control character, cut at TITLE_MAX UTF-16 units.
+// What the member sees as the title: no control character, cut at TITLE_MAX UTF-16 units without splitting a surrogate pair (#5877).
 const titleOf = (subject: unknown): string => cleaned(text(subject), TITLE_MAX);
 
 // The short code for a Graph answer. 401 is the token (the job expires the connection), 404 a meeting or file that is gone, 429 and 5xx a service that is busy or down. A 403 names its reason when Microsoft

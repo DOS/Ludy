@@ -708,5 +708,72 @@ describe('checkPortalList for a sales list', () => {
     expect(
       checkPortalList(list([row({ sellerTaxCode: SUB })]), { entityId: 'sub', own: { tenant: null, entities: [{ id: 'sub', taxCode: SUB }] } }, 'sale'),
     ).toMatchObject({ ok: true, rows: [expect.objectContaining({ sellerTaxCode: SUB })] });
+
+    // 6. Pre-parsed OwnTaxCodes normalizes unformatted/whitespace entity and preamble codes identically.
+    const unformattedOwn: OwnTaxCodes = {
+      tenant: ` ${HEAD} `,
+      entities: [
+        { id: 'head', taxCode: ` ${HEAD} ` },
+        { id: 'branch', taxCode: `${HEAD}001` },
+      ],
+    };
+    const normalizedHeadPurchases = checkPortalList(
+      list([
+        purchaseRow({ rowNo: 4, buyerTaxCode: ` ${HEAD} ` }),
+        purchaseRow({ rowNo: 5, buyerTaxCode: `${HEAD}002` }),
+        purchaseRow({ rowNo: 6, sellerTaxCode: `${HEAD}001`, buyerTaxCode: HEAD }),
+        purchaseRow({ rowNo: 7, sellerTaxCode: `${HEAD}001`, buyerTaxCode: null }),
+        purchaseRow({ rowNo: 8, sellerTaxCode: SELLER, buyerTaxCode: `${HEAD}001` }),
+      ]),
+      { entityId: 'head', own: unformattedOwn },
+      'purchase',
+    );
+    expect(normalizedHeadPurchases).toMatchObject({ ok: true, ownSales: 0, otherBuyers: 2 });
+    expect(normalizedHeadPurchases.ok && normalizedHeadPurchases.rows.map((r) => r.rowNo)).toEqual([4, 5, 6]);
+    expect(
+      checkPortalList(list([purchaseRow({ buyerTaxCode: BRANCH })], { buyerTaxCode: `${HEAD}001` }), { entityId: 'head', own: unformattedOwn }, 'purchase'),
+    ).toEqual({
+      ok: false,
+      error: expect.stringContaining(`mã số thuế ${BRANCH}, không phải của công ty này (${HEAD})`),
+    });
+  });
+
+  it('reconciles foreign-currency invoices on original foreign amounts and flags currency or missing foreign amounts cleanly (#963)', () => {
+    const usdMatched = reconcilePortalList(
+      [portal('201', { currency: 'USD', subtotal: '100.00', vatAmount: '10.00', total: '110.00' })],
+      [ludy('201', { currency: 'USD', vatAmount: '10', total: '110' })],
+      PERIOD,
+    );
+    expect(usdMatched.items).toMatchObject([{ outcome: 'matched', differences: [] }]);
+
+    // Minor-unit tolerance for USD is 0.01: 0.01 matches, 0.05 differs.
+    const usdTolerance = reconcilePortalList(
+      [portal('202', { currency: 'USD', vatAmount: '10.00', total: '110.00' })],
+      [ludy('202', { currency: 'USD', vatAmount: '10.01', total: '110.01' })],
+      PERIOD,
+    );
+    expect(usdTolerance.items[0]?.outcome).toBe('matched');
+
+    const usdMismatch = reconcilePortalList(
+      [portal('203', { currency: 'USD', vatAmount: '10.00', total: '110.00' })],
+      [ludy('203', { currency: 'USD', vatAmount: '10.00', total: '110.50' })],
+      PERIOD,
+    );
+    expect(usdMismatch.items[0]).toMatchObject({ outcome: 'amount_mismatch', differences: ['total'] });
+
+    // Currency mismatch or legacy VND-only foreign record flags ['currency'] rather than spurious total/vat mismatches.
+    const currencyMismatch = reconcilePortalList(
+      [portal('204', { currency: 'USD', vatAmount: '10.00', total: '110.00' })],
+      [ludy('204', { currency: 'VND', vatAmount: '250000', total: '2750000' })],
+      PERIOD,
+    );
+    expect(currencyMismatch.items[0]).toMatchObject({ outcome: 'amount_mismatch', differences: ['currency'] });
+
+    const missingForeign = reconcilePortalList(
+      [portal('205', { currency: 'USD', vatAmount: '10.00', total: '110.00' })],
+      [ludy('205', { currency: 'USD', vatAmount: '250000', total: '2750000', foreignAmountsMissing: true })],
+      PERIOD,
+    );
+    expect(missingForeign.items[0]).toMatchObject({ outcome: 'amount_mismatch', differences: ['currency'] });
   });
 });

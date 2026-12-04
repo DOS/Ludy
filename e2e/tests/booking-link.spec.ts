@@ -4,6 +4,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { openMoreItem } from '../lib/finance-nav.ts';
 
 test('a new owner reaches a copyable booking link from Lịch hẹn, and "Mở thử" opens the page clients see', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -13,7 +14,7 @@ test('a new owner reaches a copyable booking link from Lịch hẹn, and "Mở t
   const nav = page.getByRole('navigation');
   const openBookings = async () => {
     await nav.getByRole('link', { name: 'Engage', exact: true }).click();
-    await nav.getByRole('link', { name: 'Lịch hẹn' }).click();
+    await openMoreItem(page, 'Lịch hẹn');
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/bookings$`));
   };
 
@@ -21,7 +22,7 @@ test('a new owner reaches a copyable booking link from Lịch hẹn, and "Mở t
     await openBookings();
     await expect(page.getByText('Tạo loại lịch hẹn đầu tiên để khách đặt lịch')).toBeVisible();
     await page.getByRole('link', { name: 'Tạo loại lịch hẹn', exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/settings/bookings#booking-event-types$`));
+    await expect(page).toHaveURL(new RegExp(`/o/${slug}/settings/sales#booking-event-types$`));
     // On screen, not only in the page: the jump waits for the cards and lands on the event types.
     // On screen, the button that opens the panel to add one (#3608).
     await expect(page.getByRole('button', { name: 'Thêm loại lịch hẹn' })).toBeInViewport();

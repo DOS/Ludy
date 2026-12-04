@@ -5,7 +5,7 @@
 // is listed too, marked as AI-written like on the task board.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -18,6 +18,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { taskDueFromDay } from '../lib/agents.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
+import { handleInlineEscape, useInlineDisclosureFocus } from '../lib/conversation-focus.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { taskTitleText } from '../lib/task-title.ts';
 
@@ -29,7 +30,19 @@ const refresh = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.tasks.key() });
 };
 
-function NewTask({ conversationId, channelName, onDone, paused = false }: { conversationId: string; channelName: string; onDone: () => void; paused?: boolean }) {
+function NewTask({
+  conversationId,
+  channelName,
+  onDone,
+  paused = false,
+  titleInputRef,
+}: {
+  conversationId: string;
+  channelName: string;
+  onDone: () => void;
+  paused?: boolean;
+  titleInputRef?: RefObject<HTMLInputElement | null>;
+}) {
   const t = useTranslations('conversations.contact.tasks');
   const tt = useTranslations('tasks');
   const chart = useQuery({
@@ -63,11 +76,11 @@ function NewTask({ conversationId, channelName, onDone, paused = false }: { conv
     create.mutate({ conversationId, title: title.trim(), assigneePositionId: assignee || null, ...(due ? { due } : {}), idempotencyKey: key });
   };
   return (
-    <form onSubmit={submit} className="space-y-2" data-testid="conversation-task-form">
+    <form onSubmit={submit} onKeyDown={(e) => handleInlineEscape(e, onDone, create.isPending)} className="space-y-2" data-testid="conversation-task-form">
       <label className="block text-xs font-medium text-muted-foreground" htmlFor={`task-title-${conversationId}`}>
         {t('titleLabel')}
       </label>
-      <Input id={`task-title-${conversationId}`} required maxLength={300} value={title} onChange={(e) => edited(setTitle)(e.target.value)} />
+      <Input ref={titleInputRef} id={`task-title-${conversationId}`} required maxLength={300} value={title} onChange={(e) => edited(setTitle)(e.target.value)} />
       <p className="text-xs text-muted-foreground">{t('titleHint')}</p>
       <label className="block text-xs font-medium text-muted-foreground">
         {tt('assignTo')}
@@ -88,7 +101,7 @@ function NewTask({ conversationId, channelName, onDone, paused = false }: { conv
         <Button type="submit" size="sm" className={TOUCH_BUTTON} loading={create.isPending} disabled={title.trim() === ''}>
           {t('save')}
         </Button>
-        <Button type="button" size="sm" className={TOUCH_BUTTON} variant="ghost" onClick={onDone}>
+        <Button type="button" size="sm" className={TOUCH_BUTTON} variant="ghost" disabled={create.isPending} data-testid="conversation-task-cancel" onClick={onDone}>
           {t('cancel')}
         </Button>
       </div>
@@ -103,6 +116,9 @@ export function ConversationTasks({ conversationId, channelName, canWrite, pause
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const [adding, setAdding] = useState(false);
+  const addTriggerRef = useRef<HTMLButtonElement>(null);
+  const titleInputRef = useRef<HTMLInputElement>(null);
+  useInlineDisclosureFocus({ open: adding && canWrite, openTargetRef: titleInputRef, returnTargetRef: addTriggerRef });
   const list = useQuery({
     ...orpc.conversations.tasks.queryOptions({ input: { conversationId } }),
     enabled: !paused,
@@ -140,10 +156,10 @@ export function ConversationTasks({ conversationId, channelName, canWrite, pause
       )}
       {canWrite &&
         (adding ? (
-          <NewTask conversationId={conversationId} channelName={channelName} onDone={() => setAdding(false)} paused={paused} />
+          <NewTask conversationId={conversationId} channelName={channelName} onDone={() => setAdding(false)} paused={paused} titleInputRef={titleInputRef} />
         ) : (
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" size="sm" className={TOUCH_BUTTON} variant="outline" onClick={() => setAdding(true)}>
+            <Button ref={addTriggerRef} type="button" size="sm" className={TOUCH_BUTTON} variant="outline" data-testid="conversation-task-add" onClick={() => setAdding(true)}>
               {t('add')}
             </Button>
             {!paused && (

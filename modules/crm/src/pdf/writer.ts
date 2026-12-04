@@ -13,7 +13,7 @@
 import { createHash } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
 import { clean, type FontFace, type FontSet, type FontWeight } from './fonts.ts';
-import type { PdfImage } from './image.ts';
+import type { ExifOrientation, PdfImage } from './image.ts';
 
 export const A4_WIDTH = 595.28;
 export const A4_HEIGHT = 841.89;
@@ -36,8 +36,36 @@ export interface PdfInfo {
 // A number as the content stream writes it: two decimals at most, no exponent, no trailing zeros.
 function num(value: number): string {
   if (!Number.isFinite(value)) throw new Error('not a finite number');
-  const text = value.toFixed(2);
+  const text = (value === 0 ? 0 : value).toFixed(2);
   return text.includes('.') ? text.replace(/0+$/, '').replace(/\.$/, '') : text;
+}
+
+// Maps the PDF image unit square [0, 1] x [0, 1] onto the target box (x, y, width, height) while applying EXIF orientation (1 to 8).
+export function imageTransformMatrix(
+  orientation: ExifOrientation,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+): readonly [number, number, number, number, number, number] {
+  switch (orientation) {
+    case 1:
+      return [width, 0, 0, height, x, y];
+    case 2:
+      return [-width, 0, 0, height, x + width, y];
+    case 3:
+      return [-width, 0, 0, -height, x + width, y + height];
+    case 4:
+      return [width, 0, 0, -height, x, y + height];
+    case 5:
+      return [0, -height, -width, 0, x + width, y + height];
+    case 6:
+      return [0, -height, width, 0, x, y + height];
+    case 7:
+      return [0, height, width, 0, x, y];
+    case 8:
+      return [0, height, -width, 0, x + width, y];
+  }
 }
 
 const hex4 = (n: number): string => n.toString(16).padStart(4, '0');
@@ -64,11 +92,12 @@ export class PdfPage {
     this.useImage = useImage;
   }
 
-  // An image with its lower left corner at (x, y), drawn width by height points.
+  // An image with its lower left corner at (x, y), drawn width by height points (applying EXIF orientation when present).
   image(image: PdfImage, x: number, y: number, width: number, height: number): void {
     const name = this.useImage(image);
     if (name === '') return;
-    this.ops.push(`q ${num(width)} 0 0 ${num(height)} ${num(x)} ${num(y)} cm /${name} Do Q`);
+    const [a, b, c, d, e, f] = imageTransformMatrix(image.orientation ?? 1, x, y, width, height);
+    this.ops.push(`q ${num(a)} ${num(b)} ${num(c)} ${num(d)} ${num(e)} ${num(f)} cm /${name} Do Q`);
   }
 
   // Text with its baseline starting at (x, y), y counted from the bottom of the page.

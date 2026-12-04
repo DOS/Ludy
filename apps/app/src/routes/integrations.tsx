@@ -38,7 +38,7 @@ export function IntegrationsSection({ role, orgSlug }: { role: Role; orgSlug: st
   }, [shown]);
   if (!shown) return null;
   return (
-    <section id="integrations" aria-labelledby={headingId} className="scroll-mt-4 lg:col-span-2">
+    <section id="integrations" aria-labelledby={headingId} className="scroll-mt-4">
       <h2 id={headingId} className="text-base font-semibold text-foreground">
         {t('title')}
       </h2>

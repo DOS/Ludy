@@ -188,6 +188,21 @@ describe('SubjectVault', () => {
     expect(after.hash(reopened, org, subject, 'supplier_bank_account.number', '0123456789')).toBe(h1);
   });
 
+  it('normalizes uppercase and mixed-case UUIDs in hash to match lowercase digests while rejecting malformed UUIDs', () => {
+    const vault = vaultOf(root());
+    const { dataKey } = vault.newDataKey(org, subject);
+    const mixedCase = (id: string) => [...id].map((ch, idx) => (idx % 2 === 0 ? ch.toUpperCase() : ch.toLowerCase())).join('');
+    const lowerDigest = vault.hash(dataKey, org.toLowerCase(), subject.toLowerCase(), 'supplier_bank_account.number', '0123456789');
+
+    expect(vault.hash(dataKey, org.toUpperCase(), subject.toUpperCase(), 'supplier_bank_account.number', '0123456789')).toBe(lowerDigest);
+    expect(vault.hash(dataKey, mixedCase(org), subject.toLowerCase(), 'supplier_bank_account.number', '0123456789')).toBe(lowerDigest);
+    expect(vault.hash(dataKey, org.toLowerCase(), mixedCase(subject), 'supplier_bank_account.number', '0123456789')).toBe(lowerDigest);
+    expect(vault.hash(dataKey, mixedCase(org), mixedCase(subject), 'supplier_bank_account.number', '0123456789')).toBe(lowerDigest);
+
+    expect(() => vault.hash(dataKey, 'NOT-A-UUID', subject, 'p', 'x')).toThrow(SubjectKeyError);
+    expect(() => vault.hash(dataKey, org, 'G0000000-0000-0000-0000-000000000000', 'p', 'x')).toThrow(SubjectKeyError);
+  });
+
   it('rejects malformed hash inputs and wrong data key lengths', () => {
     const vault = vaultOf(root());
     const { dataKey } = vault.newDataKey(org, subject);

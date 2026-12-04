@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Envelope detail, pure-JS PDF field placer, Vy AI proposal overlays, send confirmation, and audit evidence (#3325).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Link, useParams } from '@tanstack/react-router';
+import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
@@ -14,7 +14,9 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { FieldOptionsAndAttachmentEditor } from '../components/sign/field-options-editor.tsx';
+import { FieldLogicEditor } from '../components/sign/field-logic-editor.tsx';
 import { FieldOverlayLayer } from '../components/sign/field-placer.tsx';
+import type { SignAiSuggestLogicResult } from '@ludy/kernel-contract';
 import {
   DocxWarningsAlert,
   clearCreatedDocxWarnings,
@@ -32,12 +34,17 @@ import {
   type CreatedDocxWarningScope,
   type PendingCreatedDocxNotice,
 } from '../lib/sign-docx-notices.ts';
+import { EnvelopeCommentsCard } from '../components/sign/envelope-comments-card.tsx';
 import { EnvelopeKycCard } from '../components/sign/envelope-kyc-card.tsx';
+import { EnvelopeLineageCard } from '../components/sign/envelope-lineage-card.tsx';
 import { EnvelopeObligationsCard } from '../components/sign/envelope-obligations-card.tsx';
 import { EnvelopePlaybookCard } from '../components/sign/envelope-playbook-card.tsx';
+import { FollowupEnvelopeDialog } from '../components/sign/followup-envelope-dialog.tsx';
+import { RevisionEnvelopeDialog } from '../components/sign/revision-envelope-dialog.tsx';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { SignPacketManager } from '../components/sign/sign-packet-manager.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
+import { PostSealBridgeCard } from '../components/sign/post-seal-bridge-card.tsx';
 import { SignDepositConfigCard } from '../components/sign/sign-deposit-config-card.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import { SignerPanel, type AddSignerFormInput } from '../components/sign/signer-panel.tsx';
@@ -48,10 +55,12 @@ import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { ErrorText, isEmailAddress, ListSkeleton, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { AiActionButton } from '../components/ai-action-button.tsx';
 import {
   SignSessionMismatchError,
   canManageEnvelopeLinks,
   canVoidEnvelope,
+  downloadSignEnvelopeDossierZip,
   downloadSignFile,
   downloadSignPdfBytes,
   fetchUserScopeForSession,
@@ -71,6 +80,7 @@ import { canManageSignCa } from './sign-settings.tsx';
 import {
   SIGN_FIELD_TYPES,
   SIGN_DELIVERY_MODES,
+  autoFieldKeyFromLabel,
   checkSendReadiness,
   clampFieldBox,
   createPlacedFieldBox,
@@ -87,7 +97,7 @@ import {
   type SignFieldType,
   type SignRoutingMode,
 } from '../lib/sign-fields.ts';
-import { buildInPersonSigningUrl, buildSigningUrl, copyTextToClipboard } from '../lib/sign-hash.ts';
+import { buildInPersonSigningUrl, buildSigningUrl, copyTextToClipboard, rememberSignToken } from '../lib/sign-hash.ts';
 import { extractPdfPagesText } from '../lib/sign-pdf.ts';
 import { toast } from '../lib/toast.ts';
 
@@ -260,6 +270,9 @@ function toDraftPlacements(fields: readonly SignFieldRecord[]): DraftFieldPlacem
     proposedByAi: f.proposedByAi,
     fontSizePt: f.fontSizePt,
     options: f.options ? [...f.options] : null,
+    fieldKey: f.fieldKey ?? null,
+    condition: f.condition ?? null,
+    formula: f.formula ?? null,
   }));
 }
 
@@ -466,6 +479,7 @@ export function SignEnvelopeDetailPage() {
   const t = useTranslations('sign');
   const common = useTranslations('common');
   const f = useFormat();
+  const navigate = useNavigate();
   const { slug = '', id = '' } = useParams({ strict: false }) as { slug?: string; id?: string };
 
   const [pageNumber, setPageNumber] = useState(1);
@@ -494,7 +508,10 @@ export function SignEnvelopeDetailPage() {
   const [expiresAtInput, setExpiresAtInput] = useState('');
   const [autoRemindInput, setAutoRemindInput] = useState(true);
   const [sendDialogOpen, setSendDialogOpen] = useState(false);
+  const [followupOpen, setFollowupOpen] = useState(false);
+  const [revisionOpen, setRevisionOpen] = useState(false);
   const [vyOpen, setVyOpen] = useState(false);
+  const [vyLogicResult, setVyLogicResult] = useState<SignAiSuggestLogicResult | null>(null);
   const vyTriggerRef = useRef<HTMLButtonElement>(null);
   const [voidDialogOpen, setVoidDialogOpen] = useState(false);
   const [voidReason, setVoidReason] = useState('');
@@ -945,6 +962,11 @@ export function SignEnvelopeDetailPage() {
           proposedByAi: fItem.proposedByAi,
           ...(fItem.fontSizePt ? { fontSizePt: fItem.fontSizePt } : {}),
           ...(isChoiceFieldType(fItem.fieldType) ? { options: normalizeChoiceOptions(fItem.options) } : {}),
+          ...(fItem.fieldKey?.trim() ? { fieldKey: fItem.fieldKey.trim() } : {}),
+          ...(fItem.condition ? { condition: fItem.condition } : { condition: null }),
+          ...(fItem.fieldType === 'formula'
+            ? { formula: fItem.formula ?? { expression: '', decimals: 0, currency: 'VND' } }
+            : { formula: null }),
         })),
       );
       return { result, revision };
@@ -1073,14 +1095,33 @@ export function SignEnvelopeDetailPage() {
     },
   });
 
-  const sendMutation = useMutation({
+  const suggestLogicMutation = useMutation({
     mutationFn: async () => {
-      if (metaDirty) {
-        await updateMetaMutation.mutateAsync(buildMetadataPayload(envelope?.title ?? ''));
-      }
       if (fieldsDirty) {
         await saveFieldsMutation.mutateAsync(draftFields);
       }
+      return signApi.suggestAiLogic(id);
+    },
+    onSuccess: (res) => {
+      setVyLogicResult(res);
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
+    },
+  });
+
+  const saveUnsavedDraftChanges = async () => {
+    if (metaDirty) {
+      await updateMetaMutation.mutateAsync(buildMetadataPayload(envelope?.title ?? ''));
+    }
+    if (fieldsDirty) {
+      await saveFieldsMutation.mutateAsync(draftFields);
+    }
+  };
+
+  const sendMutation = useMutation({
+    mutationFn: async () => {
+      await saveUnsavedDraftChanges();
       return signApi.sendEnvelope(id);
     },
     onSuccess: async (res) => {
@@ -1089,6 +1130,12 @@ export function SignEnvelopeDetailPage() {
       setMintedLinks(res.links.map((item) => ({ signerId: item.signerId, url: buildSigningUrl(item.token) })));
       await invalidateAll();
     },
+    onError: (err) => toast(errorMessage(err), 'error'),
+  });
+
+  const prepareRevisionMutation = useMutation({
+    mutationFn: saveUnsavedDraftChanges,
+    onSuccess: () => setRevisionOpen(true),
     onError: (err) => toast(errorMessage(err), 'error'),
   });
 
@@ -1229,6 +1276,17 @@ export function SignEnvelopeDetailPage() {
       toast(errorMessage(err), 'error');
     },
   });
+
+  const startSelfSignMutation = useMutation({
+    mutationFn: async (signerId: string) => signApi.startSelfSign(id, signerId),
+    onSuccess: (res) => {
+      rememberSignToken(res.token);
+      window.location.assign(res.ceremonyPath);
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
+    },
+  });
   const effectiveAi = useMemo(
     () => normalizeAiAnalysis(aiAnalysisOverride ?? aiQuery.data ?? null),
     [aiAnalysisOverride, aiQuery.data],
@@ -1329,21 +1387,29 @@ export function SignEnvelopeDetailPage() {
       existingOnPageCount,
     });
     const localId = `draft-${globalThis.crypto.randomUUID()}`;
-    updateDraftFields((prev) => [
-      ...prev,
-      {
-        localId,
-        documentId: activeDocId,
-        signerId: activeSignerId,
-        fieldType,
-        pageNumber: targetPage,
-        ...box,
-        label: fieldType === 'attachment' ? t('fields.attachmentPresets.idCard') : null,
-        required: true,
-        proposedByAi: false,
-        options: isChoiceFieldType(fieldType) ? defaultChoiceOptions() : null,
-      },
-    ]);
+    const label = fieldType === 'attachment' ? t('fields.attachmentPresets.idCard') : null;
+    updateDraftFields((prev) => {
+      const existingKeys = new Set(prev.map((f) => f.fieldKey).filter((k): k is string => Boolean(k)));
+      const fieldKey = autoFieldKeyFromLabel(label, fieldType, existingKeys);
+      return [
+        ...prev,
+        {
+          localId,
+          documentId: activeDocId,
+          signerId: activeSignerId,
+          fieldType,
+          pageNumber: targetPage,
+          ...box,
+          label,
+          required: fieldType === 'formula' ? false : true,
+          proposedByAi: false,
+          options: isChoiceFieldType(fieldType) ? defaultChoiceOptions() : null,
+          fieldKey,
+          condition: null,
+          formula: fieldType === 'formula' ? { expression: '0', decimals: 0, currency: 'VND' } : null,
+        },
+      ];
+    });
     setSelectedFieldId(localId);
   };
 
@@ -1398,23 +1464,30 @@ export function SignEnvelopeDetailPage() {
     const localId = `prop-${globalThis.crypto.randomUUID()}`;
     const cleanedOpts = isChoiceFieldType(proposal.fieldType) ? normalizeChoiceOptions(proposal.options) : [];
     const doc1PageCount = Math.max(1, documents[0]?.pageCount ?? envelope?.pageCount ?? effectivePageCount);
-    updateDraftFields((prev) => [
-      ...prev,
-      {
-        localId,
-        documentId: doc1Id,
-        signerId,
-        fieldType: proposal.fieldType,
-        pageNumber: Math.min(doc1PageCount, Math.max(1, proposal.pageNumber)),
-        ...box,
-        label: proposal.label,
-        required: proposal.required,
-        proposedByAi: true,
-        options: isChoiceFieldType(proposal.fieldType)
-          ? (cleanedOpts.length > 0 ? cleanedOpts : defaultChoiceOptions())
-          : null,
-      },
-    ]);
+    updateDraftFields((prev) => {
+      const existingKeys = new Set(prev.map((f) => f.fieldKey).filter((k): k is string => Boolean(k)));
+      const fieldKey = autoFieldKeyFromLabel(proposal.label, proposal.fieldType, existingKeys);
+      return [
+        ...prev,
+        {
+          localId,
+          documentId: doc1Id,
+          signerId,
+          fieldType: proposal.fieldType,
+          pageNumber: Math.min(doc1PageCount, Math.max(1, proposal.pageNumber)),
+          ...box,
+          label: proposal.label,
+          required: proposal.required,
+          proposedByAi: true,
+          options: isChoiceFieldType(proposal.fieldType)
+            ? (cleanedOpts.length > 0 ? cleanedOpts : defaultChoiceOptions())
+            : null,
+          fieldKey,
+          condition: null,
+          formula: proposal.fieldType === 'formula' ? { expression: '0', decimals: 0, currency: 'VND' } : null,
+        },
+      ];
+    });
     setDismissedProposalIds((prev) => [...prev, proposal.proposalId]);
     setSelectedFieldId(localId);
   };
@@ -1446,7 +1519,20 @@ export function SignEnvelopeDetailPage() {
       appliedIds.push(proposal.proposalId);
     }
     if (nextFields.length === 0) return;
-    updateDraftFields((prev) => [...prev, ...nextFields]);
+    updateDraftFields((prev) => {
+      const existingKeys = new Set(prev.map((f) => f.fieldKey).filter((k): k is string => Boolean(k)));
+      const keyed = nextFields.map((nf) => {
+        const fieldKey = autoFieldKeyFromLabel(nf.label, nf.fieldType, existingKeys);
+        existingKeys.add(fieldKey);
+        return {
+          ...nf,
+          fieldKey,
+          condition: null,
+          formula: nf.fieldType === 'formula' ? { expression: '0', decimals: 0 as const, currency: 'VND' as const } : null,
+        };
+      });
+      return [...prev, ...keyed];
+    });
     setDismissedProposalIds((prev) => [...prev, ...appliedIds]);
   };
 
@@ -1469,7 +1555,20 @@ export function SignEnvelopeDetailPage() {
         ? (item.options && item.options.length > 0 ? item.options : defaultChoiceOptions())
         : null,
     }));
-    updateDraftFields((prev) => [...prev, ...placed]);
+    updateDraftFields((prev) => {
+      const existingKeys = new Set(prev.map((f) => f.fieldKey).filter((k): k is string => Boolean(k)));
+      const keyed = placed.map((item) => {
+        const fieldKey = autoFieldKeyFromLabel(item.label, item.fieldType, existingKeys);
+        existingKeys.add(fieldKey);
+        return {
+          ...item,
+          fieldKey,
+          condition: null,
+          formula: item.fieldType === 'formula' ? { expression: '0', decimals: 0 as const, currency: 'VND' as const } : null,
+        };
+      });
+      return [...prev, ...keyed];
+    });
     setSelectedFieldId(placed[0]!.localId);
     setPageNumber(placed[0]!.pageNumber);
     toast(t('tags.appliedToast', { count: String(placed.length) }));
@@ -1478,7 +1577,15 @@ export function SignEnvelopeDetailPage() {
   const handleAddSigner = async (input: AddSignerFormInput) => {
     let addedSignerId: string | null = null;
     try {
-      const nextRoutingOrder = signers.reduce((max, signer) => Math.max(max, signer.routingOrder), 0) + 1;
+      let nextRoutingOrder =
+        signers.reduce((max, signer) => Math.max(max, signer.routingOrder), 0) + 1;
+      if (envelope?.sourceKind === 'hr_contract') {
+        const usedOrders = new Set(signers.map((signer) => signer.routingOrder));
+        nextRoutingOrder = 1;
+        while (usedOrders.has(nextRoutingOrder)) {
+          nextRoutingOrder += 1;
+        }
+      }
       const res = await signApi.addSigner({
         envelopeId: id,
         routingOrder: nextRoutingOrder,
@@ -1558,6 +1665,8 @@ export function SignEnvelopeDetailPage() {
     }
   };
 
+  const [downloadingDossierZip, setDownloadingDossierZip] = useState(false);
+
   const handleDownload = async (fileId: string | null, filename: string) => {
     if (!fileId) return;
     try {
@@ -1565,6 +1674,20 @@ export function SignEnvelopeDetailPage() {
       triggerDownload(blob, filename);
     } catch (err) {
       toast(errorMessage(err), 'error');
+    }
+  };
+
+  const handleDownloadDossierZip = async () => {
+    if (!envelope || downloadingDossierZip) return;
+    setDownloadingDossierZip(true);
+    try {
+      const blob = await downloadSignEnvelopeDossierZip(envelope.id, slug || undefined);
+      triggerDownload(blob, `${envelope.certificateCode ?? envelope.id}-dossier.zip`);
+      toast(t('dossier.singleDownloadToast'));
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    } finally {
+      setDownloadingDossierZip(false);
     }
   };
 
@@ -1577,6 +1700,26 @@ export function SignEnvelopeDetailPage() {
   if (detailQuery.isLoading) return <ListSkeleton rows={5} />;
   if (detailQuery.isError) return <ErrorText>{errorMessage(detailQuery.error)}</ErrorText>;
   if (!envelope) return null;
+
+  const canCreateFollowup =
+    envelope.status === 'completed' &&
+    envelope.sourceKind !== 'meeting_minutes' &&
+    Boolean(roleHere && roleHere !== 'viewer') &&
+    (envelope.sourceKind !== 'hr_contract' || roleHere === 'owner' || roleHere === 'admin');
+  const canCreateRevision =
+    envelope.status !== 'completed' &&
+    envelope.sourceKind !== 'meeting_minutes' &&
+    envelope.relationshipKind !== 'renewal' &&
+    envelope.relationshipKind !== 'termination' &&
+    Boolean(roleHere && roleHere !== 'viewer') &&
+    (envelope.sourceKind !== 'hr_contract' || roleHere === 'owner' || roleHere === 'admin');
+  const parentCanVoidForRevision =
+    canVoid && envelope.status !== 'declined' && envelope.status !== 'expired' && envelope.status !== 'voided';
+  const canUseClauseComments =
+    envelope.sourceKind !== 'hr_contract' && envelope.sourceKind !== 'meeting_minutes';
+  const canWriteClauseComments = Boolean(
+    canUseClauseComments && (meQuery.data ? Boolean(roleHere && roleHere !== 'viewer') : orgQuery.data ? canWriteSign : false),
+  );
 
   return (
     <div className="space-y-4">
@@ -1634,6 +1777,40 @@ export function SignEnvelopeDetailPage() {
             {canVoid && (envelope.status === 'sent' || envelope.status === 'in_progress') ? (
               <Button type="button" variant="destructive" onClick={() => setVoidDialogOpen(true)}>
                 {t('actions.void')}
+              </Button>
+            ) : null}
+            {canCreateFollowup ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="max-md:min-h-11"
+                onClick={() => setFollowupOpen(true)}
+                data-testid="sign-detail-followup-btn"
+              >
+                {t('followup.openButton')}
+              </Button>
+            ) : null}
+            {canCreateRevision ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="max-md:min-h-11"
+                loading={prepareRevisionMutation.isPending}
+                disabled={
+                  prepareRevisionMutation.isPending ||
+                  updateMetaMutation.isPending ||
+                  saveFieldsMutation.isPending
+                }
+                onClick={() => {
+                  if (metaDirty || fieldsDirty) {
+                    prepareRevisionMutation.mutate();
+                  } else {
+                    setRevisionOpen(true);
+                  }
+                }}
+                data-testid="sign-detail-revision-btn"
+              >
+                {t('revision.openButton')}
               </Button>
             ) : null}
             {envelope.status === 'declined' ? (
@@ -1763,12 +1940,21 @@ export function SignEnvelopeDetailPage() {
             {...(canRemind ? { onRemindSigner: handleRemindSigner } : {})}
             {...(canCorrectRecipients ? { onCorrectSigner: openCorrectRecipientDialog } : {})}
             onStartInPerson={
-              canRemind
+              canRemind && !envelope.isDirectLink
                 ? (signerId) => {
                     selectInPersonDialogSigner(signerId);
                   }
                 : undefined
             }
+            currentUserId={currentUserId}
+            onStartSelfSign={
+              canWriteSign
+                ? (signerId) => {
+                    startSelfSignMutation.mutate(signerId);
+                  }
+                : undefined
+            }
+            selfSignPendingId={startSelfSignMutation.isPending ? (startSelfSignMutation.variables ?? null) : null}
           />
 
           <SignZaloHandoffPanel
@@ -2008,6 +2194,102 @@ export function SignEnvelopeDetailPage() {
                     </Button>
                   </div>
                 ) : null}
+
+                <div className="space-y-2 border-t border-border pt-2" data-testid="vy-logic-suggest-section">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <AiActionButton
+                      aiModule="sign"
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11 text-xs"
+                      disabled={draftFields.length === 0 || suggestLogicMutation.isPending}
+                      loading={suggestLogicMutation.isPending}
+                      onClick={() => suggestLogicMutation.mutate()}
+                      data-testid="vy-suggest-logic-btn"
+                    >
+                      {suggestLogicMutation.isPending ? t('vy.suggestingLogic') : t('vy.suggestLogicButton')}
+                    </AiActionButton>
+                  </div>
+
+                  {vyLogicResult ? (
+                    vyLogicResult.ai === 'off' ? (
+                      <p className="text-xs text-muted-foreground">{t('vy.aiOffNotice')}</p>
+                    ) : vyLogicResult.suggestions.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">{t('vy.noLogicSuggestions')}</p>
+                    ) : (
+                      <div className="space-y-2 rounded-md border border-border bg-muted/30 p-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-foreground">
+                            {t('vy.logicSuggestionsHeading')}
+                          </span>
+                          <span className="text-xs text-muted-foreground">{t('vy.humanGateNote')}</span>
+                        </div>
+                        <div className="space-y-2">
+                          {vyLogicResult.suggestions.map((suggestion) => (
+                            <div
+                              key={`${suggestion.fieldId}-${suggestion.fieldKey}`}
+                              className="flex flex-wrap items-start justify-between gap-2 rounded border border-border bg-background p-2 text-xs"
+                            >
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <Badge variant="outline" className="font-mono text-xs">
+                                    {suggestion.fieldKey}
+                                  </Badge>
+                                  <Badge variant="secondary" className="text-xs">
+                                    {t('fields.proposedBadge')}
+                                  </Badge>
+                                </div>
+                                <p className="text-muted-foreground">{suggestion.reason}</p>
+                                {suggestion.formula ? (
+                                  <p className="font-mono text-foreground">{suggestion.formula.expression}</p>
+                                ) : null}
+                              </div>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                className="min-h-11 text-xs"
+                                onClick={() => {
+                                  const patchesById = new Map(
+                                    (vyLogicResult.fieldKeyPatches ?? []).map((p) => [p.fieldId, p.fieldKey]),
+                                  );
+                                  updateDraftFields((prev) =>
+                                    prev.map((item) => {
+                                      const patchedUpstreamKey = patchesById.get(item.localId);
+                                      if (item.localId === suggestion.fieldId || item.fieldKey === suggestion.fieldKey) {
+                                        return {
+                                          ...item,
+                                          fieldKey: suggestion.fieldKey,
+                                          condition: suggestion.condition ?? item.condition ?? null,
+                                          formula:
+                                            item.fieldType === 'formula'
+                                              ? (suggestion.formula ?? item.formula ?? null)
+                                              : item.formula ?? null,
+                                          proposedByAi: true,
+                                        };
+                                      }
+                                      if (patchedUpstreamKey && !item.fieldKey?.trim()) {
+                                        return {
+                                          ...item,
+                                          fieldKey: patchedUpstreamKey,
+                                        };
+                                      }
+                                      return item;
+                                    }),
+                                  );
+                                  toast(t('vy.appliedLogicToast', { fieldKey: suggestion.fieldKey }));
+                                }}
+                              >
+                                {t('vy.applyLogicSuggestion')}
+                              </Button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )
+                  ) : null}
+                </div>
               </CardContent>
             </Card>
           ) : null}
@@ -2074,19 +2356,79 @@ export function SignEnvelopeDetailPage() {
             sourceKind={envelope.sourceKind}
             canEditDraft={canEditDraft}
             deposit={detailQuery.data?.deposit ?? null}
+            fields={draftFields}
             onDownloadFile={(fileId, filename) => handleDownload(fileId, filename)}
           />
 
+          {envelope.status === 'completed' &&
+          envelope.sealStatus === 'sealed' &&
+          envelope.sourceKind !== 'hr_contract' &&
+          envelope.sourceKind !== 'meeting_minutes' ? (
+            <PostSealBridgeCard
+              slug={slug}
+              envelope={envelope}
+              deposit={detailQuery.data?.deposit ?? null}
+              canEdit={Boolean(roleHere && roleHere !== 'viewer')}
+            />
+          ) : null}
+
           {envelope.status === 'completed' ? (
             <EnvelopeObligationsCard
+              slug={slug}
               envelopeId={envelope.id}
               sourceFileId={primarySource?.sourceFileId ?? envelope.sourceFileId}
               pdfBytes={primarySource?.reusableDoc1Bytes ?? null}
               onJumpToPage={(targetPage) => {
-              const doc1Pages = Math.max(1, documents[0]?.pageCount ?? envelope.pageCount ?? effectivePageCount);
-              setActiveDocKey(doc1Id ?? 'doc-1');
-              setPageNumber(Math.min(doc1Pages, Math.max(1, targetPage)));
-            }}
+                const doc1Pages = Math.max(1, documents[0]?.pageCount ?? envelope.pageCount ?? effectivePageCount);
+                setActiveDocKey(doc1Id ?? 'doc-1');
+                setPageNumber(Math.min(doc1Pages, Math.max(1, targetPage)));
+              }}
+              onOpenFollowup={canCreateFollowup ? () => setFollowupOpen(true) : undefined}
+            />
+          ) : null}
+
+          <EnvelopeLineageCard slug={slug} envelopeId={envelope.id} />
+
+          {canUseClauseComments ? (
+            <EnvelopeCommentsCard
+              envelopeId={envelope.id}
+              canWrite={canWriteClauseComments}
+              envelopeStatus={envelope.status}
+              signerStatusesById={Object.fromEntries(signers.map((s) => [s.id, s.status]))}
+              signerOtpRequiredById={Object.fromEntries(signers.map((s) => [s.id, s.requireEmailOtp]))}
+              pdfBytes={primarySource?.reusableDoc1Bytes ?? null}
+              activeDocIndex={activeDoc?.docIndex ?? 1}
+              loadDocumentPdfBytes={async (documentId, docIndex) => {
+                const matched =
+                  (documentId ? documents.find((d) => d.id === documentId) : null) ??
+                  documents.find((d) => d.docIndex === docIndex) ??
+                  documents[0];
+                const targetFileId = matched?.fileId ?? (docIndex === 1 ? envelope.sourceFileId : null);
+                if (!targetFileId) return null;
+                if (!isViewingSealedUnified && activeDoc?.docIndex === docIndex && pdfQuery.data) {
+                  return pdfQuery.data;
+                }
+                return downloadSignPdfBytes(targetFileId);
+              }}
+              onJumpToPage={(targetDocIndex, targetPage) => {
+                if (isViewingSealedUnified) {
+                  let offset = 0;
+                  for (const doc of documents) {
+                    if (doc.docIndex < targetDocIndex) {
+                      offset += Math.max(0, doc.pageCount ?? 0);
+                    }
+                  }
+                  const targetDoc = documents.find((d) => d.docIndex === targetDocIndex);
+                  const maxDocPage = Math.max(1, targetDoc?.pageCount ?? envelope.pageCount ?? effectivePageCount);
+                  const clampedDocPage = Math.min(maxDocPage, Math.max(1, targetPage));
+                  setPageNumber(Math.min(effectivePageCount, Math.max(1, offset + clampedDocPage)));
+                  return;
+                }
+                const targetDoc = documents.find((d) => d.docIndex === targetDocIndex) ?? documents[0];
+                const targetPages = Math.max(1, targetDoc?.pageCount ?? envelope.pageCount ?? effectivePageCount);
+                setActiveDocKey(targetDoc?.id ?? doc1Id ?? 'doc-1');
+                setPageNumber(Math.min(targetPages, Math.max(1, targetPage)));
+              }}
             />
           ) : null}
 
@@ -2200,6 +2542,56 @@ export function SignEnvelopeDetailPage() {
                     updateDraftFields((prev) =>
                       prev.map((item) =>
                         item.localId === selectedField.localId ? { ...item, label: nextLabel } : item,
+                      ),
+                    );
+                  }}
+                />
+
+                <FieldLogicEditor
+                  field={{
+                    localId: selectedField.localId,
+                    ownerId: selectedField.signerId,
+                    fieldType: selectedField.fieldType,
+                    label: selectedField.label,
+                    options: selectedField.options,
+                    fieldKey: selectedField.fieldKey ?? null,
+                    condition: selectedField.condition ?? null,
+                    formula: selectedField.formula ?? null,
+                  }}
+                  allFields={draftFields.map((item) => ({
+                    localId: item.localId,
+                    ownerId: item.signerId,
+                    fieldType: item.fieldType,
+                    label: item.label,
+                    options: item.options,
+                    fieldKey: item.fieldKey ?? null,
+                    condition: item.condition ?? null,
+                    formula: item.formula ?? null,
+                  }))}
+                  owners={signers.map((s) => ({
+                    id: s.id,
+                    label: s.name,
+                    routingOrder: s.routingOrder,
+                  }))}
+                  routingMode={envelope.routingMode}
+                  onChangeFieldKey={(nextKey) => {
+                    updateDraftFields((prev) =>
+                      prev.map((item) =>
+                        item.localId === selectedField.localId ? { ...item, fieldKey: nextKey } : item,
+                      ),
+                    );
+                  }}
+                  onChangeCondition={(nextCond) => {
+                    updateDraftFields((prev) =>
+                      prev.map((item) =>
+                        item.localId === selectedField.localId ? { ...item, condition: nextCond } : item,
+                      ),
+                    );
+                  }}
+                  onChangeFormula={(nextFormula) => {
+                    updateDraftFields((prev) =>
+                      prev.map((item) =>
+                        item.localId === selectedField.localId ? { ...item, formula: nextFormula } : item,
                       ),
                     );
                   }}
@@ -2356,6 +2748,17 @@ export function SignEnvelopeDetailPage() {
                       {t('actions.downloadCertificate')}
                     </Button>
                   ) : null}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11"
+                    loading={downloadingDossierZip}
+                    onClick={() => void handleDownloadDossierZip()}
+                    data-testid="sign-download-dossier-zip-btn"
+                  >
+                    {t('actions.downloadDossierZip')}
+                  </Button>
                 </div>
 
                 {isCompletedAndSealed && (activeCaConnection || latestCaRequest) ? (
@@ -2740,6 +3143,36 @@ export function SignEnvelopeDetailPage() {
         triggerRef={qrModalTriggerRef}
         testId="zalo-link-qr-modal"
       />
+
+      {followupOpen ? (
+        <FollowupEnvelopeDialog
+          parentEnvelopeId={envelope.id}
+          parentTitle={envelope.title}
+          onClose={() => setFollowupOpen(false)}
+          onCreated={(newEnvelopeId) => {
+            setFollowupOpen(false);
+            void navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
+          }}
+        />
+      ) : null}
+      {revisionOpen ? (
+        <RevisionEnvelopeDialog
+          parentEnvelopeId={envelope.id}
+          parentTitle={envelope.title}
+          parentCanVoid={parentCanVoidForRevision}
+          onClose={() => setRevisionOpen(false)}
+          onCreated={(newEnvelopeId, docxWarnings) => {
+            if (docxWarnings && docxWarnings.length > 0 && noticeOrg && currentUserId) {
+              saveCreatedDocxWarnings(newEnvelopeId, docxWarnings, {
+                org: noticeOrg,
+                userId: currentUserId,
+              });
+            }
+            setRevisionOpen(false);
+            void navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
+          }}
+        />
+      ) : null}
     </div>
   );
 }

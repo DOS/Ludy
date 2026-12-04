@@ -6,7 +6,7 @@
 // Scope: tables found by an org_id column. Global tables without org_id (user_account, auth_session) and a tenant
 // column under another name are not covered; AGENTS.md requires org_id on every tenant table.
 // Legal entities (#1281, plan §4.6, T8): every table with a NOT NULL legal_entity_id column, and
-// crove_kernel.legal_entity itself (by id), must carry the RESTRICTIVE le_scope policy, and a member of org A whose
+// ludy_kernel.legal_entity itself (by id), must carry the RESTRICTIVE le_scope policy, and a member of org A whose
 // assignments limit it to one entity reads, inserts, updates and deletes none of another entity's rows.
 // A nullable legal_entity_id is either an entity scope with org-level rows (NULLABLE_ENTITY_SCOPED: the RESTRICTIVE
 // le_scope policy that lets NULL through, and the scoped member reaches no row of another entity but reads the
@@ -16,7 +16,7 @@
 // controls change there, since the system reads part of them and writes none.
 // Part of the invariant suite: CI runs this file from the base branch on protected-path PRs (AGENTS.md).
 // Set CROVE_TEST_ADMIN_URL to a superuser URL; the run creates and drops its own database.
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -32,117 +32,144 @@ import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswo
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 
-// The one tenant policy crove_kernel.apply_tenant_rls creates, as pg_get_expr prints it.
-const TENANT_PREDICATE = '(org_id = ( SELECT crove_kernel.ctx_org_id() AS ctx_org_id))';
+// The one tenant policy ludy_kernel.apply_tenant_rls creates, as pg_get_expr prints it.
+const TENANT_PREDICATE = '(org_id = ( SELECT ludy_kernel.ctx_org_id() AS ctx_org_id))';
 // Roles that run tenant code. None may own, or inherit the ownership of, a tenant table: RLS is enabled but not
 // forced, so the owner bypasses it.
-const RUNTIME_ROLES = ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_auth_reader'];
+const RUNTIME_ROLES = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader'];
 // Tables with org_id that no role but their owner can touch: only SECURITY DEFINER functions owned by the
 // table owner read or write them. They need RLS enabled (so a later grant stays deny-all until a policy is
 // added) and must be listed here, so a new table cannot quietly become one.
 const MACHINERY = new Set([
   // #4203 (Tingee S3 of #2045, ADR-0039): a bank feed connection's webhook hook key (only the SHA-256 of 128 random bits, never the key) and the signed notices waiting for the worker to verify (the raw body is
   // personal data, deleted when it is verified and by the sweep after 10 minutes): reached only by definers, RLS enabled, no login role grant.
-  'crove_finance.bank_feed_hook',
-  'crove_finance.bank_feed_webhook_notice',
+  'ludy_finance.bank_feed_hook',
+  'ludy_finance.bank_feed_webhook_notice',
   // #4316 (S1 of the marketplace push receiver, #4315): a marketplace connection's push hook key (only the SHA-256 of 128 random bits, never the key) and the raw pushes waiting for the worker to verify (deleted when
   // the worker claims them and by the sweep after 10 minutes): reached only by definers, RLS enabled, no login role grant. Their tables landed in #4316 (step 2), which removed them from PENDING_TABLES.
-  'crove_finance.marketplace_hook',
-  'crove_finance.marketplace_hook_notice',
+  'ludy_finance.marketplace_hook',
+  'ludy_finance.marketplace_hook_notice',
   // The sealed copy of a closed ads connection's token (W2-1, #2296): read only by the revoke worker through a definer.
-  'crove_ads.ad_token_seal',
-  // #540 (Email E3, step 0): the sealed DKIM private key of a sender domain, one per domain: reached only by the dkim_key_put definer, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
-  'crove_email.dkim_key',
+  'ludy_ads.ad_token_seal',
+  // #540 (Email E3): the sealed DKIM private key of a sender domain, one per domain: reached only by the dkim_key_put definer, RLS enabled, no login role grant.
+  'ludy_email.dkim_key',
+  // #542 (Email E5): single-use hashed double opt-in confirmation token (token_sha256 only): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
+  'ludy_email.opt_in_token',
+  // #543 (Email E6): hashed unsubscribe token revocation markers (token_sha256 only): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
+  'ludy_email.unsubscribe_revocation',
+  // #5425 (Stage 8D): per-survey HMAC participation marks, anonymous pulse eNPS responses, and per-survey HMAC secrets:
+  // reached only by definers with RLS enabled and zero login role grants. Their tables landed in #5425, which removed them from PENDING_TABLES.
+  'ludy_hr.pulse_participation',
+  'ludy_hr.pulse_response',
+  'ludy_hr.pulse_survey_secret',
   // #2975: the grant an owner or admin gave an MCP client (ADR-0051, ADR-0032): one org, the consenting user, a client, the scope `ludy.read`, R0. Definer-only, no login role grant.
-  'crove_kernel.agent_grant',
+  'ludy_kernel.agent_grant',
   // #3024: the wake-up receiver and sealed secret of an MCP grant (ADR-0051 decision 4): reached only by definers, no login role grant.
-  'crove_kernel.agent_grant_wake',
+  'ludy_kernel.agent_grant_wake',
   // #3024: the deliveries of a grant's wake-up (ids, dates and amounts only) and the signal keys already sent for it: reached only by definers, no login role grant. Land before their tables (PENDING_TABLES).
-  'crove_kernel.agent_wake_delivery',
-  'crove_kernel.agent_wake_signal_seen',
-  'crove_kernel.auth_session_org',
-  'crove_kernel.calendar_credential',
-  'crove_kernel.credential',
+  'ludy_kernel.agent_wake_delivery',
+  'ludy_kernel.agent_wake_signal_seen',
+  'ludy_kernel.auth_session_org',
+  'ludy_kernel.calendar_credential',
+  'ludy_kernel.credential',
   // #3173 (meetings integrations C1): the sealed tokens of a member's meeting platform connection: reached only by definers, no login role grant.
-  'crove_kernel.meeting_platform_credential',
+  'ludy_kernel.meeting_platform_credential',
   // #2582: one-time PKCE authorization codes for the Ludy extension. Definer-only, no login role grant.
-  'crove_kernel.extension_auth_code',
+  'ludy_kernel.extension_auth_code',
   // #2582: scoped extension tokens (one org, one member, 90 days, hashed). Definer-only, no login role grant.
-  'crove_kernel.extension_token',
-  'crove_kernel.native_push_sent',
-  'crove_kernel.oauth_state',
-  'crove_kernel.inbound_drop',
-  'crove_kernel.outbox_archive',
+  'ludy_kernel.extension_token',
+  'ludy_kernel.native_push_sent',
+  'ludy_kernel.oauth_state',
+  'ludy_kernel.inbound_drop',
+  'ludy_kernel.outbox_archive',
   // #3310 (ADR-0053, C3b): the ids of events that wait while an app is off: reached only by definers of the worker, RLS enabled, no login role grant.
-  'crove_kernel.outbox_held',
-  'crove_kernel.outbox_pending',
-  'crove_kernel.refusal_tally',
-  // The wrapped data key of one person as an org knows them (ADR-0017, #2640): definer-only, like crove_kernel.credential.
-  'crove_kernel.subject_key',
+  'ludy_kernel.outbox_held',
+  'ludy_kernel.outbox_pending',
+  'ludy_kernel.refusal_tally',
+  // The wrapped data key of one person as an org knows them (ADR-0017, #2640): definer-only, like ludy_kernel.credential.
+  'ludy_kernel.subject_key',
   // The wrapped data key of a meeting's media (ADR-0047 point 4): definer-only, no login role grant.
-  'crove_meetings.media_key',
+  'ludy_meetings.media_key',
+  // #6080 (L4b-2, ADR-0052): the session of a meeting bot and the SHA-256 of its capture grant (never the grant): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
+  'ludy_meetings.bot_session',
   // #3164 (meetings integrations A6): a member's own webhook for the minutes they publish (address and sealed secret) and its deliveries, a body that is wiped when the delivery settles:
   // reached only by definers, no login role grant. Land before their tables (PENDING_TABLES).
-  'crove_meetings.hook_delivery',
-  'crove_meetings.member_hook',
+  'ludy_meetings.hook_delivery',
+  'ludy_meetings.member_hook',
   // #3168 (meetings integrations B4): the sealed address of an org's minutes channel (a Slack or Teams webhook), read out only by the worker, for a queued post, through a definer. No login role grant.
-  'crove_meetings.chat_channel_target',
+  'ludy_meetings.chat_channel_target',
   // #3168: the message of a queued post to a minutes channel, kept only while the post is queued and deleted when it settles: reached only by definers, no login role grant.
-  'crove_meetings.chat_post_body',
+  'ludy_meetings.chat_post_body',
   // #5157 Step 0 / #5158 Slice 1 (Projects GitHub Integration, ADR-0060): idempotent sync delivery ledger
   // (carries RESTRICTIVE project_visibility alongside REVOKE ALL), per-connection webhook secret hashes, and
   // transient PAT raw webhook notice buffer (deleted on claim and by 10-minute keeping sweep). Definer-only with RLS
   // enabled and zero login role grants; land before their tables (PENDING_TABLES). (github_webhook_pending is
   // orgless like conversation_inbound_pending, so it stays outside this org_id RLS matrix and is guarded by
   // agents.db.test.ts plus its Slice 1 orgless definer invariant.)
-  'crove_projects.github_sync_delivery',
-  'crove_projects.github_webhook_hook',
-  'crove_projects.github_webhook_notice',
+  'ludy_projects.github_sync_delivery',
+  'ludy_projects.github_webhook_hook',
+  'ludy_projects.github_webhook_notice',
+  // #2603 / #5892 Step 0 / #5894 Slice 2 (Projects Client Portals, ADR-0062): short-lived hashed email OTP challenges (otp_sha256, email_hash, attempts):
+  // reached only by definers with RLS enabled and zero login role grants. Lands before its table (PENDING_TABLES).
+  'ludy_projects.portal_otp',
   // #4398 / #4399 (Projects Public Roadmap, ADR-0057): short-lived hashed email OTP challenges (otp_sha256, rate counters) and sealed subscriber emails (preserving roadmap_vote anonymity):
   // reached only by definers with RLS enabled and zero login role grants. Land before their tables (PENDING_TABLES).
-  'crove_projects.roadmap_otp',
-  'crove_projects.roadmap_subscriber',
+  'ludy_projects.roadmap_otp',
+  'ludy_projects.roadmap_subscriber',
+  // #6290 / #6338 Step 0 / #6340 Slice 2 (Projects Software Core, ADR-0064): async BlobStore delete queue with zero login role grants,
+  // RLS enabled, and agent_write_guard_install. Lands before its table (PENDING_TABLES).
+  'ludy_projects.task_attachment_blob_cleanup',
   // #4438 / #4441 (eSign Slice 5c): scoped org API keys storing SHA-256 key hashes only (key_sha256):
   // reached only by definers with RLS enabled and zero login role grants. Its table landed in #4441, which removed it from PENDING_TABLES.
-  'crove_sign.api_key',
+  'ludy_sign.api_key',
   // #3510 (eSign Slice 2): org-level encrypted CA provider credentials (secret_envelope):
   // reached only by definers with RLS enabled and zero login role grants. Land before its table (PENDING_TABLES).
-  'crove_sign.ca_connection',
+  'ludy_sign.ca_connection',
   // #3330 / #3323 (eSign): single-use hashed access tokens (token_sha256) and short-lived email OTP hashes (otp_sha256):
   // reached only by definers with RLS enabled and zero login role grants. Land before their tables (PENDING_TABLES).
-  'crove_sign.signing_otp',
-  'crove_sign.signing_token',
+  'ludy_sign.signing_otp',
+  'ludy_sign.signing_token',
   // #3510 (eSign Slice 2): hashed template direct link capability tokens (token_sha256):
   // reached only by definers with RLS enabled and zero login role grants. Land before its table (PENDING_TABLES).
-  'crove_sign.template_direct_link',
+  'ludy_sign.template_direct_link',
   // #4438 / #4440 (eSign Slice 5b): outbound webhook endpoints with broker-sealed HMAC secrets (secret_envelope) and safe-metadata delivery logs:
   // reached only by definers with RLS enabled and zero login role grants. Land before their tables (PENDING_TABLES).
-  'crove_sign.webhook',
-  'crove_sign.webhook_delivery',
-  'crove_social.chat_alert_target',
+  'ludy_sign.webhook',
+  'ludy_sign.webhook_delivery',
+  'ludy_social.chat_alert_target',
 ]);
 // Tables whose row factory (and MACHINERY entry, for definer-only tables) lands on main before the table itself. CI
 // runs main's copy of this file on the PR that adds a table with org_id, so the factory has to be on main first;
 // until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
-  // #540 (Email E3, step 0): the sender domains of the Email module and their sealed DKIM keys (org_id, apply_tenant_rls; the key table is definer-only machinery).
-  'crove_email.dkim_key',
-  'crove_email.sender_domain',
-  // Stage 8 Group B (#5420, #5423, #5424, #5425): trip expenses, geofences, recurring allowances, KPI commissions, offboarding tasks, 1:1 notes, pulse surveys and responses (org_id, le_scope, apply_tenant_rls).
-  'crove_hr.business_trip_expense',
-  // #5383 (Stage 7F): standardized 3-to-5-criterion interview scorecards and Offer Letter PDF records (org_id, le_scope, apply_tenant_rls).
-  'crove_hr.interview_scorecard',
-  'crove_hr.job_offer',
-  'crove_hr.kpi_commission_entry',
-  'crove_hr.offboarding_task',
-  'crove_hr.one_on_one_note',
-  'crove_hr.pulse_response',
-  'crove_hr.pulse_survey',
-  'crove_hr.recurring_allowance',
-  'crove_hr.workplace_geofence',
+  // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
+  'ludy_email.consent_event',
+  'ludy_email.opt_in_token',
+  'ludy_email.signup_form',
+  'ludy_email.subscription',
+  // #541 (Email E4, step 1 of 2): email block templates and immutable published template versions (org_id, apply_tenant_rls).
+  'ludy_email.template',
+  'ludy_email.template_version',
+  // #542 (Email E5, step 1): subscription topics.
+  'ludy_email.topic',
+  // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
+  'ludy_kernel.contact_point',
+  // #6080 (L4b-2, ADR-0052): the session of a meeting bot (recorder, one meeting, expiry, status) and the hash of its single-use capture grant (org_id, apply_tenant_rls; definer-only machinery).
+  'ludy_meetings.bot_session',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
-  'crove_meetings.morning_brief_lines',
+  'ludy_meetings.morning_brief_lines',
+  // #6290 / #6338 Step 0 (Projects Software Core, ADR-0064): Slice 1 (#6339) adds project_label, project_milestone, project_task_label;
+  // Slice 2 (#6340) adds project_issue_template, task_attachment, and MACHINERY task_attachment_blob_cleanup.
+  'ludy_projects.project_issue_template',
+  'ludy_projects.project_label',
+  'ludy_projects.project_milestone',
+  'ludy_projects.project_task_label',
+  'ludy_projects.task_attachment',
+  'ludy_projects.task_attachment_blob_cleanup',
+  // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
+  'ludy_sign.bulk_send',
+  'ludy_sign.bulk_send_recipient',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -157,155 +184,180 @@ const PENDING_TABLES = new Set<string>([
 // Tables the system context reads in part only, and writes as any other table (so not AUTHOR_ONLY): the SQL, over alias t, that
 // picks the rows it reads. Sorted, one table per line.
 // The only tables a factory may seed with triggers set aside (the member Vy agent and its run, whose guards need a member's own context).
-const UNGUARDED_TABLES = new Set(['crove_kernel.agent', 'crove_kernel.ai_run']);
+const UNGUARDED_TABLES = new Set(['ludy_kernel.agent', 'ludy_kernel.ai_run']);
 const SYSTEM_READS = new Map<string, string>([
   // A run of a member's own Vy (ADR-0049 decision 3) is read by that member alone; every other run is read as before.
-  ['crove_kernel.ai_run', `NOT EXISTS (SELECT 1 FROM crove_kernel.agent a WHERE a.org_id OPERATOR(pg_catalog.=) t.org_id AND a.id OPERATOR(pg_catalog.=) t.agent_id AND a.kind OPERATOR(pg_catalog.=) 'member_vy')`],
+  ['ludy_kernel.ai_run', `NOT EXISTS (SELECT 1 FROM ludy_kernel.agent a WHERE a.org_id OPERATOR(pg_catalog.=) t.org_id AND a.id OPERATOR(pg_catalog.=) t.agent_id AND a.kind OPERATOR(pg_catalog.=) 'member_vy')`],
 ]);
 // The Vy of a member in member mode (ADR-0049 stage B, decision 2). It is an agent context with the member's rights, so the guard
-// agent_write_guard refuses its write to every table outside crove_kernel.member_vy_table's 'write' rows with AGENT_FORBIDDEN (42501)
+// agent_write_guard refuses its write to every table outside ludy_kernel.member_vy_table's 'write' rows with AGENT_FORBIDDEN (42501)
 // before row-level security answers, and on those rows too unless the row is its own run or result, which the factories' rows never are
 // (member-vy-background.db.test.ts holds the cases of its own rows): the matrix expects exactly that denial for every write of it, and
 // a table that stops being refused fails. The catalog itself is read from the database and compared to this list in the first test, so
 // a new write table is a reviewed change here.
-const MEMBER_VY_WRITES = ['crove_kernel.ai_run', 'crove_kernel.member_vy_result'];
+const MEMBER_VY_WRITES = ['ludy_kernel.ai_run', 'ludy_kernel.member_vy_result'];
 const AGENT_FORBIDDEN = /^AGENT_FORBIDDEN$/;
 // What the member-mode actor reads of org A's seeded rows, where that is not every row (the other actors read all of them). The value is
 // the SQL over alias t, schema-qualified operators, that picks the rows, given the member's user id. Each entry is pinned: the actor must
 // read exactly those rows (by id where the table has one), and an entry that selects every row fails as stale. A table not listed here is
 // read in full, as the member reads it. Sorted after ai_run, one table per line, a reason on each.
 const OPT_IN_MEETINGS_READ_TABLES = new Set<string>([
-  'crove_meetings.action_item',
-  'crove_meetings.calendar_agenda',
-  'crove_meetings.meeting',
-  'crove_meetings.meeting_link',
-  'crove_meetings.meeting_result',
+  'ludy_meetings.action_item',
+  'ludy_meetings.calendar_agenda',
+  'ludy_meetings.meeting',
+  'ludy_meetings.meeting_link',
+  'ludy_meetings.meeting_result',
 ]);
 const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   // A member's Vy runs are the member's alone (policy member_vy_read); every other run is read as by any member.
   [
-    'crove_kernel.ai_run',
+    'ludy_kernel.ai_run',
     (m) =>
-      `NOT EXISTS (SELECT 1 FROM crove_kernel.agent a WHERE a.org_id OPERATOR(pg_catalog.=) t.org_id AND a.id OPERATOR(pg_catalog.=) t.agent_id AND a.kind OPERATOR(pg_catalog.=) 'member_vy' AND a.member_user_id OPERATOR(pg_catalog.<>) '${m}'::uuid)`,
+      `NOT EXISTS (SELECT 1 FROM ludy_kernel.agent a WHERE a.org_id OPERATOR(pg_catalog.=) t.org_id AND a.id OPERATOR(pg_catalog.=) t.agent_id AND a.kind OPERATOR(pg_catalog.=) 'member_vy' AND a.member_user_id OPERATOR(pg_catalog.<>) '${m}'::uuid)`,
   ],
   // The tables below are not in the catalog and are keyed to a user (ctx_user_id), which member mode does not have: it reads none of their rows.
-  ['crove_crm.party_attention_seen', () => 'false'], // A member's own attention acknowledgements (#4993); read in user context alone, an agent context reads none.
-  ['crove_hr.attendance_log', () => 'false'], // HR is for owners and admins or linked self employees in a user context (ADR-0046); an agent context reads none.
-  ['crove_hr.attendance_qr_config', () => 'false'], // HR, as above.
-  ['crove_hr.business_trip_expense', () => 'false'], // HR, as above.
-  ['crove_hr.business_trip_request', () => 'false'], // HR, as above.
-  ['crove_hr.candidate', () => 'false'], // HR is for owners and admins in a user context (ADR-0046); an agent context reads none.
-  ['crove_hr.candidate_stage_transition', () => 'false'], // HR, as above.
-  ['crove_hr.contract_addendum', () => 'false'], // HR, as above.
-  ['crove_hr.department', () => 'false'], // HR, as above.
-  ['crove_hr.employee_asset_handover', () => 'false'], // HR, as above.
-  ['crove_hr.interview_scorecard', () => 'false'], // HR, as above.
-  ['crove_hr.job_offer', () => 'false'], // HR, as above.
-  ['crove_hr.job_opening', () => 'false'], // HR, as above.
-  ['crove_hr.kpi_commission_entry', () => 'false'], // HR, as above.
-  ['crove_hr.leave_request', () => 'false'], // HR, as above.
-  ['crove_hr.offboarding_task', () => 'false'], // HR, as above.
-  ['crove_hr.okr_key_result', () => 'false'], // HR, as above.
-  ['crove_hr.okr_objective', () => 'false'], // HR, as above.
-  ['crove_hr.onboarding_submission', () => 'false'], // HR, as above.
-  ['crove_hr.one_on_one_note', () => 'false'], // HR, as above.
-  ['crove_hr.overtime_request', () => 'false'], // HR, as above.
-  ['crove_hr.payroll_adjustment_item', () => 'false'], // HR, as above.
-  ['crove_hr.payroll_bank_template', () => 'false'], // HR is for owners and admins in a user context (ADR-0046); an agent context reads none.
-  ['crove_hr.payroll_dependent', () => 'false'], // HR, as above.
-  ['crove_hr.payroll_employee', () => 'false'], // HR, as above.
-  ['crove_hr.payroll_employment', () => 'false'], // HR, as above.
-  ['crove_hr.payroll_leave_entry', () => 'false'], // HR, as above.
-  ['crove_hr.payroll_line', () => 'false'], // HR, as above.
-  ['crove_hr.payroll_run', () => 'false'], // HR, as above.
-  ['crove_hr.payslip_receipt', () => 'false'], // HR, as above.
-  ['crove_hr.policy_acknowledgement', () => 'false'], // HR, as above.
-  ['crove_hr.probation_review', () => 'false'], // HR, as above.
-  ['crove_hr.pulse_response', () => 'false'], // HR, as above.
-  ['crove_hr.pulse_survey', () => 'false'], // HR, as above.
-  ['crove_hr.recurring_allowance', () => 'false'], // HR, as above.
-  ['crove_hr.salary_advance_request', () => 'false'], // HR, as above.
-  ['crove_hr.shift_assignment', () => 'false'], // HR, as above.
-  ['crove_hr.shift_swap_request', () => 'false'], // HR, as above.
-  ['crove_hr.shift_template', () => 'false'], // HR, as above.
-  ['crove_hr.workplace_geofence', () => 'false'], // HR, as above.
-  ['crove_kernel.calendar_connection', () => 'false'], // A member's own connection.
-  ['crove_kernel.calendar_event_link', () => 'false'], // Reads through the member's own connection.
-  ['crove_kernel.conversation', () => 'false'], // The inbox is read per member.
-  ['crove_kernel.conversation_attachment', () => 'false'], // Reads through its conversation.
-  ['crove_kernel.conversation_composing', () => 'false'], // Per member.
-  ['crove_kernel.conversation_draft', () => 'false'], // Per member.
-  ['crove_kernel.conversation_identity', () => 'false'], // Reads through its conversation.
-  ['crove_kernel.conversation_message', () => 'false'], // Reads through its conversation.
-  ['crove_kernel.conversation_note', () => 'false'], // Reads through its conversation.
-  ['crove_kernel.conversation_read', () => 'false'], // Per member.
-  ['crove_kernel.file', () => `t.source OPERATOR(pg_catalog.<>) ALL (ARRAY['meeting_audio', 'meeting_video'])`], // Meeting media rows are the meeting's readers' alone (#2874); a member Vy reads one only through its own run's meeting, which the matrix's Vy has none of.
-  ['crove_kernel.idempotency_key', () => 'false'], // Actor-scoped idempotency_key RLS (#5245): member_vy reads only its own run rows, never user:<owner> matrix rows.
-  ['crove_kernel.inbound_message', () => 'false'], // Closed to member_vy by member_vy_sealed_closed (#5540).
-  ['crove_kernel.inbox_item', () => 'false'], // Per member.
-  ['crove_kernel.mail_event', () => 'false'], // Closed to member_vy by member_vy_sealed_closed (#5540).
-  ['crove_kernel.mail_message', () => 'false'], // Closed to member_vy by member_vy_sealed_closed (#5540).
-  ['crove_kernel.mail_suppression', () => 'false'], // Closed to member_vy by member_vy_sealed_closed (#5540).
-  ['crove_kernel.meeting_platform_connection', () => 'false'], // A member's own connection to a meeting platform (meetings integrations C1, #3173).
-  ['crove_kernel.meeting_platform_recording', () => 'false'], // A member's own suggested and imported platform recordings, read by that member, a user (C1, #3173).
-  ['crove_kernel.member_home_layout', () => 'false'], // A member's own Global Home layout preference (#4925); read by that member in a user context, never by an agent context.
-  ['crove_kernel.member_permission_override', () => 'false'], // Read by the member and the admins in a user context.
-  ['crove_kernel.member_vy_memory', (m) => `t.member_user_id OPERATOR(pg_catalog.=) '${m}'::uuid`], // Catalog 'read': its own member's entries (the matrix seeds none for it).
-  ['crove_kernel.member_vy_result', (m) => `t.member_user_id OPERATOR(pg_catalog.=) '${m}'::uuid`], // Its own member's results (the matrix seeds none for it).
-  ['crove_kernel.native_push_device', () => 'false'], // A member's own mobile native push registrations (#4883): device token bound to session_id, read by that member alone in a user context; an agent context reads none.
-  ['crove_kernel.notification', () => 'false'], // Per member.
-  ['crove_kernel.notification_mute', () => 'false'], // Per member.
-  ['crove_kernel.push_subscription', () => 'false'], // A member's own browser push subscriptions (generic web push, #3736): endpoint and keys, read by that member, a user; an agent context reads none.
-  ['crove_kernel.saved_view', () => 'false'], // Per member.
-  ['crove_kernel.today_mail', () => 'false'], // Per member.
-  ['crove_meetings.action_item', () => 'false'], // As above (action items, ADR-0047).
-  ['crove_meetings.audio_segment', () => 'false'], // Meetings read through the recorder and the readers, who are users (ADR-0047).
-  ['crove_meetings.calendar_agenda', () => 'false'], // A member's own calendar meetings, read by that member, a user (meetings integrations B1, #3165).
-  ['crove_meetings.capture_session', () => 'false'], // The recorder's own running-capture record, read by the recorder, a user (ADR-0055 slice 1, #4123); an agent context reads none.
-  ['crove_meetings.chat_post', () => 'false'], // The recorder's own log of minutes posted to a channel, read by the recorder, a user (meetings integrations B4, #3168).
-  ['crove_meetings.glossary_term', () => 'false'], // The org's glossary is for owners and admins in a user context (#4043); an agent context reads none, the recorder's run reads it through a definer.
-  ['crove_meetings.live_chunk', () => 'false'], // The recorder's own live pieces, read by the recorder, a user (ADR-0052 L4a, #3109).
-  ['crove_meetings.live_line', () => 'false'], // The live preview of a recording, read by the recorder, a user (ADR-0052 L4a, #3110).
-  ['crove_meetings.meeting', () => 'false'], // As above.
-  ['crove_meetings.meeting_brief_draft', () => 'false'], // A member's own pre-meeting facts draft for an event (#4991): read by that member alone in a user context; an agent context reads none.
-  ['crove_meetings.meeting_chapter', () => 'false'], // The chapters of a meeting, read by the recorder and, once published, the readers of the meeting, users (meetings chapters, #3844).
-  ['crove_meetings.meeting_highlight', () => 'false'], // The highlights of a meeting, read by its readers and recorder, users (meetings highlights, #4819).
-  ['crove_meetings.meeting_label', () => 'false'], // The labels the recorder puts on a meeting, read by the recorder and the readers of the meeting, users (meeting labels, #4955); an agent context reads none.
-  ['crove_meetings.meeting_link', () => 'false'], // As above (a link is read through its meeting's readers, L1 #2587).
-  ['crove_meetings.meeting_note', () => 'false'], // The recorder's own rough notes, read by the recorder, a user (meetings integrations A5, #3163).
-  ['crove_meetings.meeting_reader', () => 'false'], // As above.
-  ['crove_meetings.meeting_result', () => 'false'], // As above (summaries and decisions, ADR-0047).
-  ['crove_meetings.meeting_video', () => 'false'], // As above.
-  ['crove_meetings.minutes_link', () => 'false'], // The recorder's own links to the published minutes, read by the recorder (and owners and admins), users (#4822); an agent context reads none.
-  ['crove_meetings.minutes_version', () => 'false'], // The recorder's published second-language version of the minutes, read by the meeting's readers, users (#4777).
-  ['crove_meetings.morning_brief_lines', () => 'false'], // Short-lived 36h prep lines for opted-in members, read in user and member_briefing contexts only (#5073 / #5080, ADR-0049 #5108); member_vy reads none.
-  ['crove_meetings.morning_notice', () => 'false'], // A member's own opt-in to the morning notice of the day's meetings, read by that member, a user (#3955).
-  ['crove_meetings.tracker_alert', () => 'false'], // A member's own opt-in to the alert when a tracked keyword comes up in a new meeting, read by that member, a user (meetings tracker alerts, #4873); an agent context reads none.
-  ['crove_meetings.tracker_term', () => 'false'], // The org's tracked keywords, read by the members of the org, users (meetings trackers, #4818); an agent context reads none.
-  ['crove_meetings.transcript_segment', () => 'false'], // As above (transcript segments, ADR-0047).
-  ['crove_meetings.translation', () => 'false'], // A machine translation, read by the member who asked for it, a user (meetings integrations E1, #3184).
-  ['crove_meetings.weekly_notice', () => 'false'], // A member's own opt-in to the weekly digest of their meetings (counts and a link), read by that member, a user (meetings weekly digest, #4967); an agent context reads none.
+  ['ludy_crm.party_attention_seen', () => 'false'], // A member's own attention acknowledgements (#4993); read in user context alone, an agent context reads none.
+  ['ludy_email.campaign_approval', () => 'false'], // Human-only R2 campaign review decisions (#544); read and written in user context alone, an agent context reads none.
+  ['ludy_hr.attendance_correction_request', () => 'false'], // HR is for owners and admins or linked self employees in a user context (ADR-0046); an agent context reads none.
+  ['ludy_hr.attendance_log', () => 'false'], // HR is for owners and admins or linked self employees in a user context (ADR-0046); an agent context reads none.
+  ['ludy_hr.attendance_qr_config', () => 'false'], // HR, as above.
+  ['ludy_hr.business_trip_expense', () => 'false'], // HR, as above.
+  ['ludy_hr.business_trip_request', () => 'false'], // HR, as above.
+  ['ludy_hr.candidate', () => 'false'], // HR is for owners and admins in a user context (ADR-0046); an agent context reads none.
+  ['ludy_hr.candidate_stage_transition', () => 'false'], // HR, as above.
+  ['ludy_hr.comp_off_entry', () => 'false'], // HR, as above.
+  ['ludy_hr.contract_addendum', () => 'false'], // HR, as above.
+  ['ludy_hr.department', () => 'false'], // HR, as above.
+  ['ludy_hr.dependent_request', () => 'false'], // HR, as above.
+  ['ludy_hr.employee_asset_handover', () => 'false'], // HR, as above.
+  ['ludy_hr.interview_booking_link', () => 'false'], // HR, as above.
+  ['ludy_hr.interview_scorecard', () => 'false'], // HR, as above.
+  ['ludy_hr.job_offer', () => 'false'], // HR, as above.
+  ['ludy_hr.job_opening', () => 'false'], // HR, as above.
+  ['ludy_hr.kpi_commission_entry', () => 'false'], // HR, as above.
+  ['ludy_hr.leave_request', () => 'false'], // HR, as above.
+  ['ludy_hr.offboarding_task', () => 'false'], // HR, as above.
+  ['ludy_hr.okr_key_result', () => 'false'], // HR, as above.
+  ['ludy_hr.okr_objective', () => 'false'], // HR, as above.
+  ['ludy_hr.onboarding_submission', () => 'false'], // HR, as above.
+  ['ludy_hr.one_on_one_note', () => 'false'], // HR, as above.
+  ['ludy_hr.overtime_request', () => 'false'], // HR, as above.
+  ['ludy_hr.payroll_adjustment_item', () => 'false'], // HR, as above.
+  ['ludy_hr.payroll_bank_template', () => 'false'], // HR is for owners and admins in a user context (ADR-0046); an agent context reads none.
+  ['ludy_hr.payroll_dependent', () => 'false'], // HR, as above.
+  ['ludy_hr.payroll_employee', () => 'false'], // HR, as above.
+  ['ludy_hr.payroll_employment', () => 'false'], // HR, as above.
+  ['ludy_hr.payroll_leave_entry', () => 'false'], // HR, as above.
+  ['ludy_hr.payroll_line', () => 'false'], // HR, as above.
+  ['ludy_hr.payroll_run', () => 'false'], // HR, as above.
+  ['ludy_hr.payslip_receipt', () => 'false'], // HR, as above.
+  ['ludy_hr.policy_acknowledgement', () => 'false'], // HR, as above.
+  ['ludy_hr.probation_review', () => 'false'], // HR, as above.
+  ['ludy_hr.pulse_survey', () => 'false'], // HR, as above.
+  ['ludy_hr.record_minutes', () => 'false'], // HR, as above (#5914, ADR-0063).
+  ['ludy_hr.recurring_allowance', () => 'false'], // HR, as above.
+  ['ludy_hr.salary_advance_request', () => 'false'], // HR, as above.
+  ['ludy_hr.shift_assignment', () => 'false'], // HR, as above.
+  ['ludy_hr.shift_swap_request', () => 'false'], // HR, as above.
+  ['ludy_hr.shift_template', () => 'false'], // HR, as above.
+  ['ludy_hr.workplace_geofence', () => 'false'], // HR, as above.
+  ['ludy_kernel.calendar_connection', () => 'false'], // A member's own connection.
+  ['ludy_kernel.calendar_event_link', () => 'false'], // Reads through the member's own connection.
+  ['ludy_kernel.conversation', () => 'false'], // The inbox is read per member.
+  ['ludy_kernel.conversation_attachment', () => 'false'], // Reads through its conversation.
+  ['ludy_kernel.conversation_composing', () => 'false'], // Per member.
+  ['ludy_kernel.conversation_draft', () => 'false'], // Per member.
+  ['ludy_kernel.conversation_identity', () => 'false'], // Reads through its conversation.
+  ['ludy_kernel.conversation_message', () => 'false'], // Reads through its conversation.
+  ['ludy_kernel.conversation_note', () => 'false'], // Reads through its conversation.
+  ['ludy_kernel.conversation_read', () => 'false'], // Per member.
+  ['ludy_kernel.file', () => `t.source OPERATOR(pg_catalog.<>) ALL (ARRAY['meeting_audio', 'meeting_video'])`], // Meeting media rows are the meeting's readers' alone (#2874); a member Vy reads one only through its own run's meeting, which the matrix's Vy has none of.
+  ['ludy_kernel.idempotency_key', () => 'false'], // Actor-scoped idempotency_key RLS (#5245): member_vy reads only its own run rows, never user:<owner> matrix rows.
+  ['ludy_kernel.inbound_message', () => 'false'], // Closed to member_vy by member_vy_sealed_closed (#5540).
+  ['ludy_kernel.inbox_item', () => 'false'], // Per member.
+  ['ludy_kernel.mail_event', () => 'false'], // Closed to member_vy by member_vy_sealed_closed (#5540).
+  ['ludy_kernel.mail_message', () => 'false'], // Closed to member_vy by member_vy_sealed_closed (#5540).
+  ['ludy_kernel.mail_suppression', () => 'false'], // Closed to member_vy by member_vy_sealed_closed (#5540).
+  ['ludy_kernel.meeting_platform_connection', () => 'false'], // A member's own connection to a meeting platform (meetings integrations C1, #3173).
+  ['ludy_kernel.meeting_platform_recording', () => 'false'], // A member's own suggested and imported platform recordings, read by that member, a user (C1, #3173).
+  ['ludy_kernel.member_coworker_thread', () => 'false'], // A member's own external coworker chat threads (#5681); read and written by that member in a user context, never by an agent context.
+  ['ludy_kernel.member_home_layout', () => 'false'], // A member's own Global Home layout preference (#4925); read by that member in a user context, never by an agent context.
+  ['ludy_kernel.member_permission_override', () => 'false'], // Read by the member and the admins in a user context.
+  ['ludy_kernel.member_vy_memory', (m) => `t.member_user_id OPERATOR(pg_catalog.=) '${m}'::uuid`], // Catalog 'read': its own member's entries (the matrix seeds none for it).
+  ['ludy_kernel.member_vy_result', (m) => `t.member_user_id OPERATOR(pg_catalog.=) '${m}'::uuid`], // Its own member's results (the matrix seeds none for it).
+  ['ludy_kernel.native_push_device', () => 'false'], // A member's own mobile native push registrations (#4883): device token bound to session_id, read by that member alone in a user context; an agent context reads none.
+  ['ludy_kernel.notification', () => 'false'], // Per member.
+  ['ludy_kernel.notification_mute', () => 'false'], // Per member.
+  ['ludy_kernel.push_subscription', () => 'false'], // A member's own browser push subscriptions (generic web push, #3736): endpoint and keys, read by that member, a user; an agent context reads none.
+  ['ludy_kernel.saved_view', () => 'false'], // Per member.
+  ['ludy_kernel.today_mail', () => 'false'], // Per member.
+  ['ludy_meetings.action_item', () => 'false'], // As above (action items, ADR-0047).
+  ['ludy_meetings.audio_segment', () => 'false'], // Meetings read through the recorder and the readers, who are users (ADR-0047).
+  ['ludy_meetings.calendar_agenda', () => 'false'], // A member's own calendar meetings, read by that member, a user (meetings integrations B1, #3165).
+  ['ludy_meetings.capture_session', () => 'false'], // The recorder's own running-capture record, read by the recorder, a user (ADR-0055 slice 1, #4123); an agent context reads none.
+  ['ludy_meetings.chat_post', () => 'false'], // The recorder's own log of minutes posted to a channel, read by the recorder, a user (meetings integrations B4, #3168).
+  ['ludy_meetings.glossary_term', () => 'false'], // The org's glossary is for owners and admins in a user context (#4043); an agent context reads none, the recorder's run reads it through a definer.
+  ['ludy_meetings.live_chunk', () => 'false'], // The recorder's own live pieces, read by the recorder, a user (ADR-0052 L4a, #3109).
+  ['ludy_meetings.live_line', () => 'false'], // The live preview of a recording, read by the recorder, a user (ADR-0052 L4a, #3110).
+  ['ludy_meetings.meeting', () => 'false'], // As above.
+  ['ludy_meetings.meeting_brief_draft', () => 'false'], // A member's own pre-meeting facts draft for an event (#4991): read by that member alone in a user context; an agent context reads none.
+  ['ludy_meetings.meeting_chapter', () => 'false'], // The chapters of a meeting, read by the recorder and, once published, the readers of the meeting, users (meetings chapters, #3844).
+  ['ludy_meetings.meeting_highlight', () => 'false'], // The highlights of a meeting, read by its readers and recorder, users (meetings highlights, #4819).
+  ['ludy_meetings.meeting_label', () => 'false'], // The labels the recorder puts on a meeting, read by the recorder and the readers of the meeting, users (meeting labels, #4955); an agent context reads none.
+  ['ludy_meetings.meeting_link', () => 'false'], // As above (a link is read through its meeting's readers, L1 #2587).
+  ['ludy_meetings.meeting_note', () => 'false'], // The recorder's own rough notes, read by the recorder, a user (meetings integrations A5, #3163).
+  ['ludy_meetings.meeting_reader', () => 'false'], // As above.
+  ['ludy_meetings.meeting_result', () => 'false'], // As above (summaries and decisions, ADR-0047).
+  ['ludy_meetings.meeting_video', () => 'false'], // As above.
+  ['ludy_meetings.minutes_hr_link', () => 'false'], // Id-only marker that published minutes were attached to HR, read by the recorder, owners and admins in a user context (#5914, ADR-0063); an agent context reads none.
+  ['ludy_meetings.minutes_link', () => 'false'], // The recorder's own links to the published minutes, read by the recorder (and owners and admins), users (#4822); an agent context reads none.
+  ['ludy_meetings.minutes_version', () => 'false'], // The recorder's published second-language version of the minutes, read by the meeting's readers, users (#4777).
+  ['ludy_meetings.morning_brief_lines', () => 'false'], // Short-lived 36h prep lines for opted-in members, read in user and member_briefing contexts only (#5073 / #5080, ADR-0049 #5108); member_vy reads none.
+  ['ludy_meetings.morning_notice', () => 'false'], // A member's own opt-in to the morning notice of the day's meetings, read by that member, a user (#3955).
+  ['ludy_meetings.next_meeting_block', () => 'false'], // Per-meeting link to the recorder's manual calendar blocks (#6239): read by that recorder alone in a user context; an agent context reads none.
+  ['ludy_meetings.sample_dismissal', () => 'false'], // A member's own write-once dismissal of the first-use sample meeting, read by that member, a user (#6178); an agent context reads none.
+  ['ludy_meetings.tracker_alert', () => 'false'], // A member's own opt-in to the alert when a tracked keyword comes up in a new meeting, read by that member, a user (meetings tracker alerts, #4873); an agent context reads none.
+  ['ludy_meetings.tracker_term', () => 'false'], // The org's tracked keywords, read by the members of the org, users (meetings trackers, #4818); an agent context reads none.
+  ['ludy_meetings.transcript_segment', () => 'false'], // As above (transcript segments, ADR-0047).
+  ['ludy_meetings.translation', () => 'false'], // A machine translation, read by the member who asked for it, a user (meetings integrations E1, #3184).
+  ['ludy_meetings.weekly_notice', () => 'false'], // A member's own opt-in to the weekly digest of their meetings (counts and a link), read by that member, a user (meetings weekly digest, #4967); an agent context reads none.
   // Catalog 'read': the notes its member could read, own private and shared (the factory's private notes are the first owner's, not the member's, so only the shared ones).
-  ['crove_notes.attachment', () => 'false'], // Not in member_vy_table; reads through parent note with ctx_agent_id() IS NULL.
+  ['ludy_notes.attachment', () => 'false'], // Not in member_vy_table; reads through parent note with ctx_agent_id() IS NULL.
   [
-    'crove_notes.link',
+    'ludy_notes.link',
     (m) =>
-      `EXISTS (SELECT 1 FROM crove_notes.note n WHERE n.org_id OPERATOR(pg_catalog.=) t.org_id AND n.id OPERATOR(pg_catalog.=) t.note_id AND (n.visibility OPERATOR(pg_catalog.=) 'org'::text OR n.author_user_id OPERATOR(pg_catalog.=) '${m}'::uuid))`,
+      `EXISTS (SELECT 1 FROM ludy_notes.note n WHERE n.org_id OPERATOR(pg_catalog.=) t.org_id AND n.id OPERATOR(pg_catalog.=) t.note_id AND (n.visibility OPERATOR(pg_catalog.=) 'org'::text OR n.author_user_id OPERATOR(pg_catalog.=) '${m}'::uuid))`,
   ],
-  ['crove_notes.note', (m) => `(t.visibility OPERATOR(pg_catalog.=) 'org'::text OR t.author_user_id OPERATOR(pg_catalog.=) '${m}'::uuid)`],
-  ['crove_notes.note_template', () => 'false'], // Not in member_vy_table; keyed to ctx_user_id() per ADR-0037.
-  ['crove_notes.note_version', () => 'false'], // Not in member_vy_table; reads through parent note with ctx_agent_id() IS NULL.
-  ['crove_notes.notebook', () => 'false'], // Not in member_vy_table; keyed to ctx_user_id() per ADR-0037.
-  ['crove_notes.todo', () => 'false'], // A to-do is its owner's alone.
-  ['crove_notes.todo_list', () => 'false'], // A personal to-do list is its owner's alone (ADR-0037).
-  ['crove_sign.deposit_profile', () => 'false'], // Org deposit VietQR bank settings (#4723); user or system context only, agent reads none.
-  ['crove_sign.envelope_deposit', () => 'false'], // Envelope deposit bank snapshot (#4723); user or system context only, agent reads none.
-  ['crove_sign.member_signature', () => 'false'], // A member's own saved signature and initials (#3817); read in a user context only.
-  ['crove_sign.org_stamp', () => 'false'], // Org stamps require a user context of an org member (#3817); an agent context reads none.
-  ['crove_social.notification', () => 'false'], // Per member.
-  ['crove_social.notification_mail_off', () => 'false'], // Per member.
-  ['crove_social.notification_mute', () => 'false'], // Per member.
-  ['crove_social.saved_view', () => 'false'], // Per member.
+  ['ludy_notes.note', (m) => `(t.visibility OPERATOR(pg_catalog.=) 'org'::text OR t.author_user_id OPERATOR(pg_catalog.=) '${m}'::uuid)`],
+  ['ludy_notes.note_template', () => 'false'], // Not in member_vy_table; keyed to ctx_user_id() per ADR-0037.
+  ['ludy_notes.note_version', () => 'false'], // Not in member_vy_table; reads through parent note with ctx_agent_id() IS NULL.
+  ['ludy_notes.notebook', () => 'false'], // Not in member_vy_table; keyed to ctx_user_id() per ADR-0037.
+  ['ludy_notes.todo', () => 'false'], // A to-do is its owner's alone.
+  ['ludy_notes.todo_list', () => 'false'], // A personal to-do list is its owner's alone (ADR-0037).
+  ['ludy_projects.member_capacity', () => 'false'], // Per-member weekly capacity overrides (#5460 / #5461, ADR-0061); read in user and system (export) contexts only, agent contexts read none.
+  ['ludy_projects.portal_feedback', () => 'false'], // Projects Client Portals (#5892 / #5894, ADR-0062); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.portal_link', () => 'false'], // Projects Client Portals (#5892 / #5893, ADR-0062); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.portal_task', () => 'false'], // Projects Client Portals (#5892 / #5893, ADR-0062); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.portal_update', () => 'false'], // Projects Client Portals (#5892 / #5894, ADR-0062); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_issue_template', () => 'false'], // Projects Software Core (#6290 / #6338 / #6340, ADR-0064); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_label', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_milestone', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_task_label', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.task_attachment', () => 'false'], // Projects Software Core (#6290 / #6338 / #6340, ADR-0064); read in user and system contexts only, agent contexts read none.
+  ['ludy_sign.bulk_send', () => 'false'], // Bulk send batch header from one template (#6296 Slice 8a); user or system context only, agent reads none.
+  ['ludy_sign.bulk_send_recipient', () => 'false'], // Bulk send per-recipient fan-out rows (#6296 Slice 8a); user or system context only, agent reads none.
+  ['ludy_sign.deposit_profile', () => 'false'], // Org deposit VietQR bank settings (#4723); user or system context only, agent reads none.
+  ['ludy_sign.envelope_approval_step', () => 'false'], // Pre-send internal approval step on a draft envelope (#6346 Slice 9a); user or system context only, agent reads none.
+  ['ludy_sign.envelope_comment', () => 'false'], // Signer-side clause Q&A thread comments (#6022 Slice 7c-2); user or system context only, agent reads none.
+  ['ludy_sign.envelope_deposit', () => 'false'], // Envelope deposit bank snapshot (#4723); user or system context only, agent reads none.
+  ['ludy_sign.envelope_page_text', () => 'false'], // Per-page extracted PDF/DOCX text for Contract Vault FTS (#6023 Slice 7c-4); user or system context only, agent reads none.
+  ['ludy_sign.member_signature', () => 'false'], // A member's own saved signature and initials (#3817); read in a user context only.
+  ['ludy_sign.org_stamp', () => 'false'], // Org stamps require a user context of an org member (#3817); an agent context reads none.
+  ['ludy_sign.template_approver', () => 'false'], // Default internal pre-send approver on a template (#6346 Slice 9a); user or system context only, agent reads none.
+  ['ludy_social.notification', () => 'false'], // Per member.
+  ['ludy_social.notification_mail_off', () => 'false'], // Per member.
+  ['ludy_social.notification_mute', () => 'false'], // Per member.
+  ['ludy_social.saved_view', () => 'false'], // Per member.
 ]);
 // The tables whose rows member mode reads but whose own update or delete policy reaches none of them, so an UPDATE or DELETE of it runs and
 // changes 0 rows before the guard (a row trigger) ever sees a row. Every policy here admits the system context or a user (ctx_actor_type()
@@ -313,182 +365,196 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
 // of member mode must be refused by the guard itself (AGENT_FORBIDDEN), except on a table it reads none of (MEMBER_VY_READS selects no row).
 // Each entry is pinned: an entry whose statements stop running with 0 rows fails as stale. Sorted, one table per line (#2822).
 const MEMBER_VY_UNREACHED = new Map<string, ReadonlyArray<'update' | 'delete'>>([
-  ['crove_ads.ad_flag_setting', ['update', 'delete']],
-  ['crove_crm.deal_next_step', ['update', 'delete']],
-  ['crove_crm.deal_setting', ['update', 'delete']],
-  ['crove_crm.quote', ['update', 'delete']],
-  ['crove_crm.quote_line', ['update', 'delete']],
-  ['crove_crm.quote_link', ['update']],
-  ['crove_crm.quote_setting', ['update', 'delete']],
-  ['crove_crm.sales_order', ['update']],
-  ['crove_finance.channel_order_line', ['update']],
-  ['crove_finance.collection_setting', ['update']],
-  ['crove_finance.customer_collection', ['update']],
-  ['crove_finance.einvoice_connection', ['update', 'delete']],
-  ['crove_finance.einvoice_draft', ['update', 'delete']],
-  ['crove_finance.einvoice_draft_line', ['update', 'delete']],
-  ['crove_finance.einvoice_notice', ['update']],
-  ['crove_finance.einvoice_series', ['update', 'delete']],
-  ['crove_finance.marketplace_column_check', ['update', 'delete']],
-  ['crove_finance.marketplace_connection', ['update', 'delete']],
-  ['crove_finance.misa_amis_connection', ['update', 'delete']],
-  ['crove_finance.misa_amis_match', ['delete']],
-  ['crove_finance.misa_amis_match_check', ['update']],
-  ['crove_finance.misa_amis_push', ['update']],
-  ['crove_finance.stock_alias', ['delete']],
-  ['crove_finance.stock_count', ['update']],
-  ['crove_finance.stock_item', ['update']],
-  ['crove_finance.supplier_bank_account', ['update']],
-  ['crove_finance.supplier_payment', ['update']],
-  ['crove_kernel.channel_access', ['delete']],
-  ['crove_kernel.conversation_setting', ['update', 'delete']],
-  ['crove_kernel.member_availability', ['update', 'delete']],
-  ['crove_kernel.saved_reply', ['update', 'delete']],
-  ['crove_notes.link', ['delete']],
-  ['crove_notes.note', ['update']],
+  ['ludy_ads.ad_flag_setting', ['update', 'delete']],
+  ['ludy_crm.deal_next_step', ['update', 'delete']],
+  ['ludy_crm.deal_setting', ['update', 'delete']],
+  ['ludy_crm.quote', ['update', 'delete']],
+  ['ludy_crm.quote_line', ['update', 'delete']],
+  ['ludy_crm.quote_link', ['update']],
+  ['ludy_crm.quote_setting', ['update', 'delete']],
+  ['ludy_crm.sales_order', ['update']],
+  ['ludy_finance.channel_order_line', ['update']],
+  ['ludy_finance.collection_setting', ['update']],
+  ['ludy_finance.customer_collection', ['update']],
+  ['ludy_finance.einvoice_connection', ['update', 'delete']],
+  ['ludy_finance.einvoice_draft', ['update', 'delete']],
+  ['ludy_finance.einvoice_draft_line', ['update', 'delete']],
+  ['ludy_finance.einvoice_notice', ['update']],
+  ['ludy_finance.einvoice_series', ['update', 'delete']],
+  ['ludy_finance.marketplace_column_check', ['update', 'delete']],
+  ['ludy_finance.marketplace_connection', ['update', 'delete']],
+  ['ludy_finance.misa_amis_connection', ['update', 'delete']],
+  ['ludy_finance.misa_amis_match', ['delete']],
+  ['ludy_finance.misa_amis_match_check', ['update']],
+  ['ludy_finance.misa_amis_push', ['update']],
+  ['ludy_finance.stock_alias', ['delete']],
+  ['ludy_finance.stock_count', ['update']],
+  ['ludy_finance.stock_item', ['update']],
+  ['ludy_finance.supplier_bank_account', ['update']],
+  ['ludy_finance.supplier_payment', ['update']],
+  ['ludy_kernel.channel_access', ['delete']],
+  ['ludy_kernel.conversation_setting', ['update', 'delete']],
+  ['ludy_kernel.member_availability', ['update', 'delete']],
+  ['ludy_kernel.saved_reply', ['update', 'delete']],
+  ['ludy_notes.link', ['delete']],
+  ['ludy_notes.note', ['update']],
 ]);
 const AUTHOR_ONLY = new Map<string, string>([
   // Per-member seen marks on contact attention items (#4993): user context only; the system context sees and changes none of it.
-  ['crove_crm.party_attention_seen', 'false'],
-  // Payroll (ADR-0046 point 4, #2530) is read and written by an owner or admin of the org alone, in a user context: the system context sees and changes none of it. This entry proves only that; that no other person reaches it is the "is for owners and admins only" case for every crove_hr table (#2715).
+  ['ludy_crm.party_attention_seen', 'false'],
+  // Human-only R2 campaign review and approval decisions (#544): user context only; the system context sees and changes none of it.
+  ['ludy_email.campaign_approval', 'false'],
+  // Payroll (ADR-0046 point 4, #2530) is read and written by an owner or admin of the org alone, in a user context: the system context sees and changes none of it. This entry proves only that; that no other person reaches it is the "is for owners and admins only" case for every ludy_hr table (#2715).
   // Departments and lightweight recruiting (#3403), Stage 5C attendance (#4447), Stage 6 HR (#4527, #4528, #4529), and Stage 7A shifts (#5216): user-context only; system and agent contexts read and write none.
-  ['crove_hr.attendance_log', 'false'],
-  ['crove_hr.attendance_qr_config', 'false'],
-  ['crove_hr.business_trip_expense', 'false'],
-  ['crove_hr.business_trip_request', 'false'],
-  ['crove_hr.candidate', 'false'],
-  ['crove_hr.candidate_stage_transition', 'false'],
-  ['crove_hr.contract_addendum', 'false'],
-  ['crove_hr.department', 'false'],
-  ['crove_hr.employee_asset_handover', 'false'],
-  ['crove_hr.interview_scorecard', 'false'],
-  ['crove_hr.job_offer', 'false'],
-  ['crove_hr.job_opening', 'false'],
-  ['crove_hr.kpi_commission_entry', 'false'],
-  ['crove_hr.leave_request', 'false'],
-  ['crove_hr.offboarding_task', 'false'],
-  ['crove_hr.okr_key_result', 'false'],
-  ['crove_hr.okr_objective', 'false'],
-  ['crove_hr.onboarding_submission', 'false'],
-  ['crove_hr.one_on_one_note', 'false'],
-  ['crove_hr.overtime_request', 'false'],
-  ['crove_hr.payroll_adjustment_item', 'false'],
+  ['ludy_hr.attendance_correction_request', 'false'],
+  ['ludy_hr.attendance_log', 'false'],
+  ['ludy_hr.attendance_qr_config', 'false'],
+  ['ludy_hr.business_trip_expense', 'false'],
+  ['ludy_hr.business_trip_request', 'false'],
+  ['ludy_hr.candidate', 'false'],
+  ['ludy_hr.candidate_stage_transition', 'false'],
+  ['ludy_hr.comp_off_entry', 'false'],
+  ['ludy_hr.contract_addendum', 'false'],
+  ['ludy_hr.department', 'false'],
+  ['ludy_hr.dependent_request', 'false'],
+  ['ludy_hr.employee_asset_handover', 'false'],
+  ['ludy_hr.interview_booking_link', 'false'],
+  ['ludy_hr.interview_scorecard', 'false'],
+  ['ludy_hr.job_offer', 'false'],
+  ['ludy_hr.job_opening', 'false'],
+  ['ludy_hr.kpi_commission_entry', 'false'],
+  ['ludy_hr.leave_request', 'false'],
+  ['ludy_hr.offboarding_task', 'false'],
+  ['ludy_hr.okr_key_result', 'false'],
+  ['ludy_hr.okr_objective', 'false'],
+  ['ludy_hr.onboarding_submission', 'false'],
+  ['ludy_hr.one_on_one_note', 'false'],
+  ['ludy_hr.overtime_request', 'false'],
+  ['ludy_hr.payroll_adjustment_item', 'false'],
   // The bank bulk-salary layout an org sets once (#2532): owners and admins alone, like the pay it exports.
-  ['crove_hr.payroll_bank_template', 'false'],
-  ['crove_hr.payroll_dependent', 'false'],
-  ['crove_hr.payroll_employee', 'false'],
-  ['crove_hr.payroll_employment', 'false'],
-  ['crove_hr.payroll_leave_entry', 'false'],
+  ['ludy_hr.payroll_bank_template', 'false'],
+  ['ludy_hr.payroll_dependent', 'false'],
+  ['ludy_hr.payroll_employee', 'false'],
+  ['ludy_hr.payroll_employment', 'false'],
+  ['ludy_hr.payroll_leave_entry', 'false'],
   // The pay runs and their lines (#2531): owners and admins alone, as the people they pay.
-  ['crove_hr.payroll_line', 'false'],
-  ['crove_hr.payroll_run', 'false'],
-  ['crove_hr.payslip_receipt', 'false'],
-  ['crove_hr.policy_acknowledgement', 'false'],
-  ['crove_hr.probation_review', 'false'],
-  ['crove_hr.pulse_response', 'false'],
-  ['crove_hr.pulse_survey', 'false'],
-  ['crove_hr.recurring_allowance', 'false'],
-  ['crove_hr.salary_advance_request', 'false'],
-  ['crove_hr.shift_assignment', 'false'],
-  ['crove_hr.shift_swap_request', 'false'],
-  ['crove_hr.shift_template', 'false'],
-  ['crove_hr.workplace_geofence', 'false'],
+  ['ludy_hr.payroll_line', 'false'],
+  ['ludy_hr.payroll_run', 'false'],
+  ['ludy_hr.payslip_receipt', 'false'],
+  ['ludy_hr.policy_acknowledgement', 'false'],
+  ['ludy_hr.probation_review', 'false'],
+  ['ludy_hr.pulse_survey', 'false'],
+  ['ludy_hr.record_minutes', 'false'],
+  ['ludy_hr.recurring_allowance', 'false'],
+  ['ludy_hr.salary_advance_request', 'false'],
+  ['ludy_hr.shift_assignment', 'false'],
+  ['ludy_hr.shift_swap_request', 'false'],
+  ['ludy_hr.shift_template', 'false'],
+  ['ludy_hr.workplace_geofence', 'false'],
   // What Vy keeps about one member (ADR-0049 decision 3, stage A): the member's alone. The system context, an owner, an admin, another member and an org-chart agent read and write none; the cases are in member-vy-private.db.test.ts.
   // A member's own recordings a meeting platform offered (meetings integrations C1, #3173): the member's alone; the worker's system context reads and writes nothing (its writers are definers).
-  ['crove_kernel.meeting_platform_recording', 'false'],
-  ['crove_kernel.member_vy_memory', 'false'],
+  ['ludy_kernel.meeting_platform_recording', 'false'],
+  // A member's own external coworker chat threads (#5681): the member alone, in a user context; worker system context and agents read and write nothing.
+  ['ludy_kernel.member_coworker_thread', 'false'],
+  ['ludy_kernel.member_vy_memory', 'false'],
   // One run's result for one member (ADR-0049 decision 3): the member's alone, the system context's included; only named definers expire or purge it.
-  ['crove_kernel.member_vy_result', 'false'],
+  ['ludy_kernel.member_vy_result', 'false'],
   // Meeting action items (ADR-0047 point 2): worker system context reads and writes nothing; only named definers touch it.
-  ['crove_meetings.action_item', 'false'],
+  ['ludy_meetings.action_item', 'false'],
   // Meeting audio segments (ADR-0047 point 2): worker system context reads and writes nothing.
-  ['crove_meetings.audio_segment', 'false'],
+  ['ludy_meetings.audio_segment', 'false'],
   // A member's own calendar meetings (meetings integrations B1, #3165): the member's alone; worker system context reads and writes nothing (its one writer is a definer).
-  ['crove_meetings.calendar_agenda', 'false'],
+  ['ludy_meetings.calendar_agenda', 'false'],
   // The recorder's own running-capture record (ADR-0055 slice 1, #4123): the recorder's alone, in a user context; the worker system context reads and writes nothing.
-  ['crove_meetings.capture_session', 'false'],
+  ['ludy_meetings.capture_session', 'false'],
   // The recorder's own log of minutes posted to a channel (meetings integrations B4, #3168): the recorder's alone; the worker system context reads and writes nothing.
-  ['crove_meetings.chat_post', 'false'],
+  ['ludy_meetings.chat_post', 'false'],
   // The org's glossary (#4043): owners and admins alone, in a user context; the system context sees and changes none of it.
-  ['crove_meetings.glossary_term', 'false'],
+  ['ludy_meetings.glossary_term', 'false'],
   // Live pieces of a recording (ADR-0052 L4a, #3109): worker system context reads and writes nothing.
-  ['crove_meetings.live_chunk', 'false'],
+  ['ludy_meetings.live_chunk', 'false'],
   // The live preview of a recording (ADR-0052 L4a, #3110): worker system context reads and writes nothing.
-  ['crove_meetings.live_line', 'false'],
+  ['ludy_meetings.live_line', 'false'],
   // Meeting records (ADR-0047 point 2): worker system context reads and writes nothing.
-  ['crove_meetings.meeting', 'false'],
+  ['ludy_meetings.meeting', 'false'],
   // Per-member pre-meeting facts draft (#4991): read and written by that member alone in a user context; worker system context reads and writes nothing.
-  ['crove_meetings.meeting_brief_draft', 'false'],
+  ['ludy_meetings.meeting_brief_draft', 'false'],
   // The chapters of a meeting (meetings chapters, #3844): the recorder reads every stage and the readers the published ones, users; worker system context reads and writes nothing.
-  ['crove_meetings.meeting_chapter', 'false'],
+  ['ludy_meetings.meeting_chapter', 'false'],
   // The highlights of a meeting (meetings highlights, #4819): read by the readers and the recorder, written by them, users only; worker system context reads and writes nothing.
-  ['crove_meetings.meeting_highlight', 'false'],
+  ['ludy_meetings.meeting_highlight', 'false'],
   // The labels of a meeting (meeting labels, #4955): read by the recorder and the readers, written and deleted by the recorder, users only; worker system context reads and writes nothing.
-  ['crove_meetings.meeting_label', 'false'],
+  ['ludy_meetings.meeting_label', 'false'],
   // Meeting readers (ADR-0047 point 2): worker system context reads and writes nothing.
-  ['crove_meetings.meeting_link', 'false'],
+  ['ludy_meetings.meeting_link', 'false'],
   // The recorder's own rough notes (meetings integrations A5, #3163): the recorder's alone; worker system context reads and writes nothing.
-  ['crove_meetings.meeting_note', 'false'],
-  ['crove_meetings.meeting_reader', 'false'],
+  ['ludy_meetings.meeting_note', 'false'],
+  ['ludy_meetings.meeting_reader', 'false'],
   // Meeting results (ADR-0047 point 2): worker system context reads and writes nothing.
-  ['crove_meetings.meeting_result', 'false'],
+  ['ludy_meetings.meeting_result', 'false'],
   // Meeting videos (ADR-0047 point 2): worker system context reads and writes nothing.
-  ['crove_meetings.meeting_video', 'false'],
-  // The recorder's links to the published minutes for people outside the org (#4822): written by the recorder and read by the org's members, users only; worker system context reads and writes nothing (the page's count is made by a definer).
-  ['crove_meetings.minutes_link', 'false'],
+  ['ludy_meetings.meeting_video', 'false'],
+  // Id-only marker that published minutes were attached to HR (#5914, ADR-0063): written by the recorder and read by that meeting's recorder, owners and admins alone (M6), users only; worker system context reads and writes nothing.
+  ['ludy_meetings.minutes_hr_link', 'false'],
+  // The recorder's links to the published minutes for people outside the org (#4822): written by the recorder and read by that meeting's recorder, owners and admins alone (#5782), users only; worker system context reads and writes nothing (the page's count is made by a definer).
+  ['ludy_meetings.minutes_link', 'false'],
   // The recorder's published second-language version of a meeting's minutes (#4777): read by the meeting's readers, users only; worker system context reads and writes nothing.
-  ['crove_meetings.minutes_version', 'false'],
+  ['ludy_meetings.minutes_version', 'false'],
   // Short-lived 36h Vy briefing prep lines (#5073 / #5080, ADR-0049 #5108): user + member_briefing only; worker system context reads and writes nothing.
-  ['crove_meetings.morning_brief_lines', 'false'],
+  ['ludy_meetings.morning_brief_lines', 'false'],
   // A member's own morning notice setting (#3955): the member's alone; worker system context reads and writes nothing (its one reader is a definer).
-  ['crove_meetings.morning_notice', 'false'],
+  ['ludy_meetings.morning_notice', 'false'],
+  // Per-meeting link to the recorder's manual calendar blocks (#6239): the recorder alone, users only; worker system context reads and writes nothing.
+  ['ludy_meetings.next_meeting_block', 'false'],
+  // A member's own write-once dismissal of the first-use sample meeting (#6178): the member's alone, users only; worker system context reads and writes nothing.
+  ['ludy_meetings.sample_dismissal', 'false'],
   // A member's own opt-in to tracker alerts (#4873): the member's alone, users only; worker system context reads and writes nothing (its one reader is a definer).
-  ['crove_meetings.tracker_alert', 'false'],
+  ['ludy_meetings.tracker_alert', 'false'],
   // The org's tracked keywords (meetings trackers, #4818): read by the members, written by an owner or admin, users only; worker system context reads and writes nothing.
-  ['crove_meetings.tracker_term', 'false'],
+  ['ludy_meetings.tracker_term', 'false'],
   // Meeting transcript segments (ADR-0047 point 2): worker system context reads and writes nothing.
-  ['crove_meetings.transcript_segment', 'false'],
+  ['ludy_meetings.transcript_segment', 'false'],
   // A machine translation of a summary (meetings integrations E1, #3184): the asker's alone; worker system context reads and writes nothing.
-  ['crove_meetings.translation', 'false'],
+  ['ludy_meetings.translation', 'false'],
   // A member's own opt-in to the weekly digest (#4967): the member's alone; worker system context reads and writes nothing (its one reader is a definer).
-  ['crove_meetings.weekly_notice', 'false'],
+  ['ludy_meetings.weekly_notice', 'false'],
   // An attachment reads through its parent note: the system context sees shared notes' attachments only (ADR-0037).
   [
-    'crove_notes.attachment',
-    "EXISTS (SELECT 1 FROM crove_notes.note n WHERE n.org_id OPERATOR(pg_catalog.=) t.org_id AND n.id OPERATOR(pg_catalog.=) t.note_id AND n.visibility OPERATOR(pg_catalog.=) 'org'::text)",
+    'ludy_notes.attachment',
+    "EXISTS (SELECT 1 FROM ludy_notes.note n WHERE n.org_id OPERATOR(pg_catalog.=) t.org_id AND n.id OPERATOR(pg_catalog.=) t.note_id AND n.visibility OPERATOR(pg_catalog.=) 'org'::text)",
   ],
   // A link reads through its parent: the system context sees the links of shared notes (the factory's parent).
   [
-    'crove_notes.link',
-    "EXISTS (SELECT 1 FROM crove_notes.note n WHERE n.org_id OPERATOR(pg_catalog.=) t.org_id AND n.id OPERATOR(pg_catalog.=) t.note_id AND n.visibility OPERATOR(pg_catalog.=) 'org'::text)",
+    'ludy_notes.link',
+    "EXISTS (SELECT 1 FROM ludy_notes.note n WHERE n.org_id OPERATOR(pg_catalog.=) t.org_id AND n.id OPERATOR(pg_catalog.=) t.note_id AND n.visibility OPERATOR(pg_catalog.=) 'org'::text)",
   ],
   // The system context reads shared notes (the factory's rows), for the export.
-  ['crove_notes.note', "t.visibility OPERATOR(pg_catalog.=) 'org'::text"],
+  ['ludy_notes.note', "t.visibility OPERATOR(pg_catalog.=) 'org'::text"],
   // The system context reads shared note templates (visibility = 'org'), never private ones (ADR-0037).
-  ['crove_notes.note_template', "t.visibility OPERATOR(pg_catalog.=) 'org'::text"],
+  ['ludy_notes.note_template', "t.visibility OPERATOR(pg_catalog.=) 'org'::text"],
   // A note version reads through its parent note: the system context sees shared notes' snapshots only (ADR-0037).
   [
-    'crove_notes.note_version',
-    "EXISTS (SELECT 1 FROM crove_notes.note n WHERE n.org_id OPERATOR(pg_catalog.=) t.org_id AND n.id OPERATOR(pg_catalog.=) t.note_id AND n.visibility OPERATOR(pg_catalog.=) 'org'::text)",
+    'ludy_notes.note_version',
+    "EXISTS (SELECT 1 FROM ludy_notes.note n WHERE n.org_id OPERATOR(pg_catalog.=) t.org_id AND n.id OPERATOR(pg_catalog.=) t.note_id AND n.visibility OPERATOR(pg_catalog.=) 'org'::text)",
   ],
   // The system context reads shared notebooks (visibility = 'org'), never private ones (ADR-0037).
-  ['crove_notes.notebook', "t.visibility OPERATOR(pg_catalog.=) 'org'::text"],
+  ['ludy_notes.notebook', "t.visibility OPERATOR(pg_catalog.=) 'org'::text"],
   // A to-do is its owner's alone, the system context's included.
-  ['crove_notes.todo', 'false'],
+  ['ludy_notes.todo', 'false'],
   // A personal to-do list is its owner's alone, the system context's included (ADR-0037).
-  ['crove_notes.todo_list', 'false'],
+  ['ludy_notes.todo_list', 'false'],
   // A member's saved signature and initials (#3817): read and written by that member alone in a user context; the system context sees and changes none of it.
-  ['crove_sign.member_signature', 'false'],
+  ['ludy_sign.member_signature', 'false'],
 ]);
 // Tables whose nullable legal_entity_id scopes a row to an entity, NULL being an org-level row every member reads
 // (#1716). The value makes a row of org A's default entity: the table's trigger gives it the entity of the record it
 // names (the fixture's journal entry), so it is seeded as the database owner, and the scoped member's insert names
 // the entity itself. Sorted, one table per line.
 const NULLABLE_ENTITY_SCOPED = new Map<string, (o: OrgFixture) => Values>([
-  ['crove_kernel.activity', (o) => ({ org_id: o.id, record_type: 'finance.journal_entry', record_id: o.entry, kind: 'rls.matrix', summary: 'RLS matrix entity row' })],
+  ['ludy_kernel.activity', (o) => ({ org_id: o.id, record_type: 'finance.journal_entry', record_id: o.entry, kind: 'rls.matrix', summary: 'RLS matrix entity row' })],
   // A task about a record of one entity takes the record's entity (#1762).
   [
-    'crove_kernel.task',
+    'ludy_kernel.task',
     (o) => ({ org_id: o.id, title: 'RLS matrix entity task', source: 'human', created_by_type: 'user', source_ref: JSON.stringify({ type: 'finance.journal_entry', id: o.entry }) }),
   ],
 ]);
@@ -500,44 +566,82 @@ const NULLABLE_ENTITY_SCOPE_PENDING = new Set<string>([
 // Tables with a nullable legal_entity_id that is not such a scope, and why. Sorted, one table per line.
 const NULLABLE_ENTITY_UNSCOPED = new Map<string, string>([
   // The entity an assignment is limited to; role_assignment_scope lets every member read the org-wide ones.
-  ['crove_kernel.role_assignment', 'the scope of an assignment'],
+  ['ludy_kernel.role_assignment', 'the scope of an assignment'],
 ]);
 const RLS_DENIED = /new row violates row-level security policy/;
 // The RESTRICTIVE legal-entity policy (20261030001000, 20261102140000), as pg_get_expr prints it for column c.
 const leScopePredicate = (c: string) =>
-  `(('*'::text = ANY (( SELECT crove_kernel.ctx_le_scope() AS ctx_le_scope)::text[])) OR ((${c})::text = ANY (( SELECT crove_kernel.ctx_le_scope() AS ctx_le_scope)::text[])))`;
+  `(('*'::text = ANY (( SELECT ludy_kernel.ctx_le_scope() AS ctx_le_scope)::text[])) OR ((${c})::text = ANY (( SELECT ludy_kernel.ctx_le_scope() AS ctx_le_scope)::text[])))`;
 // The same policy for a nullable column whose NULL rows are org-level (20261101060000 role_assignment_scope, #1716).
 const leScopeOrOrgPredicate = (c: string) =>
-  `((${c} IS NULL) OR ('*'::text = ANY (( SELECT crove_kernel.ctx_le_scope() AS ctx_le_scope)::text[])) OR ((${c})::text = ANY (( SELECT crove_kernel.ctx_le_scope() AS ctx_le_scope)::text[])))`;
+  `((${c} IS NULL) OR ('*'::text = ANY (( SELECT ludy_kernel.ctx_le_scope() AS ctx_le_scope)::text[])) OR ((${c})::text = ANY (( SELECT ludy_kernel.ctx_le_scope() AS ctx_le_scope)::text[])))`;
 // Tables no tenant role may update or delete: the rows are the record of what a member confirmed (an import, a posting), and a correction is a new row. The matrix checks, for every table
 // listed here that exists, that no runtime role holds UPDATE or DELETE on it (a table or a column grant), that an update or delete of its own rows is refused by privilege, and that
 // listing it is not stale. Add a table here when its migration makes it append-only; sorted, one table per line.
 const APPEND_ONLY = new Set<string>([
   // The delivery of a sales order line and its reversal (Q4b, #2697, ADR-0050 point 4): a wrong mark is reversed by a reversing row, never changed or deleted.
-  'crove_crm.sales_order_delivery',
+  'ludy_crm.sales_order_delivery',
   // The lines of a sales order (Q4 of docs/plan/crm-quotes.md, ADR-0050, #2696): a frozen copy made with the order; a correction is a cancelled order and a new quote.
-  'crove_crm.sales_order_line',
-  'crove_finance.channel_settlement',
-  'crove_finance.channel_settlement_line',
+  'ludy_crm.sales_order_line',
+  // #544 (Email E7, step 1 of 2): append-only R2 campaign review and approval decisions (revision and content hash); never updated or deleted by tenant roles.
+  'ludy_email.campaign_approval',
+  // #542 (Email E5): append-only consent ledger (opt_in, confirm, opt_out) with basis, source and evidence; never updated or deleted by tenant roles.
+  'ludy_email.consent_event',
+  // #541 (Email E4): immutable published email template versions (SELECT and INSERT only; no runtime role holds UPDATE or DELETE).
+  'ludy_email.template_version',
+  'ludy_finance.channel_settlement',
+  'ludy_finance.channel_settlement_line',
   // #5182: a person's mark that one hit of the monthly review of unusual entries was looked at; a second mark is a no-op and nothing edits or deletes one (insert-only grant).
-  'crove_finance.entry_review_mark',
+  'ludy_finance.entry_review_mark',
   // The household profile of an entity (#2517): a change of tax group, method or trades is a new row from its effective date, never an edit of an earlier one.
-  'crove_finance.household_profile',
+  'ludy_finance.household_profile',
   // #4037 (slice 2 of #3850): a confirmed mapping of a marketplace report's columns is a new row per org and platform, the latest wins; an earlier one is never edited or deleted.
-  'crove_finance.marketplace_column_profile',
+  'ludy_finance.marketplace_column_profile',
   // #4239 (step 1 of the link table of #2840 point 3, #4238): a file a marketplace connection's poll ingested is linked to it once, in the same transaction as the ingest; the link is never edited or deleted by a tenant role (a purge or the file's own deletion removes it).
-  'crove_finance.marketplace_connection_file',
+  'ludy_finance.marketplace_connection_file',
   // #4303 S3a: the VAT method and rate of an entity's marketplace sales from a date: a change is a new dated row, never an edit (the books of a closed period keep the rate they were posted with).
-  'crove_finance.marketplace_vat_rate',
+  'ludy_finance.marketplace_vat_rate',
   // #2682 N3: count lines are entered once for a draft count; a mistake cancels the draft instead of editing lines.
-  'crove_finance.stock_count_line',
+  'ludy_finance.stock_count_line',
   // #3113 S1: a change of a supplier's bank account is a new row; the history is never edited or deleted.
-  'crove_finance.supplier_bank_account_change',
+  'ludy_finance.supplier_bank_account_change',
   // #4487 (Stage 5D): append-only candidate stage-entry history for funnel BI (SELECT and INSERT only; no runtime role holds UPDATE or DELETE).
-  'crove_hr.candidate_stage_transition',
+  'ludy_hr.candidate_stage_transition',
+  // #6178 (meetings sample on first use): per-member write-once dismissal marker (SELECT and INSERT only; UPDATE and DELETE revoked from ludy_tenant).
+  'ludy_meetings.sample_dismissal',
   // #3330 / #3323 (eSign): hash-chained signing ledger per envelope (SELECT and INSERT only; no runtime role holds UPDATE or DELETE).
-  'crove_sign.signing_event',
+  'ludy_sign.signing_event',
 ]);
+// Tables (beyond APPEND_ONLY) where tenant roles may INSERT and DELETE only, never UPDATE (zero table- or column-level UPDATE privileges, while DELETE stays granted). Sorted, one table per line.
+const NO_UPDATE = new Set<string>([
+  // #544 (Email E7, step 1 of 2): audience list memberships are added or removed, never updated in place.
+  'ludy_email.audience_member',
+]);
+// Tables whose SELECT policy restricts reads strictly to user and system contexts (ctx_actor_type() IN ('user', 'system')),
+// so org-chart agents (in addition to member_vy in MEMBER_VY_READS) read zero rows once their migrations land (#6290 / #6338, ADR-0064). Sorted, one table per line.
+const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
+  'ludy_projects.project_issue_template',
+  'ludy_projects.project_label',
+  'ludy_projects.project_milestone',
+  'ludy_projects.project_task_label',
+  'ludy_projects.task_attachment',
+]);
+// Subset of USER_OR_SYSTEM_ONLY_READ_TABLES whose plan (docs/plan/projects-software-core.md section 2.4) limits management
+// to the project owner / org owner / org admin; invariant write controls use a project owned by the test member while reads stay tested on a plain project_member.
+const PROJECT_OWNER_WRITE_TABLES = new Set<string>([
+  'ludy_projects.project_issue_template',
+  'ludy_projects.project_milestone',
+]);
+// Minimum ludy_app privileges each USER_OR_SYSTEM_ONLY_READ_TABLES entry must carry once created, so missing grants never skip write assertions.
+const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
+  ['ludy_projects.project_issue_template', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_label', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_milestone', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_task_label', ['SELECT', 'INSERT', 'DELETE']],
+  ['ludy_projects.task_attachment', ['SELECT', 'INSERT', 'DELETE']],
+]);
+const ACTOR_TYPE_USER_OR_SYSTEM_QUAL_RE =
+  /^\(?\(\s*SELECT\s+ludy_kernel\.ctx_actor_type\(\)(?:\s+AS\s+ctx_actor_type)?\s*\)\s*=\s*ANY\s*\(\s*ARRAY\[(?:'user'::text,\s*'system'::text|'system'::text,\s*'user'::text)\]\s*\)\)?$/;
 const PRIVILEGE_DENIED = /permission denied for (table|relation)/;
 
 type Values = Record<string, string | number>;
@@ -557,9 +661,16 @@ interface OrgFixture {
   // A user who is not yet a member of any org, for membership rows.
   freshUser: () => string;
 }
+interface SetupUpdate {
+  table: string;
+  set: Values;
+  where: Values;
+}
 interface Built {
   // Rows the target row needs in the same transaction (inserted first, when seeding and in the own-org control).
   setup?: Row[];
+  // Updates applied right after setup rows (e.g. advancing a parent state machine once an approval row exists).
+  setupUpdates?: SetupUpdate[];
   row: Values;
   // Rows that must follow before commit (only when seeding), for example the lines that balance an entry.
   complete?: Row[];
@@ -633,7 +744,7 @@ let lineNo = 100;
 // The orgs that already had a mark row made for them (the seed's), for the entry_review_mark factory.
 const entryReviewMarkSeeded = new Set<string>();
 const balancingLine = (org: string, entry: string, lineNo: number, side: 'debit' | 'credit'): Row => ({
-  table: 'crove_finance.journal_line',
+  table: 'ludy_finance.journal_line',
   values: { org_id: org, entry_id: entry, line_no: lineNo, account_code: side === 'debit' ? '6422' : '331', debit: side === 'debit' ? '100' : '0', credit: side === 'credit' ? '100' : '0' },
 });
 const vyAgentOf = new Map<string, { id: string } & Record<string, string>>();
@@ -746,8 +857,8 @@ const socialVariantRows = (o: { id: string; owner: string }) => {
   const variant = { org_id: o.id, id: randomUUID(), post_id: post.id, channel_connection_id: connection.id, provider: 'sandbox', content_hash: ZERO_HASH };
   return {
     setup: [
-      { table: 'crove_kernel.channel_connection', values: connection },
-      { table: 'crove_social.post', values: post },
+      { table: 'ludy_kernel.channel_connection', values: connection },
+      { table: 'ludy_social.post', values: post },
     ],
     variant,
   };
@@ -756,7 +867,7 @@ const socialVariantRows = (o: { id: string; owner: string }) => {
 const socialShortLinkRows = (o: { id: string; owner: string }) => {
   const { setup, variant } = socialVariantRows(o);
   return {
-    setup: [...setup, { table: 'crove_social.post_variant', values: variant }],
+    setup: [...setup, { table: 'ludy_social.post_variant', values: variant }],
     link: { org_id: o.id, id: randomUUID(), code: `rls${tag()}`.slice(0, 16), variant_id: variant.id, post_id: variant.post_id, target_url: 'https://rls.example/' },
   };
 };
@@ -903,9 +1014,9 @@ const projectsCycleTaskSetup = (o: { id: string; owner: string }) => {
     cycle,
     task,
     setup: [
-      { table: 'crove_projects.project', values: project },
-      { table: 'crove_projects.project_cycle', values: cycle },
-      { table: 'crove_kernel.task', values: task },
+      { table: 'ludy_projects.project', values: project },
+      { table: 'ludy_projects.project_cycle', values: cycle },
+      { table: 'ludy_kernel.task', values: task },
     ],
   };
 };
@@ -927,9 +1038,9 @@ const projectsGithubBindingSetup = (o: { id: string; owner: string }) => {
     connection,
     binding,
     setup: [
-      { table: 'crove_projects.project', values: project },
-      { table: 'crove_kernel.channel_connection', values: connection },
-      { table: 'crove_projects.github_project_binding', values: binding },
+      { table: 'ludy_projects.project', values: project },
+      { table: 'ludy_kernel.channel_connection', values: connection },
+      { table: 'ludy_projects.github_project_binding', values: binding },
     ],
   };
 };
@@ -957,7 +1068,41 @@ const projectsRoadmapItemRow = (o: { id: string; owner: string }, boardId: strin
   tainted: 'false',
   created_by: o.owner,
 });
-// eSign Slice 1 (docs/plan/esign.md section 2.1, #3330 / #3323): parent rows for crove_sign.* factories.
+const projectsPortalLinkRow = (o: { id: string; owner: string }, projectId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  project_id: projectId,
+  label: 'RLS matrix portal',
+  token_hash: hex64(),
+  allow_client_feedback: 'false',
+  show_due_date: 'true',
+  expires_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+  created_by: o.owner,
+});
+const projectsLabelRow = (o: { id: string }, projectId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  project_id: projectId,
+  name: `RLS label ${tag()}`,
+  color_token: 'neutral',
+  description: 'RLS matrix label',
+});
+const projectsTaskSetup = (o: { id: string; owner: string }) => {
+  const project = projectsProjectRow(o);
+  const task = { org_id: o.id, id: randomUUID(), title: 'RLS matrix task', source: 'human', created_by_type: 'user' };
+  const projectTask = { org_id: o.id, id: randomUUID(), project_id: project.id, task_id: task.id };
+  return {
+    project,
+    task,
+    projectTask,
+    setup: [
+      { table: 'ludy_projects.project', values: project },
+      { table: 'ludy_kernel.task', values: task },
+      { table: 'ludy_projects.project_task', values: projectTask },
+    ] as Row[],
+  };
+};
+// eSign Slice 1 (docs/plan/esign.md section 2.1, #3330 / #3323): parent rows for ludy_sign.* factories.
 const signEnvelopeRow = (o: { id: string; owner: string; file: string }) => {
   const sha256 = hex64();
   return {
@@ -996,7 +1141,7 @@ const signTokenRow = (org: string, envelopeId: string, signerId: string, created
   expires_at: new Date(Date.now() + 86_400_000).toISOString(),
   created_by: createdBy,
 });
-// eSign Slice 2 (docs/plan/esign.md section 2.2, #3510): parent rows for crove_sign.* template and CA factories.
+// eSign Slice 2 (docs/plan/esign.md section 2.2, #3510): parent rows for ludy_sign.* template and CA factories.
 // One ca_connection per org is seeded first as admin (ca_connection is MACHINERY with zero login role grants, so
 // ca_signing_request reuses that seeded id instead of inserting a MACHINERY row inside login-role insert controls).
 const signCaConnectionOf = new Map<string, string>();
@@ -1048,8 +1193,58 @@ const signWebhookRow = (o: { id: string; owner: string }) => ({
   secret_hint: 'whk_00000000',
   created_by: o.owner,
 });
+// eSign Slice 8a (#6296, step 1 of 2): one active, inspected PDF template with one dynamic external role is seeded once per org
+// during beforeAll adminTx so login-role insert controls for bulk_send* do not trip template_guard()'s SIGN_TEMPLATE_SYSTEM_ONLY check.
+const signBulkTemplateOf = new Map<string, { templateId: string; roleKey: string }>();
+const signBulkSendSetup = (o: { id: string; owner: string; file: string }) => {
+  const setup: Row[] = [];
+  let cached = signBulkTemplateOf.get(o.id);
+  if (!cached) {
+    const sha256 = hex64();
+    const storageKey = `org/${o.id}/${sha256}`;
+    const pdfFile = {
+      org_id: o.id,
+      id: randomUUID(),
+      sha256,
+      storage_key: storageKey,
+      filename: 'bulk-template.pdf',
+      content_type: 'application/pdf',
+      size_bytes: 1,
+      source: 'upload',
+    };
+    const template = {
+      ...signTemplateRow(o),
+      source_file_id: pdfFile.id,
+      source_storage_key: storageKey,
+      source_generation: '1',
+      source_sha256: sha256,
+      status: 'active',
+      inspect_status: 'passed',
+      page_count: 1,
+    };
+    const role = { ...signTemplateRoleRow(o.id, template.id), role_key: 'signer' };
+    cached = { templateId: template.id, roleKey: role.role_key };
+    signBulkTemplateOf.set(o.id, cached);
+    setup.push(
+      { table: 'ludy_kernel.file', values: pdfFile },
+      { table: 'ludy_sign.template', values: template },
+      { table: 'ludy_sign.template_role', values: role },
+    );
+  }
+  const bulkSend = {
+    org_id: o.id,
+    id: randomUUID(),
+    template_id: cached.templateId,
+    title: 'RLS matrix bulk send',
+    target_role_key: cached.roleKey,
+    delivery_mode: 'email',
+    recipient_count: 1,
+    created_by: o.owner,
+  };
+  return { setup, bulkSend };
+};
 const journalEntry = (org: string, id: string): Row => ({
-  table: 'crove_finance.journal_entry',
+  table: 'ludy_finance.journal_entry',
   values: { org_id: org, id, entry_date: '2026-10-01', description: 'rls matrix', source_type: 'rls.matrix', source_id: randomUUID() },
 });
 
@@ -1061,12 +1256,12 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // Ads (ADR-0040, #2217): an ad account of a connected ad platform, in an entity (the org's default, by its trigger b_legal_entity).
   // One per connection, so every row has a connection of its own. Tenant roles update some columns only (a column grant), so
   // the update probes assign the name to itself.
-  'crove_ads.ad_account': {
+  'ludy_ads.ad_account': {
     update: { set: 'name = name' },
     make: (o) => {
       const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
       return {
-        setup: [{ table: 'crove_kernel.channel_connection', values: connection }],
+        setup: [{ table: 'ludy_kernel.channel_connection', values: connection }],
         row: { org_id: o.id, id: randomUUID(), channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' },
       };
     },
@@ -1074,15 +1269,15 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // A campaign draft of an ad account (W1, #2295): one campaign with its ad set and its ad, the plan an owner or admin submits for approval. The
   // entity is the account's (b_legal_entity, the composite foreign key). Tenant roles update the plan's columns and its status (the guard trigger
   // holds the status to its transitions and freezes a submitted plan), so the update probes assign the name to itself.
-  'crove_ads.ad_campaign_draft': {
+  'ludy_ads.ad_campaign_draft': {
     update: { set: 'name = name' },
     make: (o) => {
       const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
       const account = randomUUID();
       return {
         setup: [
-          { table: 'crove_kernel.channel_connection', values: connection },
-          { table: 'crove_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
         ],
         row: { org_id: o.id, id: randomUUID(), ad_account_id: account, name: 'RLS matrix draft', objective: 'traffic', created_by: o.owner },
       };
@@ -1091,14 +1286,14 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // A request to the AI coworker for a campaign draft (W1b, #2295): the member's brief and objective for one ad account, in the account's
   // entity (b_legal_entity, the composite foreign key). A member inserts it in their own name (the guard stamps who and when and holds the
   // state to requested); only the system context settles it, and no tenant role updates or deletes a row, so there is no update probe.
-  'crove_ads.ad_campaign_request': {
+  'ludy_ads.ad_campaign_request': {
     make: (o) => {
       const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
       const account = randomUUID();
       return {
         setup: [
-          { table: 'crove_kernel.channel_connection', values: connection },
-          { table: 'crove_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
         ],
         row: { org_id: o.id, id: randomUUID(), ad_account_id: account, objective: 'traffic', brief: 'RLS matrix request', requested_by: o.owner },
       };
@@ -1107,7 +1302,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // The org's one row of spend-flag thresholds (#2378): how many days of a month must be over before the pace is judged, and by what factor a
   // day or a campaign's cost per result may exceed its share or its median. A NULL threshold means the default. Org-wide, so no entity. Tenant
   // roles update the thresholds and who set them only (a column grant), so the update probes assign a threshold to itself.
-  'crove_ads.ad_flag_setting': {
+  'ludy_ads.ad_flag_setting': {
     update: { set: 'pace_min_days = pace_min_days' },
     noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it, through its command (ads.db.test.ts tests it)',
     make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
@@ -1115,7 +1310,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // The launch ledger (W2-2, #2296): the row an approved plan of an ad account leaves behind, with the commitment it holds against the spend caps. The
   // entity is the account's (b_legal_entity, the composite foreign key). Tenant roles update its state columns only (a column grant; the guard holds the
   // moves), so the update probes assign the step to itself. A launch is inserted by the execution of the approved proposal of its plan alone.
-  'crove_ads.ad_launch': {
+  'ludy_ads.ad_launch': {
     update: { set: 'step = step' },
     noInsertControl: 'only the execution of an approved ads.campaign.launch proposal inserts a launch, in a context of its org; every other context of the org is refused by its guard (ads-launch-ledger.db.test.ts tests it)',
     make: (o) => {
@@ -1124,9 +1319,9 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       const draft = randomUUID();
       return {
         setup: [
-          { table: 'crove_kernel.channel_connection', values: connection },
-          { table: 'crove_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
-          { table: 'crove_ads.ad_campaign_draft', values: { org_id: o.id, id: draft, ad_account_id: account, name: 'RLS matrix launch', objective: 'traffic', created_by: o.owner } },
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
+          { table: 'ludy_ads.ad_campaign_draft', values: { org_id: o.id, id: draft, ad_account_id: account, name: 'RLS matrix launch', objective: 'traffic', created_by: o.owner } },
         ],
         row: {
           org_id: o.id,
@@ -1150,7 +1345,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // a shorter or longer schedule), with the values it moves from and to and its state. The entity is the account's (b_legal_entity, the composite foreign key). Tenant roles
   // update its state columns only (a column grant; the guard holds who moves what), so the update probes assign the state to itself. A row is inserted by an owner or an admin
   // for a change that cannot raise spend, or by the execution of the approved proposal of its own command, for a live launch with a recorded object, and nothing else.
-  'crove_ads.ad_manage_change': {
+  'ludy_ads.ad_manage_change': {
     update: { set: 'state = state' },
     noInsertControl: 'only an owner or an admin inserts a change, in a context of its org, for a live launch with a recorded object, and the ones that can raise spend only inside the execution of their approved proposal; every other context of the org is refused by its guard (ads.db.test.ts and ads-manage.db.test.ts test it)',
     make: (o) => {
@@ -1160,11 +1355,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       const launch = randomUUID();
       return {
         setup: [
-          { table: 'crove_kernel.channel_connection', values: connection },
-          { table: 'crove_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
-          { table: 'crove_ads.ad_campaign_draft', values: { org_id: o.id, id: draft, ad_account_id: account, name: 'RLS matrix change', objective: 'traffic', created_by: o.owner } },
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
+          { table: 'ludy_ads.ad_campaign_draft', values: { org_id: o.id, id: draft, ad_account_id: account, name: 'RLS matrix change', objective: 'traffic', created_by: o.owner } },
           {
-            table: 'crove_ads.ad_launch',
+            table: 'ludy_ads.ad_launch',
             values: {
               org_id: o.id,
               id: launch,
@@ -1189,7 +1384,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // What a launch created at the platform (W2-3, #2296): one row per object of a launch (campaign, ad set, creative, ad) with the platform's id and the name
   // that carries the launch's tag, written by the launch job's record step alone. The entity is the account's (b_legal_entity, the composite foreign key);
   // tenant roles update the status columns only (a column grant), so the update probes assign the configured status to itself.
-  'crove_ads.ad_object': {
+  'ludy_ads.ad_object': {
     update: { set: 'configured_status = configured_status' },
     noInsertControl: "only the system inserts an object, in the launch job's record step, for a launch that is running; every other context of the org is refused by its guard (the W2-3 tests cover it)",
     make: (o) => {
@@ -1199,11 +1394,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       const launch = randomUUID();
       return {
         setup: [
-          { table: 'crove_kernel.channel_connection', values: connection },
-          { table: 'crove_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
-          { table: 'crove_ads.ad_campaign_draft', values: { org_id: o.id, id: draft, ad_account_id: account, name: 'RLS matrix object', objective: 'traffic', created_by: o.owner } },
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
+          { table: 'ludy_ads.ad_campaign_draft', values: { org_id: o.id, id: draft, ad_account_id: account, name: 'RLS matrix object', objective: 'traffic', created_by: o.owner } },
           {
-            table: 'crove_ads.ad_launch',
+            table: 'ludy_ads.ad_launch',
             values: {
               org_id: o.id,
               id: launch,
@@ -1228,22 +1423,22 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // Running ads (ADR-0043, #2294, W0): the org's one row of switches, the write switch and the block on launches. Org-wide, so no
   // entity. Tenant roles update the two switches and who set them only (a column grant), so the update probes assign the write
   // switch to itself.
-  'crove_ads.ad_org_setting': {
+  'ludy_ads.ad_org_setting': {
     update: { set: 'write_enabled = write_enabled' },
     noInsertControl: 'one row per org (UNIQUE (org_id)); the seed already holds it',
     make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
   },
   // A spend cap of the org or of one ad account, a row per change (the history, the latest is the cap): written once and never
   // changed or deleted by a tenant role.
-  'crove_ads.ad_spend_cap': {
+  'ludy_ads.ad_spend_cap': {
     noInsertControl: 'only a signed-in owner of the org inserts a cap, and the database stamps its id, who and when; every other context of the org is refused by its guard (ads.db.test.ts tests it)',
     make: (o) => {
       const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
       const account = randomUUID();
       return {
         setup: [
-          { table: 'crove_kernel.channel_connection', values: connection },
-          { table: 'crove_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
         ],
         row: { org_id: o.id, id: randomUUID(), scope: 'account', ad_account_id: account, period: 'daily', amount: '1000000', currency: 'VND', set_by: o.owner },
       };
@@ -1252,71 +1447,71 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // A day of one object of an ad account, as its platform reported it: the entity is the account's (b_legal_entity, and the
   // composite foreign key). Tenant roles update the figures and the object's name only, never the keys (a column grant), so the
   // update probes assign the spend to itself: a column the role is granted, so a refusal can only come from the row policy.
-  'crove_ads.ad_spend_day': {
+  'ludy_ads.ad_spend_day': {
     update: { set: 'spend = spend' },
     make: (o) => {
       const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
       const account = randomUUID();
       return {
         setup: [
-          { table: 'crove_kernel.channel_connection', values: connection },
-          { table: 'crove_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
         ],
         row: { org_id: o.id, id: randomUUID(), ad_account_id: account, level: 'account', external_object_id: connection.external_account_id, day: '2026-10-01', currency: 'VND', spend: '1000', impressions: 10, clicks: 1 },
       };
     },
   },
   // One sync of an ad account: written once, never changed or deleted by a tenant role (the worker's prune deletes it).
-  'crove_ads.ad_sync_run': {
+  'ludy_ads.ad_sync_run': {
     make: (o) => {
       const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
       const account = randomUUID();
       return {
         setup: [
-          { table: 'crove_kernel.channel_connection', values: connection },
-          { table: 'crove_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
         ],
         row: { org_id: o.id, id: randomUUID(), ad_account_id: account, status: 'ok' },
       };
     },
   },
   // The revoke at the platform of a closed ads connection's token (W2-1, #2296): its state, count and next try, never the token (that is in
-  // crove_ads.ad_token_seal, definer-only). Written by definers alone (the system's command calls one): no tenant role inserts, updates or deletes a row.
-  'crove_ads.ad_token_revoke': {
+  // ludy_ads.ad_token_seal, definer-only). Written by definers alone (the system's command calls one): no tenant role inserts, updates or deletes a row.
+  'ludy_ads.ad_token_revoke': {
     systemWritesOnly: 'only the system context and the revoke definers write the state of a revoke (#2296); a member context is refused',
     make: (o) => {
       const connection = { ...channelConnectionRow(o), provider: 'sandboxwrite_ads' };
       return {
-        setup: [{ table: 'crove_kernel.channel_connection', values: connection }],
+        setup: [{ table: 'ludy_kernel.channel_connection', values: connection }],
         row: { org_id: o.id, id: randomUUID(), connection_id: connection.id, provider: 'sandboxwrite_ads', external_account_id: connection.external_account_id, kind: 'write', reason: 'switch_off' },
       };
     },
   },
-  // The sealed copy of that token (W2-1, #2296): one row per revoke, with the key and the envelope, definer-only like crove_kernel.credential.
-  'crove_ads.ad_token_seal': {
+  // The sealed copy of that token (W2-1, #2296): one row per revoke, with the key and the envelope, definer-only like ludy_kernel.credential.
+  'ludy_ads.ad_token_seal': {
     make: (o) => {
       const connection = { ...channelConnectionRow(o), provider: 'sandboxwrite_ads' };
       const revoke = randomUUID();
       return {
         setup: [
-          { table: 'crove_kernel.channel_connection', values: connection },
-          { table: 'crove_ads.ad_token_revoke', values: { org_id: o.id, id: revoke, connection_id: connection.id, provider: 'sandboxwrite_ads', external_account_id: connection.external_account_id, kind: 'write', reason: 'switch_off' } },
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_ads.ad_token_revoke', values: { org_id: o.id, id: revoke, connection_id: connection.id, provider: 'sandboxwrite_ads', external_account_id: connection.external_account_id, kind: 'write', reason: 'switch_off' } },
         ],
         row: { org_id: o.id, revoke_id: revoke, key_id: 'rls-matrix', envelope: '\\x00' },
       };
     },
   },
   // #1318: a visitor's booking of an event type, holding an event on the host's calendar.
-  'crove_crm.booking': {
+  'ludy_crm.booking': {
     make: (o) => {
       const eventType = randomUUID();
       const event = randomUUID();
       const start = new Date(Date.UTC(2031, 0, 1) + 3_600_000 * calendarHour++);
       return {
         setup: [
-          { table: 'crove_crm.event_type', values: { org_id: o.id, id: eventType, slug: `rls-${tag()}`, title: 'RLS matrix event type', duration_min: 30, host_user_id: o.owner, created_by: o.owner } },
+          { table: 'ludy_crm.event_type', values: { org_id: o.id, id: eventType, slug: `rls-${tag()}`, title: 'RLS matrix event type', duration_min: 30, host_user_id: o.owner, created_by: o.owner } },
           {
-            table: 'crove_kernel.calendar_event',
+            table: 'ludy_kernel.calendar_event',
             values: { org_id: o.id, id: event, user_id: o.owner, starts_at: start.toISOString(), ends_at: new Date(start.getTime() + 1_800_000).toISOString(), time_zone: 'Asia/Ho_Chi_Minh', kind: 'booking', created_by: o.owner },
           },
         ],
@@ -1336,14 +1531,14 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // #1382: a member's booking feed address (the SHA-256 of its token); the member makes and revokes it.
-  'crove_crm.booking_feed': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), user_id: o.owner, token_sha256: hex64() } }) },
+  'ludy_crm.booking_feed': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), user_id: o.owner, token_sha256: hex64() } }) },
   // A deal of the CRM pipeline (#2225): on a party of the org and in an open stage made for the row. Tenant roles write
   // it whole but who created it and its ids, so the update probe assigns a column they may change.
-  'crove_crm.deal': {
+  'ludy_crm.deal': {
     make: (o) => {
       const stage = randomUUID();
       return {
-        setup: [{ table: 'crove_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } }],
+        setup: [{ table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } }],
         row: { org_id: o.id, id: randomUUID(), party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner },
       };
     },
@@ -1353,7 +1548,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // context inserts one (the row policy, so a member context's insert is refused and has no control here); a member with a write role marks it done
   // or snoozes it (the guard trigger holds each actor to its transitions), so the update probes assign a column to itself. One open step per deal (a
   // partial unique index): every row gets an open deal of its own, in a stage made for it.
-  'crove_crm.deal_next_step': {
+  'ludy_crm.deal_next_step': {
     update: { set: 'snoozed_until = snoozed_until' },
     noInsertControl: 'only the system context raises a next step (the daily rule); a member context is refused (crm-stale-deals.db.test.ts tests it)',
     make: (o) => {
@@ -1361,8 +1556,8 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       const deal = randomUUID();
       return {
         setup: [
-          { table: 'crove_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
-          { table: 'crove_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          { table: 'ludy_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
         ],
         row: { org_id: o.id, id: randomUUID(), deal_id: deal, reason: 'no_activity', assignee_user_id: o.owner, since_on: '2026-10-01' },
       };
@@ -1370,33 +1565,33 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // The org's one row of deal settings (#2381): after how many days without a change an open deal raises a next step. Tenant roles update the days and
   // who set them only (a column grant), so the update probes assign the days to themselves.
-  'crove_crm.deal_setting': {
+  'ludy_crm.deal_setting': {
     update: { set: 'stale_days = stale_days' },
     noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it, through its command (crm-stale-deals.db.test.ts tests it)',
     make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
   },
   // #1314: a booking page's event type, hosted by a member; slugs are unique per org.
-  'crove_crm.event_type': {
+  'ludy_crm.event_type': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), slug: `rls-${tag()}`, title: 'RLS matrix event type', duration_min: 30, host_user_id: o.owner, created_by: o.owner } }),
   },
   // A contact import in progress (#2229): a staged batch made by a member (the file is read in the browser and never stored). Tenant roles read and
   // write it whole; the import commands are the only writers.
-  'crove_crm.import_batch': {
+  'ludy_crm.import_batch': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), filename: 'rls-matrix.csv', created_by: o.owner } }),
   },
   // One staged row of that import: the fields as read, how it was classified and why. A row number is unique per batch, so
   // every factory row gets a batch of its own.
-  'crove_crm.import_row': {
+  'ludy_crm.import_row': {
     make: (o) => {
       const batch = randomUUID();
       return {
-        setup: [{ table: 'crove_crm.import_batch', values: { org_id: o.id, id: batch, filename: 'rls-matrix.csv', created_by: o.owner } }],
+        setup: [{ table: 'ludy_crm.import_batch', values: { org_id: o.id, id: batch, filename: 'rls-matrix.csv', created_by: o.owner } }],
         row: { org_id: o.id, id: randomUUID(), batch_id: batch, row_no: importRowNo++, name: 'RLS matrix import row', outcome: 'new' },
       };
     },
   },
   // Per-member seen mark for a contact attention item (#4993): user context alone for owner/admin/member, column update on seen_event_at/seen_at, no delete.
-  'crove_crm.party_attention_seen': {
+  'ludy_crm.party_attention_seen': {
     make: (o) => ({
       row: {
         org_id: o.id,
@@ -1411,18 +1606,18 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     update: { set: 'seen_event_at = seen_event_at' },
   },
   // A stage of the CRM pipeline (#2225): open stages only here, since an org has one won and one lost stage at most.
-  'crove_crm.pipeline_stage': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } }) },
+  'ludy_crm.pipeline_stage': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } }) },
   // A quote of a deal (Q1 of docs/plan/crm-quotes.md, #2693): a draft of the org's, for a deal and its party, with the money columns at their zero defaults.
   // Tenant roles update the mutable columns only (a column grant), so the update probes assign the remarks to themselves. Who may write is the command's access
   // (owners, admins and members); a viewer never reaches the table.
-  'crove_crm.quote': {
+  'ludy_crm.quote': {
     make: (o) => {
       const stage = randomUUID();
       const deal = randomUUID();
       return {
         setup: [
-          { table: 'crove_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
-          { table: 'crove_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          { table: 'ludy_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
         ],
         row: { org_id: o.id, id: randomUUID(), deal_id: deal, party_id: o.party, valid_until: '2031-01-31', created_by: o.owner },
       };
@@ -1430,16 +1625,16 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     update: { set: 'remarks = remarks' },
   },
   // A line of a quote: it names its quote (a composite key) and carries the amounts the quote's totals are the sum of.
-  'crove_crm.quote_line': {
+  'ludy_crm.quote_line': {
     make: (o) => {
       const stage = randomUUID();
       const deal = randomUUID();
       const quote = randomUUID();
       return {
         setup: [
-          { table: 'crove_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
-          { table: 'crove_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
-          { table: 'crove_crm.quote', values: { org_id: o.id, id: quote, deal_id: deal, party_id: o.party, valid_until: '2031-01-31', created_by: o.owner } },
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          { table: 'ludy_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
+          { table: 'ludy_crm.quote', values: { org_id: o.id, id: quote, deal_id: deal, party_id: o.party, valid_until: '2031-01-31', created_by: o.owner } },
         ],
         row: { org_id: o.id, id: randomUUID(), quote_id: quote, line_no: 1, kind: 'item', description: 'RLS matrix line', quantity: '1', unit_price: '100', vat_rate: '10%', amount: '100', vat_amount: '10' },
       };
@@ -1448,7 +1643,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // A public link to a sent quote (Q2 of docs/plan/crm-quotes.md, #2694): the hash of its token, its expiry and who made it. The quote it names has left
   // `draft` (a link is made for a sent quote only), so the factory seeds it as the database owner would after a send.
-  'crove_crm.quote_link': {
+  'ludy_crm.quote_link': {
     noInsertControl: 'a link is made for a quote that has been sent, which only the send command makes (a guard trigger), so the own-org insert control cannot build its setup as a login role; crm-quote-send.db.test.ts tests the link insert as the runtime login',
     make: (o) => {
       const stage = randomUUID();
@@ -1456,10 +1651,10 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       const quote = randomUUID();
       return {
         setup: [
-          { table: 'crove_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
-          { table: 'crove_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          { table: 'ludy_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
           {
-            table: 'crove_crm.quote',
+            table: 'ludy_crm.quote',
             values: { org_id: o.id, id: quote, deal_id: deal, party_id: o.party, valid_until: '2031-01-31', created_by: o.owner, status: 'sent', number: `BG-RLS-${tag()}`, sent_at: new Date().toISOString(), sent_via: 'link' },
           },
         ],
@@ -1469,7 +1664,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // The org's one row of quote settings (Q1): the days a quote stays valid, the VAT rate of a new line and the default terms. Tenant roles update those and who
   // set them (a column grant), so the update probes assign the days to themselves.
-  'crove_crm.quote_setting': {
+  'ludy_crm.quote_setting': {
     update: { set: 'valid_days = valid_days' },
     noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it, through its command (crm-quotes.db.test.ts tests it)',
     make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
@@ -1478,7 +1673,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // stays out of the legal-entity scope machinery, as the quote's own column does), with a frozen copy of the buyer. The quote it names is sent and carries the same deal, customer and issuing entity
   // (the order's insert policy holds it; the accept command makes the order and takes the quote to `accepted` in one transaction). Tenant roles update the cancellation columns only (a column grant), so the update probes
   // assign the cancel reason to itself.
-  'crove_crm.sales_order': {
+  'ludy_crm.sales_order': {
     noInsertControl: 'an order is made for a sent quote of the same deal, customer and issuing entity, and the quote is sent only by the send command (a guard trigger), so the own-org insert control cannot build its setup as a login role; crm-sales-orders.db.test.ts tests the order insert as the runtime login',
     make: (o) => {
       const stage = randomUUID();
@@ -1487,11 +1682,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       const entity = randomUUID();
       return {
         setup: [
-          { table: 'crove_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
-          { table: 'crove_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
-          { table: 'crove_kernel.legal_entity', values: { org_id: o.id, id: entity, name: 'RLS matrix order entity', kind: 'branch', created_by: o.owner } },
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          { table: 'ludy_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
+          { table: 'ludy_kernel.legal_entity', values: { org_id: o.id, id: entity, name: 'RLS matrix order entity', kind: 'branch', created_by: o.owner } },
           {
-            table: 'crove_crm.quote',
+            table: 'ludy_crm.quote',
             values: { org_id: o.id, id: quote, deal_id: deal, party_id: o.party, valid_until: '2031-01-31', created_by: o.owner, status: 'sent', number: `BG-RLS-${tag()}`, sent_at: new Date().toISOString(), sent_via: 'link', issuer_entity_id: entity },
           },
         ],
@@ -1513,7 +1708,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // The delivery of a sales order line, or its reversal (Q4b, #2697, ADR-0050 point 4): append-only, it names its line (a composite key on order and line number). The
   // factory row is a delivery (a date, no reversed row); a reversal names the delivery it reverses and has no date. Nothing updates or deletes it (APPEND_ONLY).
-  'crove_crm.sales_order_delivery': {
+  'ludy_crm.sales_order_delivery': {
     noInsertControl: 'a delivery needs a confirmed order, which needs a sent quote, which only the send command makes, so the own-org insert control cannot build its setup as a login role; crm-sales-order-delivery.db.test.ts tests the delivery as the runtime login',
     make: (o) => {
       const stage = randomUUID();
@@ -1523,19 +1718,19 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       const order = randomUUID();
       return {
         setup: [
-          { table: 'crove_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
-          { table: 'crove_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
-          { table: 'crove_kernel.legal_entity', values: { org_id: o.id, id: entity, name: 'RLS matrix order entity', kind: 'branch', created_by: o.owner } },
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          { table: 'ludy_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
+          { table: 'ludy_kernel.legal_entity', values: { org_id: o.id, id: entity, name: 'RLS matrix order entity', kind: 'branch', created_by: o.owner } },
           {
-            table: 'crove_crm.quote',
+            table: 'ludy_crm.quote',
             values: { org_id: o.id, id: quote, deal_id: deal, party_id: o.party, valid_until: '2031-01-31', created_by: o.owner, status: 'sent', number: `BG-RLS-${tag()}`, sent_at: new Date().toISOString(), sent_via: 'link', issuer_entity_id: entity },
           },
           {
-            table: 'crove_crm.sales_order',
+            table: 'ludy_crm.sales_order',
             values: { org_id: o.id, id: order, quote_id: quote, deal_id: deal, party_id: o.party, issuer_entity_id: entity, number: `DH-RLS-${tag()}`, order_date: '2031-02-01', buyer_name: 'RLS matrix buyer', created_by: o.owner },
           },
           {
-            table: 'crove_crm.sales_order_line',
+            table: 'ludy_crm.sales_order_line',
             values: { org_id: o.id, id: randomUUID(), order_id: order, line_no: 1, kind: 'item', description: 'RLS matrix line', quantity: '1', unit_price: '100', vat_rate: '10%', amount: '100', vat_amount: '10' },
           },
         ],
@@ -1544,7 +1739,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // A line of a sales order (Q4): it names its order (a composite key) and is the frozen copy of a quote line; nothing updates or deletes it (APPEND_ONLY).
-  'crove_crm.sales_order_line': {
+  'ludy_crm.sales_order_line': {
     noInsertControl: 'a line joins an order made in the same transaction, and that order needs a sent quote, which only the send command makes, so the own-org insert control cannot build its setup as a login role; crm-sales-orders.db.test.ts tests the accept as the runtime login',
     make: (o) => {
       const stage = randomUUID();
@@ -1554,15 +1749,15 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       const order = randomUUID();
       return {
         setup: [
-          { table: 'crove_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
-          { table: 'crove_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
-          { table: 'crove_kernel.legal_entity', values: { org_id: o.id, id: entity, name: 'RLS matrix order entity', kind: 'branch', created_by: o.owner } },
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          { table: 'ludy_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
+          { table: 'ludy_kernel.legal_entity', values: { org_id: o.id, id: entity, name: 'RLS matrix order entity', kind: 'branch', created_by: o.owner } },
           {
-            table: 'crove_crm.quote',
+            table: 'ludy_crm.quote',
             values: { org_id: o.id, id: quote, deal_id: deal, party_id: o.party, valid_until: '2031-01-31', created_by: o.owner, status: 'sent', number: `BG-RLS-${tag()}`, sent_at: new Date().toISOString(), sent_via: 'link', issuer_entity_id: entity },
           },
           {
-            table: 'crove_crm.sales_order',
+            table: 'ludy_crm.sales_order',
             values: {
               org_id: o.id,
               id: order,
@@ -1581,44 +1776,449 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // The sealed DKIM key of such a domain (#540, step 0 of 2): definer-only, so the matrix proves its grants and its RLS; the row names a domain of its own.
-  'crove_email.dkim_key': {
+  // #544 (Email E7, step 1 of 2): campaign audiences (manual/imported lists and saved-filter segments). Lands in PENDING_TABLES before its migration.
+  'ludy_email.audience': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: { org_id: o.id, id: randomUUID(), kind: 'list', name: `RLS audience ${tag()}`, created_by: o.owner },
+    }),
+  },
+  // #544 (Email E7, step 1 of 2): contact points belonging to a list audience (insert and delete only; UPDATE revoked). Lands in PENDING_TABLES before its migration.
+  'ludy_email.audience_member': {
+    make: (o) => {
+      const audience = randomUUID();
+      const contactPoint = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_email.audience', values: { org_id: o.id, id: audience, kind: 'list', name: `RLS audience ${tag()}`, created_by: o.owner } },
+          { table: 'ludy_kernel.contact_point', values: { org_id: o.id, id: contactPoint, party_id: o.party, kind: 'email', value_norm: `am-${tag()}@rls.test`, source_trust: 'user' } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), audience_id: audience, contact_point_id: contactPoint, added_by: o.owner },
+      };
+    },
+  },
+  // #544 (Email E7, step 1 of 2): email marketing campaigns (starts in draft at revision 1; guard freezes immutable fields and allows updated_at = updated_at). Lands in PENDING_TABLES before its migration.
+  'ludy_email.campaign': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const topic = randomUUID();
+      const audience = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+          { table: 'ludy_email.audience', values: { org_id: o.id, id: audience, kind: 'list', name: `RLS audience ${tag()}`, created_by: o.owner } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          name: `RLS campaign ${tag()}`,
+          topic_id: topic,
+          audience_id: audience,
+          subject: '[QC] RLS campaign subject',
+          blocks: JSON.stringify([{ type: 'text', text: 'RLS campaign body' }]),
+          content_hash: hex64(),
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // #544 (Email E7, step 1 of 2): append-only R2 campaign review and approval decisions (APPEND_ONLY: SELECT and INSERT only, no UPDATE or DELETE for tenant roles). Lands in PENDING_TABLES before its migration.
+  'ludy_email.campaign_approval': {
+    noInsertControl: 'a campaign approval requires an in_review campaign (b_campaign_guard keeps non-staff inserts in draft), so the role-gate test below seeds an in_review parent as admin and verifies owner/admin vs member/viewer/system',
+    make: (o) => {
+      const topic = randomUUID();
+      const audience = randomUUID();
+      const campaign = randomUUID();
+      const hash = hex64();
+      return {
+        setup: [
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+          { table: 'ludy_email.audience', values: { org_id: o.id, id: audience, kind: 'list', name: `RLS audience ${tag()}`, created_by: o.owner } },
+          {
+            table: 'ludy_email.campaign',
+            values: {
+              org_id: o.id,
+              id: campaign,
+              name: `RLS campaign ${tag()}`,
+              topic_id: topic,
+              audience_id: audience,
+              subject: '[QC] RLS campaign subject',
+              blocks: JSON.stringify([{ type: 'text', text: 'RLS campaign body' }]),
+              status: 'in_review',
+              content_hash: hash,
+              created_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          campaign_id: campaign,
+          revision: 1,
+          content_hash: hash,
+          decision: 'approved',
+          decided_by: o.owner,
+          snapshot: JSON.stringify({}),
+        },
+      };
+    },
+  },
+  // #545 (Email E8, step 1 of 2): campaign recorded clickable links and click counts (zero PII; system-inserted, definer-incremented, tenant-SELECTable). Lands in PENDING_TABLES before its migration.
+  'ludy_email.campaign_link': {
+    noInsertControl: 'campaign_link rows are system-inserted for an approved sending campaign and incremented only by the redirect definer; non-system roles cannot directly insert, update, or delete',
+    make: (o) => {
+      const topic = randomUUID();
+      const audience = randomUUID();
+      const campaign = randomUUID();
+      const hash = hex64();
+      const targetUrl = `https://example.com/campaign/${tag()}`;
+      const urlSha256 = createHash('sha256').update(targetUrl).digest('hex');
+      return {
+        setup: [
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+          { table: 'ludy_email.audience', values: { org_id: o.id, id: audience, kind: 'list', name: `RLS audience ${tag()}`, created_by: o.owner } },
+          {
+            table: 'ludy_email.campaign',
+            values: {
+              org_id: o.id,
+              id: campaign,
+              name: `RLS campaign ${tag()}`,
+              topic_id: topic,
+              audience_id: audience,
+              subject: '[QC] RLS campaign subject',
+              blocks: JSON.stringify([{ type: 'text', text: 'RLS campaign body' }]),
+              status: 'in_review',
+              content_hash: hash,
+              created_by: o.owner,
+            },
+          },
+          {
+            table: 'ludy_email.campaign_approval',
+            values: {
+              org_id: o.id,
+              id: randomUUID(),
+              campaign_id: campaign,
+              revision: 1,
+              content_hash: hash,
+              decision: 'approved',
+              decided_by: o.owner,
+              snapshot: JSON.stringify({}),
+            },
+          },
+        ],
+        setupUpdates: [
+          { table: 'ludy_email.campaign', set: { status: 'approved' }, where: { org_id: o.id, id: campaign } },
+          { table: 'ludy_email.campaign', set: { status: 'scheduled' }, where: { org_id: o.id, id: campaign } },
+          { table: 'ludy_email.campaign', set: { status: 'sending' }, where: { org_id: o.id, id: campaign } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          campaign_id: campaign,
+          revision: 1,
+          url_sha256: urlSha256,
+          target_url: targetUrl,
+          click_count: 0,
+        },
+      };
+    },
+  },
+  // #544 (Email E7, step 1 of 2): per-campaign deduplicated recipient snapshot and delivery tracking. Lands in PENDING_TABLES before its migration.
+  'ludy_email.campaign_recipient': {
+    noInsertControl: 'a campaign recipient snapshot requires an approved, sending campaign (b_campaign_guard keeps non-staff inserts in draft), so adminTx seeds the eligible sending campaign and subscribed audience member',
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const topic = randomUUID();
+      const audience = randomUUID();
+      const campaign = randomUUID();
+      const contactPoint = randomUUID();
+      const consentEvent = randomUUID();
+      const hash = hex64();
+      return {
+        setup: [
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+          { table: 'ludy_email.audience', values: { org_id: o.id, id: audience, kind: 'list', name: `RLS audience ${tag()}`, created_by: o.owner } },
+          {
+            table: 'ludy_email.campaign',
+            values: {
+              org_id: o.id,
+              id: campaign,
+              name: `RLS campaign ${tag()}`,
+              topic_id: topic,
+              audience_id: audience,
+              subject: '[QC] RLS campaign subject',
+              blocks: JSON.stringify([{ type: 'text', text: 'RLS campaign body' }]),
+              status: 'in_review',
+              content_hash: hash,
+              created_by: o.owner,
+            },
+          },
+          {
+            table: 'ludy_email.campaign_approval',
+            values: {
+              org_id: o.id,
+              id: randomUUID(),
+              campaign_id: campaign,
+              revision: 1,
+              content_hash: hash,
+              decision: 'approved',
+              decided_by: o.owner,
+              snapshot: JSON.stringify({}),
+            },
+          },
+          { table: 'ludy_kernel.contact_point', values: { org_id: o.id, id: contactPoint, party_id: o.party, kind: 'email', value_norm: `cr-${tag()}@rls.test`, source_trust: 'user' } },
+          { table: 'ludy_email.audience_member', values: { org_id: o.id, id: randomUUID(), audience_id: audience, contact_point_id: contactPoint, added_by: o.owner } },
+          {
+            table: 'ludy_email.consent_event',
+            values: {
+              org_id: o.id,
+              id: consentEvent,
+              contact_point_id: contactPoint,
+              topic_id: topic,
+              action: 'confirm',
+              basis: 'double_opt_in',
+              source: `member:${o.owner}`,
+              evidence: JSON.stringify({ consentTextVersion: 'v1' }),
+              occurred_at: '2026-11-01T00:00:00Z',
+            },
+          },
+          {
+            table: 'ludy_email.subscription',
+            values: {
+              org_id: o.id,
+              id: randomUUID(),
+              contact_point_id: contactPoint,
+              topic_id: topic,
+              status: 'subscribed',
+              latest_event_id: consentEvent,
+            },
+          },
+        ],
+        setupUpdates: [
+          { table: 'ludy_email.campaign', set: { status: 'approved' }, where: { org_id: o.id, id: campaign } },
+          { table: 'ludy_email.campaign', set: { status: 'scheduled' }, where: { org_id: o.id, id: campaign } },
+          { table: 'ludy_email.campaign', set: { status: 'sending' }, where: { org_id: o.id, id: campaign } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          campaign_id: campaign,
+          contact_point_id: contactPoint,
+        },
+      };
+    },
+  },
+  // #542 (Email E5): append-only consent ledger (opt_in, confirm, opt_out) with basis, source and evidence (Decree 91/2020, PDPL). Lands in PENDING_TABLES and APPEND_ONLY before its migration.
+  'ludy_email.consent_event': {
+    make: (o) => {
+      const contactPoint = randomUUID();
+      const topic = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.contact_point', values: { org_id: o.id, id: contactPoint, party_id: o.party, kind: 'email', value_norm: `ce-${tag()}@rls.test`, source_trust: 'user' } },
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          contact_point_id: contactPoint,
+          topic_id: topic,
+          action: 'opt_in',
+          basis: 'in_person',
+          source: `member:${o.owner}`,
+          evidence: JSON.stringify({ consentTextVersion: 'v1' }),
+          occurred_at: '2026-11-01T00:00:00Z',
+        },
+      };
+    },
+  },
+  // The sealed DKIM key of such a domain (#540): definer-only, so the matrix proves its grants and its RLS; the row names a domain of its own.
+  'ludy_email.dkim_key': {
     make: (o) => {
       const domain = randomUUID();
       return {
         setup: [
-          { table: 'crove_email.sender_domain', values: { org_id: o.id, id: domain, domain: `rls-${tag()}.vn`, verify_token: randomBytes(16).toString('hex'), dkim_selector: 'ludy202611', dkim_public_key: 'A'.repeat(120) } },
+          { table: 'ludy_email.sender_domain', values: { org_id: o.id, id: domain, domain: `rls-${tag()}.vn`, verify_token: randomBytes(16).toString('hex'), dkim_selector: 'ludy202611', dkim_public_key: 'A'.repeat(120) } },
         ],
         row: { org_id: o.id, id: randomUUID(), sender_domain_id: domain, key_id: 'rls-matrix', envelope: '\\x00' },
       };
     },
   },
-  // Email sender domains (#540, E3, step 0 of 2: the factory lands before the table, so PENDING_TABLES holds it until the migration of step 2): a domain the org sends from, pending until the
+  // #544 (Email E7, step 1 of 2): org-level email marketing settings (four-eyes, [QC] label, warm-up daily cap) and bounce/complaint guard state. One row per org (UNIQUE (org_id)). Lands in PENDING_TABLES before its migration.
+  'ludy_email.marketing_setting': {
+    update: { set: 'updated_at = updated_at' },
+    noInsertControl: 'one row per org (UNIQUE (org_id)); the seed already holds it',
+    make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
+  },
+  // #542 (Email E5): single-use hashed double opt-in confirmation token (token_sha256 only, never plaintext). Definer-only MACHINERY, lands in PENDING_TABLES before its migration.
+  'ludy_email.opt_in_token': {
+    make: (o) => {
+      const contactPoint = randomUUID();
+      const topic = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.contact_point', values: { org_id: o.id, id: contactPoint, party_id: o.party, kind: 'email', value_norm: `oi-${tag()}@rls.test`, source_trust: 'user' } },
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          contact_point_id: contactPoint,
+          topic_id: topic,
+          token_sha256: hex64(),
+          expires_at: '2099-01-01T00:00:00Z',
+        },
+      };
+    },
+  },
+  // Email sender domains (#540, E3): a domain the org sends from, pending until the
   // worker's check proves it. The row starts pending and unchecked (the guard b_sender_domain_guard refuses anything else on insert), and a tenant role updates only the check's columns
   // (a column grant): the system moves the result, a user only next_check_at, so the update probes assign updated_at to itself. A domain is unique per org; each seeded one takes a name of
   // its own, and none is verified, so the one-org-per-verified-domain index is not touched.
-  'crove_email.sender_domain': {
+  'ludy_email.sender_domain': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => ({
       setup: [],
       row: { org_id: o.id, id: randomUUID(), domain: `rls-${tag()}.vn`, verify_token: randomBytes(16).toString('hex'), dkim_selector: 'ludy202611', dkim_public_key: 'A'.repeat(120) },
     }),
   },
+  // #542 (Email E5): hosted signup form configuration for /-/f/<form> (topic, consent text, double opt-in default). Lands in PENDING_TABLES before its migration.
+  'ludy_email.signup_form': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const topic = randomUUID();
+      return {
+        setup: [{ table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          slug: `form-${tag()}`,
+          title: 'RLS signup form',
+          topic_id: topic,
+          consent_text: 'Tôi đồng ý nhận email',
+          consent_text_version: 'v1',
+        },
+      };
+    },
+  },
+  // #542 (Email E5): topic subscription derived from its latest consent_event; requires a consent_event on creation and every state change. Lands in PENDING_TABLES before its migration.
+  'ludy_email.subscription': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const contactPoint = randomUUID();
+      const topic = randomUUID();
+      const event = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.contact_point', values: { org_id: o.id, id: contactPoint, party_id: o.party, kind: 'email', value_norm: `sub-${tag()}@rls.test`, source_trust: 'user' } },
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+          {
+            table: 'ludy_email.consent_event',
+            values: {
+              org_id: o.id,
+              id: event,
+              contact_point_id: contactPoint,
+              topic_id: topic,
+              action: 'confirm',
+              basis: 'double_opt_in',
+              source: `member:${o.owner}`,
+              evidence: JSON.stringify({ consentTextVersion: 'v1' }),
+              occurred_at: '2026-11-01T00:00:00Z',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          contact_point_id: contactPoint,
+          topic_id: topic,
+          status: 'subscribed',
+          latest_event_id: event,
+        },
+      };
+    },
+  },
+  // #541 (Email E4): an org's email template (transactional slot override or campaign) and its draft content.
+  // Tenant roles read, insert, update (name, subject, preheader, blocks, published_version, archived_at, updated_at only, via column grant), and delete unpublished drafts;
+  // published_version stays null on insert (a guard trigger refuses publishing on insert, and freezes kind, slot, locale, created_by, and created_at).
+  'ludy_email.template': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        kind: 'campaign',
+        locale: 'vi',
+        name: `RLS matrix template ${tag()}`,
+        subject: 'RLS matrix subject',
+        blocks: JSON.stringify([{ type: 'text', text: 'RLS matrix body' }]),
+        created_by: o.owner,
+      },
+    }),
+  },
+  // #541 (Email E4): an immutable published version of an email template (APPEND_ONLY: SELECT and INSERT only, no UPDATE or DELETE for any tenant role).
+  // Each row seeds a parent template of its own; version 1 starts at 1 for that template.
+  'ludy_email.template_version': {
+    make: (o) => {
+      const template = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_email.template',
+            values: {
+              org_id: o.id,
+              id: template,
+              kind: 'campaign',
+              locale: 'vi',
+              name: `RLS matrix template ${tag()}`,
+              subject: 'RLS matrix subject',
+              blocks: JSON.stringify([{ type: 'text', text: 'RLS matrix body' }]),
+              created_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          template_id: template,
+          version: 1,
+          subject: 'RLS matrix subject',
+          blocks: JSON.stringify([{ type: 'text', text: 'RLS matrix body' }]),
+          text_body: 'RLS matrix body',
+          content_sha256: hex64(),
+          published_by: o.owner,
+        },
+      };
+    },
+  },
+  // #542 (Email E5): subscription topic per org with preference-page text. Lands in PENDING_TABLES before its migration.
+  'ludy_email.topic': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: { org_id: o.id, id: randomUUID(), name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' },
+    }),
+  },
+  // #543 (Email E6): hashed unsubscribe token revocation markers (token_sha256 only, never raw tokens). Definer-only MACHINERY, lands in PENDING_TABLES before its migration.
+  'ludy_email.unsubscribe_revocation': {
+    make: (o) => ({
+      row: { org_id: o.id, id: randomUUID(), token_sha256: hex64() },
+    }),
+  },
   // The number of a bank account (#2183): the digits a statement file names, recorded on a bank account of an entity (the
   // org's default, by its trigger) so a statement matches without a bank feed. One number per org (a unique key), so every
   // row gets its own. Written and removed whole by owners' and admins' commands: tenant roles read, insert and delete.
-  'crove_finance.bank_account_number': {
+  'ludy_finance.bank_account_number': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), bank_account: '1121', account_number: String(100_000_000_000 + bankAccountNumber++) } }),
   },
   // #5427 (step 0): a learned bank-line account rule: the keyed hash and version of a statement line's words, the account it points at and
   // the voucher whose approval taught it (one voucher with its entry, as the cash_voucher and bank_party_rule cases seed it). The entity is the
   // org's default, by its trigger.
-  'crove_finance.bank_account_rule': {
+  'ludy_finance.bank_account_rule': {
     make: (o) => {
       const voucher = randomUUID();
       const entry = randomUUID();
       return {
-        setup: [{ table: 'crove_finance.cash_voucher', values: { org_id: o.id, id: voucher, voucher_type: 'bank_debit', voucher_date: '2026-10-01', cash_account: '1121', description: 'RLS matrix', amount: '100' } }],
+        setup: [{ table: 'ludy_finance.cash_voucher', values: { org_id: o.id, id: voucher, voucher_type: 'bank_debit', voucher_date: '2026-10-01', cash_account: '1121', description: 'RLS matrix', amount: '100' } }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -1628,9 +2228,9 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           source_voucher_id: voucher,
         },
         complete: [
-          { table: 'crove_finance.journal_entry', values: { ...journalEntry(o.id, entry).values, source_type: 'finance.cash_voucher', source_id: voucher } },
-          { table: 'crove_finance.journal_line', values: { org_id: o.id, entry_id: entry, line_no: 1, account_code: '6422', debit: '100', credit: '0' } },
-          { table: 'crove_finance.journal_line', values: { org_id: o.id, entry_id: entry, line_no: 2, account_code: '1121', debit: '0', credit: '100' } },
+          { table: 'ludy_finance.journal_entry', values: { ...journalEntry(o.id, entry).values, source_type: 'finance.cash_voucher', source_id: voucher } },
+          { table: 'ludy_finance.journal_line', values: { org_id: o.id, entry_id: entry, line_no: 1, account_code: '6422', debit: '100', credit: '0' } },
+          { table: 'ludy_finance.journal_line', values: { org_id: o.id, entry_id: entry, line_no: 2, account_code: '1121', debit: '0', credit: '100' } },
         ],
       };
     },
@@ -1640,72 +2240,72 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // Bank feed accounts (ADR-0039, #2044): an account a bank feed connection reaches, mapped to a bank account of an
   // entity (the org's default, by its trigger). Tenant roles update only the bank account and the sync cursor (a
   // column grant), so the update probes assign the cursor to itself.
-  'crove_finance.bank_feed_account': {
+  'ludy_finance.bank_feed_account': {
     update: { set: 'cursor = cursor' },
     make: (o) => {
       const connection = { ...channelConnectionRow(o), provider: 'bank_sandbox' };
       return {
-        setup: [{ table: 'crove_kernel.channel_connection', values: connection }],
+        setup: [{ table: 'ludy_kernel.channel_connection', values: connection }],
         row: { org_id: o.id, id: randomUUID(), channel_connection_id: connection.id, external_account_id: 'SBX-001', bank_account: '1121' },
       };
     },
   },
   // #4203 (Tingee S3 of #2045, ADR-0039): the webhook hook key of a bank feed connection, one per connection: the SHA-256 (hex) of 128 random bits that the route's URL carries, the dates it was made, rotated
   // and last seen, and how many notices were refused in the current hour (ten stop the hook until it is rotated). Definer-only, in MACHINERY; it references a connection of the same org.
-  'crove_finance.bank_feed_hook': {
+  'ludy_finance.bank_feed_hook': {
     make: (o) => {
       const connection = { ...channelConnectionRow(o), provider: 'bank_tingee' };
       return {
-        setup: [{ table: 'crove_kernel.channel_connection', values: connection }],
+        setup: [{ table: 'ludy_kernel.channel_connection', values: connection }],
         row: { org_id: o.id, id: randomUUID(), channel_connection_id: connection.id, key_sha256: hex64() },
       };
     },
   },
   // The accounts a bank feed connection reaches, as the worker last listed them (ADR-0039, #2044 part 2b). Tenant roles
   // update only the name and when it was listed (a column grant), so the update probes assign the name to itself.
-  'crove_finance.bank_feed_listed_account': {
+  'ludy_finance.bank_feed_listed_account': {
     update: { set: 'display_name = display_name' },
     make: (o) => {
       const connection = { ...channelConnectionRow(o), provider: 'bank_sandbox' };
       return {
-        setup: [{ table: 'crove_kernel.channel_connection', values: connection }],
+        setup: [{ table: 'ludy_kernel.channel_connection', values: connection }],
         row: { org_id: o.id, id: randomUUID(), channel_connection_id: connection.id, external_account_id: 'SBX-001', display_name: 'Sandbox Bank 001' },
       };
     },
   },
   // #4203: a signed notice waiting for the worker to verify: the request id, the provider's timestamp and signature as sent, and the raw body (personal data: transfer content and a payer's name). Definer-only, in
   // MACHINERY; deleted when verified and by the sweep after 10 minutes. It references a hook of the same org.
-  'crove_finance.bank_feed_webhook_notice': {
+  'ludy_finance.bank_feed_webhook_notice': {
     make: (o) => {
       const connection = { ...channelConnectionRow(o), provider: 'bank_tingee' };
       const hook = { org_id: o.id, id: randomUUID(), channel_connection_id: connection.id, key_sha256: hex64() };
       return {
         setup: [
-          { table: 'crove_kernel.channel_connection', values: connection },
-          { table: 'crove_finance.bank_feed_hook', values: hook },
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_finance.bank_feed_hook', values: hook },
         ],
         row: { org_id: o.id, id: randomUUID(), hook_id: hook.id, request_id: randomUUID(), notice_timestamp: '20261120120000000', signature: hex64(), body: '{"clientId":"rls-matrix"}' },
       };
     },
   },
-  'crove_finance.bank_line': {
+  'ludy_finance.bank_line': {
     make: (o) => ({
       row: { org_id: o.id, bank_account: '1121', import_id: randomUUID(), position: 1, value_date: '2026-10-01', description: 'RLS matrix', amount: '100' },
     }),
   },
   // #2402: a learned bank-line rule: the keyed hash of a statement line's words, the party it points at and the voucher whose approval
   // taught it (one voucher with its entry, as the cash_voucher case seeds it). The entity is the org's default, by its trigger.
-  'crove_finance.bank_party_rule': {
+  'ludy_finance.bank_party_rule': {
     make: (o) => {
       const voucher = randomUUID();
       const entry = randomUUID();
       return {
-        setup: [{ table: 'crove_finance.cash_voucher', values: { org_id: o.id, id: voucher, voucher_type: 'cash_payment', voucher_date: '2026-10-01', cash_account: '1111', party_id: o.party, description: 'RLS matrix', amount: '100' } }],
+        setup: [{ table: 'ludy_finance.cash_voucher', values: { org_id: o.id, id: voucher, voucher_type: 'cash_payment', voucher_date: '2026-10-01', cash_account: '1111', party_id: o.party, description: 'RLS matrix', amount: '100' } }],
         row: { org_id: o.id, id: randomUUID(), kind: 'text', key_hash: `k1:${randomUUID().replaceAll('-', '')}${randomUUID().replaceAll('-', '')}`, party_id: o.party, source_voucher_id: voucher },
         complete: [
-          { table: 'crove_finance.journal_entry', values: { ...journalEntry(o.id, entry).values, source_type: 'finance.cash_voucher', source_id: voucher } },
-          { table: 'crove_finance.journal_line', values: { org_id: o.id, entry_id: entry, line_no: 1, account_code: '331', debit: '100', credit: '0' } },
-          { table: 'crove_finance.journal_line', values: { org_id: o.id, entry_id: entry, line_no: 2, account_code: '1111', debit: '0', credit: '100' } },
+          { table: 'ludy_finance.journal_entry', values: { ...journalEntry(o.id, entry).values, source_type: 'finance.cash_voucher', source_id: voucher } },
+          { table: 'ludy_finance.journal_line', values: { org_id: o.id, entry_id: entry, line_no: 1, account_code: '331', debit: '100', credit: '0' } },
+          { table: 'ludy_finance.journal_line', values: { org_id: o.id, entry_id: entry, line_no: 2, account_code: '1111', debit: '0', credit: '100' } },
         ],
       };
     },
@@ -1717,50 +2317,50 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // optional end date, per legal entity. Tenant roles read, insert, update the editable columns (a column grant: never org_id, id, the entity or the author) and delete; the owner's and an admin's write is
   // the command's own access (finance.cash_forecast_item_set and finance.cash_forecast_item_remove), as for the other finance settings. The entity is the org's default, by its trigger (b_legal_entity); the columns
   // with a default or that may be empty (the end date, the author, the two dates of the row) are left out. Its table landed in #5326 (step 2), which removed it from PENDING_TABLES.
-  'crove_finance.cash_forecast_item': {
+  'ludy_finance.cash_forecast_item': {
     update: { set: 'label = label' },
     make: (o) => ({
       row: { org_id: o.id, id: randomUUID(), label: `RLS matrix item ${tag()}`, category: 'rent', direction: 'out', amount: '1000000', first_date: '2026-12-05', recurrence: 'once' },
     }),
   },
-  'crove_finance.cash_voucher': {
+  'ludy_finance.cash_voucher': {
     make: (o) => {
       const id = randomUUID();
       const entry = randomUUID();
       return {
         row: { org_id: o.id, id, voucher_type: 'cash_payment', voucher_date: '2026-10-01', cash_account: '1111', party_id: o.party, description: 'RLS matrix', amount: '100' },
         complete: [
-          { table: 'crove_finance.journal_entry', values: { ...journalEntry(o.id, entry).values, source_type: 'finance.cash_voucher', source_id: id } },
-          { table: 'crove_finance.journal_line', values: { org_id: o.id, entry_id: entry, line_no: 1, account_code: '331', debit: '100', credit: '0' } },
-          { table: 'crove_finance.journal_line', values: { org_id: o.id, entry_id: entry, line_no: 2, account_code: '1111', debit: '0', credit: '100' } },
+          { table: 'ludy_finance.journal_entry', values: { ...journalEntry(o.id, entry).values, source_type: 'finance.cash_voucher', source_id: id } },
+          { table: 'ludy_finance.journal_line', values: { org_id: o.id, entry_id: entry, line_no: 1, account_code: '331', debit: '100', credit: '0' } },
+          { table: 'ludy_finance.journal_line', values: { org_id: o.id, entry_id: entry, line_no: 2, account_code: '1111', debit: '0', credit: '100' } },
         ],
       };
     },
   },
   // #1399: a learned account rule. An org-wide keyword rule names no vendor and no source document.
-  'crove_finance.categorization_rule': {
+  'ludy_finance.categorization_rule': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), match_kind: 'keyword', match_text: `rls matrix ${tag()}`, debit_account: '6422' } }),
   },
   // #2515: an order of a marketplace (ADR-0045 point 5), read from a report a member confirmed: the platform, the platform's order number and the day; it takes the org's default
   // entity by its trigger, and carries no buyer data. Tenant roles read and insert; nothing updates or deletes it.
-  'crove_finance.channel_order': {
+  'ludy_finance.channel_order': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), platform: 'shopee', order_no: channelOrderNo() } }),
   },
   // #2515: one line of an order (the SKU, the quantity, the amounts, how far it has got). It takes its order's entity, and the order is seeded with it. Tenant roles read, insert and
   // move a line's stage forward, so the update probes assign the stage to itself.
-  'crove_finance.channel_order_line': {
+  'ludy_finance.channel_order_line': {
     update: { set: 'stage = stage' },
     make: (o) => {
       const order = randomUUID();
       return {
-        setup: [{ table: 'crove_finance.channel_order', values: { org_id: o.id, id: order, platform: 'shopee', order_no: channelOrderNo() } }],
+        setup: [{ table: 'ludy_finance.channel_order', values: { org_id: o.id, id: order, platform: 'shopee', order_no: channelOrderNo() } }],
         row: { org_id: o.id, id: randomUUID(), order_id: order, line_key: 'RLS-matrix', quantity: '1', stage: 'placed' },
       };
     },
   },
   // #2516: the income report of a platform for a period (ADR-0045 point 5), read from a file a member confirmed: the period, the platform's payout reference and the net the report states; it
   // takes the org's default entity by its trigger and carries no buyer data. Tenant roles read and insert; nothing updates or deletes it.
-  'crove_finance.channel_settlement': {
+  'ludy_finance.channel_settlement': {
     make: (o) => {
       const day = channelSettlementDay();
       return { row: { org_id: o.id, id: randomUUID(), platform: 'shopee', period_start: day, period_end: day, report_net: '0' } };
@@ -1768,15 +2368,15 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // #2516: what the platform paid for one order of a settlement. It takes its settlement's entity, and the settlement and the order it names are seeded with it. The net is what the columns say
   // (sales less the deductions), so the seeded row is a sale of 100000 with a commission of 5000. Tenant roles read and insert; nothing updates or deletes it.
-  'crove_finance.channel_settlement_line': {
+  'ludy_finance.channel_settlement_line': {
     make: (o) => {
       const order = randomUUID();
       const settlement = randomUUID();
       const day = channelSettlementDay();
       return {
         setup: [
-          { table: 'crove_finance.channel_order', values: { org_id: o.id, id: order, platform: 'shopee', order_no: channelOrderNo() } },
-          { table: 'crove_finance.channel_settlement', values: { org_id: o.id, id: settlement, platform: 'shopee', period_start: day, period_end: day, report_net: '95000' } },
+          { table: 'ludy_finance.channel_order', values: { org_id: o.id, id: order, platform: 'shopee', order_no: channelOrderNo() } },
+          { table: 'ludy_finance.channel_settlement', values: { org_id: o.id, id: settlement, platform: 'shopee', period_start: day, period_end: day, report_net: '95000' } },
         ],
         row: { org_id: o.id, id: randomUUID(), settlement_id: settlement, order_id: order, line_key: 'RLS-matrix', sales: '100000', commission: '5000', net: '95000' },
       };
@@ -1784,31 +2384,31 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // #2488: the org's one row of payment reminder settings: the days after an invoice date a sale falls due, and the switch of the weekly "Hôm nay cần bạn"
   // item. Org-wide, so no entity. Tenant roles update the two values and who set them (a column grant), so the update probes assign a value to itself.
-  'crove_finance.collection_setting': {
+  'ludy_finance.collection_setting': {
     update: { set: 'terms_days = terms_days' },
     noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it, through its command (finance-payment-reminders-settings.db.test.ts tests it)',
     make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
   },
   // #2488: what the org set for one customer: its own payment terms, and a date until which no reminder is drafted for it. One row per customer (UNIQUE
   // (org_id, party_id)), so each row seeds a customer of its own. Tenant roles update the two values and who set them (a column grant).
-  'crove_finance.customer_collection': {
+  'ludy_finance.customer_collection': {
     update: { set: 'paused_until = paused_until' },
     noInsertControl: 'one row per customer (UNIQUE (org_id, party_id)); the members who may send reminders write it, through its command (finance-payment-reminders-settings.db.test.ts tests it)',
     make: (o) => {
       const party = randomUUID();
       return {
-        setup: [{ table: 'crove_kernel.party', values: { org_id: o.id, id: party, kind: 'organization', name: `RLS matrix customer ${tag()}` } }],
+        setup: [{ table: 'ludy_kernel.party', values: { org_id: o.id, id: party, kind: 'organization', name: `RLS matrix customer ${tag()}` } }],
         row: { org_id: o.id, id: randomUUID(), party_id: party, terms_days: 45 },
       };
     },
   },
   // Monthly depreciation and allocation of the register (#919): append-only, one row per asset and month, naming the
   // journal entry that posted it. Tenant roles read and insert; nothing updates or deletes a line.
-  'crove_finance.depreciation_line': {
+  'ludy_finance.depreciation_line': {
     make: (o) => {
       const asset = fixedAssetRow(o);
       return {
-        setup: [{ table: 'crove_finance.fixed_asset', values: asset }],
+        setup: [{ table: 'ludy_finance.fixed_asset', values: asset }],
         row: { org_id: o.id, id: randomUUID(), asset_id: asset.id, month: '2026-10-01', amount: '1000000', entry_id: randomUUID() },
       };
     },
@@ -1816,47 +2416,47 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // #2501: an org's connection to an e-invoice provider (ADR-0044 point 2): the channel connection that holds the sealed credential, the seller's tax code and the
   // entity it issues for (the org's default, by its trigger). Tenant roles update only the last connection test (a column grant), so the update probes assign
   // the state to itself.
-  'crove_finance.einvoice_connection': {
+  'ludy_finance.einvoice_connection': {
     update: { set: 'last_test_state = last_test_state' },
     make: (o) => {
       const connection = { ...channelConnectionRow(o), provider: 'einvoice_sandbox' };
       return {
-        setup: [{ table: 'crove_kernel.channel_connection', values: connection }],
+        setup: [{ table: 'ludy_kernel.channel_connection', values: connection }],
         row: { org_id: o.id, id: randomUUID(), channel_connection_id: connection.id, provider: 'einvoice_sandbox', seller_tax_code: einvoiceTaxCode() },
       };
     },
   },
   // #2500: a sales e-invoice draft. Its series belongs to the same entity (a composite key), so each draft seeds a series of its own.
-  'crove_finance.einvoice_draft': {
+  'ludy_finance.einvoice_draft': {
     make: (o) => {
       const series = randomUUID();
       return {
-        setup: [{ table: 'crove_finance.einvoice_series', values: { org_id: o.id, id: series, provider: 'sandbox', template_no: '1', symbol: einvoiceSymbol() } }],
+        setup: [{ table: 'ludy_finance.einvoice_series', values: { org_id: o.id, id: series, provider: 'sandbox', template_no: '1', symbol: einvoiceSymbol() } }],
         row: { org_id: o.id, id: randomUUID(), series_id: series, invoice_date: '2026-11-03', buyer_kind: 'consumer', subtotal: '0', vat_amount: '0', total: '0' },
       };
     },
   },
   // #2500: a line of a draft; it takes its draft's entity, and the draft is seeded with it.
-  'crove_finance.einvoice_draft_line': {
+  'ludy_finance.einvoice_draft_line': {
     make: (o) => {
       const draft = randomUUID();
       return {
-        setup: [{ table: 'crove_finance.einvoice_draft', values: { org_id: o.id, id: draft, invoice_date: '2026-11-03', buyer_kind: 'consumer', subtotal: '100', vat_amount: '10', total: '110' } }],
+        setup: [{ table: 'ludy_finance.einvoice_draft', values: { org_id: o.id, id: draft, invoice_date: '2026-11-03', buyer_kind: 'consumer', subtotal: '100', vat_amount: '10', total: '110' } }],
         row: { org_id: o.id, id: randomUUID(), draft_id: draft, line_no: 1, description: 'RLS matrix', quantity: '1', unit_price: '100', amount: '100', vat_rate: '10%', vat_amount: '10' },
       };
     },
   },
   // #2504: an error recorded on an invoice (a buyer notice and a form 04/SS to do). It needs a draft of the same entity, seeded with it; tenant roles update only the four step columns
   // (a column grant), so the update probes assign a step to itself, and there is no delete grant at all. The command, not the table, requires the draft to be issued.
-  'crove_finance.einvoice_notice': {
+  'ludy_finance.einvoice_notice': {
     update: { set: 'buyer_notice_state = buyer_notice_state' },
     make: (o) => {
       const draft = randomUUID();
       const entity = randomUUID();
       return {
         setup: [
-          { table: 'crove_kernel.legal_entity', values: { org_id: o.id, id: entity, name: `RLS matrix notice ${tag()}`, created_by: o.owner } },
-          { table: 'crove_finance.einvoice_draft', values: { org_id: o.id, id: draft, legal_entity_id: entity, invoice_date: '2026-11-03', buyer_kind: 'consumer', subtotal: '0', vat_amount: '0', total: '0' } },
+          { table: 'ludy_kernel.legal_entity', values: { org_id: o.id, id: entity, name: `RLS matrix notice ${tag()}`, created_by: o.owner } },
+          { table: 'ludy_finance.einvoice_draft', values: { org_id: o.id, id: draft, legal_entity_id: entity, invoice_date: '2026-11-03', buyer_kind: 'consumer', subtotal: '0', vat_amount: '0', total: '0' } },
         ],
         row: { org_id: o.id, id: randomUUID(), legal_entity_id: entity, draft_id: draft, field: 'buyer_name', correct_text: 'RLS matrix' },
       };
@@ -1864,7 +2464,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // #2500: a series a provider holds (template number and symbol), linked to one entity of the org (the org's default, by its trigger). Tenant roles
   // update the description and the default flag (a column grant), so the update probes assign the flag to itself. Symbols are unique per entity.
-  'crove_finance.einvoice_series': {
+  'ludy_finance.einvoice_series': {
     update: { set: 'is_default = is_default' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), provider: 'sandbox', template_no: '1', symbol: einvoiceSymbol() } }),
   },
@@ -1873,14 +2473,14 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // #5182: a person's mark that one hit of the monthly review of unusual entries was looked at: one row per (entry, rule), append-only, its entity filled from its entry by the legal-entity trigger. A mark points at a
   // journal entry, which a login role cannot create (tenant roles hold no INSERT on journal_entry), so a probe's own transaction cannot build one: every row names the org's committed entry (o.entry, the seed's).
   // (entry, rule) is unique and the seed row is the only committed one, so the first row made for an org (the seed's, in beforeAll) takes one rule and every later row (a probe's, rolled back) another.
-  'crove_finance.entry_review_mark': {
+  'ludy_finance.entry_review_mark': {
     make: (o) => {
       const seeded = entryReviewMarkSeeded.has(o.id);
       entryReviewMarkSeeded.add(o.id);
       return { row: { org_id: o.id, id: randomUUID(), entry_id: o.entry, rule: seeded ? 'off_day' : 'amount_outlier', marked_by: o.owner } };
     },
   },
-  'crove_finance.fixed_asset': {
+  'ludy_finance.fixed_asset': {
     update: { set: 'end_reason = end_reason' },
     make: (o) => ({ row: fixedAssetRow(o) }),
   },
@@ -1888,11 +2488,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // registered for e-invoices and the representative's name, one row per (org, entity, effective_from), so a change is a new dated row. Only an entity of kind household may have one, so each
   // seeded row names a household entity of its own (seeded with it). Tenant roles read and insert; nothing updates or deletes it. The columns with a default or that may be empty (the PIT method, the trades,
   // the e-invoice flag, the representative's name) are left out.
-  'crove_finance.household_profile': {
+  'ludy_finance.household_profile': {
     make: (o) => {
       const entity = randomUUID();
       return {
-        setup: [{ table: 'crove_kernel.legal_entity', values: { org_id: o.id, id: entity, name: `RLS matrix household ${tag()}`, kind: 'household', created_by: o.owner } }],
+        setup: [{ table: 'ludy_kernel.legal_entity', values: { org_id: o.id, id: entity, name: `RLS matrix household ${tag()}`, kind: 'household', created_by: o.owner } }],
         row: { org_id: o.id, id: randomUUID(), legal_entity_id: entity, effective_from: '2026-01-01', tax_group: 3, created_by: o.owner },
       };
     },
@@ -1900,16 +2500,16 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // The accountant's marks on input invoices that need proof of non-cash payment (#917): append-only, the latest mark of
   // a document wins (paid by bank, optionally with its bank voucher, not deductible, or cleared). Tenant roles read and
   // insert; nothing updates or deletes a mark.
-  'crove_finance.input_vat_check': {
+  'ludy_finance.input_vat_check': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), document_id: o.document, outcome: 'paid_by_bank', marked_by: o.owner } }),
   },
-  'crove_finance.journal_entry': {
+  'ludy_finance.journal_entry': {
     make: (o) => {
       const id = randomUUID();
       return { row: journalEntry(o.id, id).values, complete: [balancingLine(o.id, id, 1, 'debit'), balancingLine(o.id, id, 2, 'credit')] };
     },
   },
-  'crove_finance.journal_line': {
+  'ludy_finance.journal_line': {
     // A line can only join an entry created in the same transaction. The BEFORE INSERT trigger that checks this
     // reads the entry through RLS, so for another org's entry it refuses (42501) before the policy check runs: no
     // actor can see an org B entry, so this probe can never reach the WITH CHECK of journal_line. The behavioral
@@ -1923,14 +2523,14 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // General journal vouchers, NVK (#888): append-only, numbered by the database per org. By commit the voucher has its
   // journal entry (source finance.journal_voucher, on the voucher's date), which the probe adds.
-  'crove_finance.journal_voucher': {
+  'ludy_finance.journal_voucher': {
     make: (o) => {
       const id = randomUUID();
       const entry = randomUUID();
       return {
         row: { org_id: o.id, id, voucher_date: '2026-10-01', description: 'RLS matrix' },
         complete: [
-          { table: 'crove_finance.journal_entry', values: { ...journalEntry(o.id, entry).values, source_type: 'finance.journal_voucher', source_id: id } },
+          { table: 'ludy_finance.journal_entry', values: { ...journalEntry(o.id, entry).values, source_type: 'finance.journal_voucher', source_id: id } },
           balancingLine(o.id, entry, 1, 'debit'),
           balancingLine(o.id, entry, 2, 'credit'),
         ],
@@ -1940,20 +2540,20 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // The accounting regime of a legal entity's books (#1403): TT133 or TT99 and its chart version, from the first day of
   // a fiscal year, one row per (org, entity, effective_from). The entity is filled in by b_legal_entity (the org's
   // default entity), so each row gets its own year.
-  'crove_finance.legal_entity_books': {
+  'ludy_finance.legal_entity_books': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), regime: 'tt133', chart_version: '2026.1', effective_from: `${legalEntityBooksYear++}-01-01`, created_by: o.owner } }),
   },
   // #4036 (slice 1c of #3850): the last check of a column mapping on an unrecognised marketplace order report, one row per org and file: what was asked (the platform and at most 13 assignments of a
   // column to a standard field), waiting, done or failed, the masked sheet (shapes, never a value), the check's refusal code and a preview of at most 20 parsed lines (personal data in the registry, erased
   // with the file and the org). Org-level, no legal entity. Importers (owner, admin, member) ask, read and delete their own org's rows, and the system context (the worker) records; a tenant role updates only
   // the request and result columns (a column grant, through a state guard). Each row takes a file of its own. The update probes assign the failure to itself.
-  'crove_finance.marketplace_column_check': {
+  'ludy_finance.marketplace_column_check': {
     update: { set: 'failure = failure' },
     make: (o) => {
       const sha256 = hex64();
       const file = { org_id: o.id, id: randomUUID(), sha256, storage_key: `org/${o.id}/${sha256}`, filename: 'column-check.xlsx', content_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', size_bytes: 1, source: 'upload' };
       return {
-        setup: [{ table: 'crove_kernel.file', values: file }],
+        setup: [{ table: 'ludy_kernel.file', values: file }],
         row: { org_id: o.id, id: randomUUID(), file_id: file.id, state: 'requested', requested_by: o.owner },
       };
     },
@@ -1961,7 +2561,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // #4037 (slice 2 of #3850): the confirmed mapping of an org's marketplace report columns (the header texts of the mapped columns and the standard field of each, never a cell value or a buyer
   // column), one platform per row, append-only, the latest of an org and platform wins. Tenant roles read and insert (owners and admins, or the system context); nothing updates or deletes a row.
   // The org-level table: no legal entity.
-  'crove_finance.marketplace_column_profile': {
+  'ludy_finance.marketplace_column_profile': {
     make: (o) => ({
       row: {
         org_id: o.id,
@@ -1979,14 +2579,14 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // #2519: an org's connection to a marketplace (ADR-0045 point 7, plan section 8.7): the channel connection that holds the sealed credential, the platform and the entity it
   // imports for (the org's default, by its trigger). Tenant roles update only the last test and the poll's progress (a column grant), so the update probes assign the state to itself.
-  'crove_finance.marketplace_connection': {
+  'ludy_finance.marketplace_connection': {
     update: { set: 'last_test_state = last_test_state' },
     make: (o) => {
       // An account is one per entity, provider and platform, so each row names a provider of its own.
       const provider = `marketplace_s${marketplaceSeq++}`;
       const connection = { ...channelConnectionRow(o), provider };
       return {
-        setup: [{ table: 'crove_kernel.channel_connection', values: connection }],
+        setup: [{ table: 'ludy_kernel.channel_connection', values: connection }],
         row: { org_id: o.id, id: randomUUID(), channel_connection_id: connection.id, provider, platform: 'shopee' },
       };
     },
@@ -1994,7 +2594,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // #4239 (step 1 of 3 of #2840 point 3, #4238): the link between a marketplace connection and a staged file its poll ingested, written by the system context in the same transaction as the ingest, one row per file
   // (unique per org and file), so the orders waiting for a connection are counted from the link and not from a file name. Org-level, no legal entity. Tenant roles read and insert (the poll's command); nothing updates
   // or deletes a row, and a purge or the file's deletion removes it. Its table landed in #4250 (step 2), which removed it from PENDING_TABLES. Each row takes a connection and a file of its own.
-  'crove_finance.marketplace_connection_file': {
+  'ludy_finance.marketplace_connection_file': {
     make: (o) => {
       const provider = `marketplace_s${marketplaceSeq++}`;
       const channel = { ...channelConnectionRow(o), provider };
@@ -2003,9 +2603,9 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       const file = { org_id: o.id, id: randomUUID(), sha256, storage_key: `org/${o.id}/${sha256}`, filename: 'don-hang-link.csv', content_type: 'text/csv', size_bytes: 1, source: 'upload' };
       return {
         setup: [
-          { table: 'crove_kernel.channel_connection', values: channel },
-          { table: 'crove_finance.marketplace_connection', values: connection },
-          { table: 'crove_kernel.file', values: file },
+          { table: 'ludy_kernel.channel_connection', values: channel },
+          { table: 'ludy_finance.marketplace_connection', values: connection },
+          { table: 'ludy_kernel.file', values: file },
         ],
         row: { org_id: o.id, id: randomUUID(), marketplace_connection_id: connection.id, file_id: file.id },
       };
@@ -2013,15 +2613,15 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // #4316: a marketplace connection's push hook key, one per connection: the SHA-256 (hex) of 128 random bits that the route's URL carries, the dates, and the count of refused pushes. Definer-only, in MACHINERY. Its
   // table landed in #4316 (step 2), which removed it from PENDING_TABLES.
-  'crove_finance.marketplace_hook': {
+  'ludy_finance.marketplace_hook': {
     make: (o) => {
       const provider = `marketplace_s${marketplaceSeq++}`;
       const channel = { ...channelConnectionRow(o), provider };
       const connection = { org_id: o.id, id: randomUUID(), channel_connection_id: channel.id, provider, platform: 'shopee' };
       return {
         setup: [
-          { table: 'crove_kernel.channel_connection', values: channel },
-          { table: 'crove_finance.marketplace_connection', values: connection },
+          { table: 'ludy_kernel.channel_connection', values: channel },
+          { table: 'ludy_finance.marketplace_connection', values: connection },
         ],
         row: { org_id: o.id, id: randomUUID(), marketplace_connection_id: connection.id, key_sha256: hex64() },
       };
@@ -2029,7 +2629,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // #4316: a raw push waiting for the worker to verify: the header as sent, the dedupe key and the body as bytes (a bytea written from its hex text). Definer-only, in MACHINERY; deleted when claimed and by the sweep
   // after 10 minutes. It references a hook of the same org.
-  'crove_finance.marketplace_hook_notice': {
+  'ludy_finance.marketplace_hook_notice': {
     make: (o) => {
       const provider = `marketplace_s${marketplaceSeq++}`;
       const channel = { ...channelConnectionRow(o), provider };
@@ -2037,9 +2637,9 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       const hook = { org_id: o.id, id: randomUUID(), marketplace_connection_id: connection.id, key_sha256: hex64() };
       return {
         setup: [
-          { table: 'crove_kernel.channel_connection', values: channel },
-          { table: 'crove_finance.marketplace_connection', values: connection },
-          { table: 'crove_finance.marketplace_hook', values: hook },
+          { table: 'ludy_kernel.channel_connection', values: channel },
+          { table: 'ludy_finance.marketplace_connection', values: connection },
+          { table: 'ludy_finance.marketplace_hook', values: hook },
         ],
         row: { org_id: o.id, id: randomUUID(), hook_id: hook.id, dedupe_key: hex64(), authorization_header: hex64(), body: `\\x${Buffer.from('{"shop_id":"rls-matrix"}').toString('hex')}` },
       };
@@ -2048,11 +2648,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // #2516: the organization party that stands for a marketplace as the counterparty of the entity's 131 (ADR-0045 point 6, plan section 8.4): one per entity and platform, the party is an
   // ordinary organization of the org. It takes the org's default entity by its trigger. Tenant roles read and insert; nothing updates or deletes it. Each seeded link names a platform
   // of its own and a party of its own, since a platform is unique per entity and a party is linked once.
-  'crove_finance.marketplace_party': {
+  'ludy_finance.marketplace_party': {
     make: (o) => {
       const party = randomUUID();
       return {
-        setup: [{ table: 'crove_kernel.party', values: { org_id: o.id, id: party, kind: 'organization', name: `RLS matrix platform ${tag()}` } }],
+        setup: [{ table: 'ludy_kernel.party', values: { org_id: o.id, id: party, kind: 'organization', name: `RLS matrix platform ${tag()}` } }],
         row: { org_id: o.id, id: randomUUID(), platform: `p${marketplacePartySeq++}`, party_id: party },
       };
     },
@@ -2060,26 +2660,26 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // #4303 S3a: the VAT method and rate of an entity's marketplace sales (parent #2520), one row per (org, entity, effective_from): `deduction` with a rate in percent (the output VAT on 33311 of the sales posting), or `none` with
   // no rate (a household on the percentage method, a direct-method company). A change is a new dated row. Tenant roles read and insert; nothing updates or deletes it. Its factory lands before the table (step 1 of 2),
   // its migration (step 2) removed it from PENDING_TABLES. Each seeded row names an entity of its own.
-  'crove_finance.marketplace_vat_rate': {
+  'ludy_finance.marketplace_vat_rate': {
     make: (o) => {
       const entity = randomUUID();
       return {
-        setup: [{ table: 'crove_kernel.legal_entity', values: { org_id: o.id, id: entity, name: `RLS matrix VAT rate ${tag()}`, kind: 'branch', created_by: o.owner } }],
+        setup: [{ table: 'ludy_kernel.legal_entity', values: { org_id: o.id, id: entity, name: `RLS matrix VAT rate ${tag()}`, kind: 'branch', created_by: o.owner } }],
         row: { org_id: o.id, id: randomUUID(), legal_entity_id: entity, effective_from: '2026-01-01', method: 'deduction', vat_percent: '8', created_by: o.owner },
       };
     },
   },
   // #3875 (S2 of #3854): an entity's connection to MISA AMIS Kế toán: the channel connection that holds the sealed access code and the entity it is for (one connection per entity, so each row
   // takes an entity of its own). Tenant roles update only the result of the last connection test (a column grant), so the update probes assign the state to itself.
-  'crove_finance.misa_amis_connection': {
+  'ludy_finance.misa_amis_connection': {
     update: { set: 'last_test_state = last_test_state' },
     make: (o) => {
       const entity = randomUUID();
       const connection = { ...channelConnectionRow(o), provider: 'accounting_misa_amis' };
       return {
         setup: [
-          { table: 'crove_kernel.legal_entity', values: { org_id: o.id, id: entity, name: `RLS matrix AMIS entity ${tag()}`, kind: 'branch', created_by: o.owner } },
-          { table: 'crove_kernel.channel_connection', values: connection },
+          { table: 'ludy_kernel.legal_entity', values: { org_id: o.id, id: entity, name: `RLS matrix AMIS entity ${tag()}`, kind: 'branch', created_by: o.owner } },
+          { table: 'ludy_kernel.channel_connection', values: connection },
         ],
         row: { org_id: o.id, id: randomUUID(), legal_entity_id: entity, channel_connection_id: connection.id },
       };
@@ -2087,16 +2687,16 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // #4112: what that check found per party (its tax code) or item (its code): matched with the entry's code and id, unknown or ambiguous; replaced whole by each check, never updated (no UPDATE grant). Each row takes
   // a connection and an entity of its own.
-  'crove_finance.misa_amis_match': {
+  'ludy_finance.misa_amis_match': {
     make: (o) => {
       const entity = randomUUID();
       const channel = { ...channelConnectionRow(o), provider: 'accounting_misa_amis' };
       const connection = randomUUID();
       return {
         setup: [
-          { table: 'crove_kernel.legal_entity', values: { org_id: o.id, id: entity, name: `RLS matrix AMIS match result entity ${tag()}`, kind: 'branch', created_by: o.owner } },
-          { table: 'crove_kernel.channel_connection', values: channel },
-          { table: 'crove_finance.misa_amis_connection', values: { org_id: o.id, id: connection, legal_entity_id: entity, channel_connection_id: channel.id } },
+          { table: 'ludy_kernel.legal_entity', values: { org_id: o.id, id: entity, name: `RLS matrix AMIS match result entity ${tag()}`, kind: 'branch', created_by: o.owner } },
+          { table: 'ludy_kernel.channel_connection', values: channel },
+          { table: 'ludy_finance.misa_amis_connection', values: { org_id: o.id, id: connection, legal_entity_id: entity, channel_connection_id: channel.id } },
         ],
         row: { org_id: o.id, id: randomUUID(), legal_entity_id: entity, connection_id: connection, kind: 'party', match_key: '0101234564', state: 'unknown' },
       };
@@ -2105,7 +2705,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // #4112 (S3a of #4103): the last check of a MISA AMIS connection's vouchers against the firm's catalogue (the batch asked about, waiting, done or failed, when), one row per connection. Owners and admins ask
   // (or the system context), the worker's system context records the result; a tenant role updates only the request and result columns, through the state guard, and nothing deletes it but the disconnect
   // that removes the connection. Each row takes a connection and an entity of its own. The update probes assign the failure to itself.
-  'crove_finance.misa_amis_match_check': {
+  'ludy_finance.misa_amis_match_check': {
     update: { set: 'failure = failure' },
     make: (o) => {
       const entity = randomUUID();
@@ -2113,9 +2713,9 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       const connection = randomUUID();
       return {
         setup: [
-          { table: 'crove_kernel.legal_entity', values: { org_id: o.id, id: entity, name: `RLS matrix AMIS match entity ${tag()}`, kind: 'branch', created_by: o.owner } },
-          { table: 'crove_kernel.channel_connection', values: channel },
-          { table: 'crove_finance.misa_amis_connection', values: { org_id: o.id, id: connection, legal_entity_id: entity, channel_connection_id: channel.id } },
+          { table: 'ludy_kernel.legal_entity', values: { org_id: o.id, id: entity, name: `RLS matrix AMIS match entity ${tag()}`, kind: 'branch', created_by: o.owner } },
+          { table: 'ludy_kernel.channel_connection', values: channel },
+          { table: 'ludy_finance.misa_amis_connection', values: { org_id: o.id, id: connection, legal_entity_id: entity, channel_connection_id: channel.id } },
         ],
         row: { org_id: o.id, id: randomUUID(), legal_entity_id: entity, connection_id: connection, state: 'requested', requested_by: o.owner },
       };
@@ -2125,7 +2725,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // `org_refid` AMIS is told (unique per org, so a replay or a double press never makes a second request). Tenant roles read, insert (owners and admins, or the system context) and update
   // only the state columns (a column grant, through a state guard); nothing deletes a row, so nobody erases the record and pushes the same voucher again unseen. Each row takes a
   // connection, an entity, a source and a reference of its own. The update probes assign the reason to itself.
-  'crove_finance.misa_amis_push': {
+  'ludy_finance.misa_amis_push': {
     update: { set: 'reason = reason' },
     make: (o) => {
       const entity = randomUUID();
@@ -2133,9 +2733,9 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       const connection = randomUUID();
       return {
         setup: [
-          { table: 'crove_kernel.legal_entity', values: { org_id: o.id, id: entity, name: `RLS matrix AMIS push entity ${tag()}`, kind: 'branch', created_by: o.owner } },
-          { table: 'crove_kernel.channel_connection', values: channel },
-          { table: 'crove_finance.misa_amis_connection', values: { org_id: o.id, id: connection, legal_entity_id: entity, channel_connection_id: channel.id } },
+          { table: 'ludy_kernel.legal_entity', values: { org_id: o.id, id: entity, name: `RLS matrix AMIS push entity ${tag()}`, kind: 'branch', created_by: o.owner } },
+          { table: 'ludy_kernel.channel_connection', values: channel },
+          { table: 'ludy_finance.misa_amis_connection', values: { org_id: o.id, id: connection, legal_entity_id: entity, channel_connection_id: channel.id } },
         ],
         row: {
           org_id: o.id,
@@ -2157,19 +2757,19 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // #1398: an org's MISA SME item and warehouse codes (Mã hàng, Mã kho) for purchase lines on a stock account (152, 153,
   // 156 or a sub-account of one), one row per (org, account). Owners and admins set and clear them.
-  'crove_finance.misa_goods_code': {
+  'ludy_finance.misa_goods_code': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), account_code: `156.${tag().toUpperCase()}`, item_code: 'RLS', warehouse_code: 'KHO' } }),
   },
   // An org's sub-accounts under the TT133 chart (#319): one row per (org, code), never deleted. The code extends its
   // parent's (here 6422.<tag>); a trigger fills root_code. Tenant roles update only name, active and updated_by (a
   // column grant), so the update probes assign name to itself.
-  'crove_finance.org_account': {
+  'ludy_finance.org_account': {
     make: (o) => ({ row: { org_id: o.id, code: `6422.${tag().toUpperCase()}`, name: 'RLS matrix sub-account', parent_code: '6422' } }),
   },
   // What one journal entry adds to one account in its month (#1284): append-only, one row per (org, entry, account),
   // inserted only by the posting definer (tenant roles read). The row names the fixture's entry, with its own account
   // code so every row is unique.
-  'crove_finance.period_balance_delta': {
+  'ludy_finance.period_balance_delta': {
     make: (o) => ({
       row: { org_id: o.id, id: randomUUID(), entry_id: o.entry, account_code: `6422.${tag().toUpperCase()}`, period_month: '2026-10-01', debit: '100', credit: '0', line_count: 1 },
     }),
@@ -2178,7 +2778,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // and unlock definers write it. The rows exist for both orgs: the posting guard creates an org's row (nothing locked)
   // at its first journal entry, and the fixtures above post one per org. Locked in 2020, so a probe row would not
   // cover any factory's journal entry.
-  'crove_finance.period_lock': {
+  'ludy_finance.period_lock': {
     seed: false,
     noInsertControl: 'one row per org, which the posting guard already created',
     make: (o) => ({ row: { org_id: o.id, locked_from: '2020-01-01', locked_through: '2020-01-31', updated_by: o.owner } }),
@@ -2186,33 +2786,33 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // The tax portal's purchase lists (#465): one imported file per period, pending until the worker records its outcome;
   // the same file once per period while not removed, so every row gets its own period. Tenant roles update only the
   // outcome and removal columns (a column grant), so the update probes assign error to itself on a pending list.
-  'crove_finance.portal_invoice_list': {
+  'ludy_finance.portal_invoice_list': {
     update: { set: 'error = error' },
     make: (o) => ({ row: portalListRow(o) }),
   },
   // Its rows (append-only): a row joins only a pending list, created in the same transaction. Only the system context
   // adds rows (the worker recording a list; a trigger refuses member contexts from #506), so the own-org control, which
   // also runs in member contexts, is skipped. finance-portal-list.db.test.ts covers both sides.
-  'crove_finance.portal_invoice_row': {
+  'ludy_finance.portal_invoice_row': {
     noInsertControl: 'only the system context adds rows (the worker recording a list); a member context is refused',
     make: (o) => {
       const list = portalListRow(o);
       return {
-        setup: [{ table: 'crove_finance.portal_invoice_list', values: list }],
+        setup: [{ table: 'ludy_finance.portal_invoice_list', values: list }],
         row: { org_id: o.id, list_id: list.id, row_no: 1, seller_tax_code: '0100109107', series: 'C26TAA', number: tag(), issue_date: '2026-09-01', status: 'original' },
       };
     },
   },
   // A document is recorded together with its journal entry (#560: from 20261020190000 a document commits only with its
   // own entry), so seeding completes it with that entry (written as the database owner); the probes roll back first.
-  'crove_finance.purchase_document': {
+  'ludy_finance.purchase_document': {
     make: (o) => {
       const id = randomUUID();
       const entry = randomUUID();
       return {
         row: { org_id: o.id, id, party_id: o.party, invoice_number: tag(), invoice_date: '2026-10-01', subtotal: '100', vat_amount: '10', total: '110' },
         complete: [
-          { table: 'crove_finance.journal_entry', values: { ...journalEntry(o.id, entry).values, source_type: 'finance.purchase_document', source_id: id } },
+          { table: 'ludy_finance.journal_entry', values: { ...journalEntry(o.id, entry).values, source_type: 'finance.purchase_document', source_id: id } },
           balancingLine(o.id, entry, 1, 'debit'),
           balancingLine(o.id, entry, 2, 'credit'),
         ],
@@ -2222,49 +2822,49 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // Voids of purchase documents (#165): a void names the reversal of its document's journal entry, which only the
   // posting definer writes, so the own-org insert control cannot build its setup as a login role. Seeding (as the
   // database owner) inserts a document, its entry, the entry's reversal, the void, then the mirrored lines.
-  'crove_finance.purchase_document_void': {
+  'ludy_finance.purchase_document_void': {
     noInsertControl: 'its setup needs a journal entry and its reversal, which only the posting definer writes',
     make: (o) => {
       const document = randomUUID();
       const entry = randomUUID();
       const reversal = randomUUID();
       const line = (entryId: string, n: number, account: string, debit: string, credit: string): Row => ({
-        table: 'crove_finance.journal_line',
+        table: 'ludy_finance.journal_line',
         values: { org_id: o.id, entry_id: entryId, line_no: n, account_code: account, debit, credit },
       });
       return {
         setup: [
           {
-            table: 'crove_finance.purchase_document',
+            table: 'ludy_finance.purchase_document',
             values: { org_id: o.id, id: document, party_id: o.party, invoice_number: tag(), invoice_date: '2026-10-01', subtotal: '100', vat_amount: '10', total: '110' },
           },
-          { table: 'crove_finance.journal_entry', values: { ...journalEntry(o.id, entry).values, source_type: 'finance.purchase_document', source_id: document } },
-          { table: 'crove_finance.journal_entry', values: { ...journalEntry(o.id, reversal).values, reverses_entry_id: entry } },
+          { table: 'ludy_finance.journal_entry', values: { ...journalEntry(o.id, entry).values, source_type: 'finance.purchase_document', source_id: document } },
+          { table: 'ludy_finance.journal_entry', values: { ...journalEntry(o.id, reversal).values, reverses_entry_id: entry } },
         ],
         row: { org_id: o.id, document_id: document, reversal_entry_id: reversal, reason: 'RLS matrix' },
         complete: [line(entry, 1, '6422', '100', '0'), line(entry, 2, '331', '0', '100'), line(reversal, 1, '6422', '0', '100'), line(reversal, 2, '331', '100', '0')],
       };
     },
   },
-  'crove_finance.purchase_line': {
+  'ludy_finance.purchase_line': {
     make: (o) => ({ row: { org_id: o.id, document_id: o.document, line_no: lineNo++, description: 'RLS matrix', amount: '100', debit_account: '6422' } }),
   },
   // The invoice's own VAT table by rate (#685). It joins its document only before the document's entry is posted
   // (purchase_tax_rate_before_insert), so each row gets a fresh document, completed with its entry after the row.
-  'crove_finance.purchase_tax_rate': {
+  'ludy_finance.purchase_tax_rate': {
     make: (o) => {
       const document = randomUUID();
       const entry = randomUUID();
       return {
         setup: [
           {
-            table: 'crove_finance.purchase_document',
+            table: 'ludy_finance.purchase_document',
             values: { org_id: o.id, id: document, party_id: o.party, invoice_number: tag(), invoice_date: '2026-10-01', subtotal: '100', vat_amount: '10', total: '110' },
           },
         ],
         row: { org_id: o.id, document_id: document, row_no: 1, vat_rate: '10%', taxable_amount: '100', vat_amount: '10' },
         complete: [
-          { table: 'crove_finance.journal_entry', values: { ...journalEntry(o.id, entry).values, source_type: 'finance.purchase_document', source_id: document } },
+          { table: 'ludy_finance.journal_entry', values: { ...journalEntry(o.id, entry).values, source_type: 'finance.purchase_document', source_id: document } },
           balancingLine(o.id, entry, 1, 'debit'),
           balancingLine(o.id, entry, 2, 'credit'),
         ],
@@ -2272,30 +2872,30 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // #2512: a name a source uses for an item (a purchase line's description, a marketplace SKU); it takes its item's entity, and the item is seeded with it.
-  'crove_finance.stock_alias': {
+  'ludy_finance.stock_alias': {
     make: (o) => {
       const item = randomUUID();
       return {
-        setup: [{ table: 'crove_finance.stock_item', values: { org_id: o.id, id: item, code: stockCode(), name: 'RLS matrix', unit: 'cái', stock_account: '156' } }],
+        setup: [{ table: 'ludy_finance.stock_item', values: { org_id: o.id, id: item, code: stockCode(), name: 'RLS matrix', unit: 'cái', stock_account: '156' } }],
         row: { org_id: o.id, id: randomUUID(), item_id: item, alias_key: `rls-matrix-${stockCode()}` },
       };
     },
   },
   // #2513: a count of the entity's stock (kiểm kê), a draft until it is confirmed or cancelled. Tenant roles read, insert and move it on (its status, who confirmed it and the voucher), so the
   // update probes assign the status to itself (prep for #2682 revoking the unused UPDATE (note) grant).
-  'crove_finance.stock_count': {
+  'ludy_finance.stock_count': {
     update: { set: 'status = status' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), count_date: '2026-11-03' } }),
   },
   // #2513, #2682: what was counted of one item. It takes its count's entity, and the count and the item are seeded with it. Tenant roles only read and insert lines (UPDATE was revoked in #2682 N3).
-  'crove_finance.stock_count_line': {
+  'ludy_finance.stock_count_line': {
     make: (o) => {
       const item = randomUUID();
       const count = randomUUID();
       return {
         setup: [
-          { table: 'crove_finance.stock_item', values: { org_id: o.id, id: item, code: stockCode(), name: 'RLS matrix', unit: 'cái', stock_account: '156' } },
-          { table: 'crove_finance.stock_count', values: { org_id: o.id, id: count, count_date: '2026-11-03' } },
+          { table: 'ludy_finance.stock_item', values: { org_id: o.id, id: item, code: stockCode(), name: 'RLS matrix', unit: 'cái', stock_account: '156' } },
+          { table: 'ludy_finance.stock_count', values: { org_id: o.id, id: count, count_date: '2026-11-03' } },
         ],
         row: { org_id: o.id, id: randomUUID(), count_id: count, item_id: item, counted_quantity: '3' },
       };
@@ -2303,36 +2903,36 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // #2512: an item of stock (ADR-0045 point 1), per legal entity (the org's default, by its trigger); its code is unique per entity. Tenant roles edit its name,
   // so the update probes assign the name to itself.
-  'crove_finance.stock_item': {
+  'ludy_finance.stock_item': {
     update: { set: 'name = name' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), code: stockCode(), name: 'RLS matrix', unit: 'cái', stock_account: '156' } }),
   },
   // #2512: a move of stock, append-only (signed quantity, date, its source): tenant roles read and insert, and nothing updates or deletes a move. It takes its item's
   // entity, and the item is seeded with it.
-  'crove_finance.stock_move': {
+  'ludy_finance.stock_move': {
     make: (o) => {
       const item = randomUUID();
       return {
-        setup: [{ table: 'crove_finance.stock_item', values: { org_id: o.id, id: item, code: stockCode(), name: 'RLS matrix', unit: 'cái', stock_account: '156' } }],
+        setup: [{ table: 'ludy_finance.stock_item', values: { org_id: o.id, id: item, code: stockCode(), name: 'RLS matrix', unit: 'cái', stock_account: '156' } }],
         row: { org_id: o.id, id: randomUUID(), item_id: item, move_date: '2026-11-03', quantity: '5', source_type: 'manual' },
       };
     },
   },
   // #2513: a closed month of stock (ADR-0045 point 2): the entity's month whose cost was set from the moves and posted; one per entity and month, with no figure of its own the
   // moves could not give again. It takes the org's default entity by its trigger. Append-only: tenant roles read and insert, and nothing updates or deletes it.
-  'crove_finance.stock_period': {
+  'ludy_finance.stock_period': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), period_month: stockMonth() } }),
   },
   // #2513: what a closed month held of one item (opening, in, out and closing quantity and value, and the unit cost the month's average gave). It takes its period's entity, and the
   // period and the item are seeded with it. Append-only like the period.
-  'crove_finance.stock_period_item': {
+  'ludy_finance.stock_period_item': {
     make: (o) => {
       const item = randomUUID();
       const period = randomUUID();
       return {
         setup: [
-          { table: 'crove_finance.stock_item', values: { org_id: o.id, id: item, code: stockCode(), name: 'RLS matrix', unit: 'cái', stock_account: '156' } },
-          { table: 'crove_finance.stock_period', values: { org_id: o.id, id: period, period_month: stockMonth() } },
+          { table: 'ludy_finance.stock_item', values: { org_id: o.id, id: item, code: stockCode(), name: 'RLS matrix', unit: 'cái', stock_account: '156' } },
+          { table: 'ludy_finance.stock_period', values: { org_id: o.id, id: period, period_month: stockMonth() } },
         ],
         row: { org_id: o.id, id: randomUUID(), period_id: period, item_id: item },
       };
@@ -2341,7 +2941,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // #3113 S1: a supplier's bank account (a party's): the number is sealed ciphertext plus a keyed hash and the last four digits. Owners and admins insert and retire it (a column grant on the
   // status), so the update probes assign the status to itself; there is no delete grant. S2 (#3699) adds a deferred constraint trigger: an account inserted or retired in a transaction has its
   // change row in that transaction, so the account is seeded with the change row of its own creation (`complete`).
-  'crove_finance.supplier_bank_account': {
+  'ludy_finance.supplier_bank_account': {
     update: { set: 'status = status' },
     make: (o) => {
       const account = randomUUID();
@@ -2361,7 +2961,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         },
         complete: [
           {
-            table: 'crove_finance.supplier_bank_account_change',
+            table: 'ludy_finance.supplier_bank_account_change',
             values: { org_id: o.id, id: randomUUID(), party_id: o.party, account_id: account, kind: 'added', new_number_hash: hash, changed_by: o.owner, step_up_at: '2026-11-18T00:00:00Z' },
           },
         ],
@@ -2370,18 +2970,18 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // #3113 S1: the append-only history of a supplier's bank account changes (APPEND_ONLY). The row is the change that retires an account; its setup is the account and the change that added it
   // (an account never stands without its creation row in a transaction that ends, #3699).
-  'crove_finance.supplier_bank_account_change': {
+  'ludy_finance.supplier_bank_account_change': {
     make: (o) => {
       const account = randomUUID();
       const hash = randomUUID().replaceAll('-', '').repeat(2);
       return {
         setup: [
           {
-            table: 'crove_finance.supplier_bank_account',
+            table: 'ludy_finance.supplier_bank_account',
             values: { org_id: o.id, id: account, party_id: o.party, bank_name: 'RLS matrix bank', account_holder_sealed: 'crove:s1:rls-matrix-holder', number_sealed: 'crove:s1:rls-matrix', number_hash: hash, hash_key_id: 'k1', last4: '1234', created_by: o.owner },
           },
           {
-            table: 'crove_finance.supplier_bank_account_change',
+            table: 'ludy_finance.supplier_bank_account_change',
             values: { org_id: o.id, id: randomUUID(), party_id: o.party, account_id: account, kind: 'added', new_number_hash: hash, changed_by: o.owner, step_up_at: '2026-11-18T00:00:00Z' },
           },
         ],
@@ -2392,7 +2992,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // #3113 S2: a payment to a supplier approved in Ludy (one received invoice, the account the approver saw). Only the execution of an approved finance.supplier_payment.record proposal inserts one
   // (b_supplier_payment_proposal; the matrix seeds as the database owner, which that check lets through). It pins an active account of the supplier (seeded with its creation change row) and the org's base
   // purchase document; tenant roles move it on through a column grant on the status, so the update probes assign the status to itself; there is no delete grant.
-  'crove_finance.supplier_payment': {
+  'ludy_finance.supplier_payment': {
     update: { set: 'status = status' },
     insertDenied: /row-level security policy|SUPPLIER_PAYMENT_(PROPOSAL|ACCOUNT_CHANGED|DOCUMENT)/,
     noInsertControl: 'only the execution of an approved finance.supplier_payment.record proposal inserts a payment, in a context of its org; every other context of the org is refused by its guard (finance-supplier-payment.db.test.ts tests it)',
@@ -2402,11 +3002,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [
           {
-            table: 'crove_finance.supplier_bank_account',
+            table: 'ludy_finance.supplier_bank_account',
             values: { org_id: o.id, id: account, party_id: o.party, bank_name: 'RLS matrix bank', account_holder_sealed: 'crove:s1:rls-matrix-holder', number_sealed: 'crove:s1:rls-matrix', number_hash: hash, hash_key_id: 'k1', last4: '1234', created_by: o.owner },
           },
           {
-            table: 'crove_finance.supplier_bank_account_change',
+            table: 'ludy_finance.supplier_bank_account_change',
             values: { org_id: o.id, id: randomUUID(), party_id: o.party, account_id: account, kind: 'added', new_number_hash: hash, changed_by: o.owner, step_up_at: '2026-11-18T00:00:00Z' },
           },
         ],
@@ -2429,7 +3029,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // #1400: the VAT return 01/GTGT marked filed for a period, with [22], [25] and [43] as filed. Append-only: the latest
   // row of a period is its state (a withdrawn mark adds a row without figures). Tenant roles read and insert.
-  'crove_finance.vat_return_filed': {
+  'ludy_finance.vat_return_filed': {
     make: (o) => ({
       row: {
         org_id: o.id,
@@ -2444,22 +3044,46 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
-  'crove_finance.vendor_account_rule': {
+  'ludy_finance.vendor_account_rule': {
     make: (o) => {
       const party = randomUUID();
       return {
-        setup: [{ table: 'crove_kernel.party', values: { org_id: o.id, id: party, name: 'RLS matrix vendor' } }],
+        setup: [{ table: 'ludy_kernel.party', values: { org_id: o.id, id: party, name: 'RLS matrix vendor' } }],
         row: { org_id: o.id, party_id: party, debit_account: '6422' },
       };
     },
   },
+  // #6009 (Stage 9A): self-service employee missed-punch or client-visit attendance correction request with L1/admin approval
+  // (owner/admin, linked self employee, and L1 department manager in a user context; system and agent contexts read and write none).
+  // Lands in PENDING_TABLES before its Stage 9A migration.
+  'ludy_hr.attendance_correction_request': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      const day = hrShiftDate();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          employee_id: employee,
+          kind: 'missed_checkout',
+          attendance_date: day,
+          requested_check_in: `${day}T01:30:00Z`,
+          requested_check_out: `${day}T10:30:00Z`,
+          reason: 'RLS matrix correction',
+          status: 'pending',
+        },
+      };
+    },
+  },
   // #4447 (Stage 5C): employee daily attendance log (owner/admin or owning non-viewer employee in user context; system and agent contexts read and write none).
-  'crove_hr.attendance_log': {
+  'ludy_hr.attendance_log': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const employee = randomUUID();
       return {
-        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -2475,7 +3099,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // #4447 (Stage 5C): office attendance QR config per legal entity (owners and admins only, AUTHOR_ONLY). active='false' avoids partial active unique index collisions across multiple matrix rows.
-  'crove_hr.attendance_qr_config': {
+  'ludy_hr.attendance_qr_config': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => ({
       row: {
@@ -2487,7 +3111,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     }),
   },
   // #5420 (Stage 8A): post-trip expense line of a business trip (owner/admin, linked self employee in a user context; system and agent contexts read and write none).
-  'crove_hr.business_trip_expense': {
+  'ludy_hr.business_trip_expense': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const employee = randomUUID();
@@ -2495,9 +3119,9 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       const day = `${payrollMonth()}-02`;
       return {
         setup: [
-          { table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } },
+          { table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } },
           {
-            table: 'crove_hr.business_trip_request',
+            table: 'ludy_hr.business_trip_request',
             values: {
               org_id: o.id,
               id: trip,
@@ -2525,13 +3149,13 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // #4527 (Stage 6B): employee business trip request with 2-level approval (owner/admin, linked employee, and L1 department manager in a user context; system and agent contexts read and write none).
-  'crove_hr.business_trip_request': {
+  'ludy_hr.business_trip_request': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const employee = randomUUID();
       const day = `${payrollMonth()}-02`;
       return {
-        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -2547,27 +3171,47 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // #3403 (Phase 7 Stage 3): recruiting candidates, departments and job openings (owners and admins only, AUTHOR_ONLY).
-  'crove_hr.candidate': {
+  'ludy_hr.candidate': {
     update: { set: 'display_name = display_name' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), display_name: 'RLS matrix candidate' } }),
   },
   // #4487 (Stage 5D): append-only candidate stage-entry transition history for funnel BI attribution (owners and admins only, AUTHOR_ONLY, APPEND_ONLY).
-  'crove_hr.candidate_stage_transition': {
+  'ludy_hr.candidate_stage_transition': {
     make: (o) => {
       const candidate = randomUUID();
       return {
-        setup: [{ table: 'crove_hr.candidate', values: { org_id: o.id, id: candidate, display_name: 'RLS matrix candidate' } }],
+        setup: [{ table: 'ludy_hr.candidate', values: { org_id: o.id, id: candidate, display_name: 'RLS matrix candidate' } }],
         row: { org_id: o.id, id: randomUUID(), candidate_id: candidate, to_stage: 'applied' },
       };
     },
   },
-  // #4528 (Stage 6C): employment contract addendum (owners and admins in a user context; system and agent contexts read and write none).
-  'crove_hr.contract_addendum': {
+  // #6009 (Stage 9A): OT-to-comp-off credit/debit ledger entry per employee
+  // (owner/admin management and linked self employee read in a user context; system and agent contexts read and write none).
+  // Lands in PENDING_TABLES before its Stage 9A migration.
+  'ludy_hr.comp_off_entry': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const employee = randomUUID();
       return {
-        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          employee_id: employee,
+          hours_delta: '4.00',
+          source_kind: 'overtime_credit',
+          status: 'active',
+        },
+      };
+    },
+  },
+  // #4528 (Stage 6C): employment contract addendum (owners and admins in a user context; system and agent contexts read and write none).
+  'ludy_hr.contract_addendum': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -2582,17 +3226,39 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  'crove_hr.department': {
+  'ludy_hr.department': {
     update: { set: 'name = name' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), name: `RLS matrix ${hrDepartmentSeq++}` } }),
   },
-  // #4528 (Stage 6C): employee asset issuance and return handover record (owner/admin management and linked employee read in a user context; system and agent contexts read and write none).
-  'crove_hr.employee_asset_handover': {
+  // #6010 (Stage 9B): self-service employee PIT dependent registration draft awaiting owner/admin review before commit to payroll_dependent
+  // (owner/admin and linked self employee in a user context; system and agent contexts read and write none).
+  // Optional sealed identifier columns (national_id_sealed, tax_code_sealed per ADR-0017) are left NULL in this minimal RLS matrix row, matching payroll_employee and onboarding_submission.
+  // Lands in PENDING_TABLES before its Stage 9B migration.
+  'ludy_hr.dependent_request': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const employee = randomUUID();
       return {
-        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          employee_id: employee,
+          full_name: 'RLS matrix dependent',
+          relationship: 'child',
+          birth_date: '2018-05-15',
+          status: 'pending',
+        },
+      };
+    },
+  },
+  // #4528 (Stage 6C): employee asset issuance and return handover record (owner/admin management and linked employee read in a user context; system and agent contexts read and write none).
+  'ludy_hr.employee_asset_handover': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -2605,24 +3271,53 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #6012 (Stage 9D): 1-time time-limited candidate interview slot-picker capability link storing only SHA-256 token_hash
+  // (owners and admins in a user context for creation, listing and cancellation; public candidate slot lookup and atomic single-use consume run through narrow SECURITY DEFINER RPCs; system and agent contexts read and write none).
+  'ludy_hr.interview_booking_link': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const opening = randomUUID();
+      const candidate = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_hr.job_opening', values: { org_id: o.id, id: opening, title: 'RLS matrix opening' } },
+          { table: 'ludy_hr.candidate', values: { org_id: o.id, id: candidate, display_name: 'RLS matrix candidate' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          candidate_id: candidate,
+          job_opening_id: opening,
+          token_hash: hex64(),
+          slot_options: JSON.stringify([
+            { startIso: '2026-12-10T02:00:00Z', endIso: '2026-12-10T02:45:00Z' },
+            { startIso: '2026-12-10T07:00:00Z', endIso: '2026-12-10T07:45:00Z' },
+            { startIso: '2026-12-11T02:00:00Z', endIso: '2026-12-11T02:45:00Z' },
+          ]),
+          expires_at: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+          status: 'active',
+        },
+      };
+    },
+  },
   // #5383 (Stage 7F): standardized 3-to-5-criterion interview scorecard per candidate (owners and admins in a user context; system and agent contexts read and write none).
-  'crove_hr.interview_scorecard': {
+  'ludy_hr.interview_scorecard': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const candidate = randomUUID();
       return {
-        setup: [{ table: 'crove_hr.candidate', values: { org_id: o.id, id: candidate, display_name: 'RLS matrix candidate' } }],
+        setup: [{ table: 'ludy_hr.candidate', values: { org_id: o.id, id: candidate, display_name: 'RLS matrix candidate' } }],
         row: { org_id: o.id, id: randomUUID(), candidate_id: candidate, recommendation: 'yes' },
       };
     },
   },
   // #5383 (Stage 7F): Offer Letter PDF record per candidate (owners and admins in a user context; system and agent contexts read and write none).
-  'crove_hr.job_offer': {
+  'ludy_hr.job_offer': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const candidate = randomUUID();
       return {
-        setup: [{ table: 'crove_hr.candidate', values: { org_id: o.id, id: candidate, display_name: 'RLS matrix candidate' } }],
+        setup: [{ table: 'ludy_hr.candidate', values: { org_id: o.id, id: candidate, display_name: 'RLS matrix candidate' } }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -2635,56 +3330,56 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  'crove_hr.job_opening': {
+  'ludy_hr.job_opening': {
     update: { set: 'title = title' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), title: 'RLS matrix opening' } }),
   },
   // #5424 (Stage 8C): KPI bonus or sales commission entry per employee and month (owners and admins in a user context; system and agent contexts read and write none).
-  'crove_hr.kpi_commission_entry': {
+  'ludy_hr.kpi_commission_entry': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const employee = randomUUID();
       return {
-        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: { org_id: o.id, id: randomUUID(), employee_id: employee, period_month: payrollMonth(), kind: 'commission', amount: '1000000', status: 'draft' },
       };
     },
   },
   // #4300: employee leave request with multi-level approval (owner/admin, linked employee, and L1 department manager in a user context; system and agent contexts read and write none).
-  'crove_hr.leave_request': {
+  'ludy_hr.leave_request': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const employee = randomUUID();
       const month = payrollMonth();
       const day = `${month}-02`;
       return {
-        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: { org_id: o.id, id: randomUUID(), employee_id: employee, month, start_on: day, end_on: day, kind: 'annual_leave', days: '1' },
       };
     },
   },
   // #5425 (Stage 8D): offboarding checklist task per leaving employee (owners and admins in a user context; system and agent contexts read and write none).
-  'crove_hr.offboarding_task': {
+  'ludy_hr.offboarding_task': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const employee = randomUUID();
       return {
-        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: { org_id: o.id, id: randomUUID(), employee_id: employee, title: 'RLS matrix task', category: 'asset', status: 'pending' },
       };
     },
   },
   // #4529 (Stage 6D): quarterly OKR key result tied to an objective (owner/admin, L1 department manager, and linked owner employee in a user context; system and agent contexts read and write none).
-  'crove_hr.okr_key_result': {
+  'ludy_hr.okr_key_result': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const employee = randomUUID();
       const objective = randomUUID();
       return {
         setup: [
-          { table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } },
+          { table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } },
           {
-            table: 'crove_hr.okr_objective',
+            table: 'ludy_hr.okr_objective',
             values: {
               org_id: o.id,
               id: objective,
@@ -2710,12 +3405,12 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // #4529 (Stage 6D): quarterly OKR objective (owner/admin, L1 department manager, and linked owner employee in a user context; system and agent contexts read and write none).
-  'crove_hr.okr_objective': {
+  'ludy_hr.okr_objective': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const employee = randomUUID();
       return {
-        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -2729,47 +3424,47 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // #4448: employee self-service onboarding confirmation checklist (owner/admin and linked employee in a user context; system and agent contexts read and write none).
-  'crove_hr.onboarding_submission': {
+  'ludy_hr.onboarding_submission': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const employee = randomUUID();
       return {
-        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: { org_id: o.id, id: randomUUID(), employee_id: employee, status: 'pending' },
       };
     },
   },
   // #5425 (Stage 8D): manager and employee 1:1 note (the manager, the employee and owners and admins in a user context; system and agent contexts read and write none).
-  'crove_hr.one_on_one_note': {
+  'ludy_hr.one_on_one_note': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const employee = randomUUID();
       return {
-        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: { org_id: o.id, id: randomUUID(), employee_id: employee, manager_member_id: o.owner, note_date: `${payrollMonth()}-02`, summary: 'RLS matrix' },
       };
     },
   },
   // #4448: employee overtime request with 2-level approval (owner/admin, linked employee, and L1 department manager in a user context; system and agent contexts read and write none).
-  'crove_hr.overtime_request': {
+  'ludy_hr.overtime_request': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const employee = randomUUID();
       const month = payrollMonth();
       const workDate = `${month}-02`;
       return {
-        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: { org_id: o.id, id: randomUUID(), employee_id: employee, month, work_date: workDate, hours: '2', day_type: 'weekday' },
       };
     },
   },
   // #4527 (Stage 6B): owner/admin-approved retro pay or offset deduction item for a monthly payroll run (owners and admins only, AUTHOR_ONLY).
-  'crove_hr.payroll_adjustment_item': {
+  'ludy_hr.payroll_adjustment_item': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const employee = randomUUID();
       return {
-        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -2784,7 +3479,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // #2532: the layout of one bank's bulk-salary file (columns in order with their headers, and the content text), in the entity's name (b_legal_entity). An entity keeps one template per bank, unique on (org, entity, name), so each seeded one takes its own name. The layout holds the six columns the file is made of (sequence, name, account, bank, amount, content), which the table's CHECK asks for. Owners and admins alone (AUTHOR_ONLY). Tenant roles update the name, the layout and the stamp only (never the entity or the creation); the probe assigns the name to itself.
-  'crove_hr.payroll_bank_template': {
+  'ludy_hr.payroll_bank_template': {
     update: { set: 'name = name' },
     make: (o) => ({
       row: {
@@ -2807,53 +3502,53 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // position is an SQL keyword, so the catalog prints the name quoted.
   // #2530: a person on a payroll (ADR-0046), per legal entity (the org's default, by its trigger). Owners and admins alone read and write payroll: AUTHOR_ONLY keeps the system context out, and the "is for owners and
-  // admins only" case below (every crove_hr table) keeps a plain member and a viewer out. Tenant roles update the name, the status and the stamp only, so the update probes assign the name to itself.
-  'crove_hr.payroll_dependent': {
+  // admins only" case below (every ludy_hr table) keeps a plain member and a viewer out. Tenant roles update the name, the status and the stamp only, so the update probes assign the name to itself.
+  'ludy_hr.payroll_dependent': {
     update: { set: 'ended_on = ended_on', blindSet: "display_name = 'RLS matrix blind'" },
     make: (o) => {
       const employee = randomUUID();
       return {
-        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: { org_id: o.id, id: randomUUID(), employee_id: employee, display_name: 'RLS matrix', relation: 'child', registered_on: '2026-11-01' },
       };
     },
   },
-  'crove_hr.payroll_employee': {
+  'ludy_hr.payroll_employee': {
     update: { set: 'display_name = display_name' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), display_name: 'RLS matrix' } }),
   },
   // The pay terms of a person from a date, append-only like a contract: a raise is a new row.
-  'crove_hr.payroll_employment': {
+  'ludy_hr.payroll_employment': {
     make: (o) => {
       const employee = randomUUID();
       return {
-        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: { org_id: o.id, id: randomUUID(), employee_id: employee, effective_from: '2026-11-01', contract_type: 'indefinite', region: 'I', base_wage: '10000000' },
       };
     },
   },
   // #2540: monthly leave or timekeeping entry for one employee (owners and admins only, AUTHOR_ONLY).
-  'crove_hr.payroll_leave_entry': {
+  'ludy_hr.payroll_leave_entry': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const employee = randomUUID();
       return {
-        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: { org_id: o.id, id: randomUUID(), employee_id: employee, month: payrollMonth(), kind: 'annual_leave', days: '1' },
       };
     },
   },
   // #2531: one person's month of a pay run (ADR-0046), in the run's entity (b_legal_entity). Owners and admins alone (AUTHOR_ONLY); a draft run is the only one whose lines change, so the
   // factory's run is a draft. Tenant roles update the terms, the status, the inputs, the figures, the breakdown and the stamp only (never the run, the person, the kind or the creation), so the update probes assign the stamp to itself.
-  'crove_hr.payroll_line': {
+  'ludy_hr.payroll_line': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const employee = randomUUID();
       const run = randomUUID();
       return {
         setup: [
-          { table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } },
-          { table: 'crove_hr.payroll_run', values: { org_id: o.id, id: run, month: payrollMonth(), working_days: '26' } },
+          { table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } },
+          { table: 'ludy_hr.payroll_run', values: { org_id: o.id, id: run, month: payrollMonth(), working_days: '26' } },
         ],
         row: {
           org_id: o.id,
@@ -2873,32 +3568,32 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // One month of one entity (the org's default, by its trigger): a draft until a person approves it, then frozen. Tenant roles update the working days, the status, the approval columns and the stamp only (never the month, the entity or the creation); the probes assign the working days to themselves.
-  'crove_hr.payroll_run': {
+  'ludy_hr.payroll_run': {
     update: { set: 'working_days = working_days' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), month: payrollMonth(), working_days: '26' } }),
   },
   // #5382 (Stage 7E): internal payslip publishing receipt per finalized pay run and employee (owner/admin and linked self-employee in a user context; system and agent contexts read and write none).
-  'crove_hr.payslip_receipt': {
+  'ludy_hr.payslip_receipt': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const employee = randomUUID();
       const run = randomUUID();
       return {
         setup: [
-          { table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } },
-          { table: 'crove_hr.payroll_run', values: { org_id: o.id, id: run, month: payrollMonth(), working_days: '26' } },
+          { table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } },
+          { table: 'ludy_hr.payroll_run', values: { org_id: o.id, id: run, month: payrollMonth(), working_days: '26' } },
         ],
         row: { org_id: o.id, id: randomUUID(), run_id: run, employee_id: employee, status: 'published' },
       };
     },
   },
   // #5382 (Stage 7E): audited handbook/policy read acknowledgement per employee (owner/admin and linked self-employee in a user context; system and agent contexts read and write none).
-  'crove_hr.policy_acknowledgement': {
+  'ludy_hr.policy_acknowledgement': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const employee = randomUUID();
       return {
-        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -2911,56 +3606,101 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // #4448: end-of-probation evaluation with Projects evidence snapshot (owners and admins only, AUTHOR_ONLY).
-  'crove_hr.probation_review': {
+  'ludy_hr.probation_review': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const employee = randomUUID();
       const month = payrollMonth();
       const day = `${month}-01`;
       return {
-        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: { org_id: o.id, id: randomUUID(), employee_id: employee, period_start: day, period_end: day, decision: 'pass' },
       };
     },
   },
-  // #5425 (Stage 8D): anonymous pulse eNPS response, one per employee and survey; never read as an individual rating (strict privacy; system and agent contexts read and write none).
-  'crove_hr.pulse_response': {
-    update: { set: 'updated_at = updated_at' },
+  // #5425 (Stage 8D): per-survey HMAC participation mark preventing duplicate submissions without linking employee_id to pulse_response. Definer-only, in MACHINERY.
+  'ludy_hr.pulse_participation': {
     make: (o) => {
-      const employee = randomUUID();
       const survey = randomUUID();
       return {
-        setup: [
-          { table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } },
-          { table: 'crove_hr.pulse_survey', values: { org_id: o.id, id: survey, title: 'RLS matrix survey', status: 'open', closes_on: `${payrollMonth()}-28` } },
-        ],
-        row: { org_id: o.id, id: randomUUID(), survey_id: survey, employee_id: employee, score: 8 },
+        setup: [{ table: 'ludy_hr.pulse_survey', values: { org_id: o.id, id: survey, title: 'RLS matrix survey', status: 'open', closes_on: `${payrollMonth()}-28` } }],
+        row: { org_id: o.id, id: randomUUID(), survey_id: survey, participant_hmac: `\\x${hex64()}` },
+      };
+    },
+  },
+  // #5425 (Stage 8D): anonymous pulse eNPS response with no respondent identifier; read only in aggregate (>= 5 closed responses) through definers. Definer-only, in MACHINERY.
+  'ludy_hr.pulse_response': {
+    make: (o) => {
+      const survey = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.pulse_survey', values: { org_id: o.id, id: survey, title: 'RLS matrix survey', status: 'open', closes_on: `${payrollMonth()}-28` } }],
+        row: { org_id: o.id, id: randomUUID(), survey_id: survey, score: 8 },
       };
     },
   },
   // #5425 (Stage 8D): pulse eNPS survey (owners and admins in a user context; system and agent contexts read and write none).
-  'crove_hr.pulse_survey': {
+  'ludy_hr.pulse_survey': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), title: 'RLS matrix survey', status: 'open', closes_on: `${payrollMonth()}-28` } }),
   },
+  // #5425 (Stage 8D): per-survey 32-byte HMAC secret for anonymous participation deduplication. Definer-only, in MACHINERY.
+  'ludy_hr.pulse_survey_secret': {
+    make: (o) => {
+      const survey = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.pulse_survey', values: { org_id: o.id, id: survey, title: 'RLS matrix survey', status: 'open', closes_on: `${payrollMonth()}-28` } }],
+        row: { org_id: o.id, id: randomUUID(), survey_id: survey, hmac_key: `\\x${hex64()}` },
+      };
+    },
+  },
+  // #5914 (Slice A, ADR-0063): frozen HR copy of published meeting minutes attached to a candidate or employee record, with its own consent record.
+  // Owners and admins in a user context alone (H1, AUTHOR_ONLY, MEMBER_VY_READS false), le_scope filled from candidate_id or employee_id by legal_entity_fill (H2),
+  // meeting_id without a cross-module FK, and updated_at updatable for erase and probe sweeps. Lands in PENDING_TABLES before its migration.
+  'ludy_hr.record_minutes': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const candidate = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.candidate', values: { org_id: o.id, id: candidate, display_name: 'RLS matrix candidate' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          kind: 'interview',
+          candidate_id: candidate,
+          meeting_id: randomUUID(),
+          language: 'vi',
+          minutes_key: hex64(),
+          summary: 'RLS matrix interview summary',
+          decisions: '[]',
+          action_items: '[]',
+          feature: 'manual',
+          consent_method: 'told_at_start',
+          consent_confirmed_by: o.owner,
+          consent_confirmed_at: new Date().toISOString(),
+          consent_notice_version: '2026-12-hrm-v1',
+          consent_subject_name: 'RLS matrix candidate',
+        },
+      };
+    },
+  },
   // #5424 (Stage 8C): recurring monthly allowance per employee with its PIT-exempt part (owner/admin and linked self employee in a user context; system and agent contexts read and write none).
-  'crove_hr.recurring_allowance': {
+  'ludy_hr.recurring_allowance': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const employee = randomUUID();
       return {
-        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: { org_id: o.id, id: randomUUID(), employee_id: employee, code: 'lunch', label: 'RLS matrix lunch', amount: '730000', tax_exempt_amount: '730000', active: 'false' },
       };
     },
   },
   // #4527 (Stage 6B): employee salary advance request with 2-level approval (owner/admin, linked employee, and L1 department manager in a user context; system and agent contexts read and write none).
-  'crove_hr.salary_advance_request': {
+  'ludy_hr.salary_advance_request': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const employee = randomUUID();
       return {
-        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -2974,16 +3714,16 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // #5216 (Stage 7A): employee weekly shift roster assignment (owner/admin, L1 department manager scope, and linked employee self-read in a user context; system and agent contexts read and write none).
-  'crove_hr.shift_assignment': {
+  'ludy_hr.shift_assignment': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const employee = randomUUID();
       const template = randomUUID();
       return {
         setup: [
-          { table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } },
+          { table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } },
           {
-            table: 'crove_hr.shift_template',
+            table: 'ludy_hr.shift_template',
             values: {
               org_id: o.id,
               id: template,
@@ -3005,7 +3745,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // #5216 (Stage 7A): 1-step employee shift swap request (owner/admin, L1 department manager scope, and linked requester/target employee in a user context; system and agent contexts read and write none).
-  'crove_hr.shift_swap_request': {
+  'ludy_hr.shift_swap_request': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const requester = randomUUID();
@@ -3015,10 +3755,10 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       const workDate = hrShiftDate();
       return {
         setup: [
-          { table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: requester, display_name: 'RLS matrix requester' } },
-          { table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: target, display_name: 'RLS matrix target' } },
+          { table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: requester, display_name: 'RLS matrix requester' } },
+          { table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: target, display_name: 'RLS matrix target' } },
           {
-            table: 'crove_hr.shift_template',
+            table: 'ludy_hr.shift_template',
             values: {
               org_id: o.id,
               id: template,
@@ -3029,7 +3769,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
             },
           },
           {
-            table: 'crove_hr.shift_assignment',
+            table: 'ludy_hr.shift_assignment',
             values: {
               org_id: o.id,
               id: assignment,
@@ -3053,7 +3793,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // #5216 (Stage 7A): SME shift template per legal entity (owner/admin write and linked self-employee read in a user context; system and agent contexts read and write none).
-  'crove_hr.shift_template': {
+  'ludy_hr.shift_template': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => ({
       row: {
@@ -3067,23 +3807,23 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     }),
   },
   // #5423 (Stage 8B): opt-in GPS and WiFi geofence of a workplace (owners and admins in a user context; system and agent contexts read and write none). enabled=false avoids unique collisions across matrix rows.
-  'crove_hr.workplace_geofence': {
+  'ludy_hr.workplace_geofence': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => ({
       row: { org_id: o.id, id: randomUUID(), name: `RLS matrix ${tag()}`, latitude: '10.7769', longitude: '106.7009', radius_meters: 100, enabled: 'false' },
     }),
   },
-  'crove_kernel."position"': {
+  'ludy_kernel."position"': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), title: 'RLS matrix seat', module: 'finance', role_key: 'finance.chief_accountant' } }),
   },
-  'crove_kernel.activity': {
+  'ludy_kernel.activity': {
     make: (o) => ({ row: { org_id: o.id, record_type: 'party', record_id: o.party, kind: 'rls.matrix', summary: 'RLS matrix' } }),
   },
   // ADR-0029 Phase 1 (#79): agents in the org chart. An agent row needs a template; every factory that needs an agent
   // adds a fresh one, since an agent runs once at a time and has at most one pending wake-up.
-  'crove_kernel.agent': { make: (o) => ({ row: agentRow(o) }) },
+  'ludy_kernel.agent': { make: (o) => ({ row: agentRow(o) }) },
   // #2975: the grant an owner or admin gave an MCP client (ADR-0051). Definer-only, in MACHINERY.
-  'crove_kernel.agent_grant': {
+  'ludy_kernel.agent_grant': {
     make: (o) => ({
       row: {
         org_id: o.id,
@@ -3101,13 +3841,13 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     }),
   },
   // #3024: the wake-up of an MCP grant (ADR-0051 decision 4). Definer-only, in MACHINERY. It references a grant of the same org.
-  'crove_kernel.agent_grant_wake': {
+  'ludy_kernel.agent_grant_wake': {
     make: (o) => {
       const grantId = randomUUID();
       return {
         setup: [
           {
-            table: 'crove_kernel.agent_grant',
+            table: 'ludy_kernel.agent_grant',
             values: {
               org_id: o.id,
               id: grantId,
@@ -3128,14 +3868,14 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // #3024: one delivery of a grant's wake-up: a ping, whose body carries the ids of its own row. Definer-only, in MACHINERY. It references a grant of the same org.
-  'crove_kernel.agent_wake_delivery': {
+  'ludy_kernel.agent_wake_delivery': {
     make: (o) => {
       const grantId = randomUUID();
       const id = randomUUID();
       return {
         setup: [
           {
-            table: 'crove_kernel.agent_grant',
+            table: 'ludy_kernel.agent_grant',
             values: {
               org_id: o.id,
               id: grantId,
@@ -3162,13 +3902,13 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // #3024: a signal key already sent for a grant's wake-up. Definer-only, in MACHINERY. It references a grant of the same org.
-  'crove_kernel.agent_wake_signal_seen': {
+  'ludy_kernel.agent_wake_signal_seen': {
     make: (o) => {
       const grantId = randomUUID();
       return {
         setup: [
           {
-            table: 'crove_kernel.agent_grant',
+            table: 'ludy_kernel.agent_grant',
             values: {
               org_id: o.id,
               id: grantId,
@@ -3188,25 +3928,25 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  'crove_kernel.agent_wakeup': {
+  'ludy_kernel.agent_wakeup': {
     make: (o) => {
       const agent = agentRow(o);
-      return { setup: [{ table: 'crove_kernel.agent', values: agent }], row: { org_id: o.id, agent_id: agent.id } };
+      return { setup: [{ table: 'ludy_kernel.agent', values: agent }], row: { org_id: o.id, agent_id: agent.id } };
     },
   },
   // #3979: short-lived in-flight AI budget reservation holds created during concurrent admission under an org lock.
   // Written and deleted by tenant/worker runtime commands (never edited in place: REVOKE UPDATE); agent_write_guard
   // blocks org-chart and member_vy agent contexts.
-  'crove_kernel.ai_budget_reservation': {
+  'ludy_kernel.ai_budget_reservation': {
     make: (o) => ({
       row: { org_id: o.id, id: randomUUID(), module: 'social', feature: 'social.draft', amount: '0.001000', expires_at: '2099-01-01T00:00:00Z' },
     }),
   },
-  'crove_kernel.ai_run': {
+  'ludy_kernel.ai_run': {
     make: (o) => {
       const agent = agentRow(o);
       return {
-        setup: [{ table: 'crove_kernel.agent', values: agent }],
+        setup: [{ table: 'ludy_kernel.agent', values: agent }],
         row: {
           org_id: o.id,
           agent_id: agent.id,
@@ -3219,36 +3959,36 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  'crove_kernel.audit_event': {
+  'ludy_kernel.audit_event': {
     make: (o) => ({
       row: { org_id: o.id, actor_type: 'system', command: 'rls.matrix', command_id: randomUUID(), outcome: 'ok', input_sha256: hex64() },
     }),
   },
-  'crove_kernel.auth_session_org': { make: (o) => ({ row: { org_id: o.id, user_id: o.owner, session_id: randomUUID() } }) },
+  'ludy_kernel.auth_session_org': { make: (o) => ({ row: { org_id: o.id, user_id: o.owner, session_id: randomUUID() } }) },
   // #1313: a member's weekly working hours, one row per weekday window.
-  'crove_kernel.availability_rule': {
+  'ludy_kernel.availability_rule': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), user_id: o.owner, weekday: 1, start_minute: 540, end_minute: 1020, time_zone: 'Asia/Ho_Chi_Minh', created_by: o.owner } }),
   },
-  'crove_kernel.budget_policy': {
+  'ludy_kernel.budget_policy': {
     make: (o) => ({ row: { org_id: o.id, scope: 'agent', target: randomUUID(), monthly_limit: '100', updated_by: o.owner } }),
   },
   // An outside calendar a member connected (#2123): a restrictive policy shows each member only their own, as for a
   // notification, and the factory's rows belong to the owner. Tenant roles update only the state columns (a column
   // grant), so the update probes assign the name to itself.
-  'crove_kernel.calendar_connection': { update: { set: 'display_name = display_name' }, make: (o) => ({ row: calendarConnectionRow(o) }) },
+  'ludy_kernel.calendar_connection': { update: { set: 'display_name = display_name' }, make: (o) => ({ row: calendarConnectionRow(o) }) },
   // Definer-only machinery: the sealed tokens of a calendar connection, keyed by the connection's id. The envelope is
   // opaque bytes here; only the vault in the worker opens a real one.
-  'crove_kernel.calendar_credential': {
+  'ludy_kernel.calendar_credential': {
     make: (o) => {
       const connection = calendarConnectionRow(o);
       return {
-        setup: [{ table: 'crove_kernel.calendar_connection', values: connection }],
+        setup: [{ table: 'ludy_kernel.calendar_connection', values: connection }],
         row: { org_id: o.id, id: connection.id, key_id: 'rls-matrix', envelope: '\\x00' },
       };
     },
   },
   // #1313: an event on a member's calendar; busy events of one member never overlap, so each row takes its own hour.
-  'crove_kernel.calendar_event': {
+  'ludy_kernel.calendar_event': {
     make: (o) => {
       const start = new Date(Date.UTC(2030, 0, 1) + 3_600_000 * calendarHour++);
       return {
@@ -3259,7 +3999,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // What was written of a booking's calendar event to a member's connected calendar (#2124, C6b): one row per
   // (connection, event), under the same restrictive own-row policy as the connection, so the factory's rows belong to the
   // owner. Tenant roles update only its state columns (a column grant), so the update probes assign attempts to itself.
-  'crove_kernel.calendar_event_link': {
+  'ludy_kernel.calendar_event_link': {
     update: { set: 'attempts = attempts' },
     make: (o) => {
       const connection = calendarConnectionRow(o);
@@ -3267,8 +4007,8 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       const event = { org_id: o.id, id: randomUUID(), user_id: o.owner, starts_at: start.toISOString(), ends_at: new Date(start.getTime() + 1_800_000).toISOString(), time_zone: 'Asia/Ho_Chi_Minh', title: 'RLS matrix event', created_by: o.owner };
       return {
         setup: [
-          { table: 'crove_kernel.calendar_connection', values: connection },
-          { table: 'crove_kernel.calendar_event', values: event },
+          { table: 'ludy_kernel.calendar_connection', values: connection },
+          { table: 'ludy_kernel.calendar_event', values: event },
         ],
         row: { org_id: o.id, id: randomUUID(), connection_id: connection.id, event_id: event.id, user_id: o.owner, external_id: `rlsmatrix${tag()}`, state: 'written', synced_hash: 'rls-matrix' },
       };
@@ -3277,27 +4017,34 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // A channel a limited member may work on (#1081, moved from Social to the kernel by #2303): a member with rows is limited to
   // those channels, a member with none is not limited. The member is the org's owner, the one member the fixture has
   // (tenant roles cannot add members). One row per member and connection, so each row gets its own fresh connection.
-  'crove_kernel.channel_access': {
+  'ludy_kernel.channel_access': {
     make: (o) => {
       const connection = channelConnectionRow(o);
       return {
-        setup: [{ table: 'crove_kernel.channel_connection', values: connection }],
+        setup: [{ table: 'ludy_kernel.channel_connection', values: connection }],
         row: { org_id: o.id, id: randomUUID(), user_id: o.owner, channel_connection_id: connection.id, created_by: o.owner },
       };
     },
   },
-  'crove_kernel.channel_connection': { make: (o) => ({ row: channelConnectionRow(o) }) },
+  'ludy_kernel.channel_connection': { make: (o) => ({ row: channelConnectionRow(o) }) },
+  // #542 (Email E5): a contact point of a party (kind email, value_norm not unique, source_trust, verified_at). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.contact_point': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: { org_id: o.id, id: randomUUID(), party_id: o.party, kind: 'email', value_norm: `cp-${tag()}@rls.test`, source_trust: 'user' },
+    }),
+  },
   // Definer-only machinery: the sealed token of a connection, one row per connection. The envelope is opaque bytes
   // here; only the vault in the worker opens a real one.
   // The conversation core (#2303, plan docs/plan/conversations.md section 5): a thread of comments or messages on a channel.
   // The factory's rows are comment threads, which the org's owner (the member context every probe enters as) reads and writes
   // whatever the channel limits; a private message is read only with kernel.conversation.direct.read, and the thread's own channel
   // and kind are copied onto its messages (composite foreign key), so every row below gets a fresh connection and thread.
-  'crove_kernel.conversation': {
+  'ludy_kernel.conversation': {
     make: (o) => {
       const connection = channelConnectionRow(o);
       return {
-        setup: [{ table: 'crove_kernel.channel_connection', values: connection }],
+        setup: [{ table: 'ludy_kernel.channel_connection', values: connection }],
         row: { org_id: o.id, id: randomUUID(), channel_connection_id: connection.id, kind: 'comment_thread', external_thread_id: `rls-${tag()}`, external_post_id: `post-${tag()}` },
       };
     },
@@ -3306,7 +4053,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // by the system context alone (systemWritesOnly), so the owner's member context the probes enter as reads its row but its insert and
   // update are refused and its delete finds no row (the row policies). Its channel and kind are the message's (composite foreign key), so
   // every row gets a fresh connection, thread and message. The update probes assign a column of a pending row to itself.
-  'crove_kernel.conversation_attachment': {
+  'ludy_kernel.conversation_attachment': {
     update: { set: 'fetch_attempts = fetch_attempts' },
     systemWritesOnly: 'only the system context writes an image (the intake and the worker), so a member context is refused',
     make: (o) => {
@@ -3315,10 +4062,10 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       const message = randomUUID();
       return {
         setup: [
-          { table: 'crove_kernel.channel_connection', values: connection },
-          { table: 'crove_kernel.conversation', values: { org_id: o.id, id: thread, channel_connection_id: connection.id, kind: 'direct', external_thread_id: `rls-${tag()}` } },
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_kernel.conversation', values: { org_id: o.id, id: thread, channel_connection_id: connection.id, kind: 'direct', external_thread_id: `rls-${tag()}` } },
           {
-            table: 'crove_kernel.conversation_message',
+            table: 'ludy_kernel.conversation_message',
             values: { org_id: o.id, id: message, conversation_id: thread, channel_connection_id: connection.id, kind: 'direct', seq: 1, direction: 'in', external_message_id: `rls-${tag()}`, sent_at: '2026-11-02T03:00:00Z', author_kind: 'contact', body: 'RLS matrix image' },
           },
         ],
@@ -3329,15 +4076,15 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // The "you are replying" marker of a thread (CV3, #2306): who is typing a reply, for 60 seconds, read by those who read the thread (its own rule) and
   // written by a member who may write it, in their own name (the owner the member-context probes enter as). One per thread and member (a unique key), so
   // every row gets a fresh connection and thread. Its channel and kind are the thread's (composite foreign key). The update probes assign a column to itself.
-  'crove_kernel.conversation_composing': {
+  'ludy_kernel.conversation_composing': {
     update: { set: 'expires_at = expires_at' },
     make: (o) => {
       const connection = channelConnectionRow(o);
       const thread = randomUUID();
       return {
         setup: [
-          { table: 'crove_kernel.channel_connection', values: connection },
-          { table: 'crove_kernel.conversation', values: { org_id: o.id, id: thread, channel_connection_id: connection.id, kind: 'direct', external_thread_id: `rls-${tag()}` } },
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_kernel.conversation', values: { org_id: o.id, id: thread, channel_connection_id: connection.id, kind: 'direct', external_thread_id: `rls-${tag()}` } },
         ],
         row: { org_id: o.id, id: randomUUID(), conversation_id: thread, channel_connection_id: connection.id, kind: 'direct', user_id: o.owner, expires_at: '2031-01-01T00:00:00Z' },
       };
@@ -3347,34 +4094,34 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // in their own name: the owner the member-context probes enter as) and written by the system (the text, the move to live), which the guard
   // trigger holds each to. The factory's row is such a request, so the member's own-org insert and update controls pass, and the update probes
   // assign a column to itself. Its channel and kind are the thread's (composite foreign key), so every row gets a fresh connection and thread.
-  'crove_kernel.conversation_draft': {
+  'ludy_kernel.conversation_draft': {
     update: { set: 'state = state' },
     make: (o) => {
       const connection = channelConnectionRow(o);
       const thread = randomUUID();
       return {
         setup: [
-          { table: 'crove_kernel.channel_connection', values: connection },
-          { table: 'crove_kernel.conversation', values: { org_id: o.id, id: thread, channel_connection_id: connection.id, kind: 'direct', external_thread_id: `rls-${tag()}` } },
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_kernel.conversation', values: { org_id: o.id, id: thread, channel_connection_id: connection.id, kind: 'direct', external_thread_id: `rls-${tag()}` } },
         ],
         row: { org_id: o.id, id: randomUUID(), conversation_id: thread, channel_connection_id: connection.id, kind: 'direct', basis_seq: 1, source: 'asked', requested_by: o.owner },
       };
     },
   },
   // Who wrote: the platform's id for the person, once per provider; a party is linked by a person, never by the intake.
-  'crove_kernel.conversation_identity': {
+  'ludy_kernel.conversation_identity': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), provider: 'sandbox', external_user_id: `rls-${tag()}`, display_name: 'RLS matrix commenter' } }),
   },
   // A message of a thread: its channel and kind are the thread's, and its place (seq) and platform id are unique per
   // thread and connection, so each row has a thread of its own.
-  'crove_kernel.conversation_message': {
+  'ludy_kernel.conversation_message': {
     make: (o) => {
       const connection = channelConnectionRow(o);
       const thread = randomUUID();
       return {
         setup: [
-          { table: 'crove_kernel.channel_connection', values: connection },
-          { table: 'crove_kernel.conversation', values: { org_id: o.id, id: thread, channel_connection_id: connection.id, kind: 'comment_thread', external_thread_id: `rls-${tag()}` } },
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_kernel.conversation', values: { org_id: o.id, id: thread, channel_connection_id: connection.id, kind: 'comment_thread', external_thread_id: `rls-${tag()}` } },
         ],
         row: {
           org_id: o.id,
@@ -3393,28 +4140,28 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // An internal note on a thread, never sent.
-  'crove_kernel.conversation_note': {
+  'ludy_kernel.conversation_note': {
     make: (o) => {
       const connection = channelConnectionRow(o);
       const thread = randomUUID();
       return {
         setup: [
-          { table: 'crove_kernel.channel_connection', values: connection },
-          { table: 'crove_kernel.conversation', values: { org_id: o.id, id: thread, channel_connection_id: connection.id, kind: 'comment_thread', external_thread_id: `rls-${tag()}` } },
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_kernel.conversation', values: { org_id: o.id, id: thread, channel_connection_id: connection.id, kind: 'comment_thread', external_thread_id: `rls-${tag()}` } },
         ],
         row: { org_id: o.id, id: randomUUID(), conversation_id: thread, author_user_id: o.owner, body: 'RLS matrix note' },
       };
     },
   },
   // A member's read mark on a thread: one per member and thread, the member being the org's owner.
-  'crove_kernel.conversation_read': {
+  'ludy_kernel.conversation_read': {
     make: (o) => {
       const connection = channelConnectionRow(o);
       const thread = randomUUID();
       return {
         setup: [
-          { table: 'crove_kernel.channel_connection', values: connection },
-          { table: 'crove_kernel.conversation', values: { org_id: o.id, id: thread, channel_connection_id: connection.id, kind: 'comment_thread', external_thread_id: `rls-${tag()}` } },
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_kernel.conversation', values: { org_id: o.id, id: thread, channel_connection_id: connection.id, kind: 'comment_thread', external_thread_id: `rls-${tag()}` } },
         ],
         row: { org_id: o.id, id: randomUUID(), conversation_id: thread, user_id: o.owner },
       };
@@ -3422,22 +4169,22 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // The org's one row of conversation settings (CV6, #2305): how long a thread is kept after its last message. Org-wide, so no entity.
   // Tenant roles update the retention and who set it only (a column grant), so the update probes assign the retention to itself.
-  'crove_kernel.conversation_setting': {
+  'ludy_kernel.conversation_setting': {
     update: { set: 'retention_months = retention_months' },
     noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it, through its command (conversations-retention.db.test.ts tests it)',
     make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
   },
-  'crove_kernel.credential': {
+  'ludy_kernel.credential': {
     make: (o) => {
       const connection = channelConnectionRow(o);
       return {
-        setup: [{ table: 'crove_kernel.channel_connection', values: connection }],
+        setup: [{ table: 'ludy_kernel.channel_connection', values: connection }],
         row: { org_id: o.id, connection_id: connection.id, key_id: 'rls-matrix', envelope: '\\x00' },
       };
     },
   },
   // #2582: one-time PKCE authorization codes for the Ludy extension. Definer-only, in MACHINERY.
-  'crove_kernel.extension_auth_code': {
+  'ludy_kernel.extension_auth_code': {
     make: (o) => ({
       row: {
         org_id: o.id,
@@ -3454,7 +4201,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     }),
   },
   // #2582: scoped extension tokens (one org, one member, 90 days, hashed). Definer-only, in MACHINERY.
-  'crove_kernel.extension_token': {
+  'ludy_kernel.extension_token': {
     make: (o) => ({
       row: {
         org_id: o.id,
@@ -3472,14 +4219,14 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // The ledger of visible calls to outside services (Social plan §3.4, S4): one row per call key. Tenant roles read,
   // insert and update its outcome columns, never delete; the guard trigger refuses any change once a call has its
   // outcome, so the update probes assign a column of a started call to itself.
-  'crove_kernel.external_call': {
+  'ludy_kernel.external_call': {
     update: { set: 'calls = calls' },
     make: (o) => ({
       row: { org_id: o.id, key: `rls.matrix:${randomUUID()}`, module: 'social', target: 'sandbox', step: 'publish', retry_safety: 'reconcile_only' },
     }),
   },
-  'crove_kernel.extraction': { make: (o) => ({ row: { org_id: o.id, file_id: o.file, method: 'unsupported', status: 'failed' } }) },
-  'crove_kernel.file': {
+  'ludy_kernel.extraction': { make: (o) => ({ row: { org_id: o.id, file_id: o.file, method: 'unsupported', status: 'failed' } }) },
+  'ludy_kernel.file': {
     make: (o) => {
       const sha256 = hex64();
       return {
@@ -3491,15 +4238,15 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // and used times come from the database clock (a trigger), and the creator from the sealed context when a user
   // is in it. Tenant roles may update only used_at (a column grant), and only to claim an unused, unexpired grant
   // once, so the update probes claim (a no-op assignment would be refused by the guard trigger, not by RLS).
-  'crove_kernel.file_upload': {
+  'ludy_kernel.file_upload': {
     update: { set: 'used_at = pg_catalog.now()', where: 'used_at IS NULL' },
     make: (o) => ({ row: { org_id: o.id, staging_key: `staging/${hex64()}`, created_by: o.owner, max_bytes: 1 } }),
   },
-  'crove_kernel.idempotency_key': {
+  'ludy_kernel.idempotency_key': {
     make: (o) => ({ row: { org_id: o.id, actor_key: `user:${o.owner}`, key: randomUUID(), command: 'rls.matrix', request_sha256: hex64() } }),
   },
-  'crove_kernel.inbound_address': {
-    // The ledger of inbound tokens. Login roles hold nothing on it; crove_definer_tenant (inbound_rotate) holds
+  'ludy_kernel.inbound_address': {
+    // The ledger of inbound tokens. Login roles hold nothing on it; ludy_definer_tenant (inbound_rotate) holds
     // SELECT, INSERT and UPDATE (retired_at) only. An org has at most one active address, so the rows the matrix
     // adds are already retired. The guard trigger refuses every update except retiring an active row once, so
     // the update probes retire (a no-op assignment would be refused by the trigger, not by RLS): for org B that
@@ -3512,13 +4259,13 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // How many messages to a retired inbound address were dropped (issue #139): one row per retired address,
   // definer-only machinery. The row points at a retired ledger row of the same org, added first.
-  'crove_kernel.inbound_drop': {
+  'ludy_kernel.inbound_drop': {
     make: (o) => {
       const address = randomUUID();
       return {
         setup: [
           {
-            table: 'crove_kernel.inbound_address',
+            table: 'ludy_kernel.inbound_address',
             values: { org_id: o.id, id: address, token: randomBytes(12).toString('hex'), created_at: '2026-10-01T00:00:00Z', retired_at: '2026-10-02T00:00:00Z' },
           },
         ],
@@ -3526,30 +4273,30 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  'crove_kernel.inbound_message': { make: (o) => ({ row: { org_id: o.id, message_id: `<${randomUUID()}@rls.test>` } }) },
+  'ludy_kernel.inbound_message': { make: (o) => ({ row: { org_id: o.id, message_id: `<${randomUUID()}@rls.test>` } }) },
   // Inbox items the system raises (#1720), one open item per kind and key: work that failed its last retry. Only the
   // system context adds rows (a RESTRICTIVE insert policy refuses member contexts), so the own-org control, which also
   // runs in member contexts, is skipped. Tenant roles update only the dismissal columns and the detail (column grants;
   // a trigger keeps the detail to the system context), and only the system context deletes (#1747).
-  'crove_kernel.inbox_item': {
+  'ludy_kernel.inbox_item': {
     noInsertControl: 'only the system context raises items (the worker taking a dead letter); a member context is refused',
     update: { set: 'dismissed_at = dismissed_at' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), kind: 'kernel.job.dead_lettered', dedupe_key: `rls-${tag()}` } }),
   },
   // One active switch per (org, scope, target), so every row stops its own agent id.
-  'crove_kernel.kill_switch': { make: (o) => ({ row: { org_id: o.id, scope: 'agent', target: randomUUID(), engaged_by: o.owner } }) },
+  'ludy_kernel.kill_switch': { make: (o) => ({ row: { org_id: o.id, scope: 'agent', target: randomUUID(), engaged_by: o.owner } }) },
   // A legal entity of the org (#1278): a branch beside the default entity every org gets with it (one default per org),
   // without a tax code (one per org).
-  'crove_kernel.legal_entity': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), name: 'RLS matrix branch', kind: 'branch', created_by: o.owner } }) },
+  'ludy_kernel.legal_entity': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), name: 'RLS matrix branch', kind: 'branch', created_by: o.owner } }) },
   // Delivery events from the mail provider (Email plan §3.3, #539), append-only: one row per provider event, joined to
   // its mail in the same org. Only the system context adds rows (the worker recording a verified webhook or bounce
   // report; a trigger refuses member contexts), so the own-org control, which also runs in member contexts, is skipped.
-  'crove_kernel.mail_event': {
+  'ludy_kernel.mail_event': {
     noInsertControl: 'only the system context adds rows (the worker recording a provider event); a member context is refused',
     make: (o) => {
       const message = mailMessageRow(o);
       return {
-        setup: [{ table: 'crove_kernel.mail_message', values: message }],
+        setup: [{ table: 'ludy_kernel.mail_message', values: message }],
         row: { org_id: o.id, message_id: message.id, provider: 'sandbox', provider_event_id: `rls-${randomUUID()}`, kind: 'delivered', occurred_at: '2026-10-20T00:00:00Z' },
       };
     },
@@ -3557,48 +4304,62 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // Outbound mail (Email plan §3.2, ADR-0034, #538): one row per mail to one recipient. Tenant roles read and insert,
   // update only the status columns, never delete; the guard keeps the identity columns fixed, so the update probes
   // assign the status to itself.
-  'crove_kernel.mail_message': {
+  'ludy_kernel.mail_message': {
     update: { set: 'status = status' },
     make: (o) => ({ row: mailMessageRow(o) }),
   },
   // The suppression list (Email plan §3.3, #538): keyed on the address hash, never deleted; lifting writes the lift
   // columns once, so the update probes assign lift_reason to itself on a live row.
-  'crove_kernel.mail_suppression': {
+  'ludy_kernel.mail_suppression': {
     update: { set: 'lift_reason = lift_reason' },
     make: (o) => ({ row: { org_id: o.id, to_hash: hex64(), scope: 'all', reason: 'manual' } }),
   },
   // #3173 (meetings integrations C1): a member's connection to a meeting platform, under the same own-row policy as a calendar connection; tenant roles update only the state columns (a column grant).
-  'crove_kernel.meeting_platform_connection': { update: { set: 'display_name = display_name' }, make: (o) => ({ row: meetingPlatformConnectionRow(o) }) },
+  'ludy_kernel.meeting_platform_connection': { update: { set: 'display_name = display_name' }, make: (o) => ({ row: meetingPlatformConnectionRow(o) }) },
   // Definer-only machinery: the sealed tokens of a meeting platform connection, keyed by the connection's id.
-  'crove_kernel.meeting_platform_credential': {
+  'ludy_kernel.meeting_platform_credential': {
     make: (o) => {
       const connection = meetingPlatformConnectionRow(o);
       return {
-        setup: [{ table: 'crove_kernel.meeting_platform_connection', values: connection }],
+        setup: [{ table: 'ludy_kernel.meeting_platform_connection', values: connection }],
         row: { org_id: o.id, id: connection.id, key_id: 'rls-matrix', envelope: '\\x00' },
       };
     },
   },
   // A recording a meeting platform offered, suggested to its member: read by that member alone and written by definers only (tenant roles have no insert, update or delete).
-  'crove_kernel.meeting_platform_recording': {
+  'ludy_kernel.meeting_platform_recording': {
     make: (o) => {
       const connection = meetingPlatformConnectionRow(o);
       return {
-        setup: [{ table: 'crove_kernel.meeting_platform_connection', values: connection }],
+        setup: [{ table: 'ludy_kernel.meeting_platform_connection', values: connection }],
         row: { org_id: o.id, id: randomUUID(), connection_id: connection.id, user_id: o.owner, external_id: `rlsmatrix${tag()}`, started_at: new Date().toISOString() },
       };
     },
   },
   // A member's availability for the inbox (CV3, #2306): available or away, which decides whom a new conversation is told to. One row per member (a unique
   // key), the owner the member-context probes enter as, so the seed holds it already; every member reads it, a member writes their own through its command.
-  'crove_kernel.member_availability': {
+  'ludy_kernel.member_availability': {
     update: { set: 'status = status' },
     noInsertControl: 'one row per member (UNIQUE (org_id, user_id)); a member writes their own, through its command (conversations-inbox.db.test.ts tests it)',
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), user_id: o.owner, status: 'available' } }),
   },
+  // A member's own external coworker chat thread (#5681, step 0): sealed to that member by a restrictive member_only policy (user context only).
+  'ludy_kernel.member_coworker_thread': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        member_user_id: o.owner,
+        coworker_key: 'gm',
+        external_agent_id: 'ext-agent-1',
+        external_session_id: `ext-sess-${tag()}`,
+        title: 'RLS matrix thread',
+      },
+    }),
+  },
   // A member's own Global Home layout preference (#4923, #4925): one row per member (UNIQUE (org_id, user_id)), under a restrictive
   // own-member policy (and system context); agents read and write none.
-  'crove_kernel.member_home_layout': {
+  'ludy_kernel.member_home_layout': {
     update: { set: 'layout_json = layout_json' },
     noInsertControl: 'one row per member (UNIQUE (org_id, user_id)); a member writes their own through kernel.member.home_layout.save (home-layout.db.test.ts tests it)',
     make: (o) => ({
@@ -3613,19 +4374,19 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // hash and expiry take their defaults (an unusable random hash, seven days). Tenant roles may update only status,
   // revoked_at and revoked_by (a column grant), so the update probes write status, which the guard trigger allows
   // on a pending invite.
-  'crove_kernel.member_invite': {
+  'ludy_kernel.member_invite': {
     make: (o) => ({ row: { org_id: o.id, email: `invite-${tag()}@rls.test`, role: 'member', invited_by: o.owner } }),
   },
   // A permission one member holds or lacks beyond their role presets (ADR-0049 decision 10): written only by the audited command kernel.member.permission.set, so tenant roles write it through that command, not directly.
-  'crove_kernel.member_permission_override': {
+  'ludy_kernel.member_permission_override': {
     make: (o) => ({ row: { org_id: o.id, user_id: o.owner, permission: 'vy.use', allowed: 'false', set_by: o.owner } }),
   },
   // What Vy keeps about one member (ADR-0049 decision 3): an entry the member made or confirmed, sealed to that member by a restrictive policy.
-  'crove_kernel.member_vy_memory': {
+  'ludy_kernel.member_vy_memory': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), member_user_id: o.owner, body: 'RLS matrix memory' } }),
   },
   // One Vy run's result for one member (ADR-0049 decision 3), with the run it came from. The run is an ordinary agent run as the matrix seeds it (as the superuser, the binding policies of a member's own agent do not apply); the result is the owner's, the user every member-context actor enters as.
-  'crove_kernel.member_vy_result': {
+  'ludy_kernel.member_vy_result': {
     make: (o) => {
       // The run is the owner's own Vy run: a result is bound to a member_vy agent of the same member (trigger member_vy_result_bind).
       // One agent per member, so the control insert that builds the row again reuses the first agent of the org.
@@ -3635,9 +4396,9 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       const run = randomUUID();
       return {
         setup: [
-          ...(first ? [{ table: 'crove_kernel.agent', values: agent, unguarded: true }] : []),
+          ...(first ? [{ table: 'ludy_kernel.agent', values: agent, unguarded: true }] : []),
           {
-            table: 'crove_kernel.ai_run',
+            table: 'ludy_kernel.ai_run',
             unguarded: true,
             values: { org_id: o.id, id: run, agent_id: agent.id, module: 'notes', status: 'succeeded', started_at: '2026-10-01T00:00:00Z', expires_at: '2026-10-01T00:15:00Z', finished_at: '2026-10-01T00:10:00Z', ...AI_RUN_FEATURE },
           },
@@ -3662,7 +4423,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // #4883 (mobile native push): a member's own APNs/FCM registration bound to their signed-in session_id, under a restrictive policy like push_subscription.
   // One row per session/token; the device token is sensitive and never returned by member queries or audit rows.
-  'crove_kernel.native_push_device': {
+  'ludy_kernel.native_push_device': {
     make: (o) => ({
       row: {
         org_id: o.id,
@@ -3676,11 +4437,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     }),
   },
   // #4883 (mobile native push): worker-only delivery ledger tracking notifications already handed to QUEUES.nativePush; definer-only MACHINERY (zero login role grants).
-  'crove_kernel.native_push_sent': {
+  'ludy_kernel.native_push_sent': {
     make: (o) => {
       const notification = { org_id: o.id, id: randomUUID(), user_id: o.owner, kind: 'kernel.conversation_new', dedupe_key: `rls-np-${tag()}` };
       return {
-        setup: [{ table: 'crove_kernel.notification', values: notification }],
+        setup: [{ table: 'ludy_kernel.notification', values: notification }],
         row: { org_id: o.id, notification_id: notification.id },
       };
     },
@@ -3688,31 +4449,31 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // A notification for one member (#671), the kernel's own for every module (a finance proposal to approve, a file
   // that failed to read). A restrictive policy shows each member only their own; the factory's rows belong to the
   // owner, the user every member-context actor enters as. Members change only read_at.
-  'crove_kernel.notification': {
+  'ludy_kernel.notification': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), user_id: o.owner, kind: 'kernel.rls_matrix', dedupe_key: `rls-${tag()}` } }),
   },
   // A kind of notification a member turned off (#671), under the same restrictive policy; a kind of its own per row.
-  'crove_kernel.notification_mute': { make: (o) => ({ row: { org_id: o.id, user_id: o.owner, kind: `kernel.rls_${tag()}` } }) },
+  'ludy_kernel.notification_mute': { make: (o) => ({ row: { org_id: o.id, user_id: o.owner, kind: `kernel.rls_${tag()}` } }) },
   // Gapless numbering (ADR-0021 §2, #1401): the counter of a series, the numbers it gave out (append-only), the voids
   // of numbers (append-only, one per number), and the reset policy of a document type.
-  'crove_kernel.number_allocation': {
+  'ludy_kernel.number_allocation': {
     make: (o) => {
       const series = numberSeriesRow(o);
-      return { setup: [{ table: 'crove_kernel.number_series', values: series }], row: numberAllocationRow(o, series.id) };
+      return { setup: [{ table: 'ludy_kernel.number_series', values: series }], row: numberAllocationRow(o, series.id) };
     },
   },
-  'crove_kernel.number_series': { make: (o) => ({ row: numberSeriesRow(o) }) },
-  'crove_kernel.number_series_policy': {
+  'ludy_kernel.number_series': { make: (o) => ({ row: numberSeriesRow(o) }) },
+  'ludy_kernel.number_series_policy': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), doc_type: `rls_${tag()}`, reset: 'never', updated_by: o.owner } }),
   },
-  'crove_kernel.number_void': {
+  'ludy_kernel.number_void': {
     make: (o) => {
       const series = numberSeriesRow(o);
       const allocation = numberAllocationRow(o, series.id);
       return {
         setup: [
-          { table: 'crove_kernel.number_series', values: series },
-          { table: 'crove_kernel.number_allocation', values: allocation },
+          { table: 'ludy_kernel.number_series', values: series },
+          { table: 'ludy_kernel.number_allocation', values: allocation },
         ],
         row: { org_id: o.id, id: randomUUID(), allocation_id: allocation.id, reason: 'RLS matrix void', voided_by: o.owner },
       };
@@ -3720,28 +4481,43 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // Definer-only machinery (Social plan §3.5, S6): one single-use OAuth state per connect attempt, holding the hash of
   // the state parameter and the PKCE verifier; only the start and callback definers touch it.
-  'crove_kernel.oauth_state': {
+  'ludy_kernel.oauth_state': {
     make: (o) => ({ row: { org_id: o.id, user_id: o.owner, provider: 'sandbox', state_hash: `sha256:${hex64()}`, expires_at: '2099-01-01T00:00:00Z' } }),
   },
+  // Per-org external coworker entitlement (#5681, step 0): one row per (org_id, coworker_key); written via provisioning and entitlement commands.
+  'ludy_kernel.org_coworker_entitlement': {
+    noInsertControl: 'one row per (org_id, coworker_key) (UNIQUE (org_id, coworker_key)); written through org provisioning and entitlement commands',
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        coworker_key: 'gm',
+        status: 'active',
+        external_agent_id: 'ext-agent-1',
+        external_grant_id: 'ext-grant-1',
+        updated_by: o.owner,
+      },
+    }),
+  },
   // What an org used of its daily abuse limits (#675), recorded by the worker: append-only, tenants read and insert.
-  'crove_kernel.org_usage': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), metric: 'inbound_emails', amount: '1' } }) },
-  'crove_kernel.outbox_archive': {
+  'ludy_kernel.org_usage': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), metric: 'inbound_emails', amount: '1' } }) },
+  'ludy_kernel.outbox_archive': {
     make: (o) => ({ row: { org_id: o.id, day: '2020-01-01', object_key: `outbox/v1/${o.id}/2020-01-01.jsonl`, sha256: 'a'.repeat(64), row_count: 1 } }),
   },
-  'crove_kernel.outbox_event': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), type: 'rls.matrix', payload: '{}' } }) },
+  'ludy_kernel.outbox_event': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), type: 'rls.matrix', payload: '{}' } }) },
   // #3310 (ADR-0053, C3b): an event that waits while its app is off; definer-only machinery.
-  'crove_kernel.outbox_held': { make: (o) => ({ row: { org_id: o.id, event_id: randomUUID(), module: 'social' } }) },
-  'crove_kernel.outbox_pending': { make: (o) => ({ row: { org_id: o.id, event_id: randomUUID() } }) },
-  'crove_kernel.party': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), name: 'RLS matrix party' } }) },
-  'crove_kernel.proposal': {
+  'ludy_kernel.outbox_held': { make: (o) => ({ row: { org_id: o.id, event_id: randomUUID(), module: 'social' } }) },
+  'ludy_kernel.outbox_pending': { make: (o) => ({ row: { org_id: o.id, event_id: randomUUID() } }) },
+  'ludy_kernel.party': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), name: 'RLS matrix party' } }) },
+  'ludy_kernel.proposal': {
     make: (o) => ({ row: { org_id: o.id, kind: 'rls.matrix', command: 'rls.matrix', status: 'rejected', title: 'RLS matrix', payload: '{}' } }),
   },
   // #676: per-org reminder and escalation settings for pending proposals (one row per org).
-  'crove_kernel.proposal_policy': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), remind_after_days: 3, escalate_after_days: 7, updated_by: o.owner } }) },
+  'ludy_kernel.proposal_policy': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), remind_after_days: 3, escalate_after_days: 7, updated_by: o.owner } }) },
   // A member's browser push subscription on one device, for every kernel notification of a pushed kind (generic web push, #3736, step 1 of 2: its factory landed before the table; the table's migration is step 2).
   // It is Social's `push_subscription` (#1238) moved to the kernel: under a restrictive policy like the mutes, each member sees and changes only their own. One endpoint per member, so every row gets its own; the keys are a P-256
   // point and a 16-byte secret, base64url.
-  'crove_kernel.push_subscription': {
+  'ludy_kernel.push_subscription': {
     make: (o) => ({
       row: {
         org_id: o.id,
@@ -3756,56 +4532,56 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // #1280 part 3b: an org-wide record (a party) linked to a legal entity, so a member limited to that entity sees it.
   // The link names an entity of its own org, made in the same transaction.
-  'crove_kernel.record_le': {
+  'ludy_kernel.record_le': {
     make: (o) => {
       const entity = randomUUID();
       return {
-        setup: [{ table: 'crove_kernel.legal_entity', values: { org_id: o.id, id: entity, name: 'RLS matrix linked branch', kind: 'branch', created_by: o.owner } }],
+        setup: [{ table: 'ludy_kernel.legal_entity', values: { org_id: o.id, id: entity, name: 'RLS matrix linked branch', kind: 'branch', created_by: o.owner } }],
         row: { org_id: o.id, id: randomUUID(), record_type: 'kernel.party', record_id: o.party, legal_entity_id: entity, created_by: o.owner },
       };
     },
   },
   // Refusals counted per org, window, actor and (command, code) (issue #162). Definer-only machinery: no role but
   // the owner holds a privilege on it. A random code keeps every row its own key.
-  'crove_kernel.refusal_tally': {
+  'ludy_kernel.refusal_tally': {
     make: (o) => ({
       row: { org_id: o.id, window_start: '2026-10-01T00:00:00Z', actor_key: `user:${o.owner}`, command: 'rls.matrix', code: `RLS_${tag()}` },
     }),
   },
   // Who holds which built-in role (issue #1279): tenant roles only read it; two owner-only definers write it. The seeded
   // row gives the org's owner the chief accountant role for the whole org (no legal entity).
-  'crove_kernel.role_assignment': {
+  'ludy_kernel.role_assignment': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), user_id: o.owner, role_key: 'finance.chief_accountant', granted_by: o.owner } }),
   },
   // An org's saved reply (CV8, #2310): the org's own text, written by owners, admins and members (the owner the probes enter as) and the system.
-  'crove_kernel.saved_reply': {
+  'ludy_kernel.saved_reply': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), title: `rls-${tag()}`, body: 'RLS matrix saved reply' } }),
   },
   // A member's saved view of a list (#2227): a name, the filter conditions and sort it applies, private or shared with the
-  // org, under restrictive policies that show a private view to its owner alone, as crove_social.saved_view does; the
+  // org, under restrictive policies that show a private view to its owner alone, as ludy_social.saved_view does; the
   // factory's rows belong to the owner, the user every member-context actor enters as. One name per member and scope, so
   // every row gets its own.
-  'crove_kernel.saved_view': {
+  'ludy_kernel.saved_view': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), user_id: o.owner, scope: 'crm.deal', name: `rls-${tag()}`, filters: '{"v":1,"all":[]}' } }),
   },
   // #2640: the wrapped data key of a subject (ADR-0017 section 2), the first of which is a payroll employee's. Written and read by definers alone, so no role may touch it.
-  'crove_kernel.subject_key': {
+  'ludy_kernel.subject_key': {
     make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID(), ref: `employee:${randomUUID()}`, key_id: 'rls-matrix', wrapped_key: `\\x${'00'.repeat(60)}` } }),
   },
-  'crove_kernel.task': {
+  'ludy_kernel.task': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), title: 'RLS matrix task', source: 'human', created_by_type: 'user' } }),
   },
-  'crove_kernel.task_comment': {
+  'ludy_kernel.task_comment': {
     make: (o) => {
       const task = randomUUID();
       return {
-        setup: [{ table: 'crove_kernel.task', values: { org_id: o.id, id: task, title: 'RLS matrix task', source: 'human', created_by_type: 'user' } }],
+        setup: [{ table: 'ludy_kernel.task', values: { org_id: o.id, id: task, title: 'RLS matrix task', source: 'human', created_by_type: 'user' } }],
         row: { org_id: o.id, task_id: task, body: 'RLS matrix', author_type: 'user' },
       };
     },
   },
   // Cached tax-code lookup entry per org (#4988), storing hit/not-found expiry and never household records.
-  'crove_kernel.tax_lookup_cache': {
+  'ludy_kernel.tax_lookup_cache': {
     make: (o) => ({
       row: {
         org_id: o.id,
@@ -3819,35 +4595,35 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     }),
   },
   // A tax obligation of the org's calendar marked done for a period (#921), one per obligation and period.
-  'crove_kernel.tax_obligation_done': {
+  'ludy_kernel.tax_obligation_done': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), obligation: 'license_fee', period: String(taxObligationYear++), done_by: o.owner } }),
   },
   // #921: which tax obligations apply to the org, its PIT filing frequency and fiscal year end (one row per org).
-  'crove_kernel.tax_profile': {
+  'ludy_kernel.tax_profile': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), pit_filing_period: 'month', fiscal_year_end_month: 12, obligations: '{vat_return}', updated_by: o.owner } }),
   },
-  'crove_kernel.tenant': {
+  'ludy_kernel.tenant': {
     seed: false,
     noInsertControl: 'the only tenant row an actor may write is its own org, which already exists',
     make: (o) => ({ row: { org_id: o.id, slug: `rls-${tag()}`, name: 'RLS matrix', created_by: o.owner } }),
   },
-  'crove_kernel.tenant_member': { make: (o) => ({ row: { org_id: o.id, user_id: o.freshUser(), role: 'member' } }) },
+  'ludy_kernel.tenant_member': { make: (o) => ({ row: { org_id: o.id, user_id: o.freshUser(), role: 'member' } }) },
   // An item kept for an org's next daily budget (#675): append-only, tenants read and insert.
   // A member's opt-in to the daily brief by email (#2406): one row per member, shown to its owner alone, like notification mail-off.
-  'crove_kernel.today_mail': {
+  'ludy_kernel.today_mail': {
     noInsertControl: 'one row per member (UNIQUE (org_id, user_id)); a member inserts their own, through its command (today-mail.db.test.ts tests it)',
     updatesBySystemOnly: 'only the system context writes the day of the last mail; a member context updates no row',
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), user_id: o.owner } }),
   },
-  'crove_kernel.usage_deferral': {
+  'ludy_kernel.usage_deferral': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), metric: 'extraction_pages', subject_type: 'file', subject_id: randomUUID(), retry_at: '2099-01-01T00:00:00Z' } }),
   },
   // #2575: an action item suggested from a meeting (ADR-0047 point 1, 8), a draft until published.
-  'crove_meetings.action_item': {
+  'ludy_meetings.action_item': {
     make: (o) => {
       const meeting = meetingsMeetingRow(o);
       return {
-        setup: [{ table: 'crove_meetings.meeting', values: meeting }],
+        setup: [{ table: 'ludy_meetings.meeting', values: meeting }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -3867,14 +4643,14 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // #2575: normalized 10-minute audio segment of a meeting (ADR-0047 point 1, 5).
-  'crove_meetings.audio_segment': {
+  'ludy_meetings.audio_segment': {
     make: (o) => {
       const meeting = meetingsMeetingRow(o);
       const media = meetingMediaFileRow(o, 'meeting_audio');
       return {
         setup: [
-          { table: 'crove_meetings.meeting', values: meeting },
-          { table: 'crove_kernel.file', values: media },
+          { table: 'ludy_meetings.meeting', values: meeting },
+          { table: 'ludy_kernel.file', values: media },
         ],
         row: {
           org_id: o.id,
@@ -3888,15 +4664,35 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #6080 (L4b-2, ADR-0052): the session of a meeting bot for one meeting of its recorder, with the SHA-256 of its single-use grant (64 hex characters, never the grant) and an expiry. Definer-only, in MACHINERY.
+  'ludy_meetings.bot_session': {
+    make: (o) => {
+      const meeting = meetingsMeetingRow(o);
+      return {
+        setup: [{ table: 'ludy_meetings.meeting', values: meeting }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          meeting_id: meeting.id,
+          recorder_user_id: o.owner,
+          platform: 'zoom',
+          // The hash of a grant is unique (bot_session_grant_uq), and the matrix seeds several rows: each takes its own.
+          grant_hash: randomBytes(32).toString('hex'),
+          status: 'waiting',
+          expires_at: '2099-01-01T00:00:00Z',
+        },
+      };
+    },
+  },
   // #3165 (meetings integrations B1): a member's own cached calendar meeting, written by one definer and read, linked and deleted by the member alone. Tenant roles may update only the link
   // column (a column grant), so the update probes assign it to itself.
-  'crove_meetings.calendar_agenda': {
+  'ludy_meetings.calendar_agenda': {
     update: { set: 'meeting_id = meeting_id' },
     make: (o) => {
       const connection = calendarConnectionRow(o);
       const start = new Date(Date.UTC(2030, 0, 1) + 3_600_000 * calendarHour++);
       return {
-        setup: [{ table: 'crove_kernel.calendar_connection', values: connection }],
+        setup: [{ table: 'ludy_kernel.calendar_connection', values: connection }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -3914,53 +4710,53 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // #4123 (ADR-0055 slice 1): the record that a meeting is being captured right now, by which kind of client, since when and last heard from when. Read and updated (the heartbeat and the end)
   // by the recorder alone, like a live piece; its rows are written by one definer only (insert is refused to the tenant roles); tenant roles update only the three columns of the heartbeat (a column grant), so the update probes assign one to itself. Its factory lands before the table (step 1),
   // so PENDING_TABLES holds it until the migration of the next step.
-  'crove_meetings.capture_session': {
+  'ludy_meetings.capture_session': {
     update: { set: 'last_seen_at = last_seen_at' },
     make: (o) => {
       const meeting = meetingsMeetingRow(o);
       return {
-        setup: [{ table: 'crove_meetings.meeting', values: meeting }],
+        setup: [{ table: 'ludy_meetings.meeting', values: meeting }],
         row: { org_id: o.id, id: randomUUID(), meeting_id: meeting.id, recorder_user_id: o.owner, kind: 'app' },
       };
     },
   },
   // #3168 (meetings integrations B4): an org's channel for minutes (a Slack or Teams webhook). Tenant data, no secret: every member reads it, owners and admins change it through the commands.
-  'crove_meetings.chat_channel': { make: (o) => ({ row: chatChannelRow(o) }) },
+  'ludy_meetings.chat_channel': { make: (o) => ({ row: chatChannelRow(o) }) },
   // Definer-only machinery: the sealed address of a minutes channel, one row per channel. The envelope is opaque bytes here; only the worker opens a real one, for a queued post.
-  'crove_meetings.chat_channel_target': {
+  'ludy_meetings.chat_channel_target': {
     make: (o) => {
       const channel = chatChannelRow(o);
       return {
-        setup: [{ table: 'crove_meetings.chat_channel', values: channel }],
+        setup: [{ table: 'ludy_meetings.chat_channel', values: channel }],
         row: { org_id: o.id, channel_id: channel.id, key_id: 'rls-matrix', envelope: '\\x00' },
       };
     },
   },
   // #3168: the recorder's log of one click to post minutes to a channel (ids, state, hashes; never the text). Written and read by the recorder alone; no tenant role updates it (the worker's definer does).
-  'crove_meetings.chat_post': {
+  'ludy_meetings.chat_post': {
     make: (o) => {
       const meeting = meetingsMeetingRow(o);
       const channel = chatChannelRow(o);
       return {
         setup: [
-          { table: 'crove_meetings.meeting', values: meeting },
-          { table: 'crove_meetings.chat_channel', values: channel },
+          { table: 'ludy_meetings.meeting', values: meeting },
+          { table: 'ludy_meetings.chat_channel', values: channel },
         ],
         row: { org_id: o.id, id: randomUUID(), meeting_id: meeting.id, channel_id: channel.id, user_id: o.owner, facts_key: '0'.repeat(64), text_hash: '1'.repeat(64) },
       };
     },
   },
   // Definer-only machinery (#3168): the message of a queued post, one row per post, deleted when the post settles. The body is the exact shape chat_body_ok accepts.
-  'crove_meetings.chat_post_body': {
+  'ludy_meetings.chat_post_body': {
     make: (o) => {
       const meeting = meetingsMeetingRow(o);
       const channel = chatChannelRow(o);
       const post = { org_id: o.id, id: randomUUID(), meeting_id: meeting.id, channel_id: channel.id, user_id: o.owner, facts_key: '0'.repeat(64), text_hash: '1'.repeat(64) };
       return {
         setup: [
-          { table: 'crove_meetings.meeting', values: meeting },
-          { table: 'crove_meetings.chat_channel', values: channel },
-          { table: 'crove_meetings.chat_post', values: post },
+          { table: 'ludy_meetings.meeting', values: meeting },
+          { table: 'ludy_meetings.chat_channel', values: channel },
+          { table: 'ludy_meetings.chat_post', values: post },
         ],
         row: { org_id: o.id, post_id: post.id, body: JSON.stringify({ v: 1, lang: 'vi', title: 'RLS matrix', day: '2030-01-01', summary: '', decisions: [], items: [], link: null }) },
       };
@@ -3968,14 +4764,14 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // #4043 (meetings glossary): a term the org spells one way (a product, an acronym, jargon). Only an owner or admin reads and writes it (restrictive policies; the factory's owner is one), and a
   // recorder's run reads it through a definer. Its factory lands before the table (step 1 of 4), so PENDING_TABLES holds it until the migration of step 2. The term is letters only (a term may hold at most 4 digits) and unique per org.
-  'crove_meetings.glossary_term': {
+  'ludy_meetings.glossary_term': {
     make: (o) => ({
       row: { org_id: o.id, id: randomUUID(), term: `Glossary${Array.from(randomBytes(6), (b) => String.fromCharCode(97 + (b % 26))).join('')}`, created_by: o.owner },
     }),
   },
   // #3164 (meetings integrations A6): one delivery of a member's minutes webhook, here a ping whose body carries the ids of its own row and no meeting data. Definer-only, in MACHINERY.
   // It references the member's webhook of the same org.
-  'crove_meetings.hook_delivery': {
+  'ludy_meetings.hook_delivery': {
     make: (o) => {
       const hookId = randomUUID();
       const id = randomUUID();
@@ -3983,9 +4779,9 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       const member = o.freshUser();
       return {
         setup: [
-          { table: 'crove_kernel.tenant_member', values: { org_id: o.id, user_id: member, role: 'member' } },
+          { table: 'ludy_kernel.tenant_member', values: { org_id: o.id, user_id: member, role: 'member' } },
           {
-            table: 'crove_meetings.member_hook',
+            table: 'ludy_meetings.member_hook',
             values: { org_id: o.id, id: hookId, user_id: member, url: 'https://hooks.example.com/ludy-minutes', secret_sealed: '{"keyId":"k1","envelope":"AAAAAAAAAAAAAAAA"}', secret_hint: 'whk_00000000' },
           },
         ],
@@ -4000,14 +4796,14 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // #3109 (ADR-0052 L4a): one live piece of a recording, named by its ciphertext file row; read, written and deleted by the recorder alone.
-  'crove_meetings.live_chunk': {
+  'ludy_meetings.live_chunk': {
     make: (o) => {
       const meeting = meetingsMeetingRow(o);
       const media = meetingMediaFileRow(o, 'meeting_audio');
       return {
         setup: [
-          { table: 'crove_meetings.meeting', values: meeting },
-          { table: 'crove_kernel.file', values: media },
+          { table: 'ludy_meetings.meeting', values: meeting },
+          { table: 'ludy_kernel.file', values: media },
         ],
         row: {
           org_id: o.id,
@@ -4022,11 +4818,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // #3110 (ADR-0052 L4a): one line of the live transcript preview of a meeting; read, written and deleted by the recorder alone.
-  'crove_meetings.live_line': {
+  'ludy_meetings.live_line': {
     make: (o) => {
       const meeting = meetingsMeetingRow(o);
       return {
-        setup: [{ table: 'crove_meetings.meeting', values: meeting }],
+        setup: [{ table: 'ludy_meetings.meeting', values: meeting }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -4040,11 +4836,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // #2575: wrapped data key for audio or video of a meeting (ADR-0047 point 1, 4). Definer-only, in MACHINERY.
-  'crove_meetings.media_key': {
+  'ludy_meetings.media_key': {
     make: (o) => {
       const meeting = meetingsMeetingRow(o);
       return {
-        setup: [{ table: 'crove_meetings.meeting', values: meeting }],
+        setup: [{ table: 'ludy_meetings.meeting', values: meeting }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -4057,15 +4853,15 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // #2575: a meeting with its recorder, attendees-only by default (ADR-0047 point 1, 2).
-  'crove_meetings.meeting': {
+  'ludy_meetings.meeting': {
     make: (o) => ({
-      setup: [{ table: 'crove_meetings.meeting', values: meetingsMeetingRow(o, 'org') }],
+      setup: [{ table: 'ludy_meetings.meeting', values: meetingsMeetingRow(o, 'org') }],
       row: meetingsMeetingRow(o, 'attendees'),
     }),
   },
   // #4991 (PM1 step 0): a member's own pre-meeting facts draft for an agenda event, booking, or meeting, bound to a contact.
   // Read, inserted, updated, and deleted by that member alone in a user context; worker system context and agent contexts read and write none.
-  'crove_meetings.meeting_brief_draft': {
+  'ludy_meetings.meeting_brief_draft': {
     update: { set: 'body = body' },
     make: (o) => ({
       row: {
@@ -4081,11 +4877,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // #3844 (meetings chapters): one chapter of a meeting's table of contents, a title and the second of the transcript line it starts at; a draft (born tainted when it comes from a run of the recorder's
   // Vy) that only the recorder reads, and a published row that the readers of the meeting read too. The table is in main now.
-  'crove_meetings.meeting_chapter': {
+  'ludy_meetings.meeting_chapter': {
     make: (o) => {
       const meeting = meetingsMeetingRow(o);
       return {
-        setup: [{ table: 'crove_meetings.meeting', values: meeting }],
+        setup: [{ table: 'ludy_meetings.meeting', values: meeting }],
         row: { org_id: o.id, id: randomUUID(), meeting_id: meeting.id, stage: 'draft', position: 1, title: 'RLS matrix chapter', start_seconds: 0, tainted: 'true' },
       };
     },
@@ -4093,11 +4889,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // #4819 (meetings highlights): a reader's or the recorder's mark on a transcript line or range, an anchor in seconds and who marked it, no text. Read by the meeting's readers and the recorder, inserted
   // by either for themselves and deleted by the author or the recorder, all in a user context (the org's owner is the recorder of the factory's meeting); the system context reads none. No UPDATE for a
   // login role. Its table landed in #4819 (step 2), which removed it from PENDING_TABLES.
-  'crove_meetings.meeting_highlight': {
+  'ludy_meetings.meeting_highlight': {
     make: (o) => {
       const meeting = meetingsMeetingRow(o);
       return {
-        setup: [{ table: 'crove_meetings.meeting', values: meeting }],
+        setup: [{ table: 'ludy_meetings.meeting', values: meeting }],
         row: { org_id: o.id, id: randomUUID(), meeting_id: meeting.id, created_by: o.owner, start_seconds: 0, end_seconds: 5 },
       };
     },
@@ -4105,21 +4901,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // #4955 (meeting labels): a short plain-text label the recorder puts on a meeting (at most 5 a meeting, 40 characters), so a business with no CRM can group its meetings. Read by the recorder and the
   // readers of the meeting, inserted and deleted by the recorder (the org's owner is the recorder of the factory's meeting), all in a user context; the system context reads none. No UPDATE for a login
   // role. Its factory lands before the table (PENDING_TABLES).
-  'crove_meetings.meeting_label': {
+  'ludy_meetings.meeting_label': {
     make: (o) => {
       const meeting = meetingsMeetingRow(o);
       return {
-        setup: [{ table: 'crove_meetings.meeting', values: meeting }],
+        setup: [{ table: 'ludy_meetings.meeting', values: meeting }],
         row: { org_id: o.id, id: randomUUID(), meeting_id: meeting.id, label: 'RLS matrix label', created_by: o.owner },
       };
     },
   },
   // #2587 (L1): a meeting's link to a deal (the CRM module is reached through ctx.query, so the deal id has no foreign key).
-  'crove_meetings.meeting_link': {
+  'ludy_meetings.meeting_link': {
     make: (o) => {
       const meeting = meetingsMeetingRow(o);
       return {
-        setup: [{ table: 'crove_meetings.meeting', values: meeting }],
+        setup: [{ table: 'ludy_meetings.meeting', values: meeting }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -4132,21 +4928,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // #3163 (meetings integrations A5): the recorder's own rough notes of a meeting (the org's owner is the recorder of the factory's meeting); read, written and deleted by the recorder
   // alone, so the system context reads none.
-  'crove_meetings.meeting_note': {
+  'ludy_meetings.meeting_note': {
     make: (o) => {
       const meeting = meetingsMeetingRow(o);
       return {
-        setup: [{ table: 'crove_meetings.meeting', values: meeting }],
+        setup: [{ table: 'ludy_meetings.meeting', values: meeting }],
         row: { org_id: o.id, id: randomUUID(), meeting_id: meeting.id, body: 'RLS matrix rough notes' },
       };
     },
   },
   // #2575: member attendee reader of a meeting (ADR-0047 point 1, 2).
-  'crove_meetings.meeting_reader': {
+  'ludy_meetings.meeting_reader': {
     make: (o) => {
       const meeting = meetingsMeetingRow(o);
       return {
-        setup: [{ table: 'crove_meetings.meeting', values: meeting }],
+        setup: [{ table: 'ludy_meetings.meeting', values: meeting }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -4157,11 +4953,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // #2575: AI summary and decisions on a meeting (ADR-0047 point 1, 3).
-  'crove_meetings.meeting_result': {
+  'ludy_meetings.meeting_result': {
     make: (o) => {
       const meeting = meetingsMeetingRow(o);
       return {
-        setup: [{ table: 'crove_meetings.meeting', values: meeting }],
+        setup: [{ table: 'ludy_meetings.meeting', values: meeting }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -4176,14 +4972,14 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // #2575: optional kept video of a meeting (ADR-0047 point 1, 4, 7).
-  'crove_meetings.meeting_video': {
+  'ludy_meetings.meeting_video': {
     make: (o) => {
       const meeting = meetingsMeetingRow(o);
       const media = meetingMediaFileRow(o, 'meeting_video');
       return {
         setup: [
-          { table: 'crove_meetings.meeting', values: meeting },
-          { table: 'crove_kernel.file', values: media },
+          { table: 'ludy_meetings.meeting', values: meeting },
+          { table: 'ludy_kernel.file', values: media },
         ],
         row: {
           org_id: o.id,
@@ -4198,36 +4994,53 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // #3164 (meetings integrations A6): a member's own webhook for the minutes they publish (the org's owner is the member of the factory's row; at most one per member, so
   // the row's id has a default and (org_id, user_id) is unique). Definer-only, in MACHINERY.
-  'crove_meetings.member_hook': {
+  'ludy_meetings.member_hook': {
     make: (o) => ({
       setup: [],
       row: { org_id: o.id, user_id: o.owner, url: 'https://hooks.example.com/ludy-minutes', secret_sealed: '{"keyId":"k1","envelope":"AAAAAAAAAAAAAAAA"}', secret_hint: 'whk_00000000' },
     }),
   },
-  // #4822 (step 0): a read-only link to the published minutes of a meeting for people outside the org. The token is stored only as a hash; the row cascades with its meeting.
-  'crove_meetings.minutes_link': {
+  // #5914 (Slice A, ADR-0063): id-only marker on an attendees-only meeting that published minutes were attached to HR (copy_id has no cross-module FK; cascades with its meeting).
+  // Read and removed by the meeting's recorder, owners and admins in a user context alone (M6); worker system context and agent contexts read and write none. Lands in PENDING_TABLES before its migration.
+  'ludy_meetings.minutes_hr_link': {
     make: (o) => {
       const meeting = meetingsMeetingRow(o);
       return {
-        setup: [{ table: 'crove_meetings.meeting', values: meeting }],
+        setup: [{ table: 'ludy_meetings.meeting', values: meeting }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          meeting_id: meeting.id,
+          copy_id: randomUUID(),
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // #4822 (step 0): a read-only link to the published minutes of a meeting for people outside the org. The token is stored only as a hash; the row cascades with its meeting.
+  'ludy_meetings.minutes_link': {
+    make: (o) => {
+      const meeting = meetingsMeetingRow(o);
+      return {
+        setup: [{ table: 'ludy_meetings.meeting', values: meeting }],
         row: { org_id: o.id, id: randomUUID(), meeting_id: meeting.id, token_sha256: hex64(), expires_at: new Date(Date.now() + 86_400_000).toISOString(), created_by: o.owner },
       };
     },
   },
   // #3578 (meetings): a minutes template the org wrote. Every member of the org reads it; a RESTRICTIVE write policy lets an owner or admin write it (the factory's owner is one), and the
   // table grants no DELETE to a login role. Its factory landed before the table (#3625); the table is on main with the migration of #3578.
-  'crove_meetings.minutes_template': {
+  'ludy_meetings.minutes_template': {
     make: (o) => ({
       row: { org_id: o.id, id: randomUUID(), name: `RLS matrix template ${tag()}`, sections: JSON.stringify([{ key: 's1', title: 'Nội dung', hint: '' }]), created_by: o.owner },
     }),
   },
   // #4777 (bilingual minutes): the recorder's published second-language version of a meeting's minutes. Read by the meeting's readers and written and deleted by the recorder, both in a user
   // context (the org's owner is the recorder of the factory's meeting); the system context reads none (is_meeting_reader answers false for it). No UPDATE for a login role.
-  'crove_meetings.minutes_version': {
+  'ludy_meetings.minutes_version': {
     make: (o) => {
       const meeting = meetingsMeetingRow(o);
       return {
-        setup: [{ table: 'crove_meetings.meeting', values: meeting }],
+        setup: [{ table: 'ludy_meetings.meeting', values: meeting }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -4242,11 +5055,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h Vy briefing prep lines for opted-in members, readable in user and member_briefing contexts only;
   // worker system context and member_vy read none. Lands in PENDING_TABLES before its migration.
-  'crove_meetings.morning_brief_lines': {
+  'ludy_meetings.morning_brief_lines': {
     make: (o) => {
       const meeting = meetingsMeetingRow(o);
       return {
-        setup: [{ table: 'crove_meetings.meeting', values: meeting }],
+        setup: [{ table: 'ludy_meetings.meeting', values: meeting }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -4260,15 +5073,47 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // #3955 (part B): a member's own opt-in to the morning notice of the day's meetings (a time of day, their zone and language), one row per member, read, written and deleted by that member alone, so the
   // system context reads none.
-  'crove_meetings.morning_notice': {
+  'ludy_meetings.morning_notice': {
     noInsertControl: 'one row per member (UNIQUE (org_id, user_id)); a member inserts their own, through meetings.morning.set (meetings-morning.db.test.ts tests it)',
     make: (o) => ({
       row: { org_id: o.id, id: randomUUID(), user_id: o.owner, send_minute: 420, time_zone: 'Asia/Ho_Chi_Minh', language: 'vi' },
     }),
   },
+  // #6239 (Step 2): per-meeting link from a meeting to the manual calendar block added by its recorder. Read, inserted and deleted by the meeting's recorder alone in a user context;
+  // UPDATE revoked from ludy_tenant; system and agent contexts read none. Its table landed in #6239 (step 2), which removed it from PENDING_TABLES.
+  'ludy_meetings.next_meeting_block': {
+    make: (o) => {
+      const meeting = meetingsMeetingRow(o);
+      const start = new Date(Date.UTC(2030, 0, 1) + 3_600_000 * calendarHour++);
+      const event = {
+        org_id: o.id,
+        id: randomUUID(),
+        user_id: o.owner,
+        starts_at: start.toISOString(),
+        ends_at: new Date(start.getTime() + 1_800_000).toISOString(),
+        time_zone: 'Asia/Ho_Chi_Minh',
+        title: 'Họp tiếp',
+        created_by: o.owner,
+      };
+      return {
+        setup: [
+          { table: 'ludy_meetings.meeting', values: meeting },
+          { table: 'ludy_kernel.calendar_event', values: event },
+        ],
+        row: { org_id: o.id, id: randomUUID(), meeting_id: meeting.id, calendar_event_id: event.id, user_id: o.owner, language: 'vi' },
+      };
+    },
+  },
+  // #6178 (sample meeting on first use): per-member write-once dismissal marker, one row per member. Read and inserted by that member alone in a user context; UPDATE and DELETE revoked from ludy_tenant; system and agent contexts read none. Its table landed in #6178 (step 2), which removed it from PENDING_TABLES.
+  'ludy_meetings.sample_dismissal': {
+    make: (o) => ({
+      row: { org_id: o.id, id: randomUUID(), user_id: o.owner },
+    }),
+    noInsertControl: "one row per member (UNIQUE (org_id, user_id)) and the own-row policy admits only the acting member's own user id, so the seed already holds the owner's row and a second insert as that member would be a duplicate; insert, idempotency, UPDATE/DELETE refusal and viewer refusal are tested in meetings-sample.db.test.ts",
+  },
   // #4873 (meetings tracker alerts): a member's own opt-in to be told when a tracked keyword comes up in a meeting they may read, one row per member. Read, inserted and deleted by that member alone, all in a
   // user context; the system context and an agent context read none. No UPDATE for a login role. Its table landed in #4873 (step 2), which removed it from PENDING_TABLES.
-  'crove_meetings.tracker_alert': {
+  'ludy_meetings.tracker_alert': {
     make: (o) => ({
       row: { org_id: o.id, id: randomUUID(), user_id: o.owner },
     }),
@@ -4276,17 +5121,17 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // #4818 (meetings trackers): a keyword or phrase the org tracks across its meetings, at most 20 an org. Read by every member of the org and written and deleted by an owner or an admin (the factory's
   // owner is one), all in a user context; the system context reads none. No UPDATE for a login role. Its table landed in #4818 (step 2), which removed it from PENDING_TABLES.
-  'crove_meetings.tracker_term': {
+  'ludy_meetings.tracker_term': {
     make: (o) => ({
       row: { org_id: o.id, id: randomUUID(), term: `Tracker${Array.from(randomBytes(6), (b) => String.fromCharCode(97 + (b % 26))).join('')}`, created_by: o.owner },
     }),
   },
   // #2575: timestamped transcript segment of a meeting (ADR-0047 point 1, 3).
-  'crove_meetings.transcript_segment': {
+  'ludy_meetings.transcript_segment': {
     make: (o) => {
       const meeting = meetingsMeetingRow(o);
       return {
-        setup: [{ table: 'crove_meetings.meeting', values: meeting }],
+        setup: [{ table: 'ludy_meetings.meeting', values: meeting }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -4302,11 +5147,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // #3184 (meetings integrations E1): the machine translation of a meeting's summary, private to the member who asked (the org's owner, who is the recorder of the factory's
   // meeting); read, written and deleted by that member alone, so the system context reads none.
-  'crove_meetings.translation': {
+  'ludy_meetings.translation': {
     make: (o) => {
       const meeting = meetingsMeetingRow(o);
       return {
-        setup: [{ table: 'crove_meetings.meeting', values: meeting }],
+        setup: [{ table: 'ludy_meetings.meeting', values: meeting }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -4324,7 +5169,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // #4967 (meetings weekly digest): a member's own opt-in to the weekly digest of their meetings (a time of day on Monday, their zone and language), one row per member, read, written and deleted by that member
   // alone, so the system context reads none. The member's own upsert (meetings.weekly.set) updates their row, guarded by the own-row policy (user_id = the member). Its table landed in #4967 (step 1), which removed it from PENDING_TABLES.
-  'crove_meetings.weekly_notice': {
+  'ludy_meetings.weekly_notice': {
     noInsertControl: 'one row per member (UNIQUE (org_id, user_id)); a member inserts their own, through meetings.weekly.set (meetings-weekly.db.test.ts tests it)',
     make: (o) => ({
       row: { org_id: o.id, id: randomUUID(), user_id: o.owner, send_minute: 480, time_zone: 'Asia/Ho_Chi_Minh', language: 'vi' },
@@ -4335,72 +5180,72 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // as. Each also seeds a private row beside the one it probes, so the system context's read count (AUTHOR_ONLY) fails
   // if the system reads a private row. A link to a shared note (its setup: a link to a private note), so the system
   // keeps a link to read; it links notes only, since `todo` arrives after `link` (N4 after N2).
-  'crove_notes.attachment': {
+  'ludy_notes.attachment': {
     make: (o) => {
       const shared = notesNoteRow(o, 'org');
       const hidden = notesNoteRow(o, 'private');
       return {
         setup: [
-          { table: 'crove_notes.note', values: shared },
-          { table: 'crove_notes.note', values: hidden },
-          { table: 'crove_notes.attachment', values: notesAttachmentRow(o, hidden.id) },
+          { table: 'ludy_notes.note', values: shared },
+          { table: 'ludy_notes.note', values: hidden },
+          { table: 'ludy_notes.attachment', values: notesAttachmentRow(o, hidden.id) },
         ],
         row: notesAttachmentRow(o, shared.id),
       };
     },
   },
-  'crove_notes.link': {
+  'ludy_notes.link': {
     make: (o) => {
       const shared = notesNoteRow(o, 'org');
       const hidden = notesNoteRow(o, 'private');
       return {
         setup: [
-          { table: 'crove_notes.note', values: shared },
-          { table: 'crove_notes.note', values: hidden },
-          { table: 'crove_notes.link', values: notesLinkRow(o, hidden.id) },
+          { table: 'ludy_notes.note', values: shared },
+          { table: 'ludy_notes.note', values: hidden },
+          { table: 'ludy_notes.link', values: notesLinkRow(o, hidden.id) },
         ],
         row: notesLinkRow(o, shared.id),
       };
     },
   },
   // A shared note, so the system context keeps a row to read, beside a private one (its setup).
-  'crove_notes.note': { make: (o) => ({ setup: [{ table: 'crove_notes.note', values: notesNoteRow(o, 'private') }], row: notesNoteRow(o, 'org') }) },
+  'ludy_notes.note': { make: (o) => ({ setup: [{ table: 'ludy_notes.note', values: notesNoteRow(o, 'private') }], row: notesNoteRow(o, 'org') }) },
   // A shared note template, so the system context keeps a row to read, beside a private one (its setup).
-  'crove_notes.note_template': { make: (o) => ({ setup: [{ table: 'crove_notes.note_template', values: notesTemplateRow(o, 'private') }], row: notesTemplateRow(o, 'org') }) },
-  'crove_notes.note_version': {
+  'ludy_notes.note_template': { make: (o) => ({ setup: [{ table: 'ludy_notes.note_template', values: notesTemplateRow(o, 'private') }], row: notesTemplateRow(o, 'org') }) },
+  'ludy_notes.note_version': {
     make: (o) => {
       const shared = notesNoteRow(o, 'org');
       const hidden = notesNoteRow(o, 'private');
       return {
         setup: [
-          { table: 'crove_notes.note', values: shared },
-          { table: 'crove_notes.note', values: hidden },
-          { table: 'crove_notes.note_version', values: notesVersionRow(o, hidden.id) },
+          { table: 'ludy_notes.note', values: shared },
+          { table: 'ludy_notes.note', values: hidden },
+          { table: 'ludy_notes.note_version', values: notesVersionRow(o, hidden.id) },
         ],
         row: notesVersionRow(o, shared.id),
       };
     },
   },
   // A shared notebook, so the system context keeps a row to read, beside a private one (its setup).
-  'crove_notes.notebook': { make: (o) => ({ setup: [{ table: 'crove_notes.notebook', values: notesNotebookRow(o, 'private') }], row: notesNotebookRow(o, 'org') }) },
+  'ludy_notes.notebook': { make: (o) => ({ setup: [{ table: 'ludy_notes.notebook', values: notesNotebookRow(o, 'private') }], row: notesNotebookRow(o, 'org') }) },
   // Private by nature: the system context reads none.
-  'crove_notes.todo': {
+  'ludy_notes.todo': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), owner_user_id: o.owner, title: 'RLS matrix to-do', time_zone: 'Asia/Ho_Chi_Minh', sort_key: 'a0' } }),
   },
   // Private by nature: the system context reads none.
-  'crove_notes.todo_list': {
+  'ludy_notes.todo_list': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), owner_user_id: o.owner, name: `RLS matrix list ${tag()}`, sort_key: 'a0' } }),
   },
   // Projects GitHub integration (#5157 Step 0 / #5158 Slice 1, ADR-0060): per-project GitHub App/PAT binding, bounded repo list,
   // idempotent sync ledger, tainted PR/issue links, PAT hook hashes, and transient PAT webhook notice. Land in PENDING_TABLES before migrations.
-  'crove_projects.github_project_binding': {
+  'ludy_projects.github_project_binding': {
     make: (o) => {
       const project = projectsProjectRow(o);
       const connection = { ...channelConnectionRow(o), provider: 'github_pat' };
       return {
         setup: [
-          { table: 'crove_projects.project', values: project },
-          { table: 'crove_kernel.channel_connection', values: connection },
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_kernel.channel_connection', values: connection },
         ],
         row: {
           org_id: o.id,
@@ -4412,7 +5257,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  'crove_projects.github_project_repo': {
+  'ludy_projects.github_project_repo': {
     make: (o) => {
       const { project, binding, setup } = projectsGithubBindingSetup(o);
       return {
@@ -4429,11 +5274,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  'crove_projects.github_sync_delivery': {
+  'ludy_projects.github_sync_delivery': {
     make: (o) => {
       const project = projectsProjectRow(o);
       return {
-        setup: [{ table: 'crove_projects.project', values: project }],
+        setup: [{ table: 'ludy_projects.project', values: project }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -4446,7 +5291,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  'crove_projects.github_task_link': {
+  'ludy_projects.github_task_link': {
     make: (o) => {
       const project = projectsProjectRow(o);
       const task = { org_id: o.id, id: randomUUID(), title: 'RLS matrix task', source: 'human', created_by_type: 'user' };
@@ -4454,9 +5299,9 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       const repo = `octo/rls-repo-${tag()}`;
       return {
         setup: [
-          { table: 'crove_projects.project', values: project },
-          { table: 'crove_kernel.task', values: task },
-          { table: 'crove_projects.project_task', values: { org_id: o.id, id: randomUUID(), project_id: project.id, task_id: task.id } },
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_kernel.task', values: task },
+          { table: 'ludy_projects.project_task', values: { org_id: o.id, id: randomUUID(), project_id: project.id, task_id: task.id } },
         ],
         row: {
           org_id: o.id,
@@ -4476,11 +5321,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  'crove_projects.github_webhook_hook': {
+  'ludy_projects.github_webhook_hook': {
     make: (o) => {
       const connection = { ...channelConnectionRow(o), provider: 'github_pat' };
       return {
-        setup: [{ table: 'crove_kernel.channel_connection', values: connection }],
+        setup: [{ table: 'ludy_kernel.channel_connection', values: connection }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -4490,7 +5335,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  'crove_projects.github_webhook_notice': {
+  'ludy_projects.github_webhook_notice': {
     make: (o) => {
       const connection = { ...channelConnectionRow(o), provider: 'github_pat' };
       const hook = {
@@ -4501,8 +5346,8 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
       return {
         setup: [
-          { table: 'crove_kernel.channel_connection', values: connection },
-          { table: 'crove_projects.github_webhook_hook', values: hook },
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_projects.github_webhook_hook', values: hook },
         ],
         row: {
           org_id: o.id,
@@ -4516,16 +5361,139 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // Projects and task board (ADR-0048, docs/plan/projects.md section 4.1 and 6, #2586): org-visible under apply_tenant_rls.
-  'crove_projects.project': {
-    make: (o) => ({ row: projectsProjectRow(o) }),
+  // Projects Workload & Capacity (#5460 Step 0 / #5461 Slice 1, ADR-0061): optional per-member weekly capacity overrides (one row per org member, UNIQUE (org_id, user_id));
+  // read in user context by org members and in system context for org export, written by owner/admin (any member), member (own user_id), or system, never by viewer or agent contexts.
+  'ludy_projects.member_capacity': {
+    noInsertControl: 'one row per member (UNIQUE (org_id, user_id)); owner/admin/self upsert is tested in projects-workload.db.test.ts',
+    update: { set: 'weekly_minutes = weekly_minutes' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        user_id: o.owner,
+        weekly_minutes: 2400,
+        max_active_tasks: 8,
+        updated_by: o.owner,
+      },
+    }),
   },
-  // Projects v2 (#2605, step 0 via #4360): per-project custom board columns mapped to canonical task statuses; lands in PENDING_TABLES before its migration.
-  'crove_projects.project_column': {
+  // Projects Client Portals Slice 2 (#2603 / #5892 Step 0 / #5894 Slice 2, ADR-0062): tainted client sign-off/comment feedback bound to a portal link and project.
+  'ludy_projects.portal_feedback': {
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const link = projectsPortalLinkRow(o, project.id);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.portal_link', values: link },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          portal_link_id: link.id,
+          project_id: project.id,
+          verdict: 'comment',
+          author_name: 'RLS matrix client',
+          body: 'RLS matrix client feedback',
+          tainted: 'true',
+        },
+      };
+    },
+  },
+  // Projects Client Portals Slice 1 (#2603 / #5892 Step 0 / #5893 Slice 1, ADR-0062): hashed 256-bit capability link scoped to one project.
+  'ludy_projects.portal_link': {
     make: (o) => {
       const project = projectsProjectRow(o);
       return {
-        setup: [{ table: 'crove_projects.project', values: project }],
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: projectsPortalLinkRow(o, project.id),
+      };
+    },
+  },
+  // Definer-only machinery (Projects Client Portals Slice 2, #2603 / #5892 Step 0 / #5894 Slice 2, ADR-0062): short-lived hashed email OTP challenges.
+  'ludy_projects.portal_otp': {
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const link = projectsPortalLinkRow(o, project.id);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.portal_link', values: link },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          portal_link_id: link.id,
+          email: 'client@rls.test',
+          email_hash: hex64(),
+          ip_hash: hex64(),
+          otp_sha256: hex64(),
+          expires_at: new Date(Date.now() + 600_000).toISOString(),
+          attempts: 0,
+        },
+      };
+    },
+  },
+  // Projects Client Portals Slice 1 (#2603 / #5892 Step 0 / #5893 Slice 1, ADR-0062): explicit per-task allowlist entry linking a portal to a project task.
+  'ludy_projects.portal_task': {
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const task = { org_id: o.id, id: randomUUID(), title: 'RLS matrix portal task', source: 'human', created_by_type: 'user' };
+      const link = projectsPortalLinkRow(o, project.id);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_kernel.task', values: task },
+          { table: 'ludy_projects.project_task', values: { org_id: o.id, id: randomUUID(), project_id: project.id, task_id: task.id } },
+          { table: 'ludy_projects.portal_link', values: link },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          portal_link_id: link.id,
+          project_id: project.id,
+          task_id: task.id,
+          client_title: 'RLS matrix deliverable',
+          sort_order: 0,
+          added_by: o.owner,
+        },
+      };
+    },
+  },
+  // Projects Client Portals Slice 2 (#2603 / #5892 Step 0 / #5894 Slice 2, ADR-0062): human-published client progress updates (draft or published).
+  'ludy_projects.portal_update': {
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const link = projectsPortalLinkRow(o, project.id);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.portal_link', values: link },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          portal_link_id: link.id,
+          project_id: project.id,
+          title: 'RLS matrix portal update',
+          body_md: 'RLS matrix portal update body',
+          status: 'draft',
+          ai_assisted: 'false',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // Projects and task board (ADR-0048, docs/plan/projects.md section 4.1 and 6, #2586): org-visible under apply_tenant_rls.
+  'ludy_projects.project': {
+    make: (o) => ({ row: projectsProjectRow(o) }),
+  },
+  // Projects v2 (#2605, step 0 via #4360): per-project custom board columns mapped to canonical task statuses; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_column': {
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -4539,17 +5507,17 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // Projects v2 (#4361, step 0 via #4360): opt-in sprint/cycle; 'upcoming' avoids the single-active-cycle partial unique index and projectCycleSeq avoids per-project collisions.
-  'crove_projects.project_cycle': {
+  'ludy_projects.project_cycle': {
     make: (o) => {
       const project = projectsProjectRow(o);
       return {
-        setup: [{ table: 'crove_projects.project', values: project }],
+        setup: [{ table: 'ludy_projects.project', values: project }],
         row: projectsCycleRow(o, project.id),
       };
     },
   },
   // Projects cycles (#4431, step 0): close-time task status and carryover snapshot; lands in PENDING_TABLES before its migration.
-  'crove_projects.project_cycle_snapshot': {
+  'ludy_projects.project_cycle_snapshot': {
     make: (o) => {
       const { project, cycle, task, setup } = projectsCycleTaskSetup(o);
       return {
@@ -4567,7 +5535,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // Projects cycles (#4431, step 0): historical cycle-task membership intervals; lands in PENDING_TABLES before its migration.
-  'crove_projects.project_cycle_task_history': {
+  'ludy_projects.project_cycle_task_history': {
     make: (o) => {
       const { project, cycle, task, setup } = projectsCycleTaskSetup(o);
       return {
@@ -4582,34 +5550,106 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  'crove_projects.project_member': {
+  // Projects Software Core Slice 2 (#6290 / #6338 Step 0 / #6340, ADR-0064): per-project single-issue defaults template; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_issue_template': {
+    update: { set: 'body_template = body_template', blindSet: "body_template = 'Steps to reproduce'" },
     make: (o) => {
       const project = projectsProjectRow(o);
       return {
-        setup: [{ table: 'crove_projects.project', values: project }],
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          name: `RLS matrix template ${tag()}`,
+          issue_type: 'bug',
+          default_priority: 'medium',
+          default_label_ids: '{}',
+          title_prefix: '[Bug]',
+          body_template: 'Steps to reproduce',
+          sort_key: 'a0',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // Projects Software Core Slice 1 (#6290 / #6338 Step 0 / #6339, ADR-0064): scoped per-project label with semantic @ludy/ui color_token; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_label': {
+    update: { set: 'description = description', blindSet: "description = 'RLS matrix label'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: projectsLabelRow(o, project.id),
+      };
+    },
+  },
+  'ludy_projects.project_member': {
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
         row: { org_id: o.id, id: randomUUID(), project_id: project.id, user_id: o.owner },
       };
     },
   },
-  'crove_projects.project_task': {
+  // Projects Software Core Slice 1 (#6290 / #6338 Step 0 / #6339, ADR-0064): per-project deliverable milestone; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_milestone': {
+    update: { set: 'description = description', blindSet: "description = 'RLS matrix milestone'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          name: `RLS milestone ${tag()}`,
+          description: 'RLS matrix milestone',
+          target_on: '2026-12-31',
+          status: 'open',
+          sort_key: 'a0',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  'ludy_projects.project_task': {
     make: (o) => {
       const project = projectsProjectRow(o);
       const task = { org_id: o.id, id: randomUUID(), title: 'RLS matrix task', source: 'human', created_by_type: 'user' };
       return {
         setup: [
-          { table: 'crove_projects.project', values: project },
-          { table: 'crove_kernel.task', values: task },
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_kernel.task', values: task },
         ],
         row: { org_id: o.id, id: randomUUID(), project_id: project.id, task_id: task.id },
       };
     },
   },
+  // Projects Software Core Slice 1 (#6290 / #6338 Step 0 / #6339, ADR-0064): many-to-many link joining same-project task and label; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_task_label': {
+    make: (o) => {
+      const { project, projectTask, setup } = projectsTaskSetup(o);
+      const label = projectsLabelRow(o, project.id);
+      return {
+        setup: [...setup, { table: 'ludy_projects.project_label', values: label }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          project_task_id: projectTask.id,
+          label_id: label.id,
+        },
+      };
+    },
+  },
   // Projects Triage Inbox Slice 2 (#4493, step 0 via #4491, ADR-0058): pre-task triage intake bound to an org-visible project (source_id omitted for 'manual').
-  'crove_projects.project_triage_item': {
+  'ludy_projects.project_triage_item': {
     make: (o) => {
       const project = projectsProjectRow(o);
       return {
-        setup: [{ table: 'crove_projects.project', values: project }],
+        setup: [{ table: 'ludy_projects.project', values: project }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -4626,11 +5666,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // Projects Public Roadmap Slice 2 (#4400, step 0 via #4398, ADR-0057): draft changelog announcement tied to a board.
-  'crove_projects.roadmap_announcement': {
+  'ludy_projects.roadmap_announcement': {
     make: (o) => {
       const board = projectsRoadmapBoardRow(o);
       return {
-        setup: [{ table: 'crove_projects.roadmap_board', values: board }],
+        setup: [{ table: 'ludy_projects.roadmap_board', values: board }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -4645,25 +5685,25 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // Projects Public Roadmap Slice 1 (#4399, step 0 via #4398, ADR-0057): opt-in public roadmap board; project_id omitted (NULL) and unique slug per row.
-  'crove_projects.roadmap_board': {
+  'ludy_projects.roadmap_board': {
     make: (o) => ({ row: projectsRoadmapBoardRow(o) }),
   },
   // Projects Public Roadmap Slice 1 (#4399, step 0 via #4398, ADR-0057): curated or submitted roadmap item bound to a board.
-  'crove_projects.roadmap_item': {
+  'ludy_projects.roadmap_item': {
     make: (o) => {
       const board = projectsRoadmapBoardRow(o);
       return {
-        setup: [{ table: 'crove_projects.roadmap_board', values: board }],
+        setup: [{ table: 'ludy_projects.roadmap_board', values: board }],
         row: projectsRoadmapItemRow(o, board.id),
       };
     },
   },
   // Definer-only machinery (Projects Public Roadmap Slice 1, #4399, step 0 via #4398, ADR-0057): short-lived hashed email OTP challenges.
-  'crove_projects.roadmap_otp': {
+  'ludy_projects.roadmap_otp': {
     make: (o) => {
       const board = projectsRoadmapBoardRow(o);
       return {
-        setup: [{ table: 'crove_projects.roadmap_board', values: board }],
+        setup: [{ table: 'ludy_projects.roadmap_board', values: board }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -4679,14 +5719,14 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // Projects Omnichannel Signals Slice 1 (#4492, step 0 via #4491, ADR-0058): internal customer demand signal linked to a board item.
-  'crove_projects.roadmap_signal': {
+  'ludy_projects.roadmap_signal': {
     make: (o) => {
       const board = projectsRoadmapBoardRow(o);
       const item = projectsRoadmapItemRow(o, board.id);
       return {
         setup: [
-          { table: 'crove_projects.roadmap_board', values: board },
-          { table: 'crove_projects.roadmap_item', values: item },
+          { table: 'ludy_projects.roadmap_board', values: board },
+          { table: 'ludy_projects.roadmap_item', values: item },
         ],
         row: {
           org_id: o.id,
@@ -4706,11 +5746,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // Definer-only machinery (Projects Public Roadmap Slice 1, #4399, step 0 via #4398, ADR-0057): sealed voter emails for opt-in shipped alerts.
-  'crove_projects.roadmap_subscriber': {
+  'ludy_projects.roadmap_subscriber': {
     make: (o) => {
       const board = projectsRoadmapBoardRow(o);
       return {
-        setup: [{ table: 'crove_projects.roadmap_board', values: board }],
+        setup: [{ table: 'ludy_projects.roadmap_board', values: board }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -4724,14 +5764,14 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // Projects Public Roadmap Slice 1 (#4399, step 0 via #4398, ADR-0057): anonymous hashed vote on a board item.
-  'crove_projects.roadmap_vote': {
+  'ludy_projects.roadmap_vote': {
     make: (o) => {
       const board = projectsRoadmapBoardRow(o);
       const item = projectsRoadmapItemRow(o, board.id);
       return {
         setup: [
-          { table: 'crove_projects.roadmap_board', values: board },
-          { table: 'crove_projects.roadmap_item', values: item },
+          { table: 'ludy_projects.roadmap_board', values: board },
+          { table: 'ludy_projects.roadmap_item', values: item },
         ],
         row: {
           org_id: o.id,
@@ -4744,19 +5784,53 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // Projects Software Core Slice 2 (#6290 / #6338 Step 0 / #6340, ADR-0064): isolated per-task attachment metadata (BlobStore key projects/<org_id>/<id>, never ludy_kernel.file); lands in PENDING_TABLES before its migration.
+  'ludy_projects.task_attachment': {
+    make: (o) => {
+      const { project, task, projectTask, setup } = projectsTaskSetup(o);
+      const id = randomUUID();
+      return {
+        setup,
+        row: {
+          org_id: o.id,
+          id,
+          project_id: project.id,
+          project_task_id: projectTask.id,
+          task_id: task.id,
+          uploaded_by: o.owner,
+          filename: 'spec.pdf',
+          content_type: 'application/pdf',
+          size_bytes: 128,
+          sha256: hex64(),
+          storage_key: `projects/${o.id}/${id}`,
+        },
+      };
+    },
+  },
+  // Definer-only machinery (Projects Software Core Slice 2, #6290 / #6338 Step 0 / #6340, ADR-0064): async BlobStore delete queue with zero login role grants; lands in PENDING_TABLES before its migration.
+  'ludy_projects.task_attachment_blob_cleanup': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        storage_key: `projects/${o.id}/${randomUUID()}`,
+        attempts: 0,
+      },
+    }),
+  },
   // Projects v2 (#2601, step 0 via #4360): directed dependency edge between two distinct tasks in the same project (composite FKs and blocker_task_id <> blocked_task_id).
-  'crove_projects.task_dependency': {
+  'ludy_projects.task_dependency': {
     make: (o) => {
       const project = projectsProjectRow(o);
       const blockerTask = { org_id: o.id, id: randomUUID(), title: 'RLS matrix blocker task', source: 'human', created_by_type: 'user' };
       const blockedTask = { org_id: o.id, id: randomUUID(), title: 'RLS matrix blocked task', source: 'human', created_by_type: 'user' };
       return {
         setup: [
-          { table: 'crove_projects.project', values: project },
-          { table: 'crove_kernel.task', values: blockerTask },
-          { table: 'crove_kernel.task', values: blockedTask },
-          { table: 'crove_projects.project_task', values: { org_id: o.id, id: randomUUID(), project_id: project.id, task_id: blockerTask.id } },
-          { table: 'crove_projects.project_task', values: { org_id: o.id, id: randomUUID(), project_id: project.id, task_id: blockedTask.id } },
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_kernel.task', values: blockerTask },
+          { table: 'ludy_kernel.task', values: blockedTask },
+          { table: 'ludy_projects.project_task', values: { org_id: o.id, id: randomUUID(), project_id: project.id, task_id: blockerTask.id } },
+          { table: 'ludy_projects.project_task', values: { org_id: o.id, id: randomUUID(), project_id: project.id, task_id: blockedTask.id } },
         ],
         row: {
           org_id: o.id,
@@ -4769,15 +5843,15 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // Projects v2 (#2600, step 0 via #4360): completed time entry; non-null ended_at avoids the single-running-timer partial unique index per (org_id, user_id).
-  'crove_projects.time_entry': {
+  'ludy_projects.time_entry': {
     make: (o) => {
       const project = projectsProjectRow(o);
       const task = { org_id: o.id, id: randomUUID(), title: 'RLS matrix timed task', source: 'human', created_by_type: 'user' };
       return {
         setup: [
-          { table: 'crove_projects.project', values: project },
-          { table: 'crove_kernel.task', values: task },
-          { table: 'crove_projects.project_task', values: { org_id: o.id, id: randomUUID(), project_id: project.id, task_id: task.id } },
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_kernel.task', values: task },
+          { table: 'ludy_projects.project_task', values: { org_id: o.id, id: randomUUID(), project_id: project.id, task_id: task.id } },
         ],
         row: {
           org_id: o.id,
@@ -4795,11 +5869,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // eSign Slice 1 (docs/plan/esign.md section 2.1, #3330 / #3323): Vy's tainted field proposals and clause summaries, tied to an envelope.
-  'crove_sign.ai_analysis': {
+  'ludy_sign.ai_analysis': {
     make: (o) => {
       const envelope = signEnvelopeRow(o);
       return {
-        setup: [{ table: 'crove_sign.envelope', values: envelope }],
+        setup: [{ table: 'ludy_sign.envelope', values: envelope }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -4813,7 +5887,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // Definer-only machinery (eSign Slice 5c, #4441, step 0 via #4438): scoped org API keys storing SHA-256 key hashes only.
-  'crove_sign.api_key': {
+  'ludy_sign.api_key': {
     make: (o) => ({
       row: {
         org_id: o.id,
@@ -4826,8 +5900,32 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
+  // eSign Slice 8a (#6296, step 1 of 2): bulk send batch header bound to an active, inspected template with one dynamic external role; agent reads none.
+  'ludy_sign.bulk_send': {
+    make: (o) => {
+      const { setup, bulkSend } = signBulkSendSetup(o);
+      return { setup, row: bulkSend };
+    },
+  },
+  // eSign Slice 8a (#6296, step 1 of 2): per-recipient fan-out row bound to one bulk send batch; agent reads none.
+  'ludy_sign.bulk_send_recipient': {
+    make: (o) => {
+      const { setup, bulkSend } = signBulkSendSetup(o);
+      return {
+        setup: [...setup, { table: 'ludy_sign.bulk_send', values: bulkSend }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          bulk_send_id: bulkSend.id,
+          row_index: 1,
+          recipient_name: 'RLS matrix recipient',
+          recipient_email: 'recipient@rls.test',
+        },
+      };
+    },
+  },
   // Definer-only machinery (eSign Slice 2c, #3510): org-level remote CA credentials with encrypted secret_envelope.
-  'crove_sign.ca_connection': {
+  'ludy_sign.ca_connection': {
     make: (o) => {
       const row = signCaConnectionRow(o);
       if (!signCaConnectionOf.has(o.id)) signCaConnectionOf.set(o.id, row.id);
@@ -4835,20 +5933,20 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // eSign Slice 2c (#3510): asynchronous external CA signing transaction log bound to an envelope, signer, and CA connection.
-  'crove_sign.ca_signing_request': {
+  'ludy_sign.ca_signing_request': {
     make: (o) => {
       const envelope = signEnvelopeRow(o);
       const signer = signSignerRow(o.id, envelope.id);
       let caConnectionId = signCaConnectionOf.get(o.id);
       const setup: Row[] = [
-        { table: 'crove_sign.envelope', values: envelope },
-        { table: 'crove_sign.signer', values: signer },
+        { table: 'ludy_sign.envelope', values: envelope },
+        { table: 'ludy_sign.signer', values: signer },
       ];
       if (!caConnectionId) {
         const caConnection = signCaConnectionRow(o);
         caConnectionId = caConnection.id;
         signCaConnectionOf.set(o.id, caConnectionId);
-        setup.push({ table: 'crove_sign.ca_connection', values: caConnection });
+        setup.push({ table: 'ludy_sign.ca_connection', values: caConnection });
       }
       return {
         setup,
@@ -4868,7 +5966,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // eSign Slice 6d (#4723, step 0): org-level default/backup VietQR bank profile managed by owners/admins; readable by org members and system, agent reads none. is_default='false' avoids partial unique default index collisions across matrix rows.
-  'crove_sign.deposit_profile': {
+  'ludy_sign.deposit_profile': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => ({
       row: {
@@ -4883,15 +5981,55 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
-  // eSign Slice 1 (#3330 / #3323): a signing packet whose source_file_id is a logical ref to crove_kernel.file (no cross-module FK).
-  'crove_sign.envelope': { make: (o) => ({ row: signEnvelopeRow(o) }) },
+  // eSign Slice 1 (#3330 / #3323): a signing packet whose source_file_id is a logical ref to ludy_kernel.file (no cross-module FK).
+  'ludy_sign.envelope': { make: (o) => ({ row: signEnvelopeRow(o) }) },
+  // eSign Slice 9a (#6346, step 0): pre-send internal approval step bound to a draft envelope; agent reads none.
+  'ludy_sign.envelope_approval_step': {
+    make: (o) => {
+      const envelope = signEnvelopeRow(o);
+      return {
+        setup: [{ table: 'ludy_sign.envelope', values: envelope }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          envelope_id: envelope.id,
+          round: 1,
+          step_order: 1,
+          approver_user_id: o.owner,
+          status: 'pending',
+        },
+      };
+    },
+  },
+  // #6022 Slice 7c-2 (eSign Wave 2): signer-side clause Q&A comment bound to an envelope and signer; agent reads none.
+  'ludy_sign.envelope_comment': {
+    make: (o) => {
+      const envelope = signEnvelopeRow(o);
+      const signer = signSignerRow(o.id, envelope.id);
+      return {
+        setup: [
+          { table: 'ludy_sign.envelope', values: envelope },
+          { table: 'ludy_sign.signer', values: signer },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          envelope_id: envelope.id,
+          signer_id: signer.id,
+          author_type: 'signer',
+          body: 'RLS matrix clause question',
+          tainted: 'true',
+        },
+      };
+    },
+  },
   // eSign Slice 6d (#4723, step 0): optional non-custodial post-sign deposit instruction bound to a non-confidential envelope; agent reads none.
-  'crove_sign.envelope_deposit': {
+  'ludy_sign.envelope_deposit': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const envelope = signEnvelopeRow(o);
       return {
-        setup: [{ table: 'crove_sign.envelope', values: envelope }],
+        setup: [{ table: 'ludy_sign.envelope', values: envelope }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -4905,12 +6043,12 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // eSign Slice 6c (#4722, step 0): ordered child PDF parts (1..5) bound to one eSign envelope.
-  'crove_sign.envelope_document': {
+  'ludy_sign.envelope_document': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const envelope = signEnvelopeRow(o);
       return {
-        setup: [{ table: 'crove_sign.envelope', values: envelope }],
+        setup: [{ table: 'ludy_sign.envelope', values: envelope }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -4927,11 +6065,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // eSign Slice 4e (#3821): post-signature agreement terms, renewal notice windows, and milestone obligations bound to an envelope.
-  'crove_sign.envelope_obligation': {
+  'ludy_sign.envelope_obligation': {
     make: (o) => {
       const envelope = signEnvelopeRow(o);
       return {
-        setup: [{ table: 'crove_sign.envelope', values: envelope }],
+        setup: [{ table: 'ludy_sign.envelope', values: envelope }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -4950,15 +6088,32 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #6023 Slice 7c-4 (eSign Wave 2): per-page extracted PDF/DOCX text for Contract Vault full-text search; agent reads none.
+  'ludy_sign.envelope_page_text': {
+    make: (o) => {
+      const envelope = signEnvelopeRow(o);
+      return {
+        setup: [{ table: 'ludy_sign.envelope', values: envelope }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          envelope_id: envelope.id,
+          doc_index: 1,
+          page_number: 1,
+          page_text: 'RLS matrix page text',
+        },
+      };
+    },
+  },
   // eSign Slice 1 (#3330 / #3323): placed signature/input field on a PDF page assigned to one signer.
-  'crove_sign.field': {
+  'ludy_sign.field': {
     make: (o) => {
       const envelope = signEnvelopeRow(o);
       const signer = signSignerRow(o.id, envelope.id);
       return {
         setup: [
-          { table: 'crove_sign.envelope', values: envelope },
-          { table: 'crove_sign.signer', values: signer },
+          { table: 'ludy_sign.envelope', values: envelope },
+          { table: 'ludy_sign.signer', values: signer },
         ],
         row: {
           org_id: o.id,
@@ -4978,7 +6133,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // eSign Slice 5e (#4443, step 0 via #4438): sender-side KYC attachment verification check bound to an envelope, an attachment field, and a file.
-  'crove_sign.kyc_check': {
+  'ludy_sign.kyc_check': {
     make: (o) => {
       const envelope = signEnvelopeRow(o);
       const signer = signSignerRow(o.id, envelope.id);
@@ -4998,9 +6153,9 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
       return {
         setup: [
-          { table: 'crove_sign.envelope', values: envelope },
-          { table: 'crove_sign.signer', values: signer },
-          { table: 'crove_sign.field', values: field },
+          { table: 'ludy_sign.envelope', values: envelope },
+          { table: 'ludy_sign.signer', values: signer },
+          { table: 'ludy_sign.field', values: field },
         ],
         row: {
           org_id: o.id,
@@ -5017,7 +6172,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // eSign Slice 4a (#3817): a member's own saved handwritten or typed signature and initials (one row per member and kind), read and written by that member alone in a user context.
-  'crove_sign.member_signature': {
+  'ludy_sign.member_signature': {
     noInsertControl:
       'one saved row per member and kind (UNIQUE (org_id, user_id, kind)); a member writes their own through sign.member_signature.upsert (stamps-and-saved-signatures.db.test.ts tests it)',
     make: (o) => ({
@@ -5035,7 +6190,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     }),
   },
   // eSign Slice 4a (#3817): corporate or title stamp image managed by owners and admins and readable by org members and the system export context.
-  'crove_sign.org_stamp': {
+  'ludy_sign.org_stamp': {
     make: (o) => ({
       row: {
         org_id: o.id,
@@ -5053,11 +6208,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     }),
   },
   // eSign Slice 5d (#4442, step 0 via #4438): contract playbook evaluation findings bound to one envelope.
-  'crove_sign.playbook_check': {
+  'ludy_sign.playbook_check': {
     make: (o) => {
       const envelope = signEnvelopeRow(o);
       return {
-        setup: [{ table: 'crove_sign.envelope', values: envelope }],
+        setup: [{ table: 'ludy_sign.envelope', values: envelope }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -5071,7 +6226,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // eSign Slice 5d (#4442, step 0 via #4438): org-editable SME contract playbook checklist rule.
-  'crove_sign.playbook_rule': {
+  'ludy_sign.playbook_rule': {
     make: (o) => ({
       row: {
         org_id: o.id,
@@ -5086,21 +6241,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     }),
   },
   // eSign Slice 1 (#3330 / #3323): recipient required to sign an envelope.
-  'crove_sign.signer': {
+  'ludy_sign.signer': {
     make: (o) => {
       const envelope = signEnvelopeRow(o);
       return {
-        setup: [{ table: 'crove_sign.envelope', values: envelope }],
+        setup: [{ table: 'ludy_sign.envelope', values: envelope }],
         row: signSignerRow(o.id, envelope.id),
       };
     },
   },
   // eSign Slice 1 (#3330 / #3323): append-only, hash-chained audit event per envelope (unique seq per envelope).
-  'crove_sign.signing_event': {
+  'ludy_sign.signing_event': {
     make: (o) => {
       const envelope = signEnvelopeRow(o);
       return {
-        setup: [{ table: 'crove_sign.envelope', values: envelope }],
+        setup: [{ table: 'ludy_sign.envelope', values: envelope }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -5117,16 +6272,16 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // Definer-only machinery (#3330 / #3323): short-lived hashed email OTP records bound to a signer and signing token.
-  'crove_sign.signing_otp': {
+  'ludy_sign.signing_otp': {
     make: (o) => {
       const envelope = signEnvelopeRow(o);
       const signer = signSignerRow(o.id, envelope.id);
       const token = signTokenRow(o.id, envelope.id, signer.id, o.owner);
       return {
         setup: [
-          { table: 'crove_sign.envelope', values: envelope },
-          { table: 'crove_sign.signer', values: signer },
-          { table: 'crove_sign.signing_token', values: token },
+          { table: 'ludy_sign.envelope', values: envelope },
+          { table: 'ludy_sign.signer', values: signer },
+          { table: 'ludy_sign.signing_token', values: token },
         ],
         row: {
           org_id: o.id,
@@ -5142,27 +6297,43 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // Definer-only machinery (#3330 / #3323): hashed single-use access capabilities backing /-/sign#<token>.
-  'crove_sign.signing_token': {
+  'ludy_sign.signing_token': {
     make: (o) => {
       const envelope = signEnvelopeRow(o);
       const signer = signSignerRow(o.id, envelope.id);
       return {
         setup: [
-          { table: 'crove_sign.envelope', values: envelope },
-          { table: 'crove_sign.signer', values: signer },
+          { table: 'ludy_sign.envelope', values: envelope },
+          { table: 'ludy_sign.signer', values: signer },
         ],
         row: signTokenRow(o.id, envelope.id, signer.id, o.owner),
       };
     },
   },
-  // eSign Slice 2a (#3510): reusable signing template whose source_file_id is a logical ref to crove_kernel.file.
-  'crove_sign.template': { make: (o) => ({ row: signTemplateRow(o) }) },
-  // Definer-only machinery (eSign Slice 2a, #3510): hashed capability tokens (token_sha256) for public self-service template links.
-  'crove_sign.template_direct_link': {
+  // eSign Slice 2a (#3510): reusable signing template whose source_file_id is a logical ref to ludy_kernel.file.
+  'ludy_sign.template': { make: (o) => ({ row: signTemplateRow(o) }) },
+  // eSign Slice 9a (#6346, step 0): default internal pre-send approver configured on a template; agent reads none.
+  'ludy_sign.template_approver': {
     make: (o) => {
       const template = signTemplateRow(o);
       return {
-        setup: [{ table: 'crove_sign.template', values: template }],
+        setup: [{ table: 'ludy_sign.template', values: template }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          template_id: template.id,
+          step_order: 1,
+          approver_user_id: o.owner,
+        },
+      };
+    },
+  },
+  // Definer-only machinery (eSign Slice 2a, #3510): hashed capability tokens (token_sha256) for public self-service template links.
+  'ludy_sign.template_direct_link': {
+    make: (o) => {
+      const template = signTemplateRow(o);
+      return {
+        setup: [{ table: 'ludy_sign.template', values: template }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -5175,12 +6346,12 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // eSign Slice 7a-2 (#5435 / #5437, step 0): ordered child PDF/DOCX parts (1..5) bound to one eSign template.
-  'crove_sign.template_document': {
+  'ludy_sign.template_document': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
       const template = signTemplateRow(o);
       return {
-        setup: [{ table: 'crove_sign.template', values: template }],
+        setup: [{ table: 'ludy_sign.template', values: template }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -5197,14 +6368,14 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // eSign Slice 2a (#3510): normalized PDF field placeholder tied to a template and one template role.
-  'crove_sign.template_field': {
+  'ludy_sign.template_field': {
     make: (o) => {
       const template = signTemplateRow(o);
       const templateRole = signTemplateRoleRow(o.id, template.id);
       return {
         setup: [
-          { table: 'crove_sign.template', values: template },
-          { table: 'crove_sign.template_role', values: templateRole },
+          { table: 'ludy_sign.template', values: template },
+          { table: 'ludy_sign.template_role', values: templateRole },
         ],
         row: {
           org_id: o.id,
@@ -5223,29 +6394,29 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // eSign Slice 2a (#3510): reusable signer role preset on a template.
-  'crove_sign.template_role': {
+  'ludy_sign.template_role': {
     make: (o) => {
       const template = signTemplateRow(o);
       return {
-        setup: [{ table: 'crove_sign.template', values: template }],
+        setup: [{ table: 'ludy_sign.template', values: template }],
         row: signTemplateRoleRow(o.id, template.id),
       };
     },
   },
   // Definer-only machinery (eSign Slice 5b, #4440, step 0 via #4438): outbound webhook endpoint with broker-sealed HMAC secret_envelope.
-  'crove_sign.webhook': {
+  'ludy_sign.webhook': {
     make: (o) => ({ row: signWebhookRow(o) }),
   },
   // Definer-only machinery (eSign Slice 5b, #4440, step 0 via #4438): outbound webhook delivery log carrying safe metadata only.
-  'crove_sign.webhook_delivery': {
+  'ludy_sign.webhook_delivery': {
     make: (o) => {
       const envelope = signEnvelopeRow(o);
       const webhook = signWebhookRow(o);
       const id = randomUUID();
       return {
         setup: [
-          { table: 'crove_sign.envelope', values: envelope },
-          { table: 'crove_sign.webhook', values: webhook },
+          { table: 'ludy_sign.envelope', values: envelope },
+          { table: 'ludy_sign.webhook', values: webhook },
         ],
         row: {
           org_id: o.id,
@@ -5267,97 +6438,97 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // A channel's daily count of followers (#645), recorded by the worker: one per channel and day.
-  'crove_social.account_snapshot': {
+  'ludy_social.account_snapshot': {
     make: (o) => {
       const connection = channelConnectionRow(o);
       return {
-        setup: [{ table: 'crove_kernel.channel_connection', values: connection }],
+        setup: [{ table: 'ludy_kernel.channel_connection', values: connection }],
         row: { org_id: o.id, id: randomUUID(), channel_connection_id: connection.id, captured_on: '2026-10-20', followers: 120 },
       };
     },
   },
   // A banned or sensitive phrase of the org (#1055), warned or blocked before approval. One per normalized phrase and
   // org, so each row gets its own phrase however many rows an org gets.
-  'crove_social.banned_word': {
+  'ludy_social.banned_word': {
     make: (o) => {
       const phrase = `rls matrix ${tag()}`;
       return { row: { org_id: o.id, id: randomUUID(), phrase, normalized: phrase, level: 'warn', created_by: o.owner } };
     },
   },
   // An org's link-in-bio page (#707), and a day's clicks on one of its links; only the page's definer counts clicks.
-  'crove_social.bio_click': {
+  'ludy_social.bio_click': {
     make: (o) => {
       const page = socialBioPageRow(o);
-      return { setup: [{ table: 'crove_social.bio_page', values: page }], row: { org_id: o.id, page_id: page.id, target: 'button:0', day: '2026-10-20', clicks: 2 } };
+      return { setup: [{ table: 'ludy_social.bio_page', values: page }], row: { org_id: o.id, page_id: page.id, target: 'button:0', day: '2026-10-20', clicks: 2 } };
     },
     noInsertControl: 'only the bio page definer counts clicks, for a visitor following a link; tenant roles may only read them',
   },
-  'crove_social.bio_page': { make: (o) => ({ row: socialBioPageRow(o) }) },
+  'ludy_social.bio_page': { make: (o) => ({ row: socialBioPageRow(o) }) },
   // The org's brand voice for AI drafts, or one channel's (#741).
-  'crove_social.brand_voice': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), description: 'RLS matrix voice', updated_by: o.owner } }) },
+  'ludy_social.brand_voice': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), description: 'RLS matrix voice', updated_by: o.owner } }) },
   // A private calendar feed of the org's posts (#862): the SHA-256 of its token, who made it, its revocation.
-  'crove_social.calendar_feed': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), token_sha256: hex64(), created_by: o.owner } }) },
+  'ludy_social.calendar_feed': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), token_sha256: hex64(), created_by: o.owner } }) },
   // A team's note on calendar dates (#794): a title over one day or a range, with a colour from the app's palette.
-  'crove_social.calendar_note': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), starts_on: '2026-10-20', ends_on: '2026-10-22', title: 'RLS matrix note', created_by: o.owner, updated_by: o.owner } }) },
+  'ludy_social.calendar_note': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), starts_on: '2026-10-20', ends_on: '2026-10-22', title: 'RLS matrix note', created_by: o.owner, updated_by: o.owner } }) },
   // A channel's options for the composer (#1120, a Pinterest board's sections), cached per connection and kind: asked
   // for by a member, filled in by the worker. One row per connection and kind, so each row gets its own fresh
   // connection however many rows an org gets.
-  'crove_social.channel_option': {
+  'ludy_social.channel_option': {
     make: (o) => {
       const connection = channelConnectionRow(o);
       return {
-        setup: [{ table: 'crove_kernel.channel_connection', values: connection }],
+        setup: [{ table: 'ludy_kernel.channel_connection', values: connection }],
         row: { org_id: o.id, id: randomUUID(), channel_connection_id: connection.id, kind: 'pinterest_section', status: 'pending', requested_at: new Date().toISOString() },
       };
     },
   },
   // The review policy of a channel (S9, issue #394): how many people approve a variant, and whether its reviewers
   // are reminded (#703), one row per connection.
-  'crove_social.channel_policy': {
+  'ludy_social.channel_policy': {
     make: (o) => {
       const connection = channelConnectionRow(o);
       return {
-        setup: [{ table: 'crove_kernel.channel_connection', values: connection }],
+        setup: [{ table: 'ludy_kernel.channel_connection', values: connection }],
         row: { org_id: o.id, channel_connection_id: connection.id, approvals_required: 2, updated_by: o.owner },
       };
     },
   },
   // A saved set of channels for the composer (#774): a name and the connections it picks.
-  'crove_social.channel_set': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), name: `RLS matrix set ${randomUUID().slice(0, 6)}`, updated_by: o.owner } }) },
+  'ludy_social.channel_set': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), name: `RLS matrix set ${randomUUID().slice(0, 6)}`, updated_by: o.owner } }) },
   // The org's team chat for Social alerts (#863): a Telegram or Discord target, sealed, and the kinds it gets.
-  'crove_social.chat_alert': { make: (o) => ({ row: chatAlertRow(o) }) },
+  'ludy_social.chat_alert': { make: (o) => ({ row: chatAlertRow(o) }) },
   // Definer-only machinery: the sealed target of the org's team chat alert (#863), one row per alert. The envelope is
   // opaque bytes here; only the vault in the worker opens a real one.
-  'crove_social.chat_alert_target': {
+  'ludy_social.chat_alert_target': {
     make: (o) => {
       const alert = chatAlertRow(o);
       return {
-        setup: [{ table: 'crove_social.chat_alert', values: alert }],
+        setup: [{ table: 'ludy_social.chat_alert', values: alert }],
         row: { org_id: o.id, alert_id: alert.id, key_id: 'rls-matrix', envelope: '\\x00' },
       };
     },
   },
   // The weekly digest's sent marker (#1104): the worker's sweep writes one row per org and ISO week, so each row gets
   // its own week however many rows an org gets.
-  'crove_social.digest_week': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), iso_week: `${digestWeekYear++}-W01` } }) },
+  'ludy_social.digest_week': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), iso_week: `${digestWeekYear++}-W01` } }) },
   // The worker's last bring-in of a channel's posts published outside Crove (#1054): one row per connection, so each
   // row gets its own fresh connection.
-  'crove_social.external_import': {
+  'ludy_social.external_import': {
     make: (o) => {
       const connection = channelConnectionRow(o);
       return {
-        setup: [{ table: 'crove_kernel.channel_connection', values: connection }],
+        setup: [{ table: 'ludy_kernel.channel_connection', values: connection }],
         row: { org_id: o.id, id: randomUUID(), channel_connection_id: connection.id, found: 2 },
       };
     },
   },
   // A post a channel published outside Crove (#1054), brought in by the worker for its counts: one row per connection
   // and platform id.
-  'crove_social.external_post': {
+  'ludy_social.external_post': {
     make: (o) => {
       const connection = channelConnectionRow(o);
       return {
-        setup: [{ table: 'crove_kernel.channel_connection', values: connection }],
+        setup: [{ table: 'ludy_kernel.channel_connection', values: connection }],
         row: { org_id: o.id, id: randomUUID(), channel_connection_id: connection.id, external_post_id: `rls_${tag()}`, published_at: '2026-10-20T00:00:00Z' },
       };
     },
@@ -5365,63 +6536,63 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // A metrics snapshot of a published variant (S8, issue #238): append-only, one per capture key.
   // An org's label for posts (#639): a name and a colour from the app's palette.
   // A blog feed an org drafts posts from (#708).
-  'crove_social.feed': { make: (o) => ({ row: socialFeedRow(o) }) },
+  'ludy_social.feed': { make: (o) => ({ row: socialFeedRow(o) }) },
   // An item of a feed, once it became a draft (#708).
-  'crove_social.feed_item': {
+  'ludy_social.feed_item': {
     make: (o) => {
       const feed = socialFeedRow(o);
-      return { setup: [{ table: 'crove_social.feed', values: feed }], row: { org_id: o.id, feed_id: feed.id, item_key: hex64(), title: 'RLS matrix item' } };
+      return { setup: [{ table: 'ludy_social.feed', values: feed }], row: { org_id: o.id, feed_id: feed.id, item_key: hex64(), title: 'RLS matrix item' } };
     },
   },
   // The org's monthly goals (#1056), for the whole org (no connection) or one channel: one row per scope, so each row
   // gets its own fresh connection however many rows an org gets.
-  'crove_social.goal': {
+  'ludy_social.goal': {
     make: (o) => {
       const connection = channelConnectionRow(o);
       return {
-        setup: [{ table: 'crove_kernel.channel_connection', values: connection }],
+        setup: [{ table: 'ludy_kernel.channel_connection', values: connection }],
         row: { org_id: o.id, id: randomUUID(), connection_id: connection.id, posts: 12, created_by: o.owner, updated_by: o.owner },
       };
     },
   },
   // An idea on the Social ideas board (#701), before it becomes a draft.
-  'crove_social.idea': { make: (o) => ({ row: socialIdeaRow(o) }) },
+  'ludy_social.idea': { make: (o) => ({ row: socialIdeaRow(o) }) },
   // A label on an idea (#701).
-  'crove_social.idea_label': {
+  'ludy_social.idea_label': {
     make: (o) => {
       const idea = socialIdeaRow(o);
       const label = socialLabelRow(o);
       return {
         setup: [
-          { table: 'crove_social.idea', values: idea },
-          { table: 'crove_social.label', values: label },
+          { table: 'ludy_social.idea', values: idea },
+          { table: 'ludy_social.label', values: label },
         ],
         row: { org_id: o.id, idea_id: idea.id, label_id: label.id },
       };
     },
   },
-  'crove_social.label': { make: (o) => ({ row: socialLabelRow(o) }) },
+  'ludy_social.label': { make: (o) => ({ row: socialLabelRow(o) }) },
   // A link's preview card (#641), cached per org and URL: asked for by a member, filled in by the worker.
-  'crove_social.link_preview': {
+  'ludy_social.link_preview': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), url: `https://example.com/rls-${tag()}`, url_sha256: hex64(), status: 'pending', requested_at: new Date().toISOString() } }),
   },
   // A library file taken out of the Social pickers (#1302): at most one archive row per file (a unique key), so every
   // row gets a file of its own.
-  'crove_social.media_archive': {
+  'ludy_social.media_archive': {
     make: (o) => {
       const sha256 = hex64();
       const file = { org_id: o.id, id: randomUUID(), sha256, storage_key: `org/${o.id}/${sha256}`, filename: 'archived.jpg', content_type: 'image/jpeg', size_bytes: 1, source: 'social' };
-      return { setup: [{ table: 'crove_kernel.file', values: file }], row: { org_id: o.id, id: randomUUID(), file_id: file.id, archived_by: o.owner } };
+      return { setup: [{ table: 'ludy_kernel.file', values: file }], row: { org_id: o.id, id: randomUUID(), file_id: file.id, archived_by: o.owner } };
     },
   },
   // The credit of a library file saved from a stock photo site (#1106): the photographer, the photo's page and its
   // description, one per file. Each row gets a file of its own, since a file has at most one.
-  'crove_social.media_attribution': {
+  'ludy_social.media_attribution': {
     make: (o) => {
       const sha256 = hex64();
       const file = { org_id: o.id, id: randomUUID(), sha256, storage_key: `org/${o.id}/${sha256}`, filename: 'stock.jpg', content_type: 'image/jpeg', size_bytes: 1, source: 'social' };
       return {
-        setup: [{ table: 'crove_kernel.file', values: file }],
+        setup: [{ table: 'ludy_kernel.file', values: file }],
         row: {
           org_id: o.id,
           id: randomUUID(),
@@ -5438,37 +6609,37 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // A tag on a media library file (#904): one name per file (case-insensitive), so every row gets its own name.
-  'crove_social.media_tag': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), file_id: o.file, tag: `rls-${tag()}`, created_by: o.owner } }) },
-  'crove_social.metric_snapshot': {
+  'ludy_social.media_tag': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), file_id: o.file, tag: `rls-${tag()}`, created_by: o.owner } }) },
+  'ludy_social.metric_snapshot': {
     make: (o) => {
       const { setup, variant } = socialVariantRows(o);
       return {
-        setup: [...setup, { table: 'crove_social.post_variant', values: variant }],
+        setup: [...setup, { table: 'ludy_social.post_variant', values: variant }],
         row: { org_id: o.id, variant_id: variant.id, capture_key: `rls-${tag()}`, metrics: '{}' },
       };
     },
   },
   // A notification for one member (#637), written once per event and person. A restrictive policy shows each member
   // only their own; the factory's rows belong to the owner, the user every member-context actor enters as.
-  'crove_social.notification': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), user_id: o.owner, kind: 'comment', event_id: randomUUID() } }) },
+  'ludy_social.notification': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), user_id: o.owner, kind: 'comment', event_id: randomUUID() } }) },
   // A member who turned Social emails off (#579), under the same restrictive policy as the mutes.
-  'crove_social.notification_mail_off': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), user_id: o.owner } }) },
+  'ludy_social.notification_mail_off': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), user_id: o.owner } }) },
   // A kind of notification a member turned off (#637), under the same restrictive policy. One row per member and kind:
   // an org's first row (the seeded one) takes the first kind, every later row (a probe, rolled back) another one.
-  'crove_social.notification_mute': {
+  'ludy_social.notification_mute': {
     make: (o) => {
       const n = muteRows.get(o.id) ?? 0;
       muteRows.set(o.id, n + 1);
       return { row: { org_id: o.id, user_id: o.owner, kind: MUTE_KINDS[n === 0 ? 0 : 1 + ((n - 1) % (MUTE_KINDS.length - 1))] ?? 'comment' } };
     },
   },
-  'crove_social.post': { make: (o) => ({ row: socialPostRow(o) }) },
+  'ludy_social.post': { make: (o) => ({ row: socialPostRow(o) }) },
   // Append-only review decisions: tenant roles may only read and insert.
-  'crove_social.post_approval': {
+  'ludy_social.post_approval': {
     make: (o) => {
       const { setup, variant } = socialVariantRows(o);
       return {
-        setup: [...setup, { table: 'crove_social.post_variant', values: variant }],
+        setup: [...setup, { table: 'ludy_social.post_variant', values: variant }],
         row: {
           org_id: o.id,
           post_id: variant.post_id,
@@ -5483,37 +6654,37 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // An internal comment on a post (#582), by a member, never published.
-  'crove_social.post_comment': {
+  'ludy_social.post_comment': {
     make: (o) => {
       const post = socialPostRow(o);
       return {
-        setup: [{ table: 'crove_social.post', values: post }],
+        setup: [{ table: 'ludy_social.post', values: post }],
         row: { org_id: o.id, post_id: post.id, author_user_id: o.owner, body: 'RLS matrix comment' },
       };
     },
   },
   // An image of a post (issue #372): a file of the org, at a position in the post's media list.
   // A label on a post (#639).
-  'crove_social.post_label': {
+  'ludy_social.post_label': {
     make: (o) => {
       const post = socialPostRow(o);
       const label = socialLabelRow(o);
       return {
         setup: [
-          { table: 'crove_social.post', values: post },
-          { table: 'crove_social.label', values: label },
+          { table: 'ludy_social.post', values: post },
+          { table: 'ludy_social.label', values: label },
         ],
         row: { org_id: o.id, post_id: post.id, label_id: label.id },
       };
     },
   },
-  'crove_social.post_media': {
+  'ludy_social.post_media': {
     make: (o) => {
       const post = socialPostRow(o);
-      return { setup: [{ table: 'crove_social.post', values: post }], row: { org_id: o.id, post_id: post.id, file_id: o.file, position: 1 } };
+      return { setup: [{ table: 'ludy_social.post', values: post }], row: { org_id: o.id, post_id: post.id, file_id: o.file, position: 1 } };
     },
   },
-  'crove_social.post_variant': {
+  'ludy_social.post_variant': {
     make: (o) => {
       const { setup, variant } = socialVariantRows(o);
       return { setup, row: variant };
@@ -5521,33 +6692,33 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // A saved version of a post's content (#1021), numbered per post. Each row gets its own post, so the per-post unique
   // number never collides however many rows an org gets.
-  'crove_social.post_version': {
+  'ludy_social.post_version': {
     make: (o) => {
       const post = socialPostRow(o);
       return {
-        setup: [{ table: 'crove_social.post', values: post }],
+        setup: [{ table: 'ludy_social.post', values: post }],
         row: { org_id: o.id, id: randomUUID(), post_id: post.id, number: 1, revision: 1, body: 'RLS matrix version', created_by: o.owner },
       };
     },
   },
   // A hold on all of an org's publishing (#946), by an owner or admin with a reason. The commands keep one live hold per
   // org under an advisory lock; the table has no unique index, so an org's rows may all be live.
-  'crove_social.publish_hold': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), reason: `RLS matrix hold ${tag()}`, held_by: o.owner } }) },
+  'ludy_social.publish_hold': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), reason: `RLS matrix hold ${tag()}`, held_by: o.owner } }) },
   // One queue per connection, so every queue row gets its own connection.
-  'crove_social.queue': {
+  'ludy_social.queue': {
     make: (o) => {
       const connection = channelConnectionRow(o);
-      return { setup: [{ table: 'crove_kernel.channel_connection', values: connection }], row: { org_id: o.id, channel_connection_id: connection.id } };
+      return { setup: [{ table: 'ludy_kernel.channel_connection', values: connection }], row: { org_id: o.id, channel_connection_id: connection.id } };
     },
   },
-  'crove_social.queue_slot': {
+  'ludy_social.queue_slot': {
     make: (o) => {
       const connection = channelConnectionRow(o);
       const queue = { org_id: o.id, id: randomUUID(), channel_connection_id: connection.id };
       return {
         setup: [
-          { table: 'crove_kernel.channel_connection', values: connection },
-          { table: 'crove_social.queue', values: queue },
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_social.queue', values: queue },
         ],
         row: { org_id: o.id, queue_id: queue.id, weekday: 1, minute: 540 },
       };
@@ -5556,23 +6727,23 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // An org's white-label branding of its client reports (#1053): a display name, the logo as a small inline data URL
   // (here the eight bytes of a PNG signature), an accent colour. The commands keep one per org under an advisory lock;
   // the table has no unique index, so an org may get several rows.
-  'crove_social.report_branding': {
+  'ludy_social.report_branding': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), display_name: `RLS agency ${tag()}`, logo: 'data:image/png;base64,iVBORw0KGgo=', accent: '#1d4ed8', updated_by: o.owner } }),
   },
   // A client report link of a period (#643): the SHA-256 of its token, the period, the channels (none: all), an expiry.
-  'crove_social.report_link': {
+  'ludy_social.report_link': {
     make: (o) => ({
       row: { org_id: o.id, id: randomUUID(), token_sha256: hex64(), period_start: '2026-10-01T00:00:00Z', period_end: '2026-11-01T00:00:00Z', created_by: o.owner, expires_at: new Date(Date.now() + 86_400_000).toISOString() },
     }),
   },
   // A schedule that mails the client report (#704): weekly or monthly, its period, channels and recipients.
-  'crove_social.report_schedule': { make: (o) => ({ row: socialReportScheduleRow(o) }) },
+  'ludy_social.report_schedule': { make: (o) => ({ row: socialReportScheduleRow(o) }) },
   // One time a schedule sent (or a test send): the period, written by the worker or an owner's test.
-  'crove_social.report_schedule_run': {
+  'ludy_social.report_schedule_run': {
     make: (o) => {
       const schedule = socialReportScheduleRow(o);
       return {
-        setup: [{ table: 'crove_social.report_schedule', values: schedule }],
+        setup: [{ table: 'ludy_social.report_schedule', values: schedule }],
         row: { org_id: o.id, id: randomUUID(), schedule_id: schedule.id, kind: 'scheduled', period_start: '2026-10-12T00:00:00Z', period_end: '2026-10-19T00:00:00Z' },
       };
     },
@@ -5580,24 +6751,24 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // An item of the org's review checklist (#1105), ticked by a reviewer before approving: for every channel (no
   // connection) or one channel, at a position. The table has no unique index (the commands keep at most 10 items per
   // org under an advisory lock), so the rows of an org may share a position; each row gets its own fresh connection.
-  'crove_social.review_check': {
+  'ludy_social.review_check': {
     make: (o) => {
       const connection = channelConnectionRow(o);
       return {
-        setup: [{ table: 'crove_kernel.channel_connection', values: connection }],
+        setup: [{ table: 'ludy_kernel.channel_connection', values: connection }],
         row: { org_id: o.id, id: randomUUID(), channel_connection_id: connection.id, position: 0, label: `RLS matrix check ${tag()}`, created_by: o.owner },
       };
     },
   },
   // What a client said through a review link (#589): only the review definer adds rows, for a client with the link;
   // members read them.
-  'crove_social.review_feedback': {
+  'ludy_social.review_feedback': {
     make: (o) => {
       const link = socialReviewLinkRow(o);
       return {
         setup: [
-          { table: 'crove_social.post', values: link.post },
-          { table: 'crove_social.review_link', values: link.row },
+          { table: 'ludy_social.post', values: link.post },
+          { table: 'ludy_social.review_link', values: link.row },
         ],
         row: { org_id: o.id, link_id: link.row.id, post_id: link.post.id, reviewer_name: 'RLS matrix client', verdict: 'comment', body: 'RLS matrix feedback' },
       };
@@ -5605,22 +6776,22 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     noInsertControl: 'only the review definer adds rows, for a client holding the link; tenant roles may only read them',
   },
   // A client review link of a post (#589): the hash of its token, its expiry (at most 31 days ahead) and its revocation.
-  'crove_social.review_link': {
+  'ludy_social.review_link': {
     make: (o) => {
       const link = socialReviewLinkRow(o);
-      return { setup: [{ table: 'crove_social.post', values: link.post }], row: link.row };
+      return { setup: [{ table: 'ludy_social.post', values: link.post }], row: link.row };
     },
   },
   // A post of a plan review link (#902): a plan link names no post, its posts are these rows, one per post of a link,
   // so every row gets its own link and post. Members read them; the create command adds them once.
-  'crove_social.review_link_post': {
+  'ludy_social.review_link_post': {
     make: (o) => {
       const post = socialPostRow(o);
       const link = { org_id: o.id, id: randomUUID(), kind: 'plan', token_sha256: hex64(), created_by: o.owner, expires_at: new Date(Date.now() + 86_400_000).toISOString() };
       return {
         setup: [
-          { table: 'crove_social.post', values: post },
-          { table: 'crove_social.review_link', values: link },
+          { table: 'ludy_social.post', values: post },
+          { table: 'ludy_social.review_link', values: link },
         ],
         row: { org_id: o.id, id: randomUUID(), link_id: link.id, post_id: post.id, position: 0 },
       };
@@ -5629,28 +6800,28 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // A member's saved view of the posts (#1300): a name and the filters it applies, private or shared with the org,
   // under a restrictive policy that shows a private view to its owner alone; the factory's rows belong to the owner,
   // the user every member-context actor enters as. One name per member, so every row gets its own.
-  'crove_social.saved_view': {
+  'ludy_social.saved_view': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), user_id: o.owner, name: `rls-${tag()}`, filters: '{"assignee":"me"}' } }),
   },
   // A saved snippet of text (#584): hashtags, a signature or a whole post to start from.
   // A post's link as Crove shortened it when the variant went out (#706); the worker writes it.
-  'crove_social.short_link': {
+  'ludy_social.short_link': {
     make: (o) => {
       const { setup, link } = socialShortLinkRows(o);
       return { setup, row: link };
     },
   },
   // A day's clicks on a short link (#706): only the redirect's definer counts them; members read them.
-  'crove_social.short_link_click': {
+  'ludy_social.short_link_click': {
     make: (o) => {
       const { setup, link } = socialShortLinkRows(o);
-      return { setup: [...setup, { table: 'crove_social.short_link', values: link }], row: { org_id: o.id, short_link_id: link.id, day: '2026-10-20', clicks: 3 } };
+      return { setup: [...setup, { table: 'ludy_social.short_link', values: link }], row: { org_id: o.id, short_link_id: link.id, day: '2026-10-20', clicks: 3 } };
     },
     noInsertControl: 'only the redirect definer counts clicks, for a visitor following the link; tenant roles may only read them',
   },
-  'crove_social.snippet': { make: (o) => ({ row: { org_id: o.id, name: `rls-${tag()}`, body: '#rls', created_by: o.owner } }) },
+  'ludy_social.snippet': { make: (o) => ({ row: { org_id: o.id, name: `rls-${tag()}`, body: '#rls', created_by: o.owner } }) },
   // The org's logo watermark for post images (#834): the logo file, a corner, a size and an opacity.
-  'crove_social.watermark': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), file_id: o.file, corner: 'bottom_right', scale_percent: 20, opacity_percent: 80, updated_by: o.owner } }) },
+  'ludy_social.watermark': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), file_id: o.file, corner: 'bottom_right', scale_percent: 20, opacity_percent: 80, updated_by: o.owner } }) },
 };
 
 function insertSql(row: Row): { text: string; values: Array<string | number> } {
@@ -5661,12 +6832,23 @@ function insertSql(row: Row): { text: string; values: Array<string | number> } {
   };
 }
 
+function updateSql(update: SetupUpdate): { text: string; values: Array<string | number> } {
+  const setEntries = Object.entries(update.set);
+  const whereEntries = Object.entries(update.where);
+  const setSql = setEntries.map(([c], i) => `"${c}" = $${i + 1}`).join(', ');
+  const whereSql = whereEntries.map(([c], i) => `"${c}" = $${setEntries.length + i + 1}`).join(' AND ');
+  return {
+    text: `UPDATE ${update.table} SET ${setSql} WHERE ${whereSql}`,
+    values: [...setEntries.map(([, v]) => v), ...whereEntries.map(([, v]) => v)],
+  };
+}
+
 interface Relation {
   name: string;
   kind: string;
   rls: boolean;
   owner: string;
-  // The column le_scope checks: legal_entity_id, id for crove_kernel.legal_entity, or null for an org-wide table.
+  // The column le_scope checks: legal_entity_id, id for ludy_kernel.legal_entity, or null for an org-wide table.
   entityColumn: string | null;
   // Whether the table has a nullable legal_entity_id (NULLABLE_ENTITY_SCOPED or NULLABLE_ENTITY_UNSCOPED).
   nullableEntity: boolean;
@@ -5675,7 +6857,7 @@ interface Relation {
 // Creates the database, applies the migrations and reads the catalog before the cases are collected, so every
 // relation with org_id becomes its own describe block.
 async function prepare() {
-  const dbName = `crove_test_rls_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_rls_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   const root = new pg.Client({ connectionString: ADMIN });
   await root.connect();
   await root.query(`CREATE DATABASE ${dbName}`);
@@ -5687,7 +6869,7 @@ async function prepare() {
   try {
     await migrate({ adminUrl, dir: MIGRATIONS });
     const dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     AI_RUN_FEATURE = (await aiRunFeature(admin)).cols ? { feature: 'notes.summary' } : {};
@@ -5695,7 +6877,7 @@ async function prepare() {
       `SELECT pg_catalog.format('%I.%I', n.nspname, c.relname) AS name, c.relkind::text AS kind, c.relrowsecurity AS rls,
               pg_catalog.pg_get_userbyid(c.relowner) AS owner,
               CASE
-                WHEN c.oid = 'crove_kernel.legal_entity'::regclass THEN 'id'
+                WHEN c.oid = 'ludy_kernel.legal_entity'::regclass THEN 'id'
                 WHEN EXISTS (
                   SELECT 1 FROM pg_catalog.pg_attribute a
                   WHERE a.attrelid = c.oid AND a.attname = 'legal_entity_id' AND a.attnotnull AND a.attnum > 0 AND NOT a.attisdropped)
@@ -5771,11 +6953,14 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
   // entity scope, so it must reach no row of another entity either; the org-wide member-mode actor above is an owner with scope '*'.
   let scopedVy: Actor;
   let scopedVyUser = '';
-  // Plain people of org A with no branch scope and no assigned role: an admin, a member and a viewer. The crove_hr tables are owner and admin only, so only the admin
+  // Plain people of org A with no branch scope and no assigned role: an admin, a member and a viewer. The ludy_hr tables are owner and admin only, so only the admin
   // reaches them (the check below, #2715).
   let adminPerson: Actor;
   let plainMember: Actor;
+  let plainMemberUser = '';
   let viewerPerson: Actor;
+  let invitedProjectMember: Actor;
+  let invitedProjectMemberUser = '';
   // privileges[table][role] = the table privileges the role holds.
   const privileges = new Map<string, Map<string, Set<Op>>>();
 
@@ -5786,16 +6971,24 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     return client;
   }
 
-  async function adminTx(rows: Row[]) {
-    await admin.query('BEGIN');
-    try {
-      for (const row of rows) {
+  async function adminTx(rows: Row[], updates?: SetupUpdate[], after?: Row[]) {
+    const insertRows = async (batch: Row[]) => {
+      for (const row of batch) {
         const q = insertSql(row);
         if (row.unguarded && !UNGUARDED_TABLES.has(row.table)) throw new Error(`${row.table} may not be seeded with its triggers set aside`);
         if (row.unguarded) await admin.query('SET LOCAL session_replication_role = replica');
         await admin.query(q.text, q.values);
         if (row.unguarded) await admin.query('SET LOCAL session_replication_role = DEFAULT');
       }
+    };
+    await admin.query('BEGIN');
+    try {
+      await insertRows(rows);
+      for (const update of updates ?? []) {
+        const q = updateSql(update);
+        await admin.query(q.text, q.values);
+      }
+      if (after?.length) await insertRows(after);
       await admin.query('COMMIT');
     } catch (error) {
       await admin.query('ROLLBACK');
@@ -5843,6 +7036,36 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     }
   }
 
+  // Runs a no-WHERE blind write in actor's open tx and asks admin via SKIP LOCKED which target IDs remained unlocked before ROLLBACK.
+  async function blindUntouchedIds(
+    actor: Actor,
+    table: string,
+    statement: string,
+    params: string[],
+    checkIds: string[],
+  ): Promise<string[]> {
+    const c = actor.client;
+    await c.query('BEGIN');
+    try {
+      await actor.enter(c);
+      await c.query(statement, params);
+      const { rows } = await admin.query<{ id: string }>(
+        `SELECT id::text AS id FROM ${table} WHERE org_id = $1 AND id = ANY($2::uuid[]) FOR UPDATE SKIP LOCKED`,
+        [orgs.A.id, checkIds],
+      );
+      return rows.map((r) => r.id).sort();
+    } finally {
+      await c.query('ROLLBACK');
+    }
+  }
+
+  function blindUpdateFor(table: string, colsList: string[], blindSet?: string): { sql: string; params: string[] } {
+    if (colsList.includes('org_id')) return { sql: `UPDATE ${table} SET org_id = $1`, params: [orgs.A.id] };
+    if (colsList.includes('updated_at')) return { sql: `UPDATE ${table} SET updated_at = $1::timestamptz`, params: ['2026-11-01T00:00:00Z'] };
+    if (blindSet) return { sql: `UPDATE ${table} SET ${blindSet}`, params: [] };
+    throw new Error(`${table} has updatable columns (${colsList.join(', ')}) without org_id or updated_at: add update.blindSet (constant assignment with no column read) to ROW_FACTORIES`);
+  }
+
   const can = (table: string, role: string, op: Op) => privileges.get(table)?.get(role)?.has(op) ?? false;
   // updatable[table][role] = the columns the role may update (all of them for a table-level grant).
   const updatable = new Map<string, Map<string, string[]>>();
@@ -5862,7 +7085,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
   // The org A rows the member-mode actor reads of a table: how many, which (by id, where the table has one) and how many rows org A has.
   async function memberVyVisible(table: string) {
     const rule =
-      table === 'crove_meetings.meeting' && memberVyReadCatalog.has('crove_meetings.meeting')
+      table === 'ludy_meetings.meeting' && memberVyReadCatalog.has('ludy_meetings.meeting')
         ? () => "t.visibility OPERATOR(pg_catalog.=) 'org'::text"
         : MEMBER_VY_READS.get(table);
     const where = `t.org_id OPERATOR(pg_catalog.=) $1::uuid AND (${rule ? rule(memberVyUser) : 'true'})`;
@@ -5892,7 +7115,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
   const unreached = (g: Guarded) =>
     g.hidden ||
     (MEMBER_VY_UNREACHED.get(g.table) ?? []).includes(g.op) ||
-    (g.table === 'crove_meetings.meeting' && memberVyReadCatalog.has('crove_meetings.meeting'));
+    (g.table === 'ludy_meetings.meeting' && memberVyReadCatalog.has('ludy_meetings.meeting'));
   function expectGuarded(outcome: Outcome, g: Guarded, where: string) {
     if (outcome.ok) {
       expect(outcome.rowCount, `${where}: rows changed by member mode`).toBe(0);
@@ -5912,7 +7135,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
   function expectUnreachedUsed(g: Guarded) {
     if (
       (MEMBER_VY_UNREACHED.get(g.table) ?? []).includes(g.op) ||
-      (g.table === 'crove_meetings.meeting' && memberVyReadCatalog.has('crove_meetings.meeting'))
+      (g.table === 'ludy_meetings.meeting' && memberVyReadCatalog.has('ludy_meetings.meeting'))
     ) {
       expect(g.seen.noop, `${g.table}: MEMBER_VY_UNREACHED lists '${g.op}' but every ${g.op} of member mode was refused by the guard: remove it`).toBeGreaterThan(0);
     }
@@ -5924,7 +7147,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
   // row was reached). A role without the privilege is refused by the privilege check instead.
   async function expectScopedVyOutside(table: string, others: string, row: Values | null) {
     const where = `${scopedVy.name} on ${table}`;
-    if (can(table, 'crove_worker', 'SELECT')) {
+    if (can(table, 'ludy_worker', 'SELECT')) {
       const read = expectRows(await probe(scopedVy, (c) => c.query(`SELECT org_id::text AS org FROM ${table} WHERE ${others}`)), `${where} (read)`);
       expect(read.rows, `${where}: rows of another entity`).toEqual([]);
     } else {
@@ -5933,16 +7156,16 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     if (row) {
       const q = insertSql({ table, values: row });
       const inserted = await probe(scopedVy, (c) => c.query(q.text, q.values));
-      expectDenied(inserted, can(table, 'crove_worker', 'INSERT') ? AGENT_FORBIDDEN : PRIVILEGE_DENIED, `${where} (insert of a row of another entity)`);
+      expectDenied(inserted, can(table, 'ludy_worker', 'INSERT') ? AGENT_FORBIDDEN : PRIVILEGE_DENIED, `${where} (insert of a row of another entity)`);
     }
     const factory = factoryFor(table);
-    const cols = columnsToUpdate(table, 'crove_worker');
-    if (cols.length > 0 && can(table, 'crove_worker', 'SELECT')) {
+    const cols = columnsToUpdate(table, 'ludy_worker');
+    if (cols.length > 0 && can(table, 'ludy_worker', 'SELECT')) {
       const set = factory.update?.set ?? `"${cols[0]}" = "${cols[0]}"`;
       const updated = await probe(scopedVy, (c) => c.query(`UPDATE ${table} SET ${set} WHERE org_id = $1 AND ${others}`, [orgs.A.id]));
       expect(updated, `${where} (update): runs and reaches no row of another entity`).toEqual({ ok: true, rows: [], rowCount: 0 });
     }
-    if (can(table, 'crove_worker', 'DELETE') && can(table, 'crove_worker', 'SELECT')) {
+    if (can(table, 'ludy_worker', 'DELETE') && can(table, 'ludy_worker', 'SELECT')) {
       const deleted = await probe(scopedVy, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND ${others}`, [orgs.A.id]));
       expect(deleted, `${where} (delete): runs and reaches no row of another entity`).toEqual({ ok: true, rows: [], rowCount: 0 });
     }
@@ -5964,14 +7187,14 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
       url.password = password;
       return url.toString();
     };
-    pool = createDbPool({ connectionString: loginUrl('crove_app', 'test-app-pw'), max: 2 }, dbIds);
+    pool = createDbPool({ connectionString: loginUrl('ludy_app', 'test-app-pw'), max: 2 }, dbIds);
     const db = createDb(pool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: 'in.test' }) });
     const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
 
     // Users who belong to no org yet, for membership rows.
     const { rows: pooled } = await admin.query<{ id: string }>(
-      `INSERT INTO crove_kernel.user_account (issuer, subject, email)
+      `INSERT INTO ludy_kernel.user_account (issuer, subject, email)
        SELECT 'rls-matrix', 'pool-' || g, 'pool-' || g || '@rls.test' FROM pg_catalog.generate_series(1, 40) g RETURNING id`,
     );
     const free = pooled.map((r) => r.id);
@@ -5988,17 +7211,17 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
       const sha256 = hex64();
       // Parents the factories point at, one set per org.
       await adminTx([
-        { table: 'crove_kernel.party', values: { org_id: orgId, id: org.party, name: `Vendor ${key}` } },
+        { table: 'ludy_kernel.party', values: { org_id: orgId, id: org.party, name: `Vendor ${key}` } },
         {
-          table: 'crove_kernel.file',
+          table: 'ludy_kernel.file',
           values: { org_id: orgId, id: org.file, sha256, storage_key: `org/${orgId}/${sha256}`, filename: 'hd.xml', content_type: 'application/xml', size_bytes: 1, source: 'upload' },
         },
         {
-          table: 'crove_finance.purchase_document',
+          table: 'ludy_finance.purchase_document',
           values: { org_id: orgId, id: org.document, party_id: org.party, invoice_number: `base-${key}`, invoice_date: '2026-10-01', subtotal: '100', vat_amount: '10', total: '110' },
         },
         // The document's own entry (#560).
-        { table: 'crove_finance.journal_entry', values: { ...journalEntry(orgId, org.entry).values, source_type: 'finance.purchase_document', source_id: org.document } },
+        { table: 'ludy_finance.journal_entry', values: { ...journalEntry(orgId, org.entry).values, source_type: 'finance.purchase_document', source_id: org.document } },
         balancingLine(orgId, org.entry, 1, 'debit'),
         balancingLine(orgId, org.entry, 2, 'credit'),
       ]);
@@ -6011,11 +7234,11 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
       if (!factory || factory.seed === false || !['r', 'p'].includes(relation.kind)) continue;
       for (const org of [orgs.A, orgs.B]) {
         const built = factory.make(org);
-        await adminTx([...(built.setup ?? []), { table: relation.name, values: built.row }, ...(built.complete ?? [])]);
+        await adminTx(built.setup ?? [], built.setupUpdates, [{ table: relation.name, values: built.row }, ...(built.complete ?? [])]);
       }
     }
 
-    const roles = ['crove_app', 'crove_worker', 'crove_definer_tenant'];
+    const roles = ['ludy_app', 'ludy_worker', 'ludy_definer_tenant'];
     const { rows: grants } = await admin.query<{ tbl: string; role: string; op: Op }>(
       `SELECT t AS tbl, r AS role, p AS op
        FROM pg_catalog.unnest($1::text[]) t, pg_catalog.unnest($2::text[]) r, pg_catalog.unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) p
@@ -6044,86 +7267,95 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
       byRole.set(c.role, [...(byRole.get(c.role) ?? []), c.col]);
     }
 
-    const app = await connect(loginUrl('crove_app', 'test-app-pw'));
-    const worker = await connect(loginUrl('crove_worker', 'test-worker-pw'));
+    const app = await connect(loginUrl('ludy_app', 'test-app-pw'));
+    const worker = await connect(loginUrl('ludy_worker', 'test-worker-pw'));
     const definer = await connect(adminUrl);
     const none = async () => {};
     member = {
-      name: 'crove_app as a member of org A',
-      role: 'crove_app',
+      name: 'ludy_app as a member of org A',
+      role: 'ludy_app',
       client: app,
       org: 'A',
       enter: async (c) => {
-        await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgs.A.id, contextToken(orgs.A.owner, orgs.A.id)]);
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgs.A.id, contextToken(orgs.A.owner, orgs.A.id)]);
       },
     };
     actors.push(
       member,
       {
-        name: 'crove_worker in the system context of org A',
-        role: 'crove_worker',
+        name: 'ludy_worker in the system context of org A',
+        role: 'ludy_worker',
         client: worker,
         org: 'A',
         system: true,
         enter: async (c) => {
-          await c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgs.A.id]);
+          await c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgs.A.id]);
         },
       },
       {
         // The NOLOGIN owner of the definers that write the ledger, in the context a definer inherits.
-        name: 'crove_definer_tenant in the context of org A',
-        role: 'crove_definer_tenant',
+        name: 'ludy_definer_tenant in the context of org A',
+        role: 'ludy_definer_tenant',
         client: definer,
         org: 'A',
         enter: async (c) => {
           // Entered through enter_context (as the admin connection, before switching role), never by writing the
           // context settings by hand: a hand-written context grants nothing once the context is sealed (T11).
-          await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgs.A.id, contextToken(orgs.A.owner, orgs.A.id)]);
-          await c.query('SET LOCAL ROLE crove_definer_tenant');
+          await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgs.A.id, contextToken(orgs.A.owner, orgs.A.id)]);
+          await c.query('SET LOCAL ROLE ludy_definer_tenant');
           const { rows } = await c.query<{ who: string }>('SELECT current_user AS who');
-          if (rows[0]?.who !== 'crove_definer_tenant') throw new Error('SET ROLE crove_definer_tenant did not take effect');
+          if (rows[0]?.who !== 'ludy_definer_tenant') throw new Error('SET ROLE ludy_definer_tenant did not take effect');
         },
       },
-      { name: 'crove_app with no context', role: 'crove_app', client: app, org: null, enter: none },
-      { name: 'crove_worker with no context', role: 'crove_worker', client: worker, org: null, enter: none },
+      { name: 'ludy_app with no context', role: 'ludy_app', client: app, org: null, enter: none },
+      { name: 'ludy_worker with no context', role: 'ludy_worker', client: worker, org: null, enter: none },
     );
 
     const accountant = freshUser();
     branch = randomUUID();
     await adminTx([
-      { table: 'crove_kernel.legal_entity', values: { org_id: orgs.A.id, id: branch, name: 'RLS matrix scoped branch', kind: 'branch', created_by: orgs.A.owner } },
-      { table: 'crove_kernel.tenant_member', values: { org_id: orgs.A.id, user_id: accountant, role: 'member' } },
+      { table: 'ludy_kernel.legal_entity', values: { org_id: orgs.A.id, id: branch, name: 'RLS matrix scoped branch', kind: 'branch', created_by: orgs.A.owner } },
+      { table: 'ludy_kernel.tenant_member', values: { org_id: orgs.A.id, user_id: accountant, role: 'member' } },
       {
-        table: 'crove_kernel.role_assignment',
+        table: 'ludy_kernel.role_assignment',
         values: { org_id: orgs.A.id, id: randomUUID(), user_id: accountant, role_key: 'external_accountant', legal_entity_id: branch, granted_by: orgs.A.owner },
       },
     ]);
     scoped = {
-      name: 'crove_app as an external accountant of org A limited to a branch',
-      role: 'crove_app',
+      name: 'ludy_app as an external accountant of org A limited to a branch',
+      role: 'ludy_app',
       client: app,
       org: 'A',
       enter: async (c) => {
-        await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgs.A.id, contextToken(accountant, orgs.A.id)]);
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgs.A.id, contextToken(accountant, orgs.A.id)]);
       },
     };
 
-    const person = async (role: 'admin' | 'member' | 'viewer', label: string): Promise<Actor> => {
+    const personWithId = async (role: 'admin' | 'member' | 'viewer', label: string): Promise<{ actor: Actor; userId: string }> => {
       const user = freshUser();
-      await adminTx([{ table: 'crove_kernel.tenant_member', values: { org_id: orgs.A.id, user_id: user, role } }]);
+      await adminTx([{ table: 'ludy_kernel.tenant_member', values: { org_id: orgs.A.id, user_id: user, role } }]);
       return {
-        name: `crove_app as ${label} of org A`,
-        role: 'crove_app',
-        client: app,
-        org: 'A',
-        enter: async (c) => {
-          await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgs.A.id, contextToken(user, orgs.A.id)]);
+        userId: user,
+        actor: {
+          name: `ludy_app as ${label} of org A`,
+          role: 'ludy_app',
+          client: app,
+          org: 'A',
+          enter: async (c) => {
+            await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgs.A.id, contextToken(user, orgs.A.id)]);
+          },
         },
       };
     };
+    const person = async (role: 'admin' | 'member' | 'viewer', label: string): Promise<Actor> => (await personWithId(role, label)).actor;
     adminPerson = await person('admin', 'an admin');
-    plainMember = await person('member', 'a plain member (no assigned role, no branch scope)');
+    const plain = await personWithId('member', 'a plain member (no assigned role, no branch scope)');
+    plainMember = plain.actor;
+    plainMemberUser = plain.userId;
     viewerPerson = await person('viewer', 'a viewer');
+    const invited = await personWithId('member', 'a plain member invited to a private project');
+    invitedProjectMember = invited.actor;
+    invitedProjectMemberUser = invited.userId;
 
     // The Vy of a second owner of org A, in member mode (ADR-0049 stage B): the worker login enters an agent context that carries
     // the member's rights. The owner role keeps the org-wide reads of `member`, and a user of its own keeps the permission override
@@ -6131,10 +7363,10 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     // rows made as the superuser (the run's binding guards need a member's own context, which the UNGUARDED_TABLES exception sets
     // aside), with an expiry relative to now so a long run of the file never outlives it.
     const { rows: rawMemberVyReads } = await admin.query<{ table_name: string }>(
-      "SELECT table_name FROM crove_kernel.member_vy_table WHERE mode = 'read'",
+      "SELECT table_name FROM ludy_kernel.member_vy_table WHERE mode = 'read'",
     );
     for (const r of rawMemberVyReads) {
-      memberVyReadCatalog.add(dbIds ? dbIds.toCanonicalTable(r.table_name) : r.table_name);
+      memberVyReadCatalog.add(r.table_name);
     }
 
     const vyUser = freshUser();
@@ -6144,14 +7376,14 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     memberVyAgent = vyAgent;
     memberVyRun = vyRun;
     await adminTx([
-      { table: 'crove_kernel.tenant_member', values: { org_id: orgs.A.id, user_id: vyUser, role: 'owner' } },
+      { table: 'ludy_kernel.tenant_member', values: { org_id: orgs.A.id, user_id: vyUser, role: 'owner' } },
       {
-        table: 'crove_kernel.agent',
+        table: 'ludy_kernel.agent',
         unguarded: true,
         values: { ...agentRow(orgs.A), id: vyAgent, template_key: 'kernel.member_vy', display_name: 'Vy', kind: 'member_vy', member_user_id: vyUser, created_by: vyUser },
       },
       {
-        table: 'crove_kernel.ai_run',
+        table: 'ludy_kernel.ai_run',
         unguarded: true,
         values: {
           org_id: orgs.A.id,
@@ -6166,13 +7398,13 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
       },
     ]);
     memberVy = {
-      name: 'crove_worker as the Vy of a member of org A in member mode',
-      role: 'crove_worker',
+      name: 'ludy_worker as the Vy of a member of org A in member mode',
+      role: 'ludy_worker',
       client: worker,
       org: 'A',
       memberMode: true,
       enter: async (c) => {
-        await c.query('SELECT crove_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [orgs.A.id, vyAgent, vyRun]);
+        await c.query('SELECT ludy_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [orgs.A.id, vyAgent, vyRun]);
       },
     };
     actors.push(memberVy);
@@ -6184,12 +7416,12 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     const scopedRun = randomUUID();
     await adminTx([
       {
-        table: 'crove_kernel.agent',
+        table: 'ludy_kernel.agent',
         unguarded: true,
         values: { ...agentRow(orgs.A), id: scopedAgent, template_key: 'kernel.member_vy', display_name: 'Vy', kind: 'member_vy', member_user_id: accountant, created_by: accountant },
       },
       {
-        table: 'crove_kernel.ai_run',
+        table: 'ludy_kernel.ai_run',
         unguarded: true,
         values: {
           org_id: orgs.A.id,
@@ -6204,13 +7436,13 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
       },
     ]);
     scopedVy = {
-      name: 'crove_worker as the Vy of the branch-limited accountant of org A in member mode',
-      role: 'crove_worker',
+      name: 'ludy_worker as the Vy of the branch-limited accountant of org A in member mode',
+      role: 'ludy_worker',
       client: worker,
       org: 'A',
       memberMode: true,
       enter: async (c) => {
-        await c.query('SELECT crove_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [orgs.A.id, scopedAgent, scopedRun]);
+        await c.query('SELECT ludy_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [orgs.A.id, scopedAgent, scopedRun]);
       },
     };
   });
@@ -6224,10 +7456,10 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     await root.end();
   });
 
-  it('finds the tenant tables in the catalog, and every row factory names one of them', () => {
+  it('finds the tenant tables in the catalog, and every row factory names one of them', async () => {
     const names = relations.map((r) => r.name);
-    expect(names).toContain('crove_kernel.party');
-    expect(names).toContain('crove_finance.journal_line');
+    expect(names).toContain('ludy_kernel.party');
+    expect(names).toContain('ludy_finance.journal_line');
     const stale = Object.keys(ROW_FACTORIES).filter((t) => !names.includes(t) && !PENDING_TABLES.has(t));
     expect(stale, 'row factories for tables that no longer have org_id: remove them').toEqual([]);
     const staleMachinery = [...MACHINERY].filter((t) => !names.includes(t) && !PENDING_TABLES.has(t));
@@ -6243,17 +7475,33 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     expect(authorOnly.filter((t) => !ROW_FACTORIES[t]), 'AUTHOR_ONLY lists tables with no row factory').toEqual([]);
     expect(authorOnly, 'AUTHOR_ONLY is kept sorted, one table per line').toEqual([...authorOnly].sort());
     // SYSTEM_READS hides rows from the system context, so a new entry is a decision to review: pinned to the one ADR-0049 asks for.
-    expect([...SYSTEM_READS.keys()], 'SYSTEM_READS tables').toEqual(['crove_kernel.ai_run']);
+    expect([...SYSTEM_READS.keys()], 'SYSTEM_READS tables').toEqual(['ludy_kernel.ai_run']);
     const unreachedTables = [...MEMBER_VY_UNREACHED.keys()];
     expect(unreachedTables.filter((t) => !names.includes(t) && !PENDING_TABLES.has(t)), 'MEMBER_VY_UNREACHED lists tables that no longer have org_id').toEqual([]);
     expect(unreachedTables, 'MEMBER_VY_UNREACHED is kept sorted, one table per line').toEqual([...unreachedTables].sort());
     const appendOnly = [...APPEND_ONLY];
     expect(appendOnly.filter((t) => !names.includes(t) && !PENDING_TABLES.has(t)), 'APPEND_ONLY lists tables that no longer have org_id').toEqual([]);
     expect(appendOnly, 'APPEND_ONLY is kept sorted, one table per line').toEqual([...appendOnly].sort());
+    const noUpdate = [...NO_UPDATE];
+    expect(noUpdate.filter((t) => !names.includes(t) && !PENDING_TABLES.has(t)), 'NO_UPDATE lists tables that no longer have org_id').toEqual([]);
+    expect(noUpdate, 'NO_UPDATE is kept sorted, one table per line').toEqual([...noUpdate].sort());
+    const userOrSystemOnly = [...USER_OR_SYSTEM_ONLY_READ_TABLES];
+    expect(userOrSystemOnly.filter((t) => !names.includes(t) && !PENDING_TABLES.has(t)), 'USER_OR_SYSTEM_ONLY_READ_TABLES lists tables that no longer have org_id').toEqual([]);
+    expect(userOrSystemOnly, 'USER_OR_SYSTEM_ONLY_READ_TABLES is kept sorted, one table per line').toEqual([...userOrSystemOnly].sort());
+    expect([...USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS.keys()], 'USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS matches USER_OR_SYSTEM_ONLY_READ_TABLES').toEqual(userOrSystemOnly);
+    const wave11Tables = [...USER_OR_SYSTEM_ONLY_READ_TABLES, 'ludy_projects.task_attachment_blob_cleanup'].sort();
+    const { rows: existingWave11 } = await admin.query<{ name: string }>(
+      `SELECT x.name FROM pg_catalog.unnest($1::text[]) AS x(name) WHERE pg_catalog.to_regclass(x.name) IS NOT NULL ORDER BY 1`,
+      [wave11Tables],
+    );
+    expect(
+      existingWave11.map((r) => r.name).filter((t) => !names.includes(t)),
+      'Wave 11 tables that exist in the catalog must carry org_id so the RLS matrix tests them',
+    ).toEqual([]);
   });
 
   it('runs the member-mode actor as an agent context of its member, and pins the catalog it is judged by', async () => {
-    const sealed = expectRows(await probe(memberVy, (c) => c.query(`SELECT current_setting('crove.ctx') AS org`)), memberVy.name);
+    const sealed = expectRows(await probe(memberVy, (c) => c.query(`SELECT current_setting('ludy.ctx') AS org`)), memberVy.name);
     const seal = JSON.parse(sealed.rows[0]?.org ?? '{}') as Record<string, unknown>;
     expect(Object.keys(seal).sort(), `${memberVy.name}: the seal's keys`).toEqual(
       ['actor', 'agent', 'flags', 'kind', 'le_scope', 'max_risk', 'member', 'module', 'org', 'position', 'role', 'run', 'tainted', 'user', 'v'].sort(),
@@ -6276,10 +7524,9 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     });
     expect(['R0', 'R1'], `${memberVy.name}: max_risk is R1 at most`).toContain(seal.max_risk);
     // ctx_acting_user_id answers the member only to this context: the tables that read it are the catalog's.
-    const acting = expectRows(await probe(memberVy, (c) => c.query('SELECT crove_kernel.ctx_acting_user_id()::text AS org')), memberVy.name);
+    const acting = expectRows(await probe(memberVy, (c) => c.query('SELECT ludy_kernel.ctx_acting_user_id()::text AS org')), memberVy.name);
     expect(acting.rows, 'the acting user of the member-mode actor').toEqual([{ org: memberVyUser }]);
-    const { rows: rawCatalog } = await admin.query<{ table_name: string; mode: string }>('SELECT table_name, mode FROM crove_kernel.member_vy_table ORDER BY 1');
-    const catalog = rawCatalog.map((r) => ({ ...r, table_name: dbIds ? dbIds.toCanonicalTable(r.table_name) : r.table_name }));
+    const { rows: catalog } = await admin.query<{ table_name: string; mode: string }>('SELECT table_name, mode FROM ludy_kernel.member_vy_table ORDER BY 1');
     expect(
       catalog.filter((r) => r.mode === 'write').map((r) => r.table_name).sort(),
       "member_vy_table write rows: the matrix expects AGENT_FORBIDDEN for the factories' rows of each (MEMBER_VY_WRITES)",
@@ -6288,11 +7535,11 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     expect(
       readCatalog,
       'member_vy_table read rows: always include member_vy_memory and notes.note',
-    ).toEqual(expect.arrayContaining(['crove_kernel.member_vy_memory', 'crove_notes.note']));
+    ).toEqual(expect.arrayContaining(['ludy_kernel.member_vy_memory', 'ludy_notes.note']));
     const unexpectedReads = readCatalog.filter(
       (t) =>
-        t !== 'crove_kernel.member_vy_memory' &&
-        t !== 'crove_notes.note' &&
+        t !== 'ludy_kernel.member_vy_memory' &&
+        t !== 'ludy_notes.note' &&
         !OPT_IN_MEETINGS_READ_TABLES.has(t),
     );
     expect(
@@ -6306,7 +7553,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
   });
 
   it("runs the scoped member-mode actor with its member's role and entity scope, and it reads only its branch of the legal entities", async () => {
-    const sealed = expectRows(await probe(scopedVy, (c) => c.query(`SELECT current_setting('crove.ctx') AS org`)), scopedVy.name);
+    const sealed = expectRows(await probe(scopedVy, (c) => c.query(`SELECT current_setting('ludy.ctx') AS org`)), scopedVy.name);
     const seal = JSON.parse(sealed.rows[0]?.org ?? '{}') as Record<string, unknown>;
     expect(seal, `${scopedVy.name}: the seal`).toMatchObject({
       actor: 'agent',
@@ -6319,22 +7566,22 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     });
     // The control for the entity cases below: the org-wide member-mode actor reads every legal entity of org A, the scoped one its branch alone.
     const entities = async (actor: Actor) =>
-      expectRows(await probe(actor, (c) => c.query('SELECT id::text AS org FROM crove_kernel.legal_entity')), actor.name)
+      expectRows(await probe(actor, (c) => c.query('SELECT id::text AS org FROM ludy_kernel.legal_entity')), actor.name)
         .rows.map((r) => r.org)
         .sort();
-    const all = (await admin.query<{ id: string }>('SELECT id::text AS id FROM crove_kernel.legal_entity WHERE org_id = $1', [orgs.A.id])).rows.map((r) => r.id).sort();
+    const all = (await admin.query<{ id: string }>('SELECT id::text AS id FROM ludy_kernel.legal_entity WHERE org_id = $1', [orgs.A.id])).rows.map((r) => r.id).sort();
     expect(all.length, 'org A has its default entity and the branch').toBeGreaterThan(1);
     expect(await entities(memberVy), `${memberVy.name}: the legal entities it reads`).toEqual(all);
     expect(await entities(scopedVy), `${scopedVy.name}: the legal entities it reads`).toEqual([branch]);
   });
 
   it('limits the scoped member to its branch', async () => {
-    const outcome = expectRows(await probe(scoped, (c) => c.query('SELECT crove_kernel.ctx_le_scope() AS scope')), 'the scoped member');
+    const outcome = expectRows(await probe(scoped, (c) => c.query('SELECT ludy_kernel.ctx_le_scope() AS scope')), 'the scoped member');
     expect(outcome.rows).toEqual([{ scope: [branch] }]);
     const entityTables = relations.filter((r) => r.entityColumn).map((r) => r.name);
-    expect(entityTables, 'tables scoped by legal entity').toContain('crove_finance.journal_entry');
-    expect(entityTables).toContain('crove_kernel.legal_entity');
-    expect(entityTables).not.toContain('crove_kernel.role_assignment');
+    expect(entityTables, 'tables scoped by legal entity').toContain('ludy_finance.journal_entry');
+    expect(entityTables).toContain('ludy_kernel.legal_entity');
+    expect(entityTables).not.toContain('ludy_kernel.role_assignment');
     // Every nullable legal_entity_id is a listed scope or a listed exception, and every listed table has one.
     const nullable = relations.filter((r) => r.nullableEntity).map((r) => r.name).sort();
     const scopedLists = [...NULLABLE_ENTITY_SCOPED.keys()].filter((t) => !NULLABLE_ENTITY_SCOPE_PENDING.has(t) || nullable.includes(t));
@@ -6373,12 +7620,77 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     return cols;
   }
 
+  async function replicaDeleteRows(rows: Row[], label: string) {
+    await admin.query('BEGIN');
+    try {
+      await admin.query('SET LOCAL session_replication_role = replica');
+      for (const row of [...rows].reverse()) {
+        const key = await primaryKeyOf(row.table);
+        const { rowCount } = await admin.query(
+          `DELETE FROM ${row.table} WHERE ${key.map((k, i) => `${k} = $${i + 1}`).join(' AND ')}`,
+          key.map((k) => row.values[k]),
+        );
+        expect(rowCount, `${row.table} setup row removed after ${label}`).toBe(1);
+      }
+      await admin.query('COMMIT');
+    } catch (error) {
+      await admin.query('ROLLBACK');
+      throw error;
+    }
+  }
+
+  function makeOrgAgentActor(label: string): { actor: Actor; setupRows: Row[] } {
+    const systemActor = actors.find((a) => a.system);
+    expect(systemActor, 'system actor in actors').toBeTruthy();
+    const orgAgent = agentRow(orgs.A);
+    const orgPositionId = randomUUID();
+    const orgRunId = randomUUID();
+    const setupRows: Row[] = [
+      { table: 'ludy_kernel.agent', values: orgAgent },
+      {
+        table: 'ludy_kernel."position"',
+        values: {
+          org_id: orgs.A.id,
+          id: orgPositionId,
+          title: label,
+          module: 'finance',
+          role_key: 'finance.chief_accountant',
+          holder_agent_id: orgAgent.id,
+        },
+      },
+      {
+        table: 'ludy_kernel.ai_run',
+        values: {
+          org_id: orgs.A.id,
+          id: orgRunId,
+          agent_id: orgAgent.id,
+          module: 'finance',
+          status: 'running',
+          started_at: new Date().toISOString(),
+          expires_at: new Date(Date.now() + 4 * 60 * 60 * 1000).toISOString(),
+        },
+      },
+    ];
+    const actor: Actor = {
+      name: 'ludy_worker as an org-chart agent of org A',
+      role: 'ludy_worker',
+      client: systemActor!.client,
+      org: 'A',
+      enter: async (c) => {
+        await c.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgs.A.id, orgAgent.id, orgRunId]);
+        const { rows } = await c.query<{ actor: string }>('SELECT ludy_kernel.ctx_actor_type()::text AS actor');
+        if (rows[0]?.actor !== 'agent') throw new Error(`enter_agent_context entered ${rows[0]?.actor ?? 'null'} instead of agent`);
+      },
+    };
+    return { actor, setupRows };
+  }
+
   for (const relation of relations) {
     const table = relation.name;
     describe(table, () => {
       it('has RLS enabled, the tenant policy or no access at all, a safe owner and a row factory', async () => {
         expect(['r', 'p'], `${table} is a relation of kind '${relation.kind}' with org_id; the RLS matrix covers tables only`).toContain(relation.kind);
-        expect(relation.rls, `${table} has org_id but row-level security is not enabled; in a new migration run SELECT crove_kernel.apply_tenant_rls('${table}') ` +
+        expect(relation.rls, `${table} has org_id but row-level security is not enabled; in a new migration run SELECT ludy_kernel.apply_tenant_rls('${table}') ` +
             `(tenant table) or ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY (definer-only machinery, listed in MACHINERY)`).toBe(true);
         factoryFor(table);
 
@@ -6431,8 +7743,8 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
         }
         expect(grants.length, `${table} has org_id, no role may access it and it is not listed in MACHINERY`).toBeGreaterThan(0);
         // Exactly the tenant policy; any other permissive policy would widen it (policies are OR-ed).
-        expect(permissive, `${table} must have exactly the tenant_isolation policy of crove_kernel.apply_tenant_rls`).toEqual([
-          { name: 'tenant_isolation', permissive: true, cmd: '*', roles: ['crove_tenant'], qual: TENANT_PREDICATE, check: TENANT_PREDICATE },
+        expect(permissive, `${table} must have exactly the tenant_isolation policy of ludy_kernel.apply_tenant_rls`).toEqual([
+          { name: 'tenant_isolation', permissive: true, cmd: '*', roles: ['ludy_tenant'], qual: TENANT_PREDICATE, check: TENANT_PREDICATE },
         ]);
       });
 
@@ -6446,15 +7758,15 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
         // other actor reads: the other actors' own-org count leaves them out.
         const memberVyReads = await memberVyVisible(table);
         const hiddenFromOthers =
-          table === 'crove_kernel.ai_run'
+          table === 'ludy_kernel.ai_run'
             ? ((
                 await admin.query<{ n: number }>(
-                  `SELECT count(*)::int AS n FROM ${table} t WHERE t.org_id = $1 AND EXISTS (SELECT 1 FROM crove_kernel.agent a WHERE a.org_id = t.org_id AND a.id = t.agent_id AND a.kind = 'member_vy' AND a.member_user_id = ANY ($2::uuid[]))`,
+                  `SELECT count(*)::int AS n FROM ${table} t WHERE t.org_id = $1 AND EXISTS (SELECT 1 FROM ludy_kernel.agent a WHERE a.org_id = t.org_id AND a.id = t.agent_id AND a.kind = 'member_vy' AND a.member_user_id = ANY ($2::uuid[]))`,
                   [orgs.A.id, [memberVyUser, scopedVyUser]],
                 )
               ).rows[0]?.n ?? 0)
             : 0;
-        if (table === 'crove_kernel.ai_run') expect(hiddenFromOthers, `${table}: the matrix seeds a run of the member's Vy that no other actor reads`).toBeGreaterThan(0);
+        if (table === 'ludy_kernel.ai_run') expect(hiddenFromOthers, `${table}: the matrix seeds a run of the member's Vy that no other actor reads`).toBeGreaterThan(0);
         if (memberVyReads.rule) expect(memberVyReads.count, `${table}: MEMBER_VY_READS lists a table the member-mode actor reads in full: remove the entry`).toBeLessThan(memberVyReads.total);
         // On an AUTHOR_ONLY table, the ids of the org A rows the system context reads.
         const systemReads = AUTHOR_ONLY.get(table) ?? SYSTEM_READS.get(table);
@@ -6481,7 +7793,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               // the wrong ones fails here.
               const read = expectRows(await probe(actor, (c) => c.query(`SELECT id::text AS org FROM ${table}`)), where);
               expect(read.rows.map((r) => r.org).sort(), `${where}: its own org's rows that the system context reads, by id (AUTHOR_ONLY)`).toEqual(systemIds);
-            } else if (table === 'crove_kernel.idempotency_key' && actor.system) {
+            } else if (table === 'ludy_kernel.idempotency_key' && actor.system) {
               // Actor-scoped RLS (#5245): system reads only system:* rows, never user:<owner> matrix rows.
               expect(rows.length, `${where}: user:<owner> rows hidden from system context`).toBe(0);
             } else if (actor.memberMode) {
@@ -6522,6 +7834,10 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               const s = insertSql(row);
               await c.query(s.text, s.values);
             }
+            for (const update of built.setupUpdates ?? []) {
+              const u = updateSql(update);
+              await c.query(u.text, u.values);
+            }
             const q = insertSql({ table, values: built.row });
             return c.query(q.text, q.values);
           };
@@ -6531,8 +7847,8 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             // row's, and removed afterwards where they can be. No own-org control: the member actor's own case runs the same row, so it is well formed.
             const built = factory.make(orgs.A);
             const setupRows = built.setup ?? [];
-            const committed = await adminTx([...setupRows, ...(built.complete ?? [])])
-              .catch(() => adminTx(setupRows))
+            const committed = await adminTx(setupRows, built.setupUpdates, built.complete)
+              .catch(() => adminTx(setupRows, built.setupUpdates))
               .then(
                 () => true,
                 () => false,
@@ -6550,6 +7866,10 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
                   for (const row of setupRows) {
                     const q = insertSql(row);
                     await admin.query(q.text, q.values);
+                  }
+                  for (const update of built.setupUpdates ?? []) {
+                    const u = updateSql(update);
+                    await admin.query(u.text, u.values);
                   }
                   await memberVy.enter(admin);
                   const q = insertSql({ table, values: built.row });
@@ -6604,7 +7924,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             // the database owner, so the refusal is the target row's own policy, not a parent's; removed afterwards.
             const built = factory.make(orgs.A);
             const setupRows = built.setup ?? [];
-            await adminTx(setupRows);
+            await adminTx(setupRows, built.setupUpdates);
             const cleanup = async () => {
               for (const row of [...setupRows].reverse()) {
                 const { rowCount } = await admin.query(`DELETE FROM ${row.table} WHERE org_id = $1 AND id = $2`, [row.values.org_id, row.values.id]);
@@ -6628,7 +7948,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
           // Control: the same factory's row for the actor's own org is accepted, so the refusal above is about the org.
           // On an AUTHOR_ONLY table the member context runs it for the system context.
           const control = await probe(controlActor, insertOwn);
-          if (table === 'crove_kernel.idempotency_key' && controlActor.system) {
+          if (table === 'ludy_kernel.idempotency_key' && controlActor.system) {
             // Actor-scoped RLS (#5245): system cannot insert user:<owner> rows into its own org.
             expectDenied(control, RLS_DENIED, `${controlActor.name} inserting into ${table} for its own org`);
           } else {
@@ -6680,7 +8000,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             expectDenied(memberMoved, RLS_DENIED, `${member.name} updating ${table} (moving org A rows to org B, for ${actor.name})`);
           } else if (guardedWrite(actor)) {
             expectGuarded(moved, guarded, `${where} (moving org A rows to org B)`);
-          } else if (table === 'crove_kernel.idempotency_key' && actor.system) {
+          } else if (table === 'ludy_kernel.idempotency_key' && actor.system) {
             // Actor-scoped RLS (#5245): system sees 0 user:<owner> rows to move.
             expect(expectRows(moved, `${where} (moving org A rows to org B)`).rowCount, `${where}: rows moved to org B`).toBe(0);
           } else {
@@ -6715,7 +8035,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
           }
           // Control: the same update on its own rows runs, so the zero above is the org filter.
           const own = await probe(actor, updateOwn);
-          if (table === 'crove_kernel.idempotency_key' && actor.system) {
+          if (table === 'ludy_kernel.idempotency_key' && actor.system) {
             // Actor-scoped RLS (#5245): system sees 0 user:<owner> rows to update.
             expect(expectRows(own, `${where} (own rows, control)`).rowCount, `${where}: own rows updated`).toBe(0);
           } else {
@@ -6765,13 +8085,434 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
       if (APPEND_ONLY.has(table)) {
         it('is append-only: no tenant role holds UPDATE or DELETE on it, and an update or delete of its own rows is refused', async () => {
           factoryFor(table);
-          for (const actor of actors.filter((a) => a.role !== 'crove_definer_tenant')) {
+          for (const actor of actors.filter((a) => a.role !== 'ludy_definer_tenant')) {
             const who = `${actor.name} on ${table}`;
             expect(can(table, actor.role, 'UPDATE'), `${who}: holds UPDATE`).toBe(false);
             expect(can(table, actor.role, 'DELETE'), `${who}: holds DELETE`).toBe(false);
             expect(updatable.get(table)?.get(actor.role) ?? [], `${who}: holds UPDATE on columns`).toEqual([]);
             expectDenied(await probe(actor, (c) => c.query(`UPDATE ${table} SET org_id = org_id WHERE org_id = $1`, [orgs.A.id])), PRIVILEGE_DENIED, `${who}: updating its own rows`);
             expectDenied(await probe(actor, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1`, [orgs.A.id])), PRIVILEGE_DENIED, `${who}: deleting its own rows`);
+          }
+        });
+      }
+
+      if (NO_UPDATE.has(table)) {
+        it('allows no UPDATE: no tenant role holds UPDATE on it, while INSERT and DELETE stay available', async () => {
+          const factory = factoryFor(table);
+          for (const actor of actors) {
+            const who = `${actor.name} on ${table}`;
+            expect(can(table, actor.role, 'UPDATE'), `${who}: holds UPDATE`).toBe(false);
+            expect(updatable.get(table)?.get(actor.role) ?? [], `${who}: holds UPDATE on columns`).toEqual([]);
+            expectDenied(await probe(actor, (c) => c.query(`UPDATE ${table} SET org_id = org_id WHERE org_id = $1`, [orgs.A.id])), PRIVILEGE_DENIED, `${who}: updating its own rows`);
+          }
+          expect(can(table, 'ludy_app', 'INSERT'), `${table}: ludy_app holds INSERT`).toBe(true);
+          expect(can(table, 'ludy_app', 'DELETE'), `${table}: ludy_app holds DELETE`).toBe(true);
+          const roundtrip = await probe(member, async (c) => {
+            const built = factory.make(orgs.A);
+            for (const row of built.setup ?? []) {
+              const s = insertSql(row);
+              await c.query(s.text, s.values);
+            }
+            for (const update of built.setupUpdates ?? []) {
+              const u = updateSql(update);
+              await c.query(u.text, u.values);
+            }
+            const ins = insertSql({ table, values: built.row });
+            const inserted = await c.query(ins.text, ins.values);
+            expect(inserted.rowCount, `${table}: member insert rowCount`).toBe(1);
+            return c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, built.row.id]);
+          });
+          expect(expectRows(roundtrip, `${table}: member DELETE own inserted row`).rowCount).toBe(1);
+        });
+      }
+
+      if (table === 'ludy_email.audience_member') {
+        it('lets a plain org member add and remove audience members on an existing audience and contact point', async () => {
+          const factory = factoryFor(table);
+          const built = factory.make(orgs.A);
+          const setupRows = built.setup ?? [];
+          await adminTx(setupRows, built.setupUpdates);
+          try {
+            const roundtrip = await probe(plainMember, async (c) => {
+              const uid = (await c.query<{ uid: string }>('SELECT ludy_kernel.ctx_user_id()::text AS uid')).rows[0]!.uid;
+              const ins = insertSql({ table, values: { ...built.row, added_by: uid } });
+              const inserted = await c.query(ins.text, ins.values);
+              expect(inserted.rowCount, `${table}: plainMember insert rowCount`).toBe(1);
+              return c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, built.row.id]);
+            });
+            expect(expectRows(roundtrip, `${table}: plainMember DELETE own inserted row`).rowCount).toBe(1);
+          } finally {
+            await replicaDeleteRows(setupRows, 'audience_member plainMember roundtrip');
+          }
+        });
+      }
+
+      if (table === 'ludy_email.campaign') {
+        it('requires new rows in draft, lets plain members draft and submit, and requires a same-campaign approved decision matching revision and content_hash before approving or scheduling', async () => {
+          const factory = factoryFor(table);
+          const draft = factory.make(orgs.A);
+          const setupRows = draft.setup ?? [];
+          await adminTx(setupRows, draft.setupUpdates);
+          try {
+            const plainDraftAndSubmit = await probe(plainMember, async (c) => {
+              const uid = (await c.query<{ uid: string }>('SELECT ludy_kernel.ctx_user_id()::text AS uid')).rows[0]!.uid;
+              const ins = insertSql({ table, values: { ...draft.row, status: 'draft', created_by: uid } });
+              const inserted = await c.query(ins.text, ins.values);
+              expect(inserted.rowCount, `plainMember inserting draft ${table}`).toBe(1);
+              return c.query(`UPDATE ${table} SET status = 'in_review' WHERE org_id = $1 AND id = $2`, [orgs.A.id, draft.row.id]);
+            });
+            expect(expectRows(plainDraftAndSubmit, `plainMember submitting draft ${table} to in_review`).rowCount).toBe(1);
+            for (const forbiddenStatus of ['in_review', 'approved', 'scheduled', 'sending', 'sent', 'paused', 'cancelled']) {
+              expect(
+                await probe(member, (c) => {
+                  const q = insertSql({ table, values: { ...draft.row, id: randomUUID(), status: forbiddenStatus } });
+                  return c.query(q.text, q.values);
+                }),
+                `inserting ${table} directly as ${forbiddenStatus} must be refused`,
+              ).toMatchObject({ ok: false, code: '42501' });
+            }
+          } finally {
+            await replicaDeleteRows(setupRows, 'campaign draft vs non-draft insert guard');
+          }
+
+          const hashA = 'a'.repeat(64);
+          const hashB = 'b'.repeat(64);
+          const approvalFor = (campaignId: string, revision: number, contentHash: string, decision: string): Row => ({
+            table: 'ludy_email.campaign_approval',
+            values: {
+              org_id: orgs.A.id,
+              id: randomUUID(),
+              campaign_id: campaignId,
+              revision,
+              content_hash: contentHash,
+              decision,
+              decided_by: orgs.A.owner,
+              snapshot: JSON.stringify({}),
+            },
+          });
+          const refusedTargets = ['approved', 'scheduled', 'sending'] as const;
+          const cases: Array<{
+            label: string;
+            initial: { revision: number; contentHash: string };
+            approval: { decision: 'approved' | 'rejected'; onSibling?: true } | null;
+            edited?: { revision: number; contentHash: string };
+            targets: ReadonlyArray<'approved' | 'scheduled' | 'sending'>;
+            allow: boolean;
+          }> = [
+            { label: 'without any campaign_approval row', initial: { revision: 1, contentHash: hashA }, approval: null, targets: refusedTargets, allow: false },
+            { label: 'when approval belongs to a sibling campaign with matching revision and content_hash', initial: { revision: 1, contentHash: hashA }, approval: { decision: 'approved', onSibling: true }, targets: refusedTargets, allow: false },
+            { label: 'when the matching decision rejected it', initial: { revision: 1, contentHash: hashA }, approval: { decision: 'rejected' }, targets: refusedTargets, allow: false },
+            { label: 'after content_hash changed beyond the prior approval', initial: { revision: 1, contentHash: hashB }, approval: { decision: 'approved' }, edited: { revision: 1, contentHash: hashA }, targets: refusedTargets, allow: false },
+            { label: 'after revision advanced beyond the prior approval even with the same content_hash', initial: { revision: 1, contentHash: hashA }, approval: { decision: 'approved' }, edited: { revision: 2, contentHash: hashA }, targets: refusedTargets, allow: false },
+            { label: 'when an approved decision matches the same campaign, revision, and content_hash', initial: { revision: 1, contentHash: hashA }, approval: { decision: 'approved' }, targets: ['approved'], allow: true },
+          ];
+          for (const tc of cases) {
+            const c = factory.make(orgs.A);
+            const campaignId = c.row.id as string;
+            const siblingId = randomUUID();
+            const siblingRows: Row[] = tc.approval?.onSibling
+              ? [
+                  { table, values: { ...c.row, id: siblingId, name: `RLS sibling ${tag()}`, status: 'in_review', revision: tc.initial.revision, content_hash: tc.initial.contentHash } },
+                  approvalFor(siblingId, tc.initial.revision, tc.initial.contentHash, tc.approval.decision),
+                ]
+              : [];
+            const ownApproval = tc.approval && !tc.approval.onSibling ? [approvalFor(campaignId, tc.initial.revision, tc.initial.contentHash, tc.approval.decision)] : [];
+            const rows: Row[] = [
+              ...(c.setup ?? []),
+              { table, values: { ...c.row, status: 'in_review', revision: tc.initial.revision, content_hash: tc.initial.contentHash } },
+              ...ownApproval,
+              ...siblingRows,
+            ];
+            const updates: SetupUpdate[] = [
+              ...(c.setupUpdates ?? []),
+              ...(tc.edited
+                ? [
+                    { table, set: { status: 'draft' }, where: { org_id: orgs.A.id, id: campaignId } },
+                    { table, set: { revision: tc.edited.revision, content_hash: tc.edited.contentHash }, where: { org_id: orgs.A.id, id: campaignId } },
+                    { table, set: { status: 'in_review' }, where: { org_id: orgs.A.id, id: campaignId } },
+                  ]
+                : []),
+            ];
+            await adminTx(rows, updates);
+            try {
+              for (const target of tc.targets) {
+                const outcome = await probe(member, (cl) => cl.query(`UPDATE ${table} SET status = $3 WHERE org_id = $1 AND id = $2`, [orgs.A.id, campaignId, target]));
+                if (tc.allow) {
+                  expect(expectRows(outcome, `updating ${table} to ${target} ${tc.label}`).rowCount).toBe(1);
+                } else {
+                  expect(outcome, `updating ${table} to ${target} ${tc.label} must be refused`).toMatchObject({ ok: false, code: '42501' });
+                }
+              }
+            } finally {
+              await replicaDeleteRows(rows, `campaign transition (${tc.label})`);
+            }
+          }
+        });
+      }
+
+      if (table === 'ludy_email.campaign_approval') {
+        it('lets owners and admins record campaign approvals for themselves in a user context, while refusing spoofing, members, viewers, org-chart agents, and system', async () => {
+          const factory = factoryFor(table);
+          const built = factory.make(orgs.A);
+          const setupRows = built.setup ?? [];
+          const systemActor = actors.find((a) => a.system);
+          expect(systemActor, 'system actor in actors').toBeTruthy();
+          const campaignSetup = setupRows.find((r) => r.table === 'ludy_email.campaign');
+          expect(campaignSetup, 'campaign setup row in campaign_approval factory').toBeTruthy();
+          const seededCampaignId = randomUUID();
+          const seededApprovalId = randomUUID();
+          const readFixtureRows: Row[] = [
+            {
+              table: 'ludy_email.campaign',
+              values: { ...campaignSetup!.values, id: seededCampaignId, name: `RLS approval read ${tag()}` },
+            },
+            {
+              table: 'ludy_email.campaign_approval',
+              values: { ...built.row, id: seededApprovalId, campaign_id: seededCampaignId, decided_by: orgs.A.owner },
+            },
+          ];
+          const { actor: orgAgentActor, setupRows: agentSetupRows } = makeOrgAgentActor('RLS matrix approval guard');
+          await adminTx([...setupRows, ...readFixtureRows, ...agentSetupRows], built.setupUpdates);
+          try {
+            const insertWithDecidedBy = (actor: Actor, decidedBy?: string) =>
+              probe(actor, async (c) => {
+                const uid = decidedBy ?? (await c.query<{ uid: string }>('SELECT ludy_kernel.ctx_user_id()::text AS uid')).rows[0]!.uid;
+                const q = insertSql({ table, values: { ...built.row, id: randomUUID(), decided_by: uid } });
+                return c.query(q.text, q.values);
+              });
+            for (const [who, actor] of [['owner', member], ['admin', adminPerson]] as const) {
+              const outcome = await insertWithDecidedBy(actor);
+              expect(expectRows(outcome, `${who} inserting into ${table}`).rowCount).toBe(1);
+            }
+            expect(
+              await insertWithDecidedBy(adminPerson, orgs.A.owner),
+              `admin inserting into ${table} while naming owner as decided_by must be refused`,
+            ).toMatchObject({ ok: false, code: '42501' });
+            for (const [who, actor] of [['member', plainMember], ['viewer', viewerPerson]] as const) {
+              expect(await insertWithDecidedBy(actor), `${who} inserting into ${table} must be refused`).toMatchObject({ ok: false, code: '42501' });
+              expect(
+                await insertWithDecidedBy(actor, orgs.A.owner),
+                `${who} inserting into ${table} while naming owner as decided_by must be refused`,
+              ).toMatchObject({ ok: false, code: '42501' });
+            }
+            expect(
+              await insertWithDecidedBy(systemActor!, orgs.A.owner),
+              `system inserting into ${table} must be refused`,
+            ).toMatchObject({ ok: false, code: '42501' });
+            const ownerRead = expectRows(
+              await probe(member, (c) => c.query(`SELECT id::text AS org FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, seededApprovalId])),
+              `owner reading ${table}`,
+            );
+            expect(ownerRead.rows, `owner reads seeded ${table} row`).toEqual([{ org: seededApprovalId }]);
+            const agentRead = await probe(orgAgentActor, (c) => c.query(`SELECT id::text AS org FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, seededApprovalId]));
+            if (!can(table, orgAgentActor.role, 'SELECT')) {
+              expectDenied(agentRead, PRIVILEGE_DENIED, `org-chart agent reading ${table}`);
+            } else {
+              expect(expectRows(agentRead, `org-chart agent reading ${table}`).rows, `org-chart agent reads no rows from ${table}`).toEqual([]);
+            }
+            expect(
+              await insertWithDecidedBy(orgAgentActor, orgs.A.owner),
+              `org-chart agent inserting into ${table} must be refused`,
+            ).toMatchObject({ ok: false, code: '42501' });
+          } finally {
+            await replicaDeleteRows([...setupRows, ...readFixtureRows, ...agentSetupRows], 'campaign_approval role test');
+          }
+        });
+      }
+
+      if (table === 'ludy_email.campaign_recipient') {
+        it('lets ludy_worker in the org system context insert campaign recipients when approved and sending, while refusing all ludy_app user roles and org-chart agents', async () => {
+          const factory = factoryFor(table);
+          const built = factory.make(orgs.A);
+          const setupRows = built.setup ?? [];
+          const systemActor = actors.find((a) => a.system);
+          expect(systemActor, 'system actor in actors').toBeTruthy();
+          const { actor: orgAgentActor, setupRows: agentSetupRows } = makeOrgAgentActor('RLS matrix campaign recipient guard');
+          await adminTx([...setupRows, ...agentSetupRows], built.setupUpdates);
+          try {
+            const outcome = await probe(systemActor!, (c) => {
+              const q = insertSql({ table, values: built.row });
+              return c.query(q.text, q.values);
+            });
+            expect(expectRows(outcome, `system inserting into ${table}`).rowCount).toBe(1);
+            for (const [who, actor] of [['owner', member], ['admin', adminPerson], ['member', plainMember], ['viewer', viewerPerson], ['org-chart agent', orgAgentActor]] as const) {
+              expect(
+                await probe(actor, (c) => {
+                  const q = insertSql({ table, values: { ...built.row, id: randomUUID() } });
+                  return c.query(q.text, q.values);
+                }),
+                `${who} inserting into ${table} must be refused`,
+              ).toMatchObject({ ok: false, code: '42501' });
+            }
+          } finally {
+            await replicaDeleteRows([...setupRows, ...agentSetupRows], 'campaign_recipient control');
+          }
+        });
+
+        it('refuses ludy_worker inserting campaign recipients when the campaign is still in_review without approval', async () => {
+          const factory = factoryFor(table);
+          const built = factory.make(orgs.A);
+          const unapprovedSetup = (built.setup ?? []).filter((r) => r.table !== 'ludy_email.campaign_approval');
+          await adminTx(unapprovedSetup);
+          try {
+            const systemActor = actors.find((a) => a.system);
+            expect(systemActor, 'system actor in actors').toBeTruthy();
+            const outcome = await probe(systemActor!, (c) => {
+              const q = insertSql({ table, values: built.row });
+              return c.query(q.text, q.values);
+            });
+            expect(
+              outcome,
+              `system inserting into ${table} for an unapproved in_review campaign must be refused`,
+            ).toMatchObject({ ok: false, code: '42501' });
+          } finally {
+            await replicaDeleteRows(unapprovedSetup, 'campaign_recipient unapproved refusal');
+          }
+        });
+
+        it('refuses ludy_worker inserting campaign recipients while the campaign is only scheduled, even with a matching approval', async () => {
+          const factory = factoryFor(table);
+          const built = factory.make(orgs.A);
+          const setupRows = built.setup ?? [];
+          const scheduledOnlyUpdates = (built.setupUpdates ?? []).filter((u) => u.set.status !== 'sending');
+          await adminTx(setupRows, scheduledOnlyUpdates);
+          try {
+            const systemActor = actors.find((a) => a.system);
+            expect(systemActor, 'system actor in actors').toBeTruthy();
+            const outcome = await probe(systemActor!, (c) => {
+              const q = insertSql({ table, values: built.row });
+              return c.query(q.text, q.values);
+            });
+            expect(
+              outcome,
+              `system inserting into ${table} for a scheduled campaign before sending must be refused`,
+            ).toMatchObject({ ok: false, code: '42501' });
+          } finally {
+            await replicaDeleteRows(setupRows, 'campaign_recipient scheduled refusal');
+          }
+        });
+      }
+
+      if (table === 'ludy_email.campaign_link') {
+        it('lets system insert and org members read campaign links, while refusing all direct updates, deletes, and non-system inserts', async () => {
+          const factory = factoryFor(table);
+          const built = factory.make(orgs.A);
+          const setupRows = built.setup ?? [];
+          const systemActor = actors.find((a) => a.system);
+          expect(systemActor, 'system actor in actors').toBeTruthy();
+          const { actor: orgAgentActor, setupRows: agentSetupRows } = makeOrgAgentActor('RLS matrix campaign link guard');
+          await adminTx([...setupRows, ...agentSetupRows], built.setupUpdates);
+          try {
+            const seededLinkId = randomUUID();
+            const seededUrl = `https://example.com/seeded-${tag()}`;
+            await adminTx([
+              {
+                table,
+                values: {
+                  ...built.row,
+                  id: seededLinkId,
+                  url_sha256: createHash('sha256').update(seededUrl).digest('hex'),
+                  target_url: seededUrl,
+                },
+              },
+            ]);
+            try {
+              const memberRead = expectRows(
+                await probe(member, (c) => c.query(`SELECT id::text AS org, click_count::int AS click_count FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, seededLinkId])),
+                `owner reading ${table}`,
+              );
+              expect(memberRead.rows as unknown as Array<{ org: string; click_count: number }>, `owner reads seeded ${table} row and click_count`).toEqual([
+                { org: seededLinkId, click_count: 0 },
+              ]);
+
+              const sysInsert = await probe(systemActor!, (c) => {
+                const q = insertSql({ table, values: built.row });
+                return c.query(q.text, q.values);
+              });
+              expect(expectRows(sysInsert, `system inserting into ${table}`).rowCount).toBe(1);
+
+              for (const actor of actors.filter((a) => a.role !== 'ludy_definer_tenant')) {
+                const who = `${actor.name} on ${table}`;
+                expect(can(table, actor.role, 'UPDATE'), `${who}: holds UPDATE`).toBe(false);
+                expect(can(table, actor.role, 'DELETE'), `${who}: holds DELETE`).toBe(false);
+                expect(updatable.get(table)?.get(actor.role) ?? [], `${who}: holds UPDATE on columns`).toEqual([]);
+              }
+
+              for (const [who, actor] of [['owner', member], ['admin', adminPerson], ['member', plainMember], ['viewer', viewerPerson], ['org-chart agent', orgAgentActor]] as const) {
+                const denyUrl = `https://example.com/deny-${tag()}`;
+                expect(
+                  await probe(actor, (c) => {
+                    const q = insertSql({
+                      table,
+                      values: {
+                        ...built.row,
+                        id: randomUUID(),
+                        url_sha256: createHash('sha256').update(denyUrl).digest('hex'),
+                        target_url: denyUrl,
+                      },
+                    });
+                    return c.query(q.text, q.values);
+                  }),
+                  `${who} inserting into ${table} must be refused`,
+                ).toMatchObject({ ok: false, code: '42501' });
+                expect(
+                  await probe(actor, (c) => c.query(`UPDATE ${table} SET target_url = target_url WHERE org_id = $1 AND id = $2`, [orgs.A.id, seededLinkId])),
+                  `${who} updating target_url on ${table} must be refused`,
+                ).toMatchObject({ ok: false, code: '42501' });
+                expect(
+                  await probe(actor, (c) => c.query(`UPDATE ${table} SET click_count = click_count WHERE org_id = $1 AND id = $2`, [orgs.A.id, seededLinkId])),
+                  `${who} updating click_count on ${table} must be refused`,
+                ).toMatchObject({ ok: false, code: '42501' });
+                expect(
+                  await probe(actor, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, seededLinkId])),
+                  `${who} deleting from ${table} must be refused`,
+                ).toMatchObject({ ok: false, code: '42501' });
+              }
+            } finally {
+              await replicaDeleteRows([{ table, values: { org_id: orgs.A.id, id: seededLinkId } }], 'campaign_link seeded row');
+            }
+          } finally {
+            await replicaDeleteRows([...setupRows, ...agentSetupRows], 'campaign_link guard test');
+          }
+        });
+      }
+
+      if (table === 'ludy_email.marketing_setting') {
+        it('refuses system actors from initializing click_tracking_enabled = true and refuses non-manager updates to click_tracking_enabled', async () => {
+          const systemActor = actors.find((a) => a.system);
+          expect(systemActor, 'system actor in actors').toBeTruthy();
+          const { actor: orgAgentActor, setupRows: agentSetupRows } = makeOrgAgentActor('RLS matrix marketing_setting click tracking guard');
+          await adminTx(agentSetupRows);
+          try {
+            expect(
+              await probe(systemActor!, (c) =>
+                c.query(
+                  `INSERT INTO ${table} (org_id, id, click_tracking_enabled) VALUES ($1::uuid, $2::uuid, true)`,
+                  [orgs.A.id, randomUUID()],
+                ),
+              ),
+              `system inserting ${table} with click_tracking_enabled = true must be refused`,
+            ).toMatchObject({ ok: false, code: '42501' });
+
+            for (const [who, actor] of [['member', plainMember], ['viewer', viewerPerson], ['org-chart agent', orgAgentActor]] as const) {
+              expect(
+                await probe(actor, (c) =>
+                  c.query(
+                    `INSERT INTO ${table} (org_id, id, click_tracking_enabled) VALUES ($1::uuid, $2::uuid, true)`,
+                    [orgs.A.id, randomUUID()],
+                  ),
+                ),
+                `${who} inserting ${table} with click_tracking_enabled = true must be refused`,
+              ).toMatchObject({ ok: false, code: '42501' });
+              expect(
+                await probe(actor, (c) =>
+                  c.query(`UPDATE ${table} SET click_tracking_enabled = true WHERE org_id = $1`, [orgs.A.id]),
+                ),
+                `${who} updating click_tracking_enabled on ${table} must be refused`,
+              ).toMatchObject({ ok: false, code: '42501' });
+            }
+          } finally {
+            await replicaDeleteRows(agentSetupRows, 'marketing_setting click tracking guard');
           }
         });
       }
@@ -6788,13 +8529,13 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             [table],
           );
           const predicate = leScopePredicate(column);
-          // le_scope (legal_entity_scope on crove_kernel.legal_entity); other RESTRICTIVE policies may sit beside it.
+          // le_scope (legal_entity_scope on ludy_kernel.legal_entity); other RESTRICTIVE policies may sit beside it.
           expect(policies.filter((p) => p.qual === predicate || p.check === predicate), `${table} has ${column} and needs the RESTRICTIVE le_scope policy on it`).toEqual([
-            { cmd: '*', roles: ['crove_tenant'], qual: predicate, check: predicate },
+            { cmd: '*', roles: ['ludy_tenant'], qual: predicate, check: predicate },
           ]);
 
           const where = `${scoped.name} on ${table}`;
-          // Every probe leaves out the member's own branch (only crove_kernel.legal_entity has a row there: the branch).
+          // Every probe leaves out the member's own branch (only ludy_kernel.legal_entity has a row there: the branch).
           const others = `${column} <> '${branch}'::uuid`;
           // Reads: none of the org's other rows, all in its default entity.
           const read = expectRows(await probe(scoped, (c) => c.query(`SELECT org_id::text AS org FROM ${table} WHERE ${others}`)), `${where} (read)`);
@@ -6808,8 +8549,8 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
           // out, and only for a factory that already documents why its insert probe is special.
           let parents = true;
           if (built.setup?.length) {
-            parents = await adminTx([...built.setup, ...(built.complete ?? [])])
-              .catch(() => adminTx(built.setup ?? []))
+            parents = await adminTx(built.setup, built.setupUpdates, built.complete)
+              .catch(() => adminTx(built.setup ?? [], built.setupUpdates))
               .then(
                 () => true,
                 (error: unknown) => {
@@ -6818,7 +8559,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
                 },
               );
           }
-          if (parents && can(table, 'crove_app', 'INSERT')) {
+          if (parents && can(table, 'ludy_app', 'INSERT')) {
             const inserted = await probe(scoped, (c) => {
               const q = insertSql({ table, values: built.row });
               return c.query(q.text, q.values);
@@ -6828,13 +8569,13 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             expect(inserted, `${where} (insert): a row of another entity must be refused with 42501`).toMatchObject({ ok: false, code: '42501' });
           }
           // Updates and deletes: nothing changes.
-          const cols = columnsToUpdate(table, 'crove_app');
-          if (cols.length > 0 && can(table, 'crove_app', 'SELECT')) {
+          const cols = columnsToUpdate(table, 'ludy_app');
+          if (cols.length > 0 && can(table, 'ludy_app', 'SELECT')) {
             const set = factory.update?.set ?? `"${cols[0]}" = "${cols[0]}"`;
             const updated = await probe(scoped, (c) => c.query(`UPDATE ${table} SET ${set} WHERE org_id = $1 AND ${others}`, [orgs.A.id]));
             expect(expectRows(updated, `${where} (update)`).rowCount, `${where}: rows of another entity updated`).toBe(0);
           }
-          if (can(table, 'crove_app', 'DELETE') && can(table, 'crove_app', 'SELECT')) {
+          if (can(table, 'ludy_app', 'DELETE') && can(table, 'ludy_app', 'SELECT')) {
             const deleted = await probe(scoped, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND ${others}`, [orgs.A.id]));
             expect(expectRows(deleted, `${where} (delete)`).rowCount, `${where}: rows of another entity deleted`).toBe(0);
           }
@@ -6845,12 +8586,12 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
       // HR data (wages, insurance, tax, the sealed identity and account numbers) is for owners and admins alone (#2538, ADR-0046), and that has to hold in the database, not only in the
       // commands: a plain member and a viewer, with no assigned role and no branch scope, reach no row, write none and delete none, while the owner and an admin do the same things
       // with the same outcomes. AUTHOR_ONLY proves the system context is out; this proves the people are. A policy that tests the actor is a user and drops the role test fails here (#2715).
-      if (table.startsWith('crove_hr.')) {
+      if (table.startsWith('ludy_hr.') && !MACHINERY.has(table)) {
         it('is for owners and admins only: a plain member and a viewer reach no row, and an admin does what the owner does', async () => {
           const factory = factoryFor(table);
-          // Prove plainMember and viewerPerson have unrestricted entity scope ('*'), so le_scope cannot be what hides crove_hr rows (#2717 G2).
+          // Prove plainMember and viewerPerson have unrestricted entity scope ('*'), so le_scope cannot be what hides ludy_hr rows (#2717 G2).
           for (const who of [plainMember, viewerPerson]) {
-            const scope = expectRows(await probe(who, (c) => c.query('SELECT crove_kernel.ctx_le_scope() AS scope')), `${who.name} (le_scope)`);
+            const scope = expectRows(await probe(who, (c) => c.query('SELECT ludy_kernel.ctx_le_scope() AS scope')), `${who.name} (le_scope)`);
             expect(scope.rows, `${who.name}: le_scope on ${table}`).toEqual([{ scope: ['*'] }]);
           }
           const readOwn = async (actor: Actor) => expectRows(await probe(actor, (c) => c.query(`SELECT org_id::text AS org FROM ${table} WHERE org_id = $1`, [orgs.A.id])), `${actor.name} (read)`);
@@ -6861,10 +8602,10 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
 
           // Inserts: each actor's own row (its parents committed first as the database owner). The owner and an admin get the same answer; the others are refused by row-level security.
           const outcomes = new Map<string, Awaited<ReturnType<typeof probe>>>();
-          if (can(table, 'crove_app', 'INSERT')) {
+          if (can(table, 'ludy_app', 'INSERT')) {
             for (const who of [member, adminPerson, plainMember, viewerPerson]) {
               const built = factory.make(orgs.A);
-              if (built.setup?.length) await adminTx([...built.setup, ...(built.complete ?? [])]).catch(() => adminTx(built.setup ?? []));
+              if (built.setup?.length) await adminTx(built.setup, built.setupUpdates, built.complete).catch(() => adminTx(built.setup ?? [], built.setupUpdates));
               const q = insertSql({ table, values: built.row });
               outcomes.set(who.name, await probe(who, (c) => c.query(q.text, q.values)));
             }
@@ -6880,15 +8621,15 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
           }
 
           // Updates and deletes: the owner and an admin reach the rows alike (the table's own guards may refuse a change, the same for both); the others change none.
-          const cols = columnsToUpdate(table, 'crove_app');
+          const cols = columnsToUpdate(table, 'ludy_app');
           const shape = (o: Awaited<ReturnType<typeof probe>>) => (o.ok ? { ok: true, rowCount: o.rowCount } : { ok: false, code: o.code });
-          if (cols.length > 0 && can(table, 'crove_app', 'SELECT')) {
+          if (cols.length > 0 && can(table, 'ludy_app', 'SELECT')) {
             const set = factory.update?.set ?? `"${cols[0]}" = "${cols[0]}"`;
             const run = (who: Actor) => probe(who, (c) => c.query(`UPDATE ${table} SET ${set} WHERE org_id = $1`, [orgs.A.id]));
             expect(shape(await run(adminPerson)), `${adminPerson.name} updating ${table}, as the owner does`).toEqual(shape(await run(member)));
             for (const who of [plainMember, viewerPerson]) expect(expectRows(await run(who), `${who.name} (update)`).rowCount, `${who.name}: rows of ${table} updated`).toBe(0);
           }
-          if (can(table, 'crove_app', 'DELETE') && can(table, 'crove_app', 'SELECT')) {
+          if (can(table, 'ludy_app', 'DELETE') && can(table, 'ludy_app', 'SELECT')) {
             const run = (who: Actor) => probe(who, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1`, [orgs.A.id]));
             expect(shape(await run(adminPerson)), `${adminPerson.name} deleting from ${table}, as the owner does`).toEqual(shape(await run(member)));
             for (const who of [plainMember, viewerPerson]) expect(expectRows(await run(who), `${who.name} (delete)`).rowCount, `${who.name}: rows of ${table} deleted`).toBe(0);
@@ -6907,7 +8648,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             if (!blind) {
               throw new Error(`${table} has updatable columns (${cols.join(', ')}) without org_id or updated_at: add update.blindSet (constant assignment with no column read) to ROW_FACTORIES`);
             }
-            if (can(table, 'crove_app', 'SELECT')) {
+            if (can(table, 'ludy_app', 'SELECT')) {
               if (!factory.update?.where) {
                 const ownerSweep = await sweepRun(member, table, blind.sql, blind.params);
                 expect(ownerSweep, `${member.name} blind-updating ${table} (control)`).toMatchObject({ ok: true });
@@ -6928,8 +8669,8 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               expectDenied(await probe(who, (c) => c.query(`UPDATE ${table} SET org_id = $1`, [orgs.A.id])), PRIVILEGE_DENIED, `${who.name} blind-updating ${table}`);
             }
           }
-          if (can(table, 'crove_app', 'DELETE')) {
-            if (can(table, 'crove_app', 'SELECT')) {
+          if (can(table, 'ludy_app', 'DELETE')) {
+            if (can(table, 'ludy_app', 'SELECT')) {
               for (const who of [plainMember, viewerPerson]) {
                 const swept = await sweepRun(who, table, `DELETE FROM ${table}`, []);
                 expect(swept, `${who.name} blind-deleting from ${table} without WHERE`).toEqual({ ok: true, visible: 0, changed: 0 });
@@ -6948,6 +8689,620 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
         });
       }
 
+      // ADR-0063 M6 (#5914): the HR-copy marker on an attendees-only meeting is shown only to that meeting's recorder and to
+      // the org's owners and admins, never to another attendee reader of the meeting, a plain member or a viewer.
+      if (table === 'ludy_meetings.minutes_hr_link') {
+        it('shows the HR-copy marker only to the meeting recorder, owners and admins, and hides it from attendee readers, plain members and viewers', async () => {
+          const { rows: extraUsers } = await admin.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.user_account (issuer, subject, email)
+             VALUES ('rls-matrix', $1, $2), ('rls-matrix', $3, $4) RETURNING id`,
+            [
+              `hr-link-rec-${randomUUID()}`,
+              `hr-link-rec-${randomUUID()}@rls.test`,
+              `hr-link-att-${randomUUID()}`,
+              `hr-link-att-${randomUUID()}@rls.test`,
+            ],
+          );
+          const [recRow, attRow] = extraUsers;
+          expect(recRow).toBeDefined();
+          expect(attRow).toBeDefined();
+          if (!recRow || !attRow) throw new Error('expected two inserted user_account rows');
+          const recUser = recRow.id;
+          const attUser = attRow.id;
+          const mtg = meetingsMeetingRow({ id: orgs.A.id, owner: recUser }, 'attendees');
+          const markerId = randomUUID();
+          const readerRow = { org_id: orgs.A.id, id: randomUUID(), meeting_id: mtg.id, user_id: attUser };
+          const markerRow = {
+            org_id: orgs.A.id,
+            id: markerId,
+            meeting_id: mtg.id,
+            copy_id: randomUUID(),
+            created_by: recUser,
+          };
+          await adminTx([
+            { table: 'ludy_kernel.tenant_member', values: { org_id: orgs.A.id, user_id: recUser, role: 'member' } },
+            { table: 'ludy_kernel.tenant_member', values: { org_id: orgs.A.id, user_id: attUser, role: 'member' } },
+            { table: 'ludy_meetings.meeting', values: mtg },
+            { table: 'ludy_meetings.meeting_reader', values: readerRow },
+            { table: 'ludy_meetings.minutes_hr_link', values: markerRow },
+          ]);
+          const userActor = (label: string, userId: string): Actor => ({
+            name: `ludy_app as ${label} of org A`,
+            role: 'ludy_app',
+            client: member.client,
+            org: 'A',
+            enter: async (c) => {
+              await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgs.A.id, contextToken(userId, orgs.A.id)]);
+            },
+          });
+          const recActor = userActor('the meeting recorder (member)', recUser);
+          const attActor = userActor('a non-recorder attendee reader', attUser);
+          try {
+            // Positive control: the attendee reader reads the attendees-only meeting itself.
+            const attMeeting = expectRows(
+              await probe(attActor, (c) => c.query('SELECT id::text AS org FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgs.A.id, mtg.id])),
+              `${attActor.name} reading meeting`,
+            );
+            expect(attMeeting.rows, 'attendee reader reads the attendees-only meeting').toEqual([{ org: mtg.id }]);
+
+            // Recorder, owner and admin each read the marker row.
+            for (const allowed of [recActor, member, adminPerson]) {
+              const seen = expectRows(
+                await probe(allowed, (c) => c.query('SELECT id::text AS org FROM ludy_meetings.minutes_hr_link WHERE org_id = $1 AND id = $2', [orgs.A.id, markerId])),
+                `${allowed.name} reading minutes_hr_link`,
+              );
+              expect(seen.rows, `${allowed.name} reads minutes_hr_link`).toEqual([{ org: markerId }]);
+            }
+
+            // Attendee reader, plain member and viewer read zero rows and cannot delete the marker.
+            for (const hidden of [attActor, plainMember, viewerPerson]) {
+              const seen = expectRows(
+                await probe(hidden, (c) => c.query('SELECT id::text AS org FROM ludy_meetings.minutes_hr_link WHERE org_id = $1 AND id = $2', [orgs.A.id, markerId])),
+                `${hidden.name} reading minutes_hr_link`,
+              );
+              expect(seen.rows, `${hidden.name} sees no minutes_hr_link row`).toEqual([]);
+              const del = await probe(hidden, (c) => c.query('DELETE FROM ludy_meetings.minutes_hr_link WHERE org_id = $1 AND id = $2', [orgs.A.id, markerId]));
+              if (del.ok) expect(del.rowCount, `${hidden.name} deleting minutes_hr_link`).toBe(0);
+              else expect(del, `${hidden.name} deleting minutes_hr_link`).toMatchObject({ code: '42501' });
+            }
+          } finally {
+            await admin.query('DELETE FROM ludy_meetings.minutes_hr_link WHERE org_id = $1 AND id = $2', [orgs.A.id, markerId]);
+            await admin.query('DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgs.A.id, mtg.id]);
+            await admin.query('DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = ANY($2::uuid[])', [orgs.A.id, [recUser, attUser]]);
+          }
+        });
+      }
+
+      if (USER_OR_SYSTEM_ONLY_READ_TABLES.has(table)) {
+        it('enforces RESTRICTIVE FOR SELECT (user/system only) and lets user and system contexts read org-visible and invited private-project rows while blocking org-chart agents', async () => {
+          const { rows: selectPolicies } = await admin.query<{
+            name: string;
+            permissive: boolean;
+            cmd: string;
+            roles: string[];
+            qual: string | null;
+            check: string | null;
+          }>(
+            `SELECT p.polname AS name,
+                    p.polpermissive AS permissive,
+                    p.polcmd::text AS cmd,
+                    ARRAY(SELECT CASE WHEN o = 0 THEN 'public' ELSE pg_catalog.pg_get_userbyid(o) END FROM pg_catalog.unnest(p.polroles) o ORDER BY 1)::text[] AS roles,
+                    pg_catalog.pg_get_expr(p.polqual, p.polrelid) AS qual,
+                    pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid) AS check
+               FROM pg_catalog.pg_policy p
+              WHERE p.polrelid = $1::regclass
+                AND NOT p.polpermissive
+                AND p.polcmd::text = 'r'`,
+            [table],
+          );
+          const actorSelectPolicies = selectPolicies.filter(
+            (p) =>
+              p.roles.length === 1 &&
+              p.roles[0] === 'ludy_tenant' &&
+              p.check === null &&
+              p.qual !== null &&
+              ACTOR_TYPE_USER_OR_SYSTEM_QUAL_RE.test(p.qual),
+          );
+          expect(
+            actorSelectPolicies.length,
+            `${table} must enforce a RESTRICTIVE FOR SELECT TO ludy_tenant policy limiting reads to ctx_actor_type() IN ('user', 'system')`,
+          ).toBe(1);
+
+          const factory = factoryFor(table);
+          const orgBuilt = factory.make(orgs.A);
+          const asPrivate = (built: Built, ownerUserId?: string) => {
+            const setup = [...(built.setup ?? [])];
+            expect(setup[0]?.table, `${table} factory setup[0] must be ludy_projects.project`).toBe('ludy_projects.project');
+            setup[0] = {
+              ...setup[0]!,
+              values: {
+                ...setup[0]!.values,
+                visibility: 'private',
+                ...(ownerUserId ? { owner_user_id: ownerUserId } : {}),
+              },
+            };
+            return { projectId: String(setup[0]!.values.id), setup, rowId: String(built.row.id), row: built.row };
+          };
+          const priv = asPrivate(factory.make(orgs.A));
+          const ownedPriv = PROJECT_OWNER_WRITE_TABLES.has(table) ? asPrivate(factory.make(orgs.A), invitedProjectMemberUser) : undefined;
+          const otherPriv = asPrivate(factory.make(orgs.A));
+          const writePriv = ownedPriv ?? priv;
+          const probeBuilt = factory.make(orgs.A);
+          const orgSetup = orgBuilt.setup ?? [];
+          const extraLabelFor = (projectId: string) =>
+            table === 'ludy_projects.project_task_label' ? projectsLabelRow(orgs.A, projectId) : undefined;
+          const extraPrivLabel = extraLabelFor(priv.projectId);
+          const extraOtherPrivLabel = extraLabelFor(otherPriv.projectId);
+          const privMemberRow: Row = {
+            table: 'ludy_projects.project_member',
+            values: { org_id: orgs.A.id, id: randomUUID(), project_id: priv.projectId, user_id: invitedProjectMemberUser },
+          };
+          const probeSetup = probeBuilt.setup ?? [];
+          const orgRowId = String(orgBuilt.row.id);
+          const seededRows: Row[] = [
+            ...orgSetup,
+            { table, values: orgBuilt.row },
+            ...priv.setup.slice(0, 1),
+            privMemberRow,
+            ...priv.setup.slice(1),
+            ...(extraPrivLabel ? [{ table: 'ludy_projects.project_label', values: extraPrivLabel }] : []),
+            { table, values: priv.row },
+            ...(ownedPriv ? [...ownedPriv.setup, { table, values: ownedPriv.row }] : []),
+            ...otherPriv.setup,
+            ...(extraOtherPrivLabel ? [{ table: 'ludy_projects.project_label', values: extraOtherPrivLabel }] : []),
+            { table, values: otherPriv.row },
+            ...probeSetup,
+          ];
+          const nextPrivRow = (target: typeof priv, actorUserId: string, extraLabelId?: string): Values => {
+            const nextId = randomUUID();
+            return {
+              ...target.row,
+              id: nextId,
+              ...('name' in target.row ? { name: `RLS priv ${tag()}` } : {}),
+              ...('created_by' in target.row ? { created_by: actorUserId } : {}),
+              ...('uploaded_by' in target.row ? { uploaded_by: actorUserId } : {}),
+              ...('storage_key' in target.row ? { storage_key: `projects/${orgs.A.id}/${nextId}` } : {}),
+              ...(extraLabelId ? { label_id: extraLabelId } : {}),
+            };
+          };
+          const systemActor = actors.find((a) => a.system);
+          expect(systemActor, 'system actor in actors').toBeTruthy();
+          const { actor: orgAgentActor, setupRows: agentSetupRows } = makeOrgAgentActor(`RLS matrix ${table} org-agent guard`);
+          await adminTx([...seededRows, ...agentSetupRows]);
+          try {
+            const privateIds = [priv.rowId, otherPriv.rowId, ...(ownedPriv ? [ownedPriv.rowId] : [])].sort();
+            const targetIds = [orgRowId, ...privateIds];
+            const readIds = async (actor: Actor, label: string) =>
+              expectRows(
+                await probe(actor, (c) =>
+                  c.query(`SELECT id::text AS org FROM ${table} WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgs.A.id, targetIds]),
+                ),
+                label,
+              )
+                .rows.map((r) => r.org)
+                .sort();
+
+            const expectedAll = [...targetIds].sort();
+            const expectedInvited = [orgRowId, priv.rowId, ...(ownedPriv ? [ownedPriv.rowId] : [])].sort();
+            expect(await readIds(member, `owner reading ${table}`), `owner reads org and all private rows of ${table}`).toEqual(expectedAll);
+            expect(await readIds(systemActor!, `system reading ${table}`), `system reads org and all private rows of ${table}`).toEqual(expectedAll);
+            expect(
+              await readIds(invitedProjectMember, `invited member reading ${table}`),
+              `invited plain member reads org-visible and invited/owned private project rows of ${table} (hiding other private project row)`,
+            ).toEqual(expectedInvited);
+            expect(
+              await readIds(plainMember, `plain member reading ${table}`),
+              `uninvited plain member reads only org-visible row of ${table} (hiding all private project rows)`,
+            ).toEqual([orgRowId]);
+
+            const requiredAppOps = USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS.get(table);
+            expect(requiredAppOps, `${table} must declare required ludy_app operations`).toBeDefined();
+            for (const op of requiredAppOps!) {
+              expect(can(table, 'ludy_app', op), `ludy_app must hold ${op} on ${table}`).toBe(true);
+            }
+
+            const writeLabelId = ownedPriv ? undefined : extraPrivLabel?.id;
+            const deniedPlainInsert = insertSql({ table, values: nextPrivRow(writePriv, plainMemberUser, writeLabelId) });
+            expectDenied(
+              await probe(plainMember, (c) => c.query(deniedPlainInsert.text, deniedPlainInsert.values)),
+              RLS_DENIED,
+              `uninvited plain member inserting into private project on ${table}`,
+            );
+            const deniedOtherInsert = insertSql({ table, values: nextPrivRow(otherPriv, invitedProjectMemberUser, extraOtherPrivLabel?.id) });
+            expectDenied(
+              await probe(invitedProjectMember, (c) => c.query(deniedOtherInsert.text, deniedOtherInsert.values)),
+              RLS_DENIED,
+              `invited plain member inserting into uninvited private project on ${table}`,
+            );
+            const allowedPrivInsert = insertSql({ table, values: nextPrivRow(writePriv, invitedProjectMemberUser, writeLabelId) });
+            expect(
+              await probe(invitedProjectMember, (c) => c.query(allowedPrivInsert.text, allowedPrivInsert.values)),
+              `authorized project writer inserting into private project on ${table}`,
+            ).toMatchObject({ ok: true, rowCount: 1 });
+
+            const appCols = columnsToUpdate(table, 'ludy_app');
+            if (requiredAppOps!.includes('UPDATE')) {
+              expect(appCols.length, `ludy_app must have updatable columns on ${table}`).toBeGreaterThan(0);
+            }
+            if (appCols.length > 0) {
+              const appBlind = blindUpdateFor(table, appCols, factory.update?.blindSet);
+              expect(
+                await blindUntouchedIds(plainMember, table, appBlind.sql, appBlind.params, privateIds),
+                `uninvited plain member blind-updating ${table} without WHERE leaves all private project rows untouched`,
+              ).toEqual(privateIds);
+              expect(
+                await blindUntouchedIds(invitedProjectMember, table, appBlind.sql, appBlind.params, [writePriv.rowId, otherPriv.rowId]),
+                `authorized project writer blind-updating ${table} without WHERE updates permitted private row and leaves other private project untouched`,
+              ).toEqual([otherPriv.rowId]);
+              const appSet = appCols.includes('org_id') ? 'org_id = org_id' : (factory.update?.set ?? `"${appCols[0]}" = "${appCols[0]}"`);
+              expect(
+                await probe(plainMember, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, writePriv.rowId])),
+                `uninvited plain member updating private project row on ${table}`,
+              ).toMatchObject({ ok: true, rowCount: 0 });
+              expect(
+                await probe(invitedProjectMember, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, writePriv.rowId])),
+                `authorized project writer updating permitted private project row on ${table}`,
+              ).toMatchObject({ ok: true, rowCount: 1 });
+              expect(
+                await probe(invitedProjectMember, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, otherPriv.rowId])),
+                `invited plain member updating uninvited private project row on ${table}`,
+              ).toMatchObject({ ok: true, rowCount: 0 });
+            } else {
+              expect(can(table, 'ludy_app', 'UPDATE'), `ludy_app must not hold table UPDATE on ${table} without updatable columns`).toBe(false);
+              expectDenied(
+                await probe(plainMember, (c) => c.query(`UPDATE ${table} SET org_id = $1`, [orgs.A.id])),
+                PRIVILEGE_DENIED,
+                `ludy_app updating ${table} when UPDATE is revoked`,
+              );
+            }
+
+            expect(
+              await blindUntouchedIds(plainMember, table, `DELETE FROM ${table}`, [], privateIds),
+              `uninvited plain member blind-deleting ${table} without WHERE leaves all private project rows untouched`,
+            ).toEqual(privateIds);
+            expect(
+              await blindUntouchedIds(invitedProjectMember, table, `DELETE FROM ${table}`, [], [writePriv.rowId, otherPriv.rowId]),
+              `authorized project writer blind-deleting ${table} without WHERE deletes permitted private row and leaves other private project untouched`,
+            ).toEqual([otherPriv.rowId]);
+            expect(
+              await probe(plainMember, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, writePriv.rowId])),
+              `uninvited plain member deleting private project row on ${table}`,
+            ).toMatchObject({ ok: true, rowCount: 0 });
+            expect(
+              await probe(invitedProjectMember, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, writePriv.rowId])),
+              `authorized project writer deleting permitted private project row on ${table}`,
+            ).toMatchObject({ ok: true, rowCount: 1 });
+            expect(
+              await probe(invitedProjectMember, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, otherPriv.rowId])),
+              `invited plain member deleting uninvited private project row on ${table}`,
+            ).toMatchObject({ ok: true, rowCount: 0 });
+
+            const agentReadAll = expectRows(
+              await probe(orgAgentActor, (c) => c.query(`SELECT id::text AS org FROM ${table}`)),
+              `org-chart agent reading ${table}`,
+            );
+            expect(agentReadAll.rows, `org-chart agent reads 0 rows from ${table}`).toEqual([]);
+            expect(await readIds(orgAgentActor, `org-chart agent reading ${table} by id`), `org-chart agent reads 0 seeded rows of ${table}`).toEqual([]);
+
+            if (can(table, 'ludy_worker', 'INSERT')) {
+              const q = insertSql({ table, values: probeBuilt.row });
+              expectDenied(
+                await probe(orgAgentActor, (c) => c.query(q.text, q.values)),
+                AGENT_FORBIDDEN,
+                `org-chart agent inserting into ${table}`,
+              );
+            }
+
+            const cols = columnsToUpdate(table, 'ludy_worker');
+            if (cols.length === 0) {
+              expectDenied(
+                await probe(orgAgentActor, (c) => c.query(`UPDATE ${table} SET org_id = $1`, [orgs.A.id])),
+                PRIVILEGE_DENIED,
+                `org-chart agent updating ${table}`,
+              );
+            } else {
+              const blind = blindUpdateFor(table, cols, factory.update?.blindSet);
+              const updateSweep = await sweepRun(orgAgentActor, table, blind.sql, blind.params);
+              if (updateSweep.ok) {
+                expect(updateSweep, `org-chart agent blind-updating ${table} without WHERE`).toEqual({ ok: true, visible: 0, changed: 0 });
+              } else {
+                expect(updateSweep, `org-chart agent blind-updating ${table} without WHERE`).toEqual({
+                  ok: false,
+                  code: '42501',
+                  message: 'AGENT_FORBIDDEN',
+                });
+              }
+            }
+
+            if (can(table, 'ludy_worker', 'DELETE')) {
+              const deleteSweep = await sweepRun(orgAgentActor, table, `DELETE FROM ${table}`, []);
+              if (deleteSweep.ok) {
+                expect(deleteSweep, `org-chart agent blind-deleting from ${table} without WHERE`).toEqual({ ok: true, visible: 0, changed: 0 });
+              } else {
+                expect(deleteSweep, `org-chart agent blind-deleting from ${table} without WHERE`).toEqual({
+                  ok: false,
+                  code: '42501',
+                  message: 'AGENT_FORBIDDEN',
+                });
+              }
+            } else {
+              expectDenied(
+                await probe(orgAgentActor, (c) => c.query(`DELETE FROM ${table}`)),
+                PRIVILEGE_DENIED,
+                `org-chart agent deleting from ${table}`,
+              );
+            }
+          } finally {
+            await replicaDeleteRows([...seededRows, ...agentSetupRows], `${table} org-agent guard`);
+          }
+        });
+      }
+
+      if (table === 'ludy_projects.task_attachment') {
+        it('enforces task-level le_scope on reads and writes within an org-visible project', async () => {
+          const { rows: defaults } = await admin.query<{ id: string }>(
+            'SELECT id::text AS id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+            [orgs.A.id],
+          );
+          const defaultEntity = defaults[0]?.id;
+          if (!defaultEntity) throw new Error('Expected org A to have a default legal entity');
+
+          const factory = factoryFor(table);
+          const project = { ...projectsProjectRow(orgs.A), visibility: 'org' };
+          const branchTask = {
+            org_id: orgs.A.id,
+            id: randomUUID(),
+            title: 'RLS matrix branch task',
+            source: 'human',
+            created_by_type: 'user',
+            legal_entity_id: branch,
+          };
+          const defaultTask = {
+            org_id: orgs.A.id,
+            id: randomUUID(),
+            title: 'RLS matrix default-entity task',
+            source: 'human',
+            created_by_type: 'user',
+            legal_entity_id: defaultEntity,
+          };
+          const branchProjectTask = { org_id: orgs.A.id, id: randomUUID(), project_id: project.id, task_id: branchTask.id };
+          const defaultProjectTask = { org_id: orgs.A.id, id: randomUUID(), project_id: project.id, task_id: defaultTask.id };
+          const makeAttachment = (projectTaskId: string, taskId: string, filename: string, uploadedBy: string) => {
+            const id = randomUUID();
+            return {
+              org_id: orgs.A.id,
+              id,
+              project_id: project.id,
+              project_task_id: projectTaskId,
+              task_id: taskId,
+              uploaded_by: uploadedBy,
+              filename,
+              content_type: 'application/pdf',
+              size_bytes: 128,
+              sha256: hex64(),
+              storage_key: `projects/${orgs.A.id}/${id}`,
+            };
+          };
+          const branchAtt = makeAttachment(branchProjectTask.id, branchTask.id, 'branch.pdf', orgs.A.owner);
+          const defaultAtt = makeAttachment(defaultProjectTask.id, defaultTask.id, 'default.pdf', orgs.A.owner);
+          const setupRows: Row[] = [
+            { table: 'ludy_projects.project', values: project },
+            { table: 'ludy_kernel.task', values: branchTask },
+            { table: 'ludy_kernel.task', values: defaultTask },
+            { table: 'ludy_projects.project_task', values: branchProjectTask },
+            { table: 'ludy_projects.project_task', values: defaultProjectTask },
+            { table, values: branchAtt },
+            { table, values: defaultAtt },
+          ];
+          await adminTx(setupRows);
+          try {
+            for (const op of ['SELECT', 'INSERT', 'DELETE'] as const) {
+              expect(can(table, 'ludy_app', op), `ludy_app must hold ${op} on ${table}`).toBe(true);
+            }
+            const systemActor = actors.find((a) => a.system);
+            expect(systemActor, 'system actor in actors').toBeTruthy();
+            const targetIds = [branchAtt.id, defaultAtt.id];
+            const readIds = async (actor: Actor, label: string) =>
+              expectRows(
+                await probe(actor, (c) =>
+                  c.query(`SELECT id::text AS org FROM ${table} WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgs.A.id, targetIds]),
+                ),
+                label,
+              )
+                .rows.map((r) => r.org)
+                .sort();
+
+            expect(
+              await readIds(scoped, `${scoped.name} reading ${table}`),
+              `${scoped.name} reads branch-task attachment only (hiding outside-entity task attachment)`,
+            ).toEqual([branchAtt.id]);
+            expect(await readIds(member, `owner reading ${table}`), `owner reads both branch and default-entity task attachments`).toEqual([...targetIds].sort());
+            expect(await readIds(systemActor!, `system reading ${table}`), `system reads both branch and default-entity task attachments`).toEqual([...targetIds].sort());
+
+            const deniedInsert = insertSql({ table, values: makeAttachment(defaultProjectTask.id, defaultTask.id, 'denied-default.pdf', scopedVyUser) });
+            expectDenied(
+              await probe(scoped, (c) => c.query(deniedInsert.text, deniedInsert.values)),
+              RLS_DENIED,
+              `${scoped.name} inserting attachment on outside-entity task`,
+            );
+            const allowedInsert = insertSql({ table, values: makeAttachment(branchProjectTask.id, branchTask.id, 'allowed-branch.pdf', scopedVyUser) });
+            expect(
+              await probe(scoped, (c) => c.query(allowedInsert.text, allowedInsert.values)),
+              `${scoped.name} inserting attachment on in-scope branch task`,
+            ).toMatchObject({ ok: true, rowCount: 1 });
+
+            // Composite FK (org_id, project_id, project_task_id, task_id) must reject mismatched (project_task_id, task_id) pairs.
+            const mismatchMember = insertSql({ table, values: makeAttachment(branchProjectTask.id, defaultTask.id, 'mismatch-member.pdf', orgs.A.owner) });
+            expect(
+              await probe(member, (c) => c.query(mismatchMember.text, mismatchMember.values)),
+              `owner inserting mismatched (project_task_id, task_id) on ${table} must fail FK check (23503)`,
+            ).toMatchObject({ ok: false, code: '23503' });
+            const mismatchScoped = insertSql({ table, values: makeAttachment(defaultProjectTask.id, branchTask.id, 'mismatch-scoped.pdf', scopedVyUser) });
+            const mismatchScopedOutcome = await probe(scoped, (c) => c.query(mismatchScoped.text, mismatchScoped.values));
+            expect(
+              mismatchScopedOutcome.ok,
+              `${scoped.name} pairing outside-entity project_task_id with in-scope task_id on ${table} must be refused`,
+            ).toBe(false);
+            if (!mismatchScopedOutcome.ok) {
+              expect(['23503', '42501']).toContain(mismatchScopedOutcome.code);
+            }
+
+            const appCols = columnsToUpdate(table, 'ludy_app');
+            if (appCols.length > 0) {
+              const appBlind = blindUpdateFor(table, appCols, factory.update?.blindSet);
+              expect(
+                await blindUntouchedIds(scoped, table, appBlind.sql, appBlind.params, targetIds),
+                `${scoped.name} blind-updating ${table} without WHERE updates branch attachment and leaves outside-entity attachment untouched`,
+              ).toEqual([defaultAtt.id]);
+              const appSet = appCols.includes('org_id') ? 'org_id = org_id' : (factory.update?.set ?? `"${appCols[0]}" = "${appCols[0]}"`);
+              expect(
+                await probe(scoped, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, defaultAtt.id])),
+                `${scoped.name} updating outside-entity task attachment`,
+              ).toMatchObject({ ok: true, rowCount: 0 });
+              expect(
+                await probe(scoped, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, branchAtt.id])),
+                `${scoped.name} updating in-scope branch task attachment`,
+              ).toMatchObject({ ok: true, rowCount: 1 });
+            } else {
+              expect(can(table, 'ludy_app', 'UPDATE'), `ludy_app must not hold table UPDATE on ${table} without updatable columns`).toBe(false);
+              expectDenied(
+                await probe(scoped, (c) => c.query(`UPDATE ${table} SET org_id = $1`, [orgs.A.id])),
+                PRIVILEGE_DENIED,
+                `${scoped.name} updating ${table} when UPDATE is revoked`,
+              );
+            }
+
+            expect(
+              await blindUntouchedIds(scoped, table, `DELETE FROM ${table}`, [], targetIds),
+              `${scoped.name} blind-deleting ${table} without WHERE deletes branch attachment and leaves outside-entity attachment untouched`,
+            ).toEqual([defaultAtt.id]);
+            expect(
+              await probe(scoped, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, defaultAtt.id])),
+              `${scoped.name} deleting outside-entity task attachment`,
+            ).toMatchObject({ ok: true, rowCount: 0 });
+            expect(
+              await probe(scoped, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, branchAtt.id])),
+              `${scoped.name} deleting in-scope branch task attachment`,
+            ).toMatchObject({ ok: true, rowCount: 1 });
+          } finally {
+            await replicaDeleteRows(setupRows, `${table} le_scope`);
+          }
+        });
+      }
+
+      if (table === 'ludy_projects.task_attachment_blob_cleanup') {
+        it('has RLS enabled, unconditional agent_write_guard enabled, and zero table, column, MAINTAIN, or PUBLIC grants', async () => {
+          const { rows: metaRows } = await admin.query<{ rls: boolean; has_guard: boolean }>(
+            `SELECT c.relrowsecurity AS rls,
+                    EXISTS (
+                      SELECT 1
+                        FROM pg_catalog.pg_trigger tg
+                       WHERE tg.tgrelid = c.oid
+                         AND tg.tgname = 'agent_write_guard'
+                         AND NOT tg.tgisinternal
+                         AND tg.tgenabled = 'O'
+                         AND tg.tgqual IS NULL
+                         AND pg_catalog.cardinality(tg.tgattr::pg_catalog.int2[]) = 0
+                         AND tg.tgfoid = 'ludy_kernel.agent_write_guard()'::regprocedure
+                         AND (tg.tgtype & 1) = 1
+                         AND (tg.tgtype & 2) = 2
+                         AND (tg.tgtype & 28) = 28
+                    ) AS has_guard
+               FROM pg_catalog.pg_class c
+              WHERE c.oid = $1::regclass`,
+            [table],
+          );
+          expect(metaRows, `${table} catalog entry`).toEqual([{ rls: true, has_guard: true }]);
+
+          const { rows: ownerRoles } = await admin.query<{ rolname: string }>(
+            `SELECT r.rolname
+               FROM pg_catalog.pg_class c
+               JOIN pg_catalog.pg_roles r ON true
+              WHERE c.oid = $1::regclass
+                AND NOT r.rolsuper
+                AND r.rolname !~ '^pg_'
+                AND r.oid <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user)
+                AND (r.rolcanlogin OR r.rolname ~ '^(ludy|crove)_')
+                AND (
+                  c.relowner = r.oid
+                  OR pg_catalog.pg_has_role(r.oid, c.relowner, 'MEMBER')
+                )
+              ORDER BY 1`,
+            [table],
+          );
+          expect(ownerRoles, `${table} must not be owned by or inheritable by any runtime or service login role`).toEqual([]);
+
+          const { rows: tableAcl } = await admin.query<{ grantee: string; privilege_type: string }>(
+            `SELECT COALESCE(r.rolname, 'PUBLIC') AS grantee, a.privilege_type
+               FROM pg_catalog.pg_class c
+               CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(c.relacl, pg_catalog.acldefault('r', c.relowner))) a
+               LEFT JOIN pg_catalog.pg_roles r ON r.oid = a.grantee
+              WHERE c.oid = $1::regclass
+                AND a.grantee <> c.relowner
+              ORDER BY 1, 2`,
+            [table],
+          );
+          expect(tableAcl, `${table} must have zero non-owner table ACL entries`).toEqual([]);
+
+          const { rows: tablePrivs } = await admin.query<{ role: string; privilege: string }>(
+            `SELECT r.rolname AS role, p AS privilege
+               FROM pg_catalog.pg_roles r,
+                    pg_catalog.unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN']) AS p
+              WHERE NOT r.rolsuper
+                AND r.rolname NOT LIKE 'pg\\_%'
+                AND NOT pg_catalog.pg_has_role(r.oid, (SELECT c.relowner FROM pg_catalog.pg_class c WHERE c.oid = $1::regclass), 'MEMBER')
+                AND pg_catalog.has_table_privilege(r.oid, $1::regclass, p)
+              ORDER BY 1, 2`,
+            [table],
+          );
+          expect(tablePrivs, `${table} must grant zero table privileges (including MAINTAIN) to any non-owner role`).toEqual([]);
+
+          const { rows: colAcl } = await admin.query<{ attname: string; grantee: string; privilege_type: string }>(
+            `SELECT a.attname, COALESCE(r.rolname, 'PUBLIC') AS grantee, acl.privilege_type
+               FROM pg_catalog.pg_class c
+               JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+               CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) acl
+               LEFT JOIN pg_catalog.pg_roles r ON r.oid = acl.grantee
+              WHERE c.oid = $1::regclass
+                AND a.attnum > 0
+                AND NOT a.attisdropped
+                AND a.attacl IS NOT NULL
+                AND acl.grantee <> c.relowner
+              ORDER BY 1, 2, 3`,
+            [table],
+          );
+          expect(colAcl, `${table} must have zero non-owner column ACL entries`).toEqual([]);
+
+          const { rows: colPrivs } = await admin.query<{ role: string; privilege: string }>(
+            `SELECT r.rolname AS role, p AS privilege
+               FROM pg_catalog.pg_roles r,
+                    pg_catalog.unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) AS p
+              WHERE NOT r.rolsuper
+                AND r.rolname NOT LIKE 'pg\\_%'
+                AND NOT pg_catalog.pg_has_role(r.oid, (SELECT c.relowner FROM pg_catalog.pg_class c WHERE c.oid = $1::regclass), 'MEMBER')
+                AND pg_catalog.has_any_column_privilege(r.oid, $1::regclass, p)
+              ORDER BY 1, 2`,
+            [table],
+          );
+          expect(colPrivs, `${table} must grant zero column privileges (including UPDATE) to any non-owner role`).toEqual([]);
+
+          const { rows: publicPrivs } = await admin.query<{ privilege: string }>(
+            `SELECT p AS privilege
+               FROM pg_catalog.unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN']) AS p
+              WHERE pg_catalog.has_table_privilege('public', $1::regclass, p)
+                 OR (p IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES') AND pg_catalog.has_any_column_privilege('public', $1::regclass, p))
+              ORDER BY 1`,
+            [table],
+          );
+          expect(publicPrivs, `${table} must grant zero privileges to PUBLIC`).toEqual([]);
+
+          const systemActor = actors.find((a) => a.system);
+          expect(systemActor, 'system actor in actors').toBeTruthy();
+          expectDenied(await probe(member, (c) => c.query(`SELECT 1 FROM ${table}`)), PRIVILEGE_DENIED, `ludy_app selecting from ${table}`);
+          expectDenied(await probe(systemActor!, (c) => c.query(`SELECT 1 FROM ${table}`)), PRIVILEGE_DENIED, `ludy_worker selecting from ${table}`);
+        });
+      }
+
       // A pending table without its column yet gets no le_scope case (NULLABLE_ENTITY_SCOPE_PENDING).
       const entityRow = relation.nullableEntity || !NULLABLE_ENTITY_SCOPE_PENDING.has(table) ? NULLABLE_ENTITY_SCOPED.get(table) : undefined;
       if (entityRow) {
@@ -6961,11 +9316,11 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
           );
           const predicate = leScopeOrOrgPredicate('legal_entity_id');
           expect(policies.filter((p) => p.qual === predicate || p.check === predicate), `${table} needs the RESTRICTIVE le_scope policy that lets NULL through`).toEqual([
-            { cmd: '*', roles: ['crove_tenant'], qual: predicate, check: predicate },
+            { cmd: '*', roles: ['ludy_tenant'], qual: predicate, check: predicate },
           ]);
 
           // A row of org A's default entity, written as the database owner: the table's trigger names its entity.
-          const { rows: defaults } = await admin.query<{ id: string }>('SELECT id::text AS id FROM crove_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgs.A.id]);
+          const { rows: defaults } = await admin.query<{ id: string }>('SELECT id::text AS id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgs.A.id]);
           const defaultEntity = defaults[0]?.id;
           const seeded = insertSql({ table, values: entityRow(orgs.A) });
           const { rows: written } = await admin.query<{ entity: string | null }>(`${seeded.text} RETURNING legal_entity_id::text AS entity`, seeded.values);
@@ -6983,7 +9338,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             `${where} (org-level read)`,
           );
           expect(shared.rows, `${where}: org-level rows`).toEqual([{ n: orgLevel[0]?.n }]);
-          if (can(table, 'crove_app', 'INSERT')) {
+          if (can(table, 'ludy_app', 'INSERT')) {
             // Inserts: a row that names another entity is refused by RLS; an org-level row (the table's factory) is not.
             const named = insertSql({ table, values: { ...entityRow(orgs.A), legal_entity_id: defaultEntity ?? '' } });
             expect(await probe(scoped, (c) => c.query(named.text, named.values)), `${where} (insert): a row of another entity must be refused with 42501`).toMatchObject({
@@ -6994,12 +9349,12 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             expectRows(await probe(scoped, (c) => c.query(plain.text, plain.values)), `${where} (insert of an org-level row)`);
           }
           // Updates and deletes: nothing of another entity changes.
-          const cols = columnsToUpdate(table, 'crove_app');
-          if (cols.length > 0 && can(table, 'crove_app', 'SELECT')) {
+          const cols = columnsToUpdate(table, 'ludy_app');
+          if (cols.length > 0 && can(table, 'ludy_app', 'SELECT')) {
             const updated = await probe(scoped, (c) => c.query(`UPDATE ${table} SET "${cols[0]}" = "${cols[0]}" WHERE org_id = $1 AND ${others}`, [orgs.A.id]));
             expect(expectRows(updated, `${where} (update)`).rowCount, `${where}: rows of another entity updated`).toBe(0);
           }
-          if (can(table, 'crove_app', 'DELETE') && can(table, 'crove_app', 'SELECT')) {
+          if (can(table, 'ludy_app', 'DELETE') && can(table, 'ludy_app', 'SELECT')) {
             const deleted = await probe(scoped, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND ${others}`, [orgs.A.id]));
             expect(expectRows(deleted, `${where} (delete)`).rowCount, `${where}: rows of another entity deleted`).toBe(0);
           }
@@ -7085,7 +9440,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     const linkScoped = mkLink(mRecScoped.id, scopedVyUser);
 
     const { rows: insertedViewer } = await admin.query<{ id: string }>(
-      `INSERT INTO crove_kernel.user_account (issuer, subject, email)
+      `INSERT INTO ludy_kernel.user_account (issuer, subject, email)
        VALUES ('rls-matrix', $1, $2) RETURNING id`,
       [`viewer-vy-${randomUUID()}`, `viewer-vy-${randomUUID()}@rls.test`],
     );
@@ -7158,13 +9513,13 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     const connIds = [calConnVy.id, calConnOwner.id, calConnViewer.id];
 
     await adminTx([
-      { table: 'crove_kernel.tenant_member', values: { org_id: orgs.A.id, user_id: viewerVyUser, role: 'viewer' } },
+      { table: 'ludy_kernel.tenant_member', values: { org_id: orgs.A.id, user_id: viewerVyUser, role: 'viewer' } },
       {
-        table: 'crove_kernel.member_permission_override',
+        table: 'ludy_kernel.member_permission_override',
         values: { org_id: orgs.A.id, user_id: viewerVyUser, permission: 'vy.use', allowed: 'true', set_by: orgs.A.owner },
       },
       {
-        table: 'crove_kernel.agent',
+        table: 'ludy_kernel.agent',
         unguarded: true,
         values: {
           ...agentRow(orgs.A),
@@ -7177,7 +9532,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
         },
       },
       {
-        table: 'crove_kernel.ai_run',
+        table: 'ludy_kernel.ai_run',
         unguarded: true,
         values: {
           org_id: orgs.A.id,
@@ -7190,51 +9545,51 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
           ...AI_RUN_FEATURE,
         },
       },
-      { table: 'crove_meetings.meeting', values: mOrg },
-      { table: 'crove_meetings.meeting', values: mAtt },
-      { table: 'crove_meetings.meeting', values: mSharedMine },
-      { table: 'crove_meetings.meeting', values: mRecMine },
-      { table: 'crove_meetings.meeting', values: mRecScoped },
-      { table: 'crove_meetings.meeting_reader', values: sharedReader },
-      { table: 'crove_meetings.meeting_result', values: resOrgPub },
-      { table: 'crove_meetings.meeting_result', values: resOrgDraft },
-      { table: 'crove_meetings.meeting_result', values: resAttPub },
-      { table: 'crove_meetings.meeting_result', values: resSharedPub },
-      { table: 'crove_meetings.meeting_result', values: resSharedDraft },
-      { table: 'crove_meetings.meeting_result', values: resRecPub },
-      { table: 'crove_meetings.meeting_result', values: resRecDraft },
-      { table: 'crove_meetings.meeting_result', values: resScopedPub },
-      { table: 'crove_meetings.meeting_result', values: resScopedDraft },
-      { table: 'crove_meetings.action_item', values: itemOrgPub },
-      { table: 'crove_meetings.action_item', values: itemOrgDraft },
-      { table: 'crove_meetings.action_item', values: itemAttPub },
-      { table: 'crove_meetings.action_item', values: itemSharedPub },
-      { table: 'crove_meetings.action_item', values: itemSharedDraft },
-      { table: 'crove_meetings.action_item', values: itemRecPub },
-      { table: 'crove_meetings.action_item', values: itemRecDraft },
-      { table: 'crove_meetings.action_item', values: itemScopedPub },
-      { table: 'crove_meetings.action_item', values: itemScopedDraft },
-      { table: 'crove_meetings.meeting_link', values: linkOrg },
-      { table: 'crove_meetings.meeting_link', values: linkAtt },
-      { table: 'crove_meetings.meeting_link', values: linkShared },
-      { table: 'crove_meetings.meeting_link', values: linkRec },
-      { table: 'crove_meetings.meeting_link', values: linkScoped },
-      { table: 'crove_kernel.calendar_connection', values: calConnVy },
-      { table: 'crove_kernel.calendar_connection', values: calConnOwner },
-      { table: 'crove_kernel.calendar_connection', values: calConnViewer },
-      { table: 'crove_meetings.calendar_agenda', values: calAgendaVy },
-      { table: 'crove_meetings.calendar_agenda', values: calAgendaOwner },
-      { table: 'crove_meetings.calendar_agenda', values: calAgendaViewer },
+      { table: 'ludy_meetings.meeting', values: mOrg },
+      { table: 'ludy_meetings.meeting', values: mAtt },
+      { table: 'ludy_meetings.meeting', values: mSharedMine },
+      { table: 'ludy_meetings.meeting', values: mRecMine },
+      { table: 'ludy_meetings.meeting', values: mRecScoped },
+      { table: 'ludy_meetings.meeting_reader', values: sharedReader },
+      { table: 'ludy_meetings.meeting_result', values: resOrgPub },
+      { table: 'ludy_meetings.meeting_result', values: resOrgDraft },
+      { table: 'ludy_meetings.meeting_result', values: resAttPub },
+      { table: 'ludy_meetings.meeting_result', values: resSharedPub },
+      { table: 'ludy_meetings.meeting_result', values: resSharedDraft },
+      { table: 'ludy_meetings.meeting_result', values: resRecPub },
+      { table: 'ludy_meetings.meeting_result', values: resRecDraft },
+      { table: 'ludy_meetings.meeting_result', values: resScopedPub },
+      { table: 'ludy_meetings.meeting_result', values: resScopedDraft },
+      { table: 'ludy_meetings.action_item', values: itemOrgPub },
+      { table: 'ludy_meetings.action_item', values: itemOrgDraft },
+      { table: 'ludy_meetings.action_item', values: itemAttPub },
+      { table: 'ludy_meetings.action_item', values: itemSharedPub },
+      { table: 'ludy_meetings.action_item', values: itemSharedDraft },
+      { table: 'ludy_meetings.action_item', values: itemRecPub },
+      { table: 'ludy_meetings.action_item', values: itemRecDraft },
+      { table: 'ludy_meetings.action_item', values: itemScopedPub },
+      { table: 'ludy_meetings.action_item', values: itemScopedDraft },
+      { table: 'ludy_meetings.meeting_link', values: linkOrg },
+      { table: 'ludy_meetings.meeting_link', values: linkAtt },
+      { table: 'ludy_meetings.meeting_link', values: linkShared },
+      { table: 'ludy_meetings.meeting_link', values: linkRec },
+      { table: 'ludy_meetings.meeting_link', values: linkScoped },
+      { table: 'ludy_kernel.calendar_connection', values: calConnVy },
+      { table: 'ludy_kernel.calendar_connection', values: calConnOwner },
+      { table: 'ludy_kernel.calendar_connection', values: calConnViewer },
+      { table: 'ludy_meetings.calendar_agenda', values: calAgendaVy },
+      { table: 'ludy_meetings.calendar_agenda', values: calAgendaOwner },
+      { table: 'ludy_meetings.calendar_agenda', values: calAgendaViewer },
     ]);
 
     const viewerVy: Actor = {
-      name: 'crove_worker as a viewer with vy.use of org A in member mode',
-      role: 'crove_worker',
+      name: 'ludy_worker as a viewer with vy.use of org A in member mode',
+      role: 'ludy_worker',
       client: memberVy.client,
       org: 'A',
       memberMode: true,
       enter: async (c) => {
-        await c.query('SELECT crove_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [orgs.A.id, viewerVyAgent, viewerVyRun]);
+        await c.query('SELECT ludy_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [orgs.A.id, viewerVyAgent, viewerVyRun]);
       },
     };
 
@@ -7248,66 +9603,66 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
 
     try {
       const viewerActing = expectRows(
-        await probe(viewerVy, (c) => c.query('SELECT crove_kernel.ctx_acting_user_id()::text AS org')),
+        await probe(viewerVy, (c) => c.query('SELECT ludy_kernel.ctx_acting_user_id()::text AS org')),
         viewerVy.name,
       );
       expect(viewerActing.rows, 'viewer with vy.use can enter member_vy context').toEqual([{ org: viewerVyUser }]);
 
-      const hasMeeting = memberVyReadCatalog.has('crove_meetings.meeting');
-      expect(await seenIds(memberVy, 'crove_meetings.meeting', meetingsIds), 'memberVy meeting ids').toEqual(
+      const hasMeeting = memberVyReadCatalog.has('ludy_meetings.meeting');
+      expect(await seenIds(memberVy, 'ludy_meetings.meeting', meetingsIds), 'memberVy meeting ids').toEqual(
         hasMeeting ? [mOrg.id, mSharedMine.id, mRecMine.id].sort() : [],
       );
-      expect(await seenIds(scopedVy, 'crove_meetings.meeting', meetingsIds), 'scopedVy meeting ids').toEqual(
+      expect(await seenIds(scopedVy, 'ludy_meetings.meeting', meetingsIds), 'scopedVy meeting ids').toEqual(
         hasMeeting ? [mRecScoped.id] : [],
       );
-      expect(await seenIds(viewerVy, 'crove_meetings.meeting', meetingsIds), 'viewerVy meeting ids').toEqual([]);
+      expect(await seenIds(viewerVy, 'ludy_meetings.meeting', meetingsIds), 'viewerVy meeting ids').toEqual([]);
 
-      const hasResult = memberVyReadCatalog.has('crove_meetings.meeting_result');
-      expect(await seenIds(memberVy, 'crove_meetings.meeting_result', resultIds), 'memberVy meeting_result ids').toEqual(
+      const hasResult = memberVyReadCatalog.has('ludy_meetings.meeting_result');
+      expect(await seenIds(memberVy, 'ludy_meetings.meeting_result', resultIds), 'memberVy meeting_result ids').toEqual(
         hasResult ? [resOrgPub.id, resSharedPub.id, resRecPub.id].sort() : [],
       );
-      expect(await seenIds(scopedVy, 'crove_meetings.meeting_result', resultIds), 'scopedVy meeting_result ids').toEqual(
+      expect(await seenIds(scopedVy, 'ludy_meetings.meeting_result', resultIds), 'scopedVy meeting_result ids').toEqual(
         hasResult ? [resScopedPub.id] : [],
       );
-      expect(await seenIds(viewerVy, 'crove_meetings.meeting_result', resultIds), 'viewerVy meeting_result ids').toEqual([]);
+      expect(await seenIds(viewerVy, 'ludy_meetings.meeting_result', resultIds), 'viewerVy meeting_result ids').toEqual([]);
 
-      const hasItem = memberVyReadCatalog.has('crove_meetings.action_item');
-      expect(await seenIds(memberVy, 'crove_meetings.action_item', itemIds), 'memberVy action_item ids').toEqual(
+      const hasItem = memberVyReadCatalog.has('ludy_meetings.action_item');
+      expect(await seenIds(memberVy, 'ludy_meetings.action_item', itemIds), 'memberVy action_item ids').toEqual(
         hasItem ? [itemOrgPub.id, itemSharedPub.id, itemRecPub.id].sort() : [],
       );
-      expect(await seenIds(scopedVy, 'crove_meetings.action_item', itemIds), 'scopedVy action_item ids').toEqual(
+      expect(await seenIds(scopedVy, 'ludy_meetings.action_item', itemIds), 'scopedVy action_item ids').toEqual(
         hasItem ? [itemScopedPub.id] : [],
       );
-      expect(await seenIds(viewerVy, 'crove_meetings.action_item', itemIds), 'viewerVy action_item ids').toEqual([]);
+      expect(await seenIds(viewerVy, 'ludy_meetings.action_item', itemIds), 'viewerVy action_item ids').toEqual([]);
 
-      const hasLink = memberVyReadCatalog.has('crove_meetings.meeting_link');
-      expect(await seenIds(memberVy, 'crove_meetings.meeting_link', linkIds), 'memberVy meeting_link ids').toEqual(
+      const hasLink = memberVyReadCatalog.has('ludy_meetings.meeting_link');
+      expect(await seenIds(memberVy, 'ludy_meetings.meeting_link', linkIds), 'memberVy meeting_link ids').toEqual(
         hasLink ? [linkOrg.id, linkShared.id, linkRec.id].sort() : [],
       );
-      expect(await seenIds(scopedVy, 'crove_meetings.meeting_link', linkIds), 'scopedVy meeting_link ids').toEqual(
+      expect(await seenIds(scopedVy, 'ludy_meetings.meeting_link', linkIds), 'scopedVy meeting_link ids').toEqual(
         hasLink ? [linkScoped.id] : [],
       );
-      expect(await seenIds(viewerVy, 'crove_meetings.meeting_link', linkIds), 'viewerVy meeting_link ids').toEqual([]);
+      expect(await seenIds(viewerVy, 'ludy_meetings.meeting_link', linkIds), 'viewerVy meeting_link ids').toEqual([]);
 
-      const hasAgenda = memberVyReadCatalog.has('crove_meetings.calendar_agenda');
-      expect(await seenIds(memberVy, 'crove_meetings.calendar_agenda', agendaIds), 'memberVy calendar_agenda ids').toEqual(
+      const hasAgenda = memberVyReadCatalog.has('ludy_meetings.calendar_agenda');
+      expect(await seenIds(memberVy, 'ludy_meetings.calendar_agenda', agendaIds), 'memberVy calendar_agenda ids').toEqual(
         hasAgenda ? [calAgendaVy.id] : [],
       );
-      expect(await seenIds(scopedVy, 'crove_meetings.calendar_agenda', agendaIds), 'scopedVy calendar_agenda ids').toEqual([]);
-      expect(await seenIds(viewerVy, 'crove_meetings.calendar_agenda', agendaIds), 'viewerVy calendar_agenda ids').toEqual([]);
+      expect(await seenIds(scopedVy, 'ludy_meetings.calendar_agenda', agendaIds), 'scopedVy calendar_agenda ids').toEqual([]);
+      expect(await seenIds(viewerVy, 'ludy_meetings.calendar_agenda', agendaIds), 'viewerVy calendar_agenda ids').toEqual([]);
     } finally {
-      await admin.query('DELETE FROM crove_meetings.action_item WHERE id = ANY($1::uuid[])', [itemIds]);
-      await admin.query('DELETE FROM crove_meetings.meeting_link WHERE id = ANY($1::uuid[])', [linkIds]);
-      await admin.query('DELETE FROM crove_meetings.meeting_result WHERE id = ANY($1::uuid[])', [resultIds]);
-      await admin.query('DELETE FROM crove_meetings.meeting_reader WHERE id = $1::uuid', [sharedReader.id]);
-      await admin.query('DELETE FROM crove_meetings.meeting WHERE id = ANY($1::uuid[])', [meetingsIds]);
-      await admin.query('DELETE FROM crove_meetings.calendar_agenda WHERE id = ANY($1::uuid[])', [agendaIds]);
-      await admin.query('DELETE FROM crove_kernel.calendar_connection WHERE id = ANY($1::uuid[])', [connIds]);
-      await admin.query('DELETE FROM crove_kernel.ai_run WHERE org_id = $1::uuid AND id = $2::uuid', [orgs.A.id, viewerVyRun]);
-      await admin.query('DELETE FROM crove_kernel.agent WHERE org_id = $1::uuid AND id = $2::uuid', [orgs.A.id, viewerVyAgent]);
-      await admin.query('DELETE FROM crove_kernel.member_permission_override WHERE org_id = $1::uuid AND user_id = $2::uuid', [orgs.A.id, viewerVyUser]);
-      await admin.query('DELETE FROM crove_kernel.tenant_member WHERE org_id = $1::uuid AND user_id = $2::uuid', [orgs.A.id, viewerVyUser]);
-      await admin.query('DELETE FROM crove_kernel.user_account WHERE id = $1::uuid', [viewerVyUser]);
+      await admin.query('DELETE FROM ludy_meetings.action_item WHERE id = ANY($1::uuid[])', [itemIds]);
+      await admin.query('DELETE FROM ludy_meetings.meeting_link WHERE id = ANY($1::uuid[])', [linkIds]);
+      await admin.query('DELETE FROM ludy_meetings.meeting_result WHERE id = ANY($1::uuid[])', [resultIds]);
+      await admin.query('DELETE FROM ludy_meetings.meeting_reader WHERE id = $1::uuid', [sharedReader.id]);
+      await admin.query('DELETE FROM ludy_meetings.meeting WHERE id = ANY($1::uuid[])', [meetingsIds]);
+      await admin.query('DELETE FROM ludy_meetings.calendar_agenda WHERE id = ANY($1::uuid[])', [agendaIds]);
+      await admin.query('DELETE FROM ludy_kernel.calendar_connection WHERE id = ANY($1::uuid[])', [connIds]);
+      await admin.query('DELETE FROM ludy_kernel.ai_run WHERE org_id = $1::uuid AND id = $2::uuid', [orgs.A.id, viewerVyRun]);
+      await admin.query('DELETE FROM ludy_kernel.agent WHERE org_id = $1::uuid AND id = $2::uuid', [orgs.A.id, viewerVyAgent]);
+      await admin.query('DELETE FROM ludy_kernel.member_permission_override WHERE org_id = $1::uuid AND user_id = $2::uuid', [orgs.A.id, viewerVyUser]);
+      await admin.query('DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1::uuid AND user_id = $2::uuid', [orgs.A.id, viewerVyUser]);
+      await admin.query('DELETE FROM ludy_kernel.user_account WHERE id = $1::uuid', [viewerVyUser]);
     }
   });
 });

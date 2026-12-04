@@ -159,6 +159,7 @@ export function FunnelAnalyticsSection({
   analyticsOverride?: HrRecruitingAnalyticsResult;
 }) {
   const t = useTranslations('hrRecruiting');
+  const f = useFormat();
   const query = useQuery({
     ...orpc.hr.recruiting.analytics.queryOptions({
       input: selectedOpeningId ? { openingId: selectedOpeningId } : {},
@@ -250,8 +251,8 @@ export function FunnelAnalyticsSection({
                     <TableCell>{t(`stages.${step.toStage}`)}</TableCell>
                     <TableCell className={NUM}>{step.enteredFromCount}</TableCell>
                     <TableCell className={NUM}>{step.reachedToCount}</TableCell>
-                    <TableCell className={NUM}>{step.conversionPct !== null ? `${step.conversionPct}%` : t('analytics.noData')}</TableCell>
-                    <TableCell className={NUM}>{step.dropOffPct !== null ? `${step.dropOffPct}%` : t('analytics.noData')}</TableCell>
+                    <TableCell className={NUM}>{step.conversionPct !== null ? `${f.decimal(step.conversionPct, 2)}%` : t('analytics.noData')}</TableCell>
+                    <TableCell className={NUM}>{step.dropOffPct !== null ? `${f.decimal(step.dropOffPct, 2)}%` : t('analytics.noData')}</TableCell>
                   </TableRow>
                 ))}
               </DataTable>
@@ -274,7 +275,7 @@ export function FunnelAnalyticsSection({
                     <TableCell className="font-medium">{t(`sources.${src.source}`)}</TableCell>
                     <TableCell className={NUM}>{src.totalCount}</TableCell>
                     <TableCell className={NUM}>{src.hiredCount}</TableCell>
-                    <TableCell className={NUM}>{src.hireRatePct !== null ? `${src.hireRatePct}%` : t('analytics.noData')}</TableCell>
+                    <TableCell className={NUM}>{src.hireRatePct !== null ? `${f.decimal(src.hireRatePct, 2)}%` : t('analytics.noData')}</TableCell>
                     <TableCell className={NUM}>{src.avgTimeToHireDays !== null ? t('analytics.daysUnit', { days: src.avgTimeToHireDays }) : t('analytics.noData')}</TableCell>
                   </TableRow>
                 ))}

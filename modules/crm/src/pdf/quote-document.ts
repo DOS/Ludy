@@ -232,11 +232,14 @@ function header(w: Writer, doc: QuoteDocument): void {
   const leftWidth = 300;
   const rightEdge = MARGIN + WIDTH;
   const start = w.y;
-  // The logo at the top left, as large as the box allows with its own proportions; the seller follows under it.
+  // The logo at the top left, as large as the box allows with its own proportions (accounting for EXIF orientation); the seller follows under it.
   if (doc.logo) {
-    const scale = Math.min(LOGO_MAX_WIDTH / doc.logo.width, LOGO_MAX_HEIGHT / doc.logo.height);
-    const width = doc.logo.width * scale;
-    const height = doc.logo.height * scale;
+    const swapped = (doc.logo.orientation ?? 1) >= 5;
+    const displayWidth = swapped ? doc.logo.height : doc.logo.width;
+    const displayHeight = swapped ? doc.logo.width : doc.logo.height;
+    const scale = Math.min(LOGO_MAX_WIDTH / displayWidth, LOGO_MAX_HEIGHT / displayHeight);
+    const width = displayWidth * scale;
+    const height = displayHeight * scale;
     w.page.image(doc.logo, MARGIN, w.y - height, width, height);
     w.y -= height + 8;
   }

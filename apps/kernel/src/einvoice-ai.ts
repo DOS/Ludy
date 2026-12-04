@@ -47,17 +47,26 @@ export function buyerOf(party: EInvoiceSuggestParty): NonNullable<EInvoiceSugges
 }
 
 // The typed text, then as many whole lines of the invoice text as fit in what the model reads and the checks cut at (EINVOICE_DRAFT_TEXT_MAX).
-export function withInvoice(typed: string, invoice: string): string {
-  if (invoice === '') return typed;
+// Only lines whose text fits contribute their server-formatted decimals to `trustedNumbers`.
+export function withInvoiceDetails(typed: string, invoice: EInvoiceSuggestSource['invoice']): { text: string; trustedNumbers: string[] } {
+  const invoiceText = invoice?.text ?? '';
+  if (invoiceText === '') return { text: typed, trustedNumbers: [] };
   const kept: string[] = [];
   let length = typed.length;
-  for (const line of invoice.split('\n')) {
+  for (const line of invoiceText.split('\n')) {
     length += 1 + line.length + (kept.length === 0 ? 1 : 0);
     if (length > EINVOICE_DRAFT_TEXT_MAX) break;
     kept.push(line);
   }
   // The header line alone is no source.
-  return kept.length > 1 ? `${typed}\n\n${kept.join('\n')}` : typed;
+  if (kept.length <= 1) return { text: typed, trustedNumbers: [] };
+  const keptLineCount = kept.length - 1;
+  const trustedNumbers = (invoice?.lines ?? []).slice(0, keptLineCount).flatMap((l) => l.numbers);
+  return { text: `${typed}\n\n${kept.join('\n')}`, trustedNumbers };
+}
+
+export function withInvoice(typed: string, invoice: string): string {
+  return withInvoiceDetails(typed, invoice === '' ? null : { text: invoice }).text;
 }
 
 
@@ -71,8 +80,13 @@ export async function suggestEInvoiceDraft(ai: EInvoiceAi, orgId: string, userId
     // What the model reads and what its figures are checked against are one text (packages/agent cuts both at the same length): what the person typed, then the lines of the invoice they picked as
     // a source (#2721). A figure the invoice holds is a figure the source holds; one that neither holds refuses the proposal, as before.
     // Only whole invoice lines that fit under the cut are added: a cut inside a figure would make the model and the check read a different number.
-    const text = withInvoice(input.text, source.invoice?.text ?? '');
-    const request: EInvoiceDraftRequest = { text, date: input.date, parties: source.parties.map((p) => ({ name: p.name })) };
+    const { text, trustedNumbers } = withInvoiceDetails(input.text, source.invoice);
+    const request: EInvoiceDraftRequest = {
+      text,
+      date: input.date,
+      parties: source.parties.map((p) => ({ name: p.name })),
+      ...(trustedNumbers.length > 0 ? { trustedNumbers } : {}),
+    };
     const result = await ask(request);
     if (result.kind === 'none') {
       console.error(`[einvoice-ai] draft refused: ${result.code}`);

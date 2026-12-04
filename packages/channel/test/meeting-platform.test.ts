@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The meeting platform adapter interface and its offline sandbox (meetings integrations C1, #3173); no network.
 import { describe, expect, it } from 'vitest';
-import { MeetingPlatformError, SandboxMeetingPlatform, meetingPlatformAdapters, meetingPlatformCallOf, minimalMp4, normalizeMeetingPlatformCall, silentWav, type MeetingPlatformCredential } from '../src/index.ts';
+import { MeetingPlatformError, SandboxMeetingPlatform, cutAtUnits, dropVariationSelectors, meetingPlatformAdapters, meetingPlatformCallOf, minimalMp4, normalizeMeetingPlatformCall, silentWav, type MeetingPlatformCredential } from '../src/index.ts';
 
 const CREDENTIAL: MeetingPlatformCredential = { accessToken: 'sandbox-token-not-real-0001', refreshToken: 'sandbox-refresh-not-real-0001' };
 const NOW = new Date('2026-11-15T12:00:00Z');
@@ -182,5 +182,40 @@ describe('meetingPlatformAdapters', () => {
   it('uses a shared sandbox store when given one', async () => {
     const store = new SandboxMeetingPlatform({ seed: false });
     expect(meetingPlatformAdapters({ sandboxPlatform: store }).sandbox).toBe(store);
+  });
+});
+
+describe('cutAtUnits (#5877)', () => {
+  const emoji = '\u{1F600}';
+  it('cuts at the limit, and leaves a string within it alone', () => {
+    expect(cutAtUnits('abcdef', 4)).toBe('abcd');
+    expect(cutAtUnits('abc', 4)).toBe('abc');
+    expect(cutAtUnits('', 4)).toBe('');
+  });
+  it('drops a pair the limit would split, so the result is one unit shorter and well formed', () => {
+    const cut = cutAtUnits(`${'a'.repeat(199)}${emoji}tail`, 200);
+    expect(cut).toBe('a'.repeat(199));
+    expect(cut.isWellFormed()).toBe(true);
+  });
+  it('keeps a pair that ends exactly at the limit', () => {
+    expect(cutAtUnits(`${'a'.repeat(198)}${emoji}tail`, 200)).toBe(`${'a'.repeat(198)}${emoji}`);
+  });
+  it('is a no-op for a limit of zero', () => {
+    expect(cutAtUnits(emoji, 0)).toBe('');
+  });
+  it('cuts the sandbox adapter title the same way', async () => {
+    const sandbox = new SandboxMeetingPlatform({ seed: false });
+    sandbox.add(rec('long-title', 1, { title: `${'a'.repeat(199)}${emoji}tail` }));
+    const listed = await sandbox.list(CREDENTIAL, new Date(NOW.getTime() - 24 * HOUR));
+    expect(listed.find((r) => r.id === 'long-title')?.title).toBe('a'.repeat(199));
+  });
+});
+
+describe('dropVariationSelectors (#6188)', () => {
+  it('strips variation selectors after letters and keeps at most one emoji selector after an emoji', () => {
+    expect(dropVariationSelectors('plain text')).toBe('plain text');
+    expect(dropVariationSelectors('Lan\u{E0101}\uFE0F')).toBe('Lan');
+    expect(dropVariationSelectors('\u{E0100}hello\u{E01EF}')).toBe('hello');
+    expect(dropVariationSelectors('\u2600\uFE0F\u{E0101}')).toBe('\u2600\uFE0F');
   });
 });

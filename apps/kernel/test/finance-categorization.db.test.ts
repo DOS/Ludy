@@ -56,7 +56,7 @@ interface Account {
 interface Line {
   lineNo: number;
   description: string;
-  debitAccount: string;
+  account: string;
   reason: string;
   accountRule?: { source: string; ruleId?: string; scope?: string; matchKind?: string };
 }
@@ -161,7 +161,7 @@ suite('learned account rules with provenance (#1399)', () => {
   // Changes the accounts of the lines named by their description's start, then approves the new revision.
   async function editAndApprove(id: string, accounts: Record<string, string>) {
     const before = await detail(id);
-    const lineAccounts = Object.entries(accounts).map(([prefix, debitAccount]) => ({ lineNo: lineOf(before.payload.lines, prefix).lineNo, debitAccount }));
+    const lineAccounts = Object.entries(accounts).map(([prefix, account]) => ({ lineNo: lineOf(before.payload.lines, prefix).lineNo, account }));
     const edited = await rpc('inbox/edit', owner, { id, revision: before.revision, lineAccounts, idempotencyKey: randomUUID() });
     expect(edited).toMatchObject({ status: 200, body: { changed: true } });
     const revised = await detail(id);
@@ -242,8 +242,8 @@ suite('learned account rules with provenance (#1399)', () => {
   it('proposes the first invoice by the built-in keywords and learns nothing from an approval as proposed', async () => {
     const id = await propose('9101');
     const { payload } = await detail(id);
-    expect(lineOf(payload.lines, 'Cước dịch vụ internet')).toMatchObject({ debitAccount: '6422', accountRule: { source: 'builtin' } });
-    expect(lineOf(payload.lines, 'Phí quảng cáo')).toMatchObject({ debitAccount: '6421', accountRule: { source: 'builtin' } });
+    expect(lineOf(payload.lines, 'Cước dịch vụ internet')).toMatchObject({ account: '6422', accountRule: { source: 'builtin' } });
+    expect(lineOf(payload.lines, 'Phí quảng cáo')).toMatchObject({ account: '6421', accountRule: { source: 'builtin' } });
     // Changing the internet line to prepaid costs (242) teaches the vendor's rule for that item when approved.
     const recorded = await editAndApprove(id, { 'Cước dịch vụ internet': '242' });
     firstDocument = recorded.documentId;
@@ -272,7 +272,7 @@ suite('learned account rules with provenance (#1399)', () => {
     const id = await propose('9102', '10/2026');
     const { payload } = await detail(id);
     const internet = lineOf(payload.lines, 'Cước dịch vụ internet');
-    expect(internet).toMatchObject({ debitAccount: '242', accountRule: { source: 'learned', scope: 'vendor', matchKind: 'description' } });
+    expect(internet).toMatchObject({ account: '242', accountRule: { source: 'learned', scope: 'vendor', matchKind: 'description' } });
     expect(internet.reason).toContain('quy tắc đã học');
     // The Inbox groups by the learned rules behind the accounts (#2379): the one rule, and the two lines the vendor default or the keywords set.
     const ruleId = String((internet.accountRule as { ruleId?: string } | undefined)?.ruleId);
@@ -281,7 +281,7 @@ suite('learned account rules with provenance (#1399)', () => {
     // The detail answers the same as the list.
     expect((await rpc('inbox/get', owner, { id })).body).toMatchObject({ learnedRuleIds: [ruleId], otherRuleLines: 2 });
     // The vendor default is the account of the largest line of the first invoice (242 too); the ad line follows it.
-    expect(lineOf(payload.lines, 'Phí quảng cáo')).toMatchObject({ debitAccount: '242', accountRule: { source: 'vendor_default' } });
+    expect(lineOf(payload.lines, 'Phí quảng cáo')).toMatchObject({ account: '242', accountRule: { source: 'vendor_default' } });
     // The approver puts the ad line back on 6421: a second rule for this vendor, and the first one is untouched.
     await editAndApprove(id, { 'Phí quảng cáo': '6421' });
     expect((await rules()).map((r) => [r.match_text, r.debit_account])).toEqual([
@@ -292,8 +292,8 @@ suite('learned account rules with provenance (#1399)', () => {
     // A vendor that sells both: each line now goes where it was approved.
     const third = await propose('9103', '11/2026');
     const lines = (await detail(third)).payload.lines;
-    expect(lineOf(lines, 'Cước dịch vụ internet').debitAccount).toBe('242');
-    expect(lineOf(lines, 'Phí quảng cáo')).toMatchObject({ debitAccount: '6421', accountRule: { source: 'learned', scope: 'vendor' } });
+    expect(lineOf(lines, 'Cước dịch vụ internet').account).toBe('242');
+    expect(lineOf(lines, 'Phí quảng cáo')).toMatchObject({ account: '6421', accountRule: { source: 'learned', scope: 'vendor' } });
   });
 
   it('updates a rule when an approver changes its account again, with the new provenance', async () => {
@@ -347,7 +347,7 @@ suite('learned account rules with provenance (#1399)', () => {
     const [vendor] = (await rpc('parties/list', owner, {})).body as Array<{ id: string }>;
     expect(await rpc('parties/setDefaultAccount', owner, { partyId: vendor?.id, accountCode: null })).toMatchObject({ status: 200 });
     lines = (await detail(await propose('9106'))).payload.lines;
-    expect(lineOf(lines, 'Chiết khấu')).toMatchObject({ debitAccount: '6422', accountRule: { source: 'learned', scope: 'org', matchKind: 'keyword' } });
+    expect(lineOf(lines, 'Chiết khấu')).toMatchObject({ account: '6422', accountRule: { source: 'learned', scope: 'org', matchKind: 'keyword' } });
     expect(lineOf(lines, 'Chiết khấu').reason).toContain('Chiết khấu');
   });
 
@@ -368,7 +368,7 @@ suite('learned account rules with provenance (#1399)', () => {
     expect(audit).toEqual([{ detail: expect.objectContaining({ ruleId: ads?.id, matchText: 'phi quang cao facebook', accountCode: '6421' }) }]);
     // With the rule gone and no vendor default, the ad line is proposed by the built-in keywords again.
     const lines = (await detail(await propose('9107'))).payload.lines;
-    expect(lineOf(lines, 'Phí quảng cáo')).toMatchObject({ debitAccount: '6421', accountRule: { source: 'builtin' } });
+    expect(lineOf(lines, 'Phí quảng cáo')).toMatchObject({ account: '6421', accountRule: { source: 'builtin' } });
   });
 
   it('keeps the rule text in normalized form and the rows inside their org at the database', async () => {
@@ -439,7 +439,7 @@ suite('learned account rules with provenance (#1399)', () => {
     const edited = await rpc('inbox/edit', owner, {
       id,
       revision: before.revision,
-      lineAccounts: [{ lineNo: internetLineNo, debitAccount: '242' }],
+      lineAccounts: [{ lineNo: internetLineNo, account: '242' }],
       idempotencyKey: randomUUID(),
     });
     expect(edited).toMatchObject({ status: 200, body: { changed: true } });
@@ -497,7 +497,7 @@ suite('learned account rules with provenance (#1399)', () => {
       // Extraction must ignore the newer/higher-id party's keyword rule and fall back to builtin (6422).
       const first = await propose(params.firstInvoice, { sellerName: params.sellerName, taxCode: null });
       expect(lineOf((await detail(first)).payload.lines, 'Cước dịch vụ internet')).toMatchObject({
-        debitAccount: '6422',
+        account: '6422',
         accountRule: { source: 'builtin' },
       });
 
@@ -525,7 +525,7 @@ suite('learned account rules with provenance (#1399)', () => {
       // The next invoice for the same tax-code-less seller reads its suggestion from that same oldest party's rule.
       const second = await propose(params.secondInvoice, { sellerName: params.sellerName, taxCode: null });
       expect(lineOf((await detail(second)).payload.lines, 'Cước dịch vụ internet')).toMatchObject({
-        debitAccount: '242',
+        account: '242',
         accountRule: { source: 'learned', scope: 'vendor', matchKind: 'description', ruleId: learnedRuleId },
       });
     };
@@ -578,6 +578,283 @@ suite('learned account rules with provenance (#1399)', () => {
         ?.party_id,
     );
     expect(docParty).toBe(keptId);
+  });
+
+  it('stores learned rules on the kept canonical party when approving on a merged duplicate and suggests symmetrically (#5349)', async () => {
+    const keptId = randomUUID();
+    const dupId = randomUUID();
+    const keptTaxCode = '0102000019';
+    const dupTaxCode = '0102000029';
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, name, tax_code, source_trust)
+         VALUES ($1, $2, 'Công ty Giữ Lại', $3, 'external'),
+                ($1, $4, 'Công ty Trùng Đã Gộp', $5, 'external')`,
+        [org.orgId, keptId, keptTaxCode, dupId, dupTaxCode],
+      );
+      await c.query('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [org.orgId, dupId, keptId]);
+    });
+
+    const dupProposal = await propose('9206', { sellerName: 'Công ty Trùng Đã Gộp', taxCode: dupTaxCode });
+    const recorded = await editAndApprove(dupProposal, { 'Cước dịch vụ internet': '242' });
+    const docParty = await admin(async (c) =>
+      (await c.query<{ party_id: string }>(`SELECT party_id FROM ludy_finance.purchase_document WHERE org_id = $1 AND id = $2`, [org.orgId, recorded.documentId])).rows[0]
+        ?.party_id,
+    );
+    expect(docParty).toBe(dupId);
+
+    const learned = await admin(async (c) =>
+      (
+        await c.query<{ id: string; vendor_party_id: string; debit_account: string }>(
+          `SELECT id, vendor_party_id, debit_account FROM ludy_finance.categorization_rule WHERE org_id = $1 AND source_document_id = $2`,
+          [org.orgId, recorded.documentId],
+        )
+      ).rows,
+    );
+    expect(learned).toEqual([{ id: expect.any(String), vendor_party_id: keptId, debit_account: '242' }]);
+    const ruleId = learned[0]?.id;
+
+    // Both kept and duplicate lookups resolve the same canonical rule.
+    const onKept = await detail(await propose('9207', { month: '12/2026', sellerName: 'Công ty Giữ Lại', taxCode: keptTaxCode }));
+    expect(lineOf(onKept.payload.lines, 'Cước dịch vụ internet')).toMatchObject({
+      account: '242',
+      accountRule: { source: 'learned', scope: 'vendor', matchKind: 'description', ruleId },
+    });
+
+    const onDup = await detail(await propose('9208', { month: '01/2027', sellerName: 'Công ty Trùng Đã Gộp', taxCode: dupTaxCode }));
+    expect(lineOf(onDup.payload.lines, 'Cước dịch vụ internet')).toMatchObject({
+      account: '242',
+      accountRule: { source: 'learned', scope: 'vendor', matchKind: 'description', ruleId },
+    });
+  });
+
+  it('keeps pre-merge rules on a duplicate party suggesting on the kept party and canonicalizes create (#5349)', async () => {
+    const preKeptId = randomUUID();
+    const preDupId = randomUUID();
+    const preKeptTaxCode = '0102000039';
+    const preDupTaxCode = '0102000049';
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, name, tax_code, source_trust)
+         VALUES ($1, $2, 'Công ty Gốc Trước Gộp', $3, 'external'),
+                ($1, $4, 'Công ty Trùng Trước Gộp', $5, 'external')`,
+        [org.orgId, preKeptId, preKeptTaxCode, preDupId, preDupTaxCode],
+      ),
+    );
+
+    // Learn a description rule and add a keyword rule on preDupId BEFORE it is merged into preKeptId.
+    const preRecorded = await editAndApprove(await propose('9209', { sellerName: 'Công ty Trùng Trước Gộp', taxCode: preDupTaxCode }), {
+      'Phí quảng cáo': '242',
+    });
+    const preDescRuleId = await admin(async (c) =>
+      (
+        await c.query<{ id: string }>(
+          `SELECT id FROM ludy_finance.categorization_rule WHERE org_id = $1 AND source_document_id = $2`,
+          [org.orgId, preRecorded.documentId],
+        )
+      ).rows[0]?.id,
+    );
+    const preKwCreated = await rpc('accountRules/create', owner, { keyword: 'cuoc dich vu', accountCode: '156', vendorPartyId: preDupId });
+    expect(preKwCreated).toMatchObject({ status: 200, body: { id: expect.any(String) } });
+    const preKwRuleId = String(preKwCreated.body?.id);
+
+    await runtime.execute(
+      'kernel.party.mark_duplicate',
+      { partyId: preDupId, keepId: preKeptId },
+      { actor: asUser(owner.userId), orgId: org.orgId },
+    );
+
+    // Looking up the kept party suggests both pre-merge rules learned/created on the merged duplicate.
+    const onKept = await detail(await propose('9210', { month: '12/2026', sellerName: 'Công ty Gốc Trước Gộp', taxCode: preKeptTaxCode }));
+    expect(lineOf(onKept.payload.lines, 'Cước dịch vụ internet')).toMatchObject({
+      account: '156',
+      accountRule: { source: 'learned', scope: 'vendor', matchKind: 'keyword', ruleId: preKwRuleId },
+    });
+    expect(lineOf(onKept.payload.lines, 'Phí quảng cáo Facebook')).toMatchObject({
+      account: '242',
+      accountRule: { source: 'learned', scope: 'vendor', matchKind: 'description', ruleId: preDescRuleId },
+    });
+
+    // finance.categorization_rule.create given a duplicate vendorPartyId stores and audits under the kept party.
+    const createdViaDup = await rpc('accountRules/create', owner, { keyword: 'quang cao facebook', accountCode: '153', vendorPartyId: preDupId });
+    expect(createdViaDup).toMatchObject({ status: 200, body: { id: expect.any(String) } });
+    const canonicalRuleId = String(createdViaDup.body?.id);
+    const storedRule = await admin(async (c) =>
+      (
+        await c.query<{ vendor_party_id: string; debit_account: string }>(
+          `SELECT vendor_party_id, debit_account FROM ludy_finance.categorization_rule WHERE org_id = $1 AND id = $2`,
+          [org.orgId, canonicalRuleId],
+        )
+      ).rows[0],
+    );
+    expect(storedRule).toEqual({ vendor_party_id: preKeptId, debit_account: '153' });
+
+    const createAudit = await admin(async (c) =>
+      (
+        await c.query<{ detail: Record<string, unknown> }>(
+          `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.categorization_rule.create' AND outcome = 'ok' AND detail ->> 'ruleId' = $2`,
+          [org.orgId, canonicalRuleId],
+        )
+      ).rows,
+    );
+    expect(createAudit).toEqual([{ detail: expect.objectContaining({ ruleId: canonicalRuleId, vendorPartyId: preKeptId }) }]);
+
+    // Creating the same keyword on the kept party collides with the canonicalized rule.
+    expect(await rpc('accountRules/create', owner, { keyword: 'quang cao facebook', accountCode: '6421', vendorPartyId: preKeptId })).toMatchObject({
+      status: 409,
+      body: { code: 'RULE_EXISTS' },
+    });
+
+    // Nonexistent and cross-org party ids still return 404 PARTY_NOT_FOUND.
+    expect(await rpc('accountRules/create', owner, { keyword: 'khong ton tai', accountCode: '6422', vendorPartyId: randomUUID() })).toMatchObject({
+      status: 404,
+      body: { code: 'PARTY_NOT_FOUND' },
+    });
+    expect(await rpc('accountRules/create', other, { keyword: 'khac to chuc', accountCode: '6422', vendorPartyId: preDupId }, orgB.slug)).toMatchObject({
+      status: 404,
+      body: { code: 'PARTY_NOT_FOUND' },
+    });
+  });
+
+  it('matches empty-name tax-codeless seller via fallback party between lookup and record (#5349)', async () => {
+    const firstId = await propose('9211', { sellerName: '', taxCode: null });
+    const recorded = await editAndApprove(firstId, { 'Cước dịch vụ internet': '242' });
+
+    const fallbackParty = await admin(async (c) =>
+      (
+        await c.query<{ id: string; name: string; tax_code: string | null }>(
+          `SELECT p.id, p.name, p.tax_code
+             FROM ludy_finance.purchase_document d
+             JOIN ludy_kernel.party p ON p.org_id = d.org_id AND p.id = d.party_id
+            WHERE d.org_id = $1 AND d.id = $2`,
+          [org.orgId, recorded.documentId],
+        )
+      ).rows[0],
+    );
+    expect(fallbackParty).toEqual({ id: expect.any(String), name: 'Nhà cung cấp chưa rõ tên', tax_code: null });
+
+    const learnedRule = await admin(async (c) =>
+      (
+        await c.query<{ id: string; vendor_party_id: string }>(
+          `SELECT id, vendor_party_id FROM ludy_finance.categorization_rule WHERE org_id = $1 AND source_document_id = $2`,
+          [org.orgId, recorded.documentId],
+        )
+      ).rows[0],
+    );
+    expect(learnedRule).toEqual({ id: expect.any(String), vendor_party_id: fallbackParty?.id });
+
+    // Next empty/whitespace seller name without tax code matches the same fallback party's learned rule.
+    const secondId = await propose('9212', { month: '12/2026', sellerName: '   ', taxCode: null });
+    const second = await detail(secondId);
+    expect(lineOf(second.payload.lines, 'Cước dịch vụ internet')).toMatchObject({
+      account: '242',
+      accountRule: { source: 'learned', scope: 'vendor', matchKind: 'description', ruleId: learnedRule?.id },
+    });
+  });
+
+  it('handles uppercase party UUIDs on create, single-query tie-breaks, and purchase.record -> learnFromApproval when keepId < partyId (#5622)', async () => {
+    const prefix = randomUUID().slice(0, 8);
+    const keepId = `${prefix}-0000-4000-8000-0000000000aa`;
+    const dupId = `${prefix}-0000-4000-8000-0000000000bb`;
+    expect(keepId < dupId).toBe(true);
+    const keepTaxCode = '0102000079';
+    const dupTaxCode = '0102000089';
+
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, name, tax_code, source_trust)
+         VALUES ($1, $2, 'Công ty Giữ Lại Hex', $3, 'external'),
+                ($1, $4, 'Công ty Trùng Hex', $5, 'external')`,
+        [org.orgId, keepId, keepTaxCode, dupId, dupTaxCode],
+      ),
+    );
+    await runtime.execute(
+      'kernel.party.mark_duplicate',
+      { partyId: dupId, keepId },
+      { actor: asUser(owner.userId), orgId: org.orgId },
+    );
+
+    // Uppercase hex UUIDs on finance.categorization_rule.create succeed (never 404 PARTY_NOT_FOUND) and resolve to lowercase kept id.
+    const createdViaKeptUpper = await rpc('accountRules/create', owner, {
+      keyword: 'van phong pham',
+      accountCode: '6422',
+      vendorPartyId: keepId.toUpperCase(),
+    });
+    expect(createdViaKeptUpper).toMatchObject({ status: 200, body: { id: expect.any(String) } });
+
+    const createdViaDupUpper = await rpc('accountRules/create', owner, {
+      keyword: 'chuyen phat nhanh',
+      accountCode: '156',
+      vendorPartyId: dupId.toUpperCase(),
+    });
+    expect(createdViaDupUpper).toMatchObject({ status: 200, body: { id: expect.any(String) } });
+    const createdViaDupRuleId = String(createdViaDupUpper.body?.id);
+
+    const storedRows = await admin(async (c) =>
+      (
+        await c.query<{ id: string; vendor_party_id: string }>(
+          `SELECT id, vendor_party_id FROM ludy_finance.categorization_rule WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+          [org.orgId, [String(createdViaKeptUpper.body?.id), createdViaDupRuleId]],
+        )
+      ).rows,
+    );
+    expect(storedRows).toHaveLength(2);
+    for (const row of storedRows) expect(row.vendor_party_id).toBe(keepId);
+
+    const dupAudit = await admin(async (c) =>
+      (
+        await c.query<{ detail: Record<string, unknown> }>(
+          `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.categorization_rule.create' AND outcome = 'ok' AND detail ->> 'ruleId' = $2`,
+          [org.orgId, createdViaDupRuleId],
+        )
+      ).rows[0]?.detail,
+    );
+    expect(dupAudit).toMatchObject({ ruleId: createdViaDupRuleId, vendorPartyId: keepId });
+
+    // Single-query canonical lookup tie-breaks in favor of the kept party over a pre-merge duplicate rule with a larger id and equal confirmed_at.
+    const defaultEntityId = await admin(async (c) =>
+      (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true`, [org.orgId])).rows[0]?.id as string,
+    );
+    const [smallerRuleId, largerRuleId] = [randomUUID(), randomUUID()].sort() as [string, string];
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.categorization_rule (org_id, id, legal_entity_id, direction, vendor_party_id, match_kind, match_text, label, debit_account, confirmed_at)
+         VALUES ($1, $2, $3, 'purchase', $4, 'keyword', 'internet', 'internet kept', '242', '2026-10-05T00:00:00Z'::timestamptz),
+                ($1, $5, $3, 'purchase', $6, 'keyword', 'internet', 'internet dup', '156', '2026-10-05T00:00:00Z'::timestamptz)`,
+        [org.orgId, smallerRuleId, defaultEntityId, keepId, largerRuleId, dupId],
+      ),
+    );
+
+    const keptSuggested = await detail(await propose('9213', { sellerName: 'Công ty Giữ Lại Hex', taxCode: keepTaxCode }));
+    expect(lineOf(keptSuggested.payload.lines, 'Cước dịch vụ internet')).toMatchObject({
+      account: '242',
+      accountRule: { source: 'learned', scope: 'vendor', matchKind: 'keyword', ruleId: smallerRuleId },
+    });
+
+    const dupProposalId = await propose('9214', { month: '12/2026', sellerName: 'Công ty Trùng Hex', taxCode: dupTaxCode });
+    const dupSuggested = await detail(dupProposalId);
+    expect(lineOf(dupSuggested.payload.lines, 'Cước dịch vụ internet')).toMatchObject({
+      account: '242',
+      accountRule: { source: 'learned', scope: 'vendor', matchKind: 'keyword', ruleId: smallerRuleId },
+    });
+
+    // finance.purchase.record -> learnFromApproval on a merged duplicate with keepId < partyId keeps purchase_document.party_id = dupId and writes rule to keepId.
+    const recorded = await editAndApprove(dupProposalId, { 'Phí quảng cáo': '242' });
+    const docParty = await admin(async (c) =>
+      (await c.query<{ party_id: string }>(`SELECT party_id FROM ludy_finance.purchase_document WHERE org_id = $1 AND id = $2`, [org.orgId, recorded.documentId])).rows[0]
+        ?.party_id,
+    );
+    expect(docParty).toBe(dupId);
+
+    const learned = await admin(async (c) =>
+      (
+        await c.query<{ id: string; vendor_party_id: string; debit_account: string }>(
+          `SELECT id, vendor_party_id, debit_account FROM ludy_finance.categorization_rule WHERE org_id = $1 AND source_document_id = $2`,
+          [org.orgId, recorded.documentId],
+        )
+      ).rows,
+    );
+    expect(learned).toEqual([{ id: expect.any(String), vendor_party_id: keepId, debit_account: '242' }]);
   });
 
   describe('learned sales account rules (#1452)', () => {
@@ -661,7 +938,7 @@ suite('learned account rules with provenance (#1399)', () => {
 
     async function editAndApproveSalesOrg(id: string, accounts: Record<string, string>) {
       const before = await salesDetail(id);
-      const lineAccounts = Object.entries(accounts).map(([prefix, debitAccount]) => ({ lineNo: lineOf(before.payload.lines, prefix).lineNo, debitAccount }));
+      const lineAccounts = Object.entries(accounts).map(([prefix, account]) => ({ lineNo: lineOf(before.payload.lines, prefix).lineNo, account }));
       const edited = await rpc('inbox/edit', owner, { id, revision: before.revision, lineAccounts, idempotencyKey: randomUUID() }, salesOrg.slug);
       expect(edited).toMatchObject({ status: 200, body: { changed: true } });
       const revised = await salesDetail(id);
@@ -707,7 +984,7 @@ suite('learned account rules with provenance (#1399)', () => {
       const firstId = await proposeSalesOrg('9301');
       const firstProposal = await salesDetail(firstId);
       expect(firstProposal.payload.direction).toBe('sale');
-      expect(lineOf(firstProposal.payload.lines, 'Cước dịch vụ internet')).toMatchObject({ debitAccount: '511', accountRule: { source: 'builtin' } });
+      expect(lineOf(firstProposal.payload.lines, 'Cước dịch vụ internet')).toMatchObject({ account: '511', accountRule: { source: 'builtin' } });
       await approveSalesOrg(firstId, firstProposal.revision);
       expect(await salesRulesRows()).toEqual([]);
 
@@ -756,12 +1033,12 @@ suite('learned account rules with provenance (#1399)', () => {
       const nextId = await proposeSalesOrg('9303', { month: '11/2026' });
       const nextProposal = await salesDetail(nextId);
       expect(lineOf(nextProposal.payload.lines, 'Cước dịch vụ internet')).toMatchObject({
-        debitAccount: '5113',
+        account: '5113',
         reason: 'Theo quy tắc đã học: cùng mặt hàng của khách hàng này',
         accountRule: { source: 'learned', scope: 'vendor', matchKind: 'description', ruleId: firstSaleRuleId },
       });
       expect(lineOf(nextProposal.payload.lines, 'Phí quảng cáo Facebook')).toMatchObject({
-        debitAccount: '511',
+        account: '511',
         accountRule: { source: 'builtin' },
       });
 
@@ -789,7 +1066,7 @@ suite('learned account rules with provenance (#1399)', () => {
       const secondId = await proposeSalesOrg('9305', { month: '12/2026', buyerName: 'Khách hàng không MST', buyerTaxCode: null });
       const secondProposal = await salesDetail(secondId);
       expect(lineOf(secondProposal.payload.lines, 'Phí quảng cáo Facebook')).toMatchObject({
-        debitAccount: '5118',
+        account: '5118',
         reason: 'Theo quy tắc đã học: cùng mặt hàng của khách hàng này',
         accountRule: { source: 'learned', scope: 'vendor', matchKind: 'description' },
       });
@@ -810,7 +1087,7 @@ suite('learned account rules with provenance (#1399)', () => {
       });
       const saleId = await proposeSalesOrg('9306', { month: '12/2026' });
       expect(lineOf((await salesDetail(saleId)).payload.lines, 'Phí quảng cáo Facebook')).toMatchObject({
-        debitAccount: '511',
+        account: '511',
         accountRule: { source: 'builtin' },
       });
 
@@ -825,7 +1102,7 @@ suite('learned account rules with provenance (#1399)', () => {
       const purchaseProposal = await salesDetail(purchaseId);
       expect(purchaseProposal.payload.direction).toBeUndefined();
       expect(lineOf(purchaseProposal.payload.lines, 'Cước dịch vụ internet')).toMatchObject({
-        debitAccount: '6422',
+        account: '6422',
         accountRule: { source: 'builtin' },
       });
     });
@@ -851,7 +1128,7 @@ suite('learned account rules with provenance (#1399)', () => {
       // Next sales invoice matches the org-wide sales keyword rule ('711').
       const saleMatchedId = await proposeSalesOrg('9308');
       expect(lineOf((await salesDetail(saleMatchedId)).payload.lines, 'Phí quảng cáo Facebook')).toMatchObject({
-        debitAccount: '711',
+        account: '711',
         reason: 'Theo quy tắc đã học: từ khóa "quang cao"',
         accountRule: { source: 'learned', scope: 'org', matchKind: 'keyword', ruleId: createdId },
       });
@@ -936,7 +1213,7 @@ suite('learned account rules with provenance (#1399)', () => {
       const id = await proposeSalesOrg('9309', { buyerName: 'KHÁCH HÀNG DUYỆT HỆ THỐNG', buyerTaxCode: null });
       const before = await salesDetail(id);
       const adLineNo = lineOf(before.payload.lines, 'Phí quảng cáo Facebook').lineNo;
-      const edited = await rpc('inbox/edit', owner, { id, revision: before.revision, lineAccounts: [{ lineNo: adLineNo, debitAccount: '5113' }], idempotencyKey: randomUUID() }, salesOrg.slug);
+      const edited = await rpc('inbox/edit', owner, { id, revision: before.revision, lineAccounts: [{ lineNo: adLineNo, account: '5113' }], idempotencyKey: randomUUID() }, salesOrg.slug);
       expect(edited).toMatchObject({ status: 200, body: { changed: true } });
 
       const rulesBefore = await salesRulesRows();
@@ -1002,12 +1279,134 @@ suite('learned account rules with provenance (#1399)', () => {
       const tt99SecondId = await proposeSalesOrg('9311', { sellerTaxCode: '0312345678', legalEntityId: tt99EntityId });
       const tt99Second = await salesDetail(tt99SecondId);
       expect(lineOf(tt99Second.payload.lines, 'Cước dịch vụ internet')).toMatchObject({
-        debitAccount: '511',
+        account: '511',
         accountRule: { source: 'builtin' },
       });
       expect(lineOf(tt99Second.payload.lines, 'Phí quảng cáo Facebook')).toMatchObject({
-        debitAccount: '711',
+        account: '711',
         accountRule: { source: 'learned', scope: 'org', matchKind: 'keyword' },
+      });
+    });
+
+    it('canonicalizes merged duplicate customers across learn, create, and suggest (#1452, #5349)', async () => {
+      const saleKeptId = randomUUID();
+      const saleDupId = randomUUID();
+      const saleKeptTaxCode = '0102000059';
+      const saleDupTaxCode = '0102000069';
+      await admin((c) =>
+        c.query(
+          `INSERT INTO ludy_kernel.party (org_id, id, name, tax_code, source_trust)
+           VALUES ($1, $2, 'Khách hàng Giữ Lại', $3, 'external'),
+                  ($1, $4, 'Khách hàng Trùng', $5, 'external')`,
+          [salesOrg.orgId, saleKeptId, saleKeptTaxCode, saleDupId, saleDupTaxCode],
+        ),
+      );
+
+      // Pre-merge keyword rule on saleDupId before merge into saleKeptId.
+      const preSaleKw = await rpc(
+        'accountRules/create',
+        owner,
+        { keyword: 'quang cao', accountCode: '5118', direction: 'sale', vendorPartyId: saleDupId },
+        salesOrg.slug,
+      );
+      expect(preSaleKw).toMatchObject({ status: 200, body: { id: expect.any(String) } });
+      const preSaleRuleId = String(preSaleKw.body?.id);
+
+      await runtime.execute(
+        'kernel.party.mark_duplicate',
+        { partyId: saleDupId, keepId: saleKeptId },
+        { actor: asUser(owner.userId), orgId: salesOrg.orgId },
+      );
+
+      // Lookup on kept party picks up the pre-merge rule from saleDupId.
+      const onKeptPre = await salesDetail(await proposeSalesOrg('9312', { buyerName: 'Khách hàng Giữ Lại', buyerTaxCode: saleKeptTaxCode }));
+      expect(lineOf(onKeptPre.payload.lines, 'Phí quảng cáo Facebook')).toMatchObject({
+        account: '5118',
+        accountRule: { source: 'learned', scope: 'vendor', matchKind: 'keyword', ruleId: preSaleRuleId },
+      });
+
+      // Approving an edited line on a sale to the duplicate stores the learned rule under saleKeptId.
+      const saleDupProposal = await proposeSalesOrg('9313', { buyerName: 'Khách hàng Trùng', buyerTaxCode: saleDupTaxCode });
+      const recordedSale = await editAndApproveSalesOrg(saleDupProposal, { 'Cước dịch vụ internet': '5113' });
+      const learnedSale = await admin(async (c) =>
+        (
+          await c.query<{ id: string; vendor_party_id: string; direction: string }>(
+            `SELECT id, vendor_party_id, direction FROM ludy_finance.categorization_rule WHERE org_id = $1 AND source_document_id = $2`,
+            [salesOrg.orgId, recordedSale.documentId],
+          )
+        ).rows,
+      );
+      expect(learnedSale).toEqual([{ id: expect.any(String), vendor_party_id: saleKeptId, direction: 'sale' }]);
+      const learnedSaleRuleId = learnedSale[0]?.id;
+
+      // Both kept and duplicate lookups suggest the newly learned canonical rule.
+      const onKeptAfter = await salesDetail(
+        await proposeSalesOrg('9314', { month: '12/2026', buyerName: 'Khách hàng Giữ Lại', buyerTaxCode: saleKeptTaxCode }),
+      );
+      expect(lineOf(onKeptAfter.payload.lines, 'Cước dịch vụ internet')).toMatchObject({
+        account: '5113',
+        accountRule: { source: 'learned', scope: 'vendor', matchKind: 'description', ruleId: learnedSaleRuleId },
+      });
+
+      const onDupAfter = await salesDetail(
+        await proposeSalesOrg('9315', { month: '01/2027', buyerName: 'Khách hàng Trùng', buyerTaxCode: saleDupTaxCode }),
+      );
+      expect(lineOf(onDupAfter.payload.lines, 'Cước dịch vụ internet')).toMatchObject({
+        account: '5113',
+        accountRule: { source: 'learned', scope: 'vendor', matchKind: 'description', ruleId: learnedSaleRuleId },
+      });
+
+      // Creating a sales keyword rule targeting the duplicate party stores under saleKeptId.
+      const createdSaleViaDup = await rpc(
+        'accountRules/create',
+        owner,
+        { keyword: 'tu van', accountCode: '5113', direction: 'sale', vendorPartyId: saleDupId },
+        salesOrg.slug,
+      );
+      expect(createdSaleViaDup).toMatchObject({ status: 200, body: { id: expect.any(String) } });
+      const storedSaleParty = await admin(async (c) =>
+        (
+          await c.query<{ vendor_party_id: string }>(
+            `SELECT vendor_party_id FROM ludy_finance.categorization_rule WHERE org_id = $1 AND id = $2`,
+            [salesOrg.orgId, String(createdSaleViaDup.body?.id)],
+          )
+        ).rows[0]?.vendor_party_id,
+      );
+      expect(storedSaleParty).toBe(saleKeptId);
+    });
+
+    it('matches empty-name tax-codeless customer via fallback party between lookup and record (#1452, #5349)', async () => {
+      const firstId = await proposeSalesOrg('9316', { buyerName: '', buyerTaxCode: null });
+      const recorded = await editAndApproveSalesOrg(firstId, { 'Phí quảng cáo Facebook': '5118' });
+
+      const fallbackCustomer = await admin(async (c) =>
+        (
+          await c.query<{ id: string; name: string; tax_code: string | null }>(
+            `SELECT p.id, p.name, p.tax_code
+               FROM ludy_finance.purchase_document d
+               JOIN ludy_kernel.party p ON p.org_id = d.org_id AND p.id = d.party_id
+              WHERE d.org_id = $1 AND d.id = $2`,
+            [salesOrg.orgId, recorded.documentId],
+          )
+        ).rows[0],
+      );
+      expect(fallbackCustomer).toEqual({ id: expect.any(String), name: 'Khách hàng chưa rõ tên', tax_code: null });
+
+      const learnedRule = await admin(async (c) =>
+        (
+          await c.query<{ id: string; vendor_party_id: string }>(
+            `SELECT id, vendor_party_id FROM ludy_finance.categorization_rule WHERE org_id = $1 AND source_document_id = $2`,
+            [salesOrg.orgId, recorded.documentId],
+          )
+        ).rows[0],
+      );
+      expect(learnedRule).toEqual({ id: expect.any(String), vendor_party_id: fallbackCustomer?.id });
+
+      const secondId = await proposeSalesOrg('9317', { month: '12/2026', buyerName: '   ', buyerTaxCode: null });
+      const second = await salesDetail(secondId);
+      expect(lineOf(second.payload.lines, 'Phí quảng cáo Facebook')).toMatchObject({
+        account: '5118',
+        accountRule: { source: 'learned', scope: 'vendor', matchKind: 'description', ruleId: learnedRule?.id },
       });
     });
   });

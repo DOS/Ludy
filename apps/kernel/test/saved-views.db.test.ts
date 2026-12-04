@@ -23,6 +23,7 @@ import {
   idIn,
   idIs,
   kernelCommands,
+  kernelManifest,
   kernelQueries,
   memberIs,
   sortTerms,
@@ -36,7 +37,7 @@ import {
   type FilterContext,
 } from '@ludy/kernel';
 import { SAVED_VIEW_LIMIT, SAVED_VIEW_SCOPES, type FilterAst, type SavedView } from '@ludy/kernel-contract';
-import { Runtime, defineQuery } from '@ludy/kernel-runtime';
+import { DomainError, Runtime, defineQuery } from '@ludy/kernel-runtime';
 import { TEST_MANIFESTS } from './manifests.ts';
 import { contextToken } from './context-token.ts';
 
@@ -257,6 +258,54 @@ suite('saved views on PostgreSQL (CRM K3, #2227)', () => {
     expect(await exec(o, o.admin, 'kernel.saved_view.delete', { viewId: again.viewId })).toEqual({ viewId: again.viewId });
     expect(await exec(o, o.lan, 'kernel.saved_view.delete', { viewId: mine.viewId })).toEqual({ viewId: mine.viewId });
     expect((await list(o, o.lan)).map((v) => v.name)).toEqual(['Đang mở (tuần)']);
+  });
+
+  it('answers the same SAVED_VIEW_NAME_TAKEN when an admin rename collides with a hidden private view as with an ordinary taken name (#2250)', async () => {
+    const o = await org();
+    const sharedA = await save(o, o.lan, { name: 'Chung A', shared: true });
+    const target = await save(o, o.lan, { name: 'Bí mật', shared: true });
+    const snapshot = (err: unknown) => {
+      expect(err).toBeInstanceOf(DomainError);
+      const d = err as DomainError;
+      return { code: d.code, status: d.status, message: d.message, details: d.details };
+    };
+    const capture = async (fn: () => Promise<unknown>) => {
+      try {
+        await fn();
+      } catch (err) {
+        return snapshot(err);
+      }
+      throw new Error('expected rename to fail');
+    };
+
+    // Ordinary collision: target is shared and visible under RLS.
+    const adminOrdinary = await capture(() => exec(o, o.admin, 'kernel.saved_view.rename', { viewId: sharedA.viewId, name: 'Bí mật' }));
+    const ownerOrdinary = await capture(() => exec(o, o.owner, 'kernel.saved_view.rename', { viewId: sharedA.viewId, name: 'Bí mật' }));
+    expect(adminOrdinary).toEqual({ code: 'SAVED_VIEW_NAME_TAKEN', status: 409, message: 'Đã có chế độ xem cùng tên', details: { name: 'Bí mật' } });
+    expect(ownerOrdinary).toEqual(adminOrdinary);
+
+    // Private-name collision: Lan turns target private so RLS hides it from admin/owner, hitting saved_view_member_scope_name_uq.
+    await exec(o, o.lan, 'kernel.saved_view.set_shared', { viewId: target.viewId, shared: false });
+    expect((await list(o, o.admin)).map((v) => v.name)).toEqual(['Chung A']);
+    expect(await raw(o, o.admin)).toEqual(['Chung A']);
+
+    const adminPrivate = await capture(() => exec(o, o.admin, 'kernel.saved_view.rename', { viewId: sharedA.viewId, name: 'Bí mật' }));
+    const adminPrivateNfd = await capture(() => exec(o, o.admin, 'kernel.saved_view.rename', { viewId: sharedA.viewId, name: '  Bí mật '.normalize('NFD') }));
+    const ownerPrivate = await capture(() => exec(o, o.owner, 'kernel.saved_view.rename', { viewId: sharedA.viewId, name: 'Bí mật' }));
+    expect(adminPrivate).toEqual(adminOrdinary);
+    expect(adminPrivateNfd).toEqual(adminOrdinary);
+    expect(ownerPrivate).toEqual(ownerOrdinary);
+
+    // Neither view changed, and another member's own view with the same name does not collide across owners.
+    expect((await list(o, o.lan)).map((v) => [v.name, v.shared])).toEqual([
+      ['Bí mật', false],
+      ['Chung A', true],
+    ]);
+    await save(o, o.admin, { name: 'Riêng của admin' });
+    await exec(o, o.admin, 'kernel.saved_view.rename', { viewId: sharedA.viewId, name: 'Riêng của admin' });
+    expect((await list(o, o.admin)).map((v) => v.name)).toEqual(['Riêng của admin', 'Riêng của admin']);
+    expect(kernelManifest.tables.ludy_kernel.saved_view.name).toBe('pii');
+    expect(kernelManifest.tables.ludy_kernel.saved_view.filters).toBe('pii');
   });
 
   it('keeps a private view from a second member of the same org in the table itself, and lets them read a shared one', async () => {

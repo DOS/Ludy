@@ -30,6 +30,7 @@ import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { addDays, financeCommands, financeQueries } from '@ludy/mod-finance';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { bookingRequest } from '../src/booking-page.ts';
+import { BRIEF_DRAFT_RETENTION_DAYS, pruneStaleBriefDrafts } from '../src/meetings-retention.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -944,9 +945,11 @@ suite('pre-meeting contact facts and private brief drafts on PostgreSQL (#4991 P
     expect(afterMulti[0]?.body).toBe('Ghi chú sẵn có\n\nGhi chú\n\nĐoạn một\n\nĐoạn hai');
 
     // Near NOTES_BODY_MAX: partial draft fits and returns truncated: true.
+    const latestNotes = await o.query<{ updatedAt: string | null }>(o.host, 'meetings.notes.get', { meetingId: created.meetingId });
     await o.exec(o.host, 'meetings.notes.save', {
       meetingId: created.meetingId,
       body: 'a'.repeat(NOTES_BODY_MAX - 10),
+      basedOn: latestNotes.updatedAt,
     });
     await o.exec(o.host, 'meetings.brief_draft.save', {
       targetKind: 'meeting',
@@ -982,5 +985,197 @@ suite('pre-meeting contact facts and private brief drafts on PostgreSQL (#4991 P
       [o.orgId, created.meetingId],
     );
     expect(fullNote[0]?.body.length).toBe(NOTES_BODY_MAX);
+  });
+  it('refuses a brief draft save over a draft that changed or went since the form loaded it, and saves as before when the form names none (#5926)', async () => {
+    const o = await org();
+    const hoaMai = await o.party('Công ty Hoa Mai', { email: 'hoa.mai@khach.test' });
+    const connId = await o.agendaConnection(o.host);
+    const agendaId = await o.replaceAgenda(connId, 'ext-draft-stale', ['hoa.mai@khach.test']);
+    const created = await o.exec<{ meetingId: string }>(o.host, 'meetings.meeting.create', { title: 'Họp nháp', consentMethod: 'told_at_start', visibility: 'org', language: 'vi', keepVideo: false });
+    await o.exec(o.host, 'meetings.agenda.link', { agendaId, meetingId: created.meetingId });
+    const key = { targetKind: 'agenda' as const, targetId: agendaId, partyId: hoaMai };
+    const save = (body: string, over: Record<string, unknown> = {}) => o.exec<{ draft: { updatedAt: string } }>(o.host, 'meetings.brief_draft.save', { ...key, body, ...over });
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 8));
+    // No draft: the form is given none. A second tab that was given none too saves over a draft that has appeared since: refused.
+    const first = await save('Bản một', { basedOn: null });
+    await expect(save('Tab thứ hai', { basedOn: null })).rejects.toMatchObject({ code: 'DRAFT_STALE', status: 409 });
+    await tick();
+    const second = await save('Bản hai', { basedOn: first.draft.updatedAt });
+    await tick();
+    // The form of the first draft is now out of date.
+    await expect(save('Bản cũ', { basedOn: first.draft.updatedAt })).rejects.toMatchObject({ code: 'DRAFT_STALE', status: 409 });
+    // A draft that was removed (or erased with its contact) is refused too, and a form that was given none saves.
+    await o.exec(o.host, 'meetings.brief_draft.remove', key);
+    await expect(save('Sau khi xóa', { basedOn: second.draft.updatedAt })).rejects.toMatchObject({ code: 'DRAFT_STALE', status: 409 });
+    await save('Từ đầu', { basedOn: null });
+    // A form that names nothing is not checked, as it never was.
+    const unchecked = await save('Không kiểm tra');
+    expect(unchecked.draft.updatedAt).toEqual(expect.any(String));
+  });
+
+  it('expires stale brief drafts past BRIEF_DRAFT_RETENTION_DAYS after conversation retention purge (#6046)', async () => {
+    const o = await org();
+    const partyId = await o.party('Công ty Minh Tâm', { email: 'minh.tam@khach.test' });
+    await o.exec(o.owner, 'kernel.conversation.retention_set', { retentionMonths: 6 });
+
+    const excerpt = 'Chị Mai hẹn gửi lại bảng giá chi tiết vào đầu tuần.';
+    await o.comment(partyId, excerpt, 60);
+    await o.mail(partyId, excerpt, 60);
+    const connId = await o.agendaConnection(o.host);
+    const start = new Date(Date.now() + 60 * 60_000).toISOString();
+    const end = new Date(Date.now() + 120 * 60_000).toISOString();
+    await worker.execute(
+      'meetings.agenda.replace',
+      {
+        connectionId: connId,
+        from: new Date(Date.now() - 30 * 60_000).toISOString(),
+        events: ['ext-past-agenda', 'ext-orphan-agenda', 'ext-fresh-agenda'].map((externalId) => ({
+          id: externalId,
+          title: 'Họp định kỳ với khách',
+          startsAt: start,
+          endsAt: end,
+          timeZone: VN,
+          joinUrl: 'https://meet.google.com/abc-defg-hij',
+          invitees: 2,
+          attendeeEmails: ['minh.tam@khach.test'],
+          series: null,
+        })),
+      },
+      { actor: SYSTEM, orgId: o.orgId },
+    );
+    const agendaRows = await rows<{ id: string; external_id: string }>(
+      `SELECT id, external_id FROM ludy_meetings.calendar_agenda WHERE org_id = $1 AND connection_id = $2`,
+      [o.orgId, connId],
+    );
+    const pastAgendaId = agendaRows.find((r) => r.external_id === 'ext-past-agenda')!.id;
+    const orphanedAgendaId = agendaRows.find((r) => r.external_id === 'ext-orphan-agenda')!.id;
+    const freshAgendaId = agendaRows.find((r) => r.external_id === 'ext-fresh-agenda')!.id;
+
+    const pastMeetingId = (
+      await o.exec<{ meetingId: string }>(o.host, 'meetings.meeting.create', {
+        title: 'Họp cũ đã quá 30 ngày',
+        consentMethod: 'told_at_start',
+        visibility: 'org',
+        language: 'vi',
+        keepVideo: false,
+      })
+    ).meetingId;
+    const freshMeetingId = (
+      await o.exec<{ meetingId: string }>(o.host, 'meetings.meeting.create', {
+        title: 'Họp gần đây trong hạn 30 ngày',
+        consentMethod: 'told_at_start',
+        visibility: 'org',
+        language: 'vi',
+        keepVideo: false,
+      })
+    ).meetingId;
+
+    const staleBookingId = await o.book(bookableDay(3), 9 * 60, 'minh.tam@khach.test');
+    const freshBookingId = await o.book(bookableDay(4), 10 * 60, 'minh.tam@khach.test');
+
+    // Confirm crm.contact.meeting_facts exposes the inbound excerpt before saving drafts.
+    const facts = await o.query<MeetingFactsOutput>(o.host, 'crm.contact.meeting_facts', {
+      targetKind: 'agenda',
+      targetId: pastAgendaId,
+    });
+    expect(facts.contacts[0]?.messages.some((m) => m.includes('bảng giá chi tiết'))).toBe(true);
+
+    const draftBody = `Trích tin nhắn khách: ${excerpt}`;
+    for (const [targetKind, targetId] of [
+      ['agenda', pastAgendaId],
+      ['agenda', orphanedAgendaId],
+      ['agenda', freshAgendaId],
+      ['meeting', pastMeetingId],
+      ['meeting', freshMeetingId],
+      ['booking', staleBookingId],
+      ['booking', freshBookingId],
+    ] as const) {
+      await o.exec(o.host, 'meetings.brief_draft.save', {
+        targetKind,
+        targetId,
+        partyId,
+        body: draftBody,
+      });
+    }
+
+    // Age conversation past 6-month retention, purge expired threads, then age the 4 expired brief targets beyond BRIEF_DRAFT_RETENTION_DAYS (30d).
+    const pastDays = BRIEF_DRAFT_RETENTION_DAYS + 5;
+    await rows(
+      `UPDATE ludy_kernel.conversation
+          SET last_message_at = now() - interval '7 months',
+              opened_at = now() - interval '7 months'
+        WHERE org_id = $1`,
+      [o.orgId],
+    );
+    const purged = await worker.execute<{ threads: number; messages: number }>(
+      'kernel.conversation.purge_expired',
+      { limit: 100 },
+      { actor: SYSTEM, orgId: o.orgId },
+    );
+    expect(purged.threads).toBeGreaterThanOrEqual(2);
+    expect(purged.messages).toBeGreaterThanOrEqual(2);
+    expect((await rows<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.conversation WHERE org_id = $1', [o.orgId]))[0]?.n).toBe('0');
+
+    await rows(
+      `UPDATE ludy_meetings.calendar_agenda
+          SET starts_at = now() - make_interval(days => $2, hours => 1),
+              ends_at = now() - make_interval(days => $2),
+              updated_at = now() - make_interval(days => $2)
+        WHERE org_id = $1 AND id = $3`,
+      [o.orgId, pastDays, pastAgendaId],
+    );
+    await rows(
+      `UPDATE ludy_meetings.calendar_agenda
+          SET starts_at = now() + interval '2 days',
+              ends_at = now() + interval '2 days' + interval '1 hour'
+        WHERE org_id = $1 AND id = $2`,
+      [o.orgId, freshAgendaId],
+    );
+    await rows(`DELETE FROM ludy_meetings.calendar_agenda WHERE org_id = $1 AND id = $2`, [o.orgId, orphanedAgendaId]);
+    await rows(`UPDATE ludy_meetings.meeting_brief_draft SET updated_at = now() - make_interval(days => $2) WHERE org_id = $1 AND target_kind = 'agenda' AND target_id = $3`, [o.orgId, pastDays, orphanedAgendaId]);
+    await rows(`UPDATE ludy_meetings.meeting SET started_at = now() - make_interval(days => $2 + 1), ended_at = now() - make_interval(days => $2) WHERE org_id = $1 AND id = $3`, [o.orgId, pastDays, pastMeetingId]);
+    await rows(`UPDATE ludy_meetings.meeting SET started_at = now() - interval '6 days', ended_at = now() - interval '5 days' WHERE org_id = $1 AND id = $2`, [o.orgId, freshMeetingId]);
+    await rows(`UPDATE ludy_meetings.meeting_brief_draft SET updated_at = now() - make_interval(days => $2) WHERE org_id = $1 AND target_kind = 'booking' AND target_id = $3`, [o.orgId, pastDays, staleBookingId]);
+    await rows(`UPDATE ludy_meetings.meeting_brief_draft SET updated_at = now() - interval '5 days' WHERE org_id = $1 AND target_kind = 'booking' AND target_id = $2`, [o.orgId, freshBookingId]);
+
+    const deleted = await pruneStaleBriefDrafts({
+      workerDb: createDb(workerPool),
+      log: { log: () => undefined, error: () => undefined },
+    });
+    expect(deleted).toBe(4);
+
+    const remaining = await rows<{ target_kind: string; target_id: string }>(
+      `SELECT target_kind, target_id FROM ludy_meetings.meeting_brief_draft WHERE org_id = $1 ORDER BY target_kind, target_id`,
+      [o.orgId],
+    );
+    expect(remaining).toEqual(
+      [
+        { target_kind: 'agenda', target_id: freshAgendaId },
+        { target_kind: 'booking', target_id: freshBookingId },
+        { target_kind: 'meeting', target_id: freshMeetingId },
+      ].sort((a, b) => a.target_kind.localeCompare(b.target_kind) || a.target_id.localeCompare(b.target_id)),
+    );
+
+    // Definer hardening checks: app role denied; worker inside org context refused; p_days < 30 and out-of-range limit refused.
+    await expect(appPool.query(`SELECT ludy_meetings.meeting_brief_draft_prune_stale(30, 100)`)).rejects.toThrow();
+
+    const wClient = await workerPool.connect();
+    let inTx = false;
+    try {
+      await wClient.query('BEGIN');
+      inTx = true;
+      await wClient.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [o.orgId]);
+      await expect(wClient.query(`SELECT ludy_meetings.meeting_brief_draft_prune_stale(30, 100)`)).rejects.toThrow(/MEETINGS_WORKER_ONLY/);
+      await wClient.query('ROLLBACK');
+      inTx = false;
+    } finally {
+      if (inTx) await wClient.query('ROLLBACK').catch(() => undefined);
+      wClient.release();
+    }
+
+    await expect(workerPool.query(`SELECT ludy_meetings.meeting_brief_draft_prune_stale(15, 100)`)).rejects.toThrow(/BRIEF_DRAFT_PRUNE_DAYS/);
+    await expect(workerPool.query(`SELECT ludy_meetings.meeting_brief_draft_prune_stale(0, 100)`)).rejects.toThrow(/BRIEF_DRAFT_PRUNE_DAYS/);
+    await expect(workerPool.query(`SELECT ludy_meetings.meeting_brief_draft_prune_stale(30, 0)`)).rejects.toThrow(/BRIEF_DRAFT_PRUNE_LIMIT/);
+    await expect(workerPool.query(`SELECT ludy_meetings.meeting_brief_draft_prune_stale(30, 5001)`)).rejects.toThrow(/BRIEF_DRAFT_PRUNE_LIMIT/);
   });
 });

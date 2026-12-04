@@ -166,7 +166,7 @@ function buildFileStatusQuery(ctx: QueryContext) {
             'x.error',
             'x.version',
             'x.method',
-            'x.created_at as run_at',
+            sql<string>`pg_catalog.to_char(x.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('run_at_iso'),
             'x.legal_entity_id as run_entity_id',
             // Only the size of an opened archive's entry list, from its own column (#432): neither the list nor an
             // invoice's result is loaded here.
@@ -195,7 +195,7 @@ function buildFileStatusQuery(ctx: QueryContext) {
             'q.id',
             'q.status',
             'q.duplicate_of',
-            'q.decided_at',
+            sql<string | null>`pg_catalog.to_char(q.decided_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('decided_at_iso'),
             // The file the proposal's current revision was read from (#2269): not this one when the original XML of an invoice
             // first read from this PDF took the proposal's place.
             sql<string | null>`(SELECT xr.file_id FROM ludy_kernel.extraction xr WHERE xr.org_id = q.org_id AND xr.id = q.extraction_id)`.as('read_from_file'),
@@ -234,11 +234,11 @@ function buildFileStatusQuery(ctx: QueryContext) {
       'e.statement',
       'e.marketplace_state',
       'e.in_flight',
-      'e.run_at',
+      'e.run_at_iso',
       'p.id as proposal_id',
       'p.status as proposal_status',
       'p.duplicate_of',
-      'p.decided_at',
+      'p.decided_at_iso',
       'p.read_from_file',
       // Kept for the org's next daily budget (#675): a deferral of the file that is not due yet.
       sql<boolean>`EXISTS (
@@ -297,7 +297,7 @@ async function hydrateFileStatusRows(ctx: QueryContext, rows: readonly FileStatu
     // proposal, which still stands.
     const lastRunFailed = r.extraction_status === 'failed' || (r.extraction_status === 'pending' && !r.in_flight);
     const decided = ['rejected', 'expired', 'failed'].includes(r.proposal_status ?? '') || isVoided;
-    const failedSinceDecision = lastRunFailed && decided && r.decided_at !== null && r.run_at !== null && r.run_at > r.decided_at;
+    const failedSinceDecision = lastRunFailed && decided && r.decided_at_iso !== null && r.run_at_iso !== null && r.run_at_iso > r.decided_at_iso;
     const statement = statementOf(r.statement, asStatement(r), known);
     const orderState = r.marketplace_state === 'staged' || r.marketplace_state === 'imported' || r.marketplace_state === 'rejected' ? r.marketplace_state : null;
     const status: FileStatus['status'] = waiting
@@ -360,7 +360,7 @@ async function hydrateFileStatusRows(ctx: QueryContext, rows: readonly FileStatu
   });
 }
 
-async function countStagedStatements(ctx: QueryContext): Promise<number> {
+export async function countStagedStatements(ctx: QueryContext): Promise<number> {
   const row = await ctx.trx
     .selectFrom('ludy_kernel.file as f')
     .leftJoinLateral(

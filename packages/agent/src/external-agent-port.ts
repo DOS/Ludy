@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Vendor-neutral ports, typed SSE events, typed errors, and safe no-op defaults for external agent chat and provisioning (#5681, #5673).
+
+export const EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES = 32_768;
+export const EXTERNAL_AGENT_SSE_MAX_BYTES = 1_048_576;
+export const EXTERNAL_AGENT_IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+
+export const COWORKER_ENTITLEMENT_STATUSES = ['active', 'disabled', 'suspended'] as const;
+export type CoworkerEntitlementStatus = (typeof COWORKER_ENTITLEMENT_STATUSES)[number];
+
+export interface ExternalAgentScope {
+  grantId: string;
+  memberId?: string | undefined;
+  subOrgId?: string | undefined;
+}
+
+export interface CreateExternalAgentSessionInput {
+  agentId: string;
+  scope: ExternalAgentScope;
+  title?: string | undefined;
+  metadata?: Readonly<Record<string, string>> | undefined;
+  signal?: AbortSignal | undefined;
+}
+
+export interface ExternalAgentSession {
+  sessionId: string;
+  agentId: string;
+  status: string;
+  createdAt?: string | undefined;
+}
+
+export interface SendExternalAgentMessageInput {
+  agentId: string;
+  sessionId: string;
+  scope: ExternalAgentScope;
+  text: string;
+  idempotencyKey: string;
+  signal?: AbortSignal | undefined;
+}
+
+export interface ListExternalAgentEventsInput {
+  agentId: string;
+  sessionId: string;
+  scope: ExternalAgentScope;
+  cursor?: string | undefined;
+  limit?: number | undefined;
+  signal?: AbortSignal | undefined;
+}
+
+export interface InterruptExternalAgentRunInput {
+  agentId: string;
+  sessionId: string;
+  scope: ExternalAgentScope;
+  runId?: string | undefined;
+  signal?: AbortSignal | undefined;
+}
+
+export interface ExternalAgentInterruptResult {
+  sessionId: string;
+  interrupted: boolean;
+  runId?: string | undefined;
+}
+
+export interface ExternalAgentUsage {
+  inputTokens?: number | undefined;
+  outputTokens?: number | undefined;
+}
+
+export interface ExternalAgentSessionStatusRunningEvent {
+  type: 'session.status_running';
+  sessionId: string;
+  runId?: string | undefined;
+  eventId?: string | undefined;
+}
+
+export interface ExternalAgentMessageDeltaEvent {
+  type: 'agent.message_delta';
+  sessionId: string;
+  messageId?: string | undefined;
+  delta: string;
+  runId?: string | undefined;
+  eventId?: string | undefined;
+}
+
+export interface ExternalAgentMessageSnapshotEvent {
+  type: 'agent.message_snapshot';
+  sessionId: string;
+  messageId?: string | undefined;
+  text: string;
+  runId?: string | undefined;
+  eventId?: string | undefined;
+}
+
+export interface ExternalAgentMessageEvent {
+  type: 'agent.message';
+  sessionId: string;
+  messageId: string;
+  role: 'assistant' | 'user' | 'system';
+  text: string;
+  createdAt?: string | undefined;
+  runId?: string | undefined;
+  eventId?: string | undefined;
+  usage?: ExternalAgentUsage | undefined;
+}
+
+export interface ExternalAgentSessionStatusIdleEvent {
+  type: 'session.status_idle';
+  sessionId: string;
+  runId?: string | undefined;
+  eventId?: string | undefined;
+  usage?: ExternalAgentUsage | undefined;
+}
+
+export interface ExternalAgentSessionErrorEvent {
+  type: 'session.error';
+  sessionId: string;
+  code: string;
+  message: string;
+  retryable?: boolean | undefined;
+  runId?: string | undefined;
+  eventId?: string | undefined;
+}
+
+export type ExternalAgentStreamEvent =
+  | ExternalAgentSessionStatusRunningEvent
+  | ExternalAgentMessageDeltaEvent
+  | ExternalAgentMessageSnapshotEvent
+  | ExternalAgentMessageEvent
+  | ExternalAgentSessionStatusIdleEvent
+  | ExternalAgentSessionErrorEvent;
+
+export interface ExternalAgentEventPage {
+  events: ExternalAgentStreamEvent[];
+  nextCursor: string | null;
+}
+
+export interface ExternalAgentChatPort {
+  createSession(input: CreateExternalAgentSessionInput): Promise<ExternalAgentSession>;
+  sendMessage(input: SendExternalAgentMessageInput): AsyncIterable<ExternalAgentStreamEvent>;
+  listEvents(input: ListExternalAgentEventsInput): Promise<ExternalAgentEventPage>;
+  interruptRun(input: InterruptExternalAgentRunInput): Promise<ExternalAgentInterruptResult>;
+  close?(): Promise<void> | void;
+}
+
+export interface ProvisionOrgDefaultInput {
+  orgId: string;
+  coworkerKey: string;
+  displayName?: string | undefined;
+  grantId?: string | undefined;
+  signal?: AbortSignal | undefined;
+}
+
+export interface ProvisionOrgDefaultResult {
+  externalAgentId: string;
+  externalGrantId: string | null;
+  status: CoworkerEntitlementStatus;
+}
+
+export interface SetEntitlementInput {
+  orgId: string;
+  coworkerKey: string;
+  status: CoworkerEntitlementStatus;
+  externalAgentId?: string | undefined;
+  externalGrantId?: string | undefined;
+  signal?: AbortSignal | undefined;
+}
+
+export interface SetEntitlementResult {
+  orgId: string;
+  coworkerKey: string;
+  status: CoworkerEntitlementStatus;
+  externalAgentId: string | null;
+  externalGrantId: string | null;
+}
+
+export interface AgentProvisioningPort {
+  provisionOrgDefault(input: ProvisionOrgDefaultInput): Promise<ProvisionOrgDefaultResult>;
+  setEntitlement(input: SetEntitlementInput): Promise<SetEntitlementResult>;
+}
+
+export class ExternalAgentNotConfiguredError extends Error {
+  readonly code = 'EXTERNAL_AGENT_NOT_CONFIGURED';
+
+  constructor(message = 'External agent gateway is not configured') {
+    super(message);
+    this.name = 'ExternalAgentNotConfiguredError';
+  }
+}
+
+export class ExternalAgentValidationError extends Error {
+  readonly code = 'EXTERNAL_AGENT_VALIDATION_ERROR';
+  readonly field: string | undefined;
+
+  constructor(message: string, field?: string) {
+    super(message);
+    this.name = 'ExternalAgentValidationError';
+    this.field = field;
+  }
+}
+
+export class ExternalAgentHttpError extends Error {
+  readonly status: number;
+  readonly errorCode: string | null;
+  readonly retryable: boolean;
+  readonly retryAfterMs: number | null;
+
+  constructor(
+    status: number,
+    message: string,
+    options?: {
+      errorCode?: string | null | undefined;
+      retryable?: boolean | undefined;
+      retryAfterMs?: number | null | undefined;
+    },
+  ) {
+    super(message);
+    this.name = 'ExternalAgentHttpError';
+    this.status = status;
+    this.errorCode = options?.errorCode ?? null;
+    this.retryable = options?.retryable ?? (status === 408 || status === 429 || status >= 500);
+    this.retryAfterMs = options?.retryAfterMs ?? null;
+  }
+}
+
+export class ExternalAgentStreamError extends Error {
+  readonly code: string;
+  readonly retryable: boolean;
+
+  constructor(code: string, message: string, retryable = false) {
+    super(message);
+    this.name = 'ExternalAgentStreamError';
+    this.code = code;
+    this.retryable = retryable;
+  }
+}
+
+export const NOOP_EXTERNAL_AGENT_CHAT_PORT: ExternalAgentChatPort = {
+  async createSession(): Promise<ExternalAgentSession> {
+    throw new ExternalAgentNotConfiguredError();
+  },
+  // eslint-disable-next-line require-yield -- Fail-closed default adapter throws before yielding any event.
+  async *sendMessage(): AsyncIterable<ExternalAgentStreamEvent> {
+    throw new ExternalAgentNotConfiguredError();
+  },
+  async listEvents(): Promise<ExternalAgentEventPage> {
+    throw new ExternalAgentNotConfiguredError();
+  },
+  async interruptRun(): Promise<ExternalAgentInterruptResult> {
+    throw new ExternalAgentNotConfiguredError();
+  },
+  close(): void {},
+};
+
+export const NOOP_AGENT_PROVISIONING_PORT: AgentProvisioningPort = {
+  async provisionOrgDefault(): Promise<ProvisionOrgDefaultResult> {
+    throw new ExternalAgentNotConfiguredError();
+  },
+  async setEntitlement(): Promise<SetEntitlementResult> {
+    throw new ExternalAgentNotConfiguredError();
+  },
+};

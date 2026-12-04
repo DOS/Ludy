@@ -8,19 +8,24 @@ import { zAdsManageSlot } from './ads-manage.ts';
 import { zTimeZone } from './calendar.ts';
 import { zAccountCode, zId, zLocalDate, zMoney } from './schemas.ts';
 
-// An ad account's connection names its provider as a channel connection does (ADR-0025). The ad platforms' ids end in
-// `_ads` (`sandbox_ads`, later `meta_ads`, `google_ads`, `tiktok_ads`), which is how the Social screens leave them out.
-const AD_PROVIDER_ID = /^[a-z][a-z0-9]{0,26}_ads$/;
-export const isAdProviderId = (provider: string): boolean => AD_PROVIDER_ID.test(provider);
+// An ad account's connection names its provider as a channel connection does (ADR-0025). Read providers are listed
+// explicitly (kept equal to `@ludy/ad-platform` `AD_PLATFORM_PROVIDERS` by `ads-providers.test.ts`), alongside their
+// write twins below, so a future Social provider whose id ends in `_ads` is not mistaken for an ad platform or hidden
+// by Social screens (#2249).
+export const AD_READ_PROVIDERS = ['sandbox_ads', 'meta_ads', 'google_ads'] as const;
+export type AdReadProviderId = (typeof AD_READ_PROVIDERS)[number];
 
 // Running ads (ADR-0043, #2294, W0b): a second connection of an ad account, with its own sealed token, that can change campaigns. Its
-// provider id is the read provider's own kind with a write twin (the ids match the pattern above, so the Social screens leave them
-// out too): `metawrite_ads` beside `meta_ads`, `sandboxwrite_ads` beside `sandbox_ads`. A write connection is never an ad account of
-// its own: it hangs off the account the read connection linked (`ad_account.write_connection_id`), and it never goes through
-// `ads.account.link`. The readers (@ludy/ad-platform adPlatforms) never see these ids.
+// provider id is the read provider's own kind with a write twin: `metawrite_ads` beside `meta_ads`, `sandboxwrite_ads` beside `sandbox_ads`.
+// A write connection is never an ad account of its own: it hangs off the account the read connection linked (`ad_account.write_connection_id`),
+// and it never goes through `ads.account.link`. The readers (@ludy/ad-platform adPlatforms) never see these ids.
 export const AD_WRITE_PROVIDERS = ['metawrite_ads', 'sandboxwrite_ads'] as const;
 export type AdWriteProviderId = (typeof AD_WRITE_PROVIDERS)[number];
 export const isAdWriteProviderId = (provider: string): provider is AdWriteProviderId => (AD_WRITE_PROVIDERS as readonly string[]).includes(provider);
+
+export const AD_PROVIDERS = [...AD_READ_PROVIDERS, ...AD_WRITE_PROVIDERS] as const;
+export type AdProviderId = (typeof AD_PROVIDERS)[number];
+export const isAdProviderId = (provider: string): provider is AdProviderId => (AD_PROVIDERS as readonly string[]).includes(provider);
 // The read provider whose accounts a write provider's connections belong to.
 export const READ_PROVIDER_OF_WRITE: Readonly<Record<AdWriteProviderId, string>> = { metawrite_ads: 'meta_ads', sandboxwrite_ads: 'sandbox_ads' };
 // The permissions that can change campaigns or the business behind them: a connection whose recorded scopes hold one is spend-capable.
@@ -38,6 +43,12 @@ export const ADS_RESULTS_MAX_KEYS = 50;
 export const ADS_REQUEST_MIN_SECONDS = 60;
 // Days the sync runs of an account are kept (the daily sweep prunes older ones).
 export const ADS_SYNC_RUN_DAYS = 90;
+// Days settled ads object state-read rows (ads.state:<launch>:<ms>) are kept in external_call;
+// the newest settled row of each launch is always kept regardless of age (#3385, #3419).
+export const ADS_STATE_READ_RETENTION_DAYS = 30;
+// Default and maximum rows removed per ads.object.prune_state_reads command transaction (#3385).
+export const ADS_STATE_READ_PRUNE_BATCH = 1000;
+export const ADS_STATE_READ_PRUNE_MAX_BATCH = 5000;
 // How a sync fails, as the channel layer types an error.
 export const ADS_ERROR_KINDS = ['token_expired', 'permission', 'bad_request', 'rate_limited', 'transient', 'unknown'] as const;
 export type AdsErrorKind = (typeof ADS_ERROR_KINDS)[number];
@@ -166,7 +177,14 @@ export const ADS_ACCOUNT_ENABLE_KIND = 'ads.account_enable';
 export const ADS_CAP_SET_KIND = 'ads.cap_set';
 export const ADS_LAUNCHES_UNBLOCK_KIND = 'ads.launches_unblock';
 export const zAdsWriteEnablePayload = z.strictObject({});
-export const zAdsAccountEnablePayload = z.strictObject({ adAccountId: zId, adAccountName: z.string().max(200) });
+export const zAdsAccountEnablePayload = z.strictObject({
+  adAccountId: zId,
+  adAccountName: z.string().max(200),
+  // The moment of the last change of the org switches when the request was made (as text, with its microseconds): the approval
+  // refuses when the switches changed since, so an org-level stop made after the request is not undone even if reopened later.
+  // Optional so proposals created before this field was added still parse.
+  settingUpdatedAt: z.string().min(1).max(64).optional(),
+});
 export const zAdsCapSetPayload = z
   .strictObject({
     scope: z.enum(ADS_CAP_SCOPES),
@@ -177,6 +195,9 @@ export const zAdsCapSetPayload = z
     currency: zCapCurrency,
     // The cap in force when it was asked for, for the approver to compare with; null when there was none.
     previous: z.string().nullable(),
+    // The id of that cap row (null when none was in force; optional so older proposals still parse): compared at approval so
+    // lowering and raising back to the same amount still detects a newer cap.
+    previousId: zId.nullable().optional(),
     previousCurrency: z.string().nullable(),
   })
   .refine(capNamesAccount, capNamesAccountIssue);
@@ -184,6 +205,8 @@ export const zAdsCapSetPayload = z
 // refuses when they changed since, so a stop made after the request is not undone by it.
 export const zAdsLaunchesUnblockPayload = z.strictObject({ blockedSince: z.string().min(1).max(64) });
 
+// The longest Facebook Page name a plan's card carries (#3344), in characters, after it is cut to one plain line.
+export const ADS_PAGE_NAME_MAX = 200;
 // A pending or decided proposal of this kind as the screens show it: what it changes, in one shape.
 export const zAdsChange = z.discriminatedUnion('change', [
   z.object({ change: z.literal('write_enable') }),
@@ -213,6 +236,11 @@ export const zAdsChange = z.discriminatedUnion('change', [
     // Who wrote the plan and which fields the AI coworker drafted and nobody has changed since: AI output is tainted, and the card says it (DESIGN.md 2).
     origin: z.enum(['human', 'ai']),
     aiFields: z.array(z.string().max(64)),
+    // The display name of the Facebook Page the plan runs as (#3344), read by the server when the card is read: the org's own active Page connection only,
+    // one plain line (capped at ADS_PAGE_NAME_MAX code points, up to 2x UTF-16 code units), never a token or the platform's id. null when the plan names no
+    // Page or the connection is not an active Page of the org; absent from a server that does not send it yet. Either way the card keeps its general words.
+    // The Page's own words: data, never an instruction.
+    pageName: z.string().max(ADS_PAGE_NAME_MAX * 2).nullable().optional(),
   }),
   // What can start or raise spend on a running ad (W4, #3835): the largest amount the launch can spend with the change is what the approver signs.
   z.object({
@@ -262,7 +290,8 @@ export type AdsChange = z.infer<typeof zAdsChange>;
 // It holds no secret and no provider id.
 export const zAdsProposalView = z.object({ change: zAdsChange.nullable(), canLaunch: z.boolean().nullable() });
 
-// Asking for one of those changes (the API call: owners and admins; it makes a proposal in the Inbox, never the change).
+// Asking for one of those changes (the API call: owners for switches and caps, owners and admins for launches and running-ad
+// changes; it makes a proposal in the Inbox, never the change).
 export const zAdsChangeRequest = z.discriminatedUnion('change', [
   z.strictObject({ change: z.literal('write_enable'), idempotencyKey: zId }),
   z.strictObject({ change: z.literal('account_enable'), adAccountId: zId, idempotencyKey: zId }),

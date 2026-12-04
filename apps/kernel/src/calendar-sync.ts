@@ -13,6 +13,7 @@ import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
 import { CredentialError, DomainError, type CredentialBroker, type Runtime, type SystemActor } from '@ludy/kernel-runtime';
 import { busyPieces, type SealedCalendarCredential, type WriteBackAction } from '@ludy/kernel';
+import { caldavUrlHashFromSecret } from './caldav-url-hash.ts';
 
 const ACTOR: SystemActor = { type: 'system', component: 'kernel.calendar.sync' };
 export const CALENDAR_SYNC_SWEEP_MS = 15 * 60_000;
@@ -60,6 +61,7 @@ export type CalendarSyncOutcome = { outcome: 'synced'; added: number; removed: n
 // A page of the active calendar connections of active orgs after a key (ludy_kernel.calendar_sync_due, the worker
 // login's alone), for the 15 minute sweep.
 export const CALENDAR_SYNC_PAGE = 1000;
+const ORPHAN_SWEEP_MAX_PAGES = 50;
 export async function calendarSyncDue(
   workerDb: Db,
   after: { orgId: string; connectionId: string } | null,
@@ -67,6 +69,20 @@ export async function calendarSyncDue(
   const { rows } = await sql<{ org_id: string; connection_id: string; provider: string }>`
     SELECT org_id, connection_id, provider FROM ludy_kernel.calendar_sync_due(${after?.orgId ?? null}::uuid, ${after?.connectionId ?? null}::uuid, ${CALENDAR_SYNC_PAGE}::int)`.execute(workerDb);
   return rows.map((r) => ({ orgId: r.org_id, connectionId: r.connection_id, provider: r.provider }));
+}
+
+// Retires orphaned non-disconnecting calendar connections whose member left or was disabled (#2135, #5839: deletes
+// expired/credential-less rows and moves credentialed rows to disconnecting for provider grant revocation).
+export async function calendarConnectionsDropOrphans(workerDb: Db): Promise<number> {
+  let total = 0;
+  for (let page = 0; page < ORPHAN_SWEEP_MAX_PAGES; page += 1) {
+    const { rows } = await sql<{ n: string | number }>`
+      SELECT ludy_kernel.calendar_connections_drop_orphans(${CALENDAR_SYNC_PAGE}::integer) AS n`.execute(workerDb);
+    const dropped = Number(rows[0]?.n ?? 0);
+    total += dropped;
+    if (dropped < CALENDAR_SYNC_PAGE) break;
+  }
+  return total;
 }
 
 const withConnectionLock = <T>(deps: CalendarSyncDeps, connectionId: string, run: () => Promise<T>) => (deps.lockConnection ? deps.lockConnection(connectionId, run) : run().then((value) => ({ ran: true as const, value })));
@@ -96,6 +112,52 @@ export async function runCalendarDisconnect(deps: CalendarSyncDeps, job: Calenda
   const state = await deps.runtime.query<{ status: string; provider: string; updatedAt: string } | null>('kernel.calendar.connection_state', { connectionId: job.connectionId }, options);
   if (!state || state.status !== 'disconnecting') return { outcome: 'skipped', reason: 'not_disconnecting' };
   return disconnectSeen(deps, job, state, now);
+}
+
+// Deletes any written booking events left at a CalDAV server before finish_disconnect drops the connection and its
+// links (#5521 item 3). Returns null when cleanup finished (or cannot reach the server anymore), or a retry outcome on
+// transient failures / budget exhaustion before REVOKE_GIVE_UP_MS.
+const DISCONNECT_CLEANUP_MAX_BATCHES = 10;
+async function removeDisconnectingEvents(
+  deps: CalendarSyncDeps,
+  job: CalendarSyncJob,
+  adapter: CalendarAdapter,
+  secret: string,
+  expired: boolean,
+  now: () => Date,
+): Promise<CalendarDisconnectOutcome | null> {
+  const options = { actor: ACTOR, orgId: job.orgId };
+  const startedAt = now().getTime();
+  let afterId: string | undefined;
+  for (let batch = 0; batch < DISCONNECT_CLEANUP_MAX_BATCHES; batch += 1) {
+    const links = await deps.runtime.query<Array<{ id: string; eventId: string; externalId: string }>>(
+      'kernel.calendar.disconnect_links',
+      { connectionId: job.connectionId, ...(afterId ? { afterId } : {}) },
+      options,
+    );
+    if (links.length === 0) return null;
+    for (let i = 0; i < links.length; i += 1) {
+      const link = links[i] as { id: string; eventId: string; externalId: string };
+      if ((batch > 0 || i > 0) && now().getTime() - startedAt > WRITE_BACK_BUDGET_MS) {
+        return expired ? null : { outcome: 'retry', reason: 'cleanup_budget' };
+      }
+      const result = await adapter.removeEvent(secret, link.externalId);
+      if ('ok' in result || 'gone' in result) {
+        await deps.runtime.execute(
+          'kernel.calendar.link.record',
+          { connectionId: job.connectionId, eventId: link.eventId, externalId: link.externalId, state: 'removed', syncedHash: 'deleted' },
+          options,
+        );
+        afterId = link.id;
+        continue;
+      }
+      if ('refused' in result || 'scope' in result) return null;
+      if (result.transient) return expired ? null : { outcome: 'retry', reason: result.failed };
+      // Permanent failure on a single file (e.g. 423 Locked or 4xx): skip it and continue removing remaining events.
+      afterId = link.id;
+    }
+  }
+  return expired ? null : { outcome: 'retry', reason: 'cleanup_budget' };
 }
 
 async function disconnectSeen(deps: CalendarSyncDeps, job: CalendarSyncJob, state: { provider: string; updatedAt: string }, now: () => Date): Promise<CalendarDisconnectOutcome> {
@@ -131,10 +193,22 @@ async function disconnectSeen(deps: CalendarSyncDeps, job: CalendarSyncJob, stat
     if (error.message.startsWith(UNKNOWN_KEY) && !expired) return { outcome: 'retry', reason: 'unknown_key' };
     return finish(false, 'credential_unreadable');
   }
-  const answer = await adapter.revoke(secret);
-  if ('revoked' in answer) return answer.revoked ? finish(true) : finish(false, answer.reason);
-  if (expired) return finish(false, 'revoke_failed');
-  return { outcome: 'retry', reason: answer.failed };
+  const finishDisconnect = async (): Promise<CalendarDisconnectOutcome> => {
+    const answer = await adapter.revoke(secret);
+    if ('revoked' in answer) return answer.revoked ? finish(true) : finish(false, answer.reason);
+    if (expired) return finish(false, 'revoke_failed');
+    return { outcome: 'retry', reason: answer.failed };
+  };
+  if (state.provider === 'caldav') {
+    // Hold the same per-connection lock as writeBackBatch across link enumeration, remote deletes, and finish_disconnect
+    // so an in-flight PUT cannot finish and leak an .ics after disconnect already checked the links.
+    const held = await withConnectionLock(deps, job.connectionId, async () => {
+      const cleaned = await removeDisconnectingEvents(deps, job, adapter, secret, expired, now);
+      return cleaned ?? finishDisconnect();
+    });
+    return held.ran ? held.value : { outcome: 'retry', reason: 'busy' };
+  }
+  return finishDisconnect();
 }
 
 export async function runCalendarSync(deps: CalendarSyncDeps, job: CalendarSyncJob): Promise<CalendarSyncOutcome> {
@@ -186,7 +260,14 @@ export async function runCalendarSync(deps: CalendarSyncDeps, job: CalendarSyncJ
     if ('refused' in result) return expire(result.refused);
     if ('failed' in result) return retry(result.failed);
     const next = deps.broker.seal(result.secret, binding);
-    const command = { connectionId: job.connectionId, ifVersion: version, expiresAt: result.expiresAt?.toISOString() ?? null, credential: { keyId: next.keyId, envelope: next.envelope.toString('base64') } };
+    const urlHash = caldavUrlHashFromSecret(deps.broker, job.orgId, state.provider, result.secret);
+    const command = {
+      connectionId: job.connectionId,
+      ifVersion: version,
+      expiresAt: result.expiresAt?.toISOString() ?? null,
+      credential: { keyId: next.keyId, envelope: next.envelope.toString('base64') },
+      ...(urlHash ? { urlHash } : {}),
+    };
     // The provider may have rotated the refresh token: this write is the only copy of the new pair, so a passing
     // database error is retried.
     let stored: { refreshed: boolean; updatedAt?: string } | null = null;
@@ -339,7 +420,7 @@ interface WriteBackBatch {
 // and each outcome is recorded as it happens, so a crash between a call and its record only repeats a call. Null when the
 // batch ended (done, or left for the next sweep), an outcome when the connection must stop there.
 async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | null> {
-  const plan = await b.runtime.query<{ actions: WriteBackAction[] }>('kernel.calendar.writeback_plan', { connectionId: b.connectionId }, b.options);
+  const plan = await b.runtime.query<{ actions: WriteBackAction[] }>('kernel.calendar.writeback_plan', { connectionId: b.connectionId, now: b.now().toISOString() }, b.options);
   const call = (a: WriteBackAction, secret: string) =>
     a.kind === 'delete' || a.summary === null || a.startsAt === null || a.endsAt === null
       ? b.adapter.removeEvent(secret, a.externalId)
@@ -352,10 +433,9 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
     );
   let first = true;
   const startedAt = b.now().getTime();
-  // Answers of "the permission is missing" in a row.
+  // Consecutive per-connection permission refusals and consecutive 5xx/network failures.
   let forbiddenRun = 0;
-  // An outage-like failure of the previous event, not recorded until the next one answers.
-  let unsettled: { action: WriteBackAction; error: string } | null = null;
+  let transientRun = 0;
   for (const a of plan.actions) {
     // The plan is a few moments old after the first call: a member who switched write-back off, or disconnected, in the
     // meantime has no more of their bookings sent.
@@ -376,25 +456,24 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
         return typeof stopped === 'string' ? { outcome: 'retry', reason: result.refused } : stopped;
       }
     }
-    // An outage or a limit says nothing about this event and would hit every one behind it, so it is not recorded yet: the
-    // next event tells. If that one fails the same way it is an outage: nothing is recorded and the rest is left for the
-    // next sweep (each call may wait 30 seconds, and the sweep holds one lock). If it gets an answer, the first failure
-    // was about its own event: it is recorded as an error then, counted toward the link's six attempts, so one event
-    // that never works gives up instead of being tried on every sweep (#2163).
+    // Rate or quota throttling belongs to the provider account, never the event: stop the batch at once without counting an attempt.
+    if ('failed' in result && result.limited === true) return null;
+    // 5xx, timeout, or network failures may be per-event or an outage (#2163, #2178). Record each attempt so lone or adjacent
+    // broken events back off and give up after six attempts instead of blocking healthy events behind them, while stopping
+    // after two in a row so an outage does not exhaust the sweep's budget.
     if ('failed' in result && result.transient === true) {
-      if (unsettled) return null;
-      unsettled = { action: a, error: result.failed };
+      forbiddenRun = 0;
+      await record(a, 'error', result.failed);
+      transientRun += 1;
+      if (transientRun >= 2) return null;
       continue;
     }
-    if (unsettled) {
-      await record(unsettled.action, 'error', unsettled.error);
-      unsettled = null;
-    }
-    // "Forbidden" while the stored grant carries the events permission (the plan checked it): it is about this event, or the
-    // member took the permission away at Google. Nothing is recorded: a count would burn the links' six attempts during a
-    // lost permission and, since reconnecting does not reset them, keep them from writing once it is back. The batch goes on,
-    // so one event never keeps the ones behind it from running; three in a row mean the permission is gone: stop.
+    transientRun = 0;
+    // "Forbidden" while the stored grant carries the events permission (the plan checked it): record as an error so
+    // persistent per-event refusals back off and eventually stop holding back events behind them, while stopping after three
+    // in a row if the permission was removed for the connection. Reconnecting or re-enabling write-back resets attempts.
     if ('scope' in result) {
+      await record(a, 'error', 'forbidden');
       forbiddenRun += 1;
       if (forbiddenRun >= 3) return null;
       continue;
@@ -402,9 +481,10 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
     forbiddenRun = 0;
     // A booking that asked for a Google Meet (C7, #1375): the event is written, so the booking learns the outcome now, the join link or that there is none. Before
     // the record below: a crash between the two repeats the write (it makes no second Meet), and the settle of a booking that is no longer pending does nothing.
-    // A settle that fails must not stall the write-back (the event is written, and an event that asks for a conference skips the attempt cap of its link):
-    // the error is named in the log, never quoted, the event is recorded as written below, and the booking learns its outcome from the delayed crm-booking-meet job
-    // within minutes. The settle is the crm module's command: with crm off there is no booking to tell.
+    // A settle that fails must not stall the write-back (the event is written, and an event that still asks for a conference skips the
+    // link's attempt cap and backoff while its Meet is pending): the error is named in the log, never quoted, the event is recorded as
+    // written below, and the booking learns its outcome from the delayed crm-booking-meet job within minutes. The settle is the crm module's
+    // command: with crm off there is no booking to tell.
     if (a.kind === 'upsert' && a.conference && 'ok' in result && b.runtime.installed('crm')) {
       try {
         await b.runtime.execute('crm.booking.meeting_settle', { calendarEventId: a.eventId, url: result.meetUrl ?? null }, b.options);
@@ -417,7 +497,6 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
     // until its booking changes.
     await record(a, written ? (a.kind === 'delete' || 'gone' in result ? 'removed' : 'written') : 'error', 'failed' in result ? result.failed : 'failed');
   }
-  // A failure with nothing after it to compare with (the last event of the plan) is left unrecorded and tried again.
   return null;
 }
 
@@ -472,12 +551,16 @@ export interface CalendarSweepDeps {
   exclusive: <T>(run: () => Promise<T>) => Promise<{ ran: true; value: T } | { ran: false }>;
   // The page of connections to take care of after a key; calendarSyncDue on the worker's database unless a test gives one.
   listDue?: (after: { orgId: string; connectionId: string } | null) => Promise<Array<{ orgId: string; connectionId: string; provider: string }>>;
+  // Drops orphaned calendar connections of removed or disabled members; calendarConnectionsDropOrphans on workerDb unless a test gives one.
+  dropOrphans?: () => Promise<number>;
   now?: () => Date;
 }
 
 export interface CalendarSweepOutcome {
   // Disconnects finished: the grant revoked at the provider and the connection removed.
   disconnected: number;
+  // Orphaned connections of removed or disabled members dropped on this sweep (#2135).
+  orphansDropped: number;
   synced: number;
   expired: number;
   retry: number;
@@ -489,10 +572,12 @@ export interface CalendarSweepOutcome {
 // A sweep over every active connection, one at a time across worker processes: a connection that fails ends only its
 // own sync, and the rest go on.
 export async function syncCalendars(deps: CalendarSweepDeps): Promise<CalendarSweepOutcome> {
-  const outcome: CalendarSweepOutcome = { disconnected: 0, synced: 0, expired: 0, retry: 0, skipped: 0, busy: false };
+  const outcome: CalendarSweepOutcome = { disconnected: 0, orphansDropped: 0, synced: 0, expired: 0, retry: 0, skipped: 0, busy: false };
   const providers = new Set(Object.values(deps.adapters).map((a) => a?.provider));
   const listDue = deps.listDue ?? ((after) => calendarSyncDue(deps.workerDb, after));
+  const dropOrphans = deps.dropOrphans ?? (deps.workerDb ? () => calendarConnectionsDropOrphans(deps.workerDb) : async () => 0);
   const ran = await deps.exclusive(async () => {
+    outcome.orphansDropped = await dropOrphans();
     let after: { orgId: string; connectionId: string } | null = null;
     for (;;) {
       const page = await listDue(after);

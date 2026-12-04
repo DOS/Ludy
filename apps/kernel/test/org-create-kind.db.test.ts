@@ -17,7 +17,7 @@ const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.
 
 const suite = ADMIN ? describe : describe.skip;
 
-const SOLO_OFF = ['ads', 'crm', 'hr', 'sign', 'social'];
+const SOLO_OFF = ['ads', 'crm', 'email', 'hr', 'sign', 'social'];
 
 suite('org type at creation on PostgreSQL (#4802)', () => {
   const dbName = `ludy_test_orgkind_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -154,7 +154,7 @@ suite('org type at creation on PostgreSQL (#4802)', () => {
     const org = await createOrg(runtime, asUser(founder), 'Bật sau', randomUUID(), 'solo');
     await runtime.execute('kernel.org.set_app', { module: 'social', enabled: true }, { actor: asUser(founder), orgId: org.orgId });
     const apps = await tenantApps(org.orgId);
-    expect(apps.off).toEqual(['ads', 'crm', 'hr', 'sign']);
+    expect(apps.off).toEqual(['ads', 'crm', 'email', 'hr', 'sign']);
     expect(apps.version).toBe(2 + SOLO_OFF.length);
     const switches = await audits(org.orgId, 'kernel.org.set_app');
     expect(switches.at(-1)?.detail).toMatchObject({ module: 'social', enabled: true, changed: true, version: apps.version });

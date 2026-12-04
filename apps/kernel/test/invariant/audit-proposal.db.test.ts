@@ -43,10 +43,10 @@ const OTHER = 'kernel.party.link_for_tax_code';
 // org (whose first party is the seller), $2 the proposal, $3 the invoice number.
 const PURCHASED = `
   WITH d AS (
-    INSERT INTO crove_finance.purchase_document (org_id, party_id, invoice_number, invoice_date, subtotal, vat_amount, total, proposal_id)
-    SELECT $1::uuid, p.id, $3::text, '2026-10-15', 100000, 0, 100000, $2::uuid FROM crove_kernel.party p WHERE p.org_id = $1::uuid ORDER BY p.id LIMIT 1
+    INSERT INTO ludy_finance.purchase_document (org_id, party_id, invoice_number, invoice_date, subtotal, vat_amount, total, proposal_id)
+    SELECT $1::uuid, p.id, $3::text, '2026-10-15', 100000, 0, 100000, $2::uuid FROM ludy_kernel.party p WHERE p.org_id = $1::uuid ORDER BY p.id LIMIT 1
     RETURNING id)
-  SELECT crove_finance.post_journal_entry('2026-10-15'::date, 'audit proposal', 'finance.purchase_document', d.id,
+  SELECT ludy_finance.post_journal_entry('2026-10-15'::date, 'audit proposal', 'finance.purchase_document', d.id,
     '[{"line_no": 1, "account_code": "6422", "debit": "100000", "credit": "0"}, {"line_no": 2, "account_code": "331", "debit": "0", "credit": "100000"}]'::jsonb)
   FROM d`;
 const STATUSES = ['pending', 'approved', 'executed', 'rejected', 'failed', 'expired'] as const;
@@ -73,10 +73,10 @@ class MemoryStore implements BlobStore {
   }
 }
 
-type Line = { lineNo: number; debitAccount: string };
+type Line = { lineNo: number; account: string };
 
 suite('audit rows naming a proposal on PostgreSQL (#1695)', () => {
-  const dbName = `crove_test_audit_proposal_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_audit_proposal_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -104,10 +104,10 @@ suite('audit rows naming a proposal on PostgreSQL (#1695)', () => {
     handler: async (ctx, input) => {
       if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'users only');
       // A user's context approves only through the database's gate (#1793), as kernel.proposal.approve does.
-      if (input.approve) await sql`SELECT crove_kernel.proposal_approve(${input.proposalId}::uuid, 1, ${ctx.commandId}::uuid)`.execute(ctx.trx);
+      if (input.approve) await sql`SELECT ludy_kernel.proposal_approve(${input.proposalId}::uuid, 1, ${ctx.commandId}::uuid)`.execute(ctx.trx);
       await ctx.run(OTHER, { taxCode: '0101234567' }, { proposalId: input.proposalId });
       if (input.approve) {
-        await sql`INSERT INTO crove_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, proposal_id)
+        await sql`INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, proposal_id)
                   VALUES (${ctx.orgId}::uuid, 'user', ${ctx.actor.userId}::uuid, ${OWN}, gen_random_uuid(), 'ok', repeat('0', 64), ${input.proposalId}::uuid)`.execute(ctx.trx);
         await ctx.trx.executeQuery(CompiledQuery.raw(PURCHASED, [ctx.orgId, input.proposalId, randomUUID()]));
         await ctx.trx.updateTable('ludy_kernel.proposal').set({ status: 'executed' }).where('org_id', '=', ctx.orgId).where('id', '=', input.proposalId).execute();
@@ -168,7 +168,7 @@ suite('audit rows naming a proposal on PostgreSQL (#1695)', () => {
     const owner = await person('owner');
     const { orgId } = await createOrg(runtime, asUser(owner), `Đề xuất ${tag}`);
     // The seller of the purchases the hand-made executions post.
-    await admin((c) => c.query(`INSERT INTO crove_kernel.party (org_id, name, source_trust) VALUES ($1, 'Người bán', 'external')`, [orgId]));
+    await admin((c) => c.query(`INSERT INTO ludy_kernel.party (org_id, name, source_trust) VALUES ($1, 'Người bán', 'external')`, [orgId]));
     // An admin who uploads and edits, so the owner may approve (four-eyes, P10).
     const adminUser = await person('admin');
     const email = `admin-${tag}@audit-proposal.test`;
@@ -183,7 +183,7 @@ suite('audit rows naming a proposal on PostgreSQL (#1695)', () => {
     const id = randomUUID();
     await admin((c) =>
       c.query(
-        `INSERT INTO crove_kernel.proposal (org_id, id, kind, command, status, title, payload, eligible_approvers, authors)
+        `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, eligible_approvers, authors)
          VALUES ($1, $2, 'finance.purchase', $3, $4, 'Hóa đơn', '{}', ARRAY[$5::uuid], '[]')`,
         [orgId, id, OWN, status, approver],
       ),
@@ -207,9 +207,9 @@ suite('audit rows naming a proposal on PostgreSQL (#1695)', () => {
         if (enter) await c.query(enter.sql, enter.params);
         await c.query(
           link === 'column'
-            ? `INSERT INTO crove_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, proposal_id)
+            ? `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, proposal_id)
                VALUES ($1, 'user', NULL, $2, gen_random_uuid(), 'ok', repeat('0', 64), $3::uuid)`
-            : `INSERT INTO crove_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+            : `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
                VALUES ($1, 'user', NULL, $2, gen_random_uuid(), 'ok', repeat('0', 64), jsonb_build_object('under_proposal', $3::text))`,
           [orgId, command, proposalId],
         );
@@ -220,8 +220,8 @@ suite('audit rows naming a proposal on PostgreSQL (#1695)', () => {
       }
     });
   }
-  const userContext = (userId: string, orgId: string) => ({ sql: 'SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', params: [orgId, contextToken(userId, orgId)] });
-  const systemContext = (orgId: string) => ({ sql: 'SELECT crove_kernel.enter_system_context($1::uuid)', params: [orgId] });
+  const userContext = (userId: string, orgId: string) => ({ sql: 'SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', params: [orgId, contextToken(userId, orgId)] });
+  const systemContext = (orgId: string) => ({ sql: 'SELECT ludy_kernel.enter_system_context($1::uuid)', params: [orgId] });
   const outcome = (promise: Promise<unknown>) =>
     promise.then(
       () => 'written',
@@ -235,7 +235,7 @@ suite('audit rows naming a proposal on PostgreSQL (#1695)', () => {
     admin(async (c) =>
       (
         await c.query<{ command: string; outcome: string; link: string }>(
-          `SELECT command, outcome, CASE WHEN proposal_id IS NOT NULL THEN 'column' ELSE 'detail' END AS link FROM crove_kernel.audit_event
+          `SELECT command, outcome, CASE WHEN proposal_id IS NOT NULL THEN 'column' ELSE 'detail' END AS link FROM ludy_kernel.audit_event
            WHERE proposal_id = $1 OR detail ->> 'under_proposal' = $1::text ORDER BY command, occurred_at, id`,
           [proposalId],
         )
@@ -249,15 +249,15 @@ suite('audit rows naming a proposal on PostgreSQL (#1695)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (user: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(user) : user;
       url.password = password;
       return url.toString();
     };
-    appUrl = login('crove_app', 'test-app-pw');
-    workerUrl = login('crove_worker', 'test-worker-pw');
+    appUrl = login('ludy_app', 'test-app-pw');
+    workerUrl = login('ludy_worker', 'test-worker-pw');
     const runtimeFor = (url: string) => {
       const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
       pools.push(pool);
@@ -349,16 +349,16 @@ suite('audit rows naming a proposal on PostgreSQL (#1695)', () => {
         withClient(appUrl, async (c) => {
           await c.query('BEGIN');
           try {
-            await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, contextToken(o.owner, o.orgId)]);
+            await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, contextToken(o.owner, o.orgId)]);
             // A user's context approves only through the gate (#1793).
-            await c.query('SELECT crove_kernel.proposal_approve($1::uuid, 1, gen_random_uuid())', [pending]);
+            await c.query('SELECT ludy_kernel.proposal_approve($1::uuid, 1, gen_random_uuid())', [pending]);
             await c.query(
-              `INSERT INTO crove_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, proposal_id)
+              `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, proposal_id)
                VALUES ($1, 'user', $4, $2, gen_random_uuid(), 'ok', repeat('0', 64), $3)`,
               [o.orgId, OWN, pending, o.owner],
             );
             await c.query(PURCHASED, [o.orgId, pending, randomUUID()]);
-            await c.query(`UPDATE crove_kernel.proposal SET status = 'executed' WHERE org_id = $1 AND id = $2`, [o.orgId, pending]);
+            await c.query(`UPDATE ludy_kernel.proposal SET status = 'executed' WHERE org_id = $1 AND id = $2`, [o.orgId, pending]);
             await c.query('COMMIT');
           } catch (error) {
             await c.query('ROLLBACK').catch(() => {});
@@ -395,7 +395,7 @@ suite('audit rows naming a proposal on PostgreSQL (#1695)', () => {
     const line = detail.payload.lines[0] as Line;
     const { revision } = await runtime.execute<{ revision: number }>(
       'kernel.proposal.edit',
-      { id: proposalId, revision: detail.revision, lineAccounts: [{ lineNo: line.lineNo, debitAccount: line.debitAccount === '6421' ? '6422' : '6421' }] },
+      { id: proposalId, revision: detail.revision, lineAccounts: [{ lineNo: line.lineNo, account: line.account === '6421' ? '6422' : '6421' }] },
       { actor: asUser(o.admin), orgId: o.orgId },
     );
     // The approval runs the record with the approved proposal's id.
@@ -407,7 +407,7 @@ suite('audit rows naming a proposal on PostgreSQL (#1695)', () => {
       { command: 'finance.purchase.revise', outcome: 'ok', link: 'detail' },
       { command: OTHER, outcome: 'ok', link: 'detail' },
     ]);
-    const status = await admin(async (c) => (await c.query<{ status: string }>('SELECT status FROM crove_kernel.proposal WHERE id = $1', [proposalId])).rows[0]?.status);
+    const status = await admin(async (c) => (await c.query<{ status: string }>('SELECT status FROM ludy_kernel.proposal WHERE id = $1', [proposalId])).rows[0]?.status);
     expect(status).toBe('executed');
   });
 
@@ -436,7 +436,7 @@ suite('audit rows naming a proposal on PostgreSQL (#1695)', () => {
       async (c) =>
         (
           await c.query<{ command: string; outcome: string; proposal_id: string | null; detail: Record<string, unknown> }>(
-            `SELECT command, outcome, proposal_id, detail FROM crove_kernel.audit_event
+            `SELECT command, outcome, proposal_id, detail FROM ludy_kernel.audit_event
              WHERE org_id = $1 AND command IN ('kernel.test_forge_link', 'kernel.test_refuse_nested', 'kernel.test_try_under') ORDER BY command`,
             [o.orgId],
           )

@@ -57,24 +57,31 @@ describe('the routes an extension token may reach', () => {
     const listed = EXTENSION_ROUTES.map((r) => `${r.method} ${r.path} ${r.scope} write=${r.write}`);
     expect(listed).toEqual([
       'GET /api/extension/me null write=false',
+      'POST /api/extension/revoke null write=true',
       'POST /api/rpc/meetings/create meetings write=true',
       'POST /api/rpc/meetings/extensionStatus meetings write=false',
       'POST /api/rpc/meetings/recordingStopped meetings write=true',
       'POST /api/rpc/meetings/captureHeartbeat meetings write=true',
       'POST /api/rpc/meetings/agenda/next agenda write=false',
+      'POST /api/rpc/meetings/captureSuggest agenda write=false',
+      'POST /api/rpc/meetings/captureDetachEvent meetings write=true',
       'POST /api/files/uploads meetings write=true',
       'POST /api/meetings/:id/media meetings write=true',
       'POST /api/meetings/:id/live-chunk meetings write=true',
       'POST /api/rpc/notes/clip notes write=true',
       'POST /api/rpc/notes/todos/quickCapture notes write=true',
+      'POST /api/rpc/notifications/desktopFeed notifications write=false',
     ]);
     expect(EXTENSION_ROUTES.every((r) => r.why.length > 20)).toBe(true);
     const checked = authorizeExtensionRoute(['notes'], 'POST', '/api/rpc/notes/clip', 'extension');
     expect(checked.ok).toBe(true);
     if (checked.ok) expect(checked.route.write).toBe(true);
     const desktopNotes = authorizeExtensionRoute(['notes'], 'POST', '/api/rpc/notes/clip', 'desktop');
-    expect(desktopNotes.ok).toBe(false);
-    if (!desktopNotes.ok) expect(desktopNotes.error).toMatchObject({ status: 403, details: { rule: 'extension_scope' } });
+    expect(desktopNotes.ok).toBe(true);
+    if (desktopNotes.ok) expect(desktopNotes.route.write).toBe(true);
+    const desktopNotify = authorizeExtensionRoute(['notifications'], 'POST', '/api/rpc/notifications/desktopFeed', 'desktop');
+    expect(desktopNotify.ok).toBe(true);
+    if (desktopNotify.ok) expect(desktopNotify.route.write).toBe(false);
   });
 
   it('matches a listed method and path exactly, with one UUID for an id', () => {
@@ -82,6 +89,11 @@ describe('the routes an extension token may reach', () => {
     expect(matchExtensionRoute('POST', `/api/meetings/${ID}/live-chunk`)?.scope).toBe('meetings');
     expect(matchExtensionRoute('POST', '/api/rpc/notes/clip')?.scope).toBe('notes');
     expect(matchExtensionRoute('POST', '/api/rpc/notes/todos/quickCapture')?.scope).toBe('notes');
+    expect(matchExtensionRoute('POST', '/api/rpc/notifications/desktopFeed')?.scope).toBe('notifications');
+    expect(matchExtensionRoute('GET', '/api/rpc/notifications/desktopFeed')).toBeNull();
+    expect(matchExtensionRoute('POST', '/api/rpc/notifications/list')).toBeNull();
+    expect(matchExtensionRoute('POST', '/api/rpc/notifications/read')).toBeNull();
+    expect(matchExtensionRoute('POST', '/api/rpc/notifications/mute')).toBeNull();
     expect(matchExtensionRoute('GET', '/api/rpc/notes/clip')).toBeNull();
     expect(matchExtensionRoute('POST', '/api/rpc/notes/list')).toBeNull();
     expect(matchExtensionRoute('POST', '/api/rpc/notes/get')).toBeNull();
@@ -94,6 +106,9 @@ describe('the routes an extension token may reach', () => {
     expect(matchExtensionRoute('GET', `/api/meetings/${ID}/audio`)).toBeNull();
     expect(matchExtensionRoute('GET', '/api/extension/me')?.scope).toBeNull();
     expect(matchExtensionRoute('POST', '/api/extension/me')).toBeNull();
+    expect(matchExtensionRoute('POST', '/api/extension/revoke')?.scope).toBeNull();
+    expect(matchExtensionRoute('POST', '/api/extension/revoke')?.write).toBe(true);
+    expect(matchExtensionRoute('GET', '/api/extension/revoke')).toBeNull();
     expect(matchExtensionRoute('POST', '/api/rpc/meetings/get')).toBeNull();
     expect(matchExtensionRoute('POST', '/api/rpc/meetings/create/extra')).toBeNull();
     expect(matchExtensionRoute('POST', '/api/rpc/meetings/create?x=1'.split('?')[0] ?? '')?.scope).toBe('meetings');
@@ -117,14 +132,18 @@ describe('the routes an extension token may reach', () => {
     expect(refuseOutsideScopes([], 'POST', '/api/rpc/meetings/create', 'extension')).toMatchObject({ status: 403 });
     // A route open to any token still needs a token that is valid, which authenticate() has settled before this runs.
     expect(refuseOutsideScopes([], 'GET', '/api/extension/me', 'extension')).toBeNull();
-    // Ludy Desktop tokens share the meetings and agenda routes when scoped, and never reach notes or ungranted routes.
+    expect(refuseOutsideScopes([], 'POST', '/api/extension/revoke', 'extension')).toBeNull();
+    // Ludy Desktop tokens share meetings, agenda, notes (write-only), and notifications when scoped, and never reach ungranted routes.
     expect(refuseOutsideScopes([], 'GET', '/api/extension/me', 'desktop')).toBeNull();
+    expect(refuseOutsideScopes([], 'POST', '/api/extension/revoke', 'desktop')).toBeNull();
     expect(refuseOutsideScopes([], 'POST', '/api/rpc/meetings/create', 'desktop')).toMatchObject({ status: 403 });
+    expect(refuseOutsideScopes([], 'POST', '/api/rpc/notifications/desktopFeed', 'desktop')).toMatchObject({ status: 403 });
     for (const [method, path] of [
       ['POST', '/api/rpc/meetings/create'],
       ['POST', '/api/rpc/meetings/extensionStatus'],
       ['POST', '/api/rpc/meetings/recordingStopped'],
       ['POST', '/api/rpc/meetings/captureHeartbeat'],
+      ['POST', '/api/rpc/meetings/captureDetachEvent'],
       ['POST', '/api/files/uploads'],
       ['POST', `/api/meetings/${ID}/media`],
       ['POST', `/api/meetings/${ID}/live-chunk`],
@@ -132,8 +151,15 @@ describe('the routes an extension token may reach', () => {
       expect(refuseOutsideScopes(['meetings'], method, path, 'desktop'), `${method} ${path}`).toBeNull();
     }
     expect(refuseOutsideScopes(['meetings', 'agenda'], 'POST', '/api/rpc/meetings/agenda/next', 'desktop')).toBeNull();
+    expect(refuseOutsideScopes(['agenda'], 'POST', '/api/rpc/meetings/captureSuggest', 'desktop')).toBeNull();
+    expect(refuseOutsideScopes(['meetings'], 'POST', '/api/rpc/meetings/captureSuggest', 'desktop')).not.toBeNull();
     expect(refuseOutsideScopes(['meetings'], 'GET', `/api/meetings/${ID}/audio`, 'desktop')).toMatchObject({ status: 403 });
-    expect(refuseOutsideScopes(['notes'], 'POST', '/api/rpc/notes/clip', 'desktop')).toMatchObject({ status: 403 });
+    expect(refuseOutsideScopes(['notes'], 'POST', '/api/rpc/notes/clip', 'desktop')).toBeNull();
+    expect(refuseOutsideScopes(['notes'], 'POST', '/api/rpc/notes/todos/quickCapture', 'desktop')).toBeNull();
+    expect(refuseOutsideScopes(['notes'], 'POST', '/api/rpc/notes/list', 'desktop')).toMatchObject({ status: 403 });
+    expect(refuseOutsideScopes(['notifications'], 'POST', '/api/rpc/notifications/desktopFeed', 'desktop')).toBeNull();
+    expect(refuseOutsideScopes(['notifications'], 'POST', '/api/rpc/notifications/list', 'desktop')).toMatchObject({ status: 403 });
+    expect(refuseOutsideScopes(['notifications'], 'POST', '/api/rpc/notes/clip', 'desktop')).toMatchObject({ status: 403 });
   });
 
   it('fails closed at runtime when client is not an allowed ExtensionClient (#4690)', () => {
@@ -146,6 +172,7 @@ describe('the routes an extension token may reach', () => {
       { scopes: ['notes'], method: 'POST', path: '/api/rpc/notes/clip' },
       { scopes: ['meetings'], method: 'POST', path: '/api/rpc/meetings/create' },
       { scopes: [], method: 'GET', path: '/api/extension/me' },
+      { scopes: [], method: 'POST', path: '/api/extension/revoke' },
     ] as const;
     for (const invalidClient of invalidClients) {
       for (const { scopes, method, path } of cases) {

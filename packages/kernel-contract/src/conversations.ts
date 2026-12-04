@@ -158,6 +158,7 @@ export const zConversationEvent = z.strictObject({
   edited: z.boolean().optional(),
   hidden: z.boolean().optional(),
   hiddenOnly: z.boolean().optional(),
+  existingOnly: z.boolean().optional(),
   // The images the customer's message carries (CV5c, #2357); each is fetched later by the worker and shown beside the message's text.
   attachments: z.array(zConversationEventImage).max(CONVERSATION_ATTACHMENTS_MAX).optional(),
   // The platform says a message the org sent did not reach the customer (WhatsApp's status `failed`, #3131): the stored outbound message with this platform id
@@ -188,6 +189,9 @@ export const zConversationIngest = z.strictObject({
   businessConnectionId: z.string().min(1).max(100).refine(noNul, 'NUL character').optional(),
   // Database timestamp when the pending inbound notice was parked (`ludy_kernel.conversation_inbound_pending.received_at`, #5047).
   receivedAt: z.iso.datetime({ offset: true }).optional(),
+  // Worker timestamp captured right before polling current state from the platform (history sync), used to
+  // reconcile uncertain hide states only from observations strictly newer than the last settled hide call.
+  observedAt: z.iso.datetime({ offset: true }).optional(),
 });
 export type ConversationIngestInput = z.infer<typeof zConversationIngest>;
 // What the mail worker hands the core for one customer mail (#2439): the org is the worker's (found from the stored address), the events are
@@ -271,6 +275,8 @@ export const zConversationMessage = z.strictObject({
   hidden: z.boolean(),
   hideRequest: z.enum(HIDE_REQUESTS).nullable(),
   hideErrorCode: z.string().nullable(),
+  hideUncertain: z.boolean().optional(),
+  hideRejected: z.boolean().optional(),
   removed: z.boolean(),
   // The private-reply conversation started from this comment (CV4, #2308), when the reader may see it.
   privateReplyConversationId: zId.nullable().optional(),
@@ -364,14 +370,22 @@ export function fillNamePlaceholder(text: string, name: string | null | undefine
     .trim();
 }
 
-// Another thread of the same customer, as the contact panel lists it: what it is and where it stands, no text.
+// Another thread of the same customer, as the contact panel lists it: what it is and where it stands.
 export const CONVERSATION_OTHERS_MAX = 10;
+// How much of another thread's last message the contact panel shows to tell the threads apart (#3722, Engage audit IN-13).
+export const CONVERSATION_OTHER_PREVIEW_CHARS = 40;
 export const zConversationOther = z.strictObject({
   id: zId,
   kind: zConversationKind,
   status: zConversationStatus,
   channel: z.strictObject({ connectionId: zId, provider: z.string(), displayName: z.string() }),
   lastMessageAt: z.iso.datetime({ offset: true }).nullable(),
+  // What tells the threads apart in the Inbox's contact panel (#3722): an email thread's subject, the first CONVERSATION_OTHER_PREVIEW_CHARS characters of
+  // the last message (the list's preview rule, as the reader's own row-level security shows it), and whether the reader has not read it. Only
+  // kernel.conversation.get fills them; the CRM's lists of a contact's threads carry no text and leave them out.
+  subject: z.string().nullable().optional(),
+  preview: z.string().max(CONVERSATION_OTHER_PREVIEW_CHARS).optional(),
+  unread: z.boolean().optional(),
 });
 export type ConversationOther = z.infer<typeof zConversationOther>;
 
@@ -545,6 +559,24 @@ export const zConversationSyncRequest = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('profile'), connectionId: zId, identityId: zId }),
 ]);
 export const zConversationHistoryBegin = z.strictObject({ connectionId: zId });
+export const zConversationUncertainPageState = z.strictObject({
+  heldPageToken: z.string().min(1).max(200).optional(),
+  targets: z
+    .record(z.string().regex(/^(thread:[A-Za-z0-9_.-]{10,160}|video:[A-Za-z0-9_-]{11})$/), z.string().min(1).max(200))
+    .refine((r) => Object.keys(r).length <= 50, 'too many uncertain page targets')
+    .optional(),
+  preferTargets: z.boolean().optional(),
+  deferredThreads: z
+    .array(
+      z.strictObject({
+        id: z.string().regex(/^[A-Za-z0-9_.-]{10,160}$/),
+        videoId: z.string().regex(/^[A-Za-z0-9_-]{11}$/),
+        since: z.iso.datetime({ offset: true }),
+      }),
+    )
+    .max(20)
+    .optional(),
+});
 export const zConversationHistoryRecord = z.strictObject({
   connectionId: zId,
   // Every chat reached back to `since`: no gap is left. Else the period that may be missing.
@@ -560,6 +592,25 @@ export const zConversationHistoryRecord = z.strictObject({
       outcome: z.enum(['ok', 'retry', 'final']),
       newMessages: z.number().int().min(0).max(100_000),
       blockedUntil: z.iso.datetime({ offset: true }).nullable(),
+    })
+    .optional(),
+  // Rotation cursor and pagination tokens persisted from the adapter's actually-checked uncertain slice (#2331).
+  uncertain: z
+    .strictObject({
+      lastMessageId: z.string().min(1).max(300).nullable().optional(),
+      pages: zConversationUncertainPageState.optional(),
+      expectedPagesVersion: z.string().min(1).max(64).optional(),
+      checkedAt: z.iso.datetime({ offset: true }).optional(),
+      uncheckableTargets: z
+        .array(
+          z.strictObject({
+            target: z.string().regex(/^(thread:[A-Za-z0-9_.-]{10,160}|video:[A-Za-z0-9_-]{11})$/),
+            messageIds: z.array(zThreadId).min(1).max(50),
+            permanent: z.boolean(),
+          }),
+        )
+        .max(50)
+        .optional(),
     })
     .optional(),
 });
@@ -629,8 +680,13 @@ export const YOUTUBE_REPLY_UNITS = 50;
 export const YOUTUBE_MODERATE_UNITS = 50;
 // What polling may spend for one connection in one Pacific day. A poll of the newest comments is a few list requests, so 150 is about one poll
 // every 15 minutes (96 a day) with room to catch up; a deployment's 10,000 units a day then hold the polling of about 60 channels with replies to spare.
-// Replies are a person's act and are never held back by this budget; their units are counted beside it and shown.
+// Replies are a person's act and are never held back by this per-connection polling budget; their units are counted beside it and governed by the per-org cap below.
 export const YOUTUBE_POLL_BUDGET_UNITS = 150;
+// Default per-org daily Google/YouTube Data API quota cap across all of an org's YouTube channels (polls, replies, and hides combined, #3149).
+// 1,000 units/day covers a typical OPC/SME out of the box (e.g. 1-2 channels polling all day plus 14-17 replies or hides) while keeping any single org
+// to at most 10% of a shared Google project's 10,000 daily units on Ludy Cloud. Operators can tune it via CHANNEL_YOUTUBE_ORG_DAILY_BUDGET.
+export const YOUTUBE_ORG_DAILY_BUDGET_UNITS = 1_000;
+export const YOUTUBE_ORG_DAILY_BUDGET_MAX = 10_000_000;
 // The wait to the next poll, by how many polls in a row found nothing new: 15 minutes, then 30, 60 and 120, back to 15 at the first new comment.
 export const YOUTUBE_POLL_DELAYS_MINUTES = [15, 30, 60, 120] as const;
 // A read that failed for a reason worth trying again (a network error, a burst limit) waits this long.
@@ -677,6 +733,44 @@ export function youtubePollAllowed(state: YoutubeQuotaState, now: Date, cost: nu
   if (q.pollUnits + cost > YOUTUBE_POLL_BUDGET_UNITS) return { allowed: false, until: q.resetAt, reason: 'budget' };
   return { allowed: true };
 }
+// Aggregated YouTube quota state across all YouTube connections of one org (active and revoked) in the current Pacific day (#3149).
+export interface YoutubeOrgQuotaState {
+  totalUnits: number;
+  resetAt: Date;
+  blockedUntil: Date | null;
+}
+export function youtubeOrgQuotaNow(states: readonly YoutubeQuotaState[], now: Date): YoutubeOrgQuotaState {
+  let totalUnits = 0;
+  let resetAt: Date | null = null;
+  let blockedUntil: Date | null = null;
+  for (const state of states) {
+    const q = youtubeQuotaNow(state, now);
+    totalUnits += q.pollUnits + q.replyUnits;
+    if (state.resetAt !== null && state.resetAt.getTime() > now.getTime()) {
+      if (resetAt === null || q.resetAt.getTime() < resetAt.getTime()) resetAt = q.resetAt;
+    }
+    if (q.blockedUntil && (blockedUntil === null || q.blockedUntil.getTime() > blockedUntil.getTime())) {
+      blockedUntil = q.blockedUntil;
+    }
+  }
+  return { totalUnits, resetAt: resetAt ?? youtubeQuotaResetAt(now), blockedUntil };
+}
+// Whether the org's fair-share daily budget (covering polls, replies, hides, and in-flight sends) can fit `cost` more units at `now`.
+export function youtubeOrgBudgetAllowed(
+  org: YoutubeOrgQuotaState,
+  now: Date,
+  cost: number,
+  orgBudget: number = YOUTUBE_ORG_DAILY_BUDGET_UNITS,
+  inFlightUnits: number = 0,
+): { allowed: true } | { allowed: false; until: Date; reason: 'blocked' | 'org_budget' } {
+  if (org.blockedUntil && org.blockedUntil.getTime() > now.getTime()) {
+    return { allowed: false, until: org.blockedUntil, reason: 'blocked' };
+  }
+  if (org.totalUnits + inFlightUnits + cost > orgBudget) {
+    return { allowed: false, until: org.resetAt, reason: 'org_budget' };
+  }
+  return { allowed: true };
+}
 // The most units one poll may spend: the pages read plus the reply refreshes, so a poll that would not fit the day's budget does not start.
 export const YOUTUBE_POLL_MAX_UNITS = 8;
 // What the Channels screen shows for a YouTube connection (units counted by Ludy for this connection; the project's own total is Google's).
@@ -690,6 +784,9 @@ export const zYoutubeCommentsStatus = z.strictObject({
   pollUnitsUsed: z.number().int().min(0),
   pollBudget: z.number().int().min(0),
   replyUnitsUsed: z.number().int().min(0),
+  // The org's total YouTube units spent today across all its YouTube channels (polls, replies, and hides) and its daily fair-share cap (#3149).
+  orgUnitsUsed: z.number().int().min(0),
+  orgBudget: z.number().int().min(1),
   // When the day's counters reset (ISO), when polling is held until (the project's quota was spent, or the day's budget), when it next runs, and when it last did.
   resetAt: z.string(),
   blockedUntil: z.string().nullable(),

@@ -32,6 +32,8 @@ export const AI_FEATURES = {
   'today.brief': 'kernel',
   // Vy's "Tuần này" on Home (#3257, Vy plan C5): the status of the last 7 days written from figures that code computed in the member's own context, and dropped sentence by sentence when it states a number they do not hold.
   'today.weekly': 'kernel',
+  // Interactive coworker chat routed through an external agent gateway (#5681, #5673): counts against kernel budget and requires withAiScope.
+  'kernel.coworker_chat': 'kernel',
   // The AI coworker's campaign drafts for running ads (W1b, #2295): the creative part only, never money.
   'ads.campaign_draft': 'ads',
   // The Inbox's suggestions (CV3, #2306): the intent of a conversation, and which contact a customer most likely is.
@@ -41,6 +43,8 @@ export const AI_FEATURES = {
   'finance.payment_reminder': 'finance',
   // The meetings coworker's wording of a follow-up email after a meeting (L3, #2590): the lead-in and the closing only, told none of the meeting's content.
   'meetings.followup_words': 'meetings',
+  // The meetings coworker's wording of the reminder for an overdue action item (#6055 step 2): the greeting and the closing only, told no content of the meeting, the item or the business.
+  'meetings.reminder_words': 'meetings',
   // The finance coworker's sentence on the Kế toán overview (#2631): written from the aggregated figures only, and dropped when it states a number they do not hold.
   'finance.overview_explain': 'finance',
   // The finance coworker's note on the month-close checklist: it puts the open items in the order to do them and says why, told which items are open and no count or date; refused when it states a number, a date, a link, a promise or a done step, or when its order is not exactly the open items.
@@ -153,18 +157,29 @@ export const AI_FEATURES = {
   'meetings.template_suggest': 'meetings',
   // The recorder's Vy listing what a meeting left open (#4768): one call over the transcript, the recorder waiting for it, through their own meter.
   'meetings.open_points': 'meetings',
+  'meetings.decision_conflict': 'meetings',
+  // The recorder's Vy reading published decisions and action items of a meeting linked to overdue invoices to propose pausing payment reminders (#6098): one foreground call, counts only stored, through their own meter.
+  'meetings.pay_promise': 'meetings',
+  // The recorder's Vy drafting a written procedure (a title and cited steps) from a meeting's transcript (#5888): one call over the transcript, the recorder waiting for it, through their own meter.
+  'meetings.procedure': 'meetings',
   // A member's Vy catching them up in a few cited lines on published minutes they missed (#5130): one call over published minutes only, through their own meter.
   'meetings.catch_up': 'meetings',
   // The recorder's Vy drafting minutes from typed notes when a meeting has no audio recording (#5129): one call over typed notes only, through their own meter.
   'meetings.notes_minutes': 'meetings',
   // The recorder's Vy drafting a personal-note follow-up email from the meeting's facts (#4292): one call, the member waiting for it, through their own meter.
   'meetings.followup_note': 'meetings',
+  // The recorder's Vy checking verified customer replies to the follow-up mail per published action item (#6299): one call, counts only stored, through their own meter.
+  'meetings.followup_reply': 'meetings',
   // The recorder's Vy proposing the update of a deal after a meeting linked to it (#4766): one call over the published minutes, the recorder waiting for it, through their own meter.
   'meetings.deal_update': 'meetings',
   // The recorder's Vy extracting sales call insights (concerns, buying signals, agreed next steps) from the transcript of a meeting linked to an open deal (#4920): one call, the recorder waiting for it, through their own meter.
   'meetings.sales_insight': 'meetings',
   // The recorder's Vy suggesting up to three labels for one meeting from its title and the labels the recorder already reads (#5010): one short call, no transcript, the recorder waiting for it, through their own meter.
   'meetings.label_suggest': 'meetings',
+  // The recorder's Vy suggesting up to five misheard look-alike tokens from the same draft transcript (#6190): one short foreground call over the draft, verified against exact transcript tokens, through their own meter.
+  'meetings.word_lookalikes': 'meetings',
+  // Vy checking a draft quote against the published minutes of the deal's meetings before sending (#6337): one foreground call, counts only stored, through the member's own meter.
+  'meetings.quote_check': 'meetings',
   // Vy's weekly status of one project (projects P6, #2597): transient 3 to 5 plain sentences from deterministic counts and task titles/comments only, never reading notes.
   'projects.weekly_status': 'projects',
   // Vy's cycle summary for one project sprint/cycle (#4361): transient 3 to 5 plain sentences from deterministic cycle metrics and task titles/comments only, never reading notes.
@@ -173,6 +188,8 @@ export const AI_FEATURES = {
   'projects.roadmap_dedupe': 'projects',
   // Vy's release-note draft for shipped roadmap items (#4400): reads shipped item titles/summaries only, checked by summaryNumbersOutside, human edits & publishes.
   'projects.roadmap_changelog_draft': 'projects',
+  // Vy's client portal status update draft (#5894, parent #2603, ADR-0062): reads curated portal tasks and bounded tainted=true feedback inside <<< >>> fences; human edits & publishes.
+  'projects.portal_status_draft': 'projects',
   // Vy's omnichannel roadmap signal match suggestions (#4492): suggests up to 3 existing items or 1 tainted new-idea draft, never writes signals.
   'projects.roadmap_signal_match': 'projects',
   // Vy's triage proposal for one triage inbox item (#4493, ADR-0058): proposes priority, seat, cycle, or duplicate from allowlisted candidate IDs only; human accepts/merges/declines.
@@ -185,6 +202,8 @@ export const AI_FEATURES = {
   'projects.tasks_from_note': 'projects',
   // Member-scoped Vy proposing project tasks from a note, meeting, or conversation (#2608, ADR-0049): one call over caller-readable source text and project members' active seats; nothing is created until explicit human confirmation.
   'projects.tasks_from_source': 'projects',
+  // Vy's transient weekly workload rebalance proposals (#2602, #5462, ADR-0061): zero tools, <<< >>> fenced titles, allowlisted IDs only; human clicks Apply.
+  'projects.workload_rebalance_assist': 'projects',
   // Ly's pseudonymized recruiting screening brief and interview focus questions (#3403 Stage 3 slice 3b-1 / #3413): reads alias C1, role facts, readiness flags, and scrubbed untrusted notes only; never decides hire or reject.
   'hr.recruiting_brief': 'hr',
   // Ly's pseudonymized monthly attendance anomaly narration (#4447 Stage 5C): reads E1..En aliases and deterministic anomaly counts/flags only; detection and payroll rollup stay 100% deterministic.
@@ -207,6 +226,18 @@ export const AI_FEATURES = {
   'hr.executive_digest': 'hr',
   // Ly's pseudonymized team absence coverage summary (#5379 Stage 7B): reads E1..En / D1..Dk aliases, dates, and headcounts only; never approves or rejects requests.
   'hr.absence_coverage_summary': 'hr',
+  // Ly's sandboxed business trip receipt/invoice OCR draft helper (#5420 Stage 8A): reads scrubbed text from ludy-extract, grounds every figure/date deterministically via decimal.js, and returns tainted proposals only.
+  'hr.receipt_ocr': 'hr',
+  // Ly's payroll raise & PIT-split allowance impact summary (#5424 Stage 8C): reads aggregated raise simulation totals and randomized D1..Dn department deltas only; tainted advisory output, human approves before modifying salary records.
+  'hr.raise_impact_summary': 'hr',
+  // Ly's public job description draft (#5383 Stage 7F): drafts tainted summary, responsibilities, requirements, and benefits from structured role facts; human HR reviews and saves before any public careers exposure.
+  'hr.job_description_draft': 'hr',
+  // Ly's pseudonymized multi-interviewer scorecard synthesis (#5383 Stage 7F): reads alias C1, deterministic criterion averages, recommendation counts, and optional scrubbed notes only; never auto-rejects or decides hire/offer.
+  'hr.scorecard_summary': 'hr',
+  // Ly's pseudonymized 1:1 OKR check-in & action-item summary draft (#5425 Stage 8D): reads alias P1, numeric OKR progress and scrubbed 1:1 notes only; never scores, ranks, or recommends pay/disciplinary actions.
+  'hr.one_on_one_summary': 'hr',
+  // Ly's anonymous pulse eNPS theme summary (#5425 Stage 8D): strictly gated on closed surveys with >= 5 responses, reads aggregate counts and anonymized comments only; zero respondent IDs.
+  'hr.pulse_summary': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.
@@ -229,6 +260,20 @@ export const AI_FEATURES = {
   'sign.packet_consistency': 'sign',
   // Vy (the general manager) pre-filling {{var_key}} placeholders on a native .docx eSign template from selected CRM contact/sales-order/notes context (#5436): zero tools, tainted values neutralized against {{}}/signing-tag injection, and 100% deterministic CRM mapping fallback when AI is off.
   'sign.template_prefill': 'sign',
+  // Vy (the general manager) suggesting tainted title, dates, and clauses for a follow-up contract (renewal, addendum, or termination) from bounded parent metadata and confirmed obligations (#5662): zero tools, <<< >>> fenced data, 100% deterministic offline PDF templates when AI is off.
+  'sign.addendum_draft': 'sign',
+  // Vy (the general manager) suggesting conditional visibility rules and decimal.js pricing/VAT formulas for placed draft fields (#5695, Slice 7b-2).
+  'sign.logic_suggest': 'sign',
+  // Vy (the general manager) drafting a post-seal invoice description and cash-bridge handoff note on sealed non-confidential envelopes (#5964, Slice 7c-1): zero tools, <<< >>> fenced data, 100% deterministic fallback when AI is off.
+  'sign.post_seal_draft': 'sign',
+  // Vy (the general manager) summarizing pre-export tax/audit readiness across caller-permitted envelopes (#5965, Slice 7c-5): zero tools, <<< >>> fenced data, grounded strictly to returned candidate IDs and deterministic counts.
+  'sign.audit_readiness': 'sign',
+  // Vy (the general manager) drafting a polite, grounded reply to an external signer's clause question (#6022, Slice 7c-2): zero tools, <<< >>> fenced signer comment, PDF text, and playbook rules; human edits and approves before sending.
+  'sign.negotiation_assist': 'sign',
+  // Vy (the general manager) checking a bulk-send recipient list and suggesting header mappings to template {{var_key}} placeholders (#6296, Slice 8a): zero tools, PII-masked <= 5 sample rows fenced in <<< >>>, deterministic validator authoritative, all AI suggestions tainted.
+  'sign.bulk_list_check': 'sign',
+  // Vy (the general manager) preparing a pre-send internal approval readiness brief (#6346, Slice 9a): zero tools, <= 24,000 chars of PDF text fenced in <<< >>>, deterministic checks authoritative, verbatim quote + amount/date/currency grounding required.
+  'sign.approval_brief': 'sign',
   // Member-scoped Vy summarizing one readable note (notes N8, #1677, ADR-0049): stores a private member_vy_result until the author explicitly accepts it.
   'notes.summary': 'notes',
   // Member-scoped Vy suggesting personal to-dos from one readable note (notes N8, #1677, ADR-0049): stores private suggestions until the reader explicitly confirms them.
@@ -237,6 +282,9 @@ export const AI_FEATURES = {
   'notes.todo_plan': 'notes',
   // Member-scoped Vy inbox organizer proposing notebooks & #tags for unfiled notes (notes v2 E5b, #3563, ADR-0049): stores counts only; caller confirms every move/tag update.
   'notes.organize': 'notes',
+  // Email E9 (#546, email plan section 3.10): AI campaign drafting and rewrites, tainted and always landing as drafts for human approval.
+  'email.draft': 'email',
+  'email.rewrite': 'email',
 } as const satisfies Record<string, string>;
 export type AiFeature = keyof typeof AI_FEATURES;
 export const AI_FEATURE_KEYS = Object.keys(AI_FEATURES) as AiFeature[];
@@ -324,15 +372,71 @@ function tokens(usage: { inputTokens: number | undefined; outputTokens: number |
   return used;
 }
 
+// An abort or a deadline that cut the call off while the request was out (the fetch's AbortError, the timeout signal's TimeoutError, the AI SDK's ResponseAborted, undici's
+// HeadersTimeoutError and BodyTimeoutError for a provider that took the request and never answered): the provider has the whole input and may have started the answer, so the call
+// was paid for even though no usage came back (#5816). Also an error a call wraps its abort in: one whose cause (through Error causes only, two deep) is such an abort, or the
+// transcription's own TranscriptionError of kind `timeout` (its request is aborted by the deadline and re-thrown under its own name; only that class, by name, so no other error
+// that happens to carry a `kind` can bill a call).
+const CUT_OFF_NAMES = new Set(['AbortError', 'TimeoutError', 'ResponseAborted', 'HeadersTimeoutError', 'BodyTimeoutError']);
+function isCutOff(error: unknown, depth = 0): boolean {
+  if (!(error instanceof Error)) return false;
+  if (CUT_OFF_NAMES.has(error.name)) return true;
+  if (error.name === 'TranscriptionError' && (error as { kind?: unknown }).kind === 'timeout') return true;
+  return depth < 2 && error.cause instanceof Error && isCutOff(error.cause, depth + 1);
+}
+
+// What a cut-off call is settled at when the caller gave no cutOff: the input side of what it expected (its tokens in, and its audio seconds), never the output it was expected
+// to write: a call cut off before it answered did not produce that output (#5823).
+function inputPart(expected: AiUsage): AiUsage {
+  const input: AiUsage = { inputTokens: expected.inputTokens, outputTokens: 0 };
+  if (expected.audioSeconds !== undefined) input.audioSeconds = expected.audioSeconds;
+  return input;
+}
+
+// What a text call is projected to use when its caller did not say (#5823). The prompt is not known at admit (the call is a thunk that builds it), so admit reserves against a typical call:
+// DEFAULT_PROJECTED_INPUT_TOKENS in and a full DEFAULT_MAX_OUTPUT_TOKENS out, the cap chatModel puts on a call that names none. Without it the budget check priced the call at zero and could
+// not refuse it. Priced by the meter (aiCost) and never more than a ceiling: a successful call still records what the provider reported.
+export const DEFAULT_MAX_OUTPUT_TOKENS = 8_192;
+const DEFAULT_PROJECTED_INPUT_TOKENS = 4_000;
+
+// A call that is not a call to the deployment's chat model keeps its own rule and is projected at nothing unless its caller says: `kernel.coworker_chat` goes to the operator's external agent
+// gateway (external-agent-http.ts), whose output is bounded by the stream's byte cap (maxOutputBytes) and its timeout, whose usage is what the remote agent reports in the stream, and whose
+// cost Ludy has no price for; a cut-off turn is released to zero and named in the log. `meetings.transcribe` is priced by audio seconds, which its caller always passes as `expected`.
+const OWN_RULE = new Set<AiFeature>(['kernel.coworker_chat', 'meetings.transcribe']);
+
+/** What the meter reserves against before a call: what the caller expects, else the default for a text call, else nothing (a call on its own rule). */
+export function projectedUsage(call: Pick<AiCall, 'feature' | 'expected'>): AiUsage | undefined {
+  if (call.expected) return call.expected;
+  return OWN_RULE.has(call.feature) ? undefined : { inputTokens: DEFAULT_PROJECTED_INPUT_TOKENS, outputTokens: DEFAULT_MAX_OUTPUT_TOKENS };
+}
+
+// The `metered` call a model request belongs to, so the chat model (call-bounds.ts) can tell it the request went out and how big the prompt was, with no change at the call site.
+const requests = new AsyncLocalStorage<(inputTokens: number) => void>();
+
+/** Called by the chat model at the point a request leaves, with the tokens its prompt is estimated to hold: the call counts as sent and, if a deadline then cuts it off, is settled at that input. */
+export function noteModelRequest(inputTokens: number): void {
+  requests.getStore()?.(inputTokens);
+}
+
+/** Called by a call at the point its request goes out. A call cut off before that (a signal already aborted, a cancel before sending) never reached the provider and is not settled. */
+export type AiSent = () => void;
+
 // The one door to the model: `call` is the generateText call, made only once the meter admitted it. The caller's own
 // sink (onUsage) sees the same tokens. Counts what the call used even when the answer was unusable (the model was paid
-// for it); a call that failed before an answer releases any admission hold and counts nothing. `expected` is what the
-// caller knows the call will use before it is made; the meter reserves against it in admit().
+// for it); a call that failed before an answer releases any admission hold and counts nothing, except a call that an abort
+// or a deadline cut off, which is counted at `cutOff` (what the caller knows the provider already holds, such as the input it
+// sent) or else at the input part of `expected`: the hold is settled as a spend, never released to zero, so a timeout cannot be repeated
+// for free. With neither, there is nothing to settle at and the hold is released as before. Only a call whose request went out is settled: `call` receives `sent` and calls it where its
+// request leaves (never when its signal was already aborted); a call that fails before that, or that never calls it, is released and counts nothing. A deadline that fires while the
+// connection is still being made cannot be told from one that fires mid-request (the fetch gives no sign of the connection): such a call is settled once `sent` was called; the transports'
+// own connect timeouts surface as network errors, not as aborts, and are released.
+// `expected` is what the caller knows the call will use before it is made; the meter reserves against it in admit().
 export async function metered<R extends { usage: { inputTokens: number | undefined; outputTokens: number | undefined; audioSeconds?: number | undefined } }>(
   feature: AiFeature,
-  call: () => Promise<R>,
+  call: (sent: AiSent) => Promise<R>,
   onUsage?: AiUsageSink,
   expected?: AiUsage,
+  cutOff?: AiUsage,
 ): Promise<R> {
   const scope = scopes.getStore();
   if (!scope) throw new AiMeterMissingError(feature);
@@ -364,12 +468,29 @@ export async function metered<R extends { usage: { inputTokens: number | undefin
     }
   };
   let result: R;
+  let requestSent = false;
+  const noted: { promptTokens?: number } = {};
+  const sent: AiSent = () => {
+    requestSent = true;
+  };
   try {
-    result = await call();
+    result = await requests.run((inputTokens) => {
+      noted.promptTokens = inputTokens;
+      sent();
+    }, () => call(sent));
   } catch (error: unknown) {
+    // The caller's cut-off, else the input of what it expected, else the prompt the chat model sent (its estimated size), else the input of the default projection: a text call that went out is never settled at zero (#5823).
+    const projected = projectedUsage(info);
+    const fallback = noted.promptTokens !== undefined ? { inputTokens: noted.promptTokens, outputTokens: 0 } : projected ? inputPart(projected) : undefined;
+    const cutOffUsage = isCutOff(error) && requestSent ? (cutOff ?? (expected ? inputPart(expected) : undefined) ?? fallback) : undefined;
     if (NoObjectGeneratedError.isInstance(error) && error.usage) {
       await settle(tokens(error.usage));
+    } else if (cutOffUsage) {
+      await settle(cutOffUsage);
     } else {
+      // A call cut off with nothing to settle at is released to zero: named here (the feature key only, never a prompt or an answer) so a feature that still passes neither `cutOff` nor `expected` shows up (#5816).
+      // Named when its request went out with nothing to settle at (a call on its own rule that passed no usage), and when a call on its own rule that passes neither is cut off, since it never says it was sent.
+      if (isCutOff(error) && (requestSent || (!cutOff && !expected && OWN_RULE.has(feature)))) console.warn(`[ai-meter] a ${feature} call was cut off with no cutOff or expected usage: its reservation was released to zero`);
       await release();
     }
     throw error;

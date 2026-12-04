@@ -3,11 +3,16 @@ import { describe, expect, it } from 'vitest';
 import { isValidScheduledHoursPerDay, isVietnamHoliday, weekdayOf, zHrPayrollInputs, zHrScheduledHoursPerDay } from '@ludy/kernel-contract';
 import { parseTimekeepingSheet } from '@ludy/l10n-vn';
 import {
+  WORKPLACE_GEOFENCE_LIST_LIMIT,
+  attendanceGeofenceCreate,
   computeEmployeeAttendanceRollup,
+  computeHaversineMeters,
   detectAttendanceAnomalies,
+  evaluateWorkplaceGeofences,
   hashAttendanceQrSecret,
   nightOverlapMinutes,
   normalizeAttendanceQrToken,
+  normalizeWifiBssid,
 } from '../src/attendance.ts';
 import { prepareEmploymentTerms } from '../src/employees.ts';
 
@@ -716,5 +721,130 @@ describe('HR Stage 5C attendance deterministic helpers (#4447)', () => {
     expect(prepareEmploymentTerms({ ...base, payBasis: 'monthly', scheduledHoursPerDay: '8' }).scheduled_hours_per_day).toBeNull();
     expect(prepareEmploymentTerms({ ...base, payBasis: 'piece_rate', pieceRate: '25000', scheduledHoursPerDay: '8' }).scheduled_hours_per_day).toBeNull();
     expect(prepareEmploymentTerms({ ...base, payBasis: 'hourly', hourlyRate: '50000', scheduledHoursPerDay: '4.5' }).scheduled_hours_per_day).toBe('4.5');
+  });
+
+  it('computes Haversine distance, normalizes WiFi BSSID, and evaluates opt-in workplace geofences (#5423 Stage 8B)', () => {
+    expect(normalizeWifiBssid('AA-BB-CC-11-22-33')).toBe('aa:bb:cc:11:22:33');
+    expect(normalizeWifiBssid('a:b:c:1:2:f')).toBe('0a:0b:0c:01:02:0f');
+    expect(normalizeWifiBssid('aabb.ccdd.eeff')).toBe('aa:bb:cc:dd:ee:ff');
+    expect(normalizeWifiBssid('not-a-mac')).toBeNull();
+
+    // Same point = 0m; ~111m per 0.001 deg latitude
+    expect(computeHaversineMeters(10.7769, 106.7009, 10.7769, 106.7009)).toBe(0);
+    const distNorth = computeHaversineMeters(10.7769, 106.7009, 10.7779, 106.7009);
+    expect(distNorth).toBeGreaterThanOrEqual(110);
+    expect(distNorth).toBeLessThanOrEqual(113);
+
+    const hcmOffice = {
+      id: '00000000-0000-7000-8000-000000000001',
+      name: 'Văn phòng Q1',
+      latitude: 10.7769,
+      longitude: 106.7009,
+      radiusMeters: 150,
+      wifiBssid: 'aa:bb:cc:11:22:33',
+      wifiSsid: 'Ludy-Q1',
+      enforcementMode: 'advisory' as const,
+      requireOnCheckout: false,
+    };
+
+    // Inside GPS radius -> verified
+    const inRadius = evaluateWorkplaceGeofences([hcmOffice], {
+      latitude: 10.7775,
+      longitude: 106.7009,
+    });
+    expect(inRadius.status).toBe('verified');
+    expect(inRadius.strictBlocked).toBe(false);
+    expect(inRadius.distanceMeters).toBeLessThanOrEqual(150);
+
+    // Indoor GPS drift or missing GPS, but office WiFi BSSID matches -> verified
+    const wifiMatch = evaluateWorkplaceGeofences([hcmOffice], {
+      wifiBssid: 'AA-BB-CC-11-22-33',
+    });
+    expect(wifiMatch.status).toBe('verified');
+    expect(wifiMatch.wifiVerified).toBe(true);
+
+    // Outside radius in advisory mode -> out_of_zone, not blocked
+    const outAdvisory = evaluateWorkplaceGeofences([hcmOffice], {
+      latitude: 10.79,
+      longitude: 106.71,
+    });
+    expect(outAdvisory.status).toBe('out_of_zone');
+    expect(outAdvisory.strictBlocked).toBe(false);
+    expect(outAdvisory.distanceMeters).toBeGreaterThan(1000);
+
+    // Strict mode blocks out_of_zone and unverified check-ins
+    const strictOffice = { ...hcmOffice, enforcementMode: 'strict' as const };
+    expect(evaluateWorkplaceGeofences([strictOffice], {}).strictBlocked).toBe(true);
+    expect(evaluateWorkplaceGeofences([strictOffice], {}).status).toBe('unverified');
+    expect(
+      evaluateWorkplaceGeofences([strictOffice], { latitude: 10.8, longitude: 106.72 }).strictBlocked,
+    ).toBe(true);
+
+    // Checkout ignores geofences where requireOnCheckout is false
+    expect(evaluateWorkplaceGeofences([strictOffice], { phase: 'checkout' }).status).toBe('not_configured');
+
+    // Approved exception clears out_of_zone anomaly while pending/rejected keeps it flagged
+    expect(
+      detectAttendanceAnomalies({
+        workDate: '2026-11-18',
+        today: '2026-11-18',
+        checkedInAt: new Date('2026-11-18T01:30:00Z'),
+        checkedOutAt: null,
+        workedMinutes: null,
+        status: 'missing_checkout',
+        geofenceStatus: 'out_of_zone',
+        exceptionStatus: 'pending',
+      }),
+    ).toEqual(['out_of_zone']);
+    expect(
+      detectAttendanceAnomalies({
+        workDate: '2026-11-18',
+        today: '2026-11-18',
+        checkedInAt: new Date('2026-11-18T01:30:00Z'),
+        checkedOutAt: null,
+        workedMinutes: null,
+        status: 'missing_checkout',
+        geofenceStatus: 'out_of_zone',
+        exceptionStatus: 'approved',
+      }),
+    ).toEqual([]);
+
+    // Re-opened pending exception on out_of_zone checkout re-surfaces out_of_zone anomaly (#5709)
+    expect(
+      detectAttendanceAnomalies({
+        workDate: '2026-11-18',
+        today: '2026-11-18',
+        checkedInAt: new Date('2026-11-18T01:30:00Z'),
+        checkedOutAt: new Date('2026-11-18T10:30:00Z'),
+        workedMinutes: 540,
+        status: 'present',
+        geofenceStatus: 'out_of_zone',
+        checkoutGeofenceStatus: 'out_of_zone',
+        exceptionStatus: 'pending',
+      }),
+    ).toEqual(['out_of_zone']);
+
+    // Pre-insert audit target on hr.attendance.geofence.create points to kernel.legal_entity (or null when omitted) (#5709)
+    const leId = '00000000-0000-7000-8000-000000000001';
+    expect(
+      attendanceGeofenceCreate.target?.({
+        legalEntityId: leId,
+        name: 'Văn phòng Quận 1',
+        radiusMeters: 100,
+        enforcementMode: 'advisory',
+        requireOnCheckout: false,
+        enabled: false,
+      }),
+    ).toEqual({ type: 'kernel.legal_entity', id: leId });
+    expect(
+      attendanceGeofenceCreate.target?.({
+        name: 'Văn phòng Quận 1',
+        radiusMeters: 100,
+        enforcementMode: 'advisory',
+        requireOnCheckout: false,
+        enabled: false,
+      }),
+    ).toBeNull();
+    expect(WORKPLACE_GEOFENCE_LIST_LIMIT).toBe(200);
   });
 });

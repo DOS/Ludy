@@ -219,14 +219,15 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
     expect(membersDrawerHtml).toContain('min-h-11');
     // Every Settings sub-page link calls onNavigate to close the mobile drawer, while the Cài đặt rail anchor stays outside <Link> and keeps it open.
     const settingsLinks = state.links.filter((l) => l.to.startsWith('/o/$slug/settings'));
-    expect(settingsLinks).toHaveLength(11);
+    expect(settingsLinks).toHaveLength(8);
     for (const link of settingsLinks) expect(link.onClick).toBe(onNavigate);
 
-    // Filtered by installed modules: without crm or finance, their Settings items are omitted.
+    // Filtered by installed modules: without finance, its Settings items are omitted; Bán hàng (with the booking cards) and Tài khoản của tôi are everyone's (lean nav F9, #4799).
     const kernelOnlyHtml = shell('/o/acme/settings', 'vi', ['kernel']);
     expect(kernelOnlyHtml).toContain('Tổ chức');
     expect(kernelOnlyHtml).toContain('Thành viên và quyền');
-    expect(kernelOnlyHtml).not.toContain('Bán hàng');
+    expect(kernelOnlyHtml).toContain('Bán hàng');
+    expect(kernelOnlyHtml).toContain('Tài khoản của tôi');
     expect(kernelOnlyHtml).not.toContain('Báo giá');
     expect(kernelOnlyHtml).not.toContain('Kế toán và thuế');
     expect(kernelOnlyHtml).not.toContain('Kết nối');
@@ -234,8 +235,10 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
 
   it('still shows the menu of the app a screen belongs to, and marks that app', () => {
     const html = shell('/o/acme/my-work');
-    expect(html).toContain('Việc của tôi');
-    expect(html).toContain('Việc nhóm');
+    // Việc (lean nav F4, #4794) is the one item for the tasks; Cả nhóm and Của tôi are tabs over the screens, not menu items.
+    expect(html).toContain('>Việc</span>');
+    expect(html).not.toContain('Việc của tôi');
+    expect(html).not.toContain('Việc nhóm');
     expect(html).toMatch(/aria-current="true"[^>]*class="[^"]*"[^>]*>(?:<svg[^>]*>.*?<\/svg>)?<span>Cộng tác<\/span>/s);
   });
 
@@ -256,10 +259,10 @@ describe('SH-2: the phone drawer scrolls as one column', () => {
     expect(html).toContain('flex min-w-0 flex-1 max-md:min-h-full md:contents');
   });
 
-  it('lists every group of the Tài chính menu, the last one included', () => {
+  it('lists every item of the Tài chính menu, the last one (under "Thêm") included', () => {
     const html = shell('/o/acme/journal');
-    for (const group of ['Bán hàng', 'Mua hàng', 'Sổ sách &amp; Thuế']) expect(html).toContain(group);
-    for (const item of ['Thuế', 'Tài sản', 'Sổ sách', 'Bút toán']) expect(html).toContain(`>${item}</span>`);
+    for (const item of ['Bán hàng', 'Mua hàng', 'Ngân hàng', 'Thuế', 'Thêm', 'Hàng hóa', 'Sổ sách']) expect(html).toContain(`>${item}</span>`);
+    expect(html).not.toContain('Sổ sách &amp; Thuế');
   });
 });
 
@@ -441,7 +444,17 @@ describe('SH-7: "hoa don" finds Chứng từ in Ctrl K', () => {
 
   it('leaves the rest as it was: a word no keyword holds finds nothing extra', () => {
     expect(filterPalette(vi, 'chung tu').map((e) => e.label)).toContain('Chứng từ');
-    expect(Object.keys(NAV_KEYWORDS).sort()).toEqual(['documents', 'tax']);
+    expect(Object.keys(NAV_KEYWORDS).sort()).toEqual(['bank', 'documents', 'journal', 'myWork', 'salesInvoices', 'settingsSecurity', 'signSettings', 'signTemplates', 'signVerify', 'tasks', 'tax', 'vendors']);
+  });
+
+  it('still finds moved eSign screens in Ctrl K by name and keywords (#4797)', () => {
+    const signEntries = entries((label) => (viMessages.nav as unknown as Record<string, string>)[label] ?? label);
+    expect(filterPalette(signEntries, 'mẫu tài liệu').map((e) => e.id)).toContain('go:/o/$slug/sign/templates');
+    expect(filterPalette(signEntries, 'mau hop dong').map((e) => e.id)).toContain('go:/o/$slug/sign/templates');
+    expect(filterPalette(signEntries, 'xác minh tệp').map((e) => e.id)).toContain('go:/o/$slug/sign/verify');
+    expect(filterPalette(signEntries, 'sha256').map((e) => e.id)).toContain('go:/o/$slug/sign/verify');
+    expect(filterPalette(signEntries, 'chữ ký số').map((e) => e.id)).toContain('go:/o/$slug/sign/settings');
+    expect(filterPalette(signEntries, 'con dau').map((e) => e.id)).toContain('go:/o/$slug/sign/settings');
   });
 });
 

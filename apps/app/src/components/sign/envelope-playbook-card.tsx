@@ -13,6 +13,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { errorMessage, queryClient } from '../../lib/api.ts';
+import { AiActionButton } from '../ai-action-button.tsx';
 import { isKernelErrorCode } from '../../lib/kernel-errors.ts';
 import {
   downloadSignPdfBytes,
@@ -235,7 +236,8 @@ export function EnvelopePlaybookCard({
             >
               {runningKind === 'rule' ? t('runningRuleButton') : t('runRuleButton')}
             </Button>
-            <Button
+            <AiActionButton
+              aiModule="sign"
               type="button"
               variant="secondary"
               size="sm"
@@ -245,7 +247,7 @@ export function EnvelopePlaybookCard({
               data-testid="playbook-run-ai-btn"
             >
               {runningKind === 'ai' ? t('runningAiButton') : t('runAiButton')}
-            </Button>
+            </AiActionButton>
           </div>
         ) : null}
       </CardHeader>

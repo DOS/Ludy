@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isIP } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
   AbortMultipartUploadCommand,
@@ -20,11 +21,13 @@ import {
 } from '@aws-sdk/client-s3';
 import { createPresignedPost } from '@aws-sdk/s3-presigned-post';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { EgressError, egressTarget, isPublicAddress } from './egress.ts';
 import {
   BlobConflictError,
   BlobIntegrityError,
   BlobNotFoundError,
   BlobTooLargeError,
+  BlobWrongOrgError,
   DOWNLOAD_TTL_SECONDS,
   UPLOAD_TTL_SECONDS,
   assertContentAddress,
@@ -78,6 +81,11 @@ export interface S3StoreOptions {
   versioning?: S3Versioning | undefined;
   // Presigned URLs for browsers (plan §7.6): on unless false.
   presign?: boolean | undefined;
+  // Signed read URLs for platforms that fetch media by URL (#2192): on unless false (#2208) and the endpoint is a
+  // public https address (#2201: private/loopback/link-local IPs and internal hostnames are refused automatically).
+  // false is the explicit opt-out for a deployment whose external-looking https host is still internal or must never
+  // hand a platform a signed address.
+  platformFetchUrls?: boolean | undefined;
   // The endpoint browsers reach, when it differs from `endpoint` (for example http://localhost:9000 for a MinIO the
   // kernel reaches as http://minio:9000). The host is part of the signature, so presigned URLs are signed for it.
   publicEndpoint?: string | undefined;
@@ -99,6 +107,25 @@ export const EVIDENCE_LOCK_MODE = 'GOVERNANCE';
 export type S3Sender = Pick<S3Client, 'send'>;
 
 const GOOGLE_HOST = 'storage.googleapis.com';
+const INTERNAL_HOST_SUFFIXES = ['.localhost', '.internal', '.local', '.localdomain', '.arpa', '.lan', '.home', '.intranet', '.corp', '.private'] as const;
+
+// Whether a URL is a public https address a third-party platform can reach over the internet (#2201): reuses the
+// egress guard's URL and IP range checks so loopback, private, link-local, metadata, CGNAT, and internal hostnames
+// are rejected before signing or sending a signed media URL.
+export function isPublicPlatformUrl(raw: string): boolean {
+  let url: URL;
+  try {
+    url = egressTarget(raw, true);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'https:') return false;
+  const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.+$/, '');
+  if (!host) return false;
+  if (isIP(host) !== 0) return isPublicAddress(host);
+  if (host === 'localhost' || !host.includes('.')) return false;
+  return !INTERNAL_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix));
+}
 const CONFLICT_RETRIES = 3;
 // ListObjectsV2 returns at most 1000 keys per page; the sweep deletes this many keys at a time.
 const LIST_PAGE = 1000;
@@ -107,6 +134,9 @@ const SWEEP_DELETES_IN_FLIGHT = 10;
 // read has to end well inside a publish call's default timeout (60 s), so a slow or stalled store ends it, not the job.
 const FETCH_VERIFY_MAX_BYTES = 100 * 1024 * 1024;
 const FETCH_VERIFY_TIMEOUT_MS = 45_000;
+// The slowest read-back the staged commit tolerates when it hashes an object it just copied (GCS and R2 confirm no part checksums, so every upload is read back in full): the total deadline of that read
+// is the size over this rate, never less than FETCH_VERIFY_TIMEOUT_MS (a 2 GB video: 2048 s). The per-chunk idle timer still ends a stall at once; this ends a stream that keeps trickling (#5815).
+const VERIFY_MIN_BYTES_PER_SECOND = 1024 * 1024;
 
 function isGoogle(endpoint: string | undefined): boolean {
   return Boolean(endpoint) && new URL(endpoint as string).hostname === GOOGLE_HOST;
@@ -293,6 +323,9 @@ export interface S3BlobStoreOptions {
   log?: ((message: string) => void) | undefined;
   // Per-chunk idle timeout when digestCurrent streams an object for verification (defaults to FETCH_VERIFY_TIMEOUT_MS).
   verifyIdleTimeoutMs?: number | undefined;
+  // Total deadline of the read-back of a staged object (defaults to its size at VERIFY_MIN_BYTES_PER_SECOND, at least FETCH_VERIFY_TIMEOUT_MS): the idle timeout alone lets a stream that trickles one chunk
+  // per interval run for as long as it likes.
+  verifyTotalTimeoutMs?: number | undefined;
 }
 
 // S3-compatible object storage (AWS S3, MinIO, Cloudflare R2, GCS interoperability). Shared by the API and the
@@ -322,11 +355,20 @@ export class S3BlobStore implements BlobStore {
   private readonly now: () => Date;
   private readonly log: (message: string) => void;
   private readonly verifyIdleTimeoutMs: number;
+  private readonly verifyTotalTimeoutMs: number | undefined;
   readonly direct: DirectTransfers | undefined;
   readonly fetchUrls: FetchUrls | undefined;
   readonly holds: EvidenceHolds;
 
   constructor(client: S3Sender, bucket: string, options: S3BlobStoreOptions = {}) {
+    const verifyIdleTimeoutMs = options.verifyIdleTimeoutMs ?? FETCH_VERIFY_TIMEOUT_MS;
+    if (!Number.isFinite(verifyIdleTimeoutMs) || verifyIdleTimeoutMs <= 0) {
+      throw new RangeError('verifyIdleTimeoutMs must be a positive finite number');
+    }
+    // setTimeout fires at once past 2^31 - 1 ms (about 24.8 days), so a larger total would abort the read immediately.
+    if (options.verifyTotalTimeoutMs !== undefined && (!Number.isFinite(options.verifyTotalTimeoutMs) || options.verifyTotalTimeoutMs <= 0 || options.verifyTotalTimeoutMs > 2_147_483_647)) {
+      throw new RangeError('verifyTotalTimeoutMs must be a positive finite number of at most 2147483647 ms');
+    }
     this.client = client;
     this.bucket = bucket;
     this.versioning = options.versioning ?? 'required';
@@ -334,7 +376,8 @@ export class S3BlobStore implements BlobStore {
     this.archiveLock = options.archiveLock;
     this.now = options.now ?? (() => new Date());
     this.log = options.log ?? ((message) => console.warn(`[s3-store] ${message}`));
-    this.verifyIdleTimeoutMs = options.verifyIdleTimeoutMs ?? FETCH_VERIFY_TIMEOUT_MS;
+    this.verifyIdleTimeoutMs = verifyIdleTimeoutMs;
+    this.verifyTotalTimeoutMs = options.verifyTotalTimeoutMs;
     const presigner = options.presigner;
     this.direct = presigner
       ? {
@@ -345,7 +388,12 @@ export class S3BlobStore implements BlobStore {
         }
       : undefined;
     const fetchSigner = options.fetchSigner;
-    this.fetchUrls = fetchSigner ? { presign: (ref, file, signal) => this.presignFetch(fetchSigner, ref, file, signal) } : undefined;
+    this.fetchUrls = fetchSigner
+      ? {
+          presign: (ref, file, options) => this.presignFetch(fetchSigner, ref, file, options),
+          canPinVersion: (ref) => this.pinned(ref.generation) !== null,
+        }
+      : undefined;
     this.holds = { available: () => this.holdsAvailable(), hold: (ref, retainUntil) => this.hold(ref, retainUntil) };
   }
 
@@ -357,10 +405,11 @@ export class S3BlobStore implements BlobStore {
     // Browser transfers can be off (Cloudflare R2 has no POST policy uploads) while platforms still fetch media by a
     // signed read (#2192).
     const presigner = options.presign === false ? undefined : signer;
-    // A platform fetches over the internet: a plain http endpoint (a MinIO the kernel reaches as http://minio:9000) would
-    // only hand it an address it cannot reach, and name an internal host. AWS (no endpoint) is https.
+    // A platform fetches over the internet: a plain http endpoint or a private/loopback/link-local/internal host
+    // (for example http://minio:9000 or https://127.0.0.1:9000 or https://minio.internal) cannot be reached by a
+    // third-party platform (#2201). AWS (no endpoint) is public https.
     const signedFor = options.publicEndpoint || options.endpoint;
-    const fetchSigner = signedFor && new URL(signedFor).protocol !== 'https:' ? undefined : signer;
+    const fetchSigner = options.platformFetchUrls === false || (signedFor && !isPublicPlatformUrl(signedFor)) ? undefined : signer;
     return new S3BlobStore(client, options.bucket, {
       versioning: options.versioning,
       presigner,
@@ -388,7 +437,7 @@ export class S3BlobStore implements BlobStore {
 
   // A streamed create-only write (see StagedWrite). The content address is the sha256 of the whole object, known only at the
   // end, so the pieces go to a multipart upload under a random staging key (parts of MULTIPART_PART_BYTES, each sent with its
-  // own SHA-256 checksum, which S3 verifies), and commit() completes it, checks the stored size, and copies the object to
+  // own SHA-256 checksum, which S3 verifies; on GCS none is sent and digestCurrent() is the check, #5870), and commit() completes it, checks the stored size, and copies the object to
   // its org key (CopyObject, one request for the 2 GB the caps allow) before the staging key is deleted. A key that already
   // exists is accepted only if its bytes hash to the same sha256 (digestCurrent streams them), as put does. CopyObject has no
   // create-only condition, so two identical writes racing may each copy once: the same bytes, one more version. Memory is one
@@ -400,11 +449,19 @@ export class S3BlobStore implements BlobStore {
     if (!/^(?:org|export|conversation|tmp)\/[0-9a-f-]{36}$/.test(directory)) throw new Error('invalid storage directory');
     const staging = newStagingKey();
     const created = await this.client.send(
-      new CreateMultipartUploadCommand({ Bucket: this.bucket, Key: staging, ContentType: 'application/octet-stream', ChecksumAlgorithm: 'SHA256' }),
+      new CreateMultipartUploadCommand({
+        Bucket: this.bucket,
+        Key: staging,
+        ContentType: 'application/octet-stream',
+        ...(this.flavor === 's3' ? { ChecksumAlgorithm: 'SHA256' as const } : {}),
+      }),
     );
     const uploadId = created.UploadId;
     if (!uploadId) throw new Error(`multipart upload not started: ${staging}`);
-    const parts: Array<{ ETag: string; PartNumber: number; ChecksumSHA256: string }> = [];
+    // The per-part checksums ride on the algorithm chosen at create: where none was (GCS, whose XML API takes only MD5 or CRC32C per part and lists only PartNumber and ETag in the complete body, #5870),
+    // neither the part request nor the complete body carries one. The staged object is then verified by digestCurrent() after the copy, as for any part the server does not confirm.
+    const partChecksums = this.flavor === 's3';
+    const parts: Array<{ ETag: string; PartNumber: number; ChecksumSHA256?: string }> = [];
     const whole = createHash('sha256');
     const part = Buffer.allocUnsafe(MULTIPART_PART_BYTES);
     let partLength = 0;
@@ -424,13 +481,13 @@ export class S3BlobStore implements BlobStore {
           PartNumber: parts.length + 1,
           Body: body,
           ContentLength: body.byteLength,
-          ChecksumSHA256: checksum,
+          ...(partChecksums ? { ChecksumSHA256: checksum } : {}),
         }),
       );
       if (!out.ETag) throw new Error(`part ${parts.length + 1} was not acknowledged: ${staging}`);
       if (out.ChecksumSHA256 !== undefined && out.ChecksumSHA256 !== checksum) throw new Error(`part ${parts.length + 1} failed its sha256 check: ${staging}`);
       if (out.ChecksumSHA256 === undefined) allPartsConfirmed = false;
-      parts.push({ ETag: out.ETag, PartNumber: parts.length + 1, ChecksumSHA256: checksum });
+      parts.push({ ETag: out.ETag, PartNumber: parts.length + 1, ...(partChecksums ? { ChecksumSHA256: checksum } : {}) });
       partLength = 0;
     };
     const cleanup = async () => {
@@ -507,7 +564,7 @@ export class S3BlobStore implements BlobStore {
           if (hasExisting) {
             let current: { sha256: string; versionId: string | undefined } | null = null;
             try {
-              current = await this.digestCurrent(key, size);
+              current = await this.digestCurrent(key, size, undefined, undefined, this.stagedVerifyDeadlineMs(size));
             } catch (error) {
               if (!(error instanceof BlobNotFoundError)) throw error;
             }
@@ -530,8 +587,10 @@ export class S3BlobStore implements BlobStore {
               Key: key,
               CopySource: sourceVersion ? `${this.bucket}/${staging}?versionId=${encodeURIComponent(sourceVersion)}` : `${this.bucket}/${staging}`,
               ...(sourceETag ? { CopySourceIfMatch: sourceETag } : {}),
-              // GCS interoperability relies on digestCurrent() and may reject S3 checksum headers.
-              ...(this.flavor === 's3' ? { ChecksumAlgorithm: 'SHA256' as const } : {}),
+              // The copy's own checksum is asked for only where it is known to be taken: AWS S3 and compatible stores with versioning. GCS interoperability may reject the S3 checksum headers, and
+              // Cloudflare R2 (versioning off) lists x-amz-checksum-algorithm on CopyObject as not implemented, so a refusal there would fail every upload after its bytes were sent (#5814). Where
+              // it is not asked for, no copy checksum comes back and digestCurrent() below reads the object back and hashes it.
+              ...(this.flavor === 's3' && this.versioning !== 'off' ? { ChecksumAlgorithm: 'SHA256' as const } : {}),
               ContentType: contentType || 'application/octet-stream',
               MetadataDirective: 'REPLACE',
               // No tags carried over from the staging object: the retention tag is set only by delete(). Sent only where tagging exists (S3 and compatible stores with versioning):
@@ -582,7 +641,7 @@ export class S3BlobStore implements BlobStore {
           if (!fullCopyConfirmed) {
             let verified: { sha256: string; versionId: string | undefined };
             try {
-              verified = await this.digestCurrent(key, size, undefined, finalVersion);
+              verified = await this.digestCurrent(key, size, undefined, finalVersion, this.stagedVerifyDeadlineMs(size));
             } catch (error) {
               if (deleteOnFailure || (!existed && error instanceof BlobTooLargeError)) await this.delete(key).catch(() => undefined);
               throw error;
@@ -1004,16 +1063,19 @@ export class S3BlobStore implements BlobStore {
   // change under it. An unpinned one (versioning off, a content: generation, a row from before ADR-0013) is streamed
   // through sha256 first and signed only when the bytes are the recorded ones; on a versioned bucket the version just
   // read is then pinned, and with versioning off (R2 refuses a version on reads) the 60 second URL is the whole window.
-  private async presignFetch(signer: S3Client, ref: BlobRef, file: { filename: string; contentType: string }, callerSignal?: AbortSignal): Promise<string> {
+  private async presignFetch(signer: S3Client, ref: BlobRef, file: { filename: string; contentType: string }, options: { orgId: string; signal?: AbortSignal }): Promise<string> {
+    const { orgId, signal: callerSignal } = options;
     assertStorageKey(ref.key);
     if (!ref.key.startsWith('org/')) throw new Error('only org files are signed for a platform');
+    // Defense in depth (#2208): the caller names the org it signs for, and a key of another org is refused before any request.
+    if (!ref.key.startsWith(`org/${orgId}/`)) throw new BlobWrongOrgError();
     let versionId = this.pinned(ref.generation);
     if (!versionId) {
       const read = await this.digestCurrent(ref.key, FETCH_VERIFY_MAX_BYTES, callerSignal);
       if (read.sha256 !== ref.sha256) throw new BlobIntegrityError(ref);
       if (this.versioning !== 'off' && read.versionId && read.versionId !== 'null') versionId = read.versionId;
     }
-    return getSignedUrl(
+    const signedUrl = await getSignedUrl(
       signer,
       new GetObjectCommand({
         Bucket: this.bucket,
@@ -1025,16 +1087,28 @@ export class S3BlobStore implements BlobStore {
       }),
       { expiresIn: DOWNLOAD_TTL_SECONDS },
     );
+    if (!isPublicPlatformUrl(signedUrl)) {
+      throw new EgressError('blocked', 'signed platform media URL is not a public https address');
+    }
+    return signedUrl;
+  }
+
+  // How long the read-back of a staged object of this size may take in all.
+  private stagedVerifyDeadlineMs(size: number): number {
+    // Capped at what setTimeout can hold (2^31 - 1 ms): past it the timer fires at once and the read would be aborted before it began.
+    return this.verifyTotalTimeoutMs ?? Math.min(2_147_483_647, Math.max(FETCH_VERIFY_TIMEOUT_MS, Math.ceil(size / VERIFY_MIN_BYTES_PER_SECOND) * 1000));
   }
 
   // The sha256 of the object now under the key, streamed so it is never held whole, refusing one over maxBytes.
-  // Aborts if the request or any read chunk stalls past `verifyIdleTimeoutMs`, or if `callerSignal` aborts, so an
-  // active multi-gigabyte stream is never cut at a fixed total deadline while a stall still fails closed.
+  // Aborts if the request or any read chunk stalls past `verifyIdleTimeoutMs`, if the whole read outlasts `totalMs` (a stream that trickles
+  // one chunk per interval never stalls, #5815; the caller sizes it to the object, a platform fetch keeps the old 45 s), or if `callerSignal`
+  // aborts, so an active multi-gigabyte stream is never cut at a fixed short deadline while a stall or a trickle still fails closed.
   private async digestCurrent(
     key: string,
     maxBytes: number,
     callerSignal?: AbortSignal,
     versionId?: string | null,
+    totalMs: number = FETCH_VERIFY_TIMEOUT_MS,
   ): Promise<{ sha256: string; versionId: string | undefined }> {
     const controller = new AbortController();
     const onCallerAbort = () => controller.abort(callerSignal?.reason);
@@ -1049,6 +1123,8 @@ export class S3BlobStore implements BlobStore {
       timer.unref?.();
     };
     resetIdle();
+    const totalTimer = setTimeout(() => controller.abort(new DOMException('The operation timed out.', 'TimeoutError')), totalMs);
+    totalTimer.unref?.();
     try {
       let out;
       try {
@@ -1094,6 +1170,7 @@ export class S3BlobStore implements BlobStore {
       return { sha256: hash.digest('hex'), versionId: out.VersionId };
     } finally {
       clearTimeout(timer);
+      clearTimeout(totalTimer);
       callerSignal?.removeEventListener('abort', onCallerAbort);
     }
   }

@@ -170,14 +170,34 @@ export async function hasOpenLaunch(ctx: Db, adAccountId: string): Promise<boole
   return rows[0]?.open === true;
 }
 
-// What an account's deletion would leave running at the platform: the launches that are not wound down and, bounded, the platform ids of what they made, so the audit
-// row of a deletion Ludy cannot refuse (the platform's own data deletion request) lets the person pause those by hand.
+// Whether an account has a launch that still holds a spend commitment on today or a future day (in the account's own zone):
+// removing the account row cascades to ad_launch and would otherwise drop that commitment from launch_commitments.
+// Delegates directly to ludy_ads.launch_commitments_of so schedule extensions, shortenings, archives, and wind-down day retention share one source of truth.
+export async function hasStandingCommitment(ctx: Db, adAccountId: string): Promise<boolean> {
+  const { rows } = await sql<{ committed: boolean }>`
+    SELECT EXISTS (
+      SELECT 1
+      FROM ludy_ads.ad_launch l
+      JOIN ludy_ads.ad_account a ON a.org_id = l.org_id AND a.id = l.ad_account_id
+      WHERE l.org_id = ${ctx.orgId}::uuid
+        AND l.ad_account_id = ${adAccountId}::uuid
+        AND l.commit_until IS NOT NULL
+        AND EXISTS (
+          SELECT 1 FROM ludy_ads.launch_commitments_of(l.currency, ludy_ads.launch_today(a.time_zone), '9999-12-31'::date, l.id)
+        )
+    ) AS committed`.execute(ctx.trx);
+  return rows[0]?.committed === true;
+}
+
+// What an account's deletion would leave unpaused at the platform: the launches that are not confirmed wound down (open, or
+// stopped and given up on, since their objects may still be unpaused at the platform) and, bounded, the platform ids of
+// what they made, so the audit row of a deletion or erasure lets the person pause those by hand at the platform.
 export async function openLaunchObjects(ctx: Db, adAccountId: string): Promise<{ launches: number; objects: Array<{ level: string; id: string }> }> {
   const { rows } = await sql<{ launches: number; level: string | null; external_id: string | null }>`
     WITH open AS (
       SELECT l.id FROM ludy_ads.ad_launch l
       WHERE l.org_id = ${ctx.orgId}::uuid AND l.ad_account_id = ${adAccountId}::uuid
-        AND (l.state IN ('launching', 'needs_attention', 'live') OR (l.state = 'stopped' AND l.started_at IS NOT NULL AND l.wound_down_at IS NULL AND l.wind_down_code IS NULL))
+        AND (l.state IN ('launching', 'needs_attention', 'live') OR (l.state = 'stopped' AND l.started_at IS NOT NULL AND l.wound_down_at IS NULL))
     )
     SELECT (SELECT count(*)::int FROM open) AS launches, o.level, o.external_id
     FROM (SELECT 1) one
@@ -212,7 +232,27 @@ const launchSelect = (db: Db['trx']) =>
     sql<string>`l.end_on::text`.as('end_on'),
     sql<string | null>`l.commit_until::text`.as('commit_until'),
   ]);
-type LaunchRow = Awaited<ReturnType<ReturnType<typeof launchSelect>['execute']>>[number];
+export interface LaunchRow {
+  id: string;
+  draft_id: string;
+  ad_account_id: string;
+  state: string;
+  step: string | null;
+  attempt: number;
+  currency: string;
+  tag: string | null;
+  stop_reason: string | null;
+  retry_requested_at: Date | null;
+  created_at: Date;
+  finished_at: Date | null;
+  wound_down_at: Date | null;
+  wind_down_code: string | null;
+  daily_budget: string;
+  amount: string;
+  start_on: string;
+  end_on: string;
+  commit_until: string | null;
+}
 
 // When Ludy last asked the platform about a launch's objects, and whether that read worked (#3419).
 export type StatesRead = { at: string; ok: boolean };

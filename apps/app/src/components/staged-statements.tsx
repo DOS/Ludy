@@ -57,14 +57,17 @@ export function mergeStagedStatementPages(
 }
 
 // One staged statement's lines, asked for when the member opens them.
-function StatementLines({ fileId, shownConflicts, shownFeed }: { fileId: string; shownConflicts: number; shownFeed: Statement['feed'] }) {
+export function StatementLines({ fileId, shownConflicts, shownFeed }: { fileId: string; shownConflicts: number; shownFeed: Statement['feed'] }) {
   const t = useTranslations('inbox.staged');
   const f = useFormat();
   const lines = useQuery(orpc.bank.statementLines.queryOptions({ input: { fileId } }));
   if (lines.isPending) return <Spinner />;
   if (lines.isError) return <ErrorText>{errorMessage(lines.error)}</ErrorText>;
   const { lines: rows, total, conflicts, feed } = lines.data;
-  const feedChanged = feed && feed.leftOut > 0 && (!shownFeed || shownFeed.leftOut === 0 || shownFeed.from !== feed.from || shownFeed.leftOut !== feed.leftOut);
+  const nextFeed = feed && feed.leftOut > 0 ? feed : null;
+  const prevFeed = shownFeed && shownFeed.leftOut > 0 ? shownFeed : null;
+  const feedChanged = nextFeed !== null && (prevFeed === null || prevFeed.from !== nextFeed.from || prevFeed.leftOut !== nextFeed.leftOut);
+  const feedLifted = !feedChanged && nextFeed === null && prevFeed !== null;
   return (
     <div className="mt-3 space-y-2" data-testid="staged-statement-lines">
       {/* The lines are checked against the books as they are now: a conflict the card's own count did not know of is said here. */}
@@ -73,12 +76,18 @@ function StatementLines({ fileId, shownConflicts, shownFeed }: { fileId: string;
           <AlertDescription className="text-warning">{t('conflictsNow', { count: conflicts })}</AlertDescription>
         </Alert>
       )}
-      {feedChanged && (
+      {feedChanged && nextFeed && (
         <Alert className="border-warning/30 bg-warning/10 text-warning" role="note" data-testid="staged-live-feed-skipped">
-          <AlertDescription className="text-warning">{t('feedSkipped', { count: feed.leftOut, from: f.date(feed.from) })}</AlertDescription>
+          <AlertDescription className="text-warning">{t('feedSkipped', { count: nextFeed.leftOut, from: f.date(nextFeed.from) })}</AlertDescription>
+        </Alert>
+      )}
+      {feedLifted && prevFeed && (
+        <Alert className="border-warning/30 bg-warning/10 text-warning" role="status" data-testid="staged-live-feed-lifted">
+          <AlertDescription className="text-warning">{t('feedLifted', { count: prevFeed.leftOut, from: f.date(prevFeed.from) })}</AlertDescription>
         </Alert>
       )}
       {total > rows.length && <p className="text-xs text-subtle-foreground">{t('linesTruncated', { shown: rows.length, total })}</p>}
+      {/* Not `stacked` (#6225): a statement waiting to be imported can hold hundreds of rows (the bank screen keeps its import preview a table for the same reason), and as cards they would be a very long scroll on a phone. */}
       <DataTable numeric={[4]} head={[t('colRow'), t('colDate'), t('colReference'), t('colDescription'), t('colAmount')]}>
         {rows.map((row) => (
           <TableRow key={row.rowNo}>
@@ -148,7 +157,7 @@ export function StagedStatements({ canDecide, refetchMs }: { canDecide: boolean;
   const staged = mergeStagedStatementPages(firstPage?.items ?? [], activeExtra?.items ?? []).filter(isStagedStatementFile);
   const activeNextCursor = activeExtra ? activeExtra.nextCursor : (firstPage?.nextCursor ?? null);
   const totalCount =
-    activeExtra && activeExtra.fetchedAt > listed.dataUpdatedAt
+    activeExtra && activeExtra.fetchedAt >= listed.dataUpdatedAt
       ? activeExtra.totalCount
       : (firstPage?.totalCount ?? staged.length);
   const hasMore = activeNextCursor !== null;

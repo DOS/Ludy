@@ -38,15 +38,15 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { engageAboutOf, engageViewOf } from './engage-view.ts';
 import { EDITOR_ROLES, decideApproval, proposalEditable } from './approval.ts';
-import { MAX_EXTRACTION_VERSIONS, executedButVoided, latestExtraction, voidedProposals } from './extraction.ts';
+import { MAX_EXTRACTION_VERSIONS, executedButVoided, extractionCreatedAtIso, latestExtraction, voidedProposals } from './extraction.ts';
 import { archiveQueries } from './archives.ts';
 import { offAppsOf, orgAppsQuery, proposalOfApp, type OrgAppsOptions } from './org-apps.ts';
-import { fileStatuses, seesEveryEntity as unscoped, stagedFileStatuses } from './file-status.ts';
+import { countStagedStatements, fileStatuses, seesEveryEntity as unscoped, stagedFileStatuses } from './file-status.ts';
 import { agentQueries } from './agents.ts';
 import { channelQueries } from './channels.ts';
 import { extensionQueries } from './extension.ts';
 import { mcpQueries } from './mcp.ts';
-import { conversationQueries } from './conversations.ts';
+import { buildConversationQueries, conversationQueries } from './conversations.ts';
 import { inviteQueries } from './invites.ts';
 import { mailQueries } from './mail.ts';
 import { timelineQueries } from './timeline.ts';
@@ -80,6 +80,8 @@ import { partyQueries } from './parties.ts';
 import { aiBudgetQueries } from './ai-budget.ts';
 import { usageQueries } from './usage-limits.ts';
 import { homeLayoutQueries, type HomeLayoutAppsOptions } from './home-layout.ts';
+import { hrMinutesAttachQueries } from './hr-minutes-attach.ts';
+import { coworkerChatQueries } from './coworker-chat.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -149,8 +151,19 @@ function countChecks(checks: ReadonlyArray<{ status: string }>, status: 'fail' |
 
 // The lines of an invoice proposal still waiting for an account because no rule matched them (#2091): marked by the
 // suggestion, or carrying the placeholder account.
-function countUnclassified(payload: PurchaseProposal | null): number {
-  return payload?.lines.filter((l) => l.accountRule?.source === 'unclassified' || l.debitAccount === UNCLASSIFIED_ACCOUNT_CODE).length ?? 0;
+function countUnclassified(payload: PurchaseProposal | null, raw?: unknown): number {
+  if (payload) {
+    return payload.lines.filter((l) => {
+      const acct = (l as { account?: string; debitAccount?: string }).account ?? (l as { debitAccount?: string }).debitAccount;
+      return l.accountRule?.source === 'unclassified' || acct === UNCLASSIFIED_ACCOUNT_CODE;
+    }).length;
+  }
+  const lines = (raw as { lines?: unknown } | null)?.lines;
+  if (!Array.isArray(lines)) return 0;
+  return lines.filter((item) => {
+    const l = item as { account?: unknown; debitAccount?: unknown; accountRule?: { source?: unknown } } | null;
+    return l?.accountRule?.source === 'unclassified' || (l?.account ?? l?.debitAccount) === UNCLASSIFIED_ACCOUNT_CODE;
+  }).length;
 }
 
 // Payloads are parsed by the proposal's kind: a purchase read from a file, or a reversal a user asked for (#138).
@@ -270,7 +283,7 @@ function toInboxItem(row: {
     failedChecks: countChecks(checks, 'fail'),
     warnChecks: countChecks(checks, 'warn'),
     anomalyChecks: checks.filter((c) => c.id.startsWith(ANOMALY_CHECK_PREFIX)).length,
-    unclassifiedLines: countUnclassified(payload),
+    unclassifiedLines: countUnclassified(payload, row.kind === PURCHASE_KIND ? row.payload : null),
     ...ruleFields(payload),
     // As the approval decides: an invoice read from XML whose signature is not verified is unverified (#674).
     signatureStatus: payload
@@ -350,7 +363,7 @@ export const inboxList = defineQuery({
         // The anomaly flags among them (#2380).
         sql<string>`(SELECT count(*) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(payload -> 'checks') = 'array' THEN payload -> 'checks' ELSE '[]'::jsonb END) c WHERE c ->> 'id' LIKE ${ANOMALY_CHECK_PREFIX + '%'})`.as('anomaly_checks'),
         // The lines of an invoice proposal no rule matched (#2091), counted as countUnclassified counts them.
-        sql<string>`(SELECT count(*) FROM jsonb_array_elements(CASE WHEN kind = ${PURCHASE_KIND} AND jsonb_typeof(payload -> 'lines') = 'array' THEN payload -> 'lines' ELSE '[]'::jsonb END) l WHERE l #>> '{accountRule,source}' = 'unclassified' OR l ->> 'debitAccount' = ${UNCLASSIFIED_ACCOUNT_CODE})`.as('unclassified_lines'),
+        sql<string>`(SELECT count(*) FROM jsonb_array_elements(CASE WHEN kind = ${PURCHASE_KIND} AND jsonb_typeof(payload -> 'lines') = 'array' THEN payload -> 'lines' ELSE '[]'::jsonb END) l WHERE l #>> '{accountRule,source}' = 'unclassified' OR COALESCE(l ->> 'account', l ->> 'debitAccount') = ${UNCLASSIFIED_ACCOUNT_CODE})`.as('unclassified_lines'),
         // The learned rules behind the lines' accounts and the lines no learned rule set (#2379), as ruleFields reads them.
         sql<string[]>`(SELECT coalesce(array_agg(DISTINCT l #>> '{accountRule,ruleId}'), '{}') FROM jsonb_array_elements(CASE WHEN kind = ${PURCHASE_KIND} AND jsonb_typeof(payload -> 'lines') = 'array' THEN payload -> 'lines' ELSE '[]'::jsonb END) l WHERE l #>> '{accountRule,source}' = 'learned' AND l #>> '{accountRule,ruleId}' IS NOT NULL)`.as('learned_rule_ids'),
         sql<string>`(SELECT count(*) FROM jsonb_array_elements(CASE WHEN kind = ${PURCHASE_KIND} AND jsonb_typeof(payload -> 'lines') = 'array' THEN payload -> 'lines' ELSE '[]'::jsonb END) l WHERE l #>> '{accountRule,source}' IS DISTINCT FROM 'learned')`.as('other_rule_lines'),
@@ -419,6 +432,7 @@ export const inboxGet = defineQuery({
     const row = await ctx.trx
       .selectFrom('ludy_kernel.proposal')
       .selectAll()
+      .select(sql<string | null>`pg_catalog.to_char(decided_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('decided_at_iso'))
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
       .executeTakeFirst();
@@ -443,7 +457,7 @@ export const inboxGet = defineQuery({
     const own = row.extraction_id
       ? await ctx.trx
           .selectFrom('ludy_kernel.extraction')
-          .select(['version', 'file_id'])
+          .select(['version', 'file_id', extractionCreatedAtIso.as('created_at_iso')])
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', row.extraction_id)
           .executeTakeFirst()
@@ -457,11 +471,24 @@ export const inboxGet = defineQuery({
     const reading = latest?.inFlight === true || originalRun?.inFlight === true;
     // The run the screen reports: the latest run of the file the current revision was read from (the original XML
     // after a PDF->XML upgrade #2269, else the source file), so `version` and `proposalVersion` always belong to the
-    // same file (#2326). Only when a decided upgraded proposal starts re-reading its initial PDF does it show that
-    // in-flight PDF run (with proposalVersion: null).
-    const pdfReadingAfterDecision = readElsewhere && row.status !== 'pending' && latest?.inFlight === true;
-    const shown = readElsewhere ? (pdfReadingAfterDecision ? latest : originalRun) : latest;
-    const proposalVersion = readElsewhere && pdfReadingAfterDecision ? null : (own?.version ?? null);
+    // same file (#2326). Once an upgraded proposal has been decided, re-reading its initial PDF is allowed again: if
+    // that post-decision PDF re-read is in flight, went stale, or failed (while no XML re-read is in flight), surface
+    // it with `proposalVersion: null`, while keeping any earlier pre-upgrade PDF failure hidden behind `originalRun`.
+    const latestFailedOrStale =
+      latest !== undefined && (latest.status === 'failed' || (latest.status === 'pending' && !latest.inFlight));
+    const pdfAfterDecision =
+      readElsewhere &&
+      row.status !== 'pending' &&
+      latest !== undefined &&
+      (latest.inFlight ||
+        (latestFailedOrStale &&
+          originalRun?.inFlight !== true &&
+          own !== undefined &&
+          latest.createdAtIso > own.created_at_iso &&
+          (row.decided_at_iso === null || latest.createdAtIso >= row.decided_at_iso) &&
+          (originalRun === undefined || latest.createdAtIso > originalRun.createdAtIso)));
+    const shown = readElsewhere ? (pdfAfterDecision ? latest : originalRun) : latest;
+    const proposalVersion = readElsewhere && pdfAfterDecision ? null : (own?.version ?? null);
     // Reading the source file again is refused only while the proposal waits for a decision; once decided, a new reading of
     // it is allowed as for any proposal.
     const originalHolds = readElsewhere && row.status === 'pending';
@@ -608,14 +635,22 @@ export const inboxGet = defineQuery({
 });
 
 // The bank statements read from files that wait for a member to import or skip them (#2142, #2187), however many files came since:
-// the Inbox lists them apart from the recent files, which show only the newest. Callers omitting cursor and limit receive
-// the legacy array of at most 100 items; passing cursor or limit returns a keyset page with nextCursor and totalCount.
+// the Inbox lists them apart from the recent files, which show only the newest. Callers omitting cursor, limit and
+// countOnly receive the legacy array of at most 100 items; countOnly: true returns totalCount with an empty page
+// without hydrating rows; passing cursor or limit returns a keyset page with nextCursor and totalCount.
 export { STAGED_STATEMENTS_LIMIT };
 export const filesStaged = defineQuery({
   name: 'kernel.files.staged',
   input: zFilesStagedInput.optional().default({}),
   access: ALL,
   handler: async (ctx, input): Promise<FileStatus[] | StagedStatementsPage> => {
+    if (input.countOnly === true) {
+      return {
+        items: [],
+        nextCursor: null,
+        totalCount: await countStagedStatements(ctx),
+      };
+    }
     if (input.cursor === undefined && input.limit === undefined) {
       return (await fileStatuses(ctx, { staged: STAGED_STATEMENTS_LIMIT })).map((row) => row.status);
     }
@@ -761,7 +796,18 @@ export function kernelQueries(
   options: OrgDetailOptions & {
     overview?: readonly OverviewContribution[];
     apps?: OrgAppsOptions & Pick<HomeLayoutAppsOptions, 'entitlementsReader'>;
+    // Optional clock injection for time-sensitive queries such as kernel.conversation.youtube_comments (#3149).
+    now?: (() => Date) | undefined;
+    // Per-org daily Google/YouTube Data API quota cap across all of an org's YouTube channels (#3149).
+    youtubeOrgDailyBudget?: number | undefined;
   },
 ) {
-  return [orgDetailQuery(options), orgAppsQuery(options.apps ?? { shipped: [], deployment: [], entitlements: async () => ['full'] }), orgOverviewQuery({ contributions: options.overview ?? [] }), todayQuery(), todayWeeklyQuery(), sinceYesterdayQuery(), dealWithoutInvoiceQuery(), receivableWithOpenDealQuery(), supplierBankChangedQuery(), conversationUnansweredQuery(), contactAttentionQuery(), ...conversationSignalsQueries, streamCheck, inboxList, inboxGet, filesRecent, filesStaged, inboundRecent, inboundText, fileGet, ...archiveQueries, sessionsList, ...inviteQueries, ...offboardingQueries, ...agentQueries, ...channelQueries, ...extensionQueries, ...mcpQueries, ...conversationQueries, ...engageWakeQueries, ...mailQueries, ...proposalReminderQueries, ...taxCalendarQueries, ...legalEntityQueries, ...numberingQueries, ...roleQueries, ...calendarQueries, ...meetingPlatformQueries, ...timelineQueries, ...auditLogQueries, ...partyQueries, ...taxLookupQueries, ...notificationQueries, ...pushQueries, ...nativePushQueries, ...inboxItemQueries, ...savedViewQueries, ...todayMailQueries, ...homeLayoutQueries(options.apps ? { apps: options.apps } : {}), ...usageQueries, ...aiBudgetQueries, ...memberVyQueries];
+  const convQueries =
+    options.now !== undefined || options.youtubeOrgDailyBudget !== undefined
+      ? buildConversationQueries({
+          ...(options.now !== undefined ? { now: options.now } : {}),
+          ...(options.youtubeOrgDailyBudget !== undefined ? { youtubeOrgDailyBudget: options.youtubeOrgDailyBudget } : {}),
+        })
+      : conversationQueries;
+  return [orgDetailQuery(options), orgAppsQuery(options.apps ?? { shipped: [], deployment: [], entitlements: async () => ['full'] }), orgOverviewQuery({ contributions: options.overview ?? [] }), todayQuery(), todayWeeklyQuery(), sinceYesterdayQuery(), dealWithoutInvoiceQuery(), receivableWithOpenDealQuery(), supplierBankChangedQuery(), conversationUnansweredQuery(), contactAttentionQuery(), ...conversationSignalsQueries, streamCheck, inboxList, inboxGet, filesRecent, filesStaged, inboundRecent, inboundText, fileGet, ...archiveQueries, sessionsList, ...inviteQueries, ...offboardingQueries, ...agentQueries, ...channelQueries, ...extensionQueries, ...mcpQueries, ...convQueries, ...engageWakeQueries, ...mailQueries, ...proposalReminderQueries, ...taxCalendarQueries, ...legalEntityQueries, ...numberingQueries, ...roleQueries, ...calendarQueries, ...meetingPlatformQueries, ...timelineQueries, ...auditLogQueries, ...partyQueries, ...taxLookupQueries, ...notificationQueries, ...pushQueries, ...nativePushQueries, ...inboxItemQueries, ...savedViewQueries, ...todayMailQueries, ...homeLayoutQueries(options.apps ? { apps: options.apps } : {}), ...usageQueries, ...aiBudgetQueries, ...memberVyQueries, ...hrMinutesAttachQueries, ...coworkerChatQueries];
 }

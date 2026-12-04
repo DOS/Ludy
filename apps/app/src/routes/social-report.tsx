@@ -22,10 +22,9 @@ import { ChangeChip, EngagementRateCard, EngagementRateCell } from '../component
 import { useRatePhrase } from '../components/social-engagement-rate.tsx';
 import { OutsideChip } from '../components/social-external-posts.tsx';
 import { AccentRule, BrandMark, MadeWithLudy, accentStyle, useBrandTitle } from '../components/social-report-branding.tsx';
-import { ErrorText, Logo, Spinner } from '../components/ui.tsx';
+import { LoadError, Logo, Spinner } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiUrl } from '../lib/api-base.ts';
-import { errorMessage } from '../lib/api.ts';
 import { apiErrorFromResponse } from '../lib/errors.ts';
 import { usePrintInLight } from '../lib/print.ts';
 import { REPORT_METRICS, pageBlocks, type ReportBlock } from '../lib/social-report.ts';
@@ -309,7 +308,7 @@ export function SocialReportPage() {
         ) : page.isLoading ? (
           <Spinner />
         ) : page.error ? (
-          <ErrorText>{errorMessage(page.error)}</ErrorText>
+          <LoadError error={page.error} refetch={page.refetch} isFetching={page.isFetching} />
         ) : data ? (
           <>
             <AccentRule brand={brand} />

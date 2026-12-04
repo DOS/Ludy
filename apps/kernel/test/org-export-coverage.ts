@@ -6,7 +6,7 @@
 import { EXPORT_TABLES, OWNER_RUN_EXPORT_TABLES } from '@ludy/kernel';
 
 // The schemas the check covers: every crove_* schema with org_id tables. A new schema is a failure until its tables are decided (exported or named below).
-export const COVERED_SCHEMAS: readonly string[] = ['ludy_finance', 'ludy_kernel', 'ludy_crm', 'ludy_hr', 'ludy_meetings', 'ludy_notes', 'ludy_social', 'ludy_ads', 'ludy_projects', 'ludy_sign'];
+export const COVERED_SCHEMAS: readonly string[] = ['ludy_finance', 'ludy_kernel', 'ludy_crm', 'ludy_hr', 'ludy_meetings', 'ludy_notes', 'ludy_social', 'ludy_ads', 'ludy_projects', 'ludy_sign', 'ludy_email'];
 
 // The tables the export leaves out, with why (docs/runbooks/org-offboarding.md says the same in its export list).
 export const NOT_EXPORTED: Readonly<Record<string, string>> = {
@@ -28,6 +28,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_kernel.native_push_sent': 'worker delivery ledger of native push dispatches; no member data',
   'ludy_kernel.today_mail': "private to its member: a member's own daily mail setting is readable by that member alone",
   'ludy_kernel.member_home_layout': "private to its member: a member's own Global Home layout preference is readable by that member alone",
+  'ludy_kernel.member_coworker_thread': "private to its member: a member's own external coworker chat threads are readable by that member alone in a user context (#5681)",
   'ludy_kernel.calendar_connection': "private to its member: a member's own connected calendar account is readable by that member alone",
   'ludy_kernel.meeting_platform_connection': "private to its member: a member's own connected meeting platform account is readable by that member alone",
   'ludy_crm.booking_feed': "a member's calendar feed token (hash): a credential",
@@ -38,6 +39,9 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_finance.bank_feed_webhook_notice': "a signed provider notice waiting for the worker (a raw body: personal data), deleted when the worker claims it and, when older than ten minutes, by the next claim or the nightly sweep: machinery, definer-only",
   // Credentials: sealed or hashed, useless outside this deployment.
   'ludy_ads.ad_token_seal': 'sealed ad platform tokens: a credential',
+  'ludy_email.dkim_key': 'sealed DKIM private keys: a credential, definer-only',
+  'ludy_email.opt_in_token': 'single-use hashed double opt-in confirmation tokens (token_sha256 only): definer-only machinery',
+  'ludy_email.unsubscribe_revocation': 'hashed unsubscribe token revocation markers (token_sha256 only): definer-only machinery (#543)',
   'ludy_social.calendar_feed': "a calendar feed's token (hash): a credential, the row says nothing without it",
   'ludy_social.chat_alert_target': 'the sealed address of a chat alert: a credential',
   'ludy_meetings.chat_channel_target': 'the sealed address of a meeting chat channel: a credential',
@@ -51,11 +55,16 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_sign.signing_otp': 'email signing OTP hashes: short-lived credentials',
   'ludy_sign.template_direct_link': 'template direct signing link token hashes: credentials',
   'ludy_projects.roadmap_otp': 'public roadmap email OTP challenges and session claims: ephemeral credentials, definer-only',
+  'ludy_projects.portal_otp': 'client portal email OTP challenges and attempt counters: ephemeral credentials, definer-only',
   'ludy_projects.roadmap_subscriber': 'sealed public roadmap voter emails and unsubscribe token hashes: definer-only privacy boundary',
   'ludy_projects.github_webhook_hook': 'per-connection PAT GitHub webhook SHA-256 secret hashes and refusal counters: definer-only credential metadata',
   'ludy_projects.github_webhook_notice': 'transient raw GitHub webhook buffers deleted on worker claim and 10-minute sweep: definer-only machinery',
   'ludy_projects.github_sync_delivery': 'idempotent inbound/outbound GitHub sync delivery metadata ledger: definer-only operational machinery',
   'ludy_hr.attendance_qr_config': 'office attendance QR check-in SHA-256 secret hashes: operational credential config',
+  'ludy_hr.interview_booking_link': '1-time candidate interview slot-picker token hashes: credentials',
+  'ludy_hr.pulse_participation': 'keyed HMAC participation tokens preventing duplicate pulse eNPS submissions: definer-only privacy machinery',
+  'ludy_hr.pulse_response': 'de-identified anonymous pulse eNPS responses: never exported as individual rows to preserve < 5 respondent anonymity and prevent audit-timestamp correlation',
+  'ludy_hr.pulse_survey_secret': 'per-survey 256-bit HMAC keys for anonymous pulse participation tokens: definer-only credential machinery',
   // Private to one member by row security (no owner or admin path), or readable only through the meeting's recorder and reader checks.
   'ludy_social.notification': "private to its member: a member's own social notifications are readable by that member alone",
   'ludy_social.notification_mail_off': "private to its member: a member's own mail preference",
@@ -68,7 +77,10 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_meetings.meeting_brief_draft': "private to its member: pre-meeting facts drafts readable and writable only by that member",
   'ludy_meetings.morning_brief_lines': "private to its member: short-lived 36h Vy daily briefing prep lines readable only by that member and inside the render-time member_briefing context",
   'ludy_meetings.morning_notice': "private to its member: a member's own setting for the morning notice of the day's meetings (a time of day, a time zone, a language)",
+  'ludy_meetings.next_meeting_block': "the meeting's recorder only: per-meeting link to manual calendar blocks (#6239, which are exported via kernel.calendar_event); the system context is refused by RLS",
   'ludy_meetings.weekly_notice': "private to its member: a member's own setting for the weekly notice of the week's meetings (a Monday time of day, a time zone, a language)",
+  'ludy_meetings.sample_dismissal': "private to its member: a member's own write-once dismissal of the first-use sample meeting (#6178), read by that member in a user context; the system context is refused by RLS",
+  'ludy_meetings.minutes_hr_link': "id-only marker on an attendees-only meeting that published minutes were attached to HR (#5914, ADR-0063): readable only by the meeting's recorder, owners and admins in a user context (the system context reads none), and the HR copy itself is exported via hr.record_minutes",
   'ludy_meetings.minutes_link': "a link to the published minutes for people outside the org (#4822): a token hash is a credential, and a link names a meeting that its reader may not be allowed to read",
   'ludy_meetings.chat_post': "readable by the meeting's recorder alone, as the author",
   'ludy_meetings.chat_post_body': "the body of those posts: readable by the meeting's recorder alone",
@@ -116,6 +128,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_kernel.inbound_drop': 'drop counts of an inbound address: machinery',
   'ludy_kernel.meeting_platform_recording': "a meeting platform's recording list and staging keys: an import queue; the meeting it became is in meetings.meeting",
   'ludy_kernel.org_usage': 'the raw AI and usage metering rows the budget is computed from: machinery, not tenant records',
+  'ludy_kernel.org_coworker_entitlement': 'external coworker provisioning and gateway entitlement state (external_agent_id, external_grant_id): runtime machinery, ended when the org closes (#5681)',
   'ludy_kernel.outbox_archive': 'the list of archived outbox days: machinery',
   'ludy_kernel.outbox_held': 'the ids of events that wait while an app is off (ADR-0053): machinery',
   'ludy_kernel.outbox_event': 'the outbox: machinery, archived by the retention job',

@@ -16,11 +16,14 @@ import { zId } from './schemas.ts';
 export const BRIEF_DECISIONS_MAX = 8;
 export const BRIEF_ITEMS_MAX = 10;
 export const BRIEF_DEALS_MAX = 5;
+export const BRIEF_BILLS_MAX = 3;
+export const BRIEF_PAYABLE_CURRENCIES_MAX = 5;
+export const BRIEF_SUPPLIER_LINES_MAX = 1 + BRIEF_BILLS_MAX;
 // What goes to the model, and what it may write: two to three sentences ("Vy's two- or three-line summary").
-export const BRIEF_LINES_MAX = BRIEF_DECISIONS_MAX + BRIEF_ITEMS_MAX + BRIEF_DEALS_MAX;
+export const BRIEF_LINES_MAX = BRIEF_DECISIONS_MAX + BRIEF_ITEMS_MAX + BRIEF_DEALS_MAX + BRIEF_SUPPLIER_LINES_MAX;
 export const BRIEF_SENTENCES_MAX = 3;
 export const BRIEF_SENTENCE_CHARS_MAX = 400;
-// What one brief is expected to use (one short call over at most 23 short facts), for the cost shown before the member asks. An estimate, not a promise: the meter records what the provider reports.
+// What one brief is expected to use (one short call over at most 27 short facts), for the cost shown before the member asks. An estimate, not a promise: the meter records what the provider reports.
 export const BRIEF_ESTIMATE = { inputTokens: 1_800, outputTokens: 300 } as const;
 
 // The page is for a meeting the member reads, or for a calendar event of their own agenda (a meeting not recorded yet): exactly one of the two.
@@ -45,6 +48,36 @@ export const zBriefDeal = z.strictObject({
 });
 export type BriefDeal = z.infer<typeof zBriefDeal>;
 
+export const zBriefSupplierPayableTotal = z.strictObject({
+  currency: z.string().min(1).max(10),
+  amount: z.string().regex(/^\d+(?:\.\d+)?$/),
+});
+export type BriefSupplierPayableTotal = z.infer<typeof zBriefSupplierPayableTotal>;
+
+export const zBriefSupplierBill = z.strictObject({
+  id: zId,
+  number: z.string().max(100),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  total: z.string().regex(/^\d+(?:\.\d+)?$/),
+  currency: z.string().min(1).max(10),
+  paid: z.boolean(),
+});
+export type BriefSupplierBill = z.infer<typeof zBriefSupplierBill>;
+
+export const zBriefSupplier = z.strictObject({
+  partyId: zId,
+  payableCount: z.number().int().min(0),
+  payableTotals: z.array(zBriefSupplierPayableTotal).max(BRIEF_PAYABLE_CURRENCIES_MAX),
+  oldestPayableDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  recentBills: z.array(zBriefSupplierBill).max(BRIEF_BILLS_MAX),
+});
+export type BriefSupplier = z.infer<typeof zBriefSupplier>;
+
+export const zBriefSupplierSummaryInput = z.strictObject({ partyId: zId });
+export type BriefSupplierSummaryInput = z.infer<typeof zBriefSupplierSummaryInput>;
+export const zBriefSupplierSummaryOutput = z.strictObject({ supplier: zBriefSupplier.nullable() });
+export type BriefSupplierSummaryOutput = z.infer<typeof zBriefSupplierSummaryOutput>;
+
 export const zBriefFacts = z.strictObject({
   // The latest earlier meeting of the series that the caller reads, or null (no series, nothing earlier, or one the caller did not read: nothing of it, not even that it exists, is told).
   previous: z.strictObject({ meetingId: zId, title: z.string(), startedAt: z.string() }).nullable(),
@@ -52,10 +85,12 @@ export const zBriefFacts = z.strictObject({
   decisions: z.array(z.string()).max(BRIEF_DECISIONS_MAX),
   // The open items of the series (#3542): accepted ones with a task still open, and the ones nobody accepted as "chưa giao".
   items: z.array(zSeriesOpenItem).max(BRIEF_ITEMS_MAX),
-  // The customer linked to the meeting, else to the previous meeting of the series, and their open deals (none when the deployment has no CRM module).
+  // The customer or supplier linked to the meeting, else to the previous meeting of the series, and their open deals (none when the deployment has no CRM module).
   customer: z.strictObject({ partyId: zId, name: z.string() }).nullable(),
   deals: z.array(zBriefDeal).max(BRIEF_DEALS_MAX),
-  // Nothing to say: no decision, no open item and no open deal. The page then shows no brief at all.
+  // Unpaid payables and the last 3 purchase bills when the linked party is a supplier and the caller reads Finance.
+  supplier: zBriefSupplier.nullable().default(null),
+  // Nothing to say: no decision, no open item, no open deal and no supplier billing facts. The page then shows no brief at all.
   empty: z.boolean(),
 });
 export type BriefFacts = z.infer<typeof zBriefFacts>;
@@ -84,6 +119,7 @@ export const zDailyBriefFactsInput = z
     from: z.iso.datetime({ offset: true }),
     to: z.iso.datetime({ offset: true }),
     connectionIds: z.array(zId).max(20).optional(),
+    agendaId: zId.optional(),
   })
   .refine(
     (v) => {
@@ -99,6 +135,8 @@ export const zDailyBriefItem = z.strictObject({
   meetingId: zId.nullable(),
   startsAt: z.string(),
   brief: zBriefFacts,
+  crmChecked: z.boolean(),
+  sourceKey: z.string().regex(/^[0-9a-f]{64}$/),
 });
 export type DailyBriefItem = z.infer<typeof zDailyBriefItem>;
 export const zDailyBriefFacts = z.strictObject({
@@ -110,12 +148,12 @@ export type DailyBriefFacts = z.infer<typeof zDailyBriefFacts>;
 // The numbered facts
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-// Where a fact comes from, so the page can link to it: the previous meeting (a decision or an item) or a deal.
-export type BriefSource = { type: 'meeting'; id: string } | { type: 'deal'; id: string };
+// Where a fact comes from, so the page can link to it: the previous meeting (a decision or an item), a deal, or a supplier.
+export type BriefSource = { type: 'meeting'; id: string } | { type: 'deal'; id: string } | { type: 'supplier'; id: string };
 export interface BriefLine {
   // Counting from 1: the number a sentence cites.
   n: number;
-  kind: 'decision' | 'item' | 'deal';
+  kind: 'decision' | 'item' | 'deal' | 'supplier_payable' | 'supplier_bill';
   // The fact as the model is given it (English words around the data, which stays as people wrote it).
   text: string;
   source: BriefSource;
@@ -139,8 +177,8 @@ export function groupedAmount(amount: string): string {
 const STATUS_TEXT: Record<string, string> = { todo: 'to do', in_progress: 'in progress', waiting: 'waiting', in_review: 'in review' };
 
 /**
- * The facts of a brief as numbered lines, in a fixed order (decisions, open items, open deals), each with its source. The model is given exactly these lines, a sentence cites their numbers, and
- * the page lists the same lines: so a citation can only name a fact the member can see. Pure.
+ * The facts of a brief as numbered lines, in a fixed order (decisions, open items, open deals, supplier payables and recent bills), each with its source. The model is given exactly these lines, a sentence
+ * cites their numbers, and the page lists the same lines: so a citation can only name a fact the member can see. Pure.
  */
 export function briefLines(facts: BriefFacts): BriefLine[] {
   const lines: Omit<BriefLine, 'n'>[] = [];
@@ -162,6 +200,29 @@ export function briefLines(facts: BriefFacts): BriefLine[] {
     const parts = [`stage: ${oneLine(deal.stage, 100)}`, ...(deal.amount !== null ? [`amount: ${groupedAmount(deal.amount)} VND`] : []), ...(deal.expectedClose !== null ? [`expected close: ${deal.expectedClose}`] : [])];
     const who = facts.customer ? ` for ${oneLine(facts.customer.name, 100)}` : '';
     lines.push({ kind: 'deal', text: `Open deal${who}: ${oneLine(deal.title, TEXT_CHARS)} (${parts.join('; ')})`, source: { type: 'deal', id: deal.id } });
+  }
+  if (facts.supplier !== null) {
+    const supplierSource: BriefSource = { type: 'supplier', id: facts.supplier.partyId };
+    const who = facts.customer ? ` for ${oneLine(facts.customer.name, 100)}` : '';
+    if (facts.supplier.payableCount > 0 && facts.supplier.payableTotals.length > 0) {
+      const totals = facts.supplier.payableTotals.map((t) => `${groupedAmount(t.amount)} ${oneLine(t.currency, 10)}`).join(', ');
+      const parts = [
+        totals,
+        `${facts.supplier.payableCount} unpaid ${facts.supplier.payableCount === 1 ? 'bill' : 'bills'}`,
+        ...(facts.supplier.oldestPayableDate !== null ? [`since ${facts.supplier.oldestPayableDate}`] : []),
+      ];
+      lines.push({ kind: 'supplier_payable', text: `Supplier payable${who}: ${parts.join('; ')}`, source: supplierSource });
+    }
+    for (const bill of facts.supplier.recentBills.slice(0, BRIEF_BILLS_MAX)) {
+      const num = oneLine(bill.number, 60);
+      const parts = [
+        ...(num !== '' ? [`number: ${num}`] : []),
+        `date: ${bill.date}`,
+        `total: ${groupedAmount(bill.total)} ${oneLine(bill.currency, 10)}`,
+        bill.paid ? 'paid' : 'unpaid',
+      ];
+      lines.push({ kind: 'supplier_bill', text: `Recent supplier bill${who}: ${parts.join('; ')}`, source: supplierSource });
+    }
   }
   return lines.slice(0, BRIEF_LINES_MAX).map((line, index) => ({ ...line, n: index + 1 }));
 }

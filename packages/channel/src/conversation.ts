@@ -24,6 +24,9 @@ export interface InboundConversationEvent {
   hidden?: boolean | undefined;
   // A hide or unhide notice that carried no comment text: updates an existing comment when found, and never creates a blank one when not.
   hiddenOnly?: boolean | undefined;
+  // A reply fetched from a deferred thread outside the main poll pages: attaches only when the thread still exists in storage,
+  // so a thread erased since the poll deferred it is never recreated by a co-commenter's reply.
+  existingOnly?: boolean | undefined;
   // The images the message carries (CV5c, #2357): by the platform's address, or, where the bytes need the connection's token (WhatsApp's media id,
   // #3131), by a provider-scoped reference that is not a URL and holds no token (exactly one of `url` and `mediaRef`). Either is personal data the worker
   // uses once and the core clears, so it is never logged, never put in a job and never kept past the fetch (six days at the most).
@@ -78,7 +81,8 @@ export class ConversationNoticeError extends Error {
 export type ConversationErrorKind = 'token_expired' | 'permission' | 'bad_request' | 'rate_limited' | 'transient';
 
 export type ConversationCallResult =
-  | { kind: 'accepted'; externalId: string }
+  // `recipientId`: for a comment private reply, the customer's PSID/IGSID returned by the platform so follow-up DMs link to the thread.
+  | { kind: 'accepted'; externalId: string; recipientId?: string }
   | { kind: 'rejected'; error: ConversationErrorKind; code?: string; retryAt?: Date }
   | { kind: 'unknown'; code?: string };
 
@@ -124,6 +128,20 @@ export type ConversationProfileResult =
   // `retry`: worth asking again later (a network failure, a rate limit); else a refusal that asking again will not change.
   | { kind: 'failed'; retry: boolean; code?: string };
 
+export interface ConversationDeferredThread {
+  id: string;
+  videoId: string;
+  since: string;
+}
+
+// Pagination cursor state carried across polls for adapters whose moderation status checks span multiple pages (YouTube, #2331).
+export interface ConversationUncertainPageState {
+  heldPageToken?: string;
+  targets?: Record<string, string>;
+  preferTargets?: boolean;
+  deferredThreads?: ConversationDeferredThread[];
+}
+
 // The recent history of the account's chats, read to fill what the webhook did not bring (CV5b, #2329).
 export interface ConversationHistoryInput {
   externalAccountId: string;
@@ -133,14 +151,47 @@ export interface ConversationHistoryInput {
   since: Date;
   // The most chats read in one pass.
   maxChats: number;
+  // Granted OAuth scopes of the connection, when the adapter uses them to scope webhook re-subscription or skip comment reads on DM-only grants.
+  scopes?: readonly string[] | undefined;
+  // Comment ids on this connection currently in hide_uncertain so adapters that default list endpoints to
+  // published comments (YouTube) can check confirmed moderationStatus by id within the poll budget.
+  uncertainComments?: readonly { messageId: string; threadId: string; postId: string | null }[] | undefined;
+  // Saved pageTokens from prior polls when uncertain comments or heldForReview exceed one page (#2331).
+  uncertainPages?: ConversationUncertainPageState | undefined;
+  uncertainPagesVersion?: string | undefined;
+}
+export interface ConversationUncheckableTarget {
+  target: string;
+  messageIds: string[];
+  permanent: boolean;
 }
 export type ConversationHistoryResult =
   // `complete`: every chat read reached back to `since` (or its beginning), so no gap is left; `oldest` is the date of the oldest
   // message that was read (null when none).
   // `units`: the platform's quota units the pass spent, for a provider that meters its API (YouTube, #3134); the kernel counts them against the day's budget.
-  | { kind: 'ok'; events: InboundConversationEvent[]; complete: boolean; oldest: string | null; units?: number }
+  // `quotaUntil`: when a partial pass hit YouTube's quota mid-way after reading events, keep the events and block further calls until reset.
+  | {
+      kind: 'ok';
+      events: InboundConversationEvent[];
+      complete: boolean;
+      oldest: string | null;
+      units?: number;
+      quotaUntil?: Date;
+      uncertainCheckedUntil?: string | null;
+      uncertainPages?: ConversationUncertainPageState;
+      uncheckableTargets?: ConversationUncheckableTarget[];
+    }
   // `quotaUntil`: the platform refused for its quota, which resets at that time; nothing is asked before it.
-  | { kind: 'failed'; retry: boolean; code?: string; units?: number; quotaUntil?: Date };
+  | {
+      kind: 'failed';
+      retry: boolean;
+      code?: string;
+      units?: number;
+      quotaUntil?: Date;
+      uncertainCheckedUntil?: string | null;
+      uncertainPages?: ConversationUncertainPageState;
+      uncheckableTargets?: ConversationUncheckableTarget[];
+    };
 
 // Turning a provider's chats on or off at the platform (Telegram bot chats, #3132): the webhook is pointed at the deployment or taken away. The
 // adapter builds the webhook's address and secret from the connection's hook, the deployment's public address and the key the broker derives for

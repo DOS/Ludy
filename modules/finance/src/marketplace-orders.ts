@@ -18,6 +18,7 @@ import { STAGED_STATEMENT_MAX_BYTES, zId, zMarketplaceAssign, zMarketplaceOrders
 import { DomainError, defineCommand, defineQuery, readVerified, type BlobStore, type CommandContext, type QueryContext, type Runtime } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { readWithSavedColumns } from './marketplace-column-apply.ts';
+import { isMarketplaceAutoConfirmEligible } from './marketplace-connections.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
 import { pickCandidates } from './domain/stock-low.ts';
@@ -147,16 +148,16 @@ async function matchSkus(ctx: Pick<QueryContext, 'trx' | 'orgId'>, legalEntityId
 
 // The newest run of a file when it is a staged order report: the run a member decides. `lock`: the file row and the run are locked for the decision (the order a re-read and a record
 // take them in, as for a bank statement).
-async function stagedRun(ctx: QueryContext, fileId: string, lock: boolean): Promise<{ summary: MarketplaceSummary; platform: Platform; lines: StagedLine[]; legalEntityId: string | null; sha256: string } | null> {
+async function stagedRun(ctx: QueryContext, fileId: string, lock: boolean): Promise<{ id: string; version: number; recordedBySystem: boolean; summary: MarketplaceSummary; platform: Platform; profileVersion: string; lines: StagedLine[]; legalEntityId: string | null; sha256: string } | null> {
   const file = await ctx.trx.selectFrom('ludy_kernel.file').select(['id', 'sha256']).where('org_id', '=', ctx.orgId).where('id', '=', fileId).$if(lock, (qb) => qb.forUpdate()).executeTakeFirst();
   if (!file) return null;
-  let query = ctx.trx.selectFrom('ludy_kernel.extraction').select(['result', 'status', 'legal_entity_id']).where('org_id', '=', ctx.orgId).where('file_id', '=', fileId).orderBy('version', 'desc').limit(1);
+  let query = ctx.trx.selectFrom('ludy_kernel.extraction').select(['id', 'version', 'recorded_by_system', 'result', 'status', 'legal_entity_id']).where('org_id', '=', ctx.orgId).where('file_id', '=', fileId).orderBy('version', 'desc').limit(1);
   if (lock) query = query.forUpdate();
   const run = await query.executeTakeFirst();
   if (!run || run.status !== 'done') return null;
   const parsed = zStagedResult.safeParse(run.result);
   if (!parsed.success || parsed.data.summary.state !== 'staged' || !parsed.data.lines) return null;
-  return { summary: parsed.data.summary, platform: parsed.data.summary.platform, lines: parsed.data.lines, legalEntityId: run.legal_entity_id ?? null, sha256: file.sha256 };
+  return { id: run.id, version: run.version, recordedBySystem: run.recorded_by_system, summary: parsed.data.summary, platform: parsed.data.summary.platform, profileVersion: parsed.data.summary.profileVersion, lines: parsed.data.lines, legalEntityId: run.legal_entity_id ?? null, sha256: file.sha256 };
 }
 
 const lockReport = (ctx: QueryContext, fileId: string) => sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.marketplace.report:${ctx.orgId}:${fileId}`}, 0))`.execute(ctx.trx);
@@ -164,11 +165,13 @@ const pgCode = (error: unknown) => (error as { code?: string } | null)?.code;
 const notStaged = () => new DomainError('MARKETPLACE_NOT_STAGED', 409, 'Báo cáo này đã được xử lý hoặc đã được đọc lại; hãy tải lại danh sách');
 
 type OrderKey = { platform: Platform; orderNo: string; lineKey: string };
+type KnownLine = { id: string; stage: Stage; lostParcel: boolean; quantity: string; sku: string | null; shippedAt: string | null; deliveredAt: string | null; orderedAt: string | null; attempt: number };
 const keyOf = (k: OrderKey) => `${k.platform}\u0000${k.orderNo}\u0000${k.lineKey}`;
+const compareCodeUnits = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 // The lines of this entity the report names, as the org holds them now, by (platform, order number, line).
 async function knownLines(ctx: Pick<QueryContext, 'trx' | 'orgId'>, legalEntityId: string, platform: Platform, orderNos: readonly string[]) {
-  const map = new Map<string, { id: string; stage: Stage; lostParcel: boolean; quantity: string; sku: string | null; shippedAt: string | null; deliveredAt: string | null; orderedAt: string | null; attempt: number }>();
+  const map = new Map<string, KnownLine>();
   for (let i = 0; i < orderNos.length; i += 1000) {
     const rows = await ctx.trx
       .selectFrom('ludy_finance.channel_order_line as l')
@@ -405,12 +408,27 @@ export const marketplaceConfirm = defineCommand({
   sideEffect: 'internal',
   access: IMPORTERS,
   handler: async (ctx, input): Promise<MarketplaceConfirmResult> => {
-    if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới nhập được báo cáo đơn hàng');
+    if (ctx.actor.type !== 'user' && ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới nhập được báo cáo đơn hàng');
+    }
     await lockReport(ctx, input.fileId);
     const staged = await stagedRun(ctx, input.fileId, true);
     if (!staged) throw notStaged();
     const legalEntityId = await resolveLegalEntity(ctx, staged.legalEntityId);
     const platform = staged.platform;
+    if (ctx.actor.type === 'system') {
+      if (staged.version !== 1 || !staged.recordedBySystem) {
+        throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới nhập được báo cáo đơn hàng');
+      }
+      const eligible = await isMarketplaceAutoConfirmEligible(ctx, {
+        fileId: input.fileId,
+        platform,
+        profileVersion: staged.profileVersion,
+        legalEntityId,
+        lock: true,
+      });
+      if (!eligible) throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới nhập được báo cáo đơn hàng');
+    }
     const today = await databaseToday(ctx.trx);
     const known = await knownLines(ctx, legalEntityId, platform, [...new Set(staged.lines.map((l) => l.orderNo))]);
     const orderIds = new Map<string, string>();
@@ -421,55 +439,100 @@ export const marketplaceConfirm = defineCommand({
     let stockMoves = 0;
     // The lock is per report, so another member confirming an overlapping report at the same moment can reach the same new line or the same stock move first: that meets a unique index.
     try {
+      // Lock matched existing lines up front in ascending id order so concurrent overlapping confirms cannot deadlock,
+      // and refresh their live columns so stale pre-lock reads cannot attempt a backwards stage transition.
+      const matchedById = new Map<string, KnownLine>();
+      for (const line of staged.lines) {
+        const was = known.get(keyOf({ platform, orderNo: line.orderNo, lineKey: line.lineKey }));
+        if (was) matchedById.set(was.id, was);
+      }
+      if (matchedById.size > 0) {
+        const idsToLock = [...matchedById.keys()].sort();
+        const locked = await ctx.trx
+          .selectFrom('ludy_finance.channel_order_line')
+          .select(['id', 'stage', 'lost_parcel', 'shipped_at', 'delivered_at', 'attempt'])
+          .where('org_id', '=', ctx.orgId)
+          .where(sql<boolean>`id = ANY(${sql.val(idsToLock)}::uuid[])`)
+          .orderBy('id', 'asc')
+          .forUpdate()
+          .execute();
+        for (const r of locked) {
+          const was = matchedById.get(r.id);
+          if (!was) continue;
+          was.stage = r.stage;
+          was.lostParcel = r.lost_parcel;
+          was.shippedAt = r.shipped_at === null ? null : String(r.shipped_at).slice(0, 10);
+          was.deliveredAt = r.delivered_at === null ? null : String(r.delivered_at).slice(0, 10);
+          was.attempt = r.attempt;
+        }
+      }
+      const pendingNewLines: StagedLine[] = [];
       for (const line of staged.lines) {
         const key = keyOf({ platform, orderNo: line.orderNo, lineKey: line.lineKey });
         const was = known.get(key);
-        if (was) {
-          // The delivery day is kept only for a delivery that happened: a line reported completed, or one that was completed and then came back. A line that goes from shipped to returned
-          // is a failed delivery (the parcel came back to the seller): whatever day the platform gives it, none is written.
-          const progress = lineProgress(was, line);
-          const deliveredAt = was.deliveredAt === null && line.deliveredAt !== null && (progress.nextStage === 'completed' || (progress.nextStage === 'returned' && was.stage === 'completed')) ? line.deliveredAt : null;
-          if (progress.advance) {
-            // The shipping day and the delivery day are set once; a later report can give them, never change them.
-            await ctx.trx
-              .updateTable('ludy_finance.channel_order_line')
-              .set({
-                stage: progress.nextStage,
-                ...(progress.nextLostParcel !== was.lostParcel ? { lost_parcel: progress.nextLostParcel } : {}),
-                ...(was.shippedAt === null && line.shippedAt !== null ? { shipped_at: line.shippedAt } : {}),
-                // coalesce: another confirmation that stored a day first keeps its day (the table refuses a change, which would fail this whole confirm).
-                ...(deliveredAt !== null ? { delivered_at: sql<string>`coalesce(delivered_at, ${deliveredAt}::date)` } : {}),
-                updated_at: ctx.now,
-              })
-              .where('org_id', '=', ctx.orgId)
-              .where('id', '=', was.id)
-              .execute();
-            updatedLines += 1;
-            touched.push({ id: was.id, stage: progress.nextStage, quantity: was.quantity, shippedAt: was.shippedAt ?? line.shippedAt, orderedAt: was.orderedAt ?? line.orderedAt, sku: was.sku, attempt: was.attempt });
-          } else {
-            // A line that is already completed and has no delivery day yet takes it from a report that says it is completed (the earlier file had no completion column).
-            if (was.deliveredAt === null && line.deliveredAt !== null && was.stage === 'completed' && line.stage === 'completed') {
-              await ctx.trx
-                .updateTable('ludy_finance.channel_order_line')
-                .set({ delivered_at: line.deliveredAt, updated_at: ctx.now })
-                .where('org_id', '=', ctx.orgId)
-                .where('id', '=', was.id)
-                // A day another confirmation stored first is kept.
-                .where('delivered_at', 'is', null)
-                .execute();
-              updatedLines += 1;
-              touched.push({ id: was.id, stage: was.stage, quantity: was.quantity, shippedAt: was.shippedAt, orderedAt: was.orderedAt ?? line.orderedAt, sku: was.sku, attempt: was.attempt });
-              continue;
-            }
-            duplicateLines += 1;
-            // A line known and unchanged may still have stock to move (the item was assigned since).
-            touched.push({ id: was.id, stage: was.stage, quantity: was.quantity, shippedAt: was.shippedAt, orderedAt: was.orderedAt ?? line.orderedAt, sku: was.sku, attempt: was.attempt });
-          }
+        if (!was) {
+          pendingNewLines.push(line);
           continue;
         }
+        // The delivery day is kept only for a delivery that happened: a line reported completed, or one that was completed and then came back. A line that goes from shipped to returned
+        // is a failed delivery (the parcel came back to the seller): whatever day the platform gives it, none is written.
+        const progress = lineProgress(was, line);
+        const deliveredAt = was.deliveredAt === null && line.deliveredAt !== null && (progress.nextStage === 'completed' || (progress.nextStage === 'returned' && was.stage === 'completed')) ? line.deliveredAt : null;
+        if (progress.advance) {
+          // The shipping day and the delivery day are set once; a later report can give them, never change them.
+          await ctx.trx
+            .updateTable('ludy_finance.channel_order_line')
+            .set({
+              stage: progress.nextStage,
+              ...(progress.nextLostParcel !== was.lostParcel ? { lost_parcel: progress.nextLostParcel } : {}),
+              ...(was.shippedAt === null && line.shippedAt !== null ? { shipped_at: line.shippedAt } : {}),
+              // coalesce: another confirmation that stored a day first keeps its day (the table refuses a change, which would fail this whole confirm).
+              ...(deliveredAt !== null ? { delivered_at: sql<string>`coalesce(delivered_at, ${deliveredAt}::date)` } : {}),
+              updated_at: sql<Date>`pg_catalog.now()`,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', was.id)
+            .execute();
+          updatedLines += 1;
+          was.stage = progress.nextStage;
+          was.lostParcel = progress.nextLostParcel;
+          if (was.shippedAt === null && line.shippedAt !== null) was.shippedAt = line.shippedAt;
+          if (deliveredAt !== null && was.deliveredAt === null) was.deliveredAt = deliveredAt;
+          touched.push({ id: was.id, stage: progress.nextStage, quantity: was.quantity, shippedAt: was.shippedAt, orderedAt: was.orderedAt ?? line.orderedAt, sku: was.sku, attempt: was.attempt });
+          continue;
+        }
+        // A line that is already completed and has no delivery day yet takes it from a report that says it is completed (the earlier file had no completion column).
+        if (was.deliveredAt === null && line.deliveredAt !== null && was.stage === 'completed' && line.stage === 'completed') {
+          await ctx.trx
+            .updateTable('ludy_finance.channel_order_line')
+            .set({ delivered_at: line.deliveredAt, updated_at: sql<Date>`pg_catalog.now()` })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', was.id)
+            // A day another confirmation stored first is kept.
+            .where('delivered_at', 'is', null)
+            .execute();
+          updatedLines += 1;
+          was.deliveredAt = line.deliveredAt;
+          touched.push({ id: was.id, stage: was.stage, quantity: was.quantity, shippedAt: was.shippedAt, orderedAt: was.orderedAt ?? line.orderedAt, sku: was.sku, attempt: was.attempt });
+          continue;
+        }
+        duplicateLines += 1;
+        // A line known and unchanged may still have stock to move (the item was assigned since).
+        touched.push({ id: was.id, stage: was.stage, quantity: was.quantity, shippedAt: was.shippedAt, orderedAt: was.orderedAt ?? line.orderedAt, sku: was.sku, attempt: was.attempt });
+      }
+      // Insert brand-new orders and lines in deterministic canonical (orderNo, lineKey) ascending order so concurrent initial
+      // confirms never contend in opposite order on channel_order_no_uq or channel_order_line_key_uq.
+      pendingNewLines.sort((a, b) => compareCodeUnits(a.orderNo, b.orderNo) || compareCodeUnits(a.lineKey, b.lineKey) || a.rowNo - b.rowNo);
+      const orderedAtByOrderNo = new Map<string, string | null>();
+      for (const line of pendingNewLines) {
+        if (!orderedAtByOrderNo.has(line.orderNo) || orderedAtByOrderNo.get(line.orderNo) === null) {
+          orderedAtByOrderNo.set(line.orderNo, line.orderedAt);
+        }
+      }
+      for (const line of pendingNewLines) {
         let orderId = orderIds.get(line.orderNo);
         if (!orderId) {
-          orderId = await ensureOrder(ctx, legalEntityId, platform, line.orderNo, line.orderedAt);
+          orderId = await ensureOrder(ctx, legalEntityId, platform, line.orderNo, orderedAtByOrderNo.get(line.orderNo) ?? null);
           orderIds.set(line.orderNo, orderId);
         }
         const row = await ctx.trx
@@ -494,16 +557,17 @@ export const marketplaceConfirm = defineCommand({
           .returning('id')
           .executeTakeFirstOrThrow();
         newLines += 1;
-        touched.push({ id: row.id, stage: line.stage, quantity: line.quantity, shippedAt: line.shippedAt, orderedAt: line.orderedAt, sku: line.sku, attempt: 1 });
+        touched.push({ id: row.id, stage: line.stage, quantity: line.quantity, shippedAt: line.shippedAt, orderedAt: orderedAtByOrderNo.get(line.orderNo) ?? line.orderedAt, sku: line.sku, attempt: 1 });
       }
       // Stock: the lines that move it and name an item, each once.
       // The lines are held, in order, and their live attempt read again: a line taken back from its item since the report was read is at its next attempt now (#2633).
       if (touched.length > 0) {
+        const touchedIds = [...new Set(touched.map((l) => l.id))].sort();
         const live = await ctx.trx
           .selectFrom('ludy_finance.channel_order_line')
           .select(['id', 'attempt'])
           .where('org_id', '=', ctx.orgId)
-          .where('id', 'in', touched.map((l) => l.id))
+          .where(sql<boolean>`id = ANY(${sql.val(touchedIds)}::uuid[])`)
           .orderBy('id')
           .forUpdate()
           .execute();
@@ -517,7 +581,27 @@ export const marketplaceConfirm = defineCommand({
       throw error;
     }
     await ctx.run('kernel.extraction.statement_state', { fileId: input.fileId, state: 'imported', newLines, duplicateLines: duplicateLines + updatedLines });
-    ctx.audit({ fileId: input.fileId, platform, newLines, updatedLines, duplicateLines, stockMoves });
+    const auditFileId = input.fileId.toLowerCase();
+    const auditEntityId = legalEntityId.toLowerCase();
+    const stagedId = staged.id;
+    const stagedVersion = staged.version;
+    const profileVersion = staged.profileVersion;
+    const systemAutoConfirm = ctx.actor.type === 'system' ? true : undefined;
+    const systemComponent = ctx.actor.type === 'system' ? ctx.actor.component : undefined;
+    ctx.audit({
+      fileId: auditFileId,
+      legalEntityId: auditEntityId,
+      stagedExtractionId: stagedId,
+      stagedVersion,
+      platform,
+      profileVersion,
+      newLines,
+      updatedLines,
+      duplicateLines,
+      stockMoves,
+      system_auto_confirm: systemAutoConfirm,
+      component: systemComponent,
+    });
     return { newLines, updatedLines, duplicateLines, stockMoves };
   },
 });
@@ -569,12 +653,34 @@ const TOO_BIG = 'Báo cáo có quá nhiều dữ liệu để chờ nhập (tố
 // handled is true when the file's read is recorded here (staged, or a failed read with the reason), false when it is no order report and the caller goes on as before. A report
 // that could not be read in full (a row with an amount, a quantity, a date or an id that does not read) is recorded as failed with the rows, and nothing is staged: a layout the
 // profile does not know shows what it could not read, and stores nothing.
+// Runtime wraps transient DB/contention errors into DomainError (INTERNAL 500, OVERLOADED 503, RETRY 409, MARKETPLACE_BUSY 409).
+// Retry those up to EXTRACT_LIMIT_RETRIES; business refusals (FORBIDDEN, NOT_STAGED, STOCK_COUNT_MOVE_DATE, etc.) leave the report safely staged in the Inbox (#2802).
+const isTransientAutoConfirmError = (error: unknown): boolean =>
+  !(error instanceof DomainError) || error.status >= 500 || error.code === 'RETRY' || error.code === 'MARKETPLACE_BUSY';
+
+async function tryAutoConfirm(runtime: Runtime, actor: typeof MARKETPLACE_ACTOR, orgId: string, fileId: string, attempt: number): Promise<boolean> {
+  try {
+    const check = await runtime.query<{ eligible: boolean }>('finance.marketplace_connection.auto_confirm_eligible', { fileId }, { actor, orgId });
+    if (!check.eligible) return false;
+    await runtime.execute('finance.marketplace.confirm', { fileId }, { actor, orgId });
+    return true;
+  } catch (error) {
+    if (isTransientAutoConfirmError(error) && attempt < EXTRACT_LIMIT_RETRIES) throw error;
+    const reason = error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'unknown';
+    console.warn(`[marketplace] auto-confirm skipped for ${fileId.slice(0, 8)}: ${reason}`);
+    return true;
+  }
+}
+
 export async function readMarketplaceFile(deps: MarketplaceFileDeps, orgId: string, fileId: string, attempt = 0, version?: number): Promise<{ handled: boolean; notIncome?: true }> {
   const actor = MARKETPLACE_ACTOR;
   const file = await deps.runtime.query<ReportFileSource | null>('finance.extraction.file', { fileId, ...(version === undefined ? {} : { version }) }, { actor: { type: 'system', component: 'finance.extract' }, orgId });
   if (!file || ![ZIP, XLSX, CSV].includes(file.content_type)) return { handled: false };
-  // Already read, or a re-read that is no longer pending: not this reader's to take; the next reader finds the same and ends the job.
-  if (version === undefined ? file.hasExtraction : !file.due) return { handled: false };
+  // Already read, or a re-read that is no longer pending: recover auto-confirm if a worker crashed between staging and confirming (#2802), otherwise let the next reader end the job.
+  if (version === undefined && file.hasExtraction) {
+    return { handled: await tryAutoConfirm(deps.runtime, actor, orgId, fileId, attempt) };
+  }
+  if (version !== undefined && !file.due) return { handled: false };
   const record = (status: 'done' | 'failed', fields: { error: string | null; result?: unknown; summary?: string }) =>
     deps.runtime.execute(
       'kernel.extraction.record',
@@ -634,6 +740,9 @@ export async function readMarketplaceFile(deps: MarketplaceFileDeps, orgId: stri
     return { handled: true };
   }
   await record('done', { error: null, result, summary: `Báo cáo đơn hàng ${orders.platform} chờ nhập: ${summary.orders} đơn, ${summary.lines} dòng` });
+  if (version === undefined) {
+    await tryAutoConfirm(deps.runtime, actor, orgId, fileId, attempt);
+  }
   return { handled: true };
 }
 

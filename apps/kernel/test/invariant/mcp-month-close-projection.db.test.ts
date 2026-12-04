@@ -27,7 +27,7 @@ const SECRETS = ['Đề xuất bí mật', 'Ông Nam', 'chuyển khoản bí m�
 const DROPPED = ['legalEntityId', 'note', 'text', 'direction'];
 
 suite('the privacy pin of finance.mcp.month_close (#5346)', () => {
-  const dbName = `crove_test_mcp_close_pin_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_mcp_close_pin_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -52,16 +52,16 @@ suite('the privacy pin of finance.mcp.month_close (#5346)', () => {
     const owner = await identity('owner');
     const { orgId } = await createOrg(rt, user(owner), `Org ${randomUUID().slice(0, 6)}`);
     const [member, branchAdmin, branchMember] = [await identity('member'), await identity('branch'), await identity('branchmember')];
-    const entity = (await rows<{ id: string }>('SELECT id FROM crove_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId]))[0]?.id as string;
-    await rows("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'admin'), ($1, $4, 'member')", [orgId, member, branchAdmin, branchMember]);
+    const entity = (await rows<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId]))[0]?.id as string;
+    await rows("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'admin'), ($1, $4, 'member')", [orgId, member, branchAdmin, branchMember]);
     if (withBranch) {
-      const branch = (await rows<{ id: string }>("INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id", [orgId, owner]))[0]?.id as string;
-      await rows("INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4), ($1, $5, 'external_accountant', $3, $4)", [orgId, branchAdmin, branch, owner, branchMember]);
+      const branch = (await rows<{ id: string }>("INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id", [orgId, owner]))[0]?.id as string;
+      await rows("INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4), ($1, $5, 'external_accountant', $3, $4)", [orgId, branchAdmin, branch, owner, branchMember]);
     }
     const grant = async (userId: string, kind: 'company' | 'member' = 'company') => {
       const id = randomUUID();
       await rows(
-        `INSERT INTO crove_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+        `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
          VALUES ($1, $2, $3, $5, 'Test client', 'client.example.com', ARRAY['ludy.read'], $4, now(), now() + interval '30 days', $3, $6, ${kind === 'member' ? '$3' : 'NULL'})`,
         [orgId, id, userId, `oauth-${id}`, `client-${id}`, kind],
       );
@@ -69,11 +69,11 @@ suite('the privacy pin of finance.mcp.month_close (#5346)', () => {
     };
     // Planted on purpose: a pending proposal dated in March 2026 with words in its title and payload, and a bank line of March that no entry books, with text and an amount.
     await rows(
-      `INSERT INTO crove_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors)
+      `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors)
        VALUES ($1, 'finance.journal_voucher', 'finance.journal_voucher.record', 'Đề xuất bí mật Ông Nam', $2, ARRAY[$3::uuid], '[]')`,
       [orgId, JSON.stringify({ date: '2026-03-10', memo: 'secret supplier', lines: [] }), owner],
     );
-    await rows(`INSERT INTO crove_finance.bank_line (org_id, bank_account, import_id, position, value_date, description, amount) VALUES ($1, '1121', $2, 1, DATE '2026-03-12', 'chuyển khoản bí mật Ông Nam', 500000)`, [orgId, randomUUID()]);
+    await rows(`INSERT INTO ludy_finance.bank_line (org_id, bank_account, import_id, position, value_date, description, amount) VALUES ($1, '1121', $2, 1, DATE '2026-03-12', 'chuyển khoản bí mật Ông Nam', 500000)`, [orgId, randomUUID()]);
     const read = async (userId: string, input: unknown = { month: '2026-03' }) => rt.query<Record<string, unknown>>('finance.mcp.month_close', input, { actor: mcp(userId, await grant(userId)), orgId });
     return { orgId, owner, member, branchAdmin, branchMember, entity, grant, read };
   }
@@ -88,9 +88,9 @@ suite('the privacy pin of finance.mcp.month_close (#5346)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
     db = createDb(pool);
@@ -145,9 +145,9 @@ suite('the privacy pin of finance.mcp.month_close (#5346)', () => {
       );
     };
     const two = await org(true);
-    await rows('UPDATE crove_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1', [two.orgId]);
+    await rows('UPDATE ludy_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1', [two.orgId]);
     const one = await org();
-    await rows('UPDATE crove_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1', [one.orgId]);
+    await rows('UPDATE ludy_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1', [one.orgId]);
     for (const [o, who, label] of [[two, two.member, 'member'], [two, two.branchMember, 'branch-limited member'], [one, one.owner, 'owner, one entity']] as const) {
       const error = await refusedWith(o, who);
       expect(error, `${label}: a member-bound grant must be refused`).toBeInstanceOf(DomainError);

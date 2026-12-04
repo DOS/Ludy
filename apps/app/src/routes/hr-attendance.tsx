@@ -26,7 +26,12 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { formatMinutesLabel, formatVietnamTime } from '../components/hr-attendance-checkin-card.tsx';
+import { HrGeofencePanel } from '../components/hr-geofence-panel.tsx';
 import { HrShiftsPanel } from '../components/hr-shifts-panel.tsx';
+import {
+  HrAttendanceCorrectionsQueuePanel,
+  HrCompOffLedgerPanel,
+} from '../components/hr-stage9a-attendance-panels.tsx';
 import { DataTable, ErrorText, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -303,6 +308,13 @@ export function HrAttendancePage() {
       setAdjustOpen(false);
       setEditingRow(null);
       setAdjNote('');
+      await refreshAttendance();
+    },
+  });
+
+  const decideExceptionMut = useMutation({
+    ...orpc.hr.attendance.decideException.mutationOptions(),
+    onSuccess: async () => {
       await refreshAttendance();
     },
   });
@@ -644,31 +656,37 @@ export function HrAttendancePage() {
         )}
       </Card>
 
+      {/* Opt-in Workplace GPS / WiFi Geofencing */}
+      <HrGeofencePanel
+        key={activeEntityId || 'default'}
+        legalEntityId={activeEntityId}
+        geofences={data?.geofences ?? []}
+        onChanged={refreshAttendance}
+      />
+
       {/* Deterministic Anomalies & Optional Ly Brief */}
       <Card className="block space-y-3 p-4 print:hidden" data-testid="hr-attendance-anomalies-card">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-semibold">
             {t('anomaliesTitle')} ({anomalies.length})
           </h2>
-          {anomalies.length > 0 && (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              loading={askLy.isPending}
-              className={PHONE_TARGET}
-              onClick={() =>
-                askLy.mutate({
-                  month,
-                  ...(activeEntityId ? { legalEntityId: activeEntityId } : {}),
-                  lang: locale === 'en' ? 'en' : 'vi',
-                })
-              }
-              data-testid="hr-attendance-anomalies-ask"
-            >
-              {t('anomaliesAskLy')}
-            </Button>
-          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            loading={askLy.isPending}
+            className={PHONE_TARGET}
+            onClick={() =>
+              askLy.mutate({
+                month,
+                ...(activeEntityId ? { legalEntityId: activeEntityId } : {}),
+                lang: locale === 'en' ? 'en' : 'vi',
+              })
+            }
+            data-testid="hr-attendance-anomalies-ask"
+          >
+            {t('anomaliesAskLy')}
+          </Button>
         </div>
 
         {askLy.error && <ErrorText>{errorMessage(askLy.error)}</ErrorText>}
@@ -688,6 +706,14 @@ export function HrAttendancePage() {
         {lyBrief && (
           <div className="rounded-md border border-border bg-muted/20 p-3 text-sm space-y-1" data-testid="hr-attendance-ly-brief">
             {lyBrief.summary && <p className="font-medium">{lyBrief.summary}</p>}
+            {(lyBrief.pendingCorrections?.length ?? 0) > 0 && (
+              <p className="text-xs font-medium text-foreground" data-testid="hr-attendance-ly-corrections-summary">
+                {t('lyPendingCorrections', {
+                  count: String(lyBrief.pendingCorrections?.length ?? 0),
+                  clean: String(lyBrief.cleanCorrectionCount ?? 0),
+                })}
+              </p>
+            )}
             {lyBrief.highlights.length > 0 && (
               <ul className="list-disc pl-5 text-xs text-muted-foreground space-y-0.5">
                 {lyBrief.highlights.map((h) => (
@@ -699,6 +725,17 @@ export function HrAttendancePage() {
           </div>
         )}
       </Card>
+
+      {/* Self-service Attendance Corrections Queue & Comp-Off Ledger */}
+      <HrAttendanceCorrectionsQueuePanel
+        month={month}
+        legalEntityId={activeEntityId}
+        onChanged={refreshAttendance}
+      />
+      <HrCompOffLedgerPanel
+        legalEntityId={activeEntityId}
+        employees={scopedEmployees}
+      />
 
       {/* Monthly Rollup to Draft Payroll */}
       <Card className="block space-y-4 p-4 print:hidden" data-testid="hr-attendance-rollup-card">
@@ -976,6 +1013,8 @@ export function HrAttendancePage() {
           </form>
         )}
 
+        {decideExceptionMut.error && <ErrorText>{errorMessage(decideExceptionMut.error)}</ErrorText>}
+
         {logs.length === 0 ? (
           <p className="text-sm text-muted-foreground">{t('empty')}</p>
         ) : (
@@ -1013,6 +1052,57 @@ export function HrAttendancePage() {
                     >
                       {ta(`statuses.${row.status}`)}
                     </Badge>
+                    {row.geofenceStatus === 'verified' && (
+                      <Badge variant="secondary">
+                        {typeof row.geofenceDistanceMeters === 'number'
+                          ? ta('geofenceBadges.verifiedDistance', { meters: String(row.geofenceDistanceMeters) })
+                          : ta('geofenceBadges.verified')}
+                      </Badge>
+                    )}
+                    {row.geofenceStatus === 'out_of_zone' && (
+                      <Badge variant="warning">
+                        {typeof row.geofenceDistanceMeters === 'number'
+                          ? ta('geofenceBadges.outOfZoneDistance', { meters: String(row.geofenceDistanceMeters) })
+                          : ta('geofenceBadges.out_of_zone')}
+                      </Badge>
+                    )}
+                    {row.geofenceStatus === 'unverified' && (
+                      <Badge variant="outline">{ta('geofenceBadges.unverified')}</Badge>
+                    )}
+                    {row.wifiVerified === true && (
+                      <Badge variant="secondary">{ta('geofenceBadges.wifiOk')}</Badge>
+                    )}
+                    {row.checkoutGeofenceStatus === 'verified' && (
+                      <Badge variant="secondary">
+                        {typeof row.checkoutDistanceMeters === 'number'
+                          ? ta('geofenceBadges.checkoutVerifiedDistance', { meters: String(row.checkoutDistanceMeters) })
+                          : ta('geofenceBadges.checkoutVerified')}
+                      </Badge>
+                    )}
+                    {row.checkoutGeofenceStatus === 'out_of_zone' && (
+                      <Badge variant="warning">
+                        {typeof row.checkoutDistanceMeters === 'number'
+                          ? ta('geofenceBadges.checkoutOutOfZoneDistance', { meters: String(row.checkoutDistanceMeters) })
+                          : ta('geofenceBadges.checkoutOutOfZone')}
+                      </Badge>
+                    )}
+                    {row.checkoutGeofenceStatus === 'unverified' && (
+                      <Badge variant="outline">{ta('geofenceBadges.checkoutUnverified')}</Badge>
+                    )}
+                    {row.exceptionStatus === 'pending' && (
+                      <Badge variant="outline">
+                        {row.exceptionDecidedAt &&
+                        (row.checkoutGeofenceStatus === 'out_of_zone' || row.checkoutGeofenceStatus === 'unverified')
+                          ? ta('geofenceBadges.exceptionReopenedCheckout')
+                          : ta('geofenceBadges.exceptionPending')}
+                      </Badge>
+                    )}
+                    {row.exceptionStatus === 'approved' && (
+                      <Badge variant="brand">{ta('geofenceBadges.exceptionApproved')}</Badge>
+                    )}
+                    {row.exceptionStatus === 'rejected' && (
+                      <Badge variant="destructive">{ta('geofenceBadges.exceptionRejected')}</Badge>
+                    )}
                     {row.anomalies.map((kind) => (
                       <Badge key={kind} variant="outline">
                         {ta(`anomalies.${kind}`)}
@@ -1034,17 +1124,47 @@ export function HrAttendancePage() {
                 </TableCell>
                 <TableCell className="text-sm text-muted-foreground">{row.note ?? ''}</TableCell>
                 <TableCell>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className={PHONE_TARGET}
-                    aria-label={t('editRowAria', { name: row.employeeName, date: row.workDate })}
-                    onClick={() => openEditRow(row)}
-                    data-testid={`hr-attendance-edit-${row.id}`}
-                  >
-                    {t('editBtn')}
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {row.exceptionStatus === 'pending' && (
+                      <>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          loading={decideExceptionMut.isPending}
+                          className={PHONE_TARGET}
+                          aria-label={t('approveExceptionAria', { name: row.employeeName, date: row.workDate })}
+                          onClick={() => decideExceptionMut.mutate({ logId: row.id, decision: 'approved' })}
+                          data-testid={`hr-attendance-approve-exc-${row.id}`}
+                        >
+                          {t('approveExceptionBtn')}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          loading={decideExceptionMut.isPending}
+                          className={PHONE_TARGET}
+                          aria-label={t('rejectExceptionAria', { name: row.employeeName, date: row.workDate })}
+                          onClick={() => decideExceptionMut.mutate({ logId: row.id, decision: 'rejected' })}
+                          data-testid={`hr-attendance-reject-exc-${row.id}`}
+                        >
+                          {t('rejectExceptionBtn')}
+                        </Button>
+                      </>
+                    )}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className={PHONE_TARGET}
+                      aria-label={t('editRowAria', { name: row.employeeName, date: row.workDate })}
+                      onClick={() => openEditRow(row)}
+                      data-testid={`hr-attendance-edit-${row.id}`}
+                    >
+                      {t('editBtn')}
+                    </Button>
+                  </div>
                 </TableCell>
               </TableRow>
             ))}

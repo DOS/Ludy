@@ -11,6 +11,7 @@ import { expect, test } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { openMoreItem } from '../lib/finance-nav.ts';
 
 const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 const CAMPAIGN = 'Chiến dịch quản lý E2E';
@@ -26,7 +27,7 @@ test('an owner sees a live launch under Manage, reads its changes in words, and 
   await test.step('connect a test ad account in dong and wait for its first read (the launch needs its currency and time zone)', async () => {
     const nav = page.getByRole('navigation');
     await nav.getByRole('link', { name: 'Engage' }).click();
-    await nav.getByRole('region', { name: 'Marketing' }).getByRole('link', { name: 'Quảng cáo', exact: true }).click();
+    await openMoreItem(page, 'Quảng cáo');
     const form = page.getByRole('form', { name: 'Kết nối tài khoản quảng cáo thử' });
     await form.getByLabel('Tên tài khoản quảng cáo').fill('Quảng cáo quản lý E2E');
     await form.getByLabel('Đơn vị tiền').selectOption('VND');

@@ -559,8 +559,10 @@ suite('meetings live notes capture on PostgreSQL (#3109)', () => {
       expect(res.status).toBe(200);
       return String(((await res.json()) as { json: { meetingId: string } }).json.meetingId);
     };
-    const live = await create(mine.bearer, true);
+    // One recorder is one call at a time (#5917): the meeting without live notes is over before the live one starts.
     const notLive = await create(mine.bearer, false);
+    await rows("UPDATE ludy_meetings.capture_session SET ended_at = now(), ended_reason = 'stopped' WHERE recorder_user_id = $1 AND ended_at IS NULL", [recorder]);
+    const live = await create(mine.bearer, true);
     expect((await sendChunk('recorder', live, 0, piece('t', 0), { bearer: mine.bearer })).status).toBe(200);
     expect((await sendChunk('recorder', live, 1, piece('t', 1), { bearer: mine.bearer })).status).toBe(200);
     expect(await chunkCount(live)).toBe(2);
@@ -574,6 +576,40 @@ suite('meetings live notes capture on PostgreSQL (#3109)', () => {
     const audit = await rows<{ actor_id: string; detail: Record<string, unknown> }>("SELECT actor_id, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.live.chunk' AND outcome = 'ok' AND target_id = $2", [orgId, live]);
     expect(audit).toHaveLength(2);
     expect(JSON.stringify(audit)).toContain(mine.id);
+  });
+
+  it('makes one meeting for a repeated create call with the same key, and refuses the key for another input (#5866)', async () => {
+    // A phone whose answer was lost sends the same call again: the same meeting comes back, and no empty second one is left behind.
+    const title = `Họp lặp ${randomUUID().slice(0, 8)}`;
+    const key = randomUUID();
+    const body = { title, visibility: 'attendees', consentMethod: 'told_at_start', keepVideo: false };
+    const first = await rpc('meetings/create', 'recorder', { ...body, idempotencyKey: key });
+    expect(first.status).toBe(200);
+    const second = await rpc('meetings/create', 'recorder', { ...body, idempotencyKey: key });
+    expect(second.status).toBe(200);
+    expect(second.body.meetingId).toBe(first.body.meetingId);
+    expect(await count('SELECT 1 FROM ludy_meetings.meeting WHERE org_id = $1 AND title = $2', [orgId, title])).toBe(1);
+
+    // The same key for another input is another request: refused, nothing made.
+    const clash = await rpc('meetings/create', 'recorder', { ...body, title: `${title} khác`, idempotencyKey: key });
+    expect(clash.status).toBe(422);
+    expect(clash.body.code).toBe('IDEMPOTENCY_MISMATCH');
+    expect(await count('SELECT 1 FROM ludy_meetings.meeting WHERE org_id = $1 AND title LIKE $2', [orgId, `${title}%`])).toBe(1);
+
+    // The key belongs to the member: another member sending the same key makes a meeting of their own.
+    const theirs = await rpc('meetings/create', 'attendee', { ...body, idempotencyKey: key });
+    expect(theirs.status).toBe(200);
+    expect(theirs.body.meetingId).not.toBe(first.body.meetingId);
+
+    // No key: a new meeting at each call, as before; a malformed key is refused before anything is made.
+    const plainA = await rpc('meetings/create', 'recorder', { ...body, title: `${title} thường` });
+    const plainB = await rpc('meetings/create', 'recorder', { ...body, title: `${title} thường` });
+    expect(plainA.status).toBe(200);
+    expect(plainB.status).toBe(200);
+    expect(plainB.body.meetingId).not.toBe(plainA.body.meetingId);
+    const bad = await rpc('meetings/create', 'recorder', { ...body, title: `${title} sai`, idempotencyKey: 'not-a-uuid' });
+    expect(bad.status).toBeGreaterThanOrEqual(400);
+    expect(await count('SELECT 1 FROM ludy_meetings.meeting WHERE org_id = $1 AND title = $2', [orgId, `${title} sai`])).toBe(0);
   });
 
   it('is deleted with the org: the purge takes the pieces', async () => {

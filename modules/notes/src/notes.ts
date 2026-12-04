@@ -445,9 +445,11 @@ const zNoteFromMeetingSummaryCommand = z.strictObject({
   body: z.string().max(NOTE_BODY_MAX),
 });
 
-// Saves a meeting's summary as a shared org note linked to the meeting (#1679, step N10). Always starts tainted until
-// the author edits its title or body. Sensitive summary text is read by the API handler via Runtime.query before calling
-// this command, since Runtime.lookup refuses sensitive queries inside a command transaction.
+// Saves a meeting's summary as a note linked to the meeting (#1679, step N10). The note is shared with the org only when the meeting itself is open to the org; the summary of a meeting for its attendees
+// only becomes the author's PRIVATE note, so saving it never widens who reads it (#6108). The author may share it later like any note. Always starts tainted until the author edits its title or body.
+// Sensitive summary text is read by the API handler via Runtime.query before calling this command, since Runtime.lookup refuses sensitive queries inside a command transaction. The note is text copied from
+// the meeting, so it carries source_meeting_id (kind 'summary', #6036): the meeting's delete, retention purge, replay shred, the recorder's redaction and the owner's personal-data erasure remove it, as they
+// remove a procedure note. Once the author edits it, it is still a copy of the meeting's words, so it still goes; a note written or linked by hand does not.
 export const noteFromMeetingSummary = defineCommand({
   name: 'notes.note.from_meeting_summary',
   input: zNoteFromMeetingSummaryCommand,
@@ -462,16 +464,20 @@ export const noteFromMeetingSummary = defineCommand({
     }
     const title = input.title.trim().slice(0, NOTE_TITLE_MAX) || 'Tóm tắt cuộc họp';
     const body = input.body.slice(0, NOTE_BODY_MAX);
+    // The audience is the meeting's own, read here from the meeting the caller may read; nothing the caller sends can widen it.
+    const visibility: NoteVisibility = meetingRes.value.visibility === 'org' ? 'org' : 'private';
     const row = await ctx.trx
       .insertInto('ludy_notes.note')
       .values({
         org_id: ctx.orgId,
         author_user_id: userId,
-        visibility: 'org',
+        visibility,
         title,
         body,
         tags: [],
         tainted: true,
+        source_meeting_id: input.meetingId,
+        source_kind: 'summary',
         created_at: ctx.now,
         updated_at: ctx.now,
       })
@@ -484,8 +490,77 @@ export const noteFromMeetingSummary = defineCommand({
       title: auditValue(NOTE, 'title', title),
       tainted: true,
       linkId,
-      targetType: 'meetings.meeting',
-      targetId: input.meetingId,
+      // A private note's audit row never says which record the note is about (ADR-0037 section 3).
+      ...linkTargetFact(row.visibility, 'meetings.meeting', input.meetingId),
+    });
+    return written(row);
+  },
+});
+
+const zNoteFromMeetingProcedureCommand = z.strictObject({
+  meetingId: zNoteRef.shape.noteId,
+  // The Vy run whose stored proposal this is (the Meetings command that reads it has checked it is the recorder's own finished run of this meeting): kept on the note like the run of an accepted summary.
+  runId: zNoteRef.shape.noteId,
+  title: z.string().trim().min(1).max(NOTE_TITLE_MAX),
+  body: z.string().min(1).max(NOTE_BODY_MAX),
+});
+
+// Saves a written procedure that Vy drafted from a meeting's transcript as the author's PRIVATE, tainted note linked to the meeting (#5888). The note is derived from the transcript, so it carries
+// source_meeting_id and the meeting's delete, retention purge and replay shred remove it (the delete trigger of a meeting). Only the Meetings command meetings.procedure.save runs this (no route of
+// its own): it has checked that the author recorded the meeting, and that the text is the checked proposal the recorder saw. Nothing here shares the note; the author may share it later like any note.
+export const noteFromMeetingProcedure = defineCommand({
+  name: 'notes.note.from_meeting_procedure',
+  input: zNoteFromMeetingProcedureCommand,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  handler: async (ctx, input): Promise<NoteWritten> => {
+    const userId = userOf(ctx.actor);
+    const meetingRes = await ctx.query<MeetingDetail>('meetings.meeting.get', { meetingId: input.meetingId });
+    if (meetingRes.status === 'not_installed') {
+      throw new DomainError('NOTES_MEETING_UNAVAILABLE', 400, 'Tính năng Biên bản cuộc họp đang tắt');
+    }
+    // The note is made from the transcript, which only the recorder may use for this: asked again here, not left to the caller (a reader of the meeting is refused).
+    if (!meetingRes.value.isRecorder) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người ghi cuộc họp mới lưu được quy trình từ cuộc họp này');
+    }
+    // One note a run: the run is the proposal the recorder read, and saving it twice (two tabs, a retry) would write the same text twice.
+    const already = await ctx.trx
+      .selectFrom('ludy_notes.note')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('author_user_id', '=', userId)
+      .where('source_meeting_id', '=', input.meetingId)
+      .where(sql<boolean>`${input.runId}::uuid = ANY(summary_run_ids)`)
+      .executeTakeFirst();
+    if (already) throw new DomainError('PROCEDURE_ALREADY_SAVED', 409, 'Quy trình này đã được lưu thành ghi chú rồi');
+    const row = await ctx.trx
+      .insertInto('ludy_notes.note')
+      .values({
+        org_id: ctx.orgId,
+        author_user_id: userId,
+        summary_run_ids: sql`ARRAY[${input.runId}::uuid]`,
+        visibility: 'private',
+        title: input.title,
+        body: input.body,
+        tags: [],
+        tainted: true,
+        source_meeting_id: input.meetingId,
+        source_kind: 'procedure',
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returning(['id', 'visibility', 'revision'])
+      .executeTakeFirstOrThrow();
+    const linkId = await addLink(ctx, row, userId, 'meetings.meeting', input.meetingId);
+    ctx.audit({
+      noteId: row.id,
+      visibility: row.visibility,
+      title: auditValue(NOTE, 'title', input.title),
+      tainted: true,
+      linkId,
+      // A private note's audit row never says which record the note is about (ADR-0037 section 3): the note is private, so only that is recorded.
+      ...linkTargetFact(row.visibility, 'meetings.meeting', input.meetingId),
     });
     return written(row);
   },
@@ -673,6 +748,31 @@ export const noteList = defineQuery({
     }
     const rows = await q.orderBy('n.pinned', 'desc').orderBy('n.updated_at', 'desc').orderBy('n.id').limit(input.limit).execute();
     return rows.map((r) => summary(r, userId));
+  },
+});
+
+const zNoteSharedBodies = z.strictObject({
+  noteIds: z.array(zId).max(200),
+});
+
+/** Batch caller-scoped read of active org-shared note bodies for internal cross-module callers (e.g. HR policy acknowledgements, #5449). */
+export const noteSharedBodies = defineQuery({
+  name: 'notes.note.shared_bodies',
+  input: zNoteSharedBodies,
+  access: READERS,
+  handler: async (ctx, input): Promise<Array<{ id: string; body: string }>> => {
+    const ids = [...new Set(input.noteIds)];
+    if (ids.length === 0) return [];
+    const rows = await ctx.trx
+      .selectFrom('ludy_notes.note')
+      .select(['id', 'body'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', ids)
+      .where('visibility', '=', 'org')
+      .where('deleted_at', 'is', null)
+      .where('archived_at', 'is', null)
+      .execute();
+    return rows.map((r) => ({ id: r.id, body: r.body }));
   },
 });
 
@@ -1092,6 +1192,7 @@ export const noteCommands = [
   noteClip,
   notesExtensionExchanged,
   noteFromMeetingSummary,
+  noteFromMeetingProcedure,
   noteUpdate,
   noteRestoreVersion,
   noteSetVisibility,
@@ -1106,4 +1207,4 @@ export const noteCommands = [
   noteTemplateUpdate,
   noteTemplateDelete,
 ];
-export const noteQueries = [noteList, noteGet, noteVersions, noteSearch, recordPanel, privateCounts, noteTemplateList];
+export const noteQueries = [noteList, noteGet, noteSharedBodies, noteVersions, noteSearch, recordPanel, privateCounts, noteTemplateList];

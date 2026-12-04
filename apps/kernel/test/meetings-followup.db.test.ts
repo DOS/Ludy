@@ -172,6 +172,11 @@ suite('the follow-up email of a meeting (#2590)', () => {
     expect(await bad({ fromVy: true, reviewed: true, lead: 'Thanh toán 100 đồng.' })).toBe('FOLLOWUP_TEXT_INVALID');
     expect(await mails(m)).toEqual([]);
     expect(await send(m, { fromVy: true, reviewed: true })).toMatchObject({ queued: 1 });
+    // The audit keeps what the client said as a claim, never as the text's provenance (#5928): the server cannot know where a text came from.
+    const audit = await sqlAdmin<{ detail: Record<string, unknown> }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.followup.send' AND detail ->> 'meetingId' = $2", [orgId, m]);
+    expect(audit.rows).toHaveLength(1);
+    expect(audit.rows[0]?.detail).toMatchObject({ fromVyClaimed: true, reviewedClaimed: true });
+    expect(audit.rows[0]?.detail).not.toHaveProperty('fromVy');
   });
 
   it('flags an address outside the meeting until the recorder ticks it, one address at a time', async () => {
@@ -520,7 +525,11 @@ suite('the follow-up email of a meeting (#2590)', () => {
       meetingId: m,
       language: 'en',
       hash: src.hash,
-      segments: [{ key: 'summary', text: 'Quote of 1,250,000 agreed for customer A.' }],
+      segments: [
+        { key: 'summary', text: 'Quote of 1,250,000 agreed for customer A.' },
+        { key: 'decision:0', text: 'Keep old pricing' },
+        { key: itemSeg!.key, text: 'Send quote to customer' },
+      ],
     });
     const beforeOrigRepublish = await query<FollowupDraft>('recorder', 'meetings.followup.draft', { meetingId: m, versionLanguage: 'en' });
     await exec('recorder', 'meetings.summary.save', { meetingId: m, summary: 'Thay đổi mới ở bản gốc.', decisions: [] });
@@ -549,5 +558,31 @@ suite('the follow-up email of a meeting (#2590)', () => {
         ),
       ),
     ).toBe('STALE_FOLLOWUP');
+  });
+
+  it('refuses a stored second-language version that lacks a part of the published minutes, on the draft and on the send, and the original stays usable (#5784)', async () => {
+    const m = await seedPublished(['attendee'], 'Chốt báo giá 1.250.000 cho khách A.');
+    const src = await query<TranslationSource>('recorder', 'meetings.translation.source', { meetingId: m, stage: 'published', to: 'en' });
+    // A version as one stored before the publish required the whole text: the summary alone (the command refuses it now, so it is planted directly).
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.minutes_version (org_id, meeting_id, language, source_hash, body, published_by) VALUES ($1, $2, 'en', $3, $4::jsonb, $5)`,
+      [orgId, m, src.hash, JSON.stringify([{ key: 'summary', text: 'Quote of 1,250,000 agreed for customer A.' }]), users.recorder],
+    );
+    expect(await refuses(query('recorder', 'meetings.followup.draft', { meetingId: m, versionLanguage: 'en' }))).toBe('MINUTES_VERSION_INCOMPLETE');
+    // The original language is untouched: the draft is there with its decision and item, and a send from it works.
+    const original = await query<FollowupDraft>('recorder', 'meetings.followup.draft', { meetingId: m });
+    expect(original.facts.decisions).toEqual(['Giữ giá cũ']);
+    expect(original.facts.items).toHaveLength(1);
+    expect(
+      await refuses(
+        exec(
+          'recorder',
+          'meetings.followup.send',
+          { meetingId: m, stage: 'published', versionLanguage: 'en', factsKey: original.factsKey, subject: 'Minutes', ...WORDS, recipients: ['attendee@followup.test'], confirmedOutsiders: [], confirmRepeat: false, fromVy: false, reviewed: false },
+          randomUUID(),
+        ),
+      ),
+    ).toBe('MINUTES_VERSION_INCOMPLETE');
+    expect(await mails(m)).toHaveLength(0);
   });
 });

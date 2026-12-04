@@ -16,6 +16,7 @@ import {
   type RedactionCandidate,
   type Transcript,
   type TranscriptRedactCandidates,
+  type TranscriptRedacted,
 } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
@@ -50,6 +51,7 @@ const {
   RedactionReviewContent,
   buildCandidateExcerpt,
   canQueryRedactCandidates,
+  hasRedactableOwnText,
   candidateKey,
   defaultSelectedKeys,
   formatCandidateCount,
@@ -68,6 +70,8 @@ const UUID_SEG = '01950000-0000-7000-8000-000000000002';
 const UUID_RES = '01950000-0000-7000-8000-000000000003';
 const UUID_ITEM = '01950000-0000-7000-8000-000000000004';
 const UUID_CHAP = '01950000-0000-7000-8000-000000000005';
+const UUID_NOTE = '01950000-0000-7000-8000-000000000006';
+const UUID_LABEL = '01950000-0000-7000-8000-000000000007';
 const VERSION = '2026-11-22T10:00:00.000000Z';
 
 function makeCandidate(over: Partial<RedactionCandidate> = {}): RedactionCandidate {
@@ -139,9 +143,24 @@ describe('meeting redaction helpers (#4001 Slice 3)', () => {
     });
   });
 
+  it('a fully published meeting keeps the review open for the recorder\'s own text: the place, a label or a rough note (#6039)', () => {
+    // Nothing else left to scan: everything shared, so only the recorder's own text can hold a value.
+    const gate = (own: Parameters<typeof hasRedactableOwnText>[0]) =>
+      canQueryRedactCandidates({ isRecorder: true, hasAnyPublished: true, hasAnyDraftSurface: hasRedactableOwnText(own) });
+    expect(gate({})).toBe(false);
+    expect(gate({ place: null, labels: [], notesBody: '' })).toBe(false);
+    expect(gate({ place: null, labels: [], notesBody: '  \n ' })).toBe(false);
+    expect(gate({ place: 'Quán Hạnh Phúc' })).toBe(true);
+    expect(gate({ place: null, labels: [{ id: 'l1', label: 'Gọi 0912 345 678' }], notesBody: '' })).toBe(true);
+    expect(gate({ place: null, labels: [], notesBody: 'Khách muốn giảm giá' })).toBe(true);
+    // A reader never queries, whatever text exists.
+    expect(canQueryRedactCandidates({ isRecorder: false, hasAnyPublished: true, hasAnyDraftSurface: hasRedactableOwnText({ place: 'x' }) })).toBe(false);
+  });
+
   it('resolves text and speaker context across all 9 publish surfaces', () => {
     const sources = {
       meetingTitle: 'Họp 0912 345 678',
+      place: 'Quán 0912 345 678',
       segments: [
         { id: UUID_SEG, startSeconds: 15, endSeconds: 20, speakerLabel: 'Anh Minh 0900 000 001', text: 'Gọi 0912 345 678', stage: 'draft' as const, corrected: false, source: 'ludy' as const },
       ],
@@ -177,6 +196,11 @@ describe('meeting redaction helpers (#4001 Slice 3)', () => {
     expect(resolveCandidateSource(makeCandidate({ surface: 'action_item.who_drafted', targetId: UUID_ITEM }), sources)).toEqual({ text: 'Chị Lan 0912 345 678' });
     expect(resolveCandidateSource(makeCandidate({ surface: 'action_item.when_drafted', targetId: UUID_ITEM }), sources)).toEqual({ text: 'gọi 0912 345 678', speaker: 'Chị Lan 0912 345 678' });
     expect(resolveCandidateSource(makeCandidate({ surface: 'meeting_chapter.title', targetId: UUID_CHAP }), sources)).toEqual({ text: 'CCCD 001200000001' });
+    // The place (#6039) is read from the page; the rough notes have no source on the page, so their rows show the match and its mark alone.
+    expect(resolveCandidateSource(makeCandidate({ surface: 'meeting.place', targetId: UUID_MEETING }), sources)).toEqual({ text: 'Quán 0912 345 678' });
+    expect(resolveCandidateSource(makeCandidate({ surface: 'meeting.place', targetId: UUID_MEETING }), { ...sources, place: null })).toEqual({});
+    expect(resolveCandidateSource(makeCandidate({ surface: 'meeting_note.body', targetId: UUID_NOTE }), sources)).toEqual({});
+    expect(resolveCandidateSource(makeCandidate({ surface: 'meeting_label.label', targetId: UUID_LABEL }), sources)).toEqual({});
   });
 
   it('caps default selection at 500, preserves unchanged toggles on rescan, and emits strict selection items', () => {
@@ -310,6 +334,91 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
     expect(readerHtml).not.toContain('data-testid="redaction-prepublish-nudge"');
   });
 
+  it('tells the recorder in vi and en that an earlier org export still holds the published text until it expires (#6041)', () => {
+    const redacted: TranscriptRedacted = {
+      meetingId: UUID_MEETING,
+      redactedCount: 2,
+      countsByKind: { email: 0, phone: 2, national_id: 0, tax_code: 0, bank_account: 0 },
+      droppedVyResults: 0,
+      cancelledVyRuns: 0,
+      droppedTranslations: 0,
+      droppedQueuedMails: 0,
+      tasksKeepTitle: 0,
+      taskIds: [],
+      tasksOpenable: 0,
+    };
+    for (const locale of ['vi', 'en'] as const) {
+      const html = render(<RedactionNudge count={0} truncated={false} onOpen={() => undefined} testId="n" lastRedacted={redacted} showDone />, locale);
+      expect(html).toContain('data-testid="redaction-export-note"');
+      expect(html).toContain('35');
+      expect(html).toContain('90');
+    }
+  });
+
+  it('says in vi and en that a task made from a redacted action item keeps its title, only when there is one (#6071)', () => {
+    const base: TranscriptRedacted = {
+      meetingId: UUID_MEETING,
+      redactedCount: 1,
+      countsByKind: { email: 0, phone: 1, national_id: 0, tax_code: 0, bank_account: 0 },
+      droppedVyResults: 0,
+      cancelledVyRuns: 0,
+      droppedTranslations: 0,
+      droppedQueuedMails: 0,
+      tasksKeepTitle: 0,
+      taskIds: [],
+      tasksOpenable: 0,
+    };
+    const html = (redacted: TranscriptRedacted, locale: 'vi' | 'en') =>
+      render(<RedactionNudge count={0} truncated={false} onOpen={() => undefined} testId="n" lastRedacted={redacted} showDone />, locale);
+    expect(html(base, 'en')).not.toContain('keeps the title it had');
+    expect(html({ ...base, tasksKeepTitle: 1 }, 'en')).toContain('keeps the title it had');
+    expect(html({ ...base, tasksKeepTitle: 2 }, 'en')).toContain('keep the titles they had');
+    expect(html(base, 'vi')).not.toContain('giữ tiêu đề như cũ');
+    expect(html({ ...base, tasksKeepTitle: 2 }, 'vi')).toContain('giữ tiêu đề như cũ');
+  });
+
+  it('links the tasks the recorder may open, one by one, says how many more it can open, and only then how many it cannot (#6090)', () => {
+    const base: TranscriptRedacted = {
+      meetingId: UUID_MEETING,
+      redactedCount: 1,
+      countsByKind: { email: 0, phone: 1, national_id: 0, tax_code: 0, bank_account: 0 },
+      droppedVyResults: 0,
+      cancelledVyRuns: 0,
+      droppedTranslations: 0,
+      droppedQueuedMails: 0,
+      tasksKeepTitle: 3,
+      taskIds: [UUID_MEETING, '11111111-1111-4111-8111-111111111111'],
+      tasksOpenable: 2,
+    };
+    const show = (redacted: TranscriptRedacted, locale: 'vi' | 'en') => render(<RedactionNudge count={0} truncated={false} onOpen={() => undefined} testId="n" lastRedacted={redacted} showDone slug="cty-a" />, locale);
+    for (const locale of ['vi', 'en'] as const) {
+      const html = show(base, locale);
+      expect(html).toContain('data-testid="redaction-task-links"');
+      expect(html).toContain(`href="/o/cty-a/tasks/${UUID_MEETING}"`);
+      expect(html).toContain('href="/o/cty-a/tasks/11111111-1111-4111-8111-111111111111"');
+      expect(html).toContain('rel="noopener noreferrer"');
+      // One task is not listed because the recorder cannot open it: a number, never a link or a title; nothing is said of "more".
+      expect(html).toContain('data-testid="redaction-tasks-hidden"');
+      expect(html).not.toContain('redaction-tasks-more');
+    }
+    // More than the list shows, all openable: "and N more you can open", and nothing about tasks they cannot open.
+    const overflow = show({ ...base, tasksKeepTitle: 25, tasksOpenable: 25 }, 'en');
+    expect(overflow).toContain('data-testid="redaction-tasks-more"');
+    expect(overflow).toContain('23 more tasks you can open');
+    expect(overflow).not.toContain('redaction-tasks-hidden');
+    // Both at once.
+    const both = show({ ...base, tasksKeepTitle: 27, tasksOpenable: 25 }, 'en');
+    expect(both).toContain('redaction-tasks-more');
+    expect(both).toContain('redaction-tasks-hidden');
+    // All of them listed: no "more" and no "cannot" line. None: nothing.
+    const all = show({ ...base, tasksKeepTitle: 2 }, 'en');
+    expect(all).not.toContain('redaction-tasks-hidden');
+    expect(all).not.toContain('redaction-tasks-more');
+    const none = show({ ...base, tasksKeepTitle: 0, taskIds: [], tasksOpenable: 0 }, 'en');
+    expect(none).not.toContain('redaction-task-links');
+    expect(none).not.toContain('redaction-tasks-hidden');
+  });
+
   it('shows draft transcript nudge for recorder when candidates exist and hides for non-recorder', () => {
     const transcript: Transcript = {
       meetingId: UUID_MEETING,
@@ -338,6 +447,9 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
       makeCandidate({ surface: 'meeting.title', targetId: UUID_MEETING, kind: 'phone', startPos: 5, endPos: 17, matchText: '0912 345 678', mark: REDACTION_MARK_BY_KIND.phone, startSeconds: null }),
       makeCandidate({ surface: 'transcript_segment.text', targetId: UUID_SEG, kind: 'email', startPos: 7, endPos: 24, matchText: 'a@example.com', mark: REDACTION_MARK_BY_KIND.email, startSeconds: 75 }),
       makeCandidate({ surface: 'meeting_result.decision', targetId: UUID_RES, decisionIndex: 0, kind: 'tax_code', startPos: 5, endPos: 15, matchText: '5900000018', mark: REDACTION_MARK_BY_KIND.tax_code, startSeconds: null }),
+      makeCandidate({ surface: 'meeting.place', targetId: UUID_MEETING, kind: 'phone', startPos: 6, endPos: 18, matchText: '0912 345 678', mark: REDACTION_MARK_BY_KIND.phone, startSeconds: null }),
+      makeCandidate({ surface: 'meeting_note.body', targetId: UUID_NOTE, kind: 'email', startPos: 4, endPos: 17, matchText: 'a@example.com', mark: REDACTION_MARK_BY_KIND.email, startSeconds: null }),
+      makeCandidate({ surface: 'meeting_label.label', targetId: UUID_LABEL, kind: 'phone', startPos: 6, endPos: 22, matchText: '+84 (912) 345 678', mark: REDACTION_MARK_BY_KIND.phone, startSeconds: null }),
     ];
     const data: TranscriptRedactCandidates = {
       meetingId: UUID_MEETING,
@@ -347,6 +459,7 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
     };
     const sources = {
       meetingTitle: 'Họp 0912 345 678',
+      place: 'Quán 0912 345 678',
       segments: [{ id: UUID_SEG, startSeconds: 75, endSeconds: 80, speakerLabel: 'Anh Minh', text: 'Email a@example.com nhé', stage: 'draft' as const, corrected: false, source: 'ludy' as const }],
       draftResult: { id: UUID_RES, feature: 'manual' as const, stage: 'draft' as const, summary: 'S', decisions: ['MST 5900000018'], tainted: false },
     };
@@ -376,6 +489,14 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
     expect(htmlVi).toContain(escapeHtml(viMessages.meetings.redaction.disclosureDropsCopies));
     expect(htmlVi).toContain(escapeHtml(viMessages.meetings.redaction.disclosureMedia));
     expect(htmlVi).toContain(escapeHtml(viMessages.meetings.redaction.disclosureCodeOnly));
+    // What is not scanned is said on the screen (#6039), and the place and the rough notes are groups of their own.
+    expect(htmlVi).toContain(escapeHtml(viMessages.meetings.redaction.disclosureNotScanned));
+    expect(htmlVi).toContain('data-testid="redaction-group-meeting.place"');
+    expect(htmlVi).toContain('data-testid="redaction-group-meeting_note.body"');
+    expect(htmlVi).toContain('data-testid="redaction-group-meeting_label.label"');
+    expect(htmlVi).toContain(escapeHtml(viMessages.meetings.redaction.surfaces.meetingLabel));
+    expect(htmlVi).toContain(escapeHtml(viMessages.meetings.redaction.surfaces.meetingPlace));
+    expect(htmlVi).toContain(escapeHtml(viMessages.meetings.redaction.surfaces.roughNotes));
     expect(htmlVi).toContain('data-testid="redaction-title-locked"');
     expect(htmlVi).toContain('data-testid="redaction-truncated"');
     expect(htmlVi).toContain('Anh Minh · 1:15');
@@ -411,6 +532,7 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
     expect(htmlEn).toContain(escapeHtml(en.meetings.redaction.disclosureDropsCopies));
     expect(htmlEn).toContain(escapeHtml(en.meetings.redaction.disclosureMedia));
     expect(htmlEn).toContain(escapeHtml(en.meetings.redaction.disclosureCodeOnly));
+    expect(htmlEn).toContain(escapeHtml(en.meetings.redaction.disclosureNotScanned));
     expect(htmlEn).toContain(escapeHtml(en.kernelErrors.codes.VY_RUN_BUSY));
     expect(htmlEn).not.toContain('data-testid="redaction-reload"');
     // Confirm button disabled when 0 selected.

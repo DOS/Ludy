@@ -433,6 +433,47 @@ describe('TeamsMeetingPlatform.list', () => {
     expect(listed).toHaveLength(1);
     expect(listed[0]?.call).toEqual({ platform: 'microsoft_teams', id: '123456789012' });
   });
+
+  it('never cuts a subject inside a surrogate pair, so the row stays well formed (#5877)', async () => {
+    const emoji = '\u{1F600}';
+    // One listing per subject, the event exactly as in the test above, so only the subject differs.
+    const titleOfListed = async (subject: string): Promise<string | undefined> => {
+      const { adapter } = teams((url) => {
+        if (url.pathname === '/v1.0/me/calendarView') {
+          return {
+            json: {
+              value: [
+                {
+                  subject,
+                  start: { dateTime: '2026-11-17T02:00:00.0000000', timeZone: 'UTC' },
+                  end: { dateTime: '2026-11-17T03:00:00.0000000', timeZone: 'UTC' },
+                  isOnlineMeeting: true,
+                  isOrganizer: false,
+                  isCancelled: false,
+                  onlineMeetingProvider: 'teamsForBusiness',
+                  onlineMeeting: { joinUrl: 'https://teams.microsoft.com/meet/123456789012?p=secret' },
+                },
+              ],
+            },
+          };
+        }
+        if (url.pathname === '/v1.0/me/onlineMeetings') return { json: { value: [{ id: IDS.AAAA }] } };
+        if (url.pathname === `/v1.0/me/onlineMeetings/${IDS.AAAA}/transcripts`) return { json: fixture('transcripts-one') };
+        return { status: 404, json: {} };
+      });
+      const listed = await adapter.list(CREDENTIAL, SINCE);
+      expect(listed).toHaveLength(1);
+      return listed[0]?.title;
+    };
+    // The emoji is units 199 and 200 of 205: the cut would leave its high half.
+    expect(await titleOfListed(`${'a'.repeat(199)}${emoji}tail`)).toBe('a'.repeat(199));
+    // The emoji ends exactly at unit 200: it stays.
+    expect(await titleOfListed(`${'b'.repeat(198)}${emoji}tail`)).toBe(`${'b'.repeat(198)}${emoji}`);
+    // A lone surrogate becomes U+FFFD, and a cut after it is clean.
+    const lone = await titleOfListed(`${'c'.repeat(10)}\ud83d${'c'.repeat(300)}`);
+    expect(lone).toBe(`${'c'.repeat(10)}\uFFFD${'c'.repeat(189)}`);
+    expect(lone?.isWellFormed()).toBe(true);
+  });
 });
 
 describe('TeamsMeetingPlatform.prepareDownload', () => {
@@ -558,6 +599,26 @@ describe('parseTeamsVtt', () => {
   it('clamps a time past a day and never throws on garbage', () => {
     expect(parseTeamsVtt('99:00:00.000 --> 99:00:05.000\nlate\n').entries[0]?.startSeconds).toBe(86_400);
     for (const garbage of ['', 'WEBVTT', '-->', '<<<<>>>>', '\u0000\u0000 --> \u0000', 'a\n--> \n\n']) expect(() => parseTeamsVtt(garbage)).not.toThrow();
+  });
+
+  it('strips variation selectors (U+FE00-FE0F, U+E0100-E01EF) from speaker labels and text while keeping emoji presentation (#6188)', () => {
+    const vtt = [
+      'WEBVTT',
+      '',
+      '00:00:01.000 --> 00:00:02.000',
+      '<v Lan\u{E0101}\uFE0F>Xin\u{E0101} ch\u00E0o\uFE0F \u2600\uFE0F\u{E0102}</v>',
+      '',
+      '00:00:03.000 --> 00:00:04.000',
+      '<v \u{E0101}>\u{E0101}\uFE0F</v>',
+      '',
+      '00:00:05.000 --> 00:00:06.000',
+      '<v \u{E0101}\uFE0F>C\u00F2n l\u1EA1i</v>',
+      '',
+    ].join('\n');
+    expect(parseTeamsVtt(vtt).entries).toEqual([
+      { startSeconds: 1, endSeconds: 2, speaker: 'Lan', text: 'Xin ch\u00E0o \u2600\uFE0F' },
+      { startSeconds: 5, endSeconds: 6, speaker: null, text: 'C\u00F2n l\u1EA1i' },
+    ]);
   });
 });
 

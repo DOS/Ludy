@@ -9,6 +9,8 @@ import { catalog } from '../src/i18n/runtime.ts';
 import type { SignTemplateDetail, SignTemplateDocumentSummary } from '../src/lib/sign-api.ts';
 import { buildDirectSigningUrl } from '../src/lib/sign-hash.ts';
 import { SignTemplatePacketManager } from '../src/components/sign/sign-template-packet-manager.tsx';
+import { SignerPanel } from '../src/components/sign/signer-panel.tsx';
+import { SignDirectReadyView, validateDirectStartForm } from '../src/routes/sign-direct.tsx';
 import {
   CreateTemplateForm,
   DirectLinkCard,
@@ -18,8 +20,11 @@ import {
   canAutoSendTemplate,
   completeTemplateInstantiate,
   createTemplateDraftRevisionTracker,
+  hasDirectLinkEligibleRoles,
+  isDirectLinkEligible,
   nextFiltersAfterTemplateCreate,
   shouldApplySavedDraftRevision,
+  shouldPollTemplateDetail,
 } from '../src/routes/sign-templates.tsx';
 
 vi.mock('@tanstack/react-router', async (importOriginal) => {
@@ -768,6 +773,24 @@ describe('eSign templates UI components (#3526)', () => {
     });
     expect(canAutoSendTemplate(multiDocPending)).toBe(false);
     expect(canAutoSendTemplate(makeTemplateDetail({ documents: docs }))).toBe(true);
+    expect(shouldPollTemplateDetail(undefined)).toBe(false);
+    expect(shouldPollTemplateDetail(null)).toBe(false);
+    expect(
+      shouldPollTemplateDetail(
+        makeTemplateDetail({
+          template: { ...base.template, inspectStatus: 'pending', pageCount: null },
+        }),
+      ),
+    ).toBe(2000);
+    expect(shouldPollTemplateDetail(multiDocPending)).toBe(2000);
+    expect(shouldPollTemplateDetail(makeTemplateDetail({ documents: docs }))).toBe(false);
+    expect(
+      shouldPollTemplateDetail(
+        makeTemplateDetail({
+          documents: [docs[0]!, { ...docs[1]!, inspectStatus: 'failed', inspectError: 'Bad PDF', pageCount: null }],
+        }),
+      ),
+    ).toBe(false);
 
     const qc = new QueryClient();
     for (const locale of ['vi', 'en'] as const) {
@@ -834,6 +857,285 @@ describe('eSign templates UI components (#3526)', () => {
       expect(instBundle).toContain('data-testid="sign-tpl-inst-bundle-summary"');
       expect(instBundle).toContain('Hop dong chinh');
       expect(instBundle).toContain('Phu luc bien');
+    }
+  });
+
+  it('supports #6092 2-way sequential .docx direct-link eligibility, fixedUserId selector, mergeValues intake form, and SignerPanel self-sign button', () => {
+    const twoWayDocx = makeTemplateDetail({
+      template: {
+        ...makeTemplateDetail().template,
+        status: 'active',
+        routingMode: 'sequential',
+        sourceDocxFileId: '01900000-0000-7000-8000-000000000099',
+        mergeVariables: ['ten_cong_ty'],
+      },
+      roles: [
+        {
+          id: 'role-r1',
+          roleKey: 'r1',
+          signerRole: 'signer',
+          roleLabel: 'Khach hang',
+          routingOrder: 1,
+          deliveryMode: 'link',
+          requireEmailOtp: false,
+          fixedUserId: null,
+        },
+        {
+          id: 'role-r2',
+          roleKey: 'r2',
+          signerRole: 'signer',
+          roleLabel: 'Ben A ky doi ung',
+          routingOrder: 2,
+          deliveryMode: 'link',
+          requireEmailOtp: false,
+          fixedUserId: '01900000-0000-7000-8000-000000000077',
+        },
+      ],
+    });
+    expect(hasDirectLinkEligibleRoles(twoWayDocx.roles, 'sequential')).toBe(true);
+    expect(hasDirectLinkEligibleRoles(twoWayDocx.roles, 'parallel')).toBe(false);
+    expect(isDirectLinkEligible(twoWayDocx)).toEqual({ eligible: true, reason: 'ok', nonCcCount: 2 });
+
+    expect(
+      validateDirectStartForm({
+        name: 'Khach Moi',
+        email: 'k@example.com',
+        emailRequired: false,
+        mergeVariables: ['ten_cong_ty'],
+        mergeValues: { ten_cong_ty: '   ' },
+      }),
+    ).toEqual({ ok: false, errorKey: 'mergeValuesRequiredError' });
+
+    expect(
+      validateDirectStartForm({
+        name: 'Khach Moi',
+        email: 'k@example.com',
+        emailRequired: false,
+        mergeVariables: ['ten_cong_ty'],
+        mergeValues: { ten_cong_ty: 'Cong ty ABC' },
+      }),
+    ).toEqual({
+      ok: true,
+      name: 'Khach Moi',
+      email: 'k@example.com',
+      mergeValues: { ten_cong_ty: 'Cong ty ABC' },
+    });
+
+    for (const locale of ['vi', 'en'] as const) {
+      const msg = catalog(locale);
+      const rolesHtml = renderToStaticMarkup(
+        <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={msg}>
+          <TemplateRolesCard
+            roles={twoWayDocx.roles.map((r) => ({ ...r, localId: r.id }))}
+            editable={true}
+            saving={false}
+            members={[
+              { userId: '01900000-0000-7000-8000-000000000077', displayName: 'Minh Owner', email: 'minh@example.com', role: 'owner' },
+            ]}
+            currentUserId="01900000-0000-7000-8000-000000000077"
+            onApplyTwoWayPreset={() => {}}
+            onChangeRoles={() => {}}
+            onSaveRoles={() => {}}
+          />
+        </IntlProvider>,
+      );
+      expect(rolesHtml).toContain('data-testid="sign-tpl-two-way-preset-btn"');
+      expect(rolesHtml).toContain('data-testid="sign-tpl-role-fixed-user-0"');
+      expect(rolesHtml).toContain('Minh Owner (minh@example.com)');
+
+      const directCardHtml = renderToStaticMarkup(
+        <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={msg}>
+          <DirectLinkCard
+            detail={twoWayDocx}
+            freshDirectUrl={null}
+            pending={false}
+            onToggleEnabled={() => {}}
+            onToggleOtp={() => {}}
+            onRotate={() => {}}
+            onCopyUrl={() => {}}
+          />
+        </IntlProvider>,
+      );
+      expect(directCardHtml).toContain('sign-tpl-direct-enabled');
+
+      const directReadyHtml = renderToStaticMarkup(
+        <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={msg}>
+          <SignDirectReadyView
+            viewState={{
+              state: 'ready',
+              orgName: 'Acme Corp',
+              title: 'Hop dong 2 ben',
+              description: null,
+              message: null,
+              roleLabel: 'Khach hang',
+              signerRole: 'signer',
+              emailRequired: false,
+              requireEmailOtp: false,
+              otpVerified: false,
+              verifiedEmail: null,
+              pageCount: 1,
+              fieldCount: 1,
+              mergeVariables: ['ten_cong_ty'],
+              hasCountersigner: true,
+              countersignerRoleLabel: 'Ben A ky doi ung',
+            }}
+            name="Khach Hang"
+            email=""
+            mergeValues={{ ten_cong_ty: 'Cong ty ABC' }}
+            starting={false}
+            startError={null}
+            pdfBytes={null}
+            loadingPdf={false}
+            pdfError={null}
+            pageNumber={1}
+            scale={1}
+            onNameChange={() => {}}
+            onEmailChange={() => {}}
+            onMergeValueChange={() => {}}
+            onPageChange={() => {}}
+            onScaleChange={() => {}}
+            onStart={() => {}}
+          />
+        </IntlProvider>,
+      );
+      expect(directReadyHtml).toContain('data-testid="direct-countersigner-banner"');
+      expect(directReadyHtml).toContain('data-testid="direct-merge-var-ten_cong_ty"');
+      expect(directReadyHtml).toContain('Ben A ky doi ung');
+
+      const signerPanelHtml = renderToStaticMarkup(
+        <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={msg}>
+          <SignerPanel
+            envelopeStatus="in_progress"
+            routingMode="sequential"
+            signers={[
+              {
+                id: 'sig-2',
+                userId: '01900000-0000-7000-8000-000000000077',
+                routingOrder: 2,
+                signerRole: 'signer',
+                roleLabel: 'Ben A ky doi ung',
+                name: 'Minh Owner',
+                email: 'minh@example.com',
+                phone: null,
+                deliveryMode: 'link',
+                requireEmailOtp: false,
+                status: 'pending',
+                tokenLastRemindedAt: null,
+                viewedAt: null,
+                signedAt: null,
+                declinedAt: null,
+                declineReason: null,
+                otpVerifiedAt: null,
+                signatureKind: null,
+                consentAcceptedAt: null,
+                createdAt: '',
+                updatedAt: '',
+              },
+            ]}
+            activeSignerId="sig-2"
+            currentUserId="01900000-0000-7000-8000-000000000077"
+            onStartSelfSign={() => {}}
+            onSelectSigner={() => {}}
+            onChangeRoutingMode={() => {}}
+            onAddSigner={async () => {}}
+            onRemoveSigner={async () => {}}
+            onMoveSigner={async () => {}}
+          />
+        </IntlProvider>,
+      );
+      expect(signerPanelHtml).toContain('data-testid="signer-self-sign-btn-sig-2"');
+      expect(signerPanelHtml).not.toContain('data-testid="signer-in-person-btn-sig-2"');
+
+      const otherUserPanelHtml = renderToStaticMarkup(
+        <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={msg}>
+          <SignerPanel
+            envelopeStatus="in_progress"
+            routingMode="sequential"
+            signers={[
+              {
+                id: 'sig-2',
+                userId: '01900000-0000-7000-8000-000000000077',
+                routingOrder: 2,
+                signerRole: 'signer',
+                roleLabel: 'Ben A ky doi ung',
+                name: 'Minh Owner',
+                email: 'minh@example.com',
+                phone: null,
+                deliveryMode: 'link',
+                requireEmailOtp: false,
+                status: 'pending',
+                tokenLastRemindedAt: null,
+                viewedAt: null,
+                signedAt: null,
+                declinedAt: null,
+                declineReason: null,
+                otpVerifiedAt: null,
+                signatureKind: null,
+                consentAcceptedAt: null,
+                createdAt: '',
+                updatedAt: '',
+              },
+            ]}
+            activeSignerId="sig-2"
+            currentUserId="01900000-0000-7000-8000-000000000088"
+            onStartInPerson={() => {}}
+            onSelectSigner={() => {}}
+            onChangeRoutingMode={() => {}}
+            onAddSigner={async () => {}}
+            onRemoveSigner={async () => {}}
+            onMoveSigner={async () => {}}
+          />
+        </IntlProvider>,
+      );
+      expect(otherUserPanelHtml).not.toContain('data-testid="signer-in-person-btn-sig-2"');
+      expect(otherUserPanelHtml).not.toContain('data-testid="signer-self-sign-btn-sig-2"');
+
+      const instHtml = renderToStaticMarkup(
+        <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={msg}>
+          <InstantiateTemplateForm
+            roles={twoWayDocx.roles}
+            members={[
+              { userId: '01900000-0000-7000-8000-000000000077', displayName: 'Minh Owner', email: 'minh@example.com', role: 'owner' },
+            ]}
+            title="Hop dong 2 ben"
+            recipients={{}}
+            mergeVariables={['ten_cong_ty']}
+            mergeValues={{ ten_cong_ty: '' }}
+            autoSend={false}
+            autoSendAllowed={false}
+            error={null}
+            pending={false}
+            onChangeTitle={() => {}}
+            onChangeRecipient={() => {}}
+            onChangeAutoSend={() => {}}
+            onSubmit={() => {}}
+          />
+        </IntlProvider>,
+      );
+      expect(instHtml).toContain('data-testid="sign-tpl-inst-fixed-role-r2"');
+      expect(instHtml).toContain('Minh Owner (minh@example.com)');
+      expect(instHtml).not.toContain('sign-tpl-inst-name-r2');
+    }
+
+    const missingCtor = validateDirectStartForm({
+      name: 'Khach Hang',
+      email: 'khach@example.com',
+      emailRequired: false,
+      mergeVariables: ['constructor'],
+      mergeValues: {},
+    });
+    expect(missingCtor).toEqual({ ok: false, errorKey: 'mergeValuesRequiredError' });
+
+    const validCtor = validateDirectStartForm({
+      name: 'Khach Hang',
+      email: 'khach@example.com',
+      emailRequired: false,
+      mergeVariables: ['constructor'],
+      mergeValues: { constructor: 'ACME Corp' },
+    });
+    expect(validCtor.ok).toBe(true);
+    if (validCtor.ok) {
+      expect(validCtor.mergeValues?.constructor).toBe('ACME Corp');
     }
   });
 });

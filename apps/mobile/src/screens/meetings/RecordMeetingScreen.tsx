@@ -1,0 +1,942 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Mobile in-person meeting recording screen: pre-audio consent gate, lock-screen background recording HUD, and resilient offline upload queue (issue #4889, Slice 3b).
+
+import { useQuery } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  ActivityIndicator,
+  AppState,
+  Pressable,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import {
+  deviceAudioRecorder,
+  type AudioRecorderPort,
+  type AudioRecorderStatus,
+  type RecordedMeetingAudio,
+} from '../../platform/audio-recorder.ts';
+import {
+  activeRecordingStore,
+  clientFor,
+  heldRecordingStore,
+  meetingRecordingController,
+  meetingRecordingQueueStore,
+  t,
+} from '../../runtime.ts';
+import {
+  recordingBelongsTo,
+  routeRefusedRecording,
+  type ActiveRecordingSessionMeta,
+  type ActiveRecordingStore,
+  type HeldRecordingStore,
+} from './active-recording.ts';
+import {
+  Badge,
+  Banner,
+  Body,
+  CheckboxRow,
+  PrimaryButton,
+  SecondaryButton,
+  SectionHeading,
+  Title,
+} from '../../ui/parts.tsx';
+import { styles, usePalette } from '../../ui/theme.ts';
+import { formatDateTimeShort, type Locale } from '../approvals/format.ts';
+import { formatFileSize } from '../capture/validation.ts';
+import type { OrgRole } from '../conversations/model.ts';
+import { meetingVisibilityLabelKey, type MeetingVisibility } from './model.ts';
+import {
+  allowedConsentMethodsForPolicy,
+  consentMethodLabelKey,
+  formatRecordingClock,
+  MEETING_TITLE_MAX,
+  RECORDING_NOTICE_TEXT,
+  validatePreRecordingConsent,
+  type LiveConsentMethod,
+  type MeetingConsentPolicy,
+  type MeetingLanguage,
+} from './recording-model.ts';
+import {
+  failedRecordingDaysLeft,
+  MAX_RECORDING_QUEUE_ITEMS,
+  queueHasRoomForRecording,
+  type MeetingRecordingScope,
+  type QueuedMeetingRecording,
+} from './recording-queue.ts';
+import type { MeetingRecordingController } from './recording-uploader.ts';
+
+export interface RecordMeetingScreenProps {
+  serverUrl: string;
+  orgId: string | null;
+  orgSlug: string;
+  orgName: string;
+  role: OrgRole;
+  userId: string | null;
+  locale: Locale;
+  isReadOnly?: boolean;
+  onBack: () => void;
+  onRecordingUploaded?: () => void;
+  recorderPort?: AudioRecorderPort;
+  controller?: MeetingRecordingController;
+  activeStore?: ActiveRecordingStore;
+  heldStore?: HeldRecordingStore;
+}
+
+function queueStatusBadge(
+  item: QueuedMeetingRecording,
+): { label: string; tone: 'info' | 'warn' | 'danger' | 'success' } {
+  if (item.status === 'uploading') return { label: t('meetings.record.status.uploading'), tone: 'info' };
+  if (item.status === 'queued') return { label: t('meetings.record.status.queued'), tone: 'warn' };
+  if (item.status === 'uploaded') return { label: t('meetings.record.status.uploaded'), tone: 'success' };
+  return { label: t('meetings.record.status.failed'), tone: 'danger' };
+}
+
+function queueErrorText(item: QueuedMeetingRecording): string | null {
+  if (item.status === 'uploaded' || !item.lastErrorCode) return null;
+  if (item.lastErrorCode === 'NETWORK_ERROR' || item.lastErrorCode === 'STORAGE_NETWORK_ERROR' || item.lastErrorCode === 'NO_TOKEN') {
+    return t('meetings.record.error.network');
+  }
+  if (item.lastErrorCode === 'TOO_LARGE') return t('meetings.record.error.tooLarge');
+  if (item.lastErrorCode === 'CONSENT_METHOD_NOT_ALLOWED') return t('meetings.record.error.consentRejected');
+  if (item.lastErrorCode === 'MEETINGS_MODULE_OFF') return t('meetings.record.error.moduleOff');
+  if (item.lastErrorCode === 'FORBIDDEN') return t('meetings.record.error.forbidden');
+  if (item.lastErrorCode === 'LOCAL_FILE_MISSING' || item.lastErrorCode === 'LOCAL_FILE_UNREADABLE') {
+    return t('meetings.record.error.localMissing');
+  }
+  if (item.lastErrorCode === 'EMPTY_FILE') return t('meetings.record.error.emptyAudio');
+  // Only an entry the member can retry says so: one that failed this way before the retry existed, or at the create call, falls through to the generic text.
+  if (item.lastErrorCode === 'MEETING_NOT_FOUND' && item.retryable) return t('meetings.record.error.meetingGone');
+  if (item.lastErrorCode === 'IDEMPOTENCY_MISMATCH' && item.retryable) return t('meetings.record.error.keyMismatch');
+  if (item.lastErrorCode === 'MFA_REQUIRED' || item.lastErrorCode === 'STEP_UP_REQUIRED') {
+    return t('stepUp.kernel');
+  }
+  return t('meetings.record.error.generic');
+}
+
+// What the member reads for a refusal of the queue: a refusal that may pass says the audio is kept; one that cannot says why.
+function refusalText(reason: string): string {
+  if (reason === 'queue_full') return t('meetings.record.held.queueFull');
+  if (reason === 'too_large') return t('meetings.record.error.tooLarge');
+  if (reason === 'empty') return t('meetings.record.error.emptyAudio');
+  if (reason === 'viewer_forbidden') return t('meetings.record.error.forbidden');
+  return t('meetings.record.held.session');
+}
+
+export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
+  const {
+    serverUrl,
+    orgId: liveOrgId,
+    orgSlug,
+    orgName,
+    role,
+    userId,
+    locale,
+    isReadOnly = false,
+    onBack,
+    onRecordingUploaded,
+  } = props;
+  const recorder = props.recorderPort ?? deviceAudioRecorder;
+  const ctrl = props.controller ?? meetingRecordingController;
+  const activeStore = props.activeStore ?? activeRecordingStore;
+  const heldStore = props.heldStore ?? heldRecordingStore;
+  const palette = usePalette();
+  const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
+
+  const [resolvedOrgId, setResolvedOrgId] = useState<string | null>(liveOrgId);
+  const [recorderAvailable, setRecorderAvailable] = useState<boolean | null>(null);
+  const [recorderStatus, setRecorderStatus] = useState<AudioRecorderStatus>({
+    state: 'idle',
+    durationMs: 0,
+    canPause: false,
+    backgroundEnabled: false,
+  });
+
+  const [title, setTitle] = useState('');
+  const [language, setLanguage] = useState<MeetingLanguage>(locale === 'en' ? 'en' : 'vi');
+  const [visibility, setVisibility] = useState<MeetingVisibility>('attendees');
+  const [consentMethod, setConsentMethod] = useState<LiveConsentMethod | null>(null);
+  const [consentConfirmed, setConsentConfirmed] = useState(false);
+
+  const [busyAction, setBusyAction] = useState<'starting' | 'pausing' | 'stopping' | null>(null);
+  const [feedback, setFeedback] = useState<{ tone: 'info' | 'warn' | 'danger'; text: string } | null>(null);
+  const [items, setItems] = useState<QueuedMeetingRecording[]>([]);
+  const [loadingQueue, setLoadingQueue] = useState(true);
+  const [isAppActive, setIsAppActive] = useState(() => AppState.currentState === 'active');
+
+  useSyncExternalStore(activeStore.subscribe, activeStore.get);
+  const heldRecording = useSyncExternalStore(heldStore.subscribe, heldStore.get);
+  const [confirmingDiscard, setConfirmingDiscard] = useState(false);
+  // The day this version first ran: a failed recording counts its days from it at the earliest. Unknown until read, and then no days are shown.
+  const [expiryEpoch, setExpiryEpoch] = useState<number | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void meetingRecordingQueueStore
+      .sweepState(Date.now())
+      .then((state) => {
+        if (!cancelled) setExpiryEpoch(state.expiryEpoch);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const scope = useMemo<MeetingRecordingScope | null>(
+    () => (resolvedOrgId && userId ? { serverUrl, orgId: resolvedOrgId, orgSlug, userId } : null),
+    [serverUrl, resolvedOrgId, orgSlug, userId],
+  );
+  const heldHere =
+    heldRecording !== null && recordingBelongsTo(heldRecording.meta, { serverUrl, orgSlug, userId }) ? heldRecording : null;
+  // A full queue is known before recording, never after it: Start is off, with the reason shown.
+  const queueHasRoom = loadingQueue || queueHasRoomForRecording(items);
+  const scopeKey = scope ? `${scope.serverUrl}|${scope.orgId}|${scope.userId}` : '';
+  const scopeKeyRef = useRef(scopeKey);
+  scopeKeyRef.current = scopeKey;
+  const uploadedIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => {
+      setIsAppActive(next === 'active');
+    });
+    return () => sub.remove();
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void recorder
+      .checkAvailability()
+      .then((available) => {
+        if (!cancelled) setRecorderAvailable(available);
+      })
+      .catch(() => {
+        if (!cancelled) setRecorderAvailable(false);
+      });
+    void recorder
+      .getStatus()
+      .then((status) => {
+        if (!cancelled) setRecorderStatus(status);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [recorder]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (liveOrgId && userId) {
+      setResolvedOrgId(liveOrgId);
+      void meetingRecordingQueueStore.rememberVerifiedOrgId(
+        { serverUrl, orgId: liveOrgId, orgSlug, userId },
+        { expectedEpoch: meetingRecordingQueueStore.epoch() },
+      );
+      return () => {
+        cancelled = true;
+      };
+    }
+    if (!userId) {
+      setResolvedOrgId(null);
+      return () => {
+        cancelled = true;
+      };
+    }
+    void meetingRecordingQueueStore
+      .resolveVerifiedOrgId(serverUrl, orgSlug, userId)
+      .then((found) => {
+        if (!cancelled) setResolvedOrgId(found);
+      })
+      .catch(() => {
+        if (!cancelled) setResolvedOrgId(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [liveOrgId, serverUrl, orgSlug, userId]);
+
+  const policyQuery = useQuery<{ policy: MeetingConsentPolicy }>({
+    queryKey: ['meetings', 'consent-policy', serverUrl, orgSlug],
+    queryFn: () => client.meetings.consentPolicy.get({}),
+    enabled: !isReadOnly,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const consentPolicy: MeetingConsentPolicy = policyQuery.data?.policy === 'strict' ? 'strict' : 'standard';
+  const allowedMethods = useMemo(() => allowedConsentMethodsForPolicy(consentPolicy), [consentPolicy]);
+
+  useEffect(() => {
+    if (consentPolicy === 'strict' && consentMethod === 'told_at_start') {
+      setConsentMethod(null);
+    }
+  }, [consentPolicy, consentMethod]);
+
+  const refreshQueue = useCallback(async () => {
+    if (!scope) {
+      setItems([]);
+      setLoadingQueue(false);
+      return;
+    }
+    const targetKey = `${scope.serverUrl}|${scope.orgId}|${scope.userId}`;
+    const loaded = await ctrl.load(scope);
+    if (scopeKeyRef.current !== targetKey) return;
+    setItems(loaded);
+    setLoadingQueue(false);
+    for (const item of loaded) {
+      if (item.status === 'uploaded' && !uploadedIdsRef.current.has(item.id)) {
+        uploadedIdsRef.current.add(item.id);
+      }
+    }
+  }, [ctrl, scope]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingQueue(true);
+    uploadedIdsRef.current.clear();
+    void refreshQueue();
+    const unsub = ctrl.subscribe(() => {
+      if (cancelled || !scope) return;
+      const targetKey = `${scope.serverUrl}|${scope.orgId}|${scope.userId}`;
+      void ctrl.load(scope).then((next) => {
+        if (cancelled || scopeKeyRef.current !== targetKey) return;
+        setItems(next);
+        let sawNewUpload = false;
+        for (const item of next) {
+          if (item.status === 'uploaded' && !uploadedIdsRef.current.has(item.id)) {
+            uploadedIdsRef.current.add(item.id);
+            sawNewUpload = true;
+          }
+        }
+        if (sawNewUpload) onRecordingUploaded?.();
+      });
+    });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [ctrl, scope, refreshQueue, onRecordingUploaded]);
+
+  useEffect(() => {
+    if (!scope || isReadOnly || !isAppActive) return;
+    void ctrl.drain(scope, { isOffline: isReadOnly, isReadOnly });
+  }, [ctrl, scope, isReadOnly, isAppActive]);
+
+  useEffect(() => {
+    if (recorderStatus.state !== 'recording' && recorderStatus.state !== 'paused') return;
+    let cancelled = false;
+    const interval = setInterval(() => {
+      void recorder
+        .getStatus()
+        .then((next) => {
+          if (!cancelled) setRecorderStatus(next);
+        })
+        .catch(() => undefined);
+    }, 500);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [recorder, recorderStatus.state]);
+
+  const consentCheck = useMemo(
+    () =>
+      validatePreRecordingConsent({
+        title,
+        language,
+        visibility,
+        consentMethod,
+        consentConfirmed,
+        consentPolicy,
+        role,
+      }),
+    [title, language, visibility, consentMethod, consentConfirmed, consentPolicy, role],
+  );
+
+  async function handleStartRecording() {
+    if (busyAction || recorderAvailable !== true || !scope || (!isReadOnly && policyQuery.isPending)) return;
+    setFeedback(null);
+
+    // One held recording at a time, whichever org it came from: a second would have nothing to hold it.
+    if (heldRecording !== null) {
+      setFeedback({ tone: 'warn', text: t(heldHere ? 'meetings.record.held.blocksStart' : 'meetings.record.held.otherOrg') });
+      return;
+    }
+    // The queue is read again here: the list on the screen may be stale, or may never have loaded.
+    const current = await ctrl.load(scope).catch(() => null);
+    if (current !== null && !queueHasRoomForRecording(current)) {
+      setFeedback({ tone: 'danger', text: t('meetings.record.error.queueFull', { max: String(MAX_RECORDING_QUEUE_ITEMS) }) });
+      return;
+    }
+
+    if (!consentCheck.ok) {
+      const msgKey =
+        consentCheck.reason === 'empty_title'
+          ? 'meetings.record.error.emptyTitle'
+          : consentCheck.reason === 'title_too_long'
+            ? 'meetings.record.error.titleTooLong'
+            : consentCheck.reason === 'strict_policy_requires_written'
+              ? 'meetings.record.error.strictPolicy'
+              : consentCheck.reason === 'viewer_forbidden'
+                ? 'meetings.record.error.forbidden'
+                : 'meetings.record.error.consentRequired';
+      setFeedback({
+        tone: 'danger',
+        text:
+          consentCheck.reason === 'title_too_long'
+            ? t('meetings.record.error.titleTooLong', { max: String(MEETING_TITLE_MAX) })
+            : t(msgKey),
+      });
+      return;
+    }
+
+    setBusyAction('starting');
+    try {
+      const started = await recorder.start({
+        enableBackgroundRecording: true,
+        lockScreenTitle: consentCheck.value.title,
+        lockScreenSubtitle: orgName,
+      });
+      if (!started.ok) {
+        if (started.reason === 'permission-denied') {
+          setFeedback({ tone: 'danger', text: t('meetings.record.permissionDenied') });
+        } else if (started.reason === 'unavailable') {
+          setRecorderAvailable(false);
+          setFeedback({ tone: 'warn', text: t('meetings.record.unavailableBanner') });
+        } else {
+          setFeedback({ tone: 'danger', text: t('meetings.record.error.generic') });
+        }
+        return;
+      }
+
+      activeStore.set({
+        serverUrl: scope.serverUrl,
+        orgId: scope.orgId,
+        orgSlug: scope.orgSlug,
+        userId: scope.userId,
+        title: consentCheck.value.title,
+        language: consentCheck.value.language,
+        visibility: consentCheck.value.visibility,
+        consentMethod: consentCheck.value.consentMethod,
+        consentPolicy,
+      });
+      const status = await recorder.getStatus();
+      setRecorderStatus(status);
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handlePauseResume() {
+    if (busyAction) return;
+    setBusyAction('pausing');
+    try {
+      if (recorderStatus.state === 'recording') {
+        await recorder.pause();
+      } else if (recorderStatus.state === 'paused') {
+        await recorder.resume();
+      }
+      setRecorderStatus(await recorder.getStatus());
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleStopAndSave() {
+    if (busyAction) return;
+    setBusyAction('stopping');
+    setFeedback(null);
+    try {
+      const stopped = await recorder.stop();
+      setRecorderStatus({ state: 'idle', durationMs: 0, canPause: false, backgroundEnabled: false });
+
+      const activeMeta = activeStore.get();
+      activeStore.clear();
+
+      if (!stopped.ok) {
+        setFeedback({
+          tone: 'danger',
+          text:
+            stopped.reason === 'empty'
+              ? t('meetings.record.error.emptyAudio')
+              : t('meetings.record.error.generic'),
+        });
+        return;
+      }
+
+      // A recording of another account (the session moved on while it was made) cannot be saved here, and is not kept for the account that is now signed in.
+      if (!activeMeta || !recordingBelongsTo(activeMeta, { serverUrl, orgSlug, userId })) {
+        if (stopped.asset.uri) {
+          await recorder.deleteLocalFile(stopped.asset.uri).catch(() => undefined);
+        }
+        setFeedback({ tone: 'danger', text: t('meetings.record.error.generic') });
+        return;
+      }
+
+      // The account is the member's, but its org is not resolved yet (the screen came back from an auto-lock): hold it, never delete it.
+      if (!scope) {
+        holdRecording(activeMeta, stopped.asset, 'invalid_scope');
+        return;
+      }
+
+      const keyBefore = scopeKeyRef.current;
+      const epochBefore = meetingRecordingQueueStore.epoch();
+      const enqueued = await enqueueSafely(scope, activeMeta, stopped.asset);
+
+      if (!enqueued.ok) {
+        // A sign-out or an org switch during the save wiped the queue (the epoch moved): the file belongs to a session that is gone.
+        const sessionMoved = scopeKeyRef.current !== keyBefore || meetingRecordingQueueStore.epoch() !== epochBefore;
+        if (routeRefusedRecording(enqueued.reason, sessionMoved) === 'hold') {
+          holdRecording(activeMeta, stopped.asset, enqueued.reason === 'queue_full' ? 'queue_full' : 'invalid_scope');
+          return;
+        }
+        if (stopped.asset.uri) {
+          await recorder.deleteLocalFile(stopped.asset.uri).catch(() => undefined);
+        }
+        setFeedback({ tone: 'danger', text: refusalText(enqueued.reason) });
+        return;
+      }
+
+      setTitle('');
+      setConsentConfirmed(false);
+      setFeedback({
+        tone: 'info',
+        text: isReadOnly ? t('meetings.record.savedOffline') : t('meetings.record.savedQueued'),
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleSaveHeld() {
+    if (busyAction || !scope || !heldHere) return;
+    setBusyAction('stopping');
+    setFeedback(null);
+    try {
+      const enqueued = await enqueueSafely(scope, heldHere.meta, heldHere.asset);
+      if (enqueued.ok) {
+        heldStore.clear();
+        setConfirmingDiscard(false);
+        setFeedback({
+          tone: 'info',
+          text: isReadOnly ? t('meetings.record.savedOffline') : t('meetings.record.savedQueued'),
+        });
+        return;
+      }
+      // Whatever the refusal, the audio stays held: only the member's own discard (or the end of the session) deletes it.
+      if (enqueued.reason === 'queue_full' || enqueued.reason === 'invalid_scope') {
+        heldStore.set({ ...heldHere, reason: enqueued.reason });
+      }
+      setFeedback({ tone: 'danger', text: refusalText(enqueued.reason) });
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleDiscardHeld() {
+    if (!heldRecording) return;
+    if (!confirmingDiscard) {
+      setConfirmingDiscard(true);
+      return;
+    }
+    const uri = heldRecording.asset.uri;
+    heldStore.clear();
+    setConfirmingDiscard(false);
+    if (uri) await recorder.deleteLocalFile(uri).catch(() => undefined);
+  }
+
+  function holdRecording(meta: ActiveRecordingSessionMeta, asset: RecordedMeetingAudio, reason: 'queue_full' | 'invalid_scope') {
+    heldStore.set({ meta, asset, reason });
+    setConfirmingDiscard(false);
+    setFeedback({ tone: 'danger', text: refusalText(reason) });
+  }
+
+  // The queue is asked from one place; a throw (the secure store locked, say) is a refusal that may pass, never a lost recording.
+  async function enqueueSafely(
+    target: MeetingRecordingScope,
+    meta: ActiveRecordingSessionMeta,
+    asset: RecordedMeetingAudio,
+  ): Promise<Awaited<ReturnType<MeetingRecordingController['enqueue']>>> {
+    try {
+      return await ctrl.enqueue(
+        target,
+        {
+          title: meta.title,
+          language: meta.language,
+          visibility: meta.visibility,
+          consentMethod: meta.consentMethod,
+          consentConfirmed: true,
+          consentPolicy: meta.consentPolicy,
+          role,
+          asset,
+        },
+        { isOffline: isReadOnly, isReadOnly, autoDrain: !isReadOnly },
+      );
+    } catch {
+      return { ok: false, reason: 'invalid_scope' };
+    }
+  }
+
+  const isActiveRecording = recorderStatus.state === 'recording' || recorderStatus.state === 'paused';
+
+  return (
+    <ScrollView
+      style={[styles.scrollContainer, { backgroundColor: palette.background }]}
+      contentContainerStyle={styles.scrollContent}
+    >
+      <View style={styles.row}>
+        <SecondaryButton
+          label={t('meetings.record.back')}
+          accessibilityLabel={t('meetings.record.back')}
+          disabled={isActiveRecording || busyAction !== null}
+          onPress={onBack}
+        />
+      </View>
+
+      <Title>{t('meetings.record.title')}</Title>
+
+      <Banner tone="info">
+        <Body tone="muted">{t('meetings.record.inPersonDisclosure')}</Body>
+      </Banner>
+
+      {isReadOnly ? (
+        <Banner tone="warn">
+          <Body tone="warning">{t('meetings.record.offlineBanner')}</Body>
+        </Banner>
+      ) : null}
+
+      {recorderAvailable === false ? (
+        <Banner tone="warn">
+          <Body tone="warning">{t('meetings.record.unavailableBanner')}</Body>
+        </Banner>
+      ) : null}
+
+      {!isActiveRecording && !queueHasRoom ? (
+        <Banner tone="warn">
+          <Body tone="warning">{t('meetings.record.error.queueFull', { max: String(MAX_RECORDING_QUEUE_ITEMS) })}</Body>
+        </Banner>
+      ) : null}
+
+      {!isActiveRecording && !scope ? (
+        <Banner tone="info">
+          <Body tone="muted">{t('meetings.record.scopeSyncing')}</Body>
+        </Banner>
+      ) : null}
+
+      {!isActiveRecording && !isReadOnly && policyQuery.isPending ? (
+        <Banner tone="info">
+          <Body tone="muted">{t('meetings.record.policyLoading')}</Body>
+        </Banner>
+      ) : null}
+
+      {feedback ? (
+        <Banner tone={feedback.tone}>
+          <Body tone={feedback.tone === 'danger' ? 'danger' : feedback.tone === 'warn' ? 'warning' : 'normal'}>
+            {feedback.text}
+          </Body>
+        </Banner>
+      ) : null}
+
+      {heldRecording ? (
+        <View style={[styles.card, { borderColor: palette.danger, backgroundColor: palette.surface }]}>
+          <SectionHeading>{t('meetings.record.held.heading')}</SectionHeading>
+          <Body tone="danger">
+            {heldHere
+              ? t(heldHere.reason === 'queue_full' ? 'meetings.record.held.queueFull' : 'meetings.record.held.session')
+              : t('meetings.record.held.otherOrg')}
+          </Body>
+          <Text style={[styles.meta, { color: palette.muted }]}>
+            {[heldRecording.meta.title, formatFileSize(heldRecording.asset.sizeBytes)].join(' · ')}
+          </Text>
+          {confirmingDiscard ? <Body tone="warning">{t('meetings.record.held.discardConfirm')}</Body> : null}
+          <View style={styles.actionsRow}>
+            <PrimaryButton
+              label={t('meetings.record.held.saveButton')}
+              busy={busyAction === 'stopping'}
+              disabled={busyAction !== null || heldHere === null}
+              onPress={() => void handleSaveHeld()}
+            />
+            <SecondaryButton
+              label={t('meetings.record.held.discardButton')}
+              disabled={busyAction !== null}
+              onPress={() => void handleDiscardHeld()}
+            />
+          </View>
+        </View>
+      ) : null}
+
+      {isActiveRecording ? (
+        <View style={[styles.card, { borderColor: palette.primary, backgroundColor: palette.surface }]}>
+          <View style={styles.row}>
+            <SectionHeading>{t('meetings.record.activeHeading')}</SectionHeading>
+            <Badge
+              label={
+                recorderStatus.state === 'paused'
+                  ? t('meetings.record.pausedBadge')
+                  : t('meetings.record.recordingBadge')
+              }
+              tone={recorderStatus.state === 'paused' ? 'warn' : 'danger'}
+            />
+          </View>
+
+          <Text
+            style={{ fontSize: 36, fontWeight: '700', color: palette.text, fontVariant: ['tabular-nums'] }}
+          >
+            {formatRecordingClock(recorderStatus.durationMs)}
+          </Text>
+
+          <Body tone="muted">{t('meetings.record.lockScreenHint')}</Body>
+
+          <View style={styles.actionsRow}>
+            <SecondaryButton
+              label={
+                recorderStatus.state === 'paused'
+                  ? t('meetings.record.resumeButton')
+                  : t('meetings.record.pauseButton')
+              }
+              busy={busyAction === 'pausing'}
+              disabled={busyAction !== null}
+              onPress={() => void handlePauseResume()}
+            />
+            <PrimaryButton
+              label={busyAction === 'stopping' ? t('meetings.record.stopping') : t('meetings.record.stopButton')}
+              busy={busyAction === 'stopping'}
+              disabled={busyAction !== null}
+              onPress={() => void handleStopAndSave()}
+            />
+          </View>
+        </View>
+      ) : (
+        <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
+          <SectionHeading>{t('meetings.record.consentHeading')}</SectionHeading>
+
+          <View style={{ gap: 6 }}>
+            <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+              {t('meetings.record.meetingTitleLabel')}
+            </Text>
+            <TextInput
+              accessibilityLabel={t('meetings.record.meetingTitleLabel')}
+              value={title}
+              onChangeText={setTitle}
+              maxLength={MEETING_TITLE_MAX}
+              placeholder={t('meetings.record.meetingTitlePlaceholder')}
+              placeholderTextColor={palette.muted}
+              style={[styles.input, { borderColor: palette.border, color: palette.text, backgroundColor: palette.background }]}
+            />
+          </View>
+
+          <View style={{ gap: 6 }}>
+            <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+              {t('meetings.record.languageLabel')}
+            </Text>
+            <View style={styles.actionsRow}>
+              {(['vi', 'en'] as const).map((lang) => {
+                const selected = language === lang;
+                return (
+                  <Pressable
+                    key={lang}
+                    accessibilityRole="button"
+                    accessibilityLabel={t(`meetings.record.language.${lang}`)}
+                    accessibilityState={{ selected }}
+                    onPress={() => setLanguage(lang)}
+                    style={{
+                      minHeight: 48,
+                      minWidth: 48,
+                      borderRadius: 10,
+                      borderWidth: 1,
+                      borderColor: selected ? palette.primary : palette.border,
+                      backgroundColor: selected ? palette.primary : palette.background,
+                      paddingHorizontal: 14,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <Text style={{ fontSize: 14, fontWeight: '600', color: selected ? palette.primaryText : palette.text }}>
+                      {t(`meetings.record.language.${lang}`)}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+
+          <View style={{ gap: 6 }}>
+            <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+              {t('meetings.record.visibilityLabel')}
+            </Text>
+            <View style={styles.actionsRow}>
+              {(['attendees', 'org'] as const).map((vis) => {
+                const selected = visibility === vis;
+                return (
+                  <Pressable
+                    key={vis}
+                    accessibilityRole="button"
+                    accessibilityLabel={t(meetingVisibilityLabelKey(vis))}
+                    accessibilityState={{ selected }}
+                    onPress={() => setVisibility(vis)}
+                    style={{
+                      minHeight: 48,
+                      minWidth: 48,
+                      borderRadius: 10,
+                      borderWidth: 1,
+                      borderColor: selected ? palette.primary : palette.border,
+                      backgroundColor: selected ? palette.primary : palette.background,
+                      paddingHorizontal: 14,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <Text style={{ fontSize: 14, fontWeight: '600', color: selected ? palette.primaryText : palette.text }}>
+                      {t(meetingVisibilityLabelKey(vis))}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+
+          <Banner tone="info">
+            <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
+              {t('meetings.record.noticeLabel')}
+            </Text>
+            <Body>{RECORDING_NOTICE_TEXT[language]}</Body>
+          </Banner>
+
+          {consentPolicy === 'strict' ? (
+            <Banner tone="warn">
+              <Body tone="warning">{t('meetings.record.strictPolicyNote')}</Body>
+            </Banner>
+          ) : null}
+
+          <View style={{ gap: 6 }}>
+            <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+              {t('meetings.record.consentMethodLabel')}
+            </Text>
+            <View style={{ gap: 8 }}>
+              {allowedMethods.map((method) => {
+                const selected = consentMethod === method;
+                const label = t(consentMethodLabelKey(method));
+                return (
+                  <Pressable
+                    key={method}
+                    accessibilityRole="button"
+                    accessibilityLabel={label}
+                    accessibilityState={{ selected }}
+                    onPress={() => setConsentMethod(method)}
+                    style={{
+                      minHeight: 48,
+                      borderRadius: 10,
+                      borderWidth: 1,
+                      borderColor: selected ? palette.primary : palette.border,
+                      backgroundColor: selected ? palette.primary : palette.background,
+                      paddingHorizontal: 14,
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <Text style={{ fontSize: 15, fontWeight: '600', color: selected ? palette.primaryText : palette.text }}>
+                      {label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+
+          <CheckboxRow
+            label={t('meetings.record.consentConfirmCheckbox')}
+            checked={consentConfirmed}
+            onToggle={() => setConsentConfirmed((prev) => !prev)}
+          />
+
+          <PrimaryButton
+            label={busyAction === 'starting' ? t('meetings.record.starting') : t('meetings.record.startButton')}
+            busy={busyAction === 'starting'}
+            disabled={
+              !consentCheck.ok ||
+              recorderAvailable !== true ||
+              busyAction !== null ||
+              !scope ||
+              heldRecording !== null ||
+              !queueHasRoom ||
+              (!isReadOnly && policyQuery.isPending)
+            }
+            onPress={() => void handleStartRecording()}
+          />
+        </View>
+      )}
+
+      <View style={{ gap: 10 }}>
+        <View style={styles.row}>
+          <SectionHeading>
+            {t('meetings.record.queueHeading', { count: String(items.length) })}
+          </SectionHeading>
+          {items.some((i) => i.status === 'uploaded') && scope ? (
+            <SecondaryButton
+              label={t('meetings.record.clearCompleted')}
+              onPress={() => void ctrl.clearCompleted(scope)}
+            />
+          ) : null}
+        </View>
+
+        {loadingQueue ? (
+          <ActivityIndicator accessibilityLabel={t('home.loading')} />
+        ) : items.length === 0 ? (
+          <Body tone="muted">{t('meetings.record.queueEmpty')}</Body>
+        ) : (
+          items.map((item) => {
+            const badge = queueStatusBadge(item);
+            const errText = queueErrorText(item);
+            const daysLeft = expiryEpoch === null ? null : failedRecordingDaysLeft(item, Date.now(), expiryEpoch);
+            const metaLine = [
+              formatFileSize(item.sizeBytes),
+              item.lengthSeconds ? formatRecordingClock(item.lengthSeconds * 1000) : null,
+              formatDateTimeShort(item.createdAt, locale),
+            ]
+              .filter(Boolean)
+              .join(' · ');
+
+            return (
+              <View
+                key={item.id}
+                style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}
+              >
+                <View style={styles.row}>
+                  <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>{item.title}</Text>
+                  <Badge label={badge.label} tone={badge.tone} />
+                </View>
+
+                <Text style={[styles.meta, { color: palette.muted }]}>{metaLine}</Text>
+
+                {errText ? (
+                  <Banner tone="danger">
+                    <Body tone="danger">{errText}</Body>
+                  </Banner>
+                ) : null}
+
+                {daysLeft !== null ? <Body tone="muted">{t('meetings.record.failedExpires', { days: String(daysLeft) })}</Body> : null}
+
+                {scope && item.status !== 'uploading' && item.status !== 'uploaded' ? (
+                  <View style={styles.actionsRow}>
+                    {item.status === 'failed' && item.retryable && !isReadOnly ? (
+                      <SecondaryButton
+                        label={t('meetings.record.retryButton')}
+                        accessibilityLabel={t('meetings.record.retryItemA11y', { title: item.title })}
+                        onPress={() => void ctrl.retryItem(scope, item.id, { isOffline: isReadOnly, isReadOnly })}
+                      />
+                    ) : null}
+                    <SecondaryButton
+                      label={t('meetings.record.discardButton')}
+                      accessibilityLabel={t('meetings.record.discardItemA11y', { title: item.title })}
+                      onPress={() => void ctrl.removeItem(scope, item.id)}
+                    />
+                  </View>
+                ) : null}
+              </View>
+            );
+          })
+        )}
+      </View>
+    </ScrollView>
+  );
+}

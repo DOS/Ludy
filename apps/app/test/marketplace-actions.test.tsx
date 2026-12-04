@@ -184,6 +184,9 @@ describe('the Sàn screen actions (#2516 slice F)', () => {
     expect(html).toContain('Post');
     expect(html).toContain('Record the money');
     expect(html).toContain('Clear the fees');
+    for (const id of ['marketplace-post', 'marketplace-record', 'marketplace-clear']) {
+      expect(html.match(new RegExp(`<button[^>]*data-testid="${id}"[^>]*>`))?.[0]).toContain('max-md:min-h-11');
+    }
     // Nothing was asked of the server by reading the screen: the buttons only ask when pressed.
     expect(cache.calls).toEqual([]);
   });
@@ -377,6 +380,22 @@ describe('the Sàn screen actions (#2516 slice F)', () => {
     expect(render({ ...base, settlements: [{ ...one, months: ['2026-09', '2026-10'] }] })).toContain('data-testid="marketplace-post"');
   });
 
+  it('shows a settlement whose delivery months span a books switch with an explanation and no post button (#5443, #5337)', () => {
+    const base = FULL();
+    const one = base.settlements[0]!;
+    const spans = { ...base, settlements: [{ ...one, months: ['2026-12', '2027-01'], spansBooksSwitch: true }] };
+    const enHtml = render(spans, 'en');
+    expect(enHtml).toContain('data-testid="marketplace-post-spans-books"');
+    expect(enHtml).toContain('accounting regime');
+    expect(enHtml).toContain('chart-of-accounts version');
+    expect(enHtml).not.toContain('data-testid="marketplace-post"');
+    const viHtml = render(spans, 'vi');
+    expect(viHtml).toContain('data-testid="marketplace-post-spans-books"');
+    expect(viHtml).toContain('chế độ kế toán');
+    expect(viHtml).toContain('phiên bản hệ thống tài khoản');
+    expect(viHtml).not.toContain('data-testid="marketplace-post"');
+  });
+
   it('lists a half-reversed settlement with how many months still stand, in both languages, with no button', () => {
     const half = [{ settlementId, legalEntityId: entity, platform: 'shopee', platformName: 'Shopee', periodFrom: '2026-10-01', periodTo: '2026-10-15', standingMonths: 2, reversedMonths: 1 }];
     const en = render({ ...EMPTY, halfReversed: half }, 'en');
@@ -398,6 +417,9 @@ describe('the Sàn screen actions (#2516 slice F)', () => {
     expect(open).toContain('2026-11-01');
     expect(open).toContain('data-testid="marketplace-accrue"');
     expect(open).toContain('data-testid="marketplace-reverse-accrual"');
+    for (const id of ['marketplace-accrue', 'marketplace-reverse-accrual']) {
+      expect(open.match(new RegExp(`<button[^>]*data-testid="${id}"[^>]*>`))?.[0]).toContain('max-md:min-h-11');
+    }
     // While the account map is not confirmed the two buttons are disabled, like the others.
     const locked = render({ ...EMPTY, postingConfirmed: false, accruals: [accrual], accrualReversals: [reversal] }, 'en');
     expect(locked).toMatch(/<button[^>]*disabled[^>]*data-testid="marketplace-accrue"|<button[^>]*data-testid="marketplace-accrue"[^>]*disabled/);

@@ -3,14 +3,20 @@
 // service, so memory is the member's own rows of ludy_kernel.member_vy_memory, read and written only through the member's own commands, in the
 // member's own user context. Asking about anyone else is refused before a command is run, and the database would refuse it anyway (the
 // restrictive policy shows a member their own rows only). Knowledge has no declared queries yet: a feature that asks gets no passages.
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { generateMeetingLabelSuggestText, LABEL_SUGGEST_TIMEOUT_MS, LabelSuggestModelError, generateMeetingDealUpdateText, DEAL_UPDATE_TIMEOUT_MS, DealUpdateModelError, ADHERENCE_TIMEOUT_MS, AdherenceModelError, generateMeetingAdherenceText, ASK_TIMEOUT_MS, DIGEST_TIMEOUT_MS, DigestModelError, generateMeetingDigestText, ASSIGNEE_TIMEOUT_MS, AssigneeModelError, generateMeetingAssigneeText, AiBudgetExhaustedError, AiMeterMissingError, AskModelError, BRIEF_TIMEOUT_MS, BriefModelError, CHAPTERS_TIMEOUT_MS, ChaptersModelError, generateMeetingBriefText, generateMeetingChaptersText, SUMMARY_TIMEOUT_MS, SummaryModelError, TASKS_FROM_NOTE_TIMEOUT_MS, TasksFromNoteModelError, TranslationModelError, aiCost, generateMeetingAskText, generateMeetingSummaryText, generateMeetingTranslationText, generateNoteOrganizeText, generateNoteSummaryText, generateTasksFromNoteText, generateTasksFromSourceText, generateTodoPlanText, generateTodoSuggestText, withAiScope, type AiConfig, type AiMeter, generateMeetingTitleText, TITLE_TIMEOUT_MS, TitleModelError, generateMeetingCommitmentsText, COMMITMENTS_TIMEOUT_MS, CommitmentsModelError, generateMeetingFollowupNoteText, FOLLOWUP_NOTE_TIMEOUT_MS, FollowupNoteModelError, OPEN_POINTS_TIMEOUT_MS, OpenPointsModelError, generateMeetingOpenPointsText, CATCH_UP_TIMEOUT_MS, CatchUpModelError, generateMeetingCatchUpText, NOTES_MINUTES_TIMEOUT_MS, NotesMinutesModelError, generateMeetingNotesMinutesText, SALES_INSIGHT_TIMEOUT_MS, SalesInsightModelError, generateMeetingSalesInsightText, TEMPLATE_SUGGEST_TIMEOUT_MS, TemplateSuggestModelError, generateMeetingTemplateSuggestText } from '@ludy/agent';
-import { LABEL_SUGGEST_LIMITS, LabelSuggestError, suggestMeetingLabels, type LabelRules, DealUpdateError, proposeDealUpdate, AdherenceError, checkAgenda, NOTE_AI_LIMITS, NOTE_AI_TIMEOUT_MS, TASKS_FROM_NOTE_LIMITS, AskError, DigestError, writeDigest, AssigneeError, pickAssignee, BriefError, writeBrief, ChaptersError, chapterMeeting, NoteAiError, NoteAiModelError, NoteOrganizeError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError, TranslationError, askAcrossMeetings, bindPorts, noKnowledge, organizeUnfiledNotes, planTodosForToday, privateText, proposeTasksFromNote, proposeTasksFromSource, revealPrivateText, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote, translateSummary, translateTranscriptChunk, planTranscriptChunks, chunkExpectedUsage, lineHash, type MemberRef, type MemoryEntry, type MemoryPort, type ModelPort, type NoteOrganizeInputNote, type NoteOrganizeInputNotebook, type Ports, type TaskSourceKind, type TodoPlanInputItem, TitleError, suggestMeetingTitles, CommitmentsError, listCommitments, FollowupNoteError, draftFollowupPersonalNote, OpenPointsError, listOpenPoints, CatchUpError, writeCatchUp, NotesMinutesError, draftMinutesFromNotes, SalesInsightError, analyzeSalesInsight, computeCustomerTalkShare, TemplateSuggestError, suggestMeetingTemplate } from '@ludy/agent/member-vy';
-import { MEETING_LABELS_MAX, cleanLabelText, labelKey, labelProblem, type LabelSuggestAnswer, type MeetingLabels, type MeetingLabelsInUse, type DealUpdateAnswer, type DealUpdateAsk, type DealUpdateStatus, ADHERENCE_ESTIMATE, type AdherenceAnswer, type AdherenceAsk, type AdherenceFacts, type AdherenceStatus, ASK_ESTIMATE, ASK_HITS_MAX, DIGEST_ESTIMATE, digestLines, type DigestAnswer, type DigestAsk, type DigestFacts, type DigestStatus, type AssigneeAnswer, type AssigneeAsk, type AssigneeFacts, type AssigneeStatus, BRIEF_ESTIMATE, briefLines, type BriefAnswer, type BriefFacts, type BriefStatus, type BriefTarget, DEFAULT_TIME_ZONE, zNoteTodoSuggestion, zTranscriptTranslationResult, zonedDate, templateSections, type AskAnswer, type AskLines, type AskStatus, type FollowupDraft, type FollowupNoteAnswer, type FollowupNoteAsk, type FollowupNoteStatus, type LiveNotesDone, type LiveNotesInput, type MeetingSummaryTemplate, type MinutesTemplateCopy, type Note, type NoteOrganizeInput, type NoteOrganizeResult, type NoteOrganizeSuggestion, type NoteSuggestTodosInput, type NoteSuggestTodosResult, type NoteSummarizeInput, type NoteSummarizeResult, type NoteVyResults, type NoteVyStatus, type ProjectSeat, type ProjectTaskSourceType, type ProjectTasksFromNoteInput, type ProjectTasksFromNoteResult, type ProjectTasksFromNoteStatus, type ProjectTasksFromSourceInput, type ProjectTasksFromSourceResult, type ProjectTasksFromSourceStatus, type Summarized, type TodoPlanFocusItem, type TodoPlanInput, type TodoPlanRescheduleItem, type TodoPlanResult, type Transcript, type TranscriptSource, type TranscriptStarted, type TranscriptTranslated, type TranscriptTranslationStatus, type Translated, type TranslationSource, type TranslationTarget, type TranslationStatus, type TitleAnswer, type CommitmentsAnswer, type OpenPointsAnswer, CATCH_UP_ESTIMATE, type CatchUpAnswer, type CatchUpFacts, type CatchUpStatus, NOTES_MINUTES_ESTIMATE, type NotesMinutesAnswer, type NotesMinutesFacts, type NotesMinutesStatus, type SalesInsightAnswer, type SalesInsightStatus, type TemplateVyAnswer } from '@ludy/kernel-contract';
+import { DecisionConflictModelError, DECISION_CONFLICT_TIMEOUT_MS, generateMeetingDecisionConflictText, PayPromiseModelError, PAY_PROMISE_TIMEOUT_MS, generateMeetingPayPromiseText, generateMeetingLabelSuggestText, LABEL_SUGGEST_TIMEOUT_MS, LabelSuggestModelError, generateMeetingWordLookalikesText, WORD_LOOKALIKES_TIMEOUT_MS, WordLookalikesModelError, generateMeetingDealUpdateText, DEAL_UPDATE_TIMEOUT_MS, DealUpdateModelError, ADHERENCE_TIMEOUT_MS, AdherenceModelError, generateMeetingAdherenceText, ASK_TIMEOUT_MS, DIGEST_TIMEOUT_MS, DigestModelError, generateMeetingDigestText, ASSIGNEE_TIMEOUT_MS, AssigneeModelError, generateMeetingAssigneeText, AiBudgetExhaustedError, AiMeterMissingError, AskModelError, BRIEF_TIMEOUT_MS, BriefModelError, CHAPTERS_TIMEOUT_MS, ChaptersModelError, generateMeetingBriefText, generateMeetingChaptersText, SUMMARY_TIMEOUT_MS, SummaryModelError, TASKS_FROM_NOTE_TIMEOUT_MS, TasksFromNoteModelError, TranslationModelError, aiCost, generateMeetingAskText, generateMeetingSummaryText, generateMeetingTranslationText, generateNoteOrganizeText, generateNoteSummaryText, generateTasksFromNoteText, generateTasksFromSourceText, generateTodoPlanText, generateTodoSuggestText, withAiScope, type AiConfig, type AiMeter, generateMeetingTitleText, TITLE_TIMEOUT_MS, TitleModelError, generateMeetingCommitmentsText, COMMITMENTS_TIMEOUT_MS, CommitmentsModelError, generateMeetingFollowupNoteText, FOLLOWUP_NOTE_TIMEOUT_MS, FollowupNoteModelError, generateMeetingFollowupReplyText, FOLLOWUP_REPLY_TIMEOUT_MS, FollowupReplyModelError, OPEN_POINTS_TIMEOUT_MS, PROCEDURE_TIMEOUT_MS, ProcedureModelError, generateMeetingProcedureText, OpenPointsModelError, generateMeetingOpenPointsText, CATCH_UP_TIMEOUT_MS, CatchUpModelError, generateMeetingCatchUpText, NOTES_MINUTES_TIMEOUT_MS, NotesMinutesModelError, generateMeetingNotesMinutesText, SALES_INSIGHT_TIMEOUT_MS, SalesInsightModelError, generateMeetingSalesInsightText, TEMPLATE_SUGGEST_TIMEOUT_MS, TemplateSuggestModelError, generateMeetingTemplateSuggestText, QUOTE_CHECK_TIMEOUT_MS, QuoteCheckModelError, generateMeetingQuoteCheckText } from '@ludy/agent';
+import { DecisionConflictError, findDecisionConflicts, PayPromiseError, proposeMeetingPayPromise, serializePayPromiseSubject, LABEL_SUGGEST_LIMITS, LabelSuggestError, suggestMeetingLabels, type LabelRules, WordLookalikesError, suggestWordLookalikes, DealUpdateError, proposeDealUpdate, AdherenceError, checkAgenda, NOTE_AI_LIMITS, NOTE_AI_TIMEOUT_MS, TASKS_FROM_NOTE_LIMITS, AskError, DigestError, writeDigest, AssigneeError, pickAssignee, BriefError, writeBrief, ChaptersError, chapterMeeting, NoteAiError, NoteAiModelError, NoteOrganizeError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError, TranslationError, askAcrossDecisions, askAcrossMeetings, bindPorts, noKnowledge, organizeUnfiledNotes, planTodosForToday, privateText, proposeTasksFromNote, proposeTasksFromSource, revealPrivateText, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote, translateSummary, translateTranscriptChunk, planTranscriptChunks, chunkExpectedUsage, lineHash, type BoundPorts, type CheckedAnswer, type MemberRef, type MemoryEntry, type MemoryPort, type ModelPort, type NoteOrganizeInputNote, type NoteOrganizeInputNotebook, type Ports, type TaskSourceKind, type TodoPlanInputItem, TitleError, suggestMeetingTitles, CommitmentsError, listCommitments, FollowupNoteError, draftFollowupPersonalNote, FollowupReplyError, checkMeetingFollowupReplies, serializeFollowupReplySubject, OpenPointsError, ProcedureError, draftProcedure, type MeetingProcedureAnswer, listOpenPoints, CatchUpError, writeCatchUp, NotesMinutesError, draftMinutesFromNotes, SalesInsightError, analyzeSalesInsight, computeCustomerTalkShare, TemplateSuggestError, suggestMeetingTemplate, QuoteCheckError, checkQuoteAgainstMinutes, serializeQuoteCheckSubject } from '@ludy/agent/member-vy';
+import { MEETING_LABELS_MAX, hasDisallowedTranscriptWordChars, zTranscriptWordLookalikesAnswer, type TranscriptWordLookalike, type TranscriptWordLookalikesAnswer, type TranscriptWordLookalikesStatus, type TranscriptWordMatchesBatch, type DecisionAskAnswer, type DecisionAskInput, type DecisionAskLines, type DecisionRegisterRow, type DecisionConflictAnswer, type DecisionConflictFacts, type PayPromiseFacts, type PayPromiseVyAnswer, transcriptSourceText, withLiveSource, withSourceKey, cleanLabelText, labelKey, labelProblem, type LabelSuggestAnswer, type MeetingLabels, type MeetingLabelsInUse, type DealUpdateAnswer, type DealUpdateAsk, type DealUpdateStatus, ADHERENCE_ESTIMATE, type AdherenceAnswer, type AdherenceAsk, type AdherenceFacts, type AdherenceStatus, ASK_ESTIMATE, ASK_HITS_MAX, DIGEST_ESTIMATE, digestLines, type DigestAnswer, type DigestAsk, type DigestFacts, type DigestStatus, type AssigneeAnswer, type AssigneeAsk, type AssigneeFacts, type AssigneeStatus, BRIEF_ESTIMATE, briefLines, type BriefAnswer, type BriefFacts, type BriefStatus, type BriefTarget, DEFAULT_TIME_ZONE, zNoteTodoSuggestion, zTranscriptTranslationResult, zonedDate, templateSections, type AskAnswer, type AskInput, type AskLines, type AskTarget, type AskStatus, type FollowupDraft, type FollowupNoteAnswer, type FollowupNoteAsk, type FollowupNoteStatus, type FollowupReplyCheckAnswer, type FollowupReplyFacts, type FollowupReplyStatus, type LiveNotesDone, type LiveNotesInput, type MeetingSummaryTemplate, type MinutesTemplateCopy, type Note, type NoteOrganizeInput, type NoteOrganizeResult, type NoteOrganizeSuggestion, type NoteSuggestTodosInput, type NoteSuggestTodosResult, type NoteSummarizeInput, type NoteSummarizeResult, type NoteVyResults, type NoteVyStatus, type ProjectSeat, type ProjectTaskSourceType, type ProjectTasksFromNoteInput, type ProjectTasksFromNoteResult, type ProjectTasksFromNoteStatus, type ProjectTasksFromSourceInput, type ProjectTasksFromSourceResult, type ProjectTasksFromSourceStatus, type Summarized, type TodoPlanFocusItem, type TodoPlanInput, type TodoPlanRescheduleItem, type TodoPlanResult, type Transcript, type TranscriptSource, type TranscriptStarted, type TranscriptTranslated, type TranscriptTranslationStatus, type Translated, type TranslationSource, type TranslationTarget, type TranslationStatus, type TitleAnswer, type CommitmentsAnswer, type OpenPointsAnswer, type ProcedureAnswer, type ProcedureFacts, CATCH_UP_ESTIMATE, type CatchUpAnswer, type CatchUpFacts, type CatchUpStatus, NOTES_MINUTES_ESTIMATE, type NotesMinutesAnswer, type NotesMinutesFacts, type NotesMinutesStatus, type SalesInsightAnswer, type SalesInsightStatus, type TemplateVyAnswer, zQuoteCheckAnswer, type QuoteCheckAnswer, type QuoteCheckFacts, type QuoteCheckStatus } from '@ludy/kernel-contract';
 import { readTasksFromSourceData, type SourceQueryFn } from '@ludy/mod-projects';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import type { DraftBudget } from './ai-draft-limit.ts';
 import { isPositivePrice } from './price.ts';
+
+// The key of the text a summary or chapters run was made from (#5922): the hash of the contract's one canonical text; the copy of the result computes the same hash from what the recorder reads then.
+function sourceKeyOf(segments: ReadonlyArray<{ startSeconds: number; endSeconds: number; speakerLabel: string; text: string }>, notes: string | null = null): string {
+  return createHash('sha256').update(transcriptSourceText(segments, notes), 'utf8').digest('hex');
+}
 
 // The only file of the API that imports the member-Vy entry of the agent package (member-vy-import-allowlist.test.ts): the rest of the kernel gets what it needs from here.
 export type { ModelPort } from '@ludy/agent/member-vy';
@@ -152,8 +158,14 @@ export function summaryModelPort(config: AiConfig, timeoutMs: number = SUMMARY_T
           return generateMeetingCommitmentsText(config, prompt, Math.min(timeoutMs, COMMITMENTS_TIMEOUT_MS));
         case 'meetings.template_suggest':
           return generateMeetingTemplateSuggestText(config, prompt, Math.min(timeoutMs, TEMPLATE_SUGGEST_TIMEOUT_MS));
+        case 'meetings.decision_conflict':
+          return generateMeetingDecisionConflictText(config, prompt, Math.min(timeoutMs, DECISION_CONFLICT_TIMEOUT_MS));
+        case 'meetings.pay_promise':
+          return generateMeetingPayPromiseText(config, prompt, Math.min(timeoutMs, PAY_PROMISE_TIMEOUT_MS));
         case 'meetings.open_points':
           return generateMeetingOpenPointsText(config, prompt, Math.min(timeoutMs, OPEN_POINTS_TIMEOUT_MS));
+        case 'meetings.procedure':
+          return generateMeetingProcedureText(config, prompt, Math.min(timeoutMs, PROCEDURE_TIMEOUT_MS));
         case 'meetings.catch_up':
           return generateMeetingCatchUpText(config, prompt, Math.min(timeoutMs, CATCH_UP_TIMEOUT_MS));
         case 'meetings.notes_minutes':
@@ -162,8 +174,14 @@ export function summaryModelPort(config: AiConfig, timeoutMs: number = SUMMARY_T
           return generateMeetingSalesInsightText(config, prompt, Math.min(timeoutMs, SALES_INSIGHT_TIMEOUT_MS));
         case 'meetings.label_suggest':
           return generateMeetingLabelSuggestText(config, prompt, Math.min(timeoutMs, LABEL_SUGGEST_TIMEOUT_MS));
+        case 'meetings.word_lookalikes':
+          return generateMeetingWordLookalikesText(config, prompt, Math.min(timeoutMs, WORD_LOOKALIKES_TIMEOUT_MS));
         case 'meetings.followup_note':
           return generateMeetingFollowupNoteText(config, prompt, Math.min(timeoutMs, FOLLOWUP_NOTE_TIMEOUT_MS));
+        case 'meetings.followup_reply':
+          return generateMeetingFollowupReplyText(config, prompt, Math.min(timeoutMs, FOLLOWUP_REPLY_TIMEOUT_MS));
+        case 'meetings.quote_check':
+          return generateMeetingQuoteCheckText(config, prompt, Math.min(timeoutMs, QUOTE_CHECK_TIMEOUT_MS));
         case 'meetings.deal_update':
           return generateMeetingDealUpdateText(config, prompt, Math.min(timeoutMs, DEAL_UPDATE_TIMEOUT_MS));
         case 'meetings.translate':
@@ -207,8 +225,14 @@ function codeOf(error: unknown): string {
   if (error instanceof CommitmentsModelError) return error.kind === 'timeout' ? 'COMMITMENTS_TIMEOUT' : 'COMMITMENTS_FAILED';
   if (error instanceof TemplateSuggestError) return error.code;
   if (error instanceof TemplateSuggestModelError) return error.kind === 'timeout' ? 'TEMPLATE_SUGGEST_TIMEOUT' : 'TEMPLATE_SUGGEST_FAILED';
+  if (error instanceof DecisionConflictError) return error.code;
+  if (error instanceof DecisionConflictModelError) return error.kind === 'timeout' ? 'DECISION_CONFLICT_TIMEOUT' : 'DECISION_CONFLICT_FAILED';
+  if (error instanceof PayPromiseError) return error.code;
+  if (error instanceof PayPromiseModelError) return error.kind === 'timeout' ? 'PAY_PROMISE_TIMEOUT' : 'PAY_PROMISE_FAILED';
   if (error instanceof OpenPointsError) return error.code;
   if (error instanceof OpenPointsModelError) return error.kind === 'timeout' ? 'OPEN_POINTS_TIMEOUT' : 'OPEN_POINTS_FAILED';
+  if (error instanceof ProcedureError) return error.code;
+  if (error instanceof ProcedureModelError) return error.kind === 'timeout' ? 'PROCEDURE_TIMEOUT' : 'PROCEDURE_FAILED';
   if (error instanceof CatchUpError) return error.code;
   if (error instanceof CatchUpModelError) return error.kind === 'timeout' ? 'CATCH_UP_TIMEOUT' : 'CATCH_UP_FAILED';
   if (error instanceof NotesMinutesError) return error.code;
@@ -219,6 +243,10 @@ function codeOf(error: unknown): string {
   if (error instanceof LabelSuggestModelError) return error.kind === 'timeout' ? 'LABEL_SUGGEST_TIMEOUT' : 'LABEL_SUGGEST_FAILED';
   if (error instanceof FollowupNoteError) return error.code;
   if (error instanceof FollowupNoteModelError) return error.kind === 'timeout' ? 'FOLLOWUP_NOTE_TIMEOUT' : 'FOLLOWUP_NOTE_FAILED';
+  if (error instanceof FollowupReplyError) return error.code;
+  if (error instanceof FollowupReplyModelError) return error.kind === 'timeout' ? 'FOLLOWUP_REPLY_TIMEOUT' : 'FOLLOWUP_REPLY_FAILED';
+  if (error instanceof QuoteCheckError) return error.code;
+  if (error instanceof QuoteCheckModelError) return error.kind === 'timeout' ? 'QUOTE_CHECK_TIMEOUT' : 'QUOTE_CHECK_FAILED';
   if (error instanceof DealUpdateError) return error.code;
   if (error instanceof DealUpdateModelError) return error.kind === 'timeout' ? 'DEAL_UPDATE_TIMEOUT' : 'DEAL_UPDATE_FAILED';
   if (error instanceof TasksFromNoteError) return error.code;
@@ -276,12 +304,44 @@ function templateSuggestCodeOf(error: unknown): string {
   return code === 'SUMMARY_FAILED' || code === 'SUMMARY_TIMEOUT' ? 'TEMPLATE_SUGGEST_FAILED' : code;
 }
 
+// A decision-conflict run's failure: its own checks and model errors, the meter's codes, and "failed" or "timeout" (never the summary's words) for anything else, the deadline's included.
+function decisionConflictCodeOf(error: unknown): string {
+  if (error instanceof DecisionConflictError || error instanceof DecisionConflictModelError) return codeOf(error);
+  if (error instanceof SummaryModelError && error.kind === 'timeout') return 'DECISION_CONFLICT_TIMEOUT';
+  const code = codeOf(error);
+  return code === 'SUMMARY_FAILED' || code === 'SUMMARY_TIMEOUT' ? 'DECISION_CONFLICT_FAILED' : code;
+}
+
+// A pay-promise run's failure: its own checks and model errors, the meter's codes, and "failed" or "timeout" (never the summary's words) for anything else, the deadline's included.
+function payPromiseCodeOf(error: unknown): string {
+  if (error instanceof PayPromiseError || error instanceof PayPromiseModelError) return codeOf(error);
+  if (error instanceof SummaryModelError && error.kind === 'timeout') return 'PAY_PROMISE_TIMEOUT';
+  const code = codeOf(error);
+  return code === 'SUMMARY_FAILED' || code === 'SUMMARY_TIMEOUT' ? 'PAY_PROMISE_FAILED' : code;
+}
+
+// A follow-up reply inspection run's failure: its own checks and model errors, the meter's codes, and "failed" or "timeout" (never the summary's words) for anything else.
+function followupReplyCodeOf(error: unknown): string {
+  if (error instanceof FollowupReplyError || error instanceof FollowupReplyModelError) return codeOf(error);
+  if (error instanceof SummaryModelError && error.kind === 'timeout') return 'FOLLOWUP_REPLY_TIMEOUT';
+  const code = codeOf(error);
+  return code === 'SUMMARY_FAILED' || code === 'SUMMARY_TIMEOUT' ? 'FOLLOWUP_REPLY_FAILED' : code;
+}
+
 // An open-points run's failure: its own checks and model errors, the meter's codes, and "failed" or "timeout" (never the summary's words) for anything else, the deadline's included.
 function openPointsCodeOf(error: unknown): string {
   if (error instanceof OpenPointsError || error instanceof OpenPointsModelError) return codeOf(error);
   if (error instanceof SummaryModelError && error.kind === 'timeout') return 'OPEN_POINTS_TIMEOUT';
   const code = codeOf(error);
   return code === 'SUMMARY_FAILED' || code === 'SUMMARY_TIMEOUT' ? 'OPEN_POINTS_FAILED' : code;
+}
+
+// A procedure run's failure: its own checks and model errors, the meter's codes, and "failed" or "timeout" (never the summary's words) for anything else, the deadline's included.
+function procedureCodeOf(error: unknown): string {
+  if (error instanceof ProcedureError || error instanceof ProcedureModelError) return codeOf(error);
+  if (error instanceof SummaryModelError && error.kind === 'timeout') return 'PROCEDURE_TIMEOUT';
+  const code = codeOf(error);
+  return code === 'SUMMARY_FAILED' || code === 'SUMMARY_TIMEOUT' ? 'PROCEDURE_FAILED' : code;
 }
 
 function catchUpCodeOf(error: unknown): string {
@@ -297,6 +357,15 @@ function notesMinutesCodeOf(error: unknown): string {
   if (error instanceof SummaryModelError && error.kind === 'timeout') return 'NOTES_MINUTES_TIMEOUT';
   const code = codeOf(error);
   return code === 'SUMMARY_FAILED' || code === 'SUMMARY_TIMEOUT' ? 'NOTES_MINUTES_FAILED' : code;
+}
+
+function wordLookalikesCodeOf(error: unknown): string {
+  if (error instanceof DomainError) return error.code;
+  if (error instanceof WordLookalikesError) return error.code;
+  if (error instanceof WordLookalikesModelError) return error.kind === 'timeout' ? 'WORD_LOOKALIKES_TIMEOUT' : 'WORD_LOOKALIKES_FAILED';
+  if (error instanceof SummaryModelError && error.kind === 'timeout') return 'WORD_LOOKALIKES_TIMEOUT';
+  const code = codeOf(error);
+  return code === 'SUMMARY_FAILED' || code === 'SUMMARY_TIMEOUT' ? 'WORD_LOOKALIKES_FAILED' : code;
 }
 
 function salesInsightCodeOf(error: unknown): string {
@@ -430,7 +499,8 @@ async function runRecorderVy(deps: MeetingSummaryDeps, orgId: string, actor: Use
           })),
         timeoutMs,
       );
-      body = revealPrivateText(result.body);
+      // The key of the text this run was made from goes in the stored result: the copy refuses it once that text has changed (an erase, a redaction, a correction; #5922).
+      body = withSourceKey(revealPrivateText(result.body), sourceKeyOf(segments, kind === 'notes' ? notes : null));
     } catch (error: unknown) {
       // Any failure before the answer is named by a fixed code and stored as the run's failed result (a refusal of a read included: the run must not stay open).
       return await fail(codeOf(error));
@@ -504,7 +574,7 @@ async function runChapters(deps: MeetingSummaryDeps, orgId: string, actor: UserA
       const segments = transcript.segments.map((s) => ({ startSeconds: s.startSeconds, endSeconds: s.endSeconds, speakerLabel: s.speakerLabel, text: s.text }));
       const bound = bindPorts({ orgId, memberUserId: actor.userId }, { model, memory: nothingToRemember, knowledge: noKnowledge });
       const result = await withDeadline(withAiScope({ orgId, memberRunId: runId, meter }, async () => ({ body: (await chapterMeeting({ segments, language: meeting.language, glossary }, bound)).body })), timeoutMs);
-      body = revealPrivateText(result.body);
+      body = withSourceKey(revealPrivateText(result.body), sourceKeyOf(segments));
     } catch (error: unknown) {
       return await fail(chaptersCodeOf(error));
     }
@@ -1136,6 +1206,322 @@ export async function runMeetingOpenPoints(deps: MeetingSummaryDeps, orgId: stri
   }
 }
 
+// The recorder's Vy warning that a decision of the draft contradicts an earlier one of the same series (#6097, ADR-0049 stage A), before the recorder publishes: the open points' run, over decisions and not a transcript:
+//   1. meetings.decision_conflict.status, as the recorder: the deployment's switch and the recorder; a refusal here has made no run and spent nothing;
+//   2. a draft-budget ticket, then the facts, read as the recorder (the draft's decisions and the published decisions of the series' earlier meetings that the recorder reads, at most 40 lines): with nothing
+//      to compare (no series, no earlier decision, no draft decision) no model is called and the ticket is given back, as the other runners give it back (#6031, #6033);
+//   3. meetings.decision_conflict.start, whose run.start checks vy.use, the kill switches and the budget before any call (a spent budget is refused here, with no call made, and the ticket is given back), and
+//      the one model call outside any transaction under the member's own meter (meetings.decision_conflict), with a hard timeout. The model has no tools: the checks in code (packages/agent
+//      member-vy/meeting-decision-conflict.ts) decide what shows, and an empty or unusable answer is "no conflict shown";
+//   4. the run's result row is stored with COUNTS ONLY (conflicts, dropped), never a line, with kernel.member_vy.result.store in the member's own session.
+// The two lines of a conflict go back to the browser and nowhere else: nothing is stored, sent, published or made a task, and neither a decision nor an explanation is ever logged (a failure is named by a fixed
+// code). The release of the ticket always happens; the refund only when no model call was made. It never blocks the publish: any failure is "no warning".
+export async function runMeetingDecisionConflict(deps: MeetingSummaryDeps, orgId: string, actor: UserActor, meetingId: string): Promise<DecisionConflictAnswer> {
+  const as = { actor, orgId };
+  const timeoutMs = deps.timeoutMs ?? SUMMARY_TIMEOUT_MS;
+  const model = deps.model;
+  const meter = deps.meter(actor);
+  if (!model || !meter) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+  const none = (dropped = 0): DecisionConflictAnswer => ({ state: 'none', errorCode: null, conflicts: [], dropped });
+  const failed = (errorCode: string): DecisionConflictAnswer => ({ state: 'failed', errorCode, conflicts: [], dropped: 0 });
+  const allowed = await deps.runtime.query<{ enabled: boolean; reason: 'off' | 'not_recorder' | null }>('meetings.decision_conflict.status', { meetingId }, as);
+  if (!allowed.enabled) {
+    if (allowed.reason === 'not_recorder') throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy to compare the decisions');
+    throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+  }
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) throw new DomainError('DECISION_CONFLICT_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
+  try {
+    const facts = await deps.runtime.query<DecisionConflictFacts>('meetings.decision_conflict.facts', { meetingId }, as);
+    if (facts.draft.length === 0 || facts.earlier.length === 0) {
+      // No model call is made: the member's slot of the rate limit and the org's are given back.
+      ticket.refund?.();
+      return none();
+    }
+    // The checks come first: the switch, vy.use, the kill switches (the member's own Vy's included) and the budget. A refusal here has made no run and no call.
+    let started: { meetingId: string; runId: string };
+    try {
+      started = await deps.runtime.execute<{ meetingId: string; runId: string }>('meetings.decision_conflict.start', { meetingId }, as);
+    } catch (error: unknown) {
+      if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
+        const errorCode = error.code === 'VY_RUN_BUSY' ? 'DECISION_CONFLICT_BUSY' : error.code;
+        console.error(`[meetings-decision-conflict] run not started: ${errorCode}`);
+        ticket.refund?.();
+        return failed(errorCode);
+      }
+      throw error;
+    }
+    const runId = started.runId;
+    const fail = async (errorCode: string): Promise<DecisionConflictAnswer> => {
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        // The run stays open until it expires; the caller still gets the failure, and only the codes are logged.
+        console.error(`[meetings-decision-conflict] failed result not stored: ${decisionConflictCodeOf(storeError)}`);
+      }
+      console.error(`[meetings-decision-conflict] run failed: ${errorCode}`);
+      return failed(errorCode);
+    };
+    let answer: { conflicts: DecisionConflictAnswer['conflicts']; dropped: number };
+    try {
+      const meeting = await deps.runtime.query<{ language: 'vi' | 'en' }>('meetings.meeting.get', { meetingId }, as);
+      const bound = bindPorts({ orgId, memberUserId: actor.userId }, { model, memory: nothingToRemember, knowledge: noKnowledge });
+      answer = (await withDeadline(withAiScope({ orgId, memberRunId: runId, meter }, () => findDecisionConflicts({ draft: facts.draft, earlier: facts.earlier, language: meeting.language }, bound)), timeoutMs)).answer;
+    } catch (error: unknown) {
+      // Refused before any call (nothing to compare, too long): no model call was made, so the slot is given back.
+      if (error instanceof DecisionConflictError && (error.code === 'DECISION_CONFLICT_NOTHING' || error.code === 'DECISION_CONFLICT_TOO_LONG')) ticket.refund?.();
+      // An answer that could not be read is "could not check" (a failed state with its code), never "no conflict": the recorder must not read a reassurance Vy did not give.
+      // An answer with no conflict left says how many the checks removed: 0 is the model's own "none", more is "could not check" for the card (the counts are stored, never a line).
+      if (error instanceof DecisionConflictError && error.code === 'DECISION_CONFLICT_EMPTY') {
+        try {
+          await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, conflicts: 0, dropped: error.dropped }) } }, as);
+        } catch (storeError: unknown) {
+          console.error(`[meetings-decision-conflict] result not stored: ${decisionConflictCodeOf(storeError)}`);
+        }
+        return none(error.dropped);
+      }
+      return await fail(decisionConflictCodeOf(error));
+    }
+    // Counts only: never a line.
+    let stored: { stored: boolean; status: 'ready' | 'failed' };
+    try {
+      stored = await deps.runtime.execute<{ stored: boolean; status: 'ready' | 'failed' }>('kernel.member_vy.result.store', { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, conflicts: answer.conflicts.length, dropped: answer.dropped }) } }, as);
+    } catch (error: unknown) {
+      // The run ended while the model was answering (the member cancelled it, a switch stopped it): the text is not shown.
+      if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return failed('AI_STOPPED');
+      return await fail(decisionConflictCodeOf(error));
+    }
+    // The kernel re-checked the switches and the budget at the store and may have stopped the run: its answer is the state, and nothing of the model's text is shown for a stopped run.
+    if (stored.status === 'failed') {
+      console.error('[meetings-decision-conflict] run failed: AI_STOPPED');
+      return failed('AI_STOPPED');
+    }
+    return { state: 'listed', errorCode: null, conflicts: answer.conflicts, dropped: answer.dropped };
+  } finally {
+    ticket.release();
+  }
+}
+
+// The recorder's Vy checking published decisions and action items of a meeting linked to overdue invoices for a
+// promise-to-pay date (#6098 step 2, ADR-0049 stage A): counts only stored in result/audit, zero amounts to the model.
+export async function runMeetingPayPromise(
+  deps: MeetingSummaryDeps,
+  orgId: string,
+  actor: UserActor,
+  meetingId: string,
+): Promise<PayPromiseVyAnswer> {
+  const as = { actor, orgId };
+  const timeoutMs = deps.timeoutMs ?? SUMMARY_TIMEOUT_MS;
+  const model = deps.model;
+  const meter = deps.meter(actor);
+  if (!model || !meter) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+  const none = (parties: PayPromiseVyAnswer['parties'], dropped = 0): PayPromiseVyAnswer => ({
+    state: 'none',
+    errorCode: null,
+    proposal: null,
+    parties,
+    dropped,
+  });
+  const failed = (errorCode: string, parties: PayPromiseVyAnswer['parties']): PayPromiseVyAnswer => ({
+    state: 'failed',
+    errorCode,
+    proposal: null,
+    parties,
+    dropped: 0,
+  });
+  const allowed = await deps.runtime.query<{ enabled: boolean; reason: 'off' | 'not_recorder' | null }>('meetings.pay_promise.status', { meetingId }, as);
+  if (!allowed.enabled) {
+    if (allowed.reason === 'not_recorder') throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can check payment promises for this meeting');
+    throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+  }
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) throw new DomainError('PAY_PROMISE_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
+  try {
+    const facts = await deps.runtime.query<PayPromiseFacts>('meetings.pay_promise.facts', { meetingId }, as);
+    if (facts.lines.length === 0 || facts.overdueInvoiceCount <= 0 || facts.parties.length === 0) {
+      ticket.refund?.();
+      return none(facts.parties);
+    }
+    const payPromiseInput = {
+      lines: facts.lines,
+      overdueInvoiceCount: facts.overdueInvoiceCount,
+      meetingDay: facts.meetingDay,
+      today: facts.today,
+      maxDay: facts.maxDay,
+      language: facts.language,
+    };
+    if (serializePayPromiseSubject(payPromiseInput).tooLong) {
+      ticket.refund?.();
+      return failed('PAY_PROMISE_TOO_LONG', facts.parties);
+    }
+    let started: { meetingId: string; runId: string };
+    try {
+      started = await deps.runtime.execute<{ meetingId: string; runId: string }>('meetings.pay_promise.start', { meetingId }, as);
+    } catch (error: unknown) {
+      if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
+        const errorCode = error.code === 'VY_RUN_BUSY' ? 'PAY_PROMISE_BUSY' : error.code;
+        console.error(`[meetings-pay-promise] run not started: ${errorCode}`);
+        ticket.refund?.();
+        return failed(errorCode, facts.parties);
+      }
+      throw error;
+    }
+    const runId = started.runId;
+    const fail = async (errorCode: string): Promise<PayPromiseVyAnswer> => {
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        console.error(`[meetings-pay-promise] failed result not stored: ${payPromiseCodeOf(storeError)}`);
+      }
+      console.error(`[meetings-pay-promise] run failed: ${errorCode}`);
+      return failed(errorCode, facts.parties);
+    };
+    let answer: { proposal: NonNullable<PayPromiseVyAnswer['proposal']>; dropped: number };
+    try {
+      const bound = bindPorts({ orgId, memberUserId: actor.userId }, { model, memory: nothingToRemember, knowledge: noKnowledge });
+      answer = (
+        await withDeadline(
+          withAiScope({ orgId, memberRunId: runId, meter }, () => proposeMeetingPayPromise(payPromiseInput, bound)),
+          timeoutMs,
+        )
+      ).answer;
+    } catch (error: unknown) {
+      if (error instanceof PayPromiseError && error.code === 'PAY_PROMISE_EMPTY') {
+        try {
+          await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, found: 0, dropped: error.dropped }) } }, as);
+        } catch (storeError: unknown) {
+          console.error(`[meetings-pay-promise] result not stored: ${payPromiseCodeOf(storeError)}`);
+        }
+        return none(facts.parties, error.dropped);
+      }
+      return await fail(payPromiseCodeOf(error));
+    }
+    let stored: { stored: boolean; status: 'ready' | 'failed' };
+    try {
+      stored = await deps.runtime.execute<{ stored: boolean; status: 'ready' | 'failed' }>(
+        'kernel.member_vy.result.store',
+        { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, found: 1, dropped: 0 }) } },
+        as,
+      );
+    } catch (error: unknown) {
+      if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return failed('AI_STOPPED', facts.parties);
+      return await fail(payPromiseCodeOf(error));
+    }
+    if (stored.status === 'failed') {
+      console.error('[meetings-pay-promise] run failed: AI_STOPPED');
+      return failed('AI_STOPPED', facts.parties);
+    }
+    return { state: 'found', errorCode: null, proposal: answer.proposal, parties: facts.parties, dropped: answer.dropped };
+  } finally {
+    ticket.release();
+  }
+}
+
+// The recorder's Vy drafting a written procedure from one meeting, a title and numbered steps that each cite the transcript lines they rest on (#5888, ADR-0049 stage A), the notes-minutes run's pattern (#5884):
+//   1. meetings.procedure.status, as the recorder: the deployment's switch and the recorder; a refusal here has made no run and spent nothing;
+//   2. a draft-budget ticket, then meetings.procedure.start (subject: the meeting), whose run.start checks vy.use, the kill switches and the budget before any call (a spent budget is refused here, with no call made);
+//   3. the transcript lines and their fingerprint, read as the recorder (meetings.procedure.facts, the one source of both the model's input and the hash), and the one model call outside any transaction under the
+//      member's own meter (meetings.procedure), with a hard timeout. The model has no tools: the checks in code (packages/agent member-vy/meeting-procedure.ts) decide what shows;
+//   4. the checked proposal is stored in the run's PRIVATE result (sealed to the member) with the fingerprint of the lines it was written from, with kernel.member_vy.result.store in the member's own session. The
+//      recorder's save (meetings.procedure.save) copies THAT, takes the run's id and nothing from the screen, and refuses it when the transcript changed since. An empty, refused, unusable or failed answer stores no proposal.
+// The audit rows and the logs hold ids and counts, never a word of the transcript or the proposal (a failure is named by a fixed code). Nothing is saved, published or made a task from here.
+export async function runMeetingProcedure(deps: MeetingSummaryDeps, orgId: string, actor: UserActor, meetingId: string): Promise<ProcedureAnswer> {
+  const as = { actor, orgId };
+  const timeoutMs = deps.timeoutMs ?? SUMMARY_TIMEOUT_MS;
+  const model = deps.model;
+  const meter = deps.meter(actor);
+  if (!model || !meter) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+  const empty = (): ProcedureAnswer => ({ runId: null, proposal: null, reason: 'empty', errorCode: null, dropped: 0 });
+  const refused = (dropped: number): ProcedureAnswer => ({ runId: null, proposal: null, reason: 'refused', errorCode: null, dropped });
+  const failed = (errorCode: string): ProcedureAnswer => ({ runId: null, proposal: null, reason: 'failed', errorCode, dropped: 0 });
+  const allowed = await deps.runtime.query<{ enabled: boolean; reason: 'off' | 'not_recorder' | null }>('meetings.procedure.status', { meetingId }, as);
+  if (!allowed.enabled) {
+    if (allowed.reason === 'not_recorder') throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy to write a procedure from the meeting');
+    throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+  }
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) throw new DomainError('PROCEDURE_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
+  try {
+    // The checks come first: the switch, vy.use, the kill switches (the member's own Vy's included) and the budget. A refusal here has made no run and no call.
+    let started: { meetingId: string; runId: string };
+    try {
+      started = await deps.runtime.execute<{ meetingId: string; runId: string }>('meetings.procedure.start', { meetingId }, as);
+    } catch (error: unknown) {
+      if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
+        const errorCode = error.code === 'VY_RUN_BUSY' ? 'PROCEDURE_BUSY' : error.code;
+        console.error(`[meetings-procedure] run not started: ${errorCode}`);
+        return failed(errorCode);
+      }
+      throw error;
+    }
+    const runId = started.runId;
+    const fail = async (errorCode: string): Promise<ProcedureAnswer> => {
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        // The run stays open until it expires; the caller still gets the failure, and only the codes are logged.
+        console.error(`[meetings-procedure] failed result not stored: ${procedureCodeOf(storeError)}`);
+      }
+      console.error(`[meetings-procedure] run failed: ${errorCode}`);
+      return failed(errorCode);
+    };
+    // A run that holds no proposal ends as a finished run with nothing to copy: its result is a count of what was dropped, no title and no step, so the save finds nothing to read (and the screen gets no run id).
+    const storeNothing = async (dropped: number): Promise<void> => {
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, steps: 0, dropped }) } }, as);
+      } catch (storeError: unknown) {
+        console.error(`[meetings-procedure] result not stored: ${procedureCodeOf(storeError)}`);
+      }
+    };
+    let answer: MeetingProcedureAnswer;
+    let transcriptHash = '';
+    try {
+      const facts = await deps.runtime.query<ProcedureFacts>('meetings.procedure.facts', { meetingId }, as);
+      transcriptHash = facts.transcriptHash;
+      // The lines the proposal is written from and checked against: the whole second of each line is its start, as the transcript page and the fingerprint have it.
+      const segments = facts.lines.map((l) => ({ startSeconds: l.second, endSeconds: l.second, speakerLabel: l.speaker, text: l.text }));
+      const bound = bindPorts({ orgId, memberUserId: actor.userId }, { model, memory: nothingToRemember, knowledge: noKnowledge });
+      answer = (await withDeadline(withAiScope({ orgId, memberRunId: runId, meter }, () => draftProcedure({ segments, language: facts.language }, bound)), timeoutMs)).answer;
+    } catch (error: unknown) {
+      // An answer that could not be read, or that holds no procedure, or none that passed the checks, is "no proposal", not a failure of the service; nothing is kept for the save.
+      if (error instanceof ProcedureError && error.code === 'PROCEDURE_UNPARSABLE') {
+        await fail('PROCEDURE_UNPARSABLE');
+        return empty();
+      }
+      if (error instanceof ProcedureError && error.code === 'PROCEDURE_EMPTY') {
+        await storeNothing(0);
+        return empty();
+      }
+      if (error instanceof ProcedureError && error.code === 'PROCEDURE_REFUSED') {
+        await storeNothing(error.dropped);
+        return refused(error.dropped);
+      }
+      return await fail(procedureCodeOf(error));
+    }
+    let stored: { stored: boolean; status: 'ready' | 'failed' };
+    try {
+      // The checked proposal itself, in the run's private result (sealed to the recorder): the save copies THIS, never text the browser sends, and refuses it when the lines it was written from changed since.
+      stored = await deps.runtime.execute<{ stored: boolean; status: 'ready' | 'failed' }>(
+        'kernel.member_vy.result.store',
+        { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, title: answer.title, steps: answer.steps, dropped: answer.dropped, transcriptHash }) } },
+        as,
+      );
+    } catch (error: unknown) {
+      // The run ended while the model was answering (the member cancelled it, a switch stopped it): the text is not shown.
+      if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return failed('AI_STOPPED');
+      return await fail(procedureCodeOf(error));
+    }
+    // The kernel re-checked the switches and the budget at the store and may have stopped the run: its answer is the state, and nothing of the model's text is shown for a stopped run.
+    if (stored.status === 'failed') {
+      console.error('[meetings-procedure] run failed: AI_STOPPED');
+      return failed('AI_STOPPED');
+    }
+    return { runId, proposal: { title: answer.title, steps: answer.steps }, reason: null, errorCode: null, dropped: answer.dropped };
+  } finally {
+    ticket.release();
+  }
+}
+
 export async function followupNoteStatusOf(
   deps: Pick<MeetingSummaryDeps, 'runtime' | 'model' | 'meter'>,
   orgId: string,
@@ -1286,6 +1672,163 @@ export async function runMeetingFollowupNote(
       return out('failed', 'AI_STOPPED');
     }
     return out('used', null, answer.body, answer.dropped);
+  } finally {
+    ticket.release();
+  }
+}
+
+// Whether the recorder's Vy can inspect verified customer email replies to the sent follow-up (#6299, #6102 step 2):
+// module status (recorder, summary switch, email inbox access, org auto_draft) plus model & meter availability.
+export async function followupReplyStatusOf(
+  deps: Pick<MeetingSummaryDeps, 'runtime' | 'model' | 'meter'>,
+  orgId: string,
+  actor: UserActor,
+  meetingId: string,
+): Promise<FollowupReplyStatus> {
+  const status = await deps.runtime.query<FollowupReplyStatus>('meetings.followup.reply_status', { meetingId }, { actor, orgId });
+  if (status.enabled && (!deps.model || !deps.meter(actor))) {
+    return { meetingId, enabled: false, reason: 'off' };
+  }
+  return status;
+}
+
+// The recorder's Vy reading verified inbound replies to the sent follow-up mail per published action item (#6299, ADR-0049 stage A):
+//   1. meetings.followup.reply_status as the recorder: enforces recorder, AI switch, Inbox access, and conversation_setting.auto_draft;
+//   2. draft budget ticket + meetings.followup.reply_facts under caller RLS (stripped quoted history, bounded items/replies, verified senders only);
+//   3. meetings.followup.reply_start (vy.use, kill switches, AI budget meter);
+//   4. one foreground model call under meetings.followup_reply with exact substring quote verification against the single cited verified reply;
+//   5. counts-only result stored in member_vy_result ({ v: 1, items, matched, dropped }), never quotes or reply text.
+export async function runMeetingFollowupReply(
+  deps: MeetingSummaryDeps,
+  orgId: string,
+  actor: UserActor,
+  meetingId: string,
+): Promise<FollowupReplyCheckAnswer> {
+  const as = { actor, orgId };
+  const timeoutMs = deps.timeoutMs ?? FOLLOWUP_REPLY_TIMEOUT_MS;
+  const model = deps.model;
+  const meter = deps.meter(actor);
+  const none = (dropped = 0): FollowupReplyCheckAnswer => ({ state: 'none', errorCode: null, items: [], dropped });
+  const failed = (errorCode: string): FollowupReplyCheckAnswer => ({ state: 'failed', errorCode, items: [], dropped: 0 });
+
+  const allowed = await deps.runtime.query<FollowupReplyStatus>('meetings.followup.reply_status', { meetingId }, as);
+  if (!allowed.enabled) {
+    if (allowed.reason === 'not_recorder') {
+      throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can check follow-up replies for this meeting');
+    }
+    if (allowed.reason === 'no_inbox_access') {
+      throw new DomainError('FOLLOWUP_REPLY_NO_INBOX', 403, 'You do not have permission to read customer email threads');
+    }
+    if (allowed.reason === 'auto_draft_off') {
+      throw new DomainError('FOLLOWUP_REPLY_AUTO_DRAFT_OFF', 422, 'AI reading customer messages is turned off for this organization');
+    }
+    throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+  }
+  if (!model || !meter) {
+    throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+  }
+
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) {
+    throw new DomainError('FOLLOWUP_REPLY_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
+  }
+  try {
+    const facts = await deps.runtime.query<FollowupReplyFacts>('meetings.followup.reply_facts', { meetingId }, as);
+    if (!facts.inboxAccess || facts.items.length === 0 || facts.replies.length === 0) {
+      ticket.refund?.();
+      return none();
+    }
+    const modelInput = {
+      language: facts.language,
+      items: facts.items.map((item) => ({ title: item.title, who: item.who, when: item.when })),
+      replies: facts.replies.map((reply) => ({ address: reply.address, receivedAt: reply.receivedAt, text: reply.text })),
+    };
+    if (serializeFollowupReplySubject(modelInput).tooLong) {
+      ticket.refund?.();
+      return failed('FOLLOWUP_REPLY_TOO_LONG');
+    }
+
+    let started: { meetingId: string; runId: string };
+    try {
+      started = await deps.runtime.execute<{ meetingId: string; runId: string }>('meetings.followup.reply_start', { meetingId }, as);
+    } catch (error: unknown) {
+      if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
+        const errorCode = error.code === 'VY_RUN_BUSY' ? 'FOLLOWUP_REPLY_BUSY' : error.code;
+        console.error(`[meetings-followup-reply] run not started: ${errorCode}`);
+        ticket.refund?.();
+        return failed(errorCode);
+      }
+      throw error;
+    }
+    const runId = started.runId;
+    const fail = async (errorCode: string): Promise<FollowupReplyCheckAnswer> => {
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        console.error(`[meetings-followup-reply] failed result not stored: ${followupReplyCodeOf(storeError)}`);
+      }
+      console.error(`[meetings-followup-reply] run failed: ${errorCode}`);
+      return failed(errorCode);
+    };
+
+    let answer: { items: Array<{ n: number; status: 'confirmed' | 'disputed' | 'no_word'; r: number | null; quote: string | null }>; dropped: number };
+    try {
+      const bound = bindPorts({ orgId, memberUserId: actor.userId }, { model, memory: nothingToRemember, knowledge: noKnowledge });
+      answer = (
+        await withDeadline(
+          withAiScope({ orgId, memberRunId: runId, meter }, () => checkMeetingFollowupReplies(modelInput, bound)),
+          timeoutMs,
+        )
+      ).answer;
+    } catch (error: unknown) {
+      if (error instanceof FollowupReplyError && error.code === 'FOLLOWUP_REPLY_NOTHING') {
+        try {
+          await deps.runtime.execute(
+            'kernel.member_vy.result.store',
+            { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, items: 0, matched: 0, dropped: 0 }) } },
+            as,
+          );
+        } catch (storeError: unknown) {
+          console.error(`[meetings-followup-reply] result not stored: ${followupReplyCodeOf(storeError)}`);
+        }
+        return none();
+      }
+      return await fail(followupReplyCodeOf(error));
+    }
+
+    const mapped = answer.items.map((entry) => {
+      const item = facts.items[entry.n - 1]!;
+      const reply = entry.r === null ? null : (facts.replies[entry.r - 1] ?? null);
+      const hasMatch = reply !== null && (entry.status === 'confirmed' || entry.status === 'disputed') && entry.quote !== null;
+      return {
+        itemId: item.id,
+        title: item.title,
+        status: hasMatch ? entry.status : ('no_word' as const),
+        quote: hasMatch ? entry.quote : null,
+        address: hasMatch ? reply.address : null,
+        conversationId: hasMatch ? reply.conversationId : null,
+        repliedAt: hasMatch ? reply.receivedAt : null,
+      };
+    });
+    const matchedCount = mapped.filter((m) => m.status !== 'no_word').length;
+
+    // Counts only: never the reply text, quotes, or email addresses.
+    let stored: { stored: boolean; status: 'ready' | 'failed' };
+    try {
+      stored = await deps.runtime.execute<{ stored: boolean; status: 'ready' | 'failed' }>(
+        'kernel.member_vy.result.store',
+        { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, items: mapped.length, matched: matchedCount, dropped: answer.dropped }) } },
+        as,
+      );
+    } catch (error: unknown) {
+      if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return failed('AI_STOPPED');
+      return await fail(followupReplyCodeOf(error));
+    }
+    if (stored.status === 'failed') {
+      console.error('[meetings-followup-reply] run failed: AI_STOPPED');
+      return failed('AI_STOPPED');
+    }
+    return { state: 'checked', errorCode: null, items: mapped, dropped: answer.dropped };
   } finally {
     ticket.release();
   }
@@ -1456,7 +1999,11 @@ export async function runLiveNotes(deps: MeetingSummaryDeps, orgId: string, acto
     const started = await deps.runtime.execute<{ meetingId: string; runId: string | null }>('meetings.live.notes_start', { meetingId }, as);
     const runId = started.runId;
     // Nothing new since the notes were last made: nothing was started and nothing is spent.
-    if (runId === null) return { meetingId, state: 'nothing', runId: null, errorCode: null, decisions: 0, items: 0 };
+    if (runId === null) {
+      // No model call is made: the member's slot of the rate limit and the org's are given back, as the other modules' runners do (#6031).
+      ticket.refund?.();
+      return { meetingId, state: 'nothing', runId: null, errorCode: null, decisions: 0, items: 0 };
+    }
     const fail = async (errorCode: string): Promise<LiveNotesDone> => {
       try {
         await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
@@ -1482,7 +2029,9 @@ export async function runLiveNotes(deps: MeetingSummaryDeps, orgId: string, acto
         (signal) => withAiScope({ orgId, memberRunId: runId, meter }, () => summarizeMeeting({ segments, language: input.language }, bindPorts({ orgId, memberUserId: actor.userId }, ports), { signal })),
         timeoutMs,
       );
-      body = revealPrivateText(result.body);
+      // The key of what the model was given and the last live line it read go in the stored result: the copy refuses the notes once those lines or the previous notes have changed (an erase; #5932).
+      const revealed = revealPrivateText(result.body);
+      body = input.sourceKey !== undefined && input.sourceThrough !== undefined ? withLiveSource(revealed, input.sourceKey, input.sourceThrough) : revealed;
     } catch (error: unknown) {
       return await fail(codeOf(error));
     }
@@ -1640,7 +2189,38 @@ export async function askStatusOf(deps: Pick<MeetingAskDeps, 'runtime' | 'price'
   return status.enabled ? { ...status, estimate: askEstimate(deps.price) } : status;
 }
 
-export async function runMeetingAsk(deps: MeetingAskDeps, orgId: string, actor: UserActor, question: string, meetingId?: string): Promise<AskAnswer> {
+/**
+ * The plain list of lines of a question (no model): a read of one meeting (up to 4000 lines and an audit row) or of the meetings linked to one customer (up to 8, #5980). It takes a ticket of the same budget as
+ * the question, whichever it reads, so a member cannot read a meeting or the meetings of a customer in a loop through this route, which has no model call and so no AI meter to stop it (#6030). The
+ * ticket only counts the call: it gives nothing back, as a read has no model call to save.
+ */
+export async function plainAskLines(deps: Pick<MeetingAskDeps, 'runtime' | 'budget'>, orgId: string, actor: UserActor, input: AskInput): Promise<AskLines> {
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) throw new DomainError('ASK_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
+  try {
+    return await deps.runtime.query<AskLines>('meetings.ask.lines', input, { actor, orgId });
+  } finally {
+    ticket.release();
+  }
+}
+
+interface GroundedAskShape<TLine> {
+  state: 'answered' | 'none' | 'failed';
+  errorCode: string | null;
+  sentences: Array<{ text: string; sources: number[] }>;
+  sources: TLine[];
+  hits: TLine[];
+  dropped: number;
+}
+
+async function runGroundedAsk<TLine>(
+  deps: MeetingAskDeps,
+  orgId: string,
+  actor: UserActor,
+  logTag: string,
+  readLines: () => Promise<TLine[]>,
+  askModel: (lines: TLine[], ports: BoundPorts) => Promise<{ answer: CheckedAnswer }>,
+): Promise<GroundedAskShape<TLine>> {
   const as = { actor, orgId };
   const timeoutMs = deps.timeoutMs ?? SUMMARY_TIMEOUT_MS;
   const model = deps.model;
@@ -1656,45 +2236,49 @@ export async function runMeetingAsk(deps: MeetingAskDeps, orgId: string, actor: 
   const ticket = deps.budget.take(orgId, actor.userId);
   if (!ticket.allowed) throw new DomainError('ASK_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
   try {
-    // 2. The lines the member's own search finds.
-    const { lines } = await deps.runtime.query<AskLines>('meetings.ask.lines', { question, ...(meetingId ? { meetingId } : {}) }, as);
-    if (lines.length === 0) return { state: 'none', errorCode: null, sentences: [], sources: [], hits: [], dropped: 0 };
+    // 2. The lines or decisions the member's own read finds.
+    const lines = await readLines();
+    if (lines.length === 0) {
+      // No model call is made: the member's slot of the rate limit and the org's are given back, as the other modules' runners do (#6031).
+      ticket.refund?.();
+      return { state: 'none', errorCode: null, sentences: [], sources: [], hits: [], dropped: 0 };
+    }
     const hits = lines.slice(0, ASK_HITS_MAX);
     // 3. The checks come first: the switch, vy.use, the kill switches (the member's own Vy's included) and the budget. A refusal here has made no run, and the member still has the lines their
-    //    search found: the answer is the plain hit list with the fixed code.
+    //    search found: the answer is the plain list with the fixed code.
     let started: { runId: string };
     try {
       started = await deps.runtime.execute<{ runId: string }>('meetings.ask.start', {}, as);
     } catch (error: unknown) {
       if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
         const errorCode = error.code === 'VY_RUN_BUSY' ? 'ASK_BUSY' : error.code;
-        console.error(`[meetings-ask] run not started: ${errorCode}`);
+        console.error(`[${logTag}] run not started: ${errorCode}`);
         return { state: 'failed', errorCode, sentences: [], sources: [], hits, dropped: 0 };
       }
       throw error;
     }
     const runId = started.runId;
-    const fail = async (errorCode: string): Promise<AskAnswer> => {
+    const fail = async (errorCode: string): Promise<GroundedAskShape<TLine>> => {
       try {
         await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
       } catch (storeError: unknown) {
         // The run stays open until it expires; the caller still gets the failure, and only the codes are logged.
-        console.error(`[meetings-ask] failed result not stored: ${askCodeOf(storeError)}`);
+        console.error(`[${logTag}] failed result not stored: ${askCodeOf(storeError)}`);
       }
-      console.error(`[meetings-ask] run failed: ${errorCode}`);
+      console.error(`[${logTag}] run failed: ${errorCode}`);
       return { state: 'failed', errorCode, sentences: [], sources: [], hits, dropped: 0 };
     };
     // 4. The one call, outside any transaction, in the scope of this run.
-    let checked: Awaited<ReturnType<typeof askAcrossMeetings>>['answer'];
+    let checked: CheckedAnswer;
     try {
       const ports: Ports = { model, memory: nothingToRemember, knowledge: noKnowledge };
-      const input = { question, lines: lines.map((l) => ({ meetingTitle: l.meetingTitle, heldAt: l.heldAt, startSeconds: l.startSeconds, speakerLabel: l.speakerLabel, text: l.text })) };
       const result = await withDeadline(
-        withAiScope({ orgId, memberRunId: runId, meter }, () => askAcrossMeetings(input, bindPorts({ orgId, memberUserId: actor.userId }, ports))),
+        withAiScope({ orgId, memberRunId: runId, meter }, () => askModel(lines, bindPorts({ orgId, memberUserId: actor.userId }, ports))),
         timeoutMs,
       );
       checked = result.answer;
     } catch (error: unknown) {
+      if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return { state: 'failed', errorCode: 'AI_STOPPED', sentences: [], sources: [], hits, dropped: 0 };
       // Any failure before the answer is named by a fixed code and stored as the run's failed result: the run must not stay open.
       return await fail(error instanceof SummaryModelError ? 'ASK_TIMEOUT' : askCodeOf(error));
     }
@@ -1711,7 +2295,7 @@ export async function runMeetingAsk(deps: MeetingAskDeps, orgId: string, actor: 
         return place;
       }),
     }));
-    const sources = order.map((n) => lines[n - 1]).filter((l): l is AskLines['lines'][number] => l !== undefined);
+    const sources = order.map((n) => lines[n - 1]).filter((l): l is TLine => l !== undefined);
     // 5. Counts only: never the question, a line or a sentence.
     const body = JSON.stringify({ v: 1, lines: lines.length, sentences: sentences.length, sources: sources.length, dropped: checked.dropped });
     let stored: { stored: boolean; status: 'ready' | 'failed' };
@@ -1724,7 +2308,7 @@ export async function runMeetingAsk(deps: MeetingAskDeps, orgId: string, actor: 
     }
     // The kernel re-checked the switches and the budget at the store and may have stopped the run: its answer is the state, and nothing of the model's text is shown for a stopped run.
     if (stored.status === 'failed') {
-      console.error('[meetings-ask] run failed: AI_STOPPED');
+      console.error(`[${logTag}] run failed: AI_STOPPED`);
       return { state: 'failed', errorCode: 'AI_STOPPED', sentences: [], sources: [], hits, dropped: 0 };
     }
     if (sentences.length === 0) return { state: 'none', errorCode: null, sentences: [], sources: [], hits, dropped: checked.dropped };
@@ -1732,6 +2316,37 @@ export async function runMeetingAsk(deps: MeetingAskDeps, orgId: string, actor: 
   } finally {
     ticket.release();
   }
+}
+
+export async function runMeetingAsk(deps: MeetingAskDeps, orgId: string, actor: UserActor, question: string, meetingId?: string, target?: AskTarget): Promise<AskAnswer> {
+  return runGroundedAsk(
+    deps,
+    orgId,
+    actor,
+    'meetings-ask',
+    async () => (await deps.runtime.query<AskLines>('meetings.ask.lines', { question, ...(meetingId ? { meetingId } : {}), ...(target ? { target } : {}) }, { actor, orgId })).lines,
+    (lines, bound) =>
+      askAcrossMeetings(
+        { question, lines: lines.map((l) => ({ meetingTitle: l.meetingTitle, heldAt: l.heldAt, startSeconds: l.startSeconds, speakerLabel: l.speakerLabel, text: l.text })) },
+        bound,
+      ),
+  );
+}
+
+/** The member's Vy answering a question across published decisions from the register (#6257 slice 2), reusing the `meetings.ask` feature and counts-only result. */
+export async function runMeetingDecisionsAsk(deps: MeetingAskDeps, orgId: string, actor: UserActor, input: DecisionAskInput): Promise<DecisionAskAnswer> {
+  return runGroundedAsk<DecisionRegisterRow>(
+    deps,
+    orgId,
+    actor,
+    'meetings-decisions-ask',
+    async () => (await deps.runtime.query<DecisionAskLines>('meetings.decisions.ask_lines', input, { actor, orgId })).lines,
+    (lines, bound) =>
+      askAcrossDecisions(
+        { question: input.question, lines: lines.map((l) => ({ meetingTitle: l.meetingTitle, heldOn: l.heldOn, position: l.position, text: l.text })) },
+        bound,
+      ),
+  );
 }
 
 // The member's Vy writing the two or three sentences of the brief before a meeting (#3543, ADR-0049 stage A). The facts do not need Vy and work with AI off (meetings.brief.facts); this is the click on top of
@@ -1783,7 +2398,11 @@ export async function runMeetingBrief(deps: MeetingBriefDeps, orgId: string, act
     // 2. The facts, as the member reads them. Nothing to say: no run and no call.
     const facts = await deps.runtime.query<BriefFacts>('meetings.brief.facts', target, as);
     const lines = briefLines(facts);
-    if (facts.empty || lines.length === 0) return none();
+    if (facts.empty || lines.length === 0) {
+      // No model call is made: the member's slot of the rate limit and the org's are given back, as the other modules' runners do (#6031).
+      ticket.refund?.();
+      return none();
+    }
     // 3. The checks come first: the switch, vy.use, the kill switches (the member's own Vy's included) and the budget. A refusal here has made no run, and the member still has the facts list.
     let started: { runId: string };
     try {
@@ -1917,7 +2536,11 @@ export async function runMeetingAssignee(deps: MeetingBriefDeps, orgId: string, 
   if (!ticket.allowed) throw new DomainError('ASSIGNEE_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
   try {
     const facts = await deps.runtime.query<AssigneeFacts>('meetings.assignee.facts', ask, as);
-    if (!facts.eligible || facts.people.length === 0) return none();
+    if (!facts.eligible || facts.people.length === 0) {
+      // No model call is made: the member's slot of the rate limit and the org's are given back, as the other modules' runners do (#6031).
+      ticket.refund?.();
+      return none();
+    }
     let started: { runId: string };
     try {
       started = await deps.runtime.execute<{ runId: string }>('meetings.assignee.start', {}, as);
@@ -2020,7 +2643,11 @@ export async function runMeetingDigest(deps: MeetingBriefDeps, orgId: string, ac
     const facts = await deps.runtime.query<DigestFacts>('meetings.digest.facts', ask, as);
     const lines = digestLines(facts);
     count = lines.length;
-    if (facts.empty || lines.length === 0) return none();
+    if (facts.empty || lines.length === 0) {
+      // No model call is made: the member's slot of the rate limit and the org's are given back, as the other modules' runners do (#6031).
+      ticket.refund?.();
+      return none();
+    }
     let started: { runId: string };
     try {
       started = await deps.runtime.execute<{ runId: string }>('meetings.digest.start', {}, as);
@@ -2123,7 +2750,11 @@ export async function runMeetingAdherence(deps: MeetingBriefDeps, orgId: string,
   if (!ticket.allowed) throw new DomainError('ADHERENCE_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
   try {
     const facts = await deps.runtime.query<AdherenceFacts>('meetings.adherence.facts', ask, as);
-    if (!facts.eligible) return { state: 'none', errorCode: null, reason: facts.reason, items: [], dropped: 0 };
+    if (!facts.eligible) {
+      // No model call is made: the member's slot of the rate limit and the org's are given back, as the other modules' runners do (#6031).
+      ticket.refund?.();
+      return { state: 'none', errorCode: null, reason: facts.reason, items: [], dropped: 0 };
+    }
     let started: { runId: string };
     try {
       started = await deps.runtime.execute<{ runId: string }>('meetings.adherence.start', { meetingId: ask.meetingId }, as);
@@ -3537,13 +4168,23 @@ export async function runMeetingCatchUp(deps: MeetingBriefDeps, orgId: string, a
       return failed(errorCode);
     };
 
-    const facts = await deps.runtime.query<CatchUpFacts>('meetings.catch_up.facts', { meetingId }, as);
+    // The run is open from the start above: a refusal here (the minutes redacted or the reader's access gone since the status check) closes it as failed before it is thrown, so no run stays `running` (#5795).
+    let facts: CatchUpFacts;
+    try {
+      facts = await deps.runtime.query<CatchUpFacts>('meetings.catch_up.facts', { meetingId }, as);
+    } catch (error: unknown) {
+      // A refusal of the query is a DomainError with its own fixed code (CATCH_UP_REDACTED, MEETING_NOT_FOUND); the run keeps that code, not the generic one.
+      await fail(error instanceof DomainError ? error.code : catchUpCodeOf(error));
+      throw error;
+    }
     if (facts.summary.trim() === '' && facts.decisions.length === 0 && facts.items.length === 0) {
       await deps.runtime.execute(
         'kernel.member_vy.result.store',
         { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, lines: 0, dropped: 0, decisions: 0, items: 0 }) } },
         as,
       );
+      // No model call is made: the slots of the rate limit are given back (#6031).
+      ticket.refund?.();
       return { state: 'none', errorCode: null, lines: [], dropped: 0 };
     }
 
@@ -3627,7 +4268,7 @@ export async function notesMinutesStatusOf(
   return { ...status, estimate: notesMinutesEstimate(deps.price) };
 }
 
-/** Runs the recorder's own Vy once under meetings.notes_minutes over typed notes and stores counts only (#5129, L32). */
+/** Runs the recorder's own Vy once under meetings.notes_minutes over typed notes and stores the checked proposal in the run's private result (#5129, L32, #5884). */
 export async function runMeetingNotesMinutes(deps: MeetingBriefDeps, orgId: string, actor: UserActor, meetingId: string): Promise<NotesMinutesAnswer> {
   const as = { actor, orgId };
   const timeoutMs = deps.timeoutMs ?? NOTES_MINUTES_TIMEOUT_MS;
@@ -3638,6 +4279,7 @@ export async function runMeetingNotesMinutes(deps: MeetingBriefDeps, orgId: stri
   if (status.reason === 'has_transcript') throw new DomainError('NOTES_MINUTES_HAS_TRANSCRIPT', 422, 'Meeting already has a transcript');
   if (status.reason === 'no_notes') throw new DomainError('NOTES_MINUTES_NO_NOTES', 422, 'Add typed notes before drafting minutes');
   if (status.reason === 'redacted') throw new DomainError('NOTES_MINUTES_REDACTED', 422, 'Meeting notes contain redacted details');
+  if (status.reason === 'published') throw new DomainError('NOTES_MINUTES_PUBLISHED', 409, 'The minutes of this meeting are already published');
   if (status.reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
   if (status.reason === 'paused' || status.reason === 'budget') throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy is paused or out of monthly AI budget');
   if (status.reason === 'off' || !model || !meter) throw new DomainError('NOTES_MINUTES_OFF', 422, 'Drafting minutes from notes by Vy is not turned on here');
@@ -3647,6 +4289,7 @@ export async function runMeetingNotesMinutes(deps: MeetingBriefDeps, orgId: stri
 
   const failed = (errorCode: string): NotesMinutesAnswer => ({
     state: 'failed',
+    runId: null,
     errorCode,
     summary: '',
     decisions: [],
@@ -3677,11 +4320,13 @@ export async function runMeetingNotesMinutes(deps: MeetingBriefDeps, orgId: stri
     };
 
     let noteLineCount = 0;
+    let notesHash = '';
     let result: { summary: string; decisions: NotesMinutesAnswer['decisions']; items: NotesMinutesAnswer['items']; dropped: number };
     try {
       const facts = await deps.runtime.query<NotesMinutesFacts>('meetings.notes_minutes.facts', { meetingId }, as);
       const { terms: glossary } = await deps.runtime.query<{ terms: string[] }>('meetings.glossary.for_meeting', { meetingId }, as);
       noteLineCount = facts.noteLines.length;
+      notesHash = facts.notesHash;
       const bound = bindPorts({ orgId, memberUserId: actor.userId }, { model, memory: nothingToRemember, knowledge: noKnowledge });
       result = await withDeadline(
         withAiScope({ orgId, memberRunId: runId, meter }, () =>
@@ -3710,13 +4355,16 @@ export async function runMeetingNotesMinutes(deps: MeetingBriefDeps, orgId: stri
           runId,
           outcome: {
             status: 'ready',
+            // The checked proposal itself (#5884), in the run's private result (sealed to the recorder): the apply copies THIS, never text the browser sends, and refuses it when the
+            // notes it was written from (their fingerprint) changed since. The audit and the logs still hold counts only.
             body: JSON.stringify({
-              v: 1,
-              summaryChars: result.summary.length,
-              decisions: result.decisions.length,
-              items: result.items.length,
+              v: 2,
+              summary: result.summary,
+              decisions: result.decisions,
+              items: result.items,
               dropped: result.dropped,
               noteLines: noteLineCount,
+              notesHash,
             }),
           },
         },
@@ -3734,12 +4382,348 @@ export async function runMeetingNotesMinutes(deps: MeetingBriefDeps, orgId: stri
     const hasDraftContent = result.summary !== '' || result.decisions.length > 0 || result.items.length > 0;
     return {
       state: hasDraftContent ? 'drafted' : 'none',
+      runId: hasDraftContent ? runId : null,
       errorCode: null,
       summary: result.summary,
       decisions: result.decisions,
       items: result.items,
       dropped: result.dropped,
     };
+  } finally {
+    ticket.release();
+  }
+}
+
+/** Recorder-only readiness and pre-click budget estimate for Vy look-alike mishearing suggestions (#6190, slice 2). */
+export async function wordLookalikesStatusOf(
+  deps: Pick<MeetingBriefDeps, 'runtime' | 'price' | 'model' | 'meter'>,
+  orgId: string,
+  actor: UserActor,
+  meetingId: string,
+): Promise<TranscriptWordLookalikesStatus> {
+  const status = await deps.runtime.query<TranscriptWordLookalikesStatus>('meetings.transcript.word_lookalikes_status', { meetingId }, { actor, orgId });
+  if (!status.available) return status;
+  if (!deps.model || !deps.meter(actor)) {
+    return { ...status, available: false, reason: 'off', estimate: null };
+  }
+  const priced = deps.price !== undefined && (isPositivePrice(deps.price.inputPerMTok) || isPositivePrice(deps.price.outputPerMTok));
+  const estimate = status.estimate
+    ? { ...status.estimate, cost: priced ? aiCost([status.estimate], deps.price) : null }
+    : null;
+  return { ...status, estimate };
+}
+
+/** Runs the recorder's own Vy once under `meetings.word_lookalikes` to suggest up to 5 real look-alike tokens from the draft transcript. */
+export async function runMeetingWordLookalikes(
+  deps: MeetingSummaryDeps,
+  orgId: string,
+  actor: UserActor,
+  input: { meetingId: string; from: string; to: string },
+): Promise<TranscriptWordLookalikesAnswer> {
+  const as = { actor, orgId };
+  const fromClean = input.from.trim().normalize('NFC');
+  const toClean = input.to.trim().normalize('NFC');
+  if (hasDisallowedTranscriptWordChars(fromClean) || hasDisallowedTranscriptWordChars(toClean)) {
+    throw new DomainError('TRANSCRIPT_WORD_INVALID', 422, 'The word holds a character a transcript line may not');
+  }
+  if (fromClean === toClean) {
+    throw new DomainError('TRANSCRIPT_WORD_UNCHANGED', 422, 'The new word is the old word');
+  }
+
+  const timeoutMs = deps.timeoutMs ?? WORD_LOOKALIKES_TIMEOUT_MS;
+  const model = deps.model;
+  const meter = deps.meter(actor);
+  const status = await deps.runtime.query<TranscriptWordLookalikesStatus>('meetings.transcript.word_lookalikes_status', { meetingId: input.meetingId }, as);
+  if (!status.available) {
+    if (status.reason === 'not_recorder') throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy for look-alike suggestions');
+    if (status.reason === 'not_draft') throw new DomainError('TRANSCRIPT_NOT_DRAFT', 409, 'Only a draft transcript can ask Vy for look-alike suggestions');
+    if (status.reason === 'transcribing') throw new DomainError('TRANSCRIBE_RUNNING', 409, 'This meeting is still being transcribed; wait for it to finish');
+    if (status.reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
+    if (status.reason === 'paused' || status.reason === 'budget') throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy is paused or out of monthly AI budget');
+    throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+  }
+  if (!model || !meter) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) {
+    throw new DomainError('WORD_LOOKALIKES_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
+  }
+
+  const none = (dropped = 0): TranscriptWordLookalikesAnswer => ({ state: 'none', errorCode: null, suggestions: [], dropped });
+  const failed = (errorCode: string): TranscriptWordLookalikesAnswer => ({ state: 'failed', errorCode, suggestions: [], dropped: 0 });
+
+  try {
+    let started: { meetingId: string; runId: string };
+    try {
+      started = await deps.runtime.execute<{ meetingId: string; runId: string }>('meetings.transcript.word_lookalikes_start', { meetingId: input.meetingId }, as);
+    } catch (error: unknown) {
+      ticket.refund?.();
+      if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
+        const errorCode = error.code === 'VY_RUN_BUSY' ? 'WORD_LOOKALIKES_BUSY' : error.code;
+        console.error(`[meetings-word-lookalikes] run not started: ${errorCode}`);
+        return failed(errorCode);
+      }
+      throw error;
+    }
+
+    const runId = started.runId;
+    const fail = async (errorCode: string): Promise<TranscriptWordLookalikesAnswer> => {
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        console.error(`[meetings-word-lookalikes] failed result not stored: ${wordLookalikesCodeOf(storeError)}`);
+      }
+      console.error(`[meetings-word-lookalikes] run failed: ${errorCode}`);
+      return failed(errorCode);
+    };
+
+    let answer: { tokens: string[]; dropped: number };
+    let calledModel = false;
+    try {
+      const transcript = await deps.runtime.query<Transcript>('meetings.transcript.get', { meetingId: input.meetingId }, as);
+      const meeting = await deps.runtime.query<{ language: 'vi' | 'en' }>('meetings.meeting.get', { meetingId: input.meetingId }, as);
+      const draftSegments = transcript.segments
+        .filter((s) => s.stage === 'draft')
+        .map((s) => ({ startSeconds: s.startSeconds, endSeconds: s.endSeconds, speakerLabel: s.speakerLabel, text: s.text }));
+      if (draftSegments.length === 0) {
+        ticket.refund?.();
+        await fail('TRANSCRIPT_NOT_DRAFT');
+        throw new DomainError('TRANSCRIPT_NOT_DRAFT', 409, 'Only a draft transcript can ask Vy for look-alike suggestions');
+      }
+      const bound = bindPorts({ orgId, memberUserId: actor.userId }, { model, memory: nothingToRemember, knowledge: noKnowledge });
+      calledModel = true;
+      answer = (
+        await withDeadline(
+          withAiScope({ orgId, memberRunId: runId, meter }, () => suggestWordLookalikes({ segments: draftSegments, from: fromClean, to: toClean, language: meeting.language }, bound)),
+          timeoutMs,
+        )
+      ).answer;
+    } catch (error: unknown) {
+      if (!calledModel) ticket.refund?.();
+      else if (error instanceof WordLookalikesError && (error.code === 'WORD_LOOKALIKES_NO_TRANSCRIPT' || error.code === 'WORD_LOOKALIKES_TOO_LONG')) ticket.refund?.();
+      if (error instanceof DomainError && error.code === 'TRANSCRIPT_NOT_DRAFT') throw error;
+      if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return failed('AI_STOPPED');
+      if (error instanceof WordLookalikesError && error.code === 'WORD_LOOKALIKES_UNPARSABLE') {
+        await fail('WORD_LOOKALIKES_UNPARSABLE');
+        return none();
+      }
+      return await fail(wordLookalikesCodeOf(error));
+    }
+
+    const suggestions: TranscriptWordLookalike[] = [];
+    let dropped = answer.dropped;
+    if (answer.tokens.length > 0) {
+      try {
+        const batch = await deps.runtime.query<TranscriptWordMatchesBatch>('meetings.transcript.word_matches_batch', { meetingId: input.meetingId, tokens: answer.tokens }, as);
+        for (const res of batch.results) {
+          if (res.matches.length === 0) {
+            dropped += 1;
+            continue;
+          }
+          suggestions.push({ token: res.token, matches: res.matches, capped: res.capped });
+        }
+      } catch (error: unknown) {
+        return await fail(wordLookalikesCodeOf(error));
+      }
+    }
+
+    let stored: { stored: boolean; status: 'ready' | 'failed' };
+    try {
+      stored = await deps.runtime.execute<{ stored: boolean; status: 'ready' | 'failed' }>(
+        'kernel.member_vy.result.store',
+        { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, suggestions: suggestions.length, dropped }) } },
+        as,
+      );
+    } catch (error: unknown) {
+      if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return failed('AI_STOPPED');
+      return await fail(wordLookalikesCodeOf(error));
+    }
+    if (stored.status === 'failed') {
+      console.error('[meetings-word-lookalikes] run failed: AI_STOPPED');
+      return failed('AI_STOPPED');
+    }
+
+    return zTranscriptWordLookalikesAnswer.parse({
+      state: suggestions.length > 0 ? 'ready' : 'none',
+      errorCode: null,
+      suggestions,
+      dropped,
+    });
+  } finally {
+    ticket.release();
+  }
+}
+
+function quoteCheckCodeOf(error: unknown): string {
+  if (error instanceof DomainError) return error.code;
+  if (error instanceof QuoteCheckError || error instanceof QuoteCheckModelError) return codeOf(error);
+  if (error instanceof SummaryModelError && error.kind === 'timeout') return 'QUOTE_CHECK_TIMEOUT';
+  const code = codeOf(error);
+  return code === 'SUMMARY_FAILED' || code === 'SUMMARY_TIMEOUT' ? 'QUOTE_CHECK_FAILED' : code;
+}
+
+/** Whether Vy can check this draft quote against published deal minutes and the dynamic cost estimate (#6337). */
+export async function quoteCheckStatusOf(
+  deps: Pick<MeetingBriefDeps, 'runtime' | 'price' | 'model' | 'meter'>,
+  orgId: string,
+  actor: UserActor,
+  quoteId: string,
+  options?: { quoteVersion?: number },
+): Promise<QuoteCheckStatus> {
+  const input = options?.quoteVersion !== undefined ? { quoteId, quoteVersion: options.quoteVersion } : { quoteId };
+  const status = await deps.runtime.query<QuoteCheckStatus>('meetings.quote_check.status', input, { actor, orgId });
+  if (!status.available) return { ...status, enabled: false, estimate: null };
+  if ((!deps.model || !deps.meter(actor)) && status.reason === null) {
+    return { ...status, enabled: false, reason: 'off', estimate: null };
+  }
+  if (!status.enabled || status.estimate === null) return { ...status, estimate: null };
+  const priced = deps.price !== undefined && (isPositivePrice(deps.price.inputPerMTok) || isPositivePrice(deps.price.outputPerMTok));
+  return {
+    ...status,
+    estimate: {
+      ...status.estimate,
+      cost: priced ? aiCost([status.estimate], deps.price) : null,
+    },
+  };
+}
+
+/** Runs Vy once over a saved draft quote and up to 3 readable published meetings linked to the deal (#6337). */
+export async function runMeetingQuoteCheck(
+  deps: MeetingBriefDeps,
+  orgId: string,
+  actor: UserActor,
+  quoteId: string,
+  options?: { quoteVersion?: number },
+): Promise<QuoteCheckAnswer> {
+  const as = { actor, orgId };
+  const input = options?.quoteVersion !== undefined ? { quoteId, quoteVersion: options.quoteVersion } : { quoteId };
+  const timeoutMs = deps.timeoutMs ?? QUOTE_CHECK_TIMEOUT_MS;
+  const model = deps.model;
+  const meter = deps.meter(actor);
+  const failed = (errorCode: string, dropped = 0): QuoteCheckAnswer => ({ state: 'failed', errorCode, discrepancies: [], dropped });
+
+  const status = await deps.runtime.query<QuoteCheckStatus>('meetings.quote_check.status', input, as);
+  if (!status.enabled) {
+    if (status.reason === 'no_crm') throw new DomainError('MODULE_OFF', 404, 'CRM module is not installed', { module: 'crm' });
+    if (status.reason === 'not_draft') throw new DomainError('QUOTE_NOT_DRAFT', 409, 'Báo giá đã gửi không kiểm tra được như bản nháp');
+    if (status.reason === 'no_meetings' || status.reason === 'no_minutes') {
+      throw new DomainError('QUOTE_CHECK_NO_MINUTES', 422, 'Cơ hội này chưa có biên bản họp đã công bố để đối chiếu');
+    }
+    if (status.reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
+    if (status.reason === 'paused' || status.reason === 'budget') {
+      throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy is paused or out of monthly AI budget');
+    }
+    throw new DomainError('QUOTE_CHECK_AUTO_DRAFT_OFF', 422, 'Tổ chức đang tắt tính năng cho AI đọc nội dung khách hàng');
+  }
+  if (!model || !meter) {
+    throw new DomainError('QUOTE_CHECK_AUTO_DRAFT_OFF', 422, 'Tổ chức đang tắt tính năng cho AI đọc nội dung khách hàng');
+  }
+
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) {
+    throw new DomainError('QUOTE_CHECK_BUSY', 429, 'Vy is busy; try again in a few minutes', {
+      retryAfterSeconds: ticket.retryAfterSeconds,
+    });
+  }
+
+  try {
+    let started: { quoteId: string; runId: string };
+    try {
+      started = await deps.runtime.execute<{ quoteId: string; runId: string }>('meetings.quote_check.start', input, as);
+    } catch (error: unknown) {
+      if (error instanceof DomainError && error.code === 'VY_RUN_BUSY') {
+        ticket.refund?.();
+        console.error('[meetings-quote-check] run not started: QUOTE_CHECK_BUSY');
+        return failed('QUOTE_CHECK_BUSY');
+      }
+      ticket.refund?.();
+      throw error;
+    }
+
+    const runId = started.runId;
+    const fail = async (errorCode: string, dropped = 0): Promise<QuoteCheckAnswer> => {
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        console.error(`[meetings-quote-check] failed result not stored: ${quoteCheckCodeOf(storeError)}`);
+      }
+      console.error(`[meetings-quote-check] run failed: ${errorCode}`);
+      return failed(errorCode, dropped);
+    };
+
+    let facts: QuoteCheckFacts;
+    try {
+      facts = await deps.runtime.query<QuoteCheckFacts>('meetings.quote_check.facts', input, as);
+      // Pre-flight serialization before calling the model so oversized or vanished minutes refund the ticket and never bill a run.
+      serializeQuoteCheckSubject(facts, 'preflight');
+    } catch (error: unknown) {
+      ticket.refund?.();
+      if (error instanceof QuoteCheckError && error.code === 'QUOTE_CHECK_NO_FACTS') {
+        return await fail('QUOTE_CHECK_NO_MINUTES');
+      }
+      return await fail(quoteCheckCodeOf(error));
+    }
+
+    const bound = bindPorts({ orgId, memberUserId: actor.userId }, { model, memory: nothingToRemember, knowledge: noKnowledge });
+    let result: Awaited<ReturnType<typeof checkQuoteAgainstMinutes>>;
+    try {
+      result = await withDeadline(
+        withAiScope({ orgId, memberRunId: runId, meter }, () => checkQuoteAgainstMinutes({ facts }, bound)),
+        timeoutMs,
+      );
+    } catch (error: unknown) {
+      if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return failed('AI_STOPPED');
+      if (error instanceof QuoteCheckError && error.code === 'QUOTE_CHECK_UNPARSABLE') {
+        return await fail('QUOTE_CHECK_UNPARSABLE');
+      }
+      return await fail(quoteCheckCodeOf(error));
+    }
+
+    const allDropped = result.answer.discrepancies.length === 0 && result.answer.dropped > 0;
+    let parsedAnswer: QuoteCheckAnswer;
+    try {
+      parsedAnswer = zQuoteCheckAnswer.parse({
+        state: result.answer.discrepancies.length > 0 ? 'checked' : allDropped ? 'failed' : 'none',
+        errorCode: allDropped ? 'QUOTE_CHECK_UNGROUNDED' : null,
+        discrepancies: result.answer.discrepancies,
+        dropped: result.answer.dropped,
+      });
+    } catch {
+      return await fail('QUOTE_CHECK_UNPARSABLE');
+    }
+
+    if (allDropped) {
+      return await fail('QUOTE_CHECK_UNGROUNDED', parsedAnswer.dropped);
+    }
+
+    let stored: { stored: boolean; status: 'ready' | 'failed' };
+    try {
+      stored = await deps.runtime.execute<{ stored: boolean; status: 'ready' | 'failed' }>(
+        'kernel.member_vy.result.store',
+        {
+          runId,
+          outcome: {
+            status: 'ready',
+            body: JSON.stringify({
+              meetingCount: facts.meetings.length,
+              lineCount: facts.quote.lines.length,
+              discrepanciesCount: parsedAnswer.discrepancies.length,
+              dropped: parsedAnswer.dropped,
+            }),
+          },
+        },
+        as,
+      );
+    } catch (error: unknown) {
+      if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return failed('AI_STOPPED');
+      return await fail(quoteCheckCodeOf(error));
+    }
+    if (stored.status === 'failed') {
+      console.error('[meetings-quote-check] run failed: AI_STOPPED');
+      return failed('AI_STOPPED');
+    }
+
+    return parsedAnswer;
   } finally {
     ticket.release();
   }

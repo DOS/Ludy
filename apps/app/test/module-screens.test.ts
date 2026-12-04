@@ -7,7 +7,7 @@ import { createMemoryHistory, createRouter, isNotFound } from '@tanstack/react-r
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
-import { ADMIN_ITEMS, ALL_NAV, APP_ORDER, APPS, BELL_ITEM, GROUP_ORDER, TOP_ITEMS, appOfPath, installedApps, isHeadedGroup, visibleApps } from '../src/lib/apps.ts';
+import { ADMIN_ITEMS, ALL_NAV, APP_ORDER, APPS, BELL_ITEM, GROUP_ORDER, SETTINGS_ITEMS, TOP_ITEMS, appOfPath, buildApps, installedApps, isHeadedGroup, visibleApps, type App, type AppId, type ModuleId } from '../src/lib/apps.ts';
 import { moduleOfOutsideRoute, moduleOfPath, outsideInstalled, screenInstalled } from '../src/lib/modules.ts';
 
 // What the org route's guard reads: a signed-in session and the modules of /api/config, set per test.
@@ -91,8 +91,10 @@ describe('module screens against the router (#1652)', () => {
       '/',
       '/-/b/$org/$type',
       '/-/extension/connect',
+      '/-/interview',
       '/-/invite',
       '/-/minutes',
+      '/-/portal/$token',
       '/-/quote',
       '/-/report',
       '/-/review',
@@ -102,6 +104,7 @@ describe('module screens against the router (#1652)', () => {
       '/-/sign/d',
       '/-/sign/p/$orgSlug',
       '/calendar/oauth/$provider/callback',
+      '/careers/$orgSlug',
       '/channels/oauth/$provider/callback',
       '/clients',
       '/login',
@@ -124,6 +127,9 @@ describe('module screens against the router (#1652)', () => {
       '/-/b/$org/$type': 'crm',
       '/-/quote': 'crm',
       '/-/minutes': 'meetings',
+      '/-/portal/$token': 'projects',
+      '/-/interview': 'hr',
+      '/careers/$orgSlug': 'hr',
       '/login': 'kernel',
     });
   });
@@ -213,14 +219,15 @@ describe('module screens against the router (#1652)', () => {
   // (path `inbox`); the other tabs (Tất cả chứng từ, Nhắc thu nợ, Sàn, Tờ khai hộ, Mẫu ngân hàng, Cập nhật bài đăng, Chiến dịch) are no menu item.
   it('keeps the menus users know, in their order', () => {
     expect(APPS.map((a) => [a.id, a.groups.map((g) => [g.id, g.items.map((i) => i.to.slice('/o/$slug/'.length))])])).toEqual([
-      ['teamwork', [['work', ['my-work', 'tasks', 'projects', 'notes', 'meetings']]]],
+      // Lean nav F4 (#4794): Việc (the tasks screen, with Cả nhóm and Của tôi as tabs), Dự án, Ghi chú, Cuộc họp.
+      ['teamwork', [['work', ['tasks', 'projects', 'notes', 'meetings']]]],
       [
         'finance',
+        // Lean nav F2 (#4792): one group of the money jobs (Bán hàng opens the sales invoices, with the customers and the payment reminders as tabs; Mua hàng is the vendors), and Hàng hóa and Sổ sách
+        // (the journal, with the ledger and the fixed assets as tabs) in "Thêm"; the vouchers are the third tab of Chứng từ (F3, #4793).
         [
-          ['books', ['accounting', 'inbox', 'vouchers', 'bank']],
-          ['sell', ['sales-invoices', 'customers', 'stock']],
-          ['buy', ['vendors']],
-          ['ledger', ['journal', 'ledger', 'fixed-assets', 'vat']],
+          ['books', ['accounting', 'inbox', 'sales-invoices', 'vendors', 'bank', 'vat']],
+          ['more', ['stock', 'journal']],
         ],
       ],
       // One app, Engage (#2435), with the design owner's groups: Hộp thư (the Inbox of CV3, #2306; the comment inbox's old address redirects to it),
@@ -229,24 +236,23 @@ describe('module screens against the router (#1652)', () => {
       [
         'engage',
         [
-          ['inbox', ['social/inbox']],
-          ['crm', ['contacts', 'companies', 'deals', 'bookings']],
-          ['marketing', ['social', 'social/notifications', 'ads']],
-          ['reports', ['reports']],
+          ['engage', ['social/inbox', 'contacts', 'deals', 'social']],
+          ['more', ['bookings', 'ads', 'email', 'reports']],
         ],
       ],
       // The HR app (#2530, #4300, #4447): the staff list and attendance for owners and admins, plus self-service My HR portal for members.
-      ['hr', [['people', ['hr/employees', 'hr/attendance', 'hr/recruiting', 'hr/payroll', 'hr/declarations', 'hr/my']]]],
-      // The eSign app (#3325, #3526, #3554): envelopes, reusable templates, offline SHA-256 verifier, and CA settings.
-      ['sign', [['sign', ['sign/envelopes', 'sign/templates', 'sign/verify', 'sign/settings']]]],
-      // Ludy AI (#3225): the team's settings, the AI use and budgets (moved from the AI team screen) and the AI connections (moved from Settings).
-      ['ai', [['ai', ['agents', 'ai-usage', 'ai-connections']]]],
+      // Lean nav F6 (#4796): the declarations are a tab of Bảng lương, and Tuyển dụng is in "Thêm".
+      ['hr', [['people', ['hr/employees', 'hr/attendance', 'hr/payroll', 'hr/my']], ['more', ['hr/recruiting']]]],
+      // The eSign app (#3325, #3526, #3554, #4797): envelopes primary entry (with Templates tab), and Verify PDF in "Thêm".
+      ['sign', [['sign', ['sign/envelopes']], ['more', ['sign/verify']]]],
+      // Ludy AI (#3225, lean nav F8 #4798): the team of coworkers; the AI budget is its second tab (managers only) and the AI connections are a card of Settings > Kết nối.
+      ['ai', [['ai', ['agents']]]],
     ]);
     expect(TOP_ITEMS.map((i) => [i.to, i.label])).toEqual([['/o/$slug/overview', 'overview']]);
     expect(BELL_ITEM && [BELL_ITEM.to, BELL_ITEM.label]).toEqual(['/o/$slug/notifications', 'alerts']);
     expect(ADMIN_ITEMS.map((i) => [i.to, i.label])).toEqual([['/o/$slug/settings', 'settings']]);
     expect(ALL_NAV.map((i) => i.label)).toEqual([
-      'overview', 'myWork', 'tasks', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'vouchers', 'bank', 'salesInvoices', 'customers', 'stock', 'vendors', 'journal', 'ledger', 'fixedAssets', 'tax', 'socialInbox', 'contacts', 'companies', 'deals', 'bookings', 'social', 'socialNotifications', 'ads', 'reports', 'employees', 'hrAttendance', 'recruiting', 'payroll', 'declarations', 'hrMy', 'signEnvelopes', 'signTemplates', 'signVerify', 'signSettings', 'agents', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'documentsAll', 'household', 'marketplace', 'portalList', 'paymentReminders', 'bankTemplates', 'adsCampaigns',
+      'overview', 'tasks', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'deals', 'social', 'bookings', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'hrMy', 'recruiting', 'signEnvelopes', 'signVerify', 'agents', 'alerts', 'settings', 'inbox', 'aiUsage', 'aiConnections', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'documentsAll', 'vouchers', 'household', 'marketplace', 'fixedAssets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialNotifications', 'adsCampaigns', 'companies', 'myWork', 'signTemplates', 'signSettings',
     ]);
   });
 
@@ -255,14 +261,9 @@ describe('module screens against the router (#1652)', () => {
     const forManager = visibleApps(base, { manager: true, hrMember: true, showAiConnections: true });
     const hrManager = forManager.find((a) => a.id === 'hr');
     expect(hrManager?.home).toBe('/o/$slug/hr/employees');
-    expect(hrManager?.groups[0]?.items.map((i) => i.to)).toEqual([
-      '/o/$slug/hr/employees',
-      '/o/$slug/hr/attendance',
-      '/o/$slug/hr/recruiting',
-      '/o/$slug/hr/payroll',
-      '/o/$slug/hr/declarations',
-      '/o/$slug/hr/my',
-    ]);
+    // Lean nav F6 (#4796): four items; Bảng kê khai báo is a tab of Bảng lương, and Tuyển dụng is the one item of "Thêm".
+    expect(hrManager?.groups[0]?.items.map((i) => i.to)).toEqual(['/o/$slug/hr/employees', '/o/$slug/hr/attendance', '/o/$slug/hr/payroll', '/o/$slug/hr/my']);
+    expect(hrManager?.groups.at(-1)).toMatchObject({ id: 'more', items: [{ to: '/o/$slug/hr/recruiting' }] });
 
     const forMember = visibleApps(base, { manager: false, hrMember: true, showAiConnections: false });
     const hrMember = forMember.find((a) => a.id === 'hr');
@@ -304,31 +305,41 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
     expect(appOfPath('/o/acme/guide')).toBe('finance');
   });
 
-  it('shows Ads as an item of the Marketing group of the Engage app, alone in it where Social is off, and not at all where Ads is off', () => {
+  it('shows Ads as an item of the "Thêm" group of the Engage app, alone with Báo cáo where Social is off, and not at all where Ads is off', () => {
     const groupsOf = (modules: string[]) => installedApps(modules).find((a) => a.id === 'engage')?.groups.map((g) => g.id);
-    expect(groupsOf(['kernel', 'social', 'ads'])).toEqual(['inbox', 'marketing', 'reports']);
-    expect(groupsOf(['kernel', 'ads'])).toEqual(['marketing', 'reports']);
-    expect(groupsOf(['kernel', 'social'])).toEqual(['inbox', 'marketing', 'reports']);
+    expect(groupsOf(['kernel', 'social', 'ads'])).toEqual(['engage', 'more']);
+    expect(groupsOf(['kernel', 'ads'])).toEqual(['more']);
+    expect(groupsOf(['kernel', 'social'])).toEqual(['engage', 'more']);
     expect(groupsOf(['kernel'])).toBeUndefined();
     expect(appOfPath('/o/acme/ads')).toBe('engage');
+  });
+
+  it('shows Email under the "Thêm" group of the Engage app, alone in it where it is the only Engage module, and not at all where it is off (#540)', () => {
+    const menu = (modules: string[]) => installedApps(modules).find((a) => a.id === 'engage')?.groups.map((g) => [g.id, g.items.map((i) => i.label)]);
+    expect(menu(['kernel', 'email'])).toEqual([['more', ['email']]]);
+    expect(menu(['kernel', 'social', 'crm', 'ads', 'email'])).toEqual([
+      ['engage', ['socialInbox', 'contacts', 'deals', 'social']],
+      ['more', ['bookings', 'ads', 'email', 'reports']],
+    ]);
+    expect(menu(['kernel', 'social'])).toEqual([['engage', ['socialInbox', 'social']], ['more', ['reports']]]);
+    expect(appOfPath('/o/acme/email')).toBe('engage');
+    expect(moduleOfPath('/o/acme/email')).toBe('email');
   });
 
   // The Engage app (#2435): each group and item shows only where its module runs, the reports item where any of the three modules does.
   it('shows the groups and items of the modules that run in the Engage app, and the reports item where any of its modules does', () => {
     const menu = (modules: string[]) => installedApps(modules).find((a) => a.id === 'engage')?.groups.map((g) => [g.id, g.items.map((i) => i.label)]);
-    const SALES = ['contacts', 'companies', 'deals', 'bookings'];
+    // One list since lean nav F5 (#4795): Hội thoại, Liên hệ, Cơ hội, Bài đăng, then "Thêm": Lịch hẹn, Quảng cáo, Báo cáo.
     expect(menu(['kernel', 'social', 'crm', 'ads'])).toEqual([
-      ['inbox', ['socialInbox']],
-      ['crm', SALES],
-      ['marketing', ['social', 'socialNotifications', 'ads']],
-      ['reports', ['reports']],
+      ['engage', ['socialInbox', 'contacts', 'deals', 'social']],
+      ['more', ['bookings', 'ads', 'reports']],
     ]);
-    // Only crm: the CRM group and the reports item (its sales tab alone, tabs.test in reports.test.ts).
-    expect(menu(['kernel', 'crm'])).toEqual([['crm', SALES], ['reports', ['reports']]]);
-    // Only social: the inbox, the posts and the reports item.
-    expect(menu(['kernel', 'social'])).toEqual([['inbox', ['socialInbox']], ['marketing', ['social', 'socialNotifications']], ['reports', ['reports']]]);
-    // Only ads: Ads alone under Marketing.
-    expect(menu(['kernel', 'ads'])).toEqual([['marketing', ['ads']], ['reports', ['reports']]]);
+    // Only crm: the contacts and the deals, and in "Thêm" the bookings and the reports item (its sales tab alone, tabs.test in reports.test.ts).
+    expect(menu(['kernel', 'crm'])).toEqual([['engage', ['contacts', 'deals']], ['more', ['bookings', 'reports']]]);
+    // Only social: the inbox and the posts, and the reports item.
+    expect(menu(['kernel', 'social'])).toEqual([['engage', ['socialInbox', 'social']], ['more', ['reports']]]);
+    // Only ads: Ads and the reports item, both in "Thêm".
+    expect(menu(['kernel', 'ads'])).toEqual([['more', ['ads', 'reports']]]);
     // None of the three: no Engage app at all, whatever else runs, and the reports screen is not opened.
     expect(menu(['kernel', 'finance', 'notes'])).toBeUndefined();
     expect(installedApps(['kernel', 'finance', 'social', 'crm', 'notes', 'ads']).map((a) => a.id)).toEqual(['teamwork', 'finance', 'engage', 'ai']);
@@ -352,6 +363,12 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
     await r.load();
     return `${r.state.location.pathname}${r.state.location.searchStr}`;
   };
+  // The addresses of the Settings pages merged into another (lean nav F9, #4799), each with the page that opens now.
+  const MOVED_SETTINGS = new Map([
+    ['/o/acme/settings/bookings', '/o/acme/settings/sales'],
+    ['/o/acme/settings/quotes', '/o/acme/settings/sales'],
+    ['/o/acme/settings/notifications', '/o/acme/settings/security'],
+  ]);
   // The addresses docs/plan/crm.md wrote for the CRM screens, each with the address that opens the screen now.
   const CRM_ALIASES = new Map([
     ['/o/acme/crm', '/o/acme/bookings'],
@@ -363,24 +380,24 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
 
   it('sends every screen of crm, social, notes, ads, hr, meetings, projects and sign to the overview through the router, and opens the others', async () => {
     session.modules = ['kernel', 'finance'];
-    for (const path of [...addresses('crm'), ...addresses('social'), ...addresses('notes'), ...addresses('ads'), ...addresses('hr'), ...addresses('meetings'), ...addresses('projects'), ...addresses('sign')]) {
+    for (const path of [...addresses('crm'), ...addresses('social'), ...addresses('notes'), ...addresses('ads'), ...addresses('hr'), ...addresses('meetings'), ...addresses('projects'), ...addresses('sign'), ...addresses('email')]) {
       expect(screenInstalled(session.modules, path), path).toBe(false);
       expect(await landing(path), path).toBe('/o/acme/overview');
     }
     // The kernel's screens open whatever the modules, but a tab of Settings that serves one app (the sales tab, crm) opens where that app runs.
     const kernelOpen = MODULE_SCREENS.kernel.routes.filter((r) => !('modules' in r) || r.modules.some((m: string) => session.modules.includes(m))).map((r) => `/o/acme/${r.path.replaceAll(/\$[a-z]+/gi, '0190-abc')}`);
-    for (const path of [...kernelOpen, ...addresses('finance')]) expect(await landing(path), path).toBe(path);
+    for (const path of [...kernelOpen, ...addresses('finance')]) expect(await landing(path), path).toBe(MOVED_SETTINGS.get(path) ?? path);
     // The router matches without regard to case, and so does the guard.
     for (const path of ['/o/acme/Bookings', '/o/acme/SOCIAL/new', '/o/acme/Print/Social-Plan']) expect(await landing(path), path).toBe('/o/acme/overview');
     session.modules = ['kernel'];
     for (const path of [...addresses('finance'), '/o/acme/JOURNAL']) expect(await landing(path), path).toBe('/o/acme/overview');
-    session.modules = ['kernel', 'finance', 'social', 'crm', 'notes', 'ads', 'hr', 'meetings', 'projects', 'sign'];
+    session.modules = ['kernel', 'finance', 'social', 'crm', 'notes', 'ads', 'hr', 'meetings', 'projects', 'sign', 'email'];
     for (const [module] of MODULES) {
       for (const path of addresses(module as keyof typeof MODULE_SCREENS)) {
         expect(screenInstalled(session.modules, path), path).toBe(true);
         // The comment inbox of CV1 moved into the Inbox group (CV3, #2306): its old address is still a route, and it lands on the Inbox's comments.
         // The `crm/...` addresses open the CRM screens in the Engage app (#2435).
-        const lands = path === '/o/acme/social/comments' ? '/o/acme/social/inbox' : (CRM_ALIASES.get(path) ?? path);
+        const lands = path === '/o/acme/social/comments' ? '/o/acme/social/inbox' : (CRM_ALIASES.get(path) ?? MOVED_SETTINGS.get(path) ?? path);
         expect(await landing(path), path).toBe(lands);
       }
     }
@@ -463,16 +480,78 @@ describe('a module turned off, outside /o/$slug (ADR-0031 §3, #1660)', () => {
     session.token = null;
     try {
       const publicRoutes = (Object.values(MODULE_SCREENS) as ModuleScreens[]).flatMap((m) => (m.outside ?? []).filter((r) => r.public).map((r) => r.path)).sort();
-      expect(publicRoutes).toEqual(['/-/b/$org/$type', '/-/minutes', '/-/quote', '/-/report', '/-/review', '/-/roadmap/$orgSlug/$boardSlug', '/-/sign', '/-/sign/d', '/-/sign/p/$orgSlug']);
-      session.modules = ['kernel', 'social', 'crm', 'sign', 'projects', 'meetings'];
-      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/minutes', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: false });
+      expect(publicRoutes).toEqual(['/-/b/$org/$type', '/-/interview', '/-/minutes', '/-/portal/$token', '/-/quote', '/-/report', '/-/review', '/-/roadmap/$orgSlug/$boardSlug', '/-/sign', '/-/sign/d', '/-/sign/p/$orgSlug', '/careers/$orgSlug']);
+      session.modules = ['kernel', 'social', 'crm', 'sign', 'projects', 'meetings', 'hr'];
+      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/minutes', '/-/portal/demo-token', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', '/careers/acme', '/-/interview', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: false });
       session.modules = ['kernel'];
-      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/minutes', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: true });
+      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/minutes', '/-/portal/demo-token', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', '/careers/acme', '/-/interview', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: true });
       // A signed-in screen still asks for a sign-in where its module runs.
       session.modules = ['kernel', 'social'];
       expect((await answer('/channels/oauth/x/callback')).path).toBe('/login');
     } finally {
       session.token = 'token';
     }
+  });
+});
+
+// The menu budget (lean navigation F11, #4801; the audit docs/plan/lean-navigation-audit-2026-11.md): an app menu shows at most six entries to an owner with every module on, and "Thêm" does not hide a core entry, so the menus do not
+// regrow one feature at a time. A screen that belongs with an entry is a tab of it (TAB_GROUPS in lib/apps.ts); one a small business opens less than monthly is `more: true` in its manifest (screens.ts), which the menu folds under "Thêm".
+describe('the menu budget of the apps and of Settings (lean nav F11, #4801)', () => {
+  const VISIBLE_BUDGET = 6;
+  const SETTINGS_BUDGET = 8;
+  // What each app's menu always shows: the jobs done at least monthly. "Thêm" is for the rest, never for these.
+  const CORE: Readonly<Record<AppId, readonly string[]>> = {
+    teamwork: ['tasks', 'projects', 'notes', 'meetings'],
+    finance: ['accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax'],
+    engage: ['socialInbox', 'contacts', 'deals', 'social'],
+    hr: ['employees', 'hrAttendance', 'payroll', 'hrMy'],
+    sign: ['signEnvelopes'],
+    ai: ['agents'],
+  };
+  const ADVICE = 'Add the screen as a tab of the entry it belongs with (TAB_GROUPS in apps/app/src/lib/apps.ts), or, if a small business opens it less than monthly, flag it `more: true` in its manifest (packages/kernel-contract/src/screens.ts) so the menu folds it under "Thêm".';
+
+  const menuProblems = (apps: readonly App[]): string[] =>
+    apps.flatMap((app) => {
+      const visible = app.groups.filter((g) => g.id !== 'more').flatMap((g) => g.items);
+      const folded = app.groups.filter((g) => g.id === 'more').flatMap((g) => g.items);
+      const over = visible.length > VISIBLE_BUDGET ? [`the ${app.id} menu shows ${visible.length} entries (${visible.map((i) => i.label).join(', ')}), over the budget of ${VISIBLE_BUDGET}. ${ADVICE}`] : [];
+      const hidden = folded.filter((i) => (CORE[app.id] as readonly string[]).includes(i.label)).map((i) => `${i.label} is a core entry of the ${app.id} menu and sits under "Thêm". Core entries stay visible: "Thêm" is for what is opened less than monthly.`);
+      return [...over, ...hidden];
+    });
+  const settingsProblems = (items: readonly unknown[]): string[] =>
+    items.length > SETTINGS_BUDGET ? [`Settings lists ${items.length} pages, over the budget of ${SETTINGS_BUDGET}. Fold the new page into one of the others as a collapsible section (see SettingsSection in apps/app/src/routes/settings/frame.tsx).`] : [];
+  // The real manifests with an extra entry or flag in one module, so the guard is shown to fail.
+  const withNav = (module: ModuleId, change: (nav: ModuleScreens['nav']) => ModuleScreens['nav']): Array<[ModuleId, ModuleScreens]> =>
+    (Object.entries(MODULE_SCREENS) as Array<[ModuleId, ModuleScreens]>).map(([id, screens]) => [id, id === module ? { ...screens, nav: change(screens.nav) } : screens]);
+
+  it('keeps every app menu to six visible entries for an owner with every module on, and every core entry out of "Thêm"', () => {
+    expect(menuProblems(APPS)).toEqual([]);
+    // Every app of the switcher is checked, and the menus are lean, not just within the budget.
+    expect(APPS.map((a) => a.id).sort()).toEqual([...APP_IDS].sort());
+    expect(Math.max(...APPS.map((a) => a.groups.filter((g) => g.id !== 'more').flatMap((g) => g.items).length))).toBeLessThanOrEqual(VISIBLE_BUDGET);
+  });
+
+  it('fails on a fixture with a seventh visible entry, and says to add a tab or use "Thêm"', () => {
+    const extra = { app: 'finance', group: 'books', path: 'extra-screen', label: 'household' } as const;
+    const seven = menuProblems(buildApps(withNav('finance', (nav) => [...nav, extra] as unknown as ModuleScreens['nav'])));
+    expect(seven).toHaveLength(1);
+    expect(seven[0]).toContain('finance menu shows 7 entries');
+    expect(seven[0]).toContain('TAB_GROUPS');
+    expect(seven[0]).toContain('`more: true`');
+    expect(seven[0]).toContain('"Thêm"');
+  });
+
+  it('fails on a fixture that folds a core entry under "Thêm"', () => {
+    const hidden = menuProblems(buildApps(withNav('finance', (nav) => nav.map((n) => (n.path === 'bank' ? { ...n, more: true } : n)) as unknown as ModuleScreens['nav'])));
+    expect(hidden).toHaveLength(1);
+    expect(hidden[0]).toContain('bank is a core entry of the finance menu');
+  });
+
+  it('keeps Settings to eight pages (needs the Settings merge of F9, #4799)', () => {
+    expect(settingsProblems(SETTINGS_ITEMS)).toEqual([]);
+    // A ninth page fails it, and the message says where the card goes.
+    const nine = settingsProblems(Array.from({ length: SETTINGS_BUDGET + 1 }));
+    expect(nine).toHaveLength(1);
+    expect(nine[0]).toContain('SettingsSection');
   });
 });

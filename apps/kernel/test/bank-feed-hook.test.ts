@@ -309,6 +309,29 @@ describe('the hook route of a bank feed (Tingee webhook)', () => {
     expect(verdicts).toEqual(['ok', 'ok', 'refused']);
     expect(rejected).toEqual([{ hookId: HOOK, generation: 1 }]);
   });
+
+  it('rejects lone UTF-16 surrogate string bodies with 400 WEBHOOK_MALFORMED without DB lookup while accepting well-formed surrogate pairs', async () => {
+    const seen: Seen[] = [];
+    const rt = new Runtime(dbOf(seen, { lookup: [{ hook_id: HOOK, standing: 'ok' }], put: 'accepted' }) as unknown as Db, {
+      manifests: TEST_MANIFESTS,
+    });
+    const budget = { take: () => ({ allowed: true, retryAfterSeconds: 1 }) };
+    const { headers } = fixture();
+    for (const badBody of ['\ud800', '\udfff', '{"content":"\ud800"}', '{"content":"\udc00\ud800"}']) {
+      await expect(acceptBankFeedHook(rt, tingee, { key: KEY, headers: headers(), body: badBody }, budget)).resolves.toEqual({
+        status: 400,
+        code: 'WEBHOOK_MALFORMED',
+      });
+    }
+    expect(seen).toEqual([]);
+
+    const emojiBody = JSON.stringify({ clientId: CLIENT, transactionId: 'T-EMOJI', content: 'Thanh toan \ud83d\ude00' });
+    await expect(acceptBankFeedHook(rt, tingee, { key: KEY, headers: headers(), body: emojiBody }, budget)).resolves.toEqual({
+      status: 200,
+    });
+    expect(seen).toHaveLength(2);
+    expect(seen[1]?.parameters[5]).toBe(emojiBody);
+  });
 });
 
 // The worker's check of the claimed notices, with the real adapter and a fake broker and runtime.

@@ -11,7 +11,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { BLOCKING_CHECK_IDS, isRevenueAccount, zAccountCode, zExchangeRate, zId, zLocalDate, zPurchaseProposal, type DocumentDirection, type PurchaseProposal, type RelatedInvoiceRef } from '@ludy/kernel-contract';
+import { BLOCKING_CHECK_IDS, isRevenueAccount, zExchangeRate, zId, zLineAccount, zLocalDate, zPurchaseProposal, type DocumentDirection, type PurchaseProposal, type RelatedInvoiceRef } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import {
   PAYABLE_ACCOUNT,
@@ -66,28 +66,71 @@ async function proposalEntity(ctx: CommandContext): Promise<string | undefined> 
   return row?.legal_entity_id ?? undefined;
 }
 
+// Fallback counterparty name when a tax-codeless invoice or opening balance omits the name, shared with extraction lookup so both resolve the same party.
+export function fallbackPartyName(direction: DocumentDirection): string {
+  return direction === 'sale' ? 'Khách hàng chưa rõ tên' : 'Nhà cung cấp chưa rõ tên';
+}
+
+// Locks an existing party (and its kept party when merged, in ascending id order matching kernel.party.mark_duplicate)
+// FOR SHARE before any lock is taken on the duplicate alone, so later canonicalPartyId locks never invert lock order.
+async function lockExistingParty(
+  ctx: CommandContext,
+  existing: { id: string; duplicate_of: string | null },
+  expectedTaxCode: string,
+): Promise<string> {
+  const id = existing.id.toLowerCase();
+  const guessKept = existing.duplicate_of ? existing.duplicate_of.toLowerCase() : null;
+  const ids = guessKept && guessKept !== id ? [id, guessKept].sort() : [id];
+  const locked = await ctx.trx
+    .selectFrom('ludy_kernel.party')
+    .select(['id', 'duplicate_of', 'tax_code'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', 'in', ids)
+    .orderBy('id')
+    .forShare()
+    .execute();
+  const row = locked.find((r) => r.id.toLowerCase() === id);
+  if (!row || (row.duplicate_of?.toLowerCase() ?? null) !== guessKept || row.tax_code !== expectedTaxCode) {
+    throw new DomainError('PARTY_CHANGING', 409, 'Đối tác này đang được gộp hoặc tách; hãy thử lại');
+  }
+  return id;
+}
+
 // The party of the invoice in Ludy's books: the supplier of a purchase, the customer of a sale. Matched by tax code,
 // or by name when the invoice gives none. Opening balances per party (#689) find or create theirs the same way.
 export async function upsertParty(ctx: CommandContext, ref: PurchaseProposal['seller'], direction: DocumentDirection): Promise<string> {
   const taxCode = parseTaxCode(ref.taxCode)?.normalized ?? null;
-  const name = ref.name.trim() || (direction === 'sale' ? 'Khách hàng chưa rõ tên' : 'Nhà cung cấp chưa rõ tên');
+  const name = ref.name.trim() || fallbackPartyName(direction);
   // The party found is locked for share until this transaction ends: a journal line of an opening balance names it without a foreign key, so without the lock
   // a change of its kind (#2438, kernel.party.update checks that nothing points at the party) could commit between that check and the line.
-  const existing = taxCode
-    ? await ctx.trx
-        .selectFrom('ludy_kernel.party')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('tax_code', '=', taxCode)
-        .forShare()
-        .executeTakeFirst()
-    : await findPartyByName(ctx, name, { lock: true });
-  if (existing) return existing.id;
-  // A member limited to some legal entities may not see a company the org already knows under this tax code (#1280):
-  // the kernel links that party to the member's entities and it is used (a person's party needs an owner to link it).
-  if (taxCode && ctx.actor.type === 'user') {
-    const linked = await ctx.run<{ partyId: string | null }>('kernel.party.link_for_tax_code', { taxCode });
-    if (linked.partyId) return linked.partyId;
+  // For tax-code lookups, read unlocked first and then lock [id, duplicate_of] in id order so a merged duplicate locks its kept party before itself.
+  if (taxCode) {
+    const existing = await ctx.trx
+      .selectFrom('ludy_kernel.party')
+      .select(['id', 'duplicate_of'])
+      .where('org_id', '=', ctx.orgId)
+      .where('tax_code', '=', taxCode)
+      .executeTakeFirst();
+    if (existing) return lockExistingParty(ctx, existing, taxCode);
+    // A member limited to some legal entities may not see a company the org already knows under this tax code (#1280):
+    // the kernel links that party to the member's entities and it is used (a person's party needs an owner to link it).
+    if (ctx.actor.type === 'user') {
+      const linked = await ctx.run<{ partyId: string | null }>('kernel.party.link_for_tax_code', { taxCode });
+      if (linked.partyId) {
+        const linkedRow = await ctx.trx
+          .selectFrom('ludy_kernel.party')
+          .select(['id', 'duplicate_of'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', linked.partyId.toLowerCase())
+          .executeTakeFirst();
+        if (linkedRow) return lockExistingParty(ctx, linkedRow, taxCode);
+        return linked.partyId.toLowerCase();
+      }
+    }
+  } else {
+    // findPartyByName already filters `duplicate_of IS NULL` and locks that single party FOR SHARE.
+    const existing = await findPartyByName(ctx, name, { lock: true });
+    if (existing) return existing.id.toLowerCase();
   }
   // The id is given here and the row inserted without RETURNING: the link a member limited to some entities gets for its
   // new party (party_link_new) is not visible to the same statement's RETURNING check.
@@ -285,22 +328,22 @@ async function lateReason(ctx: CommandContext, legalEntityId: string, issueDate:
 
 // A sale line goes to a revenue account and a purchase line never does (#430, isRevenueAccount); the database holds
 // every writer to the same rule (ludy_finance.check_line_direction). Checked here first to name the line.
-function assertDirectionAccounts(direction: DocumentDirection, lines: ReadonlyArray<Pick<ProposedLine, 'lineNo' | 'debitAccount'>>): void {
+function assertDirectionAccounts(direction: DocumentDirection, lines: ReadonlyArray<Pick<ProposedLine, 'lineNo' | 'account'>>): void {
   for (const line of lines) {
-    if (direction === 'sale' && !isRevenueAccount(line.debitAccount)) {
+    if (direction === 'sale' && !isRevenueAccount(line.account)) {
       throw new DomainError(
         'NOT_REVENUE_ACCOUNT',
         422,
-        `Dòng ${line.lineNo} là doanh thu nên phải ghi vào tài khoản doanh thu (511, 515, 711, 3387 hoặc tài khoản con của chúng), không phải ${line.debitAccount}`,
-        { lineNo: line.lineNo, account: line.debitAccount },
+        `Dòng ${line.lineNo} là doanh thu nên phải ghi vào tài khoản doanh thu (511, 515, 711, 3387 hoặc tài khoản con của chúng), không phải ${line.account}`,
+        { lineNo: line.lineNo, account: line.account },
       );
     }
-    if (direction === 'purchase' && isRevenueAccount(line.debitAccount)) {
+    if (direction === 'purchase' && isRevenueAccount(line.account)) {
       throw new DomainError(
         'REVENUE_ACCOUNT_ON_PURCHASE',
         422,
-        `Dòng ${line.lineNo} là hàng hóa, dịch vụ mua vào nên không ghi vào tài khoản doanh thu ${line.debitAccount}; hãy chọn tài khoản chi phí, hàng hóa hoặc tài sản`,
-        { lineNo: line.lineNo, account: line.debitAccount },
+        `Dòng ${line.lineNo} là hàng hóa, dịch vụ mua vào nên không ghi vào tài khoản doanh thu ${line.account}; hãy chọn tài khoản chi phí, hàng hóa hoặc tài sản`,
+        { lineNo: line.lineNo, account: line.account },
       );
     }
   }
@@ -308,7 +351,7 @@ function assertDirectionAccounts(direction: DocumentDirection, lines: ReadonlyAr
 
 // An invoice goes to the books only with an account on every line (#2091): a line no rule matched carries a placeholder
 // no chart holds, and the reviewer names the line to classify.
-function assertClassified(lines: ReadonlyArray<Pick<ProposedLine, 'lineNo' | 'debitAccount' | 'accountRule'>>): void {
+function assertClassified(lines: ReadonlyArray<Pick<ProposedLine, 'lineNo' | 'account' | 'accountRule'>>): void {
   const waiting = lines.filter(isUnclassifiedLine).map((l) => l.lineNo);
   if (waiting.length === 0) return;
   throw new DomainError(
@@ -323,8 +366,8 @@ export const revisePurchase = defineCommand({
   name: 'finance.purchase.revise',
   input: z.object({
     payload: zPurchaseProposal,
-    // debitAccount: the account a line is posted to (a revenue account on a sale line; see zProposedLine).
-    lineAccounts: z.array(z.object({ lineNo: z.number().int().positive(), debitAccount: zAccountCode })).max(1000),
+    // account: the account a line is posted to (expense/asset on a purchase line, revenue on a sale line; #430).
+    lineAccounts: z.array(zLineAccount).max(1000),
     // The rate of a foreign-currency invoice read without one (#918): the proposal is converted to VND at it.
     exchangeRate: zExchangeRate.optional(),
     // The legal entity whose books the invoice is recorded in (#1280): the editor must see it; approval posts it there.
@@ -352,20 +395,31 @@ export const revisePurchase = defineCommand({
     const rated = exchangeRate ? withEnteredRate(before, exchangeRate) : before;
     const movesEntity = legalEntityId !== undefined && legalEntityId !== before.legalEntityId;
     const withEntity = movesEntity ? { ...rated, legalEntityId: await resolveLegalEntity(ctx, legalEntityId) } : rated;
-    const payload = changesDueDate ? { ...withEntity, invoice: { ...withEntity.invoice, dueDate } } : withEntity;
+    const payload = changesDueDate
+      ? { ...withEntity, invoice: { ...withEntity.invoice, dueDate, dueDateSource: 'entered' as const } }
+      : withEntity;
     const lineNos = new Set(payload.lines.map((l) => l.lineNo));
     if (lineAccounts.some((l) => !lineNos.has(l.lineNo))) throw new DomainError('UNKNOWN_LINE', 422, 'Có dòng không thuộc hóa đơn này');
-    const overrides = new Map(lineAccounts.map((l) => [l.lineNo, l.debitAccount]));
-    const chosen: Array<{ lineNo: number; debitAccount: string }> = [];
-    const lines = payload.lines.map((l) => {
-      const account = overrides.get(l.lineNo);
-      if (!account || account === l.debitAccount) return l;
-      chosen.push({ lineNo: l.lineNo, debitAccount: account });
+    const overrides = new Map(lineAccounts.map((l) => [l.lineNo, l.account]));
+    const chosen: Array<{ lineNo: number; account: string }> = [];
+    const lines = payload.lines.map((raw) => {
+      const { debitAccount, ...clean } = raw as (typeof payload.lines)[number] & { debitAccount?: string };
+      const currentAccount = clean.account ?? debitAccount;
+      const account = overrides.get(clean.lineNo);
+      if (!account || account === currentAccount) {
+        return debitAccount === undefined ? clean : { ...clean, account: currentAccount as string };
+      }
+      chosen.push({ lineNo: clean.lineNo, account });
       // The learned rule the line came with is remembered (#2379), so the rule's corrections can be counted; a line a
       // person changes twice keeps the first rule's id.
-      const was = l.accountRule;
+      const was = clean.accountRule;
       const corrected = was?.source === 'learned' ? was.ruleId : was?.source === 'user' ? was.correctedRuleId : undefined;
-      return { ...l, debitAccount: account, reason: 'Người dùng chọn', accountRule: { source: 'user' as const, ...(corrected ? { correctedRuleId: corrected } : {}) } };
+      return {
+        ...clean,
+        account,
+        reason: 'Người dùng chọn',
+        accountRule: { source: 'user' as const, ...(corrected ? { correctedRuleId: corrected } : {}) },
+      };
     });
     if (chosen.length === 0 && !exchangeRate && !movesEntity && !changesDueDate) return { changed: false as const, payload };
     // The accounts the user picked now; the others are checked again when the proposal is approved.
@@ -374,7 +428,7 @@ export const revisePurchase = defineCommand({
     const reviseEntity = await resolveLegalEntity(ctx, payload.legalEntityId ?? (await proposalEntity(ctx)));
     // The books are read under the entity's lock: a switch of regime cannot commit between this read and the revision's own commit.
     await lockBooks(ctx, reviseEntity);
-    await assertUsableAccounts(ctx, chosen.map((l) => l.debitAccount), { legalEntityId: reviseEntity, date: payload.invoice.issueDate });
+    await assertUsableAccounts(ctx, chosen.map((l) => l.account), { legalEntityId: reviseEntity, date: payload.invoice.issueDate });
     // The accounts check (#2091) names the lines still waiting for an account, so it follows the picks: the
     // proposal carries one only when extraction found a line no rule matched.
     const classification = payload.checks.some((c) => c.id === 'accounts') ? classificationCheck(lines) : null;
@@ -499,12 +553,12 @@ export const recordPurchase = defineCommand({
     const postingBooks = regime !== undefined || !sale ? await documentBooks(ctx, direction, accountsEntity, postingDay) : await booksOn(ctx, accountsEntity, postingDay);
     const postingRegime = postingBooks?.regime;
     if (regime !== undefined || !sale) {
-      if (approvalRegimeRefused({ carried: regime, carriedVersion: payload.chartVersion, current: postingBooks, accounts: lines.map((l) => l.debitAccount) })) {
+      if (approvalRegimeRefused({ carried: regime, carriedVersion: payload.chartVersion, current: postingBooks, accounts: lines.map((l) => l.account) })) {
         throw booksRegimeChanged(regime, postingRegime, { proposed: payload.chartVersion, current: postingBooks?.version });
       }
     }
     // The accounts are in the chart of the entity's books on the day of the invoice (the document's lines are checked by the database on that day) and on the day of the entry (its lines are).
-    const accountCodes = lines.map((l) => l.debitAccount);
+    const accountCodes = lines.map((l) => l.account);
     await assertUsableAccounts(ctx, accountCodes, { legalEntityId: accountsEntity, date: invoice.issueDate });
     if (postingDay !== invoice.issueDate) await assertUsableAccounts(ctx, accountCodes, { legalEntityId: accountsEntity, date: postingDay });
 
@@ -622,8 +676,8 @@ export const recordPurchase = defineCommand({
           amount: l.amount,
           vat_rate: l.vatRate,
           // A purchase line is debited to its account, a sale line credited to it.
-          debit_account: sale ? null : l.debitAccount,
-          credit_account: sale ? l.debitAccount : null,
+          debit_account: sale ? null : l.account,
+          credit_account: sale ? l.account : null,
           source_kind: from?.kind ?? null,
           source_id: from?.id ?? null,
           source_line_no: from?.lineNo ?? null,
@@ -672,7 +726,7 @@ export const recordPurchase = defineCommand({
     const stock = await postDocumentStock(
       ctx,
       { documentId: document.id, legalEntityId, direction, date: entryDate, adjustment: related?.kind === 'adjustment' },
-      lines.map((l) => ({ lineNo: l.lineNo, description: l.description, unit: l.unit, quantity: l.quantity, amount: l.amount, account: l.debitAccount, source: carried(l) })),
+      lines.map((l) => ({ lineNo: l.lineNo, description: l.description, unit: l.unit, quantity: l.quantity, amount: l.amount, account: l.account, source: carried(l) })),
     );
 
     // Remember the debit account carrying the largest amount (either sign) for this vendor. Sales have no customer default, nor does a purchase of a TT99 entity (#1403): the default is one account for the whole org,
@@ -684,12 +738,12 @@ export const recordPurchase = defineCommand({
         .values({
           org_id: ctx.orgId,
           party_id: partyId,
-          debit_account: main.debitAccount,
+          debit_account: main.account,
           confirmed_by: ctx.actor.type === 'user' ? ctx.actor.userId : null,
         })
         .onConflict((oc) =>
           oc.columns(['org_id', 'party_id']).doUpdateSet({
-            debit_account: main.debitAccount,
+            debit_account: main.account,
             confirmed_by: ctx.actor.type === 'user' ? ctx.actor.userId : null,
             updated_at: ctx.now,
           }),
@@ -697,7 +751,7 @@ export const recordPurchase = defineCommand({
         .execute()
         .catch((error: unknown) => {
           // The sub-account was deactivated after the check above (the database checks it again under a lock).
-          if (isInactiveDefaultRefusal(error)) throw new DomainError('ACCOUNT_INACTIVE', 422, `Tài khoản ${main.debitAccount} đã ngừng sử dụng; hãy chọn tài khoản khác`);
+          if (isInactiveDefaultRefusal(error)) throw new DomainError('ACCOUNT_INACTIVE', 422, `Tài khoản ${main.account} đã ngừng sử dụng; hãy chọn tài khoản khác`);
           throw error;
         });
     }

@@ -25,12 +25,14 @@ import { MeetingCommitments } from '../components/meeting-commitments.tsx';
 import { MeetingTemplateSuggest } from '../components/meeting-template-suggest.tsx';
 import { MeetingAskThis } from '../components/meeting-ask-this.tsx';
 import { MeetingOpenPoints } from '../components/meeting-open-points.tsx';
+import { MeetingProcedure } from '../components/meeting-procedure.tsx';
 import { MeetingSalesInsight } from '../components/meeting-sales-insight.tsx';
 import { MeetingNotes } from '../components/meeting-notes.tsx';
 import {
   DraftRedactionDialog,
   RedactionNudge,
   canQueryRedactCandidates,
+  hasRedactableOwnText,
   useRedactCandidatesQuery,
 } from '../components/meeting-redaction.tsx';
 import { MeetingHighlights } from '../components/meeting-highlights.tsx';
@@ -155,6 +157,10 @@ export function MeetingDetailPage() {
   });
 
   const isRecorder = meeting?.isRecorder === true;
+  // The labels and the rough notes the recorder keeps on the meeting (#6039): the same queries, with the same options, as the label chips and the notes box, so they are one request each. They keep the
+  // review open on a meeting that is fully published, where an old label or a note can still hold a number.
+  const labelsQuery = useQuery({ ...orpc.meetings.label.list.queryOptions({ input: { meetingId: id } }), enabled: isRecorder });
+  const ownNotesQuery = useQuery({ ...orpc.meetings.results.notesGet.queryOptions({ input: { meetingId: id } }), staleTime: 5 * 60_000, refetchOnWindowFocus: false, enabled: isRecorder });
   const transcriptData = transcriptQuery.data;
   const resultsData = resultsQuery.data;
   const chaptersData = chaptersQuery.data;
@@ -170,7 +176,9 @@ export function MeetingDetailPage() {
     hasTranscriptDraft ||
       (resultsData?.draft !== null && resultsData?.draft !== undefined) ||
       resultsData?.items.some((i) => i.stage === 'draft' && i.status === 'suggested') ||
-      (chaptersData?.draft.length ?? 0) > 0,
+      (chaptersData?.draft.length ?? 0) > 0 ||
+      // The place, the rough notes and the labels are not published rows, so the review stays open for them after everything is shared (#6039); the review lists all three in the same pass.
+      hasRedactableOwnText({ place: meeting?.place, labels: labelsQuery.data?.labels, notesBody: ownNotesQuery.data?.body }),
   );
   const canHaveDraftRedactions =
     isRecorder &&
@@ -405,7 +413,7 @@ export function MeetingDetailPage() {
       {/* The labels the recorder put on the meeting (#4955): up to five short plain texts, shown to every reader, added and removed by the recorder; no AI */}
       <MeetingLabels key={`labels-${id}`} meetingId={id} isRecorder={meeting.isRecorder} />
       {/* The recorder's own Vy offers up to three labels on a click (#5010), from the title and the labels already in use, no transcript; a click on one adds it, nothing changes before it */}
-      <MeetingLabelSuggest key={`label-suggest-${id}`} meetingId={id} isRecorder={meeting.isRecorder} />
+      <MeetingLabelSuggest key={`label-suggest-${id}-${redactedEpoch}`} meetingId={id} isRecorder={meeting.isRecorder} />
       {/* A recording that ended without the recorder's click leaves a visible line (A1, #3159): when it stopped and why, in plain words. */}
       <RecordingStoppedNote meeting={meeting} />
       {/* The recorder's own Vy offers up to three titles on a click (#3947); a pick renames the meeting, nothing changes before it */}
@@ -510,6 +518,8 @@ export function MeetingDetailPage() {
       <MeetingAskThis key={`ask-this-${id}-${redactedEpoch}`} meetingId={id} hasTranscript={hasTranscript} onJump={jumpTo} />
       {/* What the meeting left open (#4768): the recorder's own Vy on a click, questions not heard answered and decisions raised and not taken, each opens the transcript where it was said; kept in state only, so a redaction (the epoch) clears it */}
       <MeetingOpenPoints key={`open-points-${id}-${redactedEpoch}`} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
+      {/* A written procedure from the transcript (#5888): the recorder's own Vy on a click, shown first as Vy's proposal with the times of the lines each step rests on; only the recorder's save (which names the run) makes a private note; a redaction (the epoch) clears the card and drops the run's stored proposal */}
+      <MeetingProcedure key={`procedure-${id}-${redactedEpoch}`} slug={slug} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
       {/* Sales call insights for a meeting linked to an open deal (#4920, L26): recorder-only, ephemeral and clears on redaction */}
       <MeetingSalesInsight key={`sales-insight-${id}-${redactedEpoch}`} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
       {/* The transcript: the recorder's draft, or what was shared with the meeting */}
@@ -572,6 +582,7 @@ export function MeetingDetailPage() {
         meetingId={id}
         slug={slug}
         visibility={meeting.visibility}
+        language={meeting.language}
         readers={meeting.readers}
         template={meeting.summaryTemplate}
         minutesTemplate={meeting.minutesTemplate}
@@ -590,7 +601,7 @@ export function MeetingDetailPage() {
             }
           : {})}
         minutesLink={
-          <Link to="/o/$slug/print/meeting-minutes/$id" params={{ slug, id }} className="text-sm text-link underline">
+          <Link to="/o/$slug/print/meeting-minutes/$id" params={{ slug, id }} className="inline-flex min-h-6 items-center text-sm text-link underline max-md:min-h-11">
             {t('minutes.open')}
           </Link>
         }
@@ -615,6 +626,7 @@ export function MeetingDetailPage() {
           enabled={canHaveDraftRedactions}
           sources={{
             meetingTitle: meeting.title,
+            place: meeting.place,
             segments: transcriptData?.segments,
             draftResult: resultsData?.draft,
             items: resultsData?.items,
@@ -734,9 +746,7 @@ export function MeetingDetailPage() {
         onOpenChange={setDeleteOpen}
         title={meeting.isRecorder ? t('detail.deleteConfirmTitle') : t('detail.ownerDeleteTitle')}
         description={
-          meeting.isRecorder
-            ? t('detail.deleteConfirmBody')
-            : t('detail.ownerDeleteBody')
+          `${meeting.isRecorder ? t('detail.deleteConfirmBody') : t('detail.ownerDeleteBody')} ${t('detail.exportCopyNote')}`
         }
         confirm={meeting.isRecorder ? t('detail.deleteButton') : t('detail.ownerDeleteConfirm')}
         destructive

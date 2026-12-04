@@ -389,6 +389,7 @@ export function VoucherCard({
   const f = useFormat();
   const journal = previewVoucherJournal(voucher);
   const pending = attribution?.pending ?? code === null;
+  const fxLines = voucher.lines.flatMap((l) => (l.fxSettlement ? [{ account: l.account, fx: l.fxSettlement }] : []));
   return (
     <ProposalSurface proposed={pending} className="space-y-4" data-testid="voucher-card">
       <CardProposalHeader
@@ -423,6 +424,32 @@ export function VoucherCard({
           </div>
         )}
       </div>
+      {fxLines.length > 0 && (
+        <div className="rounded-md border border-border/60 bg-muted/30 p-3 text-xs" data-testid="voucher-fx-settlements">
+          <p className="font-medium text-subtle-foreground">{t('voucherFxTitle')}</p>
+          <ul className="mt-2 space-y-1.5">
+            {fxLines.map(({ fx }, idx) => (
+              <li key={`${idx}-${fx.documentId}`} className="flex flex-wrap items-center justify-between gap-2 text-foreground">
+                <span>
+                  <span className="font-mono font-medium">
+                    {fx.invoiceSeries ? `${fx.invoiceSeries}/` : ''}
+                    {fx.invoiceNumber}
+                  </span>{' '}
+                  · {f.money(fx.foreignAmount, fx.currency)} · {t('voucherFxRates', { bookRate: fx.bookRate, settleRate: fx.settlementRate })}
+                </span>
+                <span className="tabular-nums text-muted-foreground">
+                  {t('voucherFxAmounts', { bookVnd: f.money(fx.bookVnd), paidVnd: f.money(fx.paidVnd) })}
+                  {fx.fxDiffAccount && !isZeroAmount(fx.fxDiffVnd)
+                    ? fx.fxDiffAccount === '515'
+                      ? ` · ${t('voucherFxGain', { amount: f.money(fx.fxDiffVnd) })}`
+                      : ` · ${t('voucherFxLoss', { amount: f.money(fx.fxDiffVnd) })}`
+                    : ''}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {voucher.checks && voucher.checks.length > 0 && (
         // The warnings raised when the voucher was asked for (#2419), worded as an invoice's checks are.
         <div data-testid="voucher-checks">
@@ -619,13 +646,14 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   const issue = detail.data ? isEInvoiceIssueKind(detail.data.kind) : false;
   // The invoice the approval would send. Approving waits for it: with no view of the invoice (still loading, or the read failed) nothing can be approved.
   const issueView = useQuery({ ...orpc.einvoice.drafts.issueRequest.queryOptions({ input: { proposalId: id } }), enabled: issue });
+  const lineAcct = (l: { account?: string; debitAccount?: string }) => l.account ?? l.debitAccount ?? '';
   const lines = useMemo(
-    () => (payload?.lines ?? []).map((l) => ({ ...l, debitAccount: lineAccounts[l.lineNo] ?? l.debitAccount })),
+    () => (payload?.lines ?? []).map((l) => ({ ...l, account: lineAccounts[l.lineNo] ?? lineAcct(l) })),
     [payload, lineAccounts],
   );
   // The lines no rule matched, still without an account (#2091): they carry the placeholder until a reviewer picks one,
   // and the kernel refuses to record them.
-  const unclassified = lines.filter((l) => l.debitAccount === UNCLASSIFIED_ACCOUNT_CODE).length;
+  const unclassified = lines.filter((l) => l.account === UNCLASSIFIED_ACCOUNT_CODE).length;
   // A sale (issue #313): the org issued the invoice, the buyer is the customer, and the lines go to revenue.
   const sale = payload?.direction === 'sale';
   // The legal entity whose books the invoice goes to (#1542): the proposal's own, which an edit never changes (#1764).
@@ -735,7 +763,10 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
       },
     }),
   );
-  const accountsDirty = (payload?.lines ?? []).some((l) => (lineAccounts[l.lineNo] ?? l.debitAccount) !== l.debitAccount);
+  const accountsDirty = (payload?.lines ?? []).some((l) => {
+    const saved = lineAcct(l);
+    return (lineAccounts[l.lineNo] ?? saved) !== saved;
+  });
   const isPurchase = payload !== null && payload.direction !== 'sale';
   const savedDueDate = isPurchase ? (payload.invoice.dueDate ?? null) : null;
   const dueDateValue = dueDateDraft ?? (savedDueDate ?? '');
@@ -784,7 +815,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
       id,
       revision: item.revision,
       idempotencyKey,
-      lineAccounts: lines.map((l) => ({ lineNo: l.lineNo, debitAccount: l.debitAccount })),
+      lineAccounts: lines.map((l) => ({ lineNo: l.lineNo, account: l.account })),
       ...(failed > 0 ? { acceptFailedChecks: acceptFailed } : {}),
       ...(unverified ? { acceptUnverifiedSignature: acceptUnverified } : {}),
       ...(latePosting ? { postingDate: latePosting } : {}),
@@ -835,7 +866,12 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
       </ConfirmDialog>
     ) : null;
   const lastRun = item.extraction;
-  const lastRunFailed = lastRun !== null && lastRun.status === 'failed' && lastRun.version !== lastRun.proposalVersion;
+  // A pending run older than REEXTRACT_STALE_MINUTES keeps status 'pending' in the DB while the query returns
+  // inFlight: false and STALE_RUN_ERROR, so treat that stale state as a failed run too (#5658).
+  const lastRunFailed =
+    lastRun !== null &&
+    (lastRun.status === 'failed' || (lastRun.status === 'pending' && !lastRun.inFlight && lastRun.error !== null)) &&
+    lastRun.version !== lastRun.proposalVersion;
   // After a fresh code the step-up prompt repeats the refused request as sent, not the page as it is now: if someone
   // saved a new revision meanwhile, the kernel answers STALE_REVISION instead of approving what this user never saw.
   // The same idempotency key keeps it one approval.
@@ -850,7 +886,8 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   const source = proposalSource(
     (payload?.lines ?? []).map((l) => {
       const chosen = lineAccounts[l.lineNo];
-      return chosen !== undefined && chosen !== l.debitAccount ? { debitAccount: chosen, accountRule: { source: 'user' } } : l;
+      const saved = lineAcct(l);
+      return chosen !== undefined && chosen !== saved ? { account: chosen, accountRule: { source: 'user' } } : l;
     }),
     UNCLASSIFIED_ACCOUNT_CODE,
   );
@@ -863,17 +900,17 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
       disabled={!item.canEdit || busy}
       aria-label={sale ? t('revenueAccountFor', { line: String(l.lineNo) }) : t('debitAccountFor', { line: String(l.lineNo) })}
       className="w-full"
-      value={l.debitAccount === UNCLASSIFIED_ACCOUNT_CODE ? '' : l.debitAccount}
+      value={l.account === UNCLASSIFIED_ACCOUNT_CODE ? '' : l.account}
       onChange={(e) => setLineAccounts((prev) => ({ ...prev, [l.lineNo]: e.target.value }))}
     >
       {/* No account is preselected for a line no rule matched (#2091): the reviewer must choose one. */}
-      {l.debitAccount === UNCLASSIFIED_ACCOUNT_CODE && (
+      {l.account === UNCLASSIFIED_ACCOUNT_CODE && (
         <NativeSelectOption value="" disabled>
           {t('pickAccount')}
         </NativeSelectOption>
       )}
       {/* Accounts in use that fit the direction (#430), plus the line's own even if it was deactivated since (#319). */}
-      {pickableAccounts(accounts.data ?? [], l.debitAccount === UNCLASSIFIED_ACCOUNT_CODE ? null : l.debitAccount, sale ? 'sale' : 'purchase').map((a) => (
+      {pickableAccounts(accounts.data ?? [], l.account === UNCLASSIFIED_ACCOUNT_CODE ? null : l.account, sale ? 'sale' : 'purchase').map((a) => (
         <NativeSelectOption key={a.code} value={a.code}>
           {accountLabel(a)}
         </NativeSelectOption>
@@ -947,7 +984,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
                 id,
                 revision: item.revision,
                 idempotencyKey: crypto.randomUUID(),
-                ...(accountsDirty ? { lineAccounts: lines.map((l) => ({ lineNo: l.lineNo, debitAccount: l.debitAccount })) } : {}),
+                ...(accountsDirty ? { lineAccounts: lines.map((l) => ({ lineNo: l.lineNo, account: l.account })) } : {}),
                 ...(dueDateDirty ? { dueDate: dueDateNormalized } : {}),
               })
             }
@@ -1513,8 +1550,8 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
                           {/* What chose the account (#1399): a learned rule, the vendor's default, the built-in keywords or a user. */}
                           <p className="text-xs text-subtle-foreground">
                             {l.accountRule && (
-                              <Badge variant={l.debitAccount === UNCLASSIFIED_ACCOUNT_CODE ? 'warning' : 'secondary'} className="mr-1.5">
-                                {t(`accountRuleSource.${l.debitAccount === UNCLASSIFIED_ACCOUNT_CODE ? 'unclassified' : l.accountRule.source === 'unclassified' ? 'user' : l.accountRule.source}`)}
+                              <Badge variant={l.account === UNCLASSIFIED_ACCOUNT_CODE ? 'warning' : 'secondary'} className="mr-1.5">
+                                {t(`accountRuleSource.${l.account === UNCLASSIFIED_ACCOUNT_CODE ? 'unclassified' : l.accountRule.source === 'unclassified' ? 'user' : l.accountRule.source}`)}
                               </Badge>
                             )}
                             {l.accountRule?.source === 'user' || l.accountRule?.source === 'unclassified' ? null : l.reason}

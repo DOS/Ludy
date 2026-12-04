@@ -33,7 +33,7 @@ function RuleRow({ rule, canManage }: { rule: BankPartyRule; canManage: boolean 
           <p className="mt-1 text-xs text-subtle-foreground">{t('learnedFrom', { name, date: f.date(rule.confirmedAt), code: rule.voucher.code })}</p>
         </div>
         {canManage && !confirming && (
-          <Button variant="ghost" size="sm" disabled={remove.isPending} onClick={() => setConfirming(true)} aria-label={t('removeOf', { party: rule.party.name })}>
+          <Button variant="ghost" size="sm" className="pointer-coarse:min-h-11" disabled={remove.isPending} onClick={() => setConfirming(true)} aria-label={t('removeOf', { party: rule.party.name })}>
             {t('remove')}
           </Button>
         )}
@@ -41,10 +41,10 @@ function RuleRow({ rule, canManage }: { rule: BankPartyRule; canManage: boolean 
       {confirming && (
         <div className="mt-2 flex flex-wrap items-center gap-2" role="alert">
           <span className="text-sm text-foreground">{t('confirmRemove')}</span>
-          <Button loading={remove.isPending} variant="destructive" size="sm" onClick={() => remove.mutate({ id: rule.id })}>
+          <Button loading={remove.isPending} variant="destructive" size="sm" className="pointer-coarse:min-h-11" onClick={() => remove.mutate({ id: rule.id })}>
             {t('confirm')}
           </Button>
-          <Button variant="ghost" size="sm" disabled={remove.isPending} onClick={() => setConfirming(false)}>
+          <Button variant="ghost" size="sm" className="pointer-coarse:min-h-11" disabled={remove.isPending} onClick={() => setConfirming(false)}>
             {tc('cancel')}
           </Button>
         </div>

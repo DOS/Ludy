@@ -37,7 +37,7 @@ export type Aal = 'aal1' | 'aal2';
 // command or query is reachable with an extension token only when it declares one of the token's scopes
 // (CommandDef.extension, QueryDef.extension): every other command, query and org-less call refuses the token.
 // ludy_kernel.extension_token's CHECK lists the same scopes; a new one is a migration and an entry here.
-export const EXTENSION_SCOPES = Object.freeze(['meetings', 'agenda', 'notes'] as const);
+export const EXTENSION_SCOPES = Object.freeze(['meetings', 'agenda', 'notes', 'notifications'] as const);
 export type ExtensionScope = (typeof EXTENSION_SCOPES)[number];
 
 // What an extension token proved at the HTTP edge: its id and the scopes it holds. It lives only on a user actor made
@@ -51,8 +51,12 @@ export interface ExtensionGrant {
   client?: 'extension' | 'desktop';
 }
 
-// The declaration that opens a command or query to an extension token holding `scope` (and to no other scope).
+// The declaration that opens a command or query to an extension token holding `scope` (or any valid extension/desktop token when `scope` is null on a command).
 export interface ExtensionAccess {
+  scope: ExtensionScope | null;
+}
+
+export interface ExtensionQueryAccess {
   scope: ExtensionScope;
 }
 
@@ -480,7 +484,7 @@ export interface QueryDef<I = unknown, O = unknown> {
   memberBriefing?: Pick<MemberBriefingAccess, 'reads'>;
   // Opens the query to a Ludy extension token that holds this scope (absent: an extension token never reads it).
   // Only a query with a role list.
-  extension?: ExtensionAccess;
+  extension?: ExtensionQueryAccess;
   // Opens the query to an MCP grant that holds this scope (ADR-0051, #2975; absent: an MCP grant never reads it). Only a query with a role
   // list that is not sensitive and not streamed, and that holds no data private to one member until the member-bound grant exists.
   mcp?: McpAccess;
@@ -563,6 +567,8 @@ const SEAL_PLACE = /^[a-z][a-z0-9_.:-]{2,120}$/;
 export interface CommandContext extends QueryContext {
   commandId: string;
   proposalId: string | null;
+  // The enclosing command when running via ctx.run / ctx.tryRun, or null at the top level.
+  readonly parentCommand?: string | null;
   now: Date;
   // The build this runtime runs (RuntimeOptions.build), for audit rows that record the code they ran under (plan §4.7:
   // an approval names the git SHA of its policy).
@@ -676,7 +682,9 @@ export type TryRunResult<O> = { status: 'ok'; value: O } | { status: 'refused'; 
 // Status of the session behind a user actor (ADR-0028), checked in the request transaction before the
 // tenant context is entered (orgId: that org, where an owner may have revoked the session for this member), and
 // before org-less work (orgId: null). Throws (or raises in SQL) 401, 403 or 503; never passes a session it cannot
-// vouch for.
+// vouch for. A check that passes has recorded the session in ludy_kernel.auth_session in that transaction (through
+// ludy_kernel.session_check): the context token names the session and the mode, and the database refuses a session
+// it has no active row for (SESSION_INVALID, 401; #1822 step 2), so a source that records nothing signs every user out.
 export interface SessionStatusSource {
   readonly mode: 'db' | 'jwt' | 'off';
   // true when the per-request check does not read Supabase Auth (jwt): every R3 command run by a user then needs
@@ -723,10 +731,33 @@ export function isPreMembershipRefusal(refusal: DomainError): boolean {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-// The code a security event notes for a refusal: the specific reason an MCP member grant could not enter (kept out of the client's answer), else the code.
+// The code a security event notes for a refusal: the specific reason an MCP grant could not enter (kept out of the client's answer), else the code.
 function specificRefusal(refusal: DomainError): string {
   const reason = refusal.audit?.mcpRefusal;
   return typeof reason === 'string' && /^[A-Z][A-Z0-9_]{0,99}$/.test(reason) ? reason : refusal.code;
+}
+
+// The database-side MCP entry refusal codes recorded in the org's audit log through ludy_kernel.mcp_entry_refusal_audit (#3249).
+const MCP_ENTRY_REFUSAL_CODES: ReadonlySet<string> = new Set([
+  'MCP_GRANT_INVALID',
+  'MCP_GRANT_REVOKED',
+  'MCP_GRANT_EXPIRED',
+  'MCP_GRANT_NOT_COMPANY',
+  'MCP_GRANT_NOT_MEMBER',
+  'MCP_MEMBER_GRANTS_OFF',
+  'MCP_GRANT_SCOPE',
+  'MCP_WRITE_READ_ONLY',
+  'MCP_CONTEXT_READ_ONLY',
+  'MCP_CONTEXT_API_ONLY',
+  'MCP_CONTEXT_WORKER_ONLY',
+]);
+
+function mcpEntryRefusalCode(refusal: DomainError): string | null {
+  const reason = refusal.audit?.mcpRefusal;
+  if (typeof reason === 'string' && MCP_ENTRY_REFUSAL_CODES.has(reason)) return reason;
+  if (MCP_ENTRY_REFUSAL_CODES.has(refusal.code)) return refusal.code;
+  if (refusal.code === 'FORBIDDEN' && refusal.details?.rule === 'mcp_scope') return 'MCP_GRANT_SCOPE';
+  return null;
 }
 
 export function isSecurityRefusal(refusal: DomainError): boolean {
@@ -779,10 +810,11 @@ export interface RuntimeOptions {
   // migrated to a version before ludy_kernel.command_input_hash exists.
   inputHash?: InputHashMode;
   // The deployment's context token key (#1822, ADR-0028 section 9): base64 of 32 to 64 random bytes, the one the
-  // migration runner installed in the database. Given, a user's context is entered with a token the runtime signs
-  // with it (ludy_kernel.enter_user_context), which raw SQL on the API's login cannot make. Unset:
-  // CROVE_CONTEXT_TOKEN_KEY from the environment; null, or neither: today's ludy_kernel.enter_context, until step 2
-  // of #1822 requires the key.
+  // migration runner installed in the database. A user's context is entered with a token the runtime signs with it
+  // (ludy_kernel.enter_user_context), which raw SQL on the API's login cannot make. Unset: LUDY_CONTEXT_TOKEN_KEY
+  // from the environment. Without one (null, or neither) the runtime calls ludy_kernel.enter_context, which the
+  // database refuses to ludy_app since step 2: a user's context is never entered without a token. The API refuses to
+  // start without a key (hasContextTokenKey).
   contextTokenKey?: string | null;
   // The key that hashes the input of a sensitive read into its audit row (QueryDef.sensitive): 32 bytes derived from a
   // deployment secret that lives in the environment, never in the database (the server derives it from CREDENTIAL_KEY, apps/kernel
@@ -809,7 +841,8 @@ export type ManifestTables = Readonly<Record<string, Readonly<Record<string, Rea
 export const INPUT_HASH_MODES = ['keyed', 'sha256'] as const;
 export type InputHashMode = (typeof INPUT_HASH_MODES)[number];
 // The prefix of a keyed input hash. A row without it was written with the plain SHA-256 (before #1732, or by a
-// runtime in 'sha256' mode).
+// runtime in 'sha256' mode). The runtime no longer reads it (#1750); it stays exported as the public marker of the
+// keyed scheme, for operators and tools that inspect stored values.
 export const KEYED_INPUT_HASH_PREFIX = 'k1:';
 
 // Policy P11 (ADR-0028 section 5): a second factor used within the last 5 minutes.
@@ -855,11 +888,12 @@ function authorizeMcp(access: McpAccess | McpWriteAccess | undefined, actor: Act
   }
 }
 
-// A user actor made from an extension token reaches a command or query only when it declares a scope the token holds.
+// A user actor made from an extension token reaches a command or query only when it declares a scope the token holds
+// (or `scope: null` on a command, which opens it to any valid extension or desktop token).
 // Any other actor is not restricted here; a command or query that declares no extension scope is closed to a token.
 function authorizeExtension(access: ExtensionAccess | undefined, actor: Actor): void {
   if (actor.type !== 'user' || !actor.extension) return;
-  if (!access || !actor.extension.scopes.includes(access.scope)) {
+  if (!access || (access.scope !== null && !actor.extension.scopes.includes(access.scope))) {
     throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được thực hiện việc này', { rule: 'extension_scope' });
   }
 }
@@ -1438,12 +1472,14 @@ function snapshotMcp(value: unknown, what: string, allowed: readonly string[] = 
   return Object.freeze(copy);
 }
 
-// What register() keeps of an extension access declaration: a frozen copy, its scope checked to be a known one.
-function snapshotExtension(value: unknown, what: string): unknown {
+// What register() keeps of an extension access declaration: a frozen copy, its scope checked to be a known one (or null on a command).
+function snapshotExtension(value: unknown, what: string, allowNull = false): unknown {
   if (value === undefined) return undefined;
   const copy = plainCopy(value, what);
-  if (typeof copy.scope !== 'string' || !(EXTENSION_SCOPES as readonly string[]).includes(copy.scope)) {
-    throw new Error(`${what}: the scope is one of ${EXTENSION_SCOPES.join(', ')}`);
+  const validNull = allowNull && copy.scope === null;
+  const validScope = typeof copy.scope === 'string' && (EXTENSION_SCOPES as readonly string[]).includes(copy.scope);
+  if (!validNull && !validScope) {
+    throw new Error(`${what}: the scope is one of ${EXTENSION_SCOPES.join(', ')}${allowNull ? ' or null' : ''}`);
   }
   return Object.freeze(copy);
 }
@@ -1468,7 +1504,7 @@ function snapshotCommand(def: CommandDef<any, any>): CommandDef<unknown, unknown
   if (Object.hasOwn(copy, 'agent')) copy.agent = snapshotAgent(copy.agent, `${label}: agent`);
   if (Object.hasOwn(copy, 'agentApprovers')) copy.agentApprovers = snapshotAgent(copy.agentApprovers, `${label}: agentApprovers`);
   if (Object.hasOwn(copy, 'memberVy')) copy.memberVy = snapshotMemberVy(copy.memberVy, `${label}: memberVy`);
-  if (Object.hasOwn(copy, 'extension')) copy.extension = snapshotExtension(copy.extension, `${label}: extension`);
+  if (Object.hasOwn(copy, 'extension')) copy.extension = snapshotExtension(copy.extension, `${label}: extension`, true);
   if (Object.hasOwn(copy, 'mcp')) copy.mcp = snapshotMcp(copy.mcp, `${label}: mcp`, MCP_WRITE_SCOPES);
   if (Array.isArray(copy.writes)) {
     copy.writes = Object.freeze(
@@ -1495,7 +1531,7 @@ function snapshotQuery(def: QueryDef<any, any>): QueryDef<unknown, unknown> {
   if (Object.hasOwn(copy, 'agent')) copy.agent = snapshotAgent(copy.agent, `${label}: agent`);
   if (Object.hasOwn(copy, 'memberVy')) copy.memberVy = snapshotMemberVy(copy.memberVy, `${label}: memberVy`);
   if (Object.hasOwn(copy, 'memberBriefing')) copy.memberBriefing = snapshotMemberVy(copy.memberBriefing, `${label}: memberBriefing`);
-  if (Object.hasOwn(copy, 'extension')) copy.extension = snapshotExtension(copy.extension, `${label}: extension`);
+  if (Object.hasOwn(copy, 'extension')) copy.extension = snapshotExtension(copy.extension, `${label}: extension`, false);
   if (Object.hasOwn(copy, 'mcp')) copy.mcp = snapshotMcp(copy.mcp, `${label}: mcp`);
   return Object.freeze(copy) as unknown as QueryDef<unknown, unknown>;
 }
@@ -1698,16 +1734,23 @@ export function contextTokenKeyBytes(value: string): Buffer {
 
 export interface ContextTokenClaims {
   userId: string;
+  // The session the kernel checked in this transaction, or null when it checked none (a runtime without a session
+  // source: tests and tools).
   sessionId: string | null;
   orgId: string;
   aal: Aal;
   // Unix seconds of the newest second factor, or null.
   mfaAt: number | null;
+  // The session check the kernel ran (SessionStatusSource.mode), or null (none). In db, jwt and off mode the database
+  // requires the session to be recorded and active, and in db mode valid in Supabase Auth too.
+  sessionCheck?: SessionStatusSource['mode'] | null;
 }
 
 // A context token (#1822, ADR-0028 section 9), signed with the deployment's key:
-//   v1.<user>.<session|->.<org>.<aal1|aal2>.<mfa epoch|->.<exp epoch>.<hmac-sha256 hex of everything before it>
-// ludy_kernel.enter_user_context verifies it and enters that user's context in that org, nothing else.
+//   v2.<user>.<session|->.<org>.<aal1|aal2>.<mfa epoch|->.<db|jwt|off>.<exp epoch>.<hmac-sha256 hex>  (with session check)
+//   v1.<user>.<session|->.<org>.<aal1|aal2>.<mfa epoch|->.<exp epoch>.<hmac-sha256 hex>              (no session check)
+// Emitting v1 when no session check ran keeps tests and rolling upgrades against step-1 databases compatible;
+// ludy_kernel.enter_user_context verifies both and enforces active session binding when sessionCheck is present.
 export function mintContextToken(key: Uint8Array | string, claims: ContextTokenClaims, nowMs: number = wallClock()): string {
   const bytes = typeof key === 'string' ? contextTokenKeyBytes(key) : Buffer.from(key);
   const user = claims.userId.toLowerCase();
@@ -1718,8 +1761,12 @@ export function mintContextToken(key: Uint8Array | string, claims: ContextTokenC
   // Epoch seconds, at most 12 digits as the database's pattern takes; anything else (milliseconds by mistake) is left out
   // rather than failing every request of the user.
   const mfa = typeof claims.mfaAt === 'number' && Number.isFinite(claims.mfaAt) && claims.mfaAt >= 0 && claims.mfaAt < 1e12 ? String(Math.floor(claims.mfaAt)) : '-';
+  const check = claims.sessionCheck === 'db' || claims.sessionCheck === 'jwt' || claims.sessionCheck === 'off' ? claims.sessionCheck : null;
+  if (check !== null && session === null) throw new Error('context token: a session check names the session it checked');
   const exp = Math.floor(nowMs / 1000) + CONTEXT_TOKEN_TTL_S;
-  const message = `v1.${user}.${session ?? '-'}.${org}.${aal}.${mfa}.${exp}`;
+  const message = check !== null
+    ? `v2.${user}.${session ?? '-'}.${org}.${aal}.${mfa}.${check}.${exp}`
+    : `v1.${user}.${session ?? '-'}.${org}.${aal}.${mfa}.${exp}`;
   return `${message}.${createHmac('sha256', bytes).update(message, 'utf8').digest('hex')}`;
 }
 
@@ -1811,6 +1858,21 @@ export class Runtime {
   // How sessions are checked (see BootstrapEnv), for org-less reads that apply the same upstream checks as a command.
   get sessionMode(): SessionStatusSource['mode'] | null {
     return this.#sessions?.mode ?? null;
+  }
+
+  // Whether the runtime has a context token key (#1822): the API refuses to start without one.
+  get hasContextTokenKey(): boolean {
+    return this.#contextTokenKey !== null;
+  }
+
+  // Whether the database's current context token key is the runtime's, through ludy_kernel.context_token_valid (a
+  // signature check only, no context): the API's boot check. False without a key.
+  async contextTokenKeyInstalled(): Promise<boolean> {
+    if (this.#contextTokenKey === null) return false;
+    const nil = '00000000-0000-4000-8000-000000000000';
+    const token = mintContextToken(this.#contextTokenKey, { userId: nil, sessionId: null, orgId: nil, aal: 'aal1', mfaAt: null });
+    const { rows } = await sql<{ ok: boolean }>`SELECT ludy_kernel.context_token_valid(${token}) AS ok`.execute(this.#cells.controlPlane());
+    return rows[0]?.ok === true;
   }
 
   // What the reseal pass of the subject keys (#2643) may do with the subject vault, and no more: the key ids the vault opens and one wrapped key wrapped again under the current key.
@@ -2550,11 +2612,21 @@ export class Runtime {
       return { role, agent: null, memberVy: null };
     }
     if (this.#contextTokenKey !== null) {
-      // Signed right before it is used, as a bind parameter (never in a statement's text).
-      const token = mintContextToken(this.#contextTokenKey, { userId: actor.userId, sessionId: actor.sessionId ?? null, orgId, aal: actor.aal, mfaAt: actor.mfaAt ?? null });
+      // Signed right before it is used, as a bind parameter (never in a statement's text). The session goes in only
+      // when checkSession ran on it in this transaction, with the mode it ran in.
+      const checked = this.#sessions !== null && actor.sessionId ? actor.sessionId : null;
+      const token = mintContextToken(this.#contextTokenKey, {
+        userId: actor.userId,
+        sessionId: checked,
+        orgId,
+        aal: actor.aal,
+        mfaAt: actor.mfaAt ?? null,
+        sessionCheck: checked === null ? null : (this.#sessions?.mode ?? null),
+      });
       const { rows } = await sql<{ role: MemberRole }>`SELECT ludy_kernel.enter_user_context(${orgId}::uuid, ${token}::text) AS role`.execute(trx);
       return { role: rows[0]?.role ?? null, agent: null, memberVy: null };
     }
+    // No key: the database refuses this to ludy_app (#1822 step 2), so a misconfigured runtime fails closed.
     const { rows } = await sql<{ role: MemberRole }>`SELECT ludy_kernel.enter_context(${actor.userId}::uuid, ${orgId}::uuid) AS role`.execute(trx);
     return { role: rows[0]?.role ?? null, agent: null, memberVy: null };
   }
@@ -2796,6 +2868,7 @@ export class Runtime {
       actor: Actor;
       entered: Entered;
       proposalId: string | null;
+      parentCommand?: string;
       cleanRoot?: string;
       writeScope?: WriteScope;
       writeCounters?: readonly { n: number }[];
@@ -2980,6 +3053,7 @@ export class Runtime {
       ...this.queryContext(handlerTrx, base.orgId, base.actor, base.entered),
       commandId,
       proposalId: base.proposalId,
+      parentCommand: base.parentCommand ?? null,
       now: new Date(),
       build: this.build,
       emit: (type, payload) =>
@@ -3242,6 +3316,7 @@ export class Runtime {
       return this.runInTx<R>(trx, nested.def, nested.input, {
         ...base,
         proposalId,
+        parentCommand: def.name,
         // The nested command's own gate, never its caller's.
         permissionEntities,
         ...(sealed.size > 0 ? { sealed } : {}),
@@ -3414,15 +3489,12 @@ export class Runtime {
             .returning('key')
             .executeTakeFirst();
           if (!claimed) {
-            // A row claimed before the switch to keyed hashes (#1732) holds the plain SHA-256 and still replays, until
-            // the 7-day retention removes it; a keyed row is compared only with the keyed hash.
+            // The stored hash is compared with this runtime's hash of the input only. A row claimed before the switch
+            // to keyed hashes (#1732) holds the plain SHA-256, matches no keyed hash, and is refused as another request,
+            // so a retry against it never runs the command again; the 7-day retention removes such rows (#1750).
             const existing = await trx
               .selectFrom('ludy_kernel.idempotency_key')
-              .select([
-                'command',
-                'response',
-                sql<boolean>`(request_sha256 = ${requestHash} OR (NOT starts_with(request_sha256, ${KEYED_INPUT_HASH_PREFIX}) AND request_sha256 = ${sha256Hex(canonical)}))`.as('same_request'),
-              ])
+              .select(['command', 'response', sql<boolean>`(request_sha256 = ${requestHash})`.as('same_request')])
               .where('org_id', '=', orgId)
               .where('actor_key', '=', key)
               .where('key', '=', idempotencyKey)
@@ -3460,10 +3532,15 @@ export class Runtime {
       if (entered && !orgIsNew && AUDITED_REFUSAL_STATUSES.has(domain.status) && !((domain.code === 'MODULE_OFF' || domain.code === 'MCP_WAKE_SCOPE') && actor.type === 'system')) {
         // The refusal of an MCP call to a proposal command is audited under the target's name with NO target: the target's id would come from the client's payload.
         await this.writeRefusalAudit((mcpTarget ?? def).name, mcpTarget ? withoutTarget(mcpTarget) : def, mcpTarget ? { payload: (input as { payload: unknown }).payload } : input, canonical, actor, orgId, domain);
-      } else if ((!entered || orgIsNew) && isPreMembershipRefusal(domain)) {
-        // Refused before the caller was a member of the org (or the org-less command's new org rolled back with
-        // it): there is no org to audit in, so it is noted in security_event (plan §4.4 step 3, issue #1006).
-        await this.noteSecurityEvent(name, actor, orgIsNew ? null : orgId || null, domain.code);
+      } else if (!entered || orgIsNew) {
+        if (isPreMembershipRefusal(domain)) {
+          // Refused before the caller was a member of the org (or the org-less command's new org rolled back with
+          // it): there is no org to audit in, so it is noted in security_event (plan §4.4 step 3, issue #1006).
+          await this.noteSecurityEvent(name, actor, orgIsNew ? null : orgId || null, specificRefusal(domain));
+        }
+        if (!entered && !orgIsNew && actor.type === 'user' && actor.mcp && orgId) {
+          await this.writeMcpEntryRefusalAudit((mcpTarget ?? def).name, actor, orgId, domain);
+        }
       }
       if (domain.code === 'INTERNAL') logInternal(`execute ${name}`, error, { orgId, actor });
       throw domain;
@@ -3547,6 +3624,44 @@ export class Runtime {
         refusal: code,
         sqlState: typeof sqlState === 'string' ? sqlState : null,
       });
+    }
+  }
+
+  // Records a database-side MCP context entry refusal in the org's audit log (#3249) through a definer that verifies
+  // the grant row itself (org, grant, user) without trusting the claim and bounds writes through refusal_tally. Best
+  // effort: a failure is logged with ids and codes only and never replaces the caller's refusal.
+  private async writeMcpEntryRefusalAudit(name: string, actor: UserActor, orgId: string, refusal: DomainError): Promise<void> {
+    if (!actor.mcp || this.#mcpEntry === 'worker') return;
+    const code = mcpEntryRefusalCode(refusal);
+    if (code === null) return;
+    if (!UUID_RE.test(orgId) || !UUID_RE.test(actor.mcp.grantId) || !UUID_RE.test(actor.userId)) return;
+    const limits = this.refusalAudit === 'unbounded' ? DEFAULT_REFUSAL_AUDIT_LIMITS : this.refusalAudit;
+    try {
+      const db = await this.#cells.resolveTenant(orgId);
+      await sql`
+        SELECT ludy_kernel.mcp_entry_refusal_audit(
+          ${orgId}::uuid,
+          ${actor.mcp.grantId}::uuid,
+          ${actor.userId}::uuid,
+          ${name}::text,
+          ${code}::text,
+          ${limits.perActor}::integer,
+          ${limits.perOrg}::integer,
+          ${limits.reserve}::integer,
+          ${limits.windowSeconds}::integer
+        )`.execute(db);
+    } catch (auditError) {
+      const lost = toDomainError(auditError);
+      const sqlState = auditError instanceof DomainError ? null : (auditError as { code?: unknown } | null)?.code;
+      console.error(`[mcp entry ${name}] AUDIT_WRITE_FAILED`, {
+        orgId,
+        grantId: actor.mcp.grantId,
+        actorId: actor.userId,
+        refusal: code,
+        error: lost.code,
+        sqlState: typeof sqlState === 'string' ? sqlState : null,
+      });
+      if (contextTaint(auditError)) logInternal(`mcp entry ${name} refusal audit`, auditError, { orgId, actor });
     }
   }
 
@@ -3790,8 +3905,14 @@ export class Runtime {
       });
     } catch (error) {
       const domain = toDomainError(error);
-      if (!reached && isPreMembershipRefusal(domain)) await this.noteSecurityEvent(name, options.actor, options.orgId, specificRefusal(domain));
-      else if (this.shouldNoteQueryRefusal(def, audited, domain)) await this.noteSecurityEvent(name, options.actor, options.orgId, domain.code);
+      if (!reached) {
+        if (isPreMembershipRefusal(domain)) await this.noteSecurityEvent(name, options.actor, options.orgId, specificRefusal(domain));
+        if (options.actor.type === 'user' && options.actor.mcp) {
+          await this.writeMcpEntryRefusalAudit(name, options.actor, options.orgId, domain);
+        }
+      } else if (this.shouldNoteQueryRefusal(def, audited, domain)) {
+        await this.noteSecurityEvent(name, options.actor, options.orgId, domain.code);
+      }
       if (domain.code === 'INTERNAL') logInternal(`query ${name}`, error, options);
       throw domain;
     }
@@ -3919,8 +4040,14 @@ export class Runtime {
         });
     } catch (error) {
       const domain = toDomainError(error);
-      if (!reached && isPreMembershipRefusal(domain)) await this.noteSecurityEvent(name, options.actor, options.orgId, specificRefusal(domain));
-      else if (this.shouldNoteQueryRefusal(def, audited, domain)) await this.noteSecurityEvent(name, options.actor, options.orgId, domain.code);
+      if (!reached) {
+        if (isPreMembershipRefusal(domain)) await this.noteSecurityEvent(name, options.actor, options.orgId, specificRefusal(domain));
+        if (options.actor.type === 'user' && options.actor.mcp) {
+          await this.writeMcpEntryRefusalAudit(name, options.actor, options.orgId, domain);
+        }
+      } else if (this.shouldNoteQueryRefusal(def, audited, domain)) {
+        await this.noteSecurityEvent(name, options.actor, options.orgId, domain.code);
+      }
       if (domain.code === 'INTERNAL') logInternal(`stream ${name}`, error, options);
       throw domain;
     }

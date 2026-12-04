@@ -55,18 +55,18 @@ class MemoryStore implements BlobStore {
 const suite = ADMIN ? describe : describe.skip;
 
 suite('kernel invariants on PostgreSQL', () => {
-  const dbName = `crove_test_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl: string;
   let dbIds: DbIdentifiers | undefined;
   let appUrl: string;
   let workerUrl: string;
   let pool: pg.Pool;
   let db: Db;
-  // The API login role (crove_app): user actors only.
+  // The API login role (ludy_app): user actors only.
   let runtime: Runtime;
   let workerPool: pg.Pool;
   let workerDb: Db;
-  // The worker login role (crove_worker): the only one that may run system actors.
+  // The worker login role (ludy_worker): the only one that may run system actors.
   let workerRuntime: Runtime;
   const store = new MemoryStore();
   const users: Record<'owner' | 'outsider' | 'viewer', string> = { owner: '', outsider: '', viewer: '' };
@@ -124,7 +124,7 @@ suite('kernel invariants on PostgreSQL', () => {
   // The API login role in its owner's context in org B; org A keeps only the entries approvals post.
   function inOrgB<T>(fn: (trx: Transaction<Database>) => Promise<T>): Promise<T> {
     return db.transaction().execute(async (trx) => {
-      await sql`SELECT crove_kernel.enter_user_context(${orgB}::uuid, ${contextToken(users.outsider, orgB)}::text)`.execute(trx);
+      await sql`SELECT ludy_kernel.enter_user_context(${orgB}::uuid, ${contextToken(users.outsider, orgB)}::text)`.execute(trx);
       return fn(trx);
     });
   }
@@ -138,7 +138,7 @@ suite('kernel invariants on PostgreSQL', () => {
   async function post(lines: PostingLine[]): Promise<string> {
     return inOrgB(async (trx) => {
       const { rows } = await sql<{ id: string }>`
-        SELECT crove_finance.post_journal_entry('2026-10-01', 'test', 'test', ${randomUUID()}::uuid, ${JSON.stringify(lines)}::jsonb) AS id`.execute(trx);
+        SELECT ludy_finance.post_journal_entry('2026-10-01', 'test', 'test', ${randomUUID()}::uuid, ${JSON.stringify(lines)}::jsonb) AS id`.execute(trx);
       return rows[0]?.id ?? '';
     });
   }
@@ -153,15 +153,15 @@ suite('kernel invariants on PostgreSQL', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const loginUrl = (username: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(username) : username;
       url.password = password;
       return url.toString();
     };
-    appUrl = loginUrl('crove_app', 'test-app-pw');
-    workerUrl = loginUrl('crove_worker', 'test-worker-pw');
+    appUrl = loginUrl('ludy_app', 'test-app-pw');
+    workerUrl = loginUrl('ludy_worker', 'test-worker-pw');
     const register = (target: Db) =>
       new Runtime(target, { manifests: TEST_MANIFESTS }).register({
         commands: [...kernelCommands, ...financeCommands],
@@ -201,7 +201,7 @@ suite('kernel invariants on PostgreSQL', () => {
   it('isolates tenants with RLS, including when no context is set', async () => {
     await ingest(orgA, users.owner, new TextEncoder().encode('<a>org-a</a>'));
     const visible = await db.transaction().execute(async (trx) => {
-      await sql`SELECT crove_kernel.enter_user_context(${orgB}::uuid, ${contextToken(users.outsider, orgB)}::text)`.execute(trx);
+      await sql`SELECT ludy_kernel.enter_user_context(${orgB}::uuid, ${contextToken(users.outsider, orgB)}::text)`.execute(trx);
       return trx.selectFrom('ludy_kernel.file').select('org_id').execute();
     });
     expect(visible.every((r) => r.org_id === orgB)).toBe(true);
@@ -209,7 +209,7 @@ suite('kernel invariants on PostgreSQL', () => {
     expect(noContext).toHaveLength(0);
     await expect(
       db.transaction().execute(async (trx) => {
-        await sql`SELECT crove_kernel.enter_user_context(${orgB}::uuid, ${contextToken(users.outsider, orgB)}::text)`.execute(trx);
+        await sql`SELECT ludy_kernel.enter_user_context(${orgB}::uuid, ${contextToken(users.outsider, orgB)}::text)`.execute(trx);
         await trx
           .insertInto('ludy_kernel.party')
           .values({ org_id: orgA, name: 'smuggled' })
@@ -222,9 +222,9 @@ suite('kernel invariants on PostgreSQL', () => {
     const admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     try {
-      await expect(admin.query('UPDATE crove_kernel.audit_event SET outcome = $1', ['denied'])).rejects.toThrow(/append-only/);
-      await expect(admin.query('DELETE FROM crove_kernel.outbox_event')).rejects.toThrow(/append-only/);
-      const { rows } = await admin.query<{ n: string }>('SELECT count(*) AS n FROM crove_kernel.audit_event');
+      await expect(admin.query('UPDATE ludy_kernel.audit_event SET outcome = $1', ['denied'])).rejects.toThrow(/append-only/);
+      await expect(admin.query('DELETE FROM ludy_kernel.outbox_event')).rejects.toThrow(/append-only/);
+      const { rows } = await admin.query<{ n: string }>('SELECT count(*) AS n FROM ludy_kernel.audit_event');
       expect(Number(rows[0]?.n)).toBeGreaterThan(0);
     } finally {
       await admin.end();
@@ -237,12 +237,12 @@ suite('kernel invariants on PostgreSQL', () => {
     try {
       await admin.query('BEGIN');
       const { rows } = await admin.query<{ id: string }>(
-        `INSERT INTO crove_finance.journal_entry (org_id, entry_date, description, source_type, source_id)
-         VALUES ($1, '2026-10-01', 'test', 'test', crove_kernel.uuid_v7()) RETURNING id`,
+        `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id)
+         VALUES ($1, '2026-10-01', 'test', 'test', ludy_kernel.uuid_v7()) RETURNING id`,
         [orgA],
       );
       await admin.query(
-        `INSERT INTO crove_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES
          ($1, $2, 1, '6422', 100, 0), ($1, $2, 2, '331', 0, 90)`,
         [orgA, rows[0]?.id],
       );
@@ -261,8 +261,8 @@ suite('kernel invariants on PostgreSQL', () => {
       await admin.query('BEGIN');
       try {
         await admin.query(
-          `INSERT INTO crove_finance.journal_entry (org_id, entry_date, description, source_type, source_id)
-           VALUES ($1, '2026-10-01', 'no lines', 'test', crove_kernel.uuid_v7())`,
+          `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id)
+           VALUES ($1, '2026-10-01', 'no lines', 'test', ludy_kernel.uuid_v7())`,
           [orgA],
         );
         await expect(admin.query('COMMIT')).rejects.toThrow(/needs at least 2 lines \(has 0\)/);
@@ -278,7 +278,7 @@ suite('kernel invariants on PostgreSQL', () => {
       inOrgB((trx) =>
         trx
           .insertInto('ludy_finance.journal_entry')
-          // @ts-expect-error crove_tenant has no INSERT here, so the write does not typecheck either (issue #266)
+          // @ts-expect-error ludy_tenant has no INSERT here, so the write does not typecheck either (issue #266)
           .values({ org_id: orgB, entry_date: '2026-10-01', description: 'direct', source_type: 'test', source_id: randomUUID() })
           .execute(),
       ),
@@ -287,7 +287,7 @@ suite('kernel invariants on PostgreSQL', () => {
       inOrgB((trx) =>
         trx
           .insertInto('ludy_finance.journal_line')
-          // @ts-expect-error crove_tenant has no INSERT here, so the write does not typecheck either (issue #266)
+          // @ts-expect-error ludy_tenant has no INSERT here, so the write does not typecheck either (issue #266)
           .values({ org_id: orgB, entry_id: randomUUID(), line_no: 1, account_code: '6422', debit: '100' })
           .execute(),
       ),
@@ -295,7 +295,7 @@ suite('kernel invariants on PostgreSQL', () => {
 
     const entryId = await post(BALANCED);
     await withAdmin(async (admin) => {
-      const { rows } = await admin.query('SELECT org_id, created_by FROM crove_finance.journal_entry WHERE id = $1', [entryId]);
+      const { rows } = await admin.query('SELECT org_id, created_by FROM ludy_finance.journal_entry WHERE id = $1', [entryId]);
       expect(rows).toEqual([{ org_id: orgB, created_by: users.outsider }]);
     });
   });
@@ -306,12 +306,12 @@ suite('kernel invariants on PostgreSQL', () => {
       // A balanced pair keeps the entry balanced, so only the posted-entry rule can stop it.
       await expect(
         admin.query(
-          `INSERT INTO crove_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES
            ($1, $2, 3, '6422', 50, 0), ($1, $2, 4, '331', 0, 50)`,
           [orgB, entryId],
         ),
       ).rejects.toThrow(/already posted/);
-      const { rows } = await admin.query<{ n: number }>('SELECT count(*)::int AS n FROM crove_finance.journal_line WHERE entry_id = $1', [entryId]);
+      const { rows } = await admin.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_finance.journal_line WHERE entry_id = $1', [entryId]);
       expect(rows[0]?.n).toBe(2);
     });
   });
@@ -332,7 +332,7 @@ suite('kernel invariants on PostgreSQL', () => {
   it("never resolves types or casts from the caller's temporary schema inside definer functions", async () => {
     // Login roles have no TEMPORARY (previous test). Grant it back for this session so the pinned
     // search_path is tested on its own, as the layer that still holds if TEMP is ever granted.
-    await withAdmin((admin) => admin.query(`GRANT TEMPORARY ON DATABASE ${dbName} TO crove_app`));
+    await withAdmin((admin) => admin.query(`GRANT TEMPORARY ON DATABASE ${dbName} TO ludy_app`));
     const app = createDbClient({ connectionString: appUrl }, dbIds);
     await app.connect();
     try {
@@ -349,19 +349,19 @@ suite('kernel invariants on PostgreSQL', () => {
         await app.query(`CREATE CAST (${from} AS ${to}) WITH FUNCTION pg_temp.${name}(${from}) ${kind}`);
       }
       await app.query('BEGIN');
-      await app.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgB, contextToken(users.outsider, orgB)]);
+      await app.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgB, contextToken(users.outsider, orgB)]);
       // Objects reach a text column only through the planted cast; without it they are not account codes.
       const lines = [
         { line_no: 1, account_code: { v: '6422' }, debit: '100', credit: '0' },
         { line_no: 2, account_code: { v: '331' }, debit: '0', credit: '100' },
       ];
       await expect(
-        app.query(`SELECT crove_finance.post_journal_entry('2026-10-01', 'x', 'test', $1::uuid, $2::jsonb)`, [randomUUID(), JSON.stringify(lines)]),
+        app.query(`SELECT ludy_finance.post_journal_entry('2026-10-01', 'x', 'test', $1::uuid, $2::jsonb)`, [randomUUID(), JSON.stringify(lines)]),
       ).rejects.toThrow(/foreign key/);
     } finally {
       await app.query('ROLLBACK').catch(() => {});
       await app.end();
-      await withAdmin((admin) => admin.query(`REVOKE TEMPORARY ON DATABASE ${dbName} FROM crove_app`));
+      await withAdmin((admin) => admin.query(`REVOKE TEMPORARY ON DATABASE ${dbName} FROM ludy_app`));
     }
   });
 
@@ -372,46 +372,46 @@ suite('kernel invariants on PostgreSQL', () => {
     await admin.connect();
     try {
       const { rows } = await admin.query<{ docs: number; lines: number }>(
-        'SELECT (SELECT count(*)::int FROM crove_finance.purchase_document) AS docs, (SELECT count(*)::int FROM crove_finance.journal_line) AS lines',
+        'SELECT (SELECT count(*)::int FROM ludy_finance.purchase_document) AS docs, (SELECT count(*)::int FROM ludy_finance.journal_line) AS lines',
       );
       expect(rows[0]?.docs).toBeGreaterThan(0);
       expect(rows[0]?.lines).toBeGreaterThan(0);
-      await expect(admin.query('UPDATE crove_finance.journal_line SET debit = debit')).rejects.toThrow(/append-only/);
-      await expect(admin.query('DELETE FROM crove_finance.purchase_document')).rejects.toThrow(/append-only/);
+      await expect(admin.query('UPDATE ludy_finance.journal_line SET debit = debit')).rejects.toThrow(/append-only/);
+      await expect(admin.query('DELETE FROM ludy_finance.purchase_document')).rejects.toThrow(/append-only/);
     } finally {
       await admin.end();
     }
   });
 
-  // Tenant code reads user accounts only through crove_kernel.member_profiles (#169, plan §3.6); since step 2 (#222)
+  // Tenant code reads user accounts only through ludy_kernel.member_profiles (#169, plan §3.6); since step 2 (#222)
   // the database refuses every direct access by a Crove role, with or without a context.
   it('refuses direct access to user accounts to every Crove role', async () => {
     const DENIED = { code: '42501', message: 'permission denied for table user_account' };
     const read = (target: Db, enter?: (trx: Transaction<Database>) => Promise<unknown>) =>
       target.transaction().execute(async (trx) => {
         if (enter) await enter(trx);
-        return sql`SELECT id FROM crove_kernel.user_account`.execute(trx);
+        return sql`SELECT id FROM ludy_kernel.user_account`.execute(trx);
       });
     await expect(read(db)).rejects.toMatchObject(DENIED);
-    await expect(read(db, (trx) => sql`SELECT crove_kernel.enter_user_context(${orgB}::uuid, ${contextToken(users.outsider, orgB)}::text)`.execute(trx))).rejects.toMatchObject(
+    await expect(read(db, (trx) => sql`SELECT ludy_kernel.enter_user_context(${orgB}::uuid, ${contextToken(users.outsider, orgB)}::text)`.execute(trx))).rejects.toMatchObject(
       DENIED,
     );
     await expect(read(workerDb)).rejects.toMatchObject(DENIED);
-    await expect(read(workerDb, (trx) => sql`SELECT crove_kernel.enter_system_context(${orgB}::uuid)`.execute(trx))).rejects.toMatchObject(DENIED);
+    await expect(read(workerDb, (trx) => sql`SELECT ludy_kernel.enter_system_context(${orgB}::uuid)`.execute(trx))).rejects.toMatchObject(DENIED);
 
     const { granted, policies } = await withAdmin(async (admin) => {
       const g = await admin.query<{ role: string; privilege: string }>(
         `SELECT r.rolname AS role, p AS privilege
          FROM pg_roles r CROSS JOIN unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) p
          WHERE ((r.rolname LIKE 'crove\\_%' OR r.rolname LIKE 'ludy\\_%') AND r.rolname NOT LIKE '%\\_test\\_%' AND r.rolname NOT LIKE 'crove\\_test%' AND r.rolname NOT LIKE 'ludy\\_test%' AND r.rolname <> 'ludy_migrate_test') AND NOT r.rolsuper
-           AND r.oid <> (SELECT relowner FROM pg_class WHERE oid = 'crove_kernel.user_account'::regclass)
-           AND (has_table_privilege(r.oid, 'crove_kernel.user_account', p)
+           AND r.oid <> (SELECT relowner FROM pg_class WHERE oid = 'ludy_kernel.user_account'::regclass)
+           AND (has_table_privilege(r.oid, 'ludy_kernel.user_account', p)
                 OR (p IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES')
-                    AND has_any_column_privilege(r.oid, 'crove_kernel.user_account', p)))
+                    AND has_any_column_privilege(r.oid, 'ludy_kernel.user_account', p)))
          ORDER BY 1, 2`,
       );
       const p = await admin.query<{ polname: string }>(
-        `SELECT polname FROM pg_policy WHERE polrelid = 'crove_kernel.user_account'::regclass`,
+        `SELECT polname FROM pg_policy WHERE polrelid = 'ludy_kernel.user_account'::regclass`,
       );
       return { granted: g.rows, policies: p.rows };
     });
@@ -463,10 +463,10 @@ suite('kernel invariants on PostgreSQL', () => {
     });
 
     await withAdmin(async (admin) => {
-      const decided = await admin.query('SELECT status, decided_by FROM crove_kernel.proposal WHERE id = $1', [proposal.id]);
+      const decided = await admin.query('SELECT status, decided_by FROM ludy_kernel.proposal WHERE id = $1', [proposal.id]);
       expect(decided.rows).toEqual([{ status: 'executed', decided_by: approver }]);
       const audit = await admin.query(
-        `SELECT actor_id, outcome FROM crove_kernel.audit_event
+        `SELECT actor_id, outcome FROM ludy_kernel.audit_event
          WHERE command = 'kernel.proposal.approve' AND target_id = $1 ORDER BY occurred_at`,
         [proposal.id],
       );
@@ -530,7 +530,7 @@ suite('kernel invariants on PostgreSQL', () => {
 
     await withAdmin(async (admin) => {
       const { rows } = await admin.query(
-        `SELECT outcome, detail FROM crove_kernel.audit_event
+        `SELECT outcome, detail FROM ludy_kernel.audit_event
          WHERE command = 'kernel.proposal.approve' AND target_id = $1 ORDER BY occurred_at`,
         [proposal.id],
       );
@@ -547,22 +547,22 @@ suite('kernel invariants on PostgreSQL', () => {
   // External-tenant gate T5: system context is the worker's alone.
   it('lets only the worker login role enter system context (EXECUTE matrix)', async () => {
     const functions = [
-      'crove_kernel.enter_system_context(uuid)',
-      'crove_kernel.enter_context(uuid,uuid)',
-      'crove_kernel.org_by_inbound_token(text)',
-      'crove_kernel.inbound_enqueue(text,text,bigint,text)',
-      'crove_kernel.inbound_claim(integer)',
-      'crove_kernel.outbox_claim(integer)',
-      'crove_kernel.retention_purge(integer)',
-      'crove_kernel.inbound_pending_blobs(text[])',
-      'crove_kernel.mail_event_enqueue(text,jsonb)',
-      'crove_kernel.mail_event_claim(integer)',
-      'crove_kernel.mail_message_by_provider_id(text,text)',
-      'crove_kernel.mail_bounce_mac(uuid)',
-      'crove_kernel.mail_bounce_token(uuid)',
-      'crove_kernel.mail_message_by_bounce_token(text)',
+      'ludy_kernel.enter_system_context(uuid)',
+      'ludy_kernel.enter_context(uuid,uuid)',
+      'ludy_kernel.org_by_inbound_token(text)',
+      'ludy_kernel.inbound_enqueue(text,text,bigint,text)',
+      'ludy_kernel.inbound_claim(integer)',
+      'ludy_kernel.outbox_claim(integer)',
+      'ludy_kernel.retention_purge(integer)',
+      'ludy_kernel.inbound_pending_blobs(text[])',
+      'ludy_kernel.mail_event_enqueue(text,jsonb)',
+      'ludy_kernel.mail_event_claim(integer)',
+      'ludy_kernel.mail_message_by_provider_id(text,text)',
+      'ludy_kernel.mail_bounce_mac(uuid)',
+      'ludy_kernel.mail_bounce_token(uuid)',
+      'ludy_kernel.mail_message_by_bounce_token(text)',
     ];
-    const roles = ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant'];
+    const roles = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant'];
     const matrix = await withAdmin(async (admin) => {
       const { rows } = await admin.query<{ fn: string; role: string; can: boolean }>(
         `SELECT f AS fn, r AS role, has_function_privilege(r, f, 'EXECUTE') AS can
@@ -571,33 +571,30 @@ suite('kernel invariants on PostgreSQL', () => {
       );
       return Object.fromEntries(functions.map((f) => [f, roles.filter((r) => rows.some((row) => row.fn === f && row.role === r && row.can))]));
     });
-    // #1822: crove_app enters a user's context through enter_user_context; step 2 revokes enter_context from it, so
-    // either holds until then. Nobody else may call it, before or after.
-    const userContext = matrix['crove_kernel.enter_context(uuid,uuid)'];
-    expect([[], ['crove_app']]).toContainEqual(userContext);
     expect(matrix).toEqual({
-      'crove_kernel.enter_system_context(uuid)': ['crove_worker'],
-      'crove_kernel.enter_context(uuid,uuid)': userContext,
-      'crove_kernel.org_by_inbound_token(text)': ['crove_worker'],
-      'crove_kernel.inbound_enqueue(text,text,bigint,text)': ['crove_app'],
-      'crove_kernel.inbound_claim(integer)': ['crove_worker'],
-      'crove_kernel.outbox_claim(integer)': ['crove_worker'],
-      'crove_kernel.retention_purge(integer)': ['crove_worker'],
-      'crove_kernel.inbound_pending_blobs(text[])': ['crove_worker'],
+      'ludy_kernel.enter_system_context(uuid)': ['ludy_worker'],
+      // #1822: no login role calls it; ludy_app enters a user's context through enter_user_context and a token.
+      'ludy_kernel.enter_context(uuid,uuid)': [],
+      'ludy_kernel.org_by_inbound_token(text)': ['ludy_worker'],
+      'ludy_kernel.inbound_enqueue(text,text,bigint,text)': ['ludy_app'],
+      'ludy_kernel.inbound_claim(integer)': ['ludy_worker'],
+      'ludy_kernel.outbox_claim(integer)': ['ludy_worker'],
+      'ludy_kernel.retention_purge(integer)': ['ludy_worker'],
+      'ludy_kernel.inbound_pending_blobs(text[])': ['ludy_worker'],
       // Delivery events (#539): the API queues verified webhooks; only the worker claims them and finds their mail.
-      'crove_kernel.mail_event_enqueue(text,jsonb)': ['crove_app'],
-      'crove_kernel.mail_event_claim(integer)': ['crove_worker'],
-      'crove_kernel.mail_message_by_provider_id(text,text)': ['crove_worker'],
-      // Bounces of SMTP mail (#539): a mail's token is granted to crove_tenant, which every login role inherits, and
+      'ludy_kernel.mail_event_enqueue(text,jsonb)': ['ludy_app'],
+      'ludy_kernel.mail_event_claim(integer)': ['ludy_worker'],
+      'ludy_kernel.mail_message_by_provider_id(text,text)': ['ludy_worker'],
+      // Bounces of SMTP mail (#539): a mail's token is granted to ludy_tenant, which every login role inherits, and
       // answers only for a mail of the org in context; only the worker resolves a token, and the MAC under the mail
       // key is called by those two definers alone.
-      'crove_kernel.mail_bounce_mac(uuid)': [],
-      'crove_kernel.mail_bounce_token(uuid)': ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant'],
-      'crove_kernel.mail_message_by_bounce_token(text)': ['crove_worker'],
+      'ludy_kernel.mail_bounce_mac(uuid)': [],
+      'ludy_kernel.mail_bounce_token(uuid)': ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant'],
+      'ludy_kernel.mail_message_by_bounce_token(text)': ['ludy_worker'],
     });
 
     // The API login role is refused by the database itself, and so is a system command run through it.
-    await expect(db.transaction().execute((trx) => sql`SELECT crove_kernel.enter_system_context(${orgA}::uuid)`.execute(trx))).rejects.toThrow(
+    await expect(db.transaction().execute((trx) => sql`SELECT ludy_kernel.enter_system_context(${orgA}::uuid)`.execute(trx))).rejects.toThrow(
       /permission denied for function enter_system_context/,
     );
     await expect(
@@ -610,27 +607,27 @@ suite('kernel invariants on PostgreSQL', () => {
 
     // The worker login role enters an org without a user.
     const entered = await workerDb.transaction().execute(async (trx) => {
-      await sql`SELECT crove_kernel.enter_system_context(${orgA}::uuid)`.execute(trx);
-      const { rows } = await sql<{ org: string; user: string | null }>`SELECT crove_kernel.ctx_org_id() AS org, crove_kernel.ctx_user_id() AS user`.execute(trx);
+      await sql`SELECT ludy_kernel.enter_system_context(${orgA}::uuid)`.execute(trx);
+      const { rows } = await sql<{ org: string; user: string | null }>`SELECT ludy_kernel.ctx_org_id() AS org, ludy_kernel.ctx_user_id() AS user`.execute(trx);
       return rows[0];
     });
     expect(entered).toEqual({ org: orgA, user: null });
 
-    // No crove_kernel function is executable by PUBLIC.
+    // No ludy_kernel function is executable by PUBLIC.
     await withAdmin(async (admin) => {
       const { rows } = await admin.query(
-        `SELECT p.proname FROM pg_proc p, aclexplode(p.proacl) a WHERE a.grantee = 0 AND p.pronamespace = 'crove_kernel'::regnamespace`,
+        `SELECT p.proname FROM pg_proc p, aclexplode(p.proacl) a WHERE a.grantee = 0 AND p.pronamespace = 'ludy_kernel'::regnamespace`,
       );
       expect(rows).toEqual([]);
     });
 
-    // The session_user check holds on its own: even with EXECUTE granted to crove_app (rolled back), it refuses.
+    // The session_user check holds on its own: even with EXECUTE granted to ludy_app (rolled back), it refuses.
     await withAdmin(async (admin) => {
       await admin.query('BEGIN');
       try {
-        await admin.query('GRANT EXECUTE ON FUNCTION crove_kernel.enter_system_context(uuid) TO crove_app');
-        await admin.query('SET SESSION AUTHORIZATION crove_app');
-        await expect(admin.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgA])).rejects.toMatchObject({
+        await admin.query('GRANT EXECUTE ON FUNCTION ludy_kernel.enter_system_context(uuid) TO ludy_app');
+        await admin.query('SET SESSION AUTHORIZATION ludy_app');
+        await expect(admin.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgA])).rejects.toMatchObject({
           code: '42501',
           message: 'SYSTEM_CONTEXT_WORKER_ONLY',
         });
@@ -638,17 +635,17 @@ suite('kernel invariants on PostgreSQL', () => {
         await admin.query('ROLLBACK');
       }
       const { rows } = await admin.query<{ can: boolean; who: string }>(
-        `SELECT has_function_privilege('crove_app', 'crove_kernel.enter_system_context(uuid)', 'EXECUTE') AS can, session_user AS who`,
+        `SELECT has_function_privilege('ludy_app', 'ludy_kernel.enter_system_context(uuid)', 'EXECUTE') AS can, session_user AS who`,
       );
       expect(rows[0]).toMatchObject({ can: false });
-      expect(rows[0]?.who).not.toBe('crove_app');
+      expect(rows[0]?.who).not.toBe('ludy_app');
     });
 
     // A more privileged definer granted to the API cannot reach it either: the check is on session_user.
     await withAdmin(async (admin) => {
       await admin.query(`CREATE FUNCTION public.t5_probe(p uuid) RETURNS void LANGUAGE sql SECURITY DEFINER
-        SET search_path = pg_catalog, pg_temp AS $$ SELECT crove_kernel.enter_system_context(p) $$`);
-      await admin.query('GRANT EXECUTE ON FUNCTION public.t5_probe(uuid) TO crove_app');
+        SET search_path = pg_catalog, pg_temp AS $$ SELECT ludy_kernel.enter_system_context(p) $$`);
+      await admin.query('GRANT EXECUTE ON FUNCTION public.t5_probe(uuid) TO ludy_app');
     });
     try {
       await expect(db.transaction().execute((trx) => sql`SELECT public.t5_probe(${orgA}::uuid)`.execute(trx))).rejects.toThrow(
@@ -673,21 +670,21 @@ suite('kernel invariants on PostgreSQL', () => {
   async function orgCreationRows(userId: string) {
     return withAdmin(async (admin) => {
       const tenants = await admin.query<{ org_id: string; slug: string; xid: string }>(
-        'SELECT org_id, slug, xmin::text AS xid FROM crove_kernel.tenant WHERE created_by = $1 ORDER BY created_at, org_id',
+        'SELECT org_id, slug, xmin::text AS xid FROM ludy_kernel.tenant WHERE created_by = $1 ORDER BY created_at, org_id',
         [userId],
       );
       const ids = tenants.rows.map((t) => t.org_id);
       const members = await admin.query<{ org_id: string; user_id: string; role: string; xid: string }>(
-        'SELECT org_id, user_id, role, xmin::text AS xid FROM crove_kernel.tenant_member WHERE org_id = ANY($1::uuid[]) ORDER BY org_id, user_id',
+        'SELECT org_id, user_id, role, xmin::text AS xid FROM ludy_kernel.tenant_member WHERE org_id = ANY($1::uuid[]) ORDER BY org_id, user_id',
         [ids],
       );
       const audits = await admin.query<{ org_id: string; actor_id: string; outcome: string; detail: Record<string, unknown>; xid: string }>(
-        `SELECT org_id, actor_id, outcome, detail, xmin::text AS xid FROM crove_kernel.audit_event
+        `SELECT org_id, actor_id, outcome, detail, xmin::text AS xid FROM ludy_kernel.audit_event
          WHERE command = 'kernel.org.create' AND org_id = ANY($1::uuid[]) ORDER BY occurred_at, id`,
         [ids],
       );
       const keys = await admin.query<{ org_id: string; key: string; response: unknown; xid: string }>(
-        `SELECT org_id, key, response, xmin::text AS xid FROM crove_kernel.idempotency_key
+        `SELECT org_id, key, response, xmin::text AS xid FROM ludy_kernel.idempotency_key
          WHERE command = 'kernel.org.create' AND org_id = ANY($1::uuid[]) ORDER BY created_at, key`,
         [ids],
       );
@@ -745,39 +742,39 @@ suite('kernel invariants on PostgreSQL', () => {
   });
 
   it('lets no login role create an org outside execute() (EXECUTE matrix, audit at commit)', async () => {
-    const functions = ['crove_kernel.create_or_replay_org(uuid,text,text,text)', 'crove_kernel.tenant_requires_audit()'];
-    const roles = ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant'];
+    const functions = ['ludy_kernel.create_or_replay_org(uuid,text,text,text)', 'ludy_kernel.tenant_requires_audit()'];
+    const roles = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant'];
     const matrix = await withAdmin(async (admin) => {
       const { rows } = await admin.query<{ fn: string; role: string; can: boolean }>(
         `SELECT f AS fn, r AS role, has_function_privilege(r, f, 'EXECUTE') AS can
          FROM unnest($1::text[]) f CROSS JOIN unnest($2::text[]) r`,
         [functions, roles],
       );
-      const raw = await admin.query<{ fn: string | null }>(`SELECT to_regprocedure('crove_kernel.create_org(uuid,text,text)')::text AS fn`);
+      const raw = await admin.query<{ fn: string | null }>(`SELECT to_regprocedure('ludy_kernel.create_org(uuid,text,text)')::text AS fn`);
       return {
         ...Object.fromEntries(functions.map((f) => [f, roles.filter((r) => rows.some((row) => row.fn === f && row.role === r && row.can))])),
         raw: raw.rows[0]?.fn,
       };
     });
     expect(matrix).toEqual({
-      'crove_kernel.create_or_replay_org(uuid,text,text,text)': ['crove_app'],
-      'crove_kernel.tenant_requires_audit()': [],
+      'ludy_kernel.create_or_replay_org(uuid,text,text,text)': ['ludy_app'],
+      'ludy_kernel.tenant_requires_audit()': [],
       raw: null,
     });
 
     // The API role calling the definer directly gets no tenant: it cannot commit without its audit row.
     await expect(
-      db.transaction().execute((trx) => sql`SELECT crove_kernel.create_or_replay_org(${users.owner}::uuid, 'raw-org', 'Raw', NULL)`.execute(trx)),
+      db.transaction().execute((trx) => sql`SELECT ludy_kernel.create_or_replay_org(${users.owner}::uuid, 'raw-org', 'Raw', NULL)`.execute(trx)),
     ).rejects.toThrow(/ORG_CREATE_UNAUDITED/);
     await expect(
-      workerDb.transaction().execute((trx) => sql`SELECT crove_kernel.create_or_replay_org(${users.owner}::uuid, 'raw-org', 'Raw', NULL)`.execute(trx)),
+      workerDb.transaction().execute((trx) => sql`SELECT ludy_kernel.create_or_replay_org(${users.owner}::uuid, 'raw-org', 'Raw', NULL)`.execute(trx)),
     ).rejects.toThrow(/permission denied for function create_or_replay_org/);
     // Neither can the database owner insert a tenant on its own.
     await withAdmin(async (admin) => {
       await expect(
-        admin.query(`INSERT INTO crove_kernel.tenant (slug, name, created_by) VALUES ('raw-org', 'Raw', $1)`, [users.owner]),
+        admin.query(`INSERT INTO ludy_kernel.tenant (slug, name, created_by) VALUES ('raw-org', 'Raw', $1)`, [users.owner]),
       ).rejects.toThrow(/ORG_CREATE_UNAUDITED/);
-      const { rows } = await admin.query(`SELECT 1 FROM crove_kernel.tenant WHERE slug = 'raw-org'`);
+      const { rows } = await admin.query(`SELECT 1 FROM ludy_kernel.tenant WHERE slug = 'raw-org'`);
       expect(rows).toEqual([]);
     });
 
@@ -807,11 +804,11 @@ suite('kernel invariants on PostgreSQL', () => {
         await admin.query('BEGIN');
         try {
           const { rows } = await admin.query<{ org_id: string }>(
-            `INSERT INTO crove_kernel.tenant (slug, name, created_by) VALUES ($1, 'Rigged', $2) RETURNING org_id`,
+            `INSERT INTO ludy_kernel.tenant (slug, name, created_by) VALUES ($1, 'Rigged', $2) RETURNING org_id`,
             [slug, creator],
           );
           await admin.query(
-            `INSERT INTO crove_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256)
+            `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256)
              VALUES ($1, $2, $3, 'kernel.org.create', gen_random_uuid(), $4, 'rigged')`,
             [rows[0]?.org_id, audit.actorType, audit.actorId, audit.outcome],
           );
@@ -822,7 +819,7 @@ suite('kernel invariants on PostgreSQL', () => {
         }
       });
     const tenants = (slug: string) =>
-      withAdmin(async (admin) => (await admin.query(`SELECT 1 FROM crove_kernel.tenant WHERE slug = $1`, [slug])).rows.length);
+      withAdmin(async (admin) => (await admin.query(`SELECT 1 FROM ludy_kernel.tenant WHERE slug = $1`, [slug])).rows.length);
 
     // Another user's audit row, a system row and the creator's failed row do not satisfy the trigger.
     await expect(rigged(`by-other-${tag}`, { actorType: 'user', actorId: users.outsider, outcome: 'ok' })).rejects.toThrow(/ORG_CREATE_UNAUDITED/);
@@ -874,14 +871,14 @@ suite('kernel invariants on PostgreSQL', () => {
   }
 
   const view = (orgId: string, userId: string, id: string) =>
-    runtime.query<Decision & { payload: { lines: Array<{ lineNo: number; debitAccount: string }> } }>('kernel.inbox.get', { id }, { actor: asUser(userId), orgId });
+    runtime.query<Decision & { payload: { lines: Array<{ lineNo: number; account: string }> } }>('kernel.inbox.get', { id }, { actor: asUser(userId), orgId });
   const approveAs = (orgId: string, userId: string, id: string, revision: number) =>
     runtime.execute<{ journalEntryId: string }>('kernel.proposal.approve', { acceptUnverifiedSignature: true, id, revision }, { actor: asMfa(userId), orgId });
 
   async function approvalAudit(proposalId: string) {
     return withAdmin(async (admin) => {
       const { rows } = await admin.query<{ actor_id: string; outcome: string; detail: Record<string, unknown> }>(
-        `SELECT actor_id, outcome, detail FROM crove_kernel.audit_event
+        `SELECT actor_id, outcome, detail FROM ludy_kernel.audit_event
          WHERE command = 'kernel.proposal.approve' AND target_id = $1 ORDER BY occurred_at, id`,
         [proposalId],
       );
@@ -967,7 +964,7 @@ suite('kernel invariants on PostgreSQL', () => {
     await expect(approveAs(orgId, member, id, 1)).rejects.toMatchObject({ status: 403 });
     await expect(approveAs(orgId, viewer, id, 1)).rejects.toMatchObject({ status: 403 });
     await expect(
-      runtime.execute('kernel.proposal.edit', { id, revision: 1, lineAccounts: [{ lineNo: 1, debitAccount: '6421' }] }, { actor: asUser(viewer), orgId }),
+      runtime.execute('kernel.proposal.edit', { id, revision: 1, lineAccounts: [{ lineNo: 1, account: '6421' }] }, { actor: asUser(viewer), orgId }),
     ).rejects.toMatchObject({ status: 403 });
     // The owner did not upload it, so they approve without self-approval.
     expect(await view(orgId, owner, id)).toMatchObject({ canApprove: true, approveReason: 'ok' });
@@ -1001,7 +998,7 @@ suite('kernel invariants on PostgreSQL', () => {
     const second = await proposeIn(orgId, owner, '2008');
     await withAdmin(async (admin) => {
       const { rows } = await admin.query<{ n: number }>(
-        'SELECT min(cardinality(eligible_approvers))::int AS n FROM crove_kernel.proposal WHERE id = ANY($1::uuid[])',
+        'SELECT min(cardinality(eligible_approvers))::int AS n FROM ludy_kernel.proposal WHERE id = ANY($1::uuid[])',
         [[first, second]],
       );
       expect(rows[0]?.n).toBe(3);
@@ -1017,7 +1014,7 @@ suite('kernel invariants on PostgreSQL', () => {
     // no longer holds and the owner approves alone, flagged as a self-approval with one eligible approver.
     await runtime.execute('kernel.member.remove', { userId: staying }, { actor: asMfa(owner), orgId });
     await withAdmin(async (admin) => {
-      const { rows } = await admin.query<{ n: number }>('SELECT cardinality(eligible_approvers)::int AS n FROM crove_kernel.proposal WHERE id = $1', [first]);
+      const { rows } = await admin.query<{ n: number }>('SELECT cardinality(eligible_approvers)::int AS n FROM ludy_kernel.proposal WHERE id = $1', [first]);
       expect(rows[0]?.n).toBe(3);
     });
     expect(await view(orgId, owner, first)).toMatchObject({ canApprove: true, approveReason: 'ok' });
@@ -1037,9 +1034,10 @@ suite('kernel invariants on PostgreSQL', () => {
     const id = await proposeIn(orgId, member, '2006');
     const before = await view(orgId, owner, id);
     expect(before).toMatchObject({ revision: 1, canApprove: true });
-    const line = before.payload.lines[0] as { lineNo: number; debitAccount: string };
-    const account = line.debitAccount === '6421' ? '6422' : '6421';
-    const changed = [{ lineNo: line.lineNo, debitAccount: account }];
+    const line = before.payload.lines[0] as { lineNo: number; account: string };
+    const current = line.account;
+    const account = current === '6421' ? '6422' : '6421';
+    const changed = [{ lineNo: line.lineNo, account }];
 
     // Approve never carries an edit.
     await expect(
@@ -1047,17 +1045,17 @@ suite('kernel invariants on PostgreSQL', () => {
     ).rejects.toMatchObject({ code: 'CONTENT_CHANGED' });
     // An edit that changes nothing creates no revision.
     await expect(
-      runtime.execute('kernel.proposal.edit', { id, revision: 1, lineAccounts: [line] }, { actor: asUser(owner), orgId }),
+      runtime.execute('kernel.proposal.edit', { id, revision: 1, lineAccounts: [{ lineNo: line.lineNo, account: current }] }, { actor: asUser(owner), orgId }),
     ).resolves.toEqual({ revision: 1, changed: false });
     await expect(
-      runtime.execute('kernel.proposal.edit', { id, revision: 1, lineAccounts: [{ lineNo: line.lineNo, debitAccount: '99999' }] }, { actor: asUser(owner), orgId }),
+      runtime.execute('kernel.proposal.edit', { id, revision: 1, lineAccounts: [{ lineNo: line.lineNo, account: '99999' }] }, { actor: asUser(owner), orgId }),
     ).rejects.toMatchObject({ code: 'UNKNOWN_ACCOUNT' });
 
     await expect(
       runtime.execute('kernel.proposal.edit', { id, revision: 1, lineAccounts: changed }, { actor: asUser(owner), orgId }),
     ).resolves.toEqual({ revision: 2, changed: true });
     await withAdmin(async (adminClient) => {
-      const { rows } = await adminClient.query('SELECT revision, authors FROM crove_kernel.proposal WHERE id = $1', [id]);
+      const { rows } = await adminClient.query('SELECT revision, authors FROM ludy_kernel.proposal WHERE id = $1', [id]);
       expect(rows[0]).toEqual({
         revision: 2,
         authors: [
@@ -1071,7 +1069,9 @@ suite('kernel invariants on PostgreSQL', () => {
     await expect(approveAs(orgId, admin, id, 1)).rejects.toMatchObject({ code: 'STALE_REVISION' });
     const after = await view(orgId, owner, id);
     expect(after).toMatchObject({ revision: 2, canApprove: false, approveReason: 'four_eyes', canEdit: true });
-    expect(after.payload.lines[0]).toMatchObject({ debitAccount: account, reason: 'Người dùng chọn' });
+    expect(after.payload.lines[0]?.account).toBe(account);
+    expect(Object.hasOwn(after.payload.lines[0] ?? {}, 'debitAccount')).toBe(false);
+    expect(after.payload.lines[0]).toMatchObject({ reason: 'Người dùng chọn' });
     await expect(approveAs(orgId, owner, id, 2)).rejects.toMatchObject({ code: 'FOUR_EYES_REQUIRED' });
     expect(await view(orgId, admin, id)).toMatchObject({ canApprove: true, approveReason: 'ok' });
     const { journalEntryId } = await approveAs(orgId, admin, id, 2);
@@ -1085,9 +1085,9 @@ suite('kernel invariants on PostgreSQL', () => {
     const { orgId, owner, people } = await policyOrg('All authors', ['admin']);
     const admin = people[0] as string;
     const id = await proposeIn(orgId, owner, '2101');
-    const line = (await view(orgId, admin, id)).payload.lines[0] as { lineNo: number; debitAccount: string };
-    const account = line.debitAccount === '6421' ? '6422' : '6421';
-    await runtime.execute('kernel.proposal.edit', { id, revision: 1, lineAccounts: [{ lineNo: line.lineNo, debitAccount: account }] }, { actor: asUser(admin), orgId });
+    const line = (await view(orgId, admin, id)).payload.lines[0] as { lineNo: number; account: string };
+    const account = line.account === '6421' ? '6422' : '6421';
+    await runtime.execute('kernel.proposal.edit', { id, revision: 1, lineAccounts: [{ lineNo: line.lineNo, account }] }, { actor: asUser(admin), orgId });
 
     // Both eligible approvers wrote revision 2 (the owner uploaded it, the admin edited it): four-eyes cannot be met.
     expect(await view(orgId, admin, id)).toMatchObject({ revision: 2, canApprove: false, approveReason: 'four_eyes' });
@@ -1105,9 +1105,9 @@ suite('kernel invariants on PostgreSQL', () => {
     const { orgId, owner, people } = await policyOrg('One non-author', ['admin', 'admin']);
     const [editor, other] = people as [string, string];
     const id = await proposeIn(orgId, owner, '2102');
-    const line = (await view(orgId, editor, id)).payload.lines[0] as { lineNo: number; debitAccount: string };
-    const account = line.debitAccount === '6421' ? '6422' : '6421';
-    await runtime.execute('kernel.proposal.edit', { id, revision: 1, lineAccounts: [{ lineNo: line.lineNo, debitAccount: account }] }, { actor: asUser(editor), orgId });
+    const line = (await view(orgId, editor, id)).payload.lines[0] as { lineNo: number; account: string };
+    const account = line.account === '6421' ? '6422' : '6421';
+    await runtime.execute('kernel.proposal.edit', { id, revision: 1, lineAccounts: [{ lineNo: line.lineNo, account }] }, { actor: asUser(editor), orgId });
 
     expect(await view(orgId, owner, id)).toMatchObject({ canApprove: false, approveReason: 'four_eyes' });
     await expect(approveAs(orgId, owner, id, 2)).rejects.toMatchObject({ code: 'FOUR_EYES_REQUIRED' });
@@ -1122,15 +1122,15 @@ suite('kernel invariants on PostgreSQL', () => {
     const id = await proposeIn(orgId, uploader, '2103');
     const detail = await view(orgId, owner, id);
     expect(detail).toMatchObject({ canEdit: true });
-    const line = detail.payload.lines[0] as { lineNo: number; debitAccount: string };
+    const line = detail.payload.lines[0] as { lineNo: number; account: string };
+    const setColumn = (column: 'authors' | 'command', value: string) =>
+      withAdmin((admin) => admin.query(`UPDATE ludy_kernel.proposal SET ${column} = $2 WHERE id = $1`, [id, value]));
     const edit = () =>
       runtime.execute(
         'kernel.proposal.edit',
-        { id, revision: 1, lineAccounts: [{ lineNo: line.lineNo, debitAccount: line.debitAccount === '6421' ? '6422' : '6421' }] },
+        { id, revision: 1, lineAccounts: [{ lineNo: line.lineNo, account: line.account === '6421' ? '6422' : '6421' }] },
         { actor: asUser(owner), orgId },
       );
-    const setColumn = (column: 'authors' | 'command', value: string) =>
-      withAdmin((admin) => admin.query(`UPDATE crove_kernel.proposal SET ${column} = $2 WHERE id = $1`, [id, value]));
 
     // Authors that cannot be read: the edit refuses, so the Inbox offers no edit.
     await setColumn('authors', JSON.stringify([{ type: 'robot' }]));
@@ -1160,7 +1160,7 @@ suite('kernel invariants on PostgreSQL', () => {
         ctx.run(
           input.command,
           input.command === 'finance.purchase.revise'
-            ? { payload, lineAccounts: [{ lineNo, debitAccount: '6422' }] }
+            ? { payload, lineAccounts: [{ lineNo, account: '6422' }] }
             : { payload, acceptFailedChecks: true },
           { proposalId: input.proposalId },
         ),
@@ -1169,9 +1169,9 @@ suite('kernel invariants on PostgreSQL', () => {
     const runRogue = (command: string) => gated.execute('kernel.test_rogue_execute', { proposalId: id, command }, { actor: asMfa(admin), orgId });
     const refused = { code: 'FORBIDDEN', status: 403, details: { rule: 'proposal_state' } };
     const documents = () =>
-      withAdmin(async (a) => (await a.query<{ n: number }>('SELECT count(*)::int AS n FROM crove_finance.purchase_document WHERE proposal_id = $1', [id])).rows[0]?.n);
+      withAdmin(async (a) => (await a.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_finance.purchase_document WHERE proposal_id = $1', [id])).rows[0]?.n);
     const setState = (status: string, executedBy: string | null) =>
-      withAdmin((a) => a.query('UPDATE crove_kernel.proposal SET status = $2, executed_command_id = $3 WHERE id = $1', [id, status, executedBy]));
+      withAdmin((a) => a.query('UPDATE ludy_kernel.proposal SET status = $2, executed_command_id = $3 WHERE id = $1', [id, status, executedBy]));
 
     // A pending proposal is not approved, so its command does not run.
     await expect(runRogue('finance.purchase.record')).rejects.toMatchObject(refused);
@@ -1184,7 +1184,7 @@ suite('kernel invariants on PostgreSQL', () => {
     expect(await documents()).toBe(0);
     await withAdmin(async (a) => {
       const { rows } = await a.query<{ outcome: string; detail: { code?: string; rule?: string } }>(
-        `SELECT outcome, detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.test_rogue_execute' ORDER BY occurred_at, id`,
+        `SELECT outcome, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.test_rogue_execute' ORDER BY occurred_at, id`,
         [orgId],
       );
       expect(rows).toHaveLength(3);
@@ -1195,7 +1195,7 @@ suite('kernel invariants on PostgreSQL', () => {
     await approveAs(orgId, admin, id, 1);
     expect(await documents()).toBe(1);
     await withAdmin(async (a) => {
-      const { rows } = await a.query('SELECT status FROM crove_kernel.proposal WHERE id = $1', [id]);
+      const { rows } = await a.query('SELECT status FROM ludy_kernel.proposal WHERE id = $1', [id]);
       expect(rows).toEqual([{ status: 'executed' }]);
     });
     await expect(runRogue('finance.purchase.record')).rejects.toMatchObject(refused);

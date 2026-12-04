@@ -1,6 +1,7 @@
 # Split roles on S3 storage (External-tenant gate T7): `api` and `worker` run as separate containers from the same
 # image, with STORAGE=s3 against MinIO and no shared files volume. An override of docker-compose.yml:
 #
+#   export LUDY_CONTEXT_TOKEN_KEY="$(openssl rand -base64 32)"
 #   docker compose -p ludy-split -f docker-compose.yml -f docker-compose.split.yml up -d --build
 #   node tools/e2e/split-stack.mjs
 #   docker compose -p ludy-split -f docker-compose.yml -f docker-compose.split.yml down -v
@@ -20,7 +21,9 @@ x-ludy-env: &ludy-env
   AUTH_STEP_UP: 'off'
   AUTH_UPSTREAM_URL: http://auth:9999
   DATABASE_URL: postgres://ludy_app:${LUDY_APP_DB_PASSWORD:-local-app-password}@db:5432/postgres
-  LUDY_CONTEXT_TOKEN_KEY: ${LUDY_CONTEXT_TOKEN_KEY:-}
+  # The context token key (#1822) from the environment: api and worker mount no volume here (T7), so not the key file
+  # migrate would create. Generate one per run: LUDY_CONTEXT_TOKEN_KEY="$(openssl rand -base64 32)".
+  LUDY_CONTEXT_TOKEN_KEY: ${LUDY_CONTEXT_TOKEN_KEY:?set LUDY_CONTEXT_TOKEN_KEY, for example to the output of openssl rand -base64 32}
   # JSON logs and the pool sizes (#2175), as in docker-compose.yml.
   LOG_FORMAT: ${LOG_FORMAT:-text}
   DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-10}
@@ -28,6 +31,7 @@ x-ludy-env: &ludy-env
   PUBLIC_URL: http://localhost:${SPLIT_PORT:-18080}
   INBOUND_DOMAIN: inbound.ludy.test
   INBOUND_SECRET: split-stack-inbound-secret-0123456789abcdef
+  EMAIL_UNSUBSCRIBE_KEY: ${EMAIL_UNSUBSCRIBE_KEY:-73706c69742d737461636b2d756e7375627363726962652d6b65792d30313233}
   STORAGE: s3
   S3_ENDPOINT: http://minio:9000
   S3_REGION: us-east-1

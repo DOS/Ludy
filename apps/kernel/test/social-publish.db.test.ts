@@ -10,7 +10,7 @@ import { BlueskyPublisher, FacebookPagePublisher, SandboxPublisher, TelegramPubl
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { BlobIntegrityError, CredentialVault, Runtime, parseVaultKey, type BlobStore } from '@ludy/kernel-runtime';
+import { BlobIntegrityError, BlobWrongOrgError, CredentialVault, Runtime, parseVaultKey, type BlobStore } from '@ludy/kernel-runtime';
 import { captureKey, runCommentJob, runGateJob, runPinJob, runPlaylistJob, runPublishJob, runThreadJob, METRICS_INTERVAL_SECONDS, socialCommands, socialQueries, STORY_EXPIRED_KEY, STORY_FINAL_KEY, storyCapture, sweepMetrics, type BeginResult, type MetricsRow, type PostView } from '@ludy/mod-social';
 import { shortLinkTarget } from '../src/short-link.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -1624,7 +1624,7 @@ suite('social publishing on PostgreSQL (S4)', () => {
       const url = await input.mediaUrl(input.content.media[0]?.fileId as string).catch(() => null);
       return url ? publish(input) : { kind: 'rejected', error: 'bad_request', code: 'MEDIA_URL_UNAVAILABLE' };
     };
-    const runWith = (id: string, presign: (ref: unknown, file: unknown, signal?: AbortSignal) => Promise<string>) => {
+    const runWith = (id: string, presign: (ref: unknown, file: unknown, options?: { orgId: string; signal?: AbortSignal }) => Promise<string>) => {
       const store = { get: async (key: string) => stored.get(key) as Uint8Array, fetchUrls: { presign } } as unknown as BlobStore;
       return runPublishJob({ runtime: worker, broker: vault, publishers: { sandbox: platform }, store, callTimeoutMs: 2_000 }, o.orgId, id, 'sandbox');
     };
@@ -1639,7 +1639,7 @@ suite('social publishing on PostgreSQL (S4)', () => {
     // Half the call's time (1 s of 2 s here) is all the checking of files may take: a read that is still going then is cut
     // short with the signal it was given, and the post is a new attempt instead of a timeout of the whole call.
     const slow = await due();
-    const hang = (_ref: unknown, _file: unknown, signal?: AbortSignal) => new Promise<string>((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason as Error)));
+    const hang = (_ref: unknown, _file: unknown, options?: { orgId: string; signal?: AbortSignal }) => new Promise<string>((_, reject) => options?.signal?.addEventListener('abort', () => reject(options.signal?.reason as Error)));
     const started = Date.now();
     expect(await runWith(slow.id, hang)).toEqual({ action: 'call', status: 'scheduled' });
     expect(Date.now() - started).toBeLessThan(1_900);
@@ -1665,6 +1665,75 @@ suite('social publishing on PostgreSQL (S4)', () => {
     const failed = await variant(o, swapped.postId);
     expect([failed.status, failed.error?.kind, failed.error?.code]).toEqual(['failed', 'bad_request', 'MEDIA_URL_UNAVAILABLE']);
     expect(platform.posts).toHaveLength(0);
+
+    // Bytes that are not the approved ones raise the integrity alert (#2208), on the signing path and on the read path; an ordinary outage does not.
+    const alerts: Array<{ line: string; error: unknown }> = [];
+    const integrityAlert = (line: string, error: unknown) => alerts.push({ line, error });
+    const swappedKey = 'org/x/y';
+    const mismatch = new BlobIntegrityError({ key: swappedKey, generation: null, sha256: 'z' });
+    const signing = await due();
+    const swappedStore = { get: async (key: string) => stored.get(key) as Uint8Array, fetchUrls: { presign: async () => Promise.reject(mismatch) } } as unknown as BlobStore;
+    expect(await runPublishJob({ runtime: worker, broker: vault, publishers: { sandbox: platform }, store: swappedStore, callTimeoutMs: 2_000, integrityAlert }, o.orgId, signing.id, 'sandbox')).toEqual({ action: 'call', status: 'failed' });
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]?.line).toContain('ALERT evidence integrity');
+    expect(alerts[0]?.error).toBe(mismatch);
+    const outageStore = { get: async (key: string) => stored.get(key) as Uint8Array, fetchUrls: { presign: async () => Promise.reject(refusedBy('ServiceUnavailable')) } } as unknown as BlobStore;
+    await runPublishJob({ runtime: worker, broker: vault, publishers: { sandbox: platform }, store: outageStore, callTimeoutMs: 2_000, integrityAlert }, o.orgId, (await due()).id, 'sandbox');
+    expect(alerts).toHaveLength(1);
+    // The publisher names the org it signs for, and a key of another org (a bug upstream, the same on a retry) is a failure, not a transient outage.
+    const asked: unknown[] = [];
+    const capturing = await due();
+    const captureStore = { get: async (key: string) => stored.get(key) as Uint8Array, fetchUrls: { presign: async (_ref: unknown, _file: unknown, options?: { orgId: string }) => (asked.push(options?.orgId), 'https://files.example.test/x') } } as unknown as BlobStore;
+    await runPublishJob({ runtime: worker, broker: vault, publishers: { sandbox: platform }, store: captureStore, callTimeoutMs: 2_000 }, o.orgId, capturing.id, 'sandbox');
+    expect(asked.length).toBeGreaterThan(0);
+    expect(asked.every((x) => x === o.orgId)).toBe(true);
+    const foreign = await due();
+    const foreignStore = { get: async (key: string) => stored.get(key) as Uint8Array, fetchUrls: { presign: async () => Promise.reject(new BlobWrongOrgError()) } } as unknown as BlobStore;
+    expect(await runPublishJob({ runtime: worker, broker: vault, publishers: { sandbox: platform }, store: foreignStore, callTimeoutMs: 2_000 }, o.orgId, foreign.id, 'sandbox')).toEqual({ action: 'call', status: 'failed' });
+    const reading = await due();
+    const reader = new FakePlatform();
+    reader.publish = async (input) => {
+      await input.readMedia(input.content.media[0]?.fileId as string);
+      return { kind: 'rejected', error: 'bad_request', code: 'NEVER' };
+    };
+    const tamperedStore = { get: async () => new Uint8Array([1, 2, 3]) } as unknown as BlobStore;
+    await runPublishJob({ runtime: worker, broker: vault, publishers: { sandbox: reader }, store: tamperedStore, callTimeoutMs: 2_000, integrityAlert }, o.orgId, reading.id, 'sandbox').catch(() => undefined);
+    expect(alerts).toHaveLength(2);
+
+    // #2201: repeated mediaUrl calls for the same file within one publish call hit the per-call cache instead of re-hashing,
+    // pinnedOnly skips signing on an unpinned store, and a signed URL pointing to a private/internal host fails permanently.
+    const cachedPost = await due();
+    let presignCalls = 0;
+    const seenUrls: Array<string | null> = [];
+    const cachingPlatform = new FakePlatform();
+    const cachingPublish = cachingPlatform.publish.bind(cachingPlatform);
+    cachingPlatform.publish = async (input) => {
+      const f = input.content.media[0]?.fileId as string;
+      seenUrls.push(await input.mediaUrl(f));
+      seenUrls.push(await input.mediaUrl(f));
+      expect(await input.mediaUrl(f, { pinnedOnly: true })).toBeNull();
+      return cachingPublish(input);
+    };
+    const cachingStore = {
+      get: async (key: string) => stored.get(key) as Uint8Array,
+      fetchUrls: {
+        canPinVersion: () => false,
+        presign: async (ref: { sha256: string }) => {
+          presignCalls += 1;
+          return `https://files.example.test/${ref.sha256}`;
+        },
+      },
+    } as unknown as BlobStore;
+    expect(await runPublishJob({ runtime: worker, broker: vault, publishers: { sandbox: cachingPlatform }, store: cachingStore, callTimeoutMs: 2_000 }, o.orgId, cachedPost.id, 'sandbox')).toEqual({
+      action: 'call',
+      status: 'published',
+    });
+    expect(presignCalls).toBe(1);
+    expect(seenUrls[0]).toBe(seenUrls[1]);
+
+    const privatePost = await due();
+    expect(await runWith(privatePost.id, async () => 'https://127.0.0.1:9000/private-file')).toEqual({ action: 'call', status: 'failed' });
+    expect((await variant(o, privatePost.postId)).error).toMatchObject({ kind: 'bad_request', code: 'MEDIA_URL_UNAVAILABLE' });
   });
 
   it('asks one platform about two variants at a time at most, and totals every published channel in SQL (#397)', async () => {
