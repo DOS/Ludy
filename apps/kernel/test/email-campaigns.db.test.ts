@@ -695,6 +695,7 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
         (SELECT count(*) FROM ludy_email.audience WHERE org_id = $1) +
         (SELECT count(*) FROM ludy_email.campaign WHERE org_id = $1) +
         (SELECT count(*) FROM ludy_email.campaign_approval WHERE org_id = $1) +
+        (SELECT count(*) FROM ludy_email.campaign_link WHERE org_id = $1) +
         (SELECT count(*) FROM ludy_email.campaign_recipient WHERE org_id = $1) +
         (SELECT count(*) FROM ludy_email.marketing_setting WHERE org_id = $1)
       )::text AS cnt`,

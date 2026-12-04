@@ -224,6 +224,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_sign_bulk.sql',
       // #544 (Email E7): org_purge restates the full table list with ludy_email E7 campaign/audience/marketing_setting tables added.
       'ludy_kernel_org_purge_email_campaigns.sql',
+      // #545 (Email E8): org_purge restates the full table list with ludy_email.campaign_link added.
+      'ludy_kernel_org_purge_email_analytics.sql',
     ]);
   });
 });
