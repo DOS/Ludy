@@ -7734,6 +7734,15 @@ export const vi = {
       greeting: 'Chào anh/chị,',
       line: 'Bên em xin nhắc về việc "{title}", hạn {date}, hiện vẫn chưa xong.',
       closing: 'Anh/chị cho bên em biết khi nào xong nhé. Em cảm ơn.',
+      vy: 'Để Vy viết lời chào và lời kết',
+      vyUndo: 'Dùng lời có sẵn',
+      wording: {
+        used: 'Vy đã viết lời chào và lời kết; việc và hạn là của Ludy. Hãy đọc tin dưới đây, rồi đọc lại trong Hộp thư trước khi gửi.',
+        off: 'Vy chưa được bật ở đây nên giữ lời có sẵn.',
+        busy: 'Bạn nhờ Vy khá nhiều lần trong một phút. Giữ lời có sẵn; thử lại sau vài phút.',
+        budget: 'Vy đã dùng hết ngân sách AI tháng này hoặc đang tạm dừng. Giữ lời có sẵn.',
+        failed: 'Vy chưa viết được lời đủ tốt. Giữ lời có sẵn.',
+      },
     },
     // Promise-to-pay reminder pause proposal (#6098 step 1): deterministic pause suggestion from published decisions or items, applied only on click.
     payPromise: {
@@ -15655,6 +15664,7 @@ export const vi = {
       meetings_label_suggest: 'Gợi ý tối đa ba nhãn cho cuộc họp từ tên cuộc họp và các nhãn đang dùng, khi người ghi bấm',
       meetings_word_lookalikes: 'Gợi ý các từ nghe nhầm tương tự trên bản ghi nháp khi người ghi bấm',
       meetings_followup_words: 'Soạn lời mở đầu và kết thư gửi sau cuộc họp',
+      meetings_reminder_words: 'Soạn lời chào và lời kết của tin nhắc việc quá hạn',
       meetings_followup_note: 'Soạn thư cảm ơn dạng ghi chú cá nhân từ tóm tắt cuộc họp, khi người ghi bấm',
       meetings_followup_reply: 'Đọc thư trả lời đã xác minh của khách hàng đối chiếu từng việc cần làm, khi người ghi bấm',
       meetings_deal_update: 'Đề xuất bước tiếp theo và ghi chú cho cơ hội mà cuộc họp được liên kết, khi người ghi bấm',
@@ -25029,6 +25039,7 @@ export const vi = {
       },
       reminder: {
         overdue_items: 'Xem các việc đã công bố của cuộc họp mà quá hạn và còn mở',
+        words_access: 'Kiểm tra Vy có được soạn lời nhắc cho việc quá hạn không',
       },
       pay_promise: {
         check: 'Kiểm tra biên bản đã công bố tìm lời hẹn trả của khách để đề xuất tạm dừng nhắc nợ',

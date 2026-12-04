@@ -37,7 +37,7 @@ import { zNextMeetingConfirm, zNextMeetingConfirmed, zNextMeetingStatus, zNextMe
 import { zTranscriptExport, zTranscriptExportInput } from './meeting-transcript-export.ts';
 import { zSalesInsightAnswer, zSalesInsightStatus } from './meeting-sales-insight.ts';
 import { zCatchUpAnswer, zCatchUpStatus } from './meeting-catch-up.ts';
-import { zReminderOverdueItems } from './meeting-reminder.ts';
+import { zReminderOverdueItems, zReminderWordsAsk, zReminderWording } from './meeting-reminder.ts';
 import { zPayPromiseCheckOutput, zPayPromiseVyAnswer } from './meeting-pay-promise.ts';
 import { zNotesMinutesAnswer, zNotesMinutesApplied, zNotesMinutesApply, zNotesMinutesStatus } from './meeting-notes-minutes.ts';
 import {
@@ -533,6 +533,9 @@ export const meetingsContract = {
   // the text is built on the screen by code from one item's title and due day and handed to the customer's reply box in Hộp thư.
   reminder: {
     overdueItems: oc.input(zMeetingRef).output(zReminderOverdueItems),
+    // The meetings coworker words the greeting and the closing (#6055 step 2): asked outside any transaction from the language and a coarse bucket of lateness, nothing else. Every state but `used` has no
+    // words and the screen keeps its fixed ones; nothing is stored or sent.
+    words: oc.input(zReminderWordsAsk).output(zReminderWording),
   },
   // Promise-to-pay pause proposal (#6098): `check` runs the deterministic pass (AI-off compatible),
   // `status` checks whether Vy is available for relative phrases, and `vy` runs meetings.pay_promise once.

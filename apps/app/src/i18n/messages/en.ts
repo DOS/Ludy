@@ -7733,6 +7733,15 @@ export const en = {
       greeting: 'Hello,',
       line: 'We would like to remind you about "{title}", due on {date}, which is still open.',
       closing: 'Please let us know when it will be done. Thank you.',
+      vy: 'Let Vy word the greeting and closing',
+      vyUndo: 'Use the fixed words',
+      wording: {
+        used: 'Vy wrote the greeting and the closing; the item and its due day are Ludy\'s. Read the message below, then again in the Inbox, before you send it.',
+        off: 'Vy is not switched on here, so the fixed words stay.',
+        busy: 'You asked Vy quite often in a minute. The fixed words stay; try again in a few minutes.',
+        budget: 'Vy has used this month\'s AI budget or is paused. The fixed words stay.',
+        failed: 'Vy could not word it well enough. The fixed words stay.',
+      },
     },
     // Promise-to-pay reminder pause proposal (#6098 step 1): deterministic pause suggestion from published decisions or items, applied only on click.
     payPromise: {
@@ -15652,6 +15661,7 @@ export const en = {
       meetings_label_suggest: 'Suggesting up to three labels for a meeting from its title and the labels already in use, on the recorder\'s click',
       meetings_word_lookalikes: 'Suggesting look-alike mishearing tokens across a draft transcript, on the recorder\'s click',
       meetings_followup_words: 'Wording the opening and closing of a meeting follow-up email',
+      meetings_reminder_words: 'Wording the greeting and closing of a reminder for an overdue action item',
       meetings_followup_note: 'Drafting a personal-note follow-up email from the meeting facts, on the recorder\'s click',
       meetings_followup_reply: 'Reading verified customer email replies per published action item on the recorder\'s click',
       meetings_deal_update: 'Proposing the next step and a note for the deal a meeting is linked to, on the recorder\'s click',
@@ -25025,6 +25035,7 @@ export const en = {
       },
       reminder: {
         overdue_items: 'See the published action items of a meeting that are past due and still open',
+        words_access: 'Check that Vy may word a reminder for an overdue action item',
       },
       pay_promise: {
         check: 'Check published minutes for a customer payment promise to pause payment reminders',
