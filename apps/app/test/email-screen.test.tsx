@@ -14,6 +14,7 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 const client = vi.hoisted(() => ({
   current: null as unknown as import('@tanstack/react-query').QueryClient,
   onQuery: null as ((path: string[], input: unknown) => Promise<unknown>) | null,
+  onMutation: null as ((path: string[], input: unknown) => Promise<unknown>) | null,
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -28,7 +29,12 @@ vi.mock('../src/lib/api.ts', async () => {
             queryFn: () => (client.onQuery ? client.onQuery(path, options?.input) : Promise.reject(new Error('not fetched'))),
           });
         }
-        if (prop === 'mutationOptions') return () => ({ mutationFn: () => Promise.resolve({}) });
+        if (prop === 'mutationOptions') {
+          return (options?: { onSuccess?: (data: unknown) => void }) => ({
+            ...options,
+            mutationFn: (input: unknown) => (client.onMutation ? client.onMutation(path, input) : Promise.resolve({})),
+          });
+        }
         if (prop === 'key') return () => path;
         return node([...path, prop]);
       },
@@ -53,7 +59,9 @@ const { EmailTemplatesPanel } = await import('../src/components/email-templates-
 const { EmailMessagesPanel } = await import('../src/components/email-messages-panel.tsx');
 const { EmailCampaignsPanel } = await import('../src/components/email-campaigns-panel.tsx');
 const { EmailLintChecklist } = await import('../src/components/email-lint-checklist.tsx');
-const { CsvImportTab, hostedSignupFormUrl, localDateStartIso, parseEmailCsv, parseEmailCsvWithMeta } = await import('../src/routes/email.tsx');
+const { CsvImportTab, hostedSignupFormUrl, localDateStartIso, parseCsvRecords, parseEmailCsv, parseEmailCsvWithMeta } = await import(
+  '../src/routes/email.tsx'
+);
 
 function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
   setActiveLocale(locale);
@@ -274,30 +282,159 @@ describe('Email E4 UI panels (#541)', () => {
     const exactParsed = parseEmailCsvWithMeta(exactLimitCsv);
     expect(exactParsed.totalRows).toBe(EMAIL_IMPORT_MAX_ROWS);
     expect(exactParsed.exceededLimit).toBe(false);
+    expect(exactParsed.unterminatedQuote).toBe(false);
     expect(exactParsed.rows).toHaveLength(EMAIL_IMPORT_MAX_ROWS);
 
-    const excessCount = EMAIL_IMPORT_MAX_ROWS + 5;
-    const largeCsv = ['email,name', ...Array.from({ length: excessCount }, (_, i) => `u${i}@example.com,User ${i}`)].join('\n');
+    const exactWithBlanksCsv = [
+      'email,name',
+      ...Array.from({ length: 50 }, (_, i) => `,Blank ${i}`),
+      ...Array.from({ length: EMAIL_IMPORT_MAX_ROWS }, (_, i) => `u${i}@example.com,User ${i}`),
+    ].join('\n');
+    const exactWithBlanksParsed = parseEmailCsvWithMeta(exactWithBlanksCsv);
+    expect(exactWithBlanksParsed.totalRows).toBe(EMAIL_IMPORT_MAX_ROWS);
+    expect(exactWithBlanksParsed.exceededLimit).toBe(false);
+    expect(exactWithBlanksParsed.unterminatedQuote).toBe(false);
+    expect(exactWithBlanksParsed.rows).toHaveLength(EMAIL_IMPORT_MAX_ROWS);
+
+    const excessWithBlanksCsv = [
+      'email,name',
+      ...Array.from({ length: 50 }, (_, i) => `,Blank ${i}`),
+      ...Array.from({ length: EMAIL_IMPORT_MAX_ROWS + 5 }, (_, i) => `u${i}@example.com,User ${i}`),
+    ].join('\n');
+    const excessWithBlanksParsed = parseEmailCsvWithMeta(excessWithBlanksCsv);
+    expect(excessWithBlanksParsed.totalRows).toBe(EMAIL_IMPORT_MAX_ROWS + 1);
+    expect(excessWithBlanksParsed.exceededLimit).toBe(true);
+    expect(excessWithBlanksParsed.unterminatedQuote).toBe(false);
+    expect(excessWithBlanksParsed.rows).toHaveLength(EMAIL_IMPORT_MAX_ROWS + 1);
+
+    const excessCount = EMAIL_IMPORT_MAX_ROWS + 500;
+    const largeCsv = [
+      'email,name',
+      ...Array.from({ length: excessCount }, (_, i) => `u${i}@example.com,User ${i}`),
+      '"tail@example.com","Unclosed tail quote beyond cutoff',
+    ].join('\n');
     const largeParsed = parseEmailCsvWithMeta(largeCsv);
-    expect(largeParsed.totalRows).toBe(excessCount);
+    expect(largeParsed.totalRows).toBe(EMAIL_IMPORT_MAX_ROWS + 1);
     expect(largeParsed.exceededLimit).toBe(true);
-    expect(largeParsed.rows).toHaveLength(excessCount);
+    expect(largeParsed.unterminatedQuote).toBe(false);
+    expect(largeParsed.rows).toHaveLength(EMAIL_IMPORT_MAX_ROWS + 1);
+
+    const streamedRecords: string[][] = [];
+    const earlyStop = parseCsvRecords(
+      ['email,name', ...Array.from({ length: 10 }, (_, i) => `u${i}@example.com,User ${i}`)].join('\n'),
+      (record) => {
+        streamedRecords.push(record);
+        return streamedRecords.length < 3;
+      },
+    );
+    expect(earlyStop).toEqual({ unterminated: false, stoppedEarly: true });
+    expect(streamedRecords).toHaveLength(3);
 
     const viLimitHtml = renderWithIntl('vi', <CsvImportTab topics={[]} initialCsvText={largeCsv} />);
-    expect(viLimitHtml).toContain('2.005');
-    expect(viLimitHtml).toContain('2.000');
+    expect(viLimitHtml).toContain('hơn 2.000');
     expect(viLimitHtml).toContain('vượt quá giới hạn');
+    expect(viLimitHtml).not.toContain('2.001');
+    expect(viLimitHtml).not.toContain('2.500');
 
     const enLimitHtml = renderWithIntl('en', <CsvImportTab topics={[]} initialCsvText={largeCsv} />);
-    expect(enLimitHtml).toContain('2,005');
-    expect(enLimitHtml).toContain('2,000');
+    expect(enLimitHtml).toContain('more than 2,000');
     expect(enLimitHtml).toContain('exceeding the');
+    expect(enLimitHtml).not.toContain('2,001');
+    expect(enLimitHtml).not.toContain('2,500');
 
     const viUnterminatedHtml = renderWithIntl('vi', <CsvImportTab topics={[]} initialCsvText={'email,name\n"a@example.com","oops'} />);
     expect(viUnterminatedHtml).toContain('chưa được đóng');
 
     const enUnterminatedHtml = renderWithIntl('en', <CsvImportTab topics={[]} initialCsvText={'email,name\n"a@example.com","oops'} />);
     expect(enUnterminatedHtml).toContain('unclosed quote');
+  });
+
+  it('blocks CsvImportTab preview and commit mutations when CSV exceeds EMAIL_IMPORT_MAX_ROWS (#6470)', async () => {
+    const excessCsv = ['email,name', ...Array.from({ length: EMAIL_IMPORT_MAX_ROWS + 25 }, (_, i) => `u${i}@example.com,User ${i}`)].join(
+      '\n',
+    );
+    const recordedMutations: Array<{ path: string[]; input: unknown }> = [];
+    const domHarness = createScopedDomHarness();
+    try {
+      client.current.clear();
+      client.onMutation = async (path, input) => {
+        recordedMutations.push({ path, input });
+        return {
+          total: 1,
+          newCount: 1,
+          existingContactCount: 0,
+          existingPartyCount: 0,
+          duplicateInFileCount: 0,
+          suppressedCount: 0,
+          invalidCount: 0,
+          rows: [{ rowNumber: 1, email: 'alice@example.com', name: 'Alice', status: 'new' }],
+        };
+      };
+      const body = domHarness.installScopedDom();
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+
+      for (const locale of ['vi', 'en'] as const) {
+        setActiveLocale(locale);
+        await act(async () => {
+          root.render(
+            <I18nProvider>
+              <QueryClientProvider client={client.current}>
+                <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+                  <CsvImportTab topics={[]} initialConsentMode="none" initialCsvText={excessCsv} />
+                </IntlProvider>
+              </QueryClientProvider>
+            </I18nProvider>,
+          );
+          await Promise.resolve();
+        });
+        expect(container.textContent).toContain(locale === 'vi' ? 'hơn 2.000' : 'more than 2,000');
+        const buttons = container.querySelectorAll('button');
+        const previewBtn = buttons.find((b) => b.textContent.trim() === catalog(locale).email.importTab.previewButton)!;
+        const commitBtn = buttons.find((b) => b.textContent.trim() === catalog(locale).email.importTab.commitButton)!;
+        expect(previewBtn).toBeDefined();
+        expect(commitBtn).toBeDefined();
+        await act(async () => {
+          previewBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+          commitBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+          for (let i = 0; i < 4; i += 1) await Promise.resolve();
+        });
+        expect(recordedMutations).toEqual([]);
+      }
+
+      setActiveLocale('en');
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <QueryClientProvider client={client.current}>
+              <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+                <CsvImportTab topics={[]} initialConsentMode="none" initialCsvText={'email,name\nalice@example.com,Alice'} />
+              </IntlProvider>
+            </QueryClientProvider>
+          </I18nProvider>,
+        );
+        await Promise.resolve();
+      });
+      const validPreviewBtn = container
+        .querySelectorAll('button')
+        .find((b) => b.textContent.trim() === catalog('en').email.importTab.previewButton)!;
+      await act(async () => {
+        validPreviewBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        for (let i = 0; i < 4; i += 1) await Promise.resolve();
+      });
+      expect(recordedMutations).toEqual([
+        {
+          path: ['email', 'previewImport'],
+          input: { rows: [{ email: 'alice@example.com', name: 'Alice' }] },
+        },
+      ]);
+    } finally {
+      client.onMutation = null;
+      await domHarness.teardownScopedDom();
+      client.current.clear();
+    }
   });
 
   it('detects email column index and non-overlapping name column in headerless CSV imports (#6428)', () => {
