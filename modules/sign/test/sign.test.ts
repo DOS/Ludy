@@ -368,6 +368,7 @@ describe('sign sealing payloads and certificate artifacts', () => {
       'ai_analysis',
       'api_key',
       'blob_doomed',
+      'brand_settings',
       'bulk_send',
       'bulk_send_recipient',
       'ca_connection',

@@ -6,13 +6,20 @@ import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
-import { ListSkeleton, Logo, ScreenTitle } from '../components/ui.tsx';
+import { cn } from '@ludy/ui/lib/utils';
+import {
+  getBrandedCtaAttributes,
+  SignBrandedFooter,
+  SignBrandedHeader,
+} from '../components/sign/sign-public-branding.tsx';
+import { ListSkeleton, ScreenTitle } from '../components/ui.tsx';
 import {
   publicHubSignApi,
   PublicSignError,
   type PublicDirectSignViewState,
   type PublicHubListResponse,
   type PublicHubTemplateItem,
+  type SignPublicBranding,
 } from '../lib/sign-api.ts';
 import { publicErrorMessage } from '../lib/public-errors.ts';
 import { toast } from '../lib/toast.ts';
@@ -34,16 +41,19 @@ function isOtpRequiredError(error: unknown): error is PublicSignError {
 
 export function SignPublicHubDirectory({
   orgName,
+  branding,
   items,
   onSelectTemplate,
 }: {
   orgName: string;
+  branding?: SignPublicBranding | null | undefined;
   items: readonly PublicHubTemplateItem[];
   onSelectTemplate: (templateId: string) => void;
 }) {
   const t = useTranslations('sign.publicHub');
   const tDirect = useTranslations('sign.direct');
   const tSign = useTranslations('sign');
+  const ctaBrand = getBrandedCtaAttributes(branding);
 
   return (
     <div className="space-y-4" data-testid="sign-public-hub-directory">
@@ -77,7 +87,9 @@ export function SignPublicHubDirectory({
                 <CardContent className="pt-0">
                   <Button
                     type="button"
-                    className="min-h-11 w-full sm:w-auto"
+                    className={cn('min-h-11 w-full sm:w-auto', ctaBrand.className)}
+                    style={ctaBrand.style}
+                    {...(ctaBrand['data-sign-branded-cta'] ? { 'data-sign-branded-cta': ctaBrand['data-sign-branded-cta'] } : {})}
                     onClick={() => onSelectTemplate(item.templateId)}
                     data-testid={`sign-public-hub-open-${item.templateId}`}
                   >
@@ -234,6 +246,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
               setViewState({
                 state: 'otp_required',
                 orgName: view.orgName,
+                ...(view.branding !== undefined ? { branding: view.branding } : {}),
                 title: view.title,
                 description: view.description,
                 roleLabel: view.roleLabel,
@@ -394,6 +407,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
         setViewState({
           state: 'otp_required',
           orgName: snapshotView.orgName,
+          ...(snapshotView.branding !== undefined ? { branding: snapshotView.branding } : {}),
           title: snapshotView.title,
           description: snapshotView.description,
           roleLabel: snapshotView.roleLabel,
@@ -415,18 +429,19 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
     }
   };
 
+  const activeBranding = viewState?.branding ?? hub?.branding ?? null;
+
   return (
-    <div className="min-h-screen bg-background text-foreground">
+    <div className="flex min-h-screen flex-col bg-background text-foreground">
       <ScreenTitle name={viewState?.title ?? (hub ? t('heading', { org: hub.orgName }) : t('unavailableTitle'))} />
 
-      <header className="border-b bg-card px-4 py-3">
-        <div className="mx-auto flex max-w-3xl flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-          <Logo />
-          <span className="text-xs leading-relaxed text-muted-foreground">{t('securityNote')}</span>
-        </div>
-      </header>
+      <SignBrandedHeader
+        branding={activeBranding}
+        orgName={viewState?.orgName ?? hub?.orgName}
+        rightContent={<span className="text-xs leading-relaxed text-muted-foreground">{t('securityNote')}</span>}
+      />
 
-      <main className="mx-auto max-w-3xl px-3 py-5 pb-20 sm:px-6">
+      <main className="mx-auto w-full max-w-3xl flex-1 px-3 py-5 pb-20 sm:px-6">
         {loadingHub ? (
           <ListSkeleton rows={4} />
         ) : hubUnavailable || !hub || hub.items.length === 0 ? (
@@ -439,6 +454,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
         ) : !selectedTemplateId ? (
           <SignPublicHubDirectory
             orgName={hub.orgName}
+            branding={hub.branding}
             items={hub.items}
             onSelectTemplate={handleSelectTemplate}
           />
@@ -535,6 +551,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
           </div>
         )}
       </main>
+      <SignBrandedFooter branding={activeBranding} />
     </div>
   );
 }

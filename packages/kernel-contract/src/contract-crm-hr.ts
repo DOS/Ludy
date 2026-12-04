@@ -435,6 +435,19 @@ import {
   zHrTimelineResult,
 } from './hr-addendum-assets.ts';
 import {
+  zHrCertificateComplianceSummaryAsk,
+  zHrCertificateComplianceSummaryResult,
+  zHrCertificateCreate,
+  zHrCertificateList,
+  zHrCertificateListResult,
+  zHrCertificateRenew,
+  zHrCertificateRevoke,
+  zHrCertificateUpdate,
+  zHrCertificateWriteResult,
+  zHrSelfCertificateListAsk,
+  zHrSelfCertificateListResult,
+} from './hr-certificates.ts';
+import {
   zHrOkrDraftCheckinAsk,
   zHrOkrDraftCheckinResult,
   zHrOkrKeyResultAdd,
@@ -830,6 +843,9 @@ export const hrContract = {
     assets: {
       list: oc.input(z.strictObject({})).output(z.array(zHrSelfAssetView)),
     },
+    certificates: {
+      list: oc.input(zHrSelfCertificateListAsk).output(zHrSelfCertificateListResult),
+    },
     shifts: {
       list: oc.input(zHrSelfShiftsList).output(zHrSelfShiftsResult),
       swapSubmit: oc.input(zHrSelfShiftSwapSubmit).output(zHrShiftSwapView),
@@ -957,6 +973,16 @@ export const hrContract = {
     list: oc.input(zHrAssetList).output(z.array(zHrAssetView)),
     assign: oc.input(zHrAssetAssign).output(zHrAssetWriteResult),
     updateStatus: oc.input(zHrAssetUpdateStatus).output(zHrAssetWriteResult),
+  },
+  certificates: {
+    list: oc.input(zHrCertificateList).output(zHrCertificateListResult),
+    create: oc.input(zHrCertificateCreate).output(zHrCertificateWriteResult),
+    update: oc.input(zHrCertificateUpdate).output(zHrCertificateWriteResult),
+    renew: oc.input(zHrCertificateRenew).output(zHrCertificateWriteResult),
+    revoke: oc.input(zHrCertificateRevoke).output(zHrCertificateWriteResult),
+    complianceSummary: oc
+      .input(zHrCertificateComplianceSummaryAsk)
+      .output(zHrCertificateComplianceSummaryResult),
   },
   okr: {
     tree: oc.input(zHrOkrTreeAsk).output(zHrOkrTreeResult),
