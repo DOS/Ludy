@@ -1713,20 +1713,21 @@ export const emailImportCommit = defineCommand({
         await ctx.trx.insertInto('ludy_kernel.contact_point').values(cpValues).execute();
       }
 
+      let eventIdByCp: Map<string, string> | null = null;
       if (eventValues.length > 0) {
         const insertedEvents = await ctx.trx
           .insertInto('ludy_email.consent_event')
           .values(eventValues)
           .returning(['id', 'contact_point_id'])
           .execute();
-        const eventIdByCp = new Map(insertedEvents.map((ev) => [ev.contact_point_id, ev.id]));
+        eventIdByCp = new Map(insertedEvents.map((ev) => [ev.contact_point_id, ev.id]));
         const subValues = pendingSubs.map((sub) => ({
           org_id: ctx.orgId,
           id: randomUUID(),
           contact_point_id: sub.contactPointId,
           topic_id: sub.topicId,
           status: sub.status,
-          latest_event_id: eventIdByCp.get(sub.contactPointId)!,
+          latest_event_id: eventIdByCp!.get(sub.contactPointId)!,
           created_at: ctx.now,
           updated_at: ctx.now,
         }));
@@ -1741,15 +1742,17 @@ export const emailImportCommit = defineCommand({
             })),
           )
           .execute();
-        if (mailBatch.length > 0) {
+      }
+      if (mailBatch.length > 0) {
+        if (eventIdByCp) {
           for (const msg of mailBatch) {
             const payload = msg.payload as Record<string, unknown>;
             const cpId = typeof payload.contactPointId === 'string' ? payload.contactPointId : '';
             const consentEventId = eventIdByCp.get(cpId);
             if (consentEventId) msg.sourceId = consentEventId;
           }
-          await batchCreateMailMessages(ctx, mailBatch);
         }
+        await batchCreateMailMessages(ctx, mailBatch);
       }
     }
 
