@@ -618,15 +618,38 @@ suite('Projects Software Core Slice 1 (#6339, ADR-0064)', () => {
       ]),
     );
 
-    // Seed an existing label/milestone with exact redaction outcome to verify collision-safe redaction suffix
+    // Seed existing and simultaneous redaction collisions:
+    // 1) An untouched label/milestone with exact redaction name
+    // 2) A row whose description alone matches PII while its name already matches the redacted target
+    // 3) A sibling row created in the same batch whose redacted name matches both (exercises right(id, 8) + m2.name_matched)
     await exec(owner.userId, org.orgId, 'projects.label.create', {
       projectId: orgProjId,
       name: '[đã xóa] tag',
       colorToken: 'neutral',
     });
+    const { label: descOnlyLabel } = await exec<ProjectLabelMutateResult>(owner.userId, org.orgId, 'projects.label.create', {
+      projectId: orgProjId,
+      name: '[đã xóa] desc-only',
+      colorToken: 'neutral',
+      description: 'Desc alice@sw.test',
+    });
+    const { label: sameWindowLabel } = await exec<ProjectLabelMutateResult>(owner.userId, org.orgId, 'projects.label.create', {
+      projectId: orgProjId,
+      name: 'alice@sw.test desc-only',
+      colorToken: 'neutral',
+    });
     await exec(owner.userId, org.orgId, 'projects.milestone.create', {
       projectId: orgProjId,
       name: 'Release [đã xóa]',
+    });
+    const { milestone: descOnlyMs } = await exec<ProjectMilestoneMutateResult>(owner.userId, org.orgId, 'projects.milestone.create', {
+      projectId: orgProjId,
+      name: 'Milestone [đã xóa]',
+      description: 'Desc alice@sw.test',
+    });
+    const { milestone: sameWindowMs } = await exec<ProjectMilestoneMutateResult>(owner.userId, org.orgId, 'projects.milestone.create', {
+      projectId: orgProjId,
+      name: 'Milestone alice@sw.test',
     });
 
     await rt.execute(
@@ -643,12 +666,36 @@ suite('Projects Software Core Slice 1 (#6339, ADR-0064)', () => {
       expect(lblAfter.rows[0]?.name).not.toContain('alice@sw.test');
       expect(lblAfter.rows[0]?.description).not.toContain('alice@sw.test');
 
+      const sameLbl = await c.query<{ name: string }>(
+        `SELECT name FROM ludy_projects.project_label WHERE org_id = $1 AND id = $2`,
+        [org.orgId, sameWindowLabel.id],
+      );
+      expect(sameLbl.rows[0]?.name).toBe(`[đã xóa] desc-only ${sameWindowLabel.id.slice(-8)}`);
+      const descLbl = await c.query<{ name: string; description: string | null }>(
+        `SELECT name, description FROM ludy_projects.project_label WHERE org_id = $1 AND id = $2`,
+        [org.orgId, descOnlyLabel.id],
+      );
+      expect(descLbl.rows[0]?.name).toBe('[đã xóa] desc-only');
+      expect(descLbl.rows[0]?.description).not.toContain('alice@sw.test');
+
       const msAfter = await c.query<{ name: string; description: string | null }>(
         `SELECT name, description FROM ludy_projects.project_milestone WHERE org_id = $1 AND id = $2`,
         [org.orgId, leMs.id],
       );
       expect(msAfter.rows[0]?.name).not.toContain('alice@sw.test');
       expect(msAfter.rows[0]?.description).not.toContain('alice@sw.test');
+
+      const sameMs = await c.query<{ name: string }>(
+        `SELECT name FROM ludy_projects.project_milestone WHERE org_id = $1 AND id = $2`,
+        [org.orgId, sameWindowMs.id],
+      );
+      expect(sameMs.rows[0]?.name).toBe(`Milestone [đã xóa] ${sameWindowMs.id.slice(-8)}`);
+      const descMs = await c.query<{ name: string; description: string | null }>(
+        `SELECT name, description FROM ludy_projects.project_milestone WHERE org_id = $1 AND id = $2`,
+        [org.orgId, descOnlyMs.id],
+      );
+      expect(descMs.rows[0]?.name).toBe('Milestone [đã xóa]');
+      expect(descMs.rows[0]?.description).not.toContain('alice@sw.test');
     });
 
     // ludy_kernel.org_purge cleanly deletes project_task_label, project_label, and project_milestone

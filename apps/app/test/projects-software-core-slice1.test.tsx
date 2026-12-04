@@ -279,8 +279,8 @@ describe('Wave 11 Slice 1 UI (#6339)', () => {
     });
     expect(filtered).toEqual({
       projectId: PROJECT_ID,
-      priority: 'high',
-      issueType: 'bug',
+      priority: ['high'],
+      issueType: ['bug'],
       labelId,
       milestoneId,
     });
@@ -316,6 +316,6 @@ describe('Wave 11 Slice 1 UI (#6339)', () => {
     expect(html).toContain('data-testid="edit-task-priority-select"');
     expect(html).toContain('data-testid="edit-task-issue-type-select"');
     expect(html).toContain('data-testid="edit-task-milestone-select"');
-    expect(html).toContain(`data-testid="task-label-toggle-${label.id}"`);
+    expect(html).toContain(`data-testid="task-label-option-${label.id}"`);
   });
 });

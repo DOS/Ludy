@@ -56,7 +56,7 @@ function LabelColorSwatchPicker({
             title={t(`softwareMeta.labelColorNames.${token}`)}
             disabled={disabled}
             onClick={() => onChange(token)}
-            className={`inline-flex size-11 items-center justify-center rounded-md border transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:size-8 ${
+            className={`inline-flex size-11 items-center justify-center rounded-md border transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-8 ${
               selected ? 'border-foreground bg-muted ring-1 ring-foreground/40' : 'border-border bg-card hover:bg-muted/60'
             }`}
           >
@@ -265,7 +265,7 @@ export function ProjectLabelsDialog({
                               maxLength={PROJECT_LABEL_NAME_MAX}
                               value={editName}
                               onChange={(e) => setEditName(e.target.value)}
-                              className="min-h-11 sm:min-h-9"
+                              className="min-h-11 md:min-h-9"
                             />
                           </div>
                           <div className="space-y-1">
@@ -280,7 +280,7 @@ export function ProjectLabelsDialog({
                               placeholder={t('softwareMeta.labelDescPlaceholder')}
                               value={editDesc}
                               onChange={(e) => setEditDesc(e.target.value)}
-                              className="min-h-11 sm:min-h-9"
+                              className="min-h-11 md:min-h-9"
                             />
                           </div>
                           <div className="flex flex-wrap justify-end gap-2">
@@ -289,7 +289,7 @@ export function ProjectLabelsDialog({
                               variant="outline"
                               size="sm"
                               onClick={() => setEditingId(null)}
-                              className="min-h-11 sm:min-h-8"
+                              className="min-h-11 md:min-h-8"
                             >
                               {t('softwareMeta.labelCancelBtn')}
                             </Button>
@@ -298,7 +298,7 @@ export function ProjectLabelsDialog({
                               size="sm"
                               disabled={!editName.trim()}
                               loading={updateLabel.isPending}
-                              className="min-h-11 sm:min-h-8"
+                              className="min-h-11 md:min-h-8"
                             >
                               {t('softwareMeta.labelSaveBtn')}
                             </Button>
@@ -338,7 +338,7 @@ export function ProjectLabelsDialog({
                                   setEditColor(label.colorToken);
                                   setEditDesc(label.description ?? '');
                                 }}
-                                className="min-h-11 min-w-11 sm:min-h-8 sm:min-w-8"
+                                className="min-h-11 min-w-11 md:min-h-8 md:min-w-8"
                               >
                                 <ProjectIcon name="edit" className="size-3.5" />
                               </Button>
@@ -348,7 +348,7 @@ export function ProjectLabelsDialog({
                                 size="sm"
                                 aria-label={`${t('softwareMeta.labelDeleteBtn')}: ${label.name}`}
                                 onClick={() => setConfirmDelete(label)}
-                                className="min-h-11 min-w-11 text-destructive hover:bg-destructive/10 hover:text-destructive sm:min-h-8 sm:min-w-8"
+                                className="min-h-11 min-w-11 text-destructive hover:bg-destructive/10 hover:text-destructive md:min-h-8 md:min-w-8"
                               >
                                 <ProjectIcon name="remove" className="size-3.5" />
                               </Button>
@@ -378,7 +378,7 @@ export function ProjectLabelsDialog({
                       placeholder={t('softwareMeta.labelNamePlaceholder')}
                       value={name}
                       onChange={(e) => setName(e.target.value)}
-                      className="min-h-11 sm:min-h-9"
+                      className="min-h-11 md:min-h-9"
                       data-testid="project-label-name-input"
                     />
                   </div>
@@ -394,7 +394,7 @@ export function ProjectLabelsDialog({
                       placeholder={t('softwareMeta.labelDescPlaceholder')}
                       value={description}
                       onChange={(e) => setDescription(e.target.value)}
-                      className="min-h-11 sm:min-h-9"
+                      className="min-h-11 md:min-h-9"
                     />
                   </div>
                   <div className="flex justify-end">
@@ -403,7 +403,7 @@ export function ProjectLabelsDialog({
                       disabled={!name.trim()}
                       loading={createLabel.isPending}
                       data-testid="project-label-create-submit"
-                      className="min-h-11 sm:min-h-9"
+                      className="min-h-11 md:min-h-9"
                     >
                       <ProjectIcon name="plus" />
                       {t('softwareMeta.labelCreateBtn')}
@@ -415,7 +415,7 @@ export function ProjectLabelsDialog({
           </div>
 
           <DialogFooter>
-            <DialogClose render={<Button type="button" variant="outline" className="min-h-11 sm:min-h-9" />}>
+            <DialogClose render={<Button type="button" variant="outline" className="min-h-11 md:min-h-9" />}>
               {tc('close')}
             </DialogClose>
           </DialogFooter>

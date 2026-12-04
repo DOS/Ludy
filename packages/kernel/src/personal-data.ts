@@ -3788,15 +3788,21 @@ export const personalDataErase = defineCommand({
                         WHERE ex.org_id = m.org_id
                           AND ex.project_id = m.project_id
                           AND ex.id <> m.id
-                          AND NOT EXISTS (SELECT 1 FROM matched m2 WHERE m2.org_id = ex.org_id AND m2.id = ex.id)
+                          AND NOT EXISTS (
+                            SELECT 1
+                              FROM matched m2
+                             WHERE m2.org_id = ex.org_id
+                               AND m2.id = ex.id
+                               AND m2.name_matched
+                          )
                           AND pg_catalog.lower(ex.name) = pg_catalog.lower(m.base_name)
                      )
                      OR pg_catalog.row_number() OVER (
-                       PARTITION BY m.org_id, m.project_id, pg_catalog.lower(m.base_name)
+                       PARTITION BY m.org_id, m.project_id, pg_catalog.lower(m.base_name), m.name_matched
                        ORDER BY m.id
                      ) > 1
                    )
-                     THEN pg_catalog.btrim(pg_catalog.left(m.base_name, ${PROJECT_LABEL_NAME_MAX - 9}::int)) || ' ' || pg_catalog.left(m.id::text, 8)
+                     THEN pg_catalog.btrim(pg_catalog.left(m.base_name, ${PROJECT_LABEL_NAME_MAX - 9}::int)) || ' ' || pg_catalog.right(m.id::text, 8)
                    ELSE m.base_name
                  END AS final_name
             FROM matched m
@@ -3853,15 +3859,21 @@ export const personalDataErase = defineCommand({
                           AND ex.project_id = m.project_id
                           AND ex.status <> 'archived'
                           AND ex.id <> m.id
-                          AND NOT EXISTS (SELECT 1 FROM matched m2 WHERE m2.org_id = ex.org_id AND m2.id = ex.id)
+                          AND NOT EXISTS (
+                            SELECT 1
+                              FROM matched m2
+                             WHERE m2.org_id = ex.org_id
+                               AND m2.id = ex.id
+                               AND m2.name_matched
+                          )
                           AND pg_catalog.lower(ex.name) = pg_catalog.lower(m.base_name)
                      )
                      OR pg_catalog.row_number() OVER (
-                       PARTITION BY m.org_id, m.project_id, pg_catalog.lower(m.base_name), (m.status <> 'archived')
+                       PARTITION BY m.org_id, m.project_id, pg_catalog.lower(m.base_name), (m.status <> 'archived'), m.name_matched
                        ORDER BY m.id
                      ) > 1
                    )
-                     THEN pg_catalog.btrim(pg_catalog.left(m.base_name, ${PROJECT_MILESTONE_NAME_MAX - 9}::int)) || ' ' || pg_catalog.left(m.id::text, 8)
+                     THEN pg_catalog.btrim(pg_catalog.left(m.base_name, ${PROJECT_MILESTONE_NAME_MAX - 9}::int)) || ' ' || pg_catalog.right(m.id::text, 8)
                    ELSE m.base_name
                  END AS final_name
             FROM matched m

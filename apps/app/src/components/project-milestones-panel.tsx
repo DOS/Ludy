@@ -74,7 +74,7 @@ export function ProjectMilestonesStrip({
             aria-pressed={active}
             onClick={() => onSelectMilestoneId(active ? '' : ms.id)}
             data-testid={`milestone-strip-chip-${ms.id}`}
-            className={`inline-flex min-h-11 items-center gap-2 rounded-lg border px-2.5 text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:min-h-8 ${
+            className={`inline-flex min-h-11 items-center gap-2 rounded-lg border px-2.5 text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8 ${
               active
                 ? 'border-primary bg-primary/10 font-medium text-primary'
                 : 'border-border bg-muted/35 text-foreground hover:bg-muted/70'
@@ -222,7 +222,7 @@ export function ProjectMilestonesDialog({
           <div className="space-y-4 py-2">
             {mutationError && <ErrorText>{errorMessage(mutationError)}</ErrorText>}
 
-            <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground sm:min-h-8">
+            <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground md:min-h-8">
               <Checkbox
                 checked={includeArchived}
                 onCheckedChange={(checked) => setIncludeArchived(checked === true)}
@@ -256,7 +256,7 @@ export function ProjectMilestonesDialog({
                               maxLength={PROJECT_MILESTONE_NAME_MAX}
                               value={editName}
                               onChange={(e) => setEditName(e.target.value)}
-                              className="min-h-11 sm:min-h-9"
+                              className="min-h-11 md:min-h-9"
                             />
                           </div>
                           <div className="grid gap-3 sm:grid-cols-2">
@@ -275,7 +275,7 @@ export function ProjectMilestonesDialog({
                                 id={`edit-ms-status-${ms.id}`}
                                 value={editStatus}
                                 onChange={(e) => setEditStatus(e.target.value as ProjectMilestoneStatus)}
-                                className="w-full [&>select]:min-h-11 sm:[&>select]:min-h-9"
+                                className="w-full [&>select]:min-h-11 md:[&>select]:min-h-9"
                               >
                                 {PROJECT_MILESTONE_STATUSES.map((st) => (
                                   <NativeSelectOption key={st} value={st}>
@@ -301,7 +301,7 @@ export function ProjectMilestonesDialog({
                               variant="outline"
                               size="sm"
                               onClick={() => setEditingId(null)}
-                              className="min-h-11 sm:min-h-8"
+                              className="min-h-11 md:min-h-8"
                             >
                               {t('softwareMeta.milestoneCancelBtn')}
                             </Button>
@@ -310,7 +310,7 @@ export function ProjectMilestonesDialog({
                               size="sm"
                               disabled={!editName.trim()}
                               loading={updateMs.isPending}
-                              className="min-h-11 sm:min-h-8"
+                              className="min-h-11 md:min-h-8"
                             >
                               {t('softwareMeta.milestoneSaveBtn')}
                             </Button>
@@ -342,7 +342,7 @@ export function ProjectMilestonesDialog({
                                   onFilterMilestone(isFiltering ? '' : ms.id);
                                   onOpenChange(false);
                                 }}
-                                className="min-h-11 sm:min-h-8"
+                                className="min-h-11 md:min-h-8"
                               >
                                 <ProjectIcon name="filters" className="size-3.5" />
                                 <span>{isFiltering ? t('softwareMeta.milestoneActiveFilter') : t('softwareMeta.milestoneFilterAction')}</span>
@@ -361,7 +361,7 @@ export function ProjectMilestonesDialog({
                                       setEditTargetOn(ms.targetOn ?? '');
                                       setEditStatus(ms.status);
                                     }}
-                                    className="min-h-11 min-w-11 sm:min-h-8 sm:min-w-8"
+                                    className="min-h-11 min-w-11 md:min-h-8 md:min-w-8"
                                   >
                                     <ProjectIcon name="edit" className="size-3.5" />
                                   </Button>
@@ -371,7 +371,7 @@ export function ProjectMilestonesDialog({
                                     size="sm"
                                     aria-label={`${t('softwareMeta.milestoneDeleteBtn')}: ${ms.name}`}
                                     onClick={() => setConfirmDelete(ms)}
-                                    className="min-h-11 min-w-11 text-destructive hover:bg-destructive/10 hover:text-destructive sm:min-h-8 sm:min-w-8"
+                                    className="min-h-11 min-w-11 text-destructive hover:bg-destructive/10 hover:text-destructive md:min-h-8 md:min-w-8"
                                   >
                                     <ProjectIcon name="remove" className="size-3.5" />
                                   </Button>
@@ -425,7 +425,7 @@ export function ProjectMilestonesDialog({
                         placeholder={t('softwareMeta.milestoneNamePlaceholder')}
                         value={name}
                         onChange={(e) => setName(e.target.value)}
-                        className="min-h-11 sm:min-h-9"
+                        className="min-h-11 md:min-h-9"
                         data-testid="project-milestone-name-input"
                       />
                     </div>
@@ -456,7 +456,7 @@ export function ProjectMilestonesDialog({
                       disabled={!name.trim()}
                       loading={createMs.isPending}
                       data-testid="project-milestone-create-submit"
-                      className="min-h-11 sm:min-h-9"
+                      className="min-h-11 md:min-h-9"
                     >
                       <ProjectIcon name="plus" />
                       {t('softwareMeta.milestoneCreateBtn')}
@@ -468,7 +468,7 @@ export function ProjectMilestonesDialog({
           </div>
 
           <DialogFooter>
-            <DialogClose render={<Button type="button" variant="outline" className="min-h-11 sm:min-h-9" />}>
+            <DialogClose render={<Button type="button" variant="outline" className="min-h-11 md:min-h-9" />}>
               {tc('close')}
             </DialogClose>
           </DialogFooter>

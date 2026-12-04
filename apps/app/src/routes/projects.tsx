@@ -378,8 +378,8 @@ export function buildProjectBoardInput({
     ...(positionId ? { positionId } : {}),
     ...(includeCancelled ? { includeCancelled: true } : {}),
     ...(cycleFilter.mode !== 'all' ? { cycleFilter } : {}),
-    ...(priorityFilter ? { priority: priorityFilter } : {}),
-    ...(issueTypeFilter ? { issueType: issueTypeFilter } : {}),
+    ...(priorityFilter ? { priority: [priorityFilter] } : {}),
+    ...(issueTypeFilter ? { issueType: [issueTypeFilter] } : {}),
     ...(labelFilter ? { labelId: labelFilter } : {}),
     ...(milestoneFilter ? { milestoneId: milestoneFilter } : {}),
     ...(filters.all.length > 0 ? { filters } : {}),
@@ -970,7 +970,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
                     aria-label={t('softwareMeta.priorityLabel')}
                     value={priorityFilter}
                     onChange={(e) => setPriorityFilter(e.target.value as ProjectTaskPriority | '')}
-                    className="w-full text-xs [&>select]:min-h-11 sm:[&>select]:min-h-8"
+                    className="w-full text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
                   >
                     <NativeSelectOption value="">{t('softwareMeta.filters.priorityAll')}</NativeSelectOption>
                     {PROJECT_TASK_PRIORITIES.map((p) => (
@@ -991,7 +991,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
                     aria-label={t('softwareMeta.issueTypeLabel')}
                     value={issueTypeFilter}
                     onChange={(e) => setIssueTypeFilter(e.target.value as ProjectTaskIssueType | '')}
-                    className="w-full text-xs [&>select]:min-h-11 sm:[&>select]:min-h-8"
+                    className="w-full text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
                   >
                     <NativeSelectOption value="">{t('softwareMeta.filters.issueTypeAll')}</NativeSelectOption>
                     {PROJECT_TASK_ISSUE_TYPES.map((kind) => (
@@ -1013,7 +1013,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
                       aria-label={t('softwareMeta.labelsLabel')}
                       value={labelFilter}
                       onChange={(e) => setLabelFilter(e.target.value)}
-                      className="w-full text-xs [&>select]:min-h-11 sm:[&>select]:min-h-8"
+                      className="w-full text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
                     >
                       <NativeSelectOption value="">{t('softwareMeta.filters.labelAll')}</NativeSelectOption>
                       {(board.labels ?? []).map((label) => (
@@ -1036,7 +1036,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
                       aria-label={t('softwareMeta.milestonesLabel')}
                       value={milestoneFilter}
                       onChange={(e) => setMilestoneFilter(e.target.value)}
-                      className="w-full text-xs [&>select]:min-h-11 sm:[&>select]:min-h-8"
+                      className="w-full text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
                     >
                       <NativeSelectOption value="">{t('softwareMeta.filters.milestoneAll')}</NativeSelectOption>
                       {milestoneFilter &&
@@ -1064,7 +1064,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
                       setMilestoneFilter('');
                     }}
                     data-testid="project-software-filters-clear"
-                    className="min-h-11 sm:min-h-8"
+                    className="min-h-11 md:min-h-8"
                   >
                     {t('softwareMeta.filters.clearAll')}
                   </Button>
