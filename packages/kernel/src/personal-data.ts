@@ -61,6 +61,7 @@ import {
   type Probe,
   type PersonalDataErasure,
   type PersonalDataNotice,
+  type PersonalDataReadCount,
   type PersonalDataResult,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type QueryContext } from '@ludy/kernel-runtime';
@@ -467,8 +468,15 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_kernel.extraction.result': {
     kind: 'other',
     handling: 'keep_record',
-    reason: "The result of reading an uploaded file. For a bank statement a version is staged until a person decides it (or the org leaves) and the staged version is deleted 90 days after the decision (#2195, finance.bank.statement_rows_purge); the erasure does not search or remove a staged version, and its answer never says it found or removed one. Other extraction kinds (invoice parses) are tracked in a separate follow-up issue (#6389)",
+    reason: "The result of reading an uploaded file. A bank statement version is staged until a person decides it (or the org leaves) and the staged version is deleted 90 days after the decision (#2195, finance.bank.statement_rows_purge); the erasure does not search or remove a staged version and never says it found or removed one. An invoice read (e-invoice XML, PDF, image) copies the seller's and the buyer's name, tax code, address, email, phone and bank account: the finder and the erasure COUNT the reads that hold a searched tax code, email, phone or account number (never a name) and report them as kept, never listed or removed (#6389): keep_legal when the invoice is posted or its original file is under an evidence hold, keep_record otherwise. No retention exists yet for the reads of invoices that are not posted (asked of the accountant, #61)",
   },
+  // The proposal raised from an invoice read (#6389): the same seller and buyer, counted and reported as kept by the finder and the erasure like the read itself, never listed or removed.
+  'ludy_kernel.proposal.payload': {
+    kind: 'other',
+    handling: 'keep_record',
+    reason: "The payload of a proposal: for an invoice, the seller's and the buyer's name, tax code, address, email, phone and bank account as read. The finder and the erasure COUNT the proposals that hold a searched tax code, email, phone or account number (never a name) and report them as kept, never listed or removed (#6389): keep_legal when the invoice is posted (the approval trail the books keep), keep_record otherwise, with no retention yet for an invoice that is not posted (asked of the accountant, #61)",
+  },
+
   'ludy_finance.journal_line.memo': {
     kind: 'free_text',
     handling: 'keep_legal',
@@ -1786,6 +1794,86 @@ function partySignalReason(sourceType: string, documented: boolean): string {
     : `${prefix} copied from a matched party`;
 }
 
+// Invoice reads, proposals and file names that hold the value (#6389). The read of an uploaded invoice (ludy_kernel.extraction.result, the parse of an e-invoice XML, a PDF or an image), the proposal raised from
+// it (ludy_kernel.proposal.payload) and the name of its file copy the seller's and the buyer's name, tax code, address, email, phone and bank account. They are found by the probe alone (a tax code, an email, a
+// phone number or an account number, the same rule as every other column: a name is never a probe) and are only COUNTED, per column and handling, never listed and never changed: a row is kept by law when
+// its invoice is posted or its original file is under an evidence hold (the held original holds the same data, Accounting Law 88/2015, Art. 41), and kept as a record otherwise. Read only, in the caller's own
+// context, as a bound probe through the same column matches as the rest of the finder, under the meeting scan's statement timeout and savepoint: a scan the timeout stopped says so (null).
+const INVOICE_READ_COLUMNS = ['ludy_kernel.extraction.result', 'ludy_kernel.proposal.payload', 'ludy_kernel.file.filename'] as const;
+const INVOICE_READ_PARTY_SIDES = ['seller', 'buyer'] as const;
+const INVOICE_READ_PARTY_FIELDS: ReadonlyArray<readonly [PersonalDataKind, string]> = [
+  ['email', 'email'],
+  ['tax_code', 'taxCode'],
+  ['phone', 'phone'],
+  ['account_number', 'bankAccount'],
+];
+const INVOICE_READ_LEGAL_REASON =
+  'The invoice behind this row is posted to the books, or its original file is under an evidence hold: it copies the names, tax codes, addresses and bank accounts the held original holds, so it is kept with it by law (Accounting Law 88/2015, Art. 41) and the erasure does not change it';
+const INVOICE_READ_RECORD_REASON =
+  'This row copies an invoice that is not posted to the books (waiting, rejected, failed or never decided): nothing deletes it before the organization leaves and the erasure does not remove it, and no retention for such rows exists yet (asked of the accountant, #61)';
+const INVOICE_READ_SKIPPED_REASON =
+  'The invoice reads of this organization were too large to search in time, so they were not searched: search again, or ask support, before relying on this erasure for invoice reads';
+
+// Whether the seller's or the buyer's email, tax code, phone or bank account in an invoice copy (a jsonb document) is the probe: the paths are constants, the probe is bound by the column match.
+function invoicePartyMatch(probe: Probe, doc: RawBuilder<unknown>): RawBuilder<boolean> {
+  const ors: RawBuilder<boolean>[] = [];
+  for (const side of INVOICE_READ_PARTY_SIDES) {
+    for (const [kind, field] of INVOICE_READ_PARTY_FIELDS) {
+      const m = columnMatch(kind, probe, sql`(${doc} -> ${sql.lit(side)} ->> ${sql.lit(field)})`);
+      if (m) ors.push(m);
+    }
+  }
+  return ors.length > 0 ? sql<boolean>`(${sql.join(ors, sql` OR `)})` : sql<boolean>`false`;
+}
+
+// A purchase document with a journal entry: the invoice is posted to the books.
+const POSTED_DOCUMENT = sql`ludy_finance.purchase_document d JOIN ludy_finance.journal_entry e ON e.org_id = d.org_id AND e.source_type = 'finance.purchase_document' AND e.source_id = d.id`;
+
+async function invoiceReadCounts(trx: QueryContext['trx'], orgId: string, probe: Probe): Promise<PersonalDataReadCount[] | null> {
+  const counted = await meetingScan(trx, async () => {
+    const run = async (q: RawBuilder<{ legal: string; record: string }>) => (await q.execute(trx)).rows[0] ?? { legal: '0', record: '0' };
+    const extraction = await run(sql<{ legal: string; record: string }>`
+      SELECT pg_catalog.count(*) FILTER (WHERE q.posted)::text AS legal, pg_catalog.count(*) FILTER (WHERE NOT q.posted)::text AS record
+        FROM (
+          SELECT (EXISTS (SELECT 1 FROM ${POSTED_DOCUMENT} WHERE d.org_id = x.org_id AND (d.source_file_id = x.file_id OR (x.original_of_proposal_id IS NOT NULL AND d.proposal_id = x.original_of_proposal_id)))
+                  OR EXISTS (SELECT 1 FROM ludy_kernel.file f WHERE f.org_id = x.org_id AND f.id = x.file_id AND f.held_until IS NOT NULL)) AS posted
+            FROM ludy_kernel.extraction x
+           WHERE x.org_id = ${orgId}::uuid AND x.method IN ('einvoice_xml', 'pdf_text_ai', 'image_ai') AND x.result IS NOT NULL
+             AND ${invoicePartyMatch(probe, sql.ref('x.result'))}
+        ) q`);
+    const proposal = await run(sql<{ legal: string; record: string }>`
+      SELECT pg_catalog.count(*) FILTER (WHERE q.posted)::text AS legal, pg_catalog.count(*) FILTER (WHERE NOT q.posted)::text AS record
+        FROM (
+          SELECT EXISTS (SELECT 1 FROM ${POSTED_DOCUMENT} WHERE d.org_id = p.org_id AND d.proposal_id = p.id) AS posted
+            FROM ludy_kernel.proposal p
+           WHERE p.org_id = ${orgId}::uuid AND (p.payload -> 'invoice') IS NOT NULL AND ${invoicePartyMatch(probe, sql.ref('p.payload'))}
+        ) q`);
+    // A file name is found by the probe as free text (an email or the digits among other words) and counted like the rest.
+    const filename = await run(sql<{ legal: string; record: string }>`
+      SELECT pg_catalog.count(*) FILTER (WHERE q.posted)::text AS legal, pg_catalog.count(*) FILTER (WHERE NOT q.posted)::text AS record
+        FROM (
+          SELECT (f.held_until IS NOT NULL
+                  OR EXISTS (SELECT 1 FROM ${POSTED_DOCUMENT} WHERE d.org_id = f.org_id AND d.source_file_id = f.id)
+                  OR EXISTS (SELECT 1 FROM ludy_kernel.extraction x WHERE x.org_id = f.org_id AND x.file_id = f.id AND x.method IN ('einvoice_xml', 'pdf_text_ai', 'image_ai')
+                               AND EXISTS (SELECT 1 FROM ${POSTED_DOCUMENT} WHERE d.org_id = x.org_id AND d.proposal_id = x.original_of_proposal_id))) AS posted
+            FROM ludy_kernel.file f
+           WHERE f.org_id = ${orgId}::uuid AND ${freeTextMatch(probe, sql.ref('f.filename'))}
+             -- Only the files of invoices: one an invoice read was made from, or one a purchase document names. Any other file (a bank statement, a recording) is not an invoice copy.
+             AND (EXISTS (SELECT 1 FROM ludy_kernel.extraction x WHERE x.org_id = f.org_id AND x.file_id = f.id AND x.method IN ('einvoice_xml', 'pdf_text_ai', 'image_ai'))
+                  OR EXISTS (SELECT 1 FROM ludy_finance.purchase_document d WHERE d.org_id = f.org_id AND d.source_file_id = f.id))
+        ) q`);
+    return { 'ludy_kernel.extraction.result': extraction, 'ludy_kernel.proposal.payload': proposal, 'ludy_kernel.file.filename': filename };
+  });
+  if (counted === null) return null;
+  const out: PersonalDataReadCount[] = [];
+  for (const column of INVOICE_READ_COLUMNS) {
+    const c = counted[column];
+    if (Number(c.legal) > 0) out.push({ column, handling: 'keep_legal', rows: Number(c.legal), reason: INVOICE_READ_LEGAL_REASON });
+    if (Number(c.record) > 0) out.push({ column, handling: 'keep_record', rows: Number(c.record), reason: INVOICE_READ_RECORD_REASON });
+  }
+  return out;
+}
+
 // Every row of the org that holds the value, column by column (the finder's answer), and, when privateCounts, per author
 // how many of their private notes and to-dos mention it (ADR-0037: counted, never shown, whoever runs the finder).
 async function findPersonalData(
@@ -2155,12 +2243,14 @@ async function findPersonalData(
   }
   const hasPendingNoteAttachments =
     pendingSharedAttachments > 0 || (pendingPrivateAttachments !== null && pendingPrivateAttachments > 0);
+  const documentReads = await invoiceReadCounts(trx, orgId, probe);
   return {
     kind: probe.kind === 'email' ? 'email' : 'digits',
     matches,
     privateItems,
     meetingText,
     meetingTextSkipped,
+    ...(documentReads === null ? { documentReadsSkipped: true } : documentReads.length > 0 ? { documentReads } : {}),
     ...(hasPendingNoteAttachments
       ? { pendingNoteAttachments: { shared: pendingSharedAttachments, private: pendingPrivateAttachments } }
       : {}),
@@ -2193,6 +2283,9 @@ export const personalDataFind = defineCommand({
       meeting_text: result.meetingText === null
         ? null
         : { recorders: result.meetingText.length, meetings: result.meetingText.reduce((n, m) => n + m.meetings, 0), lines: result.meetingText.reduce((n, m) => n + m.lines, 0) },
+      // Counts only (#6389): how many invoice-read rows hold the value, never which or the value.
+      document_reads: result.documentReads === undefined ? null : result.documentReads.reduce((n, d) => n + d.rows, 0),
+      document_reads_skipped: result.documentReadsSkipped === true,
       // Never write pending_note_attachments.private (or depend on private existence) in audit_event, which admins can list/export (#5127).
       ...(result.pendingNoteAttachments && result.pendingNoteAttachments.shared > 0
         ? { pending_shared_note_attachments: result.pendingNoteAttachments.shared }
@@ -4465,6 +4558,9 @@ export const personalDataErase = defineCommand({
     if (untold.todos > 0) kept.set('ludy_notes.todo', { column: 'ludy_notes.todo', rows: untold.todos, reason: UNTOLD_PRIVATE_REASON });
     // Meeting text the search could not read in time: said in the answer, never left out silently (#2594).
     if (after.meetingTextSkipped) kept.set('ludy_meetings', { column: 'ludy_meetings', rows: 0, reason: MEETING_TEXT_SKIPPED_REASON });
+    // Invoice reads, proposals and file names that copy the value (#6389): never removed here, always said. A scan the timeout stopped is said too, never left as "nothing found".
+    for (const d of after.documentReads ?? []) kept.set(`${d.column}.${d.handling}`, { column: d.column, rows: d.rows, reason: d.reason });
+    if (after.documentReadsSkipped) kept.set('ludy_kernel.extraction.result.skipped', { column: 'ludy_kernel.extraction.result', rows: 0, reason: INVOICE_READ_SKIPPED_REASON });
     if (pendingSharedAttachments > 0) {
       kept.set('ludy_notes.attachment.extracted_text', {
         column: 'ludy_notes.attachment.extracted_text',
