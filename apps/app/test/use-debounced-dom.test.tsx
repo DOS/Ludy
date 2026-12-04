@@ -12,7 +12,8 @@ const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 const { useDebounced } = await import('../src/lib/use-debounced.ts');
 
-const PAUSE_MS = 40;
+// Long enough that the awaited renders of one test never outlast it on a slow runner; the pauses below cost three times this.
+const PAUSE_MS = 150;
 
 function Probe({ value }: { value: string }) {
   const settled = useDebounced(value, PAUSE_MS);

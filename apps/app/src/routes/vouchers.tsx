@@ -119,6 +119,9 @@ export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; on
   const [fxSearch, setFxSearch] = useState('');
   // The query reads the term once typing pauses, so a few keys are one request, not one each; the input and the "is a search active" checks below still read what is typed.
   const fxSearchTerm = useDebounced(fxSearch.trim(), FX_SEARCH_PAUSE_MS);
+  // A search is active while either the typed text or the settled term is not empty. Clearing the box empties the text at once but the list still belongs to the old term for one pause: reading only the text would
+  // unmount the box (and its focus) in between, when that list is shorter than the 20 that make the box appear.
+  const fxSearchActive = fxSearch.trim() !== '' || fxSearchTerm !== '';
   const [selectedFxById, setSelectedFxById] = useState<Record<string, OpenForeignInvoice>>({});
   const inflow = isInflow(type);
   const openForeignQuery = useQuery({
@@ -556,9 +559,9 @@ export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; on
                     ✕
                   </Button>
                 </div>
-                {levelOneAccount(l.account) === expectedFxRoot && (availableFxInvoices.length > 0 || l.fxDocumentId || fxSearch.trim() !== '') && (
+                {levelOneAccount(l.account) === expectedFxRoot && (availableFxInvoices.length > 0 || l.fxDocumentId || fxSearchActive) && (
                   <div className="ml-2 space-y-2 rounded-md border border-border/60 bg-muted/30 p-2.5 text-xs">
-                    {((openForeignQuery.data?.length ?? 0) >= 20 || fxSearch.trim() !== '') && (
+                    {((openForeignQuery.data?.length ?? 0) >= 20 || fxSearchActive) && (
                       <Input
                         aria-label={t('form.fxSearch')}
                         placeholder={t('form.fxSearch')}
