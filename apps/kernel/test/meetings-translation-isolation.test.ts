@@ -234,7 +234,9 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_reversal_proposal.sql',
       // #6339 (Wave 11 Slice 1): org_purge restates the full table list with ludy_projects.project_task_label, ludy_projects.project_label, and ludy_projects.project_milestone added.
       'ludy_kernel_org_purge_projects_software_core_slice1.sql',
-      // #6408 (HR Stage 10D S10-4): org_purge restates the full table list with ludy_hr.employee_certificate added before ludy_hr.payroll_employee.
+      // #6340 (Wave 11 Slice 2): org_purge restates the full table list adding task_attachment, task_attachment_blob_cleanup, project_issue_template, and projects/<org_id>/% blob collection.
+      'ludy_kernel_org_purge_projects_software_core_slice2.sql',
+      // #6408 (HR Stage 10D S10-4): org_purge restates the full table list with ludy_hr.employee_certificate deleted inside the ludy.org_purge GUC window.
       'ludy_kernel_org_purge_stage10d.sql',
     ]);
   });

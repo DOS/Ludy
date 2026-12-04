@@ -4,6 +4,7 @@ import {
   PROJECT_TASK_STORY_POINTS_MAX,
   PROJECT_TASK_STORY_POINTS_MIN,
   type ProjectColumn,
+  type ProjectIssueTemplate,
   type ProjectLabel,
   type ProjectMilestone,
   type ProjectSeat,
@@ -23,6 +24,7 @@ import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput } from './date-input.tsx';
+import { applyIssueTemplateTitle } from './project-issue-templates-dialog.tsx';
 import { ProjectTaskLabelsSelector } from './project-labels-dialog.tsx';
 import { TaskChecklistBadge, TaskChecklistEditor, hasBlankChecklistStep, normalizeChecklistSteps } from './task-checklist.tsx';
 import { Empty } from './ui.tsx';
@@ -89,6 +91,7 @@ function QuickAddTask({
   seats,
   labels = [],
   milestones = [],
+  issueTemplates = [],
   busy,
   onCreate,
 }: {
@@ -97,10 +100,12 @@ function QuickAddTask({
   seats: readonly ProjectSeat[];
   labels?: readonly ProjectLabel[] | undefined;
   milestones?: readonly ProjectMilestone[] | undefined;
+  issueTemplates?: readonly ProjectIssueTemplate[] | undefined;
   busy: boolean;
   onCreate: (
     input: {
       title: string;
+      description?: string;
       assigneePositionId: string | null;
       due?: string;
       checklist?: TaskChecklistStep[];
@@ -110,6 +115,7 @@ function QuickAddTask({
       issueType?: ProjectTaskIssueType;
       milestoneId?: string | null;
       labelIds?: string[];
+      templateId?: string;
     },
     done: () => void,
   ) => void;
@@ -117,7 +123,9 @@ function QuickAddTask({
   const t = useTranslations('projects');
   const tt = useTranslations('tasks');
   const [open, setOpen] = useState(false);
+  const [templateId, setTemplateId] = useState('');
   const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
   const [assignee, setAssignee] = useState('');
   const [dueOn, setDueOn] = useState('');
   const [priority, setPriority] = useState<ProjectTaskPriority>('none');
@@ -130,9 +138,10 @@ function QuickAddTask({
   const [showMore, setShowMore] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
 
-  const reset = () => {
-    setOpen(false);
+  const resetFields = () => {
+    setTemplateId('');
     setTitle('');
+    setDescription('');
     setAssignee('');
     setDueOn('');
     setPriority('none');
@@ -143,7 +152,38 @@ function QuickAddTask({
     setStepError(false);
     setResetCount((n) => n + 1);
     setShowMore(false);
+  };
+
+  const reset = () => {
+    setOpen(false);
+    resetFields();
     requestAnimationFrame(() => triggerRef.current?.focus());
+  };
+
+  const handleSelectTemplate = (nextId: string) => {
+    const prevTpl = issueTemplates.find((item) => item.id === templateId) ?? null;
+    const nextTpl = issueTemplates.find((item) => item.id === nextId) ?? null;
+    setTemplateId(nextId);
+    setTitle((cur) => applyIssueTemplateTitle(cur, nextTpl, prevTpl?.titlePrefix ?? null));
+    if (nextTpl) {
+      setIssueType(nextTpl.issueType);
+      setPriority(nextTpl.defaultPriority);
+      setLabelIds([...nextTpl.defaultLabelIds]);
+      if (nextTpl.bodyTemplate !== null) {
+        setDescription((cur) =>
+          cur.trim() === '' || cur === (prevTpl?.bodyTemplate ?? '') ? (nextTpl.bodyTemplate ?? '') : cur,
+        );
+      } else if (description === (prevTpl?.bodyTemplate ?? '')) {
+        setDescription('');
+      }
+    } else {
+      setIssueType('task');
+      setPriority('none');
+      setLabelIds([]);
+      if (description === (prevTpl?.bodyTemplate ?? '')) {
+        setDescription('');
+      }
+    }
   };
 
   const submit = (e: FormEvent) => {
@@ -157,32 +197,25 @@ function QuickAddTask({
     }
     const due = taskDueFromDay(dueOn, browserTimeZone());
     const nextChecklist = normalizeChecklistSteps(checklist);
+    const trimmedDesc = description.trim();
     onCreate(
       {
         title: trimmed,
+        ...(trimmedDesc || templateId ? { description: trimmedDesc } : {}),
         assigneePositionId: assignee || null,
         ...(due ? { due } : {}),
         ...(nextChecklist.length > 0 ? { checklist: nextChecklist } : {}),
-        ...(priority !== 'none' ? { priority } : {}),
-        ...(issueType !== 'task' ? { issueType } : {}),
+        priority,
+        issueType,
         ...(milestoneId ? { milestoneId } : {}),
-        ...(labelIds.length > 0 ? { labelIds } : {}),
+        ...(labelIds.length > 0 || templateId ? { labelIds } : {}),
+        ...(templateId ? { templateId } : {}),
         status,
         ...(columnId ? { columnId } : {}),
       },
       () => {
-        setTitle('');
-        setDueOn('');
-        setAssignee('');
-        setPriority('none');
-        setIssueType('task');
-        setMilestoneId('');
-        setLabelIds([]);
-        setChecklist([]);
-        setStepError(false);
-        setResetCount((n) => n + 1);
+        resetFields();
         setOpen(false);
-        setShowMore(false);
       },
     );
   };
@@ -216,6 +249,22 @@ function QuickAddTask({
       data-testid={columnId ? `quick-add-form-column-${columnId}` : `quick-add-form-${status}`}
       className="space-y-2 rounded-lg border border-primary/40 bg-card p-2.5"
     >
+      {issueTemplates.length > 0 && (
+        <NativeSelect
+          aria-label={t('softwareMeta.useTemplateLabel')}
+          value={templateId}
+          onChange={(e) => handleSelectTemplate(e.target.value)}
+          data-testid="quick-add-template-select"
+          className="w-full text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
+        >
+          <NativeSelectOption value="">{t('softwareMeta.useTemplateNone')}</NativeSelectOption>
+          {issueTemplates.map((tpl) => (
+            <NativeSelectOption key={tpl.id} value={tpl.id}>
+              {tpl.name}
+            </NativeSelectOption>
+          ))}
+        </NativeSelect>
+      )}
       <Input
         autoFocus
         required
@@ -481,7 +530,13 @@ function StoryPointsChip({
   );
 }
 
-function TaskSoftwareMetaBadges({ task }: { task: ProjectTaskCard }) {
+function TaskSoftwareMetaBadges({
+  task,
+  parentTitle,
+}: {
+  task: ProjectTaskCard;
+  parentTitle?: string | undefined;
+}) {
   const t = useTranslations('projects');
   const priority = task.priority ?? 'none';
   const issueType = task.issueType ?? 'task';
@@ -489,13 +544,40 @@ function TaskSoftwareMetaBadges({ task }: { task: ProjectTaskCard }) {
   const visibleLabels = labels.slice(0, 3);
   const overflowCount = Math.max(0, labels.length - 3);
   const hasMilestone = Boolean(task.milestoneName);
+  const subIssueCount = task.subIssueCount ?? 0;
+  const subIssueDoneCount = task.subIssueDoneCount ?? 0;
+  const attachmentCount = task.attachmentCount ?? 0;
+  const hasParent = Boolean(task.parentTaskId);
 
-  if (priority === 'none' && issueType === 'task' && !hasMilestone && labels.length === 0) {
+  if (
+    priority === 'none' &&
+    issueType === 'task' &&
+    !hasMilestone &&
+    labels.length === 0 &&
+    subIssueCount === 0 &&
+    attachmentCount === 0 &&
+    !hasParent
+  ) {
     return null;
   }
 
   return (
     <>
+      {hasParent && (
+        <Badge
+          variant="outline"
+          className="h-5 max-w-44 gap-1 px-1.5 text-[11px]"
+          title={parentTitle ?? t('softwareMeta.subIssues.parentBannerLabel')}
+          data-testid="task-parent-ref-badge"
+        >
+          <ProjectIcon name="cornerDownRight" className="size-3 shrink-0" />
+          <span className="truncate">
+            {parentTitle
+              ? t('softwareMeta.subIssues.parentRefChip', { title: parentTitle })
+              : t('softwareMeta.subIssues.parentBannerLabel')}
+          </span>
+        </Badge>
+      )}
       {priority !== 'none' && (
         <Badge
           variant={PRIORITY_BADGE_VARIANT[priority]}
@@ -552,6 +634,31 @@ function TaskSoftwareMetaBadges({ task }: { task: ProjectTaskCard }) {
           {t('softwareMeta.labelsOverflow', { count: String(overflowCount) })}
         </Badge>
       )}
+      {subIssueCount > 0 && (
+        <Badge
+          variant="outline"
+          className="h-5 gap-1 px-1.5 text-[11px] tabular-nums"
+          data-testid="task-sub-issues-badge"
+        >
+          <ProjectIcon name="folderTree" className="size-3" />
+          <span>
+            {t('softwareMeta.subIssues.cardBadge', {
+              done: String(subIssueDoneCount),
+              total: String(subIssueCount),
+            })}
+          </span>
+        </Badge>
+      )}
+      {attachmentCount > 0 && (
+        <Badge
+          variant="outline"
+          className="h-5 gap-1 px-1.5 text-[11px] tabular-nums"
+          data-testid="task-attachments-badge"
+        >
+          <ProjectIcon name="paperclip" className="size-3" />
+          <span>{t('softwareMeta.attachments.cardBadge', { count: String(attachmentCount) })}</span>
+        </Badge>
+      )}
     </>
   );
 }
@@ -563,6 +670,7 @@ function TaskMetaBadges({
   cyclesEnabled = false,
   githubEnabled = false,
   cycleName,
+  parentTitle,
   canEdit = false,
   onSetTaskPoints,
 }: {
@@ -572,6 +680,7 @@ function TaskMetaBadges({
   cyclesEnabled?: boolean;
   githubEnabled?: boolean;
   cycleName?: string | undefined;
+  parentTitle?: string | undefined;
   canEdit?: boolean;
   onSetTaskPoints?: ((taskId: string, storyPoints: number | null) => void) | undefined;
 }) {
@@ -587,7 +696,7 @@ function TaskMetaBadges({
         {seat.isAgent ? <ProjectIcon name="bot" className="size-3 text-primary" /> : <ProjectIcon name="user" className="size-3 text-muted-foreground" />}
         <span className="truncate">{seat.label}</span>
       </span>
-      <TaskSoftwareMetaBadges task={task} />
+      <TaskSoftwareMetaBadges task={task} parentTitle={parentTitle} />
       {cyclesEnabled && cycleName && (
         <Badge variant="outline" className="h-5 px-1.5 text-[11px]" data-testid="task-cycle-badge">
           {cycleName}
@@ -683,6 +792,7 @@ function TaskBoardCard({
   cyclesEnabled,
   githubEnabled,
   cycleName,
+  parentTitle,
   dragging,
   dropEdge,
   canMoveUp,
@@ -712,6 +822,7 @@ function TaskBoardCard({
   cyclesEnabled: boolean;
   githubEnabled: boolean;
   cycleName?: string | undefined;
+  parentTitle?: string | undefined;
   dragging: boolean;
   dropEdge: 'before' | 'after' | null;
   canMoveUp: boolean;
@@ -845,6 +956,7 @@ function TaskBoardCard({
           cyclesEnabled={cyclesEnabled}
           githubEnabled={githubEnabled}
           cycleName={cycleName}
+          parentTitle={parentTitle}
           canEdit={canEdit}
           onSetTaskPoints={onSetTaskPoints}
         />
@@ -907,6 +1019,43 @@ function bucketKeyOfTask(task: ProjectTaskCard, customColumns: readonly ProjectC
   return resolveBoardColumnId(customColumns, task) ?? task.status;
 }
 
+export type SubIssueListMode = 'grouped' | 'all' | 'hide';
+
+export function arrangeListTasksByHierarchy(
+  listTasks: readonly ProjectTaskCard[],
+  mode: SubIssueListMode,
+): { task: ProjectTaskCard; isChildRow: boolean }[] {
+  if (mode === 'hide') {
+    return listTasks.filter((item) => !item.parentTaskId).map((task) => ({ task, isChildRow: false }));
+  }
+  if (mode === 'all') {
+    return listTasks.map((task) => ({ task, isChildRow: Boolean(task.parentTaskId) }));
+  }
+  const visibleIds = new Set(listTasks.map((item) => item.id));
+  const childrenByParentId = new Map<string, ProjectTaskCard[]>();
+  const topOrOrphans: { task: ProjectTaskCard; isChildRow: boolean }[] = [];
+  for (const item of listTasks) {
+    if (item.parentTaskId && visibleIds.has(item.parentTaskId)) {
+      const bucket = childrenByParentId.get(item.parentTaskId);
+      if (bucket) bucket.push(item);
+      else childrenByParentId.set(item.parentTaskId, [item]);
+    } else {
+      topOrOrphans.push({ task: item, isChildRow: Boolean(item.parentTaskId) });
+    }
+  }
+  const result: { task: ProjectTaskCard; isChildRow: boolean }[] = [];
+  for (const entry of topOrOrphans) {
+    result.push(entry);
+    const children = childrenByParentId.get(entry.task.id);
+    if (children) {
+      for (const child of children) {
+        result.push({ task: child, isChildRow: true });
+      }
+    }
+  }
+  return result;
+}
+
 export function ProjectBoardView({
   slug,
   view,
@@ -915,6 +1064,8 @@ export function ProjectBoardView({
   columns: customColumnsProp,
   labels = [],
   milestones = [],
+  issueTemplates = [],
+  defaultSubIssueListMode = 'grouped',
   canEdit,
   includeCancelled,
   creatingTask,
@@ -938,6 +1089,8 @@ export function ProjectBoardView({
   columns?: readonly ProjectColumn[] | undefined;
   labels?: readonly ProjectLabel[] | undefined;
   milestones?: readonly ProjectMilestone[] | undefined;
+  issueTemplates?: readonly ProjectIssueTemplate[] | undefined;
+  defaultSubIssueListMode?: SubIssueListMode | undefined;
   canEdit: boolean;
   includeCancelled: boolean;
   creatingTask: boolean;
@@ -953,6 +1106,7 @@ export function ProjectBoardView({
   onCreateTask: (
     input: {
       title: string;
+      description?: string;
       assigneePositionId: string | null;
       due?: string;
       checklist?: TaskChecklistStep[];
@@ -962,6 +1116,7 @@ export function ProjectBoardView({
       issueType?: ProjectTaskIssueType;
       milestoneId?: string | null;
       labelIds?: string[];
+      templateId?: string;
     },
     done: () => void,
   ) => void;
@@ -976,6 +1131,7 @@ export function ProjectBoardView({
   const [overBucketKey, setOverBucketKey] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ anchorId: string; place: 'before' | 'after' } | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<ProjectTaskCard | null>(null);
+  const [subIssueListMode, setSubIssueListMode] = useState<SubIssueListMode>(defaultSubIssueListMode);
   const [pendingBlockedMove, setPendingBlockedMove] = useState<{
     task: ProjectTaskCard;
     nextStatus: TaskStatus;
@@ -987,6 +1143,9 @@ export function ProjectBoardView({
   const hasCustomColumns = customColumns.length > 0;
   const buckets = groupBoardTasksByColumn(tasks, customColumns, includeCancelled);
   const listTasks = includeCancelled ? tasks : tasks.filter((item) => item.status !== 'cancelled');
+  const taskTitleById = new Map(tasks.map((item) => [item.id, taskTitleText(item)]));
+  const hasAnyHierarchy = tasks.some((item) => Boolean(item.parentTaskId) || (item.subIssueCount ?? 0) > 0);
+  const displayListRows = arrangeListTasksByHierarchy(listTasks, subIssueListMode);
   const showReorder = canEdit && onReorderTask !== undefined;
 
   const requestMoveStatus = (taskId: string, nextStatus: TaskStatus, placement?: TaskPlacement) => {
@@ -1246,6 +1405,7 @@ export function ProjectBoardView({
                           cyclesEnabled={cyclesEnabled}
                           githubEnabled={githubEnabled}
                           cycleName={task.cycleId ? cycleNamesById?.get(task.cycleId) : undefined}
+                          parentTitle={task.parentTaskId ? taskTitleById.get(task.parentTaskId) : undefined}
                           dragging={draggingId === task.id}
                           dropEdge={dropTarget?.anchorId === task.id ? dropTarget.place : null}
                           canMoveUp={!customSortActive && prev !== undefined}
@@ -1287,6 +1447,7 @@ export function ProjectBoardView({
                       seats={seats}
                       labels={labels}
                       milestones={milestones}
+                      issueTemplates={issueTemplates}
                       busy={creatingTask}
                       onCreate={onCreateTask}
                     />
@@ -1298,6 +1459,22 @@ export function ProjectBoardView({
         </div>
       ) : (
         <div className="space-y-3" data-testid="project-list">
+          {hasAnyHierarchy && (
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <NativeSelect
+                aria-label={t('softwareMeta.subIssues.listModeLabel')}
+                value={subIssueListMode}
+                onChange={(e) => setSubIssueListMode(e.target.value as SubIssueListMode)}
+                data-testid="list-sub-issues-mode-select"
+                className="min-w-48 text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
+              >
+                <NativeSelectOption value="grouped">{t('softwareMeta.subIssues.listModeGrouped')}</NativeSelectOption>
+                <NativeSelectOption value="all">{t('softwareMeta.subIssues.listModeAll')}</NativeSelectOption>
+                <NativeSelectOption value="hide">{t('softwareMeta.subIssues.listModeHide')}</NativeSelectOption>
+              </NativeSelect>
+            </div>
+          )}
+
           {canEdit && (
             <div className="rounded-xl border border-border bg-muted/35 p-2">
               <QuickAddTask
@@ -1305,30 +1482,38 @@ export function ProjectBoardView({
                 seats={seats}
                 labels={labels}
                 milestones={milestones}
+                issueTemplates={issueTemplates}
                 busy={creatingTask}
                 onCreate={onCreateTask}
               />
             </div>
           )}
 
-          {listTasks.length === 0 ? (
+          {displayListRows.length === 0 ? (
             <Empty title={t('detail.emptyBoard')} hint={t('detail.emptyBoardHint')} />
           ) : (
             <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
-              {listTasks.map((task, idx) => {
+              {displayListRows.map(({ task, isChildRow }, idx) => {
                 const seat = seatDisplay(task.assigneePositionId, seats, tt('rootAssignee'), tt('unknownPosition'));
                 const overdue = isTaskOverdue(task);
-                const prev = idx > 0 ? listTasks[idx - 1] : undefined;
-                const next = idx < listTasks.length - 1 ? listTasks[idx + 1] : undefined;
+                const prev = idx > 0 ? displayListRows[idx - 1]?.task : undefined;
+                const next = idx < displayListRows.length - 1 ? displayListRows[idx + 1]?.task : undefined;
+                const parentTitle = task.parentTaskId ? taskTitleById.get(task.parentTaskId) : undefined;
+                const indentedChild = isChildRow && subIssueListMode === 'grouped';
                 return (
                   <li
                     key={task.id}
-                    data-testid="project-list-row"
+                    data-testid={indentedChild ? 'list-sub-issue-row' : 'project-list-row'}
                     data-task-id={task.id}
-                    className="flex flex-col gap-2.5 p-3.5 transition-colors hover:bg-muted/30 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+                    className={`flex flex-col gap-2.5 p-3.5 transition-colors hover:bg-muted/30 sm:flex-row sm:items-center sm:justify-between sm:gap-4 ${
+                      indentedChild ? 'border-l-2 border-l-primary/40 bg-muted/10 pl-8' : ''
+                    }`}
                   >
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-2">
+                        {indentedChild && (
+                          <ProjectIcon name="cornerDownRight" className="size-3.5 shrink-0 text-muted-foreground" />
+                        )}
                         {(() => {
                           const listDotColId = hasCustomColumns ? resolveBoardColumnId(customColumns, task) : null;
                           const listDotCol = listDotColId ? customColumns.find((c) => c.id === listDotColId) : undefined;
@@ -1381,7 +1566,7 @@ export function ProjectBoardView({
                             {cycleNamesById.get(task.cycleId)}
                           </Badge>
                         )}
-                        <TaskSoftwareMetaBadges task={task} />
+                        <TaskSoftwareMetaBadges task={task} parentTitle={parentTitle} />
                         <StoryPointsChip
                           task={task}
                           pointsEnabled={pointsEnabled}
@@ -1505,7 +1690,7 @@ export function ProjectBoardView({
                                 data-testid="move-task-down"
                                 onClick={(e) => {
                                   if (!customSortActive && onReorderTask && next) {
-                                    if (idx === listTasks.length - 2) focusSiblingAfterBoundaryMove(e.currentTarget, 'down');
+                                    if (idx === displayListRows.length - 2) focusSiblingAfterBoundaryMove(e.currentTarget, 'down');
                                     onReorderTask(task.id, { place: 'after', anchorId: next.id });
                                   }
                                 }}
