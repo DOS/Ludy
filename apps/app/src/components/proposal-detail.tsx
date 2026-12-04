@@ -389,6 +389,7 @@ export function VoucherCard({
   const f = useFormat();
   const journal = previewVoucherJournal(voucher);
   const pending = attribution?.pending ?? code === null;
+  const fxLines = voucher.lines.flatMap((l) => (l.fxSettlement ? [{ account: l.account, fx: l.fxSettlement }] : []));
   return (
     <ProposalSurface proposed={pending} className="space-y-4" data-testid="voucher-card">
       <CardProposalHeader
@@ -423,6 +424,32 @@ export function VoucherCard({
           </div>
         )}
       </div>
+      {fxLines.length > 0 && (
+        <div className="rounded-md border border-border/60 bg-muted/30 p-3 text-xs" data-testid="voucher-fx-settlements">
+          <p className="font-medium text-subtle-foreground">{t('voucherFxTitle')}</p>
+          <ul className="mt-2 space-y-1.5">
+            {fxLines.map(({ fx }, idx) => (
+              <li key={`${idx}-${fx.documentId}`} className="flex flex-wrap items-center justify-between gap-2 text-foreground">
+                <span>
+                  <span className="font-mono font-medium">
+                    {fx.invoiceSeries ? `${fx.invoiceSeries}/` : ''}
+                    {fx.invoiceNumber}
+                  </span>{' '}
+                  · {f.money(fx.foreignAmount, fx.currency)} · {t('voucherFxRates', { bookRate: fx.bookRate, settleRate: fx.settlementRate })}
+                </span>
+                <span className="tabular-nums text-muted-foreground">
+                  {t('voucherFxAmounts', { bookVnd: f.money(fx.bookVnd), paidVnd: f.money(fx.paidVnd) })}
+                  {fx.fxDiffAccount && !isZeroAmount(fx.fxDiffVnd)
+                    ? fx.fxDiffAccount === '515'
+                      ? ` · ${t('voucherFxGain', { amount: f.money(fx.fxDiffVnd) })}`
+                      : ` · ${t('voucherFxLoss', { amount: f.money(fx.fxDiffVnd) })}`
+                    : ''}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {voucher.checks && voucher.checks.length > 0 && (
         // The warnings raised when the voucher was asked for (#2419), worded as an invoice's checks are.
         <div data-testid="voucher-checks">

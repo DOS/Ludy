@@ -1,3 +1,4 @@
+export * from './headers.ts';
 export * from './log.ts';
 export * from './resend.ts';
 export * from './ses.ts';

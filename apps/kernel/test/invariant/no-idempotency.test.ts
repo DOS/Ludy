@@ -86,12 +86,7 @@ interface PendingNoIdempotency {
   // yyyy-mm-dd; the test fails on any later day.
   expires: string;
 }
-const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {
-  'sign.signer.start_self_sign': {
-    reason: 'Returns a one-time plaintext signing token for internal countersigning (#6092)',
-    expires: '2026-12-31',
-  },
-};
+const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {};
 
 // What is wrong between the commands that declare noIdempotency and the two lists, one line each.
 function noIdempotencyListProblems(
@@ -126,6 +121,7 @@ describe('commands that declare noIdempotency (#3428)', () => {
     'hr.recruiting.interview_booking.create',
     'meetings.bot.start',
     'meetings.minutes_link.create',
+    'sign.bulk.mint_link',
     'sign.direct.otp_mail_data',
     'sign.envelope.send',
     'sign.public.otp_mail_data',
@@ -133,6 +129,7 @@ describe('commands that declare noIdempotency (#3428)', () => {
     'sign.signer.create_link',
     'sign.signer.mail_data',
     'sign.signer.start_in_person',
+    'sign.signer.start_self_sign',
     'sign.template.direct_link_rotate',
     'sign.template.direct_link_set',
     'sign.template.instantiate',

@@ -14,6 +14,7 @@ export * from './calendar-microsoft.ts';
 export * from './calendar-caldav.ts';
 export * from './meeting-platform.ts';
 export * from './meeting-platform-zoom.ts';
+export * from './meeting-platform-zoom-rtms.ts';
 export * from './meeting-platform-zoom-webhook.ts';
 export * from './meeting-platform-teams.ts';
 export * from './meeting-google.ts';

@@ -320,6 +320,10 @@ services:
       EXPORT_RETENTION_DAYS: ${EXPORT_RETENTION_DAYS:-35}
       EXPORT_ENCRYPTION_KEY: ${EXPORT_ENCRYPTION_KEY:-}
       EXPORT_ENCRYPTION_KEY_PREVIOUS: ${EXPORT_ENCRYPTION_KEY_PREVIOUS:-}
+      # Dedicated HMAC-SHA256 key ring for signed Email E6 unsubscribe links (32 random bytes, 12-month rotation overlap).
+      EMAIL_UNSUBSCRIBE_KEY: ${EMAIL_UNSUBSCRIBE_KEY:-}
+      EMAIL_UNSUBSCRIBE_KEY_PREVIOUS: ${EMAIL_UNSUBSCRIBE_KEY_PREVIOUS:-}
+      EMAIL_UNSUBSCRIBE_KEY_FILE: /data/keys/email-unsubscribe.key
       # Days after an org's newest export before the operator's org-purge may close it (issue #1024, 30 at least).
       ORG_PURGE_MIN_DAYS: ${ORG_PURGE_MIN_DAYS:-30}
       # Files stay on the `files` volume unless STORAGE=s3 (see .env.example).

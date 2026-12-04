@@ -1,20 +1,38 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Which recipients of a meeting's sent follow-up mail answered it (Meetings #6102, step 1 of proposal 4 on #932): code only, no AI, the recorder's alone. A customer's reply to the mail lands in the Inbox as a
-// conversation of its own (the follow-up is a `mail_message`, not a conversation message, so the thread finder joins nothing); nothing stores the link to the meeting, so it is derived here, from the recipients
-// outward so that no scan of the org's messages is needed:
+// Which recipients of a meeting's sent follow-up mail answered it (Meetings #6102 step 1, code only; #6299 step 2, recorder's Vy reads verified replies per action item).
+// A customer's reply to the mail lands in the Inbox as a conversation of its own (the follow-up is a `mail_message`, not a conversation message, so the thread finder joins nothing); nothing stores the link to the meeting, so it is derived here, from the recipients outward so that no scan of the org's messages is needed:
 //   1. the follow-up mails of this meeting that went out (`mail_message`, source meetings.followup, source_id = the meeting): the recipient address, our Message-ID header and the provider's id;
 //   2. the Inbox identities of those addresses (kind email, not erased), and the email conversations of those identities;
 //   3. the inbound messages of those conversations that name one of our mails: its Message-ID in the references (compared in lower case), or its Amazon SES form (SES rewrites our Message-ID to
 //      the provider's id on an amazonses.com host; sesProviderIdsFromRefs reads it, the provider's id is `mail_message.provider_message_id`), and that the platform received after the mail was queued (`received_at`: the sender's own Date header is skewed or forged, so it neither orders nor dates a reply). The identity is the exact address
 //      the mail went to, the rule of the thread finder ("only the thread's own customer continues it"): a reply from another alias, a forwarded mail, or a third party who learned a Message-ID matches nothing.
-// A reply counts as the recipient's only when the receiving server vouched for its sender (`conversation_message.sender_verified`); an unverified one is counted and never listed or linked. The columns read are
-// ids, times, the references and the verified flag: the text of a reply is never selected. Read in the recorder's own database context (row security), a sensitive read audited by meeting id.
+// In step 1 (`meetings.followup.replies`) no reply body is ever selected; in step 2 (`meetings.followup.reply_facts`) only verified, non-removed inbound bodies are read when the org's `auto_draft` switch is on, stripped of quoted history and control characters, and kept bounded. Both run in the recorder's own database context (row security), audited by meeting id.
+import { randomUUID } from 'node:crypto';
 import { sesProviderIdsFromRefs } from '@ludy/kernel';
-import { FOLLOWUP_MAIL_SOURCE, FOLLOWUP_REPLIES_MAX, zFollowupReplies, zMeetingRef, type FollowupReplies } from '@ludy/kernel-contract';
+import {
+  FOLLOWUP_MAIL_SOURCE,
+  FOLLOWUP_REPLIES_MAX,
+  FOLLOWUP_REPLY_ITEMS_MAX,
+  FOLLOWUP_REPLY_MESSAGES_MAX,
+  FOLLOWUP_REPLY_MESSAGE_CHARS_MAX,
+  followupClean,
+  splitQuoted,
+  zFollowupReplies,
+  zFollowupReplyFacts,
+  zFollowupReplyStatus,
+  zMeetingRef,
+  zSummaryStarted,
+  type FollowupReplies,
+  type FollowupReplyFacts,
+  type FollowupReplyStatus,
+} from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { DomainError, defineQuery } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { sql } from 'kysely';
+import { isSummaryEnabled } from './summary-run.ts';
 import { openMeeting, userOf } from './transcript.ts';
+
+const FOLLOWUP_REPLY_FEATURE = 'meetings.followup_reply';
 
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 // A mail in these states reached the person (a queued or sending one has not gone yet, so no reply can answer it; a bounced, suppressed or failed one did not arrive).
@@ -25,6 +43,116 @@ const MAILS_MAX = 500;
 const MESSAGES_MAX = 2000;
 
 const escapeRegex = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function clip(value: string, max: number): string {
+  if (value.length <= max) return value.trim();
+  const end = value.charCodeAt(max - 1) >= 0xd800 && value.charCodeAt(max - 1) <= 0xdbff ? max - 1 : max;
+  return value.slice(0, end).trim();
+}
+
+async function requireRecorder(trx: QueryContext['trx'] | CommandContext['trx'], orgId: string, meetingId: string, userId: string) {
+  const meeting = await openMeeting(trx, orgId, meetingId);
+  if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can check follow-up replies for this meeting');
+  return meeting;
+}
+
+async function hasInboxEmailAccess(trx: QueryContext['trx'] | CommandContext['trx']): Promise<boolean> {
+  const access = await sql<{ ok: boolean }>`SELECT ludy_kernel.conversation_access('email', NULL::uuid, false) AS ok`.execute(trx);
+  return access.rows[0]?.ok === true;
+}
+
+async function isConversationAutoDraftEnabled(ctx: Pick<QueryContext, 'query'>): Promise<boolean> {
+  const res = await ctx.query<{ autoDraft: boolean }>('kernel.conversation.auto_draft', {});
+  return res.status === 'ok' && res.value.autoDraft === true;
+}
+
+interface SentMail {
+  to_address: string;
+  message_id_header: string;
+  provider: string | null;
+  provider_message_id: string | null;
+  created_at: Date;
+}
+
+async function loadFollowupMailAndIdentities(
+  trx: QueryContext['trx'],
+  orgId: string,
+  meetingId: string,
+): Promise<{
+  addresses: string[];
+  inboxAccess: boolean;
+  sent: SentMail[];
+  addressOfIdentity: Map<string, string>;
+  firstMailAt: Date | null;
+  idKeys: string[];
+  sesPatterns: string[];
+}> {
+  const mails = await trx
+    .selectFrom('ludy_kernel.mail_message')
+    .select(['to_address', 'message_id_header', 'provider', 'provider_message_id', 'created_at'])
+    .where('org_id', '=', orgId)
+    .where('source', '=', FOLLOWUP_MAIL_SOURCE)
+    .where('source_id', '=', meetingId)
+    .where('status', 'in', [...WENT_OUT])
+    // The retention worker nulls the address of an old mail; such a mail names no one.
+    .where('to_address', 'is not', null)
+    .orderBy('created_at')
+    .orderBy('id')
+    .limit(MAILS_MAX)
+    .execute();
+  const sent = mails.flatMap((m) => (m.to_address === null ? [] : [{ ...m, to_address: m.to_address.toLowerCase() }]));
+  const addresses = [...new Set(sent.map((m) => m.to_address))].sort().slice(0, FOLLOWUP_REPLIES_MAX);
+  if (addresses.length === 0) {
+    return { addresses, inboxAccess: true, sent, addressOfIdentity: new Map(), firstMailAt: null, idKeys: [], sesPatterns: [] };
+  }
+
+  // The Inbox's own row security hides email threads from a member who may not read them (owner and admin, or the permission to read direct conversations): ask it, and say so
+  // rather than answer "no reply" from a lookup that could see nothing.
+  if (!(await hasInboxEmailAccess(trx))) {
+    return { addresses, inboxAccess: false, sent, addressOfIdentity: new Map(), firstMailAt: null, idKeys: [], sesPatterns: [] };
+  }
+
+  // The Inbox identities of the recipients: the exact address decides, never a name or a subject. At most FOLLOWUP_REPLIES_MAX of them, so the message read below has a short IN list.
+  const identities = await trx
+    .selectFrom('ludy_kernel.conversation_identity')
+    .select(['id', 'external_user_id'])
+    .where('org_id', '=', orgId)
+    .where('provider', '=', 'email')
+    .where('erased_at', 'is', null)
+    .where('external_user_id', 'in', addresses)
+    .execute();
+  if (identities.length === 0) {
+    return { addresses, inboxAccess: true, sent, addressOfIdentity: new Map(), firstMailAt: null, idKeys: [], sesPatterns: [] };
+  }
+
+  const addressOfIdentity = new Map(identities.map((i) => [i.id, i.external_user_id.toLowerCase()]));
+  const firstMailAt = new Date(Math.min(...sent.map((m) => m.created_at.getTime())));
+  const idKeys = [...new Set(sent.map((m) => m.message_id_header.trim().toLowerCase()))];
+  const sesPatterns = [
+    ...new Set(
+      sent.flatMap((m) =>
+        m.provider === 'ses' && m.provider_message_id !== null ? [`^<${escapeRegex(m.provider_message_id.toLowerCase())}@([a-z0-9-]+\\.)?amazonses\\.com>$`] : [],
+      ),
+    ),
+  ];
+
+  return { addresses, inboxAccess: true, sent, addressOfIdentity, firstMailAt, idKeys, sesPatterns };
+}
+
+function matchesSentMail(
+  sent: readonly SentMail[],
+  address: string,
+  receivedAt: Date,
+  emailRefs: readonly string[],
+): boolean {
+  const refs = new Set(emailRefs.map((r) => r.trim().toLowerCase()));
+  const sesIds = new Set(sesProviderIdsFromRefs([...emailRefs]));
+  return sent.some(
+    (mail) =>
+      mail.to_address === address &&
+      mail.created_at.getTime() <= receivedAt.getTime() &&
+      (refs.has(mail.message_id_header.trim().toLowerCase()) || (mail.provider === 'ses' && mail.provider_message_id !== null && sesIds.has(mail.provider_message_id))),
+  );
+}
 
 // The query with its message cap as a parameter: production uses MESSAGES_MAX; a database test builds one with a tiny cap to show that the references filter, not the cap, decides which messages are read.
 export function followupRepliesQuery(messagesMax: number) {
@@ -36,51 +164,15 @@ export function followupRepliesQuery(messagesMax: number) {
     target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
     handler: async (ctx, input): Promise<FollowupReplies> => {
       const userId = userOf(ctx.actor);
-      const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-      if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can see who answered its follow-up');
+      await requireRecorder(ctx.trx, ctx.orgId, input.meetingId, userId);
 
-      const mails = await ctx.trx
-        .selectFrom('ludy_kernel.mail_message')
-        .select(['to_address', 'message_id_header', 'provider', 'provider_message_id', 'created_at'])
-        .where('org_id', '=', ctx.orgId)
-        .where('source', '=', FOLLOWUP_MAIL_SOURCE)
-        .where('source_id', '=', input.meetingId)
-        .where('status', 'in', [...WENT_OUT])
-        // The retention worker nulls the address of an old mail; such a mail names no one.
-        .where('to_address', 'is not', null)
-        .orderBy('created_at')
-        .orderBy('id')
-        .limit(MAILS_MAX)
-        .execute();
-      const sent = mails.flatMap((m) => (m.to_address === null ? [] : [{ ...m, to_address: m.to_address.toLowerCase() }]));
-      const addresses = [...new Set(sent.map((m) => m.to_address))].sort().slice(0, FOLLOWUP_REPLIES_MAX);
-      if (addresses.length === 0) return zFollowupReplies.parse({ meetingId: input.meetingId, recipients: [], unverified: 0, inboxAccess: true });
+      const loaded = await loadFollowupMailAndIdentities(ctx.trx, ctx.orgId, input.meetingId);
+      const unanswered = (inboxAccess: boolean) =>
+        zFollowupReplies.parse({ meetingId: input.meetingId, recipients: loaded.addresses.map((address) => ({ address, repliedAt: null, conversationId: null })), unverified: 0, inboxAccess });
+      if (!loaded.inboxAccess) return unanswered(false);
+      if (loaded.addressOfIdentity.size === 0 || loaded.firstMailAt === null) return unanswered(true);
 
-      // The Inbox's own row security hides email threads from a member who may not read them (owner and admin, or the permission to read direct conversations): ask it, and say so
-      // rather than answer "no reply" from a lookup that could see nothing. The policy's own function is asked with no channel connection, as an email thread has none, so a member whose
-      // channel access is limited to named connections fails closed here too: the same "cannot read" answer, never a false "no reply".
-      const access = await sql<{ ok: boolean }>`SELECT ludy_kernel.conversation_access('email', NULL::uuid, false) AS ok`.execute(ctx.trx);
-      const unanswered = (inboxAccess: boolean) => zFollowupReplies.parse({ meetingId: input.meetingId, recipients: addresses.map((address) => ({ address, repliedAt: null, conversationId: null })), unverified: 0, inboxAccess });
-      if (access.rows[0]?.ok !== true) return unanswered(false);
-
-      // The Inbox identities of the recipients: the exact address decides, never a name or a subject. At most FOLLOWUP_REPLIES_MAX of them, so the message read below has a short IN list.
-      const identities = await ctx.trx
-        .selectFrom('ludy_kernel.conversation_identity')
-        .select(['id', 'external_user_id'])
-        .where('org_id', '=', ctx.orgId)
-        .where('provider', '=', 'email')
-        .where('erased_at', 'is', null)
-        .where('external_user_id', 'in', addresses)
-        .execute();
-      if (identities.length === 0) return unanswered(true);
-      const addressOfIdentity = new Map(identities.map((i) => [i.id, i.external_user_id.toLowerCase()]));
-
-      // The inbound messages of those identities' email conversations after the first mail went out that NAME one of our mails: the filter on the references runs in SQL, before the cap, so a flood of
-      // other mail (spoofed senders, a customer who writes often) can never push a real reply out of the window. The Message-ID is compared in lower case; the SES form is the provider's id on an
-      // amazonses.com host, built into a pattern only for mails the SES provider sent. TypeScript checks the match again, mail by mail, below. No body column: the text of a reply is not read here.
-      const firstMailAt = new Date(Math.min(...sent.map((m) => m.created_at.getTime())));
-      const idKeys = [...new Set(sent.map((m) => m.message_id_header.trim().toLowerCase()))];
-      const sesPatterns = [...new Set(sent.flatMap((m) => (m.provider === 'ses' && m.provider_message_id !== null ? [`^<${escapeRegex(m.provider_message_id.toLowerCase())}@([a-z0-9-]+\\.)?amazonses\\.com>$`] : [])))];
+      // No body column: the text of a reply is not read here.
       const messages = await ctx.trx
         .selectFrom('ludy_kernel.conversation_message as m')
         .innerJoin('ludy_kernel.conversation as c', (join) => join.onRef('c.org_id', '=', 'm.org_id').onRef('c.id', '=', 'm.conversation_id'))
@@ -88,12 +180,12 @@ export function followupRepliesQuery(messagesMax: number) {
         .where('m.org_id', '=', ctx.orgId)
         .where('m.direction', '=', 'in')
         .where('c.kind', '=', 'email')
-        .where('c.identity_id', 'in', [...addressOfIdentity.keys()])
-        .where('m.received_at', '>=', firstMailAt)
+        .where('c.identity_id', 'in', [...loaded.addressOfIdentity.keys()])
+        .where('m.received_at', '>=', loaded.firstMailAt)
         .where(
           sql<boolean>`EXISTS (SELECT 1 FROM pg_catalog.unnest(m.email_refs) AS r(x)
-                                WHERE pg_catalog.lower(pg_catalog.btrim(r.x)) = ANY (${idKeys}::text[])
-                                   OR pg_catalog.lower(pg_catalog.btrim(r.x)) ~ ANY (${sesPatterns}::text[]))`,
+                                WHERE pg_catalog.lower(pg_catalog.btrim(r.x)) = ANY (${loaded.idKeys}::text[])
+                                   OR pg_catalog.lower(pg_catalog.btrim(r.x)) ~ ANY (${loaded.sesPatterns}::text[]))`,
         )
         .orderBy('m.received_at', 'desc')
         .limit(messagesMax)
@@ -102,18 +194,9 @@ export function followupRepliesQuery(messagesMax: number) {
       const latest = new Map<string, { at: Date; conversationId: string }>();
       let unverified = 0;
       for (const message of messages) {
-        const address = message.identity_id === null ? undefined : addressOfIdentity.get(message.identity_id);
+        const address = message.identity_id === null ? undefined : loaded.addressOfIdentity.get(message.identity_id);
         if (address === undefined) continue;
-        const refs = new Set(message.email_refs.map((r) => r.trim().toLowerCase()));
-        const sesIds = new Set(sesProviderIdsFromRefs(message.email_refs));
-        // One of our mails to this very address, queued before the reply was sent, that the reply names.
-        const answered = sent.some(
-          (mail) =>
-            mail.to_address === address &&
-            mail.created_at.getTime() <= message.received_at.getTime() &&
-            (refs.has(mail.message_id_header.trim().toLowerCase()) || (mail.provider === 'ses' && mail.provider_message_id !== null && sesIds.has(mail.provider_message_id))),
-        );
-        if (!answered) continue;
+        if (!matchesSentMail(loaded.sent, address, message.received_at, message.email_refs)) continue;
         if (message.sender_verified !== true) {
           unverified += 1;
           continue;
@@ -124,7 +207,7 @@ export function followupRepliesQuery(messagesMax: number) {
 
       return zFollowupReplies.parse({
         meetingId: input.meetingId,
-        recipients: addresses.map((address) => {
+        recipients: loaded.addresses.map((address) => {
           const reply = latest.get(address);
           return { address, repliedAt: reply ? reply.at.toISOString() : null, conversationId: reply ? reply.conversationId : null };
         }),
@@ -137,4 +220,163 @@ export function followupRepliesQuery(messagesMax: number) {
 
 export const followupReplies = followupRepliesQuery(MESSAGES_MAX);
 
-export const followupReplyQueries = [followupReplies];
+export const followupReplyStatus = defineQuery({
+  name: 'meetings.followup.reply_status',
+  input: zMeetingRef,
+  access: EDITORS,
+  handler: async (ctx, input): Promise<FollowupReplyStatus> => {
+    const userId = userOf(ctx.actor);
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    if (meeting.recorder_user_id !== userId) {
+      return zFollowupReplyStatus.parse({ meetingId: input.meetingId, enabled: false, reason: 'not_recorder' });
+    }
+    if (!isSummaryEnabled()) {
+      return zFollowupReplyStatus.parse({ meetingId: input.meetingId, enabled: false, reason: 'off' });
+    }
+    if (!(await hasInboxEmailAccess(ctx.trx))) {
+      return zFollowupReplyStatus.parse({ meetingId: input.meetingId, enabled: false, reason: 'no_inbox_access' });
+    }
+    if (!(await isConversationAutoDraftEnabled(ctx))) {
+      return zFollowupReplyStatus.parse({ meetingId: input.meetingId, enabled: false, reason: 'auto_draft_off' });
+    }
+    return zFollowupReplyStatus.parse({ meetingId: input.meetingId, enabled: true, reason: null });
+  },
+});
+
+function followupReplyFactsQuery(messagesMax: number) {
+  return defineQuery({
+    name: 'meetings.followup.reply_facts',
+    input: zMeetingRef,
+    access: EDITORS,
+    sensitive: true,
+    target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
+    handler: async (ctx, input): Promise<FollowupReplyFacts> => {
+      const userId = userOf(ctx.actor);
+      await requireRecorder(ctx.trx, ctx.orgId, input.meetingId, userId);
+      const meetingRow = await ctx.trx
+        .selectFrom('ludy_meetings.meeting')
+        .select('language')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.meetingId)
+        .executeTakeFirstOrThrow();
+      const language = meetingRow.language === 'en' ? 'en' : 'vi';
+
+      if (!(await isConversationAutoDraftEnabled(ctx))) {
+        throw new DomainError('FOLLOWUP_REPLY_AUTO_DRAFT_OFF', 422, 'AI reading customer messages is turned off for this organization');
+      }
+
+      if (!(await hasInboxEmailAccess(ctx.trx))) {
+        return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: false, items: [], replies: [] });
+      }
+
+      const rawItems = await ctx.trx
+        .selectFrom('ludy_meetings.action_item')
+        .select(['id', 'title', 'who_drafted', 'when_drafted'])
+        .where('org_id', '=', ctx.orgId)
+        .where('meeting_id', '=', input.meetingId)
+        .where('stage', '=', 'published')
+        .where('status', 'in', ['suggested', 'accepted'])
+        .orderBy('transcript_seconds')
+        .orderBy('created_at')
+        .orderBy('id')
+        .limit(FOLLOWUP_REPLY_ITEMS_MAX)
+        .execute();
+
+      const items = rawItems.flatMap((row) => {
+        const title = clip(followupClean(row.title, true), 300);
+        if (title === '') return [];
+        return [
+          {
+            id: row.id,
+            title,
+            who: clip(followupClean(row.who_drafted ?? '', true), 120),
+            when: clip(followupClean(row.when_drafted ?? '', true), 120),
+          },
+        ];
+      });
+      if (items.length === 0) {
+        return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items: [], replies: [] });
+      }
+
+      const loaded = await loadFollowupMailAndIdentities(ctx.trx, ctx.orgId, input.meetingId);
+      if (!loaded.inboxAccess) {
+        return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: false, items: [], replies: [] });
+      }
+      if (loaded.addressOfIdentity.size === 0 || loaded.firstMailAt === null) {
+        return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items, replies: [] });
+      }
+
+      const messages = await ctx.trx
+        .selectFrom('ludy_kernel.conversation_message as m')
+        .innerJoin('ludy_kernel.conversation as c', (join) => join.onRef('c.org_id', '=', 'm.org_id').onRef('c.id', '=', 'm.conversation_id'))
+        .select(['m.id', 'm.conversation_id', 'm.received_at', 'm.email_refs', 'm.body', 'c.identity_id'])
+        .where('m.org_id', '=', ctx.orgId)
+        .where('m.direction', '=', 'in')
+        .where('m.sender_verified', '=', true)
+        .where('m.platform_removed_at', 'is', null)
+        .where('c.kind', '=', 'email')
+        .where('c.identity_id', 'in', [...loaded.addressOfIdentity.keys()])
+        .where('m.received_at', '>=', loaded.firstMailAt)
+        .where(
+          sql<boolean>`EXISTS (SELECT 1 FROM pg_catalog.unnest(m.email_refs) AS r(x)
+                                WHERE pg_catalog.lower(pg_catalog.btrim(r.x)) = ANY (${loaded.idKeys}::text[])
+                                   OR pg_catalog.lower(pg_catalog.btrim(r.x)) ~ ANY (${loaded.sesPatterns}::text[]))`,
+        )
+        .orderBy('m.received_at', 'desc')
+        .orderBy('m.id', 'desc')
+        .limit(messagesMax)
+        .execute();
+
+      const replies: FollowupReplyFacts['replies'] = [];
+      for (const message of messages) {
+        if (replies.length >= FOLLOWUP_REPLY_MESSAGES_MAX) break;
+        const address = message.identity_id === null ? undefined : loaded.addressOfIdentity.get(message.identity_id);
+        if (address === undefined) continue;
+        if (!matchesSentMail(loaded.sent, address, message.received_at, message.email_refs)) continue;
+        const fresh = clip(followupClean(splitQuoted(message.body).fresh, false), FOLLOWUP_REPLY_MESSAGE_CHARS_MAX);
+        if (fresh === '') continue;
+        replies.push({
+          id: message.id,
+          conversationId: message.conversation_id,
+          address,
+          receivedAt: message.received_at.toISOString(),
+          text: fresh,
+        });
+      }
+
+      return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items, replies });
+    },
+  });
+}
+
+export const followupReplyFacts = followupReplyFactsQuery(MESSAGES_MAX);
+
+export const followupReplyStart = defineCommand({
+  name: 'meetings.followup.reply_start',
+  input: zMeetingRef,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDITORS,
+  target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
+  handler: async (ctx, input) => {
+    const userId = userOf(ctx.actor);
+    if (!isSummaryEnabled()) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+    await requireRecorder(ctx.trx, ctx.orgId, input.meetingId, userId);
+    if (!(await hasInboxEmailAccess(ctx.trx))) {
+      throw new DomainError('FOLLOWUP_REPLY_NO_INBOX', 403, 'You do not have permission to read customer email threads');
+    }
+    if (!(await isConversationAutoDraftEnabled(ctx))) {
+      throw new DomainError('FOLLOWUP_REPLY_AUTO_DRAFT_OFF', 422, 'AI reading customer messages is turned off for this organization');
+    }
+    const started = await ctx.run<{ runId: string }>('kernel.member_vy.run.start', {
+      feature: FOLLOWUP_REPLY_FEATURE,
+      subjectType: FOLLOWUP_REPLY_FEATURE,
+      subjectId: randomUUID(),
+    });
+    ctx.audit({ meetingId: input.meetingId, runId: started.runId });
+    return zSummaryStarted.parse({ meetingId: input.meetingId, runId: started.runId });
+  },
+});
+
+export const followupReplyCommands = [followupReplyStart];
+export const followupReplyQueries = [followupReplies, followupReplyStatus, followupReplyFacts];

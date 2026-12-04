@@ -484,11 +484,15 @@ export function PostSealBridgeCard({ slug, envelope, deposit, canEdit }: PostSea
     envelope.sourceKind === 'crm_order' ||
     (envelope.sourceKind === 'crm_quote' && quote?.status === 'accepted');
 
+  // A CRM-linked envelope whose CRM module is now off cannot load its source quote or order, so the
+  // invoice action stays blocked (never a free-form /sales-invoices prefill that skips order dedup).
+  const crmSourceUnavailable = isCrmLinked && !hasCrm;
+
   const sourceStateLoadingOrMissing =
+    crmSourceUnavailable ||
     (envelope.sourceKind === 'crm_order' &&
-      (!hasCrm || directOrderQuery.isPending || directOrderQuery.isError || !linkedConfirmedOrderId)) ||
+      (directOrderQuery.isPending || directOrderQuery.isError || !linkedConfirmedOrderId)) ||
     (envelope.sourceKind === 'crm_quote' &&
-      hasCrm &&
       (quoteQuery.isPending ||
         quoteQuery.isError ||
         (quote?.status === 'accepted' && (dealOrdersQuery.isPending || dealOrdersQuery.isError || !linkedConfirmedOrderId))));
@@ -589,6 +593,12 @@ export function PostSealBridgeCard({ slug, envelope, deposit, canEdit }: PostSea
                 {t('vySuggestButton')}
               </Button>
             </div>
+
+            {crmSourceUnavailable ? (
+              <p className="text-warning" data-testid="post-seal-crm-disabled-note">
+                {t('crmDisabledInvoiceUnavailable')}
+              </p>
+            ) : null}
 
             {envelope.sourceKind === 'crm_order' && order && order.status !== 'confirmed' ? (
               <p className="text-muted-foreground" data-testid="post-seal-order-cancelled-note">

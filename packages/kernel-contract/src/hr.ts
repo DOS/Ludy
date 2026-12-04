@@ -280,7 +280,15 @@ export const zHrEmployeeEnd = z.strictObject({
 });
 export type HrEmployeeEnd = z.infer<typeof zHrEmployeeEnd>;
 
-export const zHrDependentAdd = z.strictObject({ employeeId: zId, displayName: zName, relation: z.enum(HR_RELATIONS), registeredOn: zLocalDate });
+export const zHrDependentAdd = z.strictObject({
+  employeeId: zId,
+  displayName: zName,
+  relation: z.enum(HR_RELATIONS),
+  registeredOn: zLocalDate,
+  birthDate: zHrBirthDate.optional(),
+  identityNumber: zHrIdentityNumber.optional(),
+  taxCode: zHrTaxCode.optional(),
+});
 export type HrDependentAdd = z.infer<typeof zHrDependentAdd>;
 
 export const zHrDependentEnd = z.strictObject({ dependentId: zId, endedOn: zLocalDate });
@@ -363,7 +371,16 @@ export const zHrEmployeeSummary = z.object({
 });
 export type HrEmployeeSummary = z.infer<typeof zHrEmployeeSummary>;
 
-export const zHrDependentView = z.object({ id: zId, displayName: z.string(), relation: z.enum(HR_RELATIONS), registeredOn: z.string(), endedOn: z.string().nullable() });
+export const zHrDependentView = z.object({
+  id: zId,
+  displayName: z.string(),
+  relation: z.enum(HR_RELATIONS),
+  birthDate: z.string().nullable().optional(),
+  registeredOn: z.string(),
+  endedOn: z.string().nullable(),
+  hasIdentityNumber: z.boolean().optional(),
+  hasTaxCode: z.boolean().optional(),
+});
 export type HrDependentView = z.infer<typeof zHrDependentView>;
 
 // One employee, with the sealed values opened. `erased` says the person's key is gone: the two numbers then read as none, and the name and address are the placeholder.

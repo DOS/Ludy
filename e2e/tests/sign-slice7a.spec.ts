@@ -444,30 +444,12 @@ test.describe('eSign Slice 7a E2E', () => {
     await activateBtn.click();
     expect((await activateRespPromise).status()).toBe(200);
 
-    // 4. Verify direct-link / Public Hub toggles are blocked when merge_variables_json is non-empty.
+    // 4. Verify direct-link / Public Hub toggle IS available on active single-role .docx templates (#6092).
     const directLinkCard = page.getByTestId('sign-tpl-direct-link-card');
     await expect(directLinkCard).toBeVisible();
-    await expect(directLinkCard).toContainText(
-      'Mẫu Word có chứa biến trộn không hỗ trợ liên kết ký trực tiếp hay cổng công khai',
-    );
-    await expect(page.locator('#sign-tpl-direct-enabled')).toHaveCount(0);
-    await expect(page.getByTestId('sign-tpl-direct-public-hub-checkbox')).toHaveCount(0);
-
+    await expect(page.locator('#sign-tpl-direct-enabled')).toBeVisible();
+    await expect(page.locator('#sign-tpl-direct-enabled')).toBeEnabled();
     const session = await storedSession(page);
-    const directLinkRejectRes = await page.request.post('/api/rpc/sign/template/direct_link_set', {
-      headers: {
-        authorization: `Bearer ${session?.access_token ?? ''}`,
-        'x-ludy-org': slug,
-      },
-      data: {
-        json: {
-          templateId,
-          enabled: true,
-          listedOnPublicHub: true,
-        },
-      },
-    });
-    expect(directLinkRejectRes.status()).toBe(422);
 
     // 5. Instantiate 1-by-1 via wizard using deterministic CRM auto-fill (AI off) + adversarial zero-width braces.
     await page.getByTestId('sign-tpl-instantiate-btn').click();

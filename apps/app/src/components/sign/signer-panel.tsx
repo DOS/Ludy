@@ -48,6 +48,9 @@ export interface SignerPanelProps {
   onRemindSigner?: ((signerId: string) => Promise<void>) | undefined;
   onCorrectSigner?: ((signer: SignSignerRecord) => void) | undefined;
   onStartInPerson?: ((signerId: string) => void) | undefined;
+  currentUserId?: string | null | undefined;
+  onStartSelfSign?: ((signerId: string) => void) | undefined;
+  selfSignPendingId?: string | null | undefined;
   // False when the caller reads the draft but may not change it (a meeting-minutes envelope of another member, #4530): the add form and the order and remove controls are not offered. Default true.
   canEditDraft?: boolean | undefined;
 }
@@ -77,6 +80,9 @@ export function SignerPanel({
   onRemindSigner,
   onCorrectSigner,
   onStartInPerson,
+  currentUserId,
+  onStartSelfSign,
+  selfSignPendingId,
   canEditDraft = true,
 }: SignerPanelProps) {
   const t = useTranslations('sign');
@@ -286,12 +292,35 @@ export function SignerPanel({
                   ) : null}
 
                   {(canLinkOrRemind &&
-                    ((onStartInPerson && signer.signerRole !== 'cc') ||
+                    ((onStartSelfSign && currentUserId && signer.userId === currentUserId && signer.signerRole !== 'cc') ||
+                      (onStartInPerson && signer.signerRole !== 'cc') ||
                       (onCopyZaloLink && signer.signerRole !== 'cc') ||
                       (onRemindSigner && signer.deliveryMode === 'email' && signer.email))) ||
                   (canCorrect && onCorrectSigner) ? (
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                      {canLinkOrRemind && onStartInPerson && signer.signerRole !== 'cc' ? (
+                      {canLinkOrRemind &&
+                      isActiveEnvelope &&
+                      onStartSelfSign &&
+                      currentUserId &&
+                      signer.userId === currentUserId &&
+                      signer.signerRole !== 'cc' ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="default"
+                          className="min-h-11"
+                          disabled={busy || Boolean(selfSignPendingId)}
+                          loading={selfSignPendingId === signer.id}
+                          onClick={() => onStartSelfSign(signer.id)}
+                          data-testid={`signer-self-sign-btn-${signer.id}`}
+                        >
+                          {t('actions.startSelfSign')}
+                        </Button>
+                      ) : null}
+                      {canLinkOrRemind &&
+                      onStartInPerson &&
+                      signer.signerRole !== 'cc' &&
+                      !signer.userId ? (
                         <Button
                           type="button"
                           size="sm"
@@ -304,7 +333,10 @@ export function SignerPanel({
                           {t('actions.startInPerson')}
                         </Button>
                       ) : null}
-                      {canLinkOrRemind && onCopyZaloLink && signer.signerRole !== 'cc' ? (
+                      {canLinkOrRemind &&
+                      onCopyZaloLink &&
+                      signer.signerRole !== 'cc' &&
+                      !(signer.userId && signer.userId !== currentUserId) ? (
                         <Button
                           type="button"
                           size="sm"
