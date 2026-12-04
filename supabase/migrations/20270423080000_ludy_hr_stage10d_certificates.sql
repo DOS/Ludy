@@ -80,22 +80,21 @@ DECLARE
   v_is_admin boolean := false;
   v_emp_erased timestamptz;
 BEGIN
-  IF v_actor IS NULL THEN
-    RETURN NEW;
-  END IF;
-  IF v_actor IS DISTINCT FROM 'user' OR v_org IS DISTINCT FROM OLD.org_id OR v_user IS NULL THEN
-    RAISE EXCEPTION 'HR_CERTIFICATE_USER_ONLY' USING ERRCODE = '42501';
-  END IF;
+  IF v_actor IS NOT NULL THEN
+    IF v_actor IS DISTINCT FROM 'user' OR v_org IS DISTINCT FROM OLD.org_id OR v_user IS NULL THEN
+      RAISE EXCEPTION 'HR_CERTIFICATE_USER_ONLY' USING ERRCODE = '42501';
+    END IF;
 
-  SELECT EXISTS (
-    SELECT 1
-      FROM ludy_kernel.tenant_member m
-     WHERE m.org_id = OLD.org_id
-       AND m.user_id = v_user
-       AND m.role IN ('owner', 'admin')
-  ) INTO v_is_admin;
-  IF NOT v_is_admin THEN
-    RAISE EXCEPTION 'HR_CERTIFICATE_ADMIN_ONLY' USING ERRCODE = '42501';
+    SELECT EXISTS (
+      SELECT 1
+        FROM ludy_kernel.tenant_member m
+       WHERE m.org_id = OLD.org_id
+         AND m.user_id = v_user
+         AND m.role IN ('owner', 'admin')
+    ) INTO v_is_admin;
+    IF NOT v_is_admin THEN
+      RAISE EXCEPTION 'HR_CERTIFICATE_ADMIN_ONLY' USING ERRCODE = '42501';
+    END IF;
   END IF;
 
   IF NEW.org_id IS DISTINCT FROM OLD.org_id
@@ -142,7 +141,14 @@ BEGIN
        AND NEW.issuer IS NULL
        AND NEW.certificate_no IS NULL
        AND NEW.note IS NULL
-       AND NEW.revoke_reason IS NULL THEN
+       AND NEW.revoke_reason IS NULL
+       AND (
+         OLD.title <> '[erased]'
+         OR OLD.issuer IS NOT NULL
+         OR OLD.certificate_no IS NOT NULL
+         OR OLD.note IS NOT NULL
+         OR OLD.revoke_reason IS NOT NULL
+       ) THEN
       RETURN NEW;
     END IF;
     RAISE EXCEPTION 'HR_CERTIFICATE_ERASE_IMMUTABLE' USING ERRCODE = '23514';

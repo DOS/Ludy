@@ -70,16 +70,48 @@ describe('Stage 10D Ly certificate compliance coworker (#6408)', () => {
     expect(detEmpty.checklist.length).toBe(2);
   });
 
-  it('rejects real names via PayrollPromptLeakError and refuses hallucinated aliases or numbers', async () => {
+  it('scrubs real names in untrusted titles, rejects unredacted leaks via PayrollPromptLeakError, and refuses hallucinated aliases or numbers', async () => {
+    let capturedPrompt = '';
+    const scrubbedOut = await summarizeCertificateCompliance(
+      {
+        ...sampleInput(),
+        dueItems: [
+          {
+            alias: 'E1',
+            category: 'safety_atld',
+            title: 'Chứng chỉ của Nguyễn Văn An',
+            expiresOn: '2026-12-01',
+            daysRemaining: -3,
+            state: 'expired',
+          },
+        ],
+      },
+      {
+        forbidden: ['Nguyễn Văn An'],
+        generate: async ({ prompt }) => {
+          capturedPrompt = prompt;
+          return {
+            output: {
+              summary: 'Cần gia hạn 1 chứng chỉ quá hạn của E1.',
+              checklist: ['Gia hạn cho E1 trước ngày 2026-12-04.'],
+            },
+          };
+        },
+      },
+    );
+    expect(scrubbedOut.ai).toEqual({ ok: true, reason: 'ok' });
+    expect(capturedPrompt).not.toContain('Nguyễn Văn An');
+
+    let called = false;
     await expect(
       summarizeCertificateCompliance(
         {
           ...sampleInput(),
           dueItems: [
             {
-              alias: 'E1',
+              alias: 'Nguyễn Văn An',
               category: 'safety_atld',
-              title: 'Chứng chỉ của Nguyễn Văn An',
+              title: 'An toàn lao động nhóm 3',
               expiresOn: '2026-12-01',
               daysRemaining: -3,
               state: 'expired',
@@ -88,12 +120,16 @@ describe('Stage 10D Ly certificate compliance coworker (#6408)', () => {
         },
         {
           forbidden: ['Nguyễn Văn An'],
-          generate: async () => ({
-            output: { summary: 'Cần gia hạn chứng chỉ của E1.', checklist: ['Gia hạn cho E1.'] },
-          }),
+          generate: async () => {
+            called = true;
+            return {
+              output: { summary: 'Cần gia hạn chứng chỉ của E1.', checklist: ['Gia hạn cho E1.'] },
+            };
+          },
         },
       ),
     ).rejects.toBeInstanceOf(PayrollPromptLeakError);
+    expect(called).toBe(false);
 
     const refusedAlias = await summarizeCertificateCompliance(sampleInput(), {
       generate: async () => ({

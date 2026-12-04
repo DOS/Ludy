@@ -2396,6 +2396,7 @@ export function Detail({
               variant="outline"
               size="sm"
               className="max-md:min-h-11"
+              aria-pressed={certificatesOpen}
               onClick={() => setCertificatesOpen((v) => !v)}
               data-testid="hr-certificates-toggle"
             >

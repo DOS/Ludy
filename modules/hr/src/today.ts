@@ -17,6 +17,7 @@ import {
 import { sql } from 'kysely';
 import { legalEntityScopeSql, workPermitAlertsFor } from './employees.ts';
 import { isoDate } from './payroll-dates.ts';
+import { addDaysLocalDate } from './shifts.ts';
 import { loadUpcomingCelebrations } from './team-directory.ts';
 
 /**
@@ -392,6 +393,7 @@ export async function hrTodayItemsForManager(ctx: QueryContext, todayVn: string)
 
   if (activeEmployees.length > 0 && parseIsoCalendarDate(todayVn) !== null) {
     const todayCal = parseIsoCalendarDate(todayVn)!;
+    const horizonIso = addDaysLocalDate(todayVn, HR_CERTIFICATE_NOTICE_DAYS);
     const certRows = await ctx.trx
       .selectFrom('ludy_hr.employee_certificate as c')
       .innerJoin('ludy_hr.payroll_employee as e', (join) =>
@@ -401,9 +403,12 @@ export async function hrTodayItemsForManager(ctx: QueryContext, todayVn: string)
       .where('c.org_id', '=', ctx.orgId)
       .where('c.status', '=', 'valid')
       .where('c.expires_on', 'is not', null)
+      .where('c.expires_on', '<=', horizonIso)
       .where('e.erased_at', 'is', null)
       .where('e.status', '=', 'active')
       .where(legalEntityScopeSql('c.legal_entity_id'))
+      .orderBy('c.expires_on', 'asc')
+      .limit(500)
       .execute();
 
     let certExpiringCount = 0;
@@ -799,6 +804,7 @@ async function hrTodaySelfCertificateItems(ctx: QueryContext, todayVn: string): 
   const todayCal = parseIsoCalendarDate(todayVn);
   if (userId === null || todayCal === null) return [];
 
+  const horizonIso = addDaysLocalDate(todayVn, HR_CERTIFICATE_NOTICE_DAYS);
   const certRows = await ctx.trx
     .selectFrom('ludy_hr.employee_certificate as c')
     .innerJoin('ludy_hr.payroll_employee as e', (join) =>
@@ -808,11 +814,14 @@ async function hrTodaySelfCertificateItems(ctx: QueryContext, todayVn: string): 
     .where('c.org_id', '=', ctx.orgId)
     .where('c.status', '=', 'valid')
     .where('c.expires_on', 'is not', null)
+    .where('c.expires_on', '<=', horizonIso)
     .where('e.org_id', '=', ctx.orgId)
     .where('e.user_id', '=', userId)
     .where('e.erased_at', 'is', null)
     .where('e.status', '=', 'active')
     .where(legalEntityScopeSql('c.legal_entity_id'))
+    .orderBy('c.expires_on', 'asc')
+    .limit(500)
     .execute();
 
   let expiringCount = 0;

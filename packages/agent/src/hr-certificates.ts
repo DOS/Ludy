@@ -339,7 +339,13 @@ export async function summarizeCertificateCompliance(
   }
 
   const forbidden = (options.forbidden ?? []).map((v) => v.trim()).filter((v) => v !== '');
-  const sanitizedDue = input.dueItems.slice(0, 30).map((d) => ({
+  const rawDue = input.dueItems.slice(0, 30);
+  for (const d of rawDue) {
+    if (!/^E\d+$/i.test(d.alias)) {
+      throw new PayrollPromptLeakError();
+    }
+  }
+  const sanitizedDue = rawDue.map((d) => ({
     alias: d.alias,
     category: d.category,
     title: cleanUntrusted(d.title, forbidden) || d.category,
