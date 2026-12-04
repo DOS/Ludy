@@ -497,30 +497,35 @@ BEGIN
        AND ce.id = v_origin_event_id;
   ELSIF v_tok.source LIKE 'import:%' THEN
     SELECT CASE
-             WHEN pg_catalog.count(*) = 1 THEN (pg_catalog.array_agg(ce.id))[1]
+             WHEN pg_catalog.count(*) = 1 AND pg_catalog.bool_and(sub.is_live AND sub.is_import)
+               THEN (pg_catalog.array_agg(sub.id))[1]
              ELSE NULL::uuid
            END
       INTO v_origin_event_id
-      FROM ludy_email.consent_event ce
-     WHERE ce.org_id = v_tok.org_id
-       AND ce.contact_point_id = v_tok.contact_point_id
-       AND ce.topic_id = v_tok.topic_id
-       AND ce.action = 'opt_in'
-       AND ce.basis = 'double_opt_in'
-       AND ce.created_at <= v_tok.created_at
-       AND NOT EXISTS (
-         SELECT 1
-           FROM ludy_email.consent_event stop_ce
-          WHERE stop_ce.org_id = v_tok.org_id
-            AND stop_ce.contact_point_id = v_tok.contact_point_id
-            AND stop_ce.topic_id = v_tok.topic_id
-            AND stop_ce.created_at <= v_tok.created_at
-            AND (
-              stop_ce.action IN ('opt_out', 'confirm')
-              OR (stop_ce.action = 'opt_in' AND stop_ce.basis <> 'double_opt_in')
-            )
-            AND (stop_ce.created_at, stop_ce.id) > (ce.created_at, ce.id)
-       );
+      FROM (
+        SELECT ce.id,
+               (ce.source LIKE 'import:%') AS is_import,
+               NOT EXISTS (
+                 SELECT 1
+                   FROM ludy_email.consent_event stop_ce
+                  WHERE stop_ce.org_id = v_tok.org_id
+                    AND stop_ce.contact_point_id = v_tok.contact_point_id
+                    AND stop_ce.topic_id = v_tok.topic_id
+                    AND stop_ce.created_at <= v_tok.created_at
+                    AND (
+                      stop_ce.action IN ('opt_out', 'confirm')
+                      OR (stop_ce.action = 'opt_in' AND stop_ce.basis <> 'double_opt_in')
+                    )
+                    AND (stop_ce.created_at, stop_ce.id) > (ce.created_at, ce.id)
+               ) AS is_live
+          FROM ludy_email.consent_event ce
+         WHERE ce.org_id = v_tok.org_id
+           AND ce.contact_point_id = v_tok.contact_point_id
+           AND ce.topic_id = v_tok.topic_id
+           AND ce.action = 'opt_in'
+           AND ce.basis = 'double_opt_in'
+           AND ce.created_at <= v_tok.created_at
+      ) AS sub;
     IF v_origin_event_id IS NULL THEN
       RETURN NULL;
     END IF;
@@ -1094,6 +1099,10 @@ BEGIN
       v_audit_changed := true;
     END IF;
   ELSIF p_action = 'preferences' THEN
+    -- Serialize with emailTopicCreate/emailTopicUpdate so topic default toggles and FOR SHARE preference snapshots never deadlock.
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+      pg_catalog.hashtextextended('ludy_email.topic:' || p_org_id::text, 0)
+    );
     v_expected_prefs_version := NULLIF(pg_catalog.current_setting('ludy_email.expected_prefs_version', true), '');
     IF v_expected_prefs_version IS NOT NULL THEN
       SELECT pg_catalog.substr(
@@ -1140,6 +1149,7 @@ BEGIN
         FROM ludy_email.topic tp
        WHERE tp.org_id = p_org_id
          AND tp.id = ANY (v_opt_out_ids)
+       ORDER BY tp.id ASC
     LOOP
       SELECT s.id, s.status INTO v_sub_id, v_sub_status
         FROM ludy_email.subscription s
@@ -1195,6 +1205,7 @@ BEGIN
            AND tp.archived_at IS NULL
            AND tp.id = ANY (v_opt_in_ids)
            AND NOT (tp.id = ANY (v_opt_out_ids))
+         ORDER BY tp.id ASC
       LOOP
         SELECT s.id, s.status INTO v_sub_id, v_sub_status
           FROM ludy_email.subscription s

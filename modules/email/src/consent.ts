@@ -364,6 +364,7 @@ export const emailTopicCreate = defineCommand({
   handler: async (ctx, input): Promise<EmailTopic> => {
     const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
     if (input.isDefault) {
+      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_email.topic:${ctx.orgId}`}, 0))`.execute(ctx.trx);
       await ctx.trx
         .updateTable('ludy_email.topic')
         .set({ is_default: false, updated_at: ctx.now })
@@ -412,6 +413,7 @@ export const emailTopicUpdate = defineCommand({
   access: MANAGERS,
   writes: [tableWrite(emailManifest.tables, 'ludy_email', 'topic', ['name', 'preference_text', 'is_default', 'archived_at', 'updated_at'])],
   handler: async (ctx, input): Promise<EmailTopic> => {
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_email.topic:${ctx.orgId}`}, 0))`.execute(ctx.trx);
     const before = await ctx.trx
       .selectFrom('ludy_email.topic')
       .select(['id', 'name', 'preference_text', 'is_default', 'archived_at'])
@@ -1740,13 +1742,24 @@ export const emailOptInTokenIssue = defineCommand({
       ) {
         throw new DomainError('OPT_IN_SUPERSEDED', 409, 'Yêu cầu xác nhận đã hết hiệu lực hoặc bị thay thế');
       }
-      if (!expectedEventId && mailRow.source_consent_event_id) {
+      if (mailRow.source_consent_event_id) {
+        if (expectedEventId && expectedEventId !== mailRow.source_consent_event_id) {
+          throw new DomainError('OPT_IN_SUPERSEDED', 409, 'Yêu cầu xác nhận đã hết hiệu lực hoặc bị thay thế');
+        }
         expectedEventId = mailRow.source_consent_event_id;
-      }
-      if (!expectedEventId) {
+      } else {
         const legacyCheck = await ctx.trx
           .selectFrom('ludy_kernel.mail_message as m1')
           .select([
+            sql<number>`(
+              SELECT pg_catalog.count(*)::int
+                FROM ludy_email.consent_event ce
+               WHERE ce.org_id = ${ctx.orgId}::uuid
+                 AND ce.contact_point_id = ${input.contactPointId}::uuid
+                 AND ce.topic_id = ${input.topicId}::uuid
+                 AND ce.action = 'opt_in'
+                 AND ce.basis = 'double_opt_in'
+            )`.as('total_doi_count'),
             sql<number>`(
               SELECT pg_catalog.count(*)::int
                 FROM ludy_email.consent_event ce
@@ -1786,6 +1799,7 @@ export const emailOptInTokenIssue = defineCommand({
         if (
           !legacyCheck ||
           mailRow.source_id !== input.topicId ||
+          Number(legacyCheck.total_doi_count) !== 1 ||
           Number(legacyCheck.unambiguous_doi_count) !== 1 ||
           legacyCheck.has_newer ||
           !latestEvent?.source.startsWith('import:')

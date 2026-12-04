@@ -3958,6 +3958,7 @@ export interface KernelMailSuppressionTable {
   lifted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   lifted_by: string | null;
   lift_reason: string | null;
+  last_unsubscribed_at: ColumnType<Date | null, Date | string | null, NotGranted>;
 }
 
 /** ludy_kernel.mcp_member_table */

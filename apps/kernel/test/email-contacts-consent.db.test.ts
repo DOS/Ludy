@@ -1270,6 +1270,26 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       ),
     ).rejects.toMatchObject({ code: 'OPT_IN_SUPERSEDED', status: 409 });
 
+    // Passing an older messageId together with a newer registration's expectedEventId must still reject.
+    const rapidHistory = await api.query<{ events: Array<{ id: string }> }>(
+      'email.consent.history',
+      { contactPointId: rapidCp.id },
+      { actor: asUser(a.userId), orgId: a.orgId },
+    );
+    await expect(
+      worker.execute(
+        'email.opt_in_token.issue',
+        {
+          contactPointId: rapidCp.id,
+          topicId: topic.id,
+          messageId: rapidMails[0]!.id,
+          expectedEventId: rapidHistory.events[0]!.id,
+          wrapKey: 'd'.repeat(64),
+        },
+        { actor: SYSTEM, orgId: a.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'OPT_IN_SUPERSEDED', status: 409 });
+
     // 4. Form/consent version binding across GET /-/f/:form and POST /-/f/:form.
     const formRow = (await api.query<{ forms: EmailSignupForm[] }>('email.signup_form.list', {}, { actor: asUser(a.userId), orgId: a.orgId })).forms.find(
       (f) => f.slug === doiSlug,
@@ -1572,6 +1592,34 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
         [orgId, csvRetryCpId, topic.id, csvRetryTok1, csvRetryTok2],
       );
 
+      // Seed a pre-upgrade ambiguous multi-import history (import #1 -> opt_out -> import #2 -> legacy token
+      // emitted later without consent_event_id); backfill must invalidate it instead of binding it to import #2.
+      const csvAmbCpId = randomUUID();
+      const csvAmbPartyId = randomUUID();
+      const csvAmbTok = 'a'.repeat(64);
+      await upgAdmin(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, source_trust)
+         VALUES ($1, $2, 'person', 'CSV Ambiguous', 'csv-ambig-legacy@example.com', 'external')`,
+        [orgId, csvAmbPartyId],
+      );
+      await upgAdmin(
+        `INSERT INTO ludy_kernel.contact_point (org_id, id, party_id, kind, value_norm, source_trust)
+         VALUES ($1, $2, $3, 'email', 'csv-ambig-legacy@example.com', 'external')`,
+        [orgId, csvAmbCpId, csvAmbPartyId],
+      );
+      await upgAdmin(
+        `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence, occurred_at, created_at)
+         VALUES ($1, $2, $3, 'opt_in', 'double_opt_in', 'import:system', '{"consentTextVersion":"v1"}'::jsonb, now() - interval '6 minutes', now() - interval '6 minutes'),
+                ($1, $2, $3, 'opt_out', 'api', 'unsubscribe:one_click', '{}'::jsonb, now() - interval '5 minutes', now() - interval '5 minutes'),
+                ($1, $2, $3, 'opt_in', 'double_opt_in', 'import:system', '{"consentTextVersion":"v1"}'::jsonb, now() - interval '4 minutes', now() - interval '4 minutes')`,
+        [orgId, csvAmbCpId, topic.id],
+      );
+      await upgAdmin(
+        `INSERT INTO ludy_email.opt_in_token (org_id, contact_point_id, topic_id, token_sha256, source, consent_text_version, expires_at, created_at)
+         VALUES ($1, $2, $3, $4, 'import:system', 'v1', now() + interval '1 day', now() - interval '30 seconds')`,
+        [orgId, csvAmbCpId, topic.id, csvAmbTok],
+      );
+
       await upgAppPool.end();
       upgAppPool = undefined;
 
@@ -1669,6 +1717,29 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       expect(csvRetryRowsAfterUpgrade[1]?.consent_event_id).toBe(csvRetryEventId);
       expect(csvRetryRowsAfterUpgrade[0]?.consumed_at).toBeNull();
       expect(csvRetryRowsAfterUpgrade[1]?.consumed_at).toBeNull();
+
+      const [csvAmbAfterUpgrade] = await upgAdmin<{ consent_event_id: string | null; consumed_at: Date | null }>(
+        `SELECT consent_event_id, consumed_at
+           FROM ludy_email.opt_in_token
+          WHERE org_id = $1 AND token_sha256 = $2`,
+        [orgId, csvAmbTok],
+      );
+      expect(csvAmbAfterUpgrade?.consent_event_id).toBeNull();
+      expect(csvAmbAfterUpgrade?.consumed_at).not.toBeNull();
+
+      // Even before backfill consumes it, signup_form_confirm rejects an un-backfilled import:% token
+      // whenever 2+ prior double_opt_in events exist for (org, contact_point, topic).
+      const csvAmbLiveTok = '1'.repeat(64);
+      await upgAdmin(
+        `INSERT INTO ludy_email.opt_in_token (org_id, contact_point_id, topic_id, token_sha256, source, consent_text_version, expires_at, created_at)
+         VALUES ($1, $2, $3, $4, 'import:system', 'v1', now() + interval '1 day', now())`,
+        [orgId, csvAmbCpId, topic.id, csvAmbLiveTok],
+      );
+      const [ambConfirmResult] = await upgAdmin<{ signup_form_confirm: unknown }>(
+        `SELECT ludy_email.signup_form_confirm($1)`,
+        [csvAmbLiveTok],
+      );
+      expect(ambConfirmResult?.signup_form_confirm).toBeNull();
 
       // Retrying the same pre-upgrade CSV request post-upgrade (mail_id now set, source_id = consent_event_id)
       // keeps pre-upgrade attempt 1 valid alongside the post-upgrade retry token.
