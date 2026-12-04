@@ -376,8 +376,76 @@ jobs:
           docker run -d --name ludy-web -p 127.0.0.1:3000:3000 ludy-web:ci
           curl --silent --fail --output /dev/null --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:3000/
 
+      # The browser's system packages (35 MB of fonts and libraries) come from the runner's Ubuntu mirror with `apt-get`, and one run
+      # of the marketing-site job hung on them (#3756; the Playwright jobs of e2e.yml lost up to 10 min 47 s at 54 kB/s, and the browser download itself
+      # takes 7 s). The same cache and check as e2e.yml: the .deb files are cached by Playwright
+      # version and runner image: on a hit `apt-get` finds them in /var/cache/apt/archives and downloads nothing. apt itself only
+      # compares the size of a file it finds there, so the step after the restore checks the name and the SHA-256 of every cached
+      # file against the signed package index and deletes one that does not match (apt then fetches it again). Only a push to dev or
+      # main saves the cache (merged code); a pull request only restores it. Never add restore-keys, never save from a pull request,
+      # and never restore this cache in a job that holds a secret.
+      - name: Playwright version
+        id: playwright
+        run: |
+          echo "version=$(pnpm --filter @ludy/web exec playwright --version | grep -oE '[0-9]+(\.[0-9]+)+' | head -n1)" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}-$(uname -m)" >> "$GITHUB_OUTPUT"
+
+      # The cache action runs as the runner user: it can only put the files in this directory when the runner owns it (apt, as root, still writes there).
+      - name: Let the cache restore the apt packages
+        run: sudo chown "$(id -un)" /var/cache/apt/archives
+
+      # Pull requests only read the cache; a push to dev or main saves it (below), so a pull request can never fill it.
+      - name: Restore the cached apt packages
+        id: browser-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /var/cache/apt/archives/*.deb
+          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.image }}-${{ steps.playwright.outputs.version }}
+
+      # A file is deleted unless its name is the one apt gives the package named inside it, and its SHA-256 is the one the signed package
+      # index lists for that package, version and architecture. The browser itself (7 s to download) is not cached: nothing checks it.
+      - name: Check the cached apt packages against the package index
+        if: steps.browser-cache.outputs.cache-hit == 'true'
+        run: |
+          shopt -s nullglob
+          sudo apt-get update -qq
+          for deb in /var/cache/apt/archives/*.deb; do
+            fields=$(dpkg-deb -f "$deb" Package Architecture Version 2>/dev/null || true)
+            IFS='|' read -r p a v <<< "$(printf '%s\n' "$fields" | awk -F': ' '/^Package:/ { p = $2 } /^Architecture:/ { a = $2 } /^Version:/ { v = $2 } END { print p "|" a "|" v }')"
+            base=$(basename "$deb")
+            want=''
+            if [[ "$p" =~ ^[a-z0-9][a-z0-9+.-]+$ ]] && [ -n "$a" ] && [ -n "$v" ]; then
+              # Ubuntu 26.04 publishes some packages for an architecture variant (amd64v3): the package says amd64, the file name says amd64v3.
+              case "$base" in
+                "${p}_${v//:/%3a}_${a}.deb" | "${p}_${v//:/%3a}_${a}"v[0-9].deb)
+                  variant=${base#"${p}_${v//:/%3a}_"}
+                  variant=${variant%.deb}
+                  # An architecture-all package is listed under amd64 and amd64v3 too (the index of each carries its own record).
+                  specs="$a $variant"
+                  if [ "$a" = all ]; then specs="$specs amd64 amd64v3"; fi
+                  want=$(for s in $specs; do apt-cache show "$p:$s=$v"; done 2>/dev/null | awk '/^SHA256:/ { print $2 }' | sort -u || true)
+                  ;;
+              esac
+            fi
+            have=$(sha256sum "$deb" | awk '{ print $1 }')
+            # Fail closed: a file whose hash cannot be read, or that has no listed hash, is deleted.
+            if [ -z "$have" ] || [ -z "$want" ] || ! printf '%s\n' "$want" | grep -qxF -- "$have"; then
+              echo "Dropping $base: it is not a file the package index lists under that name (package $p $v $a, index SHA-256 ${want:-none}, file $have)"
+              apt-cache show "$p:$a=$v" 2>&1 | grep -E '^(E|Architecture|Filename|SHA256):' | sed 's/^/    /' || true
+              sudo rm -f "$deb"
+            fi
+          done
+
       - name: Install Chromium
         run: pnpm --filter @ludy/web exec playwright install --with-deps chromium
+
+      # Only a push to dev or main saves the packages the install fetched (a hit saves nothing).
+      - name: Save the apt packages for the next runs
+        if: github.event_name == 'push' && steps.browser-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /var/cache/apt/archives/*.deb
+          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.image }}-${{ steps.playwright.outputs.version }}
 
       - name: axe and language checks
         if: matrix.part.suite == 'a11y'
@@ -435,8 +503,76 @@ jobs:
       - name: Manifest permissions match the fixed list
         run: pnpm --filter @ludy/extension check:manifest
 
+      # The browser's system packages (35 MB of fonts and libraries) come from the runner's Ubuntu mirror with `apt-get`, and one run
+      # of the marketing-site job hung on the same packages (#3756; this job installs them too; the Playwright jobs of e2e.yml lost up to 10 min 47 s at 54 kB/s, and the browser download itself
+      # takes 7 s). The same cache and check as e2e.yml: the .deb files are cached by Playwright
+      # version and runner image: on a hit `apt-get` finds them in /var/cache/apt/archives and downloads nothing. apt itself only
+      # compares the size of a file it finds there, so the step after the restore checks the name and the SHA-256 of every cached
+      # file against the signed package index and deletes one that does not match (apt then fetches it again). Only a push to dev or
+      # main saves the cache (merged code); a pull request only restores it. Never add restore-keys, never save from a pull request,
+      # and never restore this cache in a job that holds a secret.
+      - name: Playwright version
+        id: playwright
+        run: |
+          echo "version=$(pnpm --filter @ludy/extension exec playwright --version | grep -oE '[0-9]+(\.[0-9]+)+' | head -n1)" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}-$(uname -m)" >> "$GITHUB_OUTPUT"
+
+      # The cache action runs as the runner user: it can only put the files in this directory when the runner owns it (apt, as root, still writes there).
+      - name: Let the cache restore the apt packages
+        run: sudo chown "$(id -un)" /var/cache/apt/archives
+
+      # Pull requests only read the cache; a push to dev or main saves it (below), so a pull request can never fill it.
+      - name: Restore the cached apt packages
+        id: browser-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /var/cache/apt/archives/*.deb
+          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.image }}-${{ steps.playwright.outputs.version }}
+
+      # A file is deleted unless its name is the one apt gives the package named inside it, and its SHA-256 is the one the signed package
+      # index lists for that package, version and architecture. The browser itself (7 s to download) is not cached: nothing checks it.
+      - name: Check the cached apt packages against the package index
+        if: steps.browser-cache.outputs.cache-hit == 'true'
+        run: |
+          shopt -s nullglob
+          sudo apt-get update -qq
+          for deb in /var/cache/apt/archives/*.deb; do
+            fields=$(dpkg-deb -f "$deb" Package Architecture Version 2>/dev/null || true)
+            IFS='|' read -r p a v <<< "$(printf '%s\n' "$fields" | awk -F': ' '/^Package:/ { p = $2 } /^Architecture:/ { a = $2 } /^Version:/ { v = $2 } END { print p "|" a "|" v }')"
+            base=$(basename "$deb")
+            want=''
+            if [[ "$p" =~ ^[a-z0-9][a-z0-9+.-]+$ ]] && [ -n "$a" ] && [ -n "$v" ]; then
+              # Ubuntu 26.04 publishes some packages for an architecture variant (amd64v3): the package says amd64, the file name says amd64v3.
+              case "$base" in
+                "${p}_${v//:/%3a}_${a}.deb" | "${p}_${v//:/%3a}_${a}"v[0-9].deb)
+                  variant=${base#"${p}_${v//:/%3a}_"}
+                  variant=${variant%.deb}
+                  # An architecture-all package is listed under amd64 and amd64v3 too (the index of each carries its own record).
+                  specs="$a $variant"
+                  if [ "$a" = all ]; then specs="$specs amd64 amd64v3"; fi
+                  want=$(for s in $specs; do apt-cache show "$p:$s=$v"; done 2>/dev/null | awk '/^SHA256:/ { print $2 }' | sort -u || true)
+                  ;;
+              esac
+            fi
+            have=$(sha256sum "$deb" | awk '{ print $1 }')
+            # Fail closed: a file whose hash cannot be read, or that has no listed hash, is deleted.
+            if [ -z "$have" ] || [ -z "$want" ] || ! printf '%s\n' "$want" | grep -qxF -- "$have"; then
+              echo "Dropping $base: it is not a file the package index lists under that name (package $p $v $a, index SHA-256 ${want:-none}, file $have)"
+              apt-cache show "$p:$a=$v" 2>&1 | grep -E '^(E|Architecture|Filename|SHA256):' | sed 's/^/    /' || true
+              sudo rm -f "$deb"
+            fi
+          done
+
       - name: Install Chromium
         run: pnpm --filter @ludy/extension exec playwright install --with-deps chromium
+
+      # Only a push to dev or main saves the packages the install fetched (a hit saves nothing).
+      - name: Save the apt packages for the next runs
+        if: github.event_name == 'push' && steps.browser-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /var/cache/apt/archives/*.deb
+          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.image }}-${{ steps.playwright.outputs.version }}
 
       - name: Load the unpacked extension in Chromium
         run: pnpm --filter @ludy/extension test:e2e -- --trace off
