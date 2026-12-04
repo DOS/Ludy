@@ -19,11 +19,13 @@ import { catalog } from '../src/i18n/runtime.ts';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 
-const PROJECT_ID = '10000000-0000-4000-8000-000000000001';
-const TASK_ID = '20000000-0000-4000-8000-000000000101';
-const DUP_TASK_ID = '20000000-0000-4000-8000-000000000202';
-const LABEL_BUG_ID = '30000000-0000-4000-8000-000000000001';
-const LABEL_EXPORT_ID = '30000000-0000-4000-8000-000000000002';
+const { PROJECT_ID, TASK_ID, DUP_TASK_ID, LABEL_BUG_ID, LABEL_EXPORT_ID } = vi.hoisted(() => ({
+  PROJECT_ID: '10000000-0000-4000-8000-000000000001',
+  TASK_ID: '20000000-0000-4000-8000-000000000101',
+  DUP_TASK_ID: '20000000-0000-4000-8000-000000000202',
+  LABEL_BUG_ID: '30000000-0000-4000-8000-000000000001',
+  LABEL_EXPORT_ID: '30000000-0000-4000-8000-000000000002',
+}));
 
 const queryClientState = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 const authState = vi.hoisted(() => ({ modules: ['kernel', 'projects'] as string[] }));

@@ -4,7 +4,7 @@
 //   2) Deterministic candidate filtering (open only, != target taskId, updated_at DESC + task_id ASC, cap 30) & labels (name ASC + id ASC, cap 50)
 //   3) Human WRITERS only: viewer 403, agent actor 403, #2604 private project 404, cross-org 404, archived project 409
 //   4) le_scope filtering: hidden legal-entity target task returns 404 and hidden entity tasks are excluded from the 30 candidates
-//   5) Zero leakage of ludy_notes.note / binary attachments / capacity / time rates and zero DB writes
+//   5) Zero leakage of notes / binary attachments / capacity / time rates and zero DB writes
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -174,26 +174,43 @@ suite('Projects Software Core Slice 3 DB (#6341, ADR-0064)', () => {
     });
 
     // GitHub prefix for taskKey verification on candidate tasks.
-    await exec(owner.userId, org.orgId, 'projects.github.binding.save', {
-      projectId,
-      githubEnabled: true,
-      taskKeyPrefix: 'SWC',
-      repoFullNames: [],
-    });
+    const ghConn = await rt.execute<{ connectionId: string }>(
+      'kernel.channel.connect',
+      {
+        provider: 'github_app',
+        externalAccountId: `inst-${randomUUID().slice(0, 8)}`,
+        displayName: 'acme-s3',
+        scopes: [],
+        expiresAt: null,
+        credential: { keyId: 'k1', envelope: 'AAECAwQFBgcICQoLDA0ODw==' },
+      },
+      { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'projects.github.binding.save',
+      {
+        projectId,
+        channelConnectionId: ghConn.connectionId,
+        githubEnabled: true,
+        taskKeyPrefix: 'SWC',
+      },
+      { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
 
-    // Legal entities for le_scope isolation testing.
+    // Legal entities for le_scope isolation testing (insert tasks directly with target legal_entity_id; immutable after insert).
     let leA = '';
     let leB = '';
     let targetTaskId = '';
     let hiddenTaskId = '';
-    let doneTaskId = '';
-    let cancelledTaskId = '';
-    let foreignProjectTaskId = '';
     const seededOpenIds: string[] = [];
 
     await withAdmin(async (c) => {
-      leA = (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [org.orgId])).rows[0]
-        ?.id as string;
+      leA = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhanh A', 'branch', $2) RETURNING id`,
+          [org.orgId, owner.userId],
+        )
+      ).rows[0]?.id as string;
       leB = (
         await c.query<{ id: string }>(
           `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhanh B', 'branch', $2) RETURNING id`,
@@ -206,90 +223,90 @@ suite('Projects Software Core Slice 3 DB (#6341, ADR-0064)', () => {
         [org.orgId, branchMember.userId, leA, owner.userId],
       );
 
-      // Secret note that MUST NEVER be read or returned by triage_suggest_source.
-      await c.query(
-        `INSERT INTO ludy_notes.note (org_id, title, body, created_by) VALUES ($1, 'Secret Note Title', 'TOP_SECRET_NOTE_PAYLOAD_DO_NOT_LEAK', $2)`,
-        [org.orgId, owner.userId],
-      );
-    });
+      // Target task in leA (tainted: true to prove taint bit propagates).
+      targetTaskId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.task (org_id, title, description, source, created_by_type, legal_entity_id, status, tainted)
+           VALUES ($1, 'Target XML export bug', 'Export breaks on multi-byte characters.', 'human', 'user', $2, 'todo', true)
+           RETURNING id`,
+          [org.orgId, leA],
+        )
+      ).rows[0]?.id as string;
 
-    // Target task in leA (tainted: true to prove taint bit propagates).
-    const createdTarget = await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
-      projectId,
-      title: 'Target XML export bug',
-      description: 'Export breaks on multi-byte characters.',
-    });
-    targetTaskId = createdTarget.taskId;
-    await withAdmin(async (c) => {
-      await c.query(`UPDATE ludy_kernel.task SET legal_entity_id = $1, tainted = true WHERE org_id = $2 AND id = $3`, [
-        leA,
-        org.orgId,
-        targetTaskId,
-      ]);
-    });
+      // Hidden open task in leB.
+      hiddenTaskId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type, legal_entity_id, status, updated_at)
+           VALUES ($1, 'HIDDEN_ENTITY_B_TASK', 'human', 'user', $2, 'todo', '2028-02-01T00:00:00.000Z')
+           RETURNING id`,
+          [org.orgId, leB],
+        )
+      ).rows[0]?.id as string;
 
-    // Hidden open task in leB.
-    const createdHidden = await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
-      projectId,
-      title: 'HIDDEN_ENTITY_B_TASK',
-    });
-    hiddenTaskId = createdHidden.taskId;
-    await withAdmin(async (c) => {
-      await c.query(
-        `UPDATE ludy_kernel.task SET legal_entity_id = $1, updated_at = '2028-02-01T00:00:00.000Z' WHERE org_id = $2 AND id = $3`,
-        [leB, org.orgId, hiddenTaskId],
-      );
-    });
-
-    // Done & cancelled tasks (must be excluded from candidateTasks).
-    const createdDone = await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
-      projectId,
-      title: 'EXCLUDED_DONE_TASK',
-    });
-    doneTaskId = createdDone.taskId;
-    const createdCancelled = await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
-      projectId,
-      title: 'EXCLUDED_CANCELLED_TASK',
-    });
-    cancelledTaskId = createdCancelled.taskId;
-    await withAdmin(async (c) => {
-      await c.query(`UPDATE ludy_kernel.task SET status = 'done' WHERE org_id = $1 AND id = $2`, [org.orgId, doneTaskId]);
-      await c.query(`UPDATE ludy_kernel.task SET status = 'cancelled' WHERE org_id = $1 AND id = $2`, [
-        org.orgId,
-        cancelledTaskId,
-      ]);
-    });
-
-    // Task inside another project (must fail with TASK_NOT_FOUND when queried against projectId).
-    const createdOtherProj = await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
-      projectId: otherProjectId,
-      title: 'Other project task',
-    });
-    foreignProjectTaskId = createdOtherProj.taskId;
-
-    // Seed 35 open tasks in leA with controlled timestamps (including tied updated_at on two newest tasks).
-    for (let i = 0; i < 35; i += 1) {
-      const created = await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
-        projectId,
-        title: `Open candidate ${String(i).padStart(2, '0')}`,
-      });
-      seededOpenIds.push(created.taskId);
-    }
-
-    const tieTaskIds = [seededOpenIds[0]!, seededOpenIds[1]!].sort();
-    await withAdmin(async (c) => {
-      for (let i = 0; i < seededOpenIds.length; i += 1) {
+      // Seed 35 open tasks in leA with controlled timestamps (including tied updated_at on two newest tasks).
+      for (let i = 0; i < 35; i += 1) {
         const ts =
           i < 2
             ? '2028-01-31T00:00:00.000Z'
             : new Date(Date.UTC(2028, 0, 30, 0, 0, 0) - i * 60_000).toISOString();
-        await c.query(`UPDATE ludy_kernel.task SET legal_entity_id = $1, updated_at = $2 WHERE org_id = $3 AND id = $4`, [
-          leA,
-          ts,
-          org.orgId,
-          seededOpenIds[i],
-        ]);
+        const seededId = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type, legal_entity_id, status, updated_at)
+             VALUES ($1, $2, 'human', 'user', $3, 'todo', $4)
+             RETURNING id`,
+            [org.orgId, `Open candidate ${String(i).padStart(2, '0')}`, leA, ts],
+          )
+        ).rows[0]?.id as string;
+        seededOpenIds.push(seededId);
       }
+    });
+
+    await exec(owner.userId, org.orgId, 'projects.task.add', { projectId, taskId: targetTaskId });
+    await exec(owner.userId, org.orgId, 'projects.task.add', { projectId, taskId: hiddenTaskId });
+    for (const seededId of seededOpenIds) {
+      await exec(owner.userId, org.orgId, 'projects.task.add', { projectId, taskId: seededId });
+    }
+    const tieTaskIds = [seededOpenIds[0]!, seededOpenIds[1]!].sort();
+
+    // Seed secret attachment on targetTaskId (must never leak in triage_suggest_source).
+    const secretAttachmentId = randomUUID();
+    const targetProjectTaskId = await withAdmin(async (c) => {
+      const r = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_projects.project_task WHERE org_id = $1 AND project_id = $2 AND task_id = $3`,
+        [org.orgId, projectId, targetTaskId],
+      );
+      return r.rows[0]!.id;
+    });
+    await exec(owner.userId, org.orgId, 'projects.task.attachment.create', {
+      attachmentId: secretAttachmentId,
+      projectId,
+      projectTaskId: targetProjectTaskId,
+      filename: 'TOP_SECRET_ATTACHMENT_DO_NOT_LEAK.pdf',
+      contentType: 'application/pdf',
+      sizeBytes: 128,
+      sha256: 'a'.repeat(64),
+      storageKey: `projects/${org.orgId}/${secretAttachmentId}`,
+    });
+
+    // Done & cancelled tasks (must be excluded from candidateTasks).
+    const { taskId: doneTaskId } = await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
+      projectId,
+      title: 'EXCLUDED_DONE_TASK',
+      assigneePositionId: null,
+      status: 'done',
+    });
+    const { taskId: cancelledTaskId } = await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
+      projectId,
+      title: 'EXCLUDED_CANCELLED_TASK',
+      assigneePositionId: null,
+      status: 'cancelled',
+    });
+
+    // Task inside another project (must fail with TASK_NOT_FOUND when queried against projectId).
+    const { taskId: foreignProjectTaskId } = await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
+      projectId: otherProjectId,
+      title: 'Other project task',
+      assigneePositionId: null,
     });
 
     const snapshotCounts = async () =>
@@ -399,7 +416,7 @@ suite('Projects Software Core Slice 3 DB (#6341, ADR-0064)', () => {
     );
     expect(ownerSource.candidateTasks).toHaveLength(30);
     expect(ownerSource.candidateTasks[0]?.taskId).toBe(hiddenTaskId);
-    expect(JSON.stringify(ownerSource)).not.toContain('TOP_SECRET_NOTE_PAYLOAD_DO_NOT_LEAK');
+    expect(JSON.stringify(ownerSource)).not.toContain('TOP_SECRET_ATTACHMENT_DO_NOT_LEAK');
 
     // 4. Zero DB writes occurred during read-only source queries.
     const afterCounts = await snapshotCounts();

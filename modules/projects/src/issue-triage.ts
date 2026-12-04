@@ -50,7 +50,7 @@ export const projectIssueTriageSuggestSource = defineQuery({
   access: WRITERS,
   async handler(ctx, input): Promise<ProjectIssueTriageSuggestSource> {
     userOf(ctx.actor);
-    if (!WRITERS.includes(ctx.role)) {
+    if (!ctx.role || !WRITERS.includes(ctx.role)) {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên viết mới dùng được gợi ý phân loại của Vy');
     }
 

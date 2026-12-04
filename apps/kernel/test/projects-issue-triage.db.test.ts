@@ -94,12 +94,12 @@ suite('Projects Issue Triage AI + DB Integration (#6341)', () => {
     );
     const dupTask = await rt.execute<{ taskId: string }>(
       'projects.task.create',
-      { projectId, title: 'Fix PDF invoice header alignment' },
+      { projectId, title: 'Fix PDF invoice header alignment', assigneePositionId: null },
       { actor: asUser(userId), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
     const targetTask = await rt.execute<{ taskId: string }>(
       'projects.task.create',
-      { projectId, title: 'PDF invoice page cutoff bug', description: 'Footer vanishes on page 2.' },
+      { projectId, title: 'PDF invoice page cutoff bug', description: 'Footer vanishes on page 2.', assigneePositionId: null },
       { actor: asUser(userId), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
 
