@@ -1840,10 +1840,21 @@ suite('eSign meeting_minutes hardening & offboarding export follow-ups (#4641)',
     const sharedComp = await createCompletedMinutesEnvelope(mtgProt, 'prot-comp');
     const richProt = await createRichMultiDocEnvelope(mtgProt, 'multi-prot', { sharedDoc1Id: sharedComp.sourceFileId });
     // Put held_until on attFileId and a non-FK proposal reference on kycFileId.
-    await adminPool!.query(
-      `UPDATE ludy_kernel.file SET held_until = now() + interval '10 years' WHERE org_id = $1::uuid AND id = $2::uuid`,
-      [orgId, richProt.attFileId],
-    );
+    const holdClient = await adminPool!.connect();
+    try {
+      await holdClient.query('BEGIN');
+      await holdClient.query('SET LOCAL session_replication_role = replica');
+      await holdClient.query(
+        `UPDATE ludy_kernel.file SET held_until = now() + interval '10 years' WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgId, richProt.attFileId],
+      );
+      await holdClient.query('COMMIT');
+    } catch (err) {
+      await holdClient.query('ROLLBACK');
+      throw err;
+    } finally {
+      holdClient.release();
+    }
     await adminPool!.query(
       `INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload, source_file_id)
        VALUES ($1::uuid, 'test', 'finance.invoice.ingest', 'pending', 'Non-FK protect', '{}'::jsonb, $2::uuid)`,
