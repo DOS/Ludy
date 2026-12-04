@@ -54,6 +54,7 @@ import {
 } from '../../lib/sign-bulk-csv.ts';
 import { toast } from '../../lib/toast.ts';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
+import { VyInviteComposer } from './vy-invite-composer.tsx';
 import { StepUpPrompt } from '../two-factor.tsx';
 import { DataTable, Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
 
@@ -1553,6 +1554,18 @@ export function SignBulkWizard({
                 onChange={(e) => setMessage(e.target.value)}
               />
             </div>
+
+            <VyInviteComposer
+              docTitle={batchTitle.trim() || templateDetail?.template.title}
+              recipientRoleLabel={eligibility?.targetRole?.roleLabel}
+              showReminderToggle={false}
+              triggerTestId="sign-bulk-vy-invite-btn"
+              testIdPrefix="sign-bulk-vy-invite"
+              onApply={({ subject: nextSubject, message: nextMessage }) => {
+                setSubject(nextSubject);
+                setMessage(nextMessage);
+              }}
+            />
 
             <div className="space-y-2">
               <label htmlFor="sign-bulk-require-otp" className="flex min-h-11 cursor-pointer items-center gap-3 text-sm">
