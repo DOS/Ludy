@@ -23,6 +23,9 @@ const NOT_SHOWN: Record<string, string> = {
   CONSENT_MISSING: 'meetings live notes',
   LIVE_CLOSED: 'meetings live notes',
   LIVE_NOTES_NOT_ENABLED: 'meetings live notes',
+  // The meeting bot's start (#6080, ADR-0052 L4b-2): no screen sends meetings.bot.start yet (the start button is a later slice and words its own refusals), so the codes keep the kernel's own text.
+  BOT_OFF: 'meetings bot start',
+  BOT_PLATFORM_UNSUPPORTED: 'meetings bot start',
   // The live pane (#3110) words what it needs itself (its states and the budget and kill switch lines), so the codes of its commands stay the kernel's own text.
   LIVE_NO_AUDIO: 'meetings live notes',
   LIVE_NOTES_ALREADY_COPIED: 'meetings live notes',

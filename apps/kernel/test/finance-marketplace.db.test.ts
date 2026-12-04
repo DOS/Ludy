@@ -304,7 +304,7 @@ suite('marketplace order reports (#2515)', () => {
     const item = await makeItem(o, 'QC-1');
     await confirm(o, (await read(o, report(row('G1', 'Đang giao', 'QC-1', 2)))).fileId);
     const [ship] = await rows<{ id: string; order_line_id: string }>("SELECT id, order_line_id FROM ludy_finance.stock_move WHERE org_id = $1 AND order_move = 'ship'", [o.orgId]);
-    await expect(execute(o, 'finance.stock_move.reverse', { moveId: ship?.id })).rejects.toMatchObject({ code: 'STOCK_MOVE_ORDER_LINE' });
+    await expect(execute(o, 'finance.stock_move.reverse', { moveId: ship?.id, reason: 'Nhập nhầm' })).rejects.toMatchObject({ code: 'STOCK_MOVE_ORDER_LINE' });
     // Not even a row written straight to the table gets past the guard.
     await expect(
       rows("INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, reverses_move_id) VALUES ($1, $2, '2026-11-01', 2, 'reversal', $3)", [o.orgId, item, ship?.id]),
@@ -470,7 +470,7 @@ suite('marketplace order reports (#2515)', () => {
     await execute(o, 'finance.marketplace.assign', { lineId: assigned, itemId: item }, o.member);
     const [ship] = await rows<{ id: string }>("SELECT id FROM ludy_finance.stock_move WHERE org_id = $1 AND order_line_id = $2 AND order_move = 'ship'", [o.orgId, assigned]);
     // A reversal of the live shipment, by the app and by the table.
-    await expect(execute(o, 'finance.stock_move.reverse', { moveId: ship?.id }, o.member)).rejects.toMatchObject({ code: 'STOCK_MOVE_ORDER_LINE' });
+    await expect(execute(o, 'finance.stock_move.reverse', { moveId: ship?.id, reason: 'Nhập nhầm' }, o.member)).rejects.toMatchObject({ code: 'STOCK_MOVE_ORDER_LINE' });
     await expect(rows("INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, reverses_move_id) VALUES ($1, $2, '2026-11-01', 3, 'reversal', $3)", [o.orgId, item, ship?.id])).rejects.toThrow(/STOCK_ORDER_REVERSAL/);
     // The attempt goes up by one, and only while the live attempt has a shipment.
     await expect(rows('UPDATE ludy_finance.channel_order_line SET attempt = 2 WHERE org_id = $1 AND id = $2', [o.orgId, waiting])).rejects.toThrow(/CHANNEL_ORDER_ATTEMPT/);

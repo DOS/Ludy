@@ -779,6 +779,8 @@ const schema = z.object({
   MEETINGS_SUMMARY: z.enum(['on', 'off']).default('off'),
   // Ludy Desktop recording (ADR-0055 slice 3, #4516): off until #2585 legal answers are recorded. With this off, desktop tokens stay at no scope and reach /api/extension/me alone.
   MEETINGS_DESKTOP_CAPTURE: z.enum(['on', 'off']).default('off'),
+  // The meeting bot (ADR-0052 L4b, #6080): off until its slices exist and the owner's open questions are answered. With this off meetings.bot.start refuses with BOT_OFF and nothing else of Meetings changes.
+  MEETINGS_BOT: z.enum(['on', 'off']).default('off'),
   // The languages besides vi and en a member's Vy may translate a meeting INTO (E3, #3186): a comma-separated list from zh, ja, ko, empty (none) by default. Each is a separate switch because each needs a
   // native reader's check of its quality before a deployment offers it; it works only where MEETINGS_SUMMARY is on. An unknown name stops the boot, so a typo never silently leaves a language off.
   MEETINGS_TRANSLATION_LANGUAGES: optional.transform((value, ctx): readonly TranslationFlaggedTarget[] => {

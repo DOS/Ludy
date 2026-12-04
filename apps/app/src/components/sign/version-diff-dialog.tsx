@@ -104,19 +104,23 @@ export function VersionDiffDialog({
     }
   };
 
+  const selectableEnvelopes = existingEnvelopes.filter((e) => e.sourceFileId !== null);
+
   const compareMutation = useMutation({
     mutationFn: async () => {
-      const env1 = existingEnvelopes.find((e) => e.id === envIdV1) ?? null;
-      const env2 = existingEnvelopes.find((e) => e.id === envIdV2) ?? null;
-      if ((!env1 && !fileV1) || (!env2 && !fileV2)) {
+      const env1 = selectableEnvelopes.find((e) => e.id === envIdV1) ?? null;
+      const env2 = selectableEnvelopes.find((e) => e.id === envIdV2) ?? null;
+      const fileIdV1 = env1?.sourceFileId ?? null;
+      const fileIdV2 = env2?.sourceFileId ?? null;
+      if ((!fileIdV1 && !fileV1) || (!fileIdV2 && !fileV2)) {
         throw new Error(t('missingBothError'));
       }
 
-      const bytesV1 = env1
-        ? await downloadSignPdfBytes(env1.sourceFileId)
+      const bytesV1 = fileIdV1
+        ? await downloadSignPdfBytes(fileIdV1)
         : new Uint8Array(await fileV1!.arrayBuffer());
-      const bytesV2 = env2
-        ? await downloadSignPdfBytes(env2.sourceFileId)
+      const bytesV2 = fileIdV2
+        ? await downloadSignPdfBytes(fileIdV2)
         : new Uint8Array(await fileV2!.arrayBuffer());
 
       const rawPagesV1 = await extractPdfPagesText(bytesV1);
@@ -130,8 +134,8 @@ export function VersionDiffDialog({
       const compared = await signApi.comparePdfVersions({
         titleV1,
         titleV2,
-        ...(env1 ? { fileIdV1: env1.sourceFileId } : {}),
-        ...(env2 ? { fileIdV2: env2.sourceFileId } : {}),
+        ...(fileIdV1 ? { fileIdV1 } : {}),
+        ...(fileIdV2 ? { fileIdV2 } : {}),
         pagesV1,
         pagesV2,
         includeAi: includeAiNow,
@@ -139,7 +143,7 @@ export function VersionDiffDialog({
 
       setResolvedV2Source({
         title: titleV2,
-        ...(env2 ? { existingFileId: env2.sourceFileId } : {}),
+        ...(fileIdV2 ? { existingFileId: fileIdV2 } : {}),
         ...(fileV2 ? { uploadedFile: fileV2 } : {}),
       });
       return compared;
@@ -206,7 +210,7 @@ export function VersionDiffDialog({
                   data-testid="sign-diff-file-v1"
                 />
               </div>
-              {existingEnvelopes.length > 0 ? (
+              {selectableEnvelopes.length > 0 ? (
                 <div className="space-y-1">
                   <Label htmlFor="sign-diff-env-v1">{t('sourceExistingOption')}</Label>
                   <NativeSelect
@@ -219,7 +223,7 @@ export function VersionDiffDialog({
                     }}
                   >
                     <NativeSelectOption value="">{t('sourceNoneOption')}</NativeSelectOption>
-                    {existingEnvelopes.map((env) => (
+                    {selectableEnvelopes.map((env) => (
                       <NativeSelectOption key={env.id} value={env.id}>
                         {env.title}
                       </NativeSelectOption>
@@ -242,7 +246,7 @@ export function VersionDiffDialog({
                   data-testid="sign-diff-file-v2"
                 />
               </div>
-              {existingEnvelopes.length > 0 ? (
+              {selectableEnvelopes.length > 0 ? (
                 <div className="space-y-1">
                   <Label htmlFor="sign-diff-env-v2">{t('sourceExistingOption')}</Label>
                   <NativeSelect
@@ -255,7 +259,7 @@ export function VersionDiffDialog({
                     }}
                   >
                     <NativeSelectOption value="">{t('sourceNoneOption')}</NativeSelectOption>
-                    {existingEnvelopes.map((env) => (
+                    {selectableEnvelopes.map((env) => (
                       <NativeSelectOption key={env.id} value={env.id}>
                         {env.title}
                       </NativeSelectOption>

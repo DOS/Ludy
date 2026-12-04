@@ -394,7 +394,7 @@ export const vaultPageIndexJobData = defineQuery({
         sourceSha256: doc.source_sha256,
       };
     }
-    if (input.docIndex !== 1 || env.inspect_status !== 'passed') return null;
+    if (input.docIndex !== 1 || env.inspect_status !== 'passed' || !env.source_storage_key || !env.source_generation) return null;
     return {
       envelopeId: env.id,
       documentId: null,
