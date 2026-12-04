@@ -50,9 +50,11 @@ suite('who is told when a channel connection expires, as it is today (#2524)', (
     const { orgId } = await createOrg(rt, asUser(owner), `Org ${randomUUID().slice(0, 6)}`);
     const roles = { admin: await person('admin'), member: await person('member'), viewer: await person('viewer') };
     const role = { admin: 'admin', member: 'member', viewer: 'viewer' } as const;
-    for (const [key, id] of Object.entries(roles)) {
-      await admin((c) => c.query('INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)', [orgId, id, role[key as keyof typeof role]]));
-    }
+    await admin(async (c) => {
+      for (const [key, id] of Object.entries(roles)) {
+        await c.query('INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)', [orgId, id, role[key as keyof typeof role]]);
+      }
+    });
     return { orgId, owner, ...roles };
   }
 
@@ -136,7 +138,8 @@ suite('who is told when a channel connection expires, as it is today (#2524)', (
     expect(told.map((n) => n.user_id)).not.toContain(o.member);
     expect(told.map((n) => n.user_id)).not.toContain(o.viewer);
     // By the platform's id only: no name and no account.
-    expect(told[0]?.detail).toEqual({ provider: 'meta_ads' });
+    expect(told).toHaveLength(2);
+    for (const notice of told) expect(notice.detail).toEqual({ provider: 'meta_ads' });
   });
 
   it.each(['bank_sepay', 'bank_tingee', 'bank_sandbox', 'marketplace_lazada', 'marketplace_tiktok_shop', 'marketplace_shopee'])(
