@@ -1,10 +1,126 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Where the pieces go: the kernel's chunk endpoint (L4b-3, #6081), which is not built yet. This is the one place it is wired when it is: `createSink` turns the grant's opaque token into a ChunkSink that posts a piece
-// and answers stored, duplicate, refused (a 401, 403, 404, 409 or 410: the grant is spent, revoked or the meeting is closed) or retry (a 429 or a 5xx or a network error). Until then it answers null, and main.ts
-// stops before it opens a stream it could hand nowhere.
+// Where the pieces go: the kernel's bot endpoints (L4b-3, #6081). `exchangeGrant` redeems the single-use grant token once for a session bearer token, and `createHttpSink` posts each WAV piece in order and maps the HTTP answer to stored, duplicate, refused or retry.
 import type { BotGrant } from './grant.ts';
-import type { ChunkSink } from './session.ts';
+import type { ChunkSink, Piece, SinkAnswer } from './session.ts';
 
-export function createSink(_grant: BotGrant): ChunkSink | null {
-  return null;
+export const EXCHANGE_TIMEOUT_MS = 10_000;
+// Strictly below SINK_TIMEOUT_MS (15_000 ms) in session.ts so a timed-out HTTP call settles cleanly before the session piece timer fires.
+export const CHUNK_TIMEOUT_MS = 12_000;
+export const EXCHANGE_TOKEN_FORMAT = /^[A-Za-z0-9_-]{43}$/;
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const baseOf = (kernelUrl: URL): string => kernelUrl.toString().replace(/\/+$/, '');
+const discardBody = (response: Response): void => {
+  void response.body?.cancel().catch(() => undefined);
+};
+
+export type ExchangeResult = { ok: true; token: string } | { ok: false; reason: 'GRANT_REFUSED' | 'SINK_FAILED' };
+
+export async function exchangeGrant(grant: BotGrant, kernelUrl: URL, fetchImpl: typeof fetch = fetch): Promise<ExchangeResult> {
+  if (!grant.meetingId || !EXCHANGE_TOKEN_FORMAT.test(grant.sinkToken)) {
+    return { ok: false, reason: 'GRANT_REFUSED' };
+  }
+  const url = `${baseOf(kernelUrl)}/api/bot/exchange`;
+  let response: Response;
+  try {
+    response = await fetchImpl(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ grant: grant.sinkToken, meetingId: grant.meetingId }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(EXCHANGE_TIMEOUT_MS),
+    });
+  } catch {
+    return { ok: false, reason: 'SINK_FAILED' };
+  }
+  if (response.status === 401 || response.status === 403 || response.status === 404) {
+    discardBody(response);
+    return { ok: false, reason: 'GRANT_REFUSED' };
+  }
+  if (response.status !== 200) {
+    discardBody(response);
+    return { ok: false, reason: 'SINK_FAILED' };
+  }
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    return { ok: false, reason: 'SINK_FAILED' };
+  }
+  if (!isRecord(data) || typeof data.token !== 'string' || !EXCHANGE_TOKEN_FORMAT.test(data.token)) {
+    return { ok: false, reason: 'SINK_FAILED' };
+  }
+  return { ok: true, token: data.token };
+}
+
+export interface HttpSinkOptions {
+  kernelUrl: URL;
+  token: string;
+  fetchImpl?: typeof fetch | undefined;
+}
+
+export function createHttpSink({ kernelUrl, token, fetchImpl = fetch }: HttpSinkOptions): ChunkSink {
+  const baseUrl = baseOf(kernelUrl);
+  return {
+    async send(piece: Piece): Promise<SinkAnswer> {
+      const url = `${baseUrl}/api/bot/chunk?seq=${piece.seq}&lengthSeconds=${piece.lengthSeconds}`;
+      let response: Response;
+      try {
+        response = await fetchImpl(url, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${token}`,
+            'content-type': 'audio/wav',
+            'content-length': String(piece.bytes.byteLength),
+          },
+          // Fixed Buffer view so Node fetch sends Content-Length without chunked Transfer-Encoding.
+          body: Buffer.from(piece.bytes.buffer, piece.bytes.byteOffset, piece.bytes.byteLength) as unknown as NonNullable<RequestInit['body']>,
+          redirect: 'error',
+          signal: AbortSignal.timeout(CHUNK_TIMEOUT_MS),
+        });
+      } catch {
+        return 'retry';
+      }
+      if (response.status === 200) {
+        let data: unknown;
+        try {
+          data = await response.json();
+        } catch {
+          return 'retry';
+        }
+        if (!isRecord(data)) return 'retry';
+        if (data.duplicate === true) return 'duplicate';
+        if (data.duplicate === false) return 'stored';
+        return 'retry';
+      }
+      if (
+        response.status === 400 ||
+        response.status === 401 ||
+        response.status === 403 ||
+        response.status === 404 ||
+        response.status === 410 ||
+        response.status === 413 ||
+        response.status === 422
+      ) {
+        discardBody(response);
+        return 'refused';
+      }
+      if (response.status === 409) {
+        let data: unknown;
+        try {
+          data = await response.json();
+        } catch {
+          return 'refused';
+        }
+        return isRecord(data) && data.code === 'BOT_NOTICE_PENDING' ? 'retry' : 'refused';
+      }
+      discardBody(response);
+      return 'retry';
+    },
+  };
+}
+
+export function createSink(kernelUrl: URL | null, token: string, fetchImpl?: typeof fetch): ChunkSink | null {
+  if (kernelUrl === null) return null;
+  return createHttpSink({ kernelUrl, token, fetchImpl });
 }
