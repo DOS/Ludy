@@ -236,6 +236,14 @@ describe('Email E4 UI panels (#541)', () => {
     ]);
     expect(localDateStartIso('2026-12-04')).toBe(new Date(2026, 11, 4, 0, 0, 0, 0).toISOString());
     expect(localDateStartIso('2026-12-04', '15:30')).toBe(new Date(2026, 11, 4, 15, 30, 0, 0).toISOString());
+    expect(localDateStartIso('2026-12-04', '15:30:45')).toBe(new Date(2026, 11, 4, 15, 30, 45, 0).toISOString());
+    expect(localDateStartIso('', '')).toBeNull();
+    expect(localDateStartIso('2026-12', '')).toBeNull();
+    expect(localDateStartIso('2026-13-40')).toBeNull();
+    expect(localDateStartIso('2026-02-30')).toBeNull();
+    expect(localDateStartIso('2026-12-04', '25:00')).toBeNull();
+    expect(localDateStartIso('2026-12-04', '12:99')).toBeNull();
+    expect(localDateStartIso('2026-12-04', 'not-a-time')).toBeNull();
   });
 
   it('debounces rapid recipient keystrokes before querying email messages (#6327)', async () => {

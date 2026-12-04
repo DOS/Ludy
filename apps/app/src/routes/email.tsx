@@ -101,14 +101,29 @@ function localDateInputValue(d: Date): string {
   return `${year}-${month}-${day}`;
 }
 
-export function localDateStartIso(dateStr: string, timeStr?: string): string {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  const trimmedTime = timeStr?.trim();
-  if (trimmedTime && /^\d{2}:\d{2}(:\d{2})?$/.test(trimmedTime)) {
-    const [hh, mm, ss = 0] = trimmedTime.split(':').map(Number);
-    return new Date(y!, m! - 1, d!, hh!, mm!, ss, 0).toISOString();
+export function localDateStartIso(dateStr: string, timeStr?: string): string | null {
+  const trimmedDate = dateStr.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmedDate)) return null;
+  const [y, m, d] = trimmedDate.split('-').map(Number);
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d) || m! < 1 || m! > 12 || d! < 1 || d! > 31) {
+    return null;
   }
-  return new Date(y!, m! - 1, d!, 0, 0, 0, 0).toISOString();
+  const trimmedTime = timeStr?.trim();
+  let hh = 0;
+  let mm = 0;
+  let ss = 0;
+  if (trimmedTime) {
+    if (!/^\d{2}:\d{2}(:\d{2})?$/.test(trimmedTime)) return null;
+    [hh, mm, ss = 0] = trimmedTime.split(':').map(Number) as [number, number, number?];
+    if (!Number.isInteger(hh) || !Number.isInteger(mm) || !Number.isInteger(ss) || hh > 23 || mm > 59 || ss > 59) {
+      return null;
+    }
+  }
+  const dt = new Date(y!, m! - 1, d!, hh, mm, ss, 0);
+  if (Number.isNaN(dt.getTime()) || dt.getFullYear() !== y || dt.getMonth() !== m! - 1 || dt.getDate() !== d) {
+    return null;
+  }
+  return dt.toISOString();
 }
 
 export function parseEmailCsv(raw: string): EmailImportRowInput[] {
@@ -853,7 +868,8 @@ export function CsvImportTab({
       setLocalError(t('emptyRowsError'));
       return;
     }
-    if (consentMode === 'import_attested' && (!attestedSource || !attestedDate || !legalConfirmed)) {
+    const consentedAt = consentMode === 'import_attested' ? localDateStartIso(attestedDate, attestedTime) : null;
+    if (consentMode === 'import_attested' && (!attestedSource || !consentedAt || !legalConfirmed)) {
       setLocalError(t('needAttestationError'));
       return;
     }
@@ -862,12 +878,12 @@ export function CsvImportTab({
       ...(targetTopicId ? { topicId: targetTopicId } : {}),
       consentMode,
       rows,
-      ...(consentMode === 'import_attested' && attestedSource
+      ...(consentMode === 'import_attested' && attestedSource && consentedAt
         ? {
             attestation: {
               source: attestedSource,
               basis: attestedBasis,
-              consentedAt: localDateStartIso(attestedDate, attestedTime),
+              consentedAt,
               legalConfirmed: true as const,
             },
           }
