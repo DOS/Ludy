@@ -5,7 +5,7 @@
 // How this differs from the expense variance (#4392) on purpose: a hit asks "is this entry worth a second look", and a cancelled pair is not. So an entry that has a reversal and a reversal entry itself are
 // both left out of the candidates AND of every history, whatever their dates, while #4392 only drops a pair when both sides fall inside its window (a reversal of an older entry still moved that month's
 // balance, which is what a variance measures). Entries with a line on the closing account 911 are left out of both, as there.
-import { vietnamHolidays, UNUSUAL_HISTORY_MONTHS, UNUSUAL_NEW_ACCOUNT_MONTHS, type UnusualControlGroup } from '@ludy/kernel-contract';
+import { daysOffOfYear, vietnamHolidays, UNUSUAL_HISTORY_MONTHS, UNUSUAL_NEW_ACCOUNT_MONTHS, type UnusualControlGroup } from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
 import { addMonths, monthBounds, type BooksRow } from './expense-variance.ts';
 
@@ -50,12 +50,17 @@ export function reviewWindow(month: string, chartFrom: string): ReviewWindow {
   };
 }
 
-/** The public holidays of the shared calendar (#4387) that fall in the month, as ISO dates. Moved days off are not in the calendar and years past its lunar table carry only the fixed holidays. */
+/**
+ * The days of the month a keyed entry counts as dated on a public holiday, as ISO dates (#4387, #6385): the WIDE list, every day of the shared calendar (the fixed holidays and the Tết and Hùng Kings table, which stays a
+ * guess for a year with no file) and every day the year's days-off file lists, whatever its kind. This control only asks a person to look, so a day listed wrongly costs a flag and a day left out costs a missed one: it errs on
+ * the side of flagging more. The tax deadline and the invoice cut-off read narrower lists (deadline-day.ts).
+ */
 export function holidaysIn(month: string): string[] {
   const year = Number(month.slice(0, 4));
-  return vietnamHolidays(year)
-    .map((h) => h.date)
-    .filter((date) => date.startsWith(`${month}-`));
+  const file = daysOffOfYear(year);
+  const fileDates = file ? file.days.map((d) => d.date) : [];
+  const dates = new Set<string>([...vietnamHolidays(year).map((h) => h.date), ...fileDates]);
+  return [...dates].filter((date) => date.startsWith(`${month}-`)).sort();
 }
 
 /** How many times `usual` an amount is, one decimal (half up). Null when there is no usual amount above 0. */

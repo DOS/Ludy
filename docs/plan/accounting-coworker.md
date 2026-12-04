@@ -99,8 +99,9 @@ the hits reads the last 24 months of one entity at most.
   voucher (invoice, cash or bank voucher, manual) with at least 10, has not used in the last 24 months. The window is bounded
   on purpose: the approved design said "ever", and the PO's condition that the history reads stay bounded replaced it.
 - `off_day`: an entry a person keyed (a manual voucher or a cash or bank voucher) of 5,000,000 dong or more, dated on a
-  Saturday, a Sunday or a public holiday of the shared calendar (#4387: the fixed dates, Tết and the Hùng Kings day for the
-  years in its lunar table). Days the government moves are not in that calendar and the 2027 table is unconfirmed (#2520).
+  Saturday, a Sunday or a public holiday of the WIDE list (#4387, #6385: the fixed dates, the shared calendar's Tết and Hùng
+  Kings table, and every day the yearly days-off files list, whatever its kind; a year with no file keeps the table's guess,
+  because this control only asks a person to look and errs on the side of flagging).
 
 **Who an entry is about.** A line's party is its own or the one party the whole entry names: an invoice posts the party on
 its payable line only, so the expense line takes the entry's party (an entry that names several parties leaves its lines as
