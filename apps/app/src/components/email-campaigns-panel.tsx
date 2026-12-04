@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   EMAIL_AI_REWRITE_ACTIONS,
@@ -49,6 +49,63 @@ function stripQcPrefixUi(raw: string): string {
   return s;
 }
 
+function readFirstHeading(blocks: readonly EmailBlock[]): string {
+  const b = blocks.find((item) => item.type === 'heading');
+  return b && b.type === 'heading' ? b.text : '';
+}
+
+function readFirstText(blocks: readonly EmailBlock[]): string {
+  const b = blocks.find((item) => item.type === 'text');
+  return b && b.type === 'text' ? b.text : '';
+}
+
+function readFirstButton(blocks: readonly EmailBlock[]): { label: string; url: string } {
+  const b = blocks.find((item) => item.type === 'button');
+  return b && b.type === 'button' ? { label: b.label, url: b.url } : { label: '', url: '' };
+}
+
+function updateFirstHeading(blocks: readonly EmailBlock[], text: string): EmailBlock[] {
+  const idx = blocks.findIndex((b) => b.type === 'heading');
+  if (!text.trim()) {
+    return idx >= 0 ? blocks.filter((_, i) => i !== idx) : [...blocks];
+  }
+  if (idx >= 0) {
+    const existing = blocks[idx]!;
+    if (existing.type === 'heading') {
+      return blocks.map((b, i) => (i === idx ? { ...existing, text } : b));
+    }
+  }
+  return [{ type: 'heading', level: 2, text }, ...blocks];
+}
+
+function updateFirstText(blocks: readonly EmailBlock[], text: string): EmailBlock[] {
+  const idx = blocks.findIndex((b) => b.type === 'text');
+  if (!text.trim()) {
+    return idx >= 0 ? blocks.filter((_, i) => i !== idx) : [...blocks];
+  }
+  if (idx >= 0) {
+    const existing = blocks[idx]!;
+    if (existing.type === 'text') {
+      return blocks.map((b, i) => (i === idx ? { ...existing, text } : b));
+    }
+  }
+  return [...blocks, { type: 'text', text, tone: 'normal' }];
+}
+
+function updateFirstButton(blocks: readonly EmailBlock[], label: string, url: string): EmailBlock[] {
+  const idx = blocks.findIndex((b) => b.type === 'button');
+  if (!label.trim() && !url.trim()) {
+    return idx >= 0 ? blocks.filter((_, i) => i !== idx) : [...blocks];
+  }
+  if (idx >= 0) {
+    const existing = blocks[idx]!;
+    if (existing.type === 'button') {
+      return blocks.map((b, i) => (i === idx ? { ...existing, label, url } : b));
+    }
+  }
+  return [...blocks, { type: 'button', label, url }];
+}
+
 export function EmailCampaignsPanel({
   topics,
   role,
@@ -62,7 +119,11 @@ export function EmailCampaignsPanel({
   const isOwner = role === 'owner';
 
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingRevision, setEditingRevision] = useState<number | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const editingIdRef = useRef<string | null>(null);
+  editingIdRef.current = editingId;
+  const composerEpochRef = useRef(0);
 
   const [name, setName] = useState('');
   const [topicId, setTopicId] = useState('');
@@ -72,11 +133,7 @@ export function EmailCampaignsPanel({
   const [replyTo, setReplyTo] = useState('');
   const [subject, setSubject] = useState('');
   const [preheader, setPreheader] = useState('');
-  const [headingText, setHeadingText] = useState('Tin mới dành cho {{recipient_name}}');
-  const [bodyText, setBodyText] = useState('Xin chào {{recipient_name}},\n\nĐây là bản tin từ {{org_name}}.');
-  const [ctaLabel, setCtaLabel] = useState('Tìm hiểu thêm');
-  const [ctaUrl, setCtaUrl] = useState('https://ludy.vn');
-  const [extraBlocks, setExtraBlocks] = useState<EmailBlock[]>([]);
+  const [composerBlocks, setComposerBlocks] = useState<EmailBlock[]>(() => [...DEFAULT_CAMPAIGN_BLOCKS]);
   const [aiDrafted, setAiDrafted] = useState(false);
   const [aiBrief, setAiBrief] = useState('');
   const [aiAudienceDesc, setAiAudienceDesc] = useState('');
@@ -130,6 +187,7 @@ export function EmailCampaignsPanel({
       onSuccess: (created) => {
         setSelectedId(created.id);
         setEditingId(created.id);
+        setEditingRevision(created.revision);
         refreshCampaigns();
         toast(t('savedToast'));
       },
@@ -140,6 +198,7 @@ export function EmailCampaignsPanel({
     orpc.email.updateCampaign.mutationOptions({
       onSuccess: (updated) => {
         setSelectedId(updated.id);
+        setEditingRevision(updated.revision);
         refreshCampaigns();
         toast(t('savedToast'));
       },
@@ -230,47 +289,15 @@ export function EmailCampaignsPanel({
   );
 
   const applyBlocksToComposer = (blocks: readonly EmailBlock[]) => {
-    const hIdx = blocks.findIndex((b) => b.type === 'heading');
-    const txtIdx = blocks.findIndex((b) => b.type === 'text');
-    const btnIdx = blocks.findIndex((b) => b.type === 'button');
-    const h = hIdx >= 0 ? blocks[hIdx] : undefined;
-    const txt = txtIdx >= 0 ? blocks[txtIdx] : undefined;
-    const btn = btnIdx >= 0 ? blocks[btnIdx] : undefined;
-    setHeadingText(h && h.type === 'heading' ? h.text : '');
-    setBodyText(txt && txt.type === 'text' ? txt.text : '');
-    setCtaLabel(btn && btn.type === 'button' ? btn.label : '');
-    setCtaUrl(btn && btn.type === 'button' ? btn.url : '');
-    setExtraBlocks(blocks.filter((_b, idx) => idx !== hIdx && idx !== txtIdx && idx !== btnIdx));
+    setComposerBlocks([...blocks]);
   };
 
   const aiDraftMutation = useMutation(
-    orpc.email.draftCampaignWithAi.mutationOptions({
-      onSuccess: (res) => {
-        setSubject(qcLabelEnabled ? stripQcPrefixUi(res.subject) : res.subject);
-        setPreheader(res.preheader);
-        applyBlocksToComposer(res.blocks);
-        setAiDrafted(true);
-        setSubjectVariants([]);
-        setAiInputError(null);
-        toast(t('aiDraftedToast'));
-      },
-    }),
+    orpc.email.draftCampaignWithAi.mutationOptions(),
   );
 
   const aiRewriteMutation = useMutation(
-    orpc.email.rewriteCampaignWithAi.mutationOptions({
-      onSuccess: (res) => {
-        setSubject(qcLabelEnabled ? stripQcPrefixUi(res.subject) : res.subject);
-        setPreheader(res.preheader);
-        applyBlocksToComposer(res.blocks);
-        setSubjectVariants(
-          res.subjectVariants.map((variant) => (qcLabelEnabled ? stripQcPrefixUi(variant) : variant)),
-        );
-        setAiDrafted(true);
-        setAiInputError(null);
-        toast(t('aiRewrittenToast'));
-      },
-    }),
+    orpc.email.rewriteCampaignWithAi.mutationOptions(),
   );
 
   const openPreview = async (target: EmailPreviewTicketInput) => {
@@ -287,7 +314,9 @@ export function EmailCampaignsPanel({
   };
 
   const resetComposer = () => {
+    composerEpochRef.current += 1;
     setEditingId(null);
+    setEditingRevision(null);
     setName('');
     setTopicId('');
     setAudienceId('');
@@ -296,11 +325,7 @@ export function EmailCampaignsPanel({
     setReplyTo('');
     setSubject('');
     setPreheader('');
-    setHeadingText('Tin mới dành cho {{recipient_name}}');
-    setBodyText('Xin chào {{recipient_name}},\n\nĐây là bản tin từ {{org_name}}.');
-    setCtaLabel('Tìm hiểu thêm');
-    setCtaUrl('https://ludy.vn');
-    setExtraBlocks([]);
+    setComposerBlocks([...DEFAULT_CAMPAIGN_BLOCKS]);
     setAiDrafted(false);
     setSubjectVariants([]);
     setAiInputError(null);
@@ -308,7 +333,9 @@ export function EmailCampaignsPanel({
   };
 
   const loadIntoComposer = (c: EmailCampaign) => {
+    composerEpochRef.current += 1;
     setEditingId(c.id);
+    setEditingRevision(c.revision);
     setSelectedId(c.id);
     setName(c.name);
     setTopicId(c.topicId);
@@ -335,14 +362,13 @@ export function EmailCampaignsPanel({
   const detail = detailQuery.data;
   const verifiedDomain = domainsQuery.data?.domains.find((d) => d.marketingReady);
 
-  const buildBlocks = (): EmailBlock[] => {
-    const list: EmailBlock[] = [];
-    if (headingText.trim()) list.push({ type: 'heading', level: 2, text: headingText.trim() });
-    if (bodyText.trim()) list.push({ type: 'text', text: bodyText.trim(), tone: 'normal' });
-    if (ctaLabel.trim() && ctaUrl.trim()) list.push({ type: 'button', label: ctaLabel.trim(), url: ctaUrl.trim() });
-    list.push(...extraBlocks);
-    return list.length > 0 ? list : DEFAULT_CAMPAIGN_BLOCKS;
-  };
+  const headingText = readFirstHeading(composerBlocks);
+  const bodyText = readFirstText(composerBlocks);
+  const firstButton = readFirstButton(composerBlocks);
+  const ctaLabel = firstButton.label;
+  const ctaUrl = firstButton.url;
+
+  const buildBlocks = (): EmailBlock[] => (composerBlocks.length > 0 ? composerBlocks : DEFAULT_CAMPAIGN_BLOCKS);
 
   const handleSave = (e: FormEvent) => {
     e.preventDefault();
@@ -366,7 +392,11 @@ export function EmailCampaignsPanel({
       idempotencyKey: crypto.randomUUID(),
     };
     if (editingId) {
-      updateMutation.mutate({ id: editingId, ...payload });
+      updateMutation.mutate({
+        id: editingId,
+        ...payload,
+        ...(editingRevision !== null ? { expectedRevision: editingRevision } : {}),
+      });
     } else {
       createMutation.mutate(payload);
     }
@@ -601,13 +631,29 @@ export function EmailCampaignsPanel({
                   return;
                 }
                 setAiInputError(null);
-                aiDraftMutation.mutate({
-                  brief: aiBrief.trim(),
-                  ...(aiAudienceDesc.trim() ? { audienceDescription: aiAudienceDesc.trim() } : {}),
-                  ...(aiVoice.trim() ? { voice: aiVoice.trim() } : {}),
-                  language: locale,
-                  saveDraft: false,
-                });
+                const reqEditingId = editingIdRef.current;
+                const reqEpoch = composerEpochRef.current;
+                aiDraftMutation.mutate(
+                  {
+                    brief: aiBrief.trim(),
+                    ...(aiAudienceDesc.trim() ? { audienceDescription: aiAudienceDesc.trim() } : {}),
+                    ...(aiVoice.trim() ? { voice: aiVoice.trim() } : {}),
+                    language: locale,
+                  },
+                  {
+                    onSuccess: (res) => {
+                      if (reqEditingId !== editingIdRef.current || reqEpoch !== composerEpochRef.current) return;
+                      composerEpochRef.current += 1;
+                      setSubject(qcLabelEnabled ? stripQcPrefixUi(res.subject) : res.subject);
+                      setPreheader(res.preheader);
+                      applyBlocksToComposer(res.blocks);
+                      setAiDrafted(true);
+                      setSubjectVariants([]);
+                      setAiInputError(null);
+                      toast(t('aiDraftedToast'));
+                    },
+                  },
+                );
               }}
             >
               {t('aiDraftButton')}
@@ -658,16 +704,39 @@ export function EmailCampaignsPanel({
                   return;
                 }
                 setAiInputError(null);
-                aiRewriteMutation.mutate({
-                  subject: currentSubject,
-                  preheader: preheader.trim(),
-                  blocks: buildBlocks(),
-                  action: aiRewriteAction,
-                  ...(aiInstruction.trim() ? { instruction: aiInstruction.trim() } : {}),
-                  ...(aiVoice.trim() ? { voice: aiVoice.trim() } : {}),
-                  language: locale,
-                  saveDraft: false,
-                });
+                const reqEditingId = editingIdRef.current;
+                const reqEpoch = composerEpochRef.current;
+                const action = aiRewriteAction;
+                aiRewriteMutation.mutate(
+                  {
+                    subject: currentSubject,
+                    preheader: preheader.trim(),
+                    blocks: buildBlocks(),
+                    action,
+                    ...(aiInstruction.trim() ? { instruction: aiInstruction.trim() } : {}),
+                    ...(aiVoice.trim() ? { voice: aiVoice.trim() } : {}),
+                    language: locale,
+                  },
+                  {
+                    onSuccess: (res) => {
+                      if (reqEditingId !== editingIdRef.current || reqEpoch !== composerEpochRef.current) return;
+                      composerEpochRef.current += 1;
+                      setSubjectVariants(
+                        res.subjectVariants.map((variant) => (qcLabelEnabled ? stripQcPrefixUi(variant) : variant)),
+                      );
+                      if (action !== 'subject_variants') {
+                        setSubject(qcLabelEnabled ? stripQcPrefixUi(res.subject) : res.subject);
+                        setPreheader(res.preheader);
+                        applyBlocksToComposer(res.blocks);
+                        setAiDrafted(true);
+                        if (action === 'translate_vi') setLocale('vi');
+                        if (action === 'translate_en') setLocale('en');
+                      }
+                      setAiInputError(null);
+                      toast(t('aiRewrittenToast'));
+                    },
+                  },
+                );
               }}
             >
               {t('aiRewriteButton')}
@@ -684,7 +753,11 @@ export function EmailCampaignsPanel({
                     type="button"
                     variant="outline"
                     className={TOUCH_BUTTON}
-                    onClick={() => setSubject(variant)}
+                    onClick={() => {
+                      composerEpochRef.current += 1;
+                      setSubject(variant);
+                      setAiDrafted(true);
+                    }}
                   >
                     {variant}
                   </Button>
@@ -814,7 +887,10 @@ export function EmailCampaignsPanel({
                   className="min-h-11 flex-1"
                   value={subject}
                   placeholder={t('subjectPlaceholder')}
-                  onChange={(e) => setSubject(e.target.value)}
+                  onChange={(e) => {
+                    composerEpochRef.current += 1;
+                    setSubject(e.target.value);
+                  }}
                 />
               </div>
             )}
@@ -827,7 +903,10 @@ export function EmailCampaignsPanel({
                 className="min-h-11"
                 value={preheader}
                 placeholder={t('preheaderPlaceholder')}
-                onChange={(e) => setPreheader(e.target.value)}
+                onChange={(e) => {
+                  composerEpochRef.current += 1;
+                  setPreheader(e.target.value);
+                }}
               />
             )}
           </Field>
@@ -838,7 +917,10 @@ export function EmailCampaignsPanel({
                 {...control}
                 className="min-h-11"
                 value={headingText}
-                onChange={(e) => setHeadingText(e.target.value)}
+                onChange={(e) => {
+                  composerEpochRef.current += 1;
+                  setComposerBlocks((prev) => updateFirstHeading(prev, e.target.value));
+                }}
               />
             )}
           </Field>
@@ -849,7 +931,10 @@ export function EmailCampaignsPanel({
                 {...control}
                 rows={4}
                 value={bodyText}
-                onChange={(e) => setBodyText(e.target.value)}
+                onChange={(e) => {
+                  composerEpochRef.current += 1;
+                  setComposerBlocks((prev) => updateFirstText(prev, e.target.value));
+                }}
               />
             )}
           </Field>
@@ -861,7 +946,10 @@ export function EmailCampaignsPanel({
                   {...control}
                   className="min-h-11"
                   value={ctaLabel}
-                  onChange={(e) => setCtaLabel(e.target.value)}
+                  onChange={(e) => {
+                    composerEpochRef.current += 1;
+                    setComposerBlocks((prev) => updateFirstButton(prev, e.target.value, readFirstButton(prev).url));
+                  }}
                 />
               )}
             </Field>
@@ -872,7 +960,10 @@ export function EmailCampaignsPanel({
                   type="url"
                   className="min-h-11"
                   value={ctaUrl}
-                  onChange={(e) => setCtaUrl(e.target.value)}
+                  onChange={(e) => {
+                    composerEpochRef.current += 1;
+                    setComposerBlocks((prev) => updateFirstButton(prev, readFirstButton(prev).label, e.target.value));
+                  }}
                 />
               )}
             </Field>

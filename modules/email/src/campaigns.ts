@@ -813,10 +813,14 @@ async function updateCampaignDraftRow(
     preheader: string;
     blocks: readonly EmailBlock[];
     aiDrafted?: boolean | undefined;
+    expectedRevision?: number | undefined;
   },
 ): Promise<EmailCampaign> {
   const existing = await loadCampaignWithNames(ctx, input.id, true);
   if (!existing) throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch email này');
+  if (input.expectedRevision !== undefined && existing.revision !== input.expectedRevision) {
+    throw new DomainError('CONFLICT', 409, 'Chiến dịch đã được chỉnh sửa, hãy tải lại trước khi lưu');
+  }
   if (existing.status === 'sending' || existing.status === 'sent' || existing.status === 'paused' || existing.status === 'cancelled') {
     throw new DomainError('CAMPAIGN_LOCKED', 409, 'Không thể sửa chiến dịch đang gửi, tạm dừng, đã gửi hoặc đã hủy');
   }

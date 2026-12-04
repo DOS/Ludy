@@ -16,7 +16,7 @@ import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type ConnectionState, t
 import { EMAIL_DKIM_PROVIDER, MAX_SENDER_DOMAINS_PER_ORG, newDomainMaterial, normalizeCampaignSubject, normalizeDomain } from '@ludy/mod-email';
 import { assertSignCaProviderAllowed, validateSignaturePngBase64 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailBlock, EmailCampaign, EmailMarketingStatus, EmailTemplateLocale, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
+import type { EmailBlock, EmailLintResult, EmailTemplateLocale, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
 import type { McpWakeView, MeetingHookView, MeetingResearchSourceOutput } from '@ludy/kernel-contract';
 import { makePairingCode } from './mcp-endpoint.ts';
 import { assertWakeHostPublic, makeWakeSecret, type WakeResolve } from './mcp-wake-setup.ts';
@@ -656,6 +656,26 @@ export function takeSandboxStamp(stamps: Map<string, number[]>, orgId: string, n
   stamps.delete(orgId);
   stamps.set(orgId, [...recent, now]);
   return true;
+}
+
+function fitCampaignSubject(raw: string, qcLabelEnabled: boolean, maxLen = 240): string {
+  const normalized = normalizeCampaignSubject(raw, qcLabelEnabled);
+  if (normalized.length <= maxLen) return normalized;
+  const prefix = qcLabelEnabled ? '[QC] ' : '';
+  const body = qcLabelEnabled ? normalized.slice(prefix.length) : normalized;
+  const budget = Math.max(0, maxLen - prefix.length);
+  let cut = body.slice(0, budget);
+  // Avoid cutting inside an unclosed {{merge_field}} token.
+  const lastOpen = cut.lastIndexOf('{{');
+  const lastClose = cut.lastIndexOf('}}');
+  if (lastOpen > lastClose) {
+    cut = cut.slice(0, lastOpen);
+  }
+  const lastSpace = cut.lastIndexOf(' ');
+  if (lastSpace > Math.floor(budget * 0.6)) {
+    cut = cut.slice(0, lastSpace);
+  }
+  return normalizeCampaignSubject(cut.trim(), qcLabelEnabled).slice(0, maxLen);
 }
 
 // sendInviteMail unset: invite mail is off (tests, or an embedder without mail). channels unset: no channel can be
@@ -6392,12 +6412,14 @@ export function createRpcHandler(
           if (role !== 'owner' && role !== 'admin' && role !== 'member') {
             throw new DomainError('FORBIDDEN', 403, 'Vai trò chỉ xem không soạn được chiến dịch email');
           }
+          const lintPre = await runtime.query<EmailLintResult>(
+            'email.lint',
+            { kind: 'campaign', subject: 'x', preheader: '', blocks: [] },
+            { actor, orgId },
+          );
           const emailWriter = aiEnabled ? channels?.emailWriter : undefined;
           if (!emailWriter) {
             throw new DomainError('AI_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình AI (AI_BASE_URL, AI_MODEL)');
-          }
-          if (input.saveDraft && (!input.topicId || !input.audienceId)) {
-            throw new DomainError('VALIDATION', 422, 'Cần chọn chủ đề và tệp người nhận trước khi lưu bản nháp chiến dịch');
           }
           const ticket = emailDrafts.take(orgId, actor.userId);
           if (!ticket.allowed) {
@@ -6428,40 +6450,20 @@ export function createRpcHandler(
           if (draftResult.kind !== 'draft') {
             throw new DomainError('AI_DRAFT_EMPTY', 422, `${COWORKERS.marketing} không soạn được chiến dịch email từ mô tả này, hãy viết rõ hơn`);
           }
-          const status = await runtime.query<EmailMarketingStatus>('email.marketing.status', {}, { actor, orgId });
-          const subject = normalizeCampaignSubject(draftResult.draft.subject, status.setting.qcLabelEnabled);
+          const subject = fitCampaignSubject(draftResult.draft.subject, lintPre.qcLabelEnabled);
           const blocks = draftResult.draft.blocks as EmailBlock[];
           const lintIssues = lintEmailCampaignContent({
             subject,
             preheader: draftResult.draft.preheader,
             blocks,
-            qcLabelEnabled: status.setting.qcLabelEnabled,
+            qcLabelEnabled: lintPre.qcLabelEnabled,
           });
-          let campaign: EmailCampaign | null = null;
-          if (input.saveDraft && input.topicId && input.audienceId) {
-            campaign = await runtime.execute<EmailCampaign>(
-              'email.campaign.ai_draft',
-              {
-                name: input.name ?? subject.slice(0, 120),
-                topicId: input.topicId,
-                audienceId: input.audienceId,
-                locale: input.language,
-                fromLocalPart: input.fromLocalPart ?? 'no-reply',
-                ...(input.replyTo !== undefined ? { replyTo: input.replyTo } : {}),
-                subject,
-                preheader: draftResult.draft.preheader,
-                blocks,
-              },
-              { actor, orgId, ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}) },
-            );
-          }
           return {
-            subject: campaign ? campaign.subject : subject,
-            preheader: campaign ? campaign.preheader : draftResult.draft.preheader,
-            blocks: campaign ? campaign.blocks : blocks,
+            subject,
+            preheader: draftResult.draft.preheader,
+            blocks,
             aiDrafted: true as const,
-            lintIssues: campaign ? campaign.lintIssues : lintIssues,
-            campaign,
+            lintIssues,
           };
         }),
       ),
@@ -6471,12 +6473,14 @@ export function createRpcHandler(
           if (role !== 'owner' && role !== 'admin' && role !== 'member') {
             throw new DomainError('FORBIDDEN', 403, 'Vai trò chỉ xem không viết lại được chiến dịch email');
           }
+          const lintPre = await runtime.query<EmailLintResult>(
+            'email.lint',
+            { kind: 'campaign', subject: 'x', preheader: '', blocks: [] },
+            { actor, orgId },
+          );
           const emailWriter = aiEnabled ? channels?.emailWriter : undefined;
           if (!emailWriter) {
             throw new DomainError('AI_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình AI (AI_BASE_URL, AI_MODEL)');
-          }
-          if (input.saveDraft && !input.campaignId) {
-            throw new DomainError('VALIDATION', 422, 'Thiếu mã chiến dịch để lưu bản viết lại');
           }
           const ticket = emailDrafts.take(orgId, actor.userId);
           if (!ticket.allowed) {
@@ -6510,39 +6514,29 @@ export function createRpcHandler(
           if (rewriteResult.kind !== 'rewrite') {
             throw new DomainError('AI_REWRITE_EMPTY', 422, `${COWORKERS.marketing} không viết lại được nội dung này, hãy thử cách khác`);
           }
-          const status = await runtime.query<EmailMarketingStatus>('email.marketing.status', {}, { actor, orgId });
-          const subject = normalizeCampaignSubject(rewriteResult.rewrite.subject, status.setting.qcLabelEnabled);
-          const subjectVariants = rewriteResult.rewrite.subjectVariants.map((v) =>
-            normalizeCampaignSubject(v, status.setting.qcLabelEnabled),
+          const keepBody = input.action === 'subject_variants';
+          const subject = fitCampaignSubject(
+            keepBody ? input.subject : rewriteResult.rewrite.subject,
+            lintPre.qcLabelEnabled,
           );
-          const blocks = rewriteResult.rewrite.blocks as EmailBlock[];
+          const preheader = keepBody ? input.preheader : rewriteResult.rewrite.preheader;
+          const blocks = keepBody ? input.blocks : (rewriteResult.rewrite.blocks as EmailBlock[]);
+          const subjectVariants = rewriteResult.rewrite.subjectVariants.map((v) =>
+            fitCampaignSubject(v, lintPre.qcLabelEnabled),
+          );
           const lintIssues = lintEmailCampaignContent({
             subject,
-            preheader: rewriteResult.rewrite.preheader,
+            preheader,
             blocks,
-            qcLabelEnabled: status.setting.qcLabelEnabled,
+            qcLabelEnabled: lintPre.qcLabelEnabled,
           });
-          let campaign: EmailCampaign | null = null;
-          if (input.saveDraft && input.campaignId) {
-            campaign = await runtime.execute<EmailCampaign>(
-              'email.campaign.ai_rewrite',
-              {
-                id: input.campaignId,
-                subject,
-                preheader: rewriteResult.rewrite.preheader,
-                blocks,
-              },
-              { actor, orgId, ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}) },
-            );
-          }
           return {
-            subject: campaign ? campaign.subject : subject,
-            preheader: campaign ? campaign.preheader : rewriteResult.rewrite.preheader,
-            blocks: campaign ? campaign.blocks : blocks,
+            subject,
+            preheader,
+            blocks,
             subjectVariants,
             aiDrafted: true as const,
-            lintIssues: campaign ? campaign.lintIssues : lintIssues,
-            campaign,
+            lintIssues,
           };
         }),
       ),

@@ -11409,7 +11409,7 @@ export const en = {
       testSentToast: 'Queued test email to {count} member(s)',
       settingsSavedToast: 'Marketing settings saved',
       guardResumedToast: 'Marketing guard resumed',
-      aiSectionTitle: 'AI campaign assistant (tainted draft)',
+      aiSectionTitle: 'AI marketing coworker (tainted draft)',
       aiSectionHint: 'Generates or rewrites a draft only. AI output never selects recipients, schedules, or sends without human review and R2 approval.',
       aiOffNotice: 'AI is off on this server; manual campaign drafting, deterministic checks, and approvals continue working normally.',
       aiBriefLabel: 'Campaign brief',

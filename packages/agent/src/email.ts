@@ -165,13 +165,13 @@ const zRawModelBlock = z.object({
 const zEmailDraftPayload = z.object({
   subject: z.string().describe('Concise email subject line (max 240 chars), without [QC] prefix'),
   preheader: z.string().describe('Short inbox preview line (max 240 chars, empty string if none)'),
-  blocks: z.array(zRawModelBlock).min(1).max(20).describe('Structured email blocks'),
+  blocks: z.array(zRawModelBlock).min(1).max(100).describe('Structured email blocks'),
 });
 
 const zEmailRewritePayload = z.object({
   subject: z.string().describe('Rewritten subject line (max 240 chars)'),
   preheader: z.string().describe('Rewritten preheader line (max 240 chars)'),
-  blocks: z.array(zRawModelBlock).min(1).max(40).describe('Rewritten email blocks'),
+  blocks: z.array(zRawModelBlock).min(1).max(100).describe('Rewritten email blocks'),
   subjectVariants: z
     .array(z.string())
     .max(5)
@@ -654,6 +654,7 @@ export class EmailWriter {
     const sourceSubject = oneLine(request.subject, 240);
     const sourcePreheader = oneLine(request.preheader ?? '', 240);
     if (!sourceSubject || request.blocks.length === 0) return { kind: 'none', code: 'EMPTY' };
+    if (request.blocks.length > 100) return { kind: 'none', code: 'INVALID' };
 
     const action = request.action ?? 'custom';
     const instruction = request.instruction?.trim().slice(0, MAX_INSTRUCTION_CHARS) ?? '';
@@ -715,17 +716,22 @@ export class EmailWriter {
     if (!blocksRes.ok) return { kind: 'none', code: blocksRes.code };
     if (!hasReadableBlockCopy(blocksRes.blocks)) return { kind: 'none', code: 'INVALID' };
 
+    const keepBody = action === 'subject_variants';
+    const nextSubject = keepBody ? sourceSubject : subject;
+    const nextPreheader = keepBody ? sourcePreheader : preheader;
+    const nextBlocks = keepBody ? [...request.blocks] : blocksRes.blocks;
+
     const sourceFields = request.blocks.flatMap((b) => blockTextFields(b));
     const trusted = [sourceSubject, sourcePreheader, instruction, ...sourceFields].filter(Boolean);
-    const safetyErr = checkOutputSafety(subject, preheader, blocksRes.blocks, trusted, variants);
+    const safetyErr = checkOutputSafety(nextSubject, nextPreheader, nextBlocks, trusted, variants);
     if (safetyErr) return { kind: 'none', code: safetyErr };
 
     return {
       kind: 'rewrite',
       rewrite: {
-        subject,
-        preheader,
-        blocks: blocksRes.blocks,
+        subject: nextSubject,
+        preheader: nextPreheader,
+        blocks: nextBlocks,
         subjectVariants: variants,
         tainted: true,
       },

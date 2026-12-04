@@ -11410,7 +11410,7 @@ export const vi = {
       testSentToast: 'Đã xếp hàng gửi thử tới {count} thành viên',
       settingsSavedToast: 'Đã lưu cài đặt tiếp thị',
       guardResumedToast: 'Đã mở lại bộ bảo vệ tiếp thị',
-      aiSectionTitle: 'Trợ lý AI soạn chiến dịch (bản nháp cần kiểm tra)',
+      aiSectionTitle: 'Đồng nghiệp AI soạn chiến dịch (bản nháp cần kiểm tra)',
       aiSectionHint: 'Chỉ tạo hoặc viết lại bản nháp. AI không tự chọn người nhận, không tự lên lịch hay gửi thư khi chưa có người kiểm tra và duyệt R2.',
       aiOffNotice: 'AI đang tắt trên máy chủ này; bạn vẫn soạn chiến dịch thủ công, kiểm tra nội dung và duyệt gửi bình thường.',
       aiBriefLabel: 'Mô tả nội dung chiến dịch',
@@ -11448,7 +11448,7 @@ export const vi = {
       warningBadge: 'Cảnh báo',
       codes: {
         UNKNOWN_MERGE_FIELD: 'Trường dữ liệu không hợp lệ',
-        MALFORMED_MERGE_FIELD: 'Lỗi cú pháp dấu {{...}}',
+        MALFORMED_MERGE_FIELD: 'Lỗi cú pháp trường trộn',
         PROMOTIONAL_IN_TRANSACTIONAL: 'Nội dung quảng cáo trong thư giao dịch',
         UNSAFE_URL: 'Liên kết không an toàn',
         MISSING_TEXT_PART: 'Thiếu nội dung chữ cho bản văn bản thuần',

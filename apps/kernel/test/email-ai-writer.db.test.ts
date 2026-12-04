@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Email E9 integration tests on PostgreSQL 17 (#546, email plan section 3.10):
-// 1) EmailWriter drafts & rewrites marketing campaigns via OpenAI-compatible HTTP endpoint + AI budget meter,
-//    always returning ai_drafted = true and landing as status = 'draft' (never auto-scheduled/sent).
-// 2) Agent actors may draft/rewrite only (never submit, approve, schedule, pause, cancel, test_send, or edit audiences);
-//    tainted/AI drafts cannot be scheduled without human R2 approval.
-// 3) AI-off and budget-exhausted deployments keep full non-AI campaign creation, lint, approval, and scheduling working.
-// 4) Deterministic email.lint RPC + server validation catches all E9 lint rules without any AI call.
+// 1) EmailWriter drafts & rewrites via OpenAI-compatible HTTP endpoint + AI budget meter,
+//    separating generation (draftCampaignWithAi / rewriteCampaignWithAi) from idempotent persistence
+//    (email.campaign.ai_draft / ai_rewrite with expectedRevision conflict guard).
+// 2) Live authenticated non-human actors (persisted McpGrant and active AgentActor run) cannot
+//    mutate audiences or submit/approve/schedule/pause/cancel/resume/test_send campaigns;
+//    tainted/AI drafts cannot be scheduled without human R2 approval (CAMPAIGN_APPROVAL_REQUIRED).
+// 3) AI-off (503 AI_NOT_CONFIGURED) and budget-exhausted (422 AI_BUDGET_EXHAUSTED) deployments
+//    keep non-AI campaign creation, deterministic email.lint, R2 approval, and scheduling working.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +23,7 @@ import type {
   EmailCampaign,
   EmailCampaignAiDraftResult,
   EmailCampaignAiRewriteResult,
+  EmailCampaignDetail,
   EmailContact,
   EmailLintResult,
   EmailSenderDomain,
@@ -28,10 +31,12 @@ import type {
 } from '@ludy/kernel-contract';
 import {
   CredentialVault,
+  DomainError,
   Runtime,
   generateVaultKey,
   parseVaultKey,
   sha256Hex,
+  type AgentActor,
   type BlobStore,
 } from '@ludy/kernel-runtime';
 import {
@@ -54,7 +59,8 @@ const INBOUND_DOMAIN = 'in.ludy-test.example';
 const JWT_SECRET = 'e9-email-ai-writer-test-jwt-secret-0123456789';
 const JWT_ISSUER = 'ludy-auth';
 const SUITE = ADMIN ? describe : describe.skip;
-const SYSTEM = { type: 'system' as const, component: 'email.campaign' };
+const SYSTEM_EMAIL = { type: 'system' as const, component: 'email.campaign' };
+const SYSTEM_AGENT = { type: 'system' as const, component: 'kernel.agent' };
 
 class MemoryStore implements BlobStore {
   readonly blobs = new Map<string, Uint8Array>();
@@ -98,6 +104,21 @@ function openAiEnvelope(payload: unknown): string {
   });
 }
 
+async function expectDomainCode(promise: Promise<unknown>, expectedCode: string, expectedStatus?: number): Promise<void> {
+  try {
+    await promise;
+  } catch (error) {
+    expect(error).toBeInstanceOf(DomainError);
+    const domainError = error as DomainError;
+    expect(domainError.code).toBe(expectedCode);
+    if (expectedStatus !== undefined) {
+      expect(domainError.status).toBe(expectedStatus);
+    }
+    return;
+  }
+  throw new Error(`Expected DomainError(${expectedCode})`);
+}
+
 SUITE('email E9 AI drafting, rewrites, tainted guarantees, and deterministic lint (#546)', () => {
   const dbName = `ludy_test_e9_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
@@ -127,11 +148,6 @@ SUITE('email E9 AI drafting, rewrites, tainted guarantees, and deterministic lin
     aal: 'aal2' as const,
     sessionId: randomUUID(),
     mfaAt: Math.floor(Date.now() / 1000),
-  });
-  const asAgent = () => ({
-    type: 'agent' as const,
-    agentId: randomUUID(),
-    runId: randomUUID(),
   });
 
   async function admin<T extends pg.QueryResultRow>(text: string, params: unknown[] = []): Promise<T[]> {
@@ -219,7 +235,7 @@ SUITE('email E9 AI drafting, rewrites, tainted guarantees, and deterministic lin
     await worker.execute(
       'email.sender_domain.record_check',
       { id: created.id, txtOk: true, spfOk: true, dkimOk: true, dmarcPresent: true, unavailable: false },
-      { actor: SYSTEM, orgId },
+      { actor: SYSTEM_EMAIL, orgId },
     );
     return created;
   }
@@ -382,8 +398,8 @@ SUITE('email E9 AI drafting, rewrites, tainted guarantees, and deterministic lin
       AUTH_JWT_SECRET: JWT_SECRET,
       AUTH_ISSUER: JWT_ISSUER,
       AUTH_SESSION_CHECK: 'off',
-      PUBLIC_URL: 'https://ludy-test.example',
-      PUBLIC_AUTH_URL: 'https://auth.ludy-test.example/auth/v1',
+      PUBLIC_URL: 'http://localhost:8080',
+      PUBLIC_AUTH_URL: 'http://127.0.0.1:54321/auth/v1',
       EXPORT_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
       EMAIL_UNSUBSCRIBE_KEY: randomBytes(32).toString('base64'),
     });
@@ -420,7 +436,7 @@ SUITE('email E9 AI drafting, rewrites, tainted guarantees, and deterministic lin
     await root.end();
   });
 
-  it('drafts & rewrites via EmailWriter, enforces tainted draft & agent restrictions, requires human R2 approval, and keeps core working with AI off', async () => {
+  it('drafts & rewrites via EmailWriter, enforces tainted draft & non-human restrictions, requires human R2 approval, and keeps core working with AI off', async () => {
     const owner = await seedUser('e9owner');
     const org = await createOrg(api, asUser(owner.userId), 'Cong ty E9', randomUUID());
     const viewer = await seedUser('e9viewer');
@@ -451,7 +467,7 @@ SUITE('email E9 AI drafting, rewrites, tainted guarantees, and deterministic lin
       { actor: asUser(owner.userId), orgId: org.orgId },
     );
 
-    // 1. AI draft via HTTP RPC lands as status = 'draft' and aiDrafted = true.
+    // 1. AI draft RPC generates tainted draft content cleanly without DB side effects, then persists via idempotent email.campaign.ai_draft.
     const aiDraftRes = await rpc(
       appWithAi,
       'email/draftCampaignWithAi',
@@ -461,11 +477,6 @@ SUITE('email E9 AI drafting, rewrites, tainted guarantees, and deterministic lin
         audienceDescription: 'Active product update subscribers',
         voice: 'Clear and helpful',
         language: 'en',
-        topicId: topic.id,
-        audienceId: list.id,
-        name: 'AI October Campaign',
-        saveDraft: true,
-        idempotencyKey: randomUUID(),
       },
       org.slug,
     );
@@ -473,8 +484,42 @@ SUITE('email E9 AI drafting, rewrites, tainted guarantees, and deterministic lin
     const draftPayload = aiDraftRes.body as unknown as EmailCampaignAiDraftResult;
     expect(draftPayload.aiDrafted).toBe(true);
     expect(draftPayload.subject).toBe('[QC] October product notes for {{recipient_name}}');
-    expect(draftPayload.campaign?.status).toBe('draft');
-    expect(draftPayload.campaign?.aiDrafted).toBe(true);
+
+    const draftKey = randomUUID();
+    const persistedDraft = await api.execute<EmailCampaign>(
+      'email.campaign.ai_draft',
+      {
+        name: 'AI October Campaign',
+        topicId: topic.id,
+        audienceId: list.id,
+        locale: 'en',
+        fromLocalPart: 'news',
+        subject: draftPayload.subject,
+        preheader: draftPayload.preheader,
+        blocks: draftPayload.blocks,
+      },
+      { actor: asUser(owner.userId), orgId: org.orgId, idempotencyKey: draftKey },
+    );
+    expect(persistedDraft.status).toBe('draft');
+    expect(persistedDraft.aiDrafted).toBe(true);
+    expect(persistedDraft.revision).toBe(1);
+
+    // Retrying save with the same idempotencyKey returns the saved draft cleanly with zero extra model calls.
+    const persistedRetry = await api.execute<EmailCampaign>(
+      'email.campaign.ai_draft',
+      {
+        name: 'AI October Campaign',
+        topicId: topic.id,
+        audienceId: list.id,
+        locale: 'en',
+        fromLocalPart: 'news',
+        subject: draftPayload.subject,
+        preheader: draftPayload.preheader,
+        blocks: draftPayload.blocks,
+      },
+      { actor: asUser(owner.userId), orgId: org.orgId, idempotencyKey: draftKey },
+    );
+    expect(persistedRetry.id).toBe(persistedDraft.id);
 
     // Viewer cannot use AI draft or rewrite.
     const viewerRes = await rpc(
@@ -486,21 +531,18 @@ SUITE('email E9 AI drafting, rewrites, tainted guarantees, and deterministic lin
     );
     expect(viewerRes.status).toBe(403);
 
-    // 2. AI rewrite saves updated copy while keeping status = 'draft' and aiDrafted = true.
-    const campaignId = draftPayload.campaign!.id;
+    // 2. AI rewrite generates updated copy & subjectVariants, and email.campaign.ai_rewrite enforces expectedRevision.
+    const campaignId = persistedDraft.id;
     const aiRewriteRes = await rpc(
       appWithAi,
       'email/rewriteCampaignWithAi',
       owner,
       {
-        campaignId,
-        subject: draftPayload.subject,
-        preheader: draftPayload.preheader,
-        blocks: draftPayload.blocks,
+        subject: persistedDraft.subject,
+        preheader: persistedDraft.preheader,
+        blocks: persistedDraft.blocks,
         action: 'shorten',
         language: 'en',
-        saveDraft: true,
-        idempotencyKey: randomUUID(),
       },
       org.slug,
     );
@@ -508,18 +550,45 @@ SUITE('email E9 AI drafting, rewrites, tainted guarantees, and deterministic lin
     const rewritePayload = aiRewriteRes.body as unknown as EmailCampaignAiRewriteResult;
     expect(rewritePayload.aiDrafted).toBe(true);
     expect(rewritePayload.subjectVariants.length).toBe(2);
-    expect(rewritePayload.campaign?.status).toBe('draft');
-    expect(rewritePayload.campaign?.aiDrafted).toBe(true);
     expect(openAiCalls).toBe(2);
 
-    // 3. Tainted AI draft CANNOT be scheduled directly without human submit + R2 approval.
-    await expect(
+    await expectDomainCode(
       api.execute(
-        'email.campaign.schedule',
-        { id: campaignId },
+        'email.campaign.ai_rewrite',
+        {
+          id: campaignId,
+          subject: rewritePayload.subject,
+          preheader: rewritePayload.preheader,
+          blocks: rewritePayload.blocks,
+          expectedRevision: 99,
+        },
         { actor: asUser(owner.userId), orgId: org.orgId },
       ),
-    ).rejects.toThrow(/approval|R2|CAMPAIGN_APPROVAL_REQUIRED/i);
+      'CONFLICT',
+      409,
+    );
+
+    const updatedDraft = await api.execute<EmailCampaign>(
+      'email.campaign.ai_rewrite',
+      {
+        id: campaignId,
+        subject: rewritePayload.subject,
+        preheader: rewritePayload.preheader,
+        blocks: rewritePayload.blocks,
+        expectedRevision: persistedDraft.revision,
+      },
+      { actor: asUser(owner.userId), orgId: org.orgId },
+    );
+    expect(updatedDraft.status).toBe('draft');
+    expect(updatedDraft.aiDrafted).toBe(true);
+    expect(updatedDraft.revision).toBe(2);
+
+    // 3. Tainted AI draft CANNOT be scheduled directly without human submit + R2 approval.
+    await expectDomainCode(
+      api.execute('email.campaign.schedule', { id: campaignId }, { actor: asUser(owner.userId), orgId: org.orgId }),
+      'CAMPAIGN_APPROVAL_REQUIRED',
+      422,
+    );
 
     // 4. Deterministic email.lint catches issues without AI.
     const lintRes = await rpc(
@@ -543,37 +612,58 @@ SUITE('email E9 AI drafting, rewrites, tainted guarantees, and deterministic lin
     expect(lintBody.issues.some((i) => i.code === 'ALL_CAPS_SUBJECT')).toBe(true);
     expect(lintBody.issues.some((i) => i.code === 'LINK_SHORTENER')).toBe(true);
 
-    // 5. Non-human callers (MCP/agent) cannot submit, approve, schedule, pause, cancel, resume, test_send, mutate audiences, or bypass draft-only AI commands.
-    const aiDraftCmd = await api.execute<EmailCampaign>(
-      'email.campaign.ai_draft',
+    // 5. Live persisted McpGrant and live AgentActor run can run allowed reads/tasks, but are strictly FORBIDDEN from email mutations/approvals/sends/audiences.
+    const approvedGrant = await api.execute<{ grantId: string }>(
+      'kernel.mcp.grant.approve',
       {
-        name: 'AI drafted command campaign',
-        topicId: topic.id,
-        audienceId: list.id,
-        locale: 'en',
-        fromLocalPart: 'news',
-        subject: 'AI draft command subject',
-        preheader: 'Summary',
-        blocks: [{ type: 'text', text: 'Hello {{recipient_name}}, review this draft.' }],
+        clientId: 'test-mcp',
+        clientName: 'Test MCP',
+        clientHost: 'client.example.test',
+        scopes: ['ludy.read', 'ludy.engage.write'],
+        oauthGrantId: randomUUID(),
+        kind: 'company',
       },
       { actor: asUser(owner.userId), orgId: org.orgId },
     );
-    expect(aiDraftCmd.status).toBe('draft');
-    expect(aiDraftCmd.aiDrafted).toBe(true);
-
     const mcpActor = {
       type: 'user' as const,
       userId: owner.userId,
       aal: 'aal1' as const,
       mcp: {
-        grantId: randomUUID(),
+        grantId: approvedGrant.grantId,
         clientId: 'test-mcp',
         clientName: 'Test MCP',
         scopes: ['ludy.read', 'ludy.engage.write'],
         kind: 'company' as const,
       },
     };
-    const agentActor = asAgent();
+    const mcpRead = await api.query('kernel.mcp.about', {}, { actor: mcpActor, orgId: org.orgId });
+    expect(mcpRead).toBeTruthy();
+
+    const installedAgent = await api.execute<{ agentId: string; positionId: string }>(
+      'kernel.agent.template.install',
+      { templateKey: 'finance.chief_accountant', reportsTo: null },
+      { actor: asMfa(owner.userId), orgId: org.orgId },
+    );
+    const agentTask = await api.execute<{ taskId: string }>(
+      'kernel.task.create',
+      { title: 'Live agent check', assigneePositionId: installedAgent.positionId },
+      { actor: asUser(owner.userId), orgId: org.orgId },
+    );
+    const startedRun = await worker.execute<{ runId: string | null }>(
+      'kernel.agent.run.start',
+      { agentId: installedAgent.agentId },
+      { actor: SYSTEM_AGENT, orgId: org.orgId },
+    );
+    if (!startedRun.runId) throw new Error('Expected live agent run');
+    const agentActor: AgentActor = { type: 'agent', agentId: installedAgent.agentId, runId: startedRun.runId };
+    const checkedOut = await worker.execute<{ fence: string }>(
+      'kernel.task.checkout',
+      { id: agentTask.taskId },
+      { actor: agentActor, orgId: org.orgId },
+    );
+    expect(checkedOut.fence).toBeTruthy();
+
     for (const nonHumanActor of [mcpActor, agentActor] as const) {
       const runner = nonHumanActor.type === 'agent' ? worker : api;
       for (const [cmd, input] of [
@@ -606,23 +696,23 @@ SUITE('email E9 AI drafting, rewrites, tainted guarantees, and deterministic lin
         [
           'email.campaign.ai_rewrite',
           {
-            id: aiDraftCmd.id,
+            id: campaignId,
             subject: 'Blocked ai_rewrite',
             preheader: 'Summary',
             blocks: [{ type: 'text', text: 'Blocked' }],
           },
         ],
-        ['email.campaign.submit', { id: aiDraftCmd.id }],
-        ['email.campaign.decide', { id: aiDraftCmd.id, decision: 'approved' }],
-        ['email.campaign.schedule', { id: aiDraftCmd.id }],
-        ['email.campaign.pause', { id: aiDraftCmd.id }],
-        ['email.campaign.cancel', { id: aiDraftCmd.id }],
-        ['email.campaign.resume', { id: aiDraftCmd.id }],
-        ['email.campaign.test_send', { id: aiDraftCmd.id, memberUserIds: [owner.userId] }],
+        ['email.campaign.submit', { id: campaignId }],
+        ['email.campaign.decide', { id: campaignId, decision: 'approved' }],
+        ['email.campaign.schedule', { id: campaignId }],
+        ['email.campaign.pause', { id: campaignId }],
+        ['email.campaign.cancel', { id: campaignId }],
+        ['email.campaign.resume', { id: campaignId }],
+        ['email.campaign.test_send', { id: campaignId, memberUserIds: [owner.userId] }],
         ['email.audience.create', { kind: 'list', name: 'Non-human list' }],
         ['email.audience.members.add', { audienceId: list.id, contactPointIds: [contact.id] }],
       ] as const) {
-        await expect(runner.execute(cmd, input, { actor: nonHumanActor, orgId: org.orgId })).rejects.toThrow();
+        await expectDomainCode(runner.execute(cmd, input, { actor: nonHumanActor, orgId: org.orgId }), 'FORBIDDEN', 403);
       }
     }
 
@@ -643,12 +733,12 @@ SUITE('email E9 AI drafting, rewrites, tainted guarantees, and deterministic lin
     );
     expect(submitted.status).toBe('in_review');
 
-    const approved = await api.execute<EmailCampaign>(
+    const approved = await api.execute<EmailCampaignDetail>(
       'email.campaign.decide',
       { id: campaignId, decision: 'approved', reason: 'Human review passed' },
       { actor: asUser(owner.userId), orgId: org.orgId },
     );
-    expect(approved.status).toBe('approved');
+    expect(approved.campaign.status).toBe('approved');
 
     const scheduled = await api.execute<EmailCampaign>(
       'email.campaign.schedule',
