@@ -28190,6 +28190,7 @@ export const vi = {
       collapsedTitle: 'Duyệt nội bộ trước khi gửi: Tùy chọn',
       collapsedHint: 'Thêm người duyệt nội bộ nếu cần rà soát trước khi gửi link cho bên ngoài ký.',
       configureOpenButton: 'Thêm người duyệt nội bộ',
+      expandButton: 'Mở rộng',
       collapseButton: 'Thu gọn',
       title: 'Duyệt nội bộ trước khi gửi',
       description: 'Yêu cầu xác nhận từ thành viên trong tổ chức trước khi phát hành yêu cầu ký ra bên ngoài.',

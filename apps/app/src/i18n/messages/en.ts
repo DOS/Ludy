@@ -28186,6 +28186,7 @@ export const en = {
       collapsedTitle: 'Internal pre-send approval: Optional',
       collapsedHint: 'Add internal reviewers if this envelope needs sign-off before links go to external signers.',
       configureOpenButton: 'Configure internal approvers',
+      expandButton: 'Expand',
       collapseButton: 'Hide',
       title: 'Internal pre-send approval',
       description: 'Require internal team sign-off before sending signing requests to external parties.',

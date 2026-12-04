@@ -92,9 +92,12 @@ vi.mock('../src/lib/api.ts', async () => {
   };
 });
 
-const { EnvelopeApprovalCard, buildApprovalChangesPrefill, canManageEnvelopeApproval } = await import(
-  '../src/components/sign/envelope-approval-card.tsx'
-);
+const {
+  EnvelopeApprovalCard,
+  buildApprovalChangesPrefill,
+  canManageEnvelopeApproval,
+  resolveApprovalCardExpanded,
+} = await import('../src/components/sign/envelope-approval-card.tsx');
 const { TemplateApproversCard } = await import('../src/components/sign/template-approvers-card.tsx');
 const { filterEnvelopesByTab } = await import('../src/routes/sign-envelopes.tsx');
 const { canAutoSendTemplate, isDirectLinkEligible } = await import('../src/routes/sign-templates.tsx');
@@ -430,5 +433,156 @@ describe('eSign Slice 9b Pre-send Internal Approval UI (#6347)', () => {
     expect(canManageEnvelopeApproval({ role: 'owner', userId: APPROVER_1_ID, createdBy: OWNER_ID })).toBe(true);
     expect(canManageEnvelopeApproval({ role: 'member', userId: APPROVER_2_ID, createdBy: OWNER_ID })).toBe(false);
     expect(canManageEnvelopeApproval({ role: 'viewer', userId: APPROVER_2_ID, createdBy: APPROVER_2_ID })).toBe(false);
+  });
+
+  it('supports per-envelope collapse/expand toggles, viewer guard, and sendDisabledReason on Send now', () => {
+    expect(resolveApprovalCardExpanded(null, ENVELOPE_ID, false)).toBe(false);
+    expect(resolveApprovalCardExpanded({ envelopeId: ENVELOPE_ID, expanded: true }, ENVELOPE_ID, false)).toBe(true);
+    expect(resolveApprovalCardExpanded(null, ENVELOPE_ID, true)).toBe(true);
+    expect(resolveApprovalCardExpanded({ envelopeId: ENVELOPE_ID, expanded: false }, ENVELOPE_ID, true)).toBe(false);
+    expect(resolveApprovalCardExpanded({ envelopeId: ENVELOPE_ID, expanded: false }, 'other-envelope', true)).toBe(
+      true,
+    );
+
+    const pendingState: SignEnvelopeApprovalStateResult = {
+      envelopeId: ENVELOPE_ID,
+      approvalMode: 'sequential',
+      approvalStatus: 'pending',
+      approvalRound: 1,
+      approvalRequestedBy: OWNER_ID,
+      approvalRequestedAt: '2026-12-04T02:00:00.000Z',
+      approvalCompletedAt: null,
+      contentChangedSinceApproval: false,
+      configuredApprovers: [
+        {
+          id: '01900000-0000-7000-8000-000000000099',
+          round: 0,
+          stepOrder: 1,
+          approverUserId: APPROVER_1_ID,
+          approverName: 'Nguyễn Minh An',
+          status: 'configured',
+          decisionNote: null,
+          decidedAt: null,
+          decidedBy: null,
+          decidedByName: null,
+          createdAt: '2026-12-04T02:00:00.000Z',
+          updatedAt: '2026-12-04T02:00:00.000Z',
+        },
+      ],
+      currentRoundSteps: [
+        {
+          id: '01900000-0000-7000-8000-000000000105',
+          round: 1,
+          stepOrder: 1,
+          approverUserId: APPROVER_1_ID,
+          approverName: 'Nguyễn Minh An',
+          status: 'pending',
+          decisionNote: null,
+          decidedAt: null,
+          decidedBy: null,
+          decidedByName: null,
+          createdAt: '2026-12-04T02:00:00.000Z',
+          updatedAt: '2026-12-04T02:00:00.000Z',
+        },
+      ],
+      rounds: [],
+      version: 2,
+    };
+
+    const viewerHtml = renderLocale(
+      'vi',
+      <EnvelopeApprovalCard
+        envelopeId={ENVELOPE_ID}
+        envelopeTitle="Hợp đồng dịch vụ ABC"
+        envelopeStatus="draft"
+        sourceKind="standalone"
+        createdBy={OWNER_ID}
+        currentUserId={APPROVER_1_ID}
+        currentUserRole="viewer"
+        inspectStatus="passed"
+        documentCount={1}
+        signerCount={1}
+        fieldCount={1}
+        hasAllSignerSignatures
+        expiresAt={null}
+        deposit={null}
+        readinessIssue={null}
+        members={MEMBERS}
+        approvalState={pendingState}
+      />,
+    );
+    expect(viewerHtml).toContain('data-testid="sign-approval-collapse-btn"');
+    expect(viewerHtml).not.toContain('data-testid="sign-approval-decision-bar"');
+
+    const approvedState: SignEnvelopeApprovalStateResult = {
+      ...pendingState,
+      approvalStatus: 'approved',
+      approvalCompletedAt: '2026-12-04T02:20:00.000Z',
+      currentRoundSteps: [
+        {
+          ...pendingState.currentRoundSteps[0]!,
+          status: 'approved',
+          decidedAt: '2026-12-04T02:20:00.000Z',
+          decidedBy: APPROVER_1_ID,
+          decidedByName: 'Nguyễn Minh An',
+        },
+      ],
+    };
+
+    const blockedHtml = renderLocale(
+      'en',
+      <EnvelopeApprovalCard
+        envelopeId={ENVELOPE_ID}
+        envelopeTitle="Service Contract"
+        envelopeStatus="draft"
+        sourceKind="standalone"
+        createdBy={OWNER_ID}
+        currentUserId={OWNER_ID}
+        currentUserRole="owner"
+        inspectStatus="passed"
+        documentCount={1}
+        signerCount={1}
+        fieldCount={0}
+        hasAllSignerSignatures={false}
+        expiresAt={null}
+        deposit={null}
+        readinessIssue="Place a signature field for each signer"
+        sendDisabledReason="Place a signature field for each signer"
+        members={MEMBERS}
+        approvalState={approvedState}
+        onSendApprovedEnvelope={vi.fn()}
+      />,
+    );
+    expect(blockedHtml).toContain('data-testid="sign-approval-send-now-btn"');
+    expect(blockedHtml).toContain('disabled=""');
+    expect(blockedHtml).toContain('title="Place a signature field for each signer"');
+    expect(blockedHtml).toContain('data-testid="sign-approval-send-disabled-reason"');
+
+    const readyHtml = renderLocale(
+      'en',
+      <EnvelopeApprovalCard
+        envelopeId={ENVELOPE_ID}
+        envelopeTitle="Service Contract"
+        envelopeStatus="draft"
+        sourceKind="standalone"
+        createdBy={OWNER_ID}
+        currentUserId={OWNER_ID}
+        currentUserRole="owner"
+        inspectStatus="passed"
+        documentCount={1}
+        signerCount={1}
+        fieldCount={1}
+        hasAllSignerSignatures
+        expiresAt={null}
+        deposit={null}
+        readinessIssue={null}
+        sendDisabledReason={null}
+        members={MEMBERS}
+        approvalState={approvedState}
+        onSendApprovedEnvelope={vi.fn()}
+      />,
+    );
+    expect(readyHtml).toContain('data-testid="sign-approval-send-now-btn"');
+    expect(readyHtml).not.toContain('data-testid="sign-approval-send-disabled-reason"');
   });
 });

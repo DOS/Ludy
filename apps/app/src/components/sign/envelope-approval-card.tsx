@@ -70,6 +70,7 @@ export interface EnvelopeApprovalCardProps {
   onJumpToPage?: ((docIndex: number, pageNumber: number) => void) | undefined;
   onSendApprovedEnvelope?: (() => void) | undefined;
   sendPending?: boolean | undefined;
+  sendDisabledReason?: string | null | undefined;
 }
 
 const APPROVAL_STATUS_BADGE_VARIANT: Record<
@@ -110,6 +111,14 @@ export function canManageEnvelopeApproval(input: {
   return input.role === 'member' && Boolean(input.userId && input.createdBy === input.userId);
 }
 
+export function resolveApprovalCardExpanded(
+  toggleByEnvelope: { envelopeId: string; expanded: boolean } | null,
+  envelopeId: string,
+  hasApprovalActivity: boolean,
+): boolean {
+  return toggleByEnvelope?.envelopeId === envelopeId ? toggleByEnvelope.expanded : hasApprovalActivity;
+}
+
 export function EnvelopeApprovalCard({
   envelopeId,
   envelopeTitle,
@@ -135,7 +144,9 @@ export function EnvelopeApprovalCard({
   onJumpToPage,
   onSendApprovedEnvelope,
   sendPending = false,
+  sendDisabledReason,
 }: EnvelopeApprovalCardProps) {
+  const resolvedSendDisabledReason = sendDisabledReason !== undefined ? sendDisabledReason : readinessIssue;
   const t = useTranslations('sign.approval');
   const common = useTranslations('common');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
@@ -180,12 +191,10 @@ export function EnvelopeApprovalCard({
   const hasApprovalActivity =
     configuredApprovers.length > 0 || approvalStatus !== 'none' || rounds.length > 0 || canDecide;
 
-  const [expandedEnvelopeId, setExpandedEnvelopeId] = useState<string | null>(() =>
-    hasApprovalActivity ? envelopeId : null,
-  );
-  const expanded = hasApprovalActivity || expandedEnvelopeId === envelopeId;
+  const [toggleByEnvelope, setToggleByEnvelope] = useState<{ envelopeId: string; expanded: boolean } | null>(null);
+  const expanded = resolveApprovalCardExpanded(toggleByEnvelope, envelopeId, hasApprovalActivity);
   const setExpanded = (next: boolean) => {
-    setExpandedEnvelopeId(next ? envelopeId : null);
+    setToggleByEnvelope({ envelopeId, expanded: next });
   };
 
   const assignableMembers = useMemo(
@@ -447,17 +456,36 @@ export function EnvelopeApprovalCard({
     setChangesDialogOpen(true);
   };
 
-  // OPC zero-friction collapsed state when no approvers are configured and no approval rounds exist.
-  if (!expanded && !hasApprovalActivity) {
-    if (!isDraft || !canManage) return null;
+  // Collapsed summary bar (OPC default when no approval activity, or user-collapsed view).
+  if (!expanded) {
+    if (!hasApprovalActivity && (!isDraft || !canManage)) return null;
     return (
       <div
         className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs"
         data-testid="sign-approval-collapsed-bar"
       >
         <div className="space-y-0.5">
-          <span className="font-medium text-foreground">{t('collapsedTitle')}</span>
-          <p className="text-muted-foreground">{t('collapsedHint')}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium text-foreground">
+              {hasApprovalActivity ? t('title') : t('collapsedTitle')}
+            </span>
+            {hasApprovalActivity ? (
+              <Badge
+                variant={APPROVAL_STATUS_BADGE_VARIANT[approvalStatus]}
+                data-testid="sign-approval-collapsed-status-badge"
+              >
+                {t(`statuses.${approvalStatus}`)}
+              </Badge>
+            ) : null}
+            {approvalState?.approvalRound ? (
+              <Badge variant="outline">
+                {t('roundLabel', { round: String(approvalState.approvalRound) })}
+              </Badge>
+            ) : null}
+          </div>
+          <p className="text-muted-foreground">
+            {hasApprovalActivity ? t('description') : t('collapsedHint')}
+          </p>
         </div>
         <Button
           type="button"
@@ -467,7 +495,7 @@ export function EnvelopeApprovalCard({
           onClick={() => setExpanded(true)}
           data-testid="sign-approval-configure-open-btn"
         >
-          {t('configureOpenButton')}
+          {hasApprovalActivity ? t('expandButton') : t('configureOpenButton')}
         </Button>
       </div>
     );
@@ -491,18 +519,16 @@ export function EnvelopeApprovalCard({
               </Badge>
             ) : null}
           </div>
-          {!hasApprovalActivity && isDraft ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="min-h-11"
-              onClick={() => setExpanded(false)}
-              data-testid="sign-approval-collapse-btn"
-            >
-              {t('collapseButton')}
-            </Button>
-          ) : null}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="min-h-11"
+            onClick={() => setExpanded(false)}
+            data-testid="sign-approval-collapse-btn"
+          >
+            {t('collapseButton')}
+          </Button>
         </div>
         <CardDescription className="text-xs">{t('description')}</CardDescription>
         <div id={liveRegionId} aria-live="polite" className="sr-only" data-testid="sign-approval-live-region">
@@ -906,9 +932,16 @@ export function EnvelopeApprovalCard({
 
         {isDraft && canManage && approvalStatus === 'approved' ? (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/20 p-2.5">
-            <span className="text-muted-foreground">
-              {contentChangedSinceApproval ? t('staleAlertBody') : t('approvedReadyHint')}
-            </span>
+            <div className="space-y-0.5">
+              <span className="block text-muted-foreground">
+                {contentChangedSinceApproval ? t('staleAlertBody') : t('approvedReadyHint')}
+              </span>
+              {!contentChangedSinceApproval && resolvedSendDisabledReason ? (
+                <p className="text-warning" data-testid="sign-approval-send-disabled-reason">
+                  {resolvedSendDisabledReason}
+                </p>
+              ) : null}
+            </div>
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 type="button"
@@ -928,7 +961,8 @@ export function EnvelopeApprovalCard({
                   size="sm"
                   className="min-h-11"
                   loading={sendPending}
-                  disabled={anyMutating || sendPending}
+                  disabled={anyMutating || Boolean(sendPending) || Boolean(resolvedSendDisabledReason)}
+                  {...(resolvedSendDisabledReason ? { title: resolvedSendDisabledReason } : {})}
                   onClick={onSendApprovedEnvelope}
                   data-testid="sign-approval-send-now-btn"
                 >

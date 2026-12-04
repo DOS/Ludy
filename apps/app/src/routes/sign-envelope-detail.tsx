@@ -1866,7 +1866,8 @@ export function SignEnvelopeDetailPage() {
                   >
                     {t('actions.send')}
                   </Button>
-                ) : (
+                ) : configuredApproversCount > 0 &&
+                  (approvalStatus === 'none' || approvalStatus === 'changes_requested') ? (
                   <Button
                     type="button"
                     className="max-md:min-h-11"
@@ -1879,7 +1880,7 @@ export function SignEnvelopeDetailPage() {
                       ? t('approval.actions.resubmitForApproval')
                       : t('approval.actions.submitForApproval')}
                   </Button>
-                )}
+                ) : null}
               </>
             ) : null}
             {isDraft && canChangeDraft && canManageLinks && approvalStatus === 'pending' ? (
@@ -2089,6 +2090,7 @@ export function SignEnvelopeDetailPage() {
           ? { onSendApprovedEnvelope: () => void sendMutation.mutate() }
           : {})}
         sendPending={sendMutation.isPending}
+        sendDisabledReason={readinessIssue}
       />
 
       <MintedZaloLinksCard
