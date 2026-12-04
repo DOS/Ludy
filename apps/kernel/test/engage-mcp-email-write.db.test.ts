@@ -164,14 +164,16 @@ suite('the Email campaign draft over MCP (#6441)', () => {
     ] as const) {
       expect((await refusal(run(name, input, g))).details, name).toMatchObject({ rule: 'mcp_scope' });
     }
-    // A grant without the scope, a member-bound grant and a member are refused before anything is written.
-    await refusal(run(COMMAND, draft(), await grantFor('owner', orgA, ['ludy.read'])));
-    await refusal(run(COMMAND, draft(), await grantFor('owner', orgA, ['ludy.member.read', ENGAGE], 'member')));
-    await refusal(run(COMMAND, draft(), await uy('member')));
+    // A grant without the scope, a member-bound grant (it cannot hold the scope, and a claim of it is refused) and a member are refused before anything is written.
+    expect((await refusal(run(COMMAND, draft(), await grantFor('owner', orgA, ['ludy.read'])))).code).toBe('FORBIDDEN');
+    const memberGrant = await grantFor('owner', orgA, ['ludy.member.read'], 'member');
+    const claimed: UserActor = { ...memberGrant.actor, mcp: { ...(memberGrant.actor as { mcp: object }).mcp, scopes: [ENGAGE] } as never };
+    expect((await refusal(run(COMMAND, draft(), { actor: claimed, orgId: orgA }))).status).toBe(403);
+    expect((await refusal(run(COMMAND, draft(), await uy('member')))).status).toBe(403);
     // A topic of another org is not found, and an unknown key is refused by the strict input.
-    await refusal(run(COMMAND, draft({ topicId: topicB }), g));
-    await refusal(run(COMMAND, draft({ status: 'approved' }), g));
-    await refusal(run(COMMAND, draft({ aiDrafted: false }), g));
+    expect((await refusal(run(COMMAND, draft({ topicId: topicB }), g))).code).toBe('TOPIC_NOT_FOUND');
+    expect((await refusal(run(COMMAND, draft({ status: 'approved' }), g))).status).toBe(422);
+    expect((await refusal(run(COMMAND, draft({ aiDrafted: false }), g))).status).toBe(422);
     expect(await one(`SELECT count(*)::int AS n FROM ludy_email.campaign WHERE org_id = $1 AND status <> 'draft'`, [orgA])).toMatchObject({ n: 0 });
   });
 
