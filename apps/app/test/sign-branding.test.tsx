@@ -427,6 +427,8 @@ describe('eSign Slice 10b: custom branding settings, public pages & Vy invite co
         padFieldId={null}
         onPageChange={vi.fn()}
         onScaleChange={vi.fn()}
+        onRenderStatusChange={vi.fn()}
+        onJumpToNext={vi.fn()}
         onOpenPad={vi.fn()}
         onUpdateAnswer={vi.fn()}
         onConsentChange={vi.fn()}
