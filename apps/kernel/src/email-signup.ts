@@ -77,10 +77,17 @@ interface SqlConfirmResult {
 }
 
 export function computeSignupFormVersion(
-  form: Pick<EmailSignupFormPublicView, 'slug' | 'topicId' | 'topicName' | 'preferenceText' | 'consentText' | 'consentTextVersion' | 'doubleOptIn'>,
+  form: Pick<
+    EmailSignupFormPublicView,
+    'slug' | 'title' | 'description' | 'topicId' | 'topicName' | 'preferenceText' | 'consentText' | 'consentTextVersion' | 'doubleOptIn'
+  >,
 ): string {
   return createHash('sha256')
     .update(form.slug)
+    .update('\0')
+    .update(form.title)
+    .update('\0')
+    .update(form.description ?? '')
     .update('\0')
     .update(form.topicId ?? '')
     .update('\0')

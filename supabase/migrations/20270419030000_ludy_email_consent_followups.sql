@@ -125,7 +125,7 @@ BEGIN
     RETURN NULL;
   END IF;
 
-  SELECT f.org_id, f.id, f.slug, f.title, f.topic_id, f.consent_text, f.consent_text_version, f.double_opt_in,
+  SELECT f.org_id, f.id, f.slug, f.title, f.description, f.topic_id, f.consent_text, f.consent_text_version, f.double_opt_in,
          t.name AS org_name, tp.name AS topic_name, tp.preference_text
     INTO v_form
     FROM ludy_email.signup_form f
@@ -145,6 +145,8 @@ BEGIN
       pg_catalog.encode(
         pg_catalog.sha256(
           pg_catalog.convert_to(v_form.slug, 'UTF8')
+          || '\x00'::bytea || pg_catalog.convert_to(v_form.title, 'UTF8')
+          || '\x00'::bytea || pg_catalog.convert_to(COALESCE(v_form.description, ''), 'UTF8')
           || '\x00'::bytea || pg_catalog.convert_to(v_form.topic_id::text, 'UTF8')
           || '\x00'::bytea || pg_catalog.convert_to(v_form.topic_name, 'UTF8')
           || '\x00'::bytea || pg_catalog.convert_to(v_form.preference_text, 'UTF8')
@@ -625,6 +627,10 @@ BEGIN
            ms.reason IN ('unsubscribe_all', 'complaint', 'hard_bounce', 'erasure')
            AND ms.created_at >= v_origin_at
          )
+         OR (
+           ms.last_unsubscribed_at IS NOT NULL
+           AND ms.last_unsubscribed_at >= v_origin_at
+         )
        )
   )
   OR EXISTS (
@@ -821,6 +827,11 @@ BEGIN
                AND ms.reason IN ('unsubscribe_all', 'complaint', 'hard_bounce', 'erasure')
                AND ms.created_at >= v_latest_created_at
              )
+             OR (
+               v_latest_created_at IS NOT NULL
+               AND ms.last_unsubscribed_at IS NOT NULL
+               AND ms.last_unsubscribed_at >= v_latest_created_at
+             )
            )
       )
       OR (
@@ -920,6 +931,7 @@ DECLARE
   v_topics jsonb := '[]'::jsonb;
   v_audit_changed boolean := false;
   v_sup_inserted integer := 0;
+  v_sup_ts timestamptz;
   v_command_id uuid;
 BEGIN
   IF p_org_id IS NULL OR p_contact_point_id IS NULL OR p_topic_id IS NULL OR p_mail_id IS NULL
@@ -1069,9 +1081,14 @@ BEGIN
          )
        );
 
-    INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason, source_message_id, created_at)
-    VALUES (p_org_id, v_to_hash, 'marketing', 'unsubscribe_all', p_mail_id, pg_catalog.clock_timestamp())
-    ON CONFLICT (org_id, to_hash, scope) WHERE lifted_at IS NULL DO NOTHING;
+    v_sup_ts := pg_catalog.clock_timestamp();
+    INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason, source_message_id, created_at, last_unsubscribed_at)
+    VALUES (p_org_id, v_to_hash, 'marketing', 'unsubscribe_all', p_mail_id, v_sup_ts, v_sup_ts)
+    ON CONFLICT (org_id, to_hash, scope) WHERE lifted_at IS NULL DO UPDATE
+      SET last_unsubscribed_at = GREATEST(
+        COALESCE(ludy_kernel.mail_suppression.last_unsubscribed_at, ludy_kernel.mail_suppression.created_at),
+        EXCLUDED.last_unsubscribed_at
+      );
     GET DIAGNOSTICS v_sup_inserted = ROW_COUNT;
     IF v_sup_inserted > 0 THEN
       v_audit_changed := true;

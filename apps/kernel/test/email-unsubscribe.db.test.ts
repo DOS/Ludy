@@ -833,6 +833,72 @@ SUITE('email one-click unsubscribe and preference page (#543)', () => {
         { actor: { type: 'system', component: 'email' }, orgId: owner.orgId, idempotencyKey: randomUUID() },
       ),
     ).rejects.toMatchObject({ code: 'OPT_IN_SUPERSEDED', status: 409 });
+
+    // Even when a manual suppression held the live row during unsubscribe_all and is later lifted,
+    // last_unsubscribed_at preserves the unsubscribe timestamp and blocks pre-unsubscribe CSV mail.
+    const manualParty = await api.execute<{ partyId: string; id: string }>(
+      'email.contact.create',
+      { email: 'manual-alias@example.com', name: 'Manual Base' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const manualTagCp = await api.execute<{ id: string }>(
+      'email.contact.create',
+      { partyId: manualParty.partyId, email: 'manual-alias+csv@example.com' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    await api.execute(
+      'email.import.commit',
+      {
+        topicId: topicA.id,
+        consentMode: 'double_opt_in',
+        rows: [{ email: 'manual-alias+csv@example.com', name: 'Manual Tag' }],
+      },
+      { actor: asUser(owner.userId), orgId: owner.orgId, idempotencyKey: randomUUID() },
+    );
+    const manualQueuedCsvMail = (
+      await admin<{ id: string }>(
+        `SELECT id FROM ludy_kernel.mail_message
+          WHERE org_id = $1 AND source = 'email.import.commit' AND to_address = 'manual-alias+csv@example.com'
+          ORDER BY created_at DESC LIMIT 1`,
+        [owner.orgId],
+      )
+    )[0]!;
+    await admin(
+      `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
+       VALUES ($1, ludy_kernel.mail_address_hash('manual-alias@example.com'), 'marketing', 'manual')`,
+      [owner.orgId],
+    );
+    const manualBaseMail = await api.execute<{ id: string }>(
+      'email.test_marketing.enqueue',
+      { to: 'manual-alias@example.com', contactPointId: manualParty.id, topicId: topicA.id, subject: 'Manual Base' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const manualUnsubTok = signUnsubscribeToken(
+      { orgId: owner.orgId, contactPointId: manualParty.id, topicId: topicA.id, mailId: manualBaseMail.id },
+      ring,
+    )!;
+    expect(
+      (
+        await app.request(`http://api.ludy-test.example/-/u/${manualUnsubTok}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: 'action=unsubscribe_all',
+        })
+      ).status,
+    ).toBe(200);
+    await admin(
+      `UPDATE ludy_kernel.mail_suppression
+          SET lifted_at = now(), lifted_by = $2, lift_reason = 'manual_cleared'
+        WHERE org_id = $1 AND to_hash = ludy_kernel.mail_address_hash('manual-alias@example.com') AND lifted_at IS NULL`,
+      [owner.orgId, owner.userId],
+    );
+    await expect(
+      worker.execute(
+        'email.opt_in_token.issue',
+        { contactPointId: manualTagCp.id, topicId: topicA.id, messageId: manualQueuedCsvMail.id, wrapKey: 'b'.repeat(64) },
+        { actor: { type: 'system', component: 'email' }, orgId: owner.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'OPT_IN_SUPERSEDED', status: 409 });
   });
 
   it('handles 200-topic preference submissions within UNSUBSCRIBE_PREFS_MAX_BODY (#6327)', async () => {

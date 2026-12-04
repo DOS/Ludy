@@ -1694,6 +1694,7 @@ export const emailOptInTokenIssue = defineCommand({
     if (!lockedCp || !lockedCp.value_norm) {
       throw new DomainError('CONTACT_POINT_NOT_FOUND', 404, 'Không tìm thấy điểm liên hệ hoặc đã bị xóa theo PDPL');
     }
+    const emailHash = await mailAddressHash(ctx, lockedCp.value_norm);
     const latestEvent = await ctx.trx
       .selectFrom('ludy_email.consent_event')
       .select(['id', 'action', 'basis', 'source'])
@@ -1706,10 +1707,16 @@ export const emailOptInTokenIssue = defineCommand({
       .executeTakeFirst();
     let expectedEventId = input.expectedEventId ?? null;
     if (input.messageId) {
-      const mailStatus = await ctx.trx
+      const mailRow = await ctx.trx
         .selectFrom('ludy_kernel.mail_message as m1')
         .select([
           'm1.id',
+          'm1.source',
+          'm1.source_id',
+          'm1.template_key',
+          'm1.to_hash',
+          sql<string | null>`m1.payload->>'contactPointId'`.as('payload_cp_id'),
+          sql<string | null>`m1.payload->>'topicId'`.as('payload_topic_id'),
           sql<string | null>`(
             SELECT ce.id::text
               FROM ludy_email.consent_event ce
@@ -1719,53 +1726,72 @@ export const emailOptInTokenIssue = defineCommand({
                AND ce.id = m1.source_id
              LIMIT 1
           )`.as('source_consent_event_id'),
-          sql<number>`(
-            SELECT pg_catalog.count(*)::int
-              FROM ludy_email.consent_event ce
-             WHERE ce.org_id = m1.org_id
-               AND ce.contact_point_id = ${input.contactPointId}::uuid
-               AND ce.topic_id = ${input.topicId}::uuid
-               AND ce.action = 'opt_in'
-               AND ce.basis = 'double_opt_in'
-               AND NOT EXISTS (
-                 SELECT 1
-                   FROM ludy_email.consent_event stop_ce
-                  WHERE stop_ce.org_id = ce.org_id
-                    AND stop_ce.contact_point_id = ce.contact_point_id
-                    AND stop_ce.topic_id = ce.topic_id
-                    AND (
-                      stop_ce.action IN ('opt_out', 'confirm')
-                      OR (stop_ce.action = 'opt_in' AND stop_ce.basis <> 'double_opt_in')
-                    )
-                    AND (stop_ce.created_at, stop_ce.id) > (ce.created_at, ce.id)
-               )
-          )`.as('unambiguous_doi_count'),
-          sql<boolean>`EXISTS (
-            SELECT 1
-              FROM ludy_kernel.mail_message m2
-             WHERE m2.org_id = m1.org_id
-               AND m2.to_hash = m1.to_hash
-               AND m2.source = 'email.import.commit'
-               AND m2.template_key = 'email.signup_confirm'
-               AND m2.payload->>'contactPointId' = ${input.contactPointId}
-               AND m2.payload->>'topicId' = ${input.topicId}
-               AND (m2.created_at, m2.id) > (m1.created_at, m1.id)
-          )`.as('has_newer'),
         ])
         .where('m1.org_id', '=', ctx.orgId)
         .where('m1.id', '=', input.messageId)
         .executeTakeFirst();
-      if (!mailStatus) {
-        throw new DomainError('OPT_IN_SUPERSEDED', 409, 'Yêu cầu xác nhận đã hết hiệu lực hoặc bị thay thế');
-      }
-      if (!expectedEventId && mailStatus.source_consent_event_id) {
-        expectedEventId = mailStatus.source_consent_event_id;
-      }
       if (
-        !expectedEventId &&
-        (Number(mailStatus.unambiguous_doi_count) !== 1 || mailStatus.has_newer || !latestEvent?.source.startsWith('import:'))
+        !mailRow ||
+        mailRow.source !== 'email.import.commit' ||
+        mailRow.template_key !== 'email.signup_confirm' ||
+        mailRow.to_hash !== emailHash ||
+        mailRow.payload_cp_id !== input.contactPointId ||
+        mailRow.payload_topic_id !== input.topicId
       ) {
         throw new DomainError('OPT_IN_SUPERSEDED', 409, 'Yêu cầu xác nhận đã hết hiệu lực hoặc bị thay thế');
+      }
+      if (!expectedEventId && mailRow.source_consent_event_id) {
+        expectedEventId = mailRow.source_consent_event_id;
+      }
+      if (!expectedEventId) {
+        const legacyCheck = await ctx.trx
+          .selectFrom('ludy_kernel.mail_message as m1')
+          .select([
+            sql<number>`(
+              SELECT pg_catalog.count(*)::int
+                FROM ludy_email.consent_event ce
+               WHERE ce.org_id = ${ctx.orgId}::uuid
+                 AND ce.contact_point_id = ${input.contactPointId}::uuid
+                 AND ce.topic_id = ${input.topicId}::uuid
+                 AND ce.action = 'opt_in'
+                 AND ce.basis = 'double_opt_in'
+                 AND NOT EXISTS (
+                   SELECT 1
+                     FROM ludy_email.consent_event stop_ce
+                    WHERE stop_ce.org_id = ce.org_id
+                      AND stop_ce.contact_point_id = ce.contact_point_id
+                      AND stop_ce.topic_id = ce.topic_id
+                      AND (
+                        stop_ce.action IN ('opt_out', 'confirm')
+                        OR (stop_ce.action = 'opt_in' AND stop_ce.basis <> 'double_opt_in')
+                      )
+                      AND (stop_ce.created_at, stop_ce.id) > (ce.created_at, ce.id)
+                 )
+            )`.as('unambiguous_doi_count'),
+            sql<boolean>`EXISTS (
+              SELECT 1
+                FROM ludy_kernel.mail_message m2
+               WHERE m2.org_id = m1.org_id
+                 AND m2.to_hash = m1.to_hash
+                 AND m2.source = 'email.import.commit'
+                 AND m2.template_key = 'email.signup_confirm'
+                 AND m2.payload->>'contactPointId' = ${input.contactPointId}
+                 AND m2.payload->>'topicId' = ${input.topicId}
+                 AND (m2.created_at, m2.id) > (m1.created_at, m1.id)
+            )`.as('has_newer'),
+          ])
+          .where('m1.org_id', '=', ctx.orgId)
+          .where('m1.id', '=', mailRow.id)
+          .executeTakeFirst();
+        if (
+          !legacyCheck ||
+          mailRow.source_id !== input.topicId ||
+          Number(legacyCheck.unambiguous_doi_count) !== 1 ||
+          legacyCheck.has_newer ||
+          !latestEvent?.source.startsWith('import:')
+        ) {
+          throw new DomainError('OPT_IN_SUPERSEDED', 409, 'Yêu cầu xác nhận đã hết hiệu lực hoặc bị thay thế');
+        }
       }
     }
     if (

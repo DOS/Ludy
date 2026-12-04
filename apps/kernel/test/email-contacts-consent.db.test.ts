@@ -1256,6 +1256,20 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       ),
     ).resolves.toMatchObject({ sealedToken: expect.any(String) });
 
+    // Mismatched messageId (belonging to another contact point) must fail with OPT_IN_SUPERSEDED.
+    const otherContact = await api.execute<{ id: string }>(
+      'email.contact.create',
+      { email: 'other-recipient-bind@example.com', name: 'Other Bind' },
+      { actor: asUser(a.userId), orgId: a.orgId },
+    );
+    await expect(
+      worker.execute(
+        'email.opt_in_token.issue',
+        { contactPointId: otherContact.id, topicId: topic.id, messageId: singleLegacyMailId, wrapKey: 'd'.repeat(64) },
+        { actor: SYSTEM, orgId: a.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'OPT_IN_SUPERSEDED', status: 409 });
+
     // 4. Form/consent version binding across GET /-/f/:form and POST /-/f/:form.
     const formRow = (await api.query<{ forms: EmailSignupForm[] }>('email.signup_form.list', {}, { actor: asUser(a.userId), orgId: a.orgId })).forms.find(
       (f) => f.slug === doiSlug,
@@ -1381,11 +1395,27 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       expect(swappedTopicVer).toMatch(/^[0-9a-f]{32}$/);
       expect(swappedTopicVer).not.toBe(updatedVer);
 
+      // Editing only title/description also changes formVersion and invalidates swappedTopicVer.
+      await api.execute(
+        'email.signup_form.update',
+        { id: formRow.id, description: 'New scope description' },
+        { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+      );
+      const descChangedPost = await app.request(`http://api.ludy-test.example/-/f/${doiSlug}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: `email=desc-changed%40example.com&name=Desc&formVersion=${swappedTopicVer}`,
+      });
+      expect(descChangedPost.status).toBe(409);
+      const descChangedVer = /name="formVersion" value="([0-9a-f]{32})"/.exec(await descChangedPost.text())?.[1];
+      expect(descChangedVer).toMatch(/^[0-9a-f]{32}$/);
+      expect(descChangedVer).not.toBe(swappedTopicVer);
+
       // Submitting with current formVersion succeeds and binds v2.
       const freshPost = await app.request(`http://api.ludy-test.example/-/f/${doiSlug}`, {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
-        body: `email=fresh-form%40example.com&name=Fresh&formVersion=${swappedTopicVer}`,
+        body: `email=fresh-form%40example.com&name=Fresh&formVersion=${descChangedVer}`,
       });
       expect(freshPost.status).toBe(202);
       const freshContacts = await api.query<EmailContactList>('email.contact.list', { query: 'fresh-form@example.com' }, { actor: asUser(a.userId), orgId: a.orgId });
