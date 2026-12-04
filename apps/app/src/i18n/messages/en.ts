@@ -22474,6 +22474,7 @@ export const en = {
       CAMPAIGN_APPROVAL_REQUIRED: 'This campaign revision must be approved before scheduling.',
       CAMPAIGN_CANNOT_PAUSE: 'Only scheduled or sending campaigns can be paused.',
       CAMPAIGN_CHANGED: 'This campaign changed since you opened it; reload and review the latest revision.',
+      CAMPAIGN_AI_DRAFT_LIMIT: 'There are already 50 AI drafts waiting for a person. Submit or cancel some, then try again.',
       CAMPAIGN_LIMIT: 'This organization has reached the maximum number of campaigns.',
       CAMPAIGN_LOCKED: 'Campaigns that are sending, paused, sent, or cancelled cannot be edited.',
       CAMPAIGN_NOT_DRAFT: 'Only draft campaigns can be submitted for review.',

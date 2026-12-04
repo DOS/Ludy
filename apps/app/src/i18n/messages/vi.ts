@@ -22478,6 +22478,7 @@ export const vi = {
       CAMPAIGN_APPROVAL_REQUIRED: 'Chiến dịch cần được phê duyệt phiên bản hiện tại trước khi lên lịch gửi',
       CAMPAIGN_CANNOT_PAUSE: 'Chỉ có thể tạm dừng chiến dịch đang lên lịch hoặc đang gửi',
       CAMPAIGN_CHANGED: 'Chiến dịch đã thay đổi nội dung sau khi bạn mở; hãy tải lại để xem bản mới nhất',
+      CAMPAIGN_AI_DRAFT_LIMIT: 'Đã có 50 bản nháp do AI soạn đang chờ người xem. Hãy gửi duyệt hoặc hủy bớt rồi thử lại',
       CAMPAIGN_LIMIT: 'Tổ chức đã đạt giới hạn tối đa số chiến dịch email',
       CAMPAIGN_LOCKED: 'Không thể sửa chiến dịch đang gửi, đang tạm dừng, đã gửi hoặc đã hủy',
       CAMPAIGN_NOT_DRAFT: 'Chỉ có thể gửi duyệt chiến dịch đang ở trạng thái bản nháp',
