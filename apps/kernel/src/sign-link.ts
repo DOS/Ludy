@@ -155,6 +155,8 @@ function throwSqlDomainError(row: SqlErrorPayload): never {
       throw new DomainError('SIGN_DELEGATE_SAME_EMAIL', status, message);
     case 'SIGN_COMMENT_LIMIT_REACHED':
       throw new DomainError('SIGN_COMMENT_LIMIT_REACHED', status, message);
+    case 'SIGN_COUNTERSIGNER_UNAVAILABLE':
+      throw new DomainError('SIGN_COUNTERSIGNER_UNAVAILABLE', status, message);
     default:
       throw new DomainError(row.code ?? 'VALIDATION', status, message);
   }
@@ -249,6 +251,8 @@ export type SignPdfLookup =
   | { status: 'not_found' }
   | { status: 'rate_limited'; retryAfterSeconds: number }
   | { status: 'otp_required' }
+  | { status: 'preparing' }
+  | { status: 'prepare_failed' }
   | { status: 'ok'; source: SignPdfSource };
 
 export async function resolvePublicPdf(
@@ -269,6 +273,8 @@ export async function resolvePublicPdf(
       source: {
         orgId: string;
         otpRequired: boolean;
+        preparing?: boolean;
+        prepareFailed?: boolean;
         storageKey?: string;
         generation?: string;
         sha256?: string;
@@ -281,6 +287,8 @@ export async function resolvePublicPdf(
   if (!row) return { status: 'not_found' };
   if (!(await isEntitled(billing, row.orgId))) return { status: 'not_found' };
   if (row.otpRequired) return { status: 'otp_required' };
+  if (row.preparing) return { status: 'preparing' };
+  if (row.prepareFailed) return { status: 'prepare_failed' };
   if (!row.storageKey || !row.generation || !row.sha256) return { status: 'not_found' };
   return {
     status: 'ok',
@@ -355,6 +363,16 @@ export async function runSignView(
         ...(Array.isArray(view.comments) ? { comments: view.comments } : {}),
         sharedSummary,
         ...(inPerson ? { inPerson: true } : {}),
+      },
+    };
+  }
+  if (view.state === 'preparing' || view.state === 'prepare_failed') {
+    return {
+      status: 'ok',
+      view: {
+        state: view.state,
+        orgName: view.orgName,
+        title: view.title,
       },
     };
   }
@@ -564,6 +582,7 @@ export async function runSignSubmit(
   type SubmitContextRow =
     | { status: 'already_used' }
     | { status: 'otp_required' }
+    | { status: 'not_inspected' }
     | {
         status: 'ready';
         orgId: string;
@@ -767,6 +786,13 @@ export async function runSignSubmit(
     const ctx = await loadSubmitContext();
     if (!ctx) return { status: 'not_found' };
     if (ctx.status === 'already_used') return { status: 'already_used' };
+    if (ctx.status === 'not_inspected') {
+      throw new DomainError(
+        'SIGN_DOCUMENT_NOT_INSPECTED',
+        409,
+        'Document inspection has not passed yet',
+      );
+    }
     if (ctx.status === 'otp_required') {
       throw new DomainError(
         'SIGN_OTP_REQUIRED',

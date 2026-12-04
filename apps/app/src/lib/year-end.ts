@@ -1,23 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The year-end checklist's pure helpers: the years the picker offers, the year it opens on, and the order the card shows the items in. The states and the due dates come from the books and the tax
 // calendar (finance.year_end); the coworker's order is only used when it is exactly the open items that can be done now, so a wrong answer can never hide or add an item.
-import { YEAR_END_ITEMS, vietnamMonth, type YearEndItem, type YearEndKey } from '@ludy/kernel-contract';
+import { YEAR_END_ITEMS, fiscalYearOfDate, vietnamToday, type YearEndItem, type YearEndKey } from '@ludy/kernel-contract';
 
 // The items that count things (a number is shown); the others are a state.
 export const COUNTED_ITEMS: readonly YearEndKey[] = ['balances', 'depreciation'];
 
-const vietnamYearMonth = (today: Date): [number, number] => vietnamMonth(today).split('-').map(Number) as [number, number];
-
-// The years the picker offers, newest first: the year of `today` in Vietnam (the books' own clock, as the server's) and the 3 before it.
-export function closeYears(today: Date): number[] {
-  const [year] = vietnamYearMonth(today);
-  return [year, year - 1, year - 2, year - 3];
+// The years the picker offers, newest first: the current fiscal year of `today` in Vietnam (the books' own clock, as the server's) and the 3 before it.
+export function closeYears(today: Date, fiscalYearEndMonth = 12): number[] {
+  const fy = fiscalYearOfDate(vietnamToday(today), fiscalYearEndMonth);
+  return [fy, fy - 1, fy - 2, fy - 3];
 }
 
-// The year a year-end is normally for: the current year from October on (the year is about to close), otherwise the year before.
-export function defaultCloseYear(today: Date): number {
-  const [year, month] = vietnamYearMonth(today);
-  return month >= 10 ? year : year - 1;
+// The fiscal year a year-end is normally for: the current fiscal year in its last three months (about to close), otherwise the previous fiscal year.
+export function defaultCloseYear(today: Date, fiscalYearEndMonth = 12): number {
+  const day = vietnamToday(today);
+  const fy = fiscalYearOfDate(day, fiscalYearEndMonth);
+  const month = Number(day.slice(5, 7));
+  const fyMonth = ((month - fiscalYearEndMonth - 1 + 12) % 12) + 1;
+  return fyMonth >= 10 ? fy : fy - 1;
 }
 
 // An item a person can do now: open and not waiting for the year to end.

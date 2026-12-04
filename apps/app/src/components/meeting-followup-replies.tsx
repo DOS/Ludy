@@ -1,20 +1,37 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// "Khách đã trả lời thư theo dõi" (Meetings #6102, step 1 of proposal 4 on #932): under "Soạn thư cảm ơn", the recorder sees which recipients of the follow-up mail answered it, with the day and a link to the
-// thread in Hộp thư. Code only, no AI, and nothing is sent from here. A reply counts only when the receiving server vouched for its sender and it came from the exact address the mail went to; an unverified
-// reply is counted in one line and never listed. The panel never shows reply text (the kernel does not read it). It is shown only once a follow-up mail has gone out; when nobody has answered, one plain line
-// says what Ludy can and cannot see (the tenant role cannot read the receiving address, so the screen cannot tell "inbound is off" from "no reply yet" and says the rule instead).
-import { useQuery } from '@tanstack/react-query';
+// "Khách đã trả lời thư theo dõi" (Meetings #6102 step 1, #6299 step 2): under "Soạn thư cảm ơn", the recorder sees which recipients of the follow-up mail answered it, with the day and a link to the
+// thread in Hộp thư (step 1, code only, zero reply text read). When at least one verified reply exists and Vy + org conversation_setting.auto_draft are enabled (#6299), the recorder may click once to
+// have their own Vy check verified reply bodies per published action item (`confirmed`, `disputed`, `no_word`) with an exact quoted sentence from that verified reply. Read-only, never auto-writes action items.
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
-import type { FollowupReplies } from '@ludy/kernel-contract';
+import type { FollowupReplies, FollowupReplyCheckAnswer, FollowupReplyStatus } from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
+import { AiActionButton } from './ai-action-button.tsx';
 import { conversationInboxInstalled } from './task-conversation-link.tsx';
+import { ErrorText } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
-import { orpc } from '../lib/api.ts';
+import { errorMessage, orpc } from '../lib/api.ts';
 import { formatDate } from '../lib/format.ts';
 import { useModulesVersion } from '../lib/org-modules.ts';
 
 // A reply can arrive while the page is open: the panel looks again when it is seen, never trusting an old answer for long.
 const FRESH = { staleTime: 30_000, refetchOnWindowFocus: true } as const;
+
+const RUN_CODES = [
+  'AI_BUDGET_EXHAUSTED',
+  'AI_STOPPED',
+  'FOLLOWUP_REPLY_TIMEOUT',
+  'FOLLOWUP_REPLY_FAILED',
+  'FOLLOWUP_REPLY_TOO_LONG',
+  'FOLLOWUP_REPLY_BUSY',
+  'FOLLOWUP_REPLY_UNPARSABLE',
+  'FOLLOWUP_REPLY_AUTO_DRAFT_OFF',
+  'FOLLOWUP_REPLY_NO_INBOX',
+] as const;
+
+export const followupReplyRunCodeOf = (code: string | null): (typeof RUN_CODES)[number] | 'default' =>
+  RUN_CODES.find((c) => c === code) ?? 'default';
 
 export function MeetingFollowupReplies({ meetingId }: { meetingId: string }) {
   const replies = useQuery({ ...orpc.meetings.followup.replies.queryOptions({ input: { meetingId } }), ...FRESH });
@@ -23,7 +40,15 @@ export function MeetingFollowupReplies({ meetingId }: { meetingId: string }) {
   return <FollowupRepliesPanel replies={replies.data} />;
 }
 
-export function FollowupRepliesPanel({ replies }: { replies: FollowupReplies }) {
+export function FollowupRepliesPanel({
+  replies,
+  initialReplyStatus,
+  initialVyAnswer,
+}: {
+  replies: FollowupReplies;
+  initialReplyStatus?: FollowupReplyStatus | undefined;
+  initialVyAnswer?: FollowupReplyCheckAnswer | undefined;
+}) {
   const t = useTranslations('meetings.followupReplies');
   useModulesVersion(); // the apps of the org can change while this screen is open
   const { inboxAccess } = replies;
@@ -38,19 +63,41 @@ export function FollowupRepliesPanel({ replies }: { replies: FollowupReplies }) 
           {t('noAccess')}
         </p>
       ) : (
-        <FollowupRepliesList replies={replies} />
+        <FollowupRepliesList replies={replies} initialReplyStatus={initialReplyStatus} initialVyAnswer={initialVyAnswer} />
       )}
     </section>
   );
 }
 
-function FollowupRepliesList({ replies }: { replies: FollowupReplies }) {
+function FollowupRepliesList({
+  replies,
+  initialReplyStatus,
+  initialVyAnswer,
+}: {
+  replies: FollowupReplies;
+  initialReplyStatus?: FollowupReplyStatus | undefined;
+  initialVyAnswer?: FollowupReplyCheckAnswer | undefined;
+}) {
   const t = useTranslations('meetings.followupReplies');
   const { locale } = useLocaleSetting();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const { recipients, unverified } = replies;
   const replied = recipients.filter((r) => r.repliedAt !== null).length;
   const canOpen = conversationInboxInstalled();
+
+  const statusQuery = useQuery({
+    ...orpc.meetings.followup.replyStatus.queryOptions({ input: { meetingId: replies.meetingId } }),
+    enabled: replied > 0 && initialReplyStatus === undefined,
+    ...FRESH,
+    retry: false,
+  });
+  const replyStatus = initialReplyStatus ?? statusQuery.data;
+
+  const vy = useMutation({
+    mutationFn: () => orpc.meetings.followup.replyCheck.call({ meetingId: replies.meetingId }),
+  });
+  const vyAnswer = initialVyAnswer ?? vy.data;
+
   return (
     <>
       <p data-testid="followup-replies-summary">{t('summary', { replied: String(replied), total: String(recipients.length) })}</p>
@@ -81,6 +128,94 @@ function FollowupRepliesList({ replies }: { replies: FollowupReplies }) {
       <p className="text-xs text-muted-foreground" data-testid="followup-replies-note">
         {replied === 0 ? t('why') : t('note')}
       </p>
+
+      {replied > 0 && replyStatus?.reason === 'auto_draft_off' && (
+        <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-auto-draft-off">
+          {t('vy.autoDraftOff')}
+        </p>
+      )}
+
+      {replied > 0 && replyStatus?.enabled && (
+        <div className="space-y-2 pt-2" data-testid="followup-replies-vy">
+          <AiActionButton
+            aiModule="meetings"
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-11 sm:min-h-9"
+            loading={vy.isPending}
+            disabled={vy.isPending}
+            onClick={() => vy.mutate()}
+            data-testid="followup-replies-vy-button"
+          >
+            {vyAnswer ? t('vy.retry') : t('vy.ask')}
+          </AiActionButton>
+          <div role="status" aria-live="polite" className="space-y-1 empty:hidden">
+            {vy.isPending && <p className="text-xs text-muted-foreground">{t('vy.running')}</p>}
+            {vyAnswer?.state === 'none' && !vy.isPending && (
+              <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-none">
+                {t('vy.none')}
+              </p>
+            )}
+          </div>
+          {vy.error && (
+            <div data-testid="followup-replies-vy-error">
+              <ErrorText>{errorMessage(vy.error)}</ErrorText>
+            </div>
+          )}
+          {vyAnswer?.state === 'failed' && !vy.isPending && (
+            <div data-testid="followup-replies-vy-error">
+              <ErrorText>{`${t('vy.failed')} ${t(`vy.codes.${followupReplyRunCodeOf(vyAnswer.errorCode)}`)}`}</ErrorText>
+            </div>
+          )}
+          {vyAnswer?.state === 'checked' && !vy.isPending && (
+            <div className="space-y-2 rounded-md border border-border p-2" data-testid="followup-replies-vy-results">
+              <p className="text-xs font-medium text-foreground">{t('vy.resultsTitle')}</p>
+              {vyAnswer.dropped > 0 && (
+                <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-dropped">
+                  {t('vy.dropped', { count: vyAnswer.dropped })}
+                </p>
+              )}
+              <ul className="space-y-2" data-testid="followup-replies-vy-items">
+                {vyAnswer.items.map((item) => {
+                  const variant = item.status === 'confirmed' ? 'success' : item.status === 'disputed' ? 'destructive' : 'outline';
+                  return (
+                    <li key={item.itemId} className="space-y-1 text-xs" data-testid="followup-replies-vy-item" data-status={item.status}>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant={variant}>{t(`vy.status.${item.status}`)}</Badge>
+                        <span className="font-medium text-foreground">{item.title}</span>
+                      </div>
+                      {item.quote !== null && (
+                        <blockquote className="border-l-2 border-border pl-2 text-muted-foreground" data-testid="followup-replies-vy-quote">
+                          {item.quote}
+                        </blockquote>
+                      )}
+                      {item.address !== null && item.repliedAt !== null && (
+                        <div className="flex flex-wrap items-center gap-x-2 text-muted-foreground">
+                          <span className="break-all">{item.address}</span>
+                          <span>{formatDate(item.repliedAt, locale)}</span>
+                          {canOpen && item.conversationId !== null && (
+                            <Link
+                              to="/o/$slug/social/inbox"
+                              params={{ slug }}
+                              search={{ c: item.conversationId }}
+                              className="inline-flex min-h-11 items-center text-link underline sm:min-h-0"
+                              data-testid="followup-replies-vy-open"
+                            >
+                              {t('open')}
+                            </Link>
+                          )}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+              <p className="text-xs text-muted-foreground">{t('vy.readOnlyNote')}</p>
+            </div>
+          )}
+        </div>
+      )}
     </>
   );
 }

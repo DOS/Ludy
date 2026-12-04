@@ -8,7 +8,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Textarea } from '@ludy/ui/components/textarea';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   TODO_DETAILS_MAX,
@@ -23,6 +23,8 @@ import {
 } from '@ludy/kernel-contract';
 import { useFormat } from '../i18n/provider.tsx';
 import { clientForOrg, orpc, queryClient } from '../lib/api.ts';
+import { AiActionButton } from './ai-action-button.tsx';
+import { useAiAvailability, type AiAvailabilityStatus } from '../lib/ai-availability.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
 import { toast } from '../lib/toast.ts';
 import { DateInput } from './date-input.tsx';
@@ -79,12 +81,12 @@ export interface EditableTodoSuggestion {
 
 export function noteVyBlocked(
   status: NoteVyStatus | undefined,
-  meter: { aiOn: boolean } | undefined,
+  ai: AiAvailabilityStatus | undefined,
 ): NoteVyBlockedReason | null {
   if (status && !status.available && status.reason) {
     return status.reason;
   }
-  if (meter && !meter.aiOn) return 'noModel';
+  if (ai === 'off') return 'noModel';
   return null;
 }
 
@@ -151,8 +153,9 @@ export function NoteVyPanel({
   const api = clientForOrg(slug);
 
   const status = useQuery({ ...orpc.notes.vyStatus.queryOptions({ input: {} }), staleTime: 30_000 });
-  const meter = useQuery({ ...orpc.ai.meter.queryOptions({ input: { module: 'notes' } }), staleTime: 30_000 });
-  const blocked = noteVyBlocked(status.data, meter.data);
+  const ai = useAiAvailability('notes');
+  const blockedId = useId();
+  const blocked = noteVyBlocked(status.data, ai.status);
 
   const stored = useQuery<NoteVyResults>({
     ...orpc.notes.vyResults.queryOptions({ input: { noteId: note.id } }),
@@ -346,10 +349,9 @@ export function NoteVyPanel({
         ? t(`blocked.${blocked}`)
         : null;
 
-  const statusReady = status.isSuccess && meter.isSuccess;
+  const statusReady = status.isSuccess && ai.status !== 'unknown';
   const actionsDisabled =
     !statusReady ||
-    blocked !== null ||
     !hasContent ||
     Boolean(saveBlocked) ||
     summarize.isPending ||
@@ -379,7 +381,7 @@ export function NoteVyPanel({
       <p className="text-xs text-muted-foreground">{t('hint')}</p>
 
       {blockedMessage && (
-        <p className="text-xs text-muted-foreground" data-testid="note-vy-blocked">
+        <p id={blockedId} className="text-xs text-muted-foreground" data-testid="note-vy-blocked">
           {blockedMessage}
         </p>
       )}
@@ -391,28 +393,32 @@ export function NoteVyPanel({
 
       {blocked !== 'forbidden' && (
         <div className="flex flex-wrap items-center gap-2">
-          <Button
+          <AiActionButton
             type="button"
             size="sm"
             variant="outline"
             loading={summarize.isPending}
             disabled={actionsDisabled}
+            blockedReason={blockedMessage}
+            blockedReasonId={blockedId}
             onClick={() => summarize.mutate()}
             data-testid="note-vy-summarize-btn"
           >
             {summarize.isPending ? t('summarizing') : t('summarizeBtn')}
-          </Button>
-          <Button
+          </AiActionButton>
+          <AiActionButton
             type="button"
             size="sm"
             variant="outline"
             loading={suggestTodos.isPending}
             disabled={actionsDisabled}
+            blockedReason={blockedMessage}
+            blockedReasonId={blockedId}
             onClick={() => suggestTodos.mutate()}
             data-testid="note-vy-suggest-todos-btn"
           >
             {suggestTodos.isPending ? t('suggestingTodos') : t('suggestTodosBtn')}
-          </Button>
+          </AiActionButton>
         </div>
       )}
 

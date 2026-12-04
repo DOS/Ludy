@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The regime of an entity's books (issue #1403, TT99 books phase B1): an owner chooses Circular 99 from the first day of a fiscal year, an owner or an admin takes back a choice for a year nobody has posted in
-// yet, and every member reads where an entity stands.
+// The regime of an entity's books (issue #1403 slice B1, #5310 switchback): an owner chooses Circular 99 or switches back to Circular 133 from the first day of a fiscal year, an owner or an admin takes
+// back a choice for a year nobody has posted in yet, and every member reads where an entity stands.
 // - finance.books.set_regime: owner only, R3 (the legal side effect: the choice binds the entity before the tax authority for at least a year, so a fresh second factor is required and no later edit lowers it), no
 //   proposal, as for the period unlock. It says the tax authority has been told (taxAuthorityNotified, only `true` is accepted); Ludy sends nothing to it, the audit row, which cannot be edited, keeps the
-//   acknowledgement. The database does the work and the checks in ludy_finance.set_books_regime (20270403080000), the one write path to the books rows.
-// - finance.books.cancel_regime: owner or admin, R3, deletes a Circular 99 row while no entry falls under it (ludy_finance.cancel_books_regime).
-// - finance.books.regime_state: every member reads, under their own entity scope and the row security of the entries, what is in force, a choice for a year to come, why a switch is not offered, and the first 1
-//   January it can start from (domain/books-switch.ts holds the rules, the database enforces the same ones).
+//   acknowledgement. The database does the work and the checks in ludy_finance.set_books_regime / ludy_finance.revert_books_regime (20270403080000, 20270417090000, 20270418010000), the one write path to the books rows.
+// - finance.books.cancel_regime: owner or admin, R3, deletes an unused Circular 99 or Circular 133 switchback row while no entry falls under it (ludy_finance.cancel_books_regime).
+// - finance.books.regime_state: every member reads, under their own entity scope and the row security of the entries, what is in force, a choice for a year to come, why a switch is not offered, and the first fiscal-year
+//   start it can start from (domain/books-switch.ts holds the rules, the database enforces the same ones).
 // Nothing moves a balance: an entity that switches opens its Circular 99 books from the first day of the year, and the converting of the balances it carried is a later step.
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
@@ -19,6 +19,7 @@ import { z } from 'zod';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const TT99 = { regime: 'tt99', chartVersion: '2026.1' } as const;
+const TT133 = { regime: 'tt133', chartVersion: '2026.1' } as const;
 // The proposals that post to the books and carry no regime of their own to be held to (the same list as ludy_finance.books_pending_proposals).
 const POSTING_PROPOSAL_KINDS = ['finance.purchase', 'finance.cash_voucher', 'finance.journal_voucher', 'finance.journal_reversal', 'finance.supplier_payment'];
 
@@ -43,7 +44,7 @@ const label = (value: unknown) => {
   return date ? dateLabel(date) : '';
 };
 
-// The refusals of set_books_regime(), cancel_books_regime() and the guard under them as the domain errors the commands answer; anything else is rethrown for the runtime to map.
+// The refusals of set_books_regime(), revert_books_regime(), cancel_books_regime() and the guard under them as the domain errors the commands answer; anything else is rethrown for the runtime to map.
 function booksRefusal(error: unknown): never {
   const entityError = legalEntityError(error);
   if (entityError) throw entityError;
@@ -51,17 +52,24 @@ function booksRefusal(error: unknown): never {
   const detail = pg ? detailOf(pg) : {};
   switch (pg?.message) {
     case 'BOOKS_DATE_INVALID':
-      throw new DomainError('BOOKS_DATE_INVALID', 422, 'Chế độ kế toán chỉ đổi được từ ngày 1 tháng 1 của một năm tài chính, và không sớm hơn ngày 01/01/2026', detail);
+      throw new DomainError('BOOKS_DATE_INVALID', 422, 'Chế độ kế toán chỉ đổi được từ ngày đầu của một năm tài chính, và không sớm hơn ngày 01/01/2026', detail);
     case 'BOOKS_NOT_FISCAL_YEAR_START':
       throw new DomainError('BOOKS_DATE_INVALID', 422, 'Chế độ kế toán chỉ đổi được từ ngày đầu của một năm tài chính', detail);
-    case 'BOOKS_FISCAL_YEAR_UNSUPPORTED':
-      throw new DomainError('BOOKS_FISCAL_YEAR_UNSUPPORTED', 422, 'Năm tài chính của tổ chức không kết thúc vào tháng 12 nên chưa chuyển sang Thông tư 99 được', detail);
     case 'BOOKS_ALREADY_TT99':
-      throw new DomainError('BOOKS_ALREADY_TT99', 409, 'Sổ của pháp nhân đã dùng Thông tư 99; chưa chuyển ngược lại được', detail);
+      throw new DomainError('BOOKS_ALREADY_TT99', 409, 'Sổ của pháp nhân đã dùng Thông tư 99 hoặc đã có lựa chọn cho năm đó', detail);
+    case 'BOOKS_NOT_TT99':
+      throw new DomainError('BOOKS_NOT_TT99', 409, 'Sổ của pháp nhân hiện không theo Thông tư 99 nên chưa chuyển lại Thông tư 133 được', detail);
+    case 'BOOKS_MIN_PERIOD_REQUIRED':
+      throw new DomainError(
+        'BOOKS_MIN_PERIOD_REQUIRED',
+        409,
+        `Theo Thông tư 99, mỗi chế độ kế toán phải áp dụng ít nhất một kỳ kế toán năm; chỉ chuyển được từ ${label(detail.earliestSwitchDate)}`,
+        detail,
+      );
     case 'BOOKS_LATER_ROW':
       throw new DomainError('BOOKS_LATER_ROW', 409, 'Pháp nhân đã có một lựa chọn chế độ kế toán cho năm sau ngày này', detail);
     case 'BOOKS_NOT_FOUND':
-      throw new DomainError('BOOKS_NOT_FOUND', 404, 'Không có lựa chọn Thông tư 99 nào bắt đầu từ ngày này', detail);
+      throw new DomainError('BOOKS_NOT_FOUND', 404, 'Không có lựa chọn chuyển đổi chế độ kế toán nào bắt đầu từ ngày này', detail);
     case 'BOOKS_OPENING_ENTRY_BLOCKS':
       throw new DomainError(
         'BOOKS_OPENING_ENTRY_BLOCKS',
@@ -90,11 +98,18 @@ function booksRefusal(error: unknown): never {
   throw error;
 }
 
-async function call(ctx: CommandContext, fn: 'set_books_regime' | 'cancel_books_regime', entity: string, effectiveFrom: string): Promise<void> {
+async function call(
+  ctx: CommandContext,
+  fn: 'set_books_regime' | 'revert_books_regime' | 'cancel_books_regime',
+  entity: string,
+  effectiveFrom: string,
+): Promise<void> {
   try {
     await (fn === 'set_books_regime'
       ? sql`SELECT ludy_finance.set_books_regime(${entity}::uuid, ${effectiveFrom}::date)`
-      : sql`SELECT ludy_finance.cancel_books_regime(${entity}::uuid, ${effectiveFrom}::date)`
+      : fn === 'revert_books_regime'
+        ? sql`SELECT ludy_finance.revert_books_regime(${entity}::uuid, ${effectiveFrom}::date)`
+        : sql`SELECT ludy_finance.cancel_books_regime(${entity}::uuid, ${effectiveFrom}::date)`
     ).execute(ctx.trx);
   } catch (error) {
     booksRefusal(error);
@@ -110,12 +125,26 @@ export const booksRegimeSet = defineCommand({
   access: ['owner'],
   handler: async (ctx, input): Promise<BooksRegimeResult> => {
     const entity = await resolveLegalEntity(ctx, input.legalEntityId);
-    ctx.audit({ legalEntityId: entity, regime: TT99.regime, chartVersion: TT99.chartVersion, effectiveFrom: input.effectiveFrom, taxAuthorityNotified: input.taxAuthorityNotified });
-    await call(ctx, 'set_books_regime', entity, input.effectiveFrom);
+    const targetRegime = input.regime ?? 'tt99';
+    const chosenRegime = targetRegime === 'tt133' ? TT133.regime : TT99.regime;
+    const chosenChart = targetRegime === 'tt133' ? TT133.chartVersion : TT99.chartVersion;
+    const dbFn = targetRegime === 'tt133' ? 'revert_books_regime' : 'set_books_regime';
+    ctx.audit({
+      legalEntityId: entity,
+      regime: chosenRegime,
+      chartVersion: chosenChart,
+      effectiveFrom: input.effectiveFrom,
+      taxAuthorityNotified: input.taxAuthorityNotified,
+    });
+    await call(ctx, dbFn, entity, input.effectiveFrom);
     // The record is the entity itself: the trigger on activity maps kernel.legal_entity to its own id, so the row is scoped to it.
-    await ctx.activity('kernel.legal_entity', entity, 'books.regime_set', `Chọn Thông tư 99 từ ${dateLabel(input.effectiveFrom)}`);
-    await ctx.emit('finance.books.regime_set', { legalEntityId: entity, regime: TT99.regime, effectiveFrom: input.effectiveFrom });
-    return { legalEntityId: entity, regime: TT99.regime, chartVersion: TT99.chartVersion, effectiveFrom: input.effectiveFrom };
+    if (targetRegime === 'tt133') {
+      await ctx.activity('kernel.legal_entity', entity, 'books.regime_set', `Chuyển lại Thông tư 133 từ ${dateLabel(input.effectiveFrom)}`);
+    } else {
+      await ctx.activity('kernel.legal_entity', entity, 'books.regime_set', `Chọn Thông tư 99 từ ${dateLabel(input.effectiveFrom)}`);
+    }
+    await ctx.emit('finance.books.regime_set', { legalEntityId: entity, regime: chosenRegime, effectiveFrom: input.effectiveFrom });
+    return { legalEntityId: entity, regime: chosenRegime, chartVersion: chosenChart, effectiveFrom: input.effectiveFrom };
   },
 });
 
@@ -128,11 +157,21 @@ export const booksRegimeCancel = defineCommand({
   access: ['owner', 'admin'],
   handler: async (ctx, input): Promise<BooksRegimeResult> => {
     const entity = await resolveLegalEntity(ctx, input.legalEntityId);
-    ctx.audit({ legalEntityId: entity, regime: TT99.regime, chartVersion: TT99.chartVersion, effectiveFrom: input.effectiveFrom });
+    ctx.audit({ legalEntityId: entity, effectiveFrom: input.effectiveFrom });
     await call(ctx, 'cancel_books_regime', entity, input.effectiveFrom);
-    await ctx.activity('kernel.legal_entity', entity, 'books.regime_cancelled', `Hủy lựa chọn Thông tư 99 từ ${dateLabel(input.effectiveFrom)}`);
-    await ctx.emit('finance.books.regime_cancelled', { legalEntityId: entity, regime: TT99.regime, effectiveFrom: input.effectiveFrom });
-    return { legalEntityId: entity, regime: TT99.regime, chartVersion: TT99.chartVersion, effectiveFrom: input.effectiveFrom };
+    // Read the exact regime/chart deleted under period_lock FOR UPDATE inside cancel_books_regime().
+    const cancelledSetting = await sql<{ val: string | null }>`SELECT pg_catalog.current_setting('ludy.cancelled_books_regime', true) AS val`.execute(ctx.trx);
+    const [rawRegime, rawChart] = (cancelledSetting.rows[0]?.val ?? '').split(':');
+    const cancelledRegime = rawRegime === 'tt133' ? TT133.regime : TT99.regime;
+    const cancelledChart = rawChart || (cancelledRegime === 'tt133' ? TT133.chartVersion : TT99.chartVersion);
+    ctx.audit({ legalEntityId: entity, regime: cancelledRegime, chartVersion: cancelledChart, effectiveFrom: input.effectiveFrom });
+    if (cancelledRegime === 'tt133') {
+      await ctx.activity('kernel.legal_entity', entity, 'books.regime_cancelled', `Hủy lựa chọn chuyển lại Thông tư 133 từ ${dateLabel(input.effectiveFrom)}`);
+    } else {
+      await ctx.activity('kernel.legal_entity', entity, 'books.regime_cancelled', `Hủy lựa chọn Thông tư 99 từ ${dateLabel(input.effectiveFrom)}`);
+    }
+    await ctx.emit('finance.books.regime_cancelled', { legalEntityId: entity, regime: cancelledRegime, effectiveFrom: input.effectiveFrom });
+    return { legalEntityId: entity, regime: cancelledRegime, chartVersion: cancelledChart, effectiveFrom: input.effectiveFrom };
   },
 });
 
@@ -144,14 +183,22 @@ export const booksRegimeState = defineQuery({
   handler: async (ctx): Promise<BooksRegimeState> => {
     const entities = await ctx.trx
       .selectFrom('ludy_kernel.legal_entity')
-      .select(['id', 'name', 'is_default'])
+      .select(['id', 'name', 'is_default', 'kind'])
       .where('org_id', '=', ctx.orgId)
       .orderBy('is_default', 'desc')
       .orderBy('name')
       .orderBy('id')
       .execute();
     const today = await databaseToday(ctx.trx);
-    const profile = await ctx.trx.selectFrom('ludy_kernel.tax_profile').select('fiscal_year_end_month').where('org_id', '=', ctx.orgId).executeTakeFirst();
+    const profile = await ctx.trx
+      .selectFrom('ludy_kernel.tax_profile')
+      .select('fiscal_year_end_month')
+      .where('org_id', '=', ctx.orgId)
+      .orderBy('created_at')
+      .orderBy('id')
+      .limit(1)
+      .executeTakeFirst();
+    const profileFiscalYearEndMonth = profile?.fiscal_year_end_month ?? 12;
     const out: BooksRegimeState['entities'] = [];
     for (const entity of entities) {
       const rows = await ctx.trx
@@ -186,9 +233,10 @@ export const booksRegimeState = defineQuery({
         .orderBy('e.entry_date')
         .limit(50)
         .execute();
+      const fiscalYearEndMonth = entity.kind === 'household' ? 12 : profileFiscalYearEndMonth;
       const state = switchState({
         today,
-        fiscalYearEndMonth: profile?.fiscal_year_end_month ?? 12,
+        fiscalYearEndMonth,
         rows: rows.map((r) => ({ regime: r.regime, chartVersion: r.chart_version, effectiveFrom: r.effective_from })),
         lastOrdinaryDate: last?.entry_date ?? null,
         openingEntries: openings.map((o) => ({ id: o.id, entryDate: o.entry_date, reversed: o.reversed === true })),

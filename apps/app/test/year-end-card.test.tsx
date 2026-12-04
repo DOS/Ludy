@@ -11,6 +11,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { YearEnd, YearEndItem, YearEndKey, YearEndNote } from '@ludy/kernel-contract';
 
 const cache = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
+const chosenEntity = vi.hoisted(() => ({
+  current: { ready: true, legalEntityId: null as string | null, entities: [] as Array<{ id: string; name: string; isDefault: boolean; kind?: string }> },
+}));
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
@@ -24,7 +27,7 @@ vi.mock('../src/lib/api.ts', async () => {
     });
   return { orpc: node([]), queryClient: cache.current, errorMessage: String };
 });
-vi.mock('../src/components/entity-switcher.tsx', () => ({ useChosenEntity: () => ({ ready: true, legalEntityId: null }) }));
+vi.mock('../src/components/entity-switcher.tsx', () => ({ useChosenEntity: () => chosenEntity.current }));
 vi.mock('../src/lib/stream-hook.ts', () => ({ useStreamLive: () => false, pollEvery: () => false, SAFETY_POLL_MS: 60_000 }));
 
 const { YearEndCard } = await import('../src/components/year-end-card.tsx');
@@ -82,7 +85,10 @@ async function render(checklist: YearEnd | null, note: YearEndNote | null, local
 const rowKeys = (html: string) => [...html.matchAll(/data-testid="year-end-item-([a-z_]+)"/g)].map((m) => m[1]);
 const hrefs = (html: string) => [...html.matchAll(/<a [^>]*href="([^"]*)"/g)].map((m) => (m[1] as string).replaceAll('&amp;', '&'));
 
-beforeEach(() => cache.current?.clear());
+beforeEach(() => {
+  cache.current?.clear();
+  chosenEntity.current = { ready: true, legalEntityId: null, entities: [] };
+});
 
 describe('the year-end checklist card', () => {
   it('shows every item with its fixed text, the ones to do now first in the fixed order, then the done and the not applicable ones', async () => {
@@ -94,7 +100,7 @@ describe('the year-end checklist card', () => {
     expect(html).toContain('The period lock does not cover the whole year');
     expect(html).toContain('The annual financial statements are not marked as filed');
     expect(html).toContain('No e-invoice series is added for the new year');
-    expect(html).toContain('A stock count in December is confirmed');
+    expect(html).toContain('A stock count in the last month of the year is confirmed');
     expect(html).toContain('Not on this entity tax calendar');
     for (const [key, n] of [['balances', 4], ['depreciation', 17]] as const) expect(html).toMatch(new RegExp(`data-testid="year-end-count-${key}"[^>]*>${n}<`));
     // Eight items apply (two do not), seven of them are open.
@@ -231,5 +237,32 @@ describe('the year-end checklist card', () => {
     const html = await render(done, NONE('quiet'), 'en', '');
     expect(html).toContain('Every item for this year is done.');
     expect(html).not.toContain('<a ');
+  });
+
+  it('uses calendar year 12 for household entities even when the org has a non-December fiscal year end (#1404)', async () => {
+    chosenEntity.current = {
+      ready: true,
+      legalEntityId: '0190a000-0000-7000-8000-000000000099',
+      entities: [{ id: '0190a000-0000-7000-8000-000000000099', name: 'Hộ KD', isDefault: false, kind: 'household' }],
+    };
+    cache.current.clear();
+    setActiveLocale('en');
+    cache.current.setQueryData(['org', 'taxProfile'], { obligations: ['household_return'], fiscalYearEndMonth: 3 });
+    cache.current.setQueryData(['financeYearEnd', 'get'], { ...CHECKLIST, year: 2025 }, { updatedAt: 1000 });
+    const root = createRootRoute({
+      component: () => (
+        <I18nProvider>
+          <QueryClientProvider client={cache.current}>
+            <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+              <YearEndCard slug="demo" today={new Date(2026, 1, 15)} />
+            </IntlProvider>
+          </QueryClientProvider>
+        </I18nProvider>
+      ),
+    });
+    const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/'] }) });
+    await router.load();
+    const html = renderToString(<RouterProvider router={router} />);
+    expect(html).toMatch(/<option[^>]*value="2025"[^>]*selected|selected[^>]*value="2025"/);
   });
 });

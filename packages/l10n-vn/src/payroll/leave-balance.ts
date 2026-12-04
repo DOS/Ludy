@@ -12,7 +12,7 @@ type Decimal = ReturnType<typeof money>;
 export const LEAVE_CATEGORIES = ['standard', 'heavy', 'special_heavy'] as const;
 export type LeaveCategory = (typeof LEAVE_CATEGORIES)[number];
 
-export const LEAVE_ENTRY_KINDS = ['opening_balance', 'annual_leave', 'personal_paid', 'unpaid_leave', 'sickness_bhxh', 'maternity_bhxh'] as const;
+export const LEAVE_ENTRY_KINDS = ['opening_balance', 'annual_leave', 'personal_paid', 'unpaid_leave', 'sickness_bhxh', 'maternity_bhxh', 'comp_off'] as const;
 export type LeaveEntryKind = (typeof LEAVE_ENTRY_KINDS)[number];
 
 export const LEAVE_WORKWEEKS = ['mon_fri', 'mon_sat', 'all_days'] as const;
@@ -385,6 +385,8 @@ export function calculateLeaveBalance(input: LeaveBalanceInput, rules: readonly 
     } else if (entry.kind === 'maternity_bhxh') {
       maternityBhxhTotal = maternityBhxhTotal.plus(days);
       maternityByMonth.set(entry.month, (maternityByMonth.get(entry.month) ?? zero).plus(days));
+    } else if (entry.kind === 'comp_off') {
+      // Compensatory leave is tracked in the comp_off_entry ledger and does not reduce statutory annual leave or pay.
     } else {
       unpaidByMonth.set(entry.month, (unpaidByMonth.get(entry.month) ?? zero).plus(days));
       const bucket = entry.approved === true ? approvedUnpaidByMonth : unapprovedUnpaidByMonth;
