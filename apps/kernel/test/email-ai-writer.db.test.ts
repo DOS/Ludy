@@ -587,7 +587,7 @@ SUITE('email E9 AI drafting, rewrites, tainted guarantees, and deterministic lin
     await expectDomainCode(
       api.execute('email.campaign.schedule', { id: campaignId }, { actor: asUser(owner.userId), orgId: org.orgId }),
       'CAMPAIGN_APPROVAL_REQUIRED',
-      422,
+      409,
     );
 
     // 4. Deterministic email.lint catches issues without AI.
