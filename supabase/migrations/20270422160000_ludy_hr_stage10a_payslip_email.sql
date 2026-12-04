@@ -241,7 +241,7 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION ludy_hr.payslip_email_delivery_settle(uuid, uuid, text, text, text, timestamptz) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
-GRANT EXECUTE ON FUNCTION ludy_hr.payslip_email_delivery_settle(uuid, uuid, text, text, text, timestamptz) TO ludy_worker, ludy_app;
+GRANT EXECUTE ON FUNCTION ludy_hr.payslip_email_delivery_settle(uuid, uuid, text, text, text, timestamptz) TO ludy_worker;
 
 SELECT ludy_kernel.apply_tenant_rls('ludy_hr.payslip_email_delivery');
 REVOKE ALL ON TABLE ludy_hr.payslip_email_delivery FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;

@@ -119,6 +119,7 @@ describe('module manifests declare their permissions (#1630)', () => {
       'command hr.payroll.run.sync_stage6b: hr.payroll.run',
       'command hr.payroll.run.sync_stage8c: hr.payroll.run',
       'command hr.payslip.dispute.resolve: hr.payroll.run',
+      'command hr.payslip.email.send: hr.payroll.run',
       'command hr.payslip.publish: hr.payroll.run',
       'command hr.policy.publish: hr.payroll.run',
       'command hr.probation.decide: hr.payroll.run',

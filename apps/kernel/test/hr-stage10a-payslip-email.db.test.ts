@@ -354,7 +354,7 @@ suite('HR Stage 10A payslip email delivery (#2539 S10-1)', () => {
     expect(rowA.recipientHint).not.toBe(o.staffAEmail);
 
     // 3. Deliver empB with failure, verify resendFailed=false skips it, resendFailed=true re-queues it, and success settles sent.
-    const failMailer = mockMailer([{ status: 'rejected', error: 'bad_gateway', code: 'smtp_550' }]);
+    const failMailer = mockMailer([{ status: 'rejected', error: 'transient', code: 'smtp_550' }]);
     expect(await runEmail(o.orgId, rowB.mailMessageId!, failMailer.mailer)).toMatchObject({
       action: 'recorded',
       outcome: 'failed',
@@ -445,7 +445,7 @@ suite('HR Stage 10A payslip email delivery (#2539 S10-1)', () => {
       const rendered = `${outbound.subject}\n${outbound.text}\n${outbound.html}`;
       expect(rendered).toContain(`/o/${o.slug}/hr/my?runId=${opened.runId}`);
       expect(rendered).toContain('2026-11');
-      expect((outbound as { attachments?: unknown[] }).attachments ?? []).toEqual([]);
+      expect(outbound.attachments ?? []).toEqual([]);
       for (const token of forbiddenPayrollTokens) {
         expect(rendered).not.toContain(token);
       }
@@ -626,7 +626,7 @@ suite('HR Stage 10A payslip email delivery (#2539 S10-1)', () => {
       hrPayslipDeliveryAi(
         {
           hrPayslipDeliverySummary: async () => {
-            throw new PayrollPromptLeakError('leaked forbidden name');
+            throw new PayrollPromptLeakError();
           },
         },
         budget,

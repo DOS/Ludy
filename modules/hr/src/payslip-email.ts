@@ -112,13 +112,13 @@ function syncDeliveryStatusFromMail(
 }
 
 async function loadPayslipEmailRunState(ctx: QueryContext, runId: string) {
-  const run = await ctx.trx
+  const payrollRun = await ctx.trx
     .selectFrom('ludy_hr.payroll_run')
     .select(['id', 'legal_entity_id', 'month', 'status'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', runId)
     .executeTakeFirst();
-  if (!run) throw runNotFound();
+  if (!payrollRun) throw runNotFound();
 
   const eligibleLines = await ctx.trx
     .selectFrom('ludy_hr.payroll_line as l')
@@ -127,7 +127,7 @@ async function loadPayslipEmailRunState(ctx: QueryContext, runId: string) {
     )
     .select(['l.employee_id', 'e.display_name', 'e.user_id', 'e.legal_entity_id'])
     .where('l.org_id', '=', ctx.orgId)
-    .where('l.run_id', '=', run.id)
+    .where('l.run_id', '=', payrollRun.id)
     .where('l.kind', '=', 'pay')
     .where('l.status', '=', 'calculated')
     .where('e.erased_at', 'is', null)
@@ -154,7 +154,7 @@ async function loadPayslipEmailRunState(ctx: QueryContext, runId: string) {
       'updated_at',
     ])
     .where('org_id', '=', ctx.orgId)
-    .where('run_id', '=', run.id)
+    .where('run_id', '=', payrollRun.id)
     .execute();
 
   const mailIds = deliveries.map((d) => d.mail_message_id).filter((id): id is string => id !== null);
@@ -194,7 +194,7 @@ async function loadPayslipEmailRunState(ctx: QueryContext, runId: string) {
       return {
         id: null,
         legalEntityId: line.legal_entity_id,
-        runId: run.id,
+        runId: payrollRun.id,
         employeeId: line.employee_id,
         employeeName: line.display_name,
         noticeKind: 'payslip',
@@ -243,7 +243,7 @@ async function loadPayslipEmailRunState(ctx: QueryContext, runId: string) {
   });
 
   return {
-    run,
+    payrollRun,
     eligibleLines,
     profiles,
     memberSet,
@@ -259,13 +259,13 @@ export const payslipEmailList = defineQuery({
   sensitive: true,
   target: (input) => ({ type: 'hr.payroll_run', id: input.runId }),
   handler: async (ctx, input): Promise<HrPayslipEmailListResult> => {
-    const state = await loadPayslipEmailRunState(ctx, input.runId);
+    const runState = await loadPayslipEmailRunState(ctx, input.runId);
     return {
-      runId: state.run.id,
-      month: state.run.month,
-      runStatus: state.run.status,
-      summary: state.summary,
-      rows: state.rows,
+      runId: runState.payrollRun.id,
+      month: runState.payrollRun.month,
+      runStatus: runState.payrollRun.status,
+      summary: runState.summary,
+      rows: runState.rows,
     };
   },
 });
@@ -638,7 +638,7 @@ export const payslipDeliveryAiSource = defineQuery({
   sensitive: true,
   target: (input) => ({ type: 'hr.payroll_run', id: input.runId }),
   handler: async (ctx, input): Promise<HrPayslipDeliveryAiSource> => {
-    const state = await loadPayslipEmailRunState(ctx, input.runId);
+    const runState = await loadPayslipEmailRunState(ctx, input.runId);
     const [aiStatusRows, tenantRow, leRow] = await Promise.all([
       sql<{ ai_stopped: boolean; budget_spent: boolean }>`
         SELECT
@@ -662,7 +662,7 @@ export const payslipDeliveryAiSource = defineQuery({
         .selectFrom('ludy_kernel.legal_entity')
         .select('name')
         .where('org_id', '=', ctx.orgId)
-        .where('id', '=', state.run.legal_entity_id)
+        .where('id', '=', runState.payrollRun.legal_entity_id)
         .executeTakeFirst(),
     ]);
 
@@ -673,20 +673,20 @@ export const payslipDeliveryAiSource = defineQuery({
     };
     addForbidden(tenantRow?.name);
     addForbidden(leRow?.name);
-    for (const line of state.eligibleLines) {
+    for (const line of runState.eligibleLines) {
       addForbidden(line.display_name);
       if (line.user_id) {
-        const email = state.profiles.get(line.user_id)?.email;
+        const email = runState.profiles.get(line.user_id)?.email;
         addForbidden(email);
       }
     }
 
     return {
-      runId: state.run.id,
-      month: state.run.month,
-      runStatus: state.run.status,
-      summary: state.summary,
-      rows: state.rows.map((r, index) => ({
+      runId: runState.payrollRun.id,
+      month: runState.payrollRun.month,
+      runStatus: runState.payrollRun.status,
+      summary: runState.summary,
+      rows: runState.rows.map((r, index) => ({
         alias: `P${index + 1}`,
         status: r.status,
         errorCode: r.errorCode,
