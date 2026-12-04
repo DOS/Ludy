@@ -80,6 +80,7 @@ import {
   expireEnvelopeInTrx,
   isDirectLinkEnvelopeInTrx,
   parseFieldFormula,
+  ERASED_MINUTES_TITLE,
   requireSignSourceFile,
   resolvePrimaryEnvelopeDocMeta,
   rethrowSignInvalidSigner,
@@ -178,6 +179,9 @@ function assertDraft(status: string): void {
   }
 }
 
+// The title the cleanup gives an erased minutes envelope is reserved, so a member cannot set it by hand (#6129).
+const notErasedMinutesTitle = (t: string): boolean => t !== ERASED_MINUTES_TITLE;
+
 function assertEditableDraft(row: {
   status: string;
   direct_link_id: string | null;
@@ -194,7 +198,7 @@ function assertEditableDraft(row: {
 }
 
 const zEnvelopeCreate = z.strictObject({
-  title: z.string().trim().min(1).max(300),
+  title: z.string().trim().min(1).max(300).refine(notErasedMinutesTitle, 'This title is reserved'),
   subject: z.string().trim().min(1).max(300).nullable().optional(),
   message: z.string().trim().max(5000).nullable().optional(),
   routingMode: z.enum(SIGN_ROUTING_MODES).default('parallel'),
@@ -328,7 +332,7 @@ export const envelopeCreate = defineCommand({
 const zEnvelopeCreateFollowup = z.strictObject({
   parentEnvelopeId: zId,
   relationshipKind: z.enum(SIGN_FOLLOWUP_RELATIONSHIP_KINDS),
-  title: z.string().trim().min(1).max(300),
+  title: z.string().trim().min(1).max(300).refine(notErasedMinutesTitle, 'This title is reserved'),
   subject: z.string().trim().min(1).max(300).nullable().optional(),
   message: z.string().trim().max(5000).nullable().optional(),
   sourceFileId: zId,
@@ -931,7 +935,7 @@ export const envelopeInspectComplete = defineCommand({
 const zEnvelopeUpdate = z.strictObject({
   envelopeId: zId,
   expectedVersion: z.number().int().positive().optional(),
-  title: z.string().trim().min(1).max(300).optional(),
+  title: z.string().trim().min(1).max(300).refine(notErasedMinutesTitle, 'This title is reserved').optional(),
   subject: z.string().trim().min(1).max(300).nullable().optional(),
   message: z.string().trim().max(5000).nullable().optional(),
   routingMode: z.enum(SIGN_ROUTING_MODES).optional(),
