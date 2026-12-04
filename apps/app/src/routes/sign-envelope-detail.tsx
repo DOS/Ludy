@@ -2090,7 +2090,7 @@ export function SignEnvelopeDetailPage() {
           ? { onSendApprovedEnvelope: () => void sendMutation.mutate() }
           : {})}
         sendPending={sendMutation.isPending}
-        sendDisabledReason={readinessIssue}
+        sendDisabledReason={readinessIssue ? t(`sendConfirm.readyHints.${readinessIssue}`) : null}
       />
 
       <MintedZaloLinksCard

@@ -36,7 +36,7 @@ import {
   type SignEnvelopeApprovalStateResult,
   type SignEnvelopeDepositRecordContract,
 } from '../../lib/sign-api.ts';
-import type { SignEnvelopeStatus, SignInspectStatus } from '../../lib/sign-fields.ts';
+import type { SendReadinessIssue, SignEnvelopeStatus, SignInspectStatus } from '../../lib/sign-fields.ts';
 import { toast } from '../../lib/toast.ts';
 import { AiActionButton } from '../ai-action-button.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
@@ -58,7 +58,7 @@ export interface EnvelopeApprovalCardProps {
   hasAllSignerSignatures: boolean;
   expiresAt: string | null;
   deposit: SignEnvelopeDepositRecordContract | null;
-  readinessIssue: string | null;
+  readinessIssue: SendReadinessIssue | null;
   members: readonly ApprovalOrgMemberOption[];
   approvalState: SignEnvelopeApprovalStateResult | null | undefined;
   approvalLoading?: boolean | undefined;
@@ -146,11 +146,13 @@ export function EnvelopeApprovalCard({
   sendPending = false,
   sendDisabledReason,
 }: EnvelopeApprovalCardProps) {
-  const resolvedSendDisabledReason = sendDisabledReason !== undefined ? sendDisabledReason : readinessIssue;
   const t = useTranslations('sign.approval');
+  const tSign = useTranslations('sign');
   const common = useTranslations('common');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const f = useFormat();
+  const resolvedSendDisabledReason =
+    sendDisabledReason ?? (readinessIssue ? tSign(`sendConfirm.readyHints.${readinessIssue}`) : null);
 
   const liveRegionId = useId();
   const changesNoteErrorId = useId();

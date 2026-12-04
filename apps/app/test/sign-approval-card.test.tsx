@@ -529,7 +529,7 @@ describe('eSign Slice 9b Pre-send Internal Approval UI (#6347)', () => {
       ],
     };
 
-    const blockedHtml = renderLocale(
+    const enumBlockedHtml = renderLocale(
       'en',
       <EnvelopeApprovalCard
         envelopeId={ENVELOPE_ID}
@@ -546,17 +546,46 @@ describe('eSign Slice 9b Pre-send Internal Approval UI (#6347)', () => {
         hasAllSignerSignatures={false}
         expiresAt={null}
         deposit={null}
-        readinessIssue="Place a signature field for each signer"
-        sendDisabledReason="Place a signature field for each signer"
+        readinessIssue="MISSING_SIGNATURE_FIELD"
         members={MEMBERS}
         approvalState={approvedState}
         onSendApprovedEnvelope={vi.fn()}
       />,
     );
-    expect(blockedHtml).toContain('data-testid="sign-approval-send-now-btn"');
-    expect(blockedHtml).toContain('disabled=""');
-    expect(blockedHtml).toContain('title="Place a signature field for each signer"');
-    expect(blockedHtml).toContain('data-testid="sign-approval-send-disabled-reason"');
+    expect(enumBlockedHtml).toContain('data-testid="sign-approval-send-now-btn"');
+    expect(enumBlockedHtml).toContain('disabled=""');
+    expect(enumBlockedHtml).toContain(en.sign.sendConfirm.readyHints.MISSING_SIGNATURE_FIELD);
+    expect(enumBlockedHtml).not.toContain('MISSING_SIGNATURE_FIELD');
+    expect(enumBlockedHtml).toContain('data-testid="sign-approval-send-disabled-reason"');
+
+    const explicitBlockedHtml = renderLocale(
+      'en',
+      <EnvelopeApprovalCard
+        envelopeId={ENVELOPE_ID}
+        envelopeTitle="Service Contract"
+        envelopeStatus="draft"
+        sourceKind="standalone"
+        createdBy={OWNER_ID}
+        currentUserId={OWNER_ID}
+        currentUserRole="owner"
+        inspectStatus="passed"
+        documentCount={1}
+        signerCount={1}
+        fieldCount={0}
+        hasAllSignerSignatures={false}
+        expiresAt={null}
+        deposit={null}
+        readinessIssue="MISSING_SIGNATURE_FIELD"
+        sendDisabledReason={en.sign.sendConfirm.readyHints.MISSING_SIGNATURE_FIELD}
+        members={MEMBERS}
+        approvalState={approvedState}
+        onSendApprovedEnvelope={vi.fn()}
+      />,
+    );
+    expect(explicitBlockedHtml).toContain('data-testid="sign-approval-send-now-btn"');
+    expect(explicitBlockedHtml).toContain('disabled=""');
+    expect(explicitBlockedHtml).toContain(`title="${en.sign.sendConfirm.readyHints.MISSING_SIGNATURE_FIELD}"`);
+    expect(explicitBlockedHtml).toContain('data-testid="sign-approval-send-disabled-reason"');
 
     const readyHtml = renderLocale(
       'en',
