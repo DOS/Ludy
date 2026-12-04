@@ -115,7 +115,7 @@ const SAMPLE_BRANDING: SignPublicBranding = {
   displayName: 'Cong ty TNHH Minh Khang',
   logoDataUrl: VALID_PNG_DATA_URL,
   accentColor: '#1e3a8a',
-  footerText: 'Ho tro: phaply@minhkhang.vn · MST 0101234567',
+  footerText: 'Ho tro: phaply@example.com · MST 0101234567',
   hideLudyBadge: false,
 };
 

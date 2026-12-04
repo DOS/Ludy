@@ -1020,6 +1020,7 @@ export function SignCeremonyPage() {
             orgName: viewState.orgName,
             title: viewState.title,
             inPerson: Boolean(inPersonMode || viewState.inPerson),
+            branding: viewState.branding,
           }),
         );
         toast(t('otpInvalid'), 'error');
@@ -1260,6 +1261,7 @@ export function SignCeremonyPage() {
             orgName: viewState.orgName,
             title: viewState.title,
             inPerson: Boolean(inPersonMode || viewState.inPerson),
+            branding: viewState.branding,
           }),
         );
         toast(t('otpInvalid'), 'error');
@@ -1317,6 +1319,7 @@ export function SignCeremonyPage() {
             orgName: viewState.orgName,
             title: viewState.title,
             inPerson: Boolean(inPersonMode || viewState.inPerson),
+            branding: viewState.branding,
           }),
         );
         toast(t('otpInvalid'), 'error');
@@ -1371,6 +1374,7 @@ export function SignCeremonyPage() {
             orgName: viewState.orgName,
             title: viewState.title,
             inPerson: Boolean(inPersonMode || viewState.inPerson),
+            branding: viewState.branding,
           }),
         );
         toast(t('otpInvalid'), 'error');
@@ -1728,6 +1732,7 @@ export function SignCeremonyPage() {
                             orgName: viewState.orgName,
                             title: viewState.title,
                             inPerson: Boolean(inPersonMode || viewState.inPerson),
+                            branding: viewState.branding,
                           }),
                         );
                       } else {

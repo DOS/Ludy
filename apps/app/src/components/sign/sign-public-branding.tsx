@@ -127,7 +127,7 @@ export function getBrandedCtaAttributes(branding?: SignPublicBranding | null | u
   if (!style) return {};
   return {
     style,
-    className: cn('bg-[var(--sign-brand-accent)] text-primary-foreground hover:opacity-90'),
+    className: cn('bg-[var(--sign-brand-accent)] text-brand-ink hover:opacity-90'),
     'data-sign-branded-cta': 'true',
   };
 }

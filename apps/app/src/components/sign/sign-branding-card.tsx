@@ -182,22 +182,30 @@ export function SignBrandingView({
 
   const handleSave = async () => {
     if (!canEdit || !onSave || accentError !== null || saving || resetting) return;
-    await onSave({
-      displayName: shown.displayName.trim() || null,
-      logoDataUrl: safePreviewLogo,
-      accentColor: validPreviewAccent,
-      footerText: shown.footerText.trim() || null,
-      defaultEmailGreeting: shown.defaultEmailGreeting.trim() || null,
-      hideLudyBadge: shown.hideLudyBadge,
-    });
-    clearDrafts();
+    try {
+      await onSave({
+        displayName: shown.displayName.trim() || null,
+        logoDataUrl: safePreviewLogo,
+        accentColor: validPreviewAccent,
+        footerText: shown.footerText.trim() || null,
+        defaultEmailGreeting: shown.defaultEmailGreeting.trim() || null,
+        hideLudyBadge: shown.hideLudyBadge,
+      });
+      clearDrafts();
+    } catch {
+      // Mutation state and error toast already handle failed save feedback.
+    }
   };
 
   const handleConfirmReset = async () => {
     if (!canEdit || !onReset || resetting || saving) return;
     setConfirmResetOpen(false);
-    await onReset();
-    clearDrafts();
+    try {
+      await onReset();
+      clearDrafts();
+    } catch {
+      // Mutation state and error toast already handle failed reset feedback.
+    }
   };
 
   const busy = saving || resetting || logoReading;
@@ -269,8 +277,10 @@ export function SignBrandingView({
                     <p className="truncate text-xs font-medium text-foreground">{t('previewDocTitle')}</p>
                     <span
                       className={cn(
-                        'inline-flex min-h-9 items-center rounded-md px-3 text-xs font-medium text-primary-foreground',
-                        validPreviewAccent ? 'bg-[var(--sign-brand-accent)]' : 'bg-primary',
+                        'inline-flex min-h-9 items-center rounded-md px-3 text-xs font-medium',
+                        validPreviewAccent
+                          ? 'bg-[var(--sign-brand-accent)] text-brand-ink'
+                          : 'bg-primary text-primary-foreground',
                       )}
                       data-testid="sign-branding-preview-cta"
                     >
@@ -322,8 +332,10 @@ export function SignBrandingView({
                     </p>
                     <span
                       className={cn(
-                        'inline-flex min-h-9 items-center rounded-md px-3 text-xs font-medium text-primary-foreground',
-                        validPreviewAccent ? 'bg-[var(--sign-brand-accent)]' : 'bg-primary',
+                        'inline-flex min-h-9 items-center rounded-md px-3 text-xs font-medium',
+                        validPreviewAccent
+                          ? 'bg-[var(--sign-brand-accent)] text-brand-ink'
+                          : 'bg-primary text-primary-foreground',
                       )}
                     >
                       {t('previewEmailCta')}
