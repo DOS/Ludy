@@ -300,6 +300,39 @@ describe('Email E4 UI panels (#541)', () => {
     expect(enUnterminatedHtml).toContain('unclosed quote');
   });
 
+  it('detects email column index and non-overlapping name column in headerless CSV imports (#6428)', () => {
+    expect(parseEmailCsv('Alice Nguyen,alice@example.com\nBob Tran,bob@example.com')).toEqual([
+      { email: 'alice@example.com', name: 'Alice Nguyen' },
+      { email: 'bob@example.com', name: 'Bob Tran' },
+    ]);
+
+    expect(parseEmailCsv('An Le,VIP,an@example.com\nBinh Vo,Lead,binh@example.com')).toEqual([
+      { email: 'an@example.com', name: 'An Le' },
+      { email: 'binh@example.com', name: 'Binh Vo' },
+    ]);
+
+    expect(parseEmailCsv('alice@example.com,Alice Nguyen\nbob@example.com,')).toEqual([
+      { email: 'alice@example.com', name: 'Alice Nguyen' },
+      { email: 'bob@example.com' },
+    ]);
+
+    expect(parseEmailCsv('alice@example.com\nbob@example.com')).toEqual([
+      { email: 'alice@example.com' },
+      { email: 'bob@example.com' },
+    ]);
+
+    expect(
+      parseEmailCsv('"Nguyen\nThi Lan",alice@example.com\n"Tran ""Bob""\r\nVan, Jr.",bob@example.com'),
+    ).toEqual([
+      { email: 'alice@example.com', name: 'Nguyen\nThi Lan' },
+      { email: 'bob@example.com', name: 'Tran "Bob"\nVan, Jr.' },
+    ]);
+
+    expect(parseEmailCsv('email,basis\nalice@example.com,form')).toEqual([
+      { email: 'alice@example.com', basis: 'form' },
+    ]);
+  });
+
   it('debounces rapid recipient keystrokes before querying email messages (#6327)', async () => {
     const domHarness = createScopedDomHarness();
     const recordedInputs: unknown[] = [];

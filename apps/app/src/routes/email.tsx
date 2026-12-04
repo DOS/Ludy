@@ -165,7 +165,8 @@ export function parseEmailCsvWithMeta(raw: string): EmailCsvParseResult {
     return { rows: [], totalRows: 0, exceededLimit: false, unterminatedQuote: false };
   }
   const first = records[0]!.map((c) => c.toLowerCase());
-  const firstHasEmailCell = first.some((c) => CSV_EMAIL_LIKE.test(c));
+  const detectedEmailCol = first.findIndex((c) => CSV_EMAIL_LIKE.test(c));
+  const firstHasEmailCell = detectedEmailCol !== -1;
   const emailCol = firstHasEmailCell ? -1 : first.findIndex((h) => h === 'email' || h === 'e-mail' || h === 'mail');
   const nameCol = firstHasEmailCell
     ? -1
@@ -173,8 +174,22 @@ export function parseEmailCsvWithMeta(raw: string): EmailCsvParseResult {
   const basisCol = firstHasEmailCell ? -1 : first.findIndex((h) => h === 'basis' || h === 'consent_basis' || h === 'can_cu' || h === 'căn cứ');
   const hasHeader = !firstHasEmailCell && (emailCol !== -1 || nameCol !== -1 || basisCol !== -1);
   const startIdx = hasHeader ? 1 : 0;
-  const eIdx = emailCol !== -1 ? emailCol : 0;
-  const nIdx = nameCol !== -1 ? nameCol : hasHeader ? -1 : 1;
+
+  let eIdx = 0;
+  if (firstHasEmailCell) {
+    eIdx = detectedEmailCol;
+  } else if (emailCol !== -1) {
+    eIdx = emailCol;
+  }
+
+  let nIdx = -1;
+  if (firstHasEmailCell) {
+    nIdx = first.findIndex((_, idx) => idx !== eIdx);
+  } else if (nameCol !== -1) {
+    nIdx = nameCol;
+  } else if (!hasHeader) {
+    nIdx = 1;
+  }
   const bIdx = basisCol;
   const rows: EmailImportRowInput[] = [];
   for (let i = startIdx; i < records.length; i += 1) {
