@@ -6827,6 +6827,7 @@ export const en = {
       supplierNoName: 'Payables and last 3 bills',
       openVendors: 'Open vendors list',
       supplierPayable: 'Payable: {totals} ({count, plural, one {# unpaid bill} other {# unpaid bills}})',
+      supplierPayableOmittedCurrencies: '+{count, plural, one {# other currency} other {# other currencies}}',
       supplierPayableSince: 'since {date}',
       supplierNoPayable: 'No unpaid purchase bills right now.',
       supplierBillNoNumber: 'Bill without number',

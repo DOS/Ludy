@@ -6827,6 +6827,7 @@ export const vi = {
       supplierNoName: 'Công nợ và 3 hóa đơn gần nhất',
       openVendors: 'Mở danh sách nhà cung cấp',
       supplierPayable: 'Cần trả: {totals} ({count, plural, other {# hóa đơn chưa trả}})',
+      supplierPayableOmittedCurrencies: '+{count, plural, other {# loại tiền tệ khác}}',
       supplierPayableSince: 'từ {date}',
       supplierNoPayable: 'Hiện không còn hóa đơn mua vào chưa trả.',
       supplierBillNoNumber: 'Hóa đơn không số',
