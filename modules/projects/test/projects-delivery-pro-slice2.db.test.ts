@@ -449,4 +449,64 @@ suite('Projects Delivery Pro Slice 2 (#6487, ADR-0065)', () => {
       rt.query('projects.project.delivery_analytics', { projectId }, { actor: agentActor, orgId }),
     ).rejects.toMatchObject({ status: 403 });
   });
+
+  it('excludes pre-start unassigned churn and counts pre-start-removed then mid-sprint re-added tasks as addedMidSprint', async () => {
+    const owner = await newPerson('churn-owner');
+    const { orgId } = await createOrg(db, { name: 'Churn Scope Org', slug: 'churn-scope-org', ownerUserId: owner.userId });
+    const { projectId } = await exec<{ projectId: string }>(owner.userId, orgId, 'projects.project.create', {
+      name: 'Churn Project',
+      cyclesEnabled: true,
+      pointsEnabled: true,
+    });
+    const cycleId = (await exec<{ cycle: { id: string } }>(owner.userId, orgId, 'projects.cycle.create', {
+      projectId,
+      name: 'Sprint Churn',
+      startsOn: '2026-10-01',
+      endsOn: '2026-10-14',
+    })).cycle.id;
+
+    const { taskId: tCommitted } = await exec<{ taskId: string }>(owner.userId, orgId, 'projects.task.create', {
+      projectId,
+      title: 'Committed Task',
+    });
+    const { taskId: tPreRemoved } = await exec<{ taskId: string }>(owner.userId, orgId, 'projects.task.create', {
+      projectId,
+      title: 'Removed Before Start',
+    });
+    const { taskId: tReAdded } = await exec<{ taskId: string }>(owner.userId, orgId, 'projects.task.create', {
+      projectId,
+      title: 'Removed Before Start Then Re-added Mid-Sprint',
+    });
+
+    await exec(owner.userId, orgId, 'projects.task.set_points', { projectId, taskId: tCommitted, storyPoints: 5 });
+    await exec(owner.userId, orgId, 'projects.task.set_points', { projectId, taskId: tPreRemoved, storyPoints: 3 });
+    await exec(owner.userId, orgId, 'projects.task.set_points', { projectId, taskId: tReAdded, storyPoints: 8 });
+
+    // Assign all 3 tasks while upcoming, then unassign both tPreRemoved and tReAdded BEFORE starting the cycle.
+    await exec(owner.userId, orgId, 'projects.task.set_cycle', { projectId, taskId: tCommitted, cycleId });
+    await exec(owner.userId, orgId, 'projects.task.set_cycle', { projectId, taskId: tPreRemoved, cycleId });
+    await exec(owner.userId, orgId, 'projects.task.set_cycle', { projectId, taskId: tReAdded, cycleId });
+    await exec(owner.userId, orgId, 'projects.task.set_cycle', { projectId, taskId: tPreRemoved, cycleId: null });
+    await exec(owner.userId, orgId, 'projects.task.set_cycle', { projectId, taskId: tReAdded, cycleId: null });
+
+    await exec(owner.userId, orgId, 'projects.cycle.start', { projectId, cycleId });
+
+    // Re-add tReAdded AFTER projects.cycle.start.
+    await exec(owner.userId, orgId, 'projects.task.set_cycle', { projectId, taskId: tReAdded, cycleId });
+
+    const analytics = await query<ProjectDeliveryAnalytics>(owner.userId, orgId, 'projects.project.delivery_analytics', {
+      projectId,
+      cycleId,
+    });
+    expect(analytics.scopeCreep).toEqual({
+      committedTasks: 1,
+      committedPoints: 5,
+      addedMidSprintTasks: 1,
+      addedMidSprintPoints: 8,
+      removedTasks: 0,
+      removedPoints: 0,
+      carriedOverTasks: 0,
+      carriedOverPoints: 0,
+    });
+  });
 });

@@ -186,15 +186,14 @@ async function computeScopeCreep(
   let carriedOverPoints = 0;
 
   for (const taskId of allTaskIds) {
-    const intervals = historyByTask.get(taskId);
-    const firstInterval = intervals?.[0];
-    const lastInterval = intervals?.[intervals.length - 1];
+    const intervals = historyByTask.get(taskId) ?? [];
+    const firstInterval = intervals[0];
+    const lastInterval = intervals[intervals.length - 1];
     const member = currentMembers.get(taskId);
     const effectiveStatus = member?.taskStatus ?? firstInterval?.live_status ?? null;
     if (effectiveStatus === 'cancelled') continue;
 
     const currentPoints = Math.max(0, member?.storyPoints ?? lastInterval?.story_points ?? firstInterval?.story_points ?? 0);
-    const initialPoints = Math.max(0, firstInterval?.story_points ?? member?.storyPoints ?? 0);
 
     if (selectedCycle.status === 'upcoming') {
       if (member) {
@@ -204,30 +203,50 @@ async function computeScopeCreep(
       continue;
     }
 
-    if (selectedCycle.status === 'completed' && (member?.carriedOver === true || lastInterval?.left_reason === 'carryover')) {
-      carriedOverTasks += 1;
-      carriedOverPoints += currentPoints;
+    const commitInterval = intervals.find((iv) => {
+      const joinedMs = Date.parse(String(iv.joined_at));
+      if (Number.isNaN(joinedMs) || joinedMs > commitCutoffMs) return false;
+      if (iv.left_at === null) return true;
+      const leftMs = Date.parse(String(iv.left_at));
+      return !Number.isNaN(leftMs) && leftMs > commitCutoffMs;
+    });
+
+    if (!member) {
+      const leftMs = lastInterval?.left_at ? Date.parse(String(lastInterval.left_at)) : Number.NaN;
+      if (!lastInterval || lastInterval.left_at === null || Number.isNaN(leftMs) || leftMs <= commitCutoffMs) {
+        continue;
+      }
+
+      if (commitInterval) {
+        committedTasks += 1;
+        committedPoints += Math.max(0, commitInterval.story_points ?? 0);
+      } else {
+        addedMidSprintTasks += 1;
+        addedMidSprintPoints += Math.max(0, lastInterval.story_points ?? 0);
+      }
+
+      if (lastInterval.left_reason === 'reassigned' || lastInterval.left_reason === 'removed_from_project') {
+        removedTasks += 1;
+        removedPoints += Math.max(0, lastInterval.story_points ?? 0);
+      }
+      if (selectedCycle.status === 'completed' && lastInterval.left_reason === 'carryover') {
+        carriedOverTasks += 1;
+        carriedOverPoints += Math.max(0, lastInterval.story_points ?? 0);
+      }
+      continue;
     }
 
-    const leftMs = lastInterval?.left_at ? Date.parse(String(lastInterval.left_at)) : Number.NaN;
-    if (
-      !member &&
-      lastInterval?.left_at !== null &&
-      !Number.isNaN(leftMs) &&
-      leftMs > commitCutoffMs &&
-      (lastInterval?.left_reason === 'reassigned' || lastInterval?.left_reason === 'removed_from_project')
-    ) {
-      removedTasks += 1;
-      removedPoints += Math.max(0, lastInterval.story_points ?? 0);
-    }
-
-    const firstJoinedMs = firstInterval ? Date.parse(String(firstInterval.joined_at)) : null;
-    if (firstJoinedMs === null || Number.isNaN(firstJoinedMs) || firstJoinedMs <= commitCutoffMs) {
+    if (commitInterval || intervals.length === 0) {
       committedTasks += 1;
-      committedPoints += initialPoints;
+      committedPoints += Math.max(0, commitInterval?.story_points ?? member.storyPoints ?? 0);
     } else {
       addedMidSprintTasks += 1;
-      addedMidSprintPoints += currentPoints;
+      addedMidSprintPoints += Math.max(0, member.storyPoints ?? lastInterval?.story_points ?? 0);
+    }
+
+    if (selectedCycle.status === 'completed' && (member.carriedOver === true || lastInterval?.left_reason === 'carryover')) {
+      carriedOverTasks += 1;
+      carriedOverPoints += currentPoints;
     }
   }
 
